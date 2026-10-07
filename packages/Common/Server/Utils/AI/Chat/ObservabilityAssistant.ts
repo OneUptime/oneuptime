@@ -25,10 +25,13 @@ import {
 } from "./ObservabilityChatPrompt";
 import { stripFabricatedCitationMarkers } from "./ChatAgentRunner";
 import {
+  AgentContextBudget,
   AnswerPart,
+  callWithContextOverflowRecovery,
   compactAgentContext,
   CompactionResult,
   CONTINUE_ANSWER_INSTRUCTION,
+  DEFAULT_MAX_CONTEXT_CHARS,
   frameToolResult,
   getToolResultLoopCall,
   joinAnswerParts,
@@ -581,6 +584,10 @@ export default class ObservabilityAssistant {
     let stopReason: AIRunStopReason | null = null;
     // Follow-up calls that finish an answer the output limit cut off.
     let continuationCount: number = 0;
+    // Lowered for the rest of the run if the model rejects the transcript.
+    const contextBudget: AgentContextBudget = {
+      maxChars: DEFAULT_MAX_CONTEXT_CHARS,
+    };
 
     while (true) {
       const isContinuingAnswer: boolean = continuationCount > 0;
@@ -669,7 +676,9 @@ export default class ObservabilityAssistant {
        * tool results once the transcript outgrows the context window,
        * instead of failing on an oversized request.
        */
-      const compaction: CompactionResult = compactAgentContext(messages);
+      const compaction: CompactionResult = compactAgentContext(messages, {
+        maxChars: contextBudget.maxChars,
+      });
 
       /*
        * A result left out is one the model no longer has: a call made again
@@ -697,34 +706,43 @@ export default class ObservabilityAssistant {
             ),
           ];
 
-      const response: ObservabilityAssistantModelReply = await (
-        request.transport
-          ? request.transport.callModel({
-              // A copy: the loop goes on adding to its own.
-              messages: [...messages],
-              tools,
-              maxTokens: maxOutputTokens,
-              temperature: TEMPERATURE,
-            })
-          : this.callProjectModel(request, {
-              messages,
-              tools,
-              maxOutputTokens,
-            })
-      ).catch(async (error: unknown): Promise<never> => {
-        /*
-         * The call failed for good (LLMService already retried it): close
-         * the llm_started above, then let the run's owner decide.
-         */
-        await emitStep({
-          type: "llm_failed",
-          errorMessage: (error instanceof Error
-            ? error.message
-            : String(error)
-          ).substring(0, 400),
+      const response: ObservabilityAssistantModelReply =
+        await callWithContextOverflowRecovery({
+          messages: messages,
+          budget: contextBudget,
+          // What a retry leaves out is forgotten too (issue #6533).
+          onCompaction: (compacted: CompactionResult): void => {
+            loopDetector.forgetResults(compacted.forgottenResultKeys);
+          },
+          call: (): Promise<ObservabilityAssistantModelReply> => {
+            return request.transport
+              ? request.transport.callModel({
+                  // A copy: the loop goes on adding to its own.
+                  messages: [...messages],
+                  tools,
+                  maxTokens: maxOutputTokens,
+                  temperature: TEMPERATURE,
+                })
+              : this.callProjectModel(request, {
+                  messages,
+                  tools,
+                  maxOutputTokens,
+                });
+          },
+        }).catch(async (error: unknown): Promise<never> => {
+          /*
+           * The call failed for good (LLMService already retried it): close
+           * the llm_started above, then let the run's owner decide.
+           */
+          await emitStep({
+            type: "llm_failed",
+            errorMessage: (error instanceof Error
+              ? error.message
+              : String(error)
+            ).substring(0, 400),
+          });
+          throw error;
         });
-        throw error;
-      });
 
       llmCallCount++;
 
