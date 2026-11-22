@@ -1381,6 +1381,7 @@ import { AddMqttToCustomNotificationChannel1809346000000 } from "./1809346000000
 import { AddStatusPageFormsAndAllRequestsVisibility1809347000000 } from "./1809347000000-AddStatusPageFormsAndAllRequestsVisibility";
 import { AddFormSubmissionStatusPageIndexAndKey1809347010000 } from "./1809347010000-AddFormSubmissionStatusPageIndexAndKey";
 import { AddShowRelatedIncidentsOnEpisodesToStatusPage1809348000000 } from "./1809348000000-AddShowRelatedIncidentsOnEpisodesToStatusPage";
+import { AddMonitorCronJobRunState1809187452020 } from "./1809187452020-AddMonitorCronJobRunState";
 
 export default [
   InitialMigration,
@@ -2766,4 +2767,5 @@ export default [
   AddStatusPageFormsAndAllRequestsVisibility1809347000000,
   AddFormSubmissionStatusPageIndexAndKey1809347010000,
   AddShowRelatedIncidentsOnEpisodesToStatusPage1809348000000,
+  AddMonitorCronJobRunState1809187452020,
 ];
