@@ -1,0 +1,225 @@
+import { CronJobRunResult } from "../../../Types/Monitor/CronJobMonitor/CronJobRunState";
+import MonitorStepCronJobMonitor from "../../../Types/Monitor/MonitorStepCronJobMonitor";
+import Timezone from "../../../Types/Timezone";
+import CronJobSchedule from "../../../Utils/Monitor/CronJobSchedule";
+
+const at: (iso: string) => Date = (iso: string): Date => {
+  return new Date(iso);
+};
+
+// Every day at 03:00, five minutes of grace, at most 30 minutes long.
+const nightly: MonitorStepCronJobMonitor = {
+  schedule: "0 3 * * *",
+  timezone: Timezone.UTC,
+  gracePeriodInMinutes: 5,
+  maxDurationInMinutes: 30,
+};
+
+const createdAt: Date = at("2026-01-01T00:00:00Z");
+
+describe("CronJobSchedule", () => {
+  describe("getNextExpectedRunAt", () => {
+    test("reads the schedule in UTC", () => {
+      expect(
+        CronJobSchedule.getNextExpectedRunAt(
+          nightly,
+          at("2026-01-01T03:00:00Z"),
+        )?.toISOString(),
+      ).toBe("2026-01-02T03:00:00.000Z");
+    });
+
+    test("reads the schedule on the timezone's wall clock", () => {
+      // 03:00 in Paris is 02:00 UTC in winter...
+      expect(
+        CronJobSchedule.getNextExpectedRunAt(
+          { ...nightly, timezone: Timezone.EuropeParis },
+          at("2026-01-10T00:00:00Z"),
+        )?.toISOString(),
+      ).toBe("2026-01-10T02:00:00.000Z");
+
+      // ...and 01:00 UTC in summer.
+      expect(
+        CronJobSchedule.getNextExpectedRunAt(
+          { ...nightly, timezone: Timezone.EuropeParis },
+          at("2026-07-10T00:00:00Z"),
+        )?.toISOString(),
+      ).toBe("2026-07-10T01:00:00.000Z");
+    });
+
+    test("returns null for a schedule it cannot read", () => {
+      expect(
+        CronJobSchedule.getNextExpectedRunAt(
+          { ...nightly, schedule: "nope" },
+          createdAt,
+        ),
+      ).toBeNull();
+    });
+  });
+
+  describe("getMissedRunAt", () => {
+    test("never heard from: not missed within the grace period", () => {
+      expect(
+        CronJobSchedule.getMissedRunAt({
+          state: undefined,
+          config: nightly,
+          now: at("2026-01-01T03:05:00Z"),
+          monitorCreatedAt: createdAt,
+        }),
+      ).toBeNull();
+    });
+
+    test("never heard from: missed once the grace period is over", () => {
+      expect(
+        CronJobSchedule.getMissedRunAt({
+          state: undefined,
+          config: nightly,
+          now: at("2026-01-01T03:05:01Z"),
+          monitorCreatedAt: createdAt,
+        })?.toISOString(),
+      ).toBe("2026-01-01T03:00:00.000Z");
+    });
+
+    test("scheduled times before the monitor existed do not count", () => {
+      expect(
+        CronJobSchedule.getMissedRunAt({
+          state: undefined,
+          config: nightly,
+          now: at("2026-01-01T04:00:00Z"),
+          monitorCreatedAt: at("2026-01-01T03:30:00Z"),
+        }),
+      ).toBeNull();
+    });
+
+    test("a run on time is not missed until the next scheduled time passes", () => {
+      const state: any = {
+        lastFinishedAt: "2026-01-01T03:01:00.000Z",
+        lastResult: CronJobRunResult.Success,
+        isRunning: false,
+      };
+
+      expect(
+        CronJobSchedule.getMissedRunAt({
+          state,
+          config: nightly,
+          now: at("2026-01-02T03:04:00Z"),
+          monitorCreatedAt: createdAt,
+        }),
+      ).toBeNull();
+
+      expect(
+        CronJobSchedule.getMissedRunAt({
+          state,
+          config: nightly,
+          now: at("2026-01-02T03:06:00Z"),
+          monitorCreatedAt: createdAt,
+        })?.toISOString(),
+      ).toBe("2026-01-02T03:00:00.000Z");
+    });
+
+    test("a ping slightly early counts for its scheduled time", () => {
+      expect(
+        CronJobSchedule.getMissedRunAt({
+          state: {
+            lastFinishedAt: "2026-01-01T02:59:50.000Z",
+            isRunning: false,
+          },
+          config: nightly,
+          now: at("2026-01-01T03:30:00Z"),
+          monitorCreatedAt: createdAt,
+        }),
+      ).toBeNull();
+    });
+
+    test("a start ping counts as hearing from the job", () => {
+      expect(
+        CronJobSchedule.getMissedRunAt({
+          state: {
+            lastStartedAt: "2026-01-01T03:00:10.000Z",
+            isRunning: true,
+          },
+          config: nightly,
+          now: at("2026-01-01T03:20:00Z"),
+          monitorCreatedAt: createdAt,
+        }),
+      ).toBeNull();
+    });
+
+    test("no grace period means late the moment the time passes", () => {
+      expect(
+        CronJobSchedule.getMissedRunAt({
+          state: undefined,
+          config: { ...nightly, gracePeriodInMinutes: 0 },
+          now: at("2026-01-01T03:00:01Z"),
+          monitorCreatedAt: createdAt,
+        })?.toISOString(),
+      ).toBe("2026-01-01T03:00:00.000Z");
+    });
+  });
+
+  describe("getTooLongDurationInSeconds", () => {
+    test("a run still going past the max duration is too long", () => {
+      expect(
+        CronJobSchedule.getTooLongDurationInSeconds({
+          state: {
+            lastStartedAt: "2026-01-01T03:00:00.000Z",
+            isRunning: true,
+          },
+          config: nightly,
+          now: at("2026-01-01T03:31:00Z"),
+        }),
+      ).toBe(31 * 60);
+    });
+
+    test("a run still going within the max duration is fine", () => {
+      expect(
+        CronJobSchedule.getTooLongDurationInSeconds({
+          state: {
+            lastStartedAt: "2026-01-01T03:00:00.000Z",
+            isRunning: true,
+          },
+          config: nightly,
+          now: at("2026-01-01T03:30:00Z"),
+        }),
+      ).toBeNull();
+    });
+
+    test("a finished run that took too long counts until the next run", () => {
+      expect(
+        CronJobSchedule.getTooLongDurationInSeconds({
+          state: { lastDurationInSeconds: 45 * 60, isRunning: false },
+          config: nightly,
+          now: at("2026-01-01T05:00:00Z"),
+        }),
+      ).toBe(45 * 60);
+    });
+
+    test("without a max duration nothing is too long", () => {
+      expect(
+        CronJobSchedule.getTooLongDurationInSeconds({
+          state: {
+            lastStartedAt: "2026-01-01T03:00:00.000Z",
+            isRunning: true,
+          },
+          config: { ...nightly, maxDurationInMinutes: undefined },
+          now: at("2026-01-02T03:00:00Z"),
+        }),
+      ).toBeNull();
+    });
+  });
+
+  test("isLastRunFailed reads the last result", () => {
+    expect(
+      CronJobSchedule.isLastRunFailed({
+        lastResult: CronJobRunResult.Fail,
+        isRunning: false,
+      }),
+    ).toBe(true);
+    expect(
+      CronJobSchedule.isLastRunFailed({
+        lastResult: CronJobRunResult.Success,
+        isRunning: false,
+      }),
+    ).toBe(false);
+    expect(CronJobSchedule.isLastRunFailed(undefined)).toBe(false);
+  });
+});
