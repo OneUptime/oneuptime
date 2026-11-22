@@ -91,6 +91,9 @@ import MonitorStepExternalStatusPageMonitor, {
 import MonitorStepProbeStatusMonitor, {
   MonitorStepProbeStatusMonitorUtil,
 } from "./MonitorStepProbeStatusMonitor";
+import MonitorStepCronJobMonitor, {
+  MonitorStepCronJobMonitorUtil,
+} from "./MonitorStepCronJobMonitor";
 import MonitorStepKubernetesMonitor, {
   MonitorStepKubernetesMonitorUtil,
 } from "./MonitorStepKubernetesMonitor";
@@ -332,6 +335,9 @@ export interface MonitorStepType {
   // Probe Status monitor: the probes it watches.
   probeStatusMonitor?: MonitorStepProbeStatusMonitor | undefined;
 
+  // Cron Job monitor: when the job should run and how long it may take.
+  cronJobMonitor?: MonitorStepCronJobMonitor | undefined;
+
   /*
    * The one-time code (TOTP) monitor secrets this step references, by
    * name, as the server hands the step to a probe (issue #9703): what the
@@ -451,6 +457,7 @@ export default class MonitorStep extends DatabaseProperty {
       storageArrayMonitor: undefined,
       iotMonitor: undefined,
       probeStatusMonitor: undefined,
+      cronJobMonitor: undefined,
     };
   }
 
@@ -573,6 +580,10 @@ export default class MonitorStep extends DatabaseProperty {
       probeStatusMonitor:
         arg.monitorType === MonitorType.ProbeStatus
           ? MonitorStepProbeStatusMonitorUtil.getDefault()
+          : undefined,
+      cronJobMonitor:
+        arg.monitorType === MonitorType.CronJob
+          ? MonitorStepCronJobMonitorUtil.getDefault()
           : undefined,
     };
 
@@ -909,6 +920,13 @@ export default class MonitorStep extends DatabaseProperty {
     probeStatusMonitor: MonitorStepProbeStatusMonitor,
   ): MonitorStep {
     this.data!.probeStatusMonitor = probeStatusMonitor;
+    return this;
+  }
+
+  public setCronJobMonitor(
+    cronJobMonitor: MonitorStepCronJobMonitor,
+  ): MonitorStep {
+    this.data!.cronJobMonitor = cronJobMonitor;
     return this;
   }
 
@@ -1522,6 +1540,17 @@ export default class MonitorStep extends DatabaseProperty {
       }
     }
 
+    if (monitorType === MonitorType.CronJob) {
+      const cronJobError: string | null =
+        MonitorStepCronJobMonitorUtil.getValidationError(
+          value.data.cronJobMonitor,
+        );
+
+      if (cronJobError) {
+        return cronJobError;
+      }
+    }
+
     return null;
   }
 
@@ -1665,6 +1694,9 @@ export default class MonitorStep extends DatabaseProperty {
             ? MonitorStepProbeStatusMonitorUtil.toJSON(
                 this.data.probeStatusMonitor,
               )
+            : undefined,
+          cronJobMonitor: this.data.cronJobMonitor
+            ? MonitorStepCronJobMonitorUtil.toJSON(this.data.cronJobMonitor)
             : undefined,
           totpSecrets: MonitorStep.getTotpSecretsJSON(this.data.totpSecrets),
           secretValuesToHide: MonitorStep.getSecretValuesToHideJSON(
@@ -2011,6 +2043,13 @@ export default class MonitorStep extends DatabaseProperty {
         ? MonitorStepProbeStatusMonitorUtil.toJSON(
             MonitorStepProbeStatusMonitorUtil.fromJSON(
               json["probeStatusMonitor"] as JSONObject,
+            ),
+          )
+        : undefined,
+      cronJobMonitor: json["cronJobMonitor"]
+        ? MonitorStepCronJobMonitorUtil.toJSON(
+            MonitorStepCronJobMonitorUtil.fromJSON(
+              json["cronJobMonitor"] as JSONObject,
             ),
           )
         : undefined,
