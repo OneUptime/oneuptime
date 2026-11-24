@@ -473,9 +473,9 @@ const SERVER_MESSAGES: Record<string, Array<string>> = {
     `| ${CREATOR_TEAM_OWNER_RULE_ADDS_NOTHING_MESSAGE} |`,
   ],
   [SMTP]: [
-    ':::details "Cannot send email. Please check your SMTP config."',
-    ':::details "Cannot send email with OAuth authentication"',
-    ':::details "Microsoft Graph send failed"',
+    ':::details "The SMTP server did not take the test email."',
+    ':::details "The OAuth sign-in to the mail server failed, so the test email was not sent."',
+    ':::details "Microsoft Graph did not take the test email."',
     ':::details "SMTP server host … could not be reached"',
   ],
   [FORMS]: ['"You can upload files only to a project you are a member of."'],
