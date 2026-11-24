@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#errors
 import OtherSystemDetails from "../../../../UI/Components/ErrorMessage/OtherSystemDetails";
 import { readDashboardLocale } from "../../../Helpers/DashboardLocales";
 import "@testing-library/jest-dom";

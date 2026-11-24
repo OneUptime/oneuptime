@@ -589,7 +589,17 @@ work out, starts from a default for everything else, and folds what most people 
   and [UnreadableAnswer](../../packages/Common/Tests/UI/Utils/API/UnreadableAnswer.test.tsx).
 - **Another system's failure is said in OneUptime's words first,** and that system's own words
   second: "The verification code was not sent to +15551230100. No Twilio account is set up to send
-  SMS." Not enforced: use judgement.
+  SMS." Where the other system said something of its own (an SMTP server's "535-5.7.8 Username and
+  Password not accepted", a cloud's error, a chat tool's code), OneUptime's sentence is the message,
+  in the reader's language, and that system's words travel beside it
+  (`Common/Types/Exception/OtherSystemFailure`, `OtherSystemFailureException`): the page draws them
+  folded under Details, exactly as the system gave them, with a copy button (`OtherSystemDetails`),
+  open only where no sentence of OneUptime's says what they mean. Send Test Email said "Cannot send
+  email. Please check your SMTP config." and kept the server's answer to itself, a chat tool's test
+  glued its code after the sentence, and the cloud's answer had a box of its own on each page
+  (#7268). Enforced by
+  [OtherSystemDetails](../../packages/Common/Tests/UI/Components/ErrorMessage/OtherSystemDetails.test.tsx)
+  for the fold; for the words, not enforced: use judgement.
 - **An error inside a sentence is said in the reader's language.** A card that says what failed in
   a sentence of its own ("Couldn't work out who is told. {{error}}") draws the error with
   `ErrorSentence`, or fills it with `errorInSentence(message)` where it has to be text
