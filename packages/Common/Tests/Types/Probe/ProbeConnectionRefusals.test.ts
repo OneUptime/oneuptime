@@ -132,8 +132,15 @@ describe("a report the server cannot read, and a job that is not the probe's (#1
   });
 
   test("whatever is named in them, each is a sentence that says what to do next", () => {
-    for (const report of ["syslog messages", "network flow records", "a packet capture's result"]) {
-      for (const problem of ["flowRecords is missing or empty", 'status is neither "Completed" nor "Failed"']) {
+    for (const report of [
+      "syslog messages",
+      "network flow records",
+      "a packet capture's result",
+    ]) {
+      for (const problem of [
+        "flowRecords is missing or empty",
+        'status is neither "Completed" nor "Failed"',
+      ]) {
         const sentence: string = getUnreadableProbeReport({ report, problem });
 
         expect(meetsErrorMessageRule(sentence)).toBe(true);
@@ -183,15 +190,18 @@ describe("where they are said", () => {
     "VMwareCollection.ts",
     "OpenStackCollection.ts",
     "OpenStackChecks.ts",
-  ])("ProbeIngest/%s refuses an unknown probe with them, and in no fragment", (file: string) => {
-    const route: string = readSource(
-      `App/FeatureSet/Telemetry/API/ProbeIngest/${file}`,
-    );
+  ])(
+    "ProbeIngest/%s refuses an unknown probe with them, and in no fragment",
+    (file: string) => {
+      const route: string = readSource(
+        `App/FeatureSet/Telemetry/API/ProbeIngest/${file}`,
+      );
 
-    expect(route).not.toContain('BadDataException("Probe not found")');
-    expect(route).not.toMatch(/BadDataException\(\s*"[a-z][^"]*"\s*\)/);
-    expect(route).toContain("ProbeConnectionRefusals.unknownProbe");
-  });
+      expect(route).not.toContain('BadDataException("Probe not found")');
+      expect(route).not.toMatch(/BadDataException\(\s*"[a-z][^"]*"\s*\)/);
+      expect(route).toContain("ProbeConnectionRefusals.unknownProbe");
+    },
+  );
 
   test("the probe logs them before it stops", () => {
     expect(readSource("Probe/Config.ts")).toContain(

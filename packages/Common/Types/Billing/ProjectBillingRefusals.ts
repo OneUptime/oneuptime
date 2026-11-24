@@ -27,7 +27,8 @@ import {
  */
 
 // What a project whose billing is not set up with the payment provider does next.
-const SET_UP_BILLING: string = "Contact support to set up the project's billing.";
+const SET_UP_BILLING: string =
+  "Contact support to set up the project's billing.";
 
 export const ProjectBillingRefusals: {
   billingNotEnabled: string;
@@ -140,7 +141,7 @@ export const PROJECT_BILLING_REFUSALS_WITH_VALUES: ReadonlyArray<RefusalWithValu
 export const getUsdAmountText: (amountInUSDCents: number) => string = (
   amountInUSDCents: number,
 ): string => {
-  return `${amountInUSDCents / 100} USD`;
+  return `${amountInUSDCents / 100}\u00A0USD`;
 };
 
 export const getProjectGoneMessage: (projectId: string) => string = (
@@ -170,12 +171,13 @@ export const getDeductMoreThanBalanceMessage: (data: {
   });
 };
 
-export const getAdjustmentTooLargeMessage: (limitInUSDCents: number) => string =
-  (limitInUSDCents: number): string => {
-    return getRefusalText(ADJUSTMENT_TOO_LARGE_REFUSAL, {
-      limit: getUsdAmountText(limitInUSDCents),
-    });
-  };
+export const getAdjustmentTooLargeMessage: (
+  limitInUSDCents: number,
+) => string = (limitInUSDCents: number): string => {
+  return getRefusalText(ADJUSTMENT_TOO_LARGE_REFUSAL, {
+    limit: getUsdAmountText(limitInUSDCents),
+  });
+};
 
 /*
  * A balance OneUptime keeps for a kind it does not know (an API client's

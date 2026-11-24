@@ -285,8 +285,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
               req,
               res,
               new BadDataException(
-                getOnCallLinkRefusalWords(OnCallLinkRefusal.Incomplete)
-                  .message,
+                getOnCallLinkRefusalWords(OnCallLinkRefusal.Incomplete).message,
               ),
             );
           }
@@ -323,8 +322,9 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
               req,
               res,
               new BadDataException(
-                getOnCallLinkRefusalWords(OnCallLinkRefusal.NotAvailable)
-                  .message,
+                getOnCallLinkRefusalWords(
+                  OnCallLinkRefusal.NotAvailable,
+                ).message,
               ),
             );
           }
@@ -1107,8 +1107,9 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     res: ExpressResponse;
     refusal: OnCallLinkRefusal;
   }): Promise<void> {
-    const words: { title: string; message: string } =
-      getOnCallLinkRefusalWords(data.refusal);
+    const words: { title: string; message: string } = getOnCallLinkRefusalWords(
+      data.refusal,
+    );
 
     const host: Hostname = await DatabaseConfig.getHost();
     const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();

@@ -1043,7 +1043,9 @@ describe("its actions", () => {
       screen.queryByTestId("cloud-connection-error-details-words"),
     ).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId("cloud-connection-error-details-toggle"));
+    fireEvent.click(
+      screen.getByTestId("cloud-connection-error-details-toggle"),
+    );
 
     expect(
       screen.getByTestId("cloud-connection-error-details-words"),
@@ -1118,7 +1120,9 @@ describe("its actions", () => {
     expect(words).toHaveTextContent(AWS_ROLE_WITHOUT_EXTERNAL_ID_WORDS.advice);
     expect(words).not.toHaveTextContent("A setting is not right.");
 
-    fireEvent.click(screen.getByTestId("cloud-connection-error-details-toggle"));
+    fireEvent.click(
+      screen.getByTestId("cloud-connection-error-details-toggle"),
+    );
 
     expect(
       screen.getByTestId("cloud-connection-error-details-words"),

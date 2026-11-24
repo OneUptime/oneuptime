@@ -254,9 +254,9 @@ describe.each(CHAT_PAGES)("$name's Send Test", (page: ChatPage) => {
       );
     });
 
-    expect(
-      screen.getByTestId("confirm-modal-description"),
-    ).toHaveTextContent(REASON);
+    expect(screen.getByTestId("confirm-modal-description")).toHaveTextContent(
+      REASON,
+    );
     expect(
       screen.getByTestId("confirm-modal-description"),
     ).not.toHaveTextContent("is_archived");
@@ -269,9 +269,9 @@ describe.each(CHAT_PAGES)("$name's Send Test", (page: ChatPage) => {
 
     fireEvent.click(toggle);
 
-    expect(
-      screen.getByTestId("other-system-details-words").textContent,
-    ).toBe("is_archived");
+    expect(screen.getByTestId("other-system-details-words").textContent).toBe(
+      "is_archived",
+    );
   });
 
   test("a test that went out is said in the corner, with no dialog", async () => {

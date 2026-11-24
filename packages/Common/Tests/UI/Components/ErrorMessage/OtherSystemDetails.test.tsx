@@ -140,9 +140,10 @@ describe("folded until asked for", () => {
     open(result);
     open(result);
 
-    expect(
-      result.getByTestId("other-system-details-toggle"),
-    ).toHaveAttribute("aria-expanded", "false");
+    expect(result.getByTestId("other-system-details-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
     expect(result.queryByTestId("other-system-details-words")).toBeNull();
   });
 
@@ -152,12 +153,13 @@ describe("folded until asked for", () => {
       <OtherSystemDetails details={SMTP_ANSWER} isOpenByDefault={true} />,
     );
 
-    expect(
-      result.getByTestId("other-system-details-toggle"),
-    ).toHaveAttribute("aria-expanded", "true");
-    expect(
-      result.getByTestId("other-system-details-words").textContent,
-    ).toBe(SMTP_ANSWER);
+    expect(result.getByTestId("other-system-details-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(result.getByTestId("other-system-details-words").textContent).toBe(
+      SMTP_ANSWER,
+    );
   });
 
   test.each([undefined, null, "", "   \n "])(
@@ -219,13 +221,13 @@ describe("in the reader's language, the system's words as written", () => {
 
     open(result);
 
-    expect(
-      result.getByTestId("other-system-details-toggle"),
-    ).toHaveTextContent(readDashboardLocale("de")["Details"] as string);
+    expect(result.getByTestId("other-system-details-toggle")).toHaveTextContent(
+      readDashboardLocale("de")["Details"] as string,
+    );
     expect(result.getByText("Kopieren")).toBeInTheDocument();
-    expect(
-      result.getByTestId("other-system-details-words").textContent,
-    ).toBe(SMTP_ANSWER);
+    expect(result.getByTestId("other-system-details-words").textContent).toBe(
+      SMTP_ANSWER,
+    );
     // Read from the left as the page is: no direction of its own.
     expect(
       result.getByTestId("other-system-details-words"),

@@ -569,7 +569,9 @@ describe("ProjectService.changePlan", () => {
           projectId: PROJECT_ID,
           paymentProviderPlanId: NEW_PLAN_ID,
         }),
-      ).rejects.toThrow("is not on this server any more, so nothing was changed or charged.");
+      ).rejects.toThrow(
+        "is not on this server any more, so nothing was changed or charged.",
+      );
     });
 
     it("should throw when the customer has no payment method", async () => {

@@ -5,12 +5,7 @@ import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import IconProp from "../../../Types/Icon/IconProp";
 import { ReadingDirection } from "../../../Types/ReadingDirection";
-import React, {
-  FunctionComponent,
-  ReactElement,
-  useId,
-  useState,
-} from "react";
+import React, { FunctionComponent, ReactElement, useId, useState } from "react";
 
 /*
  * ANOTHER SYSTEM'S OWN WORDS, FOLDED UNDER "DETAILS" (#7268).
@@ -67,8 +62,9 @@ const OtherSystemDetails: FunctionComponent<ComponentProps> = (
     translator.language,
   );
 
+  // An empty className is the holder's own spacing: the fold adds none.
   return (
-    <div className={props.className || "mt-3"} data-testid={testId}>
+    <div className={props.className ?? "mt-3"} data-testid={testId}>
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -87,11 +83,7 @@ const OtherSystemDetails: FunctionComponent<ComponentProps> = (
           {title}
         </button>
         {isOpen ? (
-          <CopyTextButton
-            textToBeCopied={details}
-            size="xs"
-            variant="soft"
-          />
+          <CopyTextButton textToBeCopied={details} size="xs" variant="soft" />
         ) : (
           <></>
         )}

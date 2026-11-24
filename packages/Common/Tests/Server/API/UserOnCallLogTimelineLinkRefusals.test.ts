@@ -129,7 +129,8 @@ const call: (data: {
   itemId: string;
 }): Promise<Answer> => {
   const render: jest.Mock = Response.render as unknown as jest.Mock;
-  const sendError: jest.Mock = Response.sendErrorResponse as unknown as jest.Mock;
+  const sendError: jest.Mock =
+    Response.sendErrorResponse as unknown as jest.Mock;
   render.mockClear();
   sendError.mockClear();
 
@@ -229,60 +230,61 @@ describe("the words", () => {
   });
 });
 
-describe.each(BROWSER_ROUTES)("$name ($method)", (route: {
-  name: string;
-  method: string;
-  uri: string;
-}) => {
-  test("a link with no notification in it, or cut short, opens a page that says the link is not complete, and reads nothing", async () => {
-    const answer: Answer = await call({
-      method: route.method,
-      uri: route.uri,
-      itemId: "6f1d7f2e-1b3c-4d5e",
+describe.each(BROWSER_ROUTES)(
+  "$name ($method)",
+  (route: { name: string; method: string; uri: string }) => {
+    test("a link with no notification in it, or cut short, opens a page that says the link is not complete, and reads nothing", async () => {
+      const answer: Answer = await call({
+        method: route.method,
+        uri: route.uri,
+        itemId: "6f1d7f2e-1b3c-4d5e",
+      });
+
+      expect(answer.refusal).toBeUndefined();
+      expect(answer.status).toBe(400);
+      expect(answer.view).toBe("/usr/src/Common/Server/Views/ViewMessage.ejs");
+      expect(answer.rendered?.["title"]).toBe(ON_CALL_LINK_INCOMPLETE_TITLE);
+      expect(answer.rendered?.["message"]).toBe(
+        ON_CALL_LINK_INCOMPLETE_MESSAGE,
+      );
+      expect(findOneById).not.toHaveBeenCalled();
     });
 
-    expect(answer.refusal).toBeUndefined();
-    expect(answer.status).toBe(400);
-    expect(answer.view).toBe("/usr/src/Common/Server/Views/ViewMessage.ejs");
-    expect(answer.rendered?.["title"]).toBe(ON_CALL_LINK_INCOMPLETE_TITLE);
-    expect(answer.rendered?.["message"]).toBe(ON_CALL_LINK_INCOMPLETE_MESSAGE);
-    expect(findOneById).not.toHaveBeenCalled();
-  });
+    test("a link whose notification is not there opens a page that says so, with a way to OneUptime, and nothing of the address", async () => {
+      const answer: Answer = await call({
+        method: route.method,
+        uri: route.uri,
+        itemId: MISSING_ID,
+      });
 
-  test("a link whose notification is not there opens a page that says so, with a way to OneUptime, and nothing of the address", async () => {
-    const answer: Answer = await call({
-      method: route.method,
-      uri: route.uri,
-      itemId: MISSING_ID,
+      expect(answer.refusal).toBeUndefined();
+      expect(answer.status).toBe(400);
+      expect(answer.view).toBe("/usr/src/Common/Server/Views/ViewMessage.ejs");
+      expect(answer.rendered).toEqual({
+        title: ON_CALL_LINK_PAGE_NOT_AVAILABLE_TITLE,
+        message: ON_CALL_LINK_PAGE_NOT_AVAILABLE_MESSAGE,
+        viewDetailsText: "Open OneUptime",
+        viewDetailsUrl: "https://oneuptime.example.com/dashboard",
+      });
+      expect(JSON.stringify(answer.rendered)).not.toContain(MISSING_ID);
     });
 
-    expect(answer.refusal).toBeUndefined();
-    expect(answer.status).toBe(400);
-    expect(answer.view).toBe("/usr/src/Common/Server/Views/ViewMessage.ejs");
-    expect(answer.rendered).toEqual({
-      title: ON_CALL_LINK_PAGE_NOT_AVAILABLE_TITLE,
-      message: ON_CALL_LINK_PAGE_NOT_AVAILABLE_MESSAGE,
-      viewDetailsText: "Open OneUptime",
-      viewDetailsUrl: "https://oneuptime.example.com/dashboard",
-    });
-    expect(JSON.stringify(answer.rendered)).not.toContain(MISSING_ID);
-  });
+    test("every address whose notification is not there is answered alike", async () => {
+      const first: Answer = await call({
+        method: route.method,
+        uri: route.uri,
+        itemId: MISSING_ID,
+      });
+      const second: Answer = await call({
+        method: route.method,
+        uri: route.uri,
+        itemId: ObjectID.generate().toString(),
+      });
 
-  test("every address whose notification is not there is answered alike", async () => {
-    const first: Answer = await call({
-      method: route.method,
-      uri: route.uri,
-      itemId: MISSING_ID,
+      expect(second).toEqual(first);
     });
-    const second: Answer = await call({
-      method: route.method,
-      uri: route.uri,
-      itemId: ObjectID.generate().toString(),
-    });
-
-    expect(second).toEqual(first);
-  });
-});
+  },
+);
 
 describe("a call's keypad, which Twilio posts", () => {
   test("an address with no notification in it is refused with the sentence, not a fragment", async () => {

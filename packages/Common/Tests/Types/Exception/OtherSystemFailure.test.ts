@@ -126,9 +126,9 @@ describe("the other system's words, as they are kept", () => {
       expect((kept as string).length).toBeLessThanOrEqual(
         MAX_OTHER_SYSTEM_DETAILS_LENGTH,
       );
-      expect(
-        words.trim().startsWith((kept as string).replace(/…$/, "")),
-      ).toBe(true);
+      expect(words.trim().startsWith((kept as string).replace(/…$/, ""))).toBe(
+        true,
+      );
     }
   });
 });
@@ -161,12 +161,10 @@ describe("OtherSystemFailureException", () => {
   });
 
   test("with no words of the system's, it adds nothing beside its message", () => {
-    const error: OtherSystemFailureException = new OtherSystemFailureException(
-      {
-        whatHappened: SMTP_FAILURE.whatHappened,
-        whatToDo: SMTP_FAILURE.whatToDo,
-      },
-    );
+    const error: OtherSystemFailureException = new OtherSystemFailureException({
+      whatHappened: SMTP_FAILURE.whatHappened,
+      whatToDo: SMTP_FAILURE.whatToDo,
+    });
 
     expect(error.otherSystemDetails).toBeUndefined();
     expect(getErrorDetails(error)).toEqual({});

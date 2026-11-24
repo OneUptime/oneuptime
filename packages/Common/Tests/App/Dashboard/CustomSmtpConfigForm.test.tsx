@@ -1776,8 +1776,7 @@ describe("Send Test Email", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     // Under what happened, above the address to try again.
     expect(
-      error.compareDocumentPosition(toggle) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      error.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
     fireEvent.click(toggle);

@@ -738,8 +738,8 @@ export default class HeldPermissionsUtil {
    * policies").
    */
   public static getRecordsInSentence(model: {
-    pluralName?: string | undefined;
-    singularName?: string | undefined;
+    pluralName?: string | null | undefined;
+    singularName?: string | null | undefined;
   }): string {
     const name: string = model.pluralName || model.singularName || "";
 

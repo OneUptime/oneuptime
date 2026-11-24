@@ -2895,7 +2895,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException(getProjectGoneMessage(data.projectId.toString()));
+      throw new BadDataException(
+        getProjectGoneMessage(data.projectId.toString()),
+      );
     }
 
     for (const subscriptionId of [
@@ -3041,7 +3043,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException(getProjectGoneMessage(params.projectId.toString()));
+      throw new BadDataException(
+        getProjectGoneMessage(params.projectId.toString()),
+      );
     }
 
     /*
@@ -3358,7 +3362,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException(getProjectGoneMessage(params.projectId.toString()));
+      throw new BadDataException(
+        getProjectGoneMessage(params.projectId.toString()),
+      );
     }
 
     if (!project.paymentProviderSubscriptionId) {
@@ -6595,7 +6601,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException(getProjectGoneMessage(data.projectId.toString()));
+      throw new BadDataException(
+        getProjectGoneMessage(data.projectId.toString()),
+      );
     }
 
     const previousBalanceInUSDCents: number = project[balanceColumnName] || 0;

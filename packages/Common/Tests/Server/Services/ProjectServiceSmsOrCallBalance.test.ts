@@ -109,7 +109,9 @@ describe("ProjectService.creditSmsOrCallBalanceInUSDCents", () => {
         projectId: PROJECT_ID,
         amountInUSDCents: 2000,
       }),
-    ).rejects.toThrow("is not on this server any more, so nothing was changed or charged.");
+    ).rejects.toThrow(
+      "is not on this server any more, so nothing was changed or charged.",
+    );
   });
 
   test.each([

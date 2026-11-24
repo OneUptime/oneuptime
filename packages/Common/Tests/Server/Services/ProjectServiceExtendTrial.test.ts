@@ -102,7 +102,9 @@ describe("ProjectService.extendTrial", () => {
           projectId: PROJECT_ID,
           trialEndsAt: newTrialEndDate,
         }),
-      ).rejects.toThrow("is not on this server any more, so nothing was changed or charged.");
+      ).rejects.toThrow(
+        "is not on this server any more, so nothing was changed or charged.",
+      );
 
       expect(spies.extendTrial).not.toHaveBeenCalled();
       expect(spies.updateOneById).not.toHaveBeenCalled();
@@ -544,8 +546,8 @@ describe("ProjectService.reactiveSubscription", () => {
       await expect(
         ProjectService.reactiveSubscription(PROJECT_ID),
       ).rejects.toThrow(
-          "This project's subscription does not say how many seats it has, so nothing was changed or charged. Contact support to set up the project's billing.",
-        );
+        "This project's subscription does not say how many seats it has, so nothing was changed or charged. Contact support to set up the project's billing.",
+      );
 
       expect(spies.getUniqueTeamMemberCountInProject).not.toHaveBeenCalled();
       expect(spies.changePlan).not.toHaveBeenCalled();
