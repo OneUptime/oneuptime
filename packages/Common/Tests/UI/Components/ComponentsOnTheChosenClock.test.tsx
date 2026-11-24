@@ -23,6 +23,12 @@ import {
   formatFeedTime,
   getFeedClock,
 } from "../../../UI/Components/Feed/FeedTime";
+import { formatNextRun } from "../../../UI/Components/Workflow/CronScheduleField";
+import {
+  DashboardDateTime,
+  getDashboardDateTime,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/DashboardDateTime";
+import { describeReplayUserSession } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUserSessions";
 import OneUptimeDate from "../../../Types/Date";
 import {
   forgetRememberedDateTexts,
@@ -120,6 +126,13 @@ interface Setting {
   hourTick: string;
   // The hours down a calendar's side, at 8 in the morning.
   calendarHour: string;
+  // A workflow schedule's next run, at 9 in the morning UTC.
+  nextRun: string;
+  // A dashboard widget's timestamp, and its hover title.
+  widgetLabel: string;
+  widgetTitle: string;
+  // When a session replay started, under its age.
+  replayStart: string;
 }
 
 const SETTINGS: ReadonlyArray<Setting> = [
@@ -132,6 +145,10 @@ const SETTINGS: ReadonlyArray<Setting> = [
     minuteTick: "14:05",
     hourTick: "07 Oct, 14:00",
     calendarHour: "8:00 AM",
+    nextRun: "Mon, Oct 26, 2026, 09:00 UTC",
+    widgetLabel: "Oct 7, 2026 14:05",
+    widgetTitle: "Oct 7, 2026, 14:05:00 BST",
+    replayStart: "Oct 7, 2026, 14:05:00 BST",
   },
   {
     name: "12-hour",
@@ -142,6 +159,10 @@ const SETTINGS: ReadonlyArray<Setting> = [
     minuteTick: "2:05 PM",
     hourTick: "07 Oct, 2:00 PM",
     calendarHour: "8:00 AM",
+    nextRun: "Mon, Oct 26, 2026, 9:00 AM UTC",
+    widgetLabel: "Oct 7, 2026 2:05 PM",
+    widgetTitle: "Oct 7, 2026, 2:05:00 PM BST",
+    replayStart: "Oct 7, 2026, 2:05:00 PM BST",
   },
   {
     name: "24-hour",
@@ -152,6 +173,10 @@ const SETTINGS: ReadonlyArray<Setting> = [
     minuteTick: "14:05",
     hourTick: "07 Oct, 14:00",
     calendarHour: "08:00",
+    nextRun: "Mon, Oct 26, 2026, 09:00 UTC",
+    widgetLabel: "Oct 7, 2026 14:05",
+    widgetTitle: "Oct 7, 2026, 14:05:00 BST",
+    replayStart: "Oct 7, 2026, 14:05:00 BST",
   },
 ];
 
@@ -203,6 +228,43 @@ describe.each(SETTINGS)("on $name", (setting: Setting) => {
     expect(
       gutterOf(getCalendarFormats("en"), new Date(2026, 9, 15, 8, 0)),
     ).toBe(setting.calendarHour);
+  });
+
+  test("a workflow schedule's next run reads on it", () => {
+    expect(
+      spaced(formatNextRun(new Date("2026-10-26T09:00:00.000Z"), "en")),
+    ).toBe(setting.nextRun);
+  });
+
+  test("a dashboard widget's timestamp and its hover title read on it, alike", () => {
+    const written: DashboardDateTime = getDashboardDateTime(AFTERNOON);
+
+    expect(spaced(written.label)).toBe(setting.widgetLabel);
+    expect(spaced(written.title)).toBe(setting.widgetTitle);
+  });
+
+  test("a session replay's start reads on it", () => {
+    expect(
+      spaced(
+        describeReplayUserSession(
+          {
+            sessionId: "session-1",
+            startTimeUnixMs: AFTERNOON.getTime(),
+            durationMs: 60_000,
+            entryUrl: "https://example.com/checkout",
+            browserName: "Firefox",
+            deviceType: "desktop",
+            hasError: false,
+            errorCount: 0,
+            isFinalized: true,
+            identifiedUserKey: "",
+            visitorId: "visitor-1",
+            identifiedUserLabel: null,
+          },
+          AFTERNOON.getTime() + 60 * 60 * 1000,
+        ).absolute,
+      ),
+    ).toBe(setting.replayStart);
   });
 
   test("a feed writes its times on it", () => {

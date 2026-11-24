@@ -261,7 +261,7 @@ export default class OneUptimeDate {
    * on the pages people read with no account (status pages, public
    * dashboards): there the browser's clock is read instead
    * (getUserPrefers12HourFormat), and a writer that keeps a clock of its
-   * own keeps it (getChosenClockOr).
+   * own keeps it (getChosen12HourFormatOr).
    */
   private static userClock: ClockFormat | null = null;
 
@@ -627,7 +627,7 @@ export default class OneUptimeDate {
    * "2:30 PM" when the caller asks for a 12-hour clock.
    *
    * Left out, the clock is the one the reader chose in User Settings, else
-   * a 24-hour one (getChosenClockOr): the chart x-axes in
+   * a 24-hour one (getChosen12HourFormatOr): the chart x-axes in
    * UI/Components/Charts/Utils/XAxis.ts label ticks with this, and their
    * compact "14:30" is what every axis wrote before a reader could choose,
    * so a reader on Automatic keeps it, and one who chose 12-hour reads "2:30
@@ -649,7 +649,8 @@ export default class OneUptimeDate {
       timezone: this.getCurrentTimezone(),
       includeMinutes: options?.includeMinutes ?? true,
       includeSeconds: options?.includeSeconds ?? false,
-      use12HourFormat: options?.use12HourFormat ?? this.getChosenClockOr(false),
+      use12HourFormat:
+        options?.use12HourFormat ?? this.getChosen12HourFormatOr(false),
     });
   }
 
@@ -796,7 +797,7 @@ export default class OneUptimeDate {
    */
   public static getDateAsLocalDayMonthHourString(date: Date | string): string {
     const instant: Date = this.fromString(date);
-    const use12HourFormat: boolean = this.getChosenClockOr(false);
+    const use12HourFormat: boolean = this.getChosen12HourFormatOr(false);
     // The hour's start in the current timezone: its minutes are ":00".
     const hourStart: Date = this.inCurrentTimezone(instant)
       .startOf("hour")
@@ -840,7 +841,7 @@ export default class OneUptimeDate {
     const instant: Date = this.fromString(date);
     const includeSeconds: boolean = options?.includeSeconds ?? false;
     const use12HourFormat: boolean =
-      options?.use12HourFormat ?? this.getChosenClockOr(false);
+      options?.use12HourFormat ?? this.getChosen12HourFormatOr(false);
 
     return writeInDateDisplayLanguage(
       (): string => {
@@ -2843,7 +2844,7 @@ export default class OneUptimeDate {
    * Set the 12- or 24-hour clock the signed-in user chose in User Settings
    * (Types/UserClock). Once set, every time the page writes is on it -
    * whatever the browser's locale says, and on the chart axes and the
-   * long dates that otherwise keep a 24-hour clock (getChosenClockOr).
+   * long dates that otherwise keep a 24-hour clock (getChosen12HourFormatOr).
    * Pass null for Automatic: the browser's clock, as before (signed-out
    * pages, a user who has not chosen). Anything that is not a clock is
    * Automatic too, so a stale saved value never breaks a page.
@@ -2968,7 +2969,7 @@ export default class OneUptimeDate {
    * before a reader could choose (#10304). The reader's chosen clock, else
    * `otherwise`, so a reader on Automatic reads them as they always did.
    */
-  private static getChosenClockOr(otherwise: boolean): boolean {
+  public static getChosen12HourFormatOr(otherwise: boolean): boolean {
     return isTwelveHourClock(this.userClock) ?? otherwise;
   }
 
@@ -3696,7 +3697,7 @@ export default class OneUptimeDate {
    *
    * On the clock the caller asks for; left out, the one the reader chose,
    * else a 24-hour one, as this has always written a date no caller asked
-   * the reader's clock for (getChosenClockOr).
+   * the reader's clock for (getChosen12HourFormatOr).
    */
   private static writeLocalLongDate(data: {
     date: Date;
@@ -3707,7 +3708,7 @@ export default class OneUptimeDate {
   }): string {
     const instant: Date = data.date;
     const use12HourFormat: boolean =
-      data.use12HourFormat ?? this.getChosenClockOr(false);
+      data.use12HourFormat ?? this.getChosen12HourFormatOr(false);
     const formatstring: string = this.getEnglishLongDateFormat({
       onlyShowDate: data.onlyShowDate,
       showSeconds: data.showSeconds,
