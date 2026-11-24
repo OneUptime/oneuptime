@@ -76,6 +76,11 @@ import {
   normalizeUserLanguageToStore,
   UNSUPPORTED_USER_LANGUAGE_MESSAGE,
 } from "../../Types/UserLanguage";
+import {
+  ClockFormat,
+  normalizeUserClockToStore,
+  UNSUPPORTED_USER_CLOCK_MESSAGE,
+} from "../../Types/UserClock";
 import UserAuthenticationStatus from "../../Types/UserAuthenticationStatus";
 import TwoFactorAuthStatus from "../../Types/TwoFactorAuthStatus";
 import TwoFactorAuthSetupUtil, {
@@ -489,6 +494,7 @@ export class Service extends DatabaseService<Model> {
     Attribution.boundUtmColumns(createBy.data as unknown as JSONObject);
 
     this.normalizeLanguage(createBy.data as unknown as JSONObject);
+    this.normalizeClockFormat(createBy.data as unknown as JSONObject);
 
     return { createBy, carryForward: null };
   }
@@ -519,6 +525,33 @@ export class Service extends DatabaseService<Model> {
     }
 
     data["language"] = language;
+  }
+
+  /*
+   * A person's clock as it is stored (Types/UserClock): "12-hour" or
+   * "24-hour" ("24h" is "24-hour"), or none for an empty one - Automatic. A
+   * clock OneUptime does not have is refused, so nobody's times are written
+   * on a clock they did not choose. Left alone when the write does not name
+   * one, so the caller is held to their own permission to write it.
+   */
+  private normalizeClockFormat(data: JSONObject | undefined): void {
+    if (!data) {
+      return;
+    }
+
+    if (data["clockFormat"] === undefined) {
+      return;
+    }
+
+    const clock: ClockFormat | null | undefined = normalizeUserClockToStore(
+      data["clockFormat"],
+    );
+
+    if (clock === undefined) {
+      throw new BadDataException(UNSUPPORTED_USER_CLOCK_MESSAGE);
+    }
+
+    data["clockFormat"] = clock;
   }
 
   @CaptureSpan()
@@ -627,6 +660,7 @@ export class Service extends DatabaseService<Model> {
     }
 
     this.normalizeLanguage(updateBy.data as unknown as JSONObject);
+    this.normalizeClockFormat(updateBy.data as unknown as JSONObject);
 
     /*
      * Who is a master admin decides who runs this server: one can change how
