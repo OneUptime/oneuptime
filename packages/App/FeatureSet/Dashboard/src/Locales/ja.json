@@ -64454,5 +64454,10 @@
   "This issue was set aside: its risk was accepted, or it is not an issue. Reopen it to link the pull request that fixes it.": "この問題は保留されています。リスクが受け入れられたか、問題ではないとされました。修正するプルリクエストをリンクするには、問題を再度開いてください。",
   "Took {{pullRequest}} off this issue.": "{{pullRequest}} とこの問題のリンクを解除しました。",
   "Your own fix for this issue. OneUptime follows it to production, as it follows OneUptime AI's fixes, and the issue counts as fixed once production shows it.": "この問題に対するあなた自身の修正です。OneUptime は OneUptime AI の修正と同様に、これを本番環境まで追跡し、本番環境で確認されると問題は修正済みとして扱われます。",
-  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} はすでにこの問題にリンクされています。"
+  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} はすでにこの問題にリンクされています。",
+  "12-hour ({{time}})": "12 時間制（{{time}}）",
+  "24-hour ({{time}})": "24 時間制（{{time}}）",
+  "Automatic (from your browser)": "自動（ブラウザの設定）",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "ダッシュボードと OneUptime から届くメッセージは、どのブラウザでもこの形式を使います。自動はブラウザの設定に従い、メッセージでは 12 時間制になります。",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "チームに表示されるあなたの名前とメールアドレス、そして OneUptime があなたに使うタイムゾーン、時刻の形式、言語。"
 }

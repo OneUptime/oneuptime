@@ -17,6 +17,7 @@ import DashboardRecording from "./Components/DashboardRecording/DashboardRecordi
 import MasterPage from "./Components/MasterPage/MasterPage";
 import UseTimezoneInitElement from "./Components/UserTimezone/UserTimezoneInit";
 import UserLanguageInit from "./Components/UserLanguage/UserLanguageInit";
+import UserClockInit from "./Components/UserClock/UserClockInit";
 import EventName from "./Utils/EventName";
 import { resumePendingMcpAuthorization } from "./Utils/McpAuthorizationResume";
 import { resumePendingMarketplacePurchase } from "./Utils/MarketplacePurchaseResume";
@@ -368,6 +369,12 @@ const App: () => JSX.Element = () => {
    */
   const [blockedProjectIds, setBlockedProjectIds] = useState<Array<string>>([]);
 
+  /*
+   * Counts the times the person's own 12- or 24-hour clock changed under
+   * the open page (UserClockInit): drawing again writes every time on it.
+   */
+  const [, setClockChanges] = useState<number>(0);
+
   useEffect(() => {
     const onProjectBlocked: () => void = (): void => {
       const projectId: string | undefined =
@@ -676,6 +683,13 @@ const App: () => JSX.Element = () => {
     >
       <UseTimezoneInitElement />
       <UserLanguageInit />
+      <UserClockInit
+        onClockChanged={() => {
+          setClockChanges((changes: number): number => {
+            return changes + 1;
+          });
+        }}
+      />
       <ProductFeedbackInit />
       {/* Where the server sends its people for help (#10864-#10866). */}
       <HelpAndSupportInit />

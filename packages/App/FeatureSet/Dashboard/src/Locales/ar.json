@@ -64454,5 +64454,10 @@
   "This issue was set aside: its risk was accepted, or it is not an issue. Reopen it to link the pull request that fixes it.": "نُحّيت هذه المشكلة جانبًا: قُبلت مخاطرها، أو ليست مشكلة. أعد فتحها لربط طلب السحب الذي يصلحها.",
   "Took {{pullRequest}} off this issue.": "أُزيل {{pullRequest}} من هذه المشكلة.",
   "Your own fix for this issue. OneUptime follows it to production, as it follows OneUptime AI's fixes, and the issue counts as fixed once production shows it.": "إصلاحك الخاص لهذه المشكلة. يتابعه OneUptime حتى بيئة الإنتاج كما يتابع إصلاحات OneUptime AI، وتُعد المشكلة مُصلَحة بمجرد أن تُثبت بيئة الإنتاج ذلك.",
-  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} مرتبط بهذه المشكلة بالفعل."
+  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} مرتبط بهذه المشكلة بالفعل.",
+  "12-hour ({{time}})": "12 ساعة ({{time}})",
+  "24-hour ({{time}})": "24 ساعة ({{time}})",
+  "Automatic (from your browser)": "تلقائي (من متصفحك)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "تستخدم لوحة المعلومات وما يرسله إليك OneUptime هذا التنسيق، في كل متصفح. التلقائي يتبع متصفحك، ويكون بنظام 12 ساعة في الرسائل.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "اسمك وبريدك الإلكتروني كما يراهما فريقك، والمنطقة الزمنية وتنسيق الوقت واللغة التي يستخدمها OneUptime معك."
 }

@@ -64454,5 +64454,10 @@
   "This issue was set aside: its risk was accepted, or it is not an issue. Reopen it to link the pull request that fixes it.": "Dieses Problem wurde zurückgestellt: Sein Risiko wurde akzeptiert, oder es ist kein Problem. Öffnen Sie es erneut, um den Pull Request zu verknüpfen, der es behebt.",
   "Took {{pullRequest}} off this issue.": "{{pullRequest}} wurde von diesem Problem entfernt.",
   "Your own fix for this issue. OneUptime follows it to production, as it follows OneUptime AI's fixes, and the issue counts as fixed once production shows it.": "Ihre eigene Korrektur für dieses Problem. OneUptime verfolgt sie bis in die Produktion, wie die Korrekturen von OneUptime AI, und das Problem gilt als behoben, sobald die Produktion es zeigt.",
-  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} ist bereits mit diesem Problem verknüpft."
+  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} ist bereits mit diesem Problem verknüpft.",
+  "12-hour ({{time}})": "12 Stunden ({{time}})",
+  "24-hour ({{time}})": "24 Stunden ({{time}})",
+  "Automatic (from your browser)": "Automatisch (aus Ihrem Browser)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Das Dashboard und alles, was OneUptime Ihnen sendet, verwenden dieses Format, in jedem Browser. Automatisch folgt Ihrem Browser, und Nachrichten verwenden dann das 12-Stunden-Format.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ihr Name und Ihre E-Mail-Adresse, wie Ihr Team sie sieht, und die Zeitzone, das Zeitformat und die Sprache, die OneUptime für Sie verwendet."
 }

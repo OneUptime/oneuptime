@@ -288,7 +288,7 @@ describe("the clocks a person can choose", () => {
 
   test("the refusal names the clocks and says what empty means, as a sentence", () => {
     expect(UNSUPPORTED_USER_CLOCK_MESSAGE).toBe(
-      "Clock must be one of: 12-hour, 24-hour. Leave it empty for Automatic, which follows the browser.",
+      "Time Format must be one of: 12-hour, 24-hour. Leave it empty for Automatic, which follows the browser.",
     );
   });
 

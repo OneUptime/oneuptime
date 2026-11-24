@@ -507,6 +507,7 @@ router.post(
           isBlocked: true,
           profilePictureId: true,
           timezone: true,
+          clockFormat: true,
         },
         props: { isRoot: true },
       });
@@ -601,6 +602,7 @@ router.post(
           isBlocked: true,
           profilePictureId: true,
           timezone: true,
+          clockFormat: true,
         },
         props: { isRoot: true },
       });
@@ -953,6 +955,7 @@ router.post(
           email: true,
           password: true,
           timezone: true,
+          clockFormat: true,
           isBlocked: true,
           // Whether SSO manages their sign-in is not asked of a master admin.
           isMasterAdmin: true,
@@ -1211,6 +1214,7 @@ const claimInvitedAccount: ClaimInvitedAccountFunction = async (data: {
       name: true,
       isMasterAdmin: true,
       timezone: true,
+      clockFormat: true,
     },
     props: {
       isRoot: true,
@@ -1660,6 +1664,7 @@ router.post(
           email: true,
           isMasterAdmin: true,
           timezone: true,
+          clockFormat: true,
         },
         props: {
           isRoot: true,
@@ -1882,6 +1887,7 @@ router.post(
           isBlocked: true,
           isMasterAdmin: true,
           timezone: true,
+          clockFormat: true,
         },
         props: {
           isRoot: true,
@@ -2857,6 +2863,7 @@ const resendSignUpEmail: ResendSignUpEmailFunction = async (data: {
       isEmailVerified: true,
       password: true,
       timezone: true,
+      clockFormat: true,
     },
     props: {
       isRoot: true,
@@ -3302,6 +3309,7 @@ router.post(
           isMasterAdmin: true,
           profilePictureId: true,
           timezone: true,
+          clockFormat: true,
           enableTwoFactorAuth: true,
           isBlocked: true,
         },
@@ -4456,6 +4464,7 @@ const login: LoginFunction = async (options: {
       isBlocked: true,
       profilePictureId: true,
       timezone: true,
+      clockFormat: true,
       enableTwoFactorAuth: true,
     };
 

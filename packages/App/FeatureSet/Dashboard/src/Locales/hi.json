@@ -64454,5 +64454,10 @@
   "This issue was set aside: its risk was accepted, or it is not an issue. Reopen it to link the pull request that fixes it.": "यह इश्यू अलग रखा गया है: इसका जोखिम स्वीकार किया गया, या यह इश्यू नहीं है। इसे ठीक करने वाला पुल रिक्वेस्ट लिंक करने के लिए इसे फिर से खोलें।",
   "Took {{pullRequest}} off this issue.": "{{pullRequest}} को इस इश्यू से हटा दिया गया।",
   "Your own fix for this issue. OneUptime follows it to production, as it follows OneUptime AI's fixes, and the issue counts as fixed once production shows it.": "इस इश्यू के लिए आपका अपना फ़िक्स। OneUptime इसे प्रोडक्शन तक वैसे ही फ़ॉलो करता है जैसे OneUptime AI के फ़िक्स को, और प्रोडक्शन में साबित होते ही इश्यू ठीक हुआ माना जाता है।",
-  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} पहले से इस इश्यू से लिंक है।"
+  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} पहले से इस इश्यू से लिंक है।",
+  "12-hour ({{time}})": "12 घंटे ({{time}})",
+  "24-hour ({{time}})": "24 घंटे ({{time}})",
+  "Automatic (from your browser)": "स्वचालित (आपके ब्राउज़र से)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "डैशबोर्ड और OneUptime जो कुछ आपको भेजता है, वह हर ब्राउज़र में इसी फ़ॉर्मैट का इस्तेमाल करता है। स्वचालित आपके ब्राउज़र के अनुसार चलता है, और संदेशों में 12 घंटे का होता है।",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "आपका नाम और ईमेल जैसा आपकी टीम उन्हें देखती है, और वह टाइमज़ोन, समय का फ़ॉर्मैट और भाषा जिसे OneUptime आपके लिए इस्तेमाल करता है।"
 }

@@ -64454,5 +64454,10 @@
   "This issue was set aside: its risk was accepted, or it is not an issue. Reopen it to link the pull request that fixes it.": "이 이슈는 보류되었습니다. 위험이 수락되었거나 이슈가 아닌 것으로 처리되었습니다. 이 이슈를 수정하는 풀 리퀘스트를 연결하려면 다시 여세요.",
   "Took {{pullRequest}} off this issue.": "이 이슈에서 {{pullRequest}} 연결을 해제했습니다.",
   "Your own fix for this issue. OneUptime follows it to production, as it follows OneUptime AI's fixes, and the issue counts as fixed once production shows it.": "이 이슈에 대해 직접 만든 수정입니다. OneUptime이 OneUptime AI의 수정처럼 프로덕션까지 추적하며, 프로덕션에서 확인되면 이슈가 수정된 것으로 간주됩니다.",
-  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}}은(는) 이미 이 이슈에 연결되어 있습니다."
+  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}}은(는) 이미 이 이슈에 연결되어 있습니다.",
+  "12-hour ({{time}})": "12시간제 ({{time}})",
+  "24-hour ({{time}})": "24시간제 ({{time}})",
+  "Automatic (from your browser)": "자동 (브라우저 설정)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "대시보드와 OneUptime이 보내는 메시지가 모든 브라우저에서 이 형식을 사용합니다. 자동은 브라우저 설정을 따르고, 메시지에서는 12시간제를 사용합니다.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "팀에 보이는 이름과 이메일, 그리고 OneUptime이 사용하는 시간대, 시간 형식과 언어입니다."
 }

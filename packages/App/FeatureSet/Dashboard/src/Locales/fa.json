@@ -64454,5 +64454,10 @@
   "This issue was set aside: its risk was accepted, or it is not an issue. Reopen it to link the pull request that fixes it.": "این مسئله کنار گذاشته شده است: ریسک آن پذیرفته شده، یا مسئله نیست. برای پیوند دادن درخواست کششی که آن را اصلاح می‌کند، آن را دوباره باز کنید.",
   "Took {{pullRequest}} off this issue.": "{{pullRequest}} از این مسئله برداشته شد.",
   "Your own fix for this issue. OneUptime follows it to production, as it follows OneUptime AI's fixes, and the issue counts as fixed once production shows it.": "اصلاح خود شما برای این مسئله. OneUptime آن را مانند اصلاح‌های OneUptime AI تا محیط عملیاتی دنبال می‌کند و به‌محض اینکه محیط عملیاتی آن را نشان دهد، مسئله اصلاح‌شده به شمار می‌آید.",
-  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} از قبل به این مسئله پیوند داده شده است."
+  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} از قبل به این مسئله پیوند داده شده است.",
+  "12-hour ({{time}})": "۱۲ ساعته ({{time}})",
+  "24-hour ({{time}})": "۲۴ ساعته ({{time}})",
+  "Automatic (from your browser)": "خودکار (از مرورگر شما)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "داشبورد و آنچه OneUptime برایتان می‌فرستد در هر مرورگری از این قالب استفاده می‌کنند. خودکار از مرورگر شما پیروی می‌کند و در پیام‌ها ۱۲ ساعته است.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "نام و ایمیل شما همان‌طور که تیمتان آن‌ها را می‌بیند، و منطقه زمانی، قالب زمان و زبانی که OneUptime برای شما به کار می‌برد."
 }

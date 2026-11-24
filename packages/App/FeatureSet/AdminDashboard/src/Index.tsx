@@ -43,8 +43,9 @@ UserActivity.install({
 
 ThemeUtil.initialize();
 
-// Render dates in the timezone the user picked in User Settings.
+// Render dates in the timezone and on the clock the user picked in User Settings.
 UserUtil.initializeUserTimezone();
+UserUtil.initializeUserClock();
 
 /*
  * Let a private markdown image that failed because the access token lapsed

@@ -351,7 +351,7 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     file: `${DASHBOARD}/Pages/Global/UserProfile/Index.tsx`,
     form: "CardModelDetail: User Profile > Basic Info",
     reason:
-      "The edit dialog of a person's own Basic Info card, one page: the email, the name, the time zone and the language the card lists - four short fields, two of them pickers. Someone who opens Edit User came to change one of them; as steps they would first have to find which, and the time zone and the language, read together on the card, would sit apart.",
+      "The edit dialog of a person's own Basic Info card, one page: the email, the name, the time zone, the time format and the language the card lists - five short fields, three of them pickers. Someone who opens Edit User came to change one of them; as steps they would first have to find which, and the time zone, the time format and the language, read together on the card, would sit apart.",
   },
 ];
 

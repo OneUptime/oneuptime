@@ -64454,5 +64454,10 @@
   "This issue was set aside: its risk was accepted, or it is not an issue. Reopen it to link the pull request that fixes it.": "This issue was set aside: its risk was accepted, or it is not an issue. Reopen it to link the pull request that fixes it.",
   "Took {{pullRequest}} off this issue.": "Took {{pullRequest}} off this issue.",
   "Your own fix for this issue. OneUptime follows it to production, as it follows OneUptime AI's fixes, and the issue counts as fixed once production shows it.": "Your own fix for this issue. OneUptime follows it to production, as it follows OneUptime AI's fixes, and the issue counts as fixed once production shows it.",
-  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} is linked to this issue already."
+  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} is linked to this issue already.",
+  "12-hour ({{time}})": "12-hour ({{time}})",
+  "24-hour ({{time}})": "24-hour ({{time}})",
+  "Automatic (from your browser)": "Automatic (from your browser)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you."
 }

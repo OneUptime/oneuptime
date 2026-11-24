@@ -12,7 +12,7 @@
  * A person's clock is now part of their account (User.clockFormat), next
  * to their time zone and language:
  *
- *   - set on User Profile, Basic Info's Clock;
+ *   - set on User Profile, Basic Info's Time Format;
  *   - the Dashboard and the Admin Dashboard write every time on it, their
  *     charts' time axes and their time pickers too
  *     (OneUptimeDate.setUserClock, UserUtil.initializeUserClock);
@@ -43,7 +43,7 @@ export const CLOCK_FORMATS: ReadonlyArray<ClockFormat> = [
  * What somebody is told who sets a clock OneUptime does not have (through
  * the API): the ones it takes.
  */
-export const UNSUPPORTED_USER_CLOCK_MESSAGE: string = `Clock must be one of: ${CLOCK_FORMATS.join(", ")}. Leave it empty for Automatic, which follows the browser.`;
+export const UNSUPPORTED_USER_CLOCK_MESSAGE: string = `Time Format must be one of: ${CLOCK_FORMATS.join(", ")}. Leave it empty for Automatic, which follows the browser.`;
 
 export interface UserWithClock {
   clockFormat?: string | null | undefined;

@@ -68,6 +68,12 @@ ThemeUtil.initialize();
 UserUtil.initializeUserTimezone();
 
 /*
+ * Write every time on the 12- or 24-hour clock the user chose in User
+ * Settings, not the browser's (#10304), from the first render.
+ */
+UserUtil.initializeUserClock();
+
+/*
  * Let a private markdown image that failed because the access token lapsed
  * refresh this app's session and load again (see SessionAwareImage). Opt-in
  * per app: status pages and public dashboards render the same markdown

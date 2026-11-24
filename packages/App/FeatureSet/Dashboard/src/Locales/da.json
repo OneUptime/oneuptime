@@ -64454,5 +64454,10 @@
   "This issue was set aside: its risk was accepted, or it is not an issue. Reopen it to link the pull request that fixes it.": "Dette problem er lagt til side: risikoen er accepteret, eller det er ikke et problem. Genåbn det for at tilknytte den pull request, der retter det.",
   "Took {{pullRequest}} off this issue.": "{{pullRequest}} er fjernet fra dette problem.",
   "Your own fix for this issue. OneUptime follows it to production, as it follows OneUptime AI's fixes, and the issue counts as fixed once production shows it.": "Din egen rettelse til dette problem. OneUptime følger den til produktion ligesom OneUptime AI's rettelser, og problemet tæller som rettet, så snart produktionen viser det.",
-  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} er allerede tilknyttet dette problem."
+  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} er allerede tilknyttet dette problem.",
+  "12-hour ({{time}})": "12 timer ({{time}})",
+  "24-hour ({{time}})": "24 timer ({{time}})",
+  "Automatic (from your browser)": "Automatisk (fra din browser)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Dashboardet og det, OneUptime sender dig, bruger dette format i alle browsere. Automatisk følger din browser, og beskeder bruger så 12 timer.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Dit navn og din e-mail, som dit team ser dem, og den tidszone, det tidsformat og det sprog, OneUptime bruger med dig."
 }

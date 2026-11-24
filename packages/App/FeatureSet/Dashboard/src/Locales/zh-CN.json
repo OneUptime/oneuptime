@@ -64454,5 +64454,10 @@
   "This issue was set aside: its risk was accepted, or it is not an issue. Reopen it to link the pull request that fixes it.": "此问题已被搁置：其风险已被接受，或它不是问题。重新打开它，才能关联修复它的拉取请求。",
   "Took {{pullRequest}} off this issue.": "已从此问题中移除 {{pullRequest}}。",
   "Your own fix for this issue. OneUptime follows it to production, as it follows OneUptime AI's fixes, and the issue counts as fixed once production shows it.": "你为此问题做的修复。OneUptime 会像跟踪 OneUptime AI 的修复一样将其跟踪到生产环境，一旦生产环境证实，该问题即视为已修复。",
-  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} 已关联到此问题。"
+  "{{pullRequest}} is linked to this issue already.": "{{pullRequest}} 已关联到此问题。",
+  "12-hour ({{time}})": "12 小时制（{{time}}）",
+  "24-hour ({{time}})": "24 小时制（{{time}}）",
+  "Automatic (from your browser)": "自动（跟随浏览器）",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "仪表板和 OneUptime 发给你的消息在任何浏览器中都使用此格式。自动跟随你的浏览器，消息中则使用 12 小时制。",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "团队看到的您的姓名和电子邮件，以及 OneUptime 对您使用的时区、时间格式和语言。"
 }
