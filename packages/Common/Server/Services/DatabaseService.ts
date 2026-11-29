@@ -190,6 +190,7 @@ import {
   DeleteResult,
   Driver,
   EntityManager,
+  Equal,
   FindOperator,
   QueryRunner,
   Raw,
@@ -200,6 +201,7 @@ import {
 import { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import { EntityMetadata } from "typeorm/metadata/EntityMetadata";
 import { ObjectLiteral } from "typeorm/common/ObjectLiteral";
+import { QueryDeepPartialEntity } from "typeorm/query-builder/QueryPartialEntity";
 import { FindWhere, FindWhereProperty } from "../../Types/BaseDatabase/Query";
 import Realtime from "../Utils/Realtime";
 import RealtimeMetrics from "../Utils/Realtime/RealtimeMetrics";
@@ -425,6 +427,31 @@ interface ColumnsByIdUpdateStatement {
   setSql: string;
   whereSql: string;
   params: Array<unknown>;
+}
+
+export interface CreateManyBy<TBaseModel extends BaseModel> {
+  items: Array<TBaseModel>;
+  props: DatabaseCommonInteractionProps;
+  /*
+   * Maximum rows per multi-row INSERT statement. Defaults to 500 so wide
+   * models stay comfortably under Postgres's 65,535 bound-parameter ceiling.
+   */
+  chunkSize?: number | undefined;
+}
+
+export interface ForEachBatchByKeyset<TBaseModel extends BaseModel> {
+  query: Query<TBaseModel>;
+  select?: Select<TBaseModel> | undefined;
+  props: DatabaseCommonInteractionProps;
+  batchSize?: number | undefined;
+  useReadReplica?: boolean | undefined;
+  /*
+   * Invoked once per batch ordered by `_id ASC`. Return `false` to stop
+   * iterating early.
+   */
+  onBatch: (
+    batch: Array<TBaseModel>,
+  ) => Promise<void | boolean> | void | boolean;
 }
 
 /*
@@ -1689,6 +1716,32 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   }
 
   /*
+   * Extracts `columns` from a single raw RETURNING row, mapping model property
+   * names to database column names via TypeORM metadata.
+   */
+  private readStoredColumnsFromRawRow(
+    row: Record<string, unknown>,
+    columns: Array<string>,
+  ): Record<string, unknown> {
+    const metadata: EntityMetadata | undefined = (
+      this.getRepository() as Repository<TBaseModel> | undefined
+    )?.metadata;
+
+    const stored: Record<string, unknown> = {};
+
+    for (const column of columns) {
+      const databaseName: string =
+        metadata?.findColumnWithPropertyName?.(column)?.databaseName || column;
+
+      if (Object.prototype.hasOwnProperty.call(row, databaseName)) {
+        stored[column] = row[databaseName];
+      }
+    }
+
+    return stored;
+  }
+
+  /*
    * The row an update handed back (RETURNING), by column, as the database
    * stored it - read by the columns' names in the database. Undefined when
    * it handed back none.
@@ -1704,22 +1757,10 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       return undefined;
     }
 
-    const metadata: EntityMetadata | undefined = (
-      this.getRepository() as Repository<TBaseModel> | undefined
-    )?.metadata;
-
-    const stored: Record<string, unknown> = {};
-
-    for (const column of columns) {
-      const databaseName: string =
-        metadata?.findColumnWithPropertyName?.(column)?.databaseName || column;
-
-      if (Object.prototype.hasOwnProperty.call(row, databaseName)) {
-        stored[column] = (row as Record<string, unknown>)[databaseName];
-      }
-    }
-
-    return stored;
+    return this.readStoredColumnsFromRawRow(
+      row as Record<string, unknown>,
+      columns,
+    );
   }
 
   /*
@@ -7127,6 +7168,12 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     projectId: ObjectID,
     triggerType: DatabaseTriggerType,
     miscData?: JSONObject | undefined, // miscData is used for passing data to workflow.
+    options?: {
+      precomputedPrivacy?:
+        | { isPrivate: boolean }
+        | { error: unknown }
+        | undefined;
+    },
   ): Promise<void> {
     if (this.getModel().enableWorkflowOn) {
       /*
@@ -7166,15 +7213,28 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        */
       let isKeptFromWorkflows: boolean = true;
 
-      try {
-        isKeptFromWorkflows = await this.isAboutPrivateRecord(id);
-      } catch (err) {
-        logger.error(
-          `Could not read whether ${this.getModel().tableName} ${String(id)} is a private record or part of one, so its ${triggerType} workflow event was not posted and no workflow starts on it: ${String(err)}`,
-          {
-            projectId: projectId?.toString(),
-          } as LogAttributes,
-        );
+      if (options?.precomputedPrivacy) {
+        if ("error" in options.precomputedPrivacy) {
+          logger.error(
+            `Could not read whether ${this.getModel().tableName} ${String(id)} is a private record or part of one, so its ${triggerType} workflow event was not posted and no workflow starts on it: ${String(options.precomputedPrivacy.error)}`,
+            {
+              projectId: projectId?.toString(),
+            } as LogAttributes,
+          );
+        } else {
+          isKeptFromWorkflows = options.precomputedPrivacy.isPrivate;
+        }
+      } else {
+        try {
+          isKeptFromWorkflows = await this.isAboutPrivateRecord(id);
+        } catch (err) {
+          logger.error(
+            `Could not read whether ${this.getModel().tableName} ${String(id)} is a private record or part of one, so its ${triggerType} workflow event was not posted and no workflow starts on it: ${String(err)}`,
+            {
+              projectId: projectId?.toString(),
+            } as LogAttributes,
+          );
+        }
       }
 
       if (isKeptFromWorkflows) {
@@ -7241,6 +7301,10 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     projectId: ObjectID;
     triggerType: DatabaseTriggerType;
     getMiscData?: (() => JSONObject) | undefined;
+    precomputedPrivacy?:
+      | { isPrivate: boolean }
+      | { error: unknown }
+      | undefined;
   }): Promise<void> {
     try {
       await this.onTriggerWorkflow(
@@ -7248,6 +7312,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         data.projectId,
         data.triggerType,
         data.getMiscData?.(),
+        data.precomputedPrivacy
+          ? { precomputedPrivacy: data.precomputedPrivacy }
+          : undefined,
       );
     } catch (err) {
       logger.error(
@@ -7281,68 +7348,186 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * posts no event then (#9209), and the trigger step does not run.
    */
   public async isAboutPrivateRecord(id: ObjectID): Promise<boolean> {
+    const privateIds: Set<string> = await this.getPrivateRecordIds([id]);
+    return privateIds.has(id.toString().toLowerCase());
+  }
+
+  /*
+   * Batched counterpart of isAboutPrivateRecord: determines which record IDs
+   * in `ids` are private records (or reference a private parent record) using
+   * one IN (...) query for this table's rows plus at most one IN (...) query
+   * per referenced parent record model type. Returns lower-cased UUID strings.
+   */
+  public async getPrivateRecordIds(ids: Array<ObjectID>): Promise<Set<string>> {
+    const privateIds: Set<string> = new Set<string>();
+
+    if (ids.length === 0) {
+      return privateIds;
+    }
+
     const columns: Array<PrivateRecordColumn> = this.getPrivateRecordColumns();
 
     if (columns.length === 0) {
-      return false;
+      return privateIds;
     }
 
+    const uniqueIdMap: Map<string, ObjectID> = new Map<string, ObjectID>();
+
+    for (const id of ids) {
+      const normalized: string = id.toString().toLowerCase();
+
+      if (!uniqueIdMap.has(normalized)) {
+        uniqueIdMap.set(normalized, id);
+      }
+    }
+
+    const uniqueIds: Array<ObjectID> = Array.from(uniqueIdMap.values());
     const select: Dictionary<boolean> = { _id: true };
 
     for (const column of columns) {
       select[column.isRecord ? "isPrivate" : column.column] = true;
     }
 
-    const rows: Array<TBaseModel> = await this._findBy(
-      {
-        query: { _id: id.toString() } as Query<TBaseModel>,
-        select: select as Select<TBaseModel>,
-        skip: 0,
-        limit: 1,
-        props: { isRoot: true, ignoreHooks: true },
-      },
-      true,
-    );
+    const rows: Array<TBaseModel> = [];
 
-    const row: TBaseModel | undefined = rows[0];
+    for (let start: number = 0; start < uniqueIds.length; start += LIMIT_MAX) {
+      const idChunk: Array<ObjectID> = uniqueIds.slice(
+        start,
+        start + LIMIT_MAX,
+      );
+      const idQuery: unknown =
+        idChunk.length === 1
+          ? idChunk[0]!.toString()
+          : QueryHelper.any(
+              idChunk.map((id: ObjectID): string => {
+                return id.toString();
+              }),
+            );
 
-    if (!row) {
-      return false;
+      const batchRows: Array<TBaseModel> = await this._findBy(
+        {
+          query: { _id: idQuery } as Query<TBaseModel>,
+          select: select as Select<TBaseModel>,
+          skip: 0,
+          limit: idChunk.length,
+          props: { isRoot: true, ignoreHooks: true },
+        },
+        true,
+      );
+
+      rows.push(...batchRows);
     }
 
-    for (const column of columns) {
-      if (column.isRecord) {
-        if ((row as unknown as { isPrivate?: unknown }).isPrivate === true) {
-          return true;
+    if (rows.length === 0) {
+      return privateIds;
+    }
+
+    // Group non-private-flag parent references by parent model type -> parentId -> child row IDs.
+    const parentReferencesByModel: Map<
+      { new (): BaseModel },
+      Map<string, Array<string>>
+    > = new Map();
+
+    for (const row of rows) {
+      const rowId: string | undefined = row._id?.toString().toLowerCase();
+
+      if (!rowId) {
+        continue;
+      }
+
+      let isAlreadyPrivate: boolean = false;
+
+      for (const column of columns) {
+        if (column.isRecord) {
+          if ((row as unknown as { isPrivate?: unknown }).isPrivate === true) {
+            privateIds.add(rowId);
+            isAlreadyPrivate = true;
+            break;
+          }
+
+          continue;
+        }
+      }
+
+      if (isAlreadyPrivate) {
+        continue;
+      }
+
+      for (const column of columns) {
+        if (column.isRecord) {
+          continue;
         }
 
-        continue;
-      }
+        const recordId: unknown = row.getValue(column.column);
 
-      const recordId: unknown = row.getValue(column.column);
+        if (!recordId || !ObjectID.isValidUUID(recordId.toString())) {
+          continue;
+        }
 
-      if (!recordId || !ObjectID.isValidUUID(recordId.toString())) {
-        continue;
-      }
+        const parentIdStr: string = recordId.toString();
+        const parentKey: string = parentIdStr.toLowerCase();
 
-      const privateRecords: Array<BaseModel> =
-        await DatabaseService.getParentReader(column.recordModelType).findBy({
-          query: {
-            _id: recordId.toString(),
-            isPrivate: true,
-          } as Query<BaseModel>,
-          select: { _id: true } as Select<BaseModel>,
-          skip: 0,
-          limit: 1,
-          props: { isRoot: true },
-        });
+        let byParentId: Map<string, Array<string>> | undefined =
+          parentReferencesByModel.get(column.recordModelType);
 
-      if (privateRecords.length > 0) {
-        return true;
+        if (!byParentId) {
+          byParentId = new Map<string, Array<string>>();
+          parentReferencesByModel.set(column.recordModelType, byParentId);
+        }
+
+        const referencingRowIds: Array<string> =
+          byParentId.get(parentKey) || [];
+        referencingRowIds.push(rowId);
+        byParentId.set(parentKey, referencingRowIds);
       }
     }
 
-    return false;
+    for (const [recordModelType, byParentId] of parentReferencesByModel) {
+      const parentIds: Array<string> = Array.from(byParentId.keys());
+
+      for (
+        let start: number = 0;
+        start < parentIds.length;
+        start += LIMIT_MAX
+      ) {
+        const parentChunk: Array<string> = parentIds.slice(
+          start,
+          start + LIMIT_MAX,
+        );
+        const parentIdQuery: unknown =
+          parentChunk.length === 1
+            ? parentChunk[0]!
+            : QueryHelper.any(parentChunk);
+
+        const privateParents: Array<BaseModel> =
+          await DatabaseService.getParentReader(recordModelType).findBy({
+            query: {
+              _id: parentIdQuery,
+              isPrivate: true,
+            } as Query<BaseModel>,
+            select: { _id: true } as Select<BaseModel>,
+            skip: 0,
+            limit: parentChunk.length,
+            props: { isRoot: true },
+          });
+
+        for (const privateParent of privateParents) {
+          const parentKey: string | undefined = privateParent._id
+            ?.toString()
+            .toLowerCase();
+
+          if (!parentKey) {
+            continue;
+          }
+
+          for (const childRowId of byParentId.get(parentKey) || []) {
+            privateIds.add(childRowId);
+          }
+        }
+      }
+    }
+
+    return privateIds;
   }
 
   /*
@@ -7568,6 +7753,128 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        */
       await this.giveBackUniqueNameOfCreate(handedBack, createBy.props);
     }
+  }
+
+  /*
+   * Maximum rows per multi-row INSERT in createMany() so even wide models
+   * stay comfortably under Postgres's 65,535 bound-parameter limit.
+   */
+  public static readonly CREATE_MANY_DEFAULT_CHUNK_SIZE: number = 500;
+
+  /*
+   * Maximum row IDs per set-based UPDATE ... WHERE "_id" = ANY($1) batch in
+   * _updateBy().
+   */
+  public static readonly SET_UPDATE_CHUNK_SIZE: number = 5_000;
+
+  /*
+   * Default batch size for keyset-paginated streaming reads
+   * (forEachBatchByKeyset).
+   */
+  public static readonly KEYSET_DEFAULT_BATCH_SIZE: number = 1_000;
+
+  /*
+   * Bulk multi-row INSERT for trusted internal/service root writes.
+   *
+   * Prepares each row (tenant stamp, default values, boolean coercion,
+   * required-field validation, presented-key lookup hashes, encryption,
+   * hashing, sanitization, and generated `_id` when absent) and executes
+   * chunked TypeORM QueryBuilder multi-row INSERT statements without per-row
+   * ORM save() round trips, hooks, workflow triggers, or audit logs.
+   *
+   * Only permitted for `props.isRoot === true` callers and scalar / many-to-one
+   * columns (EntityArray many-to-many columns require junction rows and are
+   * rejected).
+   */
+  @CaptureSpan()
+  public async createMany(
+    createManyBy: CreateManyBy<TBaseModel>,
+  ): Promise<Array<TBaseModel>> {
+    if (!createManyBy.props.isRoot) {
+      throw new NotAuthorizedException(
+        "createMany is only permitted for root internal service writes.",
+      );
+    }
+
+    if (createManyBy.items.length === 0) {
+      return [];
+    }
+
+    const entityArrayColumns: Set<string> = new Set<string>(
+      this.getModel()
+        .getTableColumns()
+        .columns.filter((column: string): boolean => {
+          const metadata: TableColumnMetadata | undefined =
+            this.getModel().getTableColumnMetadata(column);
+          return metadata?.type === TableColumnType.EntityArray;
+        }),
+    );
+
+    const preparedItems: Array<TBaseModel> = [];
+
+    for (const rawItem of createManyBy.items) {
+      let item: TBaseModel = rawItem;
+
+      for (const column of entityArrayColumns) {
+        const value: unknown = (item as unknown as Record<string, unknown>)[
+          column
+        ];
+
+        if (Array.isArray(value) && value.length > 0) {
+          throw new BadDataException(
+            `createMany does not support EntityArray relation column "${column}" on ${this.model.singularName}. Use create() instead.`,
+          );
+        }
+      }
+
+      this.coerceBooleanColumns(item);
+      this.stampTenantOnCreate(item, createManyBy.props);
+      this.enforceTenantRelationMatchesScalar(item, createManyBy.props);
+      item = this.generateDefaultValues(item);
+      this.coerceBooleanColumns(item);
+      item = this.checkRequiredFields(item);
+
+      const presentedKeysAsGiven: Record<string, unknown> =
+        this.getPresentedKeysAsGiven(item);
+      this.writeLookupHashes(item, presentedKeysAsGiven);
+
+      item = (await this.encrypt(item)) as TBaseModel;
+      item = await this.hash(item);
+      item = (await this.sanitizeCreateOrUpdate(
+        item,
+        createManyBy.props,
+      )) as TBaseModel;
+
+      if (!item._id) {
+        item._id = ObjectID.generate().toString();
+      }
+
+      preparedItems.push(item);
+    }
+
+    const requestedChunkSize: number =
+      createManyBy.chunkSize ?? DatabaseService.CREATE_MANY_DEFAULT_CHUNK_SIZE;
+    const chunkSize: number = Math.max(1, Math.floor(requestedChunkSize));
+
+    for (
+      let start: number = 0;
+      start < preparedItems.length;
+      start += chunkSize
+    ) {
+      const chunk: Array<TBaseModel> = preparedItems.slice(
+        start,
+        start + chunkSize,
+      );
+
+      await this.getRepository()
+        .createQueryBuilder()
+        .insert()
+        .into(this.modelType)
+        .values(chunk as unknown as Array<QueryDeepPartialEntity<TBaseModel>>)
+        .execute();
+    }
+
+    return preparedItems;
   }
 
   /*
@@ -11236,6 +11543,107 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     return results;
   }
 
+  /*
+   * Streams matching rows in bounded batches using keyset pagination
+   * (`_id > lastId ORDER BY _id ASC LIMIT batchSize`, `skip: 0`): O(N) total
+   * database work and O(batchSize) memory, unlike `findAllBy`'s O(N^2) OFFSET
+   * scan that accumulates the whole table in Node RAM.
+   *
+   * Returns the total number of rows yielded across all batches.
+   */
+  @CaptureSpan()
+  public async forEachBatchByKeyset(
+    options: ForEachBatchByKeyset<TBaseModel>,
+  ): Promise<number> {
+    const batchSize: number = Math.min(
+      LIMIT_MAX,
+      Math.max(
+        1,
+        Math.floor(
+          options.batchSize ?? DatabaseService.KEYSET_DEFAULT_BATCH_SIZE,
+        ),
+      ),
+    );
+
+    const effectiveSelect: Select<TBaseModel> | undefined = options.select
+      ? ({
+          ...options.select,
+          _id: true,
+        } as Select<TBaseModel>)
+      : undefined;
+
+    const existingIdCondition: unknown = (options.query as Dictionary<unknown>)[
+      "_id"
+    ];
+
+    let lastId: string | null = null;
+    let totalProcessed: number = 0;
+
+    while (true) {
+      const batchQuery: Query<TBaseModel> = { ...options.query };
+
+      if (lastId !== null) {
+        const greaterThanCursor: FindOperator<unknown> =
+          QueryHelper.greaterThan(
+            new ObjectID(lastId),
+          ) as unknown as FindOperator<unknown>;
+
+        if (existingIdCondition !== undefined) {
+          const baseOperator: FindOperator<unknown> =
+            existingIdCondition instanceof FindOperator
+              ? existingIdCondition
+              : Equal(existingIdCondition);
+          (batchQuery as Dictionary<unknown>)["_id"] = And(
+            baseOperator,
+            greaterThanCursor,
+          );
+        } else {
+          (batchQuery as Dictionary<unknown>)["_id"] = greaterThanCursor;
+        }
+      }
+
+      const batch: Array<TBaseModel> = await this.findBy({
+        query: batchQuery,
+        ...(effectiveSelect ? { select: effectiveSelect } : {}),
+        sort: { _id: SortOrder.Ascending } as Sort<TBaseModel>,
+        skip: 0,
+        limit: batchSize,
+        props: options.props,
+        ...(options.useReadReplica !== undefined
+          ? { useReadReplica: options.useReadReplica }
+          : {}),
+      });
+
+      if (batch.length === 0) {
+        break;
+      }
+
+      totalProcessed += batch.length;
+
+      const shouldContinue: void | boolean = await options.onBatch(batch);
+
+      if (shouldContinue === false) {
+        break;
+      }
+
+      if (batch.length < batchSize) {
+        break;
+      }
+
+      const lastRow: TBaseModel = batch[batch.length - 1]!;
+      const nextLastId: string | undefined =
+        lastRow._id?.toString() || lastRow.id?.toString();
+
+      if (!nextLastId || nextLastId === lastId) {
+        break;
+      }
+
+      lastId = nextLastId;
+    }
+
+    return totalProcessed;
+  }
+
   private normalizePositiveNumber(
     value?: PositiveNumber | number,
   ): number | undefined {
@@ -13667,232 +14075,417 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           encryptedColumnsAsGiven,
         );
 
-      for (const item of items) {
-        /*
-         * What this row is written with, what the workflow and the audit log
-         * are told it is written with, and what decides whether it changes.
-         * See the helper.
-         */
-        const rowWrite: RowWrite<TBaseModel> = this.getRowWrite({
-          item: item,
-          data: data,
-          switchStamps: switchStamps,
-          encryptedColumnsAsGiven: encryptedColumnsAsGiven,
-          lastModified: lastModified,
-        });
-
-        const updatedItem: any = rowWrite.updatedItem;
-
-        /*
-         * A column the database works out (getRowWriteSql) is recorded as
-         * it stored it, once the write hands it back (below).
-         */
-        const writtenData: PartialEntity<TBaseModel> = rowWrite.written;
-        const updatedItemForComparison: Record<string, unknown> =
-          rowWrite.comparedAs;
-
-        if (isDebugLogEnabled) {
-          logger.debug("Updated Item", {
-            projectId: updateBy.props.tenantId?.toString(),
-          } as LogAttributes);
-          logger.debug(JSON.stringify(updatedItem, null, 2), {
-            projectId: updateBy.props.tenantId?.toString(),
-          } as LogAttributes);
-        }
-
-        // The row as its write stored it, where the write handed it back.
-        let storedByWrite: Record<string, unknown> | undefined = undefined;
-
-        // Whether the row, saved, could not be read back (below).
-        let isStoredRowUnread: boolean = false;
-
-        if (hasRelationUpdates) {
+      const rowWrites: Array<RowWrite<TBaseModel>> = items.map(
+        (item: TBaseModel): RowWrite<TBaseModel> => {
           /*
-           * save() writes values, never an expression: the columns the
-           * database works out are left out of it and written by a
-           * statement of their own, which decides them on the row as it is
-           * then, under its lock, and hands them back. save() never writes
-           * Private alongside them (a write of Private decides both switches
-           * itself: StatusPageVisibility.normalizeWrite), so nothing stored
-           * between the two statements is both private and visible.
+           * What this row is written with, what the workflow and the audit log
+           * are told it is written with, and what decides whether it changes.
+           * See the helper.
            */
-          const savedItem: any = { ...updatedItem };
+          const rowWrite: RowWrite<TBaseModel> = this.getRowWrite({
+            item: item,
+            data: data,
+            switchStamps: switchStamps,
+            encryptedColumnsAsGiven: encryptedColumnsAsGiven,
+            lastModified: lastModified,
+          });
 
-          for (const column of rowWriteSqlColumns) {
-            delete savedItem[column];
+          if (isDebugLogEnabled) {
+            logger.debug("Updated Item", {
+              projectId: updateBy.props.tenantId?.toString(),
+            } as LogAttributes);
+            logger.debug(JSON.stringify(rowWrite.updatedItem, null, 2), {
+              projectId: updateBy.props.tenantId?.toString(),
+            } as LogAttributes);
           }
 
-          // A list changed entry by entry is written by its entries, below.
-          for (const column of Object.keys(listEntryWrites)) {
-            delete savedItem[column];
-          }
+          return rowWrite;
+        },
+      );
 
-          // The row's write itself, in save()'s own transaction.
-          const isSaved: boolean = await progress.write(
-            true,
-            async (): Promise<boolean> => {
+      interface AffectedRowWrite {
+        rowWrite: RowWrite<TBaseModel>;
+        storedByWrite: Record<string, unknown> | undefined;
+        isStoredRowUnread: boolean;
+      }
+
+      const affectedWrites: Array<AffectedRowWrite> = [];
+
+      const repository: Repository<TBaseModel> = this.getRepository();
+      const canUseSetBasedUpdate: boolean =
+        rowWrites.length > 1 &&
+        !hasRelationUpdates &&
+        !hasListEntryWrites &&
+        !updateLimit &&
+        typeof repository.createQueryBuilder === "function" &&
+        this.haveUniformUpdatedValues(rowWrites);
+
+      if (canUseSetBasedUpdate) {
+        /*
+         * Set-based UPDATE fast path: when updating multiple rows with the
+         * same scalar/many-to-one payload (no EntityArray relation writes, no
+         * listEntryWrites, no per-row updateLimit, and identical SET columns
+         * across every row), collapse N sequential per-row UPDATE statements
+         * into chunked `UPDATE ... WHERE "_id" = ANY(:ids) RETURNING ...`
+         * statements. Using RETURNING "_id" preserves the exact concurrency
+         * contract: rows hard-deleted or past expectedVersion are absent from
+         * the returned set and excluded from affectedItems and success hooks.
+         */
+        const updateData: Record<string, unknown> = {
+          ...rowWrites[0]!.updatedItem,
+        };
+        delete updateData["_id"];
+        const values: Record<string, unknown> = {
+          ...updateData,
+          // Never the update's own value: see getRowWriteSql.
+          ...rowWriteSqlValues,
+          version: (): string => {
+            return '"version" + 1';
+          },
+        };
+
+        const idDatabaseName: string =
+          repository.metadata?.findColumnWithPropertyName?.("_id")
+            ?.databaseName || "_id";
+        const returningDbColumns: Array<string> = Array.from(
+          new Set<string>([
+            idDatabaseName,
+            ...returnedColumns.map((column: string): string => {
+              return (
+                repository.metadata?.findColumnWithPropertyName?.(column)
+                  ?.databaseName || column
+              );
+            }),
+          ]),
+        );
+
+        for (
+          let start: number = 0;
+          start < rowWrites.length;
+          start += DatabaseService.SET_UPDATE_CHUNK_SIZE
+        ) {
+          const chunk: Array<RowWrite<TBaseModel>> = rowWrites.slice(
+            start,
+            start + DatabaseService.SET_UPDATE_CHUNK_SIZE,
+          );
+          const idChunk: Array<string> = chunk.map(
+            (rw: RowWrite<TBaseModel>): string => {
+              return String(rw.item._id!);
+            },
+          );
+
+          const updateResult: UpdateResult = await progress.write(
+            false,
+            async (): Promise<UpdateResult> => {
+              const qb: ReturnType<
+                ReturnType<
+                  Repository<TBaseModel>["createQueryBuilder"]
+                >["update"]
+              > = repository
+                .createQueryBuilder()
+                .update(this.modelType)
+                .set(values as QueryDeepPartialEntity<TBaseModel>)
+                .where(`"${idDatabaseName}" = ANY(:ids)`, { ids: idChunk });
+
               if (typeof expectedVersion === "number") {
-                return await this.saveRowAtVersion({
-                  row: savedItem,
-                  rowId: item._id!,
+                qb.andWhere('"version" = :version', {
                   version: expectedVersion,
                 });
               }
 
-              await this.getRepository().save(savedItem);
-              return true;
+              return await qb.returning(returningDbColumns).execute();
             },
           );
 
-          /*
-           * The row moved past the version the query named before its save
-           * could hold it there (see expectedVersion above): nothing was
-           * saved, so it is not counted, as an UPDATE that wrote no row.
-           */
-          if (!isSaved) {
-            continue;
-          }
+          if (Array.isArray(updateResult.raw)) {
+            const returnedById: Map<
+              string,
+              Record<string, unknown> | undefined
+            > = new Map<string, Record<string, unknown> | undefined>();
 
-          // The entries of the lists changed entry by entry (#10135).
-          if (hasListEntryWrites) {
-            await progress.write(true, async (): Promise<void> => {
-              await this.writeListEntries({
-                rowId: item._id!.toString(),
-                writes: listEntryWrites,
-              });
-            });
-          }
+            for (const rawEntry of updateResult.raw) {
+              if (!rawEntry || typeof rawEntry !== "object") {
+                continue;
+              }
 
-          if (rowWriteSqlColumns.length > 0) {
-            storedByWrite = this.readRowReturnedByWrite(
-              await progress.write(false, async (): Promise<UpdateResult> => {
-                return await this.getRepository().update(
-                  { _id: item._id! } as any,
-                  {
-                    ...rowWriteSqlValues,
-                    /*
-                     * save() moved the version on already; update() moves
-                     * it again unless it is written, so it is written as
-                     * it is.
-                     */
-                    version: () => {
-                      return '"version"';
-                    },
-                  } as any,
-                  { returning: returnedColumns },
-                );
-              }),
-              returnedColumns,
-            );
-          } else if (returnedColumns.length > 0) {
-            /*
-             * Nothing to work out, but what the row shows to everyone is
-             * still decided by what it holds once written - read back right
-             * after save(), never the read made before it. A read back that
-             * fails - a dropped connection, a timeout - does not fail the
-             * update, whose row is saved (#9209): the row's images are left
-             * as they were, neither made public nor private on a guess, and
-             * its next write decides them.
-             */
-            try {
-              storedByWrite =
-                (await this.readStoredColumns(item, returnedColumns)) ||
-                undefined;
-            } catch (err) {
-              isStoredRowUnread = true;
+              const rawRow: Record<string, unknown> = rawEntry as Record<
+                string,
+                unknown
+              >;
+              const rawId: unknown = rawRow[idDatabaseName] ?? rawRow["_id"];
 
-              logger.error(
-                `Could not read ${this.model.tableName} ${String(item._id)} back once it was saved, so the images it shows are left as they were; the update itself is done: ${String(err)}`,
-                {
-                  projectId: updateBy.props.tenantId?.toString(),
-                } as LogAttributes,
+              if (rawId === undefined || rawId === null) {
+                continue;
+              }
+
+              returnedById.set(
+                String(rawId).toLowerCase(),
+                returnedColumns.length > 0
+                  ? this.readStoredColumnsFromRawRow(rawRow, returnedColumns)
+                  : undefined,
               );
             }
-          }
-        } else {
-          const { _id, ...updateData } = updatedItem;
 
-          // A list changed entry by entry is written by its entries, below.
-          for (const column of Object.keys(listEntryWrites)) {
-            delete updateData[column];
-          }
-          /*
-           * The row, at the version the query named, if it named one (see
-           * expectedVersion above).
-           */
-          const criteria: any = {
-            _id: _id,
-            ...(typeof expectedVersion === "number"
-              ? { version: expectedVersion }
-              : {}),
-          };
+            for (const rw of chunk) {
+              const idKey: string = String(rw.item._id!).toLowerCase();
 
-          const values: any = {
-            ...updateData,
-            // Never the update's own value: see getRowWriteSql.
-            ...rowWriteSqlValues,
+              if (!returnedById.has(idKey)) {
+                continue;
+              }
+
+              affectedWrites.push({
+                rowWrite: rw,
+                storedByWrite: returnedById.get(idKey),
+                isStoredRowUnread: false,
+              });
+            }
+          } else if (
+            updateResult.affected === idChunk.length &&
+            returnedColumns.length === 0
+          ) {
+            for (const rw of chunk) {
+              affectedWrites.push({
+                rowWrite: rw,
+                storedByWrite: undefined,
+                isStoredRowUnread: false,
+              });
+            }
+          }
+        }
+      } else {
+        for (const rowWrite of rowWrites) {
+          const item: TBaseModel = rowWrite.item;
+          const updatedItem: any = rowWrite.updatedItem;
+
+          // The row as its write stored it, where the write handed it back.
+          let storedByWrite: Record<string, unknown> | undefined = undefined;
+
+          // Whether the row, saved, could not be read back (below).
+          let isStoredRowUnread: boolean = false;
+
+          if (hasRelationUpdates) {
             /*
-             * save() bumps the @VersionColumn automatically; update() does
-             * not, so emulate it to keep the audit counter behaviour
-             * identical.
+             * save() writes values, never an expression: the columns the
+             * database works out are left out of it and written by a
+             * statement of their own, which decides them on the row as it is
+             * then, under its lock, and hands them back. save() never writes
+             * Private alongside them (a write of Private decides both switches
+             * itself: StatusPageVisibility.normalizeWrite), so nothing stored
+             * between the two statements is both private and visible.
              */
-            version: () => {
-              return '"version" + 1';
-            },
-          };
+            const savedItem: any = { ...updatedItem };
 
-          /*
-           * The row's write itself: one UPDATE, committed on its own - or,
-           * held to a rule (getUpdateLimit), in the transaction that decides
-           * it, which commits it with its COMMIT (updateWithinUpdateLimit);
-           * or, with lists changed entry by entry, in one transaction with
-           * their entries (updateRowWithListEntries, #10135).
-           */
-          const updateResult: UpdateResult = updateLimit
-            ? await progress.write(true, async (): Promise<UpdateResult> => {
-                return await this.updateWithinUpdateLimit({
-                  updateLimit: updateLimit,
-                  row: item,
-                  criteria: criteria,
-                  values: values,
-                  returnedColumns: returnedColumns,
+            for (const column of rowWriteSqlColumns) {
+              delete savedItem[column];
+            }
+
+            // A list changed entry by entry is written by its entries, below.
+            for (const column of Object.keys(listEntryWrites)) {
+              delete savedItem[column];
+            }
+
+            // The row's write itself, in save()'s own transaction.
+            const isSaved: boolean = await progress.write(
+              true,
+              async (): Promise<boolean> => {
+                if (typeof expectedVersion === "number") {
+                  return await this.saveRowAtVersion({
+                    row: savedItem,
+                    rowId: item._id!,
+                    version: expectedVersion,
+                  });
+                }
+
+                await repository.save(savedItem);
+                return true;
+              },
+            );
+
+            /*
+             * The row moved past the version the query named before its save
+             * could hold it there (see expectedVersion above): nothing was
+             * saved, so it is not counted, as an UPDATE that wrote no row.
+             */
+            if (!isSaved) {
+              continue;
+            }
+
+            // The entries of the lists changed entry by entry (#10135).
+            if (hasListEntryWrites) {
+              await progress.write(true, async (): Promise<void> => {
+                await this.writeListEntries({
+                  rowId: item._id!.toString(),
+                  writes: listEntryWrites,
                 });
-              })
-            : hasListEntryWrites
+              });
+            }
+
+            if (rowWriteSqlColumns.length > 0) {
+              storedByWrite = this.readRowReturnedByWrite(
+                await progress.write(false, async (): Promise<UpdateResult> => {
+                  return await repository.update(
+                    { _id: item._id! } as any,
+                    {
+                      ...rowWriteSqlValues,
+                      /*
+                       * save() moved the version on already; update() moves
+                       * it again unless it is written, so it is written as
+                       * it is.
+                       */
+                      version: () => {
+                        return '"version"';
+                      },
+                    } as any,
+                    { returning: returnedColumns },
+                  );
+                }),
+                returnedColumns,
+              );
+            } else if (returnedColumns.length > 0) {
+              /*
+               * Nothing to work out, but what the row shows to everyone is
+               * still decided by what it holds once written - read back right
+               * after save(), never the read made before it. A read back that
+               * fails - a dropped connection, a timeout - does not fail the
+               * update, whose row is saved (#9209): the row's images are left
+               * as they were, neither made public nor private on a guess, and
+               * its next write decides them.
+               */
+              try {
+                storedByWrite =
+                  (await this.readStoredColumns(item, returnedColumns)) ||
+                  undefined;
+              } catch (err) {
+                isStoredRowUnread = true;
+
+                logger.error(
+                  `Could not read ${this.model.tableName} ${String(item._id)} back once it was saved, so the images it shows are left as they were; the update itself is done: ${String(err)}`,
+                  {
+                    projectId: updateBy.props.tenantId?.toString(),
+                  } as LogAttributes,
+                );
+              }
+            }
+          } else {
+            const { _id, ...updateData } = updatedItem;
+
+            // A list changed entry by entry is written by its entries, below.
+            for (const column of Object.keys(listEntryWrites)) {
+              delete updateData[column];
+            }
+            /*
+             * The row, at the version the query named, if it named one (see
+             * expectedVersion above).
+             */
+            const criteria: any = {
+              _id: _id,
+              ...(typeof expectedVersion === "number"
+                ? { version: expectedVersion }
+                : {}),
+            };
+
+            const values: any = {
+              ...updateData,
+              // Never the update's own value: see getRowWriteSql.
+              ...rowWriteSqlValues,
+              /*
+               * save() bumps the @VersionColumn automatically; update() does
+               * not, so emulate it to keep the audit counter behaviour
+               * identical.
+               */
+              version: () => {
+                return '"version" + 1';
+              },
+            };
+
+            /*
+             * The row's write itself: one UPDATE, committed on its own - or,
+             * held to a rule (getUpdateLimit), in the transaction that decides
+             * it, which commits it with its COMMIT (updateWithinUpdateLimit);
+             * or, with lists changed entry by entry, in one transaction with
+             * their entries (updateRowWithListEntries, #10135).
+             */
+            const updateResult: UpdateResult = updateLimit
               ? await progress.write(true, async (): Promise<UpdateResult> => {
-                  return await this.updateRowWithListEntries({
+                  return await this.updateWithinUpdateLimit({
+                    updateLimit: updateLimit,
+                    row: item,
                     criteria: criteria,
                     values: values,
                     returnedColumns: returnedColumns,
-                    rowId: String(_id),
-                    writes: listEntryWrites,
                   });
                 })
-              : await progress.write(false, async (): Promise<UpdateResult> => {
-                  return returnedColumns.length > 0
-                    ? await this.getRepository().update(criteria, values, {
-                        returning: returnedColumns,
-                      })
-                    : await this.getRepository().update(criteria, values);
-                });
+              : hasListEntryWrites
+                ? await progress.write(
+                    true,
+                    async (): Promise<UpdateResult> => {
+                      return await this.updateRowWithListEntries({
+                        criteria: criteria,
+                        values: values,
+                        returnedColumns: returnedColumns,
+                        rowId: String(_id),
+                        writes: listEntryWrites,
+                      });
+                    },
+                  )
+                : await progress.write(
+                    false,
+                    async (): Promise<UpdateResult> => {
+                      return returnedColumns.length > 0
+                        ? await repository.update(criteria, values, {
+                            returning: returnedColumns,
+                          })
+                        : await repository.update(criteria, values);
+                    },
+                  );
 
-          /*
-           * The row was hard-deleted between the find above and this write,
-           * or moved past the version the query named. Nothing was updated,
-           * so skip the success hooks for it: they re-read the row and would
-           * dereference null (and would report a change that never happened).
-           */
-          if (updateResult.affected === 0) {
-            continue;
+            /*
+             * The row was hard-deleted between the find above and this write,
+             * or moved past the version the query named. Nothing was updated,
+             * so skip the success hooks for it: they re-read the row and would
+             * dereference null (and would report a change that never happened).
+             */
+            if (updateResult.affected === 0) {
+              continue;
+            }
+
+            if (returnedColumns.length > 0) {
+              storedByWrite = this.readRowReturnedByWrite(
+                updateResult,
+                returnedColumns,
+              );
+            }
           }
 
-          if (returnedColumns.length > 0) {
-            storedByWrite = this.readRowReturnedByWrite(
-              updateResult,
-              returnedColumns,
-            );
-          }
+          affectedWrites.push({
+            rowWrite: rowWrite,
+            storedByWrite: storedByWrite,
+            isStoredRowUnread: isStoredRowUnread,
+          });
         }
+      }
+
+      interface PostWriteRowContext {
+        rowWrite: RowWrite<TBaseModel>;
+        changedColumns: JSONObject;
+        isRowChanged: boolean;
+        tenantId: ObjectID | undefined;
+      }
+
+      const postWriteContexts: Array<PostWriteRowContext> = [];
+      const workflowEnabledOnUpdate: boolean = Boolean(
+        this.getModel().enableWorkflowOn?.update,
+      );
+      const auditEnabledOnUpdate: boolean = Boolean(
+        this.getModel().enableAuditLogOn?.update,
+      );
+
+      for (const affected of affectedWrites) {
+        const { rowWrite, storedByWrite, isStoredRowUnread } = affected;
+        const item: TBaseModel = rowWrite.item;
+        const writtenData: PartialEntity<TBaseModel> = rowWrite.written;
+        const updatedItemForComparison: Record<string, unknown> =
+          rowWrite.comparedAs;
 
         /*
          * A column the database worked out is recorded as it stored it - in
@@ -13934,58 +14527,146 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
          * it changed. See getChangedColumns.
          */
         const changedColumns: JSONObject =
-          this.getModel().enableWorkflowOn?.update ||
-          this.getModel().enableAuditLogOn?.update
+          workflowEnabledOnUpdate || auditEnabledOnUpdate
             ? this.getChangedColumns(rowWrite)
             : {};
         const isRowChanged: boolean = Object.keys(changedColumns).length > 0;
 
-        // hit workflow.
-        if (this.getModel().enableWorkflowOn?.update && isRowChanged) {
-          let tenantId: ObjectID | undefined = updateBy.props.tenantId;
+        let tenantId: ObjectID | undefined = updateBy.props.tenantId;
 
-          if (!tenantId && this.getModel().getTenantColumn()) {
-            tenantId = item.getValue<ObjectID>(
-              this.getModel().getTenantColumn()!,
-            );
+        if (
+          workflowEnabledOnUpdate &&
+          isRowChanged &&
+          !tenantId &&
+          this.getModel().getTenantColumn()
+        ) {
+          tenantId = item.getValue<ObjectID>(
+            this.getModel().getTenantColumn()!,
+          );
+        }
+
+        postWriteContexts.push({
+          rowWrite,
+          changedColumns,
+          isRowChanged,
+          tenantId,
+        });
+      }
+
+      /*
+       * Batch private-record checks across all changed rows whose project has
+       * a listening on-update workflow (one IN (...) query instead of N+1
+       * sequential isAboutPrivateRecord SELECTs).
+       */
+      let precomputedPrivateIds: Set<string> | null = null;
+      let hasPrecomputedPrivacyError: boolean = false;
+      let precomputedPrivacyError: unknown = undefined;
+      const batchedPrivacyRowIds: Set<string> = new Set<string>();
+
+      if (
+        workflowEnabledOnUpdate &&
+        postWriteContexts.length > 1 &&
+        this.getPrivateRecordColumns().length > 0
+      ) {
+        const triggerIds: Array<string> = WorkflowListeners.triggerIdsOf({
+          tableName: this.getModel().tableName!,
+          triggerType: "on-update",
+          enableWorkflowOn: this.getModel().enableWorkflowOn,
+        });
+        const listeningByProject: Map<string, boolean> = new Map<
+          string,
+          boolean
+        >();
+        const idsToCheck: Array<ObjectID> = [];
+
+        for (const ctx of postWriteContexts) {
+          if (!ctx.isRowChanged || !ctx.tenantId || !ctx.rowWrite.item.id) {
+            continue;
           }
 
-          if (tenantId) {
-            /*
-             * The fields the update changed, not every field it sent: a
-             * workflow's Fields to watch hear a field that changed, never
-             * one written back as it was. Never failing the update, whose
-             * row is written, nor keeping it from the rows after it. See
-             * the helper.
-             */
-            await this.triggerWorkflowAfterWrite({
-              id: item.id!,
-              projectId: tenantId,
-              triggerType: "on-update",
-              getMiscData: (): JSONObject => {
-                return {
-                  updatedFields: JSONFunctions.serialize(changedColumns),
-                  ...this.getChangedCustomFields(rowWrite, changedColumns),
-                };
-              },
-            });
+          const projectKey: string = ctx.tenantId.toString().toLowerCase();
+          let isListening: boolean | undefined =
+            listeningByProject.get(projectKey);
 
-            await this.onTriggerRealtime(
-              item.id!,
-              tenantId,
-              ModelEventType.Update,
-              {
-                access: realtimeUpdateAccess.get(tenantId.toString()),
-              },
+          if (isListening === undefined) {
+            isListening = await WorkflowListeners.isAnyListening({
+              projectId: ctx.tenantId,
+              triggerIds,
+            });
+            listeningByProject.set(projectKey, isListening);
+          }
+
+          if (isListening) {
+            idsToCheck.push(ctx.rowWrite.item.id);
+            batchedPrivacyRowIds.add(
+              ctx.rowWrite.item.id.toString().toLowerCase(),
             );
           }
         }
 
-        if (
-          this.getModel().enableAuditLogOn?.update &&
-          isRowChanged &&
-          item.id
-        ) {
+        if (idsToCheck.length > 1) {
+          try {
+            precomputedPrivateIds = await this.getPrivateRecordIds(idsToCheck);
+          } catch (err) {
+            hasPrecomputedPrivacyError = true;
+            precomputedPrivacyError = err;
+          }
+        } else {
+          batchedPrivacyRowIds.clear();
+        }
+      }
+
+      for (const ctx of postWriteContexts) {
+        const { rowWrite, changedColumns, isRowChanged, tenantId } = ctx;
+        const item: TBaseModel = rowWrite.item;
+        const writtenData: PartialEntity<TBaseModel> = rowWrite.written;
+
+        // hit workflow.
+        if (workflowEnabledOnUpdate && isRowChanged && tenantId) {
+          const itemIdKey: string | undefined = item.id
+            ?.toString()
+            .toLowerCase();
+          const precomputedPrivacy:
+            | { isPrivate: boolean }
+            | { error: unknown }
+            | undefined =
+            itemIdKey && batchedPrivacyRowIds.has(itemIdKey)
+              ? hasPrecomputedPrivacyError
+                ? { error: precomputedPrivacyError }
+                : { isPrivate: precomputedPrivateIds!.has(itemIdKey) }
+              : undefined;
+
+          /*
+           * The fields the update changed, not every field it sent: a
+           * workflow's Fields to watch hear a field that changed, never
+           * one written back as it was. Never failing the update, whose
+           * row is written, nor keeping it from the rows after it. See
+           * the helper.
+           */
+          await this.triggerWorkflowAfterWrite({
+            id: item.id!,
+            projectId: tenantId,
+            triggerType: "on-update",
+            getMiscData: (): JSONObject => {
+              return {
+                updatedFields: JSONFunctions.serialize(changedColumns),
+                ...this.getChangedCustomFields(rowWrite, changedColumns),
+              };
+            },
+            precomputedPrivacy,
+          });
+
+          await this.onTriggerRealtime(
+            item.id!,
+            tenantId,
+            ModelEventType.Update,
+            {
+              access: realtimeUpdateAccess.get(tenantId.toString()),
+            },
+          );
+        }
+
+        if (auditEnabledOnUpdate && isRowChanged && item.id) {
           const auditLogService: typeof AuditLogServiceType =
             // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
             require("./AuditLogService").default;
@@ -14373,6 +15054,50 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     }
 
     return rowWrite;
+  }
+
+  /*
+   * Whether every RowWrite in a multi-row update writes the exact same column
+   * set and values (ignoring `_id`), making it eligible for a single set-based
+   * `UPDATE ... WHERE "_id" = ANY(:ids)` statement.
+   */
+  private haveUniformUpdatedValues(
+    rowWrites: Array<RowWrite<TBaseModel>>,
+  ): boolean {
+    if (rowWrites.length <= 1) {
+      return true;
+    }
+
+    const first: Record<string, unknown> = rowWrites[0]!.updatedItem;
+    const firstKeys: Array<string> = Object.keys(first).filter(
+      (key: string): boolean => {
+        return key !== "_id";
+      },
+    );
+
+    for (let index: number = 1; index < rowWrites.length; index++) {
+      const current: Record<string, unknown> = rowWrites[index]!.updatedItem;
+      const currentKeys: Array<string> = Object.keys(current).filter(
+        (key: string): boolean => {
+          return key !== "_id";
+        },
+      );
+
+      if (currentKeys.length !== firstKeys.length) {
+        return false;
+      }
+
+      for (const key of firstKeys) {
+        if (
+          !Object.prototype.hasOwnProperty.call(current, key) ||
+          !Object.is(first[key], current[key])
+        ) {
+          return false;
+        }
+      }
+    }
+
+    return true;
   }
 
   /*

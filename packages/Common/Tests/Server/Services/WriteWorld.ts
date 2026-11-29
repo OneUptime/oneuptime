@@ -315,21 +315,44 @@ export function useDatabase(
       return rowIds.includes(id) ? [kind.row(id)] : rowIds.map(kind.row);
     }
 
-    // isAboutPrivateRecord's read of the record's own row, deleted rows included.
+    // isAboutPrivateRecord / getPrivateRecordIds read of the records' own rows, deleted rows included.
     world.privacyReads.push("itself");
 
-    const row: BaseModel = kind.row(String(findBy.query["_id"]));
+    const extractIds: (rawQueryId: unknown) => Array<string> = (
+      rawQueryId: unknown,
+    ): Array<string> => {
+      const params: Record<string, unknown> | undefined = (
+        rawQueryId as { objectLiteralParameters?: Record<string, unknown> }
+      )?.objectLiteralParameters;
+      const paramArray: Array<unknown> | undefined = params
+        ? (Object.values(params).find((value: unknown): boolean => {
+            return Array.isArray(value);
+          }) as Array<unknown> | undefined)
+        : undefined;
 
-    if (kind.isPrivateBy === "itself") {
-      if (privateRead === "fails") {
-        throw new Error(READ_FAILURE);
-      }
+      return paramArray
+        ? paramArray.map((value: unknown): string => {
+            return String(value);
+          })
+        : [String(rawQueryId)];
+    };
 
-      (row as unknown as { isPrivate: boolean }).isPrivate =
-        privateRead === "private";
+    const askedIds: Array<string> = extractIds(findBy.query["_id"]);
+
+    if (kind.isPrivateBy === "itself" && privateRead === "fails") {
+      throw new Error(READ_FAILURE);
     }
 
-    return [row];
+    return askedIds.map((askedId: string): BaseModel => {
+      const row: BaseModel = kind.row(askedId);
+
+      if (kind.isPrivateBy === "itself") {
+        (row as unknown as { isPrivate: boolean }).isPrivate =
+          privateRead === "private";
+      }
+
+      return row;
+    });
   }) as never);
 
   // The private record a part of one names (a note's incident), read by OneUptime.
@@ -350,9 +373,29 @@ export function useDatabase(
             throw new Error(READ_FAILURE);
           }
 
-          return privateRead === "private"
-            ? [{ _id: String(findBy.query["_id"]) }]
-            : [];
+          if (privateRead !== "private") {
+            return [];
+          }
+
+          const params: Record<string, unknown> | undefined = (
+            findBy.query["_id"] as {
+              objectLiteralParameters?: Record<string, unknown>;
+            }
+          )?.objectLiteralParameters;
+          const paramArray: Array<unknown> | undefined = params
+            ? (Object.values(params).find((value: unknown): boolean => {
+                return Array.isArray(value);
+              }) as Array<unknown> | undefined)
+            : undefined;
+          const parentIds: Array<string> = paramArray
+            ? paramArray.map((value: unknown): string => {
+                return String(value);
+              })
+            : [String(findBy.query["_id"])];
+
+          return parentIds.map((parentId: string): { _id: string } => {
+            return { _id: parentId };
+          });
         },
       };
     }) as never,
