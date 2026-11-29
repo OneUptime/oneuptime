@@ -18,6 +18,7 @@ import {
   readCloudSetting,
 } from "../CloudConnectorTypes";
 import {
+  AWS_REGION_NAME,
   AwsCredentials,
   AwsPartition,
   awsErrorCodeOf,
@@ -100,10 +101,6 @@ const CLOUDTRAIL_LOOKUP_TARGET: string =
   "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.LookupEvents";
 
 export const AWS_CLOUDTRAIL_PROVIDER_TITLE: string = "AWS CloudTrail";
-
-// A Region's name, as AWS writes one: us-east-1, us-gov-west-1, cn-north-1.
-const AWS_REGION: RegExp =
-  /^[a-z]{2}(?:-gov|-iso|-isob)?-[a-z]{2,12}-[0-9]{1,2}$/;
 
 // A CloudTrail event's id: a UUID, as CloudTrail writes one, and AWS's examples' too.
 const CLOUDTRAIL_EVENT_ID: RegExp = /^[A-Za-z0-9-]{1,128}$/;
@@ -693,7 +690,8 @@ export function getAwsEventHistoryRegion(
 ): string {
   const named: string = region.trim();
 
-  return AWS_REGION.test(named) && getAwsPartition(named) === session.partition
+  return AWS_REGION_NAME.test(named) &&
+    getAwsPartition(named) === session.partition
     ? named
     : getIamEndpoint(session.partition).region;
 }
