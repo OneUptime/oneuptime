@@ -10055,7 +10055,7 @@
   "Email sent successfully. It should take couple of minutes to arrive, please don't forget to check spam.": "Email sent successfully. It should take couple of minutes to arrive, please don't forget to check spam.",
   "Email verification token is stored here": "Email verification token is stored here",
   "Emails sent for this project.": "이 프로젝트에 대해 보낸 이메일입니다.",
-  "Email sent to this address is checked against this monitor's criteria. Resetting or customizing it stops the current address at once.": "이 주소로 보낸 이메일은 이 모니터의 조건으로 확인됩니다. 재설정하거나 사용자 지정하면 현재 주소는 즉시 작동을 멈춥니다.",
+  "Email sent to this address is checked against this monitor's criteria. Resetting or customizing it stops the current address at once.": "이 주소로 보낸 이메일은 이 모니터의 기준으로 확인됩니다. 재설정하거나 사용자 지정하면 현재 주소는 즉시 작동을 멈춥니다.",
   "Emails which will be used for notifications.": "Emails which will be used for notifications.",
   "Embed in documentation sites": "Embed in documentation sites",
   "Embedded Overall Status Token": "Embedded Overall Status Token",
