@@ -6,6 +6,10 @@ import LogService, {
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
 import SigmaClickhouseCompiler from "../../../../Server/Utils/SecurityEvent/Sigma/SigmaClickhouseCompiler";
 import {
+  buildIpInRangeExpression,
+  buildTextMatchesValue,
+} from "../../../../Server/Utils/SecurityEvent/SecurityValueMatch";
+import {
   TelemetryScanWindow,
   buildAuditRecordsStatement,
   buildTraceCandidatesStatement,
@@ -376,6 +380,21 @@ describe("the detection rule library's queries, written down, read as nothing", 
     }
   });
 
+  test("the Log4Shell rule's words are decoded only as the read runs, and the plan prints no word of it", () => {
+    const log4Shell: Statement = compiled.find(
+      (item: { entry: DetectionRuleLibraryEntry }): boolean => {
+        return item.entry.id === "866b7566-304e-442b-b1ad-ca08264af493";
+      },
+    )!.statement;
+
+    expect(log4Shell.query).toContain("unhex(identity({p");
+    expect(wordsIn(echoStatementAsPlanned(log4Shell))).toEqual([]);
+    // Its hex left to fold, as before #10571, the plan spelled them.
+    expect(
+      wordsIn(echoStatementAsPlanned(foldedAsBefore(log4Shell))).length,
+    ).toBeGreaterThan(0);
+  });
+
   test("control: the Log4Shell rule sent as written would read as an attack", () => {
     const log4Shell: Statement = compiled.find(
       (item: { entry: DetectionRuleLibraryEntry }): boolean => {
@@ -396,5 +415,49 @@ describe("the detection rule library's queries, written down, read as nothing", 
         return value.toLowerCase().includes("jndi");
       }),
     ).toBe(true);
+  });
+});
+
+/*
+ * Values a team writes down - a rule exception's value, an address range,
+ * a rule's text - are compared through SecurityValueMatch and the Sigma
+ * compiler. What holds a scan word is kept out of the plan (issue
+ * #10571); everything else stays a constant ClickHouse plans with, so a
+ * bloom filter or token index still prunes by it.
+ */
+describe("values a team writes down: what holds a scan word stays out of the plan", () => {
+  function column(name: string): Statement {
+    return new Statement([name], []);
+  }
+
+  test("a rule exception's value, as a pattern and whole, and an address range", () => {
+    for (const statement of [
+      buildTextMatchesValue(column("targetResource"), "/?x=${jndi:*", {
+        isAddressRange: false,
+      }),
+      buildTextMatchesValue(column("targetIp"), "169.254.169.254", {
+        isAddressRange: false,
+      }),
+      buildIpInRangeExpression(column("targetIp"), "169.254.169.254/32"),
+    ]) {
+      expect(statement.query).toContain("unhex(identity({p");
+      expect(wordsIn(echoStatementAsPlanned(statement))).toEqual([]);
+      expect(wordsIn(echoStatement(statement))).toEqual([]);
+    }
+  });
+
+  test("any other value stays a constant the planner reads, for the indexes", () => {
+    for (const statement of [
+      buildTextMatchesValue(column("principalUser"), "alice", {
+        isAddressRange: false,
+      }),
+      buildTextMatchesValue(column("targetResource"), "/health*", {
+        isAddressRange: false,
+      }),
+      buildIpInRangeExpression(column("principalIp"), "10.0.0.0/8"),
+    ]) {
+      expect(statement.query).not.toContain("unhex(");
+      expect(statement.query).toContain("{p");
+    }
   });
 });
