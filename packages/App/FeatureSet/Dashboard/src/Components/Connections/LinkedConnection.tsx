@@ -99,7 +99,8 @@ export function useLinkedConnection(data: {
           return;
         }
 
-        if (found && found.id === readingId) {
+        // The one the link names: an id is a UUID, its case aside.
+        if (found && found.id.toLowerCase() === readingId.toLowerCase()) {
           setConnection(found);
           return;
         }

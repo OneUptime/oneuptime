@@ -2133,6 +2133,22 @@ describe("a link that names a connection", () => {
     expect(read["select"]).toEqual({ _id: true, name: true });
   });
 
+  test("a link that writes the id in capitals names the same connection", async (): Promise<void> => {
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: false,
+      disabledReason: NO_UPDATE_REASON,
+    });
+    openAt(`?connection=${WORKSPACE_ID.toUpperCase()}`);
+    renderTable([workspaceConnection()]);
+
+    expect(
+      await screen.findByTestId("security-event-connections-linked-connection"),
+    ).toHaveTextContent("Showing Acme Google Workspace");
+    expect((tableProps().query as unknown as JSONObject)["_id"]).toBe(
+      WORKSPACE_ID.toUpperCase(),
+    );
+  });
+
   test("Show all connections lists every connection and forgets the link: a refresh opens the whole list", async (): Promise<void> => {
     jest.spyOn(PermissionGate, "check").mockReturnValue({
       isAllowed: false,
