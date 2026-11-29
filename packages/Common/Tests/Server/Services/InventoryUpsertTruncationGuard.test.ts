@@ -719,6 +719,8 @@ describe("VMwareResourceService — oversized values can't drop the chunk", () =
           cpuReadinessPercent: null,
           memoryBalloonedBytes: null,
           memorySwappedBytes: null,
+          memorySwapOutBytesPerSecond: null,
+          memorySwapInBytesPerSecond: null,
           hostCount: null,
           effectiveHostCount: null,
           poweredOnHostCount: null,

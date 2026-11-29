@@ -7,6 +7,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import RelationValueUtil from "../Utils/Database/RelationValueUtil";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -422,10 +423,19 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
-    // With the code a program tells a taken name by (#10065).
+    /*
+     * With the code a program tells a taken name by (#10065), and the list
+     * that has it, by its id, where the caller may read it (NameTakenBy,
+     * #11397).
+     */
     if (clash && clash.id?.toString() !== row.id?.toString()) {
       throw new NameTakenException(
         `This project already has a watchlist named ${newName}.`,
+        await NameTakenBy.getHolder({
+          service: this,
+          record: clash,
+          props: updateBy.props,
+        }),
       );
     }
 

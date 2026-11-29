@@ -1,31 +1,64 @@
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import CloudBudget from "../../../Models/DatabaseModels/CloudBudget";
 import { CLOUD_BUDGET_SPEND_SELECT } from "../../../Server/API/CloudBudgetAPI";
 import ColumnRefusalMessage from "../../../Server/Types/Database/Permissions/ColumnRefusalMessage";
 import QueryPermission from "../../../Server/Types/Database/Permissions/QueryPermission";
 import SelectPermission from "../../../Server/Types/Database/Permissions/SelectPermission";
 import CloudBudgetEvaluator from "../../../Server/Utils/CloudConnection/CloudBudgetEvaluator";
+import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import Dictionary from "../../../Types/Dictionary";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import { getJestSpyOn } from "../../Spy";
 
 /*
  * A BUDGET'S SPEND, READ AS ITS CALLER MAY READ IT.
  *
  * POST /cloud-budget/:id/spend (CloudBudgetAPI.readSpend) read the budget
- * as its caller with the evaluator's whole select. That names the alerts'
- * state, which OneUptime keeps to itself (CloudBudget.alertState: nobody
- * but a master admin may read it), and the server refuses a whole read
- * that selects a column its reader may not read (SelectPermission): a
- * budget's page could show its spend to no reader of the budget. It reads
- * what the spend is worked out from now, and nothing else.
+ * as its caller with the evaluator's whole select. That named the alerts'
+ * state, which OneUptime kept to itself until #11628 (CloudBudget
+ * .alertState: nobody but a master admin might read it), and the server
+ * refuses a whole read that selects a column its reader may not read
+ * (SelectPermission): a budget's page could show its spend to no reader of
+ * the budget. It reads what the spend is worked out from now, and nothing
+ * else: every reader of the budget reads the alerts' state since, but the
+ * spend is not worked out from it, nor from anything read through a
+ * relation.
  *
  * Weighed here by the server's own checks, as each reader the budget's
  * table lets in.
  */
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+// The alerts' state kept to OneUptime, as it was before #11628.
+const keepAlertStateToOneUptime: () => void = (): void => {
+  const columnsOf: () => Dictionary<ColumnAccessControl> =
+    CloudBudget.prototype.getColumnAccessControlForAllColumns;
+
+  getJestSpyOn(
+    CloudBudget.prototype,
+    "getColumnAccessControlForAllColumns",
+  ).mockImplementation(function (
+    this: CloudBudget,
+  ): Dictionary<ColumnAccessControl> {
+    const columns: Dictionary<ColumnAccessControl> = columnsOf.call(this);
+
+    return {
+      ...columns,
+      alertState: {
+        ...(columns["alertState"] as ColumnAccessControl),
+        read: [],
+      },
+    };
+  } as never);
+};
 
 const projectId: ObjectID = ObjectID.generate();
 
@@ -107,7 +140,7 @@ describe("a budget's spend, read as its caller", () => {
     },
   );
 
-  test("never the alerts' state, nor anything read through a relation", () => {
+  test("nothing the spend is not worked out from: not the alerts' state, nor anything read through a relation", () => {
     expect(Object.keys(CLOUD_BUDGET_SPEND_SELECT)).not.toContain("alertState");
 
     for (const value of Object.values(CLOUD_BUDGET_SPEND_SELECT)) {
@@ -116,8 +149,10 @@ describe("a budget's spend, read as its caller", () => {
   });
 
   test.each(BUDGET_READERS)(
-    "the evaluator's whole select, which the spend was read with, is refused a reader with %s - in the server's own words",
+    "with the alerts' state kept to OneUptime, as before #11628, the evaluator's whole select, which the spend was read with, is refused a reader with %s - in the server's own words",
     (reader: Permission) => {
+      keepAlertStateToOneUptime();
+
       expect(() => {
         SelectPermission.checkSelectPermission(
           CloudBudget,
@@ -132,6 +167,19 @@ describe("a budget's spend, read as its caller", () => {
             [],
         }),
       );
+    },
+  );
+
+  test.each(BUDGET_READERS)(
+    "the evaluator's own columns are every one a reader with %s reads now, the alerts' state among them (#11628)",
+    (reader: Permission) => {
+      expect(() => {
+        SelectPermission.checkSelectPermission(
+          CloudBudget,
+          CloudBudgetEvaluator.BUDGET_SELECT as never,
+          serverProps([reader]),
+        );
+      }).not.toThrow();
     },
   );
 

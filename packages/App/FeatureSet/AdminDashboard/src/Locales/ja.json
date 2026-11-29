@@ -4691,5 +4691,17 @@
   "Behind by {{count}} hours": "{{count}} 時間遅れ",
   "Behind by {{count}} hours_one": "{{count}} 時間遅れ",
   "Behind by {{count}} days": "{{count}} 日遅れ",
-  "Behind by {{count}} days_one": "{{count}} 日遅れ"
+  "Behind by {{count}} days_one": "{{count}} 日遅れ",
+  "{{probe}} is behind by {{behindBy}}: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.": "{{probe}} は {{behindBy}} 遅れています。{{time}} 以降、モニターがチェック時刻を 1 分以上過ぎても待っているため、設定より少ない頻度でしかチェックされていません。",
+  "{{probe}} is behind on its network devices by {{behindBy}}: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.": "{{probe}} はネットワークデバイスのポーリングが {{behindBy}} 遅れています。{{time}} 以降、デバイスがポーリング時刻を 1 分以上過ぎても待っているため、設定より少ない頻度でしかポーリングされていません。",
+  "{{count}} hours_one": "{{count}} 時間",
+  "{{count}} probes": "{{count}} 件のプローブ",
+  "{{count}} probes_one": "{{count}} 件のプローブ",
+  "Probe scheduling": "プローブへの作業の割り当て",
+  "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "{{time}} 以降、プローブからの作業の要求のほとんどに {{replicas}} がビジー状態で応答しており、{{probes}} が作業を受け取れていません。それらのモニターは遅れてチェックされるか、まったくチェックされていません。",
+  "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "名前が挙がっている App レプリカを再起動し、ログでプローブのアラームの行を確認してください。スロットが足りないだけの場合は、PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS を引き上げます。/metrics/probe-scheduling で、各レプリカがプローブに作業をどのように配っているかを確認できます。",
+  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "プローブ側で変更する必要はありません。App レプリカがこのプローブに作業を渡していないためで (上の「プローブへの作業の割り当て」を参照)、再び渡されるとすぐに遅れを取り戻します。",
+  "Rename": "名前を変更",
+  "Rename {{itemName}}": "{{itemName}} の名前を変更",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "選択欄では各 {{kind}} が名前だけで表示されます。このプロジェクトの他のどの {{kind}} とも重ならない名前を付けてください。"
 }
