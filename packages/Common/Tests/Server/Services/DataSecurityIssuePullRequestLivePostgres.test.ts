@@ -78,6 +78,8 @@ import { DataSource } from "typeorm";
  *   DATA_SECURITY_LINK_LIVE_TEST_DATABASE_HOST=127.0.0.1 \
  *   DATA_SECURITY_LINK_LIVE_TEST_DATABASE_PORT=5400 \
  *   DATABASE_PASSWORD=... npx jest Tests/Server/Services/DataSecurityIssuePullRequestLivePostgres.test.ts
+ *
+ * CI runs it in .github/workflows/postgres-schema-drift.yaml.
  */
 const describePostgres: typeof describe =
   process.env["RUN_POSTGRES_DATA_SECURITY_LINK_LIVE_TESTS"] === "true"

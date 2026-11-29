@@ -1015,6 +1015,23 @@ jobs:
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/Server/Utils/Realtime/RealtimeAudiencePostgres.test.ts --forceExit
 
+      # Two readers on one Data Security issue (#11290): a pull request a
+      # colleague links, OneUptime seeing it merge, its deploy and
+      # production's verdict - written without hooks - each reach the other
+      # reader's page as it happens, and none reaches a reader whose own
+      # read does not find the link; taking it off reaches the same readers.
+      - name: Test an issue's linked pull requests reaching its readers live on migrated Postgres
+        if: matrix.shard == 5
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_DATA_SECURITY_LINK_LIVE_TESTS: "true"
+          DATA_SECURITY_LINK_LIVE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          DATA_SECURITY_LINK_LIVE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          DATA_SECURITY_LINK_LIVE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/Services/DataSecurityIssuePullRequestLivePostgres.test.ts --forceExit
+
       # Clones the migrated Databases tables (DatabaseServer, its endpoints,
       # labels, owners, incident / alert / maintenance links and the
       # Kubernetes / Docker / Podman parents, with the Project and User rows
