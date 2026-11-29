@@ -12,12 +12,15 @@ import {
   UNLINK_ISSUE_PULL_REQUEST_LABEL,
 } from "./IssueLinkedPullRequestsCopy";
 import {
+  LINKED_PULL_REQUEST_LIVE_EVENTS,
   LINKED_PULL_REQUEST_SELECT,
   LinkedPullRequestState,
   getLinkedPullRequestAuthor,
   getLinkedPullRequestName,
   getLinkedPullRequestProduction,
   getLinkedPullRequestState,
+  hasLinkedPullRequestMoved,
+  isHeardLinkChangeForCard,
 } from "./IssueLinkedPullRequestsModel";
 import DataSecurityIssuePullRequest from "Common/Models/DatabaseModels/DataSecurityIssuePullRequest";
 import FixProductionReport from "Common/Types/AI/FixProductionReport";
@@ -32,6 +35,7 @@ import { DATA_SECURITY_ISSUE_PULL_REQUESTS_MAX } from "Common/Types/DataSecurity
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import ModelEventType from "Common/Types/Realtime/ModelEventType";
 import Button, {
   ButtonSize,
   ButtonStyleType,
@@ -47,13 +51,17 @@ import PermissionGate, {
   ModelAction,
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
+import { getOpenLiveConnection } from "Common/UI/Utils/LiveConnection";
+import ProjectUtil from "Common/UI/Utils/Project";
 import Toast from "Common/UI/Utils/Toast";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
+  useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -76,7 +84,11 @@ const HAS_SCHEME: RegExp = /^[a-z][a-z0-9+.-]*:\/\//i;
 export interface IssueLinkedPullRequestsProps {
   issueId: ObjectID;
   refreshToggle?: boolean | string | number | undefined;
-  // Told once a link is taken off, so the page reads the issue again.
+  /*
+   * Told once a link is taken off, or once a link is heard standing
+   * elsewhere (merged, closed, a new verdict), so the page reads the issue
+   * again: production's verdict resolves it, or brings it back.
+   */
   onChanged?: (() => void) | undefined;
 }
 
@@ -174,6 +186,11 @@ const LinkedPullRequestLine: FunctionComponent<{
  * The issue's linked pull requests, read for the reader, the newest last.
  * Nothing is drawn for an issue with none: the card's Link Pull Request
  * says what to do.
+ *
+ * It keeps itself current (#11290): a colleague's link, its merge or close
+ * and production's verdict show as they happen, read again as this reader
+ * (LINKED_PULL_REQUEST_LIVE_EVENTS) - the way a case's Response Plan card
+ * shows its own links.
  */
 const IssueLinkedPullRequests: FunctionComponent<
   IssueLinkedPullRequestsProps
@@ -182,40 +199,115 @@ const IssueLinkedPullRequests: FunctionComponent<
   const [rows, setRows] = useState<Array<DataSecurityIssuePullRequest>>([]);
   const [removingId, setRemovingId] = useState<string>("");
   const [readToken, setReadToken] = useState<number>(0);
+  // What the card draws, for a change heard between two renders.
+  const shownRef: React.MutableRefObject<Array<DataSecurityIssuePullRequest>> =
+    useRef<Array<DataSecurityIssuePullRequest>>([]);
+  // The newest read: an older one that answers after it is let go.
+  const latestReadRef: React.MutableRefObject<number> = useRef<number>(0);
+  const onChangedRef: React.MutableRefObject<(() => void) | undefined> = useRef<
+    (() => void) | undefined
+  >(props.onChanged);
+  onChangedRef.current = props.onChanged;
+  const issueIdText: string = props.issueId.toString();
   const deleteGate: PermissionGateResult = PermissionGate.check(
     new DataSecurityIssuePullRequest(),
     ModelAction.Delete,
   );
 
-  useEffect(() => {
-    let isCurrent: boolean = true;
+  /*
+   * Reads the issue's links. After a change the card heard, a link that
+   * now stands elsewhere - merged, closed, a new verdict - has the page
+   * read the issue again: the verdict may have resolved it.
+   */
+  const read: (data: { isHeard: boolean }) => Promise<void> = useCallback(
+    async (data: { isHeard: boolean }): Promise<void> => {
+      const readNumber: number = latestReadRef.current + 1;
+      latestReadRef.current = readNumber;
 
-    const load: () => Promise<void> = async (): Promise<void> => {
       try {
-        const read: ListResult<DataSecurityIssuePullRequest> =
+        const result: ListResult<DataSecurityIssuePullRequest> =
           await ModelAPI.getList<DataSecurityIssuePullRequest>({
             modelType: DataSecurityIssuePullRequest,
-            query: { dataSecurityIssueId: props.issueId },
+            query: { dataSecurityIssueId: new ObjectID(issueIdText) },
             select: LINKED_PULL_REQUEST_SELECT,
             sort: { createdAt: SortOrder.Ascending },
             skip: 0,
             limit: DATA_SECURITY_ISSUE_PULL_REQUESTS_MAX,
           });
 
-        if (isCurrent) {
-          setRows(read.data);
+        if (readNumber !== latestReadRef.current) {
+          return;
+        }
+
+        const before: Array<DataSecurityIssuePullRequest> = shownRef.current;
+        shownRef.current = result.data;
+        setRows(result.data);
+
+        if (
+          data.isHeard &&
+          hasLinkedPullRequestMoved({ before, after: result.data })
+        ) {
+          onChangedRef.current?.();
         }
       } catch {
         // The section keeps what it knew; it asks again at the next read.
       }
-    };
+    },
+    [issueIdText],
+  );
 
-    void load();
+  useEffect(() => {
+    void read({ isHeard: false });
 
     return () => {
-      isCurrent = false;
+      // A read still out for the issue it was asked for is let go.
+      latestReadRef.current++;
     };
-  }, [props.issueId.toString(), props.refreshToggle, readToken]);
+  }, [read, props.refreshToggle, readToken]);
+
+  /*
+   * A colleague's link, its merge, its deploy: read again as they happen,
+   * on the live connection the Dashboard opens as it starts. Drawn where
+   * none is open (a preview), the card opens none and stays as it read.
+   */
+  useEffect(() => {
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+    const live: ReturnType<typeof getOpenLiveConnection> =
+      getOpenLiveConnection();
+
+    if (!projectId || !live) {
+      return;
+    }
+
+    const stops: Array<() => void> = LINKED_PULL_REQUEST_LIVE_EVENTS.map(
+      (eventType: ModelEventType): (() => void) => {
+        return live.listenToModelEvent<DataSecurityIssuePullRequest>(
+          {
+            eventType,
+            modelType: DataSecurityIssuePullRequest,
+            tenantId: projectId,
+          },
+          (linkId: ObjectID) => {
+            if (
+              isHeardLinkChangeForCard({
+                eventType,
+                linkId: linkId.toString(),
+                shown: shownRef.current,
+              })
+            ) {
+              void read({ isHeard: true });
+            }
+          },
+        );
+      },
+    );
+
+    return () => {
+      for (const stop of stops) {
+        stop();
+      }
+    };
+  }, [read]);
 
   const remove: (row: DataSecurityIssuePullRequest) => Promise<void> = async (
     row: DataSecurityIssuePullRequest,

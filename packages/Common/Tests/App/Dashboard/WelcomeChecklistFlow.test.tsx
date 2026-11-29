@@ -1553,4 +1553,26 @@ describe("beside the question and the steps", () => {
       ) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
+
+  test("goal cards use keyboard-only focus rings, show estimated setup minutes, and populate total time in the plan panel", async () => {
+    fetchMock.mockResolvedValue(answer({ shouldAskForGoals: true }));
+    await renderGettingStarted();
+
+    // Uses :focus-visible instead of focus-within so mouse clicks do not draw a double border.
+    expect(GOAL_CARD_CLASS_NAME).toContain("has-[:focus-visible]:ring-2");
+    expect(GOAL_CARD_CLASS_NAME).not.toContain("focus-within:ring-2");
+
+    // Each goal card displays an upfront time estimate.
+    expect(
+      screen.getByTestId(`welcome-goal-${ProjectGoal.Uptime}-minutes`),
+    ).toHaveTextContent(/^About \d+ minutes?$/);
+
+    // Selecting a goal populates the plan panel with a total time pill.
+    expect(screen.queryByTestId("welcome-question-steps-minutes")).toBeNull();
+    await press(`welcome-goal-${ProjectGoal.Uptime}-checkbox`);
+
+    expect(
+      screen.getByTestId("welcome-question-steps-minutes"),
+    ).toHaveTextContent(/^About \d+ minutes?$/);
+  });
 });

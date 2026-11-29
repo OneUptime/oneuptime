@@ -1,31 +1,31 @@
 {
   "Accounts/Login.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 3
   },
   "Accounts/LoginEnumeration.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 3
   },
   "Accounts/Passkeys.spec.ts": {
-    "chromium": 10,
+    "chromium": 33,
     "firefox": 1
   },
   "Accounts/Register.spec.ts": {
-    "chromium": 4,
-    "firefox": 4
+    "chromium": 5,
+    "firefox": 7
   },
   "Accounts/ResendVerificationEmail.spec.ts": {
     "chromium": 1,
     "firefox": 1
   },
   "Accounts/SignupPassword.spec.ts": {
-    "chromium": 10,
-    "firefox": 14
+    "chromium": 14,
+    "firefox": 15
   },
   "AdminDashboard/StatusCheck.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 2
   },
   "Api/IncidentSubscriberAudienceAccess.spec.ts": {
     "chromium": 1,
@@ -37,15 +37,19 @@
   },
   "Api/Status.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 2
   },
   "Api/UnauthenticatedAccess.spec.ts": {
     "chromium": 1,
-    "firefox": 4
+    "firefox": 5
+  },
+  "App/APIReferenceSearchEngines.spec.ts": {
+    "chromium": 1,
+    "firefox": 1
   },
   "App/ApiKeyHeaderRefusal.spec.ts": {
     "chromium": 1,
-    "firefox": 4
+    "firefox": 5
   },
   "App/AppNameEndpoint.spec.ts": {
     "chromium": 1,
@@ -53,11 +57,11 @@
   },
   "App/AppShallowHealthEndpoints.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 2
   },
   "App/CommunityEditionEnterpriseSurface.spec.ts": {
-    "chromium": 8,
-    "firefox": 8
+    "chromium": 16,
+    "firefox": 16
   },
   "App/DeepHealthEndpointConsistency.spec.ts": {
     "chromium": 1,
@@ -65,23 +69,23 @@
   },
   "App/DeepHealthEndpoints.spec.ts": {
     "chromium": 1,
-    "firefox": 2
+    "firefox": 1
   },
   "App/HealthEndpointConcurrency.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 2
   },
   "App/HealthEndpointConsistency.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 2
   },
   "App/HealthEndpointContentType.spec.ts": {
     "chromium": 1,
-    "firefox": 2
+    "firefox": 1
   },
   "App/HealthEndpointIdempotency.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 2
   },
   "App/HealthEndpoints.spec.ts": {
     "chromium": 1,
@@ -89,7 +93,7 @@
   },
   "App/IngressRoutes.spec.ts": {
     "chromium": 1,
-    "firefox": 2
+    "firefox": 3
   },
   "App/NetworkTopologyApiAuth.spec.ts": {
     "chromium": 1,
@@ -112,12 +116,12 @@
     "firefox": 4
   },
   "App/SingleSignOn.spec.ts": {
-    "chromium": 1,
-    "firefox": 1
+    "chromium": 2,
+    "firefox": 2
   },
   "App/SpaRoutesServeHtml.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 2
   },
   "App/StatusCheck.spec.ts": {
     "chromium": 1,
@@ -125,7 +129,7 @@
   },
   "App/StatusEndpointContract.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 2
   },
   "App/StatusProbeHeadRequest.spec.ts": {
     "chromium": 1,
@@ -137,26 +141,30 @@
   },
   "App/UnauthenticatedCrudApiAccess.spec.ts": {
     "chromium": 3,
-    "firefox": 10
+    "firefox": 11
+  },
+  "Dashboard/AutoRemediationRulePullRequests.spec.ts": {
+    "chromium": 41,
+    "firefox": 36
   },
   "Dashboard/BillingPaidUsage.spec.ts": {
-    "chromium": 21,
-    "firefox": 21
+    "chromium": 52,
+    "firefox": 44
   },
   "Dashboard/CephProduct.spec.ts": {
     "chromium": 1,
     "firefox": 1
   },
   "Dashboard/CreateMonitors.spec.ts": {
-    "chromium": 134,
-    "firefox": 161
+    "chromium": 207,
+    "firefox": 253
   },
   "Dashboard/CreateProject.spec.ts": {
     "chromium": 1,
     "firefox": 1
   },
   "Dashboard/DashboardStoredInAnotherShape.spec.ts": {
-    "chromium": 45,
+    "chromium": 34,
     "firefox": 1
   },
   "Dashboard/DockerSwarmProduct.spec.ts": {
@@ -164,36 +172,60 @@
     "firefox": 1
   },
   "Dashboard/ExceptionDetailPages.spec.ts": {
-    "chromium": 26,
-    "firefox": 36
+    "chromium": 44,
+    "firefox": 58
   },
   "Dashboard/FirstRunExperience.spec.ts": {
-    "chromium": 30,
-    "firefox": 38
+    "chromium": 50,
+    "firefox": 64
+  },
+  "Dashboard/Forms.spec.ts": {
+    "chromium": 49,
+    "firefox": 1
+  },
+  "Dashboard/GlobalRunners.spec.ts": {
+    "chromium": 25,
+    "firefox": 27
+  },
+  "Dashboard/HuntressIncidents.spec.ts": {
+    "chromium": 36,
+    "firefox": 1
   },
   "Dashboard/IncidentForms.spec.ts": {
     "chromium": 67,
     "firefox": 1
   },
+  "Dashboard/IncidentRoles.spec.ts": {
+    "chromium": 22,
+    "firefox": 21
+  },
+  "Dashboard/IncidentTemplateCustomFieldsOnCreate.spec.ts": {
+    "chromium": 35,
+    "firefox": 1
+  },
   "Dashboard/InfraResources.spec.ts": {
-    "chromium": 132,
-    "firefox": 150
+    "chromium": 126,
+    "firefox": 117
   },
   "Dashboard/InventoryProduct.spec.ts": {
     "chromium": 1,
     "firefox": 1
   },
   "Dashboard/InviteUser.spec.ts": {
-    "chromium": 37,
-    "firefox": 40
+    "chromium": 54,
+    "firefox": 57
   },
-  "Dashboard/LogDropFilters.spec.ts": {
-    "chromium": 22,
+  "Dashboard/Labels.spec.ts": {
+    "chromium": 25,
     "firefox": 29
   },
+  "Dashboard/LogDropFilters.spec.ts": {
+    "chromium": 39,
+    "firefox": 46
+  },
   "Dashboard/McpOAuthSignIn.spec.ts": {
-    "chromium": 18,
-    "firefox": 20
+    "chromium": 31,
+    "firefox": 34
   },
   "Dashboard/MessageQueueDiscovery.spec.ts": {
     "chromium": 1,
@@ -203,121 +235,165 @@
     "chromium": 1,
     "firefox": 1
   },
+  "Dashboard/MonitorGroups.spec.ts": {
+    "chromium": 30,
+    "firefox": 37
+  },
   "Dashboard/MonitorIncidentOnCall.spec.ts": {
-    "chromium": 294,
+    "chromium": 311,
     "firefox": 1
   },
   "Dashboard/MonitorPayAsYouGo.spec.ts": {
-    "chromium": 9,
-    "firefox": 12
+    "chromium": 28,
+    "firefox": 29
   },
   "Dashboard/MonitorProbeSelection.spec.ts": {
-    "chromium": 20,
-    "firefox": 26
+    "chromium": 36,
+    "firefox": 45
   },
   "Dashboard/MonitorProbeSummary.spec.ts": {
-    "chromium": 27,
-    "firefox": 35
+    "chromium": 48,
+    "firefox": 58
   },
   "Dashboard/MonitorSecretAccess.spec.ts": {
-    "chromium": 27,
-    "firefox": 34
+    "chromium": 45,
+    "firefox": 58
   },
   "Dashboard/MonitorTemplateFieldSync.spec.ts": {
-    "chromium": 23,
-    "firefox": 30
+    "chromium": 36,
+    "firefox": 50
   },
   "Dashboard/NetworkDeviceMonitorBacked.spec.ts": {
     "chromium": 1,
     "firefox": 1
   },
   "Dashboard/OnCallScheduleTimeline.spec.ts": {
-    "chromium": 16,
+    "chromium": 29,
     "firefox": 1
   },
   "Dashboard/ProbeExecution.spec.ts": {
-    "chromium": 40,
+    "chromium": 25,
     "firefox": 1
+  },
+  "Dashboard/ProjectAiDailyLimits.spec.ts": {
+    "chromium": 42,
+    "firefox": 56
   },
   "Dashboard/ProxmoxProduct.spec.ts": {
     "chromium": 1,
     "firefox": 1
   },
   "Dashboard/ResourceArchiveSettings.spec.ts": {
-    "chromium": 40,
-    "firefox": 51
+    "chromium": 68,
+    "firefox": 68
+  },
+  "Dashboard/RunbookTriggers.spec.ts": {
+    "chromium": 72,
+    "firefox": 68
   },
   "Dashboard/RunnersUnderRunbooks.spec.ts": {
-    "chromium": 18,
-    "firefox": 23
+    "chromium": 35,
+    "firefox": 39
   },
   "Dashboard/ScheduledMaintenance.spec.ts": {
-    "chromium": 29,
+    "chromium": 38,
     "firefox": 1
   },
   "Dashboard/SecuritySettingsLayout.spec.ts": {
-    "chromium": 22,
-    "firefox": 28
+    "chromium": 32,
+    "firefox": 48
   },
   "Dashboard/SessionReplay.spec.ts": {
-    "chromium": 209,
-    "firefox": 233
+    "chromium": 250,
+    "firefox": 296
   },
   "Dashboard/Slo.spec.ts": {
-    "chromium": 52,
-    "firefox": 69
+    "chromium": 74,
+    "firefox": 100
   },
   "Dashboard/SloPublicDashboard.spec.ts": {
-    "chromium": 26,
+    "chromium": 47,
     "firefox": 1
+  },
+  "Dashboard/StateSettings.spec.ts": {
+    "chromium": 59,
+    "firefox": 77
+  },
+  "Dashboard/StatusPageAddCustomDomain.spec.ts": {
+    "chromium": 28,
+    "firefox": 27
   },
   "Dashboard/StatusPageCustomContentIsolation.spec.ts": {
-    "chromium": 14,
+    "chromium": 21,
     "firefox": 1
+  },
+  "Dashboard/StatusPageListDelete.spec.ts": {
+    "chromium": 29,
+    "firefox": 35
   },
   "Dashboard/StatusPagePublic.spec.ts": {
-    "chromium": 57,
+    "chromium": 111,
     "firefox": 1
   },
-  "Dashboard/Telemetry.spec.ts": {
-    "chromium": 90,
-    "firefox": 98
+  "Dashboard/StorageArrayProduct.spec.ts": {
+    "chromium": 1,
+    "firefox": 1
   },
-  "Dashboard/TelemetryIngestionKeyDetails.spec.ts": {
-    "chromium": 30,
+  "Dashboard/Teams.spec.ts": {
+    "chromium": 31,
     "firefox": 34
   },
+  "Dashboard/Telemetry.spec.ts": {
+    "chromium": 240,
+    "firefox": 291
+  },
+  "Dashboard/TelemetryIngestionKeyDetails.spec.ts": {
+    "chromium": 44,
+    "firefox": 53
+  },
   "Dashboard/TelemetryIngestionKeys.spec.ts": {
-    "chromium": 34,
-    "firefox": 38
+    "chromium": 56,
+    "firefox": 63
+  },
+  "Dashboard/TelemetryMonitorRules.spec.ts": {
+    "chromium": 99,
+    "firefox": 140
   },
   "Dashboard/TelemetryPayAsYouGoNotice.spec.ts": {
-    "chromium": 12,
-    "firefox": 13
+    "chromium": 28,
+    "firefox": 37
   },
   "Dashboard/Topology.spec.ts": {
-    "chromium": 16,
-    "firefox": 17
+    "chromium": 23,
+    "firefox": 31
   },
   "Dashboard/UserFlows.spec.ts": {
-    "chromium": 40,
-    "firefox": 46
+    "chromium": 57,
+    "firefox": 68
   },
   "Dashboard/VMwareProduct.spec.ts": {
     "chromium": 1,
     "firefox": 1
   },
   "Dashboard/WorkflowRunsUnderLogs.spec.ts": {
-    "chromium": 15,
-    "firefox": 18
+    "chromium": 25,
+    "firefox": 27
   },
   "Dashboard/WorkflowTurnOn.spec.ts": {
-    "chromium": 13,
-    "firefox": 16
+    "chromium": 22,
+    "firefox": 24
+  },
+  "Docs/CategoryAddresses.spec.ts": {
+    "chromium": 1,
+    "firefox": 1
   },
   "Docs/NavigationIcons.spec.ts": {
     "chromium": 6,
-    "firefox": 9
+    "firefox": 12
+  },
+  "Docs/SearchEngines.spec.ts": {
+    "chromium": 3,
+    "firefox": 5
   },
   "Harness/ClickHouseFixtureLocation.spec.ts": {
     "chromium": 1,
@@ -328,20 +404,48 @@
     "firefox": 1
   },
   "Home/AIDiscovery.spec.ts": {
-    "chromium": 2,
-    "firefox": 1
+    "chromium": 1,
+    "firefox": 3
+  },
+  "Home/AirGapped.spec.ts": {
+    "chromium": 5,
+    "firefox": 8
+  },
+  "Home/AirGappedTopics.spec.ts": {
+    "chromium": 9,
+    "firefox": 17
+  },
+  "Home/BlogForAgents.spec.ts": {
+    "chromium": 1,
+    "firefox": 5
   },
   "Home/BlogRss.spec.ts": {
     "chromium": 1,
     "firefox": 2
   },
   "Home/Books.spec.ts": {
-    "chromium": 35,
-    "firefox": 56
+    "chromium": 50,
+    "firefox": 80
+  },
+  "Home/CliPage.spec.ts": {
+    "chromium": 1,
+    "firefox": 3
+  },
+  "Home/DemoAddresses.spec.ts": {
+    "chromium": 1,
+    "firefox": 2
+  },
+  "Home/DocsLinks.spec.ts": {
+    "chromium": 1,
+    "firefox": 3
   },
   "Home/InstallScript.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 2
+  },
+  "Home/Integrations.spec.ts": {
+    "chromium": 2,
+    "firefox": 6
   },
   "Home/Landing.spec.ts": {
     "chromium": 1,
@@ -349,23 +453,27 @@
   },
   "Home/MarkdownVariants.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 2
   },
   "Home/MarketingDataJson.spec.ts": {
     "chromium": 1,
-    "firefox": 6
+    "firefox": 3
   },
   "Home/Navigation.spec.ts": {
-    "chromium": 3,
+    "chromium": 2,
     "firefox": 5
   },
   "Home/Nostr.spec.ts": {
     "chromium": 1,
-    "firefox": 4
+    "firefox": 1
   },
   "Home/ProductCompare.spec.ts": {
-    "chromium": 4,
-    "firefox": 6
+    "chromium": 3,
+    "firefox": 4
+  },
+  "Home/Resellers.spec.ts": {
+    "chromium": 2,
+    "firefox": 5
   },
   "Home/Robots.spec.ts": {
     "chromium": 1,
@@ -373,22 +481,22 @@
   },
   "Home/SignIn.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 7
   },
   "Home/SignUp.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 4
   },
   "Home/Sitemap.spec.ts": {
-    "chromium": 1,
-    "firefox": 5
+    "chromium": 7,
+    "firefox": 13
   },
   "PublicDashboard/StatusCheck.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 7
   },
   "StatusPage/Basic.spec.ts": {
     "chromium": 1,
-    "firefox": 1
+    "firefox": 6
   }
 }

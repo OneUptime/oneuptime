@@ -200,21 +200,15 @@ const StepMarker: FunctionComponent<{
   number: number;
 }> = (props: { state: GuidedSetupStepState; number: number }): ReactElement => {
   if (props.state === GuidedSetupStepState.Done) {
-    // The check a completed form step shows (Forms/Steps/Step), larger.
+    // Matches OutcomeMark in GuidedSetupResourcePanel: emerald green on both sides.
     return (
-      <svg
-        className="h-8 w-8 flex-shrink-0 text-indigo-600"
-        viewBox="0 0 20 20"
-        fill="currentColor"
+      <span
+        className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-emerald-500"
         aria-hidden="true"
         data-testid="guided-setup-step-done-mark"
       >
-        <path
-          fillRule="evenodd"
-          d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z"
-          clipRule="evenodd"
-        />
-      </svg>
+        <Icon icon={IconProp.Check} className="h-4 w-4 text-white" />
+      </span>
     );
   }
 
@@ -222,8 +216,8 @@ const StepMarker: FunctionComponent<{
     <span
       className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-sm font-semibold ${
         props.state === GuidedSetupStepState.Open
-          ? "bg-indigo-600 text-white"
-          : "border-2 border-gray-300 text-gray-500"
+          ? "bg-indigo-600 text-white shadow-sm"
+          : "border-2 border-gray-300 bg-white text-gray-500"
       }`}
       aria-hidden="true"
     >
@@ -329,82 +323,91 @@ const GuidedSetupFrame: FunctionComponent<ComponentProps> = (
 
   const steps: ReactElement = (
     <div className="min-w-0">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-        <p
-          className={`text-sm font-medium text-gray-700 ${PRODUCT_TEXT_CLASS_NAME}`}
-          data-testid="guided-setup-progress"
-          aria-live="polite"
-        >
-          {translator.translateTemplate("{{done}} of {{total}} steps done", {
-            done: translator.formatNumber(doneCount),
-            total: translator.formatNumber(props.steps.length),
-          })}
-        </p>
-        {offersDescribeIt || props.guideDocsPath ? (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            {offersDescribeIt ? (
-              <button
-                type="button"
-                className={LEARN_MORE_LINK_CLASS_NAME}
-                data-testid={GUIDED_SETUP_DESCRIBE_IT_TEST_ID}
-                onClick={() => {
-                  ProductEvents.send(
-                    ProductEventName.AskAiSetupDescribedInstead,
-                    getDescribedInsteadEvent(props.setup),
-                  );
-                  openAskAi({ prompt: describeItPrompt });
-                }}
-              >
-                <Icon
-                  icon={IconProp.Sparkles}
-                  className="h-3.5 w-3.5 flex-shrink-0"
-                />
-                {translator.translateText(
-                  ASK_AI_GUIDED_SETUP_COPY.describeItInstead,
-                )}
-              </button>
-            ) : (
-              <></>
-            )}
-            {props.guideDocsPath ? (
-              <a
-                href={getLearnMoreUrl(props.guideDocsPath, translator.language)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={LEARN_MORE_LINK_CLASS_NAME}
-                data-testid={GUIDED_SETUP_GUIDE_LINK_TEST_ID}
-              >
-                {translator.translateText(GUIDED_SETUP_GUIDE_TEXT)}
-                <Icon
-                  icon={IconProp.ExternalLink}
-                  className="h-3.5 w-3.5 flex-shrink-0"
-                />
-              </a>
-            ) : (
-              <></>
-            )}
-          </div>
-        ) : (
-          <></>
-        )}
-      </div>
-      {/*
-       * How far the person is, at a glance; the line above says it in
-       * words, and a screen reader hears the bar's own label and value.
-       */}
-      <div
-        className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-100"
-        role="progressbar"
-        aria-label={translator.translateText(GUIDED_SETUP_PROGRESS_LABEL) || ""}
-        aria-valuemin={0}
-        aria-valuemax={props.steps.length}
-        aria-valuenow={doneCount}
-        data-testid="guided-setup-progress-bar"
-      >
+      <div className="rounded-2xl border border-gray-200 bg-white px-5 py-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <p
+            className={`text-sm font-semibold text-gray-900 ${PRODUCT_TEXT_CLASS_NAME}`}
+            data-testid="guided-setup-progress"
+            aria-live="polite"
+          >
+            {translator.translateTemplate("{{done}} of {{total}} steps done", {
+              done: translator.formatNumber(doneCount),
+              total: translator.formatNumber(props.steps.length),
+            })}
+          </p>
+          {offersDescribeIt || props.guideDocsPath ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              {offersDescribeIt ? (
+                <button
+                  type="button"
+                  className={LEARN_MORE_LINK_CLASS_NAME}
+                  data-testid={GUIDED_SETUP_DESCRIBE_IT_TEST_ID}
+                  onClick={() => {
+                    ProductEvents.send(
+                      ProductEventName.AskAiSetupDescribedInstead,
+                      getDescribedInsteadEvent(props.setup),
+                    );
+                    openAskAi({ prompt: describeItPrompt });
+                  }}
+                >
+                  <Icon
+                    icon={IconProp.Sparkles}
+                    className="h-3.5 w-3.5 flex-shrink-0"
+                  />
+                  {translator.translateText(
+                    ASK_AI_GUIDED_SETUP_COPY.describeItInstead,
+                  )}
+                </button>
+              ) : (
+                <></>
+              )}
+              {props.guideDocsPath ? (
+                <a
+                  href={getLearnMoreUrl(
+                    props.guideDocsPath,
+                    translator.language,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={LEARN_MORE_LINK_CLASS_NAME}
+                  data-testid={GUIDED_SETUP_GUIDE_LINK_TEST_ID}
+                >
+                  {translator.translateText(GUIDED_SETUP_GUIDE_TEXT)}
+                  <Icon
+                    icon={IconProp.ExternalLink}
+                    className="h-3.5 w-3.5 flex-shrink-0"
+                  />
+                </a>
+              ) : (
+                <></>
+              )}
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>
+        {/*
+         * How far the person is, at a glance; the line above says it in
+         * words, and a screen reader hears the bar's own label and value.
+         */}
         <div
-          className="h-full rounded-full bg-indigo-600 transition-[width] duration-500 motion-reduce:transition-none"
-          style={{ width: `${doneShare}%` }}
-        ></div>
+          className="mt-3 h-2 w-full overflow-hidden rounded-full bg-gray-100"
+          role="progressbar"
+          aria-label={
+            translator.translateText(GUIDED_SETUP_PROGRESS_LABEL) || ""
+          }
+          aria-valuemin={0}
+          aria-valuemax={props.steps.length}
+          aria-valuenow={doneCount}
+          data-testid="guided-setup-progress-bar"
+        >
+          <div
+            className={`h-full rounded-full transition-[width] duration-500 motion-reduce:transition-none ${
+              doneShare === 100 ? "bg-emerald-500" : "bg-indigo-600"
+            }`}
+            style={{ width: `${doneShare}%` }}
+          ></div>
+        </div>
       </div>
       <ol className="mt-4 space-y-3">
         {props.steps.map((step: GuidedSetupFrameStep, index: number) => {
@@ -413,39 +416,37 @@ const GuidedSetupFrame: FunctionComponent<ComponentProps> = (
             openKey: props.openStepKey,
           });
           const isOpen: boolean = state === GuidedSetupStepState.Open;
+          const isUpcoming: boolean = state === GuidedSetupStepState.Upcoming;
           const canOpen: boolean =
             !isOpen && canOpenStep(props.steps, step.key);
           const title: string = translator.translateText(step.title) || "";
 
           const heading: ReactElement = (
-            <span className="flex min-w-0 items-start gap-4">
+            <span className="flex min-w-0 flex-1 items-start gap-3.5">
               <StepMarker
                 state={state}
                 number={getStepNumber(props.steps, step.key) || index + 1}
               />
-              <span className="min-w-0 pt-1">
+              <span className="min-w-0 pt-0.5">
                 {/*
                  * The step's title is the setup's own words; its done line
                  * may name what the person made, and stays masked (#6834).
                  */}
                 <span
                   className={`block text-base font-semibold ${
-                    state === GuidedSetupStepState.Upcoming
-                      ? "text-gray-600"
-                      : "text-gray-900"
+                    isUpcoming ? "text-gray-600" : "text-gray-900"
                   } ${PRODUCT_TEXT_CLASS_NAME}`}
                 >
                   {title}
                 </span>
                 {state === GuidedSetupStepState.Done && step.doneLine ? (
                   <span
-                    className="mt-0.5 block break-words text-sm text-gray-500"
+                    className="mt-0.5 block break-words text-sm text-gray-600"
                     data-testid={`guided-setup-step-${step.key}-done-line`}
                   >
                     {step.doneLine}
                   </span>
-                ) : state === GuidedSetupStepState.Upcoming &&
-                  step.description ? (
+                ) : isUpcoming && step.description ? (
                   <span
                     className={`mt-0.5 block text-sm text-gray-500 ${PRODUCT_TEXT_CLASS_NAME}`}
                     data-testid={`guided-setup-step-${step.key}-description`}
@@ -462,10 +463,12 @@ const GuidedSetupFrame: FunctionComponent<ComponentProps> = (
           return (
             <li
               key={step.key}
-              className={`rounded-xl border bg-white ${
+              className={`rounded-2xl border transition ${
                 isOpen
-                  ? "border-indigo-300 shadow-md ring-1 ring-indigo-100"
-                  : "border-gray-200"
+                  ? "border-indigo-200 bg-white shadow-sm ring-1 ring-indigo-100"
+                  : isUpcoming
+                    ? "border-gray-200 bg-gray-50"
+                    : "border-gray-200 bg-white shadow-sm"
               }`}
               data-testid={`guided-setup-step-${step.key}`}
               data-state={state}
@@ -474,19 +477,29 @@ const GuidedSetupFrame: FunctionComponent<ComponentProps> = (
               {canOpen ? (
                 <button
                   type="button"
-                  className="flex w-full items-start rounded-xl p-4 text-start hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 sm:p-5"
+                  className="group flex w-full items-center justify-between gap-4 rounded-2xl p-4 text-start transition hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 sm:p-5"
                   onClick={() => {
                     props.onOpenStep(step.key);
                   }}
                 >
                   {heading}
+                  {/*
+                   * Grey at rest, indigo on hover - on two elements so the
+                   * dark theme's hovered text-gray-* rule never masks it.
+                   */}
+                  <span aria-hidden="true" className="flex-none text-gray-400">
+                    <Icon
+                      icon={IconProp.ChevronDown}
+                      className="h-5 w-5 transition group-hover:text-indigo-500"
+                    />
+                  </span>
                 </button>
               ) : (
                 <div className="p-4 sm:p-5">{heading}</div>
               )}
               {isOpen ? (
                 <div
-                  className="border-t border-gray-100 px-4 pb-5 pt-4 sm:px-5 sm:ps-[4.25rem]"
+                  className="border-t border-gray-100 px-5 pb-6 pt-5 sm:px-6"
                   data-testid={`guided-setup-step-${step.key}-content`}
                 >
                   {/* On a phone, what the step made, where the person is. */}
@@ -508,7 +521,7 @@ const GuidedSetupFrame: FunctionComponent<ComponentProps> = (
         })}
       </ol>
       {props.openStepKey === null ? (
-        <div className="mt-6" data-testid="guided-setup-summary">
+        <div className="mt-5" data-testid="guided-setup-summary">
           {props.summary}
         </div>
       ) : (

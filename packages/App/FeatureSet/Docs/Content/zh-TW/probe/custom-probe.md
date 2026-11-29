@@ -128,7 +128,7 @@ spec:
 :::
 
 > [!TIP]
-> 需要檢查私有位址（例如 `http://10.0.0.5/health`）的探測器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允許之前，探測器會拒絕私有位址：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。
+> 需要檢查私有位址（例如 `http://10.0.0.5/health`）的探測器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允許之前，探測器會拒絕私有位址：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。 如果不需要在主機連接埠被動接收 Syslog 或流量資料，請設定 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 與 `PROBE_NETFLOW_RECEIVER_ENABLED=false`（或使用伺服器提供的 `/install/probe` 指令碼，它預設會關閉這兩個監聽器）。
 
 ## 更新探測器
 

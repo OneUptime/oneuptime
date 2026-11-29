@@ -4703,5 +4703,9 @@
   "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
   "Rename": "Rename",
   "Rename {{itemName}}": "Rename {{itemName}}",
-  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has."
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one."
 }

@@ -71,13 +71,30 @@ spec:
           - sh
           - -c
           - |
-            # `set -e` is load-bearing, not hygiene. Without it a sed that cannot
+            # `set -e` is load-bearing, not hygiene. Without it a substitution that cannot
             # read the template leaves an EMPTY /tmp/valkey.conf behind, and the
             # server would boot on stock defaults -- no requirepass, open to the
             # whole pod network. Failing the container is the only safe outcome.
             set -e
-            # Replace ${VALKEY_PASSWORD} with actual password in config file
-            sed "s/\${VALKEY_PASSWORD}/${VALKEY_PASSWORD}/g" /etc/valkey/valkey.conf.template > /tmp/valkey.conf
+            # Replace ${VALKEY_PASSWORD} literally (safe for passwords with /, &, \, ", #, spaces, etc.)
+            awk '
+              function replace_all(str, pat, rep,    out, pos, plen) {
+                out = ""
+                plen = length(pat)
+                while ((pos = index(str, pat)) > 0) {
+                  out = out substr(str, 1, pos - 1) rep
+                  str = substr(str, pos + plen)
+                }
+                return out str
+              }
+              BEGIN {
+                pw = ENVIRON["VALKEY_PASSWORD"]
+                pw = replace_all(pw, "\\", "\\\\")
+                pw = replace_all(pw, "\"", "\\\"")
+                pw = "\"" pw "\""
+              }
+              { print replace_all($0, "${VALKEY_PASSWORD}", pw) }
+            ' /etc/valkey/valkey.conf.template > /tmp/valkey.conf
             exec valkey-server /tmp/valkey.conf
         ports:
         - name: valkey
@@ -164,6 +181,8 @@ spec:
       {{- else }}
       storageClassName: {{ $valkey.master.persistence.storageClass }}
       {{- end }}
+      {{- else if .Values.global.storageClass }}
+      storageClassName: {{ .Values.global.storageClass }}
       {{- end }}
       resources:
         requests:

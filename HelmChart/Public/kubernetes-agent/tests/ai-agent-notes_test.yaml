@@ -31,6 +31,7 @@ templates:
 tests:
   - it: says the agent is on and read-only by default, where its log is, and how to turn it off
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -56,6 +57,7 @@ tests:
       name: my-agent
       namespace: monitoring
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -73,6 +75,7 @@ tests:
 
   - it: tells a self-hosted operator what a refused or unsupported registration looks like
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -86,6 +89,7 @@ tests:
 
   - it: renders with an empty oneuptime.url and apiKey, as the release pipeline's render check does
     set:
+      aiAgent.enabled: true
       clusterName: ci-render-check
     asserts:
       - matchRegexRaw:
@@ -109,6 +113,7 @@ tests:
 
   - it: never promises that an already-connected cluster flips to ask-for-approval
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -136,6 +141,7 @@ tests:
 
   - it: says what cluster-wide write access amounts to and what holds the line in the system namespaces
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -162,6 +168,7 @@ tests:
 
   - it: names the namespaces write access is bound in, how to reset the list, and that node operations are off
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -257,6 +264,7 @@ tests:
     values:
       - values/aiaccess-14.0.x-remediation-cluster-wide.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -273,6 +281,7 @@ tests:
     values:
       - values/aiaccess-14.0.x-remediation-scoped.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -315,6 +324,7 @@ tests:
 
   - it: never points at the Runner, its pod or the aiAccess flags with write access on
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -334,6 +344,7 @@ tests:
 
   - it: never points at the Runner, its pod or the aiAccess flags on a read-only install either
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -373,6 +384,7 @@ tests:
 
   - it: says what the release sets AI to do, and where to change it, once it names the settings
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -393,6 +405,7 @@ tests:
 
   - it: reads read-only when fixes are off, even over aiAgent.remediation.enabled=true
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123

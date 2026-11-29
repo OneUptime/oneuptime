@@ -1,5 +1,7 @@
 import SnmpEngineIdValue from "./SnmpEngineIdValue";
-import SnmpTrapRefusalList from "./SnmpTrapRefusalList";
+import SnmpTrapRefusalList, {
+  SnmpTrapRefusalDevice,
+} from "./SnmpTrapRefusalList";
 import {
   SNMP_TRAPS_CARD_DESCRIPTION,
   SNMP_TRAPS_CARD_TITLE,
@@ -17,12 +19,16 @@ import {
   SNMP_TRAPS_TURNED_OFF,
   SNMP_TRAPS_USER_COUNT,
 } from "./SnmpTrapReceiverCopy";
+import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import Probe from "Common/Models/DatabaseModels/Probe";
+import Includes from "Common/Types/BaseDatabase/Includes";
+import ListResult from "Common/Types/BaseDatabase/ListResult";
 import OneUptimeDate from "Common/Types/Date";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import ObjectID from "Common/Types/ObjectID";
 import SnmpTrapReceiverUtil, {
   SnmpTrapReceiverReport,
+  SnmpTrapRefusal,
 } from "Common/Types/Probe/SnmpTrapReceiver";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
@@ -30,7 +36,7 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import PermissionGate from "Common/UI/Utils/PermissionGate";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -45,6 +51,59 @@ export interface ComponentProps {
 }
 
 /*
+ * The names of the devices a report's refusals came from that this reader
+ * may read, by ID in lower case: one read, of this project's devices.
+ */
+async function readRefusalDevices(
+  report: SnmpTrapReceiverReport | null,
+): Promise<Map<string, SnmpTrapRefusalDevice>> {
+  const ids: Set<string> = new Set();
+
+  for (const refusal of report?.refusals || ([] as Array<SnmpTrapRefusal>)) {
+    for (const deviceId of refusal.deviceIds || []) {
+      ids.add(deviceId.toLowerCase());
+    }
+  }
+
+  const devicesById: Map<string, SnmpTrapRefusalDevice> = new Map();
+
+  if (ids.size === 0) {
+    return devicesById;
+  }
+
+  const devices: ListResult<NetworkDevice> =
+    await ModelAPI.getList<NetworkDevice>({
+      modelType: NetworkDevice,
+      query: {
+        _id: new Includes(
+          Array.from(ids).map((id: string): ObjectID => {
+            return new ObjectID(id);
+          }),
+        ),
+      },
+      select: {
+        _id: true,
+        name: true,
+      },
+      limit: ids.size,
+      skip: 0,
+      sort: {},
+    });
+
+  for (const device of devices.data || []) {
+    const id: string = device._id?.toString().toLowerCase() || "";
+    const name: string = (device.name || "").trim();
+
+    // Only a device the read was asked for: nothing else is ever named.
+    if (id && name && ids.has(id)) {
+      devicesById.set(id, { id: id, name: name });
+    }
+  }
+
+  return devicesById;
+}
+
+/*
  * A probe page's SNMP Traps card (OneUptime issue #11005): what the probe
  * last said about its trap receiver (Probe.snmpTrapReceiver). Its SNMPv3
  * engine ID, which a device sending informs needs, to copy; how many
@@ -54,18 +113,37 @@ export interface ComponentProps {
  * Read by the probe's readers only, like the probe's packet capture report:
  * once the permission snapshot says this viewer may not read it, the card
  * is left out rather than drawn as a refusal.
+ *
+ * Each refusal names the devices it came from (#11557): OneUptime keeps
+ * their IDs with it (SnmpTrapRefusal.deviceIds, #11406), and the card reads
+ * their names in one list read. A probe's readers are not all its devices'
+ * readers, so the names are read only for a reader who may read devices,
+ * and only those the read returns - the devices this reader may read, of
+ * this project - are named or counted. Anyone else, or a read that fails,
+ * sees the list as it was, by address.
  */
 const ProbeSnmpTraps: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [report, setReport] = useState<SnmpTrapReceiverReport | null>(null);
+  const [devicesById, setDevicesById] = useState<
+    Map<string, SnmpTrapRefusalDevice>
+  >(new Map());
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
   const mayReadReport: boolean =
     !PermissionGate.hasPermissionSnapshot() ||
     PermissionGate.canReadColumn(new Probe(), "snmpTrapReceiver");
+
+  /*
+   * Before the permission snapshot lands, the server decides: a refused
+   * read leaves the list as it was.
+   */
+  const mayReadDevices: boolean =
+    !PermissionGate.hasPermissionSnapshot() ||
+    PermissionGate.check(new NetworkDevice(), ModelAction.Read).isAllowed;
 
   useEffect(() => {
     if (!mayReadReport) {
@@ -85,7 +163,22 @@ const ProbeSnmpTraps: FunctionComponent<ComponentProps> = (
           },
         });
 
-        setReport(SnmpTrapReceiverUtil.parseReport(item?.snmpTrapReceiver));
+        const parsed: SnmpTrapReceiverReport | null =
+          SnmpTrapReceiverUtil.parseReport(item?.snmpTrapReceiver);
+
+        let readable: Map<string, SnmpTrapRefusalDevice> = new Map();
+
+        if (mayReadDevices) {
+          try {
+            readable = await readRefusalDevices(parsed);
+          } catch {
+            // The devices' names add to the list; without them it reads as it was.
+            readable = new Map();
+          }
+        }
+
+        setDevicesById(readable);
+        setReport(parsed);
         setError("");
       } catch (err) {
         setError(API.getFriendlyMessage(err));
@@ -97,7 +190,7 @@ const ProbeSnmpTraps: FunctionComponent<ComponentProps> = (
     load().catch((err: Error) => {
       setError(API.getFriendlyMessage(err));
     });
-  }, [props.probeId, mayReadReport]);
+  }, [props.probeId, mayReadReport, mayReadDevices]);
 
   if (!mayReadReport) {
     return <></>;
@@ -241,7 +334,10 @@ const ProbeSnmpTraps: FunctionComponent<ComponentProps> = (
         </p>
         <div className="mt-3">
           {report.refusals.length > 0 ? (
-            <SnmpTrapRefusalList refusals={report.refusals} />
+            <SnmpTrapRefusalList
+              refusals={report.refusals}
+              devicesById={devicesById}
+            />
           ) : (
             <p
               className="text-sm text-gray-600"

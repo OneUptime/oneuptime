@@ -35,6 +35,8 @@ import {
   clearLabelNames,
   getKnownLabelNames,
   getLabelRefusalSentence,
+  getPartRowRefusalSentence,
+  RECORD_LABEL_LOCK_REASONS,
   getRecordLabelAccessScope,
   getRecordLabelIds,
   getRecordLabelRefusal,
@@ -44,6 +46,7 @@ import {
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import {
   getGlobalTranslator,
+  translatableTerm,
   Translator,
 } from "../../../UI/Utils/TranslateTemplate";
 import { keepProjectPermissionsInTab } from "../../Helpers/TabProjectPermissions";
@@ -887,5 +890,156 @@ describe("the Dashboard and the server decide each record alike", () => {
     expect(
       dashboardAllows({ action: ModelAction.Delete, recordLabelIds: [] }),
     ).toBe(false);
+  });
+});
+
+/*
+ * A ROW OF A PART NAMING ANOTHER LABELLED RECORD SAYS WHY BY BOTH RECORDS
+ * (#11510): the permission is limited to labels neither carries, or a block
+ * takes a label away that one of them carries - said of the kind that
+ * carries it.
+ */
+describe("the reason a part's row gives, by every record it names", () => {
+  const verdictOf: (
+    refusal: LabelRefusal,
+    labelIds: Array<string>,
+  ) => LabelVerdict = (
+    refusal: LabelRefusal,
+    labelIds: Array<string>,
+  ): LabelVerdict => {
+    return {
+      isAllowed: false,
+      refusal: refusal,
+      labelIds: labelIds.map((id: string): ObjectID => {
+        return new ObjectID(id);
+      }),
+      blockedPermissions: [],
+      isDecidedByOwners: false,
+    };
+  };
+
+  const PROBE: {
+    labelIds: Array<string>;
+    singularName: string;
+    pluralName: string;
+  } = { labelIds: [], singularName: "Probe", pluralName: "Probes" };
+
+  test("limited to labels neither record carries: says so of the record and the other one", () => {
+    expect(
+      getPartRowRefusalSentence({
+        verdict: verdictOf(LabelRefusal.Labels, [LABEL_X]),
+        recordLabelIds: [],
+        others: [PROBE],
+        isOnListOfRecords: false,
+        nouns: NOUNS,
+        labelNames: names([[LABEL_X, "Production"]]),
+        translator: translator,
+      }),
+    ).toBe(
+      "Your permission is limited to monitors labelled Production, and this probe carries none of them either.",
+    );
+  });
+
+  test("names no label while the names are not read", () => {
+    expect(
+      getPartRowRefusalSentence({
+        verdict: verdictOf(LabelRefusal.Labels, [LABEL_X]),
+        recordLabelIds: [],
+        others: [PROBE],
+        isOnListOfRecords: false,
+        nouns: NOUNS,
+        labelNames: names([]),
+        translator: translator,
+      }),
+    ).toBe(
+      "Your permission is limited to monitors with certain labels, and this probe carries none of them either.",
+    );
+  });
+
+  test("a row on several records - an announcement on status pages - none of which carries one", () => {
+    const pages: { singularName: string; pluralName: string } = {
+      singularName: "Status Page",
+      pluralName: "Status Pages",
+    };
+
+    expect(
+      getPartRowRefusalSentence({
+        verdict: verdictOf(LabelRefusal.NotReadable, [LABEL_X]),
+        recordLabelIds: [],
+        others: [
+          { ...pages, labelIds: [] },
+          { ...pages, labelIds: [] },
+        ],
+        isOnListOfRecords: true,
+        nouns: pages,
+        labelNames: names([[LABEL_X, "Production"]]),
+        translator: translator,
+      }),
+    ).toBe(
+      translator.translateTemplate(RECORD_LABEL_LOCK_REASONS.notReadable, {
+        itemName: translatableTerm("Status Page", { inSentence: true }),
+      }),
+    );
+
+    const cause: LabelVerdict = {
+      ...verdictOf(LabelRefusal.NotReadable, [LABEL_X]),
+      cause: LabelRefusal.Labels,
+    };
+
+    expect(
+      getPartRowRefusalSentence({
+        verdict: cause,
+        recordLabelIds: [],
+        others: [{ ...pages, labelIds: [] }],
+        isOnListOfRecords: true,
+        nouns: pages,
+        labelNames: names([[LABEL_X, "Production"]]),
+        translator: translator,
+      }),
+    ).toBe(
+      "Your permission is limited to status pages labelled Production, and none of the status pages this is on carries one.",
+    );
+  });
+
+  test("a block on a label the other record carries: said of that record's kind", () => {
+    expect(
+      getPartRowRefusalSentence({
+        verdict: verdictOf(LabelRefusal.BlockedLabels, [LABEL_X]),
+        recordLabelIds: [],
+        others: [{ ...PROBE, labelIds: [LABEL_X] }],
+        isOnListOfRecords: false,
+        nouns: NOUNS,
+        labelNames: names([[LABEL_X, "Production"]]),
+        translator: translator,
+      }),
+    ).toBe("A team you are on blocks this on probes labelled Production.");
+  });
+
+  test("a block on a label the record carries: said of the record's kind", () => {
+    expect(
+      getPartRowRefusalSentence({
+        verdict: verdictOf(LabelRefusal.BlockedLabels, [LABEL_X]),
+        recordLabelIds: [LABEL_X],
+        others: [{ ...PROBE, labelIds: [LABEL_X] }],
+        isOnListOfRecords: false,
+        nouns: NOUNS,
+        labelNames: names([[LABEL_X, "Production"]]),
+        translator: translator,
+      }),
+    ).toBe("A team you are on blocks this on monitors labelled Production.");
+  });
+
+  test("owners decide: said as a part's lock says it", () => {
+    expect(
+      getPartRowRefusalSentence({
+        verdict: verdictOf(LabelRefusal.Owned, []),
+        recordLabelIds: [],
+        others: [PROBE],
+        isOnListOfRecords: false,
+        nouns: NOUNS,
+        labelNames: names([]),
+        translator: translator,
+      }),
+    ).toBe("Your permission is limited to monitors you or your teams own.");
   });
 });

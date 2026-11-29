@@ -269,6 +269,8 @@ describe("Telemetry ingestion key create form", () => {
         [
           "Components/AI/Connect/LlmAppsPath.tsx",
           "Components/DataObservability/ConnectSyncToolModal.tsx",
+          // The notification CrowdSec sends its alerts with (#11158).
+          "Components/SecurityEvents/CrowdSec/CrowdSecSendAlertsModal.tsx",
           "Components/SecurityEvents/SecurityEventsSetupGuide.tsx",
           "Components/SetupGuide/SetupGuideCard.tsx",
           "Components/Telemetry/Documentation.tsx",
@@ -292,6 +294,10 @@ describe("Telemetry ingestion key create form", () => {
       );
       expect(
         read("Components/SecurityEvents/SecurityEventsSetupGuide.tsx"),
+      ).toContain("keyTypeFilter={TelemetryIngestionKeyType.Server}");
+      // CrowdSec's Local API posts its alerts from the server it runs on.
+      expect(
+        read("Components/SecurityEvents/CrowdSec/CrowdSecSendAlertsModal.tsx"),
       ).toContain("keyTypeFilter={TelemetryIngestionKeyType.Server}");
       // An app's AI calls are sent by its server SDK or a gateway.
       expect(read("Components/AI/Connect/LlmAppsPath.tsx")).toContain(

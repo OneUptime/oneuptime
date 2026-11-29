@@ -164,6 +164,8 @@ describe("the start view leads with what people use", () => {
       "Sleep",
       // The pictures a record's Markdown shows, for an email to attach (#11256).
       "Get Files From Markdown",
+      // The files a record holds, for an email to attach (#11477).
+      "Get Attachments From Record",
     ]);
   });
 

@@ -110,6 +110,8 @@ const channelStep: (
     description:
       "A project can switch off SMS, calls, WhatsApp and Telegram. A verified method on a channel that is off cannot be used.",
     detail: detail,
+    // A fixed sentence: the key itself, which the tile words.
+    detailWords: detail ? { sentence: detail } : null,
     status: status,
     importance: SetupStepImportance.Required,
     icon: IconProp.Settings,

@@ -533,7 +533,7 @@ Læser de filer, en post indeholder, med hver fils navn, type og data: en notes 
 
 | Indstilling | Hvad den gør |
 | --- | --- |
-| **Posttype** | Den slags post, der indeholder filerne: en hændelse, en hændelses interne eller offentlige note, en advarsel, en planlagt vedligeholdelse og mere. |
+| **Posttype** | Den slags post, der indeholder filerne: en hændelse, en hændelses interne eller offentlige note, en advarsel, en vedligeholdelseshændelse og mere. |
 | **Post-id** | Den post, der læses, som regel den, der startede arbejdsgangen, som i `{{local.components.incident-internal-note-on-create-1.returnValues.model._id}}`. |
 
 | Udgang | Hvornår |

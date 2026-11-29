@@ -5,6 +5,7 @@ import ReadPermission, {
 } from "../../../../../Server/Types/Database/Permissions/ReadPermission";
 import TableColumnType from "../../../../../Types/Database/TableColumnType";
 import RecordParts, {
+  OTHER_LABELLED_RECORDS_OF_PARTS,
   PARTS_NAMING_OTHER_LABELLED_RECORDS,
 } from "../../../../../Types/LabelAccess/RecordParts";
 import { describe, expect, test } from "@jest/globals";
@@ -132,5 +133,121 @@ describe("RecordParts agrees with the server's reading of every part", () => {
         },
       ),
     ).toEqual([]);
+  });
+});
+
+/*
+ * The relations through which a part's rows name their other labelled
+ * records (#11510): every key the server weighs a row by but the record's
+ * own, each followed by a relation of one record - or, for a part read
+ * through a list of records (an announcement's status pages), that list
+ * itself. A part with a key no relation follows, or a key that can name a
+ * record of any kind, is not listed: the Dashboard cannot read that
+ * record's labels with the row.
+ */
+const serverOtherRecordRelations: (modelType: {
+  new (): BaseModel;
+}) => Array<string> | null = (modelType: {
+  new (): BaseModel;
+}): Array<string> | null => {
+  const model: BaseModel = new modelType();
+  const recordColumn: {
+    type?: TableColumnType;
+    manyToOneRelationColumn?: string;
+  } = model.getTableColumnMetadata(model.canAccessIfCanReadOn as string) || {};
+
+  const references: LabelledReferences =
+    ReadPermission.getLabelledReferences(modelType);
+
+  if (references.anyKindColumns.length > 0) {
+    return null;
+  }
+
+  const relations: Array<string> =
+    recordColumn.type === TableColumnType.EntityArray
+      ? [model.canAccessIfCanReadOn as string]
+      : [];
+
+  for (const key of references.keys) {
+    if (key.column === recordColumn.manyToOneRelationColumn) {
+      continue;
+    }
+
+    const relation: string | undefined = model
+      .getTableColumns()
+      .columns.find((column: string): boolean => {
+        const metadata: {
+          type?: TableColumnType;
+          manyToOneRelationColumn?: string;
+        } = model.getTableColumnMetadata(column) || {};
+
+        return (
+          metadata.type === TableColumnType.Entity &&
+          metadata.manyToOneRelationColumn === key.column
+        );
+      });
+
+    if (!relation) {
+      return null;
+    }
+
+    relations.push(relation);
+  }
+
+  return relations.length > 0 ? relations.sort() : null;
+};
+
+describe("the relations a part's rows name their other labelled records through", () => {
+  test("are the server's, for every part naming other labelled records", () => {
+    const disagreements: Array<string> = [];
+
+    for (const tableName of PARTS_NAMING_OTHER_LABELLED_RECORDS) {
+      const modelType: { new (): BaseModel } | undefined = PARTS.find(
+        (each: { new (): BaseModel }): boolean => {
+          return new each().tableName === tableName;
+        },
+      );
+
+      expect([tableName, Boolean(modelType)]).toEqual([tableName, true]);
+
+      const server: Array<string> | null = serverOtherRecordRelations(
+        modelType!,
+      );
+      const listed: ReadonlyArray<string> | undefined =
+        OTHER_LABELLED_RECORDS_OF_PARTS[tableName];
+      const written: Array<string> | null = listed ? [...listed].sort() : null;
+
+      if (JSON.stringify(server) !== JSON.stringify(written)) {
+        disagreements.push(
+          `${tableName}: the server weighs its rows through ${
+            server ? server.join(", ") : "a record no relation follows"
+          } - OTHER_LABELLED_RECORDS_OF_PARTS says ${
+            written ? written.join(", ") : "none"
+          }`,
+        );
+      }
+    }
+
+    expect(disagreements).toEqual([]);
+  });
+
+  test("lists parts of PARTS_NAMING_OTHER_LABELLED_RECORDS alone", () => {
+    expect(
+      Object.keys(OTHER_LABELLED_RECORDS_OF_PARTS).filter(
+        (tableName: string): boolean => {
+          return !PARTS_NAMING_OTHER_LABELLED_RECORDS.includes(tableName);
+        },
+      ),
+    ).toEqual([]);
+  });
+
+  test("leaves out the one part whose rows name a record by an id no relation follows", () => {
+    expect(
+      PARTS_NAMING_OTHER_LABELLED_RECORDS.filter(
+        (tableName: string): boolean => {
+          return !OTHER_LABELLED_RECORDS_OF_PARTS[tableName];
+        },
+      ),
+    ).toEqual(["OnCallDutyPolicyExecutionLog"]);
   });
 });
