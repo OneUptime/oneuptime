@@ -68972,5 +68972,9 @@
   "{{destination}} holds this block as a ban decision. Last confirmed {{time}}.": "{{destination}} はこのブロックを BAN の決定として適用しています。最終確認: {{time}}。",
   "{{destination}} holds this block as a ban of {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions enforces it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "{{destination}} はこのブロックを {{network}} の BAN として適用しています。最終確認: {{time}}。これを適用するのは AS の決定を読み取るバウンサー (Cloudflare Worker のバウンサーなど) だけで、ファイアウォール、nginx、OpenResty、Traefik のバウンサーは適用しません。",
   "{{destination}} holds this block as a captcha decision for {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions shows it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "{{destination}} はこのブロックを {{network}} に対する CAPTCHA の決定として適用しています。最終確認: {{time}}。これを表示するのは AS の決定を読み取るバウンサー (Cloudflare Worker のバウンサーなど) だけで、ファイアウォール、nginx、OpenResty、Traefik のバウンサーは表示しません。",
-  "{{destination}} holds this block as a captcha decision. Last confirmed {{time}}. Its nginx, OpenResty, Traefik and Cloudflare Worker bouncers show a captcha; its firewall bouncer cannot, and lets the address through.": "{{destination}} はこのブロックを CAPTCHA の決定として適用しています。最終確認: {{time}}。nginx、OpenResty、Traefik、Cloudflare Worker のバウンサーは CAPTCHA を表示しますが、ファイアウォールのバウンサーは表示できず、アドレスを通過させます。"
+  "{{destination}} holds this block as a captcha decision. Last confirmed {{time}}. Its nginx, OpenResty, Traefik and Cloudflare Worker bouncers show a captcha; its firewall bouncer cannot, and lets the address through.": "{{destination}} はこのブロックを CAPTCHA の決定として適用しています。最終確認: {{time}}。nginx、OpenResty、Traefik、Cloudflare Worker のバウンサーは CAPTCHA を表示しますが、ファイアウォールのバウンサーは表示できず、アドレスを通過させます。",
+  "Devices: {{devices}}": "デバイス: {{devices}}",
+  "Devices: {{devices}}_one": "デバイス: {{devices}}",
+  "and {{count}} more devices": "ほか {{count}} 台のデバイス",
+  "and {{count}} more devices_one": "ほか {{count}} 台のデバイス"
 }
