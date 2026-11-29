@@ -108,6 +108,13 @@ const CORS_PREFLIGHT_MAX_AGE_HEADER: string = String(
   CORS_PREFLIGHT_MAX_AGE_SECONDS,
 );
 const CORS_EXPOSED_HEADERS_HEADER: string = CORS_EXPOSED_HEADERS.join(", ");
+/*
+ * x-oneuptime-token and x-oneuptime-app-identifier are listed explicitly
+ * because the session-replay recorder runs on a customer's own origin and
+ * its POSTs are cross-origin and preflighted.
+ */
+const CORS_ALLOWED_HEADERS_HEADER: string =
+  "X-Requested-With, X-HTTP-Method-Override, Content-Type, Accept, Authorization, DNT, X-CustomHeader, Keep-Alive, User-Agent, If-Modified-Since, Cache-Control, x-oneuptime-token, x-oneuptime-app-identifier";
 
 const BODY_PARSER_BYPASSED: unique symbol = Symbol(
   "oneuptime.bodyParserBypassed",
@@ -180,31 +187,32 @@ export const setDefaultHeaders: RequestHandler = (
     req.body = JSONFunctions.parse(req.body);
   }
 
+  /*
+   * CorsMiddleware (registered ahead of this handler) already sets
+   * Access-Control-Allow-Origin and Access-Control-Expose-Headers on every
+   * request and answers OPTIONS preflights directly (with
+   * Access-Control-Allow-Methods, Access-Control-Allow-Headers, and
+   * Access-Control-Max-Age). Avoid duplicating those header writes on every
+   * request when CorsMiddleware already handled CORS, while keeping fallback
+   * headers when setDefaultHeaders runs standalone or after a bypassed
+   * CloudEvents validation OPTIONS request.
+   */
+  const corsHandled: boolean =
+    typeof res.getHeader === "function" &&
+    Boolean(res.getHeader("Access-Control-Allow-Origin"));
+
   res.header("Access-Control-Allow-Credentials", "true");
-  res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Methods", "GET,PUT,POST,DELETE,OPTIONS");
-  /*
-   * x-oneuptime-token and x-oneuptime-app-identifier are listed explicitly
-   * because the session-replay recorder runs on a customer's own origin and
-   * so its POSTs are genuinely cross-origin and preflighted. Browser ingest
-   * has worked so far only because `app.use(cors())` runs before this
-   * handler; relying on that ordering for a required custom header would be
-   * a silent, hard-to-diagnose failure the first time it changed.
-   */
-  res.header(
-    "Access-Control-Allow-Headers",
-    "X-Requested-With, X-HTTP-Method-Override, Content-Type, Accept, Authorization, DNT, X-CustomHeader, Keep-Alive, User-Agent, If-Modified-Since, Cache-Control, Content-Type, x-oneuptime-token, x-oneuptime-app-identifier",
-  );
 
-  /*
-   * Repeated on the simple (non-preflight) response as well. The value that
-   * actually governs preflight caching is the one configured on the cors
-   * middleware below - this handler never runs for an OPTIONS request,
-   * because cors answers preflights itself and calls res.end().
-   */
-  res.header("Access-Control-Max-Age", CORS_PREFLIGHT_MAX_AGE_HEADER);
+  if (!corsHandled) {
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Expose-Headers", CORS_EXPOSED_HEADERS_HEADER);
+  }
 
-  res.header("Access-Control-Expose-Headers", CORS_EXPOSED_HEADERS_HEADER);
+  if (!corsHandled || req.method === "OPTIONS") {
+    res.header("Access-Control-Allow-Methods", "GET,PUT,POST,DELETE,OPTIONS");
+    res.header("Access-Control-Allow-Headers", CORS_ALLOWED_HEADERS_HEADER);
+    res.header("Access-Control-Max-Age", CORS_PREFLIGHT_MAX_AGE_HEADER);
+  }
 
   /*
    * Content sniffing turns "the server declared a boring type" into "the
