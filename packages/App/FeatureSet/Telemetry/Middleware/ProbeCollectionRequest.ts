@@ -23,13 +23,13 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 /*
  * A PROBE'S COLLECTION, AUTHENTICATED BEFORE IT IS READ (#10222, #10260).
  *
- * A vCenter's or an OpenStack cloud's collection is up to 48 MiB of OTLP
- * metrics, gzip-compressed: some six million JSON values, which take
- * JSON.parse about 1.4 s and 490 MiB of heap. The probe's key used to be read
- * from the parsed report, so anyone who could reach the probe ingest could
- * have the App parse eight million values. Now StartServer leaves these
- * bodies unread (RequestBodyLimit, readsBodyAfterAuthentication), and each
- * collection route runs, in order:
+ * A vCenter's, an OpenStack cloud's or an XCP-ng connection's collection is
+ * up to 48 MiB of OTLP metrics, gzip-compressed: some six million JSON
+ * values, which take JSON.parse about 1.4 s and 490 MiB of heap. The probe's
+ * key used to be read from the parsed report, so anyone who could reach the
+ * probe ingest could have the App parse eight million values. Now StartServer
+ * leaves these bodies unread (RequestBodyLimit's PROBE_COLLECTION_PATHS,
+ * readsBodyAfterAuthentication), and each collection route runs, in order:
  *
  *   1. the key in the request's headers, which probes send from #10222 on:
  *      a wrong one is refused before a byte of the body is read
@@ -163,7 +163,13 @@ export function parseCollectionBody(
   return next();
 }
 
-// What a collection route runs before its handler, in order (see above).
+/*
+ * What a collection route runs before its handler, in order (see above). A
+ * route that runs them is listed in RequestBodyLimit's PROBE_COLLECTION_PATHS
+ * too, or StartServer parses its body before any of them runs - and these
+ * take the parsed body as it is (App/Tests/Utils/RequestBodyLimitRoutes holds
+ * every route that runs them to that list).
+ */
 export const PROBE_COLLECTION_MIDDLEWARES: Array<RequestHandler> = [
   ProbeAuthorization.isAuthorizedFromHeadersMiddleware as RequestHandler,
   readCollectionBody,

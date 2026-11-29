@@ -1,10 +1,15 @@
-import { SecurityCaseMatchesJson } from "../../Types/SecurityCase/SecurityCaseMatches";
+import {
+  SECURITY_CASE_MATCHES_MAX_UNVOUCHED_ADDRESSES,
+  SecurityCaseMatchesJson,
+  SecurityCaseUnvouchedAddressJson,
+} from "../../Types/SecurityCase/SecurityCaseMatches";
 import {
   ClaimedClientAddress,
   TrustedProxies,
   UnvouchedForwarding,
   readClaimedClientAddress,
   readUnvouchedForwarding,
+  readUnvouchedProxyReason,
 } from "../SecurityEvent/ClientAddressTrust";
 import { canonicalAddress } from "./SecurityConnectionMatch";
 
@@ -127,4 +132,32 @@ export function getCaseUnvouchedAddresses(data: {
   }
 
   return unvouched;
+}
+
+/*
+ * The same addresses as the case's matches say them to the Response Plan
+ * (#11498): each with the proxy and why the project does not vouch for it,
+ * read with its trusted proxies as they are now - at most
+ * SECURITY_CASE_MATCHES_MAX_UNVOUCHED_ADDRESSES, in the order the events
+ * name them.
+ */
+export function readCaseUnvouchedAddresses(data: {
+  matches: SecurityCaseMatchesJson | null;
+  proxies: TrustedProxies | undefined;
+}): Array<SecurityCaseUnvouchedAddressJson> {
+  const read: Array<SecurityCaseUnvouchedAddressJson> = [];
+
+  for (const [address, forwarding] of getCaseUnvouchedAddresses(data)) {
+    if (read.length >= SECURITY_CASE_MATCHES_MAX_UNVOUCHED_ADDRESSES) {
+      break;
+    }
+
+    read.push({
+      address,
+      proxy: forwarding.hop,
+      reason: readUnvouchedProxyReason(forwarding, data.proxies),
+    });
+  }
+
+  return read;
 }

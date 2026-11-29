@@ -113,6 +113,7 @@ import Navigation from "../../../UI/Utils/Navigation";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import { getRecordActivitySelect } from "../../../UI/Components/Detail/DetailRecordActivity";
+import { TABLE_EMPTY_VALUE_TEST_ID } from "../../../UI/Components/Table/TableEmptyValue";
 import ProjectUtil from "../../../UI/Utils/Project";
 import { customDomainCaller } from "../../Server/API/CustomDomainCallers";
 import DashboardRequestsOverHttp, {
@@ -504,6 +505,62 @@ describe("an identity's reach, for each reader of accesses", () => {
       expect(within(list).queryByText("Sensitivity")).not.toBeInTheDocument();
       expect(within(list).queryByText("Restricted")).not.toBeInTheDocument();
       expect(within(list).queryByText("Public")).not.toBeInTheDocument();
+    },
+    FLOW_TIMEOUT_IN_MS,
+  );
+});
+
+describe("an identity's reach, for a reader who reads some stores' sensitivity only", () => {
+  test(
+    "a store whose sensitivity the answer leaves out shows the quiet dash, never Public (#10472)",
+    async () => {
+      // The server leaves the sensitivity out of a store the reader's labels, owners or blocks keep it from.
+      const storeWithoutSensitivity: StoredRow = Object.fromEntries(
+        Object.entries(JOINED_STORE).filter(
+          ([column]: [string, unknown]): boolean => {
+            return column !== "sensitivity";
+          },
+        ),
+      ) as StoredRow;
+
+      useInMemoryTable(
+        DataStoreAccessService,
+        [
+          {
+            _id: ACCESS_ID,
+            projectId: PROJECT_ID.toString(),
+            principal: PRINCIPAL,
+            dataStoreId: STORE_ID,
+            accessLevel: "Read",
+            grantedVia: "Bucket policy",
+            dataStore: { ...storeWithoutSensitivity },
+            createdAt: new Date("2026-11-19T08:00:00.000Z"),
+          },
+        ],
+        { answersOnlySelectedColumns: true },
+      );
+
+      setCaller([Permission.SecurityViewer]);
+
+      await act(async () => {
+        render(
+          <MemoryRouter>
+            <IdentityReachList principal={PRINCIPAL} />
+          </MemoryRouter>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("customer-exports")).toBeInTheDocument();
+      });
+
+      const list: HTMLElement = screen.getByTestId(IDENTITY_REACH_LIST_ID);
+
+      expect(within(list).getByText("Sensitivity")).toBeInTheDocument();
+      expect(within(list).queryByText("Public")).not.toBeInTheDocument();
+      expect(
+        within(list).getAllByTestId(TABLE_EMPTY_VALUE_TEST_ID).length,
+      ).toBeGreaterThan(0);
     },
     FLOW_TIMEOUT_IN_MS,
   );

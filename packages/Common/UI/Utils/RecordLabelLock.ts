@@ -6,6 +6,8 @@ import LabelAccess, {
 import { formatNameList } from "./NameList";
 import { LabelledGateModel, ModelAction } from "./PermissionGate";
 import {
+  OtherRecordOfRow,
+  PartRowLock,
   RecordAccessScope,
   RecordGateAccess,
   RecordGateModel,
@@ -72,6 +74,16 @@ export const RECORD_LABEL_LOCK_REASONS: Readonly<{
   // Grants limited to labels beside grants scoped to Owned, and it is neither (#11436).
   labelsOrOwned: string;
   labelsOrOwnedUnnamed: string;
+  /*
+   * A row of a part naming another labelled record (#11510): neither the
+   * record nor {{otherItem}}, the other record the row names, carries a
+   * label the permission is limited to.
+   */
+  labelsNorOther: string;
+  labelsNorOtherUnnamed: string;
+  // A row on several records (an announcement's status pages), none of which carries one.
+  labelsOnNone: string;
+  labelsOnNoneUnnamed: string;
 }> = {
   labels: translationKey(
     "Your permission is limited to {{items}} labelled {{labels}}.",
@@ -96,6 +108,18 @@ export const RECORD_LABEL_LOCK_REASONS: Readonly<{
   ),
   labelsOrOwnedUnnamed: translationKey(
     "Your permission is limited to {{items}} with certain labels and to {{items}} you or your teams own.",
+  ),
+  labelsNorOther: translationKey(
+    "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.",
+  ),
+  labelsNorOtherUnnamed: translationKey(
+    "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.",
+  ),
+  labelsOnNone: translationKey(
+    "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.",
+  ),
+  labelsOnNoneUnnamed: translationKey(
+    "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.",
   ),
 };
 
@@ -234,6 +258,109 @@ export function getRecordLabelRefusal(data: {
     labelNames: data.labelNames,
     translator: data.translator,
   });
+}
+
+/*
+ * Why the labels of every record a part's row names lock an operation on
+ * it (#11510), in the reader's language: a block on a label one of them
+ * carries, said of the kind that carries it ("A team you are on blocks
+ * this on probes labelled Production."); a permission limited to labels
+ * none of them carries, said of the record and the other one ("... limited
+ * to monitors labelled Production, and this probe carries none of them
+ * either."), or of every record a row on several is on; anything else as a
+ * part's lock says it.
+ */
+export function getPartRowRefusalSentence(data: {
+  verdict: LabelVerdict;
+  recordLabelIds: ReadonlyArray<unknown>;
+  others: ReadonlyArray<OtherRecordOfRow>;
+  isOnListOfRecords: boolean;
+  nouns: RecordLabelLockNouns;
+  labelNames: ReadonlyMap<string, string>;
+  translator: Translator;
+}): string {
+  const verdict: LabelVerdict = data.verdict;
+  const cause: LabelRefusal | null =
+    verdict.refusal === LabelRefusal.NotReadable && verdict.cause
+      ? verdict.cause
+      : verdict.refusal;
+
+  if (cause === LabelRefusal.BlockedLabels) {
+    // Said of the kind of the record that carries the label the block takes away.
+    const carrier: OtherRecordOfRow | undefined = LabelAccess.carriesAny(
+      data.recordLabelIds,
+      verdict.labelIds,
+    )
+      ? undefined
+      : data.others.find((other: OtherRecordOfRow): boolean => {
+          return LabelAccess.carriesAny(other.labelIds, verdict.labelIds);
+        });
+
+    return getLabelRefusalSentence({
+      verdict: { ...verdict, refusal: LabelRefusal.BlockedLabels },
+      nouns: carrier
+        ? { singularName: carrier.singularName, pluralName: carrier.pluralName }
+        : data.nouns,
+      labelNames: data.labelNames,
+      translator: data.translator,
+    });
+  }
+
+  if (cause !== LabelRefusal.Labels) {
+    return getLabelRefusalSentence({
+      verdict: verdict,
+      nouns: data.nouns,
+      labelNames: data.labelNames,
+      translator: data.translator,
+      saysWhyNotReadable: true,
+    });
+  }
+
+  const translator: Translator = data.translator;
+  const items: ReturnType<typeof translatableTerm> = translatableTerm(
+    data.nouns.pluralName || "items",
+    { inSentence: true },
+  );
+  const names: Array<string> = verdict.labelIds
+    .map((labelId: unknown): string => {
+      return data.labelNames.get(LabelAccess.readId(labelId)) || "";
+    })
+    .filter((name: string): boolean => {
+      return name.trim().length > 0;
+    });
+  const labels: ReturnType<typeof composedValue> = composedValue(
+    (sentence: Translator): string => {
+      return formatNameList(names, "or", sentence);
+    },
+  );
+
+  if (data.isOnListOfRecords || data.others.length === 0) {
+    return names.length > 0
+      ? translator.translateTemplate(RECORD_LABEL_LOCK_REASONS.labelsOnNone, {
+          items: items,
+          labels: labels,
+        })
+      : translator.translateTemplate(
+          RECORD_LABEL_LOCK_REASONS.labelsOnNoneUnnamed,
+          { items: items },
+        );
+  }
+
+  const otherItem: ReturnType<typeof translatableTerm> = translatableTerm(
+    data.others[0]!.singularName || "item",
+    { inSentence: true },
+  );
+
+  return names.length > 0
+    ? translator.translateTemplate(RECORD_LABEL_LOCK_REASONS.labelsNorOther, {
+        items: items,
+        labels: labels,
+        otherItem: otherItem,
+      })
+    : translator.translateTemplate(
+        RECORD_LABEL_LOCK_REASONS.labelsNorOtherUnnamed,
+        { items: items, otherItem: otherItem },
+      );
 }
 
 /*
@@ -410,6 +537,81 @@ export function getRecordLabelAccessScope(data: {
 
       return parts.get(key) || undefined;
     };
+
+    /*
+     * Each row of a part naming other labelled records (#11510): weighed
+     * by every record it names once a list has read their labels - only
+     * for a reader whose grants of the part are limited to labels or
+     * blocked on some, for whom another record's labels can change
+     * anything.
+     */
+    const rowLocks: Map<string, PartRowLock | null> = new Map<
+      string,
+      PartRowLock | null
+    >();
+
+    scope.getPartRowLock = (
+      model: RecordGateModel,
+    ): PartRowLock | undefined => {
+      const partTableName: string = model.tableName || "";
+
+      if (
+        !partTableName ||
+        partTableName === tableName ||
+        !isPartGateModel(model)
+      ) {
+        return undefined;
+      }
+
+      if (!rowLocks.has(partTableName)) {
+        const lock: ModelPartLock | null = RecordLocks.getPartLock(
+          model,
+          recordModel,
+        );
+
+        rowLocks.set(
+          partTableName,
+          lock && lock.otherRecordRelations && lock.labelIds.length > 0
+            ? {
+                relations: lock.otherRecordRelations,
+                getRefusal: (
+                  operation: "update" | "delete",
+                  others: ReadonlyArray<OtherRecordOfRow>,
+                ): string | null => {
+                  const verdict: LabelVerdict = lock.weighRow(
+                    operation === "update"
+                      ? ModelAction.Update
+                      : ModelAction.Delete,
+                    recordLabelIds,
+                    others.flatMap(
+                      (other: OtherRecordOfRow): Array<unknown> => {
+                        return [...other.labelIds];
+                      },
+                    ),
+                    facts,
+                  );
+
+                  if (verdict.isAllowed) {
+                    return null;
+                  }
+
+                  return getPartRowRefusalSentence({
+                    verdict: verdict,
+                    recordLabelIds: recordLabelIds,
+                    others: others,
+                    isOnListOfRecords: lock.isOnListOfRecords,
+                    nouns: data.nouns,
+                    labelNames: data.labelNames,
+                    translator: data.translator,
+                  });
+                },
+              }
+            : null,
+        );
+      }
+
+      return rowLocks.get(partTableName) || undefined;
+    };
   }
 
   return scope;
@@ -466,6 +668,9 @@ export function mergeRecordAccessScopes(
     // The parts the server's answer names are its; the labels' answer the rest.
     ...(own.getPartAccess || outer.getPartAccess
       ? { getPartAccess: own.getPartAccess || outer.getPartAccess }
+      : {}),
+    ...(own.getPartRowLock || outer.getPartRowLock
+      ? { getPartRowLock: own.getPartRowLock || outer.getPartRowLock }
       : {}),
   };
 }

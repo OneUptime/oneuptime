@@ -79,6 +79,44 @@ export interface RecordAccessScope {
   getPartAccess?:
     | ((model: RecordGateModel) => RecordGateAccess | undefined)
     | undefined;
+  /*
+   * What locks each ROW of a part whose rows name other labelled records
+   * besides this one (#11510): a monitor's probe names its probe, a status
+   * page's resource its monitor. A list of the part reads those records'
+   * labels for its rows (PartRowLock.relations), and each row's change and
+   * delete is weighed by the labels of every record it names, as the
+   * server weighs it. Undefined where getPartAccess decides the rows alone.
+   */
+  getPartRowLock?:
+    | ((model: RecordGateModel) => PartRowLock | undefined)
+    | undefined;
+}
+
+// One record a part's row names besides the record a page is open on.
+export interface OtherRecordOfRow {
+  // Its labels' ids, as they were read.
+  labelIds: ReadonlyArray<unknown>;
+  // Its kind's names, as a sentence says them: "Probe", "Probes".
+  singularName: string;
+  pluralName: string;
+}
+
+/*
+ * What the labels of every record a part's row names lock on it
+ * (RecordAccessScope.getPartRowLock, #11510).
+ */
+export interface PartRowLock {
+  // The relations naming the rows' other labelled records: ["probe"].
+  relations: ReadonlyArray<string>;
+  /*
+   * Why the labels of the record and of `others` - every other record the
+   * row names, their labels read - lock `operation`, after the lock's first
+   * sentence; null when they do not.
+   */
+  getRefusal: (
+    operation: "update" | "delete",
+    others: ReadonlyArray<OtherRecordOfRow>,
+  ) => string | null;
 }
 
 export const RecordAccessScopeContext: React.Context<RecordAccessScope | null> =

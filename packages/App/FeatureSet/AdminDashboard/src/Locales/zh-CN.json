@@ -4703,5 +4703,9 @@
   "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "探测器上无需做任何更改：App 副本没有把工作分派给它（见上方的探测器工作分派），一旦它们重新分派，它就会赶上进度。",
   "Rename": "重命名",
   "Rename {{itemName}}": "重命名 {{itemName}}",
-  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "选择器仅按名称显示每个 {{kind}}。请为它取一个与此项目中其他 {{kind}} 都不同的名称。"
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "选择器仅按名称显示每个 {{kind}}。请为它取一个与此项目中其他 {{kind}} 都不同的名称。",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "您的权限仅限于带有标签 {{labels}} 的{{items}}，而此{{otherItem}}也不带有其中任何一个标签。",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "您的权限仅限于带有特定标签的{{items}}，而此{{otherItem}}也不带有其中任何一个标签。",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "您的权限仅限于带有标签 {{labels}} 的{{items}}，而此项所属的{{items}}均不带有其中任何一个标签。",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "您的权限仅限于带有特定标签的{{items}}，而此项所属的{{items}}均不带有其中任何一个标签。"
 }

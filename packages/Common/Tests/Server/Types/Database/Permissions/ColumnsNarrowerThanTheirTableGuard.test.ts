@@ -18,8 +18,9 @@ import { describe, expect, test } from "@jest/globals";
  * out of the others (AccessControlPermission.getColumnsKeptToLabels,
  * withholdColumnsKeptToLabels) - in one project, across projects a project
  * at a time (getColumnsKeptToLabelsByProject), and, for a column held to
- * its own read through a relation, on the related records too
- * (getRelatedColumnsKeptToLabels). A list does not offer a sort by one, nor
+ * its own read through a relation, on the related records too, by their
+ * labels, owners and blocks (RelatedRecordReach.getRelatedColumnsKept,
+ * #10472). A list does not offer a sort by one, nor
  * an edit form a blank save of one withheld (ColumnSortLock, ModelForm,
  * #11437).
  *

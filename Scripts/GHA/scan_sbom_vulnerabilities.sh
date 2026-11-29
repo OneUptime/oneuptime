@@ -25,11 +25,13 @@ could not be scanned, naming each.
 Optional flags:
 	--input-dir <path>    Where the SBOMs are (default: ./sbom)
 	--output-dir <path>   Where the reports go (default: ./vulnerabilities)
+	--jobs <n>            Max concurrent Grype scans (default: 4, or GRYPE_CONCURRENCY)
 EOF
 }
 
 INPUT_DIR="./sbom"
 OUTPUT_DIR="./vulnerabilities"
+JOBS="${GRYPE_CONCURRENCY:-4}"
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -39,6 +41,10 @@ while [[ $# -gt 0 ]]; do
 			;;
 		--output-dir)
 			OUTPUT_DIR="$2"
+			shift 2
+			;;
+		--jobs)
+			JOBS="$2"
 			shift 2
 			;;
 		-h|--help)
@@ -52,6 +58,11 @@ while [[ $# -gt 0 ]]; do
 			;;
 	esac
 done
+
+if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+	echo "--jobs must be a positive integer, got '${JOBS}'" >&2
+	exit 1
+fi
 
 for tool in grype python3; do
 	if ! command -v "$tool" >/dev/null 2>&1; then
@@ -102,16 +113,58 @@ scan() {
 	mv "${out}.partial" "$out"
 }
 
-FAILED=()
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
 
-for sbom in "${SBOMS[@]}"; do
+scan_one() {
+	local idx="$1"
+	local sbom="$2"
+	local name="$3"
+	local out="$4"
+	local log_file="${WORK_DIR}/${idx}.log"
+	local status_file="${WORK_DIR}/${idx}.status"
+
+	{
+		if retry_with_backoff "Grype scan of ${name}" scan "$sbom" "$out"; then
+			echo "✅ ${name}"
+			echo "ok" >"$status_file"
+		else
+			echo "fail" >"$status_file"
+		fi
+	} >"$log_file" 2>&1
+}
+
+ACTIVE=0
+PIDS=()
+NAMES=()
+for idx in "${!SBOMS[@]}"; do
+	sbom="${SBOMS[$idx]}"
 	name="$(basename "$sbom" .cdx.json)"
 	out="${OUTPUT_DIR}/${name}.grype.json"
+	NAMES+=("$name")
 
-	if retry_with_backoff "Grype scan of ${name}" scan "$sbom" "$out"; then
-		echo "✅ ${name}"
+	if (( JOBS == 1 )); then
+		scan_one "$idx" "$sbom" "$name" "$out"
 	else
-		FAILED+=("$name")
+		scan_one "$idx" "$sbom" "$name" "$out" &
+		PIDS+=("$!")
+		ACTIVE=$(( ACTIVE + 1 ))
+		if (( ACTIVE >= JOBS )); then
+			wait -n || true
+			ACTIVE=$(( ACTIVE - 1 ))
+		fi
+	fi
+done
+
+for pid in "${PIDS[@]+"${PIDS[@]}"}"; do
+	wait "$pid" || true
+done
+
+FAILED=()
+for idx in "${!SBOMS[@]}"; do
+	cat "${WORK_DIR}/${idx}.log"
+	if [[ "$(cat "${WORK_DIR}/${idx}.status" 2>/dev/null || echo fail)" != "ok" ]]; then
+		FAILED+=("${NAMES[$idx]}")
 	fi
 done
 

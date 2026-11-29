@@ -171,6 +171,7 @@ Um endereço público de que o caso trata tem uma etapa própria no **Plano de r
 
 - Um bloqueio passa pelo mecanismo de playbooks, como o bloqueio de um playbook: fica guardado na página **Playbooks** do caso, na **Linha do tempo** dele e no registro de auditoria. Ele aguarda a aprovação de outra pessoa, a menos que você seja Administrador de segurança, Administrador do projeto ou Proprietário do projeto.
 - Ele é recusado, com o motivo, para um endereço que as requisições do caso apenas alegavam, para um dos seus próprios endereços ou um protegido, e para um que um bloqueio já cobre.
+- Um endereço que veio por um proxy privado que você não listou pode ter sido escrito pelo cliente: a etapa diz por qual proxy ele veio, por que o OneUptime não confia nesse proxy e como listá-lo em **Proxies confiáveis**, antes que você o bloqueie. Nada bloqueia automaticamente um endereço assim (veja [Proxies que trabalham no nível do TCP](/docs/telemetry/security-events#proxies-que-trabalham-no-nível-do-tcp)).
 - Assim que um destino mantém o bloqueio, a etapa fica concluída e diz onde, desde quando, por quem e até quando, com **Revogar**. Enquanto nenhum destino o mantém, a etapa diz isso e não fica concluída.
 - Enquanto nada aplica sua lista de bloqueio, a etapa diz como conectar Cloudflare, AWS WAF ou um firewall, e **Como bloqueá-lo** mostra o endereço no painel da Cloudflare, na AWS CLI, no nginx e no nftables.
 - Fechar um caso como **Falso positivo** ou **Positivo benigno** oferece revogar os bloqueios que ele fez, marcados, nomeando cada um.

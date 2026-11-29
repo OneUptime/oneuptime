@@ -537,6 +537,8 @@ describe("an AWS Network Load Balancer", () => {
         targetGroups: ["tcp-ingress-ip"],
         ranges: ["10.0.1.0/24", "10.0.2.0/24"],
         areRangesIncomplete: false,
+        // Read before its own addresses were (#11495): its subnets, whole.
+        areOwnAddressesUnread: true,
       },
     ]);
 

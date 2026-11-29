@@ -119,6 +119,13 @@ export interface ComponentProps {
    * the x-axis out of view. Only read when hideCard is set.
    */
   minPlotHeight?: boolean | undefined;
+  /*
+   * Compact spacing for fixed-height hosts (such as dashboard widgets) that
+   * already provide their own card padding and title header. Removes nested
+   * outer padding and tightens vertical gaps so the plot receives the height
+   * instead of chrome. Only read when hideCard is set.
+   */
+  isCompact?: boolean | undefined;
 }
 
 const ChartGroup: FunctionComponent<ComponentProps> = (
@@ -423,27 +430,40 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
 
   // When hideCard is true, render charts in a clean vertical stack with dividers
   if (props.hideCard) {
+    const isCompact: boolean = Boolean(props.isCompact);
+    const flexShrinkClass: string = props.minPlotHeight ? "" : " min-h-0";
+
     return (
       <>
         {renderMetricInfoModal()}
-        <div className="space-y-3 flex-col flex flex-1 w-full">
+        <div
+          className={`${isCompact ? "space-y-1.5" : "space-y-3"} flex-col flex flex-1 w-full${flexShrinkClass}`}
+        >
           {props.charts.map((chart: Chart, index: number) => {
             return (
               <div
                 key={index}
-                className={`bg-white ${props.chartCssClass || ""} flex-1 flex-col flex w-full`}
+                className={`bg-white ${props.chartCssClass || ""} flex-1 flex-col flex w-full${flexShrinkClass}`}
               >
-                <div className="px-5 pt-4 pb-4 flex flex-col flex-1">
-                  <div className="mb-3 pb-3 border-b border-gray-100">
+                <div
+                  className={`${isCompact ? "px-1 py-0" : "px-5 pt-4 pb-4"} flex flex-col flex-1${flexShrinkClass}`}
+                >
+                  <div
+                    className={
+                      isCompact ? "mb-1" : "mb-3 pb-3 border-b border-gray-100"
+                    }
+                  >
                     <div
                       data-testid={CHART_TITLE_ROW_TEST_ID}
                       className={CHART_TITLE_ROW_CLASS_NAME}
                     >
                       <div className={CHART_TITLE_GROUP_CLASS_NAME}>
                         <h3
-                          className={`min-w-0 truncate text-sm font-semibold text-gray-800 tracking-tight${
-                            lineOf(chart.title).alignment
-                          }`}
+                          className={`min-w-0 truncate ${
+                            isCompact
+                              ? "text-xs font-medium text-gray-500"
+                              : "text-sm font-semibold text-gray-800 tracking-tight"
+                          }${lineOf(chart.title).alignment}`}
                           dir={lineOf(chart.title).dir}
                           title={chart.title}
                         >
@@ -479,7 +499,9 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
                     {getChartContent(chart, index)}
                   </div>
                   {chart.seriesControls ? (
-                    <div className="mt-3">{chart.seriesControls}</div>
+                    <div className={isCompact ? "mt-1" : "mt-3"}>
+                      {chart.seriesControls}
+                    </div>
                   ) : null}
                 </div>
               </div>

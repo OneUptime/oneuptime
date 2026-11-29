@@ -7,6 +7,10 @@ import React, {
 } from "react";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Icon from "Common/UI/Components/Icon/Icon";
+import {
+  ICON_COLOR_CLASSES,
+  IconColorClasses,
+} from "Common/UI/Components/Navbar/NavBarMenuModal";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -23,6 +27,39 @@ import {
   groupWidgetCategories,
   searchWidgetCatalog,
 } from "./WidgetCatalog";
+
+const CATEGORY_ICON_COLOR: Record<string, string> = {
+  Essentials: "indigo",
+  "External Data Sources": "cyan",
+  Metrics: "blue",
+  Logs: "amber",
+  Security: "rose",
+  Traces: "purple",
+  Incidents: "red",
+  Alerts: "orange",
+  Monitors: "emerald",
+  SLOs: "teal",
+  "Product Analytics": "violet",
+  "Cloud Costs": "green",
+  Hosts: "slate",
+  Kubernetes: "sky",
+  Docker: "blue",
+  "Docker Swarm": "indigo",
+  Podman: "purple",
+  Proxmox: "orange",
+  VMware: "cyan",
+  "XCP-ng": "teal",
+  Ceph: "rose",
+  "Storage Arrays": "amber",
+  Network: "sky",
+};
+
+const getCategoryColorClasses: (categoryName: string) => IconColorClasses = (
+  categoryName: string,
+): IconColorClasses => {
+  const colorKey: string = CATEGORY_ICON_COLOR[categoryName] || "indigo";
+  return ICON_COLOR_CLASSES[colorKey] || ICON_COLOR_CLASSES["indigo"]!;
+};
 
 export interface ComponentProps {
   onAddComponentClick: (type: DashboardComponentType) => void;
@@ -211,7 +248,7 @@ const AddWidgetModal: FunctionComponent<ComponentProps> = (
               search matched nothing — there is nothing to navigate to. */}
           <nav
             aria-label={translator.translateText("Widget categories")}
-            className={`shrink-0 flex-row gap-1 overflow-x-auto pb-1 md:max-h-[60vh] md:w-52 md:flex-col md:overflow-x-visible md:overflow-y-auto md:pb-0 md:pr-1 ${
+            className={`shrink-0 flex-row gap-1 overflow-x-auto pb-1 md:max-h-[60vh] md:w-56 md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-r md:border-gray-100 md:pb-0 md:pr-3 ${
               totalMatches === 0 ? "hidden" : "flex"
             }`}
           >
@@ -305,15 +342,20 @@ const AddWidgetModal: FunctionComponent<ComponentProps> = (
             )}
 
             {visibleCategories.map((category: WidgetCatalogCategory) => {
+              const categoryColors: IconColorClasses = getCategoryColorClasses(
+                category.name,
+              );
+
               return (
                 <section key={category.name}>
-                  <div className="mb-2 flex items-start gap-2">
-                    <Icon
-                      icon={category.icon}
-                      className="mt-0.5 h-4 w-4 shrink-0 text-gray-400"
-                    />
+                  <div className="mb-2.5 flex items-start gap-2">
+                    <span
+                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded ${categoryColors.bg} ${categoryColors.text}`}
+                    >
+                      <Icon icon={category.icon} className="h-3.5 w-3.5" />
+                    </span>
                     <div className="min-w-0">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-600">
                         {translator.translateText(category.name)}
                       </h4>
                       <p className="mt-0.5 text-xs text-gray-500">
@@ -321,7 +363,7 @@ const AddWidgetModal: FunctionComponent<ComponentProps> = (
                       </p>
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                     {category.items.map((item: WidgetCatalogItem) => {
                       return (
                         <button
@@ -334,14 +376,16 @@ const AddWidgetModal: FunctionComponent<ComponentProps> = (
                           }}
                           className="group relative flex items-start gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/30 focus:outline-none focus:ring-1 focus:ring-indigo-300"
                         >
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-gray-50 text-gray-500 transition-colors group-hover:bg-indigo-50 group-hover:text-indigo-500">
+                          <div
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1 ring-inset transition-colors ${categoryColors.bg} ${categoryColors.ring} ${categoryColors.text}`}
+                          >
                             <Icon icon={item.icon} className="h-4 w-4" />
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-sm font-medium text-gray-800">
                               {translator.translateText(item.label)}
                             </div>
-                            <div className="mt-0.5 line-clamp-2 text-xs text-gray-500">
+                            <div className="mt-0.5 line-clamp-3 text-xs leading-relaxed text-gray-500">
                               {translator.translateText(item.description)}
                             </div>
                           </div>

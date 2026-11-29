@@ -171,6 +171,7 @@ A public address the case is about has a step of its own in the **Response Plan*
 
 - A block goes through the playbook engine, as a playbook's block does: it is kept on the case's **Playbooks** page, its **Timeline** and the audit log. It waits for someone else's approval, unless you are a Security Admin, a Project Admin or a Project Owner.
 - It is refused, saying why, for an address the case's requests only claimed, one of your own or a protected one, and one a block already covers.
+- An address that came through a private proxy you haven't listed may be one the client wrote: the step says through which proxy it came, why OneUptime doesn't trust that proxy, and how to list it under **Trusted Proxies**, before you block it. Nothing blocks such an address automatically (see [Proxies that work at the TCP level](/docs/telemetry/security-events#proxies-that-work-at-the-tcp-level)).
 - Once a destination holds the block, the step is done and says where, since when, by whom and until when, with **Lift**. While no destination holds it, the step says so and is not done.
 - While nothing enforces your blocklist, the step says how to connect Cloudflare, AWS WAF or a firewall, and **How to Block It** shows the address in the Cloudflare dashboard, the AWS CLI, nginx and nftables.
 - Closing a case as **False Positive** or **Benign Positive** offers to lift the blocks it made, ticked, naming each one.

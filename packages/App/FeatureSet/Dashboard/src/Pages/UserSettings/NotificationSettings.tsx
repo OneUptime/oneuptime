@@ -453,6 +453,12 @@ const EVENT_LIBRARY: Record<
       description:
         "You are added as an owner of a service, a RUM application, a host, a cluster, a database, a queue, a cloud resource or other infrastructure.",
     },
+  // Told two weeks before and on its last day, once at each (#11316).
+  [NotificationSettingEventType.SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION]: {
+    label: "XCP-ng API token about to expire",
+    description:
+      "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.",
+  },
   [NotificationSettingEventType.SEND_DASHBOARD_OWNER_ADDED_NOTIFICATION]: {
     label: "Added as dashboard owner",
     description: "You are added as an owner of a dashboard.",
@@ -936,6 +942,7 @@ const monitoring: Array<SectionDef> = [
     translationKey("Notify me about the services and infrastructure I own."),
     [
       NotificationSettingEventType.SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION,
+      NotificationSettingEventType.SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION,
     ],
   ),
   /*

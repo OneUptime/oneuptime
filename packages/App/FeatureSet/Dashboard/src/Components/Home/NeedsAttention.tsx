@@ -43,7 +43,7 @@ import Incident from "Common/Models/DatabaseModels/Incident";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
@@ -482,10 +482,35 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const [selectedGroupKey, setSelectedGroupKey] = useState<
+    AttentionGroupKey | "all"
+  >("all");
 
   const groups: Array<AttentionGroup> = props.data
     ? getAttentionGroups(props.data, translator)
     : [];
+
+  const activeFilterKey: AttentionGroupKey | "all" =
+    selectedGroupKey !== "all" &&
+    groups.some((group: AttentionGroup): boolean => {
+      return group.key === selectedGroupKey;
+    })
+      ? selectedGroupKey
+      : "all";
+
+  const visibleGroups: Array<AttentionGroup> =
+    activeFilterKey === "all"
+      ? groups
+      : groups.filter((group: AttentionGroup): boolean => {
+          return group.key === activeFilterKey;
+        });
+
+  const totalListedCount: number = groups.reduce(
+    (total: number, group: AttentionGroup): number => {
+      return total + group.count;
+    },
+    0,
+  );
 
   const totalOpen: number = groups.reduce(
     (total: number, group: AttentionGroup): number => {
@@ -769,7 +794,73 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
         data-testid="home-attention-groups"
         className="divide-y divide-gray-100 border-t border-gray-100"
       >
-        {groups.map((group: AttentionGroup): ReactElement => {
+        {groups.length >= 2 && (
+          <div
+            role="group"
+            aria-label={translator.translateText("Filter")}
+            data-testid="home-attention-filters"
+            className="flex flex-wrap items-center gap-1.5 bg-white px-5 py-2.5 md:px-6"
+          >
+            <button
+              type="button"
+              aria-pressed={activeFilterKey === "all"}
+              data-testid="home-attention-filter-all"
+              onClick={() => {
+                setSelectedGroupKey("all");
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                activeFilterKey === "all"
+                  ? "bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200"
+                  : "text-gray-600 hover:bg-gray-100"
+              }`}
+            >
+              <span>{translator.translateText("All")}</span>
+              <span
+                className={`tabular-nums ${
+                  activeFilterKey === "all"
+                    ? "text-indigo-500"
+                    : "text-gray-500"
+                }`}
+              >
+                {translator.formatNumber(totalListedCount)}
+              </span>
+            </button>
+            {groups.map((group: AttentionGroup): ReactElement => {
+              const isSelected: boolean = activeFilterKey === group.key;
+
+              return (
+                <button
+                  key={group.key}
+                  type="button"
+                  aria-pressed={isSelected}
+                  data-testid={`home-attention-filter-${group.key}`}
+                  onClick={() => {
+                    setSelectedGroupKey(group.key);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    isSelected
+                      ? "bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200"
+                      : "text-gray-600 hover:bg-gray-100"
+                  }`}
+                >
+                  <Icon
+                    icon={group.icon}
+                    className={`h-3.5 w-3.5 flex-none ${group.iconClassName}`}
+                  />
+                  <span>{translator.translateText(group.title)}</span>
+                  <span
+                    className={`tabular-nums ${
+                      isSelected ? "text-indigo-500" : "text-gray-500"
+                    }`}
+                  >
+                    {translator.formatNumber(group.count)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {visibleGroups.map((group: AttentionGroup): ReactElement => {
           const hidden: number = Math.max(0, group.count - group.rows.length);
 
           return (

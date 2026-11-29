@@ -468,7 +468,8 @@ describe("hand-written steps and resources together", () => {
       "Send Email",
       "Create One Email Log",
       "Create Many Email Logs",
-      // Its description: its pictures are "ready to attach to an email".
+      // Their descriptions: the files a record holds and the pictures it shows, each to attach to an email.
+      "Get Attachments From Record",
       "Get Files From Markdown",
     ]);
   });

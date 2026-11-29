@@ -15,7 +15,6 @@ import ObjectID from "Common/Types/ObjectID";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import PermissionGate from "Common/UI/Utils/PermissionGate";
 
 /*
  * WHAT THE BUDGET AND FORECAST PAGES READ (#11008).
@@ -109,8 +108,9 @@ export async function fetchCloudCostForecast(
 
 /*
  * What a budget's page reads of the budget itself, by every reader of the
- * budget: its settings, whom it tells, and what it has spent and is
- * heading for.
+ * budget: its settings, whom it tells, what it has spent and is heading
+ * for, and its alerts' state - the thresholds it passed this period, which
+ * every reader of the budget reads (CloudBudget.alertState, #11628).
  */
 export const CLOUD_BUDGET_PAGE_SELECT: JSONObject = {
   _id: true,
@@ -145,47 +145,39 @@ export const CLOUD_BUDGET_PAGE_SELECT: JSONObject = {
   spentThisPeriod: true,
   projectedThisPeriod: true,
   lastCheckedAt: true,
+  alertState: true,
 };
 
-// The column the thresholds a budget passed this period are kept in.
-export const CLOUD_BUDGET_ALERT_STATE_COLUMN: string = "alertState";
-
 /*
- * Whether the page reads which thresholds the budget passed this period.
- * They are in its alert state, which OneUptime keeps to itself - nobody
- * but a master admin may read it (CloudBudget.alertState) - so it is asked
- * for, beside CLOUD_BUDGET_PAGE_SELECT, only by a reader who may read it
- * (PermissionGate.canReadColumn). The server refuses a whole read that
- * selects a column its reader may not read: asked of everyone, the
- * budget's page was an error for every reader of the budget
- * (SelectedColumnsEveryReaderReads).
- */
-export function readsCloudBudgetPassedThresholds(): boolean {
-  return PermissionGate.canReadColumn(
-    new CloudBudget(),
-    CLOUD_BUDGET_ALERT_STATE_COLUMN,
-  );
-}
-
-/*
- * The thresholds a budget passed this period, as its alert state says; or
- * null when the page did not read it, and says nothing of them rather than
- * that none passed.
+ * The thresholds a budget passed this period, as its alert state says. The
+ * state is of the window it was last checked in (CloudBudgetAlertState
+ * .month, the window's key), and the budget is checked every hour: for a
+ * while after a period starts it is still the last period's, whose
+ * thresholds were passed then, not now. So it is said of the window the
+ * page shows - the one its spend is read for (POST /cloud-budget/:id/spend,
+ * window.key) - and a state of another window passed none of this one's
+ * yet, as the next check starts it (CloudBudgetEvaluator.decide). Null
+ * until that window is known: nothing is said of them, rather than that
+ * none passed.
  */
 export function getCloudBudgetPassedThresholds(data: {
   budget: CloudBudget;
-  isAlertStateRead: boolean;
+  // The window the page shows, once its spend is read.
+  windowKey: string | null | undefined;
 }): Array<number> | null {
-  if (!data.isAlertStateRead) {
+  if (!data.windowKey) {
     return null;
   }
 
-  const thresholds: unknown = (
-    data.budget.alertState as { thresholds?: unknown } | undefined
-  )?.thresholds;
+  const state: { month?: unknown; thresholds?: unknown } | undefined = data
+    .budget.alertState as { month?: unknown; thresholds?: unknown } | undefined;
 
-  return Array.isArray(thresholds)
-    ? thresholds.filter((threshold: unknown): threshold is number => {
+  if (!state || state.month !== data.windowKey) {
+    return [];
+  }
+
+  return Array.isArray(state.thresholds)
+    ? state.thresholds.filter((threshold: unknown): threshold is number => {
         return typeof threshold === "number";
       })
     : [];
