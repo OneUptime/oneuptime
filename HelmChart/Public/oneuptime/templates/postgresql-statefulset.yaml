@@ -56,6 +56,9 @@ spec:
       imagePullSecrets:
         {{- toYaml .Values.imagePullSecrets | nindent 8 }}
       {{- end }}
+      {{- if not (kindIs "invalid" .Values.postgresql.primary.terminationGracePeriodSeconds) }}
+      terminationGracePeriodSeconds: {{ .Values.postgresql.primary.terminationGracePeriodSeconds }}
+      {{- end }}
       containers:
       - name: postgresql
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "postgres" "Default" (printf "%s:%s" .Values.postgresql.image.repository (toString .Values.postgresql.image.tag))) | quote }}
@@ -90,8 +93,14 @@ spec:
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
+              {{- $pgExistingSecret := include "oneuptime.postgresql.existingSecretName" . }}
+              {{- if $pgExistingSecret }}
+              name: {{ $pgExistingSecret }}
+              key: {{ include "oneuptime.postgresql.existingSecretPasswordKey" . }}
+              {{- else }}
               name: {{ .Release.Name }}-postgresql
               key: postgres-password
+              {{- end }}
         - name: PGDATA
           value: "/var/lib/postgresql/data/data"
         - name: POSTGRES_INITDB_ARGS
@@ -118,9 +127,6 @@ spec:
           timeoutSeconds: 5
           failureThreshold: 6
           successThreshold: 1
-        {{- if .Values.postgresql.primary.terminationGracePeriodSeconds }}
-        terminationGracePeriodSeconds: {{ .Values.postgresql.primary.terminationGracePeriodSeconds }}
-        {{- end }}
         {{- with .Values.postgresql.primary.resources }}
         resources:
           {{- toYaml . | nindent 10 }}

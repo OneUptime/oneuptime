@@ -21,6 +21,11 @@
       "enum": ["", "standard", "gke-autopilot", "eks-fargate", "openshift", "openshift-restricted"],
       "description": "Preset for the cluster type. 'standard' (default) uses a hostPath DaemonSet for logs. 'gke-autopilot' and 'eks-fargate' switch to API-mode log collection with a hardened security context, and leave out the privileged eBPF and profiling DaemonSets, which those platforms refuse. 'openshift' (OpenShift Container Platform, ROSA, ARO, OKD) keeps the hostPath DaemonSet and creates a security context constraint (SCC) for it and one for the eBPF and profiling DaemonSets, each used only by their own service account, and lets OpenShift assign every other pod's user and group IDs. 'openshift-restricted' is for an admin who will not add an SCC: every pod runs under restricted-v2, like gke-autopilot, so pod logs come through the API, with no host metrics, eBPF or profiler."
     },
+    "profile": {
+      "type": "string",
+      "enum": ["", "lightweight", "full"],
+      "description": "Feature profile controlling optional modules (eBPF auto-instrumentation, Kubernetes AI agent, and OpenCost cost monitoring). Default ('', or 'lightweight') deploys lightweight metrics, logs, and events only; 'full' turns on eBPF (where privileged pods are allowed), the read-only AI agent, and cost monitoring (where nodes are node-priced)."
+    },
     "nameOverride": {
       "type": "string",
       "description": "Override the chart name used in generated resource names."
@@ -32,15 +37,19 @@
     "oneuptime": {
       "type": "object",
       "description": "OneUptime instance connection details",
-      "required": ["url", "apiKey"],
+      "required": ["url"],
       "properties": {
         "url": {
           "type": "string",
           "description": "URL of your OneUptime instance (e.g., https://oneuptime.example.com)"
         },
+        "ingestionKey": {
+          "type": "string",
+          "description": "Telemetry ingestion key from OneUptime (Project Settings > Telemetry & APM > Ingestion Keys), sent as the x-oneuptime-token header. Preferred alias for apiKey; a project API key (Settings > API Keys) does not work here."
+        },
         "apiKey": {
           "type": "string",
-          "description": "Telemetry ingestion key from OneUptime (Project Settings > Telemetry & APM > Ingestion Keys), sent as the x-oneuptime-token header. A project API key (Settings > API Keys) does not work here."
+          "description": "Legacy alias for ingestionKey. Telemetry ingestion key from OneUptime (Project Settings > Telemetry & APM > Ingestion Keys), sent as the x-oneuptime-token header. A project API key (Settings > API Keys) does not work here."
         },
         "existingSecretName": {
           "type": "string",

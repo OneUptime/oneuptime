@@ -35,6 +35,13 @@ import {
   SecurityBlockEnforcementView,
   getSecurityBlockEnforcementView,
 } from "Common/Types/SecurityBlocklist/SecurityBlockEnforcement";
+import {
+  CROWDSEC_HELD_AS_TOOLTIPS,
+  CrowdSecHeldAs,
+  getCrowdSecHeldAs,
+} from "Common/Types/SecurityBlocklist/CrowdSecBlocking";
+import { getSecurityBlockActionAt } from "Common/Types/SecurityBlocklist/SecurityBlockChallenge";
+import { BlocklistDestination } from "./BlocklistApi";
 import { FEED_ENFORCEMENT_TOOLTIPS } from "../BlocklistFeeds/BlocklistFeedsCopy";
 import { BLOCKED_BY_POLICY } from "../AutomaticResponse/AutomaticResponseCopy";
 import { getPolicyDisplayName } from "../AutomaticResponse/AutomaticResponseModel";
@@ -107,12 +114,60 @@ export function getEnforcementChipTone(
     : getEnforcementTone(view);
 }
 
+/*
+ * What CrowdSec holds a block as, where a row is CrowdSec's (#11516,
+ * #11520): a ban or a captcha, of an address or a range, or of a network
+ * by its AS - by the very rule the reconciler hands it the block by
+ * (getSecurityBlockActionAt). A policy's challenge that falls back to a
+ * block is a captcha only where CrowdSec can challenge, which only its
+ * destination says: without it, nothing is said. Null for any other row.
+ */
+export function getCrowdSecHeldAsAt(data: {
+  block: Pick<
+    SecurityBlock,
+    "action" | "challengeFallsBackToBlock" | "indicatorType"
+  >;
+  enforcement: Pick<SecurityBlockEnforcement, "provider" | "destinationKey">;
+  destinations?: ReadonlyArray<BlocklistDestination> | undefined;
+}): CrowdSecHeldAs | null {
+  if (data.enforcement.provider !== SecurityBlockDestinationProvider.CrowdSec) {
+    return null;
+  }
+
+  const destination: BlocklistDestination | undefined = (
+    data.destinations || []
+  ).find((candidate: BlocklistDestination): boolean => {
+    return candidate.key === data.enforcement.destinationKey;
+  });
+
+  if (
+    data.block.action === SecurityBlockAction.Challenge &&
+    data.block.challengeFallsBackToBlock === true &&
+    !destination
+  ) {
+    return null;
+  }
+
+  return getCrowdSecHeldAs({
+    indicatorType: data.block.indicatorType,
+    action: getSecurityBlockActionAt(
+      {
+        action: data.block.action,
+        challengeFallsBackToBlock: data.block.challengeFallsBackToBlock,
+      },
+      { canChallenge: destination?.canChallenge === true },
+    ),
+  });
+}
+
 // What a destination's chip says on hover, in the reader's language.
 export function writeEnforcementTooltip(
   translator: Translator,
   enforcement: SecurityBlockEnforcement,
   now: Date,
   blockCreatedAt?: Date | string | undefined,
+  // What CrowdSec holds the block as, and its value, where the row is CrowdSec's (#11516).
+  crowdSec?: { heldAs: CrowdSecHeldAs; value: string } | null | undefined,
 ): string {
   const view: SecurityBlockEnforcementView = getSecurityBlockEnforcementView(
     enforcement,
@@ -125,6 +180,23 @@ export function writeEnforcementTooltip(
     !enforcement.lastConfirmedAt
       ? SecurityBlockEnforcementView.Pending
       : view;
+
+  /*
+   * CrowdSec, holding it: the decision it holds it as, and the bouncers
+   * that do not enforce that decision.
+   */
+  if (crowdSec && shown === SecurityBlockEnforcementView.Enforced) {
+    return translator.translateTemplate(
+      CROWDSEC_HELD_AS_TOOLTIPS[crowdSec.heldAs],
+      {
+        destination: enforcement.destinationName || "",
+        time: enforcement.lastConfirmedAt
+          ? OneUptimeDate.fromNow(new Date(enforcement.lastConfirmedAt))
+          : "",
+        network: crowdSec.value,
+      },
+    );
+  }
 
   /*
    * A feed is fetched, never written to (#10345): its chip says when a
@@ -270,6 +342,8 @@ export interface EnforcedAtCellProps {
   block: SecurityBlock;
   enforcements: Array<SecurityBlockEnforcement>;
   now: Date;
+  // Where the blocklist is enforced: what CrowdSec holds a block as (#11516).
+  destinations?: ReadonlyArray<BlocklistDestination> | undefined;
 }
 
 /*
@@ -323,6 +397,11 @@ export const BlockEnforcedAtCell: FunctionComponent<EnforcedAtCellProps> = (
       {shown.map((enforcement: SecurityBlockEnforcement): ReactElement => {
         const view: SecurityBlockEnforcementView =
           getSecurityBlockEnforcementView(enforcement, props.now);
+        const heldAs: CrowdSecHeldAs | null = getCrowdSecHeldAsAt({
+          block: props.block,
+          enforcement,
+          destinations: props.destinations,
+        });
 
         return (
           <Pill
@@ -335,6 +414,7 @@ export const BlockEnforcedAtCell: FunctionComponent<EnforcedAtCellProps> = (
               enforcement,
               props.now,
               props.block.createdAt,
+              heldAs ? { heldAs, value: props.block.value || "" } : null,
             )}
             isTooltipUserContent={true}
           />

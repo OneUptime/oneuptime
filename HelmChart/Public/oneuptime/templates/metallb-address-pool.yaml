@@ -1,12 +1,16 @@
-{{- if $.Values.metalLb.ipAdddressPool.enabled }}
+{{- $pool := (.Values.metalLb | default dict).ipAddressPool | default dict }}
+{{- $legacyPool := (.Values.metalLb | default dict).ipAdddressPool | default dict }}
+{{- $enabled := or $pool.enabled $legacyPool.enabled }}
+{{- $addresses := $pool.addresses | default $legacyPool.addresses }}
+{{- if $enabled }}
 apiVersion: metallb.io/v1beta1
 kind: IPAddressPool
 metadata:
-  name: {{ printf "%s-%s" $.Release.Name "metallb-address-pool"  }}
+  name: {{ printf "%s-%s" $.Release.Name "metallb-address-pool" }}
   namespace: metallb-system
-spec: 
+spec:
   addresses:
-  {{- range $.Values.metalLb.ipAdddressPool.addresses }}
+  {{- range $addresses }}
     - {{ . }}
   {{- end }}
-{{- end}}
+{{- end }}

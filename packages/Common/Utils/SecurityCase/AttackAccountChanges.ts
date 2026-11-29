@@ -3,6 +3,7 @@ import {
   SecurityCaseMatchedDetectionJson,
   SecurityCaseMatchesJson,
 } from "../../Types/SecurityCase/SecurityCaseMatches";
+import { readAwsPolicyDocument } from "./AwsTrustPolicy";
 
 /*
  * WHAT AN ATTACK CHANGED ON ACCOUNTS (#10603), read from the events of a
@@ -37,7 +38,9 @@ import {
  *                           each with the role as its subject (#11038); an
  *                           inline policy's call (PutUserPolicy,
  *                           PutRolePolicy) with the document it set
- *                           (#11377)
+ *                           (#11377); each document with the CloudTrail
+ *                           event that set it, to read one cut short whole
+ *                           again (#11551)
  *
  * Only what succeeded: a refused change gave nothing. Pure, so each event's
  * reading is pinned on its own; the products' read-back is the server's.
@@ -95,6 +98,17 @@ export enum AccountChangeSubject {
   Role = "Role",
 }
 
+/*
+ * The CloudTrail event that set a policy document (#11551): its id
+ * (CloudTrail's eventID), and the Region it is recorded in (awsRegion) -
+ * IAM's are us-east-1's, and the Region of their own partition in
+ * GovCloud and China. "" for what the event does not name.
+ */
+export interface AccountChangePolicyEvent {
+  eventId: string;
+  region: string;
+}
+
 export interface AccountChange {
   provider: AccountChangeProvider;
   kind: AccountChangeKind;
@@ -135,6 +149,13 @@ export interface AccountChange {
    * the document IAM has now to. [] for every other change.
    */
   policyDocuments: Array<string>;
+  /*
+   * The CloudTrail event that set each of policyDocuments, index for index
+   * (#11551): what a document cut short at OneUptime's 1,000 characters is
+   * read whole again by, from the account's CloudTrail event history. Left
+   * out of a change with no documents.
+   */
+  policyDocumentEvents?: Array<AccountChangePolicyEvent> | undefined;
   // The event that says so: its name in the product, its id and when it happened.
   eventName: string;
   eventUid: string;
@@ -143,6 +164,9 @@ export interface AccountChange {
 
 // The most changes one case's step reads back: each is a product's API call or two.
 export const ACCOUNT_CHANGES_MAX: number = 20;
+
+// A document whose event named neither its id nor its Region.
+const NO_POLICY_EVENT: AccountChangePolicyEvent = { eventId: "", region: "" };
 
 // The product an event came from, by its vendor and product.
 const OKTA_PRODUCT: string = "Okta System Log";
@@ -232,6 +256,24 @@ function change(
     return null;
   }
 
+  // Each document with the event that set it, an empty one left out with its event.
+  const documents: Array<{ policy: string; event: AccountChangePolicyEvent }> =
+    (data.policyDocuments || [])
+      .map(
+        (
+          policy: string,
+          index: number,
+        ): { policy: string; event: AccountChangePolicyEvent } => {
+          return {
+            policy,
+            event: data.policyDocumentEvents?.[index] || NO_POLICY_EVENT,
+          };
+        },
+      )
+      .filter((document: { policy: string }): boolean => {
+        return Boolean(document.policy.trim());
+      });
+
   return {
     provider: data.provider,
     kind: data.kind,
@@ -244,11 +286,20 @@ function change(
     ownerType: (data.ownerType || "").trim(),
     cloudAccountId: (data.cloudAccountId || "").trim(),
     cloudConnectionId: (data.cloudConnectionId || "").trim(),
-    policyDocuments: (data.policyDocuments || []).filter(
-      (policy: string): boolean => {
-        return Boolean(policy.trim());
-      },
-    ),
+    policyDocuments: documents.map((document: { policy: string }): string => {
+      return document.policy;
+    }),
+    ...(documents.length > 0
+      ? {
+          policyDocumentEvents: documents.map(
+            (document: {
+              event: AccountChangePolicyEvent;
+            }): AccountChangePolicyEvent => {
+              return document.event;
+            },
+          ),
+        }
+      : {}),
     eventName: data.eventName,
     eventUid: event.eventUid,
     time: event.time,
@@ -715,6 +766,42 @@ function readAwsAccountId(event: SecurityCaseEventSnapshot): string {
   return "";
 }
 
+// How OneUptime's CloudTrail parser names an event it reads: "cloudtrail:<eventID>".
+const CLOUDTRAIL_EVENT_UID_PREFIX: string = "cloudtrail:";
+
+/*
+ * The CloudTrail event an IAM call is recorded as (#11551): its id, from
+ * the record or the event OneUptime made of it, and the Region it is
+ * recorded in - what a document it set is read whole again by.
+ */
+function readPolicyEvent(
+  event: SecurityCaseEventSnapshot,
+): AccountChangePolicyEvent {
+  const uid: string = event.eventUid.trim();
+
+  return {
+    eventId:
+      attribute(event, "eventID") ||
+      (uid.startsWith(CLOUDTRAIL_EVENT_UID_PREFIX)
+        ? uid.slice(CLOUDTRAIL_EVENT_UID_PREFIX.length).trim()
+        : ""),
+    region: attribute(event, "awsRegion"),
+  };
+}
+
+/*
+ * The document a call set, as CloudTrail recorded it, and the event it is
+ * recorded as (#11551).
+ */
+function readPolicyDocument(
+  event: SecurityCaseEventSnapshot,
+): Pick<AccountChange, "policyDocuments" | "policyDocumentEvents"> {
+  return {
+    policyDocuments: [attribute(event, "requestParameters.policyDocument")],
+    policyDocumentEvents: [readPolicyEvent(event)],
+  };
+}
+
 /*
  * The document an inline policy's call set (PutRolePolicy, PutUserPolicy,
  * #11377), as CloudTrail recorded it: a call that writes a policy of a
@@ -725,10 +812,10 @@ function readAwsAccountId(event: SecurityCaseEventSnapshot): string {
 function readInlinePolicyDocuments(
   event: SecurityCaseEventSnapshot,
   eventName: string,
-): Array<string> {
+): Pick<AccountChange, "policyDocuments" | "policyDocumentEvents"> {
   return AWS_IAM_INLINE_POLICY_CALLS.includes(eventName)
-    ? [attribute(event, "requestParameters.policyDocument")]
-    : [];
+    ? readPolicyDocument(event)
+    : { policyDocuments: [] };
 }
 
 /*
@@ -771,10 +858,7 @@ function readAwsRoleChange(
       });
 
     case AccountChangeKind.Trust:
-      return change(event, {
-        ...base,
-        policyDocuments: [attribute(event, "requestParameters.policyDocument")],
-      });
+      return change(event, { ...base, ...readPolicyDocument(event) });
 
     case AccountChangeKind.Policy:
       return change(event, {
@@ -783,7 +867,7 @@ function readAwsRoleChange(
           ? { objectId: policyArn, objectName: readAwsPolicyName(policyArn) }
           : {
               objectName: attribute(event, "requestParameters.policyName"),
-              policyDocuments: readInlinePolicyDocuments(event, data.eventName),
+              ...readInlinePolicyDocuments(event, data.eventName),
             }),
       });
 
@@ -852,9 +936,9 @@ export function readAwsAccountChange(
     cloudAccountId: readAwsAccountId(event),
     cloudConnectionId: attribute(event, CLOUD_AUDIT_CONNECTION_ATTRIBUTE),
     // An inline policy's document, as the call set it (#11377).
-    policyDocuments: policyArn
-      ? []
-      : readInlinePolicyDocuments(event, eventName),
+    ...(policyArn
+      ? { policyDocuments: [] }
+      : readInlinePolicyDocuments(event, eventName)),
     eventName,
   });
 }
@@ -904,6 +988,28 @@ function byTime(left: { time: string }, right: { time: string }): number {
   return (Date.parse(left.time) || 0) - (Date.parse(right.time) || 0);
 }
 
+// One write of a policy document: when, what, and the event that says so.
+interface PolicyWrite {
+  time: string;
+  policy: string;
+  event: AccountChangePolicyEvent;
+}
+
+/*
+ * What tells one write of a document from another: a whole document by
+ * its text - the same document written twice is one - and one CloudTrail
+ * cut short by its event too (#11551), since two writes can share their
+ * first 1,000 characters and differ after them: kept as one, the earlier
+ * would be lost, and a policy put back to it read as undone. One event
+ * read twice - a detection's, and kept on the case - is one write either
+ * way.
+ */
+function getPolicyWriteKey(write: PolicyWrite): string {
+  return readAwsPolicyDocument(write.policy)
+    ? write.policy
+    : `${write.event.eventId}\n${write.policy}`;
+}
+
 /*
  * The changes a case's events record, oldest first, each once: the events
  * its detections matched and the ones kept on it. At most
@@ -912,7 +1018,9 @@ function byTime(left: { time: string }, right: { time: string }): number {
  * (#11038): the attack may have let in one account, then another, and a
  * policy left out could be the one still letting it in. An inline policy
  * written more than once keeps every document the same way (#11377). The
- * case's events are few enough to keep them all.
+ * case's events are few enough to keep them all. A document CloudTrail cut
+ * short is one write of its own, with its event (#11551): two of them
+ * alike in their first 1,000 characters may be two documents.
  */
 export function getAttackAccountChanges(data: {
   matches: SecurityCaseMatchesJson | null;
@@ -928,10 +1036,7 @@ export function getAttackAccountChanges(data: {
   ];
   const changes: Map<string, AccountChange> = new Map();
   // Each change's policy documents, as each event set one, by the change's key.
-  const policyDocuments: Map<
-    string,
-    Array<{ time: string; policy: string }>
-  > = new Map();
+  const policyDocuments: Map<string, Array<PolicyWrite>> = new Map();
 
   for (const event of events) {
     const found: AccountChange | null = readAccountChange(event);
@@ -943,12 +1048,16 @@ export function getAttackAccountChanges(data: {
     const key: string = getChangeKey(found);
     const known: AccountChange | undefined = changes.get(key);
 
-    for (const policy of found.policyDocuments) {
+    found.policyDocuments.forEach((policy: string, index: number): void => {
       policyDocuments.set(key, [
         ...(policyDocuments.get(key) || []),
-        { time: found.time, policy },
+        {
+          time: found.time,
+          policy,
+          event: found.policyDocumentEvents?.[index] || NO_POLICY_EVENT,
+        },
       ]);
-    }
+    });
 
     if (!known || Date.parse(found.time) < Date.parse(known.time)) {
       changes.set(key, found);
@@ -957,27 +1066,41 @@ export function getAttackAccountChanges(data: {
 
   return Array.from(changes.entries())
     .map(([key, item]: [string, AccountChange]): AccountChange => {
-      const policies: Array<{ time: string; policy: string }> | undefined =
-        policyDocuments.get(key);
+      const policies: Array<PolicyWrite> | undefined = policyDocuments.get(key);
 
       if (!policies) {
         return item;
       }
 
       // Each once, where it was set last: the last is what the attack left.
-      const ordered: Array<string> = [];
+      const ordered: Array<PolicyWrite> = [];
 
       for (const entry of [...policies].sort(byTime)) {
-        const seen: number = ordered.indexOf(entry.policy);
+        const entryKey: string = getPolicyWriteKey(entry);
+        const seen: number = ordered.findIndex(
+          (write: PolicyWrite): boolean => {
+            return getPolicyWriteKey(write) === entryKey;
+          },
+        );
 
         if (seen >= 0) {
           ordered.splice(seen, 1);
         }
 
-        ordered.push(entry.policy);
+        ordered.push(entry);
       }
 
-      return { ...item, policyDocuments: ordered };
+      return {
+        ...item,
+        policyDocuments: ordered.map((write: PolicyWrite): string => {
+          return write.policy;
+        }),
+        policyDocumentEvents: ordered.map(
+          (write: PolicyWrite): AccountChangePolicyEvent => {
+            return write.event;
+          },
+        ),
+      };
     })
     .sort(byTime)
     .slice(0, ACCOUNT_CHANGES_MAX);

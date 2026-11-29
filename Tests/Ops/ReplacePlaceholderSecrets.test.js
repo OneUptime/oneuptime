@@ -1107,3 +1107,91 @@ describe("where it runs", () => {
     );
   });
 });
+
+describe("auto-generating LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true", () => {
+  const {
+    generateLetsEncryptAccountKey,
+    isValidLetsEncryptAccountKey,
+  } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+
+  test("generateLetsEncryptAccountKey produces a valid base64-encoded RSA PEM key", () => {
+    const generated = generateLetsEncryptAccountKey();
+    expect(isValidLetsEncryptAccountKey(generated)).toBe(true);
+
+    const pem = Buffer.from(generated, "base64").toString("utf8");
+    expect(pem).toContain("-----BEGIN PRIVATE KEY-----");
+    expect(pem).toContain("-----END PRIVATE KEY-----");
+  });
+
+  test("isValidLetsEncryptAccountKey rejects blanks, placeholders, raw PEM, and non-PEM base64", () => {
+    expect(isValidLetsEncryptAccountKey("")).toBe(false);
+    expect(
+      isValidLetsEncryptAccountKey("please-change-this-to-random-value"),
+    ).toBe(false);
+    expect(
+      isValidLetsEncryptAccountKey(
+        "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+      ),
+    ).toBe(false);
+    expect(
+      isValidLetsEncryptAccountKey(
+        Buffer.from("not a pem key").toString("base64"),
+      ),
+    ).toBe(false);
+  });
+
+  test("generates and persists LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true and key is blank", () => {
+    const fakeKey = Buffer.from(
+      "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n",
+    ).toString("base64");
+    const input = [
+      "HOST=oneuptime.mycompany.io",
+      "HTTP_PROTOCOL=https",
+      "PROVISION_SSL=true",
+      "LETS_ENCRYPT_ACCOUNT_KEY=",
+      "",
+    ].join("\n");
+
+    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
+      return fakeKey;
+    });
+
+    expect(result.replaced).toEqual(["LETS_ENCRYPT_ACCOUNT_KEY"]);
+    expect(result.contents).toContain(`LETS_ENCRYPT_ACCOUNT_KEY=${fakeKey}`);
+
+    // Idempotent on a second run.
+    const second = replacePlaceholderSecrets(
+      result.contents,
+      fakeSecret,
+      () => {
+        return "SHOULD_NOT_BE_CALLED";
+      },
+    );
+    expect(second.replaced).toEqual([]);
+    expect(second.contents).toBe(result.contents);
+  });
+
+  test("appends LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true and the line is missing", () => {
+    const fakeKey = Buffer.from(
+      "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n",
+    ).toString("base64");
+    const input = "HOST=oneuptime.mycompany.io\nPROVISION_SSL=true\n";
+
+    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
+      return fakeKey;
+    });
+
+    expect(result.replaced).toEqual(["LETS_ENCRYPT_ACCOUNT_KEY"]);
+    expect(result.contents).toContain(`LETS_ENCRYPT_ACCOUNT_KEY=${fakeKey}\n`);
+  });
+
+  test("leaves LETS_ENCRYPT_ACCOUNT_KEY untouched when PROVISION_SSL=false", () => {
+    const input = "PROVISION_SSL=false\nLETS_ENCRYPT_ACCOUNT_KEY=\n";
+    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
+      throw new Error("should not generate key when PROVISION_SSL=false");
+    });
+
+    expect(result.replaced).toEqual([]);
+    expect(result.contents).toBe(input);
+  });
+});

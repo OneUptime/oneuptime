@@ -55,6 +55,7 @@ import CodeRepositoryType from "../../../../Types/CodeRepository/CodeRepositoryT
 import { CodeHost } from "../../../../Types/CodeRepository/CodeHost";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import DataSecurityLinkedFixLive from "../../DataSecurity/DataSecurityLinkedFixLive";
 import FixProductionTelemetry from "./FixProductionTelemetry";
 import {
   CHECK_EVERY_MINUTES,
@@ -342,17 +343,16 @@ export default class FixProductionVerifier {
 
     // A person's own fix of an issue: a leak in code, or a store's configuration.
     if (isLinkedFix(fix)) {
-      switch (check) {
-        case FixProductionCheck.TelemetryLeak:
-          return TelemetryLeakFixWatch.verify(fix, run);
-        case FixProductionCheck.StoreConfiguration:
-          return StoreConfigurationFixWatch.verify(fix, run);
-        default:
-          logger.debug(
-            `Fix verification: linked fix pull request ${fix.id?.toString()} has no check this server follows (${String(fix.productionCheck)}).`,
-          );
-          return;
+      try {
+        await FixProductionVerifier.verifyLinkedFix(fix, run, check);
+      } finally {
+        /*
+         * What the check wrote - its deploy, its verdict - shows on the
+         * issue's page now, the issue resolved first (#11290).
+         */
+        await DataSecurityLinkedFixLive.announceIfWritten(fix);
       }
+      return;
     }
 
     switch (check) {
@@ -373,6 +373,25 @@ export default class FixProductionVerifier {
         logger.debug(
           `Fix verification: fix pull request ${fix.id?.toString()} is watched with a check this server does not know (${String(fix.productionCheck)}).`,
         );
+    }
+  }
+
+  // A linked fix's check, by its recipe: a leak in code, or a store's configuration.
+  private static async verifyLinkedFix(
+    fix: DataSecurityIssuePullRequest,
+    run: VerifierRun,
+    check: FixProductionCheck | undefined,
+  ): Promise<void> {
+    switch (check) {
+      case FixProductionCheck.TelemetryLeak:
+        return TelemetryLeakFixWatch.verify(fix, run);
+      case FixProductionCheck.StoreConfiguration:
+        return StoreConfigurationFixWatch.verify(fix, run);
+      default:
+        logger.debug(
+          `Fix verification: linked fix pull request ${fix.id?.toString()} has no check this server follows (${String(fix.productionCheck)}).`,
+        );
+        return;
     }
   }
 
@@ -650,6 +669,12 @@ export default class FixProductionVerifier {
       await DataSecurityIssuePullRequestService.updateColumnsByIdWithoutHooks({
         id: fix.id!,
         data: data as never,
+      });
+
+      // Shown on the issue's page once the check holding it is done (#11290).
+      DataSecurityLinkedFixLive.noteProductionWrite({
+        fix,
+        columns: Object.keys(data),
       });
       return;
     }

@@ -67,6 +67,12 @@ export interface BlocklistDestination {
    * an address blocked at the edge alone.
    */
   enforcesOnEveryMachine?: boolean | undefined;
+  /*
+   * It holds a challenge as one (#10350): CrowdSec once its connection's
+   * Challenge with a captcha is on (#11516), so a block's Enforced At says
+   * what CrowdSec holds it as.
+   */
+  canChallenge?: boolean | undefined;
 }
 
 export interface BlocklistDestinations {
@@ -183,6 +189,7 @@ export async function readBlocklistDestinations(): Promise<BlocklistDestinations
         name,
         provider: readText(object?.["provider"]) || "",
         enforcesOnEveryMachine: object?.["enforcesOnEveryMachine"] === true,
+        canChallenge: object?.["canChallenge"] === true,
       });
     }
   }
@@ -275,6 +282,9 @@ export function readResponseBlocklist(data: JSONObject): ResponseBlocklist {
         },
       ),
       quarantinesFiles: object["quarantinesFiles"] === true,
+      ...(readText(object["connectionId"])
+        ? { connectionId: readText(object["connectionId"])! }
+        : {}),
     });
   }
 
@@ -304,6 +314,25 @@ export function readResponseBlocklist(data: JSONObject): ResponseBlocklist {
   }
 
   return { holders, blocks };
+}
+
+/*
+ * Lifts CrowdSec's ban of one of the project's own addresses through the
+ * CrowdSec connection that sent its alert (#11519), and says so on the
+ * case. How many of CrowdSec's decisions on it were ended.
+ */
+export async function liftCrowdSecOwnAddressBan(data: {
+  connectionId: string;
+  value: string;
+  securityCaseId: ObjectID;
+}): Promise<number> {
+  const answer: JSONObject = await post(
+    `/security-event-connection/${encodeURIComponent(data.connectionId)}/crowdsec/lift-ban`,
+    { value: data.value, securityCaseId: data.securityCaseId.toString() },
+  );
+  const ended: JSONValue | undefined = answer["ended"];
+
+  return typeof ended === "number" && Number.isFinite(ended) ? ended : 0;
 }
 
 // What OneUptime protects of the project by itself, source by source.

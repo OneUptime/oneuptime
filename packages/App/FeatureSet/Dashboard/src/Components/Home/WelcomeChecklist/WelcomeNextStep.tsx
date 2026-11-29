@@ -76,11 +76,11 @@ const WelcomeNextStep: FunctionComponent = (): ReactElement => {
       <div
         data-testid="welcome-next-step"
         role="status"
-        className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-2.5 text-sm text-indigo-900"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-900 shadow-sm"
       >
         <Icon
           icon={IconProp.CheckCircle}
-          className="h-4 w-4 flex-none text-indigo-500"
+          className="h-4 w-4 flex-none text-emerald-600"
         />
         <span data-testid="welcome-next-step-done">
           {translator.translateText(line.step.landing.doneText)}

@@ -94,6 +94,12 @@ export enum ComplianceFactKind {
    * state nobody named (#10952), counted as one fact rather than one each.
    */
   UsStateLaws = "UsStateLaws",
+  /*
+   * Whether a person said the organization holds the exposed data for
+   * another organization, which owns it (#11513): the notice to the data's
+   * owner rests on it.
+   */
+  DataHeldFor = "DataHeldFor",
 }
 
 export const COMPLIANCE_FACT_KINDS: ReadonlyArray<ComplianceFactKind> =
@@ -408,6 +414,21 @@ export interface BreachObligationFact
   countsFrom: string;
   // What a person still checks, in words.
   checks: Array<string>;
+  /*
+   * A notice an organization that holds the data for another owes the
+   * data's owner (#11513), with what its law says of the deadline beyond
+   * its length and what the notice must carry: what a draft of the notice
+   * to the data's owner rests on. Left out of every other notice.
+   */
+  toDataOwner?: boolean | undefined;
+  deadlineWords?: string | undefined;
+  note?: string | undefined;
+}
+
+// Whether a person said the organization holds the exposed data for another, which owns it (#11513).
+export interface DataHeldForFact
+  extends FactBase<ComplianceFactKind.DataHeldFor> {
+  forAnother: boolean;
 }
 
 /*
@@ -432,6 +453,7 @@ export type ComplianceFact =
   | PeopleLiveInFact
   | BreachObligationFact
   | UsStateLawsFact
+  | DataHeldForFact
   | StoreHoldsFact
   | StoreIdentityFact
   | StoreTagsFact
@@ -498,6 +520,8 @@ export const COMPLIANCE_FACT_KIND_WORDS: Readonly<
     "a notice a breach law may ask for, as plain code applied the law to these facts",
   [ComplianceFactKind.UsStateLaws]:
     "how many US states' breach notices may apply if any of the people live in those states - nobody has said which states they live in",
+  [ComplianceFactKind.DataHeldFor]:
+    "whether a person said the organization holds the data for another organization, which owns it",
 };
 
 // What a reader is told each kind of fact is, in the Dashboard: a key the reader's language words.
@@ -537,6 +561,7 @@ export const COMPLIANCE_FACT_KIND_TITLES: Readonly<
   [ComplianceFactKind.PeopleLiveIn]: translationKey("Where the people live"),
   [ComplianceFactKind.BreachObligation]: translationKey("Breach law"),
   [ComplianceFactKind.UsStateLaws]: translationKey("US state laws"),
+  [ComplianceFactKind.DataHeldFor]: translationKey("The Data's Owner"),
 };
 
 /*
@@ -962,6 +987,13 @@ export function readComplianceFact(value: unknown): ComplianceFact | null {
         dueAt: optionalText(value["dueAt"]),
         countsFrom: text(value["countsFrom"]),
         checks: texts(value["checks"]),
+        ...(value["toDataOwner"] === true
+          ? {
+              toDataOwner: true,
+              deadlineWords: optionalText(value["deadlineWords"]),
+              note: optionalText(value["note"]),
+            }
+          : {}),
       };
     case ComplianceFactKind.UsStateLaws:
       return {
@@ -971,6 +1003,8 @@ export function readComplianceFact(value: unknown): ComplianceFact | null {
         states: count(value["states"]),
         notices: count(value["notices"]),
       };
+    case ComplianceFactKind.DataHeldFor:
+      return { id, key, kind, forAnother: value["forAnother"] === true };
     default:
       return null;
   }
@@ -1442,9 +1476,17 @@ export function describeComplianceFact(fact: ComplianceFact): string {
     case ComplianceFactKind.BreachObligation:
       return `${fact.law}: ${fact.action}, ${fact.recipient}. Deadline: ${fact.deadline}${
         fact.dueAt ? `, due ${fact.dueAt}` : ""
-      } (${fact.status})`;
+      } (${fact.status})${
+        fact.toDataOwner
+          ? `. Owed to the data's owner.${fact.deadlineWords ? ` ${fact.deadlineWords}` : ""}${fact.note ? ` ${fact.note}` : ""}`
+          : ""
+      }`;
     case ComplianceFactKind.UsStateLaws:
       return `${fact.notices} notices of ${fact.states} US states' breach laws may apply if any of the people live in those states; nobody has said which states`;
+    case ComplianceFactKind.DataHeldFor:
+      return fact.forAnother
+        ? "A person said the organization holds this data for another organization, which owns it"
+        : "A person said the data is the organization's own";
     default:
       return "";
   }

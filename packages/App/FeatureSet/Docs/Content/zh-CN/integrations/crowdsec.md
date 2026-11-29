@@ -1,11 +1,13 @@
 # CrowdSec
 
-[CrowdSec](https://www.crowdsec.net/) 一产生警报，就在 OneUptime 的安全事件中接收这些警报，并用 CrowdSec 封禁你项目的封禁列表中的地址。CrowdSec 自己的通知插件会把每个警报发送到一个 CrowdSec 连接，该连接会根据 CrowdSec 的检测打开案例。开启封禁后，OneUptime 会通过 CrowdSec 的 Local API 封禁你封禁的每个地址，读取该 Local API 的每个 bouncer 都会封禁该地址。
+[CrowdSec](https://www.crowdsec.net/) 一产生警报，就在 OneUptime 的安全事件中接收这些警报，并用 CrowdSec 封禁你项目的封禁列表中的地址。CrowdSec 自己的通知插件会把每个警报发送到一个 CrowdSec 连接，该连接会根据 CrowdSec 的检测打开案例。开启封禁后，OneUptime 会通过 CrowdSec 的 Local API 封禁你封禁的每个地址和网络，在你的 bouncer 能显示验证码的地方用验证码质询，读取该 Local API 的每个 bouncer 都会执行它。当 CrowdSec 自己封禁了你自己的某个地址时，OneUptime 会立即告诉你。
 
 :::cards
 - [设置连接](#设置连接): 一个连接，以及把 CrowdSec 的警报发送到该连接的通知。
 - [接收的内容](#接收的内容): 每个 CrowdSec 警报如何成为一个安全事件。
-- [用 CrowdSec 封禁地址](#用-crowdsec-封禁地址): 在 CrowdSec 中封禁你封禁列表中的地址。
+- [用 CrowdSec 封禁地址](#用-crowdsec-封禁地址): 在 CrowdSec 中封禁你封禁列表中的地址和网络，或用验证码质询它们。
+- [你自己的 CA，以及使用证书的机器](#使用你自己的-ca-的-local-api): 访问由你自己的 CA 签发证书的 Local API，并用 TLS 证书登录。
+- [当 CrowdSec 封禁你自己的地址时](#当-crowdsec-封禁你自己的某个地址时): 它打开的案例，以及修复方法。
 - [读取 CrowdSec 的封禁列表](#读取-crowdsec-的封禁列表): CrowdSec Console 提供的列表，作为威胁情报源。
 - [故障排除](#故障排除): 每个错误的含义，以及需要更改什么。
 :::
@@ -26,7 +28,7 @@ CrowdSec 的 Local API 会把 profile 发送到某个通知的每个警报交给
 - 在 OneUptime 中拥有项目所有者、项目管理员或安全管理员角色。安全成员和安全查看者可以查看连接，但不能更改它们。
 - CrowdSec 1.5 或更高版本，以及它的 Local API 和随附的 `http` 通知插件。本页基于 CrowdSec v1.8.2 编写。
 - 从运行 CrowdSec 的 Local API 的主机到你的 OneUptime 的出站 HTTPS。
-- 如果还要封禁地址：OneUptime 能够访问的 Local API，以及一台供 OneUptime 使用的机器（见 [用 CrowdSec 封禁地址](#用-crowdsec-封禁地址)）。
+- 如果还要封禁地址：OneUptime 能够访问的 Local API，以及一台供 OneUptime 使用、以密码或 TLS 客户端证书登录的机器（见 [用 CrowdSec 封禁地址](#用-crowdsec-封禁地址)）。
 
 ## 设置连接
 
@@ -85,9 +87,13 @@ sudo cscli notifications test oneuptime
 | 设置 | 填写什么 |
 | --- | --- |
 | **Local API 的 URL** | 仅用于封禁地址：OneUptime 访问 CrowdSec 的 Local API 的地址，例如 `https://crowdsec.example.com:8080`。只要跨越网络，就使用 `https`。 |
-| **机器 ID** | 仅用于封禁地址：OneUptime 登录时所用的机器，在 CrowdSec 主机上用 `sudo cscli machines add oneuptime --auto -f -` 添加。 |
-| **用 CrowdSec 封禁地址** | 新连接上是关闭的。开启后，它会在 CrowdSec 中封禁你封禁列表中的地址和范围，并且需要其他三项设置（见 [用 CrowdSec 封禁地址](#用-crowdsec-封禁地址)）。 |
-| **机器密码** | 仅用于封禁地址：`cscli` 为该机器打印的密码。它会被加密，API 从不返回，也不会再次显示。在连接上用 **更新凭据** 替换它。 |
+| **机器 ID** | 仅用于封禁地址：OneUptime 以密码登录时所用的机器，在 CrowdSec 主机上用 `sudo cscli machines add oneuptime --auto -f -` 添加。以证书登录的机器不需要它。 |
+| **用 CrowdSec 封禁地址** | 新连接上是关闭的。开启后，它会在 CrowdSec 中封禁你封禁列表中的地址、范围和网络，并且需要 Local API 的 URL 和一台机器（见 [用 CrowdSec 封禁地址](#用-crowdsec-封禁地址)）。 |
+| **用验证码质询** | 新连接上是关闭的。开启后，质询在 CrowdSec 中是一个验证码决策。只有在你的 bouncer 能显示验证码时才开启它：防火墙 bouncer 无法显示，会放行该地址（见 [用验证码质询](#用验证码质询)）。 |
+| **机器密码** | 仅用于封禁地址：`cscli` 为该机器打印的密码。对于以证书登录的机器，请留空。它会被加密，API 从不返回，也不会再次显示。在连接上用 **更新凭据** 替换它。 |
+| **CA 证书** | 位于 **更多字段** 下，可选：当你自己的 CA 签发了 Local API 的证书时，该 CA 的证书（PEM）。OneUptime 随后会据此验证 Local API 的证书（见 [使用你自己的 CA 的 Local API](#使用你自己的-ca-的-local-api)）。 |
+| **客户端证书** | 位于 **更多字段** 下，可选：对于以 TLS 证书代替密码登录的机器，填写其证书（PEM）。 |
+| **客户端密钥** | 位于 **更多字段** 下，与客户端证书一起填写：其私钥（PEM），不带密码短语。像密码一样加密保存。 |
 
 **警报** 步骤还有可选的 **描述**，以及默认开启的 **已启用**。未启用的连接会把收到的警报保留为事件，不会据此打开案例。
 
@@ -122,7 +128,7 @@ CrowdSec 警报没有自己的严重程度，因此 OneUptime 依据场景检测
 
 ## 用 CrowdSec 封禁地址
 
-在连接上开启 **用 CrowdSec 封禁地址**，你项目 [封禁列表](/docs/telemetry/security-cases#封禁列表) 中的地址和范围就会在 CrowdSec 中被封禁。读取其 Local API 的每个 bouncer（例如其防火墙、nginx 和 Traefik bouncer）都会在其运行的位置封禁它们，就像它执行 CrowdSec 自己的封禁一样。封禁与执行你封禁列表的其他每个地方一样，经过相同的审批、相同的自动响应限制和相同的 **解除**。
+在连接上开启 **用 CrowdSec 封禁地址**，你项目 [封禁列表](/docs/telemetry/security-cases#封禁列表) 中的地址、范围和网络就会在 CrowdSec 中被封禁。读取其 Local API 的每个 bouncer（例如其防火墙、nginx 和 Traefik bouncer）都会在其运行的位置封禁地址或范围，就像它执行 CrowdSec 自己的封禁一样。封禁与执行你封禁列表的其他每个地方一样，经过相同的审批、相同的自动响应限制和相同的 **解除**。
 
 新连接上这个开关是关闭的。要开启它：
 
@@ -133,7 +139,7 @@ CrowdSec 警报没有自己的严重程度，因此 OneUptime 依据场景检测
    ```
 
 2. 让 OneUptime 能访问 Local API。除非另行指定，Local API 监听 `127.0.0.1:8080`：在 CrowdSec 的 `config.yaml` 中设置 `api.server.listen_uri`，通过 TLS 或在 `https` 代理之后提供 Local API，并让 OneUptime 的地址通过你的防火墙。
-3. 编辑连接，填写 **Local API 的 URL** 和 **机器 ID**，把密码填入 **机器密码**，开启 **用 CrowdSec 封禁地址**，然后保存。之后 **测试连接** 会检查该机器能否登录并读取 OneUptime 的封禁，且不更改任何内容。
+3. 编辑连接，填写 **Local API 的 URL** 和 **机器 ID**，把密码填入 **机器密码**，开启 **用 CrowdSec 封禁地址**，然后保存。以 TLS 证书登录的机器则改为提供其 **客户端证书** 和 **客户端密钥**（见 [用 TLS 证书登录](#用-tls-证书登录)）。之后 **测试连接** 会检查该机器能否登录并读取 OneUptime 的封禁，且不更改任何内容。
 
 封禁如何创建，又如何结束：
 
@@ -141,10 +147,77 @@ CrowdSec 警报没有自己的严重程度，因此 OneUptime 依据场景检测
 - 有结束时间的封禁会一直持续到恰好那个时间，届时无论 OneUptime 能否访问 CrowdSec，CrowdSec 都会自行解除它。直到被解除为止的封禁在 CrowdSec 中是一个 7 天的封禁，剩余 3 天或更少时会续期，因此 OneUptime 不再维持的封禁会在一周内结束。
 - **解除** 会在下一轮处理时、1 分钟内移除该封禁。在 CrowdSec 中通过 `cscli decisions delete` 或清空（flush）移除的封禁，只要封禁仍然有效，就会在下一轮处理时重新创建。
 - 位于 CrowdSec 某个允许列表中的地址或范围绝不会被封禁：封禁会显示它在那里未生效，并指明该允许列表；已创建的封禁会在允许列表包含该地址后被移除。
-- 你项目自己的地址，例如你的 **受信任的代理**、负载均衡器和边缘网络，在任何地方都不会被封禁，包括 CrowdSec。
-- CrowdSec 只做封禁：质询不会在那里应用，域名、URL 或文件也不会发送给它。
+- 你项目自己的地址，例如你的 **受信任的代理**、负载均衡器和边缘网络，在任何地方都不会被封禁，包括 CrowdSec。当 CrowdSec 自己封禁了其中一个时，OneUptime 会告诉你（见 [当 CrowdSec 封禁你自己的某个地址时](#当-crowdsec-封禁你自己的某个地址时)）。
+- 域名、URL 或文件不会发送给 CrowdSec。
 
-当 Local API 无法访问时，CrowdSec 中不会有任何变化：它持有的封禁仍然保留，并按期结束。**封禁列表** 上的 **生效于** 会显示 CrowdSec 最后一次持有每个封禁的时间，OneUptime 会在 1 分钟后重试，之后每次等待两倍的时间，最长 30 分钟。新的封禁会一直等到能够创建为止。
+当 Local API 无法访问时，CrowdSec 中不会有任何变化：它持有的封禁仍然保留，并按期结束。**封禁列表** 上的 **生效于** 会显示 CrowdSec 最后一次持有每个封禁的时间，以及它以什么形式持有，OneUptime 会在 1 分钟后重试，之后每次等待两倍的时间，最长 30 分钟。新的封禁会一直等到能够创建为止。
+
+### 用验证码质询
+
+开启连接上的 **用验证码质询** 后，质询（攻击活动中的 **质询此网络**、案例的 **改为质询**、会进行质询的自动响应策略）在 CrowdSec 中就是一个 `captcha` 决策。它像封禁一样被创建、读回、续期和解除。只有部分 bouncer 会显示验证码：
+
+| Bouncer | 它如何处理 `captcha` 决策 |
+| --- | --- |
+| nginx, OpenResty | 一旦有了验证码提供商的密钥（`CAPTCHA_PROVIDER`、`SITE_KEY`、`SECRET_KEY`），就显示验证码。在此之前，它按 `FALLBACK_REMEDIATION` 的设置处理：除非你改过，否则为封禁。 |
+| Traefik | 一旦设置了验证码提供商（`captchaProvider`、`captchaSiteKey`、`captchaSecretKey`），就显示验证码，在此之前封禁该地址。 |
+| Cloudflare Worker | 在 `actions` 包含 `captcha` 的每个区域中显示 Cloudflare Turnstile。 |
+| 防火墙 | 什么都不做：它只执行封禁（`supported_decisions_types: [ban]`），会放行该地址。 |
+
+开关关闭时，质询不会在 CrowdSec 中应用，其 **生效于** 会说明如何更改。自动响应策略的质询在无法保持质询的地方会改为封禁，因此在那里它会是一个封禁。
+
+### 按 AS 划分的网络
+
+按 AS 划分的整个网络（就像攻击活动中的 **质询此网络** 所质询的那样）在 CrowdSec 中是作用域为 `AS` 的决策，其值只有编号（`AS64500` 对应 `64500`）：开启 **用验证码质询** 后为验证码，封禁该网络时为封禁。它像地址的决策一样被读回、续期和解除。只有向 Local API 请求 AS 决策的 bouncer 才会执行它，例如会比对每个请求的 AS 的 Cloudflare Worker bouncer。防火墙、nginx、OpenResty 和 Traefik bouncer 只读取地址和范围，封禁的 **生效于** 会说明这一点。
+
+## 使用你自己的 CA 的 Local API
+
+当 Local API 提供由你自己的 CA 签发的证书时（CrowdSec 的 `config.yaml` 中的 `api.server.tls.cert_file`），请把该 CA 的证书粘贴到 **凭据** 步骤中 **更多字段** 下的 **CA 证书**，并使用以 `https` 开头的 **Local API 的 URL**。OneUptime 随后只依据该 CA 验证 Local API 的证书，同时仍会检查其名称和有效期，并且从不跳过验证。不提供它时，Local API 的证书会依据 OneUptime 对每个请求都信任的 CA 进行验证。
+
+### 用 TLS 证书登录
+
+机器可以用 TLS 客户端证书代替密码登录，即 CrowdSec 的 mTLS。不需要用 `cscli` 命令添加它：满足以下条件时，Local API 会在机器首次登录时创建该机器，且已通过验证，名称为 `<the certificate's CN>@<OneUptime's address>`：
+
+- `config.yaml` 中的 `api.server.tls.ca_cert_path` 指向签发该证书的 CA；
+- 证书的 OU 是 `api.server.tls.agents_allowed_ou` 列出的值之一：除非你改过，否则为 `agent-ou`。
+
+例如，使用你的 CA 的证书和密钥：
+
+```bash
+printf 'extendedKeyUsage=clientAuth\n' > client.ext
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout oneuptime.key -out oneuptime.csr -subj "/OU=agent-ou/CN=oneuptime"
+openssl x509 -req -in oneuptime.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile client.ext -out oneuptime.crt
+```
+
+把 `oneuptime.crt` 粘贴到 **客户端证书**，把 `oneuptime.key` 粘贴到 **客户端密钥**，让 **机器 ID** 和 **机器密码** 留空，然后保存。OneUptime 会像保存密码一样保存这两者：加密保存，API 从不返回。带密码短语的密钥会被拒绝：用 `openssl pkey -in oneuptime.key -out oneuptime-plain.key` 将其保存为不带密码短语的版本。**测试连接** 会指明 Local API 让它以哪台机器的身份登录。
+
+## 当 CrowdSec 封禁你自己的某个地址时
+
+OneUptime 从不封禁你项目视为自己的地址（其 **受信任的代理**、负载均衡器、边缘网络、探测器以及其记录中指明的地址），无论在 CrowdSec 中还是在任何地方。但 CrowdSec 会自行做出决策：针对你自己的代理转发的流量触发的场景可能会封禁该代理的地址，随后每个 bouncer 都会切断代理背后的所有人。
+
+当 CrowdSec 发送的警报包含针对其中某个地址的决策时（无论是 CrowdSec 自己的、某个人的还是某个列表的），OneUptime 会立即告诉你：
+
+- 该警报的安全事件会以此开头，例如 `CrowdSec banned your own address 203.0.113.10.`，并说明该地址是什么；其 `oneuptime.crowdsec.own_address` 属性会指明它；
+- 无论连接的 **打开案例的起始严重程度** 如何，都会打开一个单独的 High 案例，在案例打开期间，之后对该地址的封禁也会并入其中。未启用的连接不会打开任何案例；
+- 你的安全管理员（没有安全管理员时为项目所有者）会收到一封带有案例链接的电子邮件。
+
+私有地址只有在你的某条记录指明它时才算数，例如受信任代理的范围：CrowdSec 自己的 `crowdsecurity/whitelists` 默认会排除私有范围。保护某个地址的内容只会在所有阅读该案例的人都可以看到的地方指明，因此主机或云资源的名称会被省略。
+
+案例的 **响应计划** 给出了修复方法：
+
+1. **解除 CrowdSec 的封禁** 会通过连接结束该地址上所有正在生效的决策，无论它们是谁做出的：在 **用 CrowdSec 封禁地址** 开启时，项目所有者、项目管理员和安全管理员只需点击一次。否则，该步骤会给出要在 CrowdSec 主机上运行的命令：
+
+   ```bash
+   sudo cscli decisions delete --ip 203.0.113.10
+   ```
+
+2. 在 CrowdSec 主机上把该地址加入允许列表（CrowdSec 1.6.8 或更高版本），使它再也不会被封禁。添加后也会立即解除 CrowdSec 对它的决策：
+
+   ```bash
+   sudo cscli allowlists create oneuptime-own-addresses -d "Your own addresses, from OneUptime"
+   sudo cscli allowlists add oneuptime-own-addresses 203.0.113.10 -d "Your own address, from OneUptime"
+   ```
+
+如果该地址属于某个代理，CrowdSec 封禁它是因为把代理转发的请求当成了代理自己的请求：让代理后面的 Web 服务器记录每个请求的客户端地址（其 `X-Forwarded-For`），这样 CrowdSec 就会评判客户端。
 
 ## 读取 CrowdSec 的封禁列表
 
@@ -162,11 +235,11 @@ CrowdSec Console 以 Raw IP List 集成的形式提供你的组织订阅的封�
 
 | 检查 | 检查的内容 |
 | --- | --- |
-| **配置** | 各项设置要么全部为空，要么全部填写，并且格式正确。如果这一项失败，不会联系任何地方。 |
-| **Reach CrowdSec's Local API** | `GET /health` 有响应。未设置 Local API 时，该检查会说明连接只接收警报，后面三项不会运行。 |
-| **Sign in to the Local API** | `POST /v1/watchers/login` 接受该机器及其密码。 |
+| **配置** | 各项设置要么全部为空，要么指明一个 Local API 和一台机器（其 ID 和密码，或其客户端证书和密钥），并且格式正确：每个证书均为 PEM，客户端密钥与证书相匹配，并通过 `https` 使用。如果这一项失败，不会联系任何地方。 |
+| **Reach CrowdSec's Local API** | `GET /health` 有响应，并且通过 `https` 时其证书有效：如果你提供了 **CA 证书**，则须由它签发。未设置 Local API 时，该检查会说明连接只接收警报，后面三项不会运行。 |
+| **Sign in to the Local API** | `POST /v1/watchers/login` 接受该机器及其密码，或其客户端证书，并指明它以哪台机器的身份登录。 |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` 有响应，以及允许列表中有多少地址和范围。早于 1.6.8 的 Local API 没有允许列表，会通过此检查。 |
-| **Block with CrowdSec** | 仅在开启 **用 CrowdSec 封禁地址** 时：该机器能读回 OneUptime 的封禁，以及有多少个正在生效。它不更改任何内容。 |
+| **Block with CrowdSec** | 仅在开启 **用 CrowdSec 封禁地址** 时：该机器能读回 OneUptime 的决策，以及有多少个正在生效。它不更改任何内容。 |
 | **Background workers**、**Security event storage** | OneUptime 自身的一侧：有进程在处理 Worker 队列的作业（这些作业存储 CrowdSec 发送的内容），安全事件存储能够响应。 |
 | **Alerts received** | 针对已保存的连接：最后一个警报何时到达。尚无警报时为警告，并说明如何发送测试警报。 |
 
@@ -189,10 +262,18 @@ CrowdSec Console 以 Raw IP List 集成的形式提供你的组织订阅的封�
 
 :::details 测试连接在 Sign in to the Local API 处失败
 `CrowdSec Local API login failed (HTTP 401)` 的末尾会说明该怎么做：用 `sudo cscli machines list` 检查机器 ID 和密码，用 `sudo cscli machines validate oneuptime` 验证尚未验证的机器，或添加一台用密码登录的机器。用 **更新凭据** 保存新密码。
+
+使用客户端证书时，失败信息会说明 Local API 要求的是什么：`api.server.tls.agents_allowed_ou` 列出的 OU、由 `api.server.tls.ca_cert_path` 中的 CA 签发的证书，或者没有以同一名称用密码登录的机器。按 [用 TLS 证书登录](#用-tls-证书登录) 中的步骤重新生成证书，或更改 Local API 的 `config.yaml`。
+:::
+
+:::details 证书被拒绝
+`The Local API's certificate is signed by a CA OneUptime does not trust`：把签发 `api.server.tls.cert_file` 的 CA 的证书粘贴到 **CA 证书**。如果连接中已有证书，那它不是该 CA 的证书：请粘贴正确的证书。已过期、尚未生效或不适用于 **Local API 的 URL** 中名称的证书会如实说明：续期证书、检查两端的时钟，或用证书中列出的名称访问 Local API。OneUptime 从不跳过验证。
+
+`The Local API refused the client certificate`：用 `api.server.tls.ca_cert_path` 中的 CA 为其签名；如果它已过期或被吊销，则重新生成一个。带密码短语的密钥，或不属于该证书的密钥，会在联系任何地方之前被拒绝。
 :::
 
 :::details 封禁未在 CrowdSec 中生效
-将鼠标悬停在它的 **生效于** 上：它会指明包含该地址的允许列表、CrowdSec 不应用的质询，或 Local API 的错误。在 Local API 无法访问期间，OneUptime 会持续重试，CrowdSec 已持有的封禁仍然有效。
+将鼠标悬停在它的 **生效于** 上：它会指明包含该地址的允许列表、在 **用验证码质询** 关闭时 CrowdSec 不应用的质询，或 Local API 的错误。CrowdSec 持有的封禁会说明它以什么形式持有，以及哪些 bouncer 不会执行它：防火墙 bouncer 不显示验证码，按 AS 划分的网络只有读取 AS 决策的 bouncer 才会执行。在 Local API 无法访问期间，OneUptime 会持续重试，CrowdSec 已持有的封禁仍然有效。
 :::
 
 :::details CrowdSec 发送了警报，但没有存储任何警报

@@ -170,32 +170,35 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
       }
 
       return (
-        <table aria-label={props.cardProps?.title as string}>
-          <thead>
-            <tr>
-              {columns.map((column: TableColumn<BaseModel>): ReactElement => {
-                return <th key={column.title}>{column.title}</th>;
-              })}
-            </tr>
-          </thead>
-          {(mockRows.get(tableName) || []).map(
-            (row: BaseModel): ReactElement => {
-              return (
-                <tbody
-                  key={row._id}
-                  data-testid={(row as unknown as { name: string }).name}
-                >
-                  <TableRow
-                    item={row}
-                    columns={columns}
-                    actionButtons={props.actionButtons}
-                    isMobile={false}
-                  />
-                </tbody>
-              );
-            },
-          )}
-        </table>
+        <>
+          {props.topContent || null}
+          <table aria-label={props.cardProps?.title as string}>
+            <thead>
+              <tr>
+                {columns.map((column: TableColumn<BaseModel>): ReactElement => {
+                  return <th key={column.title}>{column.title}</th>;
+                })}
+              </tr>
+            </thead>
+            {(mockRows.get(tableName) || []).map(
+              (row: BaseModel): ReactElement => {
+                return (
+                  <tbody
+                    key={row._id}
+                    data-testid={(row as unknown as { name: string }).name}
+                  >
+                    <TableRow
+                      item={row}
+                      columns={columns}
+                      actionButtons={props.actionButtons}
+                      isMobile={false}
+                    />
+                  </tbody>
+                );
+              },
+            )}
+          </table>
+        </>
       );
     },
   };
@@ -2092,11 +2095,91 @@ describe("a link that names a connection", () => {
     expect(window.location.search).toBe("?tab=1");
   });
 
-  test("someone who may not change connections sees the list: the link asks for nothing and opens nothing", async (): Promise<void> => {
+  /*
+   * #11553: someone who may only see connections - a Security Member -
+   * got the whole list, with nothing to say which connection the case
+   * meant. Now the list is on that one connection, named, read-only.
+   */
+  test("someone who may only see connections sees the list on that one connection, named: its name alone is read, and no form opens", async (): Promise<void> => {
     jest.spyOn(PermissionGate, "check").mockReturnValue({
       isAllowed: false,
       disabledReason: NO_UPDATE_REASON,
     });
+    openAt(`?connection=${WORKSPACE_ID}`);
+    renderTable([workspaceConnection()]);
+
+    // On it from the first render, never every connection first.
+    expect((tableProps().query as unknown as JSONObject)["_id"]).toBe(
+      WORKSPACE_ID,
+    );
+
+    const notice: HTMLElement = await screen.findByTestId(
+      "security-event-connections-linked-connection",
+    );
+
+    expect(notice).toHaveTextContent(
+      "Showing Acme Google Workspace, the connection a security case links to.",
+    );
+    expect(notice).toHaveTextContent("Show all connections");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(row("Acme Google Workspace")).toBeInTheDocument();
+    expect(jest.mocked(ModelAPI.getItem).mock.calls).toHaveLength(1);
+
+    const read: JSONObject = jest.mocked(ModelAPI.getItem).mock
+      .calls[0]![0] as unknown as JSONObject;
+
+    expect((read["id"] as ObjectID).toString()).toBe(WORKSPACE_ID);
+    // Its name, never what the form edits nor a credential.
+    expect(read["select"]).toEqual({ _id: true, name: true });
+  });
+
+  test("a link that writes the id in capitals names the same connection", async (): Promise<void> => {
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: false,
+      disabledReason: NO_UPDATE_REASON,
+    });
+    openAt(`?connection=${WORKSPACE_ID.toUpperCase()}`);
+    renderTable([workspaceConnection()]);
+
+    expect(
+      await screen.findByTestId("security-event-connections-linked-connection"),
+    ).toHaveTextContent("Showing Acme Google Workspace");
+    expect((tableProps().query as unknown as JSONObject)["_id"]).toBe(
+      WORKSPACE_ID.toUpperCase(),
+    );
+  });
+
+  test("Show all connections lists every connection and forgets the link: a refresh opens the whole list", async (): Promise<void> => {
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: false,
+      disabledReason: NO_UPDATE_REASON,
+    });
+    openAt(`?connection=${WORKSPACE_ID}&tab=1`);
+    renderTable([workspaceConnection()]);
+
+    const notice: HTMLElement = await screen.findByTestId(
+      "security-event-connections-linked-connection",
+    );
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(within(notice).getByRole("button"));
+    });
+
+    expect(
+      screen.queryByTestId("security-event-connections-linked-connection"),
+    ).not.toBeInTheDocument();
+    expect(tableProps().query as unknown as JSONObject).not.toHaveProperty(
+      "_id",
+    );
+    expect(window.location.search).toBe("?tab=1");
+  });
+
+  test("someone who may only see connections, following a link to one gone since or another project's, sees every connection", async (): Promise<void> => {
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: false,
+      disabledReason: NO_UPDATE_REASON,
+    });
+    jest.spyOn(ModelAPI, "getItem").mockRejectedValue(new Error("Not found"));
     openAt(`?connection=${WORKSPACE_ID}`);
     renderTable([connection()]);
 
@@ -2104,9 +2187,31 @@ describe("a link that names a connection", () => {
       await Promise.resolve();
     });
 
-    expect(jest.mocked(ModelAPI.getItem)).not.toHaveBeenCalled();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor((): void => {
+      expect(tableProps().query as unknown as JSONObject).not.toHaveProperty(
+        "_id",
+      );
+    });
+    expect(
+      screen.queryByTestId("security-event-connections-linked-connection"),
+    ).not.toBeInTheDocument();
     expect(row()).toBeInTheDocument();
+  });
+
+  test("someone who may change connections gets the form, never a list filtered to it", async (): Promise<void> => {
+    openAt(`?connection=${WORKSPACE_ID}`);
+    renderTable([connection()]);
+
+    await screen.findByRole("dialog", {
+      name: "Edit connection: Acme Google Workspace",
+    });
+
+    expect(tableProps().query as unknown as JSONObject).not.toHaveProperty(
+      "_id",
+    );
+    expect(
+      screen.queryByTestId("security-event-connections-linked-connection"),
+    ).not.toBeInTheDocument();
   });
 
   test("a connection gone since, or another project's, opens nothing; nor does anything but an id", async (): Promise<void> => {

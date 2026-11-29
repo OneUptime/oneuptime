@@ -47,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-API 키와 주소를 컨텍스트로 저장하고 현재 컨텍스트로 만듭니다. [로그인](/docs/cli/authentication#로그인)을 참조하세요.
+API 키와 주소를 검증하여 컨텍스트로 저장하고 현재 컨텍스트로 설정합니다. [로그인](/docs/cli/authentication#로그인)을 참조하세요.
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | 인수 또는 옵션 | 필수 | 설명 | 기본값 |
 | --- | --- | --- | --- |
-| `<api-key>` | 예 | 프로젝트의 API 키 | |
-| `<instance-url>` | 예 | OneUptime 주소(예: `https://oneuptime.com`) | |
+| `[api-key]` | 아니요 | 프로젝트의 API 키(생략 시 입력 요청) | |
+| `[instance-url]` | 아니요 | OneUptime 주소(예: `https://oneuptime.com`) | |
 | `--context-name <name>` | 아니요 | 컨텍스트를 저장할 이름 | `default` |
+| `--api-key-stdin` | 아니요 | 표준 입력에서 API 키를 읽습니다 | |
+| `--skip-verify` | 아니요 | OneUptime에서 검증하지 않고 자격 증명을 저장합니다 | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-묻지 않고 레코드를 바로 삭제합니다.
+레코드를 삭제합니다. 터미널에서는 확인을 요청하며 비대화형 모드에서는 `--force` 또는 `-y`가 필요합니다.
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | 인수 또는 옵션 | 필수 | 설명 |
 | --- | --- | --- |
 | `<id>` | 예 | 레코드의 ID |
-| `--force` | 아니요 | 받지만 아무것도 바꾸지 않습니다: `delete`는 확인을 묻지 않습니다 |
+| `--force` | 아니요 | 확인 건너뛰기(비대화형 모드에서 필수) |
+| `-y, --yes` | 아니요 | 확인 건너뛰기(`--force`의 별칭) |
 | `--workflows-run-as <value>` | 아니요 | 사용자 지정 역할만: 역할을 삭제한 뒤 그 역할로 실행되던 워크플로를 무엇으로 실행할지, `Default` 또는 `CustomRole`. 워크플로가 실행에 쓰는 역할은 이 플래그를 줄 때만 삭제됩니다 |
 | `--workflows-run-as-custom-role-id <id>` | 아니요 | 사용자 지정 역할만: `--workflows-run-as CustomRole`과 함께, 워크플로를 실행할 다른 사용자 지정 역할 |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 CLI에 명령이 있는 모든 레코드 종류를 명령, 단수형과 복수형 이름, 유형, API 경로, 그리고 합계와 함께 나열합니다. JSON에는 각각의 `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations`, `actions`가 나옵니다.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | 옵션 | 필수 | 설명 | 기본값 |
 | --- | --- | --- | --- |
 | `--type <type>` | 아니요 | 레코드는 `database`, 텔레메트리는 `analytics` | 둘 다 |
+| `--search <term>` | 아니요 | 명령 이름, 단수/복수 이름 또는 API 경로로 리소스를 필터링합니다 | |
+
+### `oneuptime doctor`
+
+CLI 자격 증명, 서버 연결성, CLI 및 서버 버전 일치, 인증, 그리고 관리자 키 사용 시 `/api/admin/health/doctor`를 점검합니다.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+서비스, 심각도, 시간 범위 및 텍스트 검색 필터로 애플리케이션 로그를 조회하고 실시간 추적합니다.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| 옵션 | 필수 | 설명 | 기본값 |
+| --- | --- | --- | --- |
+| `--service <name>` | 아니요 | 서비스 이름 또는 UUID로 필터링 | |
+| `--severity <level>` | 아니요 | 심각도로 필터링: `Trace`, `Debug`, `Information`, `Warning`, `Error` 또는 `Fatal` | |
+| `--since <duration>` | 아니요 | `15m`, `1h`, `24h`, `7d` 같은 상대 기간 또는 ISO 타임스탬프 | `1h` |
+| `--search <text>` | 아니요 | 이 텍스트가 포함된 로그 본문 필터링 | |
+| `--limit <n>` | 아니요 | 쿼리당 최대 로그 항목 수 | `50` |
+| `-f, --follow` | 아니요 | 중단될 때까지 새 로그를 계속 폴링 | |
+| `--interval <seconds>` | 아니요 | `--follow` 활성화 시 초 단위 폴링 간격 | `2` |
+
+### `oneuptime completion`
+
+`bash`, `zsh` 또는 `fish`용 셸 자동 완성 스크립트를 생성합니다.
+
+```bash
+oneuptime completion <shell>
+```
+
+| 인수 | 필수 | 설명 |
+| --- | --- | --- |
+| `<shell>` | 예 | 대상 셸: `bash`, `zsh` 또는 `fish` |
 
 ### `oneuptime version`
 

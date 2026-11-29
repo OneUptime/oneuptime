@@ -58,8 +58,8 @@ const SendTestPageButton: FunctionComponent<ComponentProps> = (
       <Button
         title={props.title || getDefaultButtonTitle(props.target)}
         isTitleTranslated={Boolean(props.title) && props.isTitleTranslated}
-        icon={props.icon || IconProp.Beaker}
-        buttonStyle={props.buttonStyle || ButtonStyleType.NORMAL}
+        icon={props.icon ?? IconProp.Beaker}
+        buttonStyle={props.buttonStyle ?? ButtonStyleType.NORMAL}
         buttonSize={props.buttonSize}
         disabled={props.disabled}
         tooltip={props.tooltip}
