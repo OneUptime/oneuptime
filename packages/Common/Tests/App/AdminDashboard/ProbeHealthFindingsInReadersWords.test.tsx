@@ -192,7 +192,11 @@ describe("a global probe behind, on OneUptime Health (#11543)", () => {
   });
 
   test.each([
-    ["de", 11 * HOUR + 50 * 60 * 1000, "Probe-1 ist um 11 Stunden im Rückstand"],
+    [
+      "de",
+      11 * HOUR + 50 * 60 * 1000,
+      "Probe-1 ist um 11 Stunden im Rückstand",
+    ],
     ["de", HOUR + 5 * 60 * 1000, "Probe-1 ist um 1 Stunde im Rückstand"],
     ["fr", 3 * 24 * HOUR, "Probe-1 a 3 jours de retard"],
     ["ru", 11 * HOUR, "Probe-1 отстаёт на 11 ч."],
@@ -247,7 +251,10 @@ describe("App replicas that refuse the probes their work, on OneUptime Health (#
 
     const probe: { fix: string } = await rowIn(
       "en",
-      find(findings, `${InstallationHealthFindingId.GlobalProbeBehind}-${PROBE.id}`),
+      find(
+        findings,
+        `${InstallationHealthFindingId.GlobalProbeBehind}-${PROBE.id}`,
+      ),
     );
 
     expect(probe.fix).toContain("Nothing on the probe needs to change");
@@ -307,31 +314,30 @@ describe("in every language the Admin Dashboard speaks", () => {
     }
   });
 
-  test.each(ADMIN_DASHBOARD_LANGUAGES.map((language: string) => [language]))(
-    "%s words them all, keeping their placeholders",
-    (language: string) => {
-      const locale: Record<string, unknown> = readAdminDashboardLocale(language);
+  test.each(
+    ADMIN_DASHBOARD_LANGUAGES.map((language: string) => {
+      return [language];
+    }),
+  )("%s words them all, keeping their placeholders", (language: string) => {
+    const locale: Record<string, unknown> = readAdminDashboardLocale(language);
 
-      for (const sentence of sentences) {
-        const translated: unknown = locale[sentence];
+    for (const sentence of sentences) {
+      const translated: unknown = locale[sentence];
 
-        expect({ language, sentence, translated }).not.toEqual({
-          language,
-          sentence,
-          translated: sentence,
-        });
-        expect(getTemplatePlaceholders(String(translated)).sort()).toEqual(
-          getTemplatePlaceholders(sentence).sort(),
-        );
+      expect({ language, sentence, translated }).not.toEqual({
+        language,
+        sentence,
+        translated: sentence,
+      });
+      expect(getTemplatePlaceholders(String(translated)).sort()).toEqual(
+        getTemplatePlaceholders(sentence).sort(),
+      );
+    }
+
+    for (const plural of plurals) {
+      for (const key of [plural.other, `${plural.other}_one`]) {
+        expect(getTemplatePlaceholders(String(locale[key]))).toEqual(["count"]);
       }
-
-      for (const plural of plurals) {
-        for (const key of [plural.other, `${plural.other}_one`]) {
-          expect(getTemplatePlaceholders(String(locale[key]))).toEqual([
-            "count",
-          ]);
-        }
-      }
-    },
-  );
+    }
+  });
 });

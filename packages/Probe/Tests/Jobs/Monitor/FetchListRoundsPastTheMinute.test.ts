@@ -212,7 +212,9 @@ function percentile(sorted: Array<number>, share: number): number {
     return 0;
   }
 
-  return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))]!;
+  return sorted[
+    Math.min(sorted.length - 1, Math.floor(share * sorted.length))
+  ]!;
 }
 
 // What the run did from FIRST_MEASURED_MINUTE on.

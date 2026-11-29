@@ -208,10 +208,7 @@ export class ProbeSchedulingRefusalAlarm {
       current.refused++;
       current.firstRefusedAt = current.firstRefusedAt ?? now;
 
-      if (
-        probeKey &&
-        current.refusedProbes.size < REFUSAL_EPISODE_MAX_PROBES
-      ) {
+      if (probeKey && current.refusedProbes.size < REFUSAL_EPISODE_MAX_PROBES) {
         current.refusedProbes.add(probeKey);
       }
     } else {

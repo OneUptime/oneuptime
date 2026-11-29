@@ -26,7 +26,9 @@ import {
   ExpressResponse,
   NextFunction,
 } from "../../Server/Utils/Express";
-import Probe, { ProbeConnectionStatus } from "../../Models/DatabaseModels/Probe";
+import Probe, {
+  ProbeConnectionStatus,
+} from "../../Models/DatabaseModels/Probe";
 import HTTPResponse from "../../Types/API/HTTPResponse";
 import InstallationHealthUtil, {
   InstallationHealthFacts,
@@ -130,7 +132,10 @@ function sendingAnswer(): ServerSendingStatusAnswer {
       ServerSendingChannel.Call,
       ServerSendingChannel.Push,
     ].map((channel: ServerSendingChannel): ServerChannelStatus => {
-      return { channel, state: ServerSendingState.Working } as ServerChannelStatus;
+      return {
+        channel,
+        state: ServerSendingState.Working,
+      } as ServerChannelStatus;
     }),
     globalProbes: { total: 1, reporting: 1 },
   };
@@ -231,9 +236,20 @@ class BehindReadings {
     probe.name = data.isGlobal ? "US" : "Office probe";
     probe.isGlobalProbe = data.isGlobal;
     probe.connectionStatus = ProbeConnectionStatus.Connected;
-    probe.checksLateSince = this.state.checksLateSince || undefined;
-    probe.checksLastLateAt = this.state.checksLastLateAt || undefined;
-    probe.checksLastLateDueAt = this.state.checksLastLateDueAt || undefined;
+
+    // What the job keeps, as the probe's row holds it: nothing while cleared.
+    if (this.state.checksLateSince) {
+      probe.checksLateSince = this.state.checksLateSince;
+    }
+
+    if (this.state.checksLastLateAt) {
+      probe.checksLastLateAt = this.state.checksLastLateAt;
+    }
+
+    if (this.state.checksLastLateDueAt) {
+      probe.checksLastLateDueAt = this.state.checksLastLateDueAt;
+    }
+
     return probe;
   }
 }
@@ -275,10 +291,10 @@ async function askTheRoute(outage: SimulatedOutage): Promise<JSONObject> {
       return await outage.readWorkRefusals();
     });
   const sent: SpyInstance<typeof Response.sendJsonObjectResponse> = jest
-      .spyOn(Response, "sendJsonObjectResponse")
-      .mockImplementation((() => {
-        return undefined;
-      }) as never);
+    .spyOn(Response, "sendJsonObjectResponse")
+    .mockImplementation((() => {
+      return undefined;
+    }) as never);
 
   new ProbeAPI();
   await mockRouter
@@ -302,7 +318,7 @@ async function drawThePage(data: {
 }): Promise<string> {
   forgetProbeWorkStatus();
 
-  const get: SpyInstance<typeof API.get> = jest
+  const get: ReturnType<typeof jest.spyOn> = jest
     .spyOn(API, "get")
     .mockResolvedValue(
       new HTTPResponse<JSONObject>(200, data.routeAnswer, {}) as never,
@@ -403,9 +419,7 @@ describe("the outage: both App replicas lose their slots at 04:10, and are resta
       }
 
       readings.read({
-        handedWork: minute.probesHandedWork.has(
-          outage.probeIds[0]!.toString(),
-        ),
+        handedWork: minute.probesHandedWork.has(outage.probeIds[0]!.toString()),
         minuteStart: minuteStart,
       });
 
@@ -428,8 +442,7 @@ describe("the outage: both App replicas lose their slots at 04:10, and are resta
     expect(answered[ProbeAnswer.HandedWork]).toBe(0);
     expect(answered[ProbeAnswer.EmptyList]).toBe(350 * 15);
 
-    const refusals: ProbeWorkRefusals | null =
-      await outage.readWorkRefusals();
+    const refusals: ProbeWorkRefusals | null = await outage.readWorkRefusals();
 
     expect(
       refusals?.replicas.map((replica: { replica: string }): string => {
@@ -444,9 +457,9 @@ describe("the outage: both App replicas lose their slots at 04:10, and are resta
     const routeAnswer: JSONObject = await askTheRoute(outage);
 
     expect(routeAnswer["isKnown"]).toBe(true);
-    expect(Date.parse(String(routeAnswer["refusedSince"]))).toBeGreaterThanOrEqual(
-      LOST_AT,
-    );
+    expect(
+      Date.parse(String(routeAnswer["refusedSince"])),
+    ).toBeGreaterThanOrEqual(LOST_AT);
     expect(JSON.stringify(routeAnswer)).not.toContain("x2kqp");
 
     const page: string = await drawThePage({
@@ -473,7 +486,9 @@ describe("the outage: both App replicas lose their slots at 04:10, and are resta
       expect.stringMatching(
         /^Since 2026-11-27 04:10 UTC, most of the probes' requests for work have been answered busy by oneuptime-app-7f9c5d8b4-x2kqp:1, oneuptime-app-7f9c5d8b4-hm2zs:1, which refused 5 probes their work/,
       ),
-      expect.stringMatching(/^US is behind by 5 hours: since 2026-11-27 04:1\d UTC/),
+      expect.stringMatching(
+        /^US is behind by 5 hours: since 2026-11-27 04:1\d UTC/,
+      ),
     ]);
     expect(findings[1]!.fixSentence).toMatch(
       /^Nothing on the probe needs to change/,
@@ -604,7 +619,9 @@ describe("a probe that cannot keep up while the replicas hand out their work", (
 
     expect(findings).toHaveLength(1);
     expect(findings[0]!.sentence).toMatch(/^US is behind by 3 minutes/);
-    expect(findings[0]!.fixSentence).toMatch(/GLOBAL_PROBE_1_MONITORING_WORKERS/);
+    expect(findings[0]!.fixSentence).toMatch(
+      /GLOBAL_PROBE_1_MONITORING_WORKERS/,
+    );
     expect(job.told).toEqual([]);
   }, 600000);
 });

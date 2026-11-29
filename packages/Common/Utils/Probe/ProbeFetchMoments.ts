@@ -213,8 +213,6 @@ export class ProbeFetchMomentKeeper {
   }
 
   private getDrawnOffsetMs(workerNumber: number): number {
-    return (
-      this.drawnOffsetsMs[workerNumber - 1] ?? this.drawnOffsetsMs[0] ?? 0
-    );
+    return this.drawnOffsetsMs[workerNumber - 1] ?? this.drawnOffsetsMs[0] ?? 0;
   }
 }

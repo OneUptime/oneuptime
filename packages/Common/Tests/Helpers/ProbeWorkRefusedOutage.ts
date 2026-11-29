@@ -248,7 +248,9 @@ export class SimulatedAppReplica {
   public async loseItsSlots(): Promise<void> {
     while (this.limiter.runningCount() < this.limiter.limits.maxRunning) {
       this.lostSlots.push(
-        await this.limiter.acquire(`a request never answered ${this.lostSlots.length}`),
+        await this.limiter.acquire(
+          `a request never answered ${this.lostSlots.length}`,
+        ),
       );
     }
   }
@@ -307,7 +309,10 @@ export class SimulatedOutage {
     this.replicas = data.replicas.map((name: string): SimulatedAppReplica => {
       return new SimulatedAppReplica(name, this.valkey);
     });
-    this.reader = new SimulatedAppReplica("oneuptime-app-workers:1", this.valkey);
+    this.reader = new SimulatedAppReplica(
+      "oneuptime-app-workers:1",
+      this.valkey,
+    );
     this.probeIds = Array.from({ length: data.probes }, (): ObjectID => {
       return ObjectID.generate();
     });

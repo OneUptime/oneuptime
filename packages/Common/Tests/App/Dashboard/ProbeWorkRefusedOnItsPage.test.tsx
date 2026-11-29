@@ -9,7 +9,6 @@ import {
   test,
 } from "@jest/globals";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import type { SpyInstance } from "jest-mock";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import React from "react";
@@ -242,7 +241,7 @@ describe("what the page asks the server", () => {
   };
 
   test("a behind probe's page asks once for both its cards, and says what the answer says", async () => {
-    const get: SpyInstance<typeof API.get> = jest
+    const get: ReturnType<typeof jest.spyOn> = jest
       .spyOn(API, "get")
       .mockResolvedValue(
         answer({ isKnown: true, refusedSince: REFUSED_SINCE }) as never,
@@ -259,9 +258,9 @@ describe("what the page asks the server", () => {
     );
 
     expect(get).toHaveBeenCalledTimes(1);
-    expect(
-      String((get.mock.calls[0]![0] as { url: unknown }).url),
-    ).toContain(`/api${PROBE_WORK_STATUS_ROUTE}`);
+    expect(String((get.mock.calls[0]![0] as { url: unknown }).url)).toContain(
+      `/api${PROBE_WORK_STATUS_ROUTE}`,
+    );
     expect(
       screen.getByTestId("probe-checks-behind-work-refused"),
     ).toBeInTheDocument();
@@ -280,7 +279,7 @@ describe("what the page asks the server", () => {
   });
 
   test("an On Time probe's page asks nothing", async () => {
-    const get: SpyInstance<typeof API.get> = jest.spyOn(API, "get");
+    const get: ReturnType<typeof jest.spyOn> = jest.spyOn(API, "get");
 
     await draw(<ProbeChecksElement probe={onTimeProbe()} />);
 
@@ -307,15 +306,18 @@ describe("in every language the Dashboard speaks", () => {
     ["de", "OneUptime übergibt dieser Sonde ihre Arbeit nicht"],
     ["fa", "OneUptime کار این پراب را به آن نمی‌دهد"],
     ["ja", "OneUptime がこのプローブに作業を渡していません"],
-  ])("in %s the page says it in that language", async (language: string, words: string) => {
-    await act(async () => {
-      await i18next.changeLanguage(language);
-    });
+  ])(
+    "in %s the page says it in that language",
+    async (language: string, words: string) => {
+      await act(async () => {
+        await i18next.changeLanguage(language);
+      });
 
-    await draw(
-      <ProbeChecksElement probe={behindProbe()} workStatus={REFUSING} />,
-    );
+      await draw(
+        <ProbeChecksElement probe={behindProbe()} workStatus={REFUSING} />,
+      );
 
-    expect(text("probe-checks-behind-work-refused")).toContain(words);
-  });
+      expect(text("probe-checks-behind-work-refused")).toContain(words);
+    },
+  );
 });

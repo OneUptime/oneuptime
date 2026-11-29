@@ -167,9 +167,7 @@ const ProbeChecksElement: FunctionComponent<ComponentProps> = (
       : ProbeBehindUtil.getBehindSince(state);
   const isBehind: boolean = behindSince !== null;
 
-  const [askedStatus, setAskedStatus] = useState<ProbeWorkStatus | null>(
-    null,
-  );
+  const [askedStatus, setAskedStatus] = useState<ProbeWorkStatus | null>(null);
 
   useEffect(() => {
     if (!isBehind || props.workStatus) {

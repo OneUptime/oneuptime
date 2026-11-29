@@ -41,8 +41,8 @@ const MINUTE: number = 60 * 1000;
 
 function facts(
   data: {
-    behind?: Array<InstallationHealthProbeBehind>;
-    refusals?: ProbeWorkRefusals | null;
+    behind?: Array<InstallationHealthProbeBehind> | undefined;
+    refusals?: ProbeWorkRefusals | null | undefined;
   } = {},
 ): InstallationHealthFacts {
   return {
@@ -85,7 +85,9 @@ function refusal(data: Partial<ProbeWorkRefusal> = {}): ProbeWorkRefusal {
   };
 }
 
-function only(findings: Array<InstallationHealthFinding>): InstallationHealthFinding {
+function only(
+  findings: Array<InstallationHealthFinding>,
+): InstallationHealthFinding {
   expect(findings).toHaveLength(1);
   return findings[0]!;
 }
@@ -352,7 +354,11 @@ describe("over the wire", () => {
             fix: null,
             values: { probe: "Probe-1", behindBy: "3 hours", time: "x" },
             plurals: {
-              behindBy: { count: 3, one: "{{count}} hour", other: "{{count}} hours" },
+              behindBy: {
+                count: 3,
+                one: "{{count}} hour",
+                other: "{{count}} hours",
+              },
               negative: { count: -1, one: "a", other: "b" },
               fraction: { count: 1.5, one: "a", other: "b" },
               noWords: { count: 3 },
@@ -374,10 +380,11 @@ describe("over the wire", () => {
         ],
       });
 
-    const behind: InstallationHealthFinding | undefined =
-      answer?.findings.find((finding: InstallationHealthFinding): boolean => {
+    const behind: InstallationHealthFinding | undefined = answer?.findings.find(
+      (finding: InstallationHealthFinding): boolean => {
         return finding.id === "global-probe-behind-1";
-      });
+      },
+    );
     const postgres: InstallationHealthFinding | undefined =
       answer?.findings.find((finding: InstallationHealthFinding): boolean => {
         return finding.id === "postgres";

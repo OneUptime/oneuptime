@@ -1,5 +1,7 @@
-import { tellMasterAdmins } from "../../FeatureSet/Workers/Jobs/ServerAlerts/TellMasterAdmins";
-import { ServerAlertSenders } from "../../FeatureSet/Workers/Jobs/ServerAlerts/TellMasterAdmins";
+import {
+  ServerAlertSenders,
+  tellMasterAdmins,
+} from "../../FeatureSet/Workers/Jobs/ServerAlerts/TellMasterAdmins";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
@@ -153,7 +155,10 @@ function standing(): ServerSendingStatusAnswer {
       ServerSendingChannel.Call,
       ServerSendingChannel.Push,
     ].map((channel: ServerSendingChannel): ServerChannelStatus => {
-      return { channel, state: ServerSendingState.Working } as ServerChannelStatus;
+      return {
+        channel,
+        state: ServerSendingState.Working,
+      } as ServerChannelStatus;
     }),
     globalProbes: null,
   };

@@ -341,7 +341,8 @@ export interface InstallationHealthPluralWords {
 }
 
 // A count in a finding's words: "11 hours", "57 probes".
-export interface InstallationHealthPlural extends InstallationHealthPluralWords {
+export interface InstallationHealthPlural
+  extends InstallationHealthPluralWords {
   count: number;
 }
 
@@ -1295,9 +1296,7 @@ export default class InstallationHealthUtil {
   }
 
   // A finding's times, read strictly: each a time a date can be read from.
-  private static readTimes(
-    value: unknown,
-  ): Record<string, string> | undefined {
+  private static readTimes(value: unknown): Record<string, string> | undefined {
     if (!isObject(value)) {
       return undefined;
     }

@@ -1,4 +1,6 @@
-import ProbeAPI, { PROBE_WORK_STATUS_ROUTE } from "../../../Server/API/ProbeAPI";
+import ProbeAPI, {
+  PROBE_WORK_STATUS_ROUTE,
+} from "../../../Server/API/ProbeAPI";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import ProbeSchedulingFleetMetrics from "../../../Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import {
