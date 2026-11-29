@@ -228,6 +228,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "VMwareHealthSetting",
     migration: "1809187811157-AddVMwareHealthSettingsAndSwapRates.ts",
   },
+  // Which records show each private inline image (#11478).
+  {
+    table: "ShownImage",
+    migration: "1809187821478-AddShownImages.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(
