@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`DATABASE_ENDPOINT` वह जगह है जिससे एजेंट जुड़ता है (डेटाबेस मशीन पर चलने पर `host.docker.internal:<port>`)। `DATABASE_SERVER_ADDRESS` डेटाबेस की पहचान है: वह होस्ट नाम जिससे आपके **ऐप्लिकेशन** उस तक पहुंचते हैं, कभी भी `localhost` नहीं। इसे स्थिर रखें — इसे बदलने से दूसरा डेटाबेस दर्ज हो जाता है।",
   "In a hand-written `.env`, single-quote the password and write every `$` in it as `$$`: the collector expands `$$` and `${...}` inside it once more. The first line says so, in the words of the `.env` the install script writes — and the script, re-run on this folder, reads the file the same way.":
     "हाथ से लिखी `.env` में पासवर्ड को सिंगल कोट में रखें और उसमें हर `$` को `$$` लिखें: कलेक्टर उसके अंदर `$$` और `${...}` को एक बार और विस्तारित करता है। पहली पंक्ति यही बताती है, इंस्टॉल स्क्रिप्ट द्वारा लिखी गई `.env` के शब्दों में — और इस फ़ोल्डर पर दोबारा चलाई गई स्क्रिप्ट भी फ़ाइल को इसी तरह पढ़ती है।",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "`<YOUR_API_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "`<YOUR_INGESTION_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
   "After the first collection (about one `DATABASE_COLLECTION_INTERVAL`, 30 seconds by default) the database appears under **Databases** — or, when OneUptime already shows it from traces or containers at the same address, its **Engine metrics** status turns to Connected and its Overview charts the engine.":
     "पहले संग्रह के बाद (लगभग एक `DATABASE_COLLECTION_INTERVAL`, डिफ़ॉल्ट रूप से 30 सेकंड) डेटाबेस **डेटाबेस** के अंतर्गत दिखता है — या, अगर OneUptime उसे उसी पते पर ट्रेस या कंटेनर से पहले ही दिखा रहा है, तो उसकी **इंजन मेट्रिक्स** स्थिति कनेक्टेड हो जाती है और उसका अवलोकन इंजन के चार्ट दिखाता है।",
   "If nothing arrives, run the diagnostic script where the agent runs. It checks the container, the identity in `.env`, the connection to the database, the collector's log and the ingestion key, and names the most likely problem:":
@@ -49,8 +49,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| वेरिएबल | आवश्यक | विवरण |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime URL |":
     "| `ONEUPTIME_URL` | हां | आपका OneUptime URL |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हां | ऊपर चुनी गई टेलीमेट्री इंजेशन कुंजी |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
+    "| `ONEUPTIME_INGESTION_KEY` | हां | ऊपर चुनी गई टेलीमेट्री इंजेशन कुंजी |",
   "| `DATABASE_SYSTEM` | Yes | The engine, stamped as `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` or `memcached` |":
     "| `DATABASE_SYSTEM` | हां | इंजन, जो `db.system.name` के रूप में दर्ज होता है: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` या `memcached` |",
   "| `DATABASE_ENDPOINT` | Yes | `host:port` the agent connects to (a `http://` or `https://` URL for Elasticsearch / OpenSearch) |":

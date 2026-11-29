@@ -18,16 +18,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "سپس عامل هوش مصنوعی OneUptime را با همان نشانی URL، کلید و نام میزبان کنار آن اجرا کنید. **بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن است**: وقتی OneUptime AI حادثه یا هشداری را روی این میزبان بررسی می‌کند، فرمان‌های فقط‌خواندنی `docker` را از طریق عامل هوش مصنوعی اجرا می‌کند و تا اصلاحات را مجاز نکنید چیزی را تغییر نمی‌دهد؛ **عامل هوش مصنوعی OneUptime** را در پیشرفته ببینید. برای اجرای کالکتور بدون بررسی‌های هوش مصنوعی، این فرمان را اجرا نکنید.",
   "Replace `my-docker-host` with a name for this host, such as `prod-docker-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "`my-docker-host` را با نامی برای این میزبان جایگزین کنید، مثلاً `prod-docker-01`. میزبان با همین نام در OneUptime نمایش داده می‌شود، پس آن را ثابت نگه دارید: نام تازه، میزبان تازه‌ای ثبت می‌کند.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "برای پر شدن `<YOUR_API_KEY>`، در گام 1 یک کلید دریافت داده انتخاب کنید.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "برای پر شدن `<YOUR_INGESTION_KEY>`، در گام 1 یک کلید دریافت داده انتخاب کنید.",
   "Look for this line in the logs:": "این خط را در لاگ‌ها پیدا کنید:",
   "Once the agent connects, the host appears automatically in the **Docker** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
     "همین که عامل متصل شود، میزبان خودکار در بخش **Docker** نمایش داده می‌شود؛ معمولاً حدود یک دقیقه. عامل هوش مصنوعی OneUptime در صفحه **هوش مصنوعی ← عامل هوش مصنوعی** میزبان و پایین **نمای کلی** آن متصل نشان داده می‌شود.",
   "| Variable | Required | Description |": "| متغیر | الزامی | توضیح |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | بله | نشانی URL نمونه OneUptime شما (مثلاً `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | بله | کلید دریافت داده تله‌متری از گام 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده تله‌متری از گام 1 |",
   "| `DOCKER_HOST_NAME` | No | Friendly name for this host. Defaults to `docker-host` |":
     "| `DOCKER_HOST_NAME` | خیر | نامی آشنا برای این میزبان. پیش‌فرض `docker-host` است |",
   "| `DOCKER_API_VERSION` | No | Docker Engine API version the agent speaks. Empty by default: the agent negotiates it with the daemon, so any Docker Engine from 20.10 on works. Set it only to pin a version (see Troubleshooting) |":

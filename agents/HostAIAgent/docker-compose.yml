@@ -35,8 +35,10 @@ services:
       - /tmp
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      # The project's telemetry ingestion key (either variable; the first
-      # one set is used).
+      # The project's telemetry ingestion key (ONEUPTIME_INGESTION_KEY is
+      # preferred; legacy aliases ONEUPTIME_TELEMETRY_INGESTION_KEY and
+      # ONEUPTIME_API_KEY are also accepted).
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - ONEUPTIME_API_KEY=${ONEUPTIME_API_KEY:-}
       - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=host

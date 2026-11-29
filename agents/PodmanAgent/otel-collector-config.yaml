@@ -702,6 +702,7 @@ exporters:
   otlphttp:
     endpoint: "${env:ONEUPTIME_URL}/otlp"
     headers:
+      x-oneuptime-token: "${env:ONEUPTIME_INGESTION_KEY}"
       x-oneuptime-service-token: "${env:ONEUPTIME_SERVICE_TOKEN}"
 
 service:

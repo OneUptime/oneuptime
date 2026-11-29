@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "호스트에서 OneUptime 인스턴스로의 네트워크 접근",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "`docker run`을 실행할 디렉터리에 이 내용을 `config.yaml`로 저장하세요. 3단계에서 이 파일을 컨테이너에 마운트합니다.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`, `--pid host`, `/hostfs` 바인드 마운트 덕분에 `hostmetrics`와 `process` 스크레이퍼가 컨테이너가 아닌 호스트 커널에서 CPU, 메모리, 디스크, 프로세스별 정보를 읽습니다. 이것이 없으면 컬렉터 컨테이너 자체의 메트릭만 보입니다.",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":
@@ -187,8 +187,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "You should see:": "다음과 같이 보여야 합니다:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "컬렉터와 Kubernetes AI 에이전트, 그리고 노드마다 `-logs` Pod와 `-ebpf` Pod가 하나씩 있습니다. 모두 `Running` 상태가 되면 클러스터가 **Kubernetes** 섹션에 자동으로 나타나며, 보통 1~2분 걸립니다.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI 에이전트(기본적으로 켜짐, 읽기 전용).** `kubernetes-agent-ai-agent` Pod는 같은 API 키를 사용해 읽기 전용 kubectl(`get`, `describe`, `logs`, `events`, `top`)로 OneUptime AI가 이 클러스터의 인시던트와 경고를 조사할 수 있게 하며, 나중에 쓰기 권한을 주지 않는 한 아무것도 바꿀 수 없습니다. 클러스터를 열고 **AI → 에이전트** 로 이동하면 볼 수 있습니다. 필요 없나요? `--set aiAgent.enabled=true` 대신 `--set aiAgent.enabled=false`로 설치하세요.",
+  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI 에이전트(기본적으로 켜짐, 읽기 전용).** `kubernetes-agent-ai-agent` Pod는 같은 수집 키를 사용해 읽기 전용 kubectl(`get`, `describe`, `logs`, `events`, `top`)로 OneUptime AI가 이 클러스터의 인시던트와 경고를 조사할 수 있게 하며, 나중에 쓰기 권한을 주지 않는 한 아무것도 바꿀 수 없습니다. 클러스터를 열고 **AI → 에이전트** 로 이동하면 볼 수 있습니다. 필요 없나요? `--set aiAgent.enabled=true` 대신 `--set aiAgent.enabled=false`로 설치하세요.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "네임스페이스 규칙은 에이전트가 각 네임스페이스에서 무엇을 수집할지 정합니다. `default`, `production`, `staging`에서만 Pod 로그와 eBPF 데이터를 수집하려면:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":

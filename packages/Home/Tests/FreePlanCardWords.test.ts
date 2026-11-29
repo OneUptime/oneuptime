@@ -251,9 +251,9 @@ describe("where monitoring is offered, the page says what needs a card", () => {
     expect(description.length).toBeLessThanOrEqual(160);
   });
 
-  test("the home hero and the Cloud card say the card is not needed to sign up", () => {
+  test("the home hero and the Cloud card align Free-plan and 14-day Growth trial cardless copy", () => {
     expect(read("Views/Partials/home-hero.ejs")).toContain(
-      "Free plan &middot; No credit card to sign up &middot; Self-host anytime",
+      "14-day Growth trial (no credit card required) &middot; Free plan (no card to sign up) &middot; Self-host anytime",
     );
     expect(read("Views/Partials/home-own-it.ejs")).toContain(
       "Free plan, no credit card to sign up</li>",

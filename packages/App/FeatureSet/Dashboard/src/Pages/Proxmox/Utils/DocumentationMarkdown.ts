@@ -358,7 +358,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -456,9 +456,7 @@ export function getProxmoxInstallScriptCommand(data: {
     if (data.oneuptimeUrl !== SETUP_GUIDE_URL_PLACEHOLDER) {
       environment.push(`ONEUPTIME_URL=${shellQuote(data.oneuptimeUrl)}`);
     }
-    environment.push(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-    );
+    environment.push(`ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`);
   }
 
   return [
@@ -659,7 +657,7 @@ Create a \`.env\` file next to them — it holds the token secret, so keep it pr
 ${codeBlock(
   "bash",
   `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_TELEMETRY_INGESTION_KEY=${context.apiKey}
+ONEUPTIME_INGESTION_KEY=${context.apiKey}
 PROXMOX_CLUSTER_NAME=${shellQuote(context.clusterName)}
 PVE_HOST=192.168.1.10
 PVE_NODES=${PROXMOX_EXAMPLE_NODES}
@@ -802,7 +800,7 @@ function getEnvironmentVariablesTopic(
 | Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${context.oneuptimeUrl}\`) |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
 | \`PROXMOX_CLUSTER_NAME\` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the \`proxmox.cluster.name\` resource attribute. Keep it stable — changing it registers a new cluster (default: \`proxmox-cluster\`) |
 | \`PVE_HOST\` | Yes | The node whose Proxmox VE API the exporter reads the cluster from and the AI agent queries, e.g. \`192.168.1.10\`. While its API does not answer, both use the next node in \`PVE_NODES\` that does |
 | \`PVE_NODES\` | On a cluster | Every node's own API address, comma-separated in square brackets, e.g. \`${PROXMOX_EXAMPLE_NODES}\`. Defaults to \`PVE_HOST\` alone, which is enough for a single node. ${PROXMOX_NODES_REASON} The agent also reads the cluster from the next of them when \`PVE_HOST\` goes down. |

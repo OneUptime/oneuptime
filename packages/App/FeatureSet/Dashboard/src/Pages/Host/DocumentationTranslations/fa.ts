@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "دسترسی شبکه از میزبان به نمونه OneUptime شما",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "این را با نام `config.yaml` در پوشه‌ای ذخیره کنید که `docker run` را از آن اجرا می‌کنید — گام 3 آن را در کانتینر سوار می‌کند.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "برای پر شدن `<YOUR_API_KEY>`، در مرحله 1 یک کلید دریافت داده انتخاب کنید.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "برای پر شدن `<YOUR_INGESTION_KEY>`، در مرحله 1 یک کلید دریافت داده انتخاب کنید.",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`، `--pid host` و اتصال `/hostfs` به خراشگرهای `hostmetrics` و `process` اجازه می‌دهند اطلاعات CPU، حافظه، دیسک و هر فرایند را به‌جای کانتینر از هسته میزبان بخوانند. بدون این‌ها فقط معیارهای خود کانتینر کالکتور را می‌بینید.",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":
@@ -187,8 +187,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "You should see:": "باید این را ببینید:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "کالکتور و عامل هوش مصنوعی Kubernetes، به‌علاوه یک پاد `-logs` و یک پاد `-ebpf` روی هر گره. وقتی همه `Running` شوند، خوشه خودکار در بخش **Kubernetes** نمایان می‌شود، معمولاً ظرف یکی دو دقیقه.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**عامل هوش مصنوعی Kubernetes (به‌طور پیش‌فرض روشن، فقط‌خواندنی).** پاد `kubernetes-agent-ai-agent` به هوش مصنوعی OneUptime اجازه می‌دهد با همان کلید API و با kubectl فقط‌خواندنی (`get`، `describe`، `logs`، `events`، `top`) رخدادها و هشدارهای این خوشه را بررسی کند، و تا وقتی بعداً به آن دسترسی نوشتن ندهید هیچ چیزی را نمی‌تواند تغییر دهد. برای دیدن آن، خوشه را باز کنید و به **هوش مصنوعی ← عامل** بروید. آن را نمی‌خواهید؟ به‌جای `--set aiAgent.enabled=true` با `--set aiAgent.enabled=false` نصب کنید.",
+  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**عامل هوش مصنوعی Kubernetes (به‌طور پیش‌فرض روشن، فقط‌خواندنی).** پاد `kubernetes-agent-ai-agent` به هوش مصنوعی OneUptime اجازه می‌دهد با همان کلید دریافت داده و با kubectl فقط‌خواندنی (`get`، `describe`، `logs`، `events`، `top`) رخدادها و هشدارهای این خوشه را بررسی کند، و تا وقتی بعداً به آن دسترسی نوشتن ندهید هیچ چیزی را نمی‌تواند تغییر دهد. برای دیدن آن، خوشه را باز کنید و به **هوش مصنوعی ← عامل** بروید. آن را نمی‌خواهید؟ به‌جای `--set aiAgent.enabled=true` با `--set aiAgent.enabled=false` نصب کنید.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "قاعده‌های فضای نام تعیین می‌کنند عامل از هر فضای نام چه چیزی را جمع‌آوری کند. برای جمع‌آوری لاگ‌های پاد و داده‌های eBPF فقط از `default`، `production` و `staging`:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":

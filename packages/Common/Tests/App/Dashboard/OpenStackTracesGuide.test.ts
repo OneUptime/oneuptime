@@ -422,7 +422,7 @@ describe("the collector's command", () => {
   test("with a key picked, it holds the key", () => {
     expect(
       stepTitled("kolla-ansible", "Run the collector on each machine").markdown,
-    ).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${OPTIONS.apiKey}`);
+    ).toContain(`ONEUPTIME_INGESTION_KEY=${OPTIONS.apiKey}`);
   });
 
   test("with none, it asks when it runs, rather than writing a placeholder into a cloud", () => {
@@ -434,7 +434,7 @@ describe("the collector's command", () => {
     });
 
     expect(getSetupGuideMarkdown(content)).not.toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY=",
+      "ONEUPTIME_INGESTION_KEY=",
     );
   });
 

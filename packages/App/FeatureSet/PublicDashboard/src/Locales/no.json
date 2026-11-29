@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}} ble ikke opprettet.",
   "The {{itemName}} was not saved.": "{{itemName}} ble ikke lagret.",
   "The {{itemName}} could not be loaded.": "{{itemName}} kunne ikke lastes inn.",
-  "Page Did Not Load": "Siden ble ikke lastet inn"
+  "Page Did Not Load": "Siden ble ikke lastet inn",
+  "Could Not Load Dashboard": "Kunne ikke laste inn dashbord",
+  "We could not load this dashboard right now due to a server or network error.": "Vi kunne ikke laste inn dette dashbordet akkurat nå på grunn av en server- eller nettverksfeil.",
+  "Try again in a moment, or check your internet connection.": "Prøv igjen om et øyeblikk, eller sjekk internettforbindelsen din.",
+  "Refreshing": "Oppdaterer",
+  "Reset Zoom": "Tilbakestill zoom",
+  "Reset to the time range before the zoom": "Tilbakestill til tidsintervallet før zoom",
+  "Auto-refresh settings": "Innstillinger for automatisk oppdatering",
+  "Full Screen": "Fullskjerm",
+  "Exit Full Screen": "Avslutt fullskjerm",
+  "Untitled Dashboard": "Dashbord uten navn",
+  "Switch language": "Bytt språk"
 }

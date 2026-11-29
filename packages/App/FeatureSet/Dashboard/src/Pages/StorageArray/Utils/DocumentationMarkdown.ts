@@ -524,7 +524,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -753,7 +753,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -932,7 +932,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -1024,9 +1024,7 @@ export function getStorageArrayInstallScriptCommand(data: {
     if (data.oneuptimeUrl !== SETUP_GUIDE_URL_PLACEHOLDER) {
       environment.push(`ONEUPTIME_URL=${shellQuote(data.oneuptimeUrl)}`);
     }
-    environment.push(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-    );
+    environment.push(`ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`);
   }
 
   const arrayName: string = (data.arrayName || "").trim();
@@ -1098,7 +1096,7 @@ export function getStorageArrayEnvFile(data: {
 
   const lines: Array<string> = [
     `ONEUPTIME_URL=${data.oneuptimeUrl}`,
-    `ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}`,
+    `ONEUPTIME_INGESTION_KEY=${data.apiKey}`,
     `STORAGE_ARRAY_NAME=${shellQuote(data.arrayName)}`,
     `STORAGE_SYSTEM=${settings.storageSystem}`,
     `STORAGE_ARRAY_COLLECTOR_CONFIG=${settings.collectorConfigFile}`,
@@ -1386,7 +1384,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
 | Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${context.oneuptimeUrl}\`) |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
 | \`STORAGE_ARRAY_NAME\` | Yes | The name this array registers under in OneUptime. Stamped on every metric as the \`storage.array.name\` resource attribute. Keep it stable — changing it registers a new storage array |
 | \`STORAGE_SYSTEM\` | No | The platform, stamped as the \`storage.system\` resource attribute: \`purestorage.flasharray\` or \`purestorage.flashblade\` (default: \`purestorage.flasharray\`) |
 | \`STORAGE_ARRAY_COLLECTOR_CONFIG\` | No | Which shipped config runs: \`otel-collector-config.yaml\` (FlashArray, native — the default), \`otel-collector-config.flasharray-exporter.yaml\` (older FlashArray) or \`otel-collector-config.flashblade.yaml\` (FlashBlade) |

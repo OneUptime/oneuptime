@@ -8,7 +8,7 @@ services:
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
     environment: &collector-environment
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_SERVICE_TOKEN=${ONEUPTIME_SERVICE_TOKEN}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}
       - PODMAN_HOST_NAME=${PODMAN_HOST_NAME:-podman-host}
       # Empty: the collector negotiates the Docker API version with Podman's
       # socket. Set it only to pin a version (see README, Troubleshooting).
@@ -76,7 +76,7 @@ services:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_SERVICE_TOKEN=${ONEUPTIME_SERVICE_TOKEN}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=${PODMAN_HOST_NAME:-podman-host}
       # "true" lets OneUptime AI apply fixes; anything else keeps it read-only.

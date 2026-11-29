@@ -61,7 +61,7 @@ Voor het grootste deel van OneUptime hoeft u niets te installeren: installeer al
 | Installatie | Wat het doet | Installeer het wanneer | Sleutel die het gebruikt |
 | --- | --- | --- | --- |
 | [Aangepaste sonde](/docs/probe/custom-probe) | Voert de controles van uw monitoren uit vanuit uw netwerk. | Wat u controleert, staat achter uw firewall. De eigen sondes van OneUptime controleren wat openbaar is. | Een eigen sonde-ID en sleutel |
-| [Infrastructuuragent](/docs/monitor/server-monitor) | Rapporteert de CPU, het geheugen, de schijven en de processen van één machine aan een Server- / VM-monitor. | U wilt één monitor voor één server, met criteria op de cijfers ervan. | De geheime sleutel van de monitor |
+| [Infrastructuuragent](/docs/monitor/server-monitor) | Rapporteert de CPU, het geheugen, de schijven en de processen van één machine aan een verouderde Server- / VM-monitor. | U onderhoudt een bestaande Server- / VM-monitor; gebruik Hosts voor nieuwe servers. | De geheime sleutel van de monitor |
 | [OpenTelemetry Collector](/docs/telemetry/hosts) | Verstuurt de metrics, logs en processen van een machine. **Host toevoegen** installeert hem met één opdracht. | U wilt een machine onder **Hosts**, met de telemetrie ervan. | Een ingestiesleutel |
 | [Kubernetes-agent](/docs/telemetry/kubernetes-agent) | Verzamelt de metrics, gebeurtenissen, logs en traces van een cluster. U installeert hem met Helm. | U draait Kubernetes. | Een ingestiesleutel |
 | [Runner](/docs/runbooks/agents) | Voert runbook-stappen uit, zoals Bash, SSH en kubectl, binnen uw infrastructuur. | Uw runbooks moeten uw eigen hosts en clusters bereiken. | Een eigen Runner-ID en sleutel |
@@ -89,12 +89,12 @@ Een statuspagina spreekt in incidenten en in de namen die u aan uw monitoren gee
 
 ## Server- / VM-monitor of Hosts?
 
-Beide volgen CPU, geheugen, schijven en processen op een machine. Kies op basis van of je een eenvoudige uptimemonitor met criteria wilt of volledige hosttelemetrie.
+Gebruik Hosts voor alle nieuwe Linux-, Windows- en macOS-servers. Server- / VM-monitors zijn verouderd: bestaande monitors blijven werken en Monitor aanmaken biedt ze niet langer aan.
 
 | Keuze | Wat het biedt | Gebruik het wanneer |
 | --- | --- | --- |
-| [Server- / VM-monitor](/docs/monitor/server-monitor) | Een monitor gevoed door de Infrastructure Agent, met criteria die meldingen of incidenten openen voor CPU, geheugen, schijf of processen. | Je drempelgebaseerde alarmering en uptimebewaking wilt voor losse servers of VM's. |
-| [Hosts](/docs/telemetry/hosts) | Volledige hosttelemetrie via de OpenTelemetry Collector, met statistieken, logs, processen en koppelingen naar services en traces. | Je vlootbrede infrastructuurobservability wilt gekoppeld aan logs, statistieken en traces. |
+| [Server- / VM-monitor](/docs/monitor/server-monitor) | Verouderde monitor gevoed door de Infrastructure Agent, met criteria die meldingen of incidenten openen voor CPU, geheugen, schijf of processen. | Je al Server- / VM-monitors hebt draaien en die zo wilt houden. |
+| [Hosts](/docs/telemetry/hosts) | Aanbevolen voor alle nieuwe servers: OpenTelemetry Collector beheerd via OpAMP, met statistieken, logs, processen, Host-monitors en koppelingen naar services en traces. | Je een nieuwe server of VM toevoegt of vlootbrede infrastructuurobservability met beheer op afstand wilt. |
 
 Een Server- / VM-monitor gebruikt de geheime sleutel van de monitor; Hosts gebruikt een innamesleutel.
 

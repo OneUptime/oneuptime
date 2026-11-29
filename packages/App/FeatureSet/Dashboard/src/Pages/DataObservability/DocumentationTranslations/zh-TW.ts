@@ -382,7 +382,7 @@ Kubernetes CronJob 或以計時器觸發的函式不需要安裝任何東西就�
 \`\`\`bash
 npm install -g @oneuptime/cli
 export ONEUPTIME_URL=https://oneuptime.com
-export ONEUPTIME_TELEMETRY_INGESTION_KEY=<ingestion key>
+export ONEUPTIME_INGESTION_KEY=<ingestion key>
 dbt build
 oneuptime dbt upload
 \`\`\`

@@ -138,6 +138,7 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
           }
         `}
         to={props.link.to}
+        openInNewTab={props.link.openInNewTab}
         ariaCurrent={mainCurrent}
         onClick={() => {
           window.scrollTo({ top: 0, behavior: "smooth" });

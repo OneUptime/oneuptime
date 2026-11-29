@@ -717,7 +717,7 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
   ),
   onePage(
     `${DASHBOARD}/Pages/OnCallDuty/OnCallDutyPolicy/Index.tsx`,
-    "CardModelDetail: On-Call Policy > On-Call Policy Details",
+    "ModelFormModal: On-Call Policy > Edit On-Call Policy",
     NAME_DESCRIPTION,
     LABELS_ONLY,
   ),

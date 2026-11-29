@@ -244,7 +244,9 @@ describe("StixPatternParser — unsupported patterns return null, whole", () => 
     expect(parse("[NOT ipv4-addr:value = '198.51.100.7']")).toBeNull();
     expect(parse("[url:value LIKE 'http://evil%']")).toBeNull();
     expect(parse("[url:value MATCHES '^http']")).toBeNull();
-    expect(parse("[ipv4-addr:value ISSUBSET '198.51.100.0/24']")).toBeNull();
+    // A range is read (#11518, IndicatorRanges.test.ts); a superset is not.
+    expect(parse("[ipv4-addr:value ISSUPERSET '198.51.100.0/24']")).toBeNull();
+    expect(parse("[url:value ISSUBSET 'http://evil.example/']")).toBeNull();
   });
 
   test("unsupported object paths", () => {

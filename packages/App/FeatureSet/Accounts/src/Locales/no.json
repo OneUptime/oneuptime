@@ -795,5 +795,7 @@
     "note": "Merk",
     "tip": "Tips",
     "warning": "Advarsel"
-  }
+  },
+  "Show password": "Vis passord",
+  "Hide password": "Skjul passord"
 }

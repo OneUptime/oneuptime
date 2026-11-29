@@ -18,8 +18,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Starten Sie dann daneben den KI-Agenten von OneUptime, mit derselben URL, demselben Schlüssel und demselben Hostnamen. **KI-Untersuchungen sind standardmäßig aktiviert**: Während OneUptime AI einen Vorfall oder eine Warnung auf diesem Host untersucht, führt es über den KI-Agenten schreibgeschützte `docker`-Befehle gegen den Docker-kompatiblen Socket von Podman aus und ändert nichts, solange Sie keine Korrekturen erlauben — siehe **Der KI-Agent von OneUptime** unter Erweitert. Lassen Sie diesen Befehl weg, um den Collector ohne KI-Untersuchungen auszuführen.",
   "Replace `my-podman-host` with a name for this host, such as `prod-podman-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "Ersetzen Sie `my-podman-host` durch einen Namen für diesen Host, etwa `prod-podman-01`. Unter diesem Namen erscheint der Host in OneUptime, halten Sie ihn also stabil: Ein neuer Name registriert einen neuen Host.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Wählen Sie in Schritt 1 einen Ingestion-Schlüssel, um `<YOUR_API_KEY>` auszufüllen.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Wählen Sie in Schritt 1 einen Ingestion-Schlüssel, um `<YOUR_INGESTION_KEY>` auszufüllen.",
   "Look for this line in the logs:":
     "Suchen Sie in den Protokollen nach dieser Zeile:",
   "Once the agent connects, the host appears automatically in the **Podman** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
@@ -30,8 +30,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variable | Erforderlich | Beschreibung |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Ja | Die URL Ihrer OneUptime-Instanz (z. B. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | Ja | Der Telemetrie-Ingestion-Schlüssel aus Schritt 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Ja | Der Telemetrie-Ingestion-Schlüssel aus Schritt 1 |",
   "| `PODMAN_HOST_NAME` | No | Friendly name for this host. Defaults to `podman-host` |":
     "| `PODMAN_HOST_NAME` | Nein | Ein sprechender Name für diesen Host. Standard: `podman-host` |",
   "| `DOCKER_API_VERSION` | No | Docker API version the agent speaks to the Podman socket. Empty by default: the agent negotiates it with the socket. Set it only to pin a version (see Troubleshooting) |":

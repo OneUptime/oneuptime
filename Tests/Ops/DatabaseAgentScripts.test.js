@@ -1608,3 +1608,95 @@ describe("install.sh, PostgreSQL's SQL checks", () => {
     expect(redis.output).not.toContain("the password contains a space");
   });
 });
+
+describe("install.sh: multi-target named instances (--instance / INSTANCE_NAME)", () => {
+  const PG_ENV = {
+    ONEUPTIME_URL: "https://oneuptime.example.com",
+    ONEUPTIME_INGESTION_KEY: "tik_multi_123",
+    DATABASE_SYSTEM: "postgresql",
+    DATABASE_ENDPOINT: "orders.example.com:5432",
+    DATABASE_SERVER_ADDRESS: "orders.example.com",
+    DATABASE_SERVER_PORT: "5432",
+    DATABASE_USERNAME: "oneuptime_monitor",
+    DATABASE_PASSWORD: "secret-password",
+    DATABASE_TLS_INSECURE: "true",
+    DATABASE_TLS_INSECURE_SKIP_VERIFY: "false",
+    DATABASE_COLLECTION_INTERVAL: "30s",
+    DATABASE_QUERY_EVENTS: "false",
+    DATABASE_SERVER_ID: "",
+  };
+
+  test("--instance installs isolated side-by-side directories for multiple databases on one host", () => {
+    const dir = scratch();
+    const bin = installStubs(dir);
+    const baseDir = path.join(dir, "opt");
+
+    const pg = spawnSync("bash", [INSTALL, "--instance", "orders-pg"], {
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: dir,
+        STUB_DIR: dir,
+        INSTALL_BASE_DIR: baseDir,
+        ...PG_ENV,
+      },
+      input: "",
+      encoding: "utf8",
+    });
+    expect(pg.status).toBe(0);
+
+    const redis = spawnSync("bash", [INSTALL, "--instance=cache-redis"], {
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: dir,
+        STUB_DIR: dir,
+        INSTALL_BASE_DIR: baseDir,
+        ...PG_ENV,
+        DATABASE_SYSTEM: "redis",
+        DATABASE_ENDPOINT: "cache.example.com:6379",
+        DATABASE_SERVER_ADDRESS: "cache.example.com",
+        DATABASE_SERVER_PORT: "6379",
+        DATABASE_USERNAME: "",
+        DATABASE_PASSWORD: "",
+      },
+      input: "",
+      encoding: "utf8",
+    });
+    expect(redis.status).toBe(0);
+
+    const pgDir = path.join(baseDir, "oneuptime-database-agent-orders-pg");
+    const redisDir = path.join(baseDir, "oneuptime-database-agent-cache-redis");
+    expect(fs.readFileSync(path.join(pgDir, ".env"), "utf8")).toContain(
+      "DATABASE_SYSTEM=postgresql",
+    );
+    expect(fs.readFileSync(path.join(redisDir, ".env"), "utf8")).toContain(
+      "DATABASE_SYSTEM=redis",
+    );
+    expect(
+      fs.readFileSync(path.join(pgDir, "otel-collector-config.yaml"), "utf8"),
+    ).toContain("postgresql:");
+    expect(
+      fs.readFileSync(
+        path.join(redisDir, "otel-collector-config.yaml"),
+        "utf8",
+      ),
+    ).toContain("redis:");
+  });
+
+  test("rejects unsafe instance names such as path traversal", () => {
+    const dir = scratch();
+    const bin = installStubs(dir);
+    const bad = spawnSync("bash", [INSTALL, "--instance", "../escape"], {
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: dir,
+        STUB_DIR: dir,
+        INSTALL_BASE_DIR: path.join(dir, "opt"),
+        ...PG_ENV,
+      },
+      input: "",
+      encoding: "utf8",
+    });
+    expect(bad.status).not.toBe(0);
+    expect(`${bad.stdout}${bad.stderr}`).toContain("INSTANCE_NAME");
+  });
+});

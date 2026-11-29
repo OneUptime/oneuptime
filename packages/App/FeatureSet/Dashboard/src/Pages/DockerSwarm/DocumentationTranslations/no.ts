@@ -29,8 +29,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabel | Påkrevd | Beskrivelse |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Ja | URL-en til OneUptime-instansen din (f.eks. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | Ja | Telemetri-inntaksnøkkelen fra trinn 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Ja | Telemetri-inntaksnøkkelen fra trinn 1 |",
   "| `DOCKER_SWARM_CLUSTER_NAME` | Yes | The cluster's name in OneUptime, and its join key: stamped on every signal as the `docker.swarm.cluster.name` resource attribute. Defaults to `docker-swarm` |":
     "| `DOCKER_SWARM_CLUSTER_NAME` | Ja | Klyngens navn i OneUptime og koblingsnøkkelen dens: satt på hvert signal som ressursattributtet `docker.swarm.cluster.name`. Standard er `docker-swarm` |",
   "| `DOCKER_SWARM_NODE_NAME` | No | This node's name, stamped on its containers' metrics and logs as `docker.swarm.node.name` — what a Docker Swarm monitor's **Node Name** filter matches. The install script sets it to the node's hostname, the name `docker node ls` shows. Empty: no node name is stamped |":
@@ -81,8 +81,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Hver oppgaves målinger bærer containeren dens (`container.name`, `container.image.name` og `container.runtime=docker`, som receiveren `docker_stats` legger til), tjenesten dens (`docker.swarm.service.name`) og noden dens (`docker.swarm.node.id` og `docker.swarm.node.name` fra `DOCKER_SWARM_NODE_NAME`). Agenten setter `docker.swarm.cluster.name` på alt og aldri `host.name`, så OneUptime knytter telemetrien til denne swarm-klyngen i stedet for å registrere hver node som en frittstående Vert eller Docker-vert.",
   "Run the diagnostic script on the manager node. It checks the containers, that the inventory poller is on a manager, the snapshot file, the cluster name and the key — and asks OneUptime directly whether it accepts the ingestion key. A rejected key (`401` or `422`) otherwise shows only as an easy-to-miss `Exporting failed` line in the collector's logs.":
     "Kjør diagnoseskriptet på manager-noden. Det sjekker containerne, at inventar-polleren kjører på en manager, øyeblikksbildefilen, klyngenavnet og nøkkelen, og det spør OneUptime direkte om den godtar inntaksnøkkelen. En avvist nøkkel (`401` eller `422`) vises ellers bare som en lett oversett linje `Exporting failed` i innsamlerens logger.",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
-    "Sjekk ellers innsamlerens logger (`docker compose logs oneuptime-docker-swarm-agent` i `/opt/oneuptime-docker-swarm-agent`), at `ONEUPTIME_SERVICE_TOKEN` og `ONEUPTIME_URL` i `/opt/oneuptime-docker-swarm-agent/.env` er riktige, og at manageren kan nå OneUptime-instansen din.",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
+    "Sjekk ellers innsamlerens logger (`docker compose logs oneuptime-docker-swarm-agent` i `/opt/oneuptime-docker-swarm-agent`), at `ONEUPTIME_INGESTION_KEY` og `ONEUPTIME_URL` i `/opt/oneuptime-docker-swarm-agent/.env` er riktige, og at manageren kan nå OneUptime-instansen din.",
   "Confirm the poller runs on a manager: `docker node ls` must succeed there. Then look for `failed to emit ...` lines in its logs:":
     "Bekreft at polleren kjører på en manager: `docker node ls` må lykkes der. Se deretter etter linjer med `failed to emit ...` i loggene dens:",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in `/opt/oneuptime-docker-swarm-agent` shows it.":
@@ -100,8 +100,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Når den spør, skriver du inn OneUptime-URL-en og inntaksnøkkelen fra trinn 1 og **`swarm-1`** som klyngenavn, nøyaktig slik, ellers registreres dataene som en ny klynge.",
   "Replace `my-swarm` with a name for this cluster, such as `prod-swarm`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "Erstatt `my-swarm` med et navn på denne klyngen, for eksempel `prod-swarm`. Det er slik klyngen vises i OneUptime, så hold det stabilt: et nytt navn registrerer en ny klynge.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Velg en inntaksnøkkel i trinn 1 for å fylle inn `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Velg en inntaksnøkkel i trinn 1 for å fylle inn `<YOUR_INGESTION_KEY>`.",
   "Add this node's name to it. The collector puts it on the node's container metrics, and a Docker Swarm monitor's **Node Name** filter matches it:":
     "Legg til navnet på denne noden. Innsamleren setter det på nodens containermålinger, og filteret **Nodenavn** i en Docker Swarm-monitor matcher det:",
   "Then start it:": "Start den deretter:",
@@ -119,8 +119,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**Oppgrader**: innsamlerimaget er låst i docker-compose.yml, og konfigurasjonen er en fil ved siden av, så det å hente imaget alene bringer ikke agenten videre. Last ned de tre filene på nytt (kommandoene i trinn 2, og bruk deretter på nytt eventuelle endringer du har gjort i docker-compose.yml), og i agentens mappe:",
   "**Uninstall** — in the agent's folder:":
     "**Avinstaller**: i agentens mappe:",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
-    "Sjekk ellers innsamlerens logger (`docker compose logs oneuptime-docker-swarm-agent` i agentens mappe), at `ONEUPTIME_SERVICE_TOKEN` og `ONEUPTIME_URL` i `.env` ved siden av docker-compose.yml er riktige, og at manageren kan nå OneUptime-instansen din.",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
+    "Sjekk ellers innsamlerens logger (`docker compose logs oneuptime-docker-swarm-agent` i agentens mappe), at `ONEUPTIME_INGESTION_KEY` og `ONEUPTIME_URL` i `.env` ved siden av docker-compose.yml er riktige, og at manageren kan nå OneUptime-instansen din.",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in the agent's folder shows it.":
     "Klyngen markeres som frakoblet etter 15 minutter uten telemetri. Sørg for at innsamlercontaineren (`oneuptime-docker-swarm-agent`) fortsetter å kjøre: `docker compose ps` i agentens mappe viser den.",
   "The daemon refuses a client newer than its own maximum, the collector exits with it, and the container restart-loops. The collector pins a version only when `DOCKER_API_VERSION` names one, and older agent files pinned `1.44`, which Docker Engine 20.10 to 24 refuse. Download the agent's files again (step 2), which leave the version empty. Then take any `DOCKER_API_VERSION=` line with a version out of the `.env` next to docker-compose.yml, or set it empty — `DOCKER_API_VERSION=` — and run `docker compose up -d` in the agent's folder, on every node the collector runs on. The collector then negotiates the version with the daemon.":

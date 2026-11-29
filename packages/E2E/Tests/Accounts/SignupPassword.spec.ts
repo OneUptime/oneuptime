@@ -1,4 +1,4 @@
-import { BASE_URL, IS_BILLING_ENABLED } from "../../Config";
+import { BASE_URL } from "../../Config";
 import {
   APIRequestContext,
   APIResponse,
@@ -36,11 +36,6 @@ const fillRegistration: (page: Page) => Promise<void> = async (
   await page.goto(registrationUrl);
   await page.getByTestId("email").fill("signup-password-e2e@example.com");
   await page.getByTestId("name").fill("Password Test");
-
-  if (IS_BILLING_ENABLED) {
-    await page.getByTestId("companyName").fill("Example");
-    await page.getByTestId("companyPhoneNumber").fill("+14155552671");
-  }
 };
 
 test.describe("Signup password feedback", () => {
@@ -52,10 +47,8 @@ test.describe("Signup password feedback", () => {
     await page.goto(registrationUrl);
     const password: Locator = page.getByTestId("password");
     await expect(password).toHaveAttribute("autocomplete", "new-password");
-    await expect(page.getByTestId("confirmPassword")).toHaveAttribute(
-      "autocomplete",
-      "new-password",
-    );
+    await expect(page.getByTestId("confirmPassword")).toHaveCount(0);
+    await expect(page.getByTestId("password-visibility-toggle")).toBeVisible();
     await expect(password).toHaveAccessibleDescription(
       /Use at least 15 characters\..*0 \/ 15 characters minimum.*Special characters are optional\./,
     );
@@ -159,7 +152,6 @@ test.describe("Signup password feedback", () => {
       });
       await fillRegistration(page);
       await page.getByTestId("password").fill(password);
-      await page.getByTestId("confirmPassword").fill(password);
       await page.getByTestId("Sign Up").click();
       const warning: Locator = page.getByText(
         password === "sample"
@@ -192,7 +184,6 @@ test.describe("Signup password feedback", () => {
     });
     await fillRegistration(page);
     await page.getByTestId("password").fill("sample");
-    await page.getByTestId("confirmPassword").fill("sample");
     await page.getByTestId("Sign Up").click();
     await expect(
       page.getByText("Password must be at least 15 characters."),
@@ -200,7 +191,6 @@ test.describe("Signup password feedback", () => {
 
     const secret: string = ` ${passphrase} `;
     await page.getByTestId("password").fill(secret);
-    await page.getByTestId("confirmPassword").fill(secret);
     await page.getByTestId("Sign Up").click();
     await expect(page.getByText("Signup request captured.")).toBeVisible();
     expect(submitted).toHaveLength(1);
@@ -220,18 +210,20 @@ test.describe("Signup password feedback", () => {
     });
   });
 
-  test("confirmation must match the exact password, including spaces", async ({
+  test("lets visitors toggle password visibility before submitting", async ({
     page,
   }: {
     page: Page;
   }) => {
     await fillRegistration(page);
-    await page.getByTestId("password").fill(` ${passphrase} `);
-    await page.getByTestId("confirmPassword").fill(passphrase);
-    await page.getByTestId("Sign Up").click();
-    await expect(
-      page.getByText(/Confirm Password should match Password/),
-    ).toBeVisible();
+    const password: Locator = page.getByTestId("password");
+    const toggle: Locator = page.getByTestId("password-visibility-toggle");
+    await password.fill(passphrase);
+    await expect(password).toHaveAttribute("type", "password");
+    await toggle.click();
+    await expect(password).toHaveAttribute("type", "text");
+    await toggle.click();
+    await expect(password).toHaveAttribute("type", "password");
   });
 
   for (const width of [320, 390]) {

@@ -18,8 +18,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Después inicia el agente de IA de OneUptime a su lado, con la misma URL, clave y nombre de host. **Las investigaciones de IA están activadas de forma predeterminada**: mientras OneUptime AI investiga un incidente o una alerta de este host, ejecuta comandos `docker` de solo lectura a través del agente de IA, contra el socket compatible con Docker de Podman, y no cambia nada a menos que permitas correcciones; consulta **El agente de IA de OneUptime** en Avanzado. Omite este comando para ejecutar el recolector sin investigaciones de IA.",
   "Replace `my-podman-host` with a name for this host, such as `prod-podman-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "Sustituye `my-podman-host` por un nombre para este host, como `prod-podman-01`. Es como aparece el host en OneUptime, así que mantenlo estable: un nombre nuevo registra un host nuevo.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Elige una clave de ingesta en el paso 1 para rellenar `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Elige una clave de ingesta en el paso 1 para rellenar `<YOUR_INGESTION_KEY>`.",
   "Look for this line in the logs:": "Busca esta línea en los registros:",
   "Once the agent connects, the host appears automatically in the **Podman** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
     "En cuanto el agente se conecta, el host aparece automáticamente en la sección **Podman**, normalmente en cerca de un minuto. El agente de IA de OneUptime aparece como Conectado en la página **IA → Agente de IA** del host y al final de su **Vista general**.",
@@ -29,8 +29,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variable | Obligatoria | Descripción |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Sí | La URL de tu instancia de OneUptime (p. ej., `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | Sí | La clave de ingesta de telemetría del paso 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Sí | La clave de ingesta de telemetría del paso 1 |",
   "| `PODMAN_HOST_NAME` | No | Friendly name for this host. Defaults to `podman-host` |":
     "| `PODMAN_HOST_NAME` | No | Un nombre descriptivo para este host. De forma predeterminada, `podman-host` |",
   "| `DOCKER_API_VERSION` | No | Docker API version the agent speaks to the Podman socket. Empty by default: the agent negotiates it with the socket. Set it only to pin a version (see Troubleshooting) |":

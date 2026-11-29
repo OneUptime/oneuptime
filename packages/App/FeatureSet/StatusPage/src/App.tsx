@@ -283,6 +283,7 @@ const App: () => JSX.Element = () => {
     enableSMSSubscribers: enableSMSSubscribers,
     enableSlackSubscribers: enableSlackSubscribers,
     enableMicrosoftTeamsSubscribers: enableMicrosoftTeamsSubscribers,
+    enableWebhookSubscribers: enableWebhookSubscribers,
   };
 
   const [hasEnabledSSO, setHasEnabledSSO] = useState<boolean>(false);

@@ -18,8 +18,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "फिर उसी URL, कुंजी और होस्ट नाम के साथ उसके बगल में OneUptime एआई एजेंट शुरू करें। **AI जाँचें डिफ़ॉल्ट रूप से चालू हैं**: जब OneUptime AI इस होस्ट पर किसी घटना या अलर्ट की जाँच करता है, तो वह AI एजेंट के ज़रिए Podman के Docker-संगत सॉकेट पर केवल-पढ़ने वाले `docker` कमांड चलाता है, और जब तक आप सुधारों की अनुमति न दें, कुछ नहीं बदलता — उन्नत में **OneUptime एआई एजेंट** देखें। AI जाँचों के बिना कलेक्टर चलाने के लिए यह कमांड छोड़ दें।",
   "Replace `my-podman-host` with a name for this host, such as `prod-podman-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "`my-podman-host` को इस होस्ट के नाम से बदलें, जैसे `prod-podman-01`। OneUptime में होस्ट इसी नाम से दिखता है, इसलिए इसे स्थिर रखें: नया नाम नया होस्ट पंजीकृत करता है।",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "`<YOUR_API_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "`<YOUR_INGESTION_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
   "Look for this line in the logs:": "लॉग में यह पंक्ति खोजें:",
   "Once the agent connects, the host appears automatically in the **Podman** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
     "एजेंट के कनेक्ट होते ही होस्ट अपने आप **Podman** सेक्शन में दिखने लगता है — आमतौर पर लगभग एक मिनट में। OneUptime एआई एजेंट होस्ट के **एआई → AI एजेंट** पेज पर और उसके **अवलोकन** के नीचे कनेक्टेड दिखता है।",
@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| वेरिएबल | ज़रूरी | विवरण |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | हाँ | आपके OneUptime इंस्टेंस का URL (जैसे `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | हाँ | चरण 1 की टेलीमेट्री इंजेशन कुंजी |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | हाँ | चरण 1 की टेलीमेट्री इंजेशन कुंजी |",
   "| `PODMAN_HOST_NAME` | No | Friendly name for this host. Defaults to `podman-host` |":
     "| `PODMAN_HOST_NAME` | नहीं | इस होस्ट का पहचानने लायक नाम। डिफ़ॉल्ट `podman-host` है |",
   "| `DOCKER_API_VERSION` | No | Docker API version the agent speaks to the Podman socket. Empty by default: the agent negotiates it with the socket. Set it only to pin a version (see Troubleshooting) |":

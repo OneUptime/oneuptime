@@ -61,7 +61,7 @@ La mayor parte de OneUptime no requiere instalar nada: instala algo solo para ll
 | Instalación | Qué hace | Instálalo cuando | Clave que usa |
 | --- | --- | --- | --- |
 | [Sonda personalizada](/docs/probe/custom-probe) | Ejecuta las comprobaciones de tus monitores desde dentro de tu red. | Lo que compruebas está detrás de tu cortafuegos. Las sondas propias de OneUptime comprueban lo que es público. | Su propio ID de sonda y su clave |
-| [Agente de infraestructura](/docs/monitor/server-monitor) | Informa de la CPU, la memoria, los discos y los procesos de una máquina a un monitor de servidor / VM. | Quieres un monitor de un servidor, con criterios sobre sus cifras. | La clave secreta del monitor |
+| [Agente de infraestructura](/docs/monitor/server-monitor) | Informa de la CPU, la memoria, los discos y los procesos de una máquina a un monitor heredado de servidor / VM. | Mantienes un monitor de servidor / VM existente; usa Hosts para servidores nuevos. | La clave secreta del monitor |
 | [OpenTelemetry Collector](/docs/telemetry/hosts) | Envía las métricas, los registros y los procesos de una máquina. **Añadir host** lo instala con un solo comando. | Quieres una máquina en **Hosts**, con su telemetría. | Una clave de ingesta |
 | [Agente de Kubernetes](/docs/telemetry/kubernetes-agent) | Recoge las métricas, los eventos, los registros y las trazas de un clúster. Lo instalas con Helm. | Usas Kubernetes. | Una clave de ingesta |
 | [Runner](/docs/runbooks/agents) | Ejecuta pasos de runbook, como Bash, SSH y kubectl, dentro de tu infraestructura. | Tus runbooks necesitan llegar a tus propios hosts y clústeres. | Su propio Runner ID y su clave |
@@ -89,12 +89,12 @@ Una página de estado habla en incidentes y con los nombres que das a tus monito
 
 ## ¿Monitor de Servidor / VM o Hosts?
 
-Ambos rastrean CPU, memoria, discos y procesos en una máquina. Elige según si quieres un monitor simple de disponibilidad con criterios o telemetría completa de hosts.
+Usa Hosts para todos los servidores nuevos de Linux, Windows y macOS. Los monitores de Servidor / VM son heredados: los existentes siguen funcionando y Crear monitor ya no los ofrece.
 
 | Opción | Qué te ofrece | Úsalo cuando |
 | --- | --- | --- |
-| [Monitor de Servidor / VM](/docs/monitor/server-monitor) | Un monitor alimentado por el Agente de Infraestructura, con criterios que crean alertas o incidentes sobre CPU, memoria, disco o procesos. | Quieres alertas por umbral y seguimiento de disponibilidad para servidores o VMs concretos. |
-| [Hosts](/docs/telemetry/hosts) | Telemetría completa de hosts enviada por el OpenTelemetry Collector, con métricas, logs, procesos y enlaces a servicios y trazas. | Quieres observabilidad de infraestructura para toda tu flota conectada con logs, métricas y trazas. |
+| [Monitor de Servidor / VM](/docs/monitor/server-monitor) | Monitor heredado alimentado por el Agente de Infraestructura, con criterios que crean alertas o incidentes sobre CPU, memoria, disco o procesos. | Ya tienes monitores de Servidor / VM en marcha y quieres conservarlos tal como están. |
+| [Hosts](/docs/telemetry/hosts) | Recomendado para todos los servidores nuevos: OpenTelemetry Collector gestionado con OpAMP, con métricas, logs, procesos, monitores de Host y enlaces a servicios y trazas. | Incorporas cualquier servidor o VM nuevo o quieres observabilidad de infraestructura para toda tu flota y configuración remota. |
 
 Un Monitor de Servidor / VM usa la clave secreta del monitor; Hosts usa una clave de ingesta.
 

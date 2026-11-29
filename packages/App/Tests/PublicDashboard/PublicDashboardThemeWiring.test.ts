@@ -150,7 +150,9 @@ describe("the dashboard's page", () => {
   test("offers the visitor's theme menu in the toolbar, between auto-refresh and Full Screen", () => {
     const refresh: number = view.indexOf("menuIcon={IconProp.Refresh}");
     const menu: number = view.indexOf("<ThemeMenu />");
-    const fullScreen: number = view.indexOf('tooltip="Full Screen"');
+    const fullScreen: number = view.indexOf(
+      "dataTestId={PUBLIC_FULLSCREEN_BUTTON_TEST_ID}",
+    );
 
     expect(view).toContain(
       'import ThemeMenu from "../../Components/ThemeMenu";',

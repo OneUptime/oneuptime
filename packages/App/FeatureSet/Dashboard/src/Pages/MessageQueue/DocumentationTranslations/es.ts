@@ -31,8 +31,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Después apunta el exportador OTLP a OneUptime. La mayoría de los SDK y agentes leen estas variables de entorno:",
   "> **This token is a secret.** Use a **Server** ingestion key, kept in your\n> deployment's secrets. Never put a Server key in browser JavaScript — a\n> **Browser** ingestion key exists for that.":
     "> **Este token es un secreto.** Usa una clave de ingesta de **Servidor**, guardada en los secretos\n> de tu despliegue. Nunca pongas una clave de Servidor en JavaScript del navegador: para eso existe\n> una clave de ingesta de **Navegador**.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Elige una clave de ingesta en el paso 1 para rellenar `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Elige una clave de ingesta en el paso 1 para rellenar `<YOUR_INGESTION_KEY>`.",
   "Read the topics' CloudWatch metrics with the collector's `aws_cloudwatch` receiver, or stream them through a CloudWatch Metric Stream and Amazon Data Firehose to its `awsfirehose` receiver.":
     "Lee las métricas de CloudWatch de los topics con el receptor `aws_cloudwatch` del colector, o transmítelas mediante un CloudWatch Metric Stream y Amazon Data Firehose a su receptor `awsfirehose`.",
   "The `aws_cloudwatch` receiver polls CloudWatch's `GetMetricData` API with the AWS SDK's default credentials (environment, shared profile or instance role), which need `cloudwatch:ListMetrics` and `cloudwatch:GetMetricData`:":

@@ -7,6 +7,9 @@ import RestrictionTimes, {
   WeeklyResctriction,
 } from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
 import WeeklyWindowDays from "Common/Types/OnCallDutyPolicy/WeeklyWindowDays";
+import WorkingHours, {
+  SimpleWorkingHours,
+} from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import { JSONObject } from "Common/Types/JSON";
 import {
   getGlobalTranslator,
@@ -18,6 +21,7 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import { formatCompactDuration } from "../../../Utils/Milliseconds";
+import { describeDays, formatClock } from "../../OnCallRule/WorkingHoursText";
 
 /*
  * Small, pure helpers that turn the layer's rotation / restriction / start-time
@@ -213,6 +217,26 @@ export function summarizeRestriction(
         ),
       },
     )}${tzSuffix}`;
+  }
+
+  const simple: SimpleWorkingHours | null = WorkingHours.toSimpleHours({
+    hours: restrictionTimes,
+    timezone: timezone || OneUptimeDate.getCurrentTimezone().toString(),
+  });
+
+  if (simple) {
+    const translator: Translator = getGlobalTranslator();
+    const use12HourFormat: boolean = OneUptimeDate.getUserPrefers12HourFormat();
+    const daysText: string = describeDays(simple.days, translator);
+    const startText: string = formatClock(simple.from, {
+      translator,
+      use12HourFormat,
+    });
+    const endText: string = formatClock(simple.to, {
+      translator,
+      use12HourFormat,
+    });
+    return `${daysText} ${startText} – ${endText}${tzSuffix}`;
   }
 
   return translatePlural(

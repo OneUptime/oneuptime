@@ -71,6 +71,11 @@ const PAGES: ReadonlyArray<SubscribePageCase> = [
     subscribeKey: "subscribe.subscribedSuccessfully",
     manageKey: MANAGE_KEY,
   },
+  {
+    page: "Pages/Subscribe/WebhookSubscribe.tsx",
+    subscribeKey: "subscribe.subscribedSuccessfully",
+    manageKey: MANAGE_KEY,
+  },
 ];
 
 const LOCALES: ReadonlyArray<string> = [

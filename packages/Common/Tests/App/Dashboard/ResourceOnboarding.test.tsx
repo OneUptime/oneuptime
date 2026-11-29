@@ -373,7 +373,9 @@ describe("the Add guide's name", () => {
     expect(nameInput().value).toBe("my-cluster");
     expect(screen.getByText(RESOURCE_NAME_FIELD_HINT)).toBeInTheDocument();
     expect(pageText()).toContain('--set clusterName="my-cluster"');
-    expect(pageText()).toContain(`--set oneuptime.apiKey="${SERVER_KEY}"`);
+    expect(pageText()).toContain(
+      `--set oneuptime.ingestionKey="${SERVER_KEY}"`,
+    );
     // Known, so the guide says to keep it - not to replace an example.
     expect(pageText()).toContain(
       "keep `clusterName` exactly as it is, or the data registers as a new cluster",

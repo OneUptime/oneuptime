@@ -53,6 +53,17 @@ export interface NewPasswordFieldsOptions<TEntity> {
    * error; anything typed is still held to the whole rule.
    */
   isOptional?: boolean | undefined;
+  /*
+   * Whether to include the second Confirm Password field. Default: true.
+   * Forms that offer a show/hide visibility toggle on a single password field
+   * (such as sign-up) set this to false to keep the form concise.
+   */
+  includeConfirmation?: boolean | undefined;
+  /*
+   * Adds an accessible show/hide button inside the new password input so the
+   * person can check what they typed before submitting.
+   */
+  showPasswordToggle?: boolean | undefined;
 }
 
 // The new password, with the rule's checklist under it.
@@ -104,6 +115,7 @@ export const getNewPasswordField: <TEntity>(
     ariaDescribedby: options.requirementsId,
     autoComplete: "new-password",
     isOwnCredential: options.isOwnPassword !== false,
+    showPasswordToggle: options.showPasswordToggle,
     placeholder: options.passwordTitle,
     isPlaceholderTranslated: true,
     title: options.passwordTitle,
@@ -161,11 +173,15 @@ export const getConfirmPasswordField: <TEntity>(
   };
 };
 
-// Both: the new password and its confirmation.
+// Both: the new password and its confirmation (or password alone when includeConfirmation is false).
 export const getNewPasswordFields: <TEntity>(
   options: NewPasswordFieldsOptions<TEntity>,
 ) => Array<Field<TEntity>> = <TEntity,>(
   options: NewPasswordFieldsOptions<TEntity>,
 ): Array<Field<TEntity>> => {
+  if (options.includeConfirmation === false) {
+    return [getNewPasswordField(options)];
+  }
+
   return [getNewPasswordField(options), getConfirmPasswordField(options)];
 };

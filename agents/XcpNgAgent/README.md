@@ -90,7 +90,7 @@ Without a terminal (Ansible, a CI job), give everything in the environment:
 
 ```bash
 ONEUPTIME_URL=https://oneuptime.com \
-ONEUPTIME_TELEMETRY_INGESTION_KEY=your-telemetry-ingestion-key \
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key \
 XO_URL=https://xo.example.com \
 XO_OPENMETRICS_SECRET=your-plugin-secret \
 XO_NAME=xo-prod \
@@ -119,7 +119,7 @@ Then create a `.env` file next to them. Write `XO_ADDRESS` (host:port) yourself 
 
 ```bash
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_TELEMETRY_INGESTION_KEY=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 XO_SCHEME=https
 XO_ADDRESS=xo.example.com:443
 XO_OPENMETRICS_SECRET='your-plugin-secret'
@@ -139,7 +139,7 @@ Without `xo-ca.pem`, `docker compose up` stops with `bind source path does not e
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `ONEUPTIME_URL` | Yes | Your OneUptime instance URL |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Ingestion key (*Project Settings → Telemetry & APM → Ingestion Keys*) |
+| `ONEUPTIME_INGESTION_KEY` | Yes | Ingestion key (*Project Settings → Telemetry & APM → Ingestion Keys*) (legacy alias `ONEUPTIME_TELEMETRY_INGESTION_KEY` is also accepted) |
 | `XO_URL` | Yes (install script) | Xen Orchestra's address with its scheme, e.g. `https://xo.example.com`, `https://10.0.0.5:8443` or `https://[fd00::5]`. No path. `install.sh` writes `XO_SCHEME` and `XO_ADDRESS` from it |
 | `XO_SCHEME` | No | `https`, or `http` in a lab (default: `https`) |
 | `XO_ADDRESS` | Yes (Compose) | Xen Orchestra's `host:port`, an IPv6 address in brackets (`[fd00::5]:443`) |
@@ -223,7 +223,7 @@ services:
 
 ### A pool a probe reads
 
-A pool OneUptime reads through a probe (Collection Method: Probe, on the pool's Settings) needs no XCP-ng Agent, but OneUptime AI still reaches it through this AI agent. Run the AI agent alone: put this directory's `docker-compose.yml` on a machine that reaches Xen Orchestra, with a `.env` beside it holding `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `XO_ADDRESS`, `XCP_NG_POOL_ID` and the tokens, and an `xo-ca.pem` holding the certificates Xen Orchestra's certificate chains to (for a publicly trusted one, a copy of the machine's CA bundle, such as `/etc/ssl/certs/ca-certificates.crt`). Then start it, and nothing else:
+A pool OneUptime reads through a probe (Collection Method: Probe, on the pool's Settings) needs no XCP-ng Agent, but OneUptime AI still reaches it through this AI agent. Run the AI agent alone: put this directory's `docker-compose.yml` on a machine that reaches Xen Orchestra, with a `.env` beside it holding `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `XO_ADDRESS`, `XCP_NG_POOL_ID` and the tokens, and an `xo-ca.pem` holding the certificates Xen Orchestra's certificate chains to (for a publicly trusted one, a copy of the machine's CA bundle, such as `/etc/ssl/certs/ca-certificates.crt`). Then start it, and nothing else:
 
 ```bash
 docker compose --profile xcp-ng-ai-agent up -d oneuptime-xcp-ng-ai-agent

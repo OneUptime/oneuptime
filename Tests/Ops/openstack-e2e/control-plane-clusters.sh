@@ -582,6 +582,7 @@ start_database_agent() {
     -v "$HERE/collector-recording.yaml:/etc/otelcol-contrib/recording.yaml:ro" \
     -v "$folder:/recording" \
     -e ONEUPTIME_URL=http://127.0.0.1:9 \
+    -e ONEUPTIME_INGESTION_KEY=recording \
     -e ONEUPTIME_TELEMETRY_INGESTION_KEY=recording \
     -e DATABASE_SYSTEM=mariadb \
     -e "DATABASE_ENDPOINT=$address:3306" \
@@ -959,6 +960,7 @@ start_collector() {
     -v "$HERE/collector-recording.yaml:/etc/otelcol-contrib/recording.yaml:ro" \
     -v "$RECORDING/otlp:/recording" \
     -e ONEUPTIME_URL=http://127.0.0.1:9 \
+    -e ONEUPTIME_INGESTION_KEY=recording \
     -e ONEUPTIME_TELEMETRY_INGESTION_KEY=recording \
     -e OPENSTACK_CLOUD_NAME=recording \
     -e 'OPENSTACK_EXPORTER_CLOUDS=[]' \

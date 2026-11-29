@@ -93,21 +93,12 @@ async function setField(name: string, value: string): Promise<void> {
   }
 }
 
-async function fillForm(
-  password: string,
-  confirmation: string = password,
-): Promise<void> {
+async function fillForm(password: string): Promise<void> {
   await setField("name", "Ada Lovelace");
-  if (UIConfig.BILLING_ENABLED) {
-    await setField("companyName", "Analytical Engines");
-    await setField("companyPhoneNumber", "+14155552671");
-  }
   await setField("password", password);
-  await setField("confirmPassword", confirmation);
   expect(screen.getByTestId("email")).toHaveValue("ada@example.com");
   expect(screen.getByTestId("name")).toHaveValue("Ada Lovelace");
   expect(screen.getByTestId("password")).toHaveValue(password);
-  expect(screen.getByTestId("confirmPassword")).toHaveValue(confirmation);
 }
 
 async function submit(): Promise<void> {
@@ -182,19 +173,33 @@ describe("Signup password requirements", () => {
     expect(ModelAPI.createOrUpdate).not.toHaveBeenCalled();
   });
 
-  test("lets password managers generate a new password for both inputs", async () => {
+  test("lets password managers generate a new password and offers a show/hide toggle without a confirmation box", async () => {
     await renderPage();
-    expect(screen.getByTestId("password")).toHaveAttribute(
-      "autocomplete",
-      "new-password",
+    const password: HTMLElement = screen.getByTestId("password");
+    expect(password).toHaveAttribute("autocomplete", "new-password");
+    expect(password).toHaveAttribute("type", "password");
+    expect(screen.queryByTestId("confirmPassword")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("companyName")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("companyPhoneNumber")).not.toBeInTheDocument();
+
+    const toggle: HTMLElement = screen.getByTestId(
+      "password-visibility-toggle",
     );
-    expect(screen.getByTestId("confirmPassword")).toHaveAttribute(
-      "autocomplete",
-      "new-password",
-    );
+    expect(toggle).toHaveAccessibleName("Show password");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(toggle);
+    expect(password).toHaveAttribute("type", "text");
+    expect(toggle).toHaveAccessibleName("Hide password");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(toggle);
+    expect(password).toHaveAttribute("type", "password");
+    expect(toggle).toHaveAccessibleName("Show password");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
   });
 
-  test("introduces the account details and password controls with clear headings", async () => {
+  test("keeps the sign-up form concise with heading, email, full name and password", async () => {
     await renderPage();
     expect(
       screen.getByRole("heading", {
@@ -202,23 +207,10 @@ describe("Signup password requirements", () => {
         name: "Create your OneUptime account",
       }),
     ).toBeVisible();
-    const details: HTMLElement = screen.getByRole("heading", {
-      level: 3,
-      name: "Account details",
-    });
-    const security: HTMLElement = screen.getByRole("heading", {
-      level: 3,
-      name: "Secure your account",
-    });
-    expect(
-      details.compareDocumentPosition(security) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      security.compareDocumentPosition(screen.getByLabelText("Password")) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(screen.getByLabelText("Confirm Password")).toBeVisible();
+    expect(screen.getByLabelText("Email")).toBeVisible();
+    expect(screen.getByLabelText("Full Name")).toBeVisible();
+    expect(screen.getByLabelText("Password")).toBeVisible();
+    expect(screen.queryByLabelText("Confirm Password")).not.toBeInTheDocument();
   });
 
   test("updates feedback while typing and removes success when weakened or cleared", async () => {
@@ -360,9 +352,9 @@ describe("Signup password requirements", () => {
     },
   );
 
-  test("blocks a missing password even when confirmation is present", async () => {
+  test("blocks a missing password", async () => {
     await renderPage();
-    await fillForm("", VALID_PASSWORD);
+    await fillForm("");
     await submit();
     expect(errorMessages()).toContain("Password is required.");
     expect(ModelAPI.createOrUpdate).not.toHaveBeenCalled();
@@ -430,7 +422,7 @@ describe("Signup password requirements", () => {
     await renderPage();
     await fillForm("test12");
     await act(async () => {
-      fireEvent.keyDown(screen.getByTestId("confirmPassword"), {
+      fireEvent.keyDown(screen.getByTestId("password"), {
         key: "Enter",
       });
     });
@@ -487,26 +479,6 @@ describe("Signup password requirements", () => {
     );
   });
 
-  test.each([
-    ["a different password", "meadow lantern river"],
-    ["an empty confirmation", ""],
-    ["different leading spaces", ` ${VALID_PASSWORD}`],
-    ["different trailing spaces", `${VALID_PASSWORD} `],
-  ])(
-    "rejects %s in confirmation",
-    async (_label: string, confirmation: string) => {
-      await renderPage();
-      await fillForm(VALID_PASSWORD, confirmation);
-      await submit();
-      expect(errorMessages()).toContain(
-        confirmation
-          ? "Confirm Password should match Password"
-          : "Confirm Password is required.",
-      );
-      expect(ModelAPI.createOrUpdate).not.toHaveBeenCalled();
-    },
-  );
-
   test("allows correcting a rejected password and completing signup", async () => {
     await renderPage();
     await fillForm("test12");
@@ -514,15 +486,16 @@ describe("Signup password requirements", () => {
     expect(ModelAPI.createOrUpdate).not.toHaveBeenCalled();
 
     await setField("password", VALID_PASSWORD);
-    await setField("confirmPassword", VALID_PASSWORD);
     await submit();
     expect(ModelAPI.createOrUpdate).toHaveBeenCalledTimes(1);
     expect(LoginUtil.login).toHaveBeenCalledTimes(1);
   });
 
-  test("enforces the same requirements on hosted signup", async () => {
+  test("enforces the same requirements on hosted signup without asking for company or phone", async () => {
     Object.defineProperty(UIConfig, "BILLING_ENABLED", { value: true });
     await renderPage();
+    expect(screen.queryByTestId("companyName")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("companyPhoneNumber")).not.toBeInTheDocument();
     await fillForm("test12");
     await submit();
     expect(errorMessages()).toContain(
@@ -531,7 +504,6 @@ describe("Signup password requirements", () => {
     expect(ModelAPI.createOrUpdate).not.toHaveBeenCalled();
 
     await setField("password", VALID_PASSWORD);
-    await setField("confirmPassword", VALID_PASSWORD);
     await submit();
     expect(ModelAPI.createOrUpdate).toHaveBeenCalledTimes(1);
   });

@@ -155,7 +155,9 @@ export interface SetupGuideVariables {
 
 // The values a guide shows until the reader has picked a key.
 export const SETUP_GUIDE_URL_PLACEHOLDER: string = "<YOUR_ONEUPTIME_URL>";
-export const SETUP_GUIDE_API_KEY_PLACEHOLDER: string = "<YOUR_API_KEY>";
+export const SETUP_GUIDE_API_KEY_PLACEHOLDER: string = "<YOUR_INGESTION_KEY>";
+export const SETUP_GUIDE_INGESTION_KEY_PLACEHOLDER: string =
+  SETUP_GUIDE_API_KEY_PLACEHOLDER;
 
 const FENCE: string = "```";
 

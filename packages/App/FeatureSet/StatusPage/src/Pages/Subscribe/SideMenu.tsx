@@ -1,5 +1,6 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import StatusPageUtil from "../../Utils/StatusPage";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import SideMenu from "Common/UI/Components/SideMenu/SideMenu";
@@ -9,6 +10,7 @@ import { useTranslation } from "react-i18next";
 
 export interface ComponentProps {
   isPreviewStatusPage: boolean;
+  isPrivateStatusPage?: boolean | undefined;
   enableEmailSubscribers: boolean;
   enableSMSSubscribers: boolean;
   enableSlackSubscribers: boolean;
@@ -20,6 +22,9 @@ const SubscribeSideMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { t } = useTranslation();
+  const isPrivateStatusPage: boolean = Boolean(
+    props.isPrivateStatusPage ?? StatusPageUtil.isPrivateStatusPage?.(),
+  );
   return (
     <SideMenu>
       {props.enableEmailSubscribers ? (
@@ -98,6 +103,23 @@ const SubscribeSideMenu: FunctionComponent<ComponentProps> = (
             ),
           }}
           icon={IconProp.Webhook}
+        />
+      ) : (
+        <></>
+      )}
+      {!isPrivateStatusPage ? (
+        <SideMenuItem
+          link={{
+            title: t("subscribe.menu.rss"),
+            isTitleTranslated: true,
+            to: RouteUtil.populateRouteParams(
+              props.isPreviewStatusPage
+                ? (RouteMap[PageMap.PREVIEW_RSS] as Route)
+                : (RouteMap[PageMap.RSS] as Route),
+            ),
+            openInNewTab: true,
+          }}
+          icon={IconProp.RSS}
         />
       ) : (
         <></>

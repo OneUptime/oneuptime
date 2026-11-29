@@ -576,6 +576,11 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         title: "Layers",
       },
       {
+        page: PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES,
+        section: "Basic",
+        title: "Overrides",
+      },
+      {
         page: PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_NOTIFICATION_LOGS,
         section: "Basic",
         title: "Notification Logs",
