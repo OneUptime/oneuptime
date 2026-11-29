@@ -439,7 +439,9 @@ integration("The security scans' queries against ClickHouse", () => {
     if (textLogPresent) {
       expect({
         traceLinesKept: records.some((record: ServerRecord): boolean => {
-          return record.source.startsWith("text_log") && record.level === "Trace";
+          return (
+            record.source.startsWith("text_log") && record.level === "Trace"
+          );
         }),
       }).toEqual({ traceLinesKept: true });
     }
