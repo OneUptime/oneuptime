@@ -33,6 +33,7 @@ import {
   TraceServiceInfo,
   TraceSummary,
   buildServiceInfoMap,
+  formatDurationNano,
   getServiceInfo,
   getSpanLoadState,
   readSpanPage,
@@ -63,6 +64,14 @@ import {
 } from "../../Utils/TraceWaterfall";
 import Span from "Common/Models/AnalyticsModels/Span";
 import Service from "Common/Models/DatabaseModels/Service";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import Navigation from "Common/UI/Utils/Navigation";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import AddTelemetryToDashboardModal, {
+  buildTraceChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -250,6 +259,16 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
     useState<boolean>(false);
   const [perfFixRunId, setPerfFixRunId] = useState<string | null>(null);
   const [perfFixError, setPerfFixError] = useState<string | null>(null);
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
 
   // Responses from a previous trace (or an older refresh) never land.
   const loadGenerationRef: React.MutableRefObject<number> = useRef<number>(0);
@@ -1188,6 +1207,57 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
             void loadTrace("refresh");
           }}
           shareUrl={shareUrl}
+          onAddToDashboard={
+            canAddToDashboard
+              ? () => {
+                  setShowAddToDashboardModal(true);
+                }
+              : undefined
+          }
+          onDeclareIncident={
+            canDeclareIncident
+              ? () => {
+                  const rootServiceId: string | undefined =
+                    tree.roots[0]?.span.serviceId || undefined;
+                  const rootServiceName: string | undefined = rootServiceId
+                    ? serviceNameById.get(rootServiceId)
+                    : undefined;
+                  const rootSpanName: string =
+                    summary.rootSpan?.name || "Trace";
+                  const durationText: string = formatDurationNano(
+                    summary.durationUnixNano,
+                  );
+
+                  const summaryLines: Array<string> = [
+                    `**Trace ID:** \`${traceId}\``,
+                    `**Operation:** \`${rootSpanName}\``,
+                    `**Duration:** ${durationText}`,
+                    `**Errors:** ${summary.errorCount}`,
+                  ];
+
+                  const title: string = summary.isError
+                    ? rootServiceName
+                      ? `Trace error: ${rootSpanName} (${rootServiceName})`
+                      : `Trace error: ${rootSpanName}`
+                    : rootServiceName
+                      ? `Trace issue: ${rootSpanName} (${rootServiceName}, ${durationText})`
+                      : `Trace issue: ${rootSpanName} (${durationText})`;
+
+                  const targetUrl: URL = buildTelemetryIncidentUrl({
+                    context: {
+                      signal: "trace",
+                      title,
+                      serviceId: rootServiceId,
+                      serviceName: rootServiceName,
+                      summaryLines,
+                      explorerUrl: shareUrl,
+                    },
+                    currentUrl: Navigation.getCurrentURL(),
+                  });
+                  Navigation.navigate(targetUrl);
+                }
+              : undefined
+          }
           performanceSuggestion={
             perfFixSuggestion.offer !== SuggestionOffer.None ? (
               <TracePerformanceSuggestion
@@ -1724,6 +1794,37 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
         podEntityKeys={tracePods.keys}
         podCount={tracePods.totalCount}
       />
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={() => {
+            const rootServiceId: string | undefined =
+              tree.roots[0]?.span.serviceId || undefined;
+            const rootServiceName: string | undefined = rootServiceId
+              ? serviceNameById.get(rootServiceId)
+              : undefined;
+            const rootSpanName: string = summary.rootSpan?.name || "";
+
+            return buildTraceChartWidget({
+              title: rootSpanName
+                ? `${rootSpanName} · ${summary.isError ? "Errors" : "p95 Latency"}`
+                : "Trace Latency",
+              metric: summary.isError ? "errorCount" : "p95Duration",
+              spanNameContains: rootSpanName || undefined,
+              ...(rootServiceName
+                ? {
+                    attributeFilters: {
+                      "resource.service.name": rootServiceName,
+                    },
+                  }
+                : {}),
+            });
+          }}
+          defaultNewDashboardName="Traces Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 };

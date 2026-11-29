@@ -14,6 +14,7 @@ import ExceptionsUnresolved from "../Pages/Exceptions/Unresolved";
 import ExceptionsResolved from "../Pages/Exceptions/Resolved";
 import ExceptionsArchived from "../Pages/Exceptions/Archived";
 import ExceptionsDocumentationPage from "../Pages/Exceptions/Documentation";
+import ExceptionsSourceMapsSettingsPage from "../Pages/Exceptions/Settings/SourceMaps";
 import ExceptionView from "../Pages/Exceptions/View/Index";
 import ExceptionDetailSection from "../Components/Exceptions/ExceptionDetailSection";
 import ExceptionsAIInsightsPage from "../Pages/Exceptions/AI/Insights";
@@ -82,6 +83,19 @@ const ExceptionsRoutes: FunctionComponent<ComponentProps> = (
             <ExceptionsDocumentationPage
               {...props}
               pageRoute={RouteMap[PageMap.EXCEPTIONS_DOCUMENTATION] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={
+            ExceptionsRoutePath[PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS] || ""
+          }
+          element={
+            <ExceptionsSourceMapsSettingsPage
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS] as Route
+              }
             />
           }
         />

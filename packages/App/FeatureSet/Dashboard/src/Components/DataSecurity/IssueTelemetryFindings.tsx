@@ -11,7 +11,7 @@ import {
   DROPPED_TOOLTIP,
   DropMetricState,
   getDropMetricState,
-  getRulesRoute,
+  getPrivacyRulesHubRoute,
   getScrubItGates,
   getScrubItState,
   SCRUB_IT,
@@ -884,7 +884,7 @@ const IssueTelemetryFindings: FunctionComponent<ComponentProps> = (
                 : SCRUB_NOTICES[notice.signal] || SCRUB_NOTICES.log
             }
             ruleName={notice.ruleName}
-            rulesRoute={getRulesRoute(notice.signal)}
+            rulesRoute={getPrivacyRulesHubRoute(notice.signal)}
             dataTestId={
               notice.isDrop
                 ? "data-security-issue-findings-drop-notice"

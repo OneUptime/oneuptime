@@ -8,7 +8,7 @@ import MetricReadersList, {
   isMetricReaderGroupShown,
 } from "../Metrics/Readers/MetricReadersList";
 import DataSecurityApi from "./DataSecurityApi";
-import { getRulesRoute } from "./TelemetryScrubIt";
+import { getPrivacyRulesHubRoute } from "./TelemetryScrubIt";
 import {
   DataSecurityDropMetricImpact,
   DataSecurityDropMetricResult,
@@ -330,7 +330,7 @@ const DropMetricModal: FunctionComponent<ComponentProps> = (
             name: (
               <AppLink
                 className="font-medium underline [overflow-wrap:anywhere]"
-                to={getRulesRoute("metric")}
+                to={getPrivacyRulesHubRoute("metric")}
               >
                 {impact.existingRule.name}
               </AppLink>
@@ -431,7 +431,7 @@ const DropMetricModal: FunctionComponent<ComponentProps> = (
                   rules: (
                     <AppLink
                       className="font-medium text-indigo-600 hover:underline"
-                      to={getRulesRoute("metric")}
+                      to={getPrivacyRulesHubRoute("metric")}
                     >
                       {translator.translateText(PIPELINE_RULES) ||
                         PIPELINE_RULES}

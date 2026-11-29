@@ -58,6 +58,18 @@ import MetricCharts from "../MetricCharts";
 import PromQLQueryUtil from "../../../Utils/PromQLQuery";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageMap from "../../../Utils/PageMap";
+import URL from "Common/Types/API/URL";
+import OneUptimeDate from "Common/Types/Date";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import AddTelemetryToDashboardModal, {
+  buildPromQLChartWidget,
+  canAddTelemetryToDashboard,
+} from "../../Telemetry/AddTelemetryToDashboardModal";
+import TelemetryExplorerActionBar from "../../Telemetry/TelemetryExplorerActionBar";
+import { buildTelemetryIncidentUrl } from "../../Telemetry/TelemetryIncidentPrefill";
 
 /*
  * The Metrics page's PromQL tab (issue #6796): write a PromQL query over
@@ -158,6 +170,20 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
   const [view, setView] = useState<PromQLResultView>(PromQLResultView.Graph);
   const [runState, setRunState] = useState<RunState>({ kind: "idle" });
   const [metricNames, setMetricNames] = useState<Array<string>>([]);
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
+  const canCreateMonitor: boolean = useMemo(() => {
+    return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
   // The query the result on screen is for, so a new window or view reruns it.
   const ranQueryRef: React.MutableRefObject<string | null> = useRef(null);
   const runSequenceRef: React.MutableRefObject<number> = useRef(0);
@@ -283,6 +309,79 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
     });
   };
 
+  const activePromQLQuery: string = (
+    (runState.kind === "done" ? runState.query : query) || ""
+  ).trim();
+
+  const navigateToCreateMonitor: () => void = useCallback((): void => {
+    const route: Route = RouteUtil.populateRouteParams(
+      RouteMap[PageMap.MONITOR_CREATE] as Route,
+    );
+    const currentUrl: URL = Navigation.getCurrentURL();
+    const targetUrl: URL = new URL(
+      currentUrl.protocol,
+      currentUrl.hostname,
+      route,
+    );
+    if (activePromQLQuery) {
+      targetUrl.addQueryParam("promQL", activePromQLQuery, true);
+    }
+    const window: InBetween<Date> =
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+    targetUrl.addQueryParam(
+      "startTime",
+      OneUptimeDate.toString(window.startValue),
+      true,
+    );
+    targetUrl.addQueryParam(
+      "endTime",
+      OneUptimeDate.toString(window.endValue),
+      true,
+    );
+    Navigation.navigate(targetUrl);
+  }, [activePromQLQuery, timeRange]);
+
+  const navigateToDeclareIncident: () => void = useCallback((): void => {
+    const currentUrl: URL = Navigation.getCurrentURL();
+    const explorerUrl: URL = new URL(
+      currentUrl.protocol,
+      currentUrl.hostname,
+      RouteUtil.populateRouteParams(RouteMap[PageMap.METRICS_PROMQL] as Route),
+    );
+    if (activePromQLQuery) {
+      explorerUrl.addQueryParam("query", activePromQLQuery, true);
+    }
+
+    const summaryLines: Array<string> = [];
+    if (activePromQLQuery) {
+      summaryLines.push(`**PromQL Query:** \`${activePromQLQuery}\``);
+    }
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "promql",
+        title: activePromQLQuery
+          ? `PromQL alert: ${activePromQLQuery}`
+          : "Metrics PromQL issue",
+        summaryLines,
+        explorerUrl: explorerUrl.toString(),
+      },
+      currentUrl,
+    });
+    Navigation.navigate(targetUrl);
+  }, [activePromQLQuery]);
+
+  const buildPromQLDashboardComponent: () => DashboardBaseComponent | null =
+    useCallback((): DashboardBaseComponent | null => {
+      if (!activePromQLQuery) {
+        return null;
+      }
+      return buildPromQLChartWidget({
+        query: activePromQLQuery,
+        title: activePromQLQuery,
+      });
+    }, [activePromQLQuery]);
+
   const prometheusServerUrl: string = PromQLQueryUtil.getPrometheusServerUrl();
 
   const docsUrl: string = `${DOCS_URL.toString()}${PROMQL_DOCS_PATH}`;
@@ -361,15 +460,36 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
                 )}
               </span>
             </div>
-            <Button
-              title={translator.translateText("Run Query")}
-              isTitleTranslated={true}
-              icon={IconProp.Play}
-              buttonStyle={ButtonStyleType.PRIMARY}
-              isLoading={runState.kind === "running"}
-              onClick={runCurrent}
-              dataTestId={PROMQL_RUN_BUTTON_TEST_ID}
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <TelemetryExplorerActionBar
+                testIdPrefix="promql"
+                onCreateMonitor={
+                  canCreateMonitor ? navigateToCreateMonitor : undefined
+                }
+                createMonitorTooltip="Create a PromQL metric monitor from this expression."
+                onAddToDashboard={
+                  canAddToDashboard
+                    ? () => {
+                        setShowAddToDashboardModal(true);
+                      }
+                    : undefined
+                }
+                addToDashboardTooltip="Add this PromQL query as a live chart widget on a dashboard."
+                onDeclareIncident={
+                  canDeclareIncident ? navigateToDeclareIncident : undefined
+                }
+                declareIncidentTooltip="Declare an incident with this PromQL query pre-filled."
+              />
+              <Button
+                title={translator.translateText("Run Query")}
+                isTitleTranslated={true}
+                icon={IconProp.Play}
+                buttonStyle={ButtonStyleType.PRIMARY}
+                isLoading={runState.kind === "running"}
+                onClick={runCurrent}
+                dataTestId={PROMQL_RUN_BUTTON_TEST_ID}
+              />
+            </div>
           </div>
 
           <div className="border-t border-gray-100 pt-3">
@@ -510,6 +630,17 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
           </div>
         </div>
       </Card>
+
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={buildPromQLDashboardComponent}
+          emptyMessage="Write a PromQL query before adding it to a dashboard."
+          defaultNewDashboardName="PromQL Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 };

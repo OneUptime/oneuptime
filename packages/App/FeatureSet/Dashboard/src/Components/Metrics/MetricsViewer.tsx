@@ -20,6 +20,19 @@ import {
 } from "Common/UI/Components/TelemetryViewer/types";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import Service from "Common/Models/DatabaseModels/Service";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import MonitorType from "Common/Types/Monitor/MonitorType";
+import MetricExplorerUrl from "Common/Utils/Metrics/MetricExplorerUrl";
+import Dictionary from "Common/Types/Dictionary";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import AddTelemetryToDashboardModal, {
+  buildMetricChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import TelemetryExplorerActionBar from "../Telemetry/TelemetryExplorerActionBar";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import Metric from "Common/Models/AnalyticsModels/Metric";
 import ModelAPI, {
   ListResult as ModelListResult,
@@ -133,7 +146,6 @@ import MetricSavedView from "Common/Models/DatabaseModels/MetricSavedView";
 import TelemetrySavedViewState from "Common/Types/Telemetry/TelemetrySavedViewState";
 import TelemetrySavedViewType from "Common/Types/Telemetry/TelemetrySavedViewType";
 import EqualToOrNull from "Common/Types/BaseDatabase/EqualToOrNull";
-import Dictionary from "Common/Types/Dictionary";
 import { DictionaryEntryValue } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import {
   ATTRIBUTE_FACET_PREFIX,
@@ -2413,280 +2425,464 @@ const MetricsViewer: FunctionComponent<Props> = (
       setPage(1);
     }, []);
 
+  const canCreateMonitor: boolean = useMemo(() => {
+    return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
+  const primaryMetricName: string = useMemo(() => {
+    const firstVisible: MetricType | undefined = displayMetrics.find(
+      (item: MetricType): boolean => {
+        return Boolean(item.name && !isMetricRowGroupGapName(item.name));
+      },
+    );
+    return firstVisible?.name?.trim() || "";
+  }, [displayMetrics]);
+
+  const singleScopedServiceId: string | undefined = useMemo(() => {
+    if (props.serviceIds && props.serviceIds.length === 1) {
+      return props.serviceIds[0]?.toString();
+    }
+    const serviceChips: Array<ActiveFilter> = activeFilters.filter(
+      (f: ActiveFilter): boolean => {
+        return f.facetKey === "serviceId";
+      },
+    );
+    if (serviceChips.length === 1 && serviceChips[0]?.value) {
+      return serviceChips[0].value;
+    }
+    return undefined;
+  }, [props.serviceIds, activeFilters]);
+
+  const singleScopedServiceName: string | undefined = useMemo(() => {
+    if (!singleScopedServiceId) {
+      return undefined;
+    }
+    return entityNameMap[singleScopedServiceId]?.name;
+  }, [singleScopedServiceId, entityNameMap]);
+
+  const navigateToCreateMonitor: () => void = useCallback((): void => {
+    const route: Route = RouteUtil.populateRouteParams(
+      RouteMap[PageMap.MONITOR_CREATE] as Route,
+    );
+    const currentUrl: URL = Navigation.getCurrentURL();
+    const targetUrl: URL = new URL(
+      currentUrl.protocol,
+      currentUrl.hostname,
+      route,
+    );
+
+    if (primaryMetricName) {
+      const window: InBetween<Date> =
+        RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+      const urlParams: Dictionary<string> =
+        MetricExplorerUrl.buildQueryParamsFromMetricViewData({
+          startAndEndDate: window,
+          queryConfigs: [
+            {
+              metricAliasData: {
+                metricVariable: "a",
+                title: primaryMetricName,
+                description: undefined,
+                legend: primaryMetricName,
+                legendUnit: undefined,
+              },
+              metricQueryData: {
+                filterData: {
+                  metricName: primaryMetricName,
+                  ...(singleScopedServiceId
+                    ? { serviceIds: [new ObjectID(singleScopedServiceId)] }
+                    : {}),
+                },
+              },
+            },
+          ],
+          formulaConfigs: [],
+        });
+
+      for (const key of Object.keys(urlParams)) {
+        targetUrl.addQueryParam(key, urlParams[key] as string, true);
+      }
+    } else {
+      targetUrl.addQueryParam("monitorType", MonitorType.Metrics, true);
+    }
+
+    Navigation.navigate(targetUrl);
+  }, [primaryMetricName, singleScopedServiceId, timeRange]);
+
+  const navigateToDeclareIncident: () => void = useCallback((): void => {
+    const summaryLines: Array<string> = [];
+    if (primaryMetricName) {
+      summaryLines.push(`**Metric:** \`${primaryMetricName}\``);
+    }
+    if (submittedSearch.trim()) {
+      summaryLines.push(`**Search:** \`${submittedSearch.trim()}\``);
+    }
+
+    const title: string = primaryMetricName
+      ? singleScopedServiceName
+        ? `Metric issue: ${primaryMetricName} (${singleScopedServiceName})`
+        : `Metric issue: ${primaryMetricName}`
+      : singleScopedServiceName
+        ? `Metrics issue in ${singleScopedServiceName}`
+        : "Metrics issue";
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "metrics",
+        title,
+        serviceId: singleScopedServiceId,
+        serviceName: singleScopedServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
+
+    Navigation.navigate(targetUrl);
+  }, [
+    primaryMetricName,
+    submittedSearch,
+    singleScopedServiceId,
+    singleScopedServiceName,
+  ]);
+
+  const buildMetricsDashboardComponent: () => DashboardBaseComponent | null =
+    useCallback((): DashboardBaseComponent | null => {
+      if (!primaryMetricName) {
+        return null;
+      }
+      return buildMetricChartWidget({
+        metricName: primaryMetricName,
+        title: singleScopedServiceName
+          ? `${primaryMetricName} · ${singleScopedServiceName}`
+          : primaryMetricName,
+        ...(singleScopedServiceName
+          ? { attributes: { "resource.service.name": singleScopedServiceName } }
+          : {}),
+      });
+    }, [primaryMetricName, singleScopedServiceName]);
+
   return (
-    <TelemetryViewer<MetricType>
-      items={displayMetrics}
-      isLoading={isLoading || attributeFilterLoading}
-      error={error || undefined}
-      onRefresh={() => {
-        void fetchMetrics();
-      }}
-      toolbarLeadingActions={
-        !isScoped ? (
-          <TelemetrySavedViewsControl<MetricSavedView>
-            modelType={MetricSavedView}
-            savedViewNoun="Metric"
-            explorerLabel="metrics"
-            hasInitialUrlState={hasInitialUrlState}
-            initialSavedViewId={initialUrlState.savedViewId}
-            initialStateOverrides={initialStateOverrides}
-            onSelectionChange={setSelectedSavedViewId}
-            captureCurrentState={captureCurrentState}
-            applyState={applySavedViewState}
-            onError={setError}
-            /*
-             * List-page views only. viewType is NULL on rows created
-             * before the explorer got its own saved views — those are
-             * list views by definition, hence EqualToOrNull.
-             */
-            additionalQuery={
-              {
-                viewType: new EqualToOrNull<string>(
-                  TelemetrySavedViewType.List,
-                ),
-              } as Query<MetricSavedView>
+    <>
+      <TelemetryViewer<MetricType>
+        items={displayMetrics}
+        isLoading={isLoading || attributeFilterLoading}
+        error={error || undefined}
+        onRefresh={() => {
+          void fetchMetrics();
+        }}
+        toolbarTrailingActions={
+          <TelemetryExplorerActionBar
+            testIdPrefix="metrics"
+            onCreateMonitor={
+              canCreateMonitor ? navigateToCreateMonitor : undefined
             }
-            additionalSaveFields={
-              {
-                viewType: TelemetrySavedViewType.List,
-              } as Partial<MetricSavedView>
-            }
-          />
-        ) : undefined
-      }
-      emptyMessage="No metrics found"
-      emptyContent={
-        showsTelemetryFirstSteps({
-          hasFirstSteps: Boolean(props.offersSetupWhenEmpty),
-          isEmpty: true,
-          filterCount: activeFilters.length,
-          searchText: submittedSearch,
-        }) ? (
-          <TelemetryFirstStepsEmptyState
-            signal={TelemetryFirstStepsSignal.Metrics}
-            timeRange={timeRange}
-            onTimeRangeChange={(value: RangeStartAndEndDateTime) => {
-              setTimeRange(value);
-              props.onTimeRangeChange?.(value);
-            }}
-          />
-        ) : undefined
-      }
-      itemLabel="metrics"
-      renderGroupHeading={
-        getDisplayRowGroup
-          ? (metric: MetricType, index: number): ReactElement | null => {
-              const title: string | null = getMetricRowGroupHeading({
-                names: displayMetrics.map((item: MetricType): string => {
-                  return item.name || "";
-                }),
-                index,
-                getRowGroup: getDisplayRowGroup,
-              });
-
-              if (!title) {
-                return null;
-              }
-
-              const group: MetricRowGroup | undefined = getDisplayRowGroup(
-                metric.name || "",
-              );
-              const gap: MetricRowGroupGap | undefined = group
-                ? gapsByGroup.get(group.key)
-                : undefined;
-
-              return (
-                <MetricRowGroupHeading
-                  title={title}
-                  gapCount={gap?.keys.length}
-                  isGapOpen={Boolean(gap && openGaps.has(gap.group.key))}
-                  onToggleGap={
-                    gap && props.renderRowGroupGap
-                      ? () => {
-                          setOpenGaps((open: Set<string>): Set<string> => {
-                            const next: Set<string> = new Set<string>(open);
-
-                            if (next.has(gap.group.key)) {
-                              next.delete(gap.group.key);
-                            } else {
-                              next.add(gap.group.key);
-                            }
-
-                            return next;
-                          });
-                        }
-                      : undefined
+            createMonitorTooltip="Create a metric monitor from this view."
+            onAddToDashboard={
+              canAddToDashboard
+                ? () => {
+                    setShowAddToDashboardModal(true);
                   }
-                  gapContent={
-                    gap && props.renderRowGroupGap
-                      ? props.renderRowGroupGap(gap)
-                      : undefined
-                  }
-                />
-              );
-            }
-          : undefined
-      }
-      renderRow={(metric: MetricType): ReactElement | null => {
-        const name: string = metric.name || "";
-
-        // A section's stand-in: its heading says it all.
-        if (isMetricRowGroupGapName(name)) {
-          return null;
-        }
-
-        return (
-          <MetricRow
-            metric={metric}
-            sparklinePoints={sparklineData[name]}
-            sparklineLoading={sparklineLoading}
-            lastValue={sparklineLastValue[name]}
-            valueSuffix={rowValueLabels[name]?.suffix}
-            valueUnit={
-              props.getRowValueUnit ? props.getRowValueUnit(name) : undefined
-            }
-            valueCaption={
-              rowValueLabels[name]
-                ? rowValueLabels[name]!.caption
-                : props.defaultRowValueCaption
-            }
-            valueCaptionSince={rowValueLabels[name]?.captionSince}
-            serviceIds={serviceIdsToDisplay}
-            restrictServicesToIds={
-              entityScopedServiceIds
-                ? entityScopedServiceIds[name] || []
                 : undefined
             }
-            onClick={getMetricRowClickHandler({
-              metric,
-              onMetricClick: props.onMetricClick,
-              disableMetricDrillDown: props.disableMetricDrillDown,
-              navigate: handleRowClick,
-            })}
+            addToDashboardTooltip="Add a metric chart from this view to a dashboard."
+            onDeclareIncident={
+              canDeclareIncident ? navigateToDeclareIncident : undefined
+            }
+            declareIncidentTooltip="Declare an incident with this metric view's context pre-filled."
           />
-        );
-      }}
-      getRowKey={(metric: MetricType, index: number): string => {
-        return `${metric._id?.toString() || metric.name || "row"}-${index}`;
-      }}
-      // Search
-      searchValue={searchValue}
-      onSearchChange={setSearchValue}
-      onSearchSubmit={() => {
-        setSubmittedSearch(searchValue);
-        setPage(1);
-      }}
-      searchPlaceholder="Search metrics — e.g. name:http.server.* service:api @container.name:postgres"
-      searchSuggestions={["name", "service"]}
-      searchAttributeSuggestions={telemetryAttributes}
-      searchValueSuggestions={attributeValues.valueSuggestions}
-      searchAttributesLoading={attributesLoading}
-      searchValuesLoading={attributeValues.isLoading}
-      searchValuesError={attributeValues.error}
-      onRetrySearchValues={attributeValues.retry}
-      searchHasNoValues={attributeValues.hasNoValues}
-      onSearchFieldValueSelect={(
-        fieldKey: string,
-        value: string,
-      ): boolean | void => {
-        /*
-         * `name` and `service` are handled via the typed search path
-         * (fragment match + service resolution), so they stay in the search
-         * string — return false so the search bar keeps the token in the
-         * input and submits the search as-is. (Setting the search state
-         * here instead doesn't work: the bar clears the token right after
-         * this callback, which empties the input and resets the submitted
-         * search, silently dropping the filter.)
-         *
-         * Anything carrying grammar — a glob, `~contains`, an any-of list,
-         * a comparison — stays in the input too. The bar resolves a typed
-         * value against the suggestion list before calling this, so a glob
-         * with exactly one matching suggestion would arrive here already
-         * replaced by that one literal value: `@k:a*` silently chipped as
-         * `@k:abc`.
-         *
-         * Everything else is a telemetry attribute — turn it into a chip
-         * with the `attributes.` prefix so it lives in `activeFilters` and
-         * is routed through the analytics query. Known-field detection is
-         * case-insensitive; the attribute key keeps its original case,
-         * because ClickHouse resolves a plain equality with a direct map
-         * subscript (`attributes['k']`) and that lookup IS case-sensitive.
-         * Only the substring and glob operators reach the backend's
-         * case-insensitive key match.
-         *
-         * For the chip branch, strip surrounding quotes so a value like
-         * `"my-value"` doesn't get stored with them. The known-field branch
-         * preserves them because the search string is re-parsed, and the
-         * parser strips them itself.
-         */
-        const lowerFieldKey: string = fieldKey.toLowerCase();
-        if (METRICS_KNOWN_FIELD_KEYS.has(lowerFieldKey)) {
-          return false;
         }
-        if (valueCarriesSearchSyntax(value)) {
-          return false;
+        toolbarLeadingActions={
+          !isScoped ? (
+            <TelemetrySavedViewsControl<MetricSavedView>
+              modelType={MetricSavedView}
+              savedViewNoun="Metric"
+              explorerLabel="metrics"
+              hasInitialUrlState={hasInitialUrlState}
+              initialSavedViewId={initialUrlState.savedViewId}
+              initialStateOverrides={initialStateOverrides}
+              onSelectionChange={setSelectedSavedViewId}
+              captureCurrentState={captureCurrentState}
+              applyState={applySavedViewState}
+              onError={setError}
+              /*
+               * List-page views only. viewType is NULL on rows created
+               * before the explorer got its own saved views — those are
+               * list views by definition, hence EqualToOrNull.
+               */
+              additionalQuery={
+                {
+                  viewType: new EqualToOrNull<string>(
+                    TelemetrySavedViewType.List,
+                  ),
+                } as Query<MetricSavedView>
+              }
+              additionalSaveFields={
+                {
+                  viewType: TelemetrySavedViewType.List,
+                } as Partial<MetricSavedView>
+              }
+            />
+          ) : undefined
         }
-        const cleanValue: string =
-          value.length >= 2 && value.startsWith('"') && value.endsWith('"')
-            ? value.slice(1, -1)
-            : value;
-        handleFacetInclude(`${ATTRIBUTE_FACET_PREFIX}${fieldKey}`, cleanValue);
-      }}
-      searchFieldAliasMap={METRICS_FIELD_ALIAS_MAP}
-      searchHelpRows={SEARCH_HELP_ROWS}
-      searchHelpCombinedExample="service:api @container.name:postgres http.server.duration"
-      // Time (drives sparkline range)
-      timeRange={timeRange}
-      onTimeRangeChange={(value: RangeStartAndEndDateTime) => {
-        setTimeRange(value);
-        // User-initiated (the toolbar picker) — lift to a controlling host.
-        props.onTimeRangeChange?.(value);
-      }}
-      // Facets
-      showFacetSidebar={!isScoped}
-      facetData={facetData}
-      facetConfigs={facetConfigs}
-      facetLoading={facetLoading}
-      timedOutFacets={timedOutFacets}
-      facetError={facetError}
-      onRetryFacets={() => {
-        void fetchFacets();
-      }}
-      onFacetInclude={handleFacetInclude}
-      onFacetExclude={handleFacetExclude}
-      onFacetSearchChange={(facetKey: string, text: string) => {
-        setFacetSearchText(
-          (prev: Record<string, string>): Record<string, string> => {
-            if ((prev[facetKey] || "") === text) {
-              return prev;
-            }
-            const next: Record<string, string> = { ...prev };
-            if (text.length === 0) {
-              delete next[facetKey];
-            } else {
-              next[facetKey] = text;
-            }
-            return next;
-          },
-        );
-      }}
-      // Active filters
-      activeFilters={mergedActiveFilters}
-      onRemoveFilter={handleRemoveFilter}
-      onClearAllFilters={handleClearAllFilters}
-      lockedFilterSignal="metrics"
-      // No top histogram for metrics
-      showHistogram={false}
-      // Pagination
-      page={page}
-      pageSize={pageSize}
-      totalCount={totalCount}
-      onPageChange={setPage}
-      onPageSizeChange={(size: number) => {
-        setPageSize(size);
-        setPage(1);
-      }}
-    />
+        emptyMessage="No metrics found"
+        emptyContent={
+          showsTelemetryFirstSteps({
+            hasFirstSteps: Boolean(props.offersSetupWhenEmpty),
+            isEmpty: true,
+            filterCount: activeFilters.length,
+            searchText: submittedSearch,
+          }) ? (
+            <TelemetryFirstStepsEmptyState
+              signal={TelemetryFirstStepsSignal.Metrics}
+              timeRange={timeRange}
+              onTimeRangeChange={(value: RangeStartAndEndDateTime) => {
+                setTimeRange(value);
+                props.onTimeRangeChange?.(value);
+              }}
+            />
+          ) : undefined
+        }
+        itemLabel="metrics"
+        renderGroupHeading={
+          getDisplayRowGroup
+            ? (metric: MetricType, index: number): ReactElement | null => {
+                const title: string | null = getMetricRowGroupHeading({
+                  names: displayMetrics.map((item: MetricType): string => {
+                    return item.name || "";
+                  }),
+                  index,
+                  getRowGroup: getDisplayRowGroup,
+                });
+
+                if (!title) {
+                  return null;
+                }
+
+                const group: MetricRowGroup | undefined = getDisplayRowGroup(
+                  metric.name || "",
+                );
+                const gap: MetricRowGroupGap | undefined = group
+                  ? gapsByGroup.get(group.key)
+                  : undefined;
+
+                return (
+                  <MetricRowGroupHeading
+                    title={title}
+                    gapCount={gap?.keys.length}
+                    isGapOpen={Boolean(gap && openGaps.has(gap.group.key))}
+                    onToggleGap={
+                      gap && props.renderRowGroupGap
+                        ? () => {
+                            setOpenGaps((open: Set<string>): Set<string> => {
+                              const next: Set<string> = new Set<string>(open);
+
+                              if (next.has(gap.group.key)) {
+                                next.delete(gap.group.key);
+                              } else {
+                                next.add(gap.group.key);
+                              }
+
+                              return next;
+                            });
+                          }
+                        : undefined
+                    }
+                    gapContent={
+                      gap && props.renderRowGroupGap
+                        ? props.renderRowGroupGap(gap)
+                        : undefined
+                    }
+                  />
+                );
+              }
+            : undefined
+        }
+        renderRow={(metric: MetricType): ReactElement | null => {
+          const name: string = metric.name || "";
+
+          // A section's stand-in: its heading says it all.
+          if (isMetricRowGroupGapName(name)) {
+            return null;
+          }
+
+          return (
+            <MetricRow
+              metric={metric}
+              sparklinePoints={sparklineData[name]}
+              sparklineLoading={sparklineLoading}
+              lastValue={sparklineLastValue[name]}
+              valueSuffix={rowValueLabels[name]?.suffix}
+              valueUnit={
+                props.getRowValueUnit ? props.getRowValueUnit(name) : undefined
+              }
+              valueCaption={
+                rowValueLabels[name]
+                  ? rowValueLabels[name]!.caption
+                  : props.defaultRowValueCaption
+              }
+              valueCaptionSince={rowValueLabels[name]?.captionSince}
+              serviceIds={serviceIdsToDisplay}
+              restrictServicesToIds={
+                entityScopedServiceIds
+                  ? entityScopedServiceIds[name] || []
+                  : undefined
+              }
+              onClick={getMetricRowClickHandler({
+                metric,
+                onMetricClick: props.onMetricClick,
+                disableMetricDrillDown: props.disableMetricDrillDown,
+                navigate: handleRowClick,
+              })}
+            />
+          );
+        }}
+        getRowKey={(metric: MetricType, index: number): string => {
+          return `${metric._id?.toString() || metric.name || "row"}-${index}`;
+        }}
+        // Search
+        searchValue={searchValue}
+        onSearchChange={setSearchValue}
+        onSearchSubmit={() => {
+          setSubmittedSearch(searchValue);
+          setPage(1);
+        }}
+        searchPlaceholder="Search metrics — e.g. name:http.server.* service:api @container.name:postgres"
+        searchSuggestions={["name", "service"]}
+        searchAttributeSuggestions={telemetryAttributes}
+        searchValueSuggestions={attributeValues.valueSuggestions}
+        searchAttributesLoading={attributesLoading}
+        searchValuesLoading={attributeValues.isLoading}
+        searchValuesError={attributeValues.error}
+        onRetrySearchValues={attributeValues.retry}
+        searchHasNoValues={attributeValues.hasNoValues}
+        onSearchFieldValueSelect={(
+          fieldKey: string,
+          value: string,
+        ): boolean | void => {
+          /*
+           * `name` and `service` are handled via the typed search path
+           * (fragment match + service resolution), so they stay in the search
+           * string — return false so the search bar keeps the token in the
+           * input and submits the search as-is. (Setting the search state
+           * here instead doesn't work: the bar clears the token right after
+           * this callback, which empties the input and resets the submitted
+           * search, silently dropping the filter.)
+           *
+           * Anything carrying grammar — a glob, `~contains`, an any-of list,
+           * a comparison — stays in the input too. The bar resolves a typed
+           * value against the suggestion list before calling this, so a glob
+           * with exactly one matching suggestion would arrive here already
+           * replaced by that one literal value: `@k:a*` silently chipped as
+           * `@k:abc`.
+           *
+           * Everything else is a telemetry attribute — turn it into a chip
+           * with the `attributes.` prefix so it lives in `activeFilters` and
+           * is routed through the analytics query. Known-field detection is
+           * case-insensitive; the attribute key keeps its original case,
+           * because ClickHouse resolves a plain equality with a direct map
+           * subscript (`attributes['k']`) and that lookup IS case-sensitive.
+           * Only the substring and glob operators reach the backend's
+           * case-insensitive key match.
+           *
+           * For the chip branch, strip surrounding quotes so a value like
+           * `"my-value"` doesn't get stored with them. The known-field branch
+           * preserves them because the search string is re-parsed, and the
+           * parser strips them itself.
+           */
+          const lowerFieldKey: string = fieldKey.toLowerCase();
+          if (METRICS_KNOWN_FIELD_KEYS.has(lowerFieldKey)) {
+            return false;
+          }
+          if (valueCarriesSearchSyntax(value)) {
+            return false;
+          }
+          const cleanValue: string =
+            value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+              ? value.slice(1, -1)
+              : value;
+          handleFacetInclude(
+            `${ATTRIBUTE_FACET_PREFIX}${fieldKey}`,
+            cleanValue,
+          );
+        }}
+        searchFieldAliasMap={METRICS_FIELD_ALIAS_MAP}
+        searchHelpRows={SEARCH_HELP_ROWS}
+        searchHelpCombinedExample="service:api @container.name:postgres http.server.duration"
+        // Time (drives sparkline range)
+        timeRange={timeRange}
+        onTimeRangeChange={(value: RangeStartAndEndDateTime) => {
+          setTimeRange(value);
+          // User-initiated (the toolbar picker) — lift to a controlling host.
+          props.onTimeRangeChange?.(value);
+        }}
+        // Facets
+        showFacetSidebar={!isScoped}
+        facetData={facetData}
+        facetConfigs={facetConfigs}
+        facetLoading={facetLoading}
+        timedOutFacets={timedOutFacets}
+        facetError={facetError}
+        onRetryFacets={() => {
+          void fetchFacets();
+        }}
+        onFacetInclude={handleFacetInclude}
+        onFacetExclude={handleFacetExclude}
+        onFacetSearchChange={(facetKey: string, text: string) => {
+          setFacetSearchText(
+            (prev: Record<string, string>): Record<string, string> => {
+              if ((prev[facetKey] || "") === text) {
+                return prev;
+              }
+              const next: Record<string, string> = { ...prev };
+              if (text.length === 0) {
+                delete next[facetKey];
+              } else {
+                next[facetKey] = text;
+              }
+              return next;
+            },
+          );
+        }}
+        // Active filters
+        activeFilters={mergedActiveFilters}
+        onRemoveFilter={handleRemoveFilter}
+        onClearAllFilters={handleClearAllFilters}
+        lockedFilterSignal="metrics"
+        // No top histogram for metrics
+        showHistogram={false}
+        // Pagination
+        page={page}
+        pageSize={pageSize}
+        totalCount={totalCount}
+        onPageChange={setPage}
+        onPageSizeChange={(size: number) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+      />
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={buildMetricsDashboardComponent}
+          emptyMessage="No metrics are shown yet to add to a dashboard."
+          defaultNewDashboardName="Metrics Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
+    </>
   );
 };
 
