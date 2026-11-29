@@ -77,6 +77,7 @@ OneUptime stocke les métriques à la manière d'OpenTelemetry. PromQL les lit a
 - **L'unité fait partie du nom**, comme l'écrivent Prometheus 3 et l'OpenTelemetry Collector : `s` ajoute `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` et `%` `_percent` ; une jauge en `1` se termine par `_ratio` et un compteur par `_total`, et une unité entre accolades, comme `{request}`, n'ajoute rien. Le nom sans son unité trouve aussi la métrique, et **Ajouter un nom de métrique** liste chaque métrique avec elle.
 - **Les compteurs delta sont additionnés** depuis le début de la plage de temps de la requête, si bien que `rate()` et `increase()` les lisent comme n'importe quel autre compteur.
 - **Les histogrammes exponentiels** ont `_count` et `_sum`, mais pas de buckets.
+- **Une série s'arrête là où elle est marquée comme obsolète**, comme dans Prometheus. Quand le récepteur Prometheus d'un collecteur envoie un marqueur d'obsolescence, parce qu'une collecte a échoué ou que la série a disparu, un sélecteur ne trouve plus rien de la série à partir de ce moment, jusqu'à son échantillon suivant. Sa dernière valeur ne reste pas valable pendant les cinq minutes sur lesquelles un sélecteur remonte. Les plages, `rate()` et les fonctions `_over_time` ne lisent que les échantillons.
 
 ## Connecter Grafana
 

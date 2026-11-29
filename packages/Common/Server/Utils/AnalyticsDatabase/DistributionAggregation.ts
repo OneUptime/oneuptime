@@ -53,10 +53,12 @@ export function getRollupAggregationExpression(
  * in `count`, so:
  *
  *   Avg   -> sum(sum) / sum(count)   (count-weighted mean of
- *            observations, not the mean of per-export-interval sums)
+ *            observations, not the mean of per-export-interval sums;
+ *            only the rows that carry their total count here)
  *   Sum   -> sum(sum)                (total of all observations)
  *   Count -> sum(count)              (number of observations, not
- *            the number of export intervals)
+ *            the number of export intervals - a histogram's too when
+ *            it leaves its optional OTLP sum out)
  *   Min   -> min(min), falling back to the datapoint mean when the
  *            optional OTLP min is absent
  *   Max   -> max(max), same fallback
@@ -64,6 +66,11 @@ export function getRollupAggregationExpression(
  * Scalar rows (Sum/Gauge points — `count` is null) degrade to the
  * plain value semantics these aggregations always had: each row is
  * one observation of `value` with weight 1.
+ *
+ * A stale marker (no value and no count, #11647) would count as nothing
+ * here, but a bucket of nothing but markers would still read 0 for Avg,
+ * Sum and Count: every read of the raw rows leaves markers out before
+ * this folds them (MetricService.getReadFilter, MetricRecordedValue).
  */
 export function getDistributionAwareAggregationExpression(
   aggregationType: AggregationType,
@@ -71,7 +78,10 @@ export function getDistributionAwareAggregationExpression(
 ): string {
   const distRowCondition: string = `isNotNull(count) AND isNotNull(coalesce(sum, ${column}))`;
   const observationTotalExpression: string = `sum(multiIf(${distRowCondition}, toFloat64(coalesce(sum, ${column})), isNotNull(${column}), toFloat64(${column}), 0))`;
-  const observationCountExpression: string = `sum(multiIf(${distRowCondition}, toFloat64(count), isNotNull(${column}), 1, 0))`;
+  // The observations whose total is known: what an average divides by.
+  const totalledCountExpression: string = `sum(multiIf(${distRowCondition}, toFloat64(count), isNotNull(${column}), 1, 0))`;
+  // Every observation: a distribution row's count, its sum known or not.
+  const observationCountExpression: string = `sum(multiIf(isNotNull(count), toFloat64(count), isNotNull(${column}), 1, 0))`;
   const datapointMeanExpression: string = `toFloat64(coalesce(sum, ${column})) / toFloat64(count)`;
 
   switch (aggregationType) {
@@ -80,7 +90,7 @@ export function getDistributionAwareAggregationExpression(
     case AggregationType.Count:
       return observationCountExpression;
     case AggregationType.Avg:
-      return `if(${observationCountExpression} = 0, 0, ${observationTotalExpression} / ${observationCountExpression})`;
+      return `if(${totalledCountExpression} = 0, 0, ${observationTotalExpression} / ${totalledCountExpression})`;
     case AggregationType.Min:
       return `min(multiIf(isNotNull(min), toFloat64(min), ${distRowCondition} AND count > 0, ${datapointMeanExpression}, isNotNull(${column}), toFloat64(${column}), NULL))`;
     case AggregationType.Max:

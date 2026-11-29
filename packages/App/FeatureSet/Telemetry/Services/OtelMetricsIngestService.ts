@@ -265,6 +265,7 @@ import TelemetryUsageMetricTypeUtil, {
 import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryIngestAttribution";
 import { countOtlpMetricPoints } from "Common/Utils/Telemetry/OtlpRecordCount";
 import { CloudAppTelemetrySignal } from "Common/Types/Cloud/CloudAppTelemetrySignal";
+import { isNoRecordedValueDataPoint } from "Common/Types/AnalyticsDatabase/MetricRecordedValue";
 
 type MetricTimestamp = {
   nano: string;
@@ -6244,6 +6245,32 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       summaryValues.push(v);
     }
 
+    /*
+     * A stale marker (OTLP NO_RECORDED_VALUE, #11647): its series ended. It
+     * holds no reading, so it is stored with no value and no count, whatever
+     * its point type - the row every read leaves out, and PromQL ends the
+     * series at (MetricRecordedValue). The Prometheus receiver sends a
+     * histogram's and a summary's marker with their plain count and sum left
+     * off the wire and their bucket counts zeroed, which read above as a
+     * point of 0 observations: a counter reset to PromQL, and a bucket of
+     * real zeros to every other read. Its bounds and quantiles are kept, to
+     * name the series it ends.
+     */
+    const isStaleMarker: boolean = isNoRecordedValueDataPoint(data.datapoint);
+
+    if (isStaleMarker) {
+      for (const entryUnknown of quantileEntriesRaw) {
+        const quantile: number | null =
+          entryUnknown && typeof entryUnknown === "object"
+            ? readProto3Number((entryUnknown as JSONObject)["quantile"])
+            : null;
+
+        if (quantile !== null && !summaryQuantiles.includes(quantile)) {
+          summaryQuantiles.push(quantile);
+        }
+      }
+    }
+
     // Extract exemplar trace/span IDs from the first exemplar that has a traceId
     const exemplarTraceAndSpanIds: {
       traceId: string | null;
@@ -6279,28 +6306,29 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         AttributeType | Array<AttributeType>
       >,
       attributeKeys: data.evaluationRow["attributeKeys"] as Array<string>,
-      value:
-        valueFromInt !== null
+      value: isStaleMarker
+        ? null
+        : valueFromInt !== null
           ? valueFromInt
           : valueFromDouble !== null
             ? valueFromDouble
             : sum,
-      count: count,
-      sum: sum,
-      min: min,
-      max: max,
-      bucketCounts: bucketCounts,
+      count: isStaleMarker ? null : count,
+      sum: isStaleMarker ? null : sum,
+      min: isStaleMarker ? null : min,
+      max: isStaleMarker ? null : max,
+      bucketCounts: isStaleMarker ? [] : bucketCounts,
       explicitBounds: explicitBounds,
       // ExponentialHistogram fields - 0/[] for other metric types.
       scale: scale === null ? 0 : scale,
-      zeroCount: zeroCount === null ? 0 : zeroCount,
+      zeroCount: isStaleMarker || zeroCount === null ? 0 : zeroCount,
       positiveOffset: positiveBuckets.offset,
-      positiveBucketCounts: positiveBuckets.bucketCounts,
+      positiveBucketCounts: isStaleMarker ? [] : positiveBuckets.bucketCounts,
       negativeOffset: negativeBuckets.offset,
-      negativeBucketCounts: negativeBuckets.bucketCounts,
+      negativeBucketCounts: isStaleMarker ? [] : negativeBuckets.bucketCounts,
       // Summary fields - empty arrays for other metric types.
       summaryQuantiles: summaryQuantiles,
-      summaryValues: summaryValues,
+      summaryValues: isStaleMarker ? [] : summaryValues,
       traceId: exemplarTraceAndSpanIds.traceId,
       spanId: exemplarTraceAndSpanIds.spanId,
       retentionDate: getRetentionDateDb(ingestionStamp, retentionDays),

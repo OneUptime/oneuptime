@@ -237,6 +237,7 @@ import RecordWhatPausedMonitorsOnStatusTimelines from "./RecordWhatPausedMonitor
 import AddSensitiveFileServedToRecommendedRules from "./AddSensitiveFileServedToRecommendedRules";
 import MergeBackExceptionsSplitByFailedLookups from "./MergeBackExceptionsSplitByFailedLookups";
 import AddMonitorStepIdToMetricTable from "./AddMonitorStepIdToMetricTable";
+import LeaveStaleMarkersOutOfMetricRollups from "./LeaveStaleMarkersOutOfMetricRollups";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1854,6 +1855,16 @@ const DataMigrations: Array<DataMigrationBase> = [
    * requirement of its own; before the two slots kept last.
    */
   new AddMonitorStepIdToMetricTable(),
+  /*
+   * The metric rollups' views - the minute rollup, the per-host, -cluster,
+   * -container and -service ones, and the hourly baseline - leave stale
+   * markers out of what they roll up, instead of rolling each one up as an
+   * observation of 0 (#11647). ALTER TABLE ... MODIFY QUERY on each view,
+   * ON CLUSTER, the model's own SELECT: atomic, so no insert goes by with no
+   * view. After every migration that recreates one of those views;
+   * idempotent; before the two slots kept last.
+   */
+  new LeaveStaleMarkersOutOfMetricRollups(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

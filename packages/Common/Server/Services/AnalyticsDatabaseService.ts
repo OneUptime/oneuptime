@@ -726,7 +726,7 @@ export default class AnalyticsDatabaseService<
             checkReadPermissionType.query,
           ),
         )
-        .append(this.getRetentionReadFilter())
+        .append(this.getReadFilter())
         .append(" GROUP BY windowStart ORDER BY windowStart ASC")
         .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
 
@@ -869,7 +869,7 @@ export default class AnalyticsDatabaseService<
             type: timeColumn.type,
           }}`,
         )
-        .append(this.getRetentionReadFilter())
+        .append(this.getReadFilter())
         .append(" GROUP BY countedValue")
         .append(
           getQuerySettings({
@@ -2002,7 +2002,7 @@ export default class AnalyticsDatabaseService<
     statement
       .append(SQL` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `)
       .append(this.statementGenerator.toWhereStatement(input.query))
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     /*
      * 'throw', as an exact count stops (issue #4707). This count is one side
@@ -2075,6 +2075,18 @@ export default class AnalyticsDatabaseService<
     return " AND retentionDate >= now()";
   }
 
+  /**
+   * What every centrally generated read of this model's own table is held
+   * to after its query: the retention filter, and whatever else a model
+   * leaves out of its reads - a metric's stale markers (MetricService,
+   * #11647). Its columns are named through the table, so a SELECT that
+   * names an aggregate after a column (`count(...) as count`) cannot
+   * shadow them. Returns "" or a fragment that starts with " AND ".
+   */
+  protected getReadFilter(): string {
+    return this.getRetentionReadFilter();
+  }
+
   public toCountStatement(countBy: CountBy<TBaseModel>): Statement {
     if (!this.database) {
       this.useDefaultDatabase();
@@ -2104,7 +2116,7 @@ export default class AnalyticsDatabaseService<
             WHERE TRUE `,
       )
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     if (countBy.limit) {
       statement.append(SQL`
@@ -2179,7 +2191,7 @@ export default class AnalyticsDatabaseService<
             FROM ${databaseName}.${this.model.tableName}
             WHERE TRUE `
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     statement.append(SQL` LIMIT 1`);
 
@@ -2270,7 +2282,7 @@ export default class AnalyticsDatabaseService<
     statement
       .append(SQL` WHERE TRUE `)
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     /*
      * The time bucket is a grouping key only when we ARE bucketing by
@@ -2637,7 +2649,7 @@ export default class AnalyticsDatabaseService<
       SQL` FROM (SELECT ${leadingSortKey} FROM ${options.databaseName}.${this.model.tableName} WHERE TRUE `,
     );
     withClause.append(narrowWhereStatement);
-    withClause.append(this.getRetentionReadFilter());
+    withClause.append(this.getReadFilter());
     withClause.append(SQL` ORDER BY ${leadingSortKey} `);
     withClause.append(isDescending ? SQL`DESC` : SQL`ASC`);
     withClause.append(
@@ -2739,7 +2751,7 @@ export default class AnalyticsDatabaseService<
     statement
       .append(SQL` WHERE TRUE `)
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     if (pageBound) {
       statement.append(pageBound.whereCondition);

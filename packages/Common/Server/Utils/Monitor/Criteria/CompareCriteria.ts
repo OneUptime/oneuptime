@@ -26,6 +26,25 @@ import { translationKey } from "../../../../Types/Translator";
  */
 export default class CompareCriteria {
   /*
+   * Whether a value of a window is a reading: a number. A bucket with no
+   * value is none - a Min or Max of points that carry nothing to take it
+   * from, or a stale marker's before reads left markers out (#11647) - and
+   * JavaScript reads null as 0: `null < 1` is true, Math.min(null, 5) is 0,
+   * and an average counts it. So it is never compared; a window of none is
+   * no data. Infinity is a reading (a ratio over nothing), NaN is not.
+   */
+  public static isReading(value: unknown): value is number {
+    return typeof value === "number" && !Number.isNaN(value);
+  }
+
+  // The readings of a window, in their order (isReading).
+  public static getReadings(values: Array<number>): Array<number> {
+    return values.filter((value: unknown): value is number => {
+      return CompareCriteria.isReading(value);
+    });
+  }
+
+  /*
    * Reduce an evaluation window to the value(s) a threshold is actually
    * compared against.
    *
@@ -38,8 +57,9 @@ export default class CompareCriteria {
    * strictly rarer event and never the one they asked for.
    *
    * Returns a single-element array for the reducing aggregations so the
-   * caller compares against the aggregate, and the untouched window for
-   * the two set-quantifier types.
+   * caller compares against the aggregate, and the window's readings for
+   * the two set-quantifier types. A value that is no reading (isReading) is
+   * left out of both.
    */
   public static reduceWindow(data: {
     values: Array<number>;
@@ -47,7 +67,7 @@ export default class CompareCriteria {
     // Percentile only: which one. 95 when not given.
     percentile?: number | undefined;
   }): Array<number> {
-    const values: Array<number> = data.values;
+    const values: Array<number> = CompareCriteria.getReadings(data.values);
 
     if (values.length === 0) {
       return values;
@@ -135,7 +155,9 @@ export default class CompareCriteria {
     predicate: (value: number) => boolean;
   }): boolean {
     if (!Array.isArray(data.value)) {
-      return data.predicate(data.value);
+      return (
+        CompareCriteria.isReading(data.value) && data.predicate(data.value)
+      );
     }
 
     const values: Array<number> = CompareCriteria.reduceWindow({
@@ -603,6 +625,22 @@ export default class CompareCriteria {
     }
 
     if (data.threshold === null || data.threshold === undefined) {
+      return null;
+    }
+
+    /*
+     * Only the readings are compared, and only they are quoted: a window
+     * that holds none is no data, whatever the threshold (isReading).
+     */
+    if (Array.isArray(data.value)) {
+      const readings: Array<number> = CompareCriteria.getReadings(data.value);
+
+      if (readings.length === 0) {
+        return null;
+      }
+
+      data = { ...data, value: readings };
+    } else if (!CompareCriteria.isReading(data.value)) {
       return null;
     }
 
