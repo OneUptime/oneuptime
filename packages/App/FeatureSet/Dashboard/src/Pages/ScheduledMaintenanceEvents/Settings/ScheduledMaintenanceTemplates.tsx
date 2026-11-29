@@ -268,7 +268,7 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
         title: "Other Affected Resources",
         stepId: "resources-affected",
         description:
-          "Hosts, clusters, databases, cloud resources, network sites and other resources that events created from this template should pre-populate. A network site covers every site beneath it.",
+          "Hosts, clusters, databases, cloud resources, network sites and other resources pre-populated on events from this template.",
         fieldType: FormFieldSchemaType.CustomComponent,
         required: false,
         getCustomElement: (

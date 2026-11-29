@@ -305,7 +305,7 @@ const SloErrorBudgetPolicy: FunctionComponent<
         cardProps={{
           title: "Error Budget Policy",
           description: translator.translateTemplate(
-            "Release governance and deployment freezes as this SLO's error budget runs down (use Burn Rate Rules for real-time paging). Stays in the deepest tier until budget recovers {{margin}} points ({{exhausted}}% for 0%).",
+            "Release governance and deployment freezes as error budget runs down (use Burn Rate Rules for paging). Stays in the deepest tier until budget recovers {{margin}} points ({{exhausted}}% for 0%).",
             {
               margin: SLO_AT_RISK_RECOVERY_MARGIN_PERCENTAGE,
               exhausted: SLO_BUDGET_EXHAUSTED_RECOVERY_PERCENTAGE,

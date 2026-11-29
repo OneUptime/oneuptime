@@ -114,18 +114,24 @@ const SloPagingChainCard: FunctionComponent<ComponentProps> = (
 
   const getOutcomeSummary: () => string = (): string => {
     if (summary.opensAlert && summary.declaresIncident) {
-      return translator.translateText(
-        "Enabled burn rate rules raise alerts and declare incidents.",
+      return (
+        translator.translateText(
+          "Enabled burn rate rules raise alerts and declare incidents.",
+        ) || ""
       );
     }
 
     if (summary.declaresIncident) {
-      return translator.translateText(
-        "Enabled burn rate rules declare incidents.",
+      return (
+        translator.translateText(
+          "Enabled burn rate rules declare incidents.",
+        ) || ""
       );
     }
 
-    return translator.translateText("Enabled burn rate rules raise alerts.");
+    return (
+      translator.translateText("Enabled burn rate rules raise alerts.") || ""
+    );
   };
 
   const getBody: () => ReactElement = (): ReactElement => {

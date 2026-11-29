@@ -5,6 +5,7 @@ import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
+import ObjectID from "Common/Types/ObjectID";
 import type { ListResult as AnalyticsListResult } from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import { JSONObject } from "Common/Types/JSON";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
@@ -650,8 +651,14 @@ export const loadSloMetricPointTypesByName: () => Promise<
     import("Common/UI/Utils/Project"),
   ]);
 
-  const projectId: string =
-    projectUtil.default.getCurrentProjectId()?.toString() || "";
+  const currentProjectId: ObjectID | null =
+    projectUtil.default.getCurrentProjectId();
+
+  if (!currentProjectId) {
+    return {};
+  }
+
+  const projectId: string = currentProjectId.toString();
   const cached: Promise<Record<string, string>> | undefined =
     metricPointTypesByProject.get(projectId);
 
@@ -664,7 +671,7 @@ export const loadSloMetricPointTypesByName: () => Promise<
     .getList<Metric>({
       modelType: Metric,
       query: {
-        projectId: projectUtil.default.getCurrentProjectId(),
+        projectId: currentProjectId,
         time: new InBetween<Date>(
           OneUptimeDate.addRemoveDays(
             endTime,
