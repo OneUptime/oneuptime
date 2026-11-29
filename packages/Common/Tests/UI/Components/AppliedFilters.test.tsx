@@ -147,14 +147,73 @@ describe("AppliedFilters", () => {
 
     expect(container.firstElementChild).not.toHaveAttribute("data-testid");
   });
+
+  test("renders an accessible per-chip dismiss button when a chip supplies onRemove", () => {
+    const removeName: VoidMock = jest.fn<() => void>();
+    const removeEnabled: VoidMock = jest.fn<() => void>();
+    const onClearFilters: VoidMock = jest.fn<() => void>();
+
+    render(
+      <AppliedFilters
+        dataTestId="applied"
+        title="Showing monitors that match"
+        chips={[
+          {
+            key: "name",
+            content: <span>Name is API</span>,
+            onRemove: removeName,
+            removeLabel: "Remove Name filter",
+          },
+          {
+            key: "enabled",
+            content: <span>Enabled is Yes</span>,
+            onRemove: removeEnabled,
+            removeLabel: "Remove Enabled filter",
+          },
+        ]}
+        onClearFilters={onClearFilters}
+      />,
+    );
+
+    const removeButtons: Array<HTMLElement> = screen.getAllByTestId(
+      "applied-filter-chip-remove",
+    );
+
+    expect(removeButtons).toHaveLength(2);
+    expect(removeButtons[0]).toHaveAccessibleName("Remove Name filter");
+    expect(removeButtons[1]).toHaveAccessibleName("Remove Enabled filter");
+
+    fireEvent.click(removeButtons[0]!);
+    expect(removeName).toHaveBeenCalledTimes(1);
+    expect(removeEnabled).not.toHaveBeenCalled();
+    expect(onClearFilters).not.toHaveBeenCalled();
+  });
 });
 
 describe("FilterViewer draws its box with AppliedFilters", () => {
+  type MultiRow = {
+    enabled: boolean;
+    name: string;
+  };
+
   const FILTERS: Array<Filter<Row>> = [
     {
       title: "Enabled",
       key: "enabled",
       type: FieldType.Boolean,
+    },
+  ];
+
+  const MULTI_FILTERS: Array<Filter<MultiRow>> = [
+    {
+      title: "Enabled",
+      key: "enabled",
+      type: FieldType.Boolean,
+    },
+    {
+      title: "Name",
+      key: "name",
+      type: FieldType.Text,
     },
   ];
 
@@ -212,5 +271,32 @@ describe("FilterViewer draws its box with AppliedFilters", () => {
 
     expect(container.querySelector(".bg-gray-50.rounded-xl.p-4")).toBeNull();
     expect(screen.queryByRole("button", { name: "Clear Filters" })).toBeNull();
+  });
+
+  test("clicking a single chip's x removes only that filter and keeps the rest", () => {
+    const onFilterChanged: ReturnType<
+      typeof jest.fn<(filterData: FilterData<MultiRow>) => void>
+    > = jest.fn<(filterData: FilterData<MultiRow>) => void>();
+
+    render(
+      <FilterViewer<MultiRow>
+        id="monitors"
+        filters={MULTI_FILTERS}
+        filterData={{ enabled: true, name: "API" }}
+        showFilterModal={false}
+        pluralLabel="Monitors"
+        onFilterChanged={onFilterChanged}
+      />,
+    );
+
+    const removeButtons: Array<HTMLElement> = screen.getAllByTestId(
+      "applied-filter-chip-remove",
+    );
+
+    expect(removeButtons).toHaveLength(2);
+
+    fireEvent.click(removeButtons[0]!);
+    expect(onFilterChanged).toHaveBeenCalledTimes(1);
+    expect(onFilterChanged).toHaveBeenCalledWith({ name: "API" });
   });
 });
