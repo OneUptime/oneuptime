@@ -35,7 +35,9 @@ import ObjectID from "../../../Types/ObjectID";
 import { LlmConversationListItem } from "../../../Types/Telemetry/LlmConversationApi";
 import { LLM_SETUP_CHECK_ROUTE } from "../../../Types/Telemetry/LlmSetupCheckApi";
 import API from "../../../UI/Utils/API/API";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
+import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
 import { getJestSpyOn } from "../../Spy";
 
@@ -96,6 +98,13 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
+  /*
+   * A member who reads the project's apps reads their archive switch too
+   * (its read permissions are the table's), as the permission snapshot
+   * says once it lands: the filter's reads ask for it (#11561). One test
+   * takes it away.
+   */
+  getJestSpyOn(PermissionGate, "canReadColumn").mockReturnValue(true);
   getJestSpyOn(Navigation, "navigate").mockImplementation((): void => {
     return undefined;
   });
@@ -297,6 +306,41 @@ describe("the AI conversations' App filter past the 10,000th app", () => {
     expect(
       within(value).getByTestId("entity-dropdown-archived-tag"),
     ).toBeInTheDocument();
+  });
+
+  test("a reader who may not read an app's archive switch is never asked for it: the app a link holds is still named, and narrows the list (#11561)", async () => {
+    jest.mocked(PermissionGate.canReadColumn).mockImplementation(((
+      model: unknown,
+      column: string,
+    ): boolean => {
+      return !(model instanceof Service && column === "isArchived");
+    }) as never);
+    // As the server answers that reader: a read naming the switch is refused whole.
+    getJestSpyOn(ModelAPI, "getList").mockImplementation((async (
+      options: Parameters<typeof ModelAPI.getList>[0],
+    ): Promise<unknown> => {
+      if (Object.keys(options.select || {}).includes("isArchived")) {
+        throw new Error("You may not read isArchived of these apps.");
+      }
+
+      return server.list(options as never);
+    }) as never);
+
+    await openList(`?app=${LATE_APP_ID}`);
+
+    const value: HTMLElement = await screen.findByTestId(
+      "entity-dropdown-value",
+    );
+
+    await waitFor(() => {
+      expect(value).toHaveTextContent("WB kiosk assistant");
+    });
+    expect(postBodies[0]!["serviceIds"]).toEqual([LATE_APP_ID]);
+    expect(serviceReads().length).toBeGreaterThan(0);
+
+    for (const call of serviceReads()) {
+      expect(call.select["isArchived"]).toBeUndefined();
+    }
   });
 
   test("a conversation of an app past the 10,000th names its app, read by its id", async () => {

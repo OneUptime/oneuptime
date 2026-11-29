@@ -7,6 +7,7 @@ import {
   HeldValueOptions,
   toHeldValueOption,
 } from "Common/UI/Components/EntityDropdown/HeldValueOptions";
+import ArchiveSwitchSelect from "Common/UI/Utils/ArchiveSwitchSelect";
 import ProjectUtil from "Common/UI/Utils/Project";
 import RecordsById from "Common/UI/Utils/RecordsById";
 import TelemetryEntityNameResolver, {
@@ -42,15 +43,29 @@ import { useEffect, useState } from "react";
  */
 
 /*
- * What a held service is read with: its name, its colour (the dot its chip
- * draws, as a picked one's does) and whether it is archived.
+ * What a held service is read with, by every reader of the project's
+ * services: its name and its colour (the dot its chip draws, as a picked
+ * one's does).
  */
 export const TELEMETRY_SCOPE_SERVICE_SELECT: Select<Service> = {
   _id: true,
   name: true,
   serviceColor: true,
-  isArchived: true,
 };
+
+/*
+ * The above, and whether it is archived for a reader who may read that
+ * (ArchiveSwitchSelect): the server refuses a whole read that selects a
+ * column its reader may not read, and then not one held service would be
+ * named (#11561). Decided as the read goes out.
+ */
+export const getTelemetryScopeServiceSelect: () => Select<Service> =
+  (): Select<Service> => {
+    return {
+      ...TELEMETRY_SCOPE_SERVICE_SELECT,
+      ...(ArchiveSwitchSelect.getSelect(Service) as Select<Service>),
+    };
+  };
 
 // The column a service's colour is in.
 export const SERVICE_COLOR_FIELD: string = "serviceColor";
@@ -123,7 +138,7 @@ export const readTelemetryScopeHeldOptions: (data: {
   const services: Array<Service> = await RecordsById.read<Service>({
     modelType: Service,
     ids: toRead,
-    select: TELEMETRY_SCOPE_SERVICE_SELECT,
+    select: getTelemetryScopeServiceSelect(),
   });
 
   for (const service of services) {
