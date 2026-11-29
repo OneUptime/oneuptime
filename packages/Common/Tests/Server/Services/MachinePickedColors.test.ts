@@ -50,8 +50,14 @@ describe("a label created from telemetry", () => {
   const stubDatabase: () => void = (): void => {
     created = [];
 
-    jest.spyOn(GlobalCache, "getString").mockResolvedValue(null);
-    jest.spyOn(GlobalCache, "setString").mockResolvedValue(undefined);
+    jest
+      .spyOn(GlobalCache, "getStrings")
+      .mockImplementation(async (_namespace: string, keys: Array<string>) => {
+        return keys.map(() => {
+          return null;
+        });
+      });
+    jest.spyOn(GlobalCache, "setStrings").mockResolvedValue(undefined);
     // No label of that name yet.
     jest.spyOn(LabelService, "findOneBy").mockResolvedValue(null);
     jest

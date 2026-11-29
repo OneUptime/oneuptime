@@ -6,9 +6,19 @@ import DatabaseNotConnectedException from "../../Types/Exception/DatabaseNotConn
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import JSONFunctions from "../../Types/JSONFunctions";
 
-type CacheSetOptions = {
+export type CacheSetOptions = {
   expiresInSeconds: number;
 };
+
+export type CacheStringEntry = {
+  key: string;
+  value: string;
+  expiresInSeconds?: number | undefined;
+};
+
+const SET_STRING_IF_CHANGED_SCRIPT: string =
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 " +
+  "else redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1 end";
 
 /*
  * No @CaptureSpan here. Each method is one round trip to Valkey, and that
@@ -18,6 +28,29 @@ type CacheSetOptions = {
  * TelemetryUtil), hundreds a batch.
  */
 export default abstract class GlobalCache {
+  private static formatKey(namespace: string, key: string): string {
+    return namespace ? `${namespace}-${key}` : key;
+  }
+
+  private static assertPipelineResults(
+    results: Array<[Error | null, unknown]> | null,
+  ): Array<[Error | null, unknown]> {
+    if (!results) {
+      throw new DatabaseNotConnectedException(
+        "Cache pipeline did not return results",
+      );
+    }
+
+    for (const entry of results) {
+      const err: Error | null = entry[0];
+
+      if (err) {
+        throw err;
+      }
+    }
+
+    return results;
+  }
   public static async getJSONObject(
     namespace: string,
     key: string,
@@ -234,7 +267,57 @@ export default abstract class GlobalCache {
      * keys (e.g. otel-maintenance-fence) a TTL-less key never expires
      * and permanently suppresses the work it gates.
      */
-    await client.set(`${namespace}-${key}`, value, "EX", expiresInSeconds);
+    await client.set(
+      this.formatKey(namespace, key),
+      value,
+      "EX",
+      expiresInSeconds,
+    );
+  }
+
+  /*
+   * Write several keys of one namespace in a single pipelined round trip
+   * (each atomic SET ... EX). Empty input short-circuits before touching
+   * Redis; a single entry delegates to setString without pipeline overhead.
+   */
+  public static async setStrings(
+    namespace: string,
+    entries: Array<CacheStringEntry>,
+    options?: CacheSetOptions,
+  ): Promise<void> {
+    if (entries.length === 0) {
+      return;
+    }
+
+    const defaultExpiresInSeconds: number =
+      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+
+    if (entries.length === 1) {
+      const only: CacheStringEntry = entries[0]!;
+      await this.setString(namespace, only.key, only.value, {
+        expiresInSeconds: only.expiresInSeconds ?? defaultExpiresInSeconds,
+      });
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client || !Redis.isConnected()) {
+      throw new DatabaseNotConnectedException("Cache is not connected");
+    }
+
+    const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+    for (const entry of entries) {
+      pipeline.set(
+        this.formatKey(namespace, entry.key),
+        entry.value,
+        "EX",
+        entry.expiresInSeconds ?? defaultExpiresInSeconds,
+      );
+    }
+
+    this.assertPipelineResults(await pipeline.exec());
   }
 
   /*
@@ -318,15 +401,68 @@ export default abstract class GlobalCache {
       options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
 
     const result: unknown = await client.eval(
-      "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 " +
-        "else redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1 end",
+      SET_STRING_IF_CHANGED_SCRIPT,
       1,
-      `${namespace}-${key}`,
+      this.formatKey(namespace, key),
       value,
       String(expiresInSeconds),
     );
 
     return result === 1;
+  }
+
+  /*
+   * Pipelined compare-and-claim for several keys in one round trip. The
+   * returned boolean array is positional: true where the key changed (and
+   * was updated atomically), false where it already held `entry.value`.
+   * Each command declares only its own KEYS[1], staying Redis Cluster safe.
+   */
+  public static async setStringsIfChanged(
+    namespace: string,
+    entries: Array<CacheStringEntry>,
+    options?: CacheSetOptions,
+  ): Promise<Array<boolean>> {
+    if (entries.length === 0) {
+      return [];
+    }
+
+    const defaultExpiresInSeconds: number =
+      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+
+    if (entries.length === 1) {
+      const only: CacheStringEntry = entries[0]!;
+      return [
+        await this.setStringIfChanged(namespace, only.key, only.value, {
+          expiresInSeconds: only.expiresInSeconds ?? defaultExpiresInSeconds,
+        }),
+      ];
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client || !Redis.isConnected()) {
+      throw new DatabaseNotConnectedException("Cache is not connected");
+    }
+
+    const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+    for (const entry of entries) {
+      pipeline.eval(
+        SET_STRING_IF_CHANGED_SCRIPT,
+        1,
+        this.formatKey(namespace, entry.key),
+        entry.value,
+        String(entry.expiresInSeconds ?? defaultExpiresInSeconds),
+      );
+    }
+
+    const results: Array<[Error | null, unknown]> = this.assertPipelineResults(
+      await pipeline.exec(),
+    );
+
+    return entries.map((_entry: CacheStringEntry, index: number): boolean => {
+      return results[index]?.[1] === 1;
+    });
   }
 
   /*
@@ -696,6 +832,80 @@ export default abstract class GlobalCache {
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    await client.del(`${namespace}-${key}`);
+    await client.del(this.formatKey(namespace, key));
+  }
+
+  /*
+   * Delete several keys of one namespace in a single pipelined round trip.
+   * Issues individual pipelined DELs (rather than multi-key DEL) so the call
+   * stays safe on Redis Cluster across hash slots.
+   */
+  public static async deleteKeys(
+    namespace: string,
+    keys: Array<string>,
+  ): Promise<void> {
+    if (keys.length === 0) {
+      return;
+    }
+
+    if (keys.length === 1) {
+      await this.deleteKey(namespace, keys[0]!);
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client || !Redis.isConnected()) {
+      throw new DatabaseNotConnectedException("Cache is not connected");
+    }
+
+    const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+    for (const key of keys) {
+      pipeline.del(this.formatKey(namespace, key));
+    }
+
+    this.assertPipelineResults(await pipeline.exec());
+  }
+
+  /*
+   * Check existence of several keys in a single pipelined round trip.
+   * Positional result: true where EXISTS answered 1, false otherwise.
+   * Passing an empty namespace checks the raw keys verbatim.
+   */
+  public static async existsMany(
+    namespace: string,
+    keys: Array<string>,
+  ): Promise<Array<boolean>> {
+    if (keys.length === 0) {
+      return [];
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client || !Redis.isConnected()) {
+      throw new DatabaseNotConnectedException("Cache is not connected");
+    }
+
+    if (keys.length === 1) {
+      const exists: number = await client.exists(
+        this.formatKey(namespace, keys[0]!),
+      );
+      return [exists === 1];
+    }
+
+    const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+    for (const key of keys) {
+      pipeline.exists(this.formatKey(namespace, key));
+    }
+
+    const results: Array<[Error | null, unknown]> = this.assertPipelineResults(
+      await pipeline.exec(),
+    );
+
+    return keys.map((_key: string, index: number): boolean => {
+      return Number(results[index]?.[1]) === 1;
+    });
   }
 }
