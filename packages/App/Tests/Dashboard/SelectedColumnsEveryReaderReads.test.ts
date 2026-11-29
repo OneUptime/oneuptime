@@ -10,6 +10,7 @@ import CloudBudget from "Common/Models/DatabaseModels/CloudBudget";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Project from "Common/Models/DatabaseModels/Project";
 import Service from "Common/Models/DatabaseModels/Service";
+import ColumnRefusalMessage from "Common/Server/Types/Database/Permissions/ColumnRefusalMessage";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
 import Dictionary from "Common/Types/Dictionary";
 import Permission from "Common/Types/Permission";
@@ -429,8 +430,14 @@ describe("the guard finds a planted select some readers are refused", () => {
         Permission.ReadProjectMonitor,
       ]),
     );
+    // In the server's own words, whoever writes them (ColumnRefusalMessage).
     expect(findings[0]!.message).toContain(
-      "You do not have permissions to select on - serverMonitorSecretKey.",
+      ColumnRefusalMessage.getSelectRefusal({
+        column: "serverMonitorSecretKey",
+        permissions:
+          new Monitor().getColumnAccessControlFor("serverMonitorSecretKey")
+            ?.read || [],
+      }),
     );
   });
 
