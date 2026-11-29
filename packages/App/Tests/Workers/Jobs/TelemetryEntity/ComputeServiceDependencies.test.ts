@@ -2561,7 +2561,7 @@ describe("the Service Map from client spans — a client's own socket", () => {
       });
     expect(clientSql).toHaveLength(1);
     expect(clientSql[0]!.replace(/\s+/g, " ")).toContain(
-      `AND NOT ${clientSocketPortSql("serverPort")} AND (traceId, spanId) NOT IN (`,
+      `AND NOT ${clientSocketPortSql("serverPort")} AND (traceId, spanId) GLOBAL NOT IN (`,
     );
   });
 
