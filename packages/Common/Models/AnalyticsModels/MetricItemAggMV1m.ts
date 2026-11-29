@@ -4,6 +4,7 @@ import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName
 import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../Types/AnalyticsDatabase/MetricRecordedValue";
 
 /**
  * Per-minute pre-aggregated rollup of `MetricItemV3` value samples.
@@ -160,6 +161,7 @@ SELECT
   maxState(toFloat64(coalesce(value, sum, 0))) AS valueMaxState,
   maxSimpleState(retentionDate) AS retentionDate
 FROM MetricItemV3
+WHERE ${METRIC_ROW_HAS_RECORDED_VALUE_SQL}
 GROUP BY projectId, name, primaryEntityId, bucketTime`,
         },
       ],

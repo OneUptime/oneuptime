@@ -3,6 +3,7 @@ import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEn
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
 import AnalyticsTableColumn from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../Types/AnalyticsDatabase/MetricRecordedValue";
 
 /**
  * Per-(day, hour-of-week) statistical baseline of `MetricItemV3` value
@@ -214,6 +215,7 @@ SELECT
   minState(toFloat64(coalesce(value, sum, 0))) AS minObsState,
   maxState(toFloat64(coalesce(value, sum, 0))) AS maxObsState
 FROM MetricItemV3
+WHERE ${METRIC_ROW_HAS_RECORDED_VALUE_SQL}
 GROUP BY projectId, name, primaryEntityId, day, hourOfWeek`,
         },
       ],
