@@ -15,6 +15,7 @@ import ScheduledMaintenanceCustomField from "../../Models/DatabaseModels/Schedul
 import CustomFieldMappingService from "./CustomFieldMappingService";
 import MonitorService from "./MonitorService";
 import MonitorIncidentPause from "../Utils/Monitor/MonitorIncidentPause";
+import MonitorMaintenanceSuppression from "../Utils/Monitor/MonitorMaintenanceSuppression";
 import LinkedAffectedResources, {
   LinkedAffectedResource,
   LinkedAffectedResourceRelation,
@@ -1844,11 +1845,19 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
     });
 
     if (onDelete.carryForward?.scheduledMaintenanceEvents) {
-      // The events the delete removed, of those onBeforeDelete read.
-      for (const scheduledMaintenanceEvent of Service.getRowsDeleted<Model>({
+      const deletedEvents: Array<Model> = Service.getRowsDeleted<Model>({
         rows: onDelete.carryForward.scheduledMaintenanceEvents,
         deletedIds: deletedIds,
-      })) {
+      });
+
+      await MonitorMaintenanceSuppression.invalidateProjects(
+        deletedEvents.map((event: Model) => {
+          return event.projectId;
+        }),
+      );
+
+      // The events the delete removed, of those onBeforeDelete read.
+      for (const scheduledMaintenanceEvent of deletedEvents) {
         await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
           scheduledMaintenanceEvent,
         );
@@ -2278,6 +2287,12 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
     onCreate: OnCreate<Model>,
     createdItem: Model,
   ): Promise<Model> {
+    if (createdItem.projectId) {
+      await MonitorMaintenanceSuppression.invalidateProject(
+        createdItem.projectId,
+      );
+    }
+
     // Get scheduled maintenance data for feed creation
     const scheduledMaintenance: Model | null = await this.findOneById({
       id: createdItem.id!,
@@ -3605,6 +3620,23 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
     onUpdate: OnUpdate<Model>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    const updatedProjectIds: Array<ObjectID | string | null | undefined> = [];
+    if (onUpdate.updateBy.props.tenantId) {
+      updatedProjectIds.push(onUpdate.updateBy.props.tenantId);
+    }
+    const queryProjectId: unknown = (
+      onUpdate.updateBy.query as Record<string, unknown> | undefined
+    )?.["projectId"];
+    if (
+      queryProjectId instanceof ObjectID ||
+      typeof queryProjectId === "string"
+    ) {
+      updatedProjectIds.push(queryProjectId);
+    }
+    if (updatedProjectIds.length > 0) {
+      await MonitorMaintenanceSuppression.invalidateProjects(updatedProjectIds);
+    }
+
     CustomFieldMappingService.restampAfterMultiRowUpdate({
       definitionModelType: ScheduledMaintenanceCustomField,
       updateBy: onUpdate.updateBy,
@@ -4051,6 +4083,8 @@ ${FeedMarkdown.join(
     if (!scheduledMaintenanceStateId) {
       throw new BadDataException("scheduledMaintenanceStateId is required");
     }
+
+    await MonitorMaintenanceSuppression.invalidateProject(projectId);
 
     // get last scheduled status timeline.
     const lastState: ScheduledMaintenanceStateTimeline | null =

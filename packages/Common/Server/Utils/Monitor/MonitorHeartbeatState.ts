@@ -1,4 +1,5 @@
 import GlobalCache from "../../Infrastructure/GlobalCache";
+import Redis from "../../Infrastructure/Redis";
 import OneUptimeDate from "../../../Types/Date";
 import {
   CheckOn,
@@ -179,6 +180,119 @@ export default class MonitorHeartbeatState {
       );
     } catch (err) {
       logger.debug("Could not fence a heartbeat write.");
+      logger.debug(err);
+    }
+  }
+
+  /*
+   * Pipelined batch check for which monitors on a sweep page need their
+   * heartbeat write fence refreshed (1 Redis MGET instead of N individual GETs,
+   * #11746). Returns the set of lower-cased monitor IDs whose write is due.
+   * Falls back to treating all monitors as due if Redis is unreachable.
+   */
+  public static async getWritesDueBatch(input: {
+    monitorIds: Array<ObjectID>;
+    write: HeartbeatWrite;
+  }): Promise<Set<string>> {
+    const due: Set<string> = new Set<string>();
+    const ids: Array<string> = Array.from(
+      new Set(
+        input.monitorIds.map((id: ObjectID): string => {
+          return id.toString().toLowerCase();
+        }),
+      ),
+    );
+
+    if (ids.length === 0) {
+      return due;
+    }
+
+    try {
+      const keys: Array<string> = ids.map((id: string): string => {
+        return this.getKey(["write", input.write, id]);
+      });
+
+      const fences: Array<string | null> = Redis.isConnected()
+        ? await GlobalCache.getStrings(this.NAMESPACE, keys)
+        : await Promise.all(
+            keys.map((key: string): Promise<string | null> => {
+              return GlobalCache.getString(this.NAMESPACE, key);
+            }),
+          );
+
+      ids.forEach((id: string, index: number): void => {
+        if (fences[index] === null || fences[index] === undefined) {
+          due.add(id);
+        }
+      });
+
+      return due;
+    } catch (err) {
+      logger.debug("Could not batch-read heartbeat write fences.");
+      logger.debug(err);
+      for (const id of ids) {
+        due.add(id);
+      }
+      return due;
+    }
+  }
+
+  /*
+   * Pipelined batch write of heartbeat write fences (1 Redis pipeline instead
+   * of N individual SETs, #11746). Never throws.
+   */
+  public static async markWrittenBatch(input: {
+    monitorIds: Array<ObjectID>;
+    write: HeartbeatWrite;
+    everySeconds: number;
+  }): Promise<void> {
+    if (input.monitorIds.length === 0) {
+      return;
+    }
+
+    const fenceValue: string = this.toFenceValue(undefined);
+    const expiresInSeconds: number = Math.max(
+      1,
+      Math.floor(input.everySeconds),
+    );
+    const entries: Array<{ key: string; value: string }> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const monitorId of input.monitorIds) {
+      const id: string = monitorId.toString().toLowerCase();
+      if (seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      entries.push({
+        key: this.getKey(["write", input.write, id]),
+        value: fenceValue,
+      });
+    }
+
+    try {
+      if (Redis.isConnected()) {
+        await GlobalCache.setStrings(this.NAMESPACE, entries, {
+          expiresInSeconds: expiresInSeconds,
+        });
+      } else {
+        await Promise.all(
+          entries.map(
+            (entry: { key: string; value: string }): Promise<void> => {
+              return GlobalCache.setString(
+                this.NAMESPACE,
+                entry.key,
+                entry.value,
+                {
+                  expiresInSeconds: expiresInSeconds,
+                },
+              );
+            },
+          ),
+        );
+      }
+    } catch (err) {
+      logger.debug("Could not batch-fence heartbeat writes.");
       logger.debug(err);
     }
   }
@@ -388,6 +502,96 @@ export default class MonitorHeartbeatState {
       logger.debug(err);
       return false;
     }
+  }
+
+  /*
+   * Pipelined batch check for which heartbeat monitors on a sweep page can
+   * skip evaluation (1 Redis MGET instead of N individual GETs, #11746).
+   * Returns the set of lower-cased monitor IDs that can be skipped.
+   */
+  public static async canSkipEvaluationBatch(input: {
+    kind: HeartbeatKind;
+    evaluations: Array<HeartbeatEvaluation & { now: Date }>;
+  }): Promise<Set<string>> {
+    const skippable: Set<string> = new Set<string>();
+
+    if (input.evaluations.length === 0) {
+      return skippable;
+    }
+
+    const candidates: Array<{
+      id: string;
+      key: string;
+      expectedValue: string;
+    }> = [];
+
+    for (const evaluation of input.evaluations) {
+      const windowInMs: number | null = this.getShortestWindowInMs({
+        kind: evaluation.kind,
+        monitorSteps: evaluation.monitorSteps,
+      });
+
+      const receivedAtInMs: number | null = this.toEpochMs(
+        evaluation.receivedAt,
+      );
+
+      if (windowInMs === null || receivedAtInMs === null) {
+        continue;
+      }
+
+      if (evaluation.now.getTime() - receivedAtInMs >= windowInMs) {
+        continue;
+      }
+
+      const value: string | null = this.toEvaluationValue(evaluation);
+
+      if (!value) {
+        continue;
+      }
+
+      const id: string = evaluation.monitorId.toString().toLowerCase();
+      candidates.push({
+        id: id,
+        key: this.getKey(["evaluated", input.kind, id]),
+        expectedValue: value,
+      });
+    }
+
+    if (candidates.length === 0) {
+      return skippable;
+    }
+
+    try {
+      const keys: Array<string> = candidates.map(
+        (candidate: { key: string }): string => {
+          return candidate.key;
+        },
+      );
+
+      const storedValues: Array<string | null> = Redis.isConnected()
+        ? await GlobalCache.getStrings(this.NAMESPACE, keys)
+        : await Promise.all(
+            keys.map((key: string): Promise<string | null> => {
+              return GlobalCache.getString(this.NAMESPACE, key);
+            }),
+          );
+
+      candidates.forEach(
+        (
+          candidate: { id: string; expectedValue: string },
+          index: number,
+        ): void => {
+          if (storedValues[index] === candidate.expectedValue) {
+            skippable.add(candidate.id);
+          }
+        },
+      );
+    } catch (err) {
+      logger.debug("Could not batch-read heartbeat evaluations.");
+      logger.debug(err);
+    }
+
+    return skippable;
   }
 
   /*

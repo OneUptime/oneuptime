@@ -1,4 +1,5 @@
 import logger, { LogAttributes } from "../Logger";
+import LazyPlatformResourceBreakdownLoader from "./LazyPlatformResourceBreakdownLoader";
 import LogAggregationService from "../../Services/LogAggregationService";
 import VMUtil from "../VM/VMAPI";
 import JavaScriptExpressionValues from "./JavaScriptExpressionValues";
@@ -3455,6 +3456,29 @@ ${incomingRequestGrouping.rootCauseNote}
      */
     perSeriesMatches?: Array<PerSeriesCriteriaMatch> | undefined;
   }): Promise<MarkdownText | null> {
+    /*
+     * Lazy platform affected-resource raw scan (#11746): platform monitors
+     * defer `scanAffectedResources` until a breaching criteria actually needs
+     * incident/alert or non-default-status root cause decoration, avoiding raw
+     * ClickHouse scans on healthy checks.
+     */
+    const defaultStatusId: string | undefined =
+      input.monitor.monitorSteps?.data?.defaultMonitorStatusId?.toString();
+    const isBreachNeedingBreakdown: boolean = Boolean(
+      input.criteriaInstance?.data?.createIncidents ||
+        input.criteriaInstance?.data?.createAlerts ||
+        (input.criteriaInstance?.data?.changeMonitorStatus &&
+          input.criteriaInstance.data.monitorStatusId &&
+          input.criteriaInstance.data.monitorStatusId.toString() !==
+            defaultStatusId),
+    );
+
+    if (isBreachNeedingBreakdown) {
+      await LazyPlatformResourceBreakdownLoader.ensureLoaded(
+        input.dataToProcess,
+      );
+    }
+
     // Handle Kubernetes monitors with rich resource context
     if (input.monitor.monitorType === MonitorType.Kubernetes) {
       return await MonitorCriteriaEvaluator.buildKubernetesRootCauseContext(
