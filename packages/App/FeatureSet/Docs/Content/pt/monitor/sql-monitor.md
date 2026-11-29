@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 Para que a senha do banco de dados nunca seja armazenada em texto simples no monitor, crie um [segredo do monitor](/docs/monitor/monitor-secrets) e faça referência a ele no campo Senha:
 
 :::steps
-1. Vá para **Monitores → Configurações → Segredos** e crie um segredo do monitor.
+1. Vá para **Monitores → Configurações → Segredos de monitor de saída** e crie um segredo do monitor.
 2. Dê um nome a ele (por exemplo, `dbPassword`) e dê acesso a este monitor.
 3. No campo **Senha** do monitor, digite `{{monitorSecrets.dbPassword}}`.
 :::

@@ -212,7 +212,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 تا رمز عبور هرگز به‌صورت متن ساده روی مانیتور ذخیره نشود:
 
 :::steps
-1. به **مانیتورها ← تنظیمات ← اسرار** بروید و یک [راز مانیتور](/docs/monitor/monitor-secrets) بسازید.
+1. به **مانیتورها ← تنظیمات ← اسرار خروجی مانیتور** بروید و یک [راز مانیتور](/docs/monitor/monitor-secrets) بسازید.
 2. نامی برایش بگذارید (برای نمونه `dbPassword`) و به این مانیتور اجازهٔ دسترسی به آن را بدهید.
 3. در فیلد **رمز عبور** مانیتور، `{{monitorSecrets.dbPassword}}` را وارد کنید.
 :::

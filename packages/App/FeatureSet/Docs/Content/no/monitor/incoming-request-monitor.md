@@ -200,7 +200,7 @@ Prosjekteiere og Prosjektadministratorer administrerer hemmelighetene og brytere
 :::steps
 ### Opprett en hemmelighet
 
-Gå til **Monitorer → Innstillinger → Hemmeligheter for innkommende forespørsler** og opprett en hemmelighet. Gi den et navn, så genererer OneUptime verdien; kopier den fra listen.
+Gå til **Monitorer → Innstillinger → Innkommende webhook-hemmeligheter** og opprett en hemmelighet. Gi den et navn, så genererer OneUptime verdien; kopier den fra listen.
 
 ### Send den fra alle avsendere
 

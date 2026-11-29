@@ -200,7 +200,7 @@ Projektägare och Projektadministratörer hanterar hemligheterna och reglaget, o
 :::steps
 ### Skapa en hemlighet
 
-Gå till **Monitorer → Inställningar → Hemligheter för inkommande begäranden** och skapa en hemlighet. Ge den ett namn så genererar OneUptime värdet; kopiera det från listan.
+Gå till **Monitorer → Inställningar → Inkommande webhook-hemligheter** och skapa en hemlighet. Ge den ett namn så genererar OneUptime värdet; kopiera det från listan.
 
 ### Skicka den från varje avsändare
 

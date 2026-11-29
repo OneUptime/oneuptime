@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 为了让数据库密码永远不以纯文本形式存储在监视器上，请创建一个 [监控密钥](/docs/monitor/monitor-secrets)，并在密码字段中引用它：
 
 :::steps
-1. 进入 **监视器 → 设置 → 密钥**，创建一个监控密钥。
+1. 进入 **监视器 → 设置 → 出站监控密钥**，创建一个监控密钥。
 2. 为它命名（例如 `dbPassword`），并授予此监视器访问权限。
 3. 在监视器的 **密码** 字段中输入 `{{monitorSecrets.dbPassword}}`。
 :::

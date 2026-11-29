@@ -184,7 +184,12 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | **Bereikbaarheidsregels** | De bereikbaarheidsregels die erbij passen. Bij een regel die vergelijkt wie de eigenaar van een waarschuwing is, staat welke eigenaar hem laat overeenkomen. |
 | **Bereikbaarheidsbeleid** | Elk beleid dat die regels uitvoeren: wie de eerste escalatieregel nu bereikt en waarmee, en wie hij niet bereikt, en waarom. |
 | **Statuspagina's** | De statuspagina's die het tonen, elk met de monitorgroep waarlangs ze de monitor toont. |
+| **Chatkanalen** | Overeenkomende meldingsregels voor Slack, Microsoft Teams en Mattermost die berichten plaatsen bij statuswijzigingen, incidenten of meldingen. |
+| **Groeperingsregel** | De overeenkomende groeperingsregel voor meldingen of incidenten en de bereikbaarheidsbeleidsregels van episodes waarnaar deze doorstuurt. |
 | **Incidentregel** | Bij een waarschuwing: de incidentregel voor waarschuwingen die er een incident van maakt, meteen of als de waarschuwing open blijft, en dat incident, beschreven zoals elk incident. |
+| **Workflows** | Ingeschakelde workflows die worden geactiveerd wanneer deze monitor zijn status bijwerkt of een openbaar incident of melding opent. |
+| **Afhankelijkheden** | Bovenliggende monitors waarvan deze monitor afhankelijk is, met vermelding wanneer er een momenteel meldingen onderdrukt. |
+| **Onderhoud** | Lopende of aankomende geplande onderhoudsvensters die deze monitor omvatten. |
 
 ### Wat verhindert dat iemand bericht krijgt
 
@@ -195,6 +200,8 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | De monitor opent waarschuwingen, en alleen incidenten hebben bereikbaarheidsregels. | **Oproepen instellen** |
 | Een bereikbaarheidsbeleid heeft geen escalatieregels. | **Bereikbaarheidsbeleid openen** |
 | Een bereikbaarheidsbeleid bereikt nu niemand. | **Bereikbaarheidsbeleid openen** |
+| Een bereikbaarheidsbeleid bereikt op dit moment niemand in een later escalatieniveau. | **Bereikbaarheidsbeleid openen** |
+| Een bereikbaarheidsbeleid heeft herhalen ingeschakeld met 0 herhalingen, waardoor het na één ronde stopt. | **Bereikbaarheidsbeleid openen** |
 | Iemand die een beleid oproept, is niet bereikbaar: hij heeft zich afgemeld, heeft geen geverifieerde methode, of heeft geen regel voor de ernst in een project zonder terugvaloptie. | **Gereedheid openen** |
 | Sms, oproepen, WhatsApp of Telegram staan uit in het project. | **Meldingskanalen openen** |
 | Het project heeft geen tegoed meer voor sms en oproepen (OneUptime Cloud). | **Facturering openen** |

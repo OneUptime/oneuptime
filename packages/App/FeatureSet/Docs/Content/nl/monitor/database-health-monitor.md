@@ -212,7 +212,7 @@ De standaard statement-time-out is bewust krapper dan die van de SQL-query-monit
 Zo wordt het wachtwoord nooit als platte tekst op de monitor opgeslagen:
 
 :::steps
-1. Ga naar **Monitoren → Instellingen → Geheimen** en maak een [monitorgeheim](/docs/monitor/monitor-secrets).
+1. Ga naar **Monitoren → Instellingen → Uitgaande monitorgeheimen** en maak een [monitorgeheim](/docs/monitor/monitor-secrets).
 2. Geef het een naam (bijvoorbeeld `dbPassword`) en geef deze monitor er toegang toe.
 3. Vul in het veld **Wachtwoord** van de monitor `{{monitorSecrets.dbPassword}}` in.
 :::

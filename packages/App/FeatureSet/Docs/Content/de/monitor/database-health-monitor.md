@@ -212,7 +212,7 @@ Der Standard für das Statement-Timeout ist bewusst knapper als beim SQL-Abfrage
 So wird das Passwort nie im Klartext am Monitor gespeichert:
 
 :::steps
-1. Gehen Sie zu **Monitore → Einstellungen → Geheimnisse** und legen Sie ein [Monitor-Geheimnis](/docs/monitor/monitor-secrets) an.
+1. Gehen Sie zu **Monitore → Einstellungen → Ausgehende Monitor-Geheimnisse** und legen Sie ein [Monitor-Geheimnis](/docs/monitor/monitor-secrets) an.
 2. Benennen Sie es (zum Beispiel `dbPassword`) und geben Sie diesem Monitor Zugriff darauf.
 3. Geben Sie im Feld **Passwort** des Monitors `{{monitorSecrets.dbPassword}}` ein.
 :::

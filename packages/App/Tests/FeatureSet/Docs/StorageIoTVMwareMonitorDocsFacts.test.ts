@@ -638,9 +638,8 @@ describe("the criteria of these monitors", () => {
     }
 
     /*
-     * An IoT device monitor is not one of the metric-only types, so its
-     * criteria show the Filter Type, with Metric Value alone in it, and the
-     * metric field under its general title.
+     * Storage Array, VMware, and IoT Device are all metric-only types, so
+     * their criteria hide Filter Type and check the metric value directly.
      */
     expect(
       CriteriaFilterUtil.isMetricOnlyMonitorType(MonitorType.StorageArray),
@@ -650,7 +649,7 @@ describe("the criteria of these monitors", () => {
     );
     expect(
       CriteriaFilterUtil.isMetricOnlyMonitorType(MonitorType.IoTDevice),
-    ).toBe(false);
+    ).toBe(true);
     expect(criteriaForm).toContain("{!isMetricOnly && (");
     expect(criteriaForm).toContain('<FieldLabelElement title="Filter Type" />');
     expect(criteriaForm).toContain(
