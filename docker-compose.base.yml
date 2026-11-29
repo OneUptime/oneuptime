@@ -407,6 +407,7 @@ services:
   valkey:
     image: valkey/valkey:9.1-alpine
     restart: always
+    stop_grace_period: 60s
     networks:
       oneuptime:
         aliases:
@@ -416,12 +417,36 @@ services:
     # answered with a retryable 503, and while it uses more than
     # TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of the cap bulk telemetry
     # is answered 429 - instead of growing until the host runs out of memory
-    # (#11439). VALKEY_MAX_MEMORY in config.env sets it.
-    command: valkey-server --requirepass "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}" --save "" --appendonly no --maxmemory "${VALKEY_MAX_MEMORY:-2gb}" --maxmemory-policy noeviction --lazyfree-lazy-eviction yes --lazyfree-lazy-expire yes --lazyfree-lazy-server-del yes --lazyfree-lazy-user-del yes --lazyfree-lazy-user-flush yes --activedefrag yes --active-defrag-ignore-bytes 100mb --active-defrag-threshold-lower 10 --active-defrag-threshold-upper 100 --active-defrag-cycle-min 1 --active-defrag-cycle-max 25 --tcp-keepalive 60
+    # (#11439). Reading $$VALKEY_MAX_MEMORY and $$VALKEY_PASSWORD inside the
+    # container (via sh -c + exec) ensures overlay files such as
+    # docker-compose.low-ram.yml that override environment variables actually
+    # take effect instead of being shadowed by host-side interpolation (#11754).
+    command: >-
+      sh -c 'exec valkey-server
+      --requirepass "$$VALKEY_PASSWORD"
+      --save ""
+      --appendonly no
+      --maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"
+      --maxmemory-policy noeviction
+      --lazyfree-lazy-eviction yes
+      --lazyfree-lazy-expire yes
+      --lazyfree-lazy-server-del yes
+      --lazyfree-lazy-user-del yes
+      --lazyfree-lazy-user-flush yes
+      --activedefrag yes
+      --active-defrag-ignore-bytes 100mb
+      --active-defrag-threshold-lower 10
+      --active-defrag-threshold-upper 100
+      --active-defrag-cycle-min 1
+      --active-defrag-cycle-max 25
+      --tcp-keepalive 60'
     environment:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}
+      VALKEY_MAX_MEMORY: ${VALKEY_MAX_MEMORY:-2gb}
     healthcheck:
-      test: ["CMD", "valkey-cli", "-a", "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}", "ping"]
+      # Authenticate via REDISCLI_AUTH instead of `-a` argv so the password is
+      # never visible in `ps` output, and verify an actual PONG reply.
+      test: ["CMD-SHELL", "if [ -n \"$$VALKEY_PASSWORD\" ]; then REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping; else valkey-cli ping; fi | grep -qx PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -442,6 +467,7 @@ services:
     profiles:
       - clamav
     restart: always
+    stop_grace_period: 30s
     networks:
       - oneuptime
     volumes:
@@ -467,11 +493,18 @@ services:
     # 2026e. The Time Zone Data workflow says when a newer patch is needed.
     image: clickhouse/clickhouse-server:26.7.38.18
     restart: always
+    stop_grace_period: 60s
     environment:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
       CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      # Consumed via `from_env` in Clickhouse/config.d/memory-and-concurrency.xml.
+      # Defaults (`:-`) ensure empty values in config.env never reach ClickHouse.
+      CLICKHOUSE_MAX_CONCURRENT_QUERIES: ${CLICKHOUSE_MAX_CONCURRENT_QUERIES:-10000}
+      CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO: ${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.8}
+      CLICKHOUSE_MARK_CACHE_SIZE: ${CLICKHOUSE_MARK_CACHE_SIZE:-536870912}
+      CLICKHOUSE_INDEX_MARK_CACHE_SIZE: ${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-268435456}
     networks:
       - oneuptime
     volumes:
@@ -521,6 +554,7 @@ services:
   postgres:
     image: postgres:15
     restart: always
+    stop_grace_period: 60s
     # Docker defaults /dev/shm to 64 MB, which causes parallel hash joins/sorts
     # and larger shared_buffers to fail with ENOSPC under load.
     shm_size: ${POSTGRES_SHM_SIZE:-512m}
@@ -528,18 +562,20 @@ services:
     # avoids sequential scans over indexes (random_page_cost=1.1), disables
     # expensive LLVM JIT compilation on short queries, bounds lock convoys and
     # idle transactions, compresses WAL, and keeps autovacuum ahead of churn.
+    # Key memory and connection limits are parameterized via POSTGRES_* env vars
+    # so operators and overlays (low-ram, scale) can size Postgres cleanly.
     command:
       - postgres
       - -c
-      - max_connections=250
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-500}
       - -c
-      - shared_buffers=256MB
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
       - -c
-      - effective_cache_size=1GB
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-3GB}
       - -c
-      - work_mem=8MB
+      - work_mem=${POSTGRES_WORK_MEM:-4MB}
       - -c
-      - maintenance_work_mem=128MB
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
       - -c
       - random_page_cost=1.1
       - -c
@@ -567,7 +603,7 @@ services:
       - -c
       - idle_in_transaction_session_timeout=60s
       - -c
-      - autovacuum_max_workers=4
+      - autovacuum_max_workers=${POSTGRES_AUTOVACUUM_MAX_WORKERS:-4}
       - -c
       - autovacuum_vacuum_scale_factor=0.05
       - -c
@@ -577,7 +613,7 @@ services:
       - -c
       - autovacuum_vacuum_cost_delay=2ms
       - -c
-      - autovacuum_work_mem=128MB
+      - autovacuum_work_mem=${POSTGRES_AUTOVACUUM_WORK_MEM:-128MB}
       - -c
       - log_min_duration_statement=1000
       - -c
@@ -614,6 +650,7 @@ services:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     environment:
       <<: *common-runtime-variables
       PORT: ${TEST_SERVER_PORT}
@@ -629,6 +666,7 @@ services:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     environment:
       <<: *common-runtime-variables
       PORT: ${APP_PORT}
@@ -636,6 +674,10 @@ services:
       # links the steps it can run, such as npm run backup. Not a setting:
       # the Helm chart's pods are told apart by Kubernetes itself.
       INSTALLED_WITH: docker-compose
+      # Set to true when running dedicated `worker` containers via
+      # docker-compose.scale.yml (--profile worker) so the API container does
+      # not compete with background queue processing.
+      DISABLE_QUEUE_WORKERS: ${DISABLE_QUEUE_WORKERS:-false}
       SMS_DEFAULT_COST_IN_CENTS: ${SMS_DEFAULT_COST_IN_CENTS}
       WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS: ${WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS}
       CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE: ${CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE}
@@ -690,6 +732,12 @@ services:
       # the port with a compose override.
       MQTT_INGEST_ENABLED: ${MQTT_INGEST_ENABLED}
       MQTT_INGEST_PORT: ${MQTT_INGEST_PORT}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
     logging:
       driver: "json-file"
       options:
@@ -700,6 +748,7 @@ services:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     environment:
       <<: *common-runtime-variables
       PORT: ${HOME_PORT}
@@ -711,6 +760,7 @@ services:
 
   probe-1:
     restart: always
+    stop_grace_period: 30s
     network_mode: host
     # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
     # browsers do not use it: Playwright starts Chromium with
@@ -783,6 +833,12 @@ services:
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
       OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
     logging:
       driver: "json-file"
       options:
@@ -791,6 +847,7 @@ services:
 
   probe-2:
     restart: always
+    stop_grace_period: 30s
     network_mode: host
     # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
     # browsers do not use it: Playwright starts Chromium with
@@ -845,6 +902,12 @@ services:
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
       OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3875}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
     logging:
       driver: "json-file"
       options:
@@ -865,6 +928,7 @@ services:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     deploy:
       replicas: ${GLOBAL_RUNNER_REPLICAS:-1}
     environment:
@@ -883,6 +947,12 @@ services:
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_RUNNER}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_RUNNER}
       PORT: ${GLOBAL_RUNNER_PORT:-3877}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     logging:
       driver: "json-file"
       options:
@@ -893,6 +963,7 @@ services:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     logging:
       driver: "json-file"
       options:
@@ -903,6 +974,7 @@ services:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     logging:
       driver: "json-file"
       options:
@@ -944,6 +1016,7 @@ services:
 
   ingress:
     restart: always
+    stop_grace_period: 30s
     networks:
       - oneuptime
     # The ingress proxies a high volume of short-lived upstream connections to a
@@ -959,6 +1032,10 @@ services:
       <<: *common-runtime-variables
       # 80 when empty or unset, as the ports below publish it.
       ONEUPTIME_HTTP_PORT: ${ONEUPTIME_HTTP_PORT:-80}
+      # Fixed port for the ingress Node.js status/certificate sidecar (matches
+      # HelmChart/Public/oneuptime/templates/nginx.yaml) so Docker healthchecks
+      # can probe /status/ready deterministically.
+      PORT: "7851"
       NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS}
       NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS}
       # HTTP/2 for HOST on the HTTPS port, which the ingress serves itself only
@@ -994,6 +1071,12 @@ services:
     ports:
       - "${ONEUPTIME_HTTP_PORT:-80}:7849"
       - "${STATUS_PAGE_HTTPS_PORT:-443}:7850"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-7851}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     logging:
       driver: "json-file"
       options:

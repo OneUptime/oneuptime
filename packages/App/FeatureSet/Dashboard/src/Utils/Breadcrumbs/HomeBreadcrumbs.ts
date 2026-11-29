@@ -11,6 +11,14 @@ export function getHomeBreadcrumbs(path: string): Array<Link> | undefined {
       "Home",
       "Setup Health",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.HOME_CONNECT, [
+      "Project",
+      "Connect Data Sources",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.INFRASTRUCTURE_GUIDED_SETUP, [
+      "Project",
+      "Infrastructure Setup",
+    ]),
   };
   return breadcrumpLinksMap[path];
 }

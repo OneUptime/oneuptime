@@ -15,19 +15,9 @@ Abra **Incidentes** no menu **Produtos** da barra superior e expanda **Configura
 
 | Página                          | O que você faz ali                                                                                 |
 | ------------------------------- | -------------------------------------------------------------------------------------------------- |
-| **Estado do incidente**         | Adicionar, renomear, recolorir e reordenar os estados por que um incidente passa, e escolher se os incidentes declarados manualmente começam confirmados. Desativado por padrão. |
-| **Severidade do incidente**     | Adicionar, renomear, recolorir e reordenar os níveis de severidade.                                |
-| **Modelos de incidentes**       | Preencher um incidente inteiro — título, descrição, recursos, políticas de plantão, proprietários, rótulos. |
-| **Modelos de notas**            | Texto reutilizável para notas públicas e privadas.                                                 |
-| **Aprovação de notas públicas** | Faça com que as notas públicas sejam aprovadas antes de serem publicadas e escolha quem as aprova. |
-| **Notificações aos assinantes** | Escolher se **Notificar assinantes da página de status** começa marcada quando alguém declara um incidente. Ativado por padrão. |
-| **Modelos de post-mortem**      | Estruturas de post-mortem reutilizáveis.                                                           |
-| **Status de post-mortem** | Os status pelos quais um post-mortem passa, de Não iniciado a Concluído. |
-| **Campos personalizados**       | Definir campos extras que aparecem em todo incidente.                                              |
-| **Funções de incidente**        | Definir as funções a que você atribui os respondedores, como Comandante do incidente.              |
-| **Medições**                    | Medir quanto tempo as coisas levam, como o tempo até a confirmação ou até a resolução, em todo incidente. |
-| **Alertas vinculados**          | Escolher se os alertas vinculados a um incidente são confirmados e resolvidos junto com ele. Os dois vêm ativados em projetos novos. |
-| **Participação em episódios**   | Escolher se um incidente só pode estar em um episódio. Desativado por padrão. |
+| **Estados e gravidades** | Adicione, renomeie, recolora e reordene estados e gravidades de incidente, e escolha se incidentes declarados manualmente começam reconhecidos. |
+| **Modelos e notas** | Gerencie modelos de incidente, modelos de nota, aprovação de notas públicas, notificações de assinantes e modelos e status de postmortem. |
+| **Campos e fluxo de trabalho** | Configure campos personalizados, funções de incidente, medições, comportamento de alertas vinculados e associação a episódios. |
 | **Numeração**                   | O texto antes dos números de incidente e de episódio, como `INC-` em `INC-42`, e o número que o próximo recebe. |
 | **Retenção de dados**           | Por quanto tempo os incidentes resolvidos são mantidos antes de serem excluídos. Todos são mantidos até você escolher um período. |
 

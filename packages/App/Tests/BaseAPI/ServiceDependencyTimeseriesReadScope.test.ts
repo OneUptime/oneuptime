@@ -271,4 +271,31 @@ describe("POST /telemetry/service-dependency-timeseries follows the caller's tra
     expect(spanService.executeQuery).not.toHaveBeenCalled();
     expect(responseUtil.sendJsonObjectResponse).not.toHaveBeenCalled();
   });
+
+  test("uses multi-shard GLOBAL INNER JOIN, retentionDate >= now(), non-internal kind filters, and boundScanMemory", async () => {
+    scopeSpy.mockResolvedValue(TelemetryReadScopeUtil.getUnrestrictedScope());
+
+    await callRoute();
+
+    expect(spanService.executeQuery).toHaveBeenCalledTimes(2);
+    const countSql: string = String(spanService.executeQuery.mock.calls[0]![0]);
+    const joinSql: string = String(spanService.executeQuery.mock.calls[1]![0]);
+
+    for (const sql of [countSql, joinSql]) {
+      expect(sql).toContain("AND retentionDate >= now()");
+      expect(sql).toContain("kind != 'SPAN_KIND_INTERNAL'");
+      expect(sql).toContain(
+        "kind IN ('SPAN_KIND_SERVER', 'SPAN_KIND_CONSUMER')",
+      );
+      expect(sql).toContain("max_block_size = 8192");
+      expect(sql).toContain("preferred_block_size_bytes = 1048576");
+      expect(sql).toContain("max_threads = 4");
+      expect(sql).toContain("max_bytes_to_read =");
+      expect(sql).toContain("max_rows_to_read =");
+      expect(sql).toContain("timeout_overflow_mode = 'throw'");
+    }
+
+    expect(joinSql).toContain("GLOBAL INNER JOIN");
+    expect(joinSql).not.toMatch(/(?<!GLOBAL )INNER JOIN/);
+  });
 });

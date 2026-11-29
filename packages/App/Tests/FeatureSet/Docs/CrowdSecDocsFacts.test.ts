@@ -88,6 +88,18 @@ import { THREAT_INTEL_POLL_INTERVAL_MAX_IN_MINUTES } from "Common/Types/Security
 import CrowdSecNormalizer, {
   CROWDSEC_EVENTS_KEPT_WHOLE,
 } from "Common/Utils/SecurityEvent/Connectors/CrowdSecNormalizer";
+import CrowdSecDecisionStream, {
+  CROWDSEC_BOUNCER_KEY_HINT,
+  CROWDSEC_DECISION_STREAM_PATH,
+  getCrowdSecDecisionStreamUrl,
+} from "Common/Server/Utils/SecurityEvent/ThreatIntel/CrowdSecDecisionStream";
+import ThreatIntelFeedType, {
+  THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND,
+  THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES,
+  THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS,
+  getThreatIntelFeedTypeDefinition,
+} from "Common/Types/SecurityEvent/ThreatIntelFeedType";
+import IndicatorListParser from "Common/Utils/SecurityEvent/ThreatIntel/IndicatorListParser";
 import { afterAll, beforeAll, describe, expect, it } from "@jest/globals";
 import { execFileSync } from "child_process";
 import { X509Certificate } from "crypto";
@@ -98,9 +110,11 @@ import path from "path";
 /*
  * The CrowdSec page (#11158), held to the product: the connection's
  * settings, the notification Send alerts hands out, the checks a test
- * runs, how an alert is read, and how a ban is made and ends. CrowdSec
- * sends its alerts, so the facts every polled connection page shares
- * (SecurityConnectionsDocsFacts' CONNECTION_PAGES) are not this page's.
+ * runs, how an alert is read, how a ban is made and ends, and how a
+ * threat intel feed reads CrowdSec's decisions (#11521) and its blocklists.
+ * CrowdSec sends its alerts, so the facts every polled connection page
+ * shares (SecurityConnectionsDocsFacts' CONNECTION_PAGES) are not this
+ * page's.
  */
 
 const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
@@ -452,7 +466,128 @@ describe("how the CrowdSec page says a ban is made and ends", () => {
   });
 });
 
+describe("how the CrowdSec page reads CrowdSec's decisions", () => {
+  function decisions(): string {
+    return englishSection(CROWDSEC, "## Read CrowdSec's decisions");
+  }
+
+  it("adds a bouncer of OneUptime's own, with the command the feed's errors name", () => {
+    expect(THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND).toBe(
+      "sudo cscli bouncers add oneuptime-threat-intel",
+    );
+    expect(bashCommands()).toContain(THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND);
+    expect(CROWDSEC_BOUNCER_KEY_HINT).toContain(
+      THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND,
+    );
+    expect(decisions()).toContain("Never reuse another bouncer's key");
+  });
+
+  it("creates the feed with the source and the fields the feed form draws", () => {
+    const form: string = readRepoFile(
+      `${DASHBOARD}/Pages/SecurityEvents/ThreatIntel.tsx`,
+    );
+
+    expect(
+      getThreatIntelFeedTypeDefinition(ThreatIntelFeedType.CrowdSec).title,
+    ).toBe("CrowdSec decisions");
+    expect(decisions()).toContain(
+      `pick ${bold("CrowdSec decisions")}, and fill in its ${bold("Local API URL")}, as a bouncer's \`api_url\`, and the ${bold("Bouncer API Key")}.`,
+    );
+
+    for (const title of ["Local API URL", "Bouncer API Key"]) {
+      expect(form).toContain(`title: "${title}",`);
+    }
+
+    expect(decisions()).toContain(
+      `A new CrowdSec feed is read every ${THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES} minutes.`,
+    );
+  });
+
+  it("reads the decision stream with what the feed asks for", () => {
+    const full: URL = new URL(
+      getCrowdSecDecisionStreamUrl({
+        lapiUrl: "http://127.0.0.1:8080",
+        startup: true,
+      }),
+    );
+
+    expect(full.pathname).toBe(CROWDSEC_DECISION_STREAM_PATH);
+    expect(decisions()).toContain(`\`GET ${CROWDSEC_DECISION_STREAM_PATH}\``);
+
+    // Every parameter the page names is one the feed sends, as it names it.
+    for (const name of ["startup", "dedup", "scenarios_not_containing"]) {
+      const parameter: string = `${name}=${full.searchParams.get(name)}`;
+
+      expect({
+        parameter,
+        named: decisions().includes(`\`${parameter}\``),
+      }).toEqual({ parameter, named: true });
+    }
+
+    // Of addresses and ranges.
+    expect(full.searchParams.get("scopes")).toBe("ip,range");
+    expect(decisions()).toContain("of addresses and ranges");
+    // Every decision in force once a day.
+    expect(THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS).toBe(24);
+    expect(decisions()).toContain("once a day (`startup=true`)");
+  });
+
+  it("never reads OneUptime's own bans back, by the scenario they are made under", () => {
+    expect(decisions()).toContain(
+      `OneUptime's own bans, made under the scenario \`${CROWDSEC_ONEUPTIME_SCENARIO}\``,
+    );
+    expect(CROWDSEC_ONEUPTIME_SCENARIO.startsWith("oneuptime/")).toBe(true);
+  });
+
+  it("says what a refused key answers, in the words the feed's error quotes", async () => {
+    const peer: FakePeer = fakePeer(() => {
+      return json(403, { message: "access forbidden" });
+    });
+    const stream: CrowdSecDecisionStream = new CrowdSecDecisionStream({
+      lapiUrl: "http://127.0.0.1:8080",
+      apiKey: "a-key-the-lapi-never-made",
+      fetchImplementation: peer.transport,
+    });
+    const failure: unknown = await stream
+      .read({ startup: true })
+      .catch((error: unknown): unknown => {
+        return error;
+      });
+    const quoted: string = 'HTTP 403: {"message":"access forbidden"}';
+
+    expect((failure as Error).message).toContain(quoted);
+    expect(page()).toContain(
+      `\`${quoted}\`: the Local API knows no bouncer with that key.`,
+    );
+    // The key goes in its header, never in the address.
+    expect(peer.requests[0]?.headers?.["X-Api-Key"]).toBe(
+      "a-key-the-lapi-never-made",
+    );
+    expect(String(peer.requests[0]?.url)).not.toContain(
+      "a-key-the-lapi-never-made",
+    );
+  });
+});
+
 describe("how the CrowdSec page reads CrowdSec's blocklists", () => {
+  // #11518: a Raw IP List's ranges are matched, so aggregation may stay on.
+  it("keeps IP aggregation on: a range it makes is matched by every address inside it", () => {
+    const blocklists: string = englishSection(
+      CROWDSEC,
+      "## Read CrowdSec's blocklists",
+    );
+
+    expect(
+      IndicatorListParser.parse("198.51.100.0/24\n203.0.113.7\n", {
+        maxValues: 10,
+      }),
+    ).toMatchObject({ ranges: 1, unsupported: 0, broadRanges: 0 });
+    expect(blocklists).toContain(
+      "IP aggregation may stay on: a range it makes, such as `198.51.100.0/24`, is matched by every address inside it.",
+    );
+    expect(page()).not.toContain("IP aggregation off");
+  });
+
   it("pulls a day apart at most on the Community plan, which the poll interval reaches", () => {
     expect(THREAT_INTEL_POLL_INTERVAL_MAX_IN_MINUTES).toBe(1440);
     expect(page()).toContain(

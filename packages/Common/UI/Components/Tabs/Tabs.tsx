@@ -141,6 +141,18 @@ export interface ComponentProps {
   wrap?: boolean | undefined;
   // Pills (the default) or an underlined row (TabsVariant).
   variant?: TabsVariant | undefined;
+  /*
+   * Keep inactive tab panels mounted (with the HTML `hidden` attribute)
+   * instead of unmounting them on switch. Useful when switching tabs must
+   * preserve background polling, live header status callbacks, or chart zoom
+   * state without re-fetching.
+   */
+  keepPanelsMounted?: boolean | undefined;
+  /*
+   * Programmatically move the active tab (for example, when a header notice
+   * jumps the reader to the Telemetry & AI tab).
+   */
+  selectedTabName?: string | undefined;
 }
 
 /*
@@ -208,6 +220,10 @@ const Tabs: FunctionComponent<ComponentProps> = (
   };
 
   const tabPanelId: string = `${baseId}tabpanel`;
+
+  const getTabPanelId: (index: number) => string = (index: number): string => {
+    return props.keepPanelsMounted ? `${baseId}tabpanel-${index}` : tabPanelId;
+  };
 
   /*
    * When the active tab changes as a result of keyboard arrow navigation we move
@@ -372,6 +388,21 @@ const Tabs: FunctionComponent<ComponentProps> = (
       .join(","),
   ]);
 
+  // Sync programmatic tab selection when provided by the parent.
+  useEffect(() => {
+    if (!props.selectedTabName) {
+      return;
+    }
+
+    const exists: boolean = props.tabs.some((t: Tab): boolean => {
+      return t.name === props.selectedTabName;
+    });
+
+    if (exists && props.selectedTabName !== currentTabName) {
+      selectTab(props.selectedTabName);
+    }
+  }, [props.selectedTabName]);
+
   // Find the current tab object by name
   const currentTab: Tab | undefined = props.tabs[currentIndex];
 
@@ -421,14 +452,36 @@ const Tabs: FunctionComponent<ComponentProps> = (
                 selectTab(tab.name);
               }}
               isSelected={index === currentIndex}
-              tabPanelId={tabPanelId}
+              tabPanelId={getTabPanelId(index)}
               isInWrappingRow={props.wrap}
               variant={props.variant}
             />
           );
         })}
       </div>
-      {currentTab ? (
+      {props.keepPanelsMounted ? (
+        props.tabs.map((tab: Tab, index: number) => {
+          const isSelected: boolean = index === currentIndex;
+
+          return (
+            <div
+              key={tab.name}
+              id={getTabPanelId(index)}
+              role="tabpanel"
+              hidden={!isSelected}
+              tabIndex={isSelected ? 0 : undefined}
+              aria-labelledby={getTabId(index)}
+              className={
+                isSelected
+                  ? `${tabPanelClassName} rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`
+                  : "hidden"
+              }
+            >
+              {tab.children}
+            </div>
+          );
+        })
+      ) : currentTab ? (
         <div
           id={tabPanelId}
           role="tabpanel"

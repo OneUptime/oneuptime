@@ -2063,10 +2063,19 @@ describe("Incident Linked Alerts docs", () => {
 
       expect(cardTitle).toBe(LINKED_ALERTS_TITLE);
 
-      // The page holding the card is the one the Incidents side menu calls Linked Alerts.
-      expect(fs.readFileSync(INCIDENTS_SIDE_MENU_FILE, "utf8")).toMatch(
-        /title:\s*"Linked Alerts",\s*to:\s*RouteUtil\.populateRouteParams\(\s*RouteMap\[PageMap\.INCIDENTS_SETTINGS_LINKED_ALERTS\]/,
+      // The page holding the card lives under Fields & Workflow in the Incidents side menu.
+      expect(fs.readFileSync(INCIDENTS_SIDE_MENU_FILE, "utf8")).toContain(
+        "PageMap.INCIDENTS_SETTINGS_LINKED_ALERTS",
       );
+      expect(
+        fs.readFileSync(
+          path.join(
+            REPO_ROOT,
+            "App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentFieldsAndWorkflowSettings.tsx",
+          ),
+          "utf8",
+        ),
+      ).toContain('name: "Linked Alerts"');
 
       const cardReference: Record<string, string> = {
         en: `**${cardTitle}** card`,
@@ -2143,7 +2152,7 @@ describe("Incident Linked Alerts docs", () => {
 
         // The settings table has a row for the new page.
         expect(
-          tableRowStartingWith(settings, bold(language, LINKED_ALERTS_TITLE)),
+          tableRowStartingWith(settings, bold(language, "Fields & Workflow")),
         ).toBeDefined();
       }
     });

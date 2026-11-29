@@ -233,7 +233,7 @@ export default class ThreatIntelFeed extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Source",
     description:
-      "Where the indicators come from: a TAXII 2.1 collection (taxii), a list at an https address (list) or Google SecOps (google-secops).",
+      "Where the indicators come from: a TAXII 2.1 collection (taxii), a list at an https address (list), Google SecOps (google-secops) or the decisions of a CrowdSec Local API (crowdsec).",
     defaultValue: ThreatIntelFeedType.Taxii,
     isDefaultValueColumn: true,
   })
@@ -257,7 +257,7 @@ export default class ThreatIntelFeed extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "TAXII API Root URL",
     description:
-      "The TAXII 2.1 API root, e.g. https://taxii.example.com/api1/. Collections are addressed beneath it.",
+      "The TAXII 2.1 API root, e.g. https://taxii.example.com/api1/. Collections are addressed beneath it. For a CrowdSec feed: the Local API's URL, as a bouncer's api_url, e.g. http://127.0.0.1:8080.",
   })
   @Column({
     nullable: true,
@@ -299,7 +299,7 @@ export default class ThreatIntelFeed extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Confidence",
     description:
-      "For a list feed: how sure the list is, 1 to 100, given to each of its indicators. It sets the severity of a match.",
+      "For a list or a CrowdSec feed: how sure its source is, 1 to 100, given to each of its indicators. It sets the severity of a match.",
   })
   @Column({
     nullable: true,
@@ -387,7 +387,7 @@ export default class ThreatIntelFeed extends BaseModel {
     encrypted: true,
     title: "API Token",
     description:
-      "Bearer token for token-authenticated collections. Encrypted at rest and never returned by the API. Leave empty for anonymous or basic-auth collections.",
+      "Bearer token for token-authenticated collections, or a CrowdSec feed's bouncer API key. Encrypted at rest and never returned by the API. Leave empty for anonymous or basic-auth collections.",
   })
   @Column({
     nullable: true,

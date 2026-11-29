@@ -13,6 +13,7 @@ import SpanService from "./SpanService";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import Includes from "../../Types/BaseDatabase/Includes";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
@@ -605,6 +606,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
@@ -742,6 +745,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
@@ -909,6 +914,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
         additionalSettings: { optimize_use_projections: 1 },
       }),
     );
@@ -1003,6 +1010,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
         additionalSettings: { optimize_use_projections: 1 },
       }),
     );
@@ -1080,6 +1089,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
@@ -1157,6 +1168,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
@@ -1280,6 +1293,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
         additionalSettings: { optimize_use_projections: 1 },
       }),
     );
@@ -1378,24 +1393,35 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
     return statement;
   }
 
+  public static readonly EXCEPTION_SCOPE_MAX_OCCURRENCES: number = 10000;
+  public static readonly EXCEPTION_SCOPE_TIME_SLACK_IN_MINUTES: number = 5;
+  public static readonly EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS: number = 7;
+
   /*
    * The spans behind one exception group's occurrences. The subquery is
-   * pinned to the request's project; without a project the filter matches
-   * nothing rather than widening to every span. GLOBAL IN because both tables
-   * are Distributed and shard on different keys: a plain IN is rejected on
-   * multi-shard clusters (Code 288) and would be wrong shard-locally.
+   * pinned to the request's project, bounded to the outer query's time
+   * window (with slack, or a bounded recent default when omitted), filtered
+   * by retentionDate >= now(), and capped at EXCEPTION_SCOPE_MAX_OCCURRENCES
+   * so it never scans all retention partitions or broadcasts millions of
+   * tuples across shards. GLOBAL IN because both tables are Distributed and
+   * shard on different keys: a plain IN is rejected on multi-shard clusters
+   * (Code 288) and would be wrong shard-locally.
    */
   public static appendExceptionScopeFilter(
     statement: Statement,
     request: {
       exceptionScope?: ExceptionSpanScope | undefined;
       projectId?: ObjectID | undefined;
+      startTime?: Date | undefined;
+      endTime?: Date | undefined;
     },
   ): void {
     if (!request.exceptionScope) {
@@ -1410,6 +1436,18 @@ export class TraceAggregationService {
     const fingerprints: Array<string> = getExceptionSpanScopeFingerprints(
       request.exceptionScope,
     );
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const slack: number =
+      TraceAggregationService.EXCEPTION_SCOPE_TIME_SLACK_IN_MINUTES;
+    const upperBound: Date = request.endTime
+      ? OneUptimeDate.addRemoveMinutes(request.endTime, slack)
+      : OneUptimeDate.addRemoveMinutes(now, slack);
+    const lowerBound: Date = request.startTime
+      ? OneUptimeDate.addRemoveMinutes(request.startTime, -slack)
+      : OneUptimeDate.addRemoveDurationInDays(
+          request.endTime || now,
+          -TraceAggregationService.EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS,
+        );
 
     statement.append(
       SQL` AND (traceId, spanId) GLOBAL IN (SELECT traceId, spanId FROM ${AnalyticsTableName.ExceptionInstance} WHERE projectId = ${{
@@ -1440,12 +1478,27 @@ export class TraceAggregationService {
       );
     }
 
-    statement.append(")");
+    statement.append(
+      SQL` AND time >= ${{
+        type: TableColumnType.Date,
+        value: lowerBound,
+      }} AND time <= ${{
+        type: TableColumnType.Date,
+        value: upperBound,
+      }}`,
+    );
+    statement.append(
+      ` AND retentionDate >= now() ORDER BY time DESC LIMIT ${TraceAggregationService.EXCEPTION_SCOPE_MAX_OCCURRENCES})`,
+    );
   }
 
   private static appendCommonFilters(
     statement: Statement,
-    request: TraceFilters & { projectId?: ObjectID | undefined },
+    request: TraceFilters & {
+      projectId?: ObjectID | undefined;
+      startTime?: Date | undefined;
+      endTime?: Date | undefined;
+    },
   ): void {
     if (request.rootOnly) {
       statement.append(" AND isRootSpan = 1");
@@ -2844,6 +2897,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
@@ -2937,6 +2992,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
@@ -3012,6 +3069,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 

@@ -994,8 +994,13 @@ export default class BasePermission {
     );
 
     if (blocked) {
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: blocked,
+        teamNames: held.blockedTeamNames?.[blocked],
+      });
+
       throw new NotAuthorizedException(
-        `You are not authorized to ${type} ${model.singularName}. It is read through its ${parent.singularName}, and ${blocked} is in your team's permission block list.`,
+        `You are not authorized to ${type} ${model.singularName}. It is read through its ${parent.singularName}, and ${clause}.`,
       );
     }
 

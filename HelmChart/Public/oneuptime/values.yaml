@@ -28,6 +28,20 @@ global:
 # oneuptime,example.com.
 host: localhost
 httpProtocol: http
+
+# One-flag sizing profile: "" (stock single-node defaults), "small", "medium",
+# "large", or "petabyte".
+#
+#   helm install oneuptime oneuptime/oneuptime \
+#     --set host=oneuptime.example.com \
+#     --set scale=medium
+#
+# When set, the chart derives coherent replicas, dedicated worker /
+# telemetryWriter / ingest tier splitting, PgBouncer pool math, PostgreSQL
+# memory parameters (shared_buffers = 25% RAM, effective_cache_size = 60% RAM),
+# ClickHouse mark caches, PodDisruptionBudgets, and HPA defaults. Any explicit
+# setting in your values file or --set flags always overrides the profile.
+scale: ""
 ssl:
   # Automatically provision a Let's Encrypt certificate for the primary host when set to true.
   # If you enable this, please make sure that the host is publicly accessible via port 80 and 443.
@@ -190,6 +204,14 @@ deployment:
   # Update strategy type for all deployments
   updateStrategy:
     type: RollingUpdate
+  # Default graceful shutdown window (seconds) for stateless Deployments.
+  # Must exceed preStopSleepSeconds plus in-flight request drain time.
+  terminationGracePeriodSeconds: 60
+  # Default preStop hook sleep (seconds) on stateless HTTP/gRPC services behind
+  # a Kubernetes Service (app, nginx, home, ingest, telemetry-writer, pgbouncer)
+  # so kube-proxy and load balancers drain endpoints before SIGTERM closes
+  # listeners. Set to 0 to disable.
+  preStopSleepSeconds: 10
   # Dynamic timestamp label to force pod restarts on every render.
   # Defaults to false so renders are deterministic for GitOps tools (Argo CD,
   # Flux) and unrelated `helm upgrade` runs do not restart the entire fleet.
@@ -280,6 +302,11 @@ nginx:
     externalIPs:
       # - 51.158.55.153 # Please make sure this is the same as the one in metalLb.ipAddressPool.addresses
   resources: {}
+  # Graceful shutdown overrides (empty = inherit deployment defaults).
+  terminationGracePeriodSeconds:
+  preStopSleepSeconds:
+  # Override the automatic Node.js heap ceiling (MB) for the cert sidecar.
+  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -288,8 +315,9 @@ nginx:
   affinity: {}
   topologySpreadConstraints: []
   containerSecurityContext: {}
-  # Extra env / volumes for this service only. A non-empty list REPLACES the
-  # chart-wide extraEnv/extraVolumes/extraVolumeMounts (they are not merged).
+  # Extra env / volumes for this service only. Merged with the chart-wide
+  # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+  # name/mountPath collision).
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
@@ -388,6 +416,14 @@ postgresql:
     # Grace period (seconds) for PostgreSQL to checkpoint and flush WAL cleanly
     # before SIGKILL. Set to 0 only if you explicitly prefer abrupt termination.
     terminationGracePeriodSeconds: 60
+    # Startup probe gives PostgreSQL time for crash/WAL recovery before liveness
+    # can restart the container (default up to 5 minutes: 60 x 5s).
+    startupProbe:
+      enabled: true
+      initialDelaySeconds: 10
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 60
     persistence:
       enabled: true
       size: 25Gi
@@ -523,6 +559,12 @@ postgresOperator:
     enabled: false
     # 1 = single primary. >1 = primary + (N-1) hot standbys for HA.
     instances: 1
+    # Route read-only queries to CloudNativePG's `-ro` read-replica Service
+    # (DATABASE_READ_REPLICA_HOST / DATABASE_READ_REPLICA_PORT). Leave unset
+    # (null) to enable automatically whenever instances > 1; set false to
+    # keep all reads on the primary or true to force it on.
+    readReplica:
+      enabled: null
     # Synchronous (quorum) replication. 0 = async streaming (default).
     # When > 0, every commit waits for this many standbys to confirm the write
     # (zero data loss on failover). Requires instances >= synchronousReplicas + 1
@@ -656,6 +698,61 @@ clickhouse:
   podSecurityContext: {}
   containerSecurityContext: {}
   resources: {}
+  # Grace period (seconds) for ClickHouse to finish in-flight merges and flush
+  # async insert buffers before SIGKILL.
+  terminationGracePeriodSeconds: 120
+  # Optional hot/cold tiered storage to S3, GCS, or Azure Blob Storage.
+  # Keeps hot recent data on the local PVC and transparently moves older parts
+  # to cheap object storage once free space drops below `moveFactor`.
+  tieredStorage:
+    enabled: false
+    # Provider: s3 | gcs | azure
+    type: s3
+    diskName: cold_object_storage
+    policyName: hot_to_cold
+    # Move oldest parts to cold storage when free hot disk space falls below
+    # this fraction (0.0 - 1.0).
+    moveFactor: "0.2"
+    # Set true to apply this policy as the default MergeTree storage_policy.
+    setAsDefaultPolicy: false
+    cache:
+      enabled: true
+      path: /var/lib/clickhouse/disks/cold_cache/
+      maxSize: 10Gi
+    s3:
+      # Full bucket URL, e.g. https://my-bucket.s3.us-east-1.amazonaws.com/clickhouse/
+      endpoint: ""
+      # Set true to authenticate with the pod's IAM role (EKS IRSA / Pod Identity).
+      useEnvironmentCredentials: true
+      accessKeyId: ""
+      secretAccessKey: ""
+      existingSecret:
+        name: ""
+        accessKeyIdKey: access-key-id
+        secretAccessKeyKey: secret-access-key
+    gcs:
+      # GCS S3-compatible XML endpoint, e.g. https://storage.googleapis.com/my-bucket/clickhouse/
+      endpoint: ""
+      useEnvironmentCredentials: false
+      accessKeyId: ""
+      secretAccessKey: ""
+      existingSecret:
+        name: ""
+        accessKeyIdKey: access-key-id
+        secretAccessKeyKey: secret-access-key
+    azure:
+      # e.g. https://myaccount.blob.core.windows.net
+      storageAccountUrl: ""
+      containerName: ""
+      useWorkloadIdentity: false
+      accountName: ""
+      accountKey: ""
+      connectionString: ""
+      existingSecret:
+        name: ""
+        accountNameKey: account-name
+        accountKeyKey: account-key
+        connectionStringKey: ""
   # Health probes for the ClickHouse container. All keys are optional — the
   # StatefulSet applies the tolerant defaults shown below when a key is unset.
   # The startupProbe is what prevents the CrashLoop death spiral on a node that
@@ -908,6 +1005,83 @@ clickhouseOperator:
     # Optional: override global security contexts just for the ClickHouse pod/container.
     podSecurityContext: {}
     containerSecurityContext: {}
+    # Grace period (seconds) for ClickHouse pods to finish in-flight merges and
+    # flush async inserts cleanly before SIGKILL.
+    terminationGracePeriodSeconds: 120
+    # Optional dedicated ClickHouse read-replica endpoint (CLICKHOUSE_READ_HOST /
+    # CLICKHOUSE_READ_PORT) for routing heavy dashboard/query reads separately
+    # from ingest writes.
+    readReplica:
+      host: ""
+      port: "8123"
+    # PodDisruptionBudget for the ClickHouse pods managed by Altinity.
+    # Leave `enabled: null` to create a PDB automatically when replicasCount > 1;
+    # set true/false to force it on or off.
+    podDisruptionBudget:
+      enabled: null
+      minAvailable: ""
+      maxUnavailable: 1
+    # Health probes for the Altinity-managed ClickHouse containers.
+    startupProbe:
+      enabled: true
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 30
+    livenessProbe:
+      enabled: true
+      initialDelaySeconds: 30
+      periodSeconds: 15
+      timeoutSeconds: 10
+      failureThreshold: 6
+    readinessProbe:
+      enabled: true
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+    # Optional hot/cold tiered storage to S3, GCS, or Azure Blob Storage.
+    storage:
+      enabled: false
+      type: s3
+      diskName: cold_object_storage
+      policyName: hot_to_cold
+      moveFactor: "0.2"
+      setAsDefaultPolicy: false
+      cache:
+        enabled: true
+        path: /var/lib/clickhouse/disks/cold_cache/
+        maxSize: 10Gi
+      s3:
+        endpoint: ""
+        useEnvironmentCredentials: true
+        accessKeyId: ""
+        secretAccessKey: ""
+        existingSecret:
+          name: ""
+          accessKeyIdKey: access-key-id
+          secretAccessKeyKey: secret-access-key
+      gcs:
+        endpoint: ""
+        useEnvironmentCredentials: false
+        accessKeyId: ""
+        secretAccessKey: ""
+        existingSecret:
+          name: ""
+          accessKeyIdKey: access-key-id
+          secretAccessKeyKey: secret-access-key
+      azure:
+        storageAccountUrl: ""
+        containerName: ""
+        useWorkloadIdentity: false
+        accountName: ""
+        accountKey: ""
+        connectionString: ""
+        existingSecret:
+          name: ""
+          accountNameKey: account-name
+          accountKeyKey: account-key
+          connectionStringKey: ""
     # Server settings rendered into config.d. Slash-separated keys become nested XML
     # (logger/level -> <logger><level>…). Defaults preserve the built-in deployment's
     # extra wire protocols (MySQL/Postgres ports).
@@ -971,12 +1145,68 @@ clickhouseOperator:
           <query_metric_log remove="1"/>
           <opentelemetry_span_log remove="1"/>
         </clickhouse>
+      # Bound active ClickHouse system-log tables to 6 hours on Altinity CHI.
+      # Uses replace="1" + a single <engine> (never separate <partition_by>/<ttl>)
+      # because Altinity defines these tables with <engine> and ClickHouse 25.7+
+      # rejects mixing <engine> with <partition_by>/<ttl> (BAD_ARGUMENTS).
+      config.d/system-log-ttl.xml: |
+        <clickhouse>
+          <query_log replace="1">
+            <database>system</database>
+            <table>query_log</table>
+            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
+            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </query_log>
+          <trace_log replace="1">
+            <database>system</database>
+            <table>trace_log</table>
+            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
+            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </trace_log>
+          <text_log replace="1">
+            <database>system</database>
+            <table>text_log</table>
+            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
+            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </text_log>
+          <part_log replace="1">
+            <database>system</database>
+            <table>part_log</table>
+            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
+            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </part_log>
+          <metric_log replace="1">
+            <database>system</database>
+            <table>metric_log</table>
+            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
+            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </metric_log>
+          <asynchronous_metric_log replace="1">
+            <database>system</database>
+            <table>asynchronous_metric_log</table>
+            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
+            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </asynchronous_metric_log>
+          <asynchronous_insert_log replace="1">
+            <database>system</database>
+            <table>asynchronous_insert_log</table>
+            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
+            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </asynchronous_insert_log>
+          <error_log replace="1">
+            <database>system</database>
+            <table>error_log</table>
+            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
+            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </error_log>
+        </clickhouse>
     # Bundled ClickHouse Keeper — coordination service required for replication.
     # Adds keeper.replicas extra pods. Set keeper.replicas to 1 for non-HA/testing,
     # 3 (or 5) for a production quorum. Disable if you set zookeeper.nodes below.
     keeper:
       enabled: true
       replicas: 3
+      terminationGracePeriodSeconds: 60
       image:
         repository: clickhouse/clickhouse-keeper
         # Keep Keeper aligned with the ClickHouse server version pinned above.
@@ -1075,6 +1305,20 @@ migrate:
   # 0 = enqueue and return immediately (fully async).
   clickhouseDistributedDdlTaskTimeoutSeconds:
   resources: {}
+  # Optional container securityContext override for both the wait-for-postgres
+  # initContainer and the migrate container (falls back to chart-wide
+  # containerSecurityContext).
+  containerSecurityContext: {}
+  # Resources for the wait-for-postgres initContainer so the Job complies with
+  # LimitRange / ResourceQuota admission policies.
+  waitForPostgres:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
   # Placement for the one-shot migration Job. It talks to Postgres over the
   # network, so it should NOT co-locate with the database tier — keep it on the
   # app pool, off any over-packed/tainted DB nodes (these fall back to the
@@ -1097,8 +1341,9 @@ migrate:
   # so the Job never completes. Annotation values are strings, here and above:
   # quote "false", "true" and numbers.
   podAnnotations: {}
-  # Extra env / volumes for this service only. A non-empty list REPLACES the
-  # chart-wide extraEnv/extraVolumes/extraVolumeMounts (they are not merged).
+  # Extra env / volumes for this service only. Merged with the chart-wide
+  # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+  # name/mountPath collision).
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
@@ -1208,6 +1453,9 @@ pgbouncer:
     type: ClusterIP
     port: 6432
   resources: {}
+  # Graceful shutdown overrides (empty = inherit deployment defaults).
+  terminationGracePeriodSeconds: 60
+  preStopSleepSeconds: 10
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -1217,8 +1465,9 @@ pgbouncer:
   # Optional: override global security contexts just for the pgbouncer pod/container
   podSecurityContext: {}
   containerSecurityContext: {}
-  # Extra env / volumes for this service only. A non-empty list REPLACES the
-  # chart-wide extraEnv/extraVolumes/extraVolumeMounts (they are not merged).
+  # Extra env / volumes for this service only. Merged with the chart-wide
+  # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+  # name/mountPath collision).
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
@@ -1282,6 +1531,8 @@ valkey:
       enabled: false
       size: 8Gi
       storageClass: ""
+    # Grace period (seconds) for Valkey to finish flushing its AOF on shutdown.
+    terminationGracePeriodSeconds: 90
     nodeSelector: {}
     tolerations: []
     affinity: {}
@@ -1348,6 +1599,14 @@ valkey:
   # disk fsync or CPU contention (common on slower disks such as GCP
   # pd-standard) a single PING can take longer than a second, so its defaults
   # are deliberately tolerant.
+  # Startup probe gives Valkey time to load a large append-only file (AOF)
+  # before liveness can restart the container (default up to 5 min: 60 x 5s).
+  startupProbe:
+    enabled: true
+    initialDelaySeconds: 5
+    timeoutSeconds: 5
+    periodSeconds: 5
+    failureThreshold: 60
   livenessProbe:
     enabled: true
     initialDelaySeconds: 30
@@ -2171,6 +2430,12 @@ probes:
         failureThreshold: 3
         replicas: 1
     resources: {}
+    # Graceful shutdown window (seconds) so in-flight synthetic/monitor checks
+    # finish before SIGKILL.
+    terminationGracePeriodSeconds: 90
+    preStopSleepSeconds: 0
+    # Override the automatic Node.js heap ceiling (MB).
+    nodeMaxHeapMb:
     nodeSelector: {}
     podSecurityContext: {}
     hostAliases: []
@@ -2179,8 +2444,9 @@ probes:
     affinity: {}
     topologySpreadConstraints: []
     containerSecurityContext: {}
-    # Extra env / volumes for this service only. A non-empty list REPLACES the
-    # chart-wide extraEnv/extraVolumes/extraVolumeMounts (they are not merged).
+    # Extra env / volumes for this service only. Merged with the chart-wide
+    # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+    # name/mountPath collision).
     extraEnv: []
     extraVolumes: []
     extraVolumeMounts: []
@@ -2272,8 +2538,9 @@ testServer:
   topologySpreadConstraints: []
   podSecurityContext: {}
   containerSecurityContext: {}
-  # Extra env / volumes for this service only. A non-empty list REPLACES the
-  # chart-wide extraEnv/extraVolumes/extraVolumeMounts (they are not merged).
+  # Extra env / volumes for this service only. Merged with the chart-wide
+  # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+  # name/mountPath collision).
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
@@ -2355,14 +2622,15 @@ hostAliases:
 topologySpreadConstraints: []
 
 # Chart-wide escape hatches, applied to every OneUptime workload the chart runs:
-# app, worker, every probe, home, telemetry-writer, nginx, pgbouncer,
+# app, worker, ingest, every probe, home, telemetry-writer, nginx, pgbouncer,
 # the migrate Job, test-server, the e2e cron, and vLLM. Empty by default, so an
 # install that leaves them alone renders exactly the manifests it always did.
 #
-# A service that sets its own extraEnv / extraVolumes / extraVolumeMounts
-# REPLACES the chart-wide list for that service — the two are NOT merged. That
-# is the same precedence the chart already uses for hostAliases, nodeSelector
-# and the security contexts above.
+# A service that sets its own extraEnv / extraVolumes / extraVolumeMounts is
+# MERGED with the chart-wide list (distinct names/mountPaths from both are
+# kept; on collision by name/mountPath, the per-service entry wins without
+# emitting duplicates). That way adding a per-service setting never drops a
+# chart-wide CA bundle or NODE_EXTRA_CA_CERTS.
 #
 # The usual reason to reach for these: make every service trust an internal CA.
 #
@@ -2438,8 +2706,9 @@ cronJobs:
     # This is the URL of the status page you want to test. This is used to check if the status page is up and running.
     statusPageUrl:
     failedWebhookUrl:
-    # Extra env / volumes for this service only. A non-empty list REPLACES the
-    # chart-wide extraEnv/extraVolumes/extraVolumeMounts (they are not merged).
+    # Extra env / volumes for this service only. Merged with the chart-wide
+    # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+    # name/mountPath collision).
     extraEnv: []
     extraVolumes: []
     extraVolumeMounts: []
@@ -2493,6 +2762,11 @@ externalPostgres:
     # This is the key in the secret where the password is stored.
     passwordKey:
   database:
+  # Optional read-replica endpoint (DATABASE_READ_REPLICA_HOST /
+  # DATABASE_READ_REPLICA_PORT) for offloading read-only queries.
+  readReplica:
+    host: ""
+    port: ""
   ssl:
     enabled: false
     # If this is enabled, please set either "ca"
@@ -2523,8 +2797,25 @@ externalValkey:
     # This is the key in the secret where the password is stored.
     passwordKey:
   database:
+  # Optional Redis/Valkey Sentinel HA configuration. When enabled, emits
+  # VALKEY_SENTINELS / REDIS_SENTINELS and VALKEY_SENTINEL_NAME /
+  # REDIS_SENTINEL_NAME (plus optional *_SENTINEL_PASSWORD).
+  sentinel:
+    enabled: false
+    # List of host:port endpoints (or comma-separated string), e.g.:
+    # ["sentinel-0.valkey:26379", "sentinel-1.valkey:26379", "sentinel-2.valkey:26379"]
+    nodes: []
+    # Sentinel primary group name (e.g. "mymaster").
+    masterName: ""
+    password: ""
+    existingSecret:
+      name: ""
+      passwordKey: sentinel-password
   tls:
     enabled: false
+    # Set true when Sentinel nodes themselves also require TLS (emits
+    # VALKEY_TLS_SENTINEL_MODE / REDIS_TLS_SENTINEL_MODE).
+    sentinelMode: false
     # If this is enabled, please set "ca" certificate.
     ca:
     # (optional)
@@ -2557,6 +2848,17 @@ externalClickhouse:
     # This is the key in the secret where the password is stored.
     passwordKey:
   database:
+  # Optional dedicated ClickHouse read-replica endpoint (CLICKHOUSE_READ_HOST /
+  # CLICKHOUSE_READ_PORT / optional credentials) for routing dashboard queries
+  # separately from high-volume ingest writes.
+  readReplica:
+    host: ""
+    port: ""
+    username: ""
+    password: ""
+    existingSecret:
+      name: ""
+      passwordKey: ""
   tls:
     enabled: false
     # If this is enabled, please set either "ca"
@@ -2581,22 +2883,30 @@ notifications:
       # Called with each thumbs up or thumbs down people give an answer from OneUptime AI in Microsoft Teams, and what they wrote.
       onAiFeedback:
 
+# Startup, liveness, and readiness probes for stateless OneUptime services.
+# Always keep timeoutSeconds <= periodSeconds so probes never overlap.
+# Startup window = periodSeconds x (failureThreshold - 1) = 5 x 204 = 1020 s (17 min),
+# keeping full room for migrate.runtimeWaitTimeoutSeconds (900 s) while detecting
+# ready pods within 5 seconds of boot.
 startupProbe: # Startup probe configuration
   enabled: true
-  periodSeconds: 60
-  failureThreshold: 18
+  periodSeconds: 5
+  timeoutSeconds: 5
+  failureThreshold: 205
 
 livenessProbe: # Liveness probe configuration
   enabled: true
-  periodSeconds: 60
-  timeoutSeconds: 120
+  periodSeconds: 15
+  timeoutSeconds: 10
   initialDelaySeconds: 10
+  failureThreshold: 3
 
 readinessProbe: # Readiness probe configuration
   enabled: true
-  periodSeconds: 60
-  initialDelaySeconds: 10
-  timeoutSeconds: 120
+  periodSeconds: 10
+  initialDelaySeconds: 5
+  timeoutSeconds: 5
+  failureThreshold: 3
 
 home:
   enabled: false
@@ -2622,6 +2932,11 @@ home:
     requests:
       cpu: 300m
       memory: 512Mi
+  # Graceful shutdown overrides (empty = inherit deployment defaults).
+  terminationGracePeriodSeconds:
+  preStopSleepSeconds:
+  # Override the automatic Node.js heap ceiling (MB).
+  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -2630,8 +2945,9 @@ home:
   affinity: {}
   topologySpreadConstraints: []
   containerSecurityContext: {}
-  # Extra env / volumes for this service only. A non-empty list REPLACES the
-  # chart-wide extraEnv/extraVolumes/extraVolumeMounts (they are not merged).
+  # Extra env / volumes for this service only. Merged with the chart-wide
+  # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+  # name/mountPath collision).
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
@@ -2639,6 +2955,11 @@ home:
 app:
   enabled: true
   replicaCount: 1
+  # Optional App role for feature-set splitting: "all" (default, mounts every
+  # feature set), "ingest", "telemetry-writer", or "status-page".
+  role: "all"
+  # Optional comma-separated list of FeatureSet names to mount (overrides role).
+  enabledFeatures: ""
   # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
   # for this service. Empty = inherit deployment.databaseMaxOpenConnections.
   databaseMaxOpenConnections:
@@ -2730,6 +3051,14 @@ app:
   # NODE_OPTIONS (extraEnv) wins: see docs/configuration.md, "Example: the
   # Node.js heap".
   resources:
+  # Graceful shutdown overrides (empty = inherit deployment defaults).
+  terminationGracePeriodSeconds:
+  preStopSleepSeconds:
+  # Override the automatic Node.js heap ceiling (MB). When unset on pods whose
+  # memory limit exceeds ~10.5 GiB, the chart automatically derives 75% of the
+  # container memory limit as NODE_MAX_HEAP_MB so pods with 16-64 GiB RAM are
+  # not capped at 8096 MB.
+  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -2738,8 +3067,9 @@ app:
   affinity: {}
   topologySpreadConstraints: []
   containerSecurityContext: {}
-  # Extra env / volumes for this service only. A non-empty list REPLACES the
-  # chart-wide extraEnv/extraVolumes/extraVolumeMounts (they are not merged).
+  # Extra env / volumes for this service only. Merged with the chart-wide
+  # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+  # name/mountPath collision).
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
@@ -2842,6 +3172,12 @@ worker:
   ports:
     http: 3002
   resources:
+  # Graceful shutdown window (seconds) so in-flight BullMQ jobs complete before
+  # SIGKILL. Workers take no external ingress traffic so preStop defaults to 0.
+  terminationGracePeriodSeconds: 90
+  preStopSleepSeconds: 0
+  # Override the automatic Node.js heap ceiling (MB).
+  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -2850,8 +3186,9 @@ worker:
   affinity: {}
   topologySpreadConstraints: []
   containerSecurityContext: {}
-  # Extra env / volumes for this service only. A non-empty list REPLACES the
-  # chart-wide extraEnv/extraVolumes/extraVolumeMounts (they are not merged).
+  # Extra env / volumes for this service only. Merged with the chart-wide
+  # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+  # name/mountPath collision).
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
@@ -2998,6 +3335,13 @@ telemetryWriter:
   ports:
     http: 3002
   resources:
+  # Graceful shutdown window (seconds) so buffered fan-in ClickHouse batches
+  # flush before SIGKILL; preStopSleepSeconds inherits deployment default (10s)
+  # so workers stop routing new HTTP inserts to terminating writer pods first.
+  terminationGracePeriodSeconds: 90
+  preStopSleepSeconds:
+  # Override the automatic Node.js heap ceiling (MB).
+  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -3006,11 +3350,73 @@ telemetryWriter:
   affinity: {}
   topologySpreadConstraints: []
   containerSecurityContext: {}
-  # Extra env / volumes for this service only. A non-empty list REPLACES the
-  # chart-wide extraEnv/extraVolumes/extraVolumeMounts (they are not merged).
+  # Extra env / volumes for this service only. Merged with the chart-wide
+  # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+  # name/mountPath collision).
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
+
+# Dedicated stateless telemetry/probe ingest tier (opt-in; automatically
+# enabled in `scale: large` and `scale: petabyte`). Runs the App image with
+# APP_ROLE=ingest and DISABLE_QUEUE_WORKERS=true so high-volume OTLP HTTP/gRPC
+# and probe ingest scales horizontally on CPU/memory without impacting
+# interactive dashboard/API latency or requiring ClickHouse at boot.
+ingest:
+  # null = follow `scale:` profile (false for default/small/medium, true for
+  # large/petabyte). Set explicit true or false to override.
+  enabled: null
+  replicaCount: 2
+  # App role mounted by this tier (default: "ingest").
+  role: "ingest"
+  # Optional comma-separated list of FeatureSet names (overrides role).
+  enabledFeatures: ""
+  # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS).
+  databaseMaxOpenConnections:
+  disableTelemetryCollection: false
+  enableProfiling: false
+  disableAutoscaler: false
+  # Per-service autoscaling (HorizontalPodAutoscaler) override.
+  # autoscaling:
+  #   enabled: true
+  #   minReplicas: 2
+  #   maxReplicas: 50
+  #   targetCPUUtilizationPercentage: 70
+  #   targetMemoryUtilizationPercentage: 80
+  # Per-service Pod Disruption Budget override; falls back to global/scale PDB.
+  # podDisruptionBudget:
+  #   enabled: true
+  #   maxUnavailable: 1
+  ports:
+    http: 3002
+    grpc: 4317
+    mqtt: 1883
+  service:
+    type: ClusterIP
+  resources:
+  # Graceful shutdown overrides (empty = inherit deployment defaults).
+  terminationGracePeriodSeconds:
+  preStopSleepSeconds:
+  # Override the automatic Node.js heap ceiling (MB).
+  nodeMaxHeapMb:
+  nodeSelector: {}
+  podSecurityContext: {}
+  hostAliases: []
+  affinity: {}
+  topologySpreadConstraints: []
+  containerSecurityContext: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  # Optional KEDA CPU/memory autoscaling for the ingest tier.
+  keda:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 50
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 0
+    pollingInterval: 15
+    cooldownPeriod: 300
 
 # The bundled global Runner. It runs the runbook JavaScript steps, each in a
 # sandbox of its own that can reach the internet but no private address, and
@@ -3059,6 +3465,13 @@ globalRunner:
   ports:
     http: 3877
   resources:
+  # Graceful shutdown window (seconds) so in-flight runbook/code-fix steps
+  # finish cleanly before SIGKILL.
+  terminationGracePeriodSeconds: 90
+  # Override the automatic Node.js heap ceiling (MB).
+  nodeMaxHeapMb:
+  # Per-service PodDisruptionBudget override; falls back to global/scale PDB.
+  podDisruptionBudget: {}
   nodeSelector: {}
   podSecurityContext: {}
   # Affinity and topology spread for this service only. Each replaces the
@@ -3205,8 +3618,9 @@ vllm:
   extraArgs: []
   # Extra environment variables, e.g. [{name: VLLM_LOGGING_LEVEL, value: DEBUG}]
   extraEnv: []
-  # Extra volumes / mounts for the vLLM pod only. A non-empty list REPLACES the
-  # chart-wide extraVolumes/extraVolumeMounts (they are not merged).
+  # Extra volumes / mounts for the vLLM pod only. Merged with the chart-wide
+  # extraEnv/extraVolumes/extraVolumeMounts (per-service entries win on
+  # name/mountPath collision).
   extraVolumes: []
   extraVolumeMounts: []
   ports:
@@ -3631,6 +4045,29 @@ keda:
   # Uncomment (true or false) to decide the operator on its own. Leave it
   # commented out — not null — to keep following keda.enabled.
   # install: true
+  # Default HPA scaling behavior applied to every KEDA ScaledObject (can be
+  # overridden per tier via `<service>.keda.behavior`). Uses selectPolicy: Max
+  # on scaleUp with responsive doubling + 4-pod floor so traffic bursts scale
+  # rapidly without hitting a 2-pod/2-min cliff, and smooth percentage-based
+  # scaleDown so large fleets drain cleanly without thrashing.
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+        - type: Pods
+          value: 4
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 15
+          periodSeconds: 120
 
 # CloudNativePG operator — bundled dependency. Installed ONLY when
 # postgresOperator.cnpg.enabled is true (see the condition in Chart.yaml).

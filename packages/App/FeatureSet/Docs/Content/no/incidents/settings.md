@@ -15,19 +15,9 @@ Konfigurasjonen av hendelser ligger under **Hendelser**, ikke under **Prosjektin
 
 | Side                         | Hva du gjør der                                                                              |
 | ---------------------------- | -------------------------------------------------------------------------------------------- |
-| **Hendelsesstatus**          | Legge til, gi nytt navn, gi ny farge og endre rekkefølgen på tilstandene en hendelse går gjennom, og velge om hendelser erklært for hånd starter som bekreftet. Slått av som standard. |
-| **Hendelsesalvor**           | Legge til, gi nytt navn, gi ny farge og endre rekkefølgen på alvorlighetsgradene.            |
-| **Hendelsesmaler**           | Forhåndsutfylle en hel hendelse — tittel, beskrivelse, ressurser, vaktpolicyer, eiere, etiketter. |
-| **Notatmaler**               | Gjenbrukbar tekst for offentlige og private notater.                                         |
-| **Godkjenning av offentlige notater** | La offentlige notater godkjennes før de publiseres, og velg hvem som godkjenner dem. |
-| **Varslinger til abonnenter** | Velge om **Varsle statussideabonnenter** starter avkrysset når noen erklærer en hendelse. Slått på som standard. |
-| **Postmortem-maler**         | Gjenbrukbare strukturer for etteranalyser.                                                   |
-| **Statuser for etteranalyse** | Statusene en etteranalyse går gjennom, fra Ikke startet til Fullført. |
-| **Egendefinerte felt**       | Definere ekstra felt som vises på hver hendelse.                                             |
-| **Hendelsesroller**          | Definere rollene du tildeler dem som responderer, som Hendelsesleder.                        |
-| **Målinger**                 | Måle hvor lang tid ting tar, som tiden til bekreftelse eller til løsning, på hver hendelse.  |
-| **Tilknyttede varsler**      | Velge om varslene som er knyttet til en hendelse, bekreftes og løses sammen med den. Begge er slått på i nye prosjekter. |
-| **Medlemskap i episoder**    | Velge om en hendelse bare kan være i én episode. Slått av som standard. |
+| **Tilstander og alvorlighetsgrad** | Legg til, gi nytt navn, endre farge og rekkefølge på hendelsestilstander og alvorlighetsgrader, og velg om manuelt erklærte hendelser starter bekreftet. |
+| **Maler og notater** | Administrer hendelsesmaler, notatmaler, godkjenning av offentlige notater, abonnentvarsler samt postmortem-maler og -statuser. |
+| **Felt og arbeidsflyt** | Konfigurer egendefinerte felt, hendelsesroller, målinger, oppførsel for koblede varsler og episodemedlemskap. |
 | **Nummerering**              | Teksten foran hendelses- og episodenumre, som `INC-` i `INC-42`, og nummeret den neste får. |
 | **Dataoppbevaring**          | Hvor lenge løste hendelser beholdes før de slettes. Alle beholdes til du velger en periode. |
 

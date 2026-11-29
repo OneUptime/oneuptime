@@ -401,7 +401,7 @@ describe("a test of something the project creates: who may send it", () => {
 
     expect(answer).toBeInstanceOf(NotAuthorizedException);
     expect((answer as Error).message).toContain(
-      "CreateWorkspaceNotificationSummary is in your team's permission block list",
+      "Create Workspace Notification Summary is in your team's permission block list",
     );
     expect(summaries.repository.find).not.toHaveBeenCalled();
   });

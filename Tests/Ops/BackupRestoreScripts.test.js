@@ -337,6 +337,7 @@ function runScript(scriptPath, options) {
       [
         'if [ "$1" = "compose" ]; then',
         '  case "$*" in',
+        '    *"BACKUP DATABASE"*) if [ "${STUB_CH_NATIVE:-ok}" = "fail" ]; then exit 3; fi; printf "id\\tBACKUP_CREATED\\n" ;;',
         '    *"SHOW TABLES"*) printf "LogItem\\n" ;;',
         '    *"SHOW CREATE TABLE"*) printf "CREATE TABLE LogItem (id String) ENGINE = MergeTree ORDER BY id\\n" ;;',
         '    *"FORMAT Native"*) printf "NATIVE_DATA" ;;',
@@ -912,5 +913,118 @@ describe("backup.sh and restore.sh P0 self-hosting fixes (#11687)", () => {
     expect(run.status).toBe(0);
     expect(run.stdout).toContain("ClickHouse backup completed successfully:");
     expect(run.databaseCommand).toContain("clickhouse-client");
+  });
+});
+
+describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
+  const baseConfig = [
+    "DATABASE_PASSWORD=notarealpassword",
+    "DATABASE_BACKUP_USERNAME=postgres",
+    "DATABASE_BACKUP_PASSWORD=",
+    "DATABASE_BACKUP_HOST=localhost",
+    "DATABASE_BACKUP_PORT=5432",
+    "DATABASE_BACKUP_NAME=oneuptimedb",
+    "DATABASE_BACKUP_DIRECTORY=./Backups",
+    "CLICKHOUSE_DATABASE=oneuptime",
+    "CLICKHOUSE_USER=default",
+    "CLICKHOUSE_PASSWORD=ch-secret",
+  ];
+
+  test("--clickhouse-native-backup runs BACKUP DATABASE TO S3(...) with {DAY} expansion and hides credentials from logs", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup"],
+      config: [
+        ...baseConfig,
+        "CLICKHOUSE_BACKUP_DESTINATION=S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY')",
+        "",
+      ],
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "ClickHouse native backup completed successfully (S3).",
+    );
+    expect(run.stdout).not.toContain("AKIA_TEST_KEY");
+    expect(run.stdout).not.toContain("SUPER_SECRET_S3_KEY");
+    expect(run.stderr).not.toContain("SUPER_SECRET_S3_KEY");
+
+    // Uses native BACKUP DATABASE SQL instead of streaming SELECT * over stdout.
+    expect(run.databaseCommand).toMatch(
+      /BACKUP DATABASE `oneuptime` TO S3\('https:\/\/my-bucket\.s3\.amazonaws\.com\/oneuptime\/ch-\d{2}', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY'\)/,
+    );
+    expect(run.databaseCommand).not.toContain("SELECT *");
+    expect(run.databaseCommand).not.toContain("SHOW TABLES");
+  });
+
+  test("CLICKHOUSE_NATIVE_BACKUP=true with Disk(...) runs native backup with {TIMESTAMP} expansion", () => {
+    const run = runScript(BACKUP_PATH, {
+      config: [
+        ...baseConfig,
+        "CLICKHOUSE_NATIVE_BACKUP=true",
+        "CLICKHOUSE_BACKUP_DESTINATION=Disk('backups', 'oneuptime-{TIMESTAMP}')",
+        "",
+      ],
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "ClickHouse native backup completed successfully (Disk).",
+    );
+    expect(run.databaseCommand).toMatch(
+      /BACKUP DATABASE `oneuptime` TO Disk\('backups', 'oneuptime-\d{8}T\d{6}Z'\)/,
+    );
+  });
+
+  test("--clickhouse-native-backup=<destination> accepts inline destination argument", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=Disk('backups', 'manual')"],
+      config: [...baseConfig, ""],
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toContain(
+      "BACKUP DATABASE `oneuptime` TO Disk('backups', 'manual')",
+    );
+  });
+
+  test("--clickhouse-native-backup fails non-zero when CLICKHOUSE_BACKUP_DESTINATION is missing", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup"],
+      config: [...baseConfig, ""],
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("CLICKHOUSE_BACKUP_DESTINATION is not set");
+    expect(run.databaseCommand).not.toContain("BACKUP DATABASE");
+  });
+
+  test("rejects unsafe CLICKHOUSE_BACKUP_DESTINATION containing semicolons or unknown engines", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup"],
+      config: [
+        ...baseConfig,
+        "CLICKHOUSE_BACKUP_DESTINATION=Disk('backups', 'x'); DROP DATABASE oneuptime",
+        "",
+      ],
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      "must be a valid ClickHouse backup destination",
+    );
+    expect(run.databaseCommand).not.toContain("BACKUP DATABASE");
+  });
+
+  test("fails non-zero when ClickHouse native BACKUP DATABASE exits non-zero", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=Disk('backups', 'fail')"],
+      config: [...baseConfig, ""],
+      env: { STUB_CH_NATIVE: "fail" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      "ClickHouse native backup failed with exit code 3",
+    );
   });
 });

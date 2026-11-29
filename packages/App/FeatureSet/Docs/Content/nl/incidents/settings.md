@@ -15,19 +15,9 @@ Open **Incidenten** vanuit het menu **Producten** in de bovenbalk en klap dan **
 
 | Pagina                       | Wat je daar doet                                                                             |
 | ---------------------------- | -------------------------------------------------------------------------------------------- |
-| **Status incident**          | De statussen waar een incident doorheen gaat toevoegen, hernoemen, een andere kleur geven en anders ordenen, en kiezen of met de hand gemelde incidenten al bevestigd beginnen. Standaard uit. |
-| **Ernst van incident**       | Ernstniveaus toevoegen, hernoemen, een andere kleur geven en anders ordenen.                 |
-| **Incident-sjablonen**       | Een heel incident vooraf invullen — titel, beschrijving, middelen, bereikbaarheidsbeleid, eigenaren, labels. |
-| **Notitie-sjablonen**        | Herbruikbare tekst voor openbare en privénotities.                                           |
-| **Goedkeuring van openbare notities** | Laat openbare notities goedkeuren voordat ze worden gepubliceerd en kies wie ze goedkeurt. |
-| **Meldingen aan abonnees** | Kiezen of **Statuspagina-abonnees op de hoogte stellen** aangevinkt begint wanneer iemand een incident meldt. Standaard aan. |
-| **Postmortem-sjablonen**     | Herbruikbare structuren voor postmortems.                                                    |
-| **Postmortem-statussen** | De statussen die een postmortem doorloopt, van Niet gestart tot Voltooid. |
-| **Aangepaste velden**        | Extra velden definiëren die op elk incident verschijnen.                                     |
-| **Incidentrollen**           | De rollen definiëren waaraan je responders toewijst, zoals Incident Commander.               |
-| **Metingen**                 | Meten hoe lang dingen duren, zoals de tijd tot bevestiging of tot oplossing, op elk incident. |
-| **Gekoppelde waarschuwingen** | Kiezen of de waarschuwingen die aan een incident gekoppeld zijn, samen met het incident worden bevestigd en opgelost. Beide staan aan in nieuwe projecten. |
-| **Lidmaatschap van episodes** | Kiezen of een incident maar in één episode kan zitten. Standaard uit. |
+| **Statussen en ernst** | Incidentstatussen en ernstniveaus toevoegen, hernoemen, opnieuw inkleuren en herschikken, en kiezen of handmatig gemelde incidenten bevestigd beginnen. |
+| **Sjablonen en notities** | Beheer incidentsjablonen, notitiesjablonen, goedkeuring van openbare notities, standaardinstellingen voor abonneemeldingen en postmortemsjablonen en -statussen. |
+| **Velden en workflow** | Configureer aangepaste velden, incidentrollen, metingen, gedrag van gekoppelde waarschuwingen en episodelidmaatschap. |
 | **Nummering**                | De tekst vóór incident- en episodenummers, zoals `INC-` in `INC-42`, en het nummer dat het volgende krijgt. |
 | **Gegevensbewaring**         | Hoe lang opgeloste incidenten worden bewaard voordat ze worden verwijderd. Tot je een periode kiest, blijven ze allemaal bewaard. |
 

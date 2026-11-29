@@ -15,19 +15,9 @@ Aprite **Incidenti** dal menu **Prodotti** nella barra superiore, poi espandete 
 
 | Pagina                          | Che cosa ci fate                                                                                   |
 | ------------------------------- | -------------------------------------------------------------------------------------------------- |
-| **Stato incidente**             | Aggiungere, rinominare, ricolorare e riordinare gli stati che un incidente attraversa, e scegliere se gli incidenti dichiarati a mano partono riconosciuti. Disattivato per impostazione predefinita. |
-| **Gravità incidente**           | Aggiungere, rinominare, ricolorare e riordinare i livelli di gravità.                              |
-| **Modelli di incidenti**        | Precompilare un intero incidente — titolo, descrizione, risorse, policy di reperibilità, proprietari, etichette. |
-| **Modelli di note**             | Testo riutilizzabile per note pubbliche e private.                                                 |
-| **Approvazione delle note pubbliche** | Fai approvare le note pubbliche prima che vengano pubblicate e scegli chi le approva. |
-| **Notifiche agli iscritti** | Scegliere se **Notifica gli iscritti alla pagina di stato** parte spuntata quando qualcuno dichiara un incidente. Attivo per impostazione predefinita. |
-| **Modelli post-mortem**         | Strutture di post-mortem riutilizzabili.                                                           |
-| **Stati del post-mortem** | Gli stati che un post-mortem attraversa, da Non iniziato a Completato. |
-| **Campi personalizzati**        | Definire campi aggiuntivi che compaiono su ogni incidente.                                         |
-| **Ruoli incidente**             | Definire i ruoli a cui assegnate i responder, come Comandante dell'incidente.                      |
-| **Misurazioni**                 | Misurare quanto tempo richiedono le cose, come il tempo di riconoscimento o di risoluzione, su ogni incidente. |
-| **Avvisi collegati**            | Scegliere se gli avvisi collegati a un incidente vengono riconosciuti e risolti insieme a esso. Entrambi sono attivi nei nuovi progetti. |
-| **Appartenenza agli episodi**   | Scegliere se un incidente può far parte di un solo episodio. Disattivato per impostazione predefinita. |
+| **Stati e gravità** | Aggiungi, rinomina, ricolora e riordina stati e gravità degli incidenti, e scegli se gli incidenti dichiarati manualmente iniziano presi in carico. |
+| **Modelli e note** | Gestisci modelli di incidente, modelli di nota, approvazione delle note pubbliche, notifiche agli iscritti e modelli e stati di postmortem. |
+| **Campi e flusso di lavoro** | Configura campi personalizzati, ruoli incidente, misurazioni, comportamento degli avvisi collegati e appartenenza agli episodi. |
 | **Numerazione**                 | Il testo davanti ai numeri di incidente e di episodio, come `INC-` in `INC-42`, e il numero che riceve il successivo. |
 | **Conservazione dei dati**      | Per quanto tempo gli incidenti risolti vengono conservati prima di essere eliminati. Finché non scegliete una durata, vengono conservati tutti. |
 

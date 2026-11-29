@@ -1044,6 +1044,60 @@ export const ClickhousePassword: string =
   process.env["CLICKHOUSE_PASSWORD"] || "password";
 
 /*
+ * Optional dedicated ClickHouse read-replica endpoint for interactive reads
+ * (ClickhouseAppInstance). When CLICKHOUSE_READ_HOST is unset or blank, reads
+ * fall back cleanly to the primary CLICKHOUSE_HOST / PORT / USER / PASSWORD
+ * while ClickhouseIngestInstance and ClickhouseMigrationInstance always stay
+ * on the primary.
+ */
+const clickhouseReadHostRaw: string = (
+  process.env["CLICKHOUSE_READ_HOST"] || ""
+).trim();
+
+export const ClickhouseReadHost: Hostname | null = clickhouseReadHostRaw
+  ? Hostname.fromString(clickhouseReadHostRaw)
+  : null;
+
+export const ClickhouseReadPort: Port = new Port(
+  (process.env["CLICKHOUSE_READ_PORT"] || "").trim() ||
+    ClickhousePort.toString(),
+);
+
+export const ClickhouseReadUsername: string =
+  (
+    process.env["CLICKHOUSE_READ_USERNAME"] ||
+    process.env["CLICKHOUSE_READ_USER"] ||
+    ""
+  ).trim() || ClickhouseUsername;
+
+export const ClickhouseReadPassword: string =
+  process.env["CLICKHOUSE_READ_PASSWORD"] || ClickhousePassword;
+
+const parseOptionalPositiveIntEnv: (envKey: string) => number | undefined = (
+  envKey: string,
+): number | undefined => {
+  const raw: string = (process.env[envKey] || "").trim();
+  if (!raw) {
+    return undefined;
+  }
+  const parsed: number = parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+};
+
+/*
+ * Optional global ClickHouse read-query guardrail ceilings (applied as
+ * safety floors on non-migration reads when set to a positive integer).
+ */
+export const ClickhouseReadMaxBytesToRead: number | undefined =
+  parseOptionalPositiveIntEnv("CLICKHOUSE_READ_MAX_BYTES_TO_READ");
+
+export const ClickhouseReadMaxRowsToRead: number | undefined =
+  parseOptionalPositiveIntEnv("CLICKHOUSE_READ_MAX_ROWS_TO_READ");
+
+export const ClickhouseReadMaxResultRows: number | undefined =
+  parseOptionalPositiveIntEnv("CLICKHOUSE_READ_MAX_RESULT_ROWS");
+
+/*
  * THE DATASTORE PASSWORDS
  *
  * config.example.env ships DATABASE_PASSWORD, CLICKHOUSE_PASSWORD and

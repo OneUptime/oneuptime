@@ -2,6 +2,26 @@
 {{- if $altinity.enabled }}
 {{- /* The user the app connects as (its CLICKHOUSE_USER, which oneuptime.envValue writes without the whitespace around it). */}}
 {{- $username := $altinity.auth.username | default "oneuptime" | toString | trim }}
+{{- $altEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "clickhouse" "Configured" $altinity.resources) | fromYaml }}
+{{- $altSettings := deepCopy ($altinity.settings | default dict) }}
+{{- $scale := include "oneuptime.scale" . }}
+{{- if $scale }}
+{{- $scaleCfg := include "oneuptime.scale.config" . | fromYaml }}
+{{- if and (eq (toString ($altSettings.mark_cache_size | default "")) "536870912") (($scaleCfg.clickhouse).markCacheSize) }}
+{{- $_ := set $altSettings "mark_cache_size" $scaleCfg.clickhouse.markCacheSize }}
+{{- end }}
+{{- if and (eq (toString ($altSettings.index_mark_cache_size | default "")) "268435456") (($scaleCfg.clickhouse).indexMarkCacheSize) }}
+{{- $_ := set $altSettings "index_mark_cache_size" $scaleCfg.clickhouse.indexMarkCacheSize }}
+{{- end }}
+{{- end }}
+{{- $altFiles := deepCopy ($altinity.files | default dict) }}
+{{- if ($altinity.storage).enabled }}
+{{- $_ := set $altFiles "config.d/tiered-storage.xml" (printf "%s\n" (include "oneuptime.clickhouse.tieredStorageXml" (dict "Storage" $altinity.storage "ValuePrefix" "clickhouseOperator.altinity.storage") | trim)) }}
+{{- end }}
+{{- $altStorageEnv := "" }}
+{{- if ($altinity.storage).enabled }}
+{{- $altStorageEnv = include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" $altinity.storage) | trim }}
+{{- end }}
 apiVersion: clickhouse.altinity.com/v1
 kind: ClickHouseInstallation
 metadata:
@@ -41,7 +61,7 @@ spec:
     # Defaults preserve the built-in deployment's extra wire protocols (MySQL/Postgres
     # ports) and the bounded system-log retention that keeps disk usage in check.
     settings:
-      {{- range $key, $val := $altinity.settings }}
+      {{- range $key, $val := $altSettings }}
       {{ $key }}: {{ $val | quote }}
       {{- end }}
     {{- with $altinity.profiles }}
@@ -55,10 +75,10 @@ spec:
       {{ $key }}: {{ $val | quote }}
       {{- end }}
     {{- end }}
-    {{- with $altinity.files }}
+    {{- if $altFiles }}
     # Raw config files (advanced). Each entry is dropped into the server config.
     files:
-      {{- toYaml . | nindent 6 }}
+      {{- toYaml $altFiles | nindent 6 }}
     {{- end }}
     {{- $zkNodes := $altinity.zookeeper.nodes | default list }}
     {{- if and $altinity.keeper.enabled (not $zkNodes) }}
@@ -91,11 +111,24 @@ spec:
     podTemplates:
       - name: clickhouse-pod-template
         spec:
+          terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $altinity.terminationGracePeriodSeconds "Default" 120) }}
           nodeSelector:
             {{- include "oneuptime.nodeSelector" $altinity.nodeSelector | nindent 12 }}
-          {{- with $altinity.affinity }}
+          {{- if $altinity.affinity }}
           affinity:
-            {{- toYaml . | nindent 12 }}
+            {{- toYaml $altinity.affinity | nindent 12 }}
+          {{- else }}
+          affinity:
+            podAntiAffinity:
+              # Soft (preferred) so single-node dev/test clusters still schedule
+              # while multi-replica HA clusters spread shards/replicas across nodes.
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  podAffinityTerm:
+                    topologyKey: kubernetes.io/hostname
+                    labelSelector:
+                      matchLabels:
+                        clickhouse.altinity.com/chi: {{ .Release.Name }}-clickhouse-altinity
           {{- end }}
           {{- with $altinity.tolerations }}
           tolerations:
@@ -123,9 +156,46 @@ spec:
               securityContext:
                 {{- toYaml .Values.containerSecurityContext | nindent 16 }}
               {{- end }}
-              {{- with $altinity.resources }}
+              {{- if $altStorageEnv }}
+              env:
+                {{- $altStorageEnv | nindent 16 }}
+              {{- end }}
+              {{- $altSp := $altinity.startupProbe | default dict }}
+              {{- if ne $altSp.enabled false }}
+              startupProbe:
+                httpGet:
+                  path: /ping
+                  port: 8123
+                initialDelaySeconds: {{ $altSp.initialDelaySeconds | default 10 }}
+                periodSeconds: {{ $altSp.periodSeconds | default 10 }}
+                timeoutSeconds: {{ $altSp.timeoutSeconds | default 5 }}
+                failureThreshold: {{ $altSp.failureThreshold | default 30 }}
+              {{- end }}
+              {{- $altLp := $altinity.livenessProbe | default dict }}
+              {{- if ne $altLp.enabled false }}
+              livenessProbe:
+                httpGet:
+                  path: /ping
+                  port: 8123
+                initialDelaySeconds: {{ $altLp.initialDelaySeconds | default 30 }}
+                periodSeconds: {{ $altLp.periodSeconds | default 15 }}
+                timeoutSeconds: {{ $altLp.timeoutSeconds | default 10 }}
+                failureThreshold: {{ $altLp.failureThreshold | default 6 }}
+              {{- end }}
+              {{- $altRp := $altinity.readinessProbe | default dict }}
+              {{- if ne $altRp.enabled false }}
+              readinessProbe:
+                httpGet:
+                  path: /ping
+                  port: 8123
+                initialDelaySeconds: {{ $altRp.initialDelaySeconds | default 10 }}
+                periodSeconds: {{ $altRp.periodSeconds | default 10 }}
+                timeoutSeconds: {{ $altRp.timeoutSeconds | default 5 }}
+                failureThreshold: {{ $altRp.failureThreshold | default 3 }}
+              {{- end }}
+              {{- if $altEffResources }}
               resources:
-                {{- toYaml . | nindent 16 }}
+                {{- toYaml $altEffResources | nindent 16 }}
               {{- end }}
     serviceTemplates:
       # generateName has no operator macro ({chi}, {shard}, …), so the single root
@@ -162,5 +232,41 @@ spec:
           {{- end }}
           resources:
             requests:
-              storage: {{ $altinity.persistence.size | default "25Gi" | quote }}
+              storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "clickhouse" "Configured" ($altinity.persistence.size | default "25Gi") "StockDefault" "25Gi") | quote }}
+{{- $altPdb := $altinity.podDisruptionBudget | default dict }}
+{{- $altReplicas := int ($altinity.cluster.replicasCount | default 1) }}
+{{- $altPdbEnabled := gt $altReplicas 1 }}
+{{- if kindIs "bool" $altPdb.enabled }}
+{{- $altPdbEnabled = $altPdb.enabled }}
+{{- end }}
+{{- if $altPdbEnabled }}
+{{- $altMinAvail := $altPdb.minAvailable }}
+{{- $altMaxUnavail := $altPdb.maxUnavailable }}
+{{- $hasAltMin := and (not (kindIs "invalid" $altMinAvail)) (ne (toString $altMinAvail) "") }}
+{{- $hasAltMax := and (not (kindIs "invalid" $altMaxUnavail)) (ne (toString $altMaxUnavail) "") }}
+{{- if or $hasAltMin $hasAltMax }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}-clickhouse-altinity
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: clickhouse
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: clickhouse
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  {{- if $hasAltMin }}
+  minAvailable: {{ $altMinAvail }}
+  {{- else }}
+  maxUnavailable: {{ $altMaxUnavail }}
+  {{- end }}
+  selector:
+    matchLabels:
+      clickhouse.altinity.com/chi: {{ .Release.Name }}-clickhouse-altinity
+{{- end }}
+{{- end }}
 {{- end }}

@@ -67,13 +67,17 @@ afterEach(() => {
 });
 
 describe("a team's side menu", () => {
-  test("Members & Access is Members and Permissions", async () => {
+  test("Members & Access is Members, Permissions, and Effective Permissions", async () => {
     goTo(`${TEAM_URL}/members`);
     await renderMenu(<TeamViewSideMenu modelId={TEAM_ID} />);
 
     expect(linksIn("Members & Access")).toEqual([
       { title: "Members", href: teamPage(PageMap.TEAM_VIEW_MEMBERS) },
       { title: "Permissions", href: teamPage(PageMap.TEAM_VIEW_PERMISSIONS) },
+      {
+        title: "Effective Permissions",
+        href: teamPage(PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS),
+      },
     ]);
   });
 

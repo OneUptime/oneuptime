@@ -274,6 +274,18 @@ enum PageMap {
    */
   HOME_SETUP_HEALTH = "HOME_SETUP_HEALTH",
   /*
+   * Unified "Connect / Data Sources" hub (#11670): "What do you want to
+   * connect?" grouped by job, linking straight into each guided setup or
+   * integration page.
+   */
+  HOME_CONNECT = "HOME_CONNECT",
+  /*
+   * Infrastructure guided setup (#11670): lets users pick Server/Host,
+   * Kubernetes, Cloud, or Docker, follow the connect guide, and verify first
+   * data arrived.
+   */
+  INFRASTRUCTURE_GUIDED_SETUP = "INFRASTRUCTURE_GUIDED_SETUP",
+  /*
    * Where Home's own copies of the products' lists used to be (…/home/…):
    * Home is one page now, and their addresses forward to the products'
    * lists (Routes/MovedHomeRoutes).
@@ -333,6 +345,10 @@ enum PageMap {
   INCIDENT_EPISODE_VIEW_SETTINGS = "INCIDENT_EPISODE_VIEW_SETTINGS",
 
   // Incident Settings (Product-level)
+  INCIDENTS_SETTINGS_ALL_RULES = "INCIDENTS_SETTINGS_ALL_RULES",
+  INCIDENTS_SETTINGS_LIFECYCLE = "INCIDENTS_SETTINGS_LIFECYCLE",
+  INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES = "INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES",
+  INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW = "INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW",
   INCIDENTS_SETTINGS_STATE = "INCIDENTS_SETTINGS_STATE",
   INCIDENTS_SETTINGS_SEVERITY = "INCIDENTS_SETTINGS_SEVERITY",
   INCIDENTS_SETTINGS_TEMPLATES = "INCIDENTS_SETTINGS_TEMPLATES",
@@ -421,6 +437,9 @@ enum PageMap {
   ALERT_EPISODE_VIEW_AUDIT_LOGS = "ALERT_EPISODE_VIEW_AUDIT_LOGS",
 
   // Alert Settings (Product-level)
+  ALERTS_SETTINGS_ALL_RULES = "ALERTS_SETTINGS_ALL_RULES",
+  ALERTS_SETTINGS_LIFECYCLE = "ALERTS_SETTINGS_LIFECYCLE",
+  ALERTS_SETTINGS_TEMPLATES_AND_FIELDS = "ALERTS_SETTINGS_TEMPLATES_AND_FIELDS",
   ALERTS_SETTINGS_STATE = "ALERTS_SETTINGS_STATE",
   ALERTS_SETTINGS_SEVERITY = "ALERTS_SETTINGS_SEVERITY",
   ALERTS_SETTINGS_NOTE_TEMPLATES = "ALERTS_SETTINGS_NOTE_TEMPLATES",
@@ -1674,6 +1693,7 @@ enum PageMap {
 
   USER_VIEW = "USER_VIEW",
   USER_VIEW_TEAMS = "USER_VIEW_TEAMS",
+  USER_VIEW_EFFECTIVE_PERMISSIONS = "USER_VIEW_EFFECTIVE_PERMISSIONS",
   /*
    * The legacy combined route. It no longer renders a page of its own — the
    * readiness overview, the notification methods and the on-call rules are
@@ -1703,6 +1723,7 @@ enum PageMap {
   TEAM_VIEW = "TEAM_VIEW",
   TEAM_VIEW_MEMBERS = "TEAM_VIEW_MEMBERS",
   TEAM_VIEW_PERMISSIONS = "TEAM_VIEW_PERMISSIONS",
+  TEAM_VIEW_EFFECTIVE_PERMISSIONS = "TEAM_VIEW_EFFECTIVE_PERMISSIONS",
   TEAM_VIEW_COMPLIANCE = "TEAM_VIEW_COMPLIANCE",
   TEAM_VIEW_ON_CALL_SCHEDULES = "TEAM_VIEW_ON_CALL_SCHEDULES",
   TEAM_VIEW_CUSTOM_FIELDS = "TEAM_VIEW_CUSTOM_FIELDS",
@@ -1720,6 +1741,9 @@ enum PageMap {
 
   // The products the project shows (#6814).
   SETTINGS_PRODUCTS = "SETTINGS_PRODUCTS",
+
+  // Unified Connect / Data Sources hub inside Settings (#11670).
+  SETTINGS_CONNECT = "SETTINGS_CONNECT",
 
   // Import from another tool (Opsgenie, incident.io, ...).
   SETTINGS_IMPORT_FROM_TOOL = "SETTINGS_IMPORT_FROM_TOOL",
@@ -1919,6 +1943,11 @@ enum PageMap {
   INVENTORY_VIEW_TELEMETRY = "INVENTORY_VIEW_TELEMETRY",
   INVENTORY_ARCHIVED = "INVENTORY_ARCHIVED",
   INVENTORY_MANAGED_DEVICES = "INVENTORY_MANAGED_DEVICES",
+  /*
+   * Unified Fleet console (#11670): every connected collector, agent, probe,
+   * runner, and cloud/security/data connection in one filterable table.
+   */
+  INVENTORY_FLEET = "INVENTORY_FLEET",
   // An Esper connection's recommended monitors, opened from its row (#9835).
   INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS = "INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS",
   INVENTORY_SETTINGS_CUSTOM_FIELDS = "INVENTORY_SETTINGS_CUSTOM_FIELDS",

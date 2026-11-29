@@ -78,6 +78,17 @@ export const SETUP_HEALTH_FIX_PAGES: Readonly<Record<SetupHealthFix, string>> =
     [SetupHealthFix.NetworkDeviceOwners]: "the network device's Owners page",
     [SetupHealthFix.IncidentOwnerRules]: "Incidents > Rules > Owner Rules",
     [SetupHealthFix.AlertOwnerRules]: "Alerts > Rules > Owner Rules",
+    [SetupHealthFix.ProbeOverview]:
+      "Monitors > Settings > Custom Probes (the probe's page)",
+    [SetupHealthFix.RunnerOverview]: "Runbooks > Runners (the runner's page)",
+    [SetupHealthFix.HostOverview]: "Hosts (the host's page)",
+    [SetupHealthFix.KubernetesClusterOverview]:
+      "Kubernetes (the cluster's page)",
+    [SetupHealthFix.DockerHostOverview]: "Docker (the Docker host's page)",
+    [SetupHealthFix.CloudConnect]: "Cloud > Connect",
+    [SetupHealthFix.SecurityEventConnections]: "Security > Connections",
+    [SetupHealthFix.DataBiConnections]: "Data & BI > Connections",
+    [SetupHealthFix.Fleet]: "Inventory > Fleet",
   };
 
 function findingForLlm(finding: SetupHealthFinding): JSONObject {

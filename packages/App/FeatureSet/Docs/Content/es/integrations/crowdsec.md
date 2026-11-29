@@ -1,6 +1,6 @@
 # CrowdSec
 
-Recibe las alertas de [CrowdSec](https://www.crowdsec.net/) en los eventos de seguridad de OneUptime a medida que CrowdSec las genera, y bloquea con CrowdSec las direcciones de la lista de bloqueo de tu proyecto. El propio plugin de notificaciones de CrowdSec envía cada alerta a una conexión de CrowdSec, que abre casos a partir de las detecciones de CrowdSec. Una vez que activas el bloqueo, OneUptime banea cada dirección y cada red que bloqueas a través de la Local API de CrowdSec, aplica un desafío con captcha donde tus bouncers pueden mostrar uno, y cada bouncer que lee la Local API lo aplica. Cuando el propio CrowdSec banea una de tus propias direcciones, OneUptime lo avisa de inmediato.
+Recibe las alertas de [CrowdSec](https://www.crowdsec.net/) en los eventos de seguridad de OneUptime a medida que CrowdSec las genera, bloquea con CrowdSec las direcciones de la lista de bloqueo de tu proyecto, y coteja tus eventos con las direcciones que CrowdSec banea. El propio plugin de notificaciones de CrowdSec envía cada alerta a una conexión de CrowdSec, que abre casos a partir de las detecciones de CrowdSec. Una vez que activas el bloqueo, OneUptime banea cada dirección y cada red que bloqueas a través de la Local API de CrowdSec, aplica un desafío con captcha donde tus bouncers pueden mostrar uno, y cada bouncer que lee la Local API lo aplica. Cuando el propio CrowdSec banea una de tus propias direcciones, OneUptime lo avisa de inmediato. Un feed de inteligencia de amenazas lee las decisiones de CrowdSec como lo hace un bouncer, así que un inicio de sesión o una sesión de VPN desde una dirección que CrowdSec baneó en otro lugar también coincide.
 
 :::cards
 - [Configurar la conexión](#configurar-la-conexión): Una conexión, y la notificación que le envía las alertas de CrowdSec.
@@ -8,6 +8,7 @@ Recibe las alertas de [CrowdSec](https://www.crowdsec.net/) en los eventos de se
 - [Bloquear direcciones con CrowdSec](#bloquear-direcciones-con-crowdsec): Banea en CrowdSec las direcciones y las redes de tu lista de bloqueo, o sométenlas a un desafío con captcha.
 - [Tu propia CA y las máquinas con un certificado](#una-local-api-detrás-de-tu-propia-ca): Llega a una Local API que firmó tu propia CA, e inicia sesión con un certificado TLS.
 - [Cuando CrowdSec banea tu propia dirección](#cuando-crowdsec-banea-una-de-tus-propias-direcciones): El caso que abre, y la solución.
+- [Leer las decisiones de CrowdSec](#leer-las-decisiones-de-crowdsec): Las direcciones que CrowdSec banea, incluida su lista de bloqueo de la comunidad, como feed de inteligencia de amenazas.
 - [Leer las listas de bloqueo de CrowdSec](#leer-las-listas-de-bloqueo-de-crowdsec): Las listas que sirve la CrowdSec Console, como feed de inteligencia de amenazas.
 - [Solución de problemas](#solución-de-problemas): Qué significa cada error y qué cambiar.
 :::
@@ -29,6 +30,7 @@ La Local API de CrowdSec entrega cada alerta que un perfil envía a una notifica
 - CrowdSec 1.5 o posterior, con su Local API y el plugin de notificaciones `http` que incluye. Esta página está escrita con CrowdSec v1.8.2.
 - HTTPS saliente desde el host que ejecuta la Local API de CrowdSec hacia tu OneUptime.
 - Para bloquear también direcciones: una Local API a la que OneUptime pueda llegar, y una máquina para OneUptime, con una contraseña o un certificado de cliente TLS (consulta [Bloquear direcciones con CrowdSec](#bloquear-direcciones-con-crowdsec)).
+- Para leer las decisiones de CrowdSec: una Local API a la que OneUptime pueda llegar, y un bouncer para OneUptime (consulta [Leer las decisiones de CrowdSec](#leer-las-decisiones-de-crowdsec)).
 
 ## Configurar la conexión
 
@@ -219,11 +221,45 @@ El **Plan de respuesta** del caso tiene la solución:
 
 Si la dirección es la de un proxy, CrowdSec la baneó porque leyó las peticiones del proxy como propias del proxy: haz que el servidor web detrás del proxy registre la dirección de cliente de cada petición (su `X-Forwarded-For`), para que CrowdSec juzgue al cliente.
 
+## Leer las decisiones de CrowdSec
+
+Un [feed de inteligencia de amenazas](/docs/telemetry/threat-intelligence) del origen **Decisiones de CrowdSec** lee las decisiones que tiene tu Local API, como las lee uno de sus bouncers, y coteja el resto de tus eventos con ellas: un inicio de sesión, una sesión de VPN o un flujo desde una dirección que CrowdSec banea coincide, aunque CrowdSec nunca lo haya visto. Lee cada decisión, la haya tomado quien la haya tomado: las propias detecciones de CrowdSec, la lista de bloqueo de la comunidad que solo recibe un Security Engine, la Console y las listas de bloqueo a las que se suscribe, y una persona con `cscli decisions add`.
+
+:::steps
+### Añadir un bouncer para OneUptime
+
+En el host de CrowdSec, añade un bouncer propio de OneUptime; el comando muestra su clave de API:
+
+```bash
+sudo cscli bouncers add oneuptime-threat-intel
+```
+
+La clave de un bouncer solo lee decisiones. Nunca reutilices la clave de otro bouncer: la Local API recuerda por dónde va cada bouncer en sus decisiones, y dos lectores de una misma clave se perderían cada uno lo que se envió al otro.
+
+### Dejar que OneUptime llegue a la Local API
+
+La Local API escucha en `127.0.0.1:8080` salvo que se le indique otra cosa: configura `api.server.listen_uri` en el `config.yaml` de CrowdSec, sírvela por TLS o detrás de un proxy `https`, y deja pasar las direcciones de OneUptime por tu firewall. Un feed comprueba el certificado de la Local API con las CA en las que OneUptime confía para cada petición, y no admite un certificado de CA propio: una Local API que firmó tu propia CA la lee una conexión (consulta [Una Local API detrás de tu propia CA](#una-local-api-detrás-de-tu-propia-ca)), no un feed.
+
+### Crear el feed
+
+Abre **Productos → Eventos de seguridad → Detecciones → Inteligencia de amenazas**, haz clic en **Crear Feed de inteligencia de amenazas**, elige **Decisiones de CrowdSec** y rellena su **URL de la Local API**, como la `api_url` de un bouncer, y la **Clave de API del bouncer**. Un feed de CrowdSec nuevo se lee cada 5 minutos.
+:::
+
+Cómo lee el feed las decisiones:
+
+- A través del flujo de decisiones, `GET /v1/decisions/stream`, como un bouncer: todas las decisiones en vigor en su primer sondeo y una vez al día (`startup=true`), y entre medias lo que cambió desde el último sondeo. Pide todas las decisiones (`dedup=false`), de direcciones y rangos, y ninguna de las de OneUptime (`scenarios_not_containing=oneuptime/`).
+- Cada decisión es un indicador, con su escenario como nombre, mientras dure la decisión: deja de coincidir cuando la decisión termina, se haya sondeado o no. Una decisión eliminada con `cscli decisions delete` deja de coincidir en el siguiente sondeo.
+- Una decisión sobre un rango, como las que crean las listas de bloqueo de la Console, coincide con cada dirección que contiene. Una decisión en simulación, que CrowdSec no aplica en ningún sitio, no se lee.
+- Los propios baneos de OneUptime, creados con el escenario `oneuptime/blocklist` cuando [Bloquear direcciones con CrowdSec](#bloquear-direcciones-con-crowdsec) está activado, nunca se vuelven a leer como indicadores, así que un bloqueo nunca regresa como inteligencia que lo vuelva a bloquear.
+- Cuando un sondeo falla, puede que la Local API ya haya hecho avanzar al bouncer, así que el siguiente sondeo vuelve a leer todas las decisiones. Lo mismo hace el primer sondeo tras una nueva **URL de la Local API** o una nueva **Clave de API del bouncer**.
+
+Las decisiones son de CrowdSec: puedes usar lo que recibe tu Security Engine en tus propias herramientas, pero nunca redistribuirlo. Los indicadores de un feed solo se cotejan con los eventos de su propio proyecto, y nunca se comparten con otro proyecto.
+
 ## Leer las listas de bloqueo de CrowdSec
 
 La CrowdSec Console sirve las listas de bloqueo a las que se suscribe tu organización como una integración Raw IP List: una dirección por línea, protegida por usuario y contraseña. Un [feed de inteligencia de amenazas](/docs/telemetry/threat-intelligence) las lee y coteja tus eventos con ellas:
 
-1. En la CrowdSec Console, crea una integración Raw IP List, con la agregación de IP desactivada: OneUptime coteja direcciones, no rangos. Copia su endpoint, su usuario y su contraseña.
+1. En la CrowdSec Console, crea una integración Raw IP List. La agregación de IP puede seguir activada: un rango que crea, como `198.51.100.0/24`, coincide con cada dirección que contiene. Copia su endpoint, su usuario y su contraseña.
 2. En OneUptime, abre **Productos → Eventos de seguridad → Detecciones → Inteligencia de amenazas**, haz clic en **Crear Feed de inteligencia de amenazas** y elige **Lista de indicadores**.
 3. Pega el endpoint como **URL de la lista**, elige **Usuario y contraseña** en **Inicio de sesión** y pega ambos. En el plan Community de CrowdSec, que permite una descarga al día, pon **Intervalo de sondeo (minutos)** en `1440`.
 
@@ -276,6 +312,10 @@ Con un certificado de cliente, el fallo dice qué esperaba la Local API: una OU 
 Pasa el cursor sobre su **Aplicado en**: nombra una lista de permitidos que contiene la dirección, un desafío que CrowdSec no aplica mientras **Desafío con captcha** está desactivado, o el error de la Local API. Un bloqueo que CrowdSec tiene dice como qué lo tiene, y qué bouncers no lo aplican: el bouncer de firewall no muestra un captcha, y una red por su AS solo la aplica un bouncer que lee decisiones de AS. Mientras no se puede llegar a la Local API, OneUptime sigue intentándolo, y los baneos que CrowdSec ya tiene siguen en vigor.
 :::
 
+:::details El Último error de un feed de Decisiones de CrowdSec dice que la Local API rechazó la clave de API del bouncer
+`HTTP 403: {"message":"access forbidden"}`: la Local API no conoce ningún bouncer con esa clave. Compruébala con `sudo cscli bouncers list`, añade uno con `sudo cscli bouncers add oneuptime-threat-intel` y guarda su clave con **Actualizar credenciales** en el feed. `could not be reached` significa que OneUptime no puede llegar a la **URL de la Local API**: consulta [Leer las decisiones de CrowdSec](#leer-las-decisiones-de-crowdsec).
+:::
+
 :::details CrowdSec envía sus alertas, pero no se guarda ninguna
 Lo que envía CrowdSec lo guardan los workers en segundo plano: en una instalación autoalojada con `DISABLE_QUEUE_WORKERS=true` en la aplicación y sin un despliegue de workers aparte, las alertas se reciben y nunca se guardan. **Probar conexión** lo muestra como una comprobación **Background workers** fallida. Ponlo en `false`, o ejecuta el despliegue de workers (Helm: `worker.enabled: true`).
 :::
@@ -285,6 +325,6 @@ Lo que envía CrowdSec lo guardan los workers en segundo plano: en una instalaci
 :::cards
 - [Eventos de seguridad](/docs/telemetry/security-events): Busca, correlaciona y alerta sobre lo que envía CrowdSec.
 - [Casos de seguridad](/docs/telemetry/security-cases): Trabaja los casos que abren las detecciones de CrowdSec, y bloquea desde ellos.
-- [Inteligencia de amenazas](/docs/telemetry/threat-intelligence): Coteja tus eventos con las listas de bloqueo de CrowdSec.
+- [Inteligencia de amenazas](/docs/telemetry/threat-intelligence): Coteja tus eventos con las decisiones y las listas de bloqueo de CrowdSec.
 - [Descripción general de integraciones](/docs/integrations/index): Las demás herramientas que puedes conectar.
 :::

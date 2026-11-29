@@ -185,7 +185,7 @@ describe("CommonAPI.assertCanReadTable", () => {
     expect(thrown).toBeInstanceOf(NotAuthorizedException);
     // The block says which permission was blocked, not the Allow message.
     expect((thrown as Exception).message).toContain(
-      "ReadMonitorStatusTimeline is in your team's permission block list",
+      "Read Monitor Status Timeline is in your team's permission block list",
     );
   });
 

@@ -289,10 +289,11 @@ describe("the menus the paths are checked against", () => {
       }),
     ).toEqual(
       expect.arrayContaining([
-        "Incident Templates",
-        "Postmortem Templates",
-        "Incident Roles",
-        "Incident Severity",
+        "States & Severities",
+        "Templates & Notes",
+        "Fields & Workflow",
+        "Numbering",
+        "Data Retention",
       ]),
     );
   });
@@ -335,11 +336,11 @@ describe("the path checks", () => {
   });
 
   test.each([
-    "Create them in Incidents → Settings → Postmortem Templates.",
+    "Create them in Incidents → Settings → Templates & Notes.",
     "Create them in Scheduled Maintenance → Settings → Maintenance Templates.",
     "Create them in Status Pages → Settings → Announcement Templates.",
     "Add one under Monitors → Settings → Monitor Status, then try again.",
-    "Add one under Alerts → Settings → Alert Severity.",
+    "Add one under Alerts → Settings → States & Severities.",
     "Add custom fields in Users → Settings → Custom Fields.",
   ])("accept %s", (text: string) => {
     expect(findProductSettingsPathProblems(text)).toEqual([]);
@@ -465,7 +466,7 @@ describe("the no-templates dialogs", () => {
     {
       file: "Components/Incident/IncidentsTable.tsx",
       product: "Incidents",
-      page: "Incident Templates",
+      page: "Templates & Notes",
     },
     {
       file: "Components/ScheduledMaintenance/ScheduledMaintenanceTable.tsx",

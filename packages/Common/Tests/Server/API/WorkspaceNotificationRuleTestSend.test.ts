@@ -507,7 +507,7 @@ describe("who may send a test: whoever could create a rule", () => {
 
     expect(answer).toBeInstanceOf(NotAuthorizedException);
     expect((answer as Error).message).toContain(
-      "CreateWorkspaceNotificationRule is in your team's permission block list",
+      "Create Workspace Notification Rule is in your team's permission block list",
     );
     expect(rules.repository.find).not.toHaveBeenCalled();
     expect(testRule).not.toHaveBeenCalled();

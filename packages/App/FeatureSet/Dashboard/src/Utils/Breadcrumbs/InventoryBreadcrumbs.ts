@@ -44,6 +44,11 @@ export function getInventoryBreadcrumbs(path: string): Array<Link> | undefined {
       "Inventory",
       "All Items",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.INVENTORY_FLEET, [
+      "Project",
+      "Inventory",
+      "Fleet",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.INVENTORY_DOCUMENTATION, [
       "Project",
       "Inventory",

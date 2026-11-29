@@ -2027,4 +2027,53 @@ describe("MetricBaselineService", () => {
       expect(queries).toEqual([]);
     });
   });
+
+  describe("query guardrails", () => {
+    test("every baseline, coverage, drift, and band query emits getQuerySettings guardrails", async () => {
+      answerWith({ cell: [CELL], days: TWO_WEEKS });
+
+      await MetricBaselineService.getBaseline({
+        projectId,
+        metricName: "cpu.usage",
+        hourOfWeek: HOUR,
+        judgedAt,
+      });
+      await MetricBaselineService.getCoverage({
+        projectId,
+        metricName: "cpu.usage",
+      });
+      await MetricBaselineService.getWeekOverWeekDrift({
+        projectId,
+        limitPerWindow: 25,
+      });
+      await MetricBaselineService.getBandSeries({
+        projectId,
+        metricName: "cpu.usage",
+        startTime: new Date("2026-11-30T09:00:00.000Z"),
+        endTime: new Date("2026-11-30T10:00:00.000Z"),
+        intervalMinutes: 60,
+        sigmaCount: 3,
+      });
+
+      // 2 (getBaseline) + 1 (getCoverage) + 2 (getWeekOverWeekDrift) + 2 (getBandSeries) = 7 queries.
+      expect(queries.length).toBe(7);
+      for (const sql of queries) {
+        expect(sql).toContain("SETTINGS max_execution_time = 45");
+        expect(sql).toContain("timeout_overflow_mode = 'throw'");
+        expect(sql).toContain("max_memory_usage =");
+        expect(sql).toContain("max_bytes_to_read =");
+        expect(sql).toContain("max_rows_to_read =");
+        expect(sql).toContain("max_result_rows =");
+      }
+
+      const driftQueries: Array<string> = queries.filter((sql: string) => {
+        return sql.includes("GROUP BY name, primaryEntityId");
+      });
+      expect(driftQueries).toHaveLength(2);
+      for (const sql of driftQueries) {
+        expect(sql).toContain("max_block_size = 8192");
+        expect(sql).toContain("max_threads = 4");
+      }
+    });
+  });
 });

@@ -88,7 +88,7 @@ const IncidentRoles: FunctionComponent<
           ...archive.query,
         }}
         id="incident-roles-table"
-        name="Incidents > Settings > Incident Roles"
+        name="Incidents > Settings > Fields & Workflow"
         userPreferencesKey="incident-roles-table"
         saveFilterProps={{
           tableId: "incident-roles-table",

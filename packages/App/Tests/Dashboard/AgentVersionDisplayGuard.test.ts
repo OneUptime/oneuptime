@@ -193,6 +193,8 @@ const NOT_DRAWN: Record<string, string> = {
     "Selects the SDK version only for RumInstrumentation's replay-only check, which tells the setup check whether only Session Replay reports; it draws nothing.",
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/GlobalRunners/Index.tsx":
     "Reads a global Runner's release only to tell whether it takes AI code fixes (Common/Types/Runner/RunnerCodeFixes); it draws why it takes none, not the version.",
+  "packages/App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts":
+    "Reads agentVersion from each runtime model to feed FleetConsoleView, which draws every agent version through AgentVersion.",
 };
 
 const AGENT_KIND_SOURCE: string = fs.readFileSync(

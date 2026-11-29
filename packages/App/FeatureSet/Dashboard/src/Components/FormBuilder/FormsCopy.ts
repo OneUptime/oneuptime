@@ -360,9 +360,9 @@ export const FormsCopy: {
   paletteAdded: "Added",
   paletteFull: "This form has as many questions as a form can have.",
   noCustomFieldsIncident:
-    "No incident custom fields yet. Create them in Incidents > Settings > Custom Fields.",
+    "No incident custom fields yet. Create them in Incidents > Settings > Fields & Workflow.",
   noCustomFieldsAlert:
-    "No alert custom fields yet. Create them in Alerts > Settings > Custom Fields.",
+    "No alert custom fields yet. Create them in Alerts > Settings > Templates & Fields.",
   noCustomFieldsScheduledMaintenance:
     "No scheduled maintenance custom fields yet. Create them in Scheduled Maintenance > Settings > Custom Fields.",
   manageCustomFields: "Manage Custom Fields",

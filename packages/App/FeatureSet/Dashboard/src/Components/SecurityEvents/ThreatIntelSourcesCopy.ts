@@ -1,10 +1,12 @@
 import ThreatIntelFeedType, {
   RECOMMENDED_THREAT_INTEL_LISTS,
   RecommendedThreatIntelList,
+  THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES,
   THREAT_INTEL_FEED_TYPE_DEFINITIONS,
   ThreatIntelFeedTypeDefinition,
   readThreatIntelFeedType,
 } from "Common/Types/SecurityEvent/ThreatIntelFeedType";
+import { THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES } from "Common/Types/SecurityEvent/ThreatIntelConstants";
 import { RadioButton } from "Common/UI/Components/RadioButtons/GroupRadioButtons";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import ThreatIntelFeed from "Common/Models/DatabaseModels/ThreatIntelFeed";
@@ -31,7 +33,7 @@ export const THREAT_INTEL_FEED_TYPE_TEXTS: Record<
   [ThreatIntelFeedType.List]: {
     title: translationKey("List of indicators"),
     description: translationKey(
-      "A list at an https address, one IP address, domain, URL or file hash a line.",
+      "A list at an https address, one IP address or range, domain, URL or file hash a line.",
     ),
   },
   [ThreatIntelFeedType.Taxii]: {
@@ -44,6 +46,12 @@ export const THREAT_INTEL_FEED_TYPE_TEXTS: Record<
     title: translationKey("Google SecOps"),
     description: translationKey(
       "The indicators Google SecOps found in your events, read through a Google SecOps connection.",
+    ),
+  },
+  [ThreatIntelFeedType.CrowdSec]: {
+    title: translationKey("CrowdSec decisions"),
+    description: translationKey(
+      "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.",
     ),
   },
 };
@@ -79,6 +87,44 @@ export function getThreatIntelFeedSource(
   return readThreatIntelFeedType(
     (values as { feedType?: unknown } | undefined)?.feedType,
   );
+}
+
+// How often a new feed of a source is read until someone says otherwise.
+export function getDefaultPollIntervalInMinutes(
+  source: ThreatIntelFeedType,
+): number {
+  return source === ThreatIntelFeedType.CrowdSec
+    ? THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES
+    : THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES;
+}
+
+/*
+ * The poll interval a new feed's form takes when its source changes: the
+ * new source's default while the form still holds the old one's - a CrowdSec
+ * feed reads what changed every few minutes, as its bouncers do (#11521) -
+ * and null to keep an interval the person typed.
+ */
+export function getPollIntervalAfterSourceChange(data: {
+  from: ThreatIntelFeedType;
+  to: ThreatIntelFeedType;
+  interval: unknown;
+}): number | null {
+  if (data.from === data.to) {
+    return null;
+  }
+
+  const interval: number = Number(data.interval);
+
+  if (
+    data.interval !== undefined &&
+    data.interval !== null &&
+    data.interval !== "" &&
+    interval !== getDefaultPollIntervalInMinutes(data.from)
+  ) {
+    return null;
+  }
+
+  return getDefaultPollIntervalInMinutes(data.to);
 }
 
 // The Source choice of a new feed, in the order the definitions give.

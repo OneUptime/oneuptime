@@ -68,17 +68,18 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
   };
 });
 
-// The Update Credentials dialog, as the fields it is handed.
-let capturedCredentialsDialog: {
+// The Update Credentials dialog, as the fields it is handed and its save.
+type CapturedCredentialsDialog = {
   formProps: { fields: Array<Record<string, unknown>> };
-} | null = null;
+  onSubmit: (data: Record<string, unknown>) => Promise<void>;
+};
+
+let capturedCredentialsDialog: CapturedCredentialsDialog | null = null;
 
 jest.mock("../../../UI/Components/FormModal/BasicFormModal", () => {
   return {
     __esModule: true,
-    default: (props: {
-      formProps: { fields: Array<Record<string, unknown>> };
-    }) => {
+    default: (props: CapturedCredentialsDialog) => {
       capturedCredentialsDialog = props;
       return React.createElement("div", {
         "data-testid": "credentials-dialog",
@@ -118,6 +119,10 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ObjectID from "../../../Types/ObjectID";
 import Route from "../../../Types/API/Route";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import ThreatIntelFeed from "../../../Models/DatabaseModels/ThreatIntelFeed";
+import ThreatIntelFeedType from "../../../Types/SecurityEvent/ThreatIntelFeedType";
+import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import {
   THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,
   THREAT_INTEL_POLL_INTERVAL_MAX_IN_MINUTES,
@@ -297,16 +302,28 @@ describe("Threat Intel page", () => {
         []) as unknown as Array<FormField>;
     }
 
-    function byColumn(column: string): FormField {
-      const found: FormField | undefined = fields().find(
+    /*
+     * The one field that asks for a column, on the step given: a CrowdSec
+     * feed asks for its bouncer's key in the column a TAXII feed keeps its
+     * token in, on a step of its own (#11521).
+     */
+    function byColumn(column: string, stepId?: string): FormField {
+      const found: Array<FormField> = fields().filter(
         (field: FormField): boolean => {
-          return Object.keys(field.field || {})[0] === column;
+          return (
+            Object.keys(field.field || {})[0] === column &&
+            (stepId === undefined || field.stepId === stepId)
+          );
         },
       );
 
-      expect(found).toBeDefined();
+      expect({ column, stepId, fields: found.length }).toEqual({
+        column,
+        stepId,
+        fields: 1,
+      });
 
-      return found!;
+      return found[0]!;
     }
 
     function byKey(key: string): FormField {
@@ -334,7 +351,7 @@ describe("Threat Intel page", () => {
     const TOKEN: Record<string, unknown> = { taxiiSignIn: "api-token" };
     const BASIC: Record<string, unknown> = { taxiiSignIn: "basic-auth" };
 
-    test("the source, then its own step, then Sign-in for a TAXII collection, then On Match", () => {
+    test("the source, then its own step, then Sign-in for a TAXII collection or a list, then On Match", () => {
       renderPage();
 
       expect(
@@ -348,6 +365,7 @@ describe("Threat Intel page", () => {
         ["list", "List"],
         ["taxii-server", "TAXII Server"],
         ["google-secops", "Google SecOps"],
+        ["crowdsec", "CrowdSec"],
         ["sign-in", "Sign-in"],
         ["on-match", "On Match"],
       ]);
@@ -390,6 +408,15 @@ describe("Threat Intel page", () => {
         "google-secops",
         "on-match",
       ]);
+      // A CrowdSec feed reads with its bouncer's key, asked on its own step.
+      expect(walked({ feedType: "crowdsec", ...ANONYMOUS })).toEqual([
+        "source",
+        "crowdsec",
+        "on-match",
+      ]);
+      expect(
+        walked({ feedType: "crowdsec", taxiiSignIn: "api-token" }),
+      ).toEqual(["source", "crowdsec", "on-match"]);
       // A feed saved before there were sources is a TAXII collection.
       expect(walked({ apiRootUrl: "https://taxii.example.com/api1/" })).toEqual(
         ["source", "taxii-server", "on-match"],
@@ -421,7 +448,7 @@ describe("Threat Intel page", () => {
     test("each answer asks only for its own secrets, and requires them", () => {
       renderPage();
 
-      const token: FormField = byColumn("apiToken");
+      const token: FormField = byColumn("apiToken", "sign-in");
       const username: FormField = byColumn("basicAuthUsername");
       const password: FormField = byColumn("basicAuthPassword");
 
@@ -477,8 +504,11 @@ describe("Threat Intel page", () => {
         signInStep.showIf!({ ...ANONYMOUS, feedType: "google-secops" }),
       ).toBe(false);
 
-      expect(byColumn("apiToken").doNotShowWhenEditing).toBe(true);
+      expect(byColumn("apiToken", "sign-in").doNotShowWhenEditing).toBe(true);
+      expect(byColumn("apiToken", "crowdsec").doNotShowWhenEditing).toBe(true);
       expect(byColumn("basicAuthPassword").doNotShowWhenEditing).toBe(true);
+      // An existing CrowdSec feed walks no Sign-in step.
+      expect(signInStep.showIf!({ feedType: "crowdsec" })).toBe(false);
     });
 
     test("a new feed is polled: Enabled is the Edit form's", () => {
@@ -576,6 +606,92 @@ describe("Threat Intel page", () => {
         ],
         ["basic-auth", "Username and password", "HTTP basic authentication."],
       ]);
+    });
+
+    /*
+     * A CrowdSec feed's one secret is its bouncer's key (#11521): its
+     * Update Credentials asks for a new one alone and saves only it, which
+     * makes the feed's next poll read every decision again.
+     */
+    test("a CrowdSec feed's Update Credentials asks for a new bouncer key alone, and saves only it", async () => {
+      capturedCredentialsDialog = null;
+      const updateSpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(ModelAPI, "updateById")
+        .mockResolvedValue({} as never);
+
+      renderPage();
+
+      const update:
+        | {
+            onClick: (
+              item: Record<string, unknown>,
+              onCompleteAction: () => void,
+              onError: (error: Error) => void,
+            ) => void;
+          }
+        | undefined = capturedFeedTableProps?.actionButtons?.find(
+        (button: { title: string }) => {
+          return button.title === "Update Credentials";
+        },
+      );
+
+      const feed: ThreatIntelFeed = new ThreatIntelFeed();
+      feed.id = new ObjectID("33333333-3333-4333-8333-333333333333");
+      feed.feedType = ThreatIntelFeedType.CrowdSec;
+
+      act(() => {
+        update!.onClick(
+          feed as unknown as Record<string, unknown>,
+          () => {
+            // completed
+          },
+          () => {
+            // no error
+          },
+        );
+      });
+
+      expect(
+        capturedCredentialsDialog!.formProps.fields.map(
+          (field: Record<string, unknown>) => {
+            return {
+              column: Object.keys(
+                (field["field"] as Record<string, boolean>) || {},
+              )[0],
+              title: field["title"],
+              type: field["fieldType"],
+              required: field["required"],
+            };
+          },
+        ),
+      ).toEqual([
+        {
+          column: "apiToken",
+          title: "Bouncer API Key",
+          type: FormFieldSchemaType.Password,
+          required: true,
+        },
+      ]);
+
+      await act(async () => {
+        await capturedCredentialsDialog!.onSubmit({
+          apiToken: "new-bouncer-key",
+        });
+      });
+
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+
+      const request: { id: ObjectID; data: Record<string, unknown> } = updateSpy
+        .mock.calls[0]![0] as {
+        id: ObjectID;
+        data: Record<string, unknown>;
+      };
+
+      expect(request.id.toString()).toBe(
+        "33333333-3333-4333-8333-333333333333",
+      );
+      // The key alone: no username or password is cleared or set.
+      expect(request.data).toEqual({ apiToken: "new-bouncer-key" });
     });
 
     test("a severity's line says what an empty pick does, and not again that it is optional", () => {

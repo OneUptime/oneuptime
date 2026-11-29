@@ -699,7 +699,7 @@ describe("the suggestion time limit", () => {
     );
   });
 
-  test("the key list runs to a search's limit and throws too", () => {
+  test("the key list runs to a search's limit, throws on timeout, and enforces scan memory + row budget", () => {
     const statement: Statement = (
       TelemetryAttributeService as unknown as {
         buildAttributesStatement: (data: JSONObject) => Statement;
@@ -714,6 +714,53 @@ describe("the suggestion time limit", () => {
 
     expect(statement.query).toContain("max_execution_time = 45");
     expect(statement.query).toContain("timeout_overflow_mode = 'throw'");
-    expect(statement.query).not.toContain("'break'");
+    expect(statement.query).not.toContain("timeout_overflow_mode = 'break'");
+    expect(statement.query).toContain("max_rows_to_read = 1000000");
+    expect(statement.query).toContain("read_overflow_mode = 'break'");
+    expect(statement.query).toContain("max_block_size = 8192");
+    expect(statement.query).toContain("preferred_block_size_bytes = 1048576");
+    expect(statement.query).toContain("max_threads = 4");
+  });
+
+  test("fetchAttributes coalesces concurrent cold-cache requests with SingleFlight", async () => {
+    let release: () => void = (): void => {};
+    const gate: Promise<void> = new Promise<void>((resolve: () => void) => {
+      release = resolve;
+    });
+
+    logQuery.mockImplementation(async (): Promise<unknown> => {
+      await gate;
+      return dbResult([{ keys: ["http.method", "service.name"] }]);
+    });
+
+    const concurrentProject: ObjectID = ObjectID.generate();
+    const pending: Promise<Array<Array<string>>> = Promise.all([
+      TelemetryAttributeServiceInstance.fetchAttributes({
+        projectId: concurrentProject,
+        telemetryType: TelemetryType.Log,
+      }),
+      TelemetryAttributeServiceInstance.fetchAttributes({
+        projectId: concurrentProject,
+        telemetryType: TelemetryType.Log,
+      }),
+      TelemetryAttributeServiceInstance.fetchAttributes({
+        projectId: concurrentProject,
+        telemetryType: TelemetryType.Log,
+      }),
+    ]);
+
+    release();
+
+    const results: Array<Array<string>> = await pending;
+    expect(results).toEqual([
+      ["http.method", "service.name"],
+      ["http.method", "service.name"],
+      ["http.method", "service.name"],
+    ]);
+    expect(logQuery.mock.calls).toHaveLength(1);
+    const sql: string = readable(statementOf(logQuery));
+    expect(sql).toContain("max_rows_to_read = 1000000");
+    expect(sql).toContain("read_overflow_mode = 'break'");
+    expect(sql).toContain("max_block_size = 8192");
   });
 });

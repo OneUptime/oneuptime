@@ -1343,6 +1343,7 @@ export const InventoryRoutePath: Dictionary<string> = {
   [PageMap.INVENTORY_VIEW_DELETE]: `item/${RouteParams.ModelID}/delete`,
   [PageMap.INVENTORY_ARCHIVED]: "archived",
   [PageMap.INVENTORY_MANAGED_DEVICES]: "managed-devices",
+  [PageMap.INVENTORY_FLEET]: "fleet",
   [PageMap.INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS]: `managed-devices/${RouteParams.ModelID}/recommendations`,
   [PageMap.INVENTORY_SETTINGS_CUSTOM_FIELDS]: "settings/custom-fields",
 };
@@ -1497,6 +1498,12 @@ export const IncidentsRoutePath: Dictionary<string> = {
   [PageMap.INCIDENT_EPISODE_VIEW_AUDIT_LOGS]: `episodes/${RouteParams.ModelID}/audit-logs`,
 
   // Incident Settings
+  [PageMap.INCIDENTS_SETTINGS_ALL_RULES]: "settings/all-rules",
+  [PageMap.INCIDENTS_SETTINGS_LIFECYCLE]: "settings/lifecycle",
+  [PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]:
+    "settings/templates-and-notes",
+  [PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW]:
+    "settings/fields-and-workflow",
   [PageMap.INCIDENTS_SETTINGS_STATE]: "settings/state",
   [PageMap.INCIDENTS_SETTINGS_SEVERITY]: "settings/severity",
   [PageMap.INCIDENTS_SETTINGS_TEMPLATES]: "settings/templates",
@@ -1592,6 +1599,10 @@ export const AlertsRoutePath: Dictionary<string> = {
   [PageMap.ALERT_EPISODE_VIEW_REMEDIATION]: `episodes/${RouteParams.ModelID}/remediation`,
 
   // Alert Settings
+  [PageMap.ALERTS_SETTINGS_ALL_RULES]: "settings/all-rules",
+  [PageMap.ALERTS_SETTINGS_LIFECYCLE]: "settings/lifecycle",
+  [PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS]:
+    "settings/templates-and-fields",
   [PageMap.ALERTS_SETTINGS_STATE]: "settings/state",
   [PageMap.ALERTS_SETTINGS_SEVERITY]: "settings/severity",
   [PageMap.ALERTS_SETTINGS_NOTE_TEMPLATES]: "settings/note-templates",
@@ -1738,6 +1749,7 @@ export const SettingsRoutePath: Dictionary<string> = {
   [PageMap.SETTINGS_USAGE_HISTORY]: "usage-history",
   [PageMap.SETTINGS_LABELS]: "labels",
   [PageMap.SETTINGS_PRODUCTS]: "products",
+  [PageMap.SETTINGS_CONNECT]: "connect",
   [PageMap.SETTINGS_IMPORT_FROM_TOOL]: "import",
 };
 
@@ -1746,6 +1758,7 @@ export const UsersRoutePath: Dictionary<string> = {
 
   [PageMap.USER_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.USER_VIEW_TEAMS]: `${RouteParams.ModelID}/teams`,
+  [PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS]: `${RouteParams.ModelID}/effective-permissions`,
   [PageMap.USER_VIEW_NOTIFICATION_RULES]: `${RouteParams.ModelID}/notification-rules`,
   [PageMap.USER_VIEW_ON_CALL_READINESS]: `${RouteParams.ModelID}/on-call-readiness`,
   [PageMap.USER_VIEW_NOTIFICATION_METHODS]: `${RouteParams.ModelID}/notification-methods`,
@@ -1763,6 +1776,7 @@ export const TeamsRoutePath: Dictionary<string> = {
   [PageMap.TEAM_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.TEAM_VIEW_MEMBERS]: `${RouteParams.ModelID}/members`,
   [PageMap.TEAM_VIEW_PERMISSIONS]: `${RouteParams.ModelID}/permissions`,
+  [PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS]: `${RouteParams.ModelID}/effective-permissions`,
   [PageMap.TEAM_VIEW_COMPLIANCE]: `${RouteParams.ModelID}/compliance`,
   [PageMap.TEAM_VIEW_ON_CALL_SCHEDULES]: `${RouteParams.ModelID}/on-call-schedules`,
   [PageMap.TEAM_VIEW_CUSTOM_FIELDS]: `${RouteParams.ModelID}/custom-fields`,
@@ -1877,6 +1891,8 @@ export const UserSettingsRoutePath: Dictionary<string> = {
  */
 export const HomeRoutePath: Dictionary<string> = {
   [PageMap.HOME_SETUP_HEALTH]: "setup-health",
+  [PageMap.HOME_CONNECT]: "connect",
+  [PageMap.INFRASTRUCTURE_GUIDED_SETUP]: "infrastructure/setup",
 };
 
 const RouteMap: Dictionary<Route> = {
@@ -1893,6 +1909,16 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.HOME_SETUP_HEALTH]: new Route(
     `/dashboard/${RouteParams.ProjectID}/home/${
       HomeRoutePath[PageMap.HOME_SETUP_HEALTH]
+    }`,
+  ),
+
+  [PageMap.HOME_CONNECT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/${HomeRoutePath[PageMap.HOME_CONNECT]}`,
+  ),
+
+  [PageMap.INFRASTRUCTURE_GUIDED_SETUP]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/${
+      HomeRoutePath[PageMap.INFRASTRUCTURE_GUIDED_SETUP]
     }`,
   ),
 
@@ -2291,6 +2317,24 @@ const RouteMap: Dictionary<Route> = {
   ),
 
   // Alert Settings Routes
+  [PageMap.ALERTS_SETTINGS_ALL_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_ALL_RULES]
+    }`,
+  ),
+
+  [PageMap.ALERTS_SETTINGS_LIFECYCLE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_LIFECYCLE]
+    }`,
+  ),
+
+  [PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS]
+    }`,
+  ),
+
   [PageMap.ALERTS_SETTINGS_STATE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/alerts/${
       AlertsRoutePath[PageMap.ALERTS_SETTINGS_STATE]
@@ -2865,6 +2909,30 @@ const RouteMap: Dictionary<Route> = {
   ),
 
   // Incident Settings Routes
+  [PageMap.INCIDENTS_SETTINGS_ALL_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ALL_RULES]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_LIFECYCLE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_LIFECYCLE]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW]
+    }`,
+  ),
+
   [PageMap.INCIDENTS_SETTINGS_STATE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/incidents/${
       IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_STATE]
@@ -10213,6 +10281,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/users/${
+      UsersRoutePath[PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS]
+    }`,
+  ),
+
   [PageMap.USER_VIEW_NOTIFICATION_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/users/${
       UsersRoutePath[PageMap.USER_VIEW_NOTIFICATION_RULES]
@@ -10295,6 +10369,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.TEAM_VIEW_PERMISSIONS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/teams/${
       TeamsRoutePath[PageMap.TEAM_VIEW_PERMISSIONS]
+    }`,
+  ),
+
+  [PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/teams/${
+      TeamsRoutePath[PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS]
     }`,
   ),
 
@@ -10532,6 +10612,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SETTINGS_PRODUCTS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/settings/${
       SettingsRoutePath[PageMap.SETTINGS_PRODUCTS]
+    }`,
+  ),
+
+  [PageMap.SETTINGS_CONNECT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/settings/${
+      SettingsRoutePath[PageMap.SETTINGS_CONNECT]
     }`,
   ),
 
@@ -11102,6 +11188,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.INVENTORY_MANAGED_DEVICES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/inventory/${
       InventoryRoutePath[PageMap.INVENTORY_MANAGED_DEVICES]
+    }`,
+  ),
+
+  [PageMap.INVENTORY_FLEET]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/inventory/${
+      InventoryRoutePath[PageMap.INVENTORY_FLEET]
     }`,
   ),
 
