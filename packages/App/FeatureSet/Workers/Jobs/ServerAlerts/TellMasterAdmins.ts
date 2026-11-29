@@ -398,6 +398,7 @@ export const tellMasterAdmins: (options?: {
       probes: answer.globalProbes,
       globalProbesBehind: globalProbesBehind,
       probeWorkRefusals: probeWorkRefusals,
+      now: now,
     });
 
     const sentThrough: Array<ServerAlertChannel> = [];

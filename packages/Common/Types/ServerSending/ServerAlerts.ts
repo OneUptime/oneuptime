@@ -1,8 +1,9 @@
-import InstallationHealthUtil, {
-  InstallationHealthProbeBehind,
-} from "../InstallationHealth/InstallationHealth";
+import { InstallationHealthProbeBehind } from "../InstallationHealth/InstallationHealth";
 import { JSONObject } from "../JSON";
-import { ProbeBehindWork } from "../Probe/ProbeBehind";
+import ProbeBehindUtil, {
+  ProbeBehindBy,
+  ProbeBehindWork,
+} from "../Probe/ProbeBehind";
 import ProbeWorkRefusalsUtil, {
   ProbeWorkRefusal,
   ProbeWorkRefusals,
@@ -94,6 +95,22 @@ const BEHIND_SEE_WHY: string = "See OneUptime Health in the Admin Dashboard.";
 
 // The replicas a message about refused probe work names; the rest are counted.
 const REFUSING_REPLICAS_NAMED: number = 2;
+
+/*
+ * How long, in the largest whole unit that fits, as a probe's lateness is
+ * said (ProbeBehindUtil.getBehindByAmount): "12 minutes", "11 hours", "2
+ * days". A message says how long rather than since what time: it goes to
+ * every master admin at once, and to a number and an address that are
+ * nobody's, so no one reader's zone and clock would be right for all of
+ * them. OneUptime Health says when, on each reader's own.
+ */
+const forHowLong: (ms: number) => string = (ms: number): string => {
+  const amount: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+    Math.max(0, ms),
+  );
+
+  return `${amount.count} ${amount.unit}${amount.count === 1 ? "" : "s"}`;
+};
 
 // What the job keeps of one thing: what it last told, when, and its last try.
 export interface ServerAlertSubjectState {
@@ -483,6 +500,8 @@ export default class ServerAlertsUtil {
     globalProbesBehind?: Array<InstallationHealthProbeBehind> | null;
     // The App replicas refusing probe work, for that subject's words.
     probeWorkRefusals?: ProbeWorkRefusals | null;
+    // When it is said: how long they have refused is counted to it.
+    now?: Date | undefined;
   }): { title: string; body: string } {
     const server: string = data.serverName;
 
@@ -491,6 +510,7 @@ export default class ServerAlertsUtil {
         condition: data.message.condition,
         server: server,
         refusals: data.probeWorkRefusals || null,
+        now: data.now || new Date(),
       });
     }
 
@@ -531,13 +551,15 @@ export default class ServerAlertsUtil {
 
   /*
    * The App replicas that refuse the probes their work: which (the first
-   * REFUSING_REPLICAS_NAMED by name, the rest counted), since when, and how
-   * many probes they refused; or that they hand it out again.
+   * REFUSING_REPLICAS_NAMED by name, the rest counted), for how long (see
+   * forHowLong), and how many probes they refused; or that they hand it
+   * out again.
    */
   private static getWorkRefusedText(data: {
     condition: ServerAlertCondition;
     server: string;
     refusals: ProbeWorkRefusals | null;
+    now: Date;
   }): { title: string; body: string } {
     const server: string = data.server;
 
@@ -552,7 +574,7 @@ export default class ServerAlertsUtil {
       ProbeWorkRefusalsUtil.getRefusingNow(data.refusals);
     const since: Date | null = ProbeWorkRefusalsUtil.getSince(refusing);
     const when: string = since
-      ? ` since ${InstallationHealthUtil.formatTime(since.toISOString())}`
+      ? ` for ${forHowLong(data.now.getTime() - since.getTime())}`
       : "";
     const probes: number = ProbeWorkRefusalsUtil.getProbeCount(refusing);
     const probesWords: string = `${probes} ${probes === 1 ? "probe" : "probes"}`;
