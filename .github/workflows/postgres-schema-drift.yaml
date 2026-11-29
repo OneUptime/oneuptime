@@ -5920,7 +5920,7 @@ jobs:
       # Dashboard's reads now name the connections; and every reader of a
       # budget reads the thresholds it passed this period.
       - name: Test that every reader the select guard weighs reads as the server answers, on migrated Postgres
-        if: matrix.shard == 1
+        if: matrix.shard == 9
         working-directory: packages/Common
         env:
           RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
