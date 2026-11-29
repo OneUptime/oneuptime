@@ -67,8 +67,40 @@ enum Permission {
 
   AuthenticatedRequest = "AuthenticatedRequest", // Authenticated request - could be API, User, MCP server or any other authenticated request.
 
-  // Users who are in the project but do not have SSO authorization.
+  /*
+   * WHAT A SESSION READS OF A PROJECT BEFORE IT SIGNS IN WITH THE SSO THE
+   * PROJECT REQUIRES (#11653).
+   *
+   * Every caller's set in a project starts with it (UserPermissionUtil
+   * .getDefaultUserTenantAccessPermission): each member, API key and step
+   * of a workflow holds it. A session that has not signed in with the SSO
+   * its project requires holds it alone. A request in that one project is
+   * refused it outright (SsoAuthorizationException); a request across
+   * projects answers that project with this permission and nothing else, not
+   * even what every signed-in user holds
+   * (UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission).
+   *
+   * So whatever lists it is read before that sign-in, and only what such a
+   * session needs to be sent to sign in with SSO may: the project in the
+   * project list - its id, name and slug - and its sign-in rules.
+   * UnAuthorizedSsoUserReadsGuard holds every list that names it to that,
+   * with the reason for each. Everything else a member reads is read through
+   * Project User, which every member who may open the project holds, and
+   * what an API key reads through Project API Key.
+   */
   UnAuthorizedSsoUser = "UnAuthorizedSsoUser",
+
+  /*
+   * Held by every API key of a project, in that project, whatever
+   * permissions the key was given (APIKeyAccessPermission): the API key's
+   * counterpart of Project User. A key reads through it what every member
+   * reads through Project User, where a list names both - the project's
+   * settings, its SSO providers' names. SSO does not apply to a key, so it
+   * reads them as it did when the SSO marker above opened them to every
+   * caller. No team, custom role or key can be given it, and it never stands
+   * on a read list without Project User (UnAuthorizedSsoUserReadsGuard).
+   */
+  ProjectApiKey = "ProjectApiKey",
 
   // Owner of a Project
   ProjectOwner = "ProjectOwner",
@@ -3746,6 +3778,16 @@ export class PermissionHelper {
         description:
           "Member of this project. Every user in the project holds this permission; it grants read access to shared workspace resources such as saved table views, labels, teams and member profiles.",
         isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Project,
+      },
+      {
+        permission: Permission.ProjectApiKey,
+        title: "Project API Key",
+        description:
+          "Every API key of this project holds this permission, whatever permissions it was given. It reads what every member of the project reads through Project User, where a list names both.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Project,
@@ -21457,6 +21499,16 @@ export interface UserTenantAccessPermission extends JSONObject {
   _type: "UserTenantAccessPermission";
   projectId: ObjectID;
   permissions: Array<UserPermission>;
+  /*
+   * True on the set a request across projects gives a project whose SSO
+   * requirement the session has not met
+   * (UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission): that
+   * project is weighed with this set's rows alone, never with the caller's
+   * global permissions (DatabaseCommonInteractionPropsUtil
+   * .getUserPermissions), so it answers only what Permission
+   * .UnAuthorizedSsoUser reads. Absent on every other set.
+   */
+  isSsoSignInAwaited?: boolean | undefined;
 }
 
 export const PermissionsArray: Array<string> = [
