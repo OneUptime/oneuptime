@@ -7,6 +7,7 @@ import { spacing } from "../../theme";
 import { useAuth } from "../../hooks/useAuth";
 import { getServerUrl, setServerUrl } from "../../storage/serverUrl";
 import { validateServerUrl } from "../../api/auth";
+import { parseServerPairingUrl } from "../../auth/serverPairing";
 import AuthLayout, {
   AuthTextField,
   authPrimaryButtonStyle,
@@ -19,16 +20,35 @@ type ServerUrlNavigationProp = NativeStackNavigationProp<
   "ServerUrl"
 >;
 
-export default function ServerUrlScreen(): React.JSX.Element {
+interface ServerUrlScreenProps {
+  route?: {
+    params?: AuthStackParamList["ServerUrl"];
+  };
+}
+
+export default function ServerUrlScreen(
+  props?: ServerUrlScreenProps,
+): React.JSX.Element {
   const { setNeedsServerUrl } = useAuth();
   const navigation: ServerUrlNavigationProp =
     useNavigation<ServerUrlNavigationProp>();
-  const [url, setUrl] = useState("https://oneuptime.com");
+  const prefillServerUrl: string | undefined =
+    props?.route?.params?.prefillServerUrl;
+  const [url, setUrl] = useState(prefillServerUrl || "https://oneuptime.com");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const hasEditedUrl: React.MutableRefObject<boolean> = useRef(false);
+  const hasEditedUrl: React.MutableRefObject<boolean> = useRef(
+    Boolean(prefillServerUrl),
+  );
 
   useEffect(() => {
+    if (prefillServerUrl) {
+      hasEditedUrl.current = true;
+      setUrl(prefillServerUrl);
+      setError(null);
+      return undefined;
+    }
+
     let mounted: boolean = true;
     void getServerUrl()
       .then((storedUrl: string): void => {
@@ -42,7 +62,7 @@ export default function ServerUrlScreen(): React.JSX.Element {
     return (): void => {
       mounted = false;
     };
-  }, []);
+  }, [prefillServerUrl]);
 
   const handleConnect: () => Promise<void> = async (): Promise<void> => {
     if (isLoading) {
@@ -57,7 +77,13 @@ export default function ServerUrlScreen(): React.JSX.Element {
     setIsLoading(true);
 
     try {
-      const normalizedUrl: string = url.trim().replace(/\/+$/, "");
+      const pairing: { serverUrl: string } | null = parseServerPairingUrl(url);
+      const normalizedUrl: string = pairing
+        ? pairing.serverUrl
+        : url.trim().replace(/\/+$/, "");
+      if (pairing) {
+        setUrl(normalizedUrl);
+      }
       const isValid: boolean = await validateServerUrl(normalizedUrl);
 
       if (!isValid) {
@@ -90,13 +116,15 @@ export default function ServerUrlScreen(): React.JSX.Element {
           containerTestID="server-url-field"
           icon="globe-outline"
           accessibilityLabel="Server URL"
-          accessibilityHint="Enter the full address of your OneUptime server, including https://."
+          accessibilityHint="Enter the full address of your OneUptime server, including https://, or paste a oneuptime://connect pairing link."
           editable={!isLoading}
           errorMessage={error}
           value={url}
           onChangeText={(text: string) => {
             hasEditedUrl.current = true;
-            setUrl(text);
+            const pairing: { serverUrl: string } | null =
+              parseServerPairingUrl(text);
+            setUrl(pairing ? pairing.serverUrl : text);
             setError(null);
           }}
           placeholder="https://oneuptime.com"
@@ -120,7 +148,7 @@ export default function ServerUrlScreen(): React.JSX.Element {
       <Banner
         tone="neutral"
         icon="information-circle-outline"
-        message="Using OneUptime Cloud? Keep the address above. Self-hosting? Enter your own server URL."
+        message="Using OneUptime Cloud? Keep the address above. Self-hosting? Enter your own server URL or paste a pairing link."
         style={{ marginTop: spacing.xxl }}
       />
     </AuthLayout>

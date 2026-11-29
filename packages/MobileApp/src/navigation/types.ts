@@ -12,7 +12,7 @@ export interface PushPageActionParams {
 }
 
 export type AuthStackParamList = {
-  ServerUrl: undefined;
+  ServerUrl: { prefillServerUrl?: string } | undefined;
   Login: undefined;
   SSOLogin: undefined;
 

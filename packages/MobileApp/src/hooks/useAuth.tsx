@@ -7,7 +7,7 @@ import React, {
   ReactNode,
 } from "react";
 import { getTokens } from "../storage/keychain";
-import { getServerUrl, hasServerUrl } from "../storage/serverUrl";
+import { getServerUrl } from "../storage/serverUrl";
 import {
   login as apiLogin,
   logout as apiLogout,
@@ -257,17 +257,17 @@ export function AuthProvider({
 
     const checkAuth: () => Promise<void> = async (): Promise<void> => {
       try {
-        const hasUrl: boolean = await hasServerUrl();
-        if (!hasUrl) {
-          setNeedsServerUrl(true);
-          setIsLoading(false);
-          return;
-        }
-
         /*
-         * A callback waiting at launch means an SSO login completed while the
-         * app was dead. Finish it here so the user lands signed in instead of
-         * back on the login screen with no explanation.
+         * Fresh installs default directly to OneUptime Cloud
+         * (`https://oneuptime.com` via `getServerUrl()`) so Cloud users land
+         * straight on Sign In without an upfront server-URL blocker. Self-hosted
+         * users can switch servers via the "Using self-hosted? Change server"
+         * link on LoginScreen or a `oneuptime://connect?server=...` pairing URI.
+         */
+        /*
+         * A callback waiting at launch means an SSO or OAuth sign-in completed
+         * while the app was dead. Finish it here so the user lands signed in
+         * instead of back on the sign-in screen with no explanation.
          */
         const launchCallbackUrl: string | null =
           await consumeInitialSsoCallbackUrl();

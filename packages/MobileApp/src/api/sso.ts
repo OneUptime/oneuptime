@@ -346,6 +346,48 @@ export async function fetchSSOProvidersForProject(
 // The answer of GET /identity/sign-in-methods that says the server hands back codes.
 const HAND_OFF_SUPPORTED_FIELD: string = "isMobileSsoHandOffSupported";
 
+export interface ServerSignInMethods {
+  isGoogleSignInEnabled: boolean;
+  isMicrosoftSignInEnabled: boolean;
+  isSsoRequired: boolean;
+}
+
+/**
+ * Reads which OAuth sign-in providers (Google, Microsoft) and SSO rules
+ * `serverUrl` offers via `GET /identity/sign-in-methods`.
+ *
+ * Non-fatal: an unreachable or older server that does not expose those flags
+ * simply resolves with all optional OAuth flags false so password/SSO/passkey
+ * sign-in stays unaffected.
+ */
+export async function fetchServerSignInMethods(
+  serverUrl: string,
+): Promise<ServerSignInMethods> {
+  try {
+    const base: string = serverUrl.replace(/\/+$/, "");
+    const response: AxiosResponse = await axios.get(
+      `${base}/identity/sign-in-methods`,
+      { timeout: 10000 },
+    );
+    const answer: Record<string, unknown> =
+      response.data && typeof response.data === "object"
+        ? (response.data as Record<string, unknown>)
+        : {};
+
+    return {
+      isGoogleSignInEnabled: answer["isGoogleSignInEnabled"] === true,
+      isMicrosoftSignInEnabled: answer["isMicrosoftSignInEnabled"] === true,
+      isSsoRequired: answer["isSsoRequired"] === true,
+    };
+  } catch {
+    return {
+      isGoogleSignInEnabled: false,
+      isMicrosoftSignInEnabled: false,
+      isSsoRequired: false,
+    };
+  }
+}
+
 /**
  * Whether `serverUrl` hands an SSO sign-in the app starts back as a one-time
  * code (#9989), never as tokens on the deep link.
