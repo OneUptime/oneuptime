@@ -88,13 +88,31 @@ export interface ICallProvider {
   releaseNumber(phoneNumberId: string): Promise<void>;
   updateWebhookUrl(phoneNumberId: string, webhookUrl: string): Promise<void>;
 
-  // Voice response generation (provider-specific markup)
-  generateGreetingResponse(message: string): string;
+  /*
+   * The language this provider speaks a policy's greetings in when they are
+   * written in `greetingLanguage` (#11549): that language, when a voice of
+   * it says them, else English - the words it is handed are written in it
+   * (IncomingCallGreetingLanguage). English for none.
+   */
+  getGreetingLanguage(greetingLanguage?: string | null): string;
+
+  /*
+   * Voice response generation (provider-specific markup), each message
+   * spoken as a policy's greetings written in `greetingLanguage` are.
+   */
+  generateGreetingResponse(
+    message: string,
+    greetingLanguage?: string | null,
+  ): string;
   generateDialResponse(options: DialOptions): string;
-  generateHangupResponse(message?: string): string;
+  generateHangupResponse(
+    message?: string,
+    greetingLanguage?: string | null,
+  ): string;
   generateEscalationResponse(
     message: string,
     nextDialOptions: DialOptions,
+    greetingLanguage?: string | null,
   ): string;
 
   // Webhook parsing

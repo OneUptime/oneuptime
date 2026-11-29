@@ -33,6 +33,7 @@ import {
   ManyToOne,
 } from "typeorm";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
+import { INCOMING_CALL_GREETING_LANGUAGES } from "../../Types/IncomingCall/IncomingCallGreetingLanguage";
 
 @EnableDocumentation()
 @AccessControlColumn("labels")
@@ -581,6 +582,59 @@ export default class IncomingCallPolicy extends BaseModel {
       "We are sorry, but no on-call engineer is currently available. Please try again later or contact support.",
   })
   public noOneAvailableMessage?: string = undefined;
+
+  /*
+   * The language the three messages above are written in (#11549): English
+   * when empty - every policy made before it - or one of the languages a
+   * call can be spoken in (Types/IncomingCall/IncomingCallGreetingLanguage).
+   * A call speaks them with that language's voice of the kind its Twilio
+   * account chose, and says OneUptime's own words in it too; through an
+   * account that keeps its default voice, in English, as before.
+   * IncomingCallPolicyService refuses a language the list does not hold.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateProjectIncomingCallPolicy,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectIncomingCallPolicy,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditProjectIncomingCallPolicy,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Greeting Language",
+    description:
+      "The language the policy's voice messages are written in. Calls speak them, and OneUptime's own words, in a voice of that language when the policy's Twilio config speaks with one of OneUptime's call voices. Leave it empty for English.",
+    allowedValues: INCOMING_CALL_GREETING_LANGUAGES,
+    example: "de",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public greetingLanguage?: string = undefined;
 
   @ColumnAccessControl({
     create: [

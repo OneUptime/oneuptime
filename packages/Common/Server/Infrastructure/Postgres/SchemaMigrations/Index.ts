@@ -1239,6 +1239,7 @@ import { AddFormFollowUps1809188000000 } from "./1809188000000-AddFormFollowUps"
 import { AddMonitorStatusTimelinePausedBy1809188011433 } from "./1809188011433-AddMonitorStatusTimelinePausedBy";
 import { AddUserClockFormat1809188021304 } from "./1809188021304-AddUserClockFormat";
 import { AddMonitorReleasedFromNetworkAlertPolicy1809188021541 } from "./1809188021541-AddMonitorReleasedFromNetworkAlertPolicy";
+import { AddIncomingCallPolicyGreetingLanguage1809188031549 } from "./1809188031549-AddIncomingCallPolicyGreetingLanguage";
 
 export default [
   InitialMigration,
@@ -2482,4 +2483,5 @@ export default [
   AddMonitorStatusTimelinePausedBy1809188011433,
   AddUserClockFormat1809188021304,
   AddMonitorReleasedFromNetworkAlertPolicy1809188021541,
+  AddIncomingCallPolicyGreetingLanguage1809188031549,
 ];

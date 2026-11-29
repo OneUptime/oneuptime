@@ -192,6 +192,12 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
    */
   "packages/Common/Utils/Sms/VerificationCodeSms.ts",
   /*
+   * An incoming call policy's own words (#11549): its default messages and
+   * the line before each next person is rung, said in the language its
+   * greetings are written in.
+   */
+  "packages/Common/Types/IncomingCall/IncomingCallMessages.ts",
+  /*
    * The email that tells a person their sign-in settings were cleared
    * (#9818, #9820), in the language on their account.
    */
