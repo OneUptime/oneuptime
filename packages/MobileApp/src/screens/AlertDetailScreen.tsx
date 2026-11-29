@@ -24,6 +24,15 @@ import {
 import { useAlertNotes } from "../hooks/useAlertNotes";
 import { changeAlertState } from "../api/alerts";
 import { createAlertNote } from "../api/alertNotes";
+import {
+  executeOrQueueMutation,
+  type ExecuteOrQueueResult,
+} from "../api/offlineMutationQueue";
+import {
+  useOfflineMutationQueue,
+  type UseOfflineMutationQueueResult,
+} from "../hooks/useOfflineMutationQueue";
+import Banner from "../components/Banner";
 import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { toPlainText } from "../utils/text";
@@ -118,6 +127,11 @@ export default function AlertDetailScreen({
   } = useAlertNotes(projectId, alertId);
 
   const { successFeedback, errorFeedback } = useHaptics();
+  const offlineQueue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
+  const hasQueuedChanges: boolean = offlineQueue.hasPendingForRecord(
+    "alert",
+    alertId,
+  );
   const [changingState, setChangingState] = useState(false);
   const [noteModalVisible, setNoteModalVisible] = useState(false);
   const [submittingNote, setSubmittingNote] = useState(false);
@@ -190,10 +204,23 @@ export default function AlertDetailScreen({
       }
       setChangingState(true);
       try {
-        await changeAlertState(projectId, alertId, stateId);
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "alert-state-change",
+            projectId,
+            alertId,
+            alertStateId: stateId,
+            stateName,
+          },
+          () => {
+            return changeAlertState(projectId, alertId, stateId);
+          },
+        );
         await successFeedback();
-        await Promise.all([refetchAlert(), refetchTimeline(), refetchFeed()]);
-        await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+        if (outcome.status === "completed") {
+          await Promise.all([refetchAlert(), refetchTimeline(), refetchFeed()]);
+          await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+        }
       } catch {
         queryClient.setQueryData(queryKey, previousData);
         await errorFeedback();
@@ -272,8 +299,22 @@ export default function AlertDetailScreen({
     async (noteText: string) => {
       setSubmittingNote(true);
       try {
-        await createAlertNote(projectId, alertId, noteText);
-        await refetchNotes();
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "alert-note",
+            projectId,
+            alertId,
+            note: noteText,
+          },
+          () => {
+            return createAlertNote(projectId, alertId, noteText);
+          },
+        );
+        if (outcome.status === "completed") {
+          await refetchNotes();
+        } else {
+          await successFeedback();
+        }
         setNoteModalVisible(false);
       } catch {
         Alert.alert("Error", "Failed to add note.");
@@ -281,7 +322,7 @@ export default function AlertDetailScreen({
         setSubmittingNote(false);
       }
     },
-    [projectId, alertId, refetchNotes],
+    [projectId, alertId, refetchNotes, successFeedback],
   );
 
   /*
@@ -469,6 +510,15 @@ export default function AlertDetailScreen({
           retryLabel="Retry actions"
           onRetry={refetchStates}
           error={statesFailure}
+        />
+      ) : null}
+      {hasQueuedChanges ? (
+        <Banner
+          testID="queued-sync-banner"
+          tone="info"
+          icon="cloud-upload-outline"
+          message="Queued — will sync when online"
+          style={{ marginBottom: spacing.lg }}
         />
       ) : null}
       <ResponseGuidance

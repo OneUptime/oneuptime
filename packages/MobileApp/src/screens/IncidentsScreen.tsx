@@ -61,6 +61,10 @@ import { useAllProjectIncidents } from "../hooks/useAllProjectIncidents";
 import { useAllProjectIncidentEpisodes } from "../hooks/useAllProjectIncidentEpisodes";
 import { useAllProjectIncidentStates } from "../hooks/useAllProjectIncidentStates";
 import { changeIncidentState } from "../api/incidents";
+import {
+  executeOrQueueMutation,
+  type ExecuteOrQueueResult,
+} from "../api/offlineMutationQueue";
 import { useHaptics } from "../hooks/useHaptics";
 import IncidentCard from "../components/IncidentCard";
 import EpisodeCard from "../components/EpisodeCard";
@@ -444,14 +448,29 @@ export default function IncidentsScreen({
           return;
         }
         try {
-          await changeIncidentState(
-            wrapped.projectId,
-            wrapped.item._id,
-            acknowledgeState._id,
+          const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+            {
+              type: "incident-state-change",
+              projectId: wrapped.projectId,
+              incidentId: wrapped.item._id,
+              incidentStateId: acknowledgeState._id,
+              stateName: acknowledgeState.name,
+            },
+            () => {
+              return changeIncidentState(
+                wrapped.projectId,
+                wrapped.item._id,
+                acknowledgeState._id,
+              );
+            },
           );
           await successFeedback();
-          await refetch();
-          await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+          if (outcome.status === "completed") {
+            await refetch();
+            await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+          } else {
+            Alert.alert("Queued", "Queued — will sync when online.");
+          }
         } catch {
           await errorFeedback();
           /*

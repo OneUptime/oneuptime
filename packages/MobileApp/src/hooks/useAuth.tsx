@@ -19,7 +19,8 @@ import {
 } from "../api/auth";
 import { setOnAuthFailure } from "../api/client";
 import type { SessionEndReason } from "../auth/sessionEnded";
-import { queryClient } from "../api/queryClient";
+import { clearPersistedQueryCache } from "../api/queryClient";
+import { clearOfflineMutationQueue } from "../api/offlineMutationQueue";
 import { unregisterPushToken } from "./pushTokenUtils";
 import {
   clearAllSsoTokens,
@@ -339,7 +340,8 @@ export function AuthProvider({
        * back in, that user loses cached rows they can fetch again. The cost of
        * the other direction is showing one account another account's data.
        */
-      queryClient.clear();
+      clearPersistedQueryCache();
+      clearOfflineMutationQueue();
 
       // And what the departing person may do, for the same reason.
       clearAllProjectPermissions();
@@ -647,7 +649,8 @@ export function AuthProvider({
      * isAuthenticated, because the login screen is one render away - a clear
      * that lands late would empty the NEXT user's first page instead.
      */
-    queryClient.clear();
+    clearPersistedQueryCache();
+    clearOfflineMutationQueue();
 
     setIsAuthenticated(false);
     setUser(null);

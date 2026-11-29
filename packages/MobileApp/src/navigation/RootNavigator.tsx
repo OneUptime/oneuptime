@@ -22,6 +22,14 @@ import {
 } from "./deepLinking";
 import { getServerUrl, setServerUrl } from "../storage/serverUrl";
 import { validateServerUrl } from "../api/auth";
+import {
+  flushOfflineMutationQueue,
+  hydrateOfflineMutationQueue,
+  isNetworkOnline,
+  type QueuedOfflineMutation,
+} from "../api/offlineMutationQueue";
+import { registerDefaultOfflineMutationExecutor } from "../api/offlineMutationReplay";
+import { queryClient } from "../api/queryClient";
 import { isFirstRunOfThisInstall } from "../onboarding/firstRun";
 import AuthStackNavigator from "./AuthStackNavigator";
 import MainTabNavigator from "./MainTabNavigator";
@@ -199,6 +207,28 @@ export default function RootNavigator(): React.JSX.Element {
       setBiometricPassed(false);
     }
   }, [isAuthenticated]);
+
+  useEffect((): (() => void) | void => {
+    if (
+      !isAuthenticated ||
+      isLoading ||
+      (biometric.isEnabled && !biometricPassed)
+    ) {
+      return;
+    }
+    let active: boolean = true;
+    registerDefaultOfflineMutationExecutor();
+    void hydrateOfflineMutationQueue().then(
+      (items: QueuedOfflineMutation[]): void => {
+        if (active && isNetworkOnline() && items.length > 0) {
+          void flushOfflineMutationQueue({ queryClient });
+        }
+      },
+    );
+    return (): void => {
+      active = false;
+    };
+  }, [isAuthenticated, isLoading, biometric.isEnabled, biometricPassed]);
 
   // Hide the native splash screen once initial loading completes
   useEffect(() => {

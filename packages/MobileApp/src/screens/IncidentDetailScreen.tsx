@@ -29,6 +29,15 @@ import {
 import { changeIncidentState } from "../api/incidents";
 import { createIncidentNote } from "../api/incidentNotes";
 import { createIncidentPublicNote } from "../api/incidentCommander";
+import {
+  executeOrQueueMutation,
+  type ExecuteOrQueueResult,
+} from "../api/offlineMutationQueue";
+import {
+  useOfflineMutationQueue,
+  type UseOfflineMutationQueueResult,
+} from "../hooks/useOfflineMutationQueue";
+import Banner from "../components/Banner";
 import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { getFriendlyErrorMessage } from "../utils/error";
@@ -126,6 +135,11 @@ export default function IncidentDetailScreen({
     useIncidentPublicNotes(projectId, incidentId);
 
   const { successFeedback, errorFeedback } = useHaptics();
+  const offlineQueue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
+  const hasQueuedChanges: boolean = offlineQueue.hasPendingForRecord(
+    "incident",
+    incidentId,
+  );
   const [changingState, setChangingState] = useState(false);
   const [noteModalVisible, setNoteModalVisible] = useState(false);
   const [noteVisibility, setNoteVisibility] =
@@ -211,14 +225,27 @@ export default function IncidentDetailScreen({
       }
       setChangingState(true);
       try {
-        await changeIncidentState(projectId, incidentId, stateId);
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "incident-state-change",
+            projectId,
+            incidentId,
+            incidentStateId: stateId,
+            stateName,
+          },
+          () => {
+            return changeIncidentState(projectId, incidentId, stateId);
+          },
+        );
         await successFeedback();
-        await Promise.all([
-          refetchIncident(),
-          refetchTimeline(),
-          refetchFeed(),
-        ]);
-        await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+        if (outcome.status === "completed") {
+          await Promise.all([
+            refetchIncident(),
+            refetchTimeline(),
+            refetchFeed(),
+          ]);
+          await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+        }
       } catch {
         queryClient.setQueryData(queryKey, previousData);
         await errorFeedback();
@@ -299,8 +326,23 @@ export default function IncidentDetailScreen({
     async (noteText: string) => {
       setSubmittingNote(true);
       try {
-        await createIncidentNote(projectId, incidentId, noteText);
-        await refetchNotes();
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "incident-note",
+            projectId,
+            incidentId,
+            note: noteText,
+            isPublic: false,
+          },
+          () => {
+            return createIncidentNote(projectId, incidentId, noteText);
+          },
+        );
+        if (outcome.status === "completed") {
+          await refetchNotes();
+        } else {
+          await successFeedback();
+        }
         setNoteModalVisible(false);
       } catch {
         Alert.alert("Error", "Failed to add note.");
@@ -308,7 +350,7 @@ export default function IncidentDetailScreen({
         setSubmittingNote(false);
       }
     },
-    [projectId, incidentId, refetchNotes],
+    [projectId, incidentId, refetchNotes, successFeedback],
   );
 
   const handleAddPublicNote: (
@@ -318,12 +360,26 @@ export default function IncidentDetailScreen({
     async (noteText: string, options: { notifySubscribers: boolean }) => {
       setSubmittingNote(true);
       try {
-        await createIncidentPublicNote(projectId, incidentId, noteText, {
-          shouldStatusPageSubscribersBeNotifiedOnNoteCreated:
-            options.notifySubscribers,
-        });
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "incident-note",
+            projectId,
+            incidentId,
+            note: noteText,
+            isPublic: true,
+            notifySubscribers: options.notifySubscribers,
+          },
+          () => {
+            return createIncidentPublicNote(projectId, incidentId, noteText, {
+              shouldStatusPageSubscribersBeNotifiedOnNoteCreated:
+                options.notifySubscribers,
+            });
+          },
+        );
         await successFeedback();
-        await Promise.allSettled([refetchPublicNotes(), refetchFeed()]);
+        if (outcome.status === "completed") {
+          await Promise.allSettled([refetchPublicNotes(), refetchFeed()]);
+        }
         setNoteModalVisible(false);
       } catch (err: unknown) {
         await errorFeedback();
@@ -543,6 +599,15 @@ export default function IncidentDetailScreen({
           retryLabel="Retry actions"
           onRetry={refetchStates}
           error={statesFailure}
+        />
+      ) : null}
+      {hasQueuedChanges ? (
+        <Banner
+          testID="queued-sync-banner"
+          tone="info"
+          icon="cloud-upload-outline"
+          message="Queued — will sync when online"
+          style={{ marginBottom: spacing.lg }}
         />
       ) : null}
       <ResponseGuidance
