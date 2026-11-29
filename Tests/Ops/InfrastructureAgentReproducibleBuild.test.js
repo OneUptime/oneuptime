@@ -155,13 +155,15 @@ describe("the agent's .goreleaser.yaml", () => {
 /*
  * A stand-in syft: the CycloneDX document syft writes, on one line, with a
  * random serial number and the time it ran, as syft does, and the artifact's
- * SHA-256 so another artifact makes another document.
+ * SHA-256 so another artifact makes another document. It reads a `file:`
+ * source as syft does (build-msi.sh names its programs so).
  */
 const FAKE_SYFT = `#!/usr/bin/env python3
 import hashlib, sys, uuid, datetime
 artifact, output = sys.argv[1], sys.argv[3]
 assert sys.argv[2] == "--output" and output.startswith("cyclonedx-json="), sys.argv
-digest = hashlib.sha256(open(artifact, "rb").read()).hexdigest()
+source = artifact[len("file:"):] if artifact.startswith("file:") else artifact
+digest = hashlib.sha256(open(source, "rb").read()).hexdigest()
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 open(output[len("cyclonedx-json="):], "w").write(
     '{"$schema":"http://cyclonedx.org/schema/bom-1.7.schema.json","bomFormat":"CycloneDX","specVersion":"1.7",'
@@ -395,18 +397,210 @@ function missingTools() {
   });
 }
 
+/* ------------------------------------------------------- the MSIs' helpers */
+
+const BUILD_MSI = "build-msi.sh";
+const WXS_FILE = path.join(
+  AGENT_DIR,
+  "windows",
+  "oneuptime-infrastructure-agent.wxs",
+);
+// msitools: wixl builds the MSIs, msibuild sets their summary, msiinfo reads them.
+const MSI_TOOLS = ["wixl", "msibuild", "msiinfo"];
+const MSI_ARCHES = ["amd64", "arm64"];
+// Where GoReleaser puts each Windows program, and build-msi.sh reads it.
+const WINDOWS_PROGRAMS = {
+  amd64: "dist/oneuptime_windows_amd64_v1/oneuptime-infrastructure-agent.exe",
+  arm64: "dist/oneuptime_windows_arm64_v8.0/oneuptime-infrastructure-agent.exe",
+};
+const MSI_FILES = MSI_ARCHES.flatMap((arch) => {
+  return [
+    `oneuptime-infrastructure-agent-${arch}.msi`,
+    `oneuptime-infrastructure-agent-${arch}.msi.cdx.json`,
+  ];
+});
+// A name-based UUID, uppercase in braces, as Windows Installer has codes.
+const MSI_CODE =
+  /^\{[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$/;
+// The commit time the MSI-only builds below are made at.
+const MSI_COMMIT_TIME = "2026-11-28T09:54:12Z";
+
+function missingMsiTools() {
+  return [...MSI_TOOLS, "git", "python3"].filter((tool) => {
+    return spawnSync("sh", ["-c", `command -v ${tool}`]).status !== 0;
+  });
+}
+
 /*
- * The config for linux/amd64 and windows/amd64 only: a tar.gz, a zip and the
- * four packages, which take what makes a file the same twice from the same
- * settings as every other target, and build in a minute.
+ * Where build-msi.sh runs in a test: syft (the stand-in, unless the real one
+ * is asked for) and a sudo that refuses, so the script can never install
+ * anything here. It installs msitools only where wixl or msibuild is missing,
+ * and the tests that run it have both.
  */
-function forTwoTargets(goreleaserConfig) {
+function msiBin({ realSyft = false } = {}) {
+  const bin = path.join(scratch("agent-msi-bin-"), "bin");
+  fs.mkdirSync(bin);
+  if (!realSyft) {
+    fs.writeFileSync(path.join(bin, "syft"), FAKE_SYFT, { mode: 0o755 });
+  }
+  fs.writeFileSync(
+    path.join(bin, "sudo"),
+    '#!/bin/sh\necho "build-msi.sh ran sudo $*" >&2\nexit 97\n',
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
+// The bytes of a stand-in Windows program: the same for the same seed.
+function programBytes(seed, size = 96 * 1024) {
+  const chunks = [];
+  for (let index = 0; chunks.length * 32 < size; index++) {
+    chunks.push(
+      crypto.createHash("sha256").update(`${seed}:${index}`).digest(),
+    );
+  }
+  return Buffer.concat(chunks).subarray(0, size);
+}
+
+/*
+ * The agent's directory as a commit of its own, made at MSI_COMMIT_TIME, as
+ * build-msi.sh reads the commit's time from git. `wxs` replaces the
+ * installer's source.
+ */
+function msiOrigin({ wxs } = {}) {
+  const origin = path.join(scratch("agent-msi-origin-"), "origin");
+  fs.cpSync(AGENT_DIR, origin, {
+    recursive: true,
+    filter: (source) => {
+      return !source.includes(`${path.sep}dist`);
+    },
+  });
+  if (wxs !== undefined) {
+    fs.writeFileSync(
+      path.join(origin, "windows", "oneuptime-infrastructure-agent.wxs"),
+      wxs,
+    );
+  }
+  const at = {
+    GIT_AUTHOR_DATE: MSI_COMMIT_TIME,
+    GIT_COMMITTER_DATE: MSI_COMMIT_TIME,
+  };
+  runOrThrow("git", ["init", "-q", "-b", "master"], origin, at);
+  runOrThrow("git", ["add", "-A"], origin, at);
+  runOrThrow("git", ["commit", "-q", "-m", "agent"], origin, at);
+  return origin;
+}
+
+/*
+ * A clone of the origin, in a directory of its own, with the Windows
+ * programs GoReleaser would have built (stand-ins: build-msi.sh packages
+ * whatever is there).
+ */
+function msiCheckout(origin, programs) {
+  const clone = path.join(scratch("agent-msi-clone-"), "agent");
+  runOrThrow("git", ["clone", "-q", origin, clone], path.dirname(clone));
+  for (const arch of MSI_ARCHES) {
+    const program = path.join(clone, WINDOWS_PROGRAMS[arch]);
+    fs.mkdirSync(path.dirname(program), { recursive: true });
+    fs.writeFileSync(program, programs[arch]);
+  }
+  return clone;
+}
+
+function buildMsis(checkout, version, { bin = msiBin(), env = {} } = {}) {
+  return run("bash", [path.join(checkout, BUILD_MSI), version], checkout, {
+    PATH: `${bin}:${process.env.PATH}`,
+    SOURCE_DATE_EPOCH: "",
+    ...env,
+  });
+}
+
+function buildMsisOrThrow(checkout, version, options) {
+  const result = buildMsis(checkout, version, options);
+  if (result.status !== 0) {
+    throw new Error(
+      `build-msi.sh ${version} failed: ${result.stdout}\n${result.stderr}`,
+    );
+  }
+  return result;
+}
+
+// The rows of one table of an MSI, as msiinfo exports them, past the header.
+function msiTable(msi, table) {
+  return runOrThrow("msiinfo", ["export", msi, table], path.dirname(msi), {
+    TZ: "UTC",
+  })
+    .replace(/\r/g, "")
+    .trim()
+    .split("\n")
+    .slice(3)
+    .map((line) => {
+      return line.split("\t");
+    });
+}
+
+// An MSI's codes and summary times, as Windows Installer reads them.
+function msiFacts(msi) {
+  const summary = new Map(msiTable(msi, "_SummaryInformation"));
+  const property = new Map(msiTable(msi, "Property"));
+  return {
+    productCode: property.get("ProductCode"),
+    upgradeCode: property.get("UpgradeCode"),
+    productVersion: property.get("ProductVersion"),
+    packageCode: summary.get("9"),
+    created: summary.get("12"),
+    lastSaved: summary.get("13"),
+  };
+}
+
+/*
+ * The time the MSI's cabinet keeps of its one file (a DOS date and time: its
+ * CFFILE entry, where CFHEADER's coffFiles points).
+ */
+function cabinetFileTime(msi) {
+  const result = spawnSync("msiinfo", ["extract", msi, "agent.cab"], {
+    cwd: path.dirname(msi),
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    throw new Error(`msiinfo extract failed: ${result.stderr}`);
+  }
+  const cabinet = result.stdout;
+  expect(cabinet.subarray(0, 4).toString("latin1")).toBe("MSCF");
+  const file = cabinet.readUInt32LE(16);
+  const date = cabinet.readUInt16LE(file + 10);
+  const time = cabinet.readUInt16LE(file + 12);
+  const pad = (number) => {
+    return String(number).padStart(2, "0");
+  };
+  return `${(date >> 9) + 1980}-${pad((date >> 5) & 15)}-${pad(date & 31)}T${pad(time >> 11)}:${pad((time >> 5) & 63)}:${pad((time & 31) * 2)}Z`;
+}
+
+// A time as the summary information gives it back (in UTC).
+function summaryTime(isoTime) {
+  return isoTime.replace(/^(\d+)-(\d+)-(\d+)T([\d:]+)Z$/, "$1/$2/$3 $4");
+}
+
+// A time as a cabinet keeps it: a DOS time, to the even second below.
+function cabinetTime(isoTime) {
+  return isoTime.replace(/:(\d\d)Z$/, (_whole, seconds) => {
+    return `:${String(Number(seconds) - (Number(seconds) % 2)).padStart(2, "0")}Z`;
+  });
+}
+
+/*
+ * The config for linux/amd64, windows/amd64 and windows/arm64 only: a tar.gz,
+ * two zips and the four packages, which take what makes a file the same twice
+ * from the same settings as every other target, and the two Windows programs
+ * build-msi.sh makes the MSIs of. They build in a few minutes.
+ */
+function forThreeTargets(goreleaserConfig) {
   const narrowed = goreleaserConfig.replace(
     /^ {4}goos:\n(?: {6}- .*\n)+ {4}goarch:\n(?: {6}- .*\n)+ {4}goarm:\n(?: {6}- .*\n)+/m,
-    "    goos:\n      - linux\n      - windows\n    goarch:\n      - amd64\n",
+    "    goos:\n      - linux\n      - windows\n    goarch:\n      - amd64\n      - arm64\n    ignore:\n      - goos: linux\n        goarch: arm64\n",
   );
   if (narrowed === goreleaserConfig) {
-    throw new Error("Could not narrow .goreleaser.yaml to two targets");
+    throw new Error("Could not narrow .goreleaser.yaml to three targets");
   }
   return narrowed;
 }
@@ -469,10 +663,13 @@ function attachedFiles(dist) {
 /*
  * Builds TAG of the agent with this config twice, each from a clone of its
  * own made a few seconds after the other, as a second release run on a fresh
- * runner does. Returns each build's attached files, name to SHA-256, and
- * each build's dist/ and commit time.
+ * runner does. With `msis`, each build then runs build-msi.sh, as the
+ * release's infrastructure-agent-build does, the second in another time zone
+ * and with its Windows programs carrying another time on disk, as a program
+ * built otherwise would. Returns each build's attached files, name to
+ * SHA-256, and each build's dist/ and commit time.
  */
-function buildTwice(goreleaserConfig) {
+function buildTwice(goreleaserConfig, { msis = false } = {}) {
   const work = scratch("agent-double-build-");
   const origin = path.join(work, "origin");
   fs.cpSync(AGENT_DIR, origin, {
@@ -507,6 +704,22 @@ function buildTwice(goreleaserConfig) {
       clone,
       { GORELEASER_CURRENT_TAG: TAG, GOFLAGS: "-modcacherw" },
     );
+    if (msis) {
+      if (index > 0) {
+        for (const arch of MSI_ARCHES) {
+          const program = path.join(clone, WINDOWS_PROGRAMS[arch]);
+          fs.utimesSync(
+            program,
+            new Date("2001-02-03T04:05:06Z"),
+            new Date("2001-02-03T04:05:06Z"),
+          );
+        }
+      }
+      buildMsisOrThrow(clone, TAG, {
+        bin: msiBin({ realSyft: true }),
+        env: { TZ: index > 0 ? "Pacific/Kiritimati" : "UTC" },
+      });
+    }
     const dist = path.join(clone, "dist");
     dists.push(dist);
     return new Map(
@@ -520,8 +733,10 @@ function buildTwice(goreleaserConfig) {
 
 describe("the agent built twice from the same commit", () => {
   const missing = missingTools();
+  const missingForMsis = missingMsiTools();
   const required = process.env["RUN_AGENT_REPRODUCIBLE_BUILD"] === "1";
   const canBuild = missing.length === 0;
+  const canBuildMsis = missingForMsis.length === 0;
   const buildTest = canBuild || required ? test : test.skip;
 
   if (!canBuild) {
@@ -531,16 +746,29 @@ describe("the agent built twice from the same commit", () => {
         required ? " (and with RUN_AGENT_REPRODUCIBLE_BUILD=1 that fails)" : ""
       }.`,
     );
+  } else if (!canBuildMsis) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `InfrastructureAgentReproducibleBuild: ${missingForMsis.join(", ")} not on PATH, so the agent's MSIs are not built twice here${
+        required ? " (and with RUN_AGENT_REPRODUCIBLE_BUILD=1 that fails)" : ""
+      }.`,
+    );
   }
 
   buildTest(
-    "is the same archives, packages, SBOMs and checksums file",
+    "is the same archives, packages, MSIs, SBOMs and checksums file",
     () => {
       expect(missing).toEqual([]);
-      const builds = buildTwice(forTwoTargets(configText));
+      if (required) {
+        expect(missingForMsis).toEqual([]);
+      }
+      const builds = buildTwice(forThreeTargets(configText), {
+        msis: canBuildMsis,
+      });
       const [first, second] = builds;
 
       expect([...first.keys()]).toEqual([
+        ...(canBuildMsis ? MSI_FILES : []),
         "oneuptime-infrastructure-agent_amd64.apk",
         "oneuptime-infrastructure-agent_amd64.archlinux.pkg.tar.zst",
         "oneuptime-infrastructure-agent_amd64.deb",
@@ -551,9 +779,42 @@ describe("the agent built twice from the same commit", () => {
         "oneuptime-infrastructure-agent_windows_amd64.cdx.json",
         "oneuptime-infrastructure-agent_windows_amd64.zip",
         "oneuptime-infrastructure-agent_windows_amd64.zip.cdx.json",
+        "oneuptime-infrastructure-agent_windows_arm64.cdx.json",
+        "oneuptime-infrastructure-agent_windows_arm64.zip",
+        "oneuptime-infrastructure-agent_windows_arm64.zip.cdx.json",
         `oneuptime_${TAG}_checksums.txt`,
       ]);
       expect(second).toEqual(first);
+
+      if (canBuildMsis) {
+        // The MSIs: the commit's time, in the summary and in the cabinet,
+        // and codes of their own, never the nil UUID they were built with.
+        const committed = new Date(builds.commitTime)
+          .toISOString()
+          .replace(/\.\d+Z$/, "Z");
+        const facts = MSI_ARCHES.map((arch) => {
+          const msi = path.join(
+            builds.dists[0],
+            `oneuptime-infrastructure-agent-${arch}.msi`,
+          );
+          expect(cabinetFileTime(msi)).toBe(cabinetTime(committed));
+          return msiFacts(msi);
+        });
+        for (const fact of facts) {
+          expect(fact).toEqual(
+            expect.objectContaining({
+              productVersion: TAG,
+              upgradeCode: "{ABCDDCBA-7349-453F-94F6-BCB5110BA8FD}",
+              created: summaryTime(committed),
+              lastSaved: summaryTime(committed),
+            }),
+          );
+          expect(fact.productCode).toMatch(MSI_CODE);
+          expect(fact.packageCode).toMatch(MSI_CODE);
+        }
+        expect(facts[0].productCode).not.toBe(facts[1].productCode);
+        expect(facts[0].packageCode).not.toBe(facts[1].packageCode);
+      }
 
       // What is in an archive: root's files, with fixed modes and the
       // commit's time, never the builder's or the checkout's.
@@ -608,7 +869,7 @@ describe("the agent built twice from the same commit", () => {
     "was other archives, packages, SBOMs and checksums, with the config as it was before #11466",
     () => {
       expect(missing).toEqual([]);
-      const [first, second] = buildTwice(asBefore(forTwoTargets(configText)));
+      const [first, second] = buildTwice(asBefore(forThreeTargets(configText)));
 
       const differ = [...first.keys()].filter((file) => {
         return second.get(file) !== first.get(file);
@@ -625,5 +886,361 @@ describe("the agent built twice from the same commit", () => {
       );
     },
     900000,
+  );
+});
+
+/* ------------------------------------------------------------ build-msi.sh */
+
+/*
+ * build-msi.sh's own checks, before it builds anything: these run anywhere.
+ * wixl and msibuild are stand-ins here that say so if they are run, and sudo
+ * refuses.
+ */
+describe("build-msi.sh, before it builds anything", () => {
+  function standInBin() {
+    const bin = msiBin();
+    const ran = path.join(path.dirname(bin), "ran");
+    // Each answers --version, as the real ones do, and says when it is run
+    // for anything else.
+    for (const tool of MSI_TOOLS) {
+      fs.writeFileSync(
+        path.join(bin, tool),
+        `#!/bin/sh\nif [ "$1" = --version ]; then echo 0.103; exit 0; fi\necho ${tool} >> '${ran}'\nexit 98\n`,
+        { mode: 0o755 },
+      );
+    }
+    return { bin, ran };
+  }
+
+  // The agent's directory, with its programs, copied where no git
+  // repository is.
+  function copyOutsideGit() {
+    const dir = path.join(scratch("agent-msi-nogit-"), "agent");
+    fs.cpSync(AGENT_DIR, dir, {
+      recursive: true,
+      filter: (source) => {
+        return !source.includes(`${path.sep}dist`);
+      },
+    });
+    for (const arch of MSI_ARCHES) {
+      const program = path.join(dir, WINDOWS_PROGRAMS[arch]);
+      fs.mkdirSync(path.dirname(program), { recursive: true });
+      fs.writeFileSync(program, programBytes(arch));
+    }
+    return dir;
+  }
+
+  test("needs the version", () => {
+    const result = run("bash", [path.join(AGENT_DIR, BUILD_MSI)], os.tmpdir());
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("Usage: build-msi.sh <version>");
+  });
+
+  test.each([
+    ["outside a git checkout, with no SOURCE_DATE_EPOCH", {}, "''"],
+    [
+      "with a SOURCE_DATE_EPOCH that is no time",
+      { SOURCE_DATE_EPOCH: "yesterday" },
+      "'yesterday'",
+    ],
+  ])(
+    "stops %s, before wixl runs, and never installs anything",
+    (_name, env, got) => {
+      const dir = copyOutsideGit();
+      const { bin, ran } = standInBin();
+
+      const result = buildMsis(dir, TAG, {
+        bin,
+        env: { GIT_CEILING_DIRECTORIES: path.dirname(dir), ...env },
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        `Error: build-msi.sh needs the commit's time: run it in a git checkout, or set SOURCE_DATE_EPOCH (got ${got}).`,
+      );
+      expect(fs.existsSync(ran)).toBe(false);
+      expect(result.stderr).not.toContain("ran sudo");
+    },
+  );
+
+  test("stops when GoReleaser built no Windows program, before wixl runs", () => {
+    const clone = msiCheckout(msiOrigin(), {
+      amd64: programBytes("amd64"),
+      arm64: programBytes("arm64"),
+    });
+    fs.rmSync(path.join(clone, WINDOWS_PROGRAMS.amd64));
+    const { bin, ran } = standInBin();
+
+    const result = buildMsis(clone, TAG, { bin });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `Error: ./${WINDOWS_PROGRAMS.amd64} is missing: build the agent with GoReleaser first.`,
+    );
+    expect(fs.existsSync(ran)).toBe(false);
+  });
+});
+
+/*
+ * build-msi.sh with the real msitools (the Infrastructure Agent Test
+ * workflow's reproducible-build job installs them, as the release does), on
+ * stand-in programs: it packages whatever GoReleaser put in dist/.
+ */
+describe("build-msi.sh with msitools", () => {
+  const missing = missingMsiTools();
+  const required = process.env["RUN_AGENT_REPRODUCIBLE_BUILD"] === "1";
+  const msiTest = missing.length === 0 || required ? test : test.skip;
+
+  if (missing.length > 0) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `InfrastructureAgentReproducibleBuild: ${missing.join(", ")} not on PATH, so build-msi.sh is not run here${
+        required ? " (and with RUN_AGENT_REPRODUCIBLE_BUILD=1 that fails)" : ""
+      }.`,
+    );
+  }
+
+  const programs = {
+    amd64: programBytes("the amd64 program"),
+    arm64: programBytes("the arm64 program"),
+  };
+
+  function built(checkout) {
+    return new Map(
+      MSI_FILES.map((file) => {
+        return [
+          file,
+          sha256(fs.readFileSync(path.join(checkout, "dist", file))),
+        ];
+      }),
+    );
+  }
+
+  // The .wxs as it was before #11504: wixl made both codes up (Id='*').
+  function wxsAsBefore() {
+    const now = fs.readFileSync(WXS_FILE, "utf8");
+    // Each code's attribute, once: both are replaced.
+    expect(now.match(/Id='\$\(var\.(ProductCode|PackageCode)\)'/g)).toEqual([
+      "Id='$(var.ProductCode)'",
+      "Id='$(var.PackageCode)'",
+    ]);
+    const before = now
+      .replace("Id='$(var.ProductCode)'", "Id='*'")
+      .replace("Id='$(var.PackageCode)'", "Id='*'");
+    expect(before).not.toMatch(/Id='\$\(var\.(ProductCode|PackageCode)\)'/);
+    return before;
+  }
+
+  msiTest(
+    "builds the same MSIs and SBOMs twice from one commit, whatever the time, the zone, the program's time on disk and the checkout",
+    () => {
+      expect(missing).toEqual([]);
+      const origin = msiOrigin();
+      const one = msiCheckout(origin, programs);
+      const other = msiCheckout(origin, programs);
+      // A program built otherwise (`go build`) has another time on disk.
+      for (const arch of MSI_ARCHES) {
+        const program = path.join(other, WINDOWS_PROGRAMS[arch]);
+        fs.utimesSync(
+          program,
+          new Date("2001-02-03T04:05:06Z"),
+          new Date("2001-02-03T04:05:06Z"),
+        );
+      }
+
+      buildMsisOrThrow(one, TAG, { env: { TZ: "UTC" } });
+      spawnSync("sleep", ["2"]);
+      buildMsisOrThrow(other, TAG, { env: { TZ: "Asia/Kolkata" } });
+
+      expect(built(other)).toEqual(built(one));
+      // Nothing of the build is left in dist/ but the MSIs and SBOMs.
+      expect(
+        fs
+          .readdirSync(path.join(one, "dist"))
+          .filter((file) => {
+            return fs.statSync(path.join(one, "dist", file)).isFile();
+          })
+          .sort(),
+      ).toEqual([...MSI_FILES].sort());
+    },
+    300000,
+  );
+
+  msiTest(
+    "gives each MSI the commit's time, in its summary and its cabinet, and codes of its own that it names",
+    () => {
+      expect(missing).toEqual([]);
+      const checkout = msiCheckout(msiOrigin(), programs);
+
+      const result = buildMsisOrThrow(checkout, TAG);
+
+      expect(result.stderr).not.toContain("ran sudo");
+      for (const arch of MSI_ARCHES) {
+        const msi = path.join(
+          checkout,
+          "dist",
+          `oneuptime-infrastructure-agent-${arch}.msi`,
+        );
+        const facts = msiFacts(msi);
+        expect(facts.created).toBe(summaryTime(MSI_COMMIT_TIME));
+        expect(facts.lastSaved).toBe(summaryTime(MSI_COMMIT_TIME));
+        expect(cabinetFileTime(msi)).toBe(cabinetTime(MSI_COMMIT_TIME));
+        expect(facts.productCode).toMatch(MSI_CODE);
+        expect(facts.packageCode).toMatch(MSI_CODE);
+        expect(facts.productCode).not.toBe(facts.packageCode);
+        expect(result.stdout).toContain(
+          `MSI successfully created: ./dist/oneuptime-infrastructure-agent-${arch}.msi (ProductCode ${facts.productCode}, PackageCode ${facts.packageCode})`,
+        );
+      }
+      expect(result.stdout).toMatch(/^Using wixl \d+\.\d+/m);
+    },
+    300000,
+  );
+
+  /*
+   * So every build that is not the same still upgrades another, as when
+   * wixl made the codes up: builds that differ only in a fourth version
+   * field too (Windows compares three, and AllowSameVersionUpgrades replaces
+   * them), which needs another ProductCode.
+   */
+  msiTest(
+    "gives another version, a fourth field too, or another program, other codes",
+    () => {
+      expect(missing).toEqual([]);
+      const origin = msiOrigin();
+      const checkout = msiCheckout(origin, programs);
+      const codes = (version, at = checkout) => {
+        buildMsisOrThrow(at, version);
+        return Object.fromEntries(
+          MSI_ARCHES.map((arch) => {
+            const facts = msiFacts(
+              path.join(
+                at,
+                "dist",
+                `oneuptime-infrastructure-agent-${arch}.msi`,
+              ),
+            );
+            return [arch, [facts.productCode, facts.packageCode]];
+          }),
+        );
+      };
+
+      const release = codes(TAG);
+      const fourthField = codes(`${TAG}.1`);
+      const otherProgram = codes(
+        TAG,
+        msiCheckout(origin, {
+          ...programs,
+          amd64: programBytes("another program"),
+        }),
+      );
+      const again = codes(TAG);
+
+      for (const arch of MSI_ARCHES) {
+        expect(fourthField[arch][0]).not.toBe(release[arch][0]);
+        expect(fourthField[arch][1]).not.toBe(release[arch][1]);
+      }
+      expect(otherProgram.amd64[0]).not.toBe(release.amd64[0]);
+      expect(otherProgram.amd64[1]).not.toBe(release.amd64[1]);
+      // Each MSI's codes are of its own package: the arm64 one is the same.
+      expect(otherProgram.arm64).toEqual(release.arm64);
+      expect(again).toEqual(release);
+    },
+    300000,
+  );
+
+  msiTest(
+    "takes SOURCE_DATE_EPOCH, when it is set, for the commit's time",
+    () => {
+      expect(missing).toEqual([]);
+      const checkout = msiCheckout(msiOrigin(), programs);
+      const at = "2025-01-02T03:04:06Z";
+
+      buildMsisOrThrow(checkout, TAG, {
+        env: { SOURCE_DATE_EPOCH: String(Date.parse(at) / 1000) },
+      });
+
+      const msi = path.join(
+        checkout,
+        "dist",
+        "oneuptime-infrastructure-agent-amd64.msi",
+      );
+      expect(msiFacts(msi).created).toBe(summaryTime(at));
+      expect(cabinetFileTime(msi)).toBe(cabinetTime(at));
+    },
+    300000,
+  );
+
+  msiTest(
+    "refuses an installer source that makes its own ProductCode, before it gives the MSI codes",
+    () => {
+      expect(missing).toEqual([]);
+      const checkout = msiCheckout(msiOrigin({ wxs: wxsAsBefore() }), programs);
+
+      const result = buildMsis(checkout, TAG);
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        "Error: the amd64 MSI has another ProductCode than the one it was given: ./windows/oneuptime-infrastructure-agent.wxs must take it from $(var.ProductCode).",
+      );
+      expect(
+        fs.existsSync(
+          path.join(
+            checkout,
+            "dist",
+            "oneuptime-infrastructure-agent-amd64.msi",
+          ),
+        ),
+      ).toBe(false);
+    },
+    300000,
+  );
+
+  msiTest(
+    "was two MSIs of one program with wixl alone, as build-msi.sh ran it before #11504",
+    () => {
+      expect(missing).toEqual([]);
+      const dir = scratch("agent-msi-before-");
+      const wxs = path.join(dir, "oneuptime-infrastructure-agent.wxs");
+      fs.writeFileSync(wxs, wxsAsBefore());
+      const program = path.join(dir, "oneuptime-infrastructure-agent.exe");
+      fs.writeFileSync(program, programs.amd64);
+      const wixl = (name) => {
+        const msi = path.join(dir, name);
+        runOrThrow(
+          "wixl",
+          [
+            "-a",
+            "x64",
+            "-D",
+            "Arch=amd64",
+            "-D",
+            `Version=${TAG}`,
+            "-D",
+            `Binary=${program}`,
+            "-o",
+            msi,
+            wxs,
+          ],
+          dir,
+        );
+        return msi;
+      };
+
+      const first = wixl("first.msi");
+      spawnSync("sleep", ["2"]);
+      const second = wixl("second.msi");
+
+      expect(sha256(fs.readFileSync(second))).not.toBe(
+        sha256(fs.readFileSync(first)),
+      );
+      const [a, b] = [msiFacts(first), msiFacts(second)];
+      // Each made up its own codes, and wrote the time it ran.
+      expect(b.productCode).not.toBe(a.productCode);
+      expect(b.packageCode).not.toBe(a.packageCode);
+      expect(b.created).not.toBe(a.created);
+    },
+    300000,
   );
 });

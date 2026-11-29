@@ -66,23 +66,14 @@ WIXL_ARCHES=("x64" "x64")
 # Each MSI is built with these as its codes, and given its own after.
 NIL_UUID="00000000-0000-0000-0000-000000000000"
 
-# wixl, and msibuild beside it, come with msitools. The release's runner has
-# neither, so they are installed there; anywhere they are, nothing is.
-if ! command -v wixl >/dev/null 2>&1 || ! command -v msibuild >/dev/null 2>&1; then
-  if ! command -v apt-get >/dev/null 2>&1; then
-    echo "Error: wixl and msibuild are not installed. Install msitools (wixl and msibuild) first." >&2
-    exit 1
-  fi
-  sudo apt-get update
-  sudo apt-get install -y msitools wixl
-fi
-for tool in wixl msibuild syft python3; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "Error: $tool is not installed." >&2
+# What is wrong with a run is said before anything is installed or built:
+# both programs, then the commit's time, then the tools.
+for BINARY in "${BINARIES[@]}"; do
+  if [ ! -f "$BINARY" ]; then
+    echo "Error: $BINARY is missing: build the agent with GoReleaser first." >&2
     exit 1
   fi
 done
-echo "Using $(wixl --version 2>&1 | head -n 1 | sed 's/^/wixl /')"
 
 # The commit's time, which GoReleaser stamps the agent's other files with
 # (.goreleaser.yaml's {{ .CommitTimestamp }}): the committer's time of HEAD.
@@ -95,6 +86,25 @@ if ! [[ "$EPOCH" =~ ^[0-9]+$ ]]; then
   echo "Error: build-msi.sh needs the commit's time: run it in a git checkout, or set SOURCE_DATE_EPOCH (got '$EPOCH')." >&2
   exit 1
 fi
+
+# wixl, and msibuild and msiinfo beside it, come with msitools. The release's
+# runner has none of them, so they are installed there; anywhere they are,
+# nothing is.
+if ! command -v wixl >/dev/null 2>&1 || ! command -v msibuild >/dev/null 2>&1 || ! command -v msiinfo >/dev/null 2>&1; then
+  if ! command -v apt-get >/dev/null 2>&1; then
+    echo "Error: wixl, msibuild and msiinfo are not installed. Install msitools first." >&2
+    exit 1
+  fi
+  sudo apt-get update
+  sudo apt-get install -y msitools wixl
+fi
+for tool in wixl msibuild msiinfo syft python3; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "Error: $tool is not installed." >&2
+    exit 1
+  fi
+done
+echo "Using $(wixl --version 2>&1 | head -n 1 | sed 's/^/wixl /')"
 
 # That time as the summary information takes it (msibuild reads it as local
 # time, so it runs in UTC), and as sbom.sh takes it (RFC 3339, as
@@ -140,11 +150,6 @@ for i in "${!BINARIES[@]}"; do
 
   # log binary and arch
   echo "Building MSI for binary: $BINARY and arch: $ARCH"
-
-  if [ ! -f "$BINARY" ]; then
-    echo "Error: $BINARY is missing: build the agent with GoReleaser first." >&2
-    exit 1
-  fi
 
   # The program as the MSI carries it, with the commit's time: the cabinet
   # keeps the time a file has on disk, and a program built with `go build`
