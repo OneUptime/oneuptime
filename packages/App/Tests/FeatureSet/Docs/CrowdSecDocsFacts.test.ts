@@ -28,7 +28,14 @@ import {
   SECURITY_BLOCKLIST_FIRST_RETRY_IN_MS,
   SECURITY_BLOCKLIST_LONGEST_RETRY_IN_MS,
 } from "Common/Server/Utils/SecurityBlocklist/SecurityBlocklistReconciler";
-import CrowdSecConnector from "Common/Server/Utils/SecurityEvent/Connectors/CrowdSec/CrowdSecConnector";
+import CrowdSecConnector, {
+  CrowdSecLapiSettings,
+  doesCrowdSecSignInWithCertificate,
+} from "Common/Server/Utils/SecurityEvent/Connectors/CrowdSec/CrowdSecConnector";
+import CrowdSecOwnAddressBans, {
+  getCrowdSecOwnAddressTitle,
+} from "Common/Server/Utils/SecurityEvent/Connectors/CrowdSec/CrowdSecOwnAddressBans";
+import { SecurityDetectionSignal } from "Common/Server/Utils/SecurityCase/SecurityCaseIngest";
 import { SecurityConnectorSettings } from "Common/Server/Utils/SecurityEvent/Connectors/Types";
 import SecurityEventConnectionTester from "Common/Server/Utils/SecurityEvent/Connectors/SecurityEventConnectionTester";
 import { CROWDSEC_LOGIN_HINTS } from "Common/Server/Utils/SecurityEvent/Response/CrowdSecLapiClient";
@@ -46,9 +53,26 @@ import {
   CrowdSecBehavior,
 } from "Common/Types/SecurityEvent/CrowdSec/CrowdSecBehavior";
 import {
+  CROWDSEC_DECISION_BAN,
+  CROWDSEC_DECISION_CAPTCHA,
   CROWDSEC_ONEUPTIME_ORIGIN,
   CROWDSEC_ONEUPTIME_SCENARIO,
+  CrowdSecScope,
+  toCrowdSecAsValue,
 } from "Common/Types/SecurityEvent/CrowdSec/CrowdSecDecisions";
+import {
+  CROWDSEC_OWN_ADDRESS_ATTRIBUTE,
+  getCrowdSecAllowlistAddCommand,
+  getCrowdSecAllowlistCreateCommand,
+  getCrowdSecLiftCommand,
+} from "Common/Types/SecurityEvent/CrowdSec/CrowdSecOwnAddress";
+import {
+  CROWDSEC_HELD_AS_TOOLTIPS,
+  CROWDSEC_NOT_HELD_SENTENCES,
+  CrowdSecHeldAs,
+} from "Common/Types/SecurityBlocklist/CrowdSecBlocking";
+import { SecurityProtectedAddressSource } from "Common/Types/SecurityBlocklist/SecurityProtectedAddress";
+import { ACTION_LIFT_CROWDSEC_BAN } from "Common/Utils/SecurityCase/ResponsePlan/ResponsePlanWords";
 import {
   CROWDSEC_NOTIFICATION_FILE,
   CROWDSEC_PROFILES_FILE,
@@ -64,7 +88,12 @@ import { THREAT_INTEL_POLL_INTERVAL_MAX_IN_MINUTES } from "Common/Types/Security
 import CrowdSecNormalizer, {
   CROWDSEC_EVENTS_KEPT_WHOLE,
 } from "Common/Utils/SecurityEvent/Connectors/CrowdSecNormalizer";
-import { describe, expect, it } from "@jest/globals";
+import { afterAll, beforeAll, describe, expect, it } from "@jest/globals";
+import { execFileSync } from "child_process";
+import { X509Certificate } from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
 
 /*
  * The CrowdSec page (#11158), held to the product: the connection's
@@ -439,6 +468,295 @@ describe("how the CrowdSec page reads CrowdSec's blocklists", () => {
     expect(raises).toContain("export const LIST_SIGN_IN_ANSWERS");
     expect(page()).toContain(
       `pick ${bold("Username and password")} under ${bold("Sign-in")}`,
+    );
+  });
+});
+
+describe("how the CrowdSec page says a challenge and a network are held (#11516, #11520)", () => {
+  it("is a captcha decision, once the connection's switch says its bouncers can show one", () => {
+    expect(CROWDSEC_DECISION_CAPTCHA).toBe("captcha");
+    expect(page()).toContain(
+      `is a \`${CROWDSEC_DECISION_CAPTCHA}\` decision in CrowdSec once you turn on ${bold("Challenge with a captcha")} on the connection.`,
+    );
+    // What a block CrowdSec does not hold says, is what the page says it says.
+    expect(CROWDSEC_NOT_HELD_SENTENCES.cannotChallenge).toContain(
+      "Challenge with a captcha",
+    );
+  });
+
+  it("names the bouncers that show a captcha as the block's Enforced At does", () => {
+    expect(
+      tableWithHeader(page(), "Bouncer").map((row: Array<string>): string => {
+        return row[0] as string;
+      }),
+    ).toEqual(["nginx, OpenResty", "Traefik", "Cloudflare Worker", "Firewall"]);
+    expect(CROWDSEC_HELD_AS_TOOLTIPS[CrowdSecHeldAs.Captcha]).toContain(
+      "Its nginx, OpenResty, Traefik and Cloudflare Worker bouncers show a captcha; its firewall bouncer cannot, and lets the address through.",
+    );
+    expect(page()).toContain("and lets the address through. |");
+  });
+
+  it("holds a network by its AS as a decision of scope AS, its value the number alone", () => {
+    expect(CrowdSecScope.As).toBe("AS");
+    expect(toCrowdSecAsValue("AS64500")).toBe("64500");
+    expect(page()).toContain(
+      `is a decision of scope \`${CrowdSecScope.As}\` in CrowdSec, its value the number alone (\`${toCrowdSecAsValue("AS64500")}\` for \`AS64500\`)`,
+    );
+    expect(CROWDSEC_HELD_AS_TOOLTIPS[CrowdSecHeldAs.NetworkBan]).toContain(
+      "Only a bouncer that reads AS decisions enforces it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.",
+    );
+    expect(page()).toContain(
+      "The firewall, nginx, OpenResty and Traefik bouncers read addresses and ranges alone",
+    );
+  });
+});
+
+describe("how the CrowdSec page says a certificate is used (#11517)", () => {
+  let workDir: string = "";
+
+  beforeAll(() => {
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), "crowdsec-docs-tls-"));
+    // A CA of the reader's own, as the page's commands take it: ca.crt and ca.key.
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.crt",
+        "-subj",
+        "/CN=Docs Test CA",
+        "-days",
+        "2",
+      ],
+      { cwd: workDir, stdio: "pipe" },
+    );
+  });
+
+  afterAll(() => {
+    if (workDir) {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  function settingsWith(secrets: JSONObject): SecurityConnectorSettings {
+    return {
+      provider: SecurityEventConnectorProvider.CrowdSec,
+      config: {
+        lapiUrl: "https://crowdsec.example.com:8080",
+        [BLOCK_INDICATORS_KEY]: true,
+      },
+      secrets,
+      alertingOnly: true,
+    };
+  }
+
+  it("makes, with the page's own commands, a machine's certificate the connection signs in with", () => {
+    const commands: string | undefined = bashCommands().find(
+      (code: string): boolean => {
+        return code.includes("openssl req");
+      },
+    );
+
+    expect(commands).toBeDefined();
+    execFileSync("bash", ["-e", "-c", commands!], {
+      cwd: workDir,
+      stdio: "pipe",
+    });
+
+    const certificate: string = fs.readFileSync(
+      path.join(workDir, "oneuptime.crt"),
+      "utf8",
+    );
+    const key: string = fs.readFileSync(
+      path.join(workDir, "oneuptime.key"),
+      "utf8",
+    );
+    const read: X509Certificate = new X509Certificate(certificate);
+    const ca: X509Certificate = new X509Certificate(
+      fs.readFileSync(path.join(workDir, "ca.crt"), "utf8"),
+    );
+
+    // Signed by the reader's CA, for TLS client authentication, from the OU LAPI lets in by default.
+    expect(read.verify(ca.publicKey)).toBe(true);
+    expect(read.keyUsage).toContain("1.3.6.1.5.5.7.3.2");
+    expect(read.subject.split("\n")).toEqual(
+      expect.arrayContaining(["OU=agent-ou", "CN=oneuptime"]),
+    );
+    expect(CROWDSEC_LOGIN_HINTS.certificateOu).toContain(
+      "agent-ou unless you changed it",
+    );
+    expect(page()).toContain("`agent-ou` unless you changed it");
+
+    const lapi: CrowdSecLapiSettings | null =
+      CrowdSecConnector.readLapiSettings(
+        settingsWith({ clientCertificate: certificate, clientKey: key }),
+      );
+
+    expect(lapi && doesCrowdSecSignInWithCertificate(lapi)).toBe(true);
+  });
+
+  it("refuses a key behind a passphrase with the command the page gives", () => {
+    const certificate: string = fs.readFileSync(
+      path.join(workDir, "oneuptime.crt"),
+      "utf8",
+    );
+    const command: string =
+      "openssl pkey -in oneuptime.key -out oneuptime-plain.key";
+
+    execFileSync(
+      "openssl",
+      [
+        "pkey",
+        "-in",
+        "oneuptime.key",
+        "-aes256",
+        "-passout",
+        "pass:docs-synthetic-passphrase",
+        "-out",
+        "encrypted.key",
+      ],
+      { cwd: workDir, stdio: "pipe" },
+    );
+
+    expect((): void => {
+      CrowdSecConnector.readLapiSettings(
+        settingsWith({
+          clientCertificate: certificate,
+          clientKey: fs.readFileSync(
+            path.join(workDir, "encrypted.key"),
+            "utf8",
+          ),
+        }),
+      );
+    }).toThrow(command);
+    expect(page()).toContain(`\`${command}\``);
+  });
+
+  it("uses the certificates over https alone", () => {
+    expect((): void => {
+      CrowdSecConnector.readLapiSettings({
+        ...settingsWith({
+          caCertificate: fs.readFileSync(path.join(workDir, "ca.crt"), "utf8"),
+        }),
+        config: {
+          lapiUrl: "http://crowdsec.example.com:8080",
+          machineId: "oneuptime",
+        },
+      });
+    }).toThrow("is used only over https");
+    expect(page()).toContain(
+      `with a ${bold("Local API URL")} that starts with \`https\``,
+    );
+  });
+});
+
+describe("what the CrowdSec page says of a ban of your own address (#11519)", () => {
+  const PROXY: string = "203.0.113.10";
+
+  it("prints the commands the case's Response Plan gives, to lift the ban and allowlist the address", () => {
+    // Each line of each block, as a reader copies it out of the numbered list it is indented under.
+    const lines: Array<string> = bashCommands().flatMap(
+      (code: string): Array<string> => {
+        return code.split("\n").map((line: string): string => {
+          return line.trim();
+        });
+      },
+    );
+
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        getCrowdSecLiftCommand(PROXY),
+        getCrowdSecAllowlistCreateCommand(),
+        getCrowdSecAllowlistAddCommand(PROXY),
+      ]),
+    );
+    // The allowlist is made before the address is put on it.
+    expect(lines.indexOf(getCrowdSecAllowlistCreateCommand())).toBe(
+      lines.indexOf(getCrowdSecAllowlistAddCommand(PROXY)!) - 1,
+    );
+    expect(page()).toContain(`${bold(ACTION_LIFT_CROWDSEC_BAN)} ends every`);
+  });
+
+  it("quotes the finding's first words and its attribute as the alert is marked", () => {
+    expect(
+      getCrowdSecOwnAddressTitle({
+        decision: { type: CROWDSEC_DECISION_BAN },
+        value: PROXY,
+      }),
+    ).toBe(`CrowdSec banned your own address ${PROXY}`);
+    expect(page()).toContain(
+      `\`${getCrowdSecOwnAddressTitle({ decision: { type: CROWDSEC_DECISION_BAN }, value: PROXY })}.\``,
+    );
+    expect(page()).toContain(`\`${CROWDSEC_OWN_ADDRESS_ATTRIBUTE}\``);
+  });
+
+  it("opens a High case whatever the connection's Open Cases From", () => {
+    const connection: SecurityEventConnection = new SecurityEventConnection();
+    connection._id = "cccccccc-cccc-4ccc-8ccc-000000000001";
+    connection.name = "Edge CrowdSec";
+    const signal: SecurityDetectionSignal = CrowdSecOwnAddressBans.toSignal({
+      projectId: new ObjectID("11111111-1111-4111-8111-111111111111"),
+      connection,
+      canLift: true,
+      ban: {
+        event: CrowdSecNormalizer.normalize({
+          uuid: "7b2e1f0a-4c3d-4e5f-9a8b-1c2d3e4f5a6b",
+          scenario: "crowdsecurity/http-probing",
+          source: { scope: "Ip", value: PROXY, ip: PROXY },
+          decisions: [
+            {
+              type: CROWDSEC_DECISION_BAN,
+              scope: "Ip",
+              value: PROXY,
+              origin: "crowdsec",
+              scenario: "crowdsecurity/http-probing",
+              duration: "4h",
+            },
+          ],
+          stop_at: "2026-11-28T10:00:00Z",
+        }),
+        decision: {
+          type: CROWDSEC_DECISION_BAN,
+          scope: "Ip",
+          value: PROXY,
+          origin: "crowdsec",
+          scenario: "crowdsecurity/http-probing",
+          duration: "4h",
+        },
+        value: PROXY,
+        scope: CrowdSecScope.Ip,
+        protection: {
+          source: SecurityProtectedAddressSource.TrustedProxy,
+          protectedValue: PROXY,
+        },
+        reason: `${PROXY} is on your Trusted Proxies.`,
+      },
+    });
+
+    expect(signal.severity).toBe(OcsfSeverity.High);
+    expect(page()).toContain(
+      `a case of its own opens, High, whatever the connection's ${bold("Open Cases From")}`,
+    );
+  });
+
+  it("names who may lift the ban through the connection as the route's refusal does", () => {
+    const api: string = readRepoFile(
+      "Common/Server/API/SecurityEventConnectionAPI.ts",
+    );
+
+    expect(api).toContain(
+      "\"Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection.",
+    );
+    expect(page()).toContain(
+      "for Project Owners, Project Admins and Security Admins",
     );
   });
 });

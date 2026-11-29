@@ -17,6 +17,7 @@ import {
   WELCOME_MINUTES_COPY,
   WELCOME_MORE_COPY,
   WELCOME_PLAN_PAGE,
+  WelcomeGoalEntry,
   WelcomeStepEntry,
   getPagedByPhoneRoute,
   getWelcomeGoalEntry,
@@ -408,10 +409,10 @@ export const GETTING_STARTED_SUMMARY_CLASS_NAME: string =
   "space-y-5 border-b border-gray-200 bg-gray-50 px-5 py-5 sm:px-8 lg:col-start-2 lg:row-start-1 lg:border-b-0 lg:border-s lg:px-6";
 
 export const GETTING_STARTED_STEPS_CLASS_NAME: string =
-  "space-y-1 px-3 py-4 sm:px-5 lg:col-start-1 lg:row-start-1";
+  "isolate space-y-2 px-3 py-5 sm:px-5 lg:col-start-1 lg:row-start-1";
 
 export const GETTING_STARTED_LAST_LINE_CLASS_NAME: string =
-  "border-t border-gray-200 px-3 py-3 sm:px-5";
+  "border-t border-gray-200 bg-gray-50 px-3 py-3.5 sm:px-5";
 
 /*
  * A goal the project picked, under "Your goals:". Its corners are a
@@ -419,17 +420,18 @@ export const GETTING_STARTED_LAST_LINE_CLASS_NAME: string =
  * two lines, and a pill drawn around two lines reads as a mistake.
  */
 export const GOAL_CHIP_CLASS_NAME: string =
-  "inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1 font-medium text-gray-700";
+  "inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700";
 
 export const HOW_ONEUPTIME_WORKS_LINE_TEST_ID: string =
   "getting-started-how-it-works";
 
 /*
  * The line under the steps that opens How OneUptime works: a row as wide as
- * a step's, its icon and words in line with theirs, quieter than they are.
+ * a step's, its icon and words in line with theirs, visually set apart in
+ * the footer strip so it never reads as an incomplete setup step.
  */
 export const HOW_ONEUPTIME_WORKS_LINE_CLASS_NAME: string =
-  "group flex w-full items-center gap-4 rounded-xl border border-transparent px-3 py-3 text-start transition hover:border-gray-200 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
+  "group flex w-full items-center gap-4 rounded-xl border border-gray-200 bg-white px-3 py-3 text-start transition hover:border-indigo-300 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
 
 const GettingStarted: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -909,16 +911,35 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
   }
 
   const goalsRow: ReactElement = answer.canChooseGoals ? (
-    <div
-      data-testid="welcome-checklist-goals"
-      className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-gray-500"
-    >
-      {goals.length > 0 ? (
-        <>
-          <span>
+    <div data-testid="welcome-checklist-goals" className="space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        {goals.length > 0 ? (
+          <span className="text-xs font-semibold text-gray-700">
             {translator.translateText(WELCOME_CHECKLIST_COPY.goalsLabel)}
           </span>
+        ) : (
+          <span />
+        )}
+        <Button
+          title={
+            goals.length > 0
+              ? WELCOME_CHECKLIST_COPY.changeGoals
+              : WELCOME_CHECKLIST_COPY.chooseGoals
+          }
+          buttonStyle={ButtonStyleType.SECONDARY_LINK}
+          buttonSize={ButtonSize.Small}
+          onClick={() => {
+            setError("");
+            setIsChangingGoals(true);
+          }}
+          dataTestId="welcome-checklist-change-goals"
+        />
+      </div>
+      {goals.length > 0 ? (
+        <div className="flex min-w-0 flex-wrap gap-2">
           {goals.map((goal: ProjectGoal): ReactElement => {
+            const goalEntry: WelcomeGoalEntry = getWelcomeGoalEntry(goal);
+
             return (
               <span
                 key={goal}
@@ -926,31 +947,17 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
                 className={GOAL_CHIP_CLASS_NAME}
               >
                 <Icon
-                  icon={getWelcomeGoalEntry(goal).icon}
-                  className="h-3.5 w-3.5 flex-none text-indigo-500"
+                  icon={goalEntry.icon}
+                  className={`h-3.5 w-3.5 flex-none ${goalEntry.iconColorClassName}`}
                 />
-                {translator.translateText(getWelcomeGoalEntry(goal).title)}
+                {translator.translateText(goalEntry.title)}
               </span>
             );
           })}
-        </>
+        </div>
       ) : (
         <></>
       )}
-      <Button
-        title={
-          goals.length > 0
-            ? WELCOME_CHECKLIST_COPY.changeGoals
-            : WELCOME_CHECKLIST_COPY.chooseGoals
-        }
-        buttonStyle={ButtonStyleType.SECONDARY_LINK}
-        buttonSize={ButtonSize.Small}
-        onClick={() => {
-          setError("");
-          setIsChangingGoals(true);
-        }}
-        dataTestId="welcome-checklist-change-goals"
-      />
     </div>
   ) : (
     <></>
@@ -964,7 +971,7 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
       aria-labelledby={headingId}
       className={`overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${quickstartClassName}`}
     >
-      <div className="bg-gradient-to-br from-indigo-50 via-white to-white px-5 pb-6 pt-6 sm:px-8 sm:pt-8">
+      <div className="border-b border-gray-200 bg-white px-5 pb-5 pt-6 sm:px-8 sm:pt-7">
         <WelcomeGreeting
           firstName={firstName}
           headingId={headingId}
@@ -999,7 +1006,10 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
           data-testid={GETTING_STARTED_TEST_IDS.summary}
           className={GETTING_STARTED_SUMMARY_CLASS_NAME}
         >
-          <div data-testid="getting-started-progress" className="w-full">
+          <div
+            data-testid="getting-started-progress"
+            className="w-full rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
+          >
             <ProgressBar
               count={answer.doneCount}
               totalCount={answer.totalCount}
@@ -1014,9 +1024,12 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
             {minutesLeft > 0 ? (
               <div
                 data-testid="getting-started-minutes-left"
-                className="mt-2 flex items-center gap-1.5 text-xs text-gray-500"
+                className="mt-2.5 flex items-center gap-1.5 text-xs text-gray-500"
               >
-                <Icon icon={IconProp.Clock} className="h-3.5 w-3.5 flex-none" />
+                <Icon
+                  icon={IconProp.Clock}
+                  className="h-3.5 w-3.5 flex-none text-gray-400"
+                />
                 <span>
                   {translator.translatePlural(
                     WELCOME_MINUTES_COPY.left,

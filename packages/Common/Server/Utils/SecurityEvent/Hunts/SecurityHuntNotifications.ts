@@ -81,14 +81,24 @@ export const SECURITY_HUNT_NOTIFICATION_JOB: string =
   "SecurityHunts:SendNotification";
 
 /*
- * A person told what a hunt found: whom to tell, and the time zone their
- * email writes the window in. No name or address is kept (#10681): nothing
- * a hunt posts or sends names who was told, and the name kept here was the
- * person's address when they had no name - one line away from a channel.
+ * Whom a time is written for: their own time zone, and the clock they
+ * chose (User.clockFormat, #11595) - 12-hour on Automatic, as a message
+ * always was.
  */
-export interface SecurityHuntRecipient {
-  userId: ObjectID;
+export interface SecurityHuntTimeReader {
   timezone?: Timezone | undefined;
+  clockFormat?: string | undefined;
+}
+
+/*
+ * A person told what a hunt found: whom to tell, and the time zone and
+ * clock their email writes the window in. No name or address is kept
+ * (#10681): nothing a hunt posts or sends names who was told, and the name
+ * kept here was the person's address when they had no name - one line away
+ * from a channel.
+ */
+export interface SecurityHuntRecipient extends SecurityHuntTimeReader {
+  userId: ObjectID;
 }
 
 // What every message about a run of a hunt says.
@@ -146,12 +156,16 @@ export function describeHuntSearch(data: {
   return search || filters;
 }
 
-// A moment as the person reads it: in their time zone, else UTC.
-export function formatHuntTime(date: Date, timezone?: Timezone): string {
+// A moment as the person reads it: in their time zone, else UTC, on their clock (#11595).
+export function formatHuntTime(
+  date: Date,
+  reader: SecurityHuntTimeReader = {},
+): string {
   return (
     OneUptimeDate.getDateAsFormattedArrayInMultipleTimezones({
       date,
-      timezones: [timezone || Timezone.UTC],
+      timezones: [reader.timezone || Timezone.UTC],
+      use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),
     })[0] || date.toISOString()
   );
 }
@@ -204,15 +218,15 @@ export async function getHuntLinkInDashboard(data: {
   return url;
 }
 
-// What a person is told when a scheduled run of a hunt finds events.
+// What a person is told when a scheduled run of a hunt finds events, in their zone, on their clock.
 export function buildHuntFoundMessage(data: {
   facts: SecurityHuntFoundFacts;
-  timezone?: Timezone | undefined;
+  reader?: SecurityHuntTimeReader | undefined;
 }): SecurityHuntMessage {
   const { facts } = data;
   const found: string = describeSecurityEventCount(facts.eventCount);
-  const from: string = formatHuntTime(facts.startTime, data.timezone);
-  const to: string = formatHuntTime(facts.endTime, data.timezone);
+  const from: string = formatHuntTime(facts.startTime, data.reader);
+  const to: string = formatHuntTime(facts.endTime, data.reader);
 
   return {
     eventType:
@@ -402,9 +416,11 @@ export default class SecurityHuntNotifications {
         searchQuery: true,
         filters: true,
         schedule: true,
+        // Each person's zone and clock, for the window their email writes (#11595).
         notifyUsers: {
           _id: true,
           timezone: true,
+          clockFormat: true,
         },
         notifyTeams: {
           _id: true,
@@ -612,6 +628,7 @@ export default class SecurityHuntNotifications {
     return {
       userId,
       ...(user?.timezone ? { timezone: user.timezone } : {}),
+      ...(user?.clockFormat ? { clockFormat: user.clockFormat } : {}),
     };
   }
 
@@ -629,6 +646,7 @@ export default class SecurityHuntNotifications {
         userId: true,
         user: {
           timezone: true,
+          clockFormat: true,
         },
       },
       skip: 0,
@@ -660,7 +678,7 @@ export default class SecurityHuntNotifications {
       try {
         const message: SecurityHuntMessage = buildHuntFoundMessage({
           facts: data.facts,
-          timezone: recipient.timezone,
+          reader: recipient,
         });
 
         // A member who joined before this event existed gets it now.

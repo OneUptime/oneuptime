@@ -305,13 +305,14 @@ De `forecast` van het antwoord bevat de `method` (`pace`, `trend` of `trendAndSe
 
 ## Waar het geld naartoe gaat
 
-**Cloud → Uitgaven → Kosten** splitst de uitgaven van een periode uit per dienst, regio, account of resource, en op nog drie manieren:
+**Cloud → Uitgaven → Kosten** splitst de uitgaven van een periode uit per dienst, regio, account of resource, en op nog vier manieren:
 
 - Per omgeving van de app-platforms: de platformdienst van elke omgeving in haar account en regio, zoals Amazon ECS of Cloud Run, en de resources van een Elastic Beanstalk-omgeving via de tag die AWS ze geeft.
 - Per app: wat een platform een app op naam in rekening brengt, zoals een Cloud Run-service of een Container App. Amazon ECS rekent zijn taken af en App Service zijn plannen, dus de kosten van hun apps blijven bij hun omgeving.
 - Per tag: elke waarde van de tag die je kiest. Een kostenpost houdt de tags die hij had toen hij werd gelezen: de labels van een factuurexport van Google Cloud, anders de tags van de resource waaraan hij wordt toegerekend, wat bij AWS Kosten per resource vraagt.
+- Per kostengroep: elke groep van de [kostenweergave](/docs/telemetry/cloud-cost-allocation) die je kiest, zoals de regels ervan de uitgaven verdelen.
 
-Onder de lijst zegt de kaart waar de rest op uitkwam: wat in geen enkele omgeving zit, wat aan een omgeving als geheel wordt gefactureerd, of wat de tag niet heeft. Kosten die zijn gelezen voordat tags werden bewaard, worden één keer opnieuw gelezen, zo ver terug als een eerste leesbeurt, zodat hun tags worden aangevuld.
+Onder de lijst zegt de kaart waar de rest op uitkwam: wat in geen enkele omgeving zit, wat aan een omgeving als geheel wordt gefactureerd, wat de tag niet heeft, of wat in geen enkele groep zit. Kosten die zijn gelezen voordat tags werden bewaard, worden één keer opnieuw gelezen, zo ver terug als een eerste leesbeurt, zodat hun tags worden aangevuld.
 
 ## Verplichte tags
 

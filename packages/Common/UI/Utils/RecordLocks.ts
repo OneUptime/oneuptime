@@ -109,11 +109,31 @@ export interface ModelPartLock {
   tableName: string;
   // The record's table: "Monitor".
   recordTableName: string;
+  // The record is one of several the part's rows are on (an announcement's status pages).
+  isOnListOfRecords: boolean;
   labelIds: Array<string>;
   isDecidedByOwners: boolean;
   weigh: (
     action: PartLockAction,
     recordLabelIds: ReadonlyArray<unknown>,
+    ownership?: RecordOwnershipFacts | null | undefined,
+  ) => LabelVerdict;
+  /*
+   * The relations through which the part's rows name their other labelled
+   * records (RecordParts.getOtherRecordRelations, #11510), or null for a
+   * part whose rows name none, or one no relation follows.
+   */
+  otherRecordRelations: ReadonlyArray<string> | null;
+  /*
+   * What the labels of every record one row names - the record's and
+   * `otherLabelIds`, its other records' (null while they are not known) -
+   * leave the reader of that row: weigh, with the part's grants and blocks
+   * decided by all of them, as the server weighs a row (#11510).
+   */
+  weighRow: (
+    action: PartLockAction,
+    recordLabelIds: ReadonlyArray<unknown>,
+    otherLabelIds: ReadonlyArray<unknown> | null,
     ownership?: RecordOwnershipFacts | null | undefined,
   ) => LabelVerdict;
 }
@@ -595,86 +615,205 @@ export default class RecordLocks {
       return null;
     }
 
-    return {
-      tableName: partTableName,
-      recordTableName: recordTableName,
-      labelIds: labelIds,
-      isDecidedByOwners: isDecidedByOwners,
-      weigh: (
-        action: PartLockAction,
-        recordLabelIds: ReadonlyArray<unknown>,
-        ownership?: RecordOwnershipFacts | null | undefined,
-      ): LabelVerdict => {
-        const facts: RecordOwnershipFacts | null = ownership || null;
+    // Whether the record's owners are the part's rows' owners.
+    const isOwnedThroughRecordOf: (
+      facts: RecordOwnershipFacts | null,
+    ) => boolean = (facts: RecordOwnershipFacts | null): boolean => {
+      return (
+        !recordOf.isList &&
+        (!facts ||
+          Boolean(
+            RecordOwnership.getTable(facts.ownership, partTableName)?.key ===
+              recordOf.key,
+          ))
+      );
+    };
 
-        // Whether the record's owners are the part's rows' owners.
-        const isOwnedThroughRecord: boolean =
-          !recordOf.isList &&
-          (!facts ||
-            Boolean(
-              RecordOwnership.getTable(facts.ownership, partTableName)?.key ===
-                recordOf.key,
-            ));
+    // The part's own reaches of `action` - and its read, which a write needs.
+    const getPartReaches: (data: {
+      action: PartLockAction;
+      facts: RecordOwnershipFacts | null;
+      labelsDecide: boolean;
+    }) => {
+      reads: Array<WeighedReach>;
+      operations: Array<WeighedReach>;
+    } = (data: {
+      action: PartLockAction;
+      facts: RecordOwnershipFacts | null;
+      labelsDecide: boolean;
+    }): { reads: Array<WeighedReach>; operations: Array<WeighedReach> } => {
+      const isOwnedThroughRecord: boolean = isOwnedThroughRecordOf(data.facts);
 
-        const partNarrows: (operation: ModelAction) => boolean = (
-          operation: ModelAction,
-        ): boolean => {
-          return (
-            isOwnedThroughRecord &&
-            this.isNarrowedByOwners({
-              ownership: facts,
-              tableName: partTableName,
-              key: recordOf.key,
-              action: operation,
-            })
-          );
+      const partNarrows: (operation: ModelAction) => boolean = (
+        operation: ModelAction,
+      ): boolean => {
+        return (
+          isOwnedThroughRecord &&
+          this.isNarrowedByOwners({
+            ownership: data.facts,
+            tableName: partTableName,
+            key: recordOf.key,
+            action: operation,
+          })
+        );
+      };
+
+      const ofPart: (reach: LabelReach) => WeighedReach = (
+        reach: LabelReach,
+      ): WeighedReach => {
+        return {
+          reach: reach,
+          labelsDecide: data.labelsDecide,
+          ownersDecide: isOwnedThroughRecord,
         };
+      };
 
-        const ofPart: (reach: LabelReach) => WeighedReach = (
-          reach: LabelReach,
-        ): WeighedReach => {
-          return {
-            reach: reach,
-            labelsDecide: labelsDecide,
-            ownersDecide: isOwnedThroughRecord,
-          };
-        };
-
-        const reads: Array<WeighedReach> =
-          action === ModelAction.Create
+      return {
+        reads:
+          data.action === ModelAction.Create
             ? []
             : [
                 ofPart(
                   partReachOf(ModelAction.Read, partNarrows(ModelAction.Read)),
                 ),
-              ];
+              ],
+        operations: [
+          ofPart(partReachOf(data.action, partNarrows(data.action))),
+        ],
+      };
+    };
 
-        const operations: Array<WeighedReach> = [
-          ofPart(partReachOf(action, partNarrows(action))),
-        ];
+    /*
+     * A change of a part is held to the record's own update too: by the
+     * record's labels, or - for a part on several records - by any of them,
+     * whose labels `labelsDecide` says are all known.
+     */
+    const getRecordUpdateReach: (data: {
+      facts: RecordOwnershipFacts | null;
+      labelsDecide: boolean;
+    }) => WeighedReach = (data: {
+      facts: RecordOwnershipFacts | null;
+      labelsDecide: boolean;
+    }): WeighedReach => {
+      return {
+        reach: recordReachOf(
+          ModelAction.Update,
+          this.isNarrowedByOwners({
+            ownership: data.facts,
+            tableName: recordTableName,
+            key: "_id",
+            action: ModelAction.Update,
+          }),
+        ),
+        labelsDecide: data.labelsDecide,
+        ownersDecide: !recordOf.isList,
+      };
+    };
 
-        if (action === ModelAction.Update) {
-          operations.push({
-            reach: recordReachOf(
-              ModelAction.Update,
-              this.isNarrowedByOwners({
-                ownership: facts,
-                tableName: recordTableName,
-                key: "_id",
-                action: ModelAction.Update,
-              }),
-            ),
+    const otherRecordRelations: ReadonlyArray<string> | null =
+      RecordParts.getOtherRecordRelations(part);
+
+    // A row of the part, by the record's labels and owners alone.
+    const weigh: ModelPartLock["weigh"] = (
+      action: PartLockAction,
+      recordLabelIds: ReadonlyArray<unknown>,
+      ownership?: RecordOwnershipFacts | null | undefined,
+    ): LabelVerdict => {
+      const facts: RecordOwnershipFacts | null = ownership || null;
+      const reaches: {
+        reads: Array<WeighedReach>;
+        operations: Array<WeighedReach>;
+      } = getPartReaches({
+        action: action,
+        facts: facts,
+        labelsDecide: labelsDecide,
+      });
+
+      if (action === ModelAction.Update) {
+        reaches.operations.push(
+          getRecordUpdateReach({
+            facts: facts,
             labelsDecide: isRecordLabelled && !recordOf.isList,
-            ownersDecide: !recordOf.isList,
-          });
+          }),
+        );
+      }
+
+      return LabelAccess.weighRecord({
+        recordLabelIds: recordLabelIds,
+        owners: facts ? facts.owners : null,
+        reads: reaches.reads,
+        operations: reaches.operations,
+      });
+    };
+
+    return {
+      tableName: partTableName,
+      recordTableName: recordTableName,
+      isOnListOfRecords: recordOf.isList,
+      labelIds: labelIds,
+      isDecidedByOwners: isDecidedByOwners,
+      otherRecordRelations: otherRecordRelations,
+      weigh: weigh,
+      weighRow: (
+        action: PartLockAction,
+        recordLabelIds: ReadonlyArray<unknown>,
+        otherLabelIds: ReadonlyArray<unknown> | null,
+        ownership?: RecordOwnershipFacts | null | undefined,
+      ): LabelVerdict => {
+        // Until every record the row names is known, the record's alone.
+        if (!otherLabelIds || !otherRecordRelations) {
+          return weigh(action, recordLabelIds, ownership);
         }
 
-        return LabelAccess.weighRecord({
-          recordLabelIds: recordLabelIds,
-          owners: facts ? facts.owners : null,
-          reads: reads,
-          operations: operations,
+        const facts: RecordOwnershipFacts | null = ownership || null;
+
+        // Every label the row carries: its record's, and its other records'.
+        const rowLabelIds: Array<unknown> = [
+          ...recordLabelIds,
+          ...otherLabelIds,
+        ];
+
+        const reaches: {
+          reads: Array<WeighedReach>;
+          operations: Array<WeighedReach>;
+        } = getPartReaches({
+          action: action,
+          facts: facts,
+          labelsDecide: true,
         });
+
+        const rowVerdict: LabelVerdict = LabelAccess.weighRecord({
+          recordLabelIds: rowLabelIds,
+          owners: facts ? facts.owners : null,
+          reads: reaches.reads,
+          operations: reaches.operations,
+        });
+
+        if (!rowVerdict.isAllowed || action !== ModelAction.Update) {
+          return rowVerdict;
+        }
+
+        const recordVerdict: LabelVerdict = LabelAccess.weighRecord({
+          recordLabelIds: recordOf.isList ? rowLabelIds : recordLabelIds,
+          owners: facts ? facts.owners : null,
+          reads: [],
+          operations: [
+            getRecordUpdateReach({
+              facts: facts,
+              labelsDecide: isRecordLabelled || recordOf.isList,
+            }),
+          ],
+        });
+
+        if (!recordVerdict.isAllowed) {
+          return recordVerdict;
+        }
+
+        return {
+          ...rowVerdict,
+          isDecidedByOwners:
+            rowVerdict.isDecidedByOwners || recordVerdict.isDecidedByOwners,
+        };
       },
     };
   }

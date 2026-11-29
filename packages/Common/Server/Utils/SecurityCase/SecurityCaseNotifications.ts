@@ -276,6 +276,11 @@ export interface SecurityCaseRecipient {
   account: User;
   // Their own time zone, for a due time written in an email.
   timezone?: Timezone | undefined;
+  /*
+   * The clock they chose (User.clockFormat), beside their time zone: every
+   * time a message writes them is on it (#11595). None for Automatic.
+   */
+  clockFormat?: string | undefined;
 }
 
 // What every message about a case says about it.
@@ -660,7 +665,8 @@ export interface SecurityCaseTargetAudience {
 /*
  * What a person is told when a case is about to miss a response target, or
  * misses it (SecurityCaseTargetCheck): which target, how long it was, when
- * it is due - in their own time zone - and why they are the one told.
+ * it is due - in their own time zone, on their own clock (#11595) - and
+ * why they are the one told.
  */
 export function buildTargetAlertMessage(data: {
   facts: SecurityCaseMessageFacts;
@@ -672,6 +678,8 @@ export function buildTargetAlertMessage(data: {
   now: Date;
   audience: SecurityCaseTargetAudience;
   timezone?: Timezone | undefined;
+  // The clock the person chose (User.clockFormat): 12-hour on Automatic.
+  clockFormat?: string | undefined;
 }): SecurityCaseMessage {
   const { facts } = data;
   const verb: string = getTargetVerb(data.target);
@@ -743,6 +751,7 @@ export function buildTargetAlertMessage(data: {
       dueTime: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
         date: data.dueAt,
         timezones: data.timezone ? [data.timezone] : [],
+        use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(data),
       }),
     },
     smsText: buildNotificationSms(
@@ -2432,6 +2441,7 @@ export default class SecurityCaseNotifications {
           targetInMinutes: reading.targetInMinutes,
           now,
           timezone: recipient.timezone,
+          clockFormat: recipient.clockFormat,
           audience: {
             isOnCase,
             teamName: viaTeam.has(recipient.userId.toString())
@@ -2721,11 +2731,19 @@ export default class SecurityCaseNotifications {
           line: wordStepCheckSentence({
             sentence: evidence.sentence,
             translator: english,
-            // In the recipient's own time zone, as a due time is.
+            /*
+             * In the recipient's own time zone, as a due time is, and on
+             * their clock (#11595): 24-hour on Automatic, as this line
+             * always was.
+             */
             writeMoment: (time: Date): WrittenMoment => {
               return writeMomentInTimezone({
                 time,
                 timezone: recipient.timezone || "UTC",
+                use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(
+                  recipient,
+                  false,
+                ),
               });
             },
           }),
@@ -2974,6 +2992,7 @@ export default class SecurityCaseNotifications {
       userId,
       account,
       ...(user?.timezone ? { timezone: user.timezone } : {}),
+      ...(user?.clockFormat ? { clockFormat: user.clockFormat } : {}),
     };
   }
 
@@ -2991,7 +3010,9 @@ export default class SecurityCaseNotifications {
         user: {
           name: true,
           email: true,
+          // Their zone and clock, for every time a message writes them (#11595).
           timezone: true,
+          clockFormat: true,
         },
       },
       skip: 0,
@@ -3027,7 +3048,9 @@ export default class SecurityCaseNotifications {
         user: {
           name: true,
           email: true,
+          // Their zone and clock, for every time a message writes them (#11595).
           timezone: true,
+          clockFormat: true,
         },
       },
       skip: 0,
@@ -3057,6 +3080,7 @@ export default class SecurityCaseNotifications {
         name: true,
         email: true,
         timezone: true,
+        clockFormat: true,
       },
       props: {
         isRoot: true,

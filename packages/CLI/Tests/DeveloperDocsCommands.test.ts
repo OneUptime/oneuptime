@@ -134,7 +134,19 @@ function answerLikeOneUptime(): void {
 async function requestOf(command: CliExample): Promise<ApiRequestOptions> {
   mockExecuteApiRequest.mockClear();
 
-  const run: CliRun = await runCli(command.args);
+  /*
+   * Non-interactive deletes require --force so piped scripts cannot silently
+   * destroy records; append it here because Jest has no TTY.
+   */
+  const argv: Array<string> =
+    command.args[1] === "delete" &&
+    !command.args.includes("--force") &&
+    !command.args.includes("-y") &&
+    !command.args.includes("--yes")
+      ? [...command.args, "--force"]
+      : command.args;
+
+  const run: CliRun = await runCli(argv);
 
   expect({
     command: command.command,

@@ -566,6 +566,26 @@ export function getMonitorTemplateChangeDescription(data: {
  * alert policies' and auto import rules' pages. While it runs, what it does
  * and how far it got; once it is done, its headline, as its dialog says it.
  */
+/*
+ * A running change line's values: how far it got, both counts in the
+ * reader's digits ("{{done}} of {{count}}": "۲ از ۳" on a Persian page,
+ * never "2 از ۳"), the template's name, and the names the line adds.
+ */
+function getChangeLineValuesInReaderDigits(
+  translator: Translator,
+  view: MonitorTemplateChangeView,
+  names: Record<string, string>,
+): Record<string, string> {
+  return {
+    done: translator.formatNumber(getMonitorsReached(view.progress)),
+    count: translator.formatNumber(view.progress.total),
+    templateName:
+      view.monitorTemplateName ||
+      translated(translator, translationKey("the template")),
+    ...names,
+  };
+}
+
 export function getMonitorTemplateChangeLine(data: {
   translator: Translator;
   view: MonitorTemplateChangeView;
@@ -579,13 +599,6 @@ export function getMonitorTemplateChangeLine(data: {
   }
 
   const progress: MonitorTemplateChangeProgress = view.progress;
-  const values: Record<string, string> = {
-    done: translator.formatNumber(getMonitorsReached(progress)),
-    count: translator.formatNumber(progress.total),
-    templateName:
-      view.monitorTemplateName ||
-      translated(translator, translationKey("the template")),
-  };
 
   if (view.networkAlertPolicyName) {
     return translator.translatePlural(
@@ -595,7 +608,9 @@ export function getMonitorTemplateChangeLine(data: {
           "Moving the monitors of the alert policy {{policyName}} to {{templateName}}: {{done}} of {{count}} monitors done.",
       },
       progress.total,
-      { ...values, policyName: view.networkAlertPolicyName },
+      getChangeLineValuesInReaderDigits(translator, view, {
+        policyName: view.networkAlertPolicyName,
+      }),
     );
   }
 
@@ -607,7 +622,9 @@ export function getMonitorTemplateChangeLine(data: {
           "Moving the monitors of the auto import rule {{ruleName}} to {{templateName}}: {{done}} of {{count}} monitors done.",
       },
       progress.total,
-      { ...values, ruleName: view.autoImportRuleName },
+      getChangeLineValuesInReaderDigits(translator, view, {
+        ruleName: view.autoImportRuleName,
+      }),
     );
   }
 
@@ -619,7 +636,7 @@ export function getMonitorTemplateChangeLine(data: {
           "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.",
       },
       progress.total,
-      values,
+      getChangeLineValuesInReaderDigits(translator, view, {}),
     );
   }
 
@@ -631,7 +648,7 @@ export function getMonitorTemplateChangeLine(data: {
             "Linking monitors to {{templateName}}: {{done}} of {{count}} monitors done.",
         },
         progress.total,
-        values,
+        getChangeLineValuesInReaderDigits(translator, view, {}),
       )
     : translator.translatePlural(
         {
@@ -640,7 +657,7 @@ export function getMonitorTemplateChangeLine(data: {
             "Unlinking monitors from their template: {{done}} of {{count}} monitors done.",
         },
         progress.total,
-        values,
+        getChangeLineValuesInReaderDigits(translator, view, {}),
       );
 }
 

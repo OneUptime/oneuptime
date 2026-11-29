@@ -1,3 +1,5 @@
+/** @timezone America/New_York */
+
 import "@testing-library/jest-dom";
 import {
   afterEach,
@@ -27,6 +29,13 @@ import { getJestSpyOn } from "../../Spy";
  *
  * The page is the real one; the API, the details card (drawn as its fields)
  * and the permission gate are stubbed.
+ *
+ * The reader is in New York on every machine (the docblock above sets the
+ * zone this file runs in), and the stubbed server cuts its days in the zone
+ * it is asked for, as the real one does. Its days used to be UTC's whatever
+ * it was asked, so on a machine outside UTC - a developer's Mac - the page
+ * rightly labelled each bar with the zone it was cut in ("Sep 21, 2026
+ * (UTC)"), and the test, which meant the reader's own days, failed (#11277).
  */
 
 const mockGetList: MockFunction = getJestMockFunction();
@@ -154,6 +163,9 @@ const PAGE_PROPS: PageComponentProps = {
 
 const DAY_MS: number = 24 * 60 * 60 * 1000;
 
+// The zone this file runs in (its docblock): the reader's.
+const READERS_ZONE: string = "America/New_York";
+
 function status(
   id: string,
   name: string,
@@ -183,26 +195,44 @@ const OFFLINE: MonitorStatus = status(
 );
 
 /*
- * The server's 90 days of the group, in UTC: up every day, an hour Offline
- * on the newest day - the day a capped, oldest-first read of the rows
- * loses first - and no data on the first ten, before its monitors were
+ * The start of the day `daysBefore` days before today's, in `timezone`: from
+ * noon of that day, so a day a clock change makes 23 or 25 hours long is
+ * still one day.
+ */
+function startOfDayBefore(
+  today: Date,
+  daysBefore: number,
+  timezone: string,
+): Date {
+  return OneUptimeDate.getStartOfDay(
+    new Date(today.getTime() - daysBefore * DAY_MS + DAY_MS / 2),
+    timezone,
+  );
+}
+
+/*
+ * The server's 90 days of the group, cut in the zone it is asked for, as
+ * GET /monitor-group/uptime-summary cuts them: up every day, an hour
+ * Offline on the newest day - the day a capped, oldest-first read of the
+ * rows loses first - and no data on the first ten, before its monitors were
  * checked.
  */
-function serverSummary(data?: {
+function serverSummary(data: {
+  timezone: string;
   isNothingMeasured?: boolean | undefined;
 }): MonitorGroupUptimeSummary {
   const now: Date = OneUptimeDate.getCurrentDate();
-  const today: Date = OneUptimeDate.getStartOfDay(now, "UTC");
-  const startDate: Date = new Date(today.getTime() - 89 * DAY_MS);
+  const today: Date = OneUptimeDate.getStartOfDay(now, data.timezone);
+  const startDate: Date = startOfDayBefore(today, 89, data.timezone);
   const buckets: Array<UptimeDayBucket> = [];
 
   for (let day: number = 0; day < 90; day++) {
-    const bucketStart: Date = new Date(startDate.getTime() + day * DAY_MS);
+    const bucketStart: Date = startOfDayBefore(today, 89 - day, data.timezone);
     const bucketEnd: Date =
-      day === 89 ? now : new Date(bucketStart.getTime() + DAY_MS);
+      day === 89 ? now : startOfDayBefore(today, 88 - day, data.timezone);
     const daySeconds: number =
       (bucketEnd.getTime() - bucketStart.getTime()) / 1000;
-    const isMeasured: boolean = !data?.isNothingMeasured && day >= 10;
+    const isMeasured: boolean = !data.isNothingMeasured && day >= 10;
     const offline: number = isMeasured && day === 89 ? 3600 : 0;
 
     buckets.push({
@@ -233,7 +263,7 @@ function serverSummary(data?: {
 
   return {
     monitorGroupId: new ObjectID(GROUP_ID),
-    timezone: "UTC",
+    timezone: data.timezone,
     generatedAt: now,
     startDate: startDate,
     endDate: now,
@@ -243,7 +273,17 @@ function serverSummary(data?: {
   };
 }
 
-let uptimeSummary: MonitorGroupUptimeSummary | null = null;
+// The server's answer to a request for the group's days in a zone: null when it cannot answer.
+type ServerAnswer = (timezone: string) => MonitorGroupUptimeSummary | null;
+
+// As the server answers: the days in the zone asked for.
+const inTheZoneAsked: ServerAnswer = (
+  timezone: string,
+): MonitorGroupUptimeSummary => {
+  return serverSummary({ timezone: timezone });
+};
+
+let serverAnswer: ServerAnswer = inTheZoneAsked;
 let monitoringSummary: MonitorGroupMonitoringSummary = {
   monitorCount: 2,
   monitoringOffCount: 0,
@@ -261,7 +301,7 @@ beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
   jest.setSystemTime(new Date("2026-09-21T12:00:00.000Z"));
 
-  uptimeSummary = serverSummary();
+  serverAnswer = inTheZoneAsked;
   monitoringSummary = { monitorCount: 2, monitoringOffCount: 0 };
 
   mockGetList.mockReset();
@@ -290,8 +330,8 @@ beforeEach(() => {
   mockSetMonitoring.mockReset();
 
   mockUptimeSummary.mockReset();
-  mockUptimeSummary.mockImplementation(async () => {
-    return uptimeSummary;
+  mockUptimeSummary.mockImplementation(async (...args: Array<unknown>) => {
+    return serverAnswer((args[0] as { timezone: string }).timezone);
   });
 
   jest
@@ -353,6 +393,9 @@ describe("the monitor group page draws its Uptime Graph from the server's days (
 
     expect(request.monitorGroupId.toString()).toBe(GROUP_ID);
     expect(request.timezone).toBe(OneUptimeDate.getCurrentTimezone());
+    // The reader's zone is this file's, wherever it runs: not UTC.
+    expect(request.timezone).toBe(READERS_ZONE);
+    expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(READERS_ZONE);
     // The capped rows are no longer read at all.
     expect(timelineReads()).toBe(0);
   });
@@ -377,10 +420,29 @@ describe("the monitor group page draws its Uptime Graph from the server's days (
     expect(strip[10]).not.toHaveClass(NO_DATA_BAR_CLASS_NAME);
   });
 
+  test("days the server cut in another zone than the reader's say whose days they are", async () => {
+    // Its days in UTC, though the reader is in New York: what the page drew on a Mac outside UTC.
+    serverAnswer = (): MonitorGroupUptimeSummary => {
+      return serverSummary({ timezone: "UTC" });
+    };
+
+    await renderOverview();
+
+    const strip: Array<HTMLElement> = bars();
+
+    expect(strip).toHaveLength(90);
+    expect(strip[strip.length - 1]!.getAttribute("aria-label")).toMatch(
+      /^Sep 21, 2026 \(UTC\): /,
+    );
+    expect(strip[10]).not.toHaveClass(NO_DATA_BAR_CLASS_NAME);
+  });
+
   test("its percentage is the server's, over every day it measured", async () => {
     await renderOverview();
 
-    const summary: MonitorGroupUptimeSummary = serverSummary();
+    const summary: MonitorGroupUptimeSummary = serverSummary({
+      timezone: READERS_ZONE,
+    });
     const expected: number =
       Math.floor(
         ((summary.coveredSeconds - 3600) / summary.coveredSeconds) * 100 * 1000,
@@ -391,7 +453,9 @@ describe("the monitor group page draws its Uptime Graph from the server's days (
   });
 
   test("a group nothing was measured for has no percentage, not 100%", async () => {
-    uptimeSummary = serverSummary({ isNothingMeasured: true });
+    serverAnswer = (timezone: string): MonitorGroupUptimeSummary => {
+      return serverSummary({ timezone: timezone, isNothingMeasured: true });
+    };
 
     await renderOverview();
 
@@ -424,7 +488,9 @@ describe("the monitor group page draws its Uptime Graph from the server's days (
   });
 
   test("a server that cannot answer: the page draws from the group's rows, as before", async () => {
-    uptimeSummary = null;
+    serverAnswer = (): null => {
+      return null;
+    };
 
     await renderOverview();
 

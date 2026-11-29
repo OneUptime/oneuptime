@@ -30,6 +30,7 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  ebpf.enabled: true
   # The full config, as an OBI that takes all of it (v0.14+) gets it. That is
   # the chart's default pin; it is set here so these cases keep covering the
   # full config if the default moves. An older pin gets it without the

@@ -1,4 +1,5 @@
 import {
+  formatList,
   getGlobalTranslator,
   translationKey,
   Translator,
@@ -44,12 +45,21 @@ export function formatNameList(
     return names.join("");
   }
 
-  // Never more than three today; any more are said together as the first.
+  /*
+   * Four or more are said with the first ones together, as the first of
+   * three, listed with the separator of `translator`'s language
+   * (formatList): "a, b, c and d", "a، b، c و d", "a、b、c 和 d". They were
+   * joined with an English comma in every language, which a list of the
+   * channels a person switched on reached (the setup checklist, #11523).
+   */
   if (names.length > 3) {
     const together: number = names.length - 2;
 
     return formatNameList(
-      [names.slice(0, together).join(", "), ...names.slice(together)],
+      [
+        formatList(names.slice(0, together), translator),
+        ...names.slice(together),
+      ],
       conjunction,
       translator,
     );

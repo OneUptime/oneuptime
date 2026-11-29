@@ -10,7 +10,9 @@ import { JSONObject, JSONValue } from "../../../../../../Types/JSON";
 /*
  * A fake Google Workspace behind the connector's transport: Google's token
  * endpoint, which checks the service account's signed assertion with the
- * key's public half and that it names an administrator to act as, and the
+ * key's public half, that it names an administrator to act as, and - when
+ * a test lists them - that its scopes are ones domain-wide delegation
+ * lists (#11552), and the
  * Admin SDK Reports API's activities list - by the time of the activity,
  * newest first, filtered by eventName, paged by nextPageToken. Every
  * request is recorded. Not a test file itself.
@@ -47,6 +49,20 @@ export interface FakeFailure {
   body: JSONValue | string;
 }
 
+/*
+ * Google's token endpoint refusing a scope the service account's client ID
+ * has no domain-wide delegation for: HTTP 401, unauthorized_client, in the
+ * words Google writes it ("OAuth 2.0 for Server to Server Applications").
+ */
+export const GOOGLE_UNAUTHORIZED_CLIENT: FakeFailure = {
+  statusCode: 401,
+  body: {
+    error: "unauthorized_client",
+    error_description:
+      "Client is unauthorized to retrieve access tokens using this method, or client not authorized for any of the scopes requested.",
+  },
+};
+
 export interface FakeWorkspace {
   // Activities per application, in any order.
   activities?: Dictionary<Array<JSONObject>> | undefined;
@@ -64,6 +80,14 @@ export interface FakeWorkspace {
     | undefined;
   // The administrators domain-wide delegation lets the account act as.
   admins?: Array<string> | undefined;
+  /*
+   * The scopes domain-wide delegation lists for the service account's
+   * client ID (#11552): a token asked for any other is refused, as Google
+   * refuses it (GOOGLE_UNAUTHORIZED_CLIENT). Every scope when left out.
+   */
+  delegatedScopes?: Array<string> | undefined;
+  // The token endpoint's failure for one scope alone, by the scope.
+  scopeFailures?: Dictionary<FakeFailure> | undefined;
 }
 
 export interface FakeWorkspaceApi {
@@ -159,6 +183,34 @@ export function createFakeWorkspaceApi(
         return respond(
           workspace.tokenFailure.statusCode,
           workspace.tokenFailure.body,
+        );
+      }
+
+      // A token is for every scope its assertion asks, or none.
+      const scopes: Array<string> = String(claims["scope"] || "")
+        .split(" ")
+        .filter(Boolean);
+      const scopeFailure: FakeFailure | undefined = scopes
+        .map((scope: string): FakeFailure | undefined => {
+          return workspace.scopeFailures?.[scope];
+        })
+        .find((failure: FakeFailure | undefined): boolean => {
+          return Boolean(failure);
+        });
+
+      if (scopeFailure) {
+        return respond(scopeFailure.statusCode, scopeFailure.body);
+      }
+
+      if (
+        workspace.delegatedScopes &&
+        !scopes.every((scope: string): boolean => {
+          return workspace.delegatedScopes!.includes(scope);
+        })
+      ) {
+        return respond(
+          GOOGLE_UNAUTHORIZED_CLIENT.statusCode,
+          GOOGLE_UNAUTHORIZED_CLIENT.body,
         );
       }
 

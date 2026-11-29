@@ -129,9 +129,11 @@ const TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS: BaseColumnAccessControl = {
    * Events' Trusted Proxies: the list (securityTrustedProxies, #11049),
    * whether the project's own load balancers are trusted
    * (securityTrustOwnLoadBalancers, #10546), whether private addresses are
-   * (securityTrustPrivateAddresses, #11389), whether its access logs end
-   * with X-Forwarded-For (securityReadAccessLogForwardedFor, #10548) and
-   * the format they are written in (securityAccessLogFormat, #11048).
+   * (securityTrustPrivateAddresses, #11389) - and the notice that says it
+   * still does, put away (securityPrivateAddressesNoticeDismissedAt,
+   * #11499) - whether its access logs end with X-Forwarded-For
+   * (securityReadAccessLogForwardedFor, #10548) and the format they are
+   * written in (securityAccessLogFormat, #11048).
    */
   update: [
     Permission.ProjectOwner,
@@ -3417,6 +3419,46 @@ export default class Project extends TenantModel {
     default: true,
   })
   public securityTrustPrivateAddresses?: boolean = undefined;
+
+  /*
+   * When someone put away the notice that the project still trusts every
+   * private address as a proxy (#11499). A project from before #11389
+   * keeps Private Addresses on, and Security Events' Overview tells the
+   * ones who may change it what that risks, once, with one click to
+   * Trusted Automatically - until it is off, or someone who may change it
+   * dismisses the notice, for the project: it never comes back. Unset while
+   * nobody has. Read as the switch is, and written by whom may flip it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectUser,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.SecurityAdmin,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "Private Addresses Notice Dismissed At",
+    description:
+      "When someone dismissed the notice that Security Events trusts every private address as a proxy. Unset while nobody has.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public securityPrivateAddressesNoticeDismissedAt?: Date = undefined;
 
   /*
    * Whether the project's web servers' access logs end with the

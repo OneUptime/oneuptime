@@ -38,7 +38,9 @@ export enum InstallScriptName {
   KubernetesAgent = "kubernetes-agent",
   OpenStackAgent = "openstack-agent",
   PodmanAgent = "podman-agent",
+  Probe = "probe",
   ProxmoxAgent = "proxmox-agent",
+  Runner = "runner",
   StorageArrayAgent = "storage-array-agent",
   VMwareAgent = "vmware-agent",
   XcpNgAgent = "xcp-ng-agent",
@@ -238,6 +240,13 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
     ],
   },
   {
+    name: InstallScriptName.Probe,
+    title: "Custom probe",
+    sourceDirectory: "packages/Probe/Install",
+    script: INSTALL_SCRIPT_FILE,
+    files: [INSTALL_SCRIPT_FILE],
+  },
+  {
     name: InstallScriptName.ProxmoxAgent,
     title: "Proxmox agent",
     sourceDirectory: "agents/ProxmoxAgent",
@@ -249,6 +258,13 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
       "systemd/oneuptime-proxmox-agent.service",
       TROUBLESHOOT_SCRIPT_FILE,
     ],
+  },
+  {
+    name: InstallScriptName.Runner,
+    title: "Self-hosted runner",
+    sourceDirectory: "packages/Runner/Install",
+    script: INSTALL_SCRIPT_FILE,
+    files: [INSTALL_SCRIPT_FILE],
   },
   {
     name: InstallScriptName.StorageArrayAgent,

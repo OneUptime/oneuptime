@@ -257,13 +257,6 @@ interface AllowedClockPin {
 
 export const ALLOWED_CLOCK_PINS: ReadonlyArray<AllowedClockPin> = [
   {
-    file: "packages/Common/Utils/MomentPhrases.ts",
-    kind: "literal",
-    detail: "use12HourFormat: false",
-    reason:
-      "writeMomentInTimezone writes a moment once, in the zone it names, for everyone who reads it later - a security case's timeline entry, a step check's report: one 24-hour clock for every reader, whoever wrote it.",
-  },
-  {
     file: "packages/Common/Utils/Exceptions/ExceptionInsight.ts",
     kind: "literal",
     detail: "use12HourFormat: false",
@@ -512,7 +505,7 @@ describe("a time is written on the reader's clock, never on one a page pins", ()
 
   test("an exception is one file's, for one clock", () => {
     expect(
-      isAllowed("packages/Common/Utils/MomentPhrases.ts", {
+      isAllowed("packages/Common/Utils/Exceptions/ExceptionInsight.ts", {
         kind: "literal",
         line: 1,
         detail: "use12HourFormat: false",
@@ -526,10 +519,29 @@ describe("a time is written on the reader's clock, never on one a page pins", ()
       }),
     ).toBe(false);
     expect(
-      isAllowed("packages/Common/Utils/MomentPhrases.ts", {
+      isAllowed("packages/Common/Utils/Exceptions/ExceptionInsight.ts", {
         kind: "literal",
         line: 1,
         detail: "use12HourFormat: true",
+      }),
+    ).toBe(false);
+  });
+
+  /*
+   * writeMomentInTimezone pinned 24-hour for every reader, an exception of
+   * its own; it takes its reader's clock now, 24-hour when none is named
+   * (#11595), and pins none.
+   */
+  test("the moment a person's message writes in their zone pins no clock", () => {
+    const source: string = fs.readFileSync(
+      path.join(REPOSITORY, "packages/Common/Utils/MomentPhrases.ts"),
+      "utf8",
+    );
+
+    expect(findClockPins(source)).toEqual([]);
+    expect(
+      ALLOWED_CLOCK_PINS.some((allowed: AllowedClockPin): boolean => {
+        return allowed.file === "packages/Common/Utils/MomentPhrases.ts";
       }),
     ).toBe(false);
   });

@@ -562,62 +562,157 @@ export default class ReadPermission {
     query: Query<TBaseModel>,
     labelIds: Array<ObjectID>,
   ): Query<TBaseModel> {
+    const leftIn: {
+      columnName?: string | undefined;
+      condition: FindWhereProperty<any>;
+    } | null = this.getParentBlockedLabelsCondition(modelType, labelIds);
+
+    if (!leftIn) {
+      return query;
+    }
+
+    const column: string = leftIn.columnName || "_id";
+
+    const keyQuery: Query<TBaseModel> = QueryUtil.serializeQuery(modelType, {
+      [column]: (query as any)[column],
+    } as Query<TBaseModel>);
+
+    (query as any)[column] = combineWithPrivacyClause(
+      this.getSupportedFilter((keyQuery as any)[column]),
+      leftIn.condition,
+    );
+
+    return query;
+  }
+
+  /*
+   * THE RECORDS A BLOCK WITH `labelIds` ON READING THEIR PARENT LEAVES IN
+   * (addParentBlockedLabelsToQuery), as one condition: on the key naming the
+   * parent (`columnName`) - the keys naming a parent carrying none of them,
+   * or by its own block rule for a parent with no labels of its own
+   * (getBlockedLabelsCondition), and the keys naming none - or, for parents
+   * through a join table, on the record's id: the records on no parent
+   * carrying one. Null when the block takes nothing away: no labels, no
+   * parent, or parents whose labels the rule cannot follow. For the read a
+   * related record's column is weighed by (RelatedRecordReach), and the
+   * block on a read of the record itself.
+   */
+  public static getParentBlockedLabelsCondition(
+    modelType: { new (): BaseModel },
+    labelIds: Array<ObjectID>,
+  ): {
+    columnName?: string | undefined;
+    condition: FindWhereProperty<any>;
+  } | null {
     // Nothing to leave out: the declaration is not even looked at.
     if (labelIds.length === 0) {
-      return query;
+      return null;
     }
 
     const parent: { relation: string; column: TableColumnMetadata } | null =
       this.getDeclaredParent(modelType);
 
     if (!parent) {
-      return query;
+      return null;
     }
 
     const parentModelType: { new (): BaseModel } = parent.column
       .modelType as unknown as { new (): BaseModel };
 
-    if (
-      parent.column.type === TableColumnType.Entity &&
-      !new parentModelType().getAccessControlColumn()
-    ) {
-      const parentKept: FindWhereProperty<any> | null =
-        this.getBlockedLabelsCondition(parentModelType, labelIds);
-
-      // The parents name no labelled record: the block takes none away.
-      if (!parentKept) {
-        return query;
-      }
-
+    if (parent.column.type === TableColumnType.Entity) {
       const foreignKey: string = parent.column
         .manyToOneRelationColumn as string;
 
-      const keyQuery: Query<TBaseModel> = QueryUtil.serializeQuery(modelType, {
-        [foreignKey]: (query as any)[foreignKey],
-      } as Query<TBaseModel>);
+      if (!new parentModelType().getAccessControlColumn()) {
+        const parentKept: FindWhereProperty<any> | null =
+          this.getBlockedLabelsCondition(parentModelType, labelIds);
 
-      (query as any)[foreignKey] = combineWithPrivacyClause(
-        this.getSupportedFilter((keyQuery as any)[foreignKey]),
-        QueryHelper.anyOfConditions([
-          { condition: QueryHelper.isNull() },
-          {
-            condition: QueryHelper.inRecordsWhere({
-              tableName: new parentModelType().tableName as string,
-              condition: parentKept,
-            }),
-          },
-        ]),
-      );
+        // The parents name no labelled record: the block takes none away.
+        if (!parentKept) {
+          return null;
+        }
 
-      return query;
+        return {
+          columnName: foreignKey,
+          condition: QueryHelper.anyOfConditions([
+            { condition: QueryHelper.isNull() },
+            {
+              condition: QueryHelper.inRecordsWhere({
+                tableName: new parentModelType().tableName as string,
+                condition: parentKept,
+              }),
+            },
+          ]),
+        };
+      }
+
+      const parentLabelsMeta: ManyToManyMetadata | null =
+        this.getLabelsMetadata(parentModelType);
+
+      if (!parentLabelsMeta) {
+        return null;
+      }
+
+      return {
+        columnName: foreignKey,
+        condition: QueryHelper.parentLinkedToNoneInManyToMany({
+          values: labelIds,
+          ...parentLabelsMeta,
+        }),
+      };
     }
 
-    return this.addRelationLabelBlockToQuery(
+    const links: ParentLabelLinks | null = this.getParentLabelLinks(
       modelType,
-      query,
-      labelIds,
       parent.relation,
       parent.column,
+    );
+
+    if (!links) {
+      return null;
+    }
+
+    return {
+      condition: QueryHelper.noParentLinkedToAnyInManyToMany({
+        values: labelIds,
+        ...links,
+      }),
+    };
+  }
+
+  /*
+   * Whether the label rule has anything of a model's rows to weigh: labels
+   * of its own, or - for a model with none - a labelled record its rows
+   * name by key (getLabelledReferences) or belong to through a join table.
+   * A model whose rows name none is about no label: a grant limited to
+   * labels reaches each of its rows, and a block with labels takes none of
+   * them away (getGrantedLabelsCondition and getBlockedLabelsCondition are
+   * null).
+   */
+  public static namesLabelledRecords(modelType: {
+    new (): BaseModel;
+  }): boolean {
+    if (new modelType().getAccessControlColumn()) {
+      return true;
+    }
+
+    const references: LabelledReferences =
+      ReadPermission.getLabelledReferences(modelType);
+
+    if (references.keys.length > 0 || references.anyKindColumns.length > 0) {
+      return true;
+    }
+
+    const parent: { relation: string; column: TableColumnMetadata } | null =
+      this.getDeclaredParent(modelType);
+
+    return Boolean(
+      parent &&
+        parent.column.type === TableColumnType.EntityArray &&
+        parent.column.modelType &&
+        new (parent.column.modelType as unknown as {
+          new (): BaseModel;
+        })().getAccessControlColumn(),
     );
   }
 
@@ -820,7 +915,7 @@ export default class ReadPermission {
    * a model that names none. A model that names a parent it does not have
    * is misconfigured and refused.
    */
-  private static getDeclaredParent(modelType: { new (): BaseModel }): {
+  public static getDeclaredParent(modelType: { new (): BaseModel }): {
     relation: string;
     column: TableColumnMetadata;
   } | null {

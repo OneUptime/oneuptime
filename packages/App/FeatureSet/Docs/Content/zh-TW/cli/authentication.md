@@ -20,14 +20,16 @@ CLI 傳送的每個請求都帶有你專案的 API 金鑰。可以用 `oneuptime
 `oneuptime login` 將 API 金鑰和你的 OneUptime 位址儲存為情境，並將其設為目前情境：
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | 引數或選項 | 說明 |
 | --- | --- |
-| `<api-key>` | 你專案的 API 金鑰 |
-| `<instance-url>` | 你的 OneUptime 位址：`https://oneuptime.com`，或你自己伺服器的位址，例如 `https://oneuptime.example.com` |
+| `[api-key]` | 你專案的 API 金鑰（省略將以安全提示輸入，或使用 `--api-key-stdin`、設定 `ONEUPTIME_API_KEY`） |
+| `[instance-url]` | 你的 OneUptime 位址：`https://oneuptime.com`，或你自己伺服器的位址，例如 `https://oneuptime.example.com` |
 | `--context-name <name>` | 儲存情境所用的名稱。預設值：`default` |
+| `--api-key-stdin` | 從標準輸入讀取 API 金鑰 |
+| `--skip-verify` | 不向 OneUptime 驗證直接儲存憑證 |
 
 例如，一個名為 `production` 的情境：
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 它回應 `Logged in successfully. Context "production" is now active.`。位址末尾的斜線會被去掉，用同一名稱再次登入會替換該情境。
 
 > [!NOTE]
-> `login` 儲存金鑰時不會向 OneUptime 詢問它。執行 `oneuptime whoami --check` 即可確認 OneUptime 接受該金鑰。
+> 除非指定 `--skip-verify`，否則 `login` 會在儲存前向 OneUptime 驗證金鑰。在終端機中可省略 `[api-key]` 透過隱藏提示輸入，或使用 `--api-key-stdin` 透過管線傳入。
 
 ## 情境
 

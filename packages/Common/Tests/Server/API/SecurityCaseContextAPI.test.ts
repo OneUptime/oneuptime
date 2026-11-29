@@ -1,11 +1,21 @@
 import SecurityCaseContextAPI, {
   readCaseId,
+  withUnvouchedAddresses,
 } from "../../../Server/API/SecurityCaseContextAPI";
 import CommonAPI from "../../../Server/API/CommonAPI";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import SecurityCaseImpact from "../../../Server/Utils/SecurityCase/Context/SecurityCaseImpact";
 import SecurityCaseMatches from "../../../Server/Utils/SecurityCase/Context/SecurityCaseMatches";
 import SecurityCaseStory from "../../../Server/Utils/SecurityCase/Context/SecurityCaseStory";
+import logger from "../../../Server/Utils/Logger";
+import SecurityTrustedProxies from "../../../Server/Utils/SecurityEvent/SecurityTrustedProxies";
+import { SECURITY_REQUEST_ATTRIBUTES } from "../../../Types/SecurityEvent/SecurityEventRequestOutcome";
+import NetworkAddressBlockUtil from "../../../Utils/NetworkTraffic/NetworkAddressBlock";
+import {
+  ClientAddressTrust,
+  TrustedProxies,
+  UnvouchedProxyReason,
+} from "../../../Utils/SecurityEvent/ClientAddressTrust";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -95,6 +105,12 @@ const MATCHES: SecurityCaseMatchesJson = {
   failedSources: [],
 };
 
+// The project's trusted proxies as the matches are answered with: a project from before #11389.
+const PRIVATE_ADDRESSES_TRUSTED: TrustedProxies = {
+  blocks: [],
+  trustsPrivateAddresses: true,
+};
+
 let props: DatabaseCommonInteractionProps;
 let next: jest.Mock;
 const res: ExpressResponse = {} as ExpressResponse;
@@ -147,6 +163,9 @@ beforeEach(() => {
     .mockImplementation(async () => {
       return props;
     });
+  jest
+    .spyOn(SecurityTrustedProxies, "getForProject")
+    .mockResolvedValue(PRIVATE_ADDRESSES_TRUSTED);
 });
 
 afterEach(() => {
@@ -213,7 +232,8 @@ describe.each([
         .spyOn(SecurityCaseMatches, "build")
         .mockResolvedValue(MATCHES as never);
     },
-    answer: MATCHES as unknown as JSONObject,
+    // With which of its addresses came through a proxy nothing vouches for: none here (#11498).
+    answer: { ...MATCHES, unvouchedAddresses: [] } as unknown as JSONObject,
   },
 ])(
   "POST $uri",
@@ -320,6 +340,96 @@ describe.each([
     });
   },
 );
+
+/*
+ * #11498: the matches say which of the case's addresses came through a
+ * proxy nothing vouches for, so the Response Plan says so beside the
+ * address's block. Read with the project's trusted proxies as they are now,
+ * as OneUptime: a proxy is trusted whoever reads the case.
+ */
+describe("the addresses that came through a proxy nothing vouches for", () => {
+  const FORWARDED: string = "203.0.113.70";
+  const PROXY: string = "10.0.1.57";
+
+  function matchesForwarded(): SecurityCaseMatchesJson {
+    return {
+      ...MATCHES,
+      detections: [
+        {
+          id: "66666666-6666-4666-8666-666666666666",
+          events: [
+            {
+              principalIp: FORWARDED,
+              attributes: {
+                [SECURITY_REQUEST_ATTRIBUTES.clientAddressTrust]:
+                  ClientAddressTrust.TrustedProxy,
+                [SECURITY_REQUEST_ATTRIBUTES.forwardedBy]: PROXY,
+              },
+            },
+          ],
+        },
+      ],
+      detectionCount: 1,
+    } as unknown as SecurityCaseMatchesJson;
+  }
+
+  test("POST matches answers each, with the proxy it came through and why", async () => {
+    jest
+      .spyOn(SecurityCaseMatches, "build")
+      .mockResolvedValue(matchesForwarded() as never);
+
+    await route(SECURITY_CASE_MATCHES_API_PATH)(
+      request({ caseId: CASE_ID.toString() }),
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(SecurityTrustedProxies.getForProject).toHaveBeenCalledWith(PROJECT);
+    expect(answered()["unvouchedAddresses"]).toEqual([
+      {
+        address: FORWARDED,
+        proxy: PROXY,
+        reason: UnvouchedProxyReason.PrivateUnlisted,
+      },
+    ]);
+  });
+
+  test("none once the project lists the proxy", async () => {
+    jest.spyOn(SecurityTrustedProxies, "getForProject").mockResolvedValue({
+      blocks: [NetworkAddressBlockUtil.parse("10.0.1.0/24")!],
+    });
+
+    expect(
+      (
+        await withUnvouchedAddresses({
+          projectId: PROJECT,
+          matches: matchesForwarded(),
+        })
+      ).unvouchedAddresses,
+    ).toEqual([]);
+  });
+
+  test("trusted proxies that cannot be read say nothing of them - never that an address is vouched for - and the matches are answered all the same", async () => {
+    const warn: jest.SpyInstance = jest
+      .spyOn(logger, "warn")
+      .mockImplementation(() => {
+        return undefined as never;
+      });
+    jest
+      .spyOn(SecurityTrustedProxies, "getForProject")
+      .mockRejectedValue(new Error("Postgres is down"));
+
+    const answer: SecurityCaseMatchesJson = await withUnvouchedAddresses({
+      projectId: PROJECT,
+      matches: matchesForwarded(),
+    });
+
+    expect(answer).toEqual(matchesForwarded());
+    expect("unvouchedAddresses" in answer).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("reading a case ID", () => {
   test("takes a case's UUID and nothing else", () => {

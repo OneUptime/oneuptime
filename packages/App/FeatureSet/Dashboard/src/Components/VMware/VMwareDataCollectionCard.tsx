@@ -45,8 +45,9 @@ import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
  *
  * Switching to a probe asks for the address, account and probe (and the
  * password: nothing is saved for an agent vCenter). Switching to the agent
- * forgets the saved password; stop the agent before switching to a probe,
- * once the first collection succeeds, or every metric arrives twice.
+ * forgets the saved password; stop the agent once the first collection
+ * succeeds: from then on OneUptime leaves out what it still sends for the
+ * vCenter, and says so on the vCenter's feed once a day (#11317).
  */
 
 export interface ComponentProps {

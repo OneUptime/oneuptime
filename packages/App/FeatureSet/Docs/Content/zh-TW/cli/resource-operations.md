@@ -205,7 +205,7 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 它回應 `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.` 使用 `-o json` 時，它回應記錄的 `_id` 和 `"deleted": true`。
 
 > [!CAUTION]
-> `delete` 會立即刪除記錄。CLI 不會請你確認，也無法復原。它接受 `--force`，以相容帶有該旗標的指令碼，但 `--force` 不會改變任何行為。
+> 此操作無法復原。在終端機中，`delete` 會在刪除記錄前要求確認。在非互動式指令碼或管線中，除非提供 `--force` 或 `-y`（`--yes`），否則會拒絕刪除。
 
 ### 工作流程以其身分執行的自訂角色
 

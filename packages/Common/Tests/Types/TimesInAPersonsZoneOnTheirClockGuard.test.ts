@@ -25,6 +25,11 @@ import { lineOf, readCallArguments } from "../Helpers/CallScan";
  * has no clock. And the read that gives the zone selects the clock: the
  * owners' reads, and UserService.getTimeReaderForUser for a person by id.
  *
+ * A moment's words (writeMomentInTimezone) are a writer too, and the files
+ * that write for one person at a time - a security case's notifications
+ * and a hunt's (#11595), whose builders are handed the person's zone as
+ * `data.timezone` or a bare `timezone` - name the clock on every write.
+ *
  * Today's exceptions are listed below, each with its reason, and the list
  * only shrinks: an exception that is no longer in its file fails too.
  */
@@ -52,9 +57,26 @@ const SKIPPED_DIRECTORIES: ReadonlyArray<string> = [
 const SOURCE_FILE: RegExp = /\.(ts|tsx)$/;
 const TEST_FILE: RegExp = /\.(test|spec)\.tsx?$/;
 
-// The writers of a time in a zone a caller names.
+/*
+ * The writers of a time in a zone a caller names - a moment's words too
+ * (writeMomentInTimezone, MomentPhrases), which take a clock since #11595.
+ */
 const ZONE_WRITER_CALL: RegExp =
-  /\b(OneUptimeDate\.(?:getDateAsFormattedHTMLInMultipleTimezones|getDateAsFormattedStringInMultipleTimezones|getDateAsFormattedArrayInMultipleTimezones|getDateAsFormattedStringInTimezone|getTimeStringInTimezone)|RequestOriginUtil\.getEmailVars)\s*\(/g;
+  /\b(OneUptimeDate\.(?:getDateAsFormattedHTMLInMultipleTimezones|getDateAsFormattedStringInMultipleTimezones|getDateAsFormattedArrayInMultipleTimezones|getDateAsFormattedStringInTimezone|getTimeStringInTimezone)|RequestOriginUtil\.getEmailVars|writeMomentInTimezone)\s*\(/g;
+
+/*
+ * The files that write their times for one person at a time - a security
+ * case's notifications and a hunt's (#11595) - where every zone a writer is
+ * handed is that person's, whatever it is called there: a builder's own
+ * `timezone`, `data.timezone`. Every write in them names the clock.
+ */
+export const PERSONS_MESSAGE_FILES: ReadonlyArray<string> = [
+  "packages/Common/Server/Utils/SecurityCase/SecurityCaseNotifications.ts",
+  "packages/Common/Server/Utils/SecurityEvent/Hunts/SecurityHuntNotifications.ts",
+];
+
+// A zone handed to a writer, by any name.
+const ANY_ZONE: RegExp = /\btimezones?\s*:/;
 
 /*
  * A person's own zone, read off the record that names them: user.timezone,
@@ -73,13 +95,19 @@ export interface FoundZoneWithoutClock {
   line: number;
 }
 
-// Every write of a time in a person's zone that does not name their clock.
+/*
+ * Every write of a time in a person's zone that does not name their clock:
+ * in one of PERSONS_MESSAGE_FILES (isPersonsMessage), a write in any zone.
+ */
 export const findZonesWithoutClock: (
   text: string,
+  options?: { isPersonsMessage?: boolean | undefined },
 ) => Array<FoundZoneWithoutClock> = (
   text: string,
+  options: { isPersonsMessage?: boolean | undefined } = {},
 ): Array<FoundZoneWithoutClock> => {
   const found: Array<FoundZoneWithoutClock> = [];
+  const zone: RegExp = options.isPersonsMessage ? ANY_ZONE : PERSONS_ZONE;
 
   for (const match of text.matchAll(ZONE_WRITER_CALL)) {
     const call: ReturnType<typeof readCallArguments> = readCallArguments(
@@ -92,7 +120,7 @@ export const findZonesWithoutClock: (
     }
 
     if (
-      PERSONS_ZONE.test(call.text) &&
+      zone.test(call.text) &&
       !NAMES_THE_CLOCK.test(call.text) &&
       !DAY_WITHOUT_A_TIME.test(call.text)
     ) {
@@ -169,7 +197,9 @@ describe("a time written in a person's zone is written on their clock", () => {
     const found: Array<string> = [];
 
     for (const source of scanned) {
-      for (const write of findZonesWithoutClock(source.text)) {
+      for (const write of findZonesWithoutClock(source.text, {
+        isPersonsMessage: PERSONS_MESSAGE_FILES.includes(source.file),
+      })) {
         const isAllowed: boolean = ALLOWED_ZONES_WITHOUT_CLOCK.some(
           (allowed: AllowedZoneWithoutClock): boolean => {
             return (
@@ -205,6 +235,21 @@ describe("a time written in a person's zone is written on their clock", () => {
       [
         "packages/Common/Server/Utils/RequestOrigin/RequestOriginUtil.ts",
         /use12HourFormat: OneUptimeDate\.getPrefers12HourFormatFor\(data\)/,
+      ],
+      // A security case's response target email: when it is due (#11595).
+      [
+        "packages/Common/Server/Utils/SecurityCase/SecurityCaseNotifications.ts",
+        /use12HourFormat: OneUptimeDate\.getPrefers12HourFormatFor\(data\)/,
+      ],
+      // A step that stopped holding: its line's moment, 24-hour on Automatic (#11595).
+      [
+        "packages/Common/Server/Utils/SecurityCase/SecurityCaseNotifications.ts",
+        /use12HourFormat: OneUptimeDate\.getPrefers12HourFormatFor\(\s*recipient,\s*false,?\s*\)/,
+      ],
+      // A hunt's window (#11595).
+      [
+        "packages/Common/Server/Utils/SecurityEvent/Hunts/SecurityHuntNotifications.ts",
+        /use12HourFormat: OneUptimeDate\.getPrefers12HourFormatFor\(reader\)/,
       ],
     ];
 
@@ -288,6 +333,88 @@ describe("a time written in a person's zone is written on their clock", () => {
   ])("finds %p %p time(s)", (source: string, count: number) => {
     expect(findZonesWithoutClock(source)).toHaveLength(count);
   });
+
+  test("every file that writes for one person at a time is read, and writes a time", () => {
+    for (const file of PERSONS_MESSAGE_FILES) {
+      const source: ScannedFile | undefined = scanned.find(
+        (item: ScannedFile): boolean => {
+          return item.file === file;
+        },
+      );
+
+      expect(source).toBeDefined();
+      expect(source!.text.match(ZONE_WRITER_CALL)).not.toBeNull();
+    }
+  });
+
+  /*
+   * #11595's writers as they were: each wrote a person's time in their
+   * zone, on the server's clock. Read as a person's message, each is
+   * caught; the zone a security case's due time and a hunt's window were
+   * handed (data.timezone, a bare timezone) names nobody, so only a file
+   * that writes for one person says whose it is.
+   */
+  test.each<[string, string, boolean, number]>([
+    [
+      "a case's due time",
+      "OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({\n  date: data.dueAt,\n  timezones: data.timezone ? [data.timezone] : [],\n})",
+      true,
+      1,
+    ],
+    [
+      "a hunt's window",
+      "OneUptimeDate.getDateAsFormattedArrayInMultipleTimezones({\n  date,\n  timezones: [timezone || Timezone.UTC],\n})",
+      true,
+      1,
+    ],
+    // A moment's words in a recipient's zone, wherever it is written.
+    [
+      "a step's line in a recipient's zone",
+      'writeMomentInTimezone({\n  time,\n  timezone: recipient.timezone || "UTC",\n})',
+      false,
+      1,
+    ],
+    // As they write now: each names the clock.
+    [
+      "a case's due time on the person's clock",
+      "OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({ date: data.dueAt, timezones: data.timezone ? [data.timezone] : [], use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(data) })",
+      true,
+      0,
+    ],
+    [
+      "a hunt's window on the reader's clock",
+      "OneUptimeDate.getDateAsFormattedArrayInMultipleTimezones({ date, timezones: [reader.timezone || Timezone.UTC], use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader) })",
+      true,
+      0,
+    ],
+    [
+      "a step's line on the recipient's clock, 24-hour on Automatic",
+      'writeMomentInTimezone({ time, timezone: recipient.timezone || "UTC", use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(recipient, false) })',
+      false,
+      0,
+    ],
+    // A moment written once for everyone, in UTC: nobody's zone.
+    [
+      "a step check's report, in UTC",
+      'writeMomentInTimezone({ time, timezone: "UTC" })',
+      false,
+      0,
+    ],
+    // Outside a file that writes for one person, a builder's own zone names nobody.
+    [
+      "a builder's zone elsewhere",
+      "OneUptimeDate.getDateAsFormattedArrayInMultipleTimezones({ date, timezones: [timezone || Timezone.UTC] })",
+      false,
+      0,
+    ],
+  ])(
+    "#11595: %s",
+    (_: string, source: string, isPersonsMessage: boolean, count: number) => {
+      expect(findZonesWithoutClock(source, { isPersonsMessage })).toHaveLength(
+        count,
+      );
+    },
+  );
 
   test("names the writer and the line", () => {
     expect(

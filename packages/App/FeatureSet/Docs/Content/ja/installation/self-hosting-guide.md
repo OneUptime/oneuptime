@@ -73,6 +73,7 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Caddy、Nginx、ロードバランサーなどのリバースプロキシをすでに使っている場合は、`PROVISION_SSL=false` のままにし、`HTTP_PROTOCOL=https` と `TRUSTED_PROXY_HOPS=2` を設定して、[独自のリバースプロキシを使う](/docs/installation/docker-compose#独自のリバースプロキシを使う)を参照してください。

@@ -37,7 +37,8 @@ import UptimeHistoryLabels, {
   DefaultUptimeHistoryLabels,
   getUptimeHistoryLabels,
 } from "../../../Types/Monitor/UptimeHistoryLabels";
-import { Translator } from "../../../Types/Translator";
+import { createTranslator, Translator } from "../../../Types/Translator";
+import DayUptimeGraphUtil from "../../../Utils/Uptime/DayUptimeGraphUtil";
 import DayUptimeGraph, {
   DayReading,
   MONITORING_OFF_BAR_CLASS_NAME,
@@ -92,20 +93,13 @@ const PAUSED_BY_COLUMN_TITLE: string =
     .title as string;
 
 /*
- * Whether a text has words of its own: "{{label}}, {{maintenance}}", which
- * joins a day's name and its maintenance, has none, and is no key.
+ * Every word the Dashboard says of paused time, by where it is said. The
+ * strip's labels with no words of their own are keys too: "{{label}},
+ * {{maintenance}}", which joins a day's name and its maintenance, is worded
+ * with each language's comma (#11556).
  */
-const LETTER: RegExp = /\p{L}/u;
-
-function hasWords(text: string): boolean {
-  return LETTER.test(text.replace(/\{\{\w+\}\}/g, ""));
-}
-
-// Every word the Dashboard says of paused time, by where it is said.
 const WORDS: Record<string, Array<string>> = {
-  "the uptime strip and its dialog": Object.values(
-    DefaultUptimeHistoryLabels,
-  ).filter(hasWords),
+  "the uptime strip and its dialog": Object.values(DefaultUptimeHistoryLabels),
   "the uptime card": [
     CARD_DESCRIPTION,
     ...Object.values(LEFT_OUT_LEGEND_NAMES),
@@ -277,10 +271,6 @@ describe.each(DASHBOARD_LANGUAGES)("in %s", (language: string) => {
     >) {
       const english: string = DefaultUptimeHistoryLabels[field];
 
-      if (!hasWords(english)) {
-        continue;
-      }
-
       // The language's own words, or the English it keeps on purpose.
       expect({
         field,
@@ -328,6 +318,106 @@ describe.each(DASHBOARD_LANGUAGES)("in %s", (language: string) => {
       expect(text).not.toBe(translator.translateTemplate(off!, values));
       expect(text).not.toContain(", paused,");
     }
+  });
+});
+
+/*
+ * A DAY'S MAINTENANCE, JOINED AS ITS LANGUAGE JOINS IT (#11556).
+ *
+ * A bar's name joins the day's name and its maintenance: "Oct 21, 2026:
+ * 100% uptime, 1 maintenance event". The status page words the join in each
+ * language (uptimeHistory.dayLabelWithMaintenance): "،" in Arabic and
+ * Persian, "，" in Chinese, "、" in Japanese. The Dashboard's join had no
+ * words of its own, so the extractor left it out of the locales, and its
+ * bars joined with English's ", " in every language. It is a key now
+ * (ExtractStrings' isJoiningTemplate), worded as the status page words it.
+ */
+const STATUS_PAGE_LOCALES: string = path.resolve(
+  __dirname,
+  "../../../../App/FeatureSet/StatusPage/src/Locales",
+);
+
+function statusPageJoin(language: string): string {
+  const locale: { uptimeHistory: Record<string, string> } = JSON.parse(
+    fs.readFileSync(path.join(STATUS_PAGE_LOCALES, `${language}.json`), "utf8"),
+  ) as { uptimeHistory: Record<string, string> };
+
+  return locale.uptimeHistory["dayLabelWithMaintenance"]!;
+}
+
+// A day's date with no comma of its own: the join is the only one.
+function dayName(
+  labels: UptimeHistoryLabels,
+  maintenanceCount: number,
+): string {
+  return DayUptimeGraphUtil.getDayAriaLabel({
+    dateLabel: "2026-10-21",
+    hasEvents: true,
+    uptimePercent: 100,
+    incidentCount: 0,
+    maintenanceCount: maintenanceCount,
+    labels: labels,
+  });
+}
+
+describe("a day's maintenance is joined as its language joins it", () => {
+  test.each([
+    ["ar", "{{label}}، {{maintenance}}"],
+    ["fa", "{{label}}، {{maintenance}}"],
+    ["zh-CN", "{{label}}，{{maintenance}}"],
+    ["zh-TW", "{{label}}，{{maintenance}}"],
+    ["ja", "{{label}}、{{maintenance}}"],
+    ["de", "{{label}}, {{maintenance}}"],
+  ])(
+    "in %s, as the status page joins it: %s",
+    (language: string, join: string) => {
+      const labels: UptimeHistoryLabels = getUptimeHistoryLabels(
+        dashboardTranslator(language),
+      );
+
+      expect(labels.dayLabelWithMaintenance).toBe(join);
+      expect(statusPageJoin(language)).toBe(join);
+    },
+  );
+
+  test.each([
+    ["ar", "، "],
+    ["fa", "، "],
+    ["zh-CN", "，"],
+  ])(
+    "in %s, a bar with maintenance is named with the language's comma, never English's",
+    (language: string, comma: string) => {
+      const labels: UptimeHistoryLabels = getUptimeHistoryLabels(
+        dashboardTranslator(language),
+      );
+      const name: string = dayName(labels, 1);
+
+      expect(name).toBe(
+        `${dayName(labels, 0)}${comma}${labels.oneMaintenanceEvent}`,
+      );
+      expect(name).not.toContain(", ");
+      // The maintenance's own words are the language's too.
+      expect(labels.oneMaintenanceEvent).not.toBe(
+        DefaultUptimeHistoryLabels.oneMaintenanceEvent,
+      );
+    },
+  );
+
+  test("a translator with no key for the join reads English's comma: what every language read before #11556", () => {
+    const words: Record<string, string> = {
+      ...readDashboardLocale("ar"),
+    };
+
+    delete words[DefaultUptimeHistoryLabels.dayLabelWithMaintenance];
+
+    const labels: UptimeHistoryLabels = getUptimeHistoryLabels(
+      createTranslator((text: string): string | undefined => {
+        return words[text];
+      }, "ar"),
+    );
+
+    expect(labels.dayLabelWithMaintenance).toBe("{{label}}, {{maintenance}}");
+    expect(dayName(labels, 1)).toContain(", ");
   });
 });
 

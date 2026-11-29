@@ -11,6 +11,10 @@ import FilterGroups, {
   FILTER_GROUPS_QUERY_KEY,
 } from "../../../../../Types/BaseDatabase/FilterGroups";
 import MultiSearch from "../../../../../Types/BaseDatabase/MultiSearch";
+import LinkedTo, {
+  LINKED_TO_QUERY_KEY,
+} from "../../../../../Types/BaseDatabase/LinkedTo";
+import { ColumnAccessControl } from "../../../../../Types/BaseDatabase/AccessControl";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PermissionScope from "../../../../../Types/Database/AccessControl/PermissionScope";
 import Dictionary from "../../../../../Types/Dictionary";
@@ -33,6 +37,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * A PERMISSION NEVER TAKES AWAY WHAT THE READER READ WITHOUT IT (#11259).
@@ -422,6 +427,64 @@ describe("a read that withholds the columns is not narrowed by selecting them", 
     });
 
     expect(getLabelsKeptTo(Monitor, query)).toEqual([LABEL_X.toString()]);
+  });
+
+  test("a filter by linked records through a relation kept to labels keeps the read to its labels (#11429)", async () => {
+    /*
+     * No relation of a monitor is read on fewer records than the monitor
+     * today, so one is declared here by the model's own column rules -
+     * "probes", read by those who read its incoming email address alone -
+     * as such a relation would be.
+     */
+    const columnsOf: () => Dictionary<ColumnAccessControl> =
+      Monitor.prototype.getColumnAccessControlForAllColumns;
+
+    const readOfProbes: SpyInstance<
+      typeof Monitor.prototype.getColumnAccessControlForAllColumns
+    > = jest
+      .spyOn(Monitor.prototype, "getColumnAccessControlForAllColumns")
+      .mockImplementation(function (
+        this: Monitor,
+      ): Dictionary<ColumnAccessControl> {
+        const columns: Dictionary<ColumnAccessControl> = columnsOf.call(this);
+
+        return {
+          ...columns,
+          probes: {
+            ...(columns["probes"] as ColumnAccessControl),
+            read: [
+              ...((columns["incomingEmailCustomLocalPart"]?.read ||
+                []) as Array<Permission>),
+            ],
+          },
+        };
+      } as never);
+
+    // A new query each time: the record rule writes its conditions on the one it is handed.
+    const byProbes: () => Query<Monitor> = (): Query<Monitor> => {
+      return {
+        [LINKED_TO_QUERY_KEY]: new LinkedTo({
+          relations: { probes: ["550e8400-e29b-41d4-a716-446655440000"] },
+        }),
+      } as unknown as Query<Monitor>;
+    };
+
+    expect(
+      getLabelsKeptTo(
+        Monitor,
+        await scope({ query: byProbes(), select: { _id: true, name: true } }),
+      ),
+    ).toEqual([LABEL_X.toString()]);
+
+    readOfProbes.mockRestore();
+
+    // As every reader of the relation reads it: left alone.
+    expect(
+      getLabelsKeptTo(
+        Monitor,
+        await scope({ query: byProbes(), select: { _id: true, name: true } }),
+      ),
+    ).toEqual([]);
   });
 
   test("an update is narrowed by its own grants, whatever a read withholds", async () => {

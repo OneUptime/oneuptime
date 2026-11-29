@@ -129,6 +129,16 @@ const connectionAdvancedSection: FormFieldCollapsibleSection<JSONObject> =
   getAdvancedFormSection<JSONObject>();
 
 /*
+ * The credentials most people never give (ConnectorField.isAdvanced on a
+ * secret: CrowdSec's CA certificate, and a machine's client certificate and
+ * key in place of its password, #11517), folded under More fields after
+ * the ones a product cannot be reached without - each with its Remove the
+ * stored toggle beside it.
+ */
+const credentialsAdvancedSection: FormFieldCollapsibleSection<JSONObject> =
+  getAdvancedFormSection<JSONObject>();
+
+/*
  * A provider's settings in the order the Connection step asks them: its own
  * options (isOption) go to the last step, and what is folded under More
  * fields (isAdvanced) comes after everything else.
@@ -513,20 +523,29 @@ export function fieldTypeFor(field: ConnectorField): FormFieldSchemaType {
       return FormFieldSchemaType.Dropdown;
     case "json":
       return FormFieldSchemaType.JSON;
+    case "pem":
+      return FormFieldSchemaType.LongText;
     default:
       return FormFieldSchemaType.Text;
   }
 }
 
 /*
- * A secret is a masked input unless the catalog says it is a JSON document.
- * A service-account key pasted into a single-line password input would lose
- * its JSON syntax check and be an unreadable 2 KB masked blob; the code
- * editor checks the syntax before the step can be left.
+ * A secret is a masked input unless the catalog says it is a JSON document
+ * or a PEM. A service-account key pasted into a single-line password input
+ * would lose its JSON syntax check and be an unreadable 2 KB masked blob;
+ * the code editor checks the syntax before the step can be left. A
+ * certificate or a key in PEM is lines of text: a box of several lines
+ * keeps them (CrowdSec's CA certificate, a machine's client certificate and
+ * key, #11517), and the server checks them before they are saved.
  */
 export function secretFieldTypeFor(field: ConnectorField): FormFieldSchemaType {
-  return field.type === "json"
-    ? FormFieldSchemaType.JSON
+  if (field.type === "json") {
+    return FormFieldSchemaType.JSON;
+  }
+
+  return field.type === "pem"
+    ? FormFieldSchemaType.LongText
     : FormFieldSchemaType.Password;
 }
 
@@ -1055,6 +1074,10 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
             : field.description,
           stepId: CREDENTIALS_STEP_ID,
           fieldType: secretFieldTypeFor(field),
+          ...(field.isAdvanced
+            ? { collapsibleSection: credentialsAdvancedSection }
+            : {}),
+          ...(field.type === "pem" ? { disableSpellCheck: true } : {}),
           // Stored secrets can never be read back, so editing never requires them.
           required: isEditing ? false : field.required,
           ...(isEditing
@@ -1106,6 +1129,9 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
             fieldType: FormFieldSchemaType.Toggle,
             required: false,
             showIf: isSelected(definition),
+            ...(field.isAdvanced
+              ? { collapsibleSection: credentialsAdvancedSection }
+              : {}),
           });
         }
       },

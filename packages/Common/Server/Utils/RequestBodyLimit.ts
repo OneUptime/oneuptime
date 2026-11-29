@@ -83,11 +83,12 @@ export const FILE_REQUEST_BODY_LIMIT: RequestBodyLimit = {
 };
 
 /*
- * A probe's collection of a large vCenter or OpenStack cloud is up to
- * 48 MiB of OTLP metrics (VMWARE_COLLECTION_MAX_PAYLOAD_BYTES,
- * OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES), about 8 bytes a value: some six
- * million values. A forwarding pod's ClickHouse rows are up to 30 MB a
- * request (TELEMETRY_WRITER_MAX_BODY_BYTES), about 13 bytes a value.
+ * A probe's collection of a large vCenter, OpenStack cloud or XCP-ng pool is
+ * up to 48 MiB of OTLP metrics (VMWARE_COLLECTION_MAX_PAYLOAD_BYTES,
+ * OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES, XCP_NG_COLLECTION_MAX_PAYLOAD_BYTES),
+ * about 8 bytes a value: some six million values. A forwarding pod's
+ * ClickHouse rows are up to 30 MB a request (TELEMETRY_WRITER_MAX_BODY_BYTES),
+ * about 13 bytes a value.
  *
  * Eight million values take JSON.parse about 1.4 s and 490 MiB of heap
  * (Node 26), so only a caller whose key was checked first is held to this
@@ -299,6 +300,28 @@ const TELEMETRY_UPLOAD_PATHS: ReadonlyArray<string> = [
  */
 const TELEMETRY_OPAMP_PATHS: ReadonlyArray<string> = ["/opamp/v1"];
 
+/*
+ * A probe's collections (#10222, #11560): what one read of a vCenter, an
+ * OpenStack cloud, an XCP-ng connection (a Xen Orchestra, or a pool's own
+ * XAPI) or a storage management server found - its status, and up to
+ * 48 MiB of OTLP metrics. Each route runs PROBE_COLLECTION_MIDDLEWARES
+ * (App/FeatureSet/Telemetry/Middleware/ProbeCollectionRequest), which check
+ * the probe's key before they read a byte of the body. A collection route
+ * left off this list falls under the probe routes' "/probe/*" below: its
+ * body is parsed by StartServer before the key is checked, and held to a
+ * large route's million values, so a large pool's or vCenter's collection
+ * is refused and lost - as the XCP-ng one was (#11560). Every route that
+ * runs those middlewares is held to this list by
+ * App/Tests/Utils/RequestBodyLimitRoutes.test.ts, and every path here to a
+ * route that runs them.
+ */
+export const PROBE_COLLECTION_PATHS: ReadonlyArray<string> = [
+  "/probe/vmware/collection",
+  "/probe/openstack/collection",
+  "/probe/xcp-ng/collection",
+  "/probe/storage-array/collection",
+];
+
 export const LARGE_REQUEST_BODY_ROUTES: ReadonlyArray<RequestBodyRoute> = [
   {
     paths: ["/api/file"],
@@ -321,15 +344,11 @@ export const LARGE_REQUEST_BODY_ROUTES: ReadonlyArray<RequestBodyRoute> = [
       "Batches of logs, events, profiles and dbt artifacts that collectors, agents and CI send, gzip-compressed or not, under /telemetry and at the root, as the ingress forwards each. Each client sends its ingest key in a header or the URL, which is checked before a byte of the body is read: a request without the right key is refused with its body unread.",
   },
   {
-    paths: under(PROBE_INGEST_ROUTE_PREFIXES, [
-      "/probe/vmware/collection",
-      "/probe/openstack/collection",
-      "/probe/storage-array/collection",
-    ]),
+    paths: under(PROBE_INGEST_ROUTE_PREFIXES, PROBE_COLLECTION_PATHS),
     limit: REPORT_REQUEST_BODY_LIMIT,
     readsBodyAfterAuthentication: true,
     reason:
-      "A probe's collection of a vCenter, an OpenStack cloud or the storage arrays behind a storage management server (a Unisphere for PowerMax) is up to 48 MiB of OTLP metrics: millions of values, and a refused collection is lost. The probe's key is checked first, from its headers or from the first few kilobytes of its report, and a collection whose probe is not known by then is refused with the rest of it unread.",
+      "A probe's collection of a vCenter, an OpenStack cloud, an XCP-ng connection (a Xen Orchestra or a pool's own XAPI) or the storage arrays behind a storage management server (a Unisphere for PowerMax) is up to 48 MiB of OTLP metrics: millions of values, and a refused collection is lost. The probe's key is checked first, from its headers or from the first few kilobytes of its report, and a collection whose probe is not known by then is refused with the rest of it unread.",
   },
   {
     paths: ["/telemetry-writer/insert"],

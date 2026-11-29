@@ -20,14 +20,16 @@ Op OneUptime Cloud werken API-sleutels alleen zolang het project het **Growth**-
 `oneuptime login` slaat een API-sleutel en het adres van je OneUptime op als context, en maakt die de huidige context:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument of optie | Wat het is |
 | --- | --- |
-| `<api-key>` | Een API-sleutel van je project |
-| `<instance-url>` | Het adres van je OneUptime: `https://oneuptime.com`, of dat van je eigen server, zoals `https://oneuptime.example.com` |
+| `[api-key]` | Een API-sleutel van je project (laat weg voor veilige invoer, gebruik `--api-key-stdin` of stel `ONEUPTIME_API_KEY` in) |
+| `[instance-url]` | Het adres van je OneUptime: `https://oneuptime.com`, of dat van je eigen server, zoals `https://oneuptime.example.com` |
 | `--context-name <name>` | De naam waaronder de context wordt opgeslagen. Standaard: `default` |
+| `--api-key-stdin` | Lees de API-sleutel van standaardinvoer |
+| `--skip-verify` | Sla inloggegevens op zonder ze bij OneUptime te valideren |
 
 Bijvoorbeeld een context met de naam `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Hij antwoordt `Logged in successfully. Context "production" is now active.` Een schuine streep aan het eind van het adres wordt verwijderd, en opnieuw inloggen onder dezelfde naam vervangt die context.
 
 > [!NOTE]
-> `login` slaat de sleutel op zonder OneUptime ernaar te vragen. Voer `oneuptime whoami --check` uit om te zien dat OneUptime hem aanneemt.
+> `login` controleert de sleutel bij OneUptime voordat deze wordt opgeslagen, tenzij `--skip-verify` wordt meegegeven. Laat `[api-key]` weg in een terminal om deze verborgen in te voeren, of geef deze door via `--api-key-stdin`.
 
 ## Contexten
 

@@ -8,7 +8,10 @@ import {
   test,
 } from "@jest/globals";
 import { ChildProcess, fork } from "child_process";
+import { EventEmitter } from "events";
+import fs from "fs";
 import { Redis as RedisClient } from "ioredis";
+import os from "os";
 import path from "path";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
@@ -18,6 +21,7 @@ import type {
   ReplicaCommand,
   ReplicaPaused,
   ReplicaReady,
+  ReplicaResetResult,
   ReplicaSlackPost,
 } from "../../TestingUtils/Replicas/WorkspaceReplica";
 import getTestRedisConnectionOptions from "../../TestingUtils/Redis/TestRedisOptions";
@@ -53,7 +57,19 @@ import getTestRedisConnectionOptions from "../../TestingUtils/Redis/TestRedisOpt
  * twice.
  *
  * Every line this run makes in Valkey has a key prefix of its own, deleted
- * afterwards.
+ * after each test.
+ *
+ * Each server is started once for the file (#11584). Loading Common's
+ * services takes a process seconds - 20 here, with esbuild's transforms,
+ * and more on a busy runner - and every test started two: this file took
+ * 11 to 15 minutes of a CI shard. Now a server is set up again for each
+ * test (setUp: every App server's times, then the test's, and a new world),
+ * and is used again once its test is over only when it says it is as it
+ * started (reset). One a test killed, stopped or froze, or left otherwise,
+ * is replaced by a new one for the next test; the servers of a run share
+ * their transforms (ReplicaProcess.js), so a new one starts in seconds.
+ * Before each test Valkey holds nothing of the last one, and a post a
+ * server makes for an earlier test fails the test it is heard in.
  */
 
 jest.setTimeout(300_000);
@@ -68,7 +84,16 @@ const REPLICA_MODULE: string =
 // Loading Common's services takes a process a while: longer on a busy runner.
 const STARTS_WITHIN_MS: number = 240_000;
 
+// A server puts itself back in seconds (reset): one that does not answer is stopped.
+const RESET_ANSWERED_WITHIN_MS: number = 30_000;
+
 const KEY_PREFIX: string = `workspace-created-message-first:replicas-test-${ObjectID.generate().toString()}:`;
+
+// The test running now, as startServers counts them: each post names its own.
+let testNumber: number = 0;
+
+// Where the run's servers keep their transforms for each other (beforeAll).
+let transformCache: string = "";
 
 interface Post {
   replica: string;
@@ -85,6 +110,12 @@ class Slack {
    * not: their server waits on them until released (Replica.releaseHeld).
    */
   public holding: ((post: Post) => boolean) | null = null;
+
+  /*
+   * The posts a server made for an earlier test, heard in this one: none
+   * counts as this test's, and afterEach fails the test on them (#11584).
+   */
+  public strays: Array<string> = [];
 
   private waiters: Array<() => void> = [];
 
@@ -151,6 +182,7 @@ class Slack {
   public reset(): void {
     this.posts = [];
     this.holding = null;
+    this.strays = [];
   }
 }
 
@@ -198,12 +230,18 @@ interface ReplicaTimes {
   askedEveryMs: number;
 }
 
-// An App server: a process of its own, asked over its IPC channel.
+/*
+ * An App server: a process of its own, asked over its IPC channel. Started
+ * once and set up again for each test it runs on (startServers, #11584).
+ */
 class Replica {
   public stderr: string = "";
   public exited: Promise<number | null>;
   public heardAt: Array<number> = [];
   public times: ReplicaTimes | null = null;
+
+  // A test froze it (SIGSTOP): it runs no other test, whether or not it was let go on.
+  public wasFrozen: boolean = false;
 
   private nextId: number = 1;
   private answers: Map<
@@ -257,6 +295,19 @@ class Replica {
           | ReplicaReady,
       ) => {
         if ("event" in message) {
+          if (message.event === "slack" && message.testNumber !== testNumber) {
+            /*
+             * Made for an earlier test, and heard in this one: that test's
+             * work went on past its end. Slack has it, and it counts for no
+             * test (afterEach fails this one on it).
+             */
+            slack.strays.push(
+              `${name}, set up for test ${message.testNumber}, posted "${describePost(message.text)}" during test ${testNumber}`,
+            );
+            child.send({ ack: message.seq });
+            return;
+          }
+
           if (message.event === "slack") {
             this.heardAt.push(Date.now());
             slack.hear(message);
@@ -311,12 +362,26 @@ class Replica {
         ...process.env,
         REPLICA_NAME: name,
         REPLICA_MODULE: REPLICA_MODULE,
+        // The run's transforms, shared by its servers (ReplicaProcess.js).
+        REPLICA_TRANSFORM_CACHE: transformCache,
       },
       execArgv: ["--enable-source-maps"],
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
 
     return new Replica(name, child, slack);
+  }
+
+  public get pid(): number | undefined {
+    return this.child.pid;
+  }
+
+  // A new test runs on it: nothing it heard or was set up with before counts.
+  public beginTest(): void {
+    this.heardAt = [];
+    this.times = null;
+    this.hasPaused = false;
+    this.pausedWaiters = [];
   }
 
   public ready(): Promise<void> {
@@ -332,9 +397,11 @@ class Replica {
     return this.waitOn(this.hasPaused, this.pausedWaiters, 30_000, "paused");
   }
 
+  // Its answer; with `withinMs`, a failure once that has passed without one.
   public ask(
     command: ReplicaCommand["command"],
     args: JSONObject = {},
+    withinMs?: number,
   ): Promise<JSONObject> {
     const id: number = this.nextId++;
 
@@ -347,7 +414,33 @@ class Replica {
         resolve: (result: JSONObject) => void,
         reject: (error: Error) => void,
       ) => {
-        this.answers.set(id, { resolve, reject });
+        const timer: ReturnType<typeof setTimeout> | null = withinMs
+          ? setTimeout(() => {
+              this.answers.delete(id);
+              reject(
+                new Error(
+                  `${this.name} did not answer ${command} within ${withinMs} ms`,
+                ),
+              );
+            }, withinMs)
+          : null;
+
+        this.answers.set(id, {
+          resolve: (result: JSONObject): void => {
+            if (timer) {
+              clearTimeout(timer);
+            }
+
+            resolve(result);
+          },
+          reject: (error: Error): void => {
+            if (timer) {
+              clearTimeout(timer);
+            }
+
+            reject(error);
+          },
+        });
         this.child.send({ id: id, command: command, args: args });
       },
     );
@@ -370,6 +463,7 @@ class Replica {
    * a frozen VM - until resume: it says nothing, and does nothing.
    */
   public freeze(): void {
+    this.wasFrozen = true;
     this.child.kill("SIGSTOP");
   }
 
@@ -445,29 +539,56 @@ function connection(): RedisClient {
 
 const slack: Slack = new Slack();
 let inspector: RedisClient;
-let replicas: Array<Replica> = [];
 
-// Starts the servers a test runs on, each set up with the hold's times.
+// The App servers by name, each kept from one test to the next while it is as it started.
+const servers: Map<string, Replica> = new Map<string, Replica>();
+
+/*
+ * The servers a test runs on, each set up with the hold's times: the one of
+ * each name the last test left as it started, or a new one in place of one
+ * it did not (putServersBackOrStopThem). Each is set up for this test only
+ * once Valkey holds nothing of the last one.
+ */
 async function startServers(
   names: Array<string>,
   times: JSONObject = {},
 ): Promise<Array<Replica>> {
-  const started: Array<Replica> = names.map((name: string): Replica => {
-    return Replica.start(name, slack);
+  testNumber += 1;
+
+  const used: Array<Replica> = names.map((name: string): Replica => {
+    const kept: Replica | undefined = servers.get(name);
+
+    if (kept && kept.isRunning()) {
+      return kept;
+    }
+
+    const started: Replica = Replica.start(name, slack);
+    servers.set(name, started);
+
+    return started;
   });
 
-  replicas.push(...started);
-
   await Promise.all(
-    started.map((replica: Replica): Promise<void> => {
+    used.map((replica: Replica): Promise<void> => {
       return replica.ready();
     }),
   );
 
+  const left: Array<string> = await inspector.keys(`${KEY_PREFIX}*`);
+
+  if (left.length > 0) {
+    throw new Error(
+      `Valkey still holds ${left.length} line(s) of an earlier test: ${left.slice(0, 5).join(", ")}`,
+    );
+  }
+
   await Promise.all(
-    started.map(async (replica: Replica): Promise<void> => {
+    used.map(async (replica: Replica): Promise<void> => {
+      replica.beginTest();
+
       const setUp: JSONObject = await replica.ask("setUp", {
         keyPrefix: KEY_PREFIX,
+        testNumber: testNumber,
         ...times,
       });
 
@@ -475,7 +596,52 @@ async function startServers(
     }),
   );
 
-  return started;
+  return used;
+}
+
+/*
+ * A test is over: each server is put back as it started for the next test
+ * (reset), or stopped - one a test killed or stopped, one it froze (a
+ * frozen process takes SIGKILL too), one that does not answer, and one that
+ * says it is not as it started. Why each one stopped was, by name.
+ */
+async function putServersBackOrStopThem(): Promise<Record<string, string>> {
+  const stopped: Record<string, string> = {};
+
+  for (const [name, server] of Array.from(servers)) {
+    let why: string | null = null;
+
+    if (!server.isRunning()) {
+      why = "it was stopped";
+    } else if (server.wasFrozen) {
+      why = "it was frozen";
+    } else {
+      try {
+        const answer: ReplicaResetResult = (await server.ask(
+          "reset",
+          {},
+          RESET_ANSWERED_WITHIN_MS,
+        )) as unknown as ReplicaResetResult;
+
+        if (answer.problems.length > 0) {
+          why = answer.problems.join("; ");
+        }
+      } catch (error) {
+        why = `reset failed: ${error}`;
+      }
+    }
+
+    if (why !== null) {
+      if (server.isRunning()) {
+        await server.kill();
+      }
+
+      servers.delete(name);
+      stopped[name] = why;
+    }
+  }
+
+  return stopped;
 }
 
 async function deleteTheLines(): Promise<void> {
@@ -531,25 +697,44 @@ async function waitUntil(
 }
 
 beforeAll(async () => {
+  transformCache = fs.mkdtempSync(
+    path.join(os.tmpdir(), "workspace-replica-transforms-"),
+  );
   inspector = connection();
   await inspector.connect();
 });
 
-afterEach(async () => {
-  for (const replica of replicas) {
-    if (replica.isRunning()) {
-      // A frozen process takes SIGKILL too.
-      await replica.kill();
-    }
+// A test fails on a post made for an earlier one that it heard (Slack's strays).
+function failOnStrays(strays: Array<string>): void {
+  if (strays.length > 0) {
+    throw new Error(
+      `Posts made for an earlier test were heard in this one: ${strays.join(" | ")}`,
+    );
   }
+}
 
-  replicas = [];
+afterEach(async () => {
+  // Every server quiet first, so nothing writes to Valkey once its lines are deleted.
+  await putServersBackOrStopThem();
+
+  const strays: Array<string> = slack.strays;
+
   slack.reset();
   await deleteTheLines();
+  failOnStrays(strays);
 });
 
 afterAll(async () => {
+  for (const server of servers.values()) {
+    if (server.isRunning()) {
+      await server.kill();
+    }
+  }
+
+  servers.clear();
+  await deleteTheLines();
   inspector.disconnect();
+  fs.rmSync(transformCache, { recursive: true, force: true });
 });
 
 describe("an incident created on one server, while another speaks of it", () => {
@@ -1365,5 +1550,202 @@ describe("the server running the create chain says it still holds the record's l
       "B: Incident Commander",
       "A: Incident Created",
     ]);
+  });
+});
+
+/*
+ * EACH TEST ON SERVERS AS THEY START, THOUGH EACH IS STARTED ONCE (#11584).
+ *
+ * Every test above ran on two servers it had just started, and loading
+ * Common's services made that most of the file's time. Each server is
+ * started once now and set up again for each test. These hold the reuse to
+ * what every test needs: its own times, and none of an earlier test's;
+ * nothing of the last test left in Valkey; a new server in place of one a
+ * test froze, or left holding a record; and no post made for one test
+ * counted in another.
+ */
+describe("each test runs on servers as they start, though each is started once for the file (#11584)", () => {
+  // The times a test that names none runs with: every App server's hold, quick asks.
+  const QUICK_TIMES: ReplicaTimes = {
+    heldForAtMostMs: 5 * 60 * 1000,
+    stalledAfterMs: 15 * 1000,
+    keptEveryMs: 300,
+    lookedAfterEveryMs: 200,
+    askedEveryMs: 20,
+  };
+
+  test("a server set up again runs with the next test's times, and with every App server's where that test names none", async () => {
+    const [first, second] = await startServers(["A", "B"], {
+      heldForAtMostMs: 4000,
+      releasedForAtMostMs: 10_000,
+      stalledAfterMs: 1500,
+    });
+
+    expect(first!.times).toEqual({
+      ...QUICK_TIMES,
+      heldForAtMostMs: 4000,
+      stalledAfterMs: 1500,
+    });
+
+    // Set up as the next test sets them up: every App server's times (#11314).
+    const [realFirst, realSecond] = await startServers(["A", "B"], {
+      realTimes: true,
+    });
+
+    // The same two servers, not new ones.
+    expect(realFirst).toBe(first);
+    expect(realSecond).toBe(second);
+
+    for (const server of [realFirst!, realSecond!]) {
+      expect(server.times).toEqual({
+        heldForAtMostMs: 5 * 60 * 1000,
+        stalledAfterMs: 15 * 1000,
+        keptEveryMs: 5 * 1000,
+        lookedAfterEveryMs: 5 * 1000,
+        askedEveryMs: 100,
+      });
+    }
+
+    // And as a test that names no times: none of the two before it.
+    const [quickFirst, quickSecond] = await startServers(["A", "B"]);
+
+    expect(quickFirst!.times).toEqual(QUICK_TIMES);
+    expect(quickSecond!.times).toEqual(QUICK_TIMES);
+  });
+
+  test("a server not as it started once its test is over - its create chain paused, the incident held - runs no other test: the next one runs on a new server, and on the same other one", async () => {
+    const [creating, other] = await startServers(["A", "B"]);
+    const creatingPid: number | undefined = creating!.pid;
+    const otherPid: number | undefined = other!.pid;
+
+    void creating!
+      .ask("createIncident", { pauseAtFirstState: true })
+      .catch((): void => {
+        // It is stopped below.
+      });
+    await creating!.paused();
+    await waitUntil("the incident's line is in Valkey", async () => {
+      return Object.keys(await theLine()).length > 0;
+    });
+
+    // As each test ends.
+    const stopped: Record<string, string> = await putServersBackOrStopThem();
+
+    expect(Object.keys(stopped)).toEqual(["A"]);
+    expect(stopped["A"]).toContain("a create chain is paused");
+    expect(stopped["A"]).toContain("it holds the incident's messages");
+    expect(stopped["A"]).toContain("it holds 1 line(s)");
+    expect(creating!.isRunning()).toBe(false);
+    await deleteTheLines();
+
+    const [next, kept] = await startServers(["A", "B"]);
+
+    expect(next).not.toBe(creating);
+    expect(next!.pid).not.toBe(creatingPid);
+    expect(kept).toBe(other);
+    expect(kept!.pid).toBe(otherPid);
+
+    // The new one is the first test's A again: it holds nothing, and posts as any.
+    const created: Promise<JSONObject> = next!.ask("createIncident", {
+      pauseAtFirstState: true,
+    });
+    await next!.paused();
+    await next!.ask("resume");
+    await created;
+    await slack.waitFor(2);
+    await next!.ask("drained");
+
+    expect(slack.said()).toEqual(["A: Incident Created", "A: Platform added"]);
+  });
+
+  test("a server a test froze runs no other test, though it was let go on and answers: the next test runs on a new one", async () => {
+    const [first, frozen] = await startServers(["A", "B"]);
+    const frozenPid: number | undefined = frozen!.pid;
+
+    frozen!.freeze();
+    frozen!.resume();
+    await frozen!.ask("drained");
+
+    expect(await putServersBackOrStopThem()).toEqual({ B: "it was frozen" });
+
+    const [kept, next] = await startServers(["A", "B"]);
+
+    expect(kept).toBe(first);
+    expect(next!.pid).not.toBe(frozenPid);
+    expect(next!.wasFrozen).toBe(false);
+  });
+
+  test("a test begins only once Valkey holds nothing of the last one", async () => {
+    await inspector.set(`${KEY_PREFIX}incidentId:left-by-an-earlier-test`, "1");
+
+    await expect(startServers(["A", "B"])).rejects.toThrow(
+      "Valkey still holds 1 line(s) of an earlier test",
+    );
+
+    await deleteTheLines();
+
+    const [first, second] = await startServers(["A", "B"]);
+
+    expect(first!.times).toEqual(QUICK_TIMES);
+    expect(second!.times).toEqual(QUICK_TIMES);
+  });
+
+  test("a post made for an earlier test counts for no test, and fails the test that hears it", () => {
+    // A server's IPC channel, as this file hears it, with nothing behind it.
+    const child: EventEmitter = new EventEmitter();
+    const sent: Array<unknown> = [];
+    (child as unknown as { send: (message: unknown) => boolean }).send = (
+      message: unknown,
+    ): boolean => {
+      sent.push(message);
+      return true;
+    };
+
+    const server: Replica = new Replica(
+      "C",
+      child as unknown as ChildProcess,
+      slack,
+    );
+    const post: (seq: number, forTest: number) => ReplicaSlackPost = (
+      seq: number,
+      forTest: number,
+    ): ReplicaSlackPost => {
+      return {
+        event: "slack",
+        replica: "C",
+        testNumber: forTest,
+        seq: seq,
+        channel: "C0EXIST",
+        text: "📝 Valeria posted a note on Incident INC-42.",
+      };
+    };
+
+    child.emit("message", post(1, testNumber - 1));
+
+    // Slack has it, so the server goes on, but this test never heard it.
+    expect(sent).toEqual([{ ack: 1 }]);
+    expect(slack.posts).toEqual([]);
+    expect(server.heardAt).toEqual([]);
+    expect(slack.strays).toEqual([
+      `C, set up for test ${testNumber - 1}, posted "a note" during test ${testNumber}`,
+    ]);
+    expect(() => {
+      failOnStrays(slack.strays);
+    }).toThrow(
+      `Posts made for an earlier test were heard in this one: C, set up for test ${testNumber - 1}, posted "a note" during test ${testNumber}`,
+    );
+
+    // A post of this test is heard as one.
+    child.emit("message", post(2, testNumber));
+
+    expect(sent).toEqual([{ ack: 1 }, { ack: 2 }]);
+    expect(slack.said()).toEqual(["C: a note"]);
+    expect(server.heardAt).toHaveLength(1);
+
+    // This test made the stray up: afterEach is not to fail it.
+    slack.reset();
+    expect(() => {
+      failOnStrays(slack.strays);
+    }).not.toThrow();
   });
 });

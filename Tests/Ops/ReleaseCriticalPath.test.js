@@ -37,6 +37,7 @@ const yaml = require("js-yaml");
 const {
   needsOf,
   ancestorsOf,
+  callsFor,
   danglingNeeds,
   stepCommand,
   releaseTagImages,
@@ -91,10 +92,24 @@ const AGENTS_WITH_THEIR_OWN_RELEASE_TAGS = [
   "podman-agent",
 ];
 
+function mergeJobFor(image) {
+  if (image === "home") {
+    return "home-docker-image-merge";
+  }
+  if (AGENTS_WITH_THEIR_OWN_RELEASE_TAGS.includes(image)) {
+    return "merge-agent-docker-images";
+  }
+  return "merge-core-docker-images";
+}
+
 function buildAndMerge(images) {
-  return images.flatMap((image) => {
-    return [`${image}-docker-image-build`, `${image}-docker-image-merge`];
-  });
+  return [
+    ...new Set(
+      images.flatMap((image) => {
+        return [`${image}-docker-image-build`, mergeJobFor(image)];
+      }),
+    ),
+  ];
 }
 
 const TAGS_WAITED_FOR = [
@@ -143,16 +158,17 @@ const WAITED_FOR_BEFORE = {
   "publish-ios-to-app-store": [BUILD_NUMBER, "read-version"],
   // These four move their own `release` tags at build and merge time.
   ...Object.fromEntries(
-    AGENTS_WITH_THEIR_OWN_RELEASE_TAGS.flatMap((image) => {
-      return [
-        [`${image}-docker-image-build`, [BUILD_NUMBER, "read-version"]],
-        [
-          `${image}-docker-image-merge`,
-          [BUILD_NUMBER, "read-version", `${image}-docker-image-build`],
-        ],
-      ];
+    AGENTS_WITH_THEIR_OWN_RELEASE_TAGS.map((image) => {
+      return [`${image}-docker-image-build`, [BUILD_NUMBER, "read-version"]];
     }),
   ),
+  "merge-agent-docker-images": [
+    BUILD_NUMBER,
+    "read-version",
+    ...AGENTS_WITH_THEIR_OWN_RELEASE_TAGS.map((image) => {
+      return `${image}-docker-image-build`;
+    }),
+  ],
 };
 
 /*
@@ -589,11 +605,16 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       path.join(workDir, "bin", "docker"),
       [
         "#!/usr/bin/env bash",
+        'lock_dir="$FAKE_DOCKER_LOG.lock"',
+        'while ! mkdir "$lock_dir" 2>/dev/null; do sleep 0.01; done',
+        "trap 'rmdir \"$lock_dir\" 2>/dev/null || true' EXIT",
         'printf "%s\\n" "$*" >>"$FAKE_DOCKER_LOG"',
         'count_file="$FAKE_DOCKER_LOG.count"',
         "count=0",
         '[ -f "$count_file" ] && count="$(cat "$count_file")"',
         'count=$((count + 1)); echo "$count" >"$count_file"',
+        'rmdir "$lock_dir" 2>/dev/null || true',
+        "trap - EXIT",
         'if [ "$count" -le "${FAKE_DOCKER_FAIL_FIRST:-0}" ]; then',
         '  echo "denied: You have exceeded a secondary rate limit" >&2; exit 1',
         "fi",
@@ -703,15 +724,28 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
 
   test("waits for the merge of every image it retags", () => {
     for (const image of releaseTagImages(job)) {
-      expect(needsOf(job)).toContain(`${image}-docker-image-merge`);
+      const mergeJob = mergeJobFor(image);
+      expect(needsOf(job)).toContain(mergeJob);
+      expect(
+        callsFor({ [mergeJob]: jobs[mergeJob] }, "merge_docker_manifests.sh", image),
+      ).toHaveLength(1);
     }
   });
 
-  test("moves release and enterprise-release on Docker Hub and GHCR, image by image, from this version's tags", () => {
+  test("moves release and enterprise-release on Docker Hub and GHCR for every image, in release-before-enterprise order per image", () => {
     const run = runStep();
 
     expect(run.status).toBe(0);
-    expect(run.calls).toEqual(releaseTagImages(job).flatMap(moves));
+    for (const image of releaseTagImages(job)) {
+      expect(
+        run.calls.filter((call) => {
+          return call.includes(`oneuptime/${image}:`);
+        }),
+      ).toEqual(moves(image));
+    }
+    expect([...run.calls].sort()).toEqual(
+      releaseTagImages(job).flatMap(moves).sort(),
+    );
   });
 
   test("still moves every other image when one cannot be moved, then fails naming it", () => {
@@ -722,13 +756,14 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
     // probe's release tag is tried four times (retry.sh's three retries) and
     // its enterprise-release tag is not tried after it, as the matrix job's
     // steps stopped at the first that failed; every other image is moved.
-    const expected = releaseTagImages(job).flatMap((image) => {
-      if (image !== "probe") {
-        return moves(image);
-      }
-      return Array(4).fill(moves("probe")[0]);
-    });
-    expect(run.calls).toEqual(expected);
+    for (const image of releaseTagImages(job)) {
+      const imageCalls = run.calls.filter((call) => {
+        return call.includes(`oneuptime/${image}:`);
+      });
+      expect(imageCalls).toEqual(
+        image === "probe" ? Array(4).fill(moves("probe")[0]) : moves(image),
+      );
+    }
   });
 
   test("retries a call GitHub turned away for a moment, and succeeds", () => {
@@ -736,7 +771,10 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
 
     expect(run.status).toBe(0);
     const all = releaseTagImages(job).flatMap(moves);
-    expect(run.calls).toEqual([all[0], ...all]);
+    expect(run.calls).toHaveLength(all.length + 1);
+    for (const expectedCall of all) {
+      expect(run.calls).toContain(expectedCall);
+    }
   });
 
   test("names the failing images, all of them", () => {
@@ -1062,17 +1100,134 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       read("Scripts/GHA/generate_sboms.sh"),
       "IMAGES",
     );
-    const merges = needsOf(jobs["generate-sboms"]).filter((need) => {
-      return need.endsWith("-docker-image-merge");
+    const mergeJobs = needsOf(jobs["generate-sboms"]).filter((need) => {
+      return need.startsWith("merge-") || need.endsWith("-docker-image-merge");
     });
+    const expectedMergeJobs = [
+      ...new Set(
+        scanned.map((image) => {
+          return mergeJobFor(image);
+        }),
+      ),
+    ].sort();
 
     expect(scanned.length).toBeGreaterThan(10);
-    expect([...merges].sort()).toEqual(
-      scanned
-        .map((image) => {
-          return `${image}-docker-image-merge`;
-        })
-        .sort(),
-    );
+    expect([...mergeJobs].sort()).toEqual(expectedMergeJobs);
+    // Every scanned image is merged by one of those merge jobs, and no skipped
+    // image (home) is required by generate-sboms.
+    const sbomAncestors = ancestorsOf(jobs, "generate-sboms");
+    for (const image of scanned) {
+      const mergeJob = mergeJobFor(image);
+      expect(sbomAncestors.has(`${image}-docker-image-build`)).toBe(true);
+      expect(
+        callsFor({ [mergeJob]: jobs[mergeJob] }, "merge_docker_manifests.sh", image),
+      ).toHaveLength(1);
+    }
+    expect(sbomAncestors.has("home-docker-image-build")).toBe(false);
+    expect(sbomAncestors.has("home-docker-image-merge")).toBe(false);
   });
+
+  test.each([
+    [
+      "merge-core-docker-images",
+      [
+        "nginx",
+        "e2e",
+        "test-server",
+        "test",
+        "probe",
+        "runner",
+        "kubernetes-ai-agent",
+        "resource-ai-agent",
+        "app",
+      ],
+      "probe",
+    ],
+    [
+      "merge-agent-docker-images",
+      [
+        "docker-agent",
+        "podman-agent",
+        "kubernetes-log-tailer",
+        "kubernetes-cost-agent",
+      ],
+      "podman-agent",
+    ],
+  ])(
+    "%s runs merge_docker_manifests.sh concurrently for every image and reports any failure deterministically",
+    (jobName, expectedImages, failImage) => {
+      const mergeStep = jobs[jobName].steps.find((step) => {
+        return step.name === "Merge multi-arch manifests";
+      });
+      expect(mergeStep).toBeDefined();
+
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `${jobName}-`));
+      try {
+        const binDir = path.join(tmp, "bin");
+        fs.mkdirSync(binDir);
+        const logFile = path.join(tmp, "docker.log");
+        fs.writeFileSync(logFile, "");
+        fs.writeFileSync(
+          path.join(binDir, "docker"),
+          [
+            "#!/usr/bin/env bash",
+            'lock="$FAKE_DOCKER_LOG.lock"',
+            'while ! mkdir "$lock" 2>/dev/null; do sleep 0.01; done',
+            'printf "%s\\n" "$*" >>"$FAKE_DOCKER_LOG"',
+            'rmdir "$lock" 2>/dev/null || true',
+            'if [ -n "${FAKE_FAIL_IMAGE:-}" ] && [[ "$*" == *"oneuptime/${FAKE_FAIL_IMAGE}:"* ]]; then',
+            '  echo "simulated merge failure for ${FAKE_FAIL_IMAGE}" >&2; exit 1',
+            "fi",
+            "exit 0",
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+
+        const scriptText = mergeStep.run.replace(
+          /\$\{\{needs\.read-version\.outputs\.major_minor\}\}/g,
+          "9.9.9",
+        );
+        const scriptPath = path.join(tmp, "merge.sh");
+        fs.writeFileSync(scriptPath, scriptText);
+
+        // Happy path: all images merge and succeed.
+        const ok = spawnSync("bash", ["-e", scriptPath], {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+            FAKE_DOCKER_LOG: logFile,
+            RETRY_WITH_BACKOFF_DELAYS: "0 0 0",
+          },
+        });
+        expect(ok.status).toBe(0);
+        const calls = fs.readFileSync(logFile, "utf8");
+        for (const image of expectedImages) {
+          expect(calls).toContain(`oneuptime/${image}:9.9.9`);
+        }
+
+        // Failure path: every other image still merges, and exit fails naming failImage.
+        fs.writeFileSync(logFile, "");
+        const failed = spawnSync("bash", ["-e", scriptPath], {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+            FAKE_DOCKER_LOG: logFile,
+            FAKE_FAIL_IMAGE: failImage,
+            RETRY_WITH_BACKOFF_DELAYS: "0 0 0",
+          },
+        });
+        expect(failed.status).not.toBe(0);
+        expect(`${failed.stdout}${failed.stderr}`).toContain(
+          `::error title=Manifest merge failed::${failImage}`,
+        );
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
 });

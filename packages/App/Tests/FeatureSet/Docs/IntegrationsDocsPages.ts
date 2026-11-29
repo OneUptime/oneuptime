@@ -961,6 +961,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Authenticate with Google",
       "Read the audit logs",
       "Read Drive activity",
+      // The scope security cases read groups with (#11552).
+      "Read groups for security cases",
       "Read late OAuth token activity",
       "Activities available to import",
       "Background workers",
