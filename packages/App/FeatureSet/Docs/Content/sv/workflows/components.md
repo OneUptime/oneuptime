@@ -533,7 +533,7 @@ Läser filerna som en post innehåller, med namn, typ och data för varje fil: e
 
 | Inställning | Vad den gör |
 | --- | --- |
-| **Posttyp** | Den sortens post som innehåller filerna: en incident, en incidents interna eller offentliga anteckning, ett larm, ett planerat underhåll med mera. |
+| **Posttyp** | Den sortens post som innehåller filerna: en incident, en incidents interna eller offentliga anteckning, ett larm, en underhållshändelse med mera. |
 | **Post-ID** | Posten som läses, oftast den som startade arbetsflödet, som i `{{local.components.incident-internal-note-on-create-1.returnValues.model._id}}`. |
 
 | Utgång | När |

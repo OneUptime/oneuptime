@@ -12,7 +12,9 @@ import Probe from "../../../../../Models/DatabaseModels/Probe";
 import Runner from "../../../../../Models/DatabaseModels/Runner";
 import RunnerOwnerUser from "../../../../../Models/DatabaseModels/RunnerOwnerUser";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import LinkedTo from "../../../../../Types/BaseDatabase/LinkedTo";
 import MultiSearch from "../../../../../Types/BaseDatabase/MultiSearch";
+import { ColumnAccessControl } from "../../../../../Types/BaseDatabase/AccessControl";
 import SortOrder from "../../../../../Types/BaseDatabase/SortOrder";
 import PermissionScope from "../../../../../Types/Database/AccessControl/PermissionScope";
 import Dictionary from "../../../../../Types/Dictionary";
@@ -685,5 +687,125 @@ describe("a Runner's key, read under a grant scoped to Owned", () => {
         memberWith([row(Permission.RunbookAdmin, PermissionScope.All)]),
       );
     }).not.toThrow();
+  });
+});
+
+/*
+ * A FILTER BY LINKED RECORDS NAMES RELATIONS, AND A RELATION CAN BE KEPT TO
+ * ITS OWNERS (#11429). The Owned scope read a filter by linked records only
+ * by its key ("linkedTo"), so a relation it names that the member reads only
+ * on the records they own narrowed nothing: a match through it said what it
+ * links to on every other record. No relation is kept to owners today - the
+ * columns kept are keys and secrets - so a Runner's labels are made one here,
+ * by the model's own column rules, as such a relation would be declared.
+ */
+describe("a filter by linked records through a relation kept to its owners", () => {
+  const LINKED_LABEL: string = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
+
+  const owned: () => DatabaseCommonInteractionProps =
+    (): DatabaseCommonInteractionProps => {
+      return memberWith([row(Permission.RunbookAdmin, PermissionScope.Owned)]);
+    };
+
+  const byLabels: () => Dictionary<unknown> = (): Dictionary<unknown> => {
+    return {
+      linkedTo: new LinkedTo({ relations: { labels: [LINKED_LABEL] } }),
+    };
+  };
+
+  // A Runner's labels, read only by those who may change Runners.
+  const keepLabelsToOwners: () => void = (): void => {
+    const columnsOf: () => Dictionary<ColumnAccessControl> =
+      Runner.prototype.getColumnAccessControlForAllColumns;
+
+    jest
+      .spyOn(Runner.prototype, "getColumnAccessControlForAllColumns")
+      .mockImplementation(function (
+        this: Runner,
+      ): Dictionary<ColumnAccessControl> {
+        const columns: Dictionary<ColumnAccessControl> = columnsOf.call(this);
+
+        return {
+          ...columns,
+          labels: {
+            ...(columns["labels"] as ColumnAccessControl),
+            read: new Runner().getUpdatePermissions(),
+          },
+        };
+      } as never);
+  };
+
+  test("the relation is kept to the owners for a grant scoped to Owned", () => {
+    keepLabelsToOwners();
+
+    expect(
+      OwnedScopePermission.getColumnsKeptToOwners(Runner, owned()),
+    ).toEqual(expect.arrayContaining(["key", "labels"]));
+  });
+
+  test("names a column kept to the owners, through the relations it names", () => {
+    keepLabelsToOwners();
+
+    expect(
+      OwnedScopePermission.namesColumnsKeptToOwners(
+        Runner,
+        byLabels() as never,
+        owned(),
+      ),
+    ).toBe(true);
+    expect(
+      OwnedScopePermission.getTeamListsOfColumnsKeptToOwnersNamed(
+        Runner,
+        byLabels() as never,
+        owned(),
+      ).length,
+    ).toBe(1);
+  });
+
+  test("with ownership: the read reaches only the Runners the member owns", async () => {
+    keepLabelsToOwners();
+    ownsOnly(OWNED_ID);
+
+    const query: Dictionary<unknown> = await readScopeOf(owned(), byLabels());
+
+    expect(reaches(query, "_id", OWNED_ID)).toBe(true);
+    expect(reaches(query, "_id", OTHER_ID)).toBe(false);
+  });
+
+  test("without it - a grant over the whole project - the read reaches every Runner", async () => {
+    keepLabelsToOwners();
+    ownsOnly(OWNED_ID);
+
+    const props: DatabaseCommonInteractionProps = memberWith([
+      row(Permission.RunbookAdmin, PermissionScope.All),
+    ]);
+
+    expect(
+      OwnedScopePermission.namesColumnsKeptToOwners(
+        Runner,
+        byLabels() as never,
+        props,
+      ),
+    ).toBe(false);
+
+    const query: Dictionary<unknown> = await readScopeOf(props, byLabels());
+
+    expect(reaches(query, "_id", OTHER_ID)).toBe(true);
+  });
+
+  test("through a relation not kept to the owners, it narrows nothing", async () => {
+    ownsOnly(OWNED_ID);
+
+    expect(
+      OwnedScopePermission.namesColumnsKeptToOwners(
+        Runner,
+        byLabels() as never,
+        owned(),
+      ),
+    ).toBe(false);
+
+    const query: Dictionary<unknown> = await readScopeOf(owned(), byLabels());
+
+    expect(reaches(query, "_id", OTHER_ID)).toBe(true);
   });
 });

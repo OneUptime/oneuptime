@@ -1507,9 +1507,15 @@ then `npm run i18n:validate` from the root.
   The authenticator app has one word in each language too, the Dashboard's Authenticator apps
   card's, on the sign-in page, in the setup key both draw, in the server's messages and the
   docs: setting up two-factor authentication in Hindi offered "प्रमाणीकरण ऐप", asked for the
-  code from the "प्रमाणक ऐप" and listed it under "ऑथेंटिकेटर ऐप" (#10915). Enforced by
+  code from the "प्रमाणक ऐप" and listed it under "ऑथेंटिकेटर ऐप" (#10915).
+  Where a language rightly says two words for two things one English word names, a feature says
+  one of them for its thing on all its pages: French says "balise" for an HTML tag and a Microsoft
+  Teams tag and "étiquette" for a cloud's tag, and the Required Tags card titled its tags
+  "Étiquettes obligatoires" over a Tag Key field named "Clé de balise", the key the Schedules and
+  Cost Groups shared, in French, Danish and Persian (#11569). Enforced by
   [OneNamePerThingGuard](../../packages/App/Tests/Dashboard/OneNamePerThingGuard.test.ts),
   [OneWordInSentencesPerThing](../../packages/App/Tests/Dashboard/OneWordInSentencesPerThing.test.ts),
+  [OneWordForAThingPerFeature](../../packages/App/Tests/Dashboard/OneWordForAThingPerFeature.test.ts),
   [ProbeWordPerLanguage](../../packages/App/Tests/FeatureSet/Docs/ProbeWordPerLanguage.test.ts),
   [AuthenticatorAppWordPerLanguage](../../packages/App/Tests/Dashboard/AuthenticatorAppWordPerLanguage.test.ts)
   and
@@ -1564,6 +1570,13 @@ then `npm run i18n:validate` from the root.
   that belongs to the English, as written, stays next to its word: a field a search is typed with
   ("user:"), or a setting in a vendor's console. Enforced by
   [DashboardFrenchPunctuation](../../packages/App/Tests/Dashboard/DashboardFrenchPunctuation.test.ts).
+- **Values are joined with the reader's marks.** A template with no words of its own still joins its
+  values with marks, and a language writes them its own way: Arabic and Persian join with "،",
+  Chinese with "，" and "：", Japanese with "、", and French spaces its colon. Such a template is a
+  key like any other, worded in each language, never English's marks for everyone: the uptime bars
+  joined a day's name and its maintenance with ", " in Arabic, Persian and Chinese, where the
+  status page's own key said "،" and "，" (#11556). Enforced by
+  [JoiningMarksInReadersLanguage](../../packages/App/Tests/Dashboard/JoiningMarksInReadersLanguage.test.ts).
 - **French keeps each mark on the line of its words.** A line may break at a plain space, and the
   empty Archived Workflows page started a line with "»" (#8032). The locale files keep the plain
   space their translators type, and OneUptime draws it as French typography writes it: a narrow

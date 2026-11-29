@@ -51,11 +51,14 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import RankedBars, { RankedBarItem } from "../SecurityOverview/RankedBars";
 import {
+  BREAKDOWN_DESCRIPTION,
+  BREAKDOWN_DESCRIPTION_ONE_ACCOUNT,
   BREAKDOWN_REST_LABELS,
-  CLOUD_COST_DIMENSION_OPTIONS,
   CLOUD_COST_PERIOD_OPTIONS,
   CloudCostPeriod,
   CloudCostShareLabel,
+  getBreakdownDescription,
+  getCloudCostDimensionOptions,
   getCloudCostPeriodWindow,
   getCloudCostShareLabel,
 } from "./CloudCostBreakdown";
@@ -94,22 +97,25 @@ import {
 /*
  * WHERE THE MONEY GOES: what cost the most in a period - this month, last
  * month or the last 30 days - by service, Region, account or resource; by
- * App Platforms environment or app; or by a tag's value. A breakdown by a
- * column lists the whole period's spend. One by environment, app or tag
- * lists only those, and says under the list what the rest came to - what
- * is in no environment, what an environment is billed that is no one
- * app's, or what does not carry the tag - so its rows never read as the
- * period's whole.
+ * App Platforms environment or app; by a tag's value; or by a cost view's
+ * groups. A breakdown by a column lists the whole period's spend. One by
+ * environment, app, tag or group lists only those, and says under the
+ * list what the rest came to - what is in no environment, what an
+ * environment is billed that is no one app's, what does not carry the
+ * tag, or what is in no group - so its rows never read as the period's
+ * whole.
  */
 
 export const BREAKDOWN_TITLE: string = translationKey("Where the money goes");
-export const BREAKDOWN_DESCRIPTION: string = translationKey(
-  "What cost the most: by service, Region, account or resource, by App Platforms environment or app, or by tag.",
-);
-// On an account's own Costs, which has no Accounts choice.
-export const BREAKDOWN_DESCRIPTION_ONE_ACCOUNT: string = translationKey(
-  "What cost the most: by service, Region or resource, by App Platforms environment or app, or by tag.",
-);
+/*
+ * What it breaks the spend down by, said from the choices' own module
+ * (CloudCostBreakdown), which holds each to naming every choice.
+ */
+export {
+  BREAKDOWN_DESCRIPTION,
+  BREAKDOWN_DESCRIPTION_ONE_ACCOUNT,
+  getBreakdownDescription,
+};
 export const BREAKDOWN_EMPTY: string = translationKey(
   "Nothing cost anything in this period.",
 );
@@ -806,11 +812,7 @@ const CloudCostBreakdownCard: FunctionComponent<ComponentProps> = (
   return (
     <Card
       title={BREAKDOWN_TITLE}
-      description={
-        props.isOneAccount
-          ? BREAKDOWN_DESCRIPTION_ONE_ACCOUNT
-          : BREAKDOWN_DESCRIPTION
-      }
+      description={getBreakdownDescription(props.isOneAccount)}
       rightElement={
         props.scope.basis ? (
           <CloudCostBasisPill basis={props.scope.basis} />
@@ -842,11 +844,7 @@ const CloudCostBreakdownCard: FunctionComponent<ComponentProps> = (
             ariaLabel="Break down by"
             className="flex-wrap"
             dataTestId="cloud-cost-breakdown-dimension"
-            options={CLOUD_COST_DIMENSION_OPTIONS.filter(
-              (option: { value: CloudCostDimension }): boolean => {
-                return !props.isOneAccount || option.value !== "cloudAccountId";
-              },
-            )}
+            options={getCloudCostDimensionOptions(props.isOneAccount)}
             selectedValue={dimension}
             onSelect={(value: string) => {
               setDimension(value as CloudCostDimension);

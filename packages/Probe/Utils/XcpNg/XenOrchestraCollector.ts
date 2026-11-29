@@ -25,6 +25,7 @@ import XenOrchestraClient, {
   XenOrchestraPluginState,
 } from "./XenOrchestraClient";
 import { AppVersion } from "Common/Server/EnvironmentConfig";
+import { JSONArray } from "Common/Types/JSON";
 import XcpNgCollectionErrorCode from "Common/Types/XcpNg/XcpNgCollectionError";
 import XcpNgConnectionType from "Common/Types/XcpNg/XcpNgConnectionType";
 import {
@@ -109,12 +110,14 @@ export const DEFAULT_XEN_ORCHESTRA_DEPENDENCIES: XenOrchestraCollectorDependenci
 /*
  * What a connection's previous reads left for the next one, in this
  * probe's memory only (a restart starts again, as the agent's collector
- * does): the series served without a timestamp, to mark one that is gone
- * stale; when each counter was first read; and the last check of the API
- * token, for the settings it was made with.
+ * does): the series served without a timestamp, and the address they were
+ * read at, to mark one that is gone stale - or every one of them, when the
+ * next read fails (#11318); when each counter was first read; and the last
+ * check of the API token, for the settings it was made with.
  */
 interface ConnectionState {
   previousUntimedSeries: Map<string, OpenMetricsSample>;
+  previousTarget?: { host: string; port: number } | undefined;
   counterStartTimes: Map<string, number>;
   tokenCheck?:
     | {
@@ -253,10 +256,72 @@ function describePools(pools: Array<XcpNgPoolSummary>): string {
     .join(", ");
 }
 
+/*
+ * A failed read's stale markers (#11318): the series the connection's last
+ * good read served without a timestamp, each marked stale at the moment the
+ * failed read began, as the agent's prometheus receiver marks a failed
+ * scrape's (XcpNgOtlpBuilder.buildStaleMarkers) - then forgotten, as the
+ * receiver forgets them: a read that fails again sends nothing, and the
+ * next good read sends them with their values. Null when the last good read
+ * left nothing to mark: none since the probe started, or it was marked.
+ */
+export function takeStaleMarkersOfLastRead(data: {
+  connectionId: string;
+  failedAt: Date;
+  scopeVersion: string;
+}): JSONArray | null {
+  const state: ConnectionState | undefined = connectionStates.get(
+    data.connectionId,
+  );
+
+  if (!state || !state.previousTarget || !state.previousUntimedSeries.size) {
+    return null;
+  }
+
+  const stale: XcpNgOtlpBuildResult = XcpNgOtlpBuilder.buildStaleMarkers({
+    previousUntimedSeries: state.previousUntimedSeries,
+    scrapeTimeMs: data.failedAt.getTime(),
+    target: state.previousTarget,
+    scopeVersion: data.scopeVersion,
+  });
+
+  state.previousUntimedSeries = new Map();
+
+  return stale.resourceCount > 0 ? stale.resourceMetrics : null;
+}
+
 export default class XenOrchestraCollector {
+  /*
+   * One read, reported: whatever it found, or why it failed - with the
+   * series its last good read sent marked stale, when it failed (#11318).
+   */
   public static async collect(
     job: XcpNgCollectionJob,
     dependencies: XenOrchestraCollectorDependencies = DEFAULT_XEN_ORCHESTRA_DEPENDENCIES,
+  ): Promise<XcpNgCollectionReport> {
+    const report: XcpNgCollectionReport = await XenOrchestraCollector.read(
+      job,
+      dependencies,
+    );
+
+    if (report.status === "Failed") {
+      const staleMarkers: JSONArray | null = takeStaleMarkersOfLastRead({
+        connectionId: job.xcpNgConnectionId,
+        failedAt: new Date(report.collectedAt),
+        scopeVersion: dependencies.scopeVersion,
+      });
+
+      if (staleMarkers) {
+        report.resourceMetrics = staleMarkers;
+      }
+    }
+
+    return report;
+  }
+
+  private static async read(
+    job: XcpNgCollectionJob,
+    dependencies: XenOrchestraCollectorDependencies,
   ): Promise<XcpNgCollectionReport> {
     const startedAt: Date = dependencies.now();
     const report: XcpNgCollectionReport = {
@@ -354,6 +419,7 @@ export default class XenOrchestraCollector {
 
       // Kept only for a read that is sent: the next one compares with it.
       state.previousUntimedSeries = built.untimedSeries;
+      state.previousTarget = { host: address.host, port: address.port };
 
       const warnings: Array<string> = [];
 

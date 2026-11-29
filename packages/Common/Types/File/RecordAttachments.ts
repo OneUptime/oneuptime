@@ -135,8 +135,8 @@ export const ATTACHMENT_LEFT_OUT_MESSAGES: Readonly<
     "No file of this project the workflow may see has this id. It may have been deleted, or belong to another project.",
   [AttachmentLeftOutReason.NotAllowed]:
     "Only documents, spreadsheets, presentations, pictures, text, data, archives and packet captures that hold what their type says are handed out. An SVG can carry script, so it is left out.",
-  [AttachmentLeftOutReason.TooLarge]: `It is larger than ${ATTACHMENT_MAX_SIZE_IN_BYTES / (1024 * 1024)} MB, the most one file may be.`,
-  [AttachmentLeftOutReason.OverTotalSize]: `With the files before it, it would come to more than ${ATTACHMENTS_MAX_TOTAL_SIZE_IN_BYTES / (1024 * 1024)} MB, the most one read hands out.`,
+  [AttachmentLeftOutReason.TooLarge]: `It is larger than ${ATTACHMENT_MAX_SIZE_IN_BYTES / (1024 * 1024)}\u00A0MB, the most one file may be.`,
+  [AttachmentLeftOutReason.OverTotalSize]: `With the files before it, it would come to more than ${ATTACHMENTS_MAX_TOTAL_SIZE_IN_BYTES / (1024 * 1024)}\u00A0MB, the most one read hands out.`,
   [AttachmentLeftOutReason.TooMany]: `The record holds more than ${ATTACHMENTS_MAX_COUNT} files. Only the first ${ATTACHMENTS_MAX_COUNT} are handed out.`,
 };
 

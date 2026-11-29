@@ -8,9 +8,10 @@ import { describe, expect, test } from "@jest/globals";
 
 /*
  * The one reading of a resource that both the ingest (OtelIngestBaseService.
- * getRumClientType) and the Inventory's Host resolver (TelemetryEntity) file
- * a RUM client by, so a device an app names in host.name is a host item in
- * Inventory exactly when ingest files its telemetry as RUM (issue #11257).
+ * getRumClientType) and the Inventory's Host resolver
+ * (Server/Utils/Telemetry/TelemetryEntity) file a RUM client by, so a device
+ * an app names in host.name is a host item in Inventory exactly when ingest
+ * files its telemetry as RUM (issue #11257).
  */
 
 function reader(

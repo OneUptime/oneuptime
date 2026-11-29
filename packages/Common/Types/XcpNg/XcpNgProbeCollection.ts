@@ -286,6 +286,12 @@ export interface XcpNgCollectionReport extends XcpNgProbeReportBase {
    * exactly as the XCP-ng Agent's collector sends it - present when it
    * succeeded. The server stamps xen_orchestra.name itself, and keeps only
    * the pools this connection reads.
+   *
+   * On a failed read, the stale markers (flags 1, no value) of the series
+   * the last good read served without a timestamp, as the agent's
+   * prometheus receiver sends for a scrape that fails (#11318): the server
+   * keeps nothing else of a failed read, and only for the pools the
+   * connection reads already - it never makes or takes over one for it.
    */
   resourceMetrics?: JSONArray | undefined;
   // XAPI: what the next collection starts from.
