@@ -813,6 +813,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     "DiscoveredDevices.writeSuppressions NetworkTopologySuppression":
       Why.Recorded,
   },
+  /*
+   * The alert policy each monitor a person moved off it before this was
+   * kept was let go from, recorded once by a data migration (#11541): what
+   * the engine read already from the template it was created from.
+   */
+  "packages/Common/Server/Utils/NetworkDevice/PolicyMonitorsLetGoEarlier.ts": {
+    "(module) Monitor": Why.Migration,
+  },
   "packages/Common/Server/Utils/OnCall/FirstPagedAt.ts": {
     "(module) Alert": Why.Bookkeeping,
     "(module) Incident": Why.Bookkeeping,

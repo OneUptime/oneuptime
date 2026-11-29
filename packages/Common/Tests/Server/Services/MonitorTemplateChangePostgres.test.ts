@@ -1853,14 +1853,22 @@ describePostgres(
       const updateOneBy: typeof MonitorService.updateOneBy =
         MonitorService.updateOneBy.bind(MonitorService);
 
+      // Each held write of the move, by its monitor: what it wrote.
+      const heldWrites: Map<string, Array<number>> = new Map<
+        string,
+        Array<number>
+      >();
+
       const writeSpy: { mockRestore: () => void } = jest
         .spyOn(MonitorService, "updateOneBy")
         .mockImplementation((async (
           updateOneByOf: Parameters<typeof MonitorService.updateOneBy>[0],
         ): Promise<number> => {
-          const monitorId: string = String(
-            (updateOneByOf.query as Record<string, unknown>)["_id"],
-          );
+          const query: Record<string, unknown> = updateOneByOf.query as Record<
+            string,
+            unknown
+          >;
+          const monitorId: string = String(query["_id"]);
 
           if (
             monitorId === beforeItsWrite.monitorId.toString() &&
@@ -1873,13 +1881,37 @@ describePostgres(
             });
           }
 
-          return await updateOneBy(updateOneByOf);
+          const written: number = await updateOneBy(updateOneByOf);
+
+          if ("version" in query) {
+            heldWrites.set(monitorId, [
+              ...(heldWrites.get(monitorId) || []),
+              written,
+            ]);
+          }
+
+          return written;
         }) as never);
 
       await MonitorTemplateChangeRunner.runProjectChanges(projectId);
 
       checkSpy.mockRestore();
       writeSpy.mockRestore();
+
+      /*
+       * The move's own write lands at the version it read: once for each
+       * monitor it moved, and once, writing nothing, for the one the person
+       * moved between its read and its write - never the by-id fallback.
+       */
+      expect({
+        untouched: heldWrites.get(untouched.monitorId.toString()),
+        afterItsMove: heldWrites.get(afterItsMove.monitorId.toString()),
+        beforeItsWrite: heldWrites.get(beforeItsWrite.monitorId.toString()),
+      }).toEqual({
+        untouched: [1],
+        afterItsMove: [1],
+        beforeItsWrite: [0],
+      });
 
       expect([...raced].sort()).toEqual(
         [
