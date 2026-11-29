@@ -1380,19 +1380,19 @@ export default class ProjectAPI extends BaseAPI<Project, ProjectServiceType> {
               req,
               userId: (req as OneUptimeRequest).userAuthorization!.userId!,
               projectIds: projects
-                .map((project: Project): ObjectID | null => {
-                  return project.id;
+                .filter((project: Project): boolean => {
+                  return Boolean(project._id);
                 })
-                .filter((id: ObjectID | null): id is ObjectID => {
-                  return Boolean(id);
+                .map((project: Project): ObjectID => {
+                  return new ObjectID(project._id!.toString());
                 }),
             });
 
           const answered: Array<Project> = projects.map(
             (project: Project): Project => {
               // One whose id is missing cannot be asked about: told as little.
-              return !project.id ||
-                awaitingSsoSignIn.has(project.id.toString().toLowerCase())
+              return !project._id ||
+                awaitingSsoSignIn.has(project._id.toString().toLowerCase())
                 ? getProjectBeforeSsoSignIn(project)
                 : project;
             },
