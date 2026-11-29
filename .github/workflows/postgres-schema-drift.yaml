@@ -3805,6 +3805,28 @@ jobs:
           Tests/Server/Services/ReadsWithholdPerRecordPostgres.test.ts
           --forceExit
 
+      # #10472: clones the migrated data store, data asset, scan, finding,
+      # cloud account, probe and network device tables (labels and owners)
+      # with the team and permission ones, and reads them through the
+      # services with the props the real user middleware builds: a column
+      # held to its own read through a relation - a store's sensitivity and
+      # risk score, a scan's counts, a probe's trap report, an account's id -
+      # is read, filtered, counted and ordered only on the related records
+      # the reader's labels, owners and blocks let them read it on, and a
+      # reader whose reach narrows nothing pays no extra statement for it.
+      - name: Test reads through relations weigh the related records, on migrated Postgres
+        if: matrix.shard == 5
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_RELATION_READS_WEIGH_RECORDS_TESTS: "true"
+          RELATION_READS_WEIGH_RECORDS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          RELATION_READS_WEIGH_RECORDS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RELATION_READS_WEIGH_RECORDS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/Services/RelationReadsWeighRelatedRecordsPostgres.test.ts
+          --forceExit
+
       # Clones the migrated incident on-call rule and owning team tables,
       # with the user, project, team, label and permission ones, into an
       # isolated schema and sends reads, changes, deletes and creates of
