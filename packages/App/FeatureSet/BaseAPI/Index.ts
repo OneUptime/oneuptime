@@ -112,6 +112,7 @@ import AlertVideoCallService, {
 import WorkspaceNotificationSummaryAPI from "Common/Server/API/WorkspaceNotificationSummaryAPI";
 import DashboardAPI from "Common/Server/API/DashboardAPI";
 import DashboardDomainAPI from "Common/Server/API/DashboardDomainAPI";
+import DashboardHeaderCountsAPI from "Common/Server/API/DashboardHeaderCountsAPI";
 import StatusPageDomainAPI from "Common/Server/API/StatusPageDomainAPI";
 import DomainAPI from "Common/Server/API/DomainAPI";
 import ApiKeyAPI from "Common/Server/API/ApiKeyAPI";
@@ -8761,6 +8762,12 @@ const BaseAPIFeatureSet: FeatureSet = {
      * claims.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, new TopologyAPI().getRouter());
+    /*
+     * Batched notification-bell counts for the Dashboard header (#11751):
+     * POST /api/dashboard/header-counts runs all permitted counts in parallel
+     * in a single HTTP request.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, DashboardHeaderCountsAPI);
   },
 };
 

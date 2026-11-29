@@ -1,5 +1,12 @@
 import "@testing-library/jest-dom";
-import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -55,6 +62,7 @@ import DashboardToolbar, {
   DASHBOARD_EDIT_BUTTON_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/DashboardToolbar";
 import DashboardBaseComponentElement, {
+  preloadDashboardWidgets,
   WIDGET_DRAG_BAR_TEST_ID,
   WIDGET_EDIT_BUTTON_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
@@ -217,6 +225,14 @@ describe("DashboardToolbar direct Edit button and contrast", () => {
 });
 
 describe("DashboardBaseComponent section headers and tactile edit mode", () => {
+  beforeAll(async () => {
+    await preloadDashboardWidgets([
+      DashboardComponentType.Text,
+      DashboardComponentType.Value,
+      DashboardComponentType.Chart,
+    ]);
+  });
+
   function renderCard(options: {
     widget: DashboardBaseComponent;
     isEditMode: boolean;

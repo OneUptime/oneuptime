@@ -317,3 +317,73 @@ describe("StatusPageLiveRefreshUtil.shouldRefreshNow", () => {
     expect(StatusPageLiveRefreshUtil.RefreshIntervalInSeconds).toBe(60);
   });
 });
+
+describe("StatusPageLiveRefreshUtil jitter", () => {
+  test("spreads refresh delays across [60s, 75s] by default", () => {
+    expect(StatusPageLiveRefreshUtil.MaxRefreshJitterInSeconds).toBe(15);
+
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        random: () => {
+          return 0;
+        },
+      }),
+    ).toBe(60000);
+
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        random: () => {
+          return 0.5;
+        },
+      }),
+    ).toBe(67500);
+
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        random: () => {
+          return 1;
+        },
+      }),
+    ).toBe(75000);
+  });
+
+  test("returns jittered interval in whole seconds bounded to [60, 75]", () => {
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshIntervalInSeconds({
+        random: () => {
+          return 0;
+        },
+      }),
+    ).toBe(60);
+
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshIntervalInSeconds({
+        random: () => {
+          return 1;
+        },
+      }),
+    ).toBe(75);
+  });
+
+  test("clamps out-of-range random inputs and supports custom base/jitter", () => {
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        baseIntervalInSeconds: 30,
+        maxJitterInSeconds: 10,
+        random: () => {
+          return -1;
+        },
+      }),
+    ).toBe(30000);
+
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        baseIntervalInSeconds: 30,
+        maxJitterInSeconds: 10,
+        random: () => {
+          return 2;
+        },
+      }),
+    ).toBe(40000);
+  });
+});
