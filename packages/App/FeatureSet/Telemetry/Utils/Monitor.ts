@@ -87,13 +87,174 @@ export default class MonitorUtil {
    * True when any part of the monitor steps references a
    * {{monitorSecrets.*}} value, or a script asks for a one-time code with
    * oneuptime.getTotpCode - either needs the monitor's secrets.
+   *
+   * Inspects the step fields directly without calling toJSON() or
+   * JSON.stringify() so the ~90% of monitors without secrets avoid expensive
+   * full-tree serialization on every /monitor/list request (#11745).
    */
   public static monitorStepsReferenceSecrets(
     monitorSteps: MonitorSteps,
   ): boolean {
-    const steps: string = JSONFunctions.toString(monitorSteps.toJSON());
+    const steps: Array<MonitorStep> =
+      monitorSteps?.data?.monitorStepsInstanceArray || [];
 
-    return this.hasSecrets(steps) || callsTotpCodeFunction(steps);
+    for (const step of steps) {
+      const data: MonitorStep["data"] = step?.data;
+
+      if (!data) {
+        continue;
+      }
+
+      if (this.destinationHasSecrets(data.monitorDestination)) {
+        return true;
+      }
+
+      if (data.requestHeaders) {
+        for (const [key, value] of Object.entries(data.requestHeaders)) {
+          if (
+            this.hasSecrets(key) ||
+            (typeof value === "string" && this.hasSecrets(value))
+          ) {
+            return true;
+          }
+        }
+      }
+
+      if (
+        typeof data.requestBody === "string" &&
+        this.hasSecrets(data.requestBody)
+      ) {
+        return true;
+      }
+
+      if (
+        (typeof data.tlsClientCertificate === "string" &&
+          this.hasSecrets(data.tlsClientCertificate)) ||
+        (typeof data.tlsClientKey === "string" &&
+          this.hasSecrets(data.tlsClientKey)) ||
+        (typeof data.tlsClientKeyPassphrase === "string" &&
+          this.hasSecrets(data.tlsClientKeyPassphrase))
+      ) {
+        return true;
+      }
+
+      if (
+        typeof data.customCode === "string" &&
+        (this.hasSecrets(data.customCode) ||
+          callsTotpCodeFunction(data.customCode))
+      ) {
+        return true;
+      }
+
+      if (data.snmpMonitor) {
+        if (
+          (typeof data.snmpMonitor.communityString === "string" &&
+            this.hasSecrets(data.snmpMonitor.communityString)) ||
+          (typeof data.snmpMonitor.snmpV3Auth?.authKey === "string" &&
+            this.hasSecrets(data.snmpMonitor.snmpV3Auth.authKey)) ||
+          (typeof data.snmpMonitor.snmpV3Auth?.privKey === "string" &&
+            this.hasSecrets(data.snmpMonitor.snmpV3Auth.privKey))
+        ) {
+          return true;
+        }
+      }
+
+      if (data.dnsMonitor) {
+        if (
+          (typeof data.dnsMonitor.hostname === "string" &&
+            this.hasSecrets(data.dnsMonitor.hostname)) ||
+          (typeof data.dnsMonitor.queryName === "string" &&
+            this.hasSecrets(data.dnsMonitor.queryName))
+        ) {
+          return true;
+        }
+      }
+
+      if (
+        typeof data.domainMonitor?.domainName === "string" &&
+        this.hasSecrets(data.domainMonitor.domainName)
+      ) {
+        return true;
+      }
+
+      if (
+        typeof data.dnssecMonitor?.domainName === "string" &&
+        this.hasSecrets(data.dnssecMonitor.domainName)
+      ) {
+        return true;
+      }
+
+      if (data.sqlMonitor) {
+        if (
+          (typeof data.sqlMonitor.password === "string" &&
+            this.hasSecrets(data.sqlMonitor.password)) ||
+          (typeof data.sqlMonitor.username === "string" &&
+            this.hasSecrets(data.sqlMonitor.username)) ||
+          (typeof data.sqlMonitor.host === "string" &&
+            this.hasSecrets(data.sqlMonitor.host)) ||
+          (typeof data.sqlMonitor.databaseName === "string" &&
+            this.hasSecrets(data.sqlMonitor.databaseName)) ||
+          (typeof data.sqlMonitor.query === "string" &&
+            this.hasSecrets(data.sqlMonitor.query))
+        ) {
+          return true;
+        }
+      }
+
+      if (data.databaseMonitor) {
+        if (
+          (typeof data.databaseMonitor.password === "string" &&
+            this.hasSecrets(data.databaseMonitor.password)) ||
+          (typeof data.databaseMonitor.username === "string" &&
+            this.hasSecrets(data.databaseMonitor.username)) ||
+          (typeof data.databaseMonitor.host === "string" &&
+            this.hasSecrets(data.databaseMonitor.host)) ||
+          (typeof data.databaseMonitor.databaseName === "string" &&
+            this.hasSecrets(data.databaseMonitor.databaseName))
+        ) {
+          return true;
+        }
+      }
+
+      if (
+        typeof data.externalStatusPageMonitor?.statusPageUrl === "string" &&
+        this.hasSecrets(data.externalStatusPageMonitor.statusPageUrl)
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static destinationHasSecrets(
+    destination: URL | Hostname | IP | string | undefined,
+  ): boolean {
+    if (!destination) {
+      return false;
+    }
+
+    if (typeof destination === "string") {
+      return this.hasSecrets(destination);
+    }
+
+    if (
+      destination instanceof URL ||
+      destination instanceof Hostname ||
+      destination instanceof IP
+    ) {
+      return this.hasSecrets(destination.toString());
+    }
+
+    if (
+      typeof (destination as { toString?: () => string }).toString ===
+        "function" &&
+      destination.toString !== Object.prototype.toString
+    ) {
+      return this.hasSecrets(destination.toString());
+    }
+
+    return this.hasSecrets(JSONFunctions.toString(destination as JSONObject));
   }
 
   public static async populateSecretsInMonitorSteps(data: {

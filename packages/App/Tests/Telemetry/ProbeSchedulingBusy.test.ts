@@ -891,7 +891,7 @@ describe("the probe scheduling endpoints when the server is busy", () => {
  */
 describe("the lane each scheduling endpoint asks for", () => {
   const ROUTES: Array<{ uri: string; lane: ProbeSchedulingLane }> = [
-    { uri: "/monitor/list", lane: ProbeSchedulingLane.Work },
+    { uri: "/monitor/list", lane: ProbeSchedulingLane.MonitorList },
     { uri: "/monitor-test/list", lane: ProbeSchedulingLane.MonitorTests },
     { uri: "/probe/network-device/list", lane: ProbeSchedulingLane.Work },
   ];
@@ -920,7 +920,7 @@ describe("the lane each scheduling endpoint asks for", () => {
     });
   }
 
-  test("a Test Monitor fetch goes on to its handler while every work slot is held and the work queue is full", async () => {
+  test("/monitor/list and Test Monitor fetches go on to their handlers while every work slot is held and the work queue is full", async () => {
     const work: number = ProbeSchedulingLimiterInstance.limits.maxRunning;
     const waiting: number =
       ProbeSchedulingLimiterInstance.limits.maxWaitingPerKey;
@@ -947,7 +947,21 @@ describe("the lane each scheduling endpoint asks for", () => {
 
     try {
       await settle();
-      // A monitor fetch of the same probe is answered busy now.
+      // An auxiliary work-lane fetch of the same probe is answered busy now.
+      const deviceRes: FakeResponse = new FakeResponse();
+      const deviceNext: AnyMock = jest.fn() as unknown as AnyMock;
+      await (
+        mockRouter.match("post", "/probe/network-device/list")
+          .middlewares[1] as ProbeSchedulingMiddlewareFunction
+      )(
+        makeRequest({ capabilities: RETRYING_PROBE }),
+        asExpress(deviceRes),
+        deviceNext as NextFunction,
+      );
+      expect(deviceRes.statusCode).toBe(429);
+      expect(deviceNext).not.toHaveBeenCalled();
+
+      // Core /monitor/list runs in its isolated MonitorList lane and goes on at once (#11745).
       const monitorRes: FakeResponse = new FakeResponse();
       const monitorNext: AnyMock = jest.fn() as unknown as AnyMock;
       await (
@@ -958,8 +972,21 @@ describe("the lane each scheduling endpoint asks for", () => {
         asExpress(monitorRes),
         monitorNext as NextFunction,
       );
-      expect(monitorRes.statusCode).toBe(429);
-      expect(monitorNext).not.toHaveBeenCalled();
+      expect(monitorNext).toHaveBeenCalledWith();
+      expect(
+        ProbeSchedulingLimiterInstance.runningCount(
+          PROBE_ID.toString(),
+          ProbeSchedulingLane.MonitorList,
+        ),
+      ).toBe(1);
+
+      monitorRes.send([]);
+      expect(
+        ProbeSchedulingLimiterInstance.runningCount(
+          undefined,
+          ProbeSchedulingLane.MonitorList,
+        ),
+      ).toBe(0);
 
       // Its Test Monitor fetch goes on at once.
       const testRes: FakeResponse = new FakeResponse();

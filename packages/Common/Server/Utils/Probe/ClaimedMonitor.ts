@@ -1,4 +1,9 @@
 import Monitor from "../../../Models/DatabaseModels/Monitor";
+import HTTPMethod from "../../../Types/API/HTTPMethod";
+import { CheckOn } from "../../../Types/Monitor/CriteriaFilter";
+import MonitorCriteria from "../../../Types/Monitor/MonitorCriteria";
+import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
+import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorStepsColumnTransformer from "../../../Types/Monitor/MonitorStepsColumnTransformer";
 import MonitorType from "../../../Types/Monitor/MonitorType";
@@ -95,6 +100,95 @@ export default class ClaimedMonitor {
       monitor.monitorSteps = MonitorStepsColumnTransformer.from(
         row.monitorSteps,
       ) as MonitorSteps;
+    }
+
+    return monitor;
+  }
+
+  /*
+   * Computes whether a Website monitor step can safely use HTTP HEAD instead
+   * of GET before its monitorCriteria are stripped for wire transfer (#11745).
+   */
+  public static computeUseHeadRequest(monitorStep: MonitorStep): boolean {
+    if (monitorStep.data?.requestType !== HTTPMethod.GET) {
+      return false;
+    }
+
+    const instances: Array<MonitorCriteriaInstance> =
+      monitorStep.data?.monitorCriteria?.data?.monitorCriteriaInstanceArray ||
+      [];
+
+    for (const instance of instances) {
+      for (const filter of instance.data?.filters || []) {
+        if (
+          filter.checkOn === CheckOn.ResponseBody ||
+          filter.checkOn === CheckOn.JavaScriptExpression
+        ) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  /*
+   * Computes whether a DNS monitor step needs `dig +dnssec` validation before
+   * its monitorCriteria are stripped for wire transfer (#11745).
+   */
+  public static computeCheckDnssec(monitorStep: MonitorStep): boolean {
+    const instances: Array<MonitorCriteriaInstance> =
+      monitorStep.data?.monitorCriteria?.data?.monitorCriteriaInstanceArray ||
+      [];
+
+    for (const instance of instances) {
+      for (const filter of instance.data?.filters || []) {
+        if (filter.checkOn === CheckOn.DnssecIsValid) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /*
+   * Strips monitorCriteria (incident/alert templates, descriptions, filters)
+   * from each MonitorStep before sending a /monitor/list response to a probe,
+   * replacing it with an empty MonitorCriteria while preserving the compact
+   * boolean flags probes actually need (`useHeadRequest` for Website monitors
+   * and `checkDnssec` for DNS monitors). Probes never evaluate monitorCriteria
+   * (the server worker evaluates them from Postgres), so omitting them cuts
+   * /monitor/list JSON payload sizes by 60-85% (#11745).
+   */
+  public static stripCriteriaForProbe(monitor: Monitor): Monitor {
+    const steps: Array<MonitorStep> =
+      monitor.monitorSteps?.data?.monitorStepsInstanceArray || [];
+
+    for (const step of steps) {
+      if (!step?.data) {
+        continue;
+      }
+
+      if (
+        monitor.monitorType === MonitorType.Website &&
+        typeof step.data.useHeadRequest !== "boolean"
+      ) {
+        step.data.useHeadRequest = ClaimedMonitor.computeUseHeadRequest(step);
+      }
+
+      if (
+        monitor.monitorType === MonitorType.DNS &&
+        typeof step.data.checkDnssec !== "boolean"
+      ) {
+        step.data.checkDnssec = ClaimedMonitor.computeCheckDnssec(step);
+      }
+
+      const emptyCriteria: MonitorCriteria = new MonitorCriteria();
+      emptyCriteria.data = {
+        monitorCriteriaInstanceArray: [],
+      };
+      step.data.monitorCriteria = emptyCriteria;
     }
 
     return monitor;
