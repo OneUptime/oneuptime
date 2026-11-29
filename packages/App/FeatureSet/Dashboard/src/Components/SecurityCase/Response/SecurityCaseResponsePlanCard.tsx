@@ -69,9 +69,14 @@ import {
   BLOCK_STARTED_TOAST,
   LIFTED_FROM_PLAN_REASON,
   RESPONSE_BLOCKED,
+  RESPONSE_CROWDSEC_BAN_GONE,
+  RESPONSE_CROWDSEC_BAN_LIFTED,
   UNLINKED_PULL_REQUEST_TOAST,
 } from "./SecurityCaseResponseCopy";
-import { readCaseBlocklist } from "../../SecurityEvents/Blocklist/BlocklistApi";
+import {
+  liftCrowdSecOwnAddressBan,
+  readCaseBlocklist,
+} from "../../SecurityEvents/Blocklist/BlocklistApi";
 import {
   FixPullRequestList,
   LinkPullRequestButton,
@@ -413,6 +418,11 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
     : blockUpdateGate.disabledReason || "";
   const mayBlockUntilLifted: boolean = PermissionGate.holdsAnyOf(
     BLOCK_ADMIN_PERMISSIONS,
+  );
+  // Lifting CrowdSec's ban changes CrowdSec through its connection (#11519).
+  const crowdSecLiftGate: PermissionGateResult = PermissionGate.check(
+    new SecurityEventConnection(),
+    ModelAction.Update,
   );
   /*
    * Whether the reader may see Cloud > Connect (#11039) and Security
@@ -1010,6 +1020,57 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
     setWorkingStepKey("");
   };
 
+  /*
+   * Lifts CrowdSec's ban of the project's own address through its
+   * connection (#11519): the server ends CrowdSec's decisions on it and
+   * says so on the case; the step is then ticked off, as a person would.
+   */
+  const liftCrowdSecBan: (
+    step: ResponseStep,
+    action: ResponseAction,
+  ) => Promise<void> = async (
+    step: ResponseStep,
+    action: ResponseAction,
+  ): Promise<void> => {
+    const ban: ResponseAction["crowdSecBan"] = action.crowdSecBan;
+
+    if (!ban || workingStepKey) {
+      return;
+    }
+
+    setWorkingStepKey(step.key);
+    setActionError("");
+
+    let isLifted: boolean = false;
+
+    try {
+      const ended: number = await liftCrowdSecOwnAddressBan({
+        connectionId: ban.connectionId,
+        value: ban.value,
+        securityCaseId: props.caseId,
+      });
+
+      Toast.success(
+        translator.translateTemplate(
+          ended > 0 ? RESPONSE_CROWDSEC_BAN_LIFTED : RESPONSE_CROWDSEC_BAN_GONE,
+          { value: ban.value },
+        ),
+      );
+      isLifted = true;
+    } catch (err) {
+      setActionError(API.getFriendlyMessage(err));
+    }
+
+    setWorkingStepKey("");
+
+    if (isLifted && !step.isDone) {
+      await toggle(step);
+      return;
+    }
+
+    await load();
+  };
+
   // Tick a step off - or on again: its task made, or changed.
   const toggle: (step: ResponseStep) => Promise<void> = async (
     step: ResponseStep,
@@ -1094,6 +1155,9 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
       // Its own buttons, beside the step (BlockStepActions).
       case ResponseActionKind.BlockAddress:
         return;
+      case ResponseActionKind.LiftCrowdSecBan:
+        void liftCrowdSecBan(step, action);
+        return;
     }
   };
 
@@ -1114,6 +1178,11 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
         return undefined;
       case ResponseActionKind.BlockAddress:
         return blockLockReason;
+      // It changes CrowdSec through the connection: what changing the connection takes (#11519).
+      case ResponseActionKind.LiftCrowdSecBan:
+        return crowdSecLiftGate.isAllowed
+          ? undefined
+          : crowdSecLiftGate.disabledReason || "";
       default:
         return caseUpdateGate.isAllowed
           ? undefined

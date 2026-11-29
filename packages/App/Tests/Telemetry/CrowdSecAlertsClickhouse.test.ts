@@ -12,6 +12,7 @@ import SecurityEventConnectionService from "Common/Server/Services/SecurityEvent
 import SecurityEventService from "Common/Server/Services/SecurityEventService";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
+import SecurityBlocklistFeedProtection from "Common/Server/Utils/SecurityBlocklist/SecurityBlocklistFeedProtection";
 import SecurityConnectionCases from "Common/Server/Utils/SecurityCase/SecurityConnectionCases";
 import PushedConnectionAlerts, {
   PushedAlertsResult,
@@ -354,6 +355,12 @@ integration(
         .spyOn(SecurityEventConnectionService, "updateOneById")
         .mockImplementation((async () => {
           return undefined;
+        }) as never);
+      // No address here is the project's own (#11519): what it protects is stood in for too.
+      jest
+        .spyOn(SecurityBlocklistFeedProtection, "check")
+        .mockImplementation((async () => {
+          return { isReadable: true, served: [], withheld: [] };
         }) as never);
     });
 

@@ -734,10 +734,19 @@ export default class FakeCrowdSecLapi {
     const machineId: unknown = input["machine_id"];
     const password: unknown = input["password"];
 
+    // models.WatcherAuthRequest's Validate: each field it lacks, in order.
     if (typeof machineId !== "string" || typeof password !== "string") {
       json(response, 401, {
         code: 401,
-        message: "validation failure list:\nmachine_id in body is required",
+        message: [
+          "validation failure list:",
+          ...(typeof machineId !== "string"
+            ? ["machine_id in body is required"]
+            : []),
+          ...(typeof password !== "string"
+            ? ["password in body is required"]
+            : []),
+        ].join("\n"),
       });
       return;
     }
