@@ -167,8 +167,13 @@ router.post(
 
 /*
  * A probe sends a read gzip-compressed: a large Xen Orchestra's metrics are
- * megabytes of JSON. Its key is checked before the report is parsed
- * (ProbeCollectionRequest).
+ * megabytes of JSON, up to 48 MiB. Its key is checked before the report is
+ * read (ProbeCollectionRequest), and the report is then read whole, up to a
+ * collection's 8,000,000 values - which only holds because StartServer
+ * leaves this route's body unread (RequestBodyLimit's
+ * PROBE_COLLECTION_PATHS). Before it was listed there (#11560), StartServer
+ * parsed every read before the key was looked at, and refused a large
+ * pool's at a large route's 1,000,000 values: the read was lost.
  */
 router.post(
   "/probe/xcp-ng/collection",
