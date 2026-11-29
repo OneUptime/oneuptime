@@ -262,6 +262,19 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
     dropped: /이중 인증/,
   },
   {
+    /*
+     * A monitor's criteria are 모니터 기준, as the Korean Dashboard says
+     * them (its Criteria is 기준), where the docs said 모니터 기준 and
+     * 모니터 조건 by turns. A runbook rule's monitor conditions stay
+     * 모니터 조건: their English says conditions.
+     */
+    language: "ko",
+    thing: "Monitor criteria",
+    english: /\bmonitor(?:'s)? criteria\b/i,
+    word: /모니터(?:의)? 기준/,
+    dropped: /모니터(?:의)? 조건/,
+  },
+  {
     // Tweefactorauthenticatie (the page, the Admin Dashboard) over tweestapsverificatie (the docs).
     language: "nl",
     thing: "Two-factor authentication",

@@ -4910,6 +4910,24 @@ jobs:
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/Workers/DataMigrations/MoveWeeklyWindowsOntoTheirDaysPostgres.test.ts --forceExit
 
+      # #11522: the data migration that moves on-call rules' working hours
+      # and monitor criteria's active hours dated on other days than they
+      # name onto those days, on copies of the migrated rule, rule-policy,
+      # monitor and template tables: each move recorded, windows a time zone
+      # explains left alone, a rule saved mid-run kept, and a second run
+      # writing nothing (#11600).
+      - name: Test moving working and active hours onto their days against Postgres
+        if: matrix.shard == 3
+        working-directory: packages/App
+        env:
+          RUN_POSTGRES_WORKING_HOURS_DAYS_TESTS: "true"
+          WORKING_HOURS_DAYS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          WORKING_HOURS_DAYS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          WORKING_HOURS_DAYS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Workers/DataMigrations/MoveWorkingAndActiveHoursOntoTheirDaysPostgres.test.ts --forceExit
+
       # #11138: an SMS moves from Sent to Delivered, Undelivered or Failed as
       # Twilio reports it, end to end: the real SmsService sends on a
       # project's own Twilio account read from Postgres, and Twilio's
