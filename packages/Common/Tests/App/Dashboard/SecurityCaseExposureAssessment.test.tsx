@@ -835,6 +835,124 @@ describe("the notices OneUptime AI drafted", () => {
     expect(screen.getByText("Draft Again")).toBeInTheDocument();
   });
 
+  /*
+   * The notice to the data's owner (#11513): drawn once someone says your
+   * organization holds the data for another, first of the notices, as the
+   * others are - folded, a draft and not legal advice, copied from beside
+   * its heading.
+   */
+  test("the notice to the data's owner is drawn only for a holder, first of the notices, as the others are (#11513)", async () => {
+    const OWNER_NOTICE_ID: string = `security-case-exposure-part-${ExposureDraftPart.OwnerNotice}`;
+
+    // Nobody said, or the data is the organization's own: no such part.
+    for (const forAnother of [undefined, false]) {
+      reads.mockResolvedValue(
+        answerOf({
+          assessment: assessmentOf({
+            ...DRAFTED,
+            ...(forAnother === undefined
+              ? {}
+              : {
+                  dataHeldFor: {
+                    forAnother,
+                    saidAt: DRAFTED_AT,
+                    saidByUserId: USER_ID,
+                  },
+                }),
+          }),
+        }),
+      );
+
+      await renderCards();
+
+      expect(screen.queryByTestId(OWNER_NOTICE_ID)).toBeNull();
+      expect(screen.queryByText("Notice to the Data's Owner")).toBeNull();
+      cleanup();
+    }
+
+    reads.mockResolvedValue(
+      answerOf({
+        assessment: assessmentOf({
+          ...DRAFTED,
+          dataHeldFor: {
+            forAnother: true,
+            saidAt: DRAFTED_AT,
+            saidByUserId: USER_ID,
+          },
+          sections: {
+            ...DRAFTED.sections,
+            [ExposureDraftPart.OwnerNotice]: {
+              part: ExposureDraftPart.OwnerNotice,
+              markdown:
+                "We hold your customers' email addresses for you, and the storage bucket that held them was open to anyone on the internet.",
+              source: ImpactAssessmentSectionSource.Drafted,
+              factKeys: [],
+              draftedAt: DRAFTED_AT,
+            },
+          },
+        }),
+      }),
+    );
+
+    await renderCards();
+
+    const owner: HTMLElement = screen.getByTestId(OWNER_NOTICE_ID);
+    const regulator: HTMLElement = screen.getByTestId(
+      `security-case-exposure-part-${ExposureDraftPart.RegulatorNotice}`,
+    );
+
+    expect(owner).toHaveTextContent("Notice to the Data's Owner");
+    // First of the notices: before the regulator's.
+    expect(
+      owner.compareDocumentPosition(regulator) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      within(owner).getByRole("button", { name: "Copy" }),
+    ).toBeInTheDocument();
+
+    const fold: HTMLElement = within(owner).getByTestId(
+      `${OWNER_NOTICE_ID}-fold`,
+    );
+
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(owner).not.toHaveTextContent("We hold your customers' email");
+
+    await act(async () => {
+      fireEvent.click(fold);
+    });
+
+    expect(owner).toHaveTextContent("We hold your customers' email");
+    expect(owner).toHaveTextContent(DRAFT_NOT_LEGAL_ADVICE);
+    expect(owner).toHaveTextContent("Drafted by OneUptime AI");
+  });
+
+  test("a holder's notice to the data's owner not drafted yet says so, beside the others", async () => {
+    reads.mockResolvedValue(
+      answerOf({
+        assessment: assessmentOf({
+          ...DRAFTED,
+          dataHeldFor: {
+            forAnother: true,
+            saidAt: DRAFTED_AT,
+            saidByUserId: USER_ID,
+          },
+        }),
+      }),
+    );
+
+    await renderCards();
+
+    const owner: HTMLElement = screen.getByTestId(
+      `security-case-exposure-part-${ExposureDraftPart.OwnerNotice}`,
+    );
+
+    expect(owner).toHaveTextContent("Notice to the Data's Owner");
+    expect(
+      within(owner).queryByRole("button", { name: "Copy" }),
+    ).toBeNull();
+  });
+
   test("Draft With OneUptime AI writes them up and says nothing was sent", async () => {
     const drafted: SpyInstance<typeof DataSecurityApi.draftExposureAssessment> =
       jest

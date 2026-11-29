@@ -38,9 +38,9 @@ import usePendingEdits, {
 import { DataSecurityExposureAssessmentResponse } from "Common/Types/DataSecurity/DataSecurityApiTypes";
 import {
   EXPOSURE_DRAFT_PART_TITLES,
-  EXPOSURE_DRAFT_PARTS,
   ExposureDraftPart,
   ExposureDraftSection,
+  getExposureDraftPartsOf,
 } from "Common/Types/DataSecurity/ExposureAssessment";
 import { ImpactAssessmentSectionSource } from "Common/Types/DataSecurity/ImpactAssessment";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -115,11 +115,16 @@ const ExposureNoticesCard: FunctionComponent<ComponentProps> = (
   };
   const sections: Partial<Record<ExposureDraftPart, ExposureDraftSection>> =
     props.answer.assessment?.sections || {};
-  const hasDrafts: boolean = EXPOSURE_DRAFT_PARTS.some(
-    (part: ExposureDraftPart): boolean => {
-      return sections[part]?.source === ImpactAssessmentSectionSource.Drafted;
-    },
+  /*
+   * The assessment's parts: the notice to the data's owner only once
+   * someone says your organization holds the data for another (#11513).
+   */
+  const parts: Array<ExposureDraftPart> = getExposureDraftPartsOf(
+    props.answer.assessment,
   );
+  const hasDrafts: boolean = parts.some((part: ExposureDraftPart): boolean => {
+    return sections[part]?.source === ImpactAssessmentSectionSource.Drafted;
+  });
 
   const draft: () => Promise<void> = async (): Promise<void> => {
     setIsDrafting(true);
@@ -235,7 +240,7 @@ const ExposureNoticesCard: FunctionComponent<ComponentProps> = (
             <></>
           )}
           <div className="divide-y divide-gray-100">
-            {EXPOSURE_DRAFT_PARTS.map(
+            {parts.map(
               (part: ExposureDraftPart): ReactElement => {
                 const section: ExposureDraftSection | undefined =
                   sections[part];

@@ -46,6 +46,7 @@ import {
   EXPOSURE_DRAFT_PART_TITLES,
   EXPOSURE_DRAFT_PARTS,
   EXPOSURE_NOTICE_PARTS,
+  EXPOSURE_NOTICES_TO_OTHERS,
   ExposureAssessmentStarter,
   ExposureAssessmentView,
   ExposureChangeDirection,
@@ -66,6 +67,7 @@ import {
   getDraftableExposureParts,
   getExposureChangeDirection,
   getExposureChangeOperations,
+  getExposureDraftPartsOf,
   getExposureReads,
   getExposureWindow,
   getIssueOpenIntervals,
@@ -78,6 +80,7 @@ import {
   getWhoseData,
   HeldExposureDrafts,
   holdExposureDraftsToFacts,
+  isExposureDraftPartOf,
   isAssessedOnItsOwn,
   isBreachLawForFacts,
   isBreachLawInForce,
@@ -2598,7 +2601,7 @@ describe("the assessment a case keeps", () => {
     ).toBeUndefined();
   });
 
-  test("every part has its title and its ask, and the notices are the three a person edits", () => {
+  test("every part has its title and its ask, and the notices are the ones a person edits, the owner's first", () => {
     for (const part of EXPOSURE_DRAFT_PARTS) {
       expect(EXPOSURE_DRAFT_PART_TITLES[part].length).toBeGreaterThan(5);
       expect(EXPOSURE_DRAFT_PART_ASKS[part].length).toBeGreaterThan(40);
@@ -2606,11 +2609,172 @@ describe("the assessment a case keeps", () => {
     }
 
     expect(EXPOSURE_NOTICE_PARTS).toEqual([
+      ExposureDraftPart.OwnerNotice,
       ExposureDraftPart.RegulatorNotice,
       ExposureDraftPart.PeopleNotice,
       ExposureDraftPart.InternalSummary,
     ]);
     expect(isExposureDraftPart("summary")).toBe(false);
+    // Stored as the key of an assessment's section: never renamed.
+    expect(ExposureDraftPart.OwnerNotice).toBe("ownerNotice");
+    expect(EXPOSURE_DRAFT_PART_TITLES[ExposureDraftPart.OwnerNotice]).toBe(
+      "Notice to the Data's Owner",
+    );
+  });
+
+  /*
+   * The notice to the data's owner (#11513): a part only of an organization
+   * that holds the data for another, once a person says it does.
+   */
+  describe("the notice to the data's owner", () => {
+    function heldFor(forAnother: boolean | undefined): StoredExposureAssessment {
+      return setExposureDataHeldFor({
+        assessment: started,
+        forAnother,
+        userId: "user-1",
+        now: NOW,
+      });
+    }
+
+    function ownerDraft(
+      assessment: StoredExposureAssessment,
+      source: ImpactAssessmentSectionSource,
+    ): StoredExposureAssessment {
+      return {
+        ...assessment,
+        sections: {
+          ...assessment.sections,
+          [ExposureDraftPart.OwnerNotice]: {
+            part: ExposureDraftPart.OwnerNotice,
+            markdown: "Our notice to the clinic whose records we hold.",
+            source,
+            factKeys: ["store:holds"],
+            factsHash: "an earlier hash",
+            draftedAt: NOW.toISOString(),
+          },
+        },
+      };
+    }
+
+    test("is a part once a person says the organization holds the data for another, and never otherwise", () => {
+      const every: Array<ExposureDraftPart> = [...EXPOSURE_DRAFT_PARTS];
+      const ownOnly: Array<ExposureDraftPart> = every.filter(
+        (part: ExposureDraftPart): boolean => {
+          return part !== ExposureDraftPart.OwnerNotice;
+        },
+      );
+
+      expect(getExposureDraftPartsOf(heldFor(true))).toEqual(every);
+      expect(getExposureDraftPartsOf(heldFor(false))).toEqual(ownOnly);
+      expect(getExposureDraftPartsOf(heldFor(undefined))).toEqual(ownOnly);
+      expect(getExposureDraftPartsOf(null)).toEqual(ownOnly);
+
+      for (const part of ownOnly) {
+        expect(isExposureDraftPartOf(part, null)).toBe(true);
+      }
+
+      expect(
+        isExposureDraftPartOf(ExposureDraftPart.OwnerNotice, heldFor(true)),
+      ).toBe(true);
+      expect(
+        isExposureDraftPartOf(ExposureDraftPart.OwnerNotice, heldFor(false)),
+      ).toBe(false);
+    });
+
+    test("is drafted only for a holder, and never again once a person edited it", () => {
+      expect(getDraftableExposureParts(heldFor(true))).toContain(
+        ExposureDraftPart.OwnerNotice,
+      );
+      expect(getDraftableExposureParts(heldFor(false))).not.toContain(
+        ExposureDraftPart.OwnerNotice,
+      );
+      expect(getDraftableExposureParts(started)).not.toContain(
+        ExposureDraftPart.OwnerNotice,
+      );
+
+      const edited: StoredExposureAssessment = (
+        editExposureDraft({
+          assessment: heldFor(true),
+          part: ExposureDraftPart.OwnerNotice,
+          markdown: "Our own notice to the clinic whose records we hold.",
+          facts: FACTS,
+          userId: "user-1",
+          now: NOW,
+        }) as { isDone: true; assessment: StoredExposureAssessment }
+      ).assessment;
+
+      expect(getDraftableExposureParts(edited)).toEqual([
+        ExposureDraftPart.Explanation,
+        ExposureDraftPart.RegulatorNotice,
+        ExposureDraftPart.PeopleNotice,
+        ExposureDraftPart.InternalSummary,
+      ]);
+    });
+
+    test("a draft kept from an earlier answer waits: never stale while the data is the organization's own, stale again once it is held for another", () => {
+      const facts: Array<ComplianceFact> = readComplianceFacts([HOLDS]);
+
+      expect(
+        getStaleExposureDraftParts({
+          assessment: ownerDraft(
+            heldFor(false),
+            ImpactAssessmentSectionSource.Drafted,
+          ),
+          facts,
+        }),
+      ).not.toContain(ExposureDraftPart.OwnerNotice);
+      expect(
+        getStaleExposureDraftParts({
+          assessment: ownerDraft(
+            heldFor(true),
+            ImpactAssessmentSectionSource.Drafted,
+          ),
+          facts,
+        }),
+      ).toContain(ExposureDraftPart.OwnerNotice);
+    });
+
+    test("is held to its facts as the other notices to others are: a law that does not apply drops it", () => {
+      expect(EXPOSURE_NOTICES_TO_OTHERS).toContain(
+        ExposureDraftPart.OwnerNotice,
+      );
+
+      const holds: Array<ComplianceFact> = readComplianceFacts([HOLDS]);
+      const kept: HeldExposureDrafts = holdExposureDraftsToFacts({
+        answer: {
+          [ExposureDraftPart.OwnerNotice]: {
+            markdown:
+              "We hold the email addresses this store held for you, about 48,000 of them, and they were exposed.",
+            facts: ["F1"],
+          },
+        },
+        facts: holds,
+        now: NOW,
+      });
+
+      expect(kept.sections[ExposureDraftPart.OwnerNotice]).toMatchObject({
+        part: ExposureDraftPart.OwnerNotice,
+        source: ImpactAssessmentSectionSource.Drafted,
+        factKeys: ["store:holds"],
+      });
+
+      const dropped: HeldExposureDrafts = holdExposureDraftsToFacts({
+        answer: {
+          [ExposureDraftPart.OwnerNotice]: {
+            markdown:
+              "We hold the email addresses this store held for you; HIPAA asks us to tell you within the time it gives.",
+            facts: ["F1"],
+          },
+        },
+        facts: holds,
+        now: NOW,
+      });
+
+      expect(dropped.sections[ExposureDraftPart.OwnerNotice]).toBeUndefined();
+      expect(dropped.dropped[ExposureDraftPart.OwnerNotice]).toBe(
+        ExposureDraftDropReason.UnfoundedLaw,
+      );
+    });
   });
 });
 

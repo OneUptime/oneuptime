@@ -1796,6 +1796,18 @@ const THE_CONTROLLER: string = translationKey(
 const AFTER_BECOMING_AWARE: string = translationKey(
   "Counted from when you became aware of the breach.",
 );
+/*
+ * What a processor's notice gives its controller (#11513). Article 33(2)
+ * says only when; Article 28(3)(f) has the processor assist the controller
+ * with its obligations under Articles 32 to 36, "taking into account the
+ * nature of processing and the information available to the processor",
+ * and Article 33(3) lists what the controller's own notice says. UK GDPR's
+ * were read on legislation.gov.uk on 29 November 2026; GDPR's are word for
+ * word the same.
+ */
+const PROCESSOR_HELPS_CONTROLLER: string = translationKey(
+  "Help the controller with its own notice (Article 28(3)(f)) by giving it what Article 33(3) asks that notice to say, as far as you know it: the nature of the breach, the categories and approximate numbers of people and records concerned, its likely consequences and the measures taken or proposed.",
+);
 const TELL_THE_DATA_OWNER: string = translationKey("Tell the data's owner");
 const THE_DATA_OWNER: string = translationKey(
   "The organization that owns the data, or licensed it to you",
@@ -1935,6 +1947,7 @@ export const BREACH_LAW_RULES: ReadonlyArray<BreachLawRule> = [
       start: BreachDeadlineStart.Found,
     },
     deadlineNote: AFTER_BECOMING_AWARE,
+    note: PROCESSOR_HELPS_CONTROLLER,
     sourceUrl: GDPR_SOURCE,
     sourceTitle: "Regulation (EU) 2016/679, Article 33(2)",
     checkedOn: FOLLOW_UP_LAWS_CHECKED_ON,
@@ -1957,6 +1970,7 @@ export const BREACH_LAW_RULES: ReadonlyArray<BreachLawRule> = [
       start: BreachDeadlineStart.Found,
     },
     deadlineNote: AFTER_BECOMING_AWARE,
+    note: PROCESSOR_HELPS_CONTROLLER,
     sourceUrl: "https://www.legislation.gov.uk/eur/2016/679/article/33",
     sourceTitle: "UK GDPR, Article 33(2)",
     checkedOn: FOLLOW_UP_LAWS_CHECKED_ON,
@@ -2086,6 +2100,18 @@ export const BREACH_LAW_RULES: ReadonlyArray<BreachLawRule> = [
       start: BreachDeadlineStart.Found,
     },
     deadlineNote: HIPAA_DISCOVERY_NOTE,
+    /*
+     * What the notice carries, as 45 CFR 164.410(c)(1) and (2) list it
+     * (#11513): "to the extent possible, the identification of each
+     * individual" whose information was "accessed, acquired, used, or
+     * disclosed", and "any other available information" the covered entity
+     * must give them under 164.404(c), with the notice "or promptly
+     * thereafter as information becomes available". Read on 29 November
+     * 2026.
+     */
+    note: translationKey(
+      "Name each person whose health information was, or is reasonably believed to have been, accessed, acquired, used or disclosed, as far as you can, and give the covered entity what it must tell them (45 CFR 164.404(c)), with your notice or as soon as you learn it (45 CFR 164.410(c)).",
+    ),
     sourceUrl: HIPAA_SOURCE,
     sourceTitle: "45 CFR 164.410(b)",
     checkedOn: BREACH_LAWS_CHECKED_ON,
