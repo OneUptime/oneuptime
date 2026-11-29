@@ -113,9 +113,10 @@ const zstdDecompressAsync:
  * and gzip on OTLP protobuf runs about 5-15x, so a legitimate batch fits
  * under this. A hostile one reaches four figures of amplification and would
  * otherwise take the pod out. OTLP/gRPC exports never reach this inflate:
- * grpc-js decodes those messages itself, bounded by the server's 50 MB
- * `grpc.max_receive_message_length`, and TelemetryQueueService stores the
- * decoded object as uncompressed JSON.
+ * grpc-js decompresses any transport-level grpc-encoding frame itself,
+ * bounded by the server's 50 MB `grpc.max_receive_message_length`, and
+ * TelemetryQueueService stores the raw protobuf bytes with `bodyEncoding:
+ * "none"`.
  *
  * The same ceiling bounds the OUTPUT of every content coding the decoder
  * accepts (gzip, deflate, zstd). `maxOutputLength` is honoured because these

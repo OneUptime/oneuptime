@@ -1,3 +1,5 @@
+import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
+import PromQLMetricSeriesSource from "../../../../Server/Utils/PromQL/PromQLMetricSeriesSource";
 import {
   ProjectMetricsQueryAnswer,
   mayReadProjectMetrics,
@@ -557,5 +559,67 @@ describe("PromQL over a project's metrics for a public dashboard (issue #10226)"
       }),
     ).rejects.toThrow("The PromQL query did not run.");
     expect(source.selections).toEqual([]);
+  });
+});
+
+describe("snapped-window Redis + SingleFlight caching for PromQL", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("shares a snapped-window cache slot across jittered rolling windows and revives Date timestamps", async () => {
+    const store: Map<string, string> = new Map();
+    jest
+      .spyOn(GlobalCache, "getJSONObject")
+      .mockImplementation(async (ns: string, key: string) => {
+        const raw: string | undefined = store.get(`${ns}:${key}`);
+        return raw ? (JSON.parse(raw) as JSONObject) : null;
+      });
+    jest
+      .spyOn(GlobalCache, "setJSON")
+      .mockImplementation(
+        async (ns: string, key: string, value: JSONObject) => {
+          store.set(`${ns}:${key}`, JSON.stringify(value));
+        },
+      );
+
+    const selectSpy: SpyInstance = jest
+      .spyOn(PromQLMetricSeriesSource.prototype, "select")
+      .mockImplementation(async (selection: PromQLSeriesSelection) => {
+        return await new HeldSeries().select(selection);
+      });
+
+    // Two requests 4 seconds apart within the same 15s bucket (10-minute window).
+    const first: ProjectMetricsQueryAnswer = await runPromQLOverProjectMetrics({
+      projectId: PROJECT_ID,
+      serviceFilter: {},
+      query: "requests",
+      resultKind: DataSourceResultKind.TimeSeries,
+      startDate: new Date(START_MS + 30 * 60000 + 2000),
+      endDate: new Date(START_MS + 40 * 60000 + 2000),
+      stepInSeconds: 300,
+    });
+
+    const second: ProjectMetricsQueryAnswer = await runPromQLOverProjectMetrics(
+      {
+        projectId: PROJECT_ID,
+        serviceFilter: {},
+        query: "requests",
+        resultKind: DataSourceResultKind.TimeSeries,
+        startDate: new Date(START_MS + 30 * 60000 + 6000),
+        endDate: new Date(START_MS + 40 * 60000 + 6000),
+        stepInSeconds: 300,
+      },
+    );
+
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+    expect(second.resultKind).toBe(DataSourceResultKind.TimeSeries);
+    if (
+      first.resultKind === DataSourceResultKind.TimeSeries &&
+      second.resultKind === DataSourceResultKind.TimeSeries
+    ) {
+      expect(second.result.data.length).toBe(first.result.data.length);
+      expect(second.result.data[0]!.timestamp).toBeInstanceOf(Date);
+    }
   });
 });

@@ -1,5 +1,8 @@
 import { JOB_HEARTBEAT_INTERVAL_MS, MAX_OUTPUT_BYTES } from "../Config";
-import AgentClient, { ClaimedJob } from "./RunnerClient";
+import AgentClient, {
+  ClaimedJob,
+  RunnerIngestUnavailableError,
+} from "./RunnerClient";
 import SSHExecutor from "./SSHExecutor";
 import KubernetesExecutor from "./KubernetesExecutor";
 import KubectlExecutor from "./KubectlExecutor";
@@ -853,6 +856,7 @@ async function deliverResult(data: {
     attempt++
   ) {
     let failure: string;
+    let retryAfterSeconds: number | null = null;
 
     try {
       const isAccepted: boolean = await AgentClient.submitJobResult(submission);
@@ -870,6 +874,9 @@ async function deliverResult(data: {
       return;
     } catch (err) {
       failure = describeError(err);
+      if (err instanceof RunnerIngestUnavailableError) {
+        retryAfterSeconds = err.retryAfterSeconds;
+      }
     }
 
     if (attempt >= RESULT_SUBMIT_MAX_ATTEMPTS) {
@@ -879,7 +886,15 @@ async function deliverResult(data: {
       return;
     }
 
-    const delayMs: number = getResultRetryDelayMs(attempt);
+    const baseDelayMs: number = getResultRetryDelayMs(attempt);
+    const delayMs: number =
+      retryAfterSeconds !== null && retryAfterSeconds > 0
+        ? Math.max(
+            baseDelayMs,
+            Math.ceil(retryAfterSeconds * 1000) +
+              Math.round(Math.random() * 500),
+          )
+        : baseDelayMs;
 
     if (
       data.lease.isLost ||

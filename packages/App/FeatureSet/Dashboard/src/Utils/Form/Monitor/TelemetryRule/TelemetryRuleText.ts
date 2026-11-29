@@ -6,7 +6,9 @@ import {
   FORECAST_HORIZON_IN_HOURS_OPTIONS,
 } from "Common/Types/Monitor/CriteriaFilter";
 import { isExceptionMeasure } from "Common/Types/Monitor/ExceptionMonitor/ExceptionMonitorEvaluation";
-import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "Common/Types/Monitor/MonitorType";
 import TelemetryAlertRuleUtil, {
   TelemetryAlertRule,
   TelemetryAlertRuleAction,
@@ -219,6 +221,8 @@ const METRIC_COMPARISON_LABELS: Record<string, string> = {
   [FilterType.LessThanOrEqualTo]: translationKey("At or below"),
   [FilterType.EqualTo]: translationKey("Exactly"),
   [FilterType.NotEqualTo]: translationKey("Anything but"),
+  [FilterType.IsEmpty]: translationKey("Has no data"),
+  [FilterType.IsNotEmpty]: translationKey("Has data"),
   [FilterType.AnomalouslyHigh]: translationKey("Unusually high"),
   [FilterType.AnomalouslyLow]: translationKey("Unusually low"),
   [FilterType.Anomalous]: translationKey("Unusually high or low"),
@@ -310,7 +314,7 @@ export const getComparisonChoices: (data: {
   isPromQL?: boolean | undefined;
 }): Array<TelemetryRuleChoice<FilterType>> => {
   const labels: Record<string, string> =
-    data.monitorType === MonitorType.Metrics
+    MonitorTypeHelper.isMetricBackedMonitor(data.monitorType)
       ? METRIC_COMPARISON_LABELS
       : COUNT_COMPARISON_LABELS;
 
@@ -452,6 +456,17 @@ export const TelemetryRuleCopy: {
   exceptionMeasureSessions: string;
   exceptionMeasureInstalls: string;
   exceptionMeasureNoPreview: string;
+  profileCountTitle: string;
+  profileFunctionShareTitle: string;
+  profileMeasureCount: string;
+  profileMeasureFunctionShare: string;
+  securityEventCountTitle: string;
+  llmBadAnswerPercentTitle: string;
+  llmBadAnswerCountTitle: string;
+  llmAnswerCountTitle: string;
+  llmMeasureBadPercent: string;
+  llmMeasureBadCount: string;
+  llmMeasureTotalCount: string;
   metricValueTitle: string;
   windowTitle: string;
   metricTitle: string;
@@ -521,6 +536,17 @@ export const TelemetryRuleCopy: {
   exceptionMeasureNoPreview: translationKey(
     "The chart shows how many exceptions happened. It is not drawn for new exceptions, exceptions that came back, a rise over the usual or a share of sessions or installs.",
   ),
+  profileCountTitle: translationKey("Number of profiles"),
+  profileFunctionShareTitle: translationKey("Function share (in %)"),
+  profileMeasureCount: translationKey("Profiles"),
+  profileMeasureFunctionShare: translationKey("Function share (in %)"),
+  securityEventCountTitle: translationKey("Number of security events"),
+  llmBadAnswerPercentTitle: translationKey("Bad AI answers (in %)"),
+  llmBadAnswerCountTitle: translationKey("Number of bad AI answers"),
+  llmAnswerCountTitle: translationKey("Number of AI answers"),
+  llmMeasureBadPercent: translationKey("Bad AI answers (in %)"),
+  llmMeasureBadCount: translationKey("Bad AI answers"),
+  llmMeasureTotalCount: translationKey("AI answers"),
   metricValueTitle: translationKey("Value"),
   windowTitle: translationKey("Time window"),
   metricTitle: translationKey("Metric"),
@@ -647,7 +673,7 @@ export const getRuleSentence: (data: {
 }): string => {
   const { translator, rule } = data;
 
-  if (data.monitorType === MonitorType.Metrics) {
+  if (MonitorTypeHelper.isMetricBackedMonitor(data.monitorType)) {
     return getMetricRuleSentence(data);
   }
 
@@ -811,6 +837,128 @@ export const getRuleSentence: (data: {
         "Alerts when the number of matching exceptions in {{window}} is {{comparison}} {{count}}.",
         { window, count, comparison: translatableTerm(comparison) },
       );
+    case MonitorType.Profiles:
+      if (rule.measure === CheckOn.ProfileFunctionShare) {
+        if (!hasCount) {
+          return translator.translateTemplate(
+            "Alerts when the function's share of profile samples in {{window}} is {{comparison}} the percent you enter.",
+            { window, comparison: translatableTerm(comparison) },
+          );
+        }
+        return translator.translateTemplate(
+          "Alerts when the function's share of profile samples in {{window}} is {{comparison}} {{count}}%.",
+          { window, count, comparison: translatableTerm(comparison) },
+        );
+      }
+      if (isNone) {
+        return translator.translateTemplate(
+          "Alerts when no matching profiles arrive in {{window}}.",
+          { window },
+        );
+      }
+      if (isAny) {
+        return translator.translateTemplate(
+          "Alerts when any matching profile arrives in {{window}}.",
+          { window },
+        );
+      }
+      if (!hasCount) {
+        return translator.translateTemplate(
+          "Alerts when the number of matching profiles in {{window}} is {{comparison}} the number you enter.",
+          { window, comparison: translatableTerm(comparison) },
+        );
+      }
+      return translator.translateTemplate(
+        "Alerts when the number of matching profiles in {{window}} is {{comparison}} {{count}}.",
+        { window, count, comparison: translatableTerm(comparison) },
+      );
+    case MonitorType.SecurityEvents:
+      if (isNone) {
+        return translator.translateTemplate(
+          "Alerts when no matching security events arrive in {{window}}.",
+          { window },
+        );
+      }
+      if (isAny) {
+        return translator.translateTemplate(
+          "Alerts when any matching security event arrives in {{window}}.",
+          { window },
+        );
+      }
+      if (!hasCount) {
+        return translator.translateTemplate(
+          "Alerts when the number of matching security events in {{window}} is {{comparison}} the number you enter.",
+          { window, comparison: translatableTerm(comparison) },
+        );
+      }
+      return translator.translateTemplate(
+        "Alerts when the number of matching security events in {{window}} is {{comparison}} {{count}}.",
+        { window, count, comparison: translatableTerm(comparison) },
+      );
+    case MonitorType.Llm: {
+      const llmMeasure: CheckOn = rule.measure || CheckOn.LlmBadAnswerPercent;
+
+      if (llmMeasure === CheckOn.LlmBadAnswerPercent) {
+        if (!hasCount) {
+          return translator.translateTemplate(
+            "Alerts when the share of bad AI answers in {{window}} is {{comparison}} the percent you enter.",
+            { window, comparison: translatableTerm(comparison) },
+          );
+        }
+        return translator.translateTemplate(
+          "Alerts when the share of bad AI answers in {{window}} is {{comparison}} {{count}}%.",
+          { window, count, comparison: translatableTerm(comparison) },
+        );
+      }
+
+      if (llmMeasure === CheckOn.LlmBadAnswerCount) {
+        if (isNone) {
+          return translator.translateTemplate(
+            "Alerts when no bad AI answers occur in {{window}}.",
+            { window },
+          );
+        }
+        if (isAny) {
+          return translator.translateTemplate(
+            "Alerts when any bad AI answer occurs in {{window}}.",
+            { window },
+          );
+        }
+        if (!hasCount) {
+          return translator.translateTemplate(
+            "Alerts when the number of bad AI answers in {{window}} is {{comparison}} the number you enter.",
+            { window, comparison: translatableTerm(comparison) },
+          );
+        }
+        return translator.translateTemplate(
+          "Alerts when the number of bad AI answers in {{window}} is {{comparison}} {{count}}.",
+          { window, count, comparison: translatableTerm(comparison) },
+        );
+      }
+
+      if (isNone) {
+        return translator.translateTemplate(
+          "Alerts when no AI answers arrive in {{window}}.",
+          { window },
+        );
+      }
+      if (isAny) {
+        return translator.translateTemplate(
+          "Alerts when any AI answer arrives in {{window}}.",
+          { window },
+        );
+      }
+      if (!hasCount) {
+        return translator.translateTemplate(
+          "Alerts when the number of AI answers in {{window}} is {{comparison}} the number you enter.",
+          { window, comparison: translatableTerm(comparison) },
+        );
+      }
+      return translator.translateTemplate(
+        "Alerts when the number of AI answers in {{window}} is {{comparison}} {{count}}.",
+        { window, count, comparison: translatableTerm(comparison) },
+      );
+    }
     default:
       return "";
   }
@@ -956,6 +1104,20 @@ const getMetricRuleSentence: (data: {
       rule.metricAggregationType || EvaluateOverTimeType.AllValues
     ] || "";
 
+  if (rule.filterType === FilterType.IsEmpty) {
+    return translator.translateTemplate(
+      "Alerts when {{metric}} has no data over the last {{window}}.",
+      { window, metric },
+    );
+  }
+
+  if (rule.filterType === FilterType.IsNotEmpty) {
+    return translator.translateTemplate(
+      "Alerts when {{metric}} has data over the last {{window}}.",
+      { window, metric },
+    );
+  }
+
   if (rule.filterType === FilterType.AnomalouslyHigh) {
     return translator.translateTemplate(
       "Alerts when {{aggregation}} of {{metric}} over the last {{window}} is unusually high for this hour of the week.",
@@ -1078,13 +1240,37 @@ export const getCountTitle: (
     }
   }
 
+  if (MonitorTypeHelper.isMetricBackedMonitor(monitorType)) {
+    return TelemetryRuleCopy.metricValueTitle;
+  }
+
+  if (monitorType === MonitorType.Profiles) {
+    return measure === CheckOn.ProfileFunctionShare
+      ? TelemetryRuleCopy.profileFunctionShareTitle
+      : TelemetryRuleCopy.profileCountTitle;
+  }
+
+  if (monitorType === MonitorType.SecurityEvents) {
+    return TelemetryRuleCopy.securityEventCountTitle;
+  }
+
+  if (monitorType === MonitorType.Llm) {
+    if (measure === CheckOn.LlmBadAnswerCount) {
+      return TelemetryRuleCopy.llmBadAnswerCountTitle;
+    }
+
+    if (measure === CheckOn.LlmAnswerCount) {
+      return TelemetryRuleCopy.llmAnswerCountTitle;
+    }
+
+    return TelemetryRuleCopy.llmBadAnswerPercentTitle;
+  }
+
   switch (monitorType) {
     case MonitorType.Traces:
       return TelemetryRuleCopy.spanCountTitle;
     case MonitorType.Exceptions:
       return TelemetryRuleCopy.exceptionCountTitle;
-    case MonitorType.Metrics:
-      return TelemetryRuleCopy.metricValueTitle;
     default:
       return TelemetryRuleCopy.logCountTitle;
   }

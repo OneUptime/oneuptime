@@ -997,14 +997,19 @@ export default class TelemetryQueueService {
 
       if (isRawBuffer) {
         /*
-         * Deferred-decode path: the OTel middleware leaves `req.body`
-         * as a raw Buffer, so we ship the bytes + format metadata and
-         * the worker runs the protobuf decode and JSON normalization
-         * off the HTTP request thread.
+         * Deferred-decode path: OTLP/HTTP middleware and OTLP/gRPC
+         * pass-through both leave `req.body` as a raw Buffer, so we ship the
+         * wire bytes + format metadata directly to TelemetryBodyStore and the
+         * worker runs protobuf decode (OtlpWireDecoder) or JSON parse off the
+         * request event loop. Wrap non-Buffer Uint8Arrays as a zero-copy view.
          */
         const buffer: Buffer = Buffer.isBuffer(req.body)
           ? (req.body as Buffer)
-          : Buffer.from(req.body as Uint8Array);
+          : Buffer.from(
+              (req.body as Uint8Array).buffer,
+              (req.body as Uint8Array).byteOffset,
+              (req.body as Uint8Array).byteLength,
+            );
         /*
          * Every coding in the header is read, not just the first array
          * element - "gzip, zstd" must not pass as gzip.
@@ -1074,14 +1079,13 @@ export default class TelemetryQueueService {
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else if (isOtelType) {
         /*
-         * Parsed-object producers (gRPC OTLP exports, Pyroscope's
-         * pprof->OTLP conversion) hand us a decoded JS object. The
-         * worker resolves OTel payloads exclusively through
-         * `bodyKey` (resolveOtelBody throws without it), so
-         * serialize the object back to JSON and store it the same
-         * way as a raw body — every OTel-type job then carries
-         * `bodyKey` + `bodyFormat` + `productType`, regardless of
-         * which producer enqueued it.
+         * Parsed-object producers (e.g. Pyroscope's pprof->OTLP conversion,
+         * or legacy decoded-object callers) hand us a decoded JS object. The
+         * worker resolves OTel payloads exclusively through `bodyKey`
+         * (resolveOtelBody throws without it), so serialize the object back
+         * to JSON and store it the same way as a raw body — every OTel-type
+         * job then carries `bodyKey` + `bodyFormat` + `productType`,
+         * regardless of which producer enqueued it.
          */
         const buffer: Buffer = Buffer.from(
           JSON.stringify(req.body, binaryToBase64Replacer),

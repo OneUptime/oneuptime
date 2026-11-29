@@ -120,8 +120,11 @@ tests:
           path: spec.template.spec.hostPID
       - notExists:
           path: spec.template.spec.hostIPC
-      - notExists:
+      - lengthEqual:
           path: spec.template.spec.containers[0].ports
+          count: 1
+      - notExists:
+          path: spec.template.spec.containers[0].ports[0].hostPort
 
   - it: mounts nothing of the node, with every option that would
     template: templates/daemonset.yaml

@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 Para que la contraseña de la base de datos nunca se guarde como texto sin formato en el monitor, cree un [secreto de monitor](/docs/monitor/monitor-secrets) y haga referencia a él desde el campo Contraseña:
 
 :::steps
-1. Vaya a **Monitores → Ajustes → Secretos** y cree un secreto de monitor.
+1. Vaya a **Monitores → Ajustes → Secretos salientes de monitores** y cree un secreto de monitor.
 2. Póngale un nombre (por ejemplo, `dbPassword`) y dé acceso a este monitor.
 3. En el campo **Contraseña** del monitor, introduzca `{{monitorSecrets.dbPassword}}`.
 :::

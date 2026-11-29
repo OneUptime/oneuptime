@@ -22,6 +22,7 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import OnCallDutyPolicyStatus from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
@@ -123,6 +124,12 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 @Index(["testPageFireDrillMonitorId", "createdAt"], {
   where: '"testPageFireDrillMonitorId" IS NOT NULL',
 })
+// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
+@Index(
+  "IDX_ONCALLDUTYPOLICYEXECUTIONLOG_CREATED_AT_BRIN",
+  ["createdAt"],
+  UNSYNCHRONIZED_INDEX,
+)
 @TableMetadata({
   tableName: "OnCallDutyPolicyExecutionLog",
   singularName: "On-Call Policy Execution Log",

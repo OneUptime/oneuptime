@@ -38,6 +38,8 @@ interface ResponseRowProps {
   accessibilityLabel: string;
   accessibilityHint: string;
   onPress: () => void;
+  /** Suppress default bottom margin when an attached quick-action sits beneath. */
+  noBottomMargin?: boolean;
 }
 
 /**
@@ -63,6 +65,7 @@ export default function ResponseRow({
   accessibilityLabel,
   accessibilityHint,
   onPress,
+  noBottomMargin = false,
 }: ResponseRowProps): React.JSX.Element {
   const { theme } = useTheme();
   const meta: string = [number, kind].filter(Boolean).join(" · ");
@@ -79,7 +82,7 @@ export default function ResponseRow({
         return {
           // The thicker selected border must not shift the row's content.
           padding: spacing.lg - (selected ? 1 : 0),
-          marginBottom: spacing.md,
+          marginBottom: noBottomMargin ? 0 : spacing.md,
           borderRadius: radius.lg,
           borderWidth: selected ? 2 : 1,
           borderColor: selected

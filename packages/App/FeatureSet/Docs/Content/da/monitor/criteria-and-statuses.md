@@ -184,7 +184,12 @@ Det finder kæden, sådan som en rigtig hændelse eller advarsel gør: med dit p
 | **Vagtregler** | De vagtregler, der matcher den. For en regel, der matcher, hvem der ejer en advarsel, står der, hvilken ejer der får den til at matche. |
 | **Vagtpolitik** | Hver politik, som de regler kører: hvem dens første eskaleringsregel når lige nu og hvordan, og hvem den ikke når, og hvorfor. |
 | **Statussider** | De statussider, der viser den, hver med den monitorgruppe, siden viser monitoren gennem. |
+| **Chatkanaler** | Matchende Slack-, Microsoft Teams- og Mattermost-notifikationsregler, der sender ved statusændringer, hændelser eller alarmer. |
+| **Grupperingsregel** | Den matchende alarm- eller hændelsesgrupperingsregel og eventuelle episodevagtpolitikker, den videresender til. |
 | **Hændelsesregel** | For en advarsel: den hændelsesregel for advarsler, der opretter en hændelse ud fra den, straks eller når advarslen er forblevet åben, og den hændelse, beskrevet som enhver hændelse. |
+| **Arbejdsgange** | Aktiverede arbejdsgange, der udløses, når denne monitor opdaterer sin status eller åbner en offentlig hændelse eller alarm. |
+| **Afhængigheder** | Overordnede monitorer, som denne monitor afhænger af, med angivelse af, når en i øjeblikket undertrykker alarmer. |
+| **Vedligeholdelse** | Igangværende eller kommende planlagte vedligeholdelsesvinduer, der dækker denne monitor. |
 
 ### Hvad der forhindrer, at nogen får besked
 
@@ -195,6 +200,8 @@ Det finder kæden, sådan som en rigtig hændelse eller advarsel gør: med dit p
 | Monitoren åbner advarsler, og kun hændelser har vagtregler. | **Opsæt tilkald** |
 | En vagtpolitik har ingen eskaleringsregler. | **Åbn vagtpolitik** |
 | En vagtpolitik når ingen lige nu. | **Åbn vagtpolitik** |
+| En vagtpolitik når ingen lige nu på et senere eskaleringsniveau. | **Åbn vagtpolitik** |
+| En vagtpolitik har gentagelse slået til med 0 gentagelser, så den stopper efter én runde. | **Åbn vagtpolitik** |
 | En person, som en politik tilkalder, kan ikke nås: vedkommende har fravalgt det, har ingen bekræftet metode eller har ingen regel for alvorligheden i et projekt uden reserveløsning. | **Åbn parathed** |
 | SMS, opkald, WhatsApp eller Telegram er slået fra i projektet. | **Åbn notifikationskanaler** |
 | Projektet har ingen saldo tilbage til SMS og opkald (OneUptime Cloud). | **Åbn fakturering** |

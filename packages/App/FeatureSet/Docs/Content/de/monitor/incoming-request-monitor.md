@@ -200,7 +200,7 @@ Projektinhaber und Projektadministratoren verwalten die Geheimnisse und den Scha
 :::steps
 ### Ein Geheimnis erstellen
 
-Gehen Sie zu **Monitore → Einstellungen → Geheimnisse für eingehende Anfragen** und erstellen Sie ein Geheimnis. Geben Sie ihm einen Namen, OneUptime generiert den Wert; kopieren Sie ihn aus der Liste.
+Gehen Sie zu **Monitore → Einstellungen → Eingehende Webhook-Geheimnisse** und erstellen Sie ein Geheimnis. Geben Sie ihm einen Namen, OneUptime generiert den Wert; kopieren Sie ihn aus der Liste.
 
 ### Es von jedem Absender senden
 

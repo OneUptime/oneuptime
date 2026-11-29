@@ -1185,7 +1185,7 @@ Usage (the include is nindent-ed under the `memory_limiter:` key):
 */}}
 {{- define "kubernetes-agent.memoryLimiter" -}}
 {{- $hard := include "kubernetes-agent.memLimitMib" . | int -}}
-check_interval: 5s
+check_interval: 1s
 limit_mib: {{ $hard }}
 spike_limit_mib: {{ mulf $hard 0.2 | floor | int }}
 {{- end }}

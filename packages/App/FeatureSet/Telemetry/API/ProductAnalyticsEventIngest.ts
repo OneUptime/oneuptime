@@ -49,8 +49,8 @@ import TelemetryQueueService from "../Services/Queue/TelemetryQueueService";
  * the application identifier header, and the mobile app identifier for a
  * native recorder. Then the batch's own gate
  * (ProductAnalyticsEventIngestService.gateBatch), the batch id claimed for
- * the day, and the job queued BEFORE the answer, so a recorder that is
- * told 202 knows its batch will be filed.
+ * the deduplication window, and the job queued BEFORE the answer, so a
+ * recorder that is told 202 knows its batch will be filed.
  *
  * Answers, and what the recorder does with each:
  *

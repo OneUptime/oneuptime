@@ -389,7 +389,7 @@ O OneUptime responde a uma exportação assim que os dados entram na fila, e os 
 | `413` | — | A requisição é maior que o limite de tamanho. | Envie lotes menores. |
 | `415` | — | `Content-Encoding` não suportado. | Use `gzip`, `deflate` ou `zstd`, ou nenhuma compressão. |
 | `422` | `PERMISSION_DENIED` | A chave está desativada, ou é uma chave de navegador usada fora das origens permitidas. | Reative a chave, ou envie com uma chave de servidor. |
-| `429` | — | O **Limite de solicitações por minuto** da chave foi atingido. | Nada no início: os exportadores tentam de novo depois do tempo de `Retry-After`. Aumente o limite se continuar acontecendo. |
+| `429` | `RESOURCE_EXHAUSTED` | O **Limite de solicitações por minuto** da chave foi atingido. | Nada no início: os exportadores tentam de novo depois do tempo de `Retry-After`. Aumente o limite se continuar acontecendo. |
 | `503` | `UNAVAILABLE` | O OneUptime está iniciando, ou a fila de ingestão está indisponível. | Nada: os exportadores OTLP repetem um `503` sozinhos. |
 
 `401`, `402`, `413`, `415` e `422` são erros permanentes para os exportadores OTLP: o exportador descarta o lote e registra o erro em vez de tentar de novo.

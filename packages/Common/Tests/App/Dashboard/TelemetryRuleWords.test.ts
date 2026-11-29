@@ -1321,10 +1321,16 @@ describe("a rule's name and titles follow an edit while OneUptime wrote them", (
       "Check if Checkout is online",
       "Check if Checkout has exceptions",
       "Check if Checkout has no exceptions",
+      "Check if Checkout found security events",
+      "Check if Checkout is clear",
+      "Too many bad AI answers",
+      "AI answers are fine",
     ]);
     expect(getLegacyTitles("Checkout")).toEqual([
       "Checkout is offline",
       "Checkout has exceptions",
+      "Checkout detected security events",
+      "Checkout: too many bad AI answers",
     ]);
   });
 
@@ -1340,12 +1346,18 @@ describe("a rule's name and titles follow an edit while OneUptime wrote them", (
       "Check if Checkout is online",
       "Check if Checkout has exceptions",
       "Check if Checkout has no exceptions",
+      "Check if Checkout found security events",
+      "Check if Checkout is clear",
+      "Too many bad AI answers",
+      "AI answers are fine",
       "检查 Checkout 是否离线",
       "检查 Checkout 是否在线",
     ]);
     expect(getLegacyTitles("Checkout", CHINESE)).toEqual([
       "Checkout is offline",
       "Checkout has exceptions",
+      "Checkout detected security events",
+      "Checkout: too many bad AI answers",
       "Checkout 已离线",
     ]);
   });

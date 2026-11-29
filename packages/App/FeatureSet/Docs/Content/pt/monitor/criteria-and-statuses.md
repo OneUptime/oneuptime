@@ -184,7 +184,12 @@ Ele monta a cadeia como um incidente ou alerta real faz: com as regras de propri
 | **Regras de plantão** | As regras de plantão que correspondem a ele. Para uma regra que compara quem é o proprietário de um alerta, diz qual proprietário faz com que ela corresponda. |
 | **Política de plantão** | Cada política que essas regras acionam: quem sua primeira regra de escalonamento alcança agora e por qual meio, e quem ela não alcança, e por quê. |
 | **Páginas de status** | As páginas de status que o mostram, cada uma com o grupo de monitores pelo qual mostra o monitor. |
+| **Canais de mensagens** | Regras de notificação correspondentes do Slack, Microsoft Teams e Mattermost que publicam em mudanças de status, incidentes ou alertas. |
+| **Regra de agrupamento** | A regra de agrupamento de alertas ou incidentes correspondente e as políticas de plantão de episódio para as quais ela roteia. |
 | **Regra de incidente** | Para um alerta: a regra de incidente de alertas que declara um incidente a partir dele, imediatamente ou depois que o alerta fica aberto, e esse incidente, descrito como qualquer incidente. |
+| **Fluxos de trabalho** | Fluxos de trabalho habilitados acionados quando este monitor atualiza o status ou abre um incidente ou alerta público. |
+| **Dependências** | Monitores anteriores dos quais este monitor depende, indicando quando um está suprimindo alertas no momento. |
+| **Manutenção** | Janelas de manutenção programada em andamento ou próximas que cobrem este monitor. |
 
 ### O que impede alguém de ser avisado
 
@@ -195,6 +200,8 @@ Ele monta a cadeia como um incidente ou alerta real faz: com as regras de propri
 | O monitor abre alertas, e só os incidentes têm regras de plantão. | **Configurar acionamentos** |
 | Uma política de plantão não tem regras de escalonamento. | **Abrir política de plantão** |
 | Uma política de plantão não alcança ninguém agora. | **Abrir política de plantão** |
+| Uma política de plantão não alcança ninguém agora em um nível de escalonamento posterior. | **Abrir política de plantão** |
+| Uma política de plantão tem a repetição ativada com 0 repetições, portanto para após uma passagem. | **Abrir política de plantão** |
 | Alguém que uma política aciona não pode ser alcançado: cancelou a inscrição, não tem método verificado, ou não tem regra para a gravidade em um projeto sem alternativa. | **Abrir prontidão** |
 | SMS, chamadas, WhatsApp ou Telegram estão desativados no projeto. | **Abrir canais de notificação** |
 | O projeto não tem mais saldo para SMS e chamadas (OneUptime Cloud). | **Abrir faturamento** |

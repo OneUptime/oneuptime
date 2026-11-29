@@ -1,6 +1,13 @@
 import apiClient from "./client";
 import type { AxiosResponse } from "axios";
 import type { NoteItem } from "./types";
+export {
+  createIncidentPublicNote,
+  fetchIncidentPublicNoteReach,
+  fetchIncidentPublicNotes,
+  type PublicNoteReachReason,
+  type PublicNoteReachResult,
+} from "./incidentCommander";
 
 export async function fetchIncidentNotes(
   projectId: string,

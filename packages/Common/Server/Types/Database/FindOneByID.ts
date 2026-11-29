@@ -7,4 +7,5 @@ export default interface FindOneByID<TBaseModel extends BaseModel> {
   id: ObjectID;
   select?: Select<TBaseModel> | undefined;
   props: DatabaseCommonInteractionProps;
+  useReadReplica?: boolean | undefined;
 }

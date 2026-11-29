@@ -7,6 +7,7 @@ import {
   getEndedSessionsKey,
   removeActivityMembersIfNotNewer,
 } from "./FinalizeSessions";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import RumApplicationService from "Common/Server/Services/RumApplicationService";
 import logger from "Common/Server/Utils/Logger";
@@ -123,9 +124,31 @@ export async function pruneAbandonedSessionActivity(): Promise<number> {
     SESSION_REPLAY_ACTIVE_PROJECTS_KEY,
   );
 
+  /*
+   * Check existence of every active session key in a single pipelined
+   * round trip instead of one EXISTS per project. If the batch fails (e.g.
+   * a single key errors), fall back to per-project checks below so one
+   * failing project cannot stop the others from being pruned.
+   */
+  let activeKeyExistsBatch: Array<boolean> | null = null;
+
+  if (projectIds.length > 0) {
+    try {
+      activeKeyExistsBatch = await GlobalCache.existsMany(
+        "",
+        projectIds.map((projectId: string): string => {
+          return getActiveSessionsKey(projectId);
+        }),
+      );
+    } catch {
+      activeKeyExistsBatch = null;
+    }
+  }
+
   let removed: number = 0;
 
-  for (const projectId of projectIds) {
+  for (let index: number = 0; index < projectIds.length; index++) {
+    const projectId: string = projectIds[index]!;
     const activeKey: string = getActiveSessionsKey(projectId);
 
     try {
@@ -143,9 +166,12 @@ export async function pruneAbandonedSessionActivity(): Promise<number> {
        * pointed at. So the index entry is dropped quietly; the sweep's
        * own counters are where a stuck finalizer shows up.
        */
-      const activeKeyExists: number = await client.exists(activeKey);
+      const activeKeyExists: boolean =
+        activeKeyExistsBatch !== null
+          ? Boolean(activeKeyExistsBatch[index])
+          : (await client.exists(activeKey)) === 1;
 
-      if (activeKeyExists === 0) {
+      if (!activeKeyExists) {
         logger.debug(
           `${JOB_NAME}: project ${projectId} has no activity key (drained or expired); dropping it from the index. Any session left unfinalized is sealed by the finalizer's sweep.`,
         );

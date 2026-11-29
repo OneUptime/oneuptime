@@ -36,6 +36,10 @@ import AggregatedResult from "../../Types/BaseDatabase/AggregatedResult";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import logger from "../Utils/Logger";
+import SingleFlight from "../Utils/SingleFlight";
+import SnappedWindowCache, {
+  SnappedWindowBucket,
+} from "../Utils/Telemetry/SnappedWindowCache";
 import { getWatchlistNamesInQuery } from "../../Types/SecurityEvent/SecurityWatchlistFilter";
 import ServerProducts from "../Utils/ServerProducts/ServerProducts";
 
@@ -385,18 +389,24 @@ export default class BaseAnalyticsAPI<
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
     /*
-     * Short-lived project-scoped cache. A dashboard refresh fires
-     * one /aggregate call per widget — typically 10+ identical or
-     * near-identical aggregations against the same time window
-     * inside a few hundred milliseconds. Cache the result for 8s
-     * so the underlying ClickHouse aggregation runs once per
-     * burst. On cache outage (Redis down, parse error, …) we fall
-     * through to a live query so behavior degrades to today's.
+     * Short-lived project-scoped cache with window-snapped keys + SingleFlight
+     * coalescing. Rolling-window timestamps are quantized (15s for <=1h, 60s
+     * for <=24h, 2m for <7d, 5m for >=7d) so concurrent viewers and refresh
+     * bursts hit the same Redis slot instead of missing on exact milliseconds,
+     * and SingleFlight collapses concurrent pod misses onto one ClickHouse
+     * query. On cache outage (Redis down, parse error, …) we fall through to
+     * a live query.
      */
     const cacheNamespace: string = `${this.getEntityName()}-aggregate`;
+    const windowBucket: SnappedWindowBucket =
+      SnappedWindowCache.getBucketForWindow(
+        aggregateBy.startTimestamp,
+        aggregateBy.endTimestamp,
+      );
     const cacheKey: string | null = await this.getAggregateCacheKey(
       aggregateBy,
       databaseProps,
+      windowBucket.bucketMs,
     );
 
     if (cacheKey) {
@@ -412,6 +422,33 @@ export default class BaseAnalyticsAPI<
         logger.debug(`${cacheNamespace} cache read failed`);
         logger.debug(err);
       }
+
+      const ttlSeconds: number = Math.max(
+        ANALYTICS_AGGREGATE_CACHE_TTL_SECONDS,
+        windowBucket.ttlSeconds,
+      );
+      const responseBody: JSONObject = await SingleFlight.run<JSONObject>(
+        `${cacheNamespace}:${cacheKey}`,
+        async (): Promise<JSONObject> => {
+          const aggregateResult: AggregatedResult =
+            await this.service.aggregateBy({
+              ...aggregateBy,
+              props: databaseProps,
+            });
+          const body: JSONObject = { ...(aggregateResult as any) };
+          try {
+            await GlobalCache.setJSON(cacheNamespace, cacheKey, body, {
+              expiresInSeconds: ttlSeconds,
+            });
+          } catch (err) {
+            logger.debug(`${cacheNamespace} cache write failed`);
+            logger.debug(err);
+          }
+          return body;
+        },
+      );
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     }
 
     const aggregateResult: AggregatedResult = await this.service.aggregateBy({
@@ -420,17 +457,6 @@ export default class BaseAnalyticsAPI<
     });
 
     const responseBody: JSONObject = { ...(aggregateResult as any) };
-
-    if (cacheKey) {
-      try {
-        await GlobalCache.setJSON(cacheNamespace, cacheKey, responseBody, {
-          expiresInSeconds: ANALYTICS_AGGREGATE_CACHE_TTL_SECONDS,
-        });
-      } catch (err) {
-        logger.debug(`${cacheNamespace} cache write failed`);
-        logger.debug(err);
-      }
-    }
 
     return Response.sendJsonObjectResponse(req, res, responseBody);
   }
@@ -472,6 +498,7 @@ export default class BaseAnalyticsAPI<
   protected async getAggregateCacheKey(
     aggregateBy: AggregateBy<AnalyticsDataModel>,
     props: DatabaseCommonInteractionProps,
+    bucketMs?: number | undefined,
   ): Promise<string | null> {
     if (!props.tenantId || !this.service.sharesAggregatesAcrossReaders()) {
       return null;
@@ -518,44 +545,26 @@ export default class BaseAnalyticsAPI<
         props,
       );
 
-    return `${props.tenantId.toString()}:${this.buildAggregateCacheKey({
-      ...aggregateBy,
-      scopedQuery: scoped.query,
-    } as AggregateBy<AnalyticsDataModel>)}`;
+    return `${props.tenantId.toString()}:${this.buildAggregateCacheKey(
+      {
+        ...aggregateBy,
+        scopedQuery: scoped.query,
+      } as AggregateBy<AnalyticsDataModel>,
+      bucketMs,
+    )}`;
   }
 
   /*
    * Stable serialization for the aggregate cache key. Date instances
-   * are normalized to ISO so two logically-equal time windows hit
-   * the same cache slot, and we sort object keys so the ordering is
-   * deterministic across clients and across V8 versions.
+   * are quantized to `bucketMs` (when provided) so rolling-window bursts
+   * share cache slots, and object keys are sorted deterministically across
+   * clients and V8 versions.
    */
   protected buildAggregateCacheKey(
     aggregateBy: AggregateBy<AnalyticsDataModel>,
+    bucketMs?: number | undefined,
   ): string {
-    return JSON.stringify(
-      aggregateBy,
-      (_key: string, value: unknown): unknown => {
-        if (value instanceof Date) {
-          return value.toISOString();
-        }
-        if (
-          value &&
-          typeof value === "object" &&
-          !Array.isArray(value) &&
-          (value as Record<string, unknown>).constructor === Object
-        ) {
-          const sorted: Record<string, unknown> = {};
-          for (const k of Object.keys(
-            value as Record<string, unknown>,
-          ).sort()) {
-            sorted[k] = (value as Record<string, unknown>)[k];
-          }
-          return sorted;
-        }
-        return value;
-      },
-    );
+    return SnappedWindowCache.stableSerialize(aggregateBy, bucketMs);
   }
 
   @CaptureSpan()

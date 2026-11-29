@@ -7,7 +7,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,12 +36,13 @@ func newRedirectingAgentServer(t *testing.T, status int, to func(self string) st
 
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
+		body, err := readRequestBodyMaybeGzip(r)
 		recorder.add(agentRecordedRequest{
-			method:  r.Method,
-			path:    r.URL.Path,
-			body:    body,
-			readErr: err,
+			method:          r.Method,
+			path:            r.URL.Path,
+			contentEncoding: r.Header.Get("Content-Encoding"),
+			body:            body,
+			readErr:         err,
 		})
 
 		if strings.HasPrefix(r.URL.Path, testMovedPath+"/") {

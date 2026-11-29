@@ -216,7 +216,7 @@ describe("an aggregation of a numeric attribute", () => {
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT toStartOfInterval(time, INTERVAL {p0:Int32} SECOND) AS bucket, quantile(0.95)(toFloat64OrNull(attributes[{p1:String}])) AS cnt, toString(primaryEntityId) AS primaryEntityId FROM {p2:Identifier} WHERE projectId = {p3:String} AND time >= {p4:DateTime} AND time <= {p5:DateTime} AND retentionDate >= now() AND (empty(attributeKeys) OR hasAny(attributeKeys, {p6:Array(String)})) AND isFinite(toFloat64OrNull(attributes[{p7:String}])) GROUP BY bucket, primaryEntityId ORDER BY bucket ASC",
+      "SELECT toStartOfInterval(time, INTERVAL {p0:Int32} SECOND) AS bucket, quantile(0.95)(toFloat64OrNull(attributes[{p1:String}])) AS cnt, toString(primaryEntityId) AS primaryEntityId FROM {p2:Identifier} WHERE projectId = {p3:String} AND time >= {p4:DateTime} AND time <= {p5:DateTime} AND retentionDate >= now() AND (empty(attributeKeys) OR hasAny(attributeKeys, {p6:Array(String)})) AND isFinite(toFloat64OrNull(attributes[{p7:String}])) GROUP BY bucket, primaryEntityId ORDER BY bucket ASC LIMIT 50000",
     );
     expect(statement.query_params).toEqual({
       p0: 300,
@@ -243,15 +243,16 @@ describe("an aggregation of a numeric attribute", () => {
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT attributes[{p0:String}] AS val, avg(toFloat64OrNull(attributes[{p1:String}])) AS cnt FROM LogItemV3 WHERE projectId = {p2:String} AND time >= {p3:DateTime} AND time <= {p4:DateTime} AND mapContains(attributes, {p5:String}) AND retentionDate >= now() AND (empty(attributeKeys) OR hasAny(attributeKeys, {p6:Array(String)})) AND isFinite(toFloat64OrNull(attributes[{p7:String}])) GROUP BY val ORDER BY cnt DESC LIMIT {p8:Int32}",
+      "SELECT attributes[{p0:String}] AS val, avg(toFloat64OrNull(attributes[{p1:String}])) AS cnt FROM LogItemV3 WHERE projectId = {p2:String} AND time >= {p3:DateTime} AND time <= {p4:DateTime} AND has(attributeKeys, {p5:String}) AND mapContains(attributes, {p6:String}) AND retentionDate >= now() AND (empty(attributeKeys) OR hasAny(attributeKeys, {p7:Array(String)})) AND isFinite(toFloat64OrNull(attributes[{p8:String}])) GROUP BY val ORDER BY cnt DESC LIMIT {p9:Int32}",
     );
     expect(statement.query_params).toMatchObject({
       p0: "http.route",
       p1: "bytes",
       p5: "http.route",
-      p6: ["bytes"],
-      p7: "bytes",
-      p8: 25,
+      p6: "http.route",
+      p7: ["bytes"],
+      p8: "bytes",
+      p9: 25,
     });
   });
 
@@ -534,7 +535,7 @@ describe("a count and a unique count", () => {
       }),
     );
     const match: RegExpMatchArray | null = sqlOf(statement).match(
-      /uniqExactIf\(attributes\[\{(p\d+):String\}\], mapContains\(attributes, \{(p\d+):String\}\)\) AS cnt/,
+      /uniqIf\(attributes\[\{(p\d+):String\}\], mapContains\(attributes, \{(p\d+):String\}\)\) AS cnt/,
     );
 
     expect(match).not.toBeNull();
@@ -556,7 +557,7 @@ describe("a count and a unique count", () => {
           }),
         ),
       ),
-    ).toContain("SELECT uniqExact(traceId) AS cnt");
+    ).toContain("SELECT uniq(traceId) AS cnt");
   });
 });
 

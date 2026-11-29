@@ -97,7 +97,7 @@ export default class CappedCount {
       .setOption("disable-global-order");
 
     return repository.manager.connection
-      .createQueryBuilder()
+      .createQueryBuilder(repository.queryRunner)
       .select("COUNT(*)", "cnt")
       .from(`(${counted.getQuery()})`, "counted_records")
       .setParameters(counted.getParameters())

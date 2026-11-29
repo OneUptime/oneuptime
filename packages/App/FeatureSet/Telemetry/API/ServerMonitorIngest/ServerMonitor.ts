@@ -84,13 +84,38 @@ router.post(
         throw new BadDataException("Invalid Secret Key");
       }
 
+      let serverMonitorResponse: JSONObject;
+      if (Buffer.isBuffer(req.body)) {
+        /*
+         * GzipRequestBodyMiddleware inflates Content-Encoding: gzip payloads
+         * from the InfrastructureAgent into a Buffer on req.body. Parse it
+         * back into a JSON object before sending the early 200 response so
+         * malformed payloads fail fast with 400 and valid payloads enter the
+         * queue in the same shape as uncompressed JSON.
+         */
+        try {
+          const parsed: unknown = JSON.parse(req.body.toString("utf8"));
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new BadDataException("Request body must be a JSON object.");
+          }
+          serverMonitorResponse = parsed as JSONObject;
+        } catch (parseErr: unknown) {
+          if (parseErr instanceof BadDataException) {
+            throw parseErr;
+          }
+          throw new BadDataException("Invalid JSON payload.");
+        }
+      } else {
+        serverMonitorResponse = req.body as JSONObject;
+      }
+
       // return the response early.
       Response.sendEmptySuccessResponse(req, res);
 
       // Add to queue for asynchronous processing
       await TelemetryQueueService.addServerMonitorIngestJob({
         secretKey: monitorSecretKeyAsString,
-        serverMonitorResponse: req.body as JSONObject,
+        serverMonitorResponse: serverMonitorResponse,
         receivedAt: receivedAt,
       });
 

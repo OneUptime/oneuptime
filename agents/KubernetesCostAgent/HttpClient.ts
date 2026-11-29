@@ -1,12 +1,17 @@
 import { URL } from "url";
 import * as http from "http";
 import * as https from "https";
+import * as zlib from "zlib";
+import { promisify } from "util";
+
+const gzipAsync: (input: Buffer) => Promise<Buffer> = promisify(zlib.gzip);
 
 const REQUEST_TIMEOUT_MS: number = 120000;
 
 export interface HttpResult {
   statusCode: number;
   body: string;
+  retryAfter?: string | undefined;
 }
 
 const request: (options: {
@@ -56,9 +61,15 @@ const request: (options: {
             chunks.push(chunk);
           });
           res.on("end", (): void => {
+            const rawRetryAfter: string | Array<string> | undefined =
+              res.headers["retry-after"];
+            const retryAfter: string | undefined = Array.isArray(rawRetryAfter)
+              ? rawRetryAfter[0]
+              : rawRetryAfter;
             resolve({
               statusCode: res.statusCode || 0,
               body: Buffer.concat(chunks).toString("utf8"),
+              retryAfter,
             });
           });
         },
@@ -95,15 +106,26 @@ export const httpPostJson: (
   url: URL,
   body: unknown,
   headers?: Record<string, string>,
-) => Promise<HttpResult> = (
+  options?: { gzip?: boolean | undefined },
+) => Promise<HttpResult> = async (
   url: URL,
   body: unknown,
   headers?: Record<string, string>,
+  options?: { gzip?: boolean | undefined },
 ): Promise<HttpResult> => {
+  const raw: Buffer = Buffer.from(JSON.stringify(body), "utf8");
+  const extraHeaders: Record<string, string> = { ...(headers || {}) };
+  let payload: Buffer = raw;
+
+  if (options?.gzip) {
+    payload = await gzipAsync(raw);
+    extraHeaders["Content-Encoding"] = "gzip";
+  }
+
   return request({
     method: "POST",
     url,
-    headers: headers || {},
-    body: Buffer.from(JSON.stringify(body), "utf8"),
+    headers: extraHeaders,
+    body: payload,
   });
 };

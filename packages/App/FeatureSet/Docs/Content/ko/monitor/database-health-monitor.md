@@ -212,7 +212,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 비밀번호가 모니터에 일반 텍스트로 저장되지 않게 하려면:
 
 :::steps
-1. **모니터 → 설정 → 시크릿**으로 이동해 [모니터 시크릿](/docs/monitor/monitor-secrets)을 만듭니다.
+1. **모니터 → 설정 → 발신 모니터 시크릿**으로 이동해 [모니터 시크릿](/docs/monitor/monitor-secrets)을 만듭니다.
 2. 이름을 붙이고(예: `dbPassword`) 이 모니터에 접근 권한을 줍니다.
 3. 모니터의 **비밀번호** 필드에 `{{monitorSecrets.dbPassword}}`를 입력합니다.
 :::

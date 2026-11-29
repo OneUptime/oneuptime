@@ -21,7 +21,25 @@ import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject } from "../../Types/JSON";
 import { ResponseJSON } from "@clickhouse/client";
 import ObjectID from "../../Types/ObjectID";
+import InBetween from "../../Types/BaseDatabase/InBetween";
+import Includes from "../../Types/BaseDatabase/Includes";
+import MinuteRollupRange, {
+  MinuteRollupEdge,
+  MinuteRollupSplit,
+} from "../Utils/AnalyticsDatabase/MinuteRollupRange";
 import { SECURITY_LOG_PREFILTER } from "../../Utils/SecurityEvent/LogParsers/SecurityLogParser";
+
+/**
+ * Columns the proj_severity_histogram_v2 projection can answer with. If a
+ * non-exact count query touches only these columns, we route it through the
+ * projection instead of scanning the raw LogItemV3 table.
+ */
+const LOG_PROJECTION_ELIGIBLE_KEYS: Set<string> = new Set([
+  "projectId",
+  "time",
+  "primaryEntityId",
+  "severityText",
+]);
 
 /*
  * Group values longer than this are cut, in the query itself so that two
@@ -299,6 +317,221 @@ export class LogService extends AnalyticsDatabaseService<Log> {
       props: data.props,
       signal: HashedAddressSignal.Logs,
     });
+  }
+
+  private static coerceToDate(value: unknown): Date | null {
+    if (value instanceof Date) {
+      return isNaN(value.getTime()) ? null : value;
+    }
+    if (typeof value === "string" || typeof value === "number") {
+      const parsed: Date = new Date(value);
+      return isNaN(parsed.getTime()) ? null : parsed;
+    }
+    return null;
+  }
+
+  /**
+   * Route eligible non-exact log count queries through the
+   * proj_severity_histogram_v2 projection (projectId,
+   * toStartOfInterval(time, INTERVAL 1 MINUTE), primaryEntityId, severityText).
+   * Mirrors SpanService.toCountStatement: exact counts and queries filtering on
+   * columns not stored in the projection fall back to the base table.
+   */
+  public override toCountStatement(countBy: CountBy<Log>): Statement {
+    if (countBy.exact) {
+      return super.toCountStatement(countBy);
+    }
+
+    const projectionStatement: Statement | null =
+      this.tryBuildProjectionCountStatement(countBy);
+    if (projectionStatement) {
+      return projectionStatement;
+    }
+    return super.toCountStatement(countBy);
+  }
+
+  private tryBuildProjectionCountStatement(
+    countBy: CountBy<Log>,
+  ): Statement | null {
+    if (countBy.groupBy && Object.keys(countBy.groupBy).length > 0) {
+      return null;
+    }
+
+    const query: Record<string, unknown> = (countBy.query ||
+      {}) as unknown as Record<string, unknown>;
+
+    for (const key of Object.keys(query)) {
+      if (query[key] === undefined) {
+        continue;
+      }
+      if (!LOG_PROJECTION_ELIGIBLE_KEYS.has(key)) {
+        return null;
+      }
+    }
+
+    const projectId: ObjectID | undefined = query["projectId"] as
+      | ObjectID
+      | undefined;
+    const timeFilter: unknown = query["time"];
+
+    if (!projectId || !(timeFilter instanceof InBetween)) {
+      return null;
+    }
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+    const databaseName: string = this.database.getDatasourceOptions().database!;
+
+    const startValue: Date | null = LogService.coerceToDate(
+      timeFilter.startValue,
+    );
+    const endValue: Date | null = LogService.coerceToDate(timeFilter.endValue);
+    if (!startValue || !endValue) {
+      return null;
+    }
+
+    const split: MinuteRollupSplit | null = MinuteRollupRange.split(timeFilter);
+
+    if (!MinuteRollupRange.canServe(timeFilter) && !split) {
+      return null;
+    }
+
+    const projectionFilter: Statement | null =
+      LogService.toProjectionFilter(query);
+
+    if (!projectionFilter) {
+      return null;
+    }
+
+    if (split) {
+      return this.toSplitProjectionCountStatement({
+        databaseName: databaseName,
+        projectId: projectId,
+        query: query,
+        split: split,
+        projectionFilter: projectionFilter,
+      });
+    }
+
+    const statement: Statement = SQL`SELECT count() AS count FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: projectId,
+    }} AND toStartOfInterval(time, INTERVAL 1 MINUTE) >= toStartOfInterval(${{
+      type: TableColumnType.Date,
+      value: startValue,
+    }}, INTERVAL 1 MINUTE) AND toStartOfInterval(time, INTERVAL 1 MINUTE) `;
+    statement.append(MinuteRollupRange.getEndOperator(timeFilter));
+    statement.append(
+      SQL` toStartOfInterval(${{
+        type: TableColumnType.Date,
+        value: endValue,
+      }}, INTERVAL 1 MINUTE)`,
+    );
+    statement.append(projectionFilter);
+    statement.append(LogService.getProjectionCountSettings());
+
+    return statement;
+  }
+
+  private static toProjectionFilter(
+    query: Record<string, unknown>,
+  ): Statement | null {
+    const filter: Statement = new Statement();
+
+    const primaryEntityIdValue: unknown = query["primaryEntityId"];
+    if (primaryEntityIdValue instanceof ObjectID) {
+      filter.append(
+        SQL` AND primaryEntityId = ${{
+          type: TableColumnType.ObjectID,
+          value: primaryEntityIdValue,
+        }}`,
+      );
+    } else if (primaryEntityIdValue instanceof Includes) {
+      filter.append(
+        SQL` AND primaryEntityId IN (${{
+          type: TableColumnType.ObjectID,
+          value: primaryEntityIdValue,
+        }})`,
+      );
+    } else if (primaryEntityIdValue !== undefined) {
+      return null;
+    }
+
+    const severityTextValue: unknown = query["severityText"];
+    if (typeof severityTextValue === "string") {
+      filter.append(
+        SQL` AND severityText = ${{
+          type: TableColumnType.Text,
+          value: severityTextValue,
+        }}`,
+      );
+    } else if (severityTextValue instanceof Includes) {
+      filter.append(
+        SQL` AND severityText IN (${{
+          type: TableColumnType.Text,
+          value: severityTextValue,
+        }})`,
+      );
+    } else if (severityTextValue !== undefined) {
+      return null;
+    }
+
+    return filter;
+  }
+
+  private static getProjectionCountSettings(): string {
+    return getQuerySettings({
+      maxExecutionTimeInSeconds: 45,
+      timeoutOverflowMode: "break",
+      additionalSettings: { optimize_use_projections: 1 },
+    });
+  }
+
+  private toSplitProjectionCountStatement(data: {
+    databaseName: string;
+    projectId: ObjectID;
+    query: Record<string, unknown>;
+    split: MinuteRollupSplit;
+    projectionFilter: Statement;
+  }): Statement {
+    const statement: Statement = SQL`SELECT sum(part) AS count FROM (SELECT count() AS part FROM ${data.databaseName}.${this.model.tableName} WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: data.projectId,
+    }} AND toStartOfInterval(time, INTERVAL 1 MINUTE) >= toStartOfInterval(${{
+      type: TableColumnType.Date,
+      value: data.split.wholeFrom,
+    }}, INTERVAL 1 MINUTE) AND toStartOfInterval(time, INTERVAL 1 MINUTE) < toStartOfInterval(${{
+      type: TableColumnType.Date,
+      value: data.split.wholeTo,
+    }}, INTERVAL 1 MINUTE)`;
+    statement.append(data.projectionFilter);
+
+    for (const edge of MinuteRollupRange.getEdges(data.split)) {
+      statement
+        .append(
+          SQL` UNION ALL SELECT count() AS part FROM ${data.databaseName}.${this.model.tableName} WHERE TRUE `,
+        )
+        .append(this.toEdgeWhereStatement(data.query, edge))
+        .append(this.getRetentionReadFilter());
+    }
+
+    statement.append(`)`);
+    statement.append(LogService.getProjectionCountSettings());
+
+    return statement;
+  }
+
+  private toEdgeWhereStatement(
+    query: Record<string, unknown>,
+    edge: MinuteRollupEdge,
+  ): Statement {
+    return this.statementGenerator.toWhereStatement({
+      ...query,
+      time: new InBetween<Date>(edge.from, edge.to, {
+        includesEnd: false,
+      }),
+    } as unknown as Query<Log>);
   }
 
   /*

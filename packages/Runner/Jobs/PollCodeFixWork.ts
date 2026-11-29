@@ -26,6 +26,7 @@ import CodeFixTaskType from "Common/Types/AI/CodeFixTaskType";
 import { CodeTaskOutcomeReport } from "Common/Types/AI/CodeTask";
 import ObjectID from "Common/Types/ObjectID";
 import Sleep from "Common/Types/Sleep";
+import RetryAfter from "Common/Utils/RetryAfter";
 
 /*
  * Type for a pending task claimed from the API. Tasks are AIRun rows on the
@@ -51,6 +52,40 @@ interface GetPendingTaskResponse {
 }
 
 const SLEEP_WHEN_NO_TASKS_MS: number = 60 * 1000; // 1 minute
+const MAX_CODE_FIX_BACKOFF_MS: number = 10 * 60 * 1000; // 10 minutes
+
+export function computeCodeFixSleepMs(data: {
+  consecutiveFailures: number;
+  retryAfterHeader?: string | null | undefined;
+  baseSleepMs?: number | undefined;
+  random?: (() => number) | undefined;
+}): number {
+  const baseMs: number = data.baseSleepMs ?? SLEEP_WHEN_NO_TASKS_MS;
+  const rand: number = Math.min(1, Math.max(0, (data.random || Math.random)()));
+
+  const retryAfterSeconds: number | undefined = data.retryAfterHeader
+    ? RetryAfter.parseSeconds(data.retryAfterHeader)
+    : undefined;
+
+  if (retryAfterSeconds !== undefined && retryAfterSeconds > 0) {
+    const serverMs: number = Math.min(
+      Math.ceil(retryAfterSeconds * 1000),
+      MAX_CODE_FIX_BACKOFF_MS,
+    );
+    return serverMs + Math.round(rand * Math.min(serverMs * 0.25, 10_000));
+  }
+
+  if (data.consecutiveFailures > 0) {
+    const expMs: number = Math.min(
+      baseMs * Math.pow(2, data.consecutiveFailures - 1),
+      MAX_CODE_FIX_BACKOFF_MS,
+    );
+    return Math.round(expMs * (0.75 + rand * 0.5));
+  }
+
+  // Spread idle polls +/-15% around base interval so Runners don't herd.
+  return Math.round(baseMs * (0.85 + rand * 0.3));
+}
 
 /*
  * The report that closes a task is retried when the request never got an
@@ -352,6 +387,8 @@ const startTaskProcessingLoop: () => Promise<void> =
     ).addRoute("/api/ai-agent-task/update-task-status");
 
     /* Continuous loop to process tasks */
+    let consecutiveFailures: number = 0;
+
     while (true) {
       try {
         /*
@@ -363,7 +400,8 @@ const startTaskProcessingLoop: () => Promise<void> =
          * restart.
          */
         if (!RunnerCapabilities.resolve().canRunCodeFixTasks) {
-          await Sleep.sleep(SLEEP_WHEN_NO_TASKS_MS);
+          consecutiveFailures = 0;
+          await Sleep.sleep(computeCodeFixSleepMs({ consecutiveFailures: 0 }));
           continue;
         }
 
@@ -375,29 +413,42 @@ const startTaskProcessingLoop: () => Promise<void> =
         });
 
         if (!getPendingTaskResult.isSuccess()) {
+          consecutiveFailures++;
+          const retryAfterHeader: string | undefined =
+            getPendingTaskResult.headers?.["retry-after"] ||
+            getPendingTaskResult.headers?.["Retry-After"];
+          const sleepMs: number = computeCodeFixSleepMs({
+            consecutiveFailures,
+            retryAfterHeader,
+          });
           logger.error(
             "Failed to fetch pending task from server",
             {} as LogAttributes,
           );
           logger.debug(
-            `Sleeping for ${SLEEP_WHEN_NO_TASKS_MS / 1000} seconds before retrying...`,
+            `Sleeping for ${Math.round(sleepMs / 1000)} seconds before retrying...`,
             {} as LogAttributes,
           );
-          await Sleep.sleep(SLEEP_WHEN_NO_TASKS_MS);
+          await Sleep.sleep(sleepMs);
           continue;
         }
+
+        consecutiveFailures = 0;
 
         const responseData: GetPendingTaskResponse =
           getPendingTaskResult.data as unknown as GetPendingTaskResponse;
         const task: PendingTask | null = responseData.task;
 
         if (!task || !task.id) {
+          const sleepMs: number = computeCodeFixSleepMs({
+            consecutiveFailures: 0,
+          });
           logger.debug("No pending tasks available", {} as LogAttributes);
           logger.debug(
-            `Sleeping for ${SLEEP_WHEN_NO_TASKS_MS / 1000} seconds before checking again...`,
+            `Sleeping for ${Math.round(sleepMs / 1000)} seconds before checking again...`,
             {} as LogAttributes,
           );
-          await Sleep.sleep(SLEEP_WHEN_NO_TASKS_MS);
+          await Sleep.sleep(sleepMs);
           continue;
         }
 
@@ -549,13 +600,15 @@ const startTaskProcessingLoop: () => Promise<void> =
           logger.error(error, taskLogAttrs);
         }
       } catch (error) {
+        consecutiveFailures++;
+        const sleepMs: number = computeCodeFixSleepMs({ consecutiveFailures });
         logger.error("Error in task processing loop:", {} as LogAttributes);
         logger.error(error, {} as LogAttributes);
         logger.debug(
-          `Sleeping for ${SLEEP_WHEN_NO_TASKS_MS / 1000} seconds before retrying...`,
+          `Sleeping for ${Math.round(sleepMs / 1000)} seconds before retrying...`,
           {} as LogAttributes,
         );
-        await Sleep.sleep(SLEEP_WHEN_NO_TASKS_MS);
+        await Sleep.sleep(sleepMs);
       }
     }
   };

@@ -15,6 +15,7 @@ import Select from "Common/Types/BaseDatabase/Select";
 import Wildcard from "Common/Types/BaseDatabase/Wildcard";
 import { escapeWildcards } from "Common/Types/BaseDatabase/WildcardPattern";
 import ObjectID from "Common/Types/ObjectID";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -87,6 +88,11 @@ export interface ResourceOnboarding {
   name?: ResourceOnboardingName | undefined;
   // What every record of the list has too (a cloud environment's kind).
   query?: Query<BaseModel> | undefined;
+  /*
+   * When set for a fleet-alert-capable resource type, AddResourceModal offers
+   * 1-click baseline fleet alerts right below the setup steps (#11672).
+   */
+  resourceType?: MonitorRecommendationResourceType | undefined;
   renderGuide: (props: ResourceGuideProps) => ReactElement;
 }
 

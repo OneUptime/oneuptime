@@ -37,6 +37,7 @@ import {
   type PaneScrollRestoration,
 } from "../navigation/paneState";
 import ScreenIntro from "../components/ScreenIntro";
+import GradientButton from "../components/GradientButton";
 import SearchFilterRow from "../components/filters/SearchFilterRow";
 import ActiveFilterBar from "../components/filters/ActiveFilterBar";
 import FilterSheet from "../components/filters/FilterSheet";
@@ -60,6 +61,10 @@ import { useAllProjectIncidents } from "../hooks/useAllProjectIncidents";
 import { useAllProjectIncidentEpisodes } from "../hooks/useAllProjectIncidentEpisodes";
 import { useAllProjectIncidentStates } from "../hooks/useAllProjectIncidentStates";
 import { changeIncidentState } from "../api/incidents";
+import {
+  executeOrQueueMutation,
+  type ExecuteOrQueueResult,
+} from "../api/offlineMutationQueue";
 import { useHaptics } from "../hooks/useHaptics";
 import IncidentCard from "../components/IncidentCard";
 import EpisodeCard from "../components/EpisodeCard";
@@ -443,14 +448,29 @@ export default function IncidentsScreen({
           return;
         }
         try {
-          await changeIncidentState(
-            wrapped.projectId,
-            wrapped.item._id,
-            acknowledgeState._id,
+          const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+            {
+              type: "incident-state-change",
+              projectId: wrapped.projectId,
+              incidentId: wrapped.item._id,
+              incidentStateId: acknowledgeState._id,
+              stateName: acknowledgeState.name,
+            },
+            () => {
+              return changeIncidentState(
+                wrapped.projectId,
+                wrapped.item._id,
+                acknowledgeState._id,
+              );
+            },
           );
           await successFeedback();
-          await refetch();
-          await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+          if (outcome.status === "completed") {
+            await refetch();
+            await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+          } else {
+            Alert.alert("Queued", "Queued — will sync when online.");
+          }
         } catch {
           await errorFeedback();
           /*
@@ -509,6 +529,19 @@ export default function IncidentsScreen({
         <ScreenIntro
           title="Incidents"
           description="One place to understand what needs your response."
+          action={
+            <GradientButton
+              testID="declare-incident-button"
+              label="Declare"
+              accessibilityLabel="Declare incident"
+              icon="add"
+              variant="tonal"
+              size="sm"
+              onPress={(): void => {
+                navigation.navigate("CreateIncident");
+              }}
+            />
+          }
         />
       ) : null}
       <ViewSwitch<Segment>
@@ -808,6 +841,13 @@ export default function IncidentsScreen({
                     projectId: wrapped.projectId,
                   })}
                   showChevron={!listPane.besideDetail}
+                  onQuickAcknowledge={
+                    canAcknowledge
+                      ? () => {
+                          void handleAcknowledge(wrapped);
+                        }
+                      : undefined
+                  }
                   onPress={() => {
                     return handlePress(wrapped);
                   }}

@@ -5,6 +5,7 @@ import InboxScreen from "../screens/InboxScreen";
 import { InboxEmptyDetail } from "../screens/EmptyDetailScreens";
 import IncidentDetailScreen from "../screens/IncidentDetailScreen";
 import IncidentEpisodeDetailScreen from "../screens/IncidentEpisodeDetailScreen";
+import CreateIncidentScreen from "../screens/CreateIncidentScreen";
 import AlertDetailScreen from "../screens/AlertDetailScreen";
 import AlertEpisodeDetailScreen from "../screens/AlertEpisodeDetailScreen";
 import SecurityCaseDetailScreen from "../screens/SecurityCaseDetailScreen";
@@ -85,6 +86,11 @@ export default function InboxStackNavigator(): React.JSX.Element {
         name="SecurityCaseDetail"
         component={SecurityCaseDetailScreen}
         options={{ title: "Security case" }}
+      />
+      <Stack.Screen
+        name="CreateIncident"
+        component={CreateIncidentScreen}
+        options={{ title: "Declare Incident" }}
       />
     </Stack.Navigator>
   );

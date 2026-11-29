@@ -3,7 +3,9 @@ import CacheGenerations, {
   UNREACHABLE_GENERATION,
 } from "../../../Server/Infrastructure/CacheGenerations";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
+import Redis from "../../../Server/Infrastructure/Redis";
 import logger from "../../../Server/Utils/Logger";
+import { EventEmitter } from "events";
 import {
   afterEach,
   beforeEach,
@@ -783,5 +785,184 @@ describe("CacheGenerations.clear", () => {
     expect(await reading).toBe(`after-clear.${DEFAULT_GENERATION}`);
     expect(await here.get(KEY)).toBe(`after-clear.${DEFAULT_GENERATION}`);
     expect(await here.get(KEY)).not.toBe(changed);
+  });
+});
+
+describe("CacheGenerations env-configurable TTL and Redis Pub/Sub invalidation", () => {
+  const nodeEnv: NodeJS.ProcessEnv = globalThis.process.env;
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    savedEnv["CACHE_GENERATIONS_SHARED_READ_TTL_MS"] =
+      nodeEnv["CACHE_GENERATIONS_SHARED_READ_TTL_MS"];
+    savedEnv["CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS"] =
+      nodeEnv["CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS"];
+    savedEnv["CACHE_GENERATIONS_PUBSUB_ENABLED"] =
+      nodeEnv["CACHE_GENERATIONS_PUBSUB_ENABLED"];
+    delete nodeEnv["CACHE_GENERATIONS_SHARED_READ_TTL_MS"];
+    delete nodeEnv["CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS"];
+    delete nodeEnv["CACHE_GENERATIONS_PUBSUB_ENABLED"];
+    CacheGenerations.disconnectPubSub();
+  });
+
+  afterEach(() => {
+    CacheGenerations.disconnectPubSub();
+    for (const [envKey, envVal] of Object.entries(savedEnv)) {
+      if (envVal === undefined) {
+        delete nodeEnv[envKey];
+      } else {
+        nodeEnv[envKey] = envVal;
+      }
+    }
+  });
+
+  test("honors CACHE_GENERATIONS_SHARED_READ_TTL_MS override and falls back on invalid values", async () => {
+    nodeEnv["CACHE_GENERATIONS_SHARED_READ_TTL_MS"] = "5000";
+    expect(CacheGenerations.getSharedReadTtlMs()).toBe(5000);
+
+    const here: CacheGenerations = process();
+    await here.get(KEY);
+    expect(readCalls).toBe(1);
+
+    // Still cached after 1s, re-read after 5s.
+    now += 2_000;
+    await here.get(KEY);
+    expect(readCalls).toBe(1);
+
+    now += 3_001;
+    await here.get(KEY);
+    expect(readCalls).toBe(2);
+
+    // Invalid / below-minimum values fall back to SHARED_READ_TTL_MS.
+    nodeEnv["CACHE_GENERATIONS_SHARED_READ_TTL_MS"] = "not-a-number";
+    expect(CacheGenerations.getSharedReadTtlMs()).toBe(
+      CacheGenerations.SHARED_READ_TTL_MS,
+    );
+    nodeEnv["CACHE_GENERATIONS_SHARED_READ_TTL_MS"] = "10";
+    expect(CacheGenerations.getSharedReadTtlMs()).toBe(
+      CacheGenerations.SHARED_READ_TTL_MS,
+    );
+  });
+
+  test("uses Redis Pub/Sub for immediate cross-pod invalidation and stretches polling TTL to 30s", async () => {
+    const subscribeMock: ReturnType<typeof jest.fn<() => Promise<number>>> =
+      jest.fn<() => Promise<number>>().mockResolvedValue(1);
+    const disconnectMock: ReturnType<typeof jest.fn<() => void>> =
+      jest.fn<() => void>();
+
+    const subscriberEmitter: EventEmitter & {
+      status: string;
+      subscribe: ReturnType<typeof jest.fn<() => Promise<number>>>;
+      disconnect: ReturnType<typeof jest.fn<() => void>>;
+    } = Object.assign(new EventEmitter(), {
+      status: "ready",
+      subscribe: subscribeMock,
+      disconnect: disconnectMock,
+    });
+
+    const duplicateMock: ReturnType<typeof jest.fn<() => unknown>> = jest
+      .fn<() => unknown>()
+      .mockReturnValue(subscriberEmitter);
+    const publishMock: ReturnType<
+      typeof jest.fn<(channel: string, payload: string) => Promise<number>>
+    > = jest
+      .fn<(channel: string, payload: string) => Promise<number>>()
+      .mockImplementation((channel: string, payload: string) => {
+        subscriberEmitter.emit("message", channel, payload);
+        return Promise.resolve(1);
+      });
+
+    const primaryEmitter: EventEmitter & {
+      duplicate: ReturnType<typeof jest.fn<() => unknown>>;
+      publish: ReturnType<
+        typeof jest.fn<(channel: string, payload: string) => Promise<number>>
+      >;
+    } = Object.assign(new EventEmitter(), {
+      duplicate: duplicateMock,
+      publish: publishMock,
+    });
+
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest
+      .spyOn(Redis, "getClient")
+      .mockReturnValue(
+        primaryEmitter as unknown as ReturnType<typeof Redis.getClient>,
+      );
+
+    const podA: CacheGenerations = process();
+    const podB: CacheGenerations = process();
+
+    // Prime podB; this triggers lazy Pub/Sub subscribe and supersedes pre-subscribe read.
+    const before: string = await podB.get(KEY);
+    await settle();
+
+    expect(subscriberEmitter.subscribe).toHaveBeenCalledWith(
+      CacheGenerations.PUBSUB_CHANNEL,
+    );
+    expect(CacheGenerations.isPubSubSubscribed()).toBe(true);
+    expect(CacheGenerations.getSharedReadTtlMs()).toBe(
+      CacheGenerations.PUBSUB_SHARED_READ_TTL_MS,
+    );
+
+    /*
+     * Ensure post-subscribe cache is primed, then advance 20s (20x past 1s):
+     * still served locally without polling Redis!
+     */
+    await podB.get(KEY);
+    const readsAfterSubPrime: number = readCalls;
+
+    now += 20_000;
+    await podB.get(KEY);
+    expect(readCalls).toBe(readsAfterSubPrime);
+
+    // Remote bump for an untracked key does not pollute podB's cache or affect KEY.
+    subscriberEmitter.emit(
+      "message",
+      CacheGenerations.PUBSUB_CHANNEL,
+      JSON.stringify([NAMESPACE, "untracked-key", "remote-token"]),
+    );
+    expect(await podB.get(KEY)).toBe(before);
+    expect(readCalls).toBe(readsAfterSubPrime);
+
+    // podA bumps KEY -> podB receives Pub/Sub message immediately (0 extra GETs!).
+    await podA.bump([KEY]);
+    expect(primaryEmitter.publish).toHaveBeenCalledWith(
+      CacheGenerations.PUBSUB_CHANNEL,
+      expect.stringContaining(KEY),
+    );
+
+    const afterBump: string = await podB.get(KEY);
+    expect(afterBump).not.toBe(before);
+    expect(afterBump).toBe(`${storedGeneration()}.${DEFAULT_GENERATION}`);
+    expect(readCalls).toBe(readsAfterSubPrime);
+
+    // Dropping the subscriber reverts to 1s polling and clears shared cache.
+    subscriberEmitter.emit("close");
+    expect(CacheGenerations.isPubSubSubscribed()).toBe(false);
+    expect(CacheGenerations.getSharedReadTtlMs()).toBe(
+      CacheGenerations.SHARED_READ_TTL_MS,
+    );
+    await podB.get(KEY);
+    expect(readCalls).toBe(readsAfterSubPrime + 1);
+
+    // Disconnecting primary Redis disconnects the subscriber cleanly.
+    primaryEmitter.emit("end");
+    expect(subscriberEmitter.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  test("skips Pub/Sub subscription when disabled via CACHE_GENERATIONS_PUBSUB_ENABLED=false", async () => {
+    nodeEnv["CACHE_GENERATIONS_PUBSUB_ENABLED"] = "false";
+    const duplicateMock: ReturnType<typeof jest.fn> = jest.fn();
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest.spyOn(Redis, "getClient").mockReturnValue({
+      duplicate: duplicateMock,
+    } as unknown as ReturnType<typeof Redis.getClient>);
+
+    const here: CacheGenerations = process();
+    await here.get(KEY);
+    await settle();
+
+    expect(duplicateMock).not.toHaveBeenCalled();
+    expect(CacheGenerations.isPubSubSubscribed()).toBe(false);
   });
 });

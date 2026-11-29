@@ -106,6 +106,7 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 @Entity({
   name: "ScheduledMaintenance",
 })
+@Index(["projectId", "createdAt"])
 @EnableWorkflow({
   create: true,
   delete: true,

@@ -956,4 +956,194 @@ describe("PayAsYouGoBillingService", () => {
       ).toBe(false);
     });
   });
+
+  describe("single-flight deduplication on cache miss / expiry", () => {
+    const flushAsyncWork: () => Promise<void> = async (): Promise<void> => {
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 0);
+      });
+    };
+
+    it("coalesces concurrent canUsePayAsYouGo calls for the same project into one Postgres + Stripe check", async () => {
+      let resolvePaymentMethods!: (value: boolean) => void;
+      hasPaymentMethods.mockImplementation(() => {
+        return new Promise<boolean>((resolve: (value: boolean) => void) => {
+          resolvePaymentMethods = resolve;
+        });
+      });
+
+      const calls: Array<Promise<boolean>> = [
+        service.canUsePayAsYouGo(PROJECT_ID, { allowStaleDenial: true }),
+        service.canUsePayAsYouGo(PROJECT_ID, { allowStaleDenial: true }),
+        service.canUsePayAsYouGo(PROJECT_ID, { allowStaleDenial: true }),
+        service.canUsePayAsYouGo(PROJECT_ID),
+      ];
+
+      await flushAsyncWork();
+      resolvePaymentMethods(true);
+
+      const results: Array<boolean> = await Promise.all(calls);
+      expect(results).toEqual([true, true, true, true]);
+      expect(findProject).toHaveBeenCalledTimes(1);
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(1);
+    });
+
+    it("coalesces concurrent checks after cache TTL expiry without stampeding", async () => {
+      const now: jest.SpyInstance = getJestSpyOn(Date, "now").mockReturnValue(
+        100_000,
+      );
+      hasPaymentMethods.mockResolvedValue(true);
+      await expect(service.canUsePayAsYouGo(PROJECT_ID)).resolves.toBe(true);
+      expect(findProject).toHaveBeenCalledTimes(1);
+
+      // Advance past 60s TTL; 10 concurrent arrivals share one refresh.
+      now.mockReturnValue(160_001);
+      let resolveRefresh!: (value: boolean) => void;
+      hasPaymentMethods.mockImplementationOnce(() => {
+        return new Promise<boolean>((resolve: (value: boolean) => void) => {
+          resolveRefresh = resolve;
+        });
+      });
+
+      const arrivals: Array<Promise<boolean>> = Array.from(
+        { length: 10 },
+        () => {
+          return service.canUsePayAsYouGo(PROJECT_ID, {
+            allowStaleDenial: true,
+          });
+        },
+      );
+
+      await flushAsyncWork();
+      resolveRefresh(false);
+
+      expect(await Promise.all(arrivals)).toEqual(Array(10).fill(false));
+      expect(findProject).toHaveBeenCalledTimes(2);
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps concurrent single-flight checks isolated across different projects", async () => {
+      let resolveFirst!: (value: boolean) => void;
+      let resolveSecond!: (value: boolean) => void;
+      let callCount: number = 0;
+
+      hasPaymentMethods.mockImplementation(() => {
+        callCount++;
+        if (callCount === 1) {
+          return new Promise<boolean>((resolve: (value: boolean) => void) => {
+            resolveFirst = resolve;
+          });
+        }
+        return new Promise<boolean>((resolve: (value: boolean) => void) => {
+          resolveSecond = resolve;
+        });
+      });
+
+      const p1: Promise<boolean> = service.canUsePayAsYouGo(PROJECT_ID);
+      const p2: Promise<boolean> = service.canUsePayAsYouGo(OTHER_PROJECT_ID);
+
+      await flushAsyncWork();
+      resolveFirst(true);
+      resolveSecond(false);
+
+      expect(await Promise.all([p1, p2])).toEqual([true, false]);
+      expect(findProject).toHaveBeenCalledTimes(2);
+    });
+
+    it("cleans up the single-flight map on provider failure so subsequent calls retry", async () => {
+      let rejectCheck!: (err: Error) => void;
+      hasPaymentMethods.mockImplementationOnce(() => {
+        return new Promise<boolean>(
+          (
+            _resolve: (value: boolean) => void,
+            reject: (err: Error) => void,
+          ) => {
+            rejectCheck = reject;
+          },
+        );
+      });
+
+      const first: Promise<boolean> = service.canUsePayAsYouGo(PROJECT_ID);
+      const second: Promise<boolean> = service.canUsePayAsYouGo(PROJECT_ID);
+
+      await flushAsyncWork();
+      rejectCheck(new Error("Stripe timeout"));
+
+      await expect(first).rejects.toThrow("Stripe timeout");
+      await expect(second).rejects.toThrow("Stripe timeout");
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(1);
+
+      // Next call retries cleanly.
+      hasPaymentMethods.mockResolvedValueOnce(true);
+      await expect(service.canUsePayAsYouGo(PROJECT_ID)).resolves.toBe(true);
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not let a check invalidated while in flight poison the cache", async () => {
+      let resolveStale!: (value: boolean) => void;
+      hasPaymentMethods.mockImplementationOnce(() => {
+        return new Promise<boolean>((resolve: (value: boolean) => void) => {
+          resolveStale = resolve;
+        });
+      });
+
+      const staleCheck: Promise<boolean> = service.canUsePayAsYouGo(
+        PROJECT_ID,
+        { allowStaleDenial: true },
+      );
+
+      await flushAsyncWork();
+
+      // Card added while the stale check is still pending.
+      service.invalidate(PROJECT_ID);
+      resolveStale(false);
+      await expect(staleCheck).resolves.toBe(false);
+
+      // The stale denial must NOT have been cached.
+      hasPaymentMethods.mockResolvedValueOnce(true);
+      await expect(
+        service.canUsePayAsYouGo(PROJECT_ID, { allowStaleDenial: true }),
+      ).resolves.toBe(true);
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(2);
+    });
+
+    it("bypasses an older in-flight check when useCache is false", async () => {
+      let resolveFirst!: (value: boolean) => void;
+      let resolveFresh!: (value: boolean) => void;
+      let callCount: number = 0;
+
+      hasPaymentMethods.mockImplementation(() => {
+        callCount++;
+        if (callCount === 1) {
+          return new Promise<boolean>((resolve: (value: boolean) => void) => {
+            resolveFirst = resolve;
+          });
+        }
+        return new Promise<boolean>((resolve: (value: boolean) => void) => {
+          resolveFresh = resolve;
+        });
+      });
+
+      const cachedCheck: Promise<boolean> =
+        service.canUsePayAsYouGo(PROJECT_ID);
+      const freshCheck: Promise<boolean> = service.canUsePayAsYouGo(
+        PROJECT_ID,
+        { useCache: false },
+      );
+
+      await flushAsyncWork();
+      resolveFresh(true);
+      resolveFirst(false);
+
+      expect(await freshCheck).toBe(true);
+      expect(await cachedCheck).toBe(false);
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(2);
+
+      // Cache holds the fresher live result, not the superseded stale denial.
+      await expect(
+        service.canUsePayAsYouGo(PROJECT_ID, { allowStaleDenial: true }),
+      ).resolves.toBe(true);
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(2);
+    });
+  });
 });

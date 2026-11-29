@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 So the database password is never stored in plain text on the monitor, create a [Monitor Secret](/docs/monitor/monitor-secrets) and reference it from the Password field:
 
 :::steps
-1. Go to **Monitors → Settings → Secrets** and create a monitor secret.
+1. Go to **Monitors → Settings → Outbound Monitor Secrets** and create a monitor secret.
 2. Name it (for example `dbPassword`) and give this monitor access to it.
 3. In the monitor's **Password** field, enter `{{monitorSecrets.dbPassword}}`.
 :::

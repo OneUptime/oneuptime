@@ -493,7 +493,11 @@ export default class MonitorRecommendationUtil {
       metricAliases: metricAliases.sort(),
       queryAttributes: queryAttributes.sort(),
       criteriaFilters: this.getCriteriaFilterKeys(monitorStep).sort(),
-      configValues: this.getConfigValues(configKind, config).sort(),
+      configValues: this.getConfigValues(
+        configKind,
+        config,
+        resourceIdentifier,
+      ).sort(),
     };
   }
 
@@ -663,6 +667,7 @@ export default class MonitorRecommendationUtil {
   private static getConfigValues(
     configKind: string,
     config: RecommendationMonitorStepConfig,
+    resourceIdentifier: string,
   ): Array<string> {
     const values: Array<string> = [];
 
@@ -686,6 +691,34 @@ export default class MonitorRecommendationUtil {
        */
       if (config.judgeLatestReading === true) {
         values.push("judgeLatestReading=true");
+      }
+
+      /*
+       * A fleet-scoped metric monitor has no single-resource identifier
+       * (`resourceIdentifier === ""`) and instead groups by the entity
+       * identity attribute (e.g. `resource.host.name`,
+       * `resource.k8s.cluster.name`, `oneuptime.database.server.id`).
+       * Recording the group-by keys here ONLY when `resourceIdentifier` is
+       * empty keeps every existing single-resource fingerprint unchanged while
+       * distinguishing fleet-grouped monitors from ungrouped ones (#11672).
+       */
+      if (!resourceIdentifier) {
+        const groupByKeys: Set<string> = new Set<string>();
+        for (const queryConfig of config.metricViewConfig.queryConfigs || []) {
+          for (const key of queryConfig.metricQueryData?.groupByAttributeKeys ||
+            []) {
+            const trimmed: string = key.trim();
+            if (trimmed) {
+              groupByKeys.add(trimmed);
+            }
+          }
+        }
+
+        if (groupByKeys.size > 0) {
+          values.push(
+            `fleetGroupBy=${Array.from(groupByKeys).sort().join(",")}`,
+          );
+        }
       }
     }
 

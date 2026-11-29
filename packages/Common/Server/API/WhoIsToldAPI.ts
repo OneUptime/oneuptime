@@ -13,7 +13,10 @@ import CommonAPI from "./CommonAPI";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject } from "../../Types/JSON";
-import { WhoIsToldResult } from "../../Types/Monitor/WhoIsTold";
+import {
+  WhoIsToldMonitorGroupResult,
+  WhoIsToldResult,
+} from "../../Types/Monitor/WhoIsTold";
 import ObjectID from "../../Types/ObjectID";
 
 /*
@@ -41,6 +44,16 @@ export function readMonitorIdParam(req: ExpressRequest): ObjectID {
 
   if (!raw || !ObjectID.isValidUUID(raw)) {
     throw new BadDataException("Name the monitor by its ID.");
+  }
+
+  return new ObjectID(raw);
+}
+
+export function readMonitorGroupIdParam(req: ExpressRequest): ObjectID {
+  const raw: string = ((req.params["monitorGroupId"] as string) || "").trim();
+
+  if (!raw || !ObjectID.isValidUUID(raw)) {
+    throw new BadDataException("Name the monitor group by its ID.");
   }
 
   return new ObjectID(raw);
@@ -207,6 +220,42 @@ router.get(
         props: props,
         refresh: isRefreshRequested(req),
       });
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        result as unknown as JSONObject,
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
+  `${WHO_IS_TOLD_API_PATH}/monitor-group/:monitorGroupId`,
+  UserMiddleware.getUserMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const props: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      const projectId: ObjectID =
+        CommonAPI.assertAuthenticatedProjectMember(props);
+
+      const monitorGroupId: ObjectID = readMonitorGroupIdParam(req);
+
+      const result: WhoIsToldMonitorGroupResult =
+        await WhoIsToldService.getForMonitorGroup({
+          projectId: projectId,
+          monitorGroupId: monitorGroupId,
+          props: props,
+          refresh: isRefreshRequested(req),
+        });
 
       return Response.sendJsonObjectResponse(
         req,

@@ -3,6 +3,7 @@ import {
   ScrollView,
   RefreshControl,
   Alert,
+  View,
   type ViewStyle,
 } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
@@ -21,10 +22,25 @@ import {
   useIncidentFeed,
 } from "../hooks/useIncidentDetail";
 import { useIncidentNotes } from "../hooks/useIncidentNotes";
+import {
+  useIncidentPublicNoteReach,
+  useIncidentPublicNotes,
+} from "../hooks/useIncidentPublicNotes";
 import { changeIncidentState } from "../api/incidents";
 import { createIncidentNote } from "../api/incidentNotes";
+import { createIncidentPublicNote } from "../api/incidentCommander";
+import {
+  executeOrQueueMutation,
+  type ExecuteOrQueueResult,
+} from "../api/offlineMutationQueue";
+import {
+  useOfflineMutationQueue,
+  type UseOfflineMutationQueueResult,
+} from "../hooks/useOfflineMutationQueue";
+import Banner from "../components/Banner";
 import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
+import { getFriendlyErrorMessage } from "../utils/error";
 import { toPlainText } from "../utils/text";
 import { getResolvedState, isResolvedStateId } from "../utils/resolvedState";
 import {
@@ -33,9 +49,16 @@ import {
 } from "../utils/acknowledgedState";
 import type { IncidentsStackParamList } from "../navigation/types";
 import { QueryClient, useQueryClient } from "@tanstack/react-query";
-import AddNoteModal from "../components/AddNoteModal";
+import AddNoteModal, { type NoteVisibility } from "../components/AddNoteModal";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
+import GradientButton from "../components/GradientButton";
+import StatePickerSheet from "../components/StatePickerSheet";
+import {
+  OwnersManagerSheet,
+  PageOnCallSheet,
+  SeverityPickerSheet,
+} from "../components/CommanderActionSheets";
 import {
   ResponseDetailHeader,
   ResponseDetailSkeleton,
@@ -108,11 +131,31 @@ export default function IncidentDetailScreen({
     isError: notesError,
     refetch: refetchNotes,
   } = useIncidentNotes(projectId, incidentId);
+  const { data: publicNotes, refetch: refetchPublicNotes } =
+    useIncidentPublicNotes(projectId, incidentId);
 
   const { successFeedback, errorFeedback } = useHaptics();
+  const offlineQueue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
+  const hasQueuedChanges: boolean = offlineQueue.hasPendingForRecord(
+    "incident",
+    incidentId,
+  );
   const [changingState, setChangingState] = useState(false);
   const [noteModalVisible, setNoteModalVisible] = useState(false);
+  const [noteVisibility, setNoteVisibility] =
+    useState<NoteVisibility>("internal");
   const [submittingNote, setSubmittingNote] = useState(false);
+  const [stateSheetVisible, setStateSheetVisible] = useState(false);
+  const [severitySheetVisible, setSeveritySheetVisible] = useState(false);
+  const [ownersSheetVisible, setOwnersSheetVisible] = useState(false);
+  const [pageOnCallSheetVisible, setPageOnCallSheetVisible] = useState(false);
+
+  const { data: publicNoteReach, isLoading: loadingPublicNoteReach } =
+    useIncidentPublicNoteReach(
+      projectId,
+      incidentId,
+      noteModalVisible && noteVisibility === "public",
+    );
 
   // "Escalate", for the person an on-call policy is paging about it.
   const passOn: PassOnControls = usePassOnAction({
@@ -148,6 +191,7 @@ export default function IncidentDetailScreen({
       refetchTimeline(),
       refetchFeed(),
       refetchNotes(),
+      refetchPublicNotes(),
       passOn.refetch(),
       observer.refetch(),
     ]);
@@ -181,14 +225,27 @@ export default function IncidentDetailScreen({
       }
       setChangingState(true);
       try {
-        await changeIncidentState(projectId, incidentId, stateId);
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "incident-state-change",
+            projectId,
+            incidentId,
+            incidentStateId: stateId,
+            stateName,
+          },
+          () => {
+            return changeIncidentState(projectId, incidentId, stateId);
+          },
+        );
         await successFeedback();
-        await Promise.all([
-          refetchIncident(),
-          refetchTimeline(),
-          refetchFeed(),
-        ]);
-        await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+        if (outcome.status === "completed") {
+          await Promise.all([
+            refetchIncident(),
+            refetchTimeline(),
+            refetchFeed(),
+          ]);
+          await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+        }
       } catch {
         queryClient.setQueryData(queryKey, previousData);
         await errorFeedback();
@@ -269,8 +326,23 @@ export default function IncidentDetailScreen({
     async (noteText: string) => {
       setSubmittingNote(true);
       try {
-        await createIncidentNote(projectId, incidentId, noteText);
-        await refetchNotes();
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "incident-note",
+            projectId,
+            incidentId,
+            note: noteText,
+            isPublic: false,
+          },
+          () => {
+            return createIncidentNote(projectId, incidentId, noteText);
+          },
+        );
+        if (outcome.status === "completed") {
+          await refetchNotes();
+        } else {
+          await successFeedback();
+        }
         setNoteModalVisible(false);
       } catch {
         Alert.alert("Error", "Failed to add note.");
@@ -278,8 +350,62 @@ export default function IncidentDetailScreen({
         setSubmittingNote(false);
       }
     },
-    [projectId, incidentId, refetchNotes],
+    [projectId, incidentId, refetchNotes, successFeedback],
   );
+
+  const handleAddPublicNote: (
+    noteText: string,
+    options: { notifySubscribers: boolean },
+  ) => Promise<void> = useCallback(
+    async (noteText: string, options: { notifySubscribers: boolean }) => {
+      setSubmittingNote(true);
+      try {
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "incident-note",
+            projectId,
+            incidentId,
+            note: noteText,
+            isPublic: true,
+            notifySubscribers: options.notifySubscribers,
+          },
+          () => {
+            return createIncidentPublicNote(projectId, incidentId, noteText, {
+              shouldStatusPageSubscribersBeNotifiedOnNoteCreated:
+                options.notifySubscribers,
+            });
+          },
+        );
+        await successFeedback();
+        if (outcome.status === "completed") {
+          await Promise.allSettled([refetchPublicNotes(), refetchFeed()]);
+        }
+        setNoteModalVisible(false);
+      } catch (err: unknown) {
+        await errorFeedback();
+        Alert.alert(
+          "Could not post status update",
+          getFriendlyErrorMessage(err),
+        );
+      } finally {
+        setSubmittingNote(false);
+      }
+    },
+    [
+      projectId,
+      incidentId,
+      refetchPublicNotes,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+    ],
+  );
+
+  const openNoteModal: (initialVisibility: NoteVisibility) => void =
+    useCallback((initialVisibility: NoteVisibility): void => {
+      setNoteVisibility(initialVisibility);
+      setNoteModalVisible(true);
+    }, []);
 
   /*
    * The loading, failed and missing states share the page's gutters so the
@@ -475,6 +601,15 @@ export default function IncidentDetailScreen({
           error={statesFailure}
         />
       ) : null}
+      {hasQueuedChanges ? (
+        <Banner
+          testID="queued-sync-banner"
+          tone="info"
+          icon="cloud-upload-outline"
+          message="Queued — will sync when online"
+          style={{ marginBottom: spacing.lg }}
+        />
+      ) : null}
       <ResponseGuidance
         {...getResponseStageAppearance(stage)}
         message={guidanceMessage}
@@ -492,6 +627,76 @@ export default function IncidentDetailScreen({
           />
         ) : null}
       </ResponseGuidance>
+      <View
+        testID="incident-commander-actions"
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: spacing.sm,
+          marginBottom: spacing.xl,
+        }}
+      >
+        {states && states.length > 1 ? (
+          <GradientButton
+            testID="incident-change-state-button"
+            label={isResolved ? "Reopen" : "Change State"}
+            accessibilityLabel={
+              isResolved ? "Reopen incident" : "Change incident state"
+            }
+            icon={isResolved ? "refresh-outline" : "swap-horizontal-outline"}
+            variant="secondary"
+            size="sm"
+            disabled={changingState}
+            onPress={() => {
+              setStateSheetVisible(true);
+            }}
+          />
+        ) : null}
+        <GradientButton
+          testID="incident-change-severity-button"
+          label="Severity"
+          accessibilityLabel="Change incident severity"
+          icon="flame-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            setSeveritySheetVisible(true);
+          }}
+        />
+        <GradientButton
+          testID="incident-manage-owners-button"
+          label="Owners"
+          accessibilityLabel="Manage incident owners"
+          icon="people-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            setOwnersSheetVisible(true);
+          }}
+        />
+        <GradientButton
+          testID="incident-page-oncall-button"
+          label="Page On-Call"
+          accessibilityLabel="Page on-call policy"
+          icon="megaphone-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            setPageOnCallSheetVisible(true);
+          }}
+        />
+        <GradientButton
+          testID="incident-public-update-button"
+          label="Status Update"
+          accessibilityLabel="Post public status page update"
+          icon="globe-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            openNoteModal("public");
+          }}
+        />
+      </View>
       {descriptionText ? (
         <ResponseSection title="Description" iconName="document-text-outline">
           <MarkdownContent content={descriptionText} />
@@ -540,9 +745,34 @@ export default function IncidentDetailScreen({
           <FeedTimeline feed={feed} />
         </ResponseSection>
       ) : null}
+      {publicNotes && publicNotes.length > 0 ? (
+        <View style={{ marginBottom: spacing.xl }}>
+          <NotesSection
+            notes={publicNotes}
+            setNoteModalVisible={(visible: boolean) => {
+              if (visible) {
+                openNoteModal("public");
+              } else {
+                setNoteModalVisible(false);
+              }
+            }}
+            title="Status Page Updates"
+            iconName="globe-outline"
+            actionLabel="Post Update"
+            testIDPrefix="public-notes"
+            badgeLabel="Public"
+          />
+        </View>
+      ) : null}
       <NotesSection
         notes={notes}
-        setNoteModalVisible={setNoteModalVisible}
+        setNoteModalVisible={(visible: boolean) => {
+          if (visible) {
+            openNoteModal("internal");
+          } else {
+            setNoteModalVisible(false);
+          }
+        }}
         isLoading={notesLoading}
         isError={notesError}
         onRetry={refetchNotes}
@@ -554,6 +784,75 @@ export default function IncidentDetailScreen({
         }}
         onSubmit={handleAddNote}
         isSubmitting={submittingNote}
+        allowPublic
+        initialVisibility={noteVisibility}
+        publicNoteReach={publicNoteReach}
+        isLoadingReach={loadingPublicNoteReach}
+        onVisibilityChange={setNoteVisibility}
+        onSubmitPublic={handleAddPublicNote}
+      />
+      {states && states.length > 0 ? (
+        <StatePickerSheet
+          visible={stateSheetVisible}
+          recordLabel="incident"
+          states={states}
+          currentStateId={currentStateId}
+          isSubmitting={changingState}
+          onSelectState={(stateId: string, stateName: string) => {
+            setStateSheetVisible(false);
+            void handleStateChange(stateId, stateName);
+          }}
+          onClose={() => {
+            setStateSheetVisible(false);
+          }}
+        />
+      ) : null}
+      <SeverityPickerSheet
+        visible={severitySheetVisible}
+        kind="incident"
+        projectId={projectId}
+        recordId={incidentId}
+        currentSeverityId={incident.incidentSeverity?._id}
+        onUpdated={async () => {
+          await Promise.allSettled([refetchIncident(), refetchFeed()]);
+          await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+        }}
+        onClose={() => {
+          setSeveritySheetVisible(false);
+        }}
+      />
+      <OwnersManagerSheet
+        visible={ownersSheetVisible}
+        kind="incident"
+        projectId={projectId}
+        recordId={incidentId}
+        onUpdated={async () => {
+          await Promise.allSettled([
+            queryClient.invalidateQueries({
+              queryKey: ["record-owners", "incidents", projectId, incidentId],
+            }),
+            refetchFeed(),
+          ]);
+        }}
+        onClose={() => {
+          setOwnersSheetVisible(false);
+        }}
+      />
+      <PageOnCallSheet
+        visible={pageOnCallSheetVisible}
+        kind="incident"
+        projectId={projectId}
+        recordId={incidentId}
+        onPaged={async () => {
+          await Promise.allSettled([
+            refetchFeed(),
+            passOn.refetch(),
+            observer.refetch(),
+          ]);
+        }}
+        onClose={() => {
+          setPageOnCallSheetVisible(false);
+        }}
       />
     </ScrollView>
   );

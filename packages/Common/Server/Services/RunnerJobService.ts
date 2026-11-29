@@ -101,6 +101,24 @@ import AiCommandKillSwitch, {
   AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE,
 } from "../Utils/AI/AiCommandKillSwitch";
 import { EntityManager } from "typeorm";
+import SortOrder from "../../Types/BaseDatabase/SortOrder";
+import OneUptimeDate from "../../Types/Date";
+import { JSONObject } from "../../Types/JSON";
+import PostgresAppInstance from "../Infrastructure/PostgresDatabase";
+import Redis, { ClientType } from "../Infrastructure/Redis";
+import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
+import logger from "../Utils/Logger";
+import Sleep from "../../Types/Sleep";
+import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import AutoRemediationSuggestion from "../../Models/DatabaseModels/AutoRemediationSuggestion";
+import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import PositiveNumber from "../../Types/PositiveNumber";
+import CountBy from "../Types/Database/CountBy";
+import FindBy from "../Types/Database/FindBy";
+import { OnCreate, OnFind } from "../Types/Database/Hooks";
+import PrivateRecordReadFilter from "../Utils/Permission/PrivateRecordReadFilter";
+import AIRunOutputReadFilter from "../Utils/AI/AIRunOutputReadFilter";
 
 // The advisory lock every global Runner claim takes (claimNextGlobalJob).
 export const GLOBAL_RUNNER_CLAIM_LOCK_KEY: string = "global-runner-claim";
@@ -212,22 +230,6 @@ const ENABLED_RESOURCE_REMEDIATION_MODES: Array<ResourceAiRemediationMode> = [
   ResourceAiRemediationMode.Automatic,
   ResourceAiRemediationMode.BypassApproval,
 ];
-import SortOrder from "../../Types/BaseDatabase/SortOrder";
-import OneUptimeDate from "../../Types/Date";
-import { JSONObject } from "../../Types/JSON";
-import PostgresAppInstance from "../Infrastructure/PostgresDatabase";
-import logger from "../Utils/Logger";
-import Sleep from "../../Types/Sleep";
-import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
-import AutoRemediationSuggestion from "../../Models/DatabaseModels/AutoRemediationSuggestion";
-import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
-import PositiveNumber from "../../Types/PositiveNumber";
-import CountBy from "../Types/Database/CountBy";
-import FindBy from "../Types/Database/FindBy";
-import { OnFind } from "../Types/Database/Hooks";
-import PrivateRecordReadFilter from "../Utils/Permission/PrivateRecordReadFilter";
-import AIRunOutputReadFilter from "../Utils/AI/AIRunOutputReadFilter";
 
 /*
  * What a Runner job is read through: the runbook run it is a step of, and
@@ -269,6 +271,38 @@ const DEFAULT_LEASE_MS: number = 30_000;
 const DEFAULT_CLAIM_TIMEOUT_MS: number = 2 * 60_000;
 
 const POLL_INTERVAL_MS: number = 500;
+const PUBSUB_FALLBACK_POLL_INTERVAL_MS: number = 5_000;
+export const RUNNER_JOB_TERMINAL_CHANNEL: string = "runner-job:terminal";
+
+/*
+ * Redis fast-path idle hints for Runner and AI-agent claim loops.
+ *
+ * When a claim query finds zero pending jobs for a target scope (an agent id
+ * or the global Runner pool), we stamp a short-TTL idle key — guarded by a
+ * monotonic enqueue sequence token so a concurrent job creation can never be
+ * shadowed. Subsequent polls see the idle key in Redis and return null without
+ * touching Postgres or acquiring GLOBAL_RUNNER_CLAIM_LOCK_KEY. Enqueuing a
+ * job bumps the sequence and deletes the idle key so the next poll hits
+ * Postgres immediately. If Redis is disconnected, every poll falls through to
+ * Postgres.
+ */
+export const PENDING_HINT_IDLE_TTL_SECONDS: number = 60;
+export const GLOBAL_PENDING_HINT_IDLE_TTL_SECONDS: number = 30;
+const PENDING_HINT_SEQ_TTL_SECONDS: number = 3600;
+
+const SET_IDLE_IF_SEQ_UNCHANGED_LUA: string = `
+if (redis.call('GET', KEYS[2]) or '0') == ARGV[1] then
+  redis.call('SET', KEYS[1], '1', 'EX', ARGV[2])
+  return 1
+end
+return 0
+`;
+
+export type PendingJobHintScope =
+  | { kind: "runner"; agentId: string }
+  | { kind: "k8s-agent"; agentId: string }
+  | { kind: "resource-agent"; agentId: string }
+  | { kind: "global" };
 
 /*
  * A job in one of these states will never change again, so its row is a
@@ -537,8 +571,297 @@ interface RunnerWriteScopeSettings {
 }
 
 export class Service extends DatabaseService<Model> {
+  private static terminalSubscriber: ClientType | null = null;
+  private static terminalSubscriberReady: Promise<boolean> | null = null;
+  private static readonly terminalWaiters: Map<string, Set<() => void>> =
+    new Map<string, Set<() => void>>();
+  private static shutdownRegistered: boolean = false;
+
   public constructor() {
     super(Model);
+  }
+
+  public static getIdleHintKeys(scope: PendingJobHintScope): {
+    idleKey: string;
+    seqKey: string;
+  } {
+    const suffix: string =
+      scope.kind === "global" ? "global" : `${scope.kind}:${scope.agentId}`;
+
+    return {
+      idleKey: `runner:idle:${suffix}`,
+      seqKey: `runner:enq-seq:${suffix}`,
+    };
+  }
+
+  public static async checkIdleHint(
+    scope: PendingJobHintScope,
+  ): Promise<{ isIdle: boolean; seqBefore: string | null }> {
+    if (!Redis.isConnected()) {
+      return { isIdle: false, seqBefore: null };
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return { isIdle: false, seqBefore: null };
+    }
+
+    const { idleKey, seqKey } = Service.getIdleHintKeys(scope);
+
+    try {
+      const values: Array<string | null> = await client.mget(idleKey, seqKey);
+
+      if (values[0] === "1") {
+        return { isIdle: true, seqBefore: null };
+      }
+
+      return { isIdle: false, seqBefore: values[1] || "0" };
+    } catch (err) {
+      logger.debug(`RunnerJobService idle hint read skipped: ${String(err)}`);
+      return { isIdle: false, seqBefore: null };
+    }
+  }
+
+  public static async markIdleHintIfUnchanged(
+    scope: PendingJobHintScope,
+    seqBefore: string | null,
+    ttlSeconds: number = scope.kind === "global"
+      ? GLOBAL_PENDING_HINT_IDLE_TTL_SECONDS
+      : PENDING_HINT_IDLE_TTL_SECONDS,
+  ): Promise<void> {
+    if (seqBefore === null || !Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return;
+    }
+
+    const { idleKey, seqKey } = Service.getIdleHintKeys(scope);
+
+    try {
+      await client.eval(
+        SET_IDLE_IF_SEQ_UNCHANGED_LUA,
+        2,
+        idleKey,
+        seqKey,
+        seqBefore,
+        String(ttlSeconds),
+      );
+    } catch (err) {
+      logger.debug(`RunnerJobService idle hint write skipped: ${String(err)}`);
+    }
+  }
+
+  public static async notifyPendingJobHint(
+    scope: PendingJobHintScope,
+  ): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return;
+    }
+
+    const { idleKey, seqKey } = Service.getIdleHintKeys(scope);
+
+    try {
+      const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+      pipeline.incr(seqKey);
+      pipeline.expire(seqKey, PENDING_HINT_SEQ_TTL_SECONDS);
+      pipeline.del(idleKey);
+      await pipeline.exec();
+    } catch (err) {
+      logger.debug(
+        `RunnerJobService pending hint notify skipped: ${String(err)}`,
+      );
+    }
+  }
+
+  public static async notifyPendingJobForRow(row: Model): Promise<void> {
+    if (row.runsOnGlobalRunner === true) {
+      await Service.notifyPendingJobHint({ kind: "global" });
+      return;
+    }
+
+    if (row.targetAgentId) {
+      await Service.notifyPendingJobHint({
+        kind: "runner",
+        agentId: row.targetAgentId.toString(),
+      });
+    }
+
+    if (row.targetKubernetesAiAgentId) {
+      await Service.notifyPendingJobHint({
+        kind: "k8s-agent",
+        agentId: row.targetKubernetesAiAgentId.toString(),
+      });
+    }
+
+    if (row.targetResourceAiAgentId) {
+      await Service.notifyPendingJobHint({
+        kind: "resource-agent",
+        agentId: row.targetResourceAiAgentId.toString(),
+      });
+    }
+  }
+
+  public static async publishTerminalSignal(jobId: string): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return;
+    }
+
+    try {
+      await client.publish(RUNNER_JOB_TERMINAL_CHANNEL, jobId);
+    } catch (err) {
+      logger.debug(
+        `RunnerJobService terminal publish skipped for ${jobId}: ${String(err)}`,
+      );
+    }
+  }
+
+  public static async ensureTerminalSubscriber(): Promise<boolean> {
+    if (!Redis.isConnected()) {
+      return false;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return false;
+    }
+
+    if (
+      Service.terminalSubscriber &&
+      Service.terminalSubscriber.status === "ready"
+    ) {
+      return true;
+    }
+
+    if (Service.terminalSubscriberReady) {
+      return await Service.terminalSubscriberReady;
+    }
+
+    Service.terminalSubscriberReady = (async (): Promise<boolean> => {
+      let subscriber: ClientType | null = null;
+
+      try {
+        subscriber = client.duplicate();
+
+        subscriber.on("error", (err: Error) => {
+          logger.debug(
+            `RunnerJobService terminal Pub/Sub subscriber error: ${err.message}`,
+          );
+        });
+
+        subscriber.on("end", () => {
+          if (Service.terminalSubscriber === subscriber) {
+            Service.terminalSubscriber = null;
+          }
+        });
+
+        subscriber.on("message", (channel: string, message: string) => {
+          if (channel !== RUNNER_JOB_TERMINAL_CHANNEL) {
+            return;
+          }
+
+          const callbacks: Set<() => void> | undefined =
+            Service.terminalWaiters.get(message);
+
+          if (!callbacks) {
+            return;
+          }
+
+          for (const wake of Array.from(callbacks)) {
+            wake();
+          }
+        });
+
+        if (
+          subscriber.status === "wait" ||
+          subscriber.status === "close" ||
+          subscriber.status === "end"
+        ) {
+          await subscriber.connect();
+        }
+
+        await subscriber.subscribe(RUNNER_JOB_TERMINAL_CHANNEL);
+        Service.terminalSubscriber = subscriber;
+
+        if (!Service.shutdownRegistered) {
+          Service.shutdownRegistered = true;
+          GracefulShutdown.registerHandler(
+            "RunnerJobService.terminalSubscriber",
+            ShutdownPriority.Workers,
+            async (): Promise<void> => {
+              await Service.disconnectTerminalSubscriber();
+            },
+          );
+        }
+
+        return true;
+      } catch (err) {
+        logger.debug(
+          `RunnerJobService terminal Pub/Sub unavailable, using poll fallback: ${String(err)}`,
+        );
+        if (subscriber) {
+          try {
+            subscriber.disconnect();
+          } catch {
+            // ignore disconnect errors during failed setup
+          }
+        }
+        Service.terminalSubscriber = null;
+        return false;
+      } finally {
+        Service.terminalSubscriberReady = null;
+      }
+    })();
+
+    return await Service.terminalSubscriberReady;
+  }
+
+  public static async disconnectTerminalSubscriber(): Promise<void> {
+    const subscriber: ClientType | null = Service.terminalSubscriber;
+    Service.terminalSubscriber = null;
+    Service.terminalSubscriberReady = null;
+
+    if (subscriber) {
+      try {
+        subscriber.disconnect();
+      } catch {
+        // ignore disconnect error on shutdown
+      }
+    }
+
+    for (const callbacks of Service.terminalWaiters.values()) {
+      for (const wake of Array.from(callbacks)) {
+        wake();
+      }
+    }
+    Service.terminalWaiters.clear();
+  }
+
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    onCreate: OnCreate<Model>,
+    createdItem: Model,
+  ): Promise<Model> {
+    await Service.notifyPendingJobForRow(createdItem);
+
+    return await super.onCreateSuccess(onCreate, createdItem);
   }
 
   /*
@@ -2086,6 +2409,16 @@ export class Service extends DatabaseService<Model> {
       return null;
     }
 
+    const hintScope: PendingJobHintScope = {
+      kind: "runner",
+      agentId: data.agentId.toString(),
+    };
+    const { isIdle, seqBefore } = await Service.checkIdleHint(hintScope);
+
+    if (isIdle) {
+      return null;
+    }
+
     const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
       PostgresAppInstance.getDataSource();
 
@@ -2146,6 +2479,11 @@ export class Service extends DatabaseService<Model> {
     );
 
     if (!rows || rows.length === 0) {
+      await Service.markIdleHintIfUnchanged(
+        hintScope,
+        seqBefore,
+        PENDING_HINT_IDLE_TTL_SECONDS,
+      );
       return null;
     }
 
@@ -2217,6 +2555,13 @@ export class Service extends DatabaseService<Model> {
     });
 
     if (stepTypes.length === 0) {
+      return null;
+    }
+
+    const globalHintScope: PendingJobHintScope = { kind: "global" };
+    const { isIdle, seqBefore } = await Service.checkIdleHint(globalHintScope);
+
+    if (isIdle) {
       return null;
     }
 
@@ -2305,6 +2650,11 @@ export class Service extends DatabaseService<Model> {
     );
 
     if (!rows || rows.length === 0) {
+      await Service.markIdleHintIfUnchanged(
+        globalHintScope,
+        seqBefore,
+        GLOBAL_PENDING_HINT_IDLE_TTL_SECONDS,
+      );
       return null;
     }
 
@@ -2608,7 +2958,7 @@ export class Service extends DatabaseService<Model> {
       WHERE "_id" = $5::uuid
         AND "assignedAgentId" = $6::uuid
         AND "status" IN ($7, $8)
-      RETURNING "_id", "origin";
+      RETURNING "_id", "origin", "runsOnGlobalRunner";
     `;
     const rows: Array<JSONObject> = unwrapRows(
       await dataSource.query(sql, [
@@ -2633,6 +2983,13 @@ export class Service extends DatabaseService<Model> {
      */
     if (rows[0]?.["origin"] === RunnerJobOrigin.AiRemediation) {
       OwnChangeRecorder.recordAiCommandResult(data.jobId);
+    }
+
+    if (rows.length > 0) {
+      void Service.publishTerminalSignal(data.jobId.toString());
+      if (rows[0]?.["runsOnGlobalRunner"] === true) {
+        void Service.notifyPendingJobHint({ kind: "global" });
+      }
     }
 
     return rows.length > 0;
@@ -2722,10 +3079,11 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
-   * Called by the Worker after enqueueing. Polls the job row every
-   * POLL_INTERVAL_MS until the job reaches a terminal status, or until the
-   * combined claim + execution window is exhausted (in which case we mark
-   * the job TimedOut ourselves and return it).
+   * Called by the Worker after enqueueing. Waits for the job to reach a
+   * terminal status via Redis Pub/Sub wakeups (with a 5s fallback poll, or
+   * 500ms polling if Redis is disconnected), or until the combined claim +
+   * execution window is exhausted (in which case we mark the job TimedOut
+   * ourselves and return it).
    *
    * waitStartedAt anchors that window. It defaults to now — right for a job
    * this Worker just enqueued — but a Worker re-attaching to a job left behind
@@ -2745,85 +3103,177 @@ export class Service extends DatabaseService<Model> {
         (data.claimTimeoutInMs + data.executionTimeoutInMs + 5_000) / 1000,
       ),
     );
+    const jobIdStr: string = data.jobId.toString();
+    const pubSubEnabled: boolean = await Service.ensureTerminalSubscriber();
 
     while (true) {
-      const job: Model | null = await this.findOneById({
-        id: data.jobId,
-        select: {
-          _id: true,
-          status: true,
-          output: true,
-          exitCode: true,
-          errorMessage: true,
-          claimDeadlineAt: true,
-          leaseExpiresAt: true,
-          claimedAt: true,
-          startedAt: true,
-          completedAt: true,
-          assignedAgentId: true,
-          // The timeout reason is worded for what the job is.
-          origin: true,
-          stepType: true,
-          targetKubernetesAiAgentId: true,
-          // A resource command names its resource's AI agent.
-          targetResourceAiAgentId: true,
-          resourceType: true,
-          // A step that waited for the global Runners says so.
-          runsOnGlobalRunner: true,
-        },
-        props: { isRoot: true },
-      });
+      let wokeUp: boolean = false;
+      let wakeResolve: (() => void) | null = null;
+      const wakeCallback: () => void = (): void => {
+        wokeUp = true;
+        if (wakeResolve) {
+          const resolve: () => void = wakeResolve;
+          wakeResolve = null;
+          resolve();
+        }
+      };
 
-      if (!job) {
-        throw new BadDataException(
-          `RunnerJob ${data.jobId.toString()} disappeared while waiting.`,
-        );
+      if (pubSubEnabled) {
+        let callbacks: Set<() => void> | undefined =
+          Service.terminalWaiters.get(jobIdStr);
+        if (!callbacks) {
+          callbacks = new Set<() => void>();
+          Service.terminalWaiters.set(jobIdStr, callbacks);
+        }
+        callbacks.add(wakeCallback);
       }
 
-      if (isTerminalAgentJobStatus(job.status)) {
-        return job;
-      }
+      const unregisterWaiter: () => void = (): void => {
+        if (!pubSubEnabled) {
+          return;
+        }
+        const callbacks: Set<() => void> | undefined =
+          Service.terminalWaiters.get(jobIdStr);
+        if (callbacks) {
+          callbacks.delete(wakeCallback);
+          if (callbacks.size === 0) {
+            Service.terminalWaiters.delete(jobIdStr);
+          }
+        }
+      };
 
-      const now: Date = OneUptimeDate.getCurrentDate();
-      let timeoutKind: RunnerJobTimeoutKind | null = null;
-
-      if (
-        job.status === RunnerJobStatus.Pending &&
-        job.claimDeadlineAt &&
-        now > job.claimDeadlineAt
-      ) {
-        // Pending with claim deadline elapsed -> no agent picked it up.
-        timeoutKind = "unclaimed";
-      } else if (
-        (job.status === RunnerJobStatus.Claimed ||
-          job.status === RunnerJobStatus.Running) &&
-        job.leaseExpiresAt &&
-        now > job.leaseExpiresAt
-      ) {
-        // Claimed/Running with lease elapsed -> agent went silent.
-        timeoutKind = "lease_expired";
-      } else if (now > overallDeadline) {
-        timeoutKind = "overall";
-      }
-
-      if (timeoutKind) {
-        return this.timeoutJob({
-          jobId: data.jobId,
-          reason: describeRunnerJobTimeout({
-            kind: timeoutKind,
-            wasClaimed: job.status !== RunnerJobStatus.Pending,
-            origin: job.origin,
-            stepType: job.stepType,
-            claimTimeoutInMs: data.claimTimeoutInMs,
-            executionTimeoutInMs: data.executionTimeoutInMs,
-            isForKubernetesAiAgent: Boolean(job.targetKubernetesAiAgentId),
-            resourceType: job.resourceType,
-            runsOnGlobalRunner: job.runsOnGlobalRunner === true,
-          }),
+      try {
+        const job: Model | null = await this.findOneById({
+          id: data.jobId,
+          select: {
+            _id: true,
+            status: true,
+            output: true,
+            exitCode: true,
+            errorMessage: true,
+            claimDeadlineAt: true,
+            leaseExpiresAt: true,
+            claimedAt: true,
+            startedAt: true,
+            completedAt: true,
+            assignedAgentId: true,
+            // The timeout reason is worded for what the job is.
+            origin: true,
+            stepType: true,
+            targetKubernetesAiAgentId: true,
+            // A resource command names its resource's AI agent.
+            targetResourceAiAgentId: true,
+            resourceType: true,
+            // A step that waited for the global Runners says so.
+            runsOnGlobalRunner: true,
+          },
+          props: { isRoot: true },
         });
-      }
 
-      await Sleep.sleep(POLL_INTERVAL_MS);
+        if (!job) {
+          throw new BadDataException(
+            `RunnerJob ${jobIdStr} disappeared while waiting.`,
+          );
+        }
+
+        if (isTerminalAgentJobStatus(job.status)) {
+          return job;
+        }
+
+        const now: Date = OneUptimeDate.getCurrentDate();
+        let timeoutKind: RunnerJobTimeoutKind | null = null;
+
+        if (
+          job.status === RunnerJobStatus.Pending &&
+          job.claimDeadlineAt &&
+          now > job.claimDeadlineAt
+        ) {
+          // Pending with claim deadline elapsed -> no agent picked it up.
+          timeoutKind = "unclaimed";
+        } else if (
+          (job.status === RunnerJobStatus.Claimed ||
+            job.status === RunnerJobStatus.Running) &&
+          job.leaseExpiresAt &&
+          now > job.leaseExpiresAt
+        ) {
+          // Claimed/Running with lease elapsed -> agent went silent.
+          timeoutKind = "lease_expired";
+        } else if (now > overallDeadline) {
+          timeoutKind = "overall";
+        }
+
+        if (timeoutKind) {
+          return this.timeoutJob({
+            jobId: data.jobId,
+            reason: describeRunnerJobTimeout({
+              kind: timeoutKind,
+              wasClaimed: job.status !== RunnerJobStatus.Pending,
+              origin: job.origin,
+              stepType: job.stepType,
+              claimTimeoutInMs: data.claimTimeoutInMs,
+              executionTimeoutInMs: data.executionTimeoutInMs,
+              isForKubernetesAiAgent: Boolean(job.targetKubernetesAiAgentId),
+              resourceType: job.resourceType,
+              runsOnGlobalRunner: job.runsOnGlobalRunner === true,
+            }),
+          });
+        }
+
+        if (pubSubEnabled) {
+          if (wokeUp) {
+            continue;
+          }
+
+          let nextDeadlineMs: number = overallDeadline.getTime();
+          if (job.status === RunnerJobStatus.Pending && job.claimDeadlineAt) {
+            nextDeadlineMs = Math.min(
+              nextDeadlineMs,
+              job.claimDeadlineAt.getTime(),
+            );
+          } else if (
+            (job.status === RunnerJobStatus.Claimed ||
+              job.status === RunnerJobStatus.Running) &&
+            job.leaseExpiresAt
+          ) {
+            nextDeadlineMs = Math.min(
+              nextDeadlineMs,
+              job.leaseExpiresAt.getTime(),
+            );
+          }
+
+          const remainingUntilDeadlineMs: number = Math.max(
+            50,
+            nextDeadlineMs - now.getTime(),
+          );
+          const waitMs: number = Math.min(
+            PUBSUB_FALLBACK_POLL_INTERVAL_MS,
+            remainingUntilDeadlineMs,
+          );
+
+          await new Promise<void>((resolve: () => void): void => {
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            const done: () => void = (): void => {
+              if (timer) {
+                clearTimeout(timer);
+                timer = null;
+              }
+              wakeResolve = null;
+              resolve();
+            };
+
+            wakeResolve = done;
+            if (wokeUp) {
+              done();
+              return;
+            }
+            timer = setTimeout(done, waitMs);
+          });
+        } else {
+          await Sleep.sleep(POLL_INTERVAL_MS);
+        }
+      } finally {
+        unregisterWaiter();
+      }
     }
   }
 
@@ -2851,17 +3301,26 @@ export class Service extends DatabaseService<Model> {
           "version" = "version" + 1
       WHERE "_id" = $3::uuid
         AND "status" NOT IN ($4, $5, $6, $7)
-      RETURNING "_id";
+      RETURNING "_id", "runsOnGlobalRunner";
     `;
-    await dataSource.query(sql, [
-      RunnerJobStatus.TimedOut,
-      data.reason,
-      data.jobId.toString(),
-      RunnerJobStatus.Succeeded,
-      RunnerJobStatus.Failed,
-      RunnerJobStatus.TimedOut,
-      RunnerJobStatus.Cancelled,
-    ]);
+    const timedOutRows: Array<JSONObject> = unwrapRows(
+      await dataSource.query(sql, [
+        RunnerJobStatus.TimedOut,
+        data.reason,
+        data.jobId.toString(),
+        RunnerJobStatus.Succeeded,
+        RunnerJobStatus.Failed,
+        RunnerJobStatus.TimedOut,
+        RunnerJobStatus.Cancelled,
+      ]),
+    );
+
+    if (timedOutRows.length > 0) {
+      void Service.publishTerminalSignal(data.jobId.toString());
+      if (timedOutRows[0]?.["runsOnGlobalRunner"] === true) {
+        void Service.notifyPendingJobHint({ kind: "global" });
+      }
+    }
 
     /*
      * The claim facts come back with the row, so a caller can tell whether
@@ -2904,20 +3363,36 @@ export class Service extends DatabaseService<Model> {
       throw new BadDataException("Database is not connected");
     }
     try {
-      await dataSource.query(
-        `UPDATE "RunnerJob"
-         SET "status" = $1, "completedAt" = NOW(), "updatedAt" = NOW(), "version" = "version" + 1
-         WHERE "runbookExecutionId" = $2::uuid
-           AND "status" NOT IN ($3, $4, $5, $6)`,
-        [
-          RunnerJobStatus.Cancelled,
-          data.runbookExecutionId.toString(),
-          RunnerJobStatus.Succeeded,
-          RunnerJobStatus.Failed,
-          RunnerJobStatus.TimedOut,
-          RunnerJobStatus.Cancelled,
-        ],
+      const cancelledRows: Array<JSONObject> = unwrapRows(
+        await dataSource.query(
+          `UPDATE "RunnerJob"
+           SET "status" = $1, "completedAt" = NOW(), "updatedAt" = NOW(), "version" = "version" + 1
+           WHERE "runbookExecutionId" = $2::uuid
+             AND "status" NOT IN ($3, $4, $5, $6)
+           RETURNING "_id", "runsOnGlobalRunner"`,
+          [
+            RunnerJobStatus.Cancelled,
+            data.runbookExecutionId.toString(),
+            RunnerJobStatus.Succeeded,
+            RunnerJobStatus.Failed,
+            RunnerJobStatus.TimedOut,
+            RunnerJobStatus.Cancelled,
+          ],
+        ),
       );
+
+      let hadGlobalJob: boolean = false;
+      for (const row of cancelledRows) {
+        if (row["_id"]) {
+          void Service.publishTerminalSignal(String(row["_id"]));
+        }
+        if (row["runsOnGlobalRunner"] === true) {
+          hadGlobalJob = true;
+        }
+      }
+      if (hadGlobalJob) {
+        void Service.notifyPendingJobHint({ kind: "global" });
+      }
     } catch (err) {
       logger.error("Failed to cancel RunnerJobs for execution");
       logger.error(err);

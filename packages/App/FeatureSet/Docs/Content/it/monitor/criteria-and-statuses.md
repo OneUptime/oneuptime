@@ -184,7 +184,12 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | **Regole di reperibilità** | Le regole di reperibilità che vi corrispondono. Per una regola che confronta chi è il proprietario di un avviso, indica quale proprietario la fa corrispondere. |
 | **Policy di reperibilità** | Ogni policy che quelle regole attivano: chi raggiunge in questo momento la sua prima regola di escalation e con quale mezzo, e chi non raggiunge, e perché. |
 | **Pagine di stato** | Le pagine di stato che lo mostrano, ciascuna con il gruppo di monitor attraverso cui mostra il monitor. |
+| **Canali di messaggistica** | Le regole di notifica Slack, Microsoft Teams e Mattermost corrispondenti che inviano messaggi ai cambi di stato, incidenti o avvisi. |
+| **Regola di raggruppamento** | La regola di raggruppamento di avvisi o incidenti corrispondente e le policy di reperibilità degli episodi a cui instrada. |
 | **Regola di incidente** | Per un avviso: la regola di incidente degli avvisi che ne dichiara un incidente, subito o quando l'avviso è rimasto aperto, e quell'incidente, descritto come ogni incidente. |
+| **Flussi di lavoro** | Flussi di lavoro attivi attivati quando questo monitor aggiorna il suo stato o apre un incidente o un avviso pubblico. |
+| **Dipendenze** | Monitor a monte da cui dipende questo monitor, segnalando quando uno sta attualmente sopprimendo gli avvisi. |
+| **Manutenzione** | Finestre di manutenzione programmata in corso o imminenti che coprono questo monitor. |
 
 ### Cosa impedisce di avvisare
 
@@ -195,6 +200,8 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | Il monitor apre avvisi, e solo gli incidenti hanno regole di reperibilità. | **Configura gli avvisi di reperibilità** |
 | Una policy di reperibilità non ha regole di escalation. | **Apri policy di reperibilità** |
 | Una policy di reperibilità non raggiunge nessuno in questo momento. | **Apri policy di reperibilità** |
+| Una policy di reperibilità non raggiunge nessuno in questo momento in un livello di escalation successivo. | **Apri policy di reperibilità** |
+| Una policy di reperibilità ha la ripetizione attiva con 0 ripetizioni, quindi si ferma dopo un passaggio. | **Apri policy di reperibilità** |
 | Qualcuno che una policy avvisa non è raggiungibile: si è disiscritto, non ha metodi verificati, o non ha regole per la gravità in un progetto senza ripiego. | **Apri prontezza** |
 | SMS, chiamate, WhatsApp o Telegram sono disattivati nel progetto. | **Apri canali di notifica** |
 | Il progetto non ha più credito per SMS e chiamate (OneUptime Cloud). | **Apri fatturazione** |
