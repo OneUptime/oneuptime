@@ -89,7 +89,7 @@ const ISSUE_REFUSAL: string =
 function criteriaJSON(data: {
   id?: string;
   name?: string;
-  activeHours: unknown;
+  activeHours: JSONObject | undefined;
   activeHoursTimezone: string | undefined;
 }): JSONObject {
   return {
@@ -475,7 +475,7 @@ describe("a criteria's active hours, held to the days they name", () => {
 });
 
 describe("what is judged: the issue's criteria was judged on Wednesday, and on Monday once on its day", () => {
-  function judgedAt(hours: unknown, local: string): boolean {
+  function judgedAt(hours: JSONObject, local: string): boolean {
     return CriteriaActiveHours.isActive({
       criteria: {
         ...(MonitorCriteriaInstance.fromJSON(

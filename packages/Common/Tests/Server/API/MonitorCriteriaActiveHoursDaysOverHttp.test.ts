@@ -134,7 +134,7 @@ const ISSUE_REFUSAL: string =
 function criteriaJSON(data: {
   id?: string;
   name?: string;
-  activeHours?: unknown;
+  activeHours?: JSONObject;
   activeHoursTimezone?: string;
 }): JSONObject {
   return {
