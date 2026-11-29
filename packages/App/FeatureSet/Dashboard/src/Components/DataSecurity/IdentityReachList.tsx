@@ -24,6 +24,7 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Pill from "Common/UI/Components/Pill/Pill";
 import LocalTable from "Common/UI/Components/Table/LocalTable";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import Column from "Common/UI/Components/Table/Types/Column";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -250,6 +251,18 @@ const IdentityReachList: FunctionComponent<ComponentProps> = (
                         type: FieldType.Element,
                         disableSort: true,
                         getElement: (access: DataStoreAccess): ReactElement => {
+                          /*
+                           * Only a sensitivity read is drawn: one left out
+                           * of a store the reader's labels, owners or
+                           * blocks do not let them read it on (#10472) is
+                           * no "Public".
+                           */
+                          if (
+                            !isDataSensitivity(access.dataStore?.sensitivity)
+                          ) {
+                            return <TableEmptyValue />;
+                          }
+
                           return (
                             <SensitivityPill
                               sensitivity={sensitivityOf(access)}
