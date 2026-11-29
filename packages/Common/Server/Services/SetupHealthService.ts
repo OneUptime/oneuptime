@@ -1,4 +1,5 @@
 import {
+  AppVersion,
   IsBillingEnabled,
   issuesFreeCustomDomainCertificates,
 } from "../EnvironmentConfig";
@@ -8,14 +9,21 @@ import CertificateOrder, {
   CustomDomainCertificateState,
 } from "../Utils/Greenlock/CertificateOrder";
 import logger from "../Utils/Logger";
+import { ProjectUsage } from "../Utils/ProjectProducts/ProjectUsageCache";
+import ServerProducts from "../Utils/ServerProducts/ServerProducts";
 import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import AlertEpisodeOnCallRuleService from "./AlertEpisodeOnCallRuleService";
 import AlertOnCallRuleService from "./AlertOnCallRuleService";
 import AlertOwnerRuleService from "./AlertOwnerRuleService";
+import CloudConnectionService from "./CloudConnectionService";
+import DataBiConnectionService from "./DataBiConnectionService";
+import DockerHostService from "./DockerHostService";
+import HostService from "./HostService";
 import IncidentEpisodeOnCallRuleService from "./IncidentEpisodeOnCallRuleService";
 import IncidentOnCallRuleService from "./IncidentOnCallRuleService";
 import IncidentOwnerRuleService from "./IncidentOwnerRuleService";
+import KubernetesClusterService from "./KubernetesClusterService";
 import MonitorService from "./MonitorService";
 import OnCallDutyPolicyEscalationRuleScheduleService from "./OnCallDutyPolicyEscalationRuleScheduleService";
 import OnCallDutyPolicyScheduleService, {
@@ -29,9 +37,13 @@ import OnCallReadinessService, {
   ReadinessSummary,
   UserReadiness,
 } from "./OnCallReadinessService";
+import ProbeService from "./ProbeService";
 import ProjectMilestoneService from "./ProjectMilestoneService";
+import ProjectProductsService from "./ProjectProductsService";
 import ProjectService from "./ProjectService";
 import RecommendationDismissalService from "./RecommendationDismissalService";
+import RunnerService from "./RunnerService";
+import SecurityEventConnectionService from "./SecurityEventConnectionService";
 import StatusPageDomainService from "./StatusPageDomainService";
 import StatusPageResourceService from "./StatusPageResourceService";
 import StatusPageService from "./StatusPageService";
@@ -47,15 +59,27 @@ import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService
 import AlertEpisodeOnCallRule from "../../Models/DatabaseModels/AlertEpisodeOnCallRule";
 import AlertOnCallRule from "../../Models/DatabaseModels/AlertOnCallRule";
 import AlertOwnerRule from "../../Models/DatabaseModels/AlertOwnerRule";
+import CloudConnection from "../../Models/DatabaseModels/CloudConnection";
+import DataBiConnection from "../../Models/DatabaseModels/DataBiConnection";
+import DockerHost from "../../Models/DatabaseModels/DockerHost";
+import Host from "../../Models/DatabaseModels/Host";
 import IncidentEpisodeOnCallRule from "../../Models/DatabaseModels/IncidentEpisodeOnCallRule";
 import IncidentOnCallRule from "../../Models/DatabaseModels/IncidentOnCallRule";
 import IncidentOwnerRule from "../../Models/DatabaseModels/IncidentOwnerRule";
+import KubernetesCluster from "../../Models/DatabaseModels/KubernetesCluster";
 import Monitor from "../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRuleSchedule from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicySchedule from "../../Models/DatabaseModels/OnCallDutyPolicySchedule";
+import Probe, {
+  ProbeConnectionStatus,
+} from "../../Models/DatabaseModels/Probe";
 import Project from "../../Models/DatabaseModels/Project";
 import RecommendationDismissal from "../../Models/DatabaseModels/RecommendationDismissal";
+import Runner, {
+  RunnerConnectionStatus,
+} from "../../Models/DatabaseModels/Runner";
+import SecurityEventConnection from "../../Models/DatabaseModels/SecurityEventConnection";
 import StatusPage from "../../Models/DatabaseModels/StatusPage";
 import StatusPageDomain from "../../Models/DatabaseModels/StatusPageDomain";
 import StatusPageResource from "../../Models/DatabaseModels/StatusPageResource";
@@ -70,6 +94,7 @@ import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCom
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import OneUptimeDate from "../../Types/Date";
+import { HOST_COLLECTOR_PINNED_VERSION } from "../../Types/HostCollector/HostCollector";
 import { WhoIsToldEvent, WhoIsToldResult } from "../../Types/Monitor/WhoIsTold";
 import { MonitorTypeHelper } from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
@@ -78,6 +103,11 @@ import ScheduleShiftUtil, {
   ScheduleCoverageState,
   ScheduleCoverageStatus,
 } from "../../Types/OnCallDutyPolicy/ScheduleShiftUtil";
+import ProductKey from "../../Types/Product/ProductKey";
+import {
+  getHiddenProducts,
+  parseProjectProductSettings,
+} from "../../Types/Product/ProjectProducts";
 import RecommendationType from "../../Types/Recommendation/RecommendationType";
 import {
   ServerChannelStatus,
@@ -88,20 +118,25 @@ import {
   SETUP_HEALTH_CACHE_TTL_IN_MS,
   SetupHealthAnswer,
   SetupHealthBalanceFact,
+  SetupHealthCollectorResourceFact,
+  SetupHealthConnectionFact,
   SetupHealthDismissal,
   SetupHealthDomainCertificateFact,
   SetupHealthDomainFact,
   SetupHealthFacts,
   SetupHealthFinding,
+  SetupHealthFleetFacts,
   SetupHealthIngestionKeyFact,
   SetupHealthMonitorFact,
   SetupHealthOwnersFact,
+  SetupHealthProbeFact,
   SetupHealthReadable,
   SetupHealthRecord,
   SetupHealthRecordAnswer,
   SetupHealthRecordKind,
   SetupHealthResponderFact,
   SetupHealthResponderReason,
+  SetupHealthRunnerFact,
   SetupHealthScheduleFact,
   SetupHealthScheduleReason,
   SetupHealthStatusPageFact,
@@ -542,6 +577,7 @@ export default class SetupHealthService {
             smsOrCallCurrentBalanceInUSDCents: true,
             enableAutoRechargeSmsOrCallBalance: true,
             autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD: true,
+            productSettings: true,
           },
           props: { isRoot: true },
         });
@@ -642,6 +678,7 @@ export default class SetupHealthService {
         },
         [],
       ),
+      fleet: await this.readFleet(projectId, project),
     };
   }
 
@@ -1138,6 +1175,385 @@ export default class SetupHealthService {
       });
   }
 
+  /*
+   * Fleet runtimes and connections (#11670): only queried for products that
+   * are enabled on the server, visible in the project, and actually in use,
+   * so projects that do not use a product incur zero queries and zero noise.
+   */
+  private static async readFleet(
+    projectId: ObjectID,
+    project: Project | null,
+  ): Promise<SetupHealthFleetFacts> {
+    const empty: SetupHealthFleetFacts = {
+      serverVersion: AppVersion || null,
+      hostCollectorLatestVersion: HOST_COLLECTOR_PINNED_VERSION,
+      probes: [],
+      runners: [],
+      resources: [],
+      connections: [],
+    };
+
+    const usage: ProjectUsage | null = await this.attempt(
+      "the project's active products",
+      async (): Promise<ProjectUsage> => {
+        return await ProjectProductsService.getProjectUsage(projectId);
+      },
+      null,
+    );
+
+    if (!usage) {
+      return empty;
+    }
+
+    const offProducts: Array<ProductKey> = await this.attempt(
+      "the server's disabled products",
+      async (): Promise<Array<ProductKey>> => {
+        return await ServerProducts.getOffProducts();
+      },
+      [],
+    );
+
+    const hiddenProducts: Array<ProductKey> = getHiddenProducts(
+      parseProjectProductSettings(project?.productSettings),
+    );
+
+    const isActive: (product: ProductKey) => boolean = (
+      product: ProductKey,
+    ): boolean => {
+      return (
+        usage[product] === true &&
+        !offProducts.includes(product) &&
+        !hiddenProducts.includes(product)
+      );
+    };
+
+    const [
+      probes,
+      runners,
+      hosts,
+      kubernetesClusters,
+      dockerHosts,
+      cloudConnections,
+      securityConnections,
+      dataBiConnections,
+    ]: [
+      Array<SetupHealthProbeFact>,
+      Array<SetupHealthRunnerFact>,
+      Array<SetupHealthCollectorResourceFact>,
+      Array<SetupHealthCollectorResourceFact>,
+      Array<SetupHealthCollectorResourceFact>,
+      Array<SetupHealthConnectionFact>,
+      Array<SetupHealthConnectionFact>,
+      Array<SetupHealthConnectionFact>,
+    ] = await Promise.all([
+      isActive(ProductKey.Monitors) || isActive(ProductKey.Network)
+        ? this.attempt(
+            "the custom probes",
+            async (): Promise<Array<SetupHealthProbeFact>> => {
+              const rows: Array<Probe> = await ProbeService.findBy({
+                query: { projectId: projectId, isGlobalProbe: false },
+                select: {
+                  _id: true,
+                  name: true,
+                  connectionStatus: true,
+                  reportedVersion: true,
+                  lastAlive: true,
+                },
+                skip: 0,
+                limit: LIMIT_PER_PROJECT,
+                props: { isRoot: true },
+              });
+
+              return rows
+                .filter((row: Probe): boolean => {
+                  return Boolean(idText(row.id));
+                })
+                .map((row: Probe): SetupHealthProbeFact => {
+                  return {
+                    id: idText(row.id),
+                    name: row.name?.toString() || "",
+                    isDisconnected:
+                      row.connectionStatus ===
+                      ProbeConnectionStatus.Disconnected,
+                    reportedVersion: row.reportedVersion || null,
+                    lastAlive: isoOf(row.lastAlive),
+                  };
+                });
+            },
+            [],
+          )
+        : Promise.resolve([]),
+      isActive(ProductKey.Runbooks) ||
+      isActive(ProductKey.Kubernetes) ||
+      isActive(ProductKey.Code)
+        ? this.attempt(
+            "the project runners",
+            async (): Promise<Array<SetupHealthRunnerFact>> => {
+              const rows: Array<Runner> = await RunnerService.findBy({
+                query: { projectId: projectId, isGlobalRunner: false },
+                select: {
+                  _id: true,
+                  name: true,
+                  connectionStatus: true,
+                  agentVersion: true,
+                },
+                skip: 0,
+                limit: LIMIT_PER_PROJECT,
+                props: { isRoot: true },
+              });
+
+              return rows
+                .filter((row: Runner): boolean => {
+                  return Boolean(idText(row.id));
+                })
+                .map((row: Runner): SetupHealthRunnerFact => {
+                  return {
+                    id: idText(row.id),
+                    name: row.name?.toString() || "",
+                    isDisconnected:
+                      row.connectionStatus ===
+                      RunnerConnectionStatus.Disconnected,
+                    agentVersion: row.agentVersion?.toString() || null,
+                  };
+                });
+            },
+            [],
+          )
+        : Promise.resolve([]),
+      isActive(ProductKey.Hosts)
+        ? this.attempt(
+            "the hosts",
+            async (): Promise<Array<SetupHealthCollectorResourceFact>> => {
+              const rows: Array<Host> = await HostService.findBy({
+                query: { projectId: projectId },
+                select: {
+                  _id: true,
+                  name: true,
+                  otelCollectorStatus: true,
+                  agentVersion: true,
+                  isArchived: true,
+                },
+                skip: 0,
+                limit: LIMIT_PER_PROJECT,
+                props: { isRoot: true },
+              });
+
+              return rows
+                .filter((row: Host): boolean => {
+                  return !row.isArchived && Boolean(idText(row.id));
+                })
+                .map((row: Host): SetupHealthCollectorResourceFact => {
+                  return {
+                    id: idText(row.id),
+                    name: row.name?.toString() || "",
+                    kind: SetupHealthRecordKind.Host,
+                    isDisconnected: row.otelCollectorStatus === "disconnected",
+                    agentVersion: row.agentVersion || null,
+                  };
+                });
+            },
+            [],
+          )
+        : Promise.resolve([]),
+      isActive(ProductKey.Kubernetes)
+        ? this.attempt(
+            "the Kubernetes clusters",
+            async (): Promise<Array<SetupHealthCollectorResourceFact>> => {
+              const rows: Array<KubernetesCluster> =
+                await KubernetesClusterService.findBy({
+                  query: { projectId: projectId },
+                  select: {
+                    _id: true,
+                    name: true,
+                    otelCollectorStatus: true,
+                    agentVersion: true,
+                    isArchived: true,
+                  },
+                  skip: 0,
+                  limit: LIMIT_PER_PROJECT,
+                  props: { isRoot: true },
+                });
+
+              return rows
+                .filter((row: KubernetesCluster): boolean => {
+                  return !row.isArchived && Boolean(idText(row.id));
+                })
+                .map(
+                  (
+                    row: KubernetesCluster,
+                  ): SetupHealthCollectorResourceFact => {
+                    return {
+                      id: idText(row.id),
+                      name: row.name?.toString() || "",
+                      kind: SetupHealthRecordKind.KubernetesCluster,
+                      isDisconnected:
+                        row.otelCollectorStatus === "disconnected",
+                      agentVersion: row.agentVersion || null,
+                    };
+                  },
+                );
+            },
+            [],
+          )
+        : Promise.resolve([]),
+      isActive(ProductKey.Docker)
+        ? this.attempt(
+            "the Docker hosts",
+            async (): Promise<Array<SetupHealthCollectorResourceFact>> => {
+              const rows: Array<DockerHost> = await DockerHostService.findBy({
+                query: { projectId: projectId },
+                select: {
+                  _id: true,
+                  name: true,
+                  otelCollectorStatus: true,
+                  agentVersion: true,
+                  isArchived: true,
+                },
+                skip: 0,
+                limit: LIMIT_PER_PROJECT,
+                props: { isRoot: true },
+              });
+
+              return rows
+                .filter((row: DockerHost): boolean => {
+                  return !row.isArchived && Boolean(idText(row.id));
+                })
+                .map((row: DockerHost): SetupHealthCollectorResourceFact => {
+                  return {
+                    id: idText(row.id),
+                    name: row.name?.toString() || "",
+                    kind: SetupHealthRecordKind.DockerHost,
+                    isDisconnected: row.otelCollectorStatus === "disconnected",
+                    agentVersion: row.agentVersion || null,
+                  };
+                });
+            },
+            [],
+          )
+        : Promise.resolve([]),
+      isActive(ProductKey.Cloud)
+        ? this.attempt(
+            "the cloud connections",
+            async (): Promise<Array<SetupHealthConnectionFact>> => {
+              const rows: Array<CloudConnection> =
+                await CloudConnectionService.findBy({
+                  query: { projectId: projectId },
+                  select: {
+                    _id: true,
+                    name: true,
+                    isEnabled: true,
+                    lastError: true,
+                  },
+                  skip: 0,
+                  limit: LIMIT_PER_PROJECT,
+                  props: { isRoot: true },
+                });
+
+              return rows
+                .filter((row: CloudConnection): boolean => {
+                  return Boolean(idText(row.id));
+                })
+                .map((row: CloudConnection): SetupHealthConnectionFact => {
+                  return {
+                    id: idText(row.id),
+                    name: row.name?.toString() || "",
+                    kind: SetupHealthRecordKind.CloudConnection,
+                    isEnabled: row.isEnabled !== false,
+                    lastError: row.lastError?.trim() || null,
+                  };
+                });
+            },
+            [],
+          )
+        : Promise.resolve([]),
+      isActive(ProductKey.SecurityEvents)
+        ? this.attempt(
+            "the security event connections",
+            async (): Promise<Array<SetupHealthConnectionFact>> => {
+              const rows: Array<SecurityEventConnection> =
+                await SecurityEventConnectionService.findBy({
+                  query: { projectId: projectId },
+                  select: {
+                    _id: true,
+                    name: true,
+                    isEnabled: true,
+                    lastError: true,
+                  },
+                  skip: 0,
+                  limit: LIMIT_PER_PROJECT,
+                  props: { isRoot: true },
+                });
+
+              return rows
+                .filter((row: SecurityEventConnection): boolean => {
+                  return Boolean(idText(row.id));
+                })
+                .map(
+                  (row: SecurityEventConnection): SetupHealthConnectionFact => {
+                    return {
+                      id: idText(row.id),
+                      name: row.name?.toString() || "",
+                      kind: SetupHealthRecordKind.SecurityEventConnection,
+                      isEnabled: row.isEnabled !== false,
+                      lastError: row.lastError?.trim() || null,
+                    };
+                  },
+                );
+            },
+            [],
+          )
+        : Promise.resolve([]),
+      isActive(ProductKey.DataObservability)
+        ? this.attempt(
+            "the data BI connections",
+            async (): Promise<Array<SetupHealthConnectionFact>> => {
+              const rows: Array<DataBiConnection> =
+                await DataBiConnectionService.findBy({
+                  query: { projectId: projectId },
+                  select: {
+                    _id: true,
+                    name: true,
+                    isEnabled: true,
+                    lastSyncError: true,
+                  },
+                  skip: 0,
+                  limit: LIMIT_PER_PROJECT,
+                  props: { isRoot: true },
+                });
+
+              return rows
+                .filter((row: DataBiConnection): boolean => {
+                  return Boolean(idText(row.id));
+                })
+                .map((row: DataBiConnection): SetupHealthConnectionFact => {
+                  return {
+                    id: idText(row.id),
+                    name: row.name?.toString() || "",
+                    kind: SetupHealthRecordKind.DataBiConnection,
+                    isEnabled: row.isEnabled !== false,
+                    lastError: row.lastSyncError?.trim() || null,
+                  };
+                });
+            },
+            [],
+          )
+        : Promise.resolve([]),
+    ]);
+
+    return {
+      serverVersion: AppVersion || null,
+      hostCollectorLatestVersion: HOST_COLLECTOR_PINNED_VERSION,
+      probes: probes,
+      runners: runners,
+      resources: [...hosts, ...kubernetesClusters, ...dockerHosts],
+      connections: [
+        ...cloudConnections,
+        ...securityConnections,
+        ...dataBiConnections,
+      ],
+    };
+  }
+
   // How many owners the project has, and how many members who accepted.
   private static async readOwners(
     projectId: ObjectID,
@@ -1407,6 +1823,104 @@ export default class SetupHealthService {
         SetupHealthRecordKind.AlertOwnerRule,
         async (ids: Array<ObjectID>): Promise<Array<AlertOwnerRule>> => {
           return await AlertOwnerRuleService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      probeIds: await readIds(
+        SetupHealthRecordKind.Probe,
+        async (ids: Array<ObjectID>): Promise<Array<Probe>> => {
+          return await ProbeService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      runnerIds: await readIds(
+        SetupHealthRecordKind.Runner,
+        async (ids: Array<ObjectID>): Promise<Array<Runner>> => {
+          return await RunnerService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      hostIds: await readIds(
+        SetupHealthRecordKind.Host,
+        async (ids: Array<ObjectID>): Promise<Array<Host>> => {
+          return await HostService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      kubernetesClusterIds: await readIds(
+        SetupHealthRecordKind.KubernetesCluster,
+        async (ids: Array<ObjectID>): Promise<Array<KubernetesCluster>> => {
+          return await KubernetesClusterService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      dockerHostIds: await readIds(
+        SetupHealthRecordKind.DockerHost,
+        async (ids: Array<ObjectID>): Promise<Array<DockerHost>> => {
+          return await DockerHostService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      cloudConnectionIds: await readIds(
+        SetupHealthRecordKind.CloudConnection,
+        async (ids: Array<ObjectID>): Promise<Array<CloudConnection>> => {
+          return await CloudConnectionService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      securityEventConnectionIds: await readIds(
+        SetupHealthRecordKind.SecurityEventConnection,
+        async (
+          ids: Array<ObjectID>,
+        ): Promise<Array<SecurityEventConnection>> => {
+          return await SecurityEventConnectionService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      dataBiConnectionIds: await readIds(
+        SetupHealthRecordKind.DataBiConnection,
+        async (ids: Array<ObjectID>): Promise<Array<DataBiConnection>> => {
+          return await DataBiConnectionService.findBy({
             query: idsQuery(ids),
             select: { _id: true },
             skip: 0,

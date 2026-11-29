@@ -3565,3 +3565,206 @@ describe("the words", () => {
     expect(formatEnglishUsd(-5)).toBe("$0.00");
   });
 });
+
+describe("fleet health findings (#11670)", () => {
+  const PROBE_ID: string = "11670000-0000-4000-8000-000000000001";
+  const RUNNER_ID: string = "11670000-0000-4000-8000-000000000002";
+  const HOST_ID: string = "11670000-0000-4000-8000-000000000003";
+  const K8S_ID: string = "11670000-0000-4000-8000-000000000004";
+  const DOCKER_ID: string = "11670000-0000-4000-8000-000000000005";
+  const CLOUD_ID: string = "11670000-0000-4000-8000-000000000006";
+  const SEC_ID: string = "11670000-0000-4000-8000-000000000007";
+  const DATA_ID: string = "11670000-0000-4000-8000-000000000008";
+
+  test("emits findings for disconnected/outdated probes, runners, infra resources, and failing connections", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        fleet: {
+          serverVersion: "18.1.0",
+          hostCollectorLatestVersion: "0.165.0",
+          probes: [
+            {
+              id: PROBE_ID,
+              name: "eu-probe",
+              isDisconnected: true,
+              reportedVersion: "17.2.0",
+              lastAlive: "2026-11-11T10:00:00.000Z",
+            },
+            {
+              id: "11670000-0000-4000-8000-000000000099",
+              name: "healthy-probe",
+              isDisconnected: false,
+              reportedVersion: "18.1.0",
+              lastAlive: NOW,
+            },
+          ],
+          runners: [
+            {
+              id: RUNNER_ID,
+              name: "prod-runner",
+              isDisconnected: true,
+              agentVersion: "17.0.0",
+            },
+          ],
+          resources: [
+            {
+              kind: SetupHealthRecordKind.Host,
+              id: HOST_ID,
+              name: "web-01",
+              isDisconnected: true,
+              agentVersion: "0.140.0",
+            },
+            {
+              kind: SetupHealthRecordKind.KubernetesCluster,
+              id: K8S_ID,
+              name: "prod-eks",
+              isDisconnected: true,
+              agentVersion: "17.5.0",
+            },
+            {
+              kind: SetupHealthRecordKind.DockerHost,
+              id: DOCKER_ID,
+              name: "docker-01",
+              isDisconnected: true,
+              agentVersion: "18.1.0",
+            },
+          ],
+          connections: [
+            {
+              kind: SetupHealthRecordKind.CloudConnection,
+              id: CLOUD_ID,
+              name: "AWS Prod",
+              isEnabled: true,
+              lastError: "AssumeRole denied",
+            },
+            {
+              kind: SetupHealthRecordKind.SecurityEventConnection,
+              id: SEC_ID,
+              name: "CrowdStrike",
+              isEnabled: true,
+              lastError: "401 Unauthorized",
+            },
+            {
+              kind: SetupHealthRecordKind.DataBiConnection,
+              id: DATA_ID,
+              name: "Snowflake",
+              isEnabled: true,
+              lastError: "Warehouse suspended",
+            },
+            {
+              kind: SetupHealthRecordKind.CloudConnection,
+              id: "11670000-0000-4000-8000-000000000098",
+              name: "Paused AWS",
+              isEnabled: false,
+              lastError: "Old error",
+            },
+          ],
+        },
+      }),
+    );
+
+    const checks: Array<SetupHealthCheck> = findings.map(
+      (f: SetupHealthFinding): SetupHealthCheck => {
+        return f.check;
+      },
+    );
+
+    expect(checks).toContain(SetupHealthCheck.ProbeDisconnected);
+    expect(checks).toContain(SetupHealthCheck.ProbeOutdated);
+    expect(checks).toContain(SetupHealthCheck.RunnerDisconnected);
+    expect(checks).toContain(SetupHealthCheck.RunnerOutdated);
+    expect(checks).toContain(SetupHealthCheck.HostDisconnected);
+    expect(checks).toContain(SetupHealthCheck.KubernetesClusterDisconnected);
+    expect(checks).toContain(SetupHealthCheck.DockerHostDisconnected);
+    expect(checks).toContain(SetupHealthCheck.CloudConnectionFailed);
+    expect(checks).toContain(SetupHealthCheck.SecurityEventConnectionFailed);
+    expect(checks).toContain(SetupHealthCheck.DataConnectionFailed);
+    expect(
+      findings.filter((f: SetupHealthFinding): boolean => {
+        return f.check === SetupHealthCheck.AgentOutdated;
+      }),
+    ).toHaveLength(2);
+
+    // Every fleet finding fills all placeholders cleanly.
+    for (const finding of findings) {
+      expect(finding.sentence).not.toContain("{{");
+    }
+
+    // Disabled connections and healthy probes produce zero findings.
+    expect(
+      findings.some((f: SetupHealthFinding): boolean => {
+        return f.record.name === "Paused AWS";
+      }),
+    ).toBe(false);
+    expect(
+      findings.some((f: SetupHealthFinding): boolean => {
+        return f.record.name === "healthy-probe";
+      }),
+    ).toBe(false);
+  });
+
+  test("redacts fleet findings when the caller cannot read the underlying record", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        fleet: {
+          serverVersion: "18.1.0",
+          probes: [
+            {
+              id: PROBE_ID,
+              name: "eu-probe",
+              isDisconnected: true,
+            },
+          ],
+          runners: [
+            {
+              id: RUNNER_ID,
+              name: "prod-runner",
+              isDisconnected: true,
+            },
+          ],
+          resources: [
+            {
+              kind: SetupHealthRecordKind.Host,
+              id: HOST_ID,
+              name: "web-01",
+              isDisconnected: true,
+            },
+          ],
+          connections: [
+            {
+              kind: SetupHealthRecordKind.CloudConnection,
+              id: CLOUD_ID,
+              name: "AWS Prod",
+              isEnabled: true,
+              lastError: "Sync failed",
+            },
+          ],
+        },
+      }),
+    );
+
+    const baseReadable: SetupHealthReadable = {
+      monitorIds: new Set<string>(),
+      policyIds: new Set<string>(),
+      scheduleIds: new Set<string>(),
+      statusPageIds: new Set<string>(),
+      canReadResponders: true,
+    };
+
+    expect(redactSetupHealthFindings(findings, baseReadable)).toEqual([]);
+
+    const partialReadable: SetupHealthReadable = {
+      ...baseReadable,
+      probeIds: new Set<string>([PROBE_ID]),
+      hostIds: new Set<string>([HOST_ID]),
+    };
+
+    expect(
+      redactSetupHealthFindings(findings, partialReadable).map(
+        (f: SetupHealthFinding): SetupHealthRecordKind => {
+          return f.record.kind;
+        },
+      ),
+    ).toEqual([SetupHealthRecordKind.Probe, SetupHealthRecordKind.Host]);
+  });
+});
