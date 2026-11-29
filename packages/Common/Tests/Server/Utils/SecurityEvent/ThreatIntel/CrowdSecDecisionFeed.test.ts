@@ -959,7 +959,7 @@ describe("the poller and a CrowdSec feed", () => {
     expect(lapi.getBouncer(BOUNCER_KEY)!.streamCursor).toBe(missed.id);
 
     // The next poll, with the cursor cleared, reads everything again and stores what was missed.
-    feed.cursor = undefined;
+    feed.cursor = undefined as unknown as string;
     lapi.advance(MINUTE);
     const result: CrowdSecFeedPollResult = await poll(feed);
 

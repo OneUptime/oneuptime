@@ -726,9 +726,11 @@ integration("a CrowdSec feed against ClickHouse (#11521)", () => {
       expect(recorded["lastPollSummary"]).toBe(
         "Read every decision in force from CrowdSec: 5 indicators (2 address ranges).",
       );
-      expect(lapi.requests.at(-1)!.url.searchParams.get("startup")).toBe(
-        "true",
-      );
+      expect(
+        lapi.requests[lapi.requests.length - 1]!.url.searchParams.get(
+          "startup",
+        ),
+      ).toBe("true");
 
       const active: Array<ActiveIndicator> =
         await ThreatIntelIndicatorService.findActiveIndicatorsByValues({

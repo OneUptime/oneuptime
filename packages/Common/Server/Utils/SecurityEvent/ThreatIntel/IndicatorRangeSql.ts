@@ -99,15 +99,18 @@ export function buildFirstRangeHoldingSql(
     )}, `,
   ]);
 
+  // A feed's ranges are indicators, which no record ClickHouse keeps may hold (#11623).
   statement.append(
     SQL`${{
       type: TableColumnType.ArrayText,
       value: ranges.map((range: NetworkAddressBlock): string => {
         return range.text;
       }),
+      keepOutOfPlan: true,
     }}, ${{
       type: TableColumnType.ArrayText,
       value: ranges.map(getRangeNetworkText),
+      keepOutOfPlan: true,
     }}, ${{
       type: TableColumnType.ArrayNumber,
       value: ranges.map((range: NetworkAddressBlock): number => {
@@ -147,6 +150,8 @@ export function buildArrayHoldsAddressInRangeSql(
     SQL`${{
       type: TableColumnType.Text,
       value: getRangeNetworkText(range),
+      // An indicator, which no record ClickHouse keeps may hold (#11623).
+      keepOutOfPlan: true,
     }}`,
   );
   statement.append(`), ${length}).1, ${array})`);

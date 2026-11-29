@@ -102,6 +102,8 @@ function getGroupExpression(read: MatchedEventsRead): Statement {
       }}, lowerUTF8(keptObservable)), lowerUTF8(keptObservable), if(has(${{
         type: TableColumnType.ArrayText,
         value: read.groupRangeAddresses,
+        // The events' own addresses: no record ClickHouse keeps may hold them (#11623).
+        keepOutOfPlan: true,
       }}, lowerUTF8(keptObservable)), `;
       statement.append(
         buildFirstRangeHoldingSql("keptObservable", read.groupRanges),

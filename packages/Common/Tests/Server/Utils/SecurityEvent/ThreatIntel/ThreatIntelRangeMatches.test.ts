@@ -59,6 +59,25 @@ import {
  * confident. ThreatIntelRangesClickhouse runs the same against a real server.
  */
 
+// A parameter's value sent hex encoded, kept out of ClickHouse's records (#11623).
+const HEX_PATTERN: RegExp = /^(?:[0-9a-f]{2})+$/;
+
+function decodeSent(value: unknown): string {
+  const text: string =
+    typeof value === "string" ? value : JSON.stringify(value);
+
+  return HEX_PATTERN.test(text)
+    ? Buffer.from(text, "hex").toString("utf8")
+    : text;
+}
+
+// Every value a statement sends, as ClickHouse decodes it.
+function sentText(statement: Statement): string {
+  return Object.values(statement.query_params || {})
+    .map(decodeSent)
+    .join(" ");
+}
+
 type Spy = ReturnType<typeof getJestSpyOn>;
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -297,13 +316,18 @@ describe("the events a range's match keeps", () => {
     );
 
     const params: string = JSON.stringify(statement.query_params);
+    const sent: string = sentText(statement);
 
-    expect(params).toContain("198.51.100.0/24");
-    expect(params).toContain("2001:db8::/32");
+    expect(sent).toContain("'198.51.100.0/24'");
+    expect(sent).toContain("'2001:db8::/32'");
     // Each range's first address, for the read to compare with.
-    expect(params).toContain('"198.51.100.0"');
-    expect(params).toContain('"2001:db8::"');
-    expect(params).toContain("198.51.100.7");
+    expect(sent).toContain("'198.51.100.0'");
+    expect(sent).toContain("'2001:db8::'");
+    expect(sent).toContain("'198.51.100.7'");
+    // The ranges and the events' addresses are sent kept out of ClickHouse's records.
+    expect(params).not.toContain("198.51.100.7");
+    expect(params).not.toContain('"198.51.100.0"');
+    expect(statement.query).toContain("unhex(identity({p");
   });
 
   test("a read without ranges files each event under its observable, as before", () => {
@@ -333,14 +357,25 @@ describe("a case's What matched for a range", () => {
     expect(condition.query).toContain(" OR arrayExists(__range_observable -> ");
     // The range's length in IPv6's 128 bits: an IPv4 /24 is the mapped /120.
     expect(condition.query).toContain(", 120).1");
-    expect(JSON.stringify(condition.query_params)).toContain('"198.51.100.0"');
+    // The range's network, sent kept out of ClickHouse's records.
+    expect(Object.values(condition.query_params).map(decodeSent)).toContain(
+      "198.51.100.0",
+    );
+    expect(JSON.stringify(condition.query_params)).not.toContain(
+      '"198.51.100.0"',
+    );
   });
 
   test("an IPv6 range is read in its own length", () => {
     const condition: Statement = indicatorCondition("2001:db8::/32");
 
     expect(condition.query).toContain(", 32).1");
-    expect(JSON.stringify(condition.query_params)).toContain('"2001:db8::"');
+    expect(Object.values(condition.query_params).map(decodeSent)).toContain(
+      "2001:db8::",
+    );
+    expect(JSON.stringify(condition.query_params)).not.toContain(
+      '"2001:db8::"',
+    );
   });
 
   test("a value that is no range is read by its value alone, as it always was", () => {
@@ -390,7 +425,12 @@ describe("the SQL of an address and a range", () => {
 
     expect(statement.query).not.toContain("192.0.2.128");
     expect(statement.query).toContain(", 121).1, observables)");
-    expect(Object.values(statement.query_params)).toEqual(["192.0.2.128"]);
+    // Sent kept out of ClickHouse's records, as every indicator is (#11623).
+    expect(Object.values(statement.query_params).map(decodeSent)).toEqual([
+      "192.0.2.128",
+    ]);
+    expect(JSON.stringify(statement.query_params)).not.toContain("192.0.2.128");
+    expect(statement.query).toContain("unhex(identity({p0:String}))");
   });
 });
 
