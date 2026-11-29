@@ -1,7 +1,11 @@
+import GlobalCache from "../../Infrastructure/GlobalCache";
+import InMemoryTTLCache from "../../Infrastructure/InMemoryTTLCache";
 import PostgresAppInstance from "../../Infrastructure/PostgresDatabase";
+import Redis from "../../Infrastructure/Redis";
 import { FindBuilderAdjuster } from "../../Infrastructure/Postgres/PagedFind";
 import Query from "../../Types/Database/Query";
 import QueryUtil from "../../Types/Database/QueryUtil";
+import logger from "../Logger";
 import { combineWithPrivacyClause } from "../PrivacyFilterUtil";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import User from "../../../Models/DatabaseModels/User";
@@ -183,7 +187,123 @@ interface PendingMembershipRow {
   createdAt: Date | string | null;
 }
 
+interface SerializedPendingMembershipRow {
+  userId: string;
+  projectId: string;
+  inviteeName: string | null;
+  inviteeEmail: string | null;
+  createdAt: string | null;
+}
+
+interface SerializedProjectPendingInviteesSnapshot {
+  hasPendingInvitees: boolean;
+  rows?: Array<SerializedPendingMembershipRow>;
+}
+
+interface ProjectPendingInviteesSnapshot {
+  hasPendingInvitees: boolean;
+  rowsByUserId: Map<string, Array<PendingMembershipRow>>;
+}
+
+const PROJECT_PENDING_INVITEES_CACHE_TTL_SECONDS: number = 60;
+const PROJECT_PENDING_INVITEES_CACHE_TTL_MS: number =
+  PROJECT_PENDING_INVITEES_CACHE_TTL_SECONDS * 1_000;
+const READER_PROJECTS_CACHE_TTL_MS: number = 60_000;
+const PENDING_INVITEES_CACHE_NAMESPACE: string = "pending-invitees-project";
+
 export default class PendingInviteeProfiles {
+  /*
+   * Per-project snapshot of pending invitees (people invited to the project
+   * who have not accepted any invitation there). Almost all active projects
+   * have zero pending invitees (`hasPendingInvitees === false`), so caching
+   * the empty-set answer per project avoids running the 4-way nested
+   * TeamMember subquery on every CRUD read that joins User.
+   *
+   * Invalidated by TeamMemberService on create/update/delete (both L1 and L2
+   * Redis) and on every pod via TeamMemberService.forgetTeamIdsForUser when
+   * RealtimeAccessChanges broadcasts membership updates.
+   */
+  private static projectPendingInviteesCache: InMemoryTTLCache<ProjectPendingInviteesSnapshot> =
+    new InMemoryTTLCache<ProjectPendingInviteesSnapshot>(10_000);
+
+  private static projectSnapshotLookups: Map<
+    string,
+    Promise<ProjectPendingInviteesSnapshot>
+  > = new Map<string, Promise<ProjectPendingInviteesSnapshot>>();
+
+  private static readerProjectIdsCache: InMemoryTTLCache<Array<string>> =
+    new InMemoryTTLCache<Array<string>>(10_000);
+
+  private static readerProjectIdsLookups: Map<string, Promise<Array<string>>> =
+    new Map<string, Promise<Array<string>>>();
+
+  public static clearCache(): void {
+    PendingInviteeProfiles.projectPendingInviteesCache.clear();
+    PendingInviteeProfiles.projectSnapshotLookups.clear();
+    PendingInviteeProfiles.readerProjectIdsCache.clear();
+    PendingInviteeProfiles.readerProjectIdsLookups.clear();
+  }
+
+  public static forgetLocalCache(data: {
+    projectId?: ObjectID | string | null | undefined;
+    userId?: ObjectID | string | null | undefined;
+  }): void {
+    const projectKey: string | null = data.projectId
+      ? data.projectId.toString().toLowerCase()
+      : null;
+
+    if (projectKey) {
+      PendingInviteeProfiles.projectPendingInviteesCache.delete(projectKey);
+      PendingInviteeProfiles.projectSnapshotLookups.delete(projectKey);
+    }
+
+    const userKey: string | null = data.userId
+      ? data.userId.toString().toLowerCase()
+      : null;
+
+    if (userKey) {
+      PendingInviteeProfiles.readerProjectIdsCache.delete(userKey);
+      PendingInviteeProfiles.readerProjectIdsLookups.delete(userKey);
+    }
+  }
+
+  public static async invalidateProjectCache(
+    projectId: ObjectID | string,
+  ): Promise<void> {
+    const key: string = projectId.toString().toLowerCase();
+
+    PendingInviteeProfiles.projectPendingInviteesCache.delete(key);
+    PendingInviteeProfiles.projectSnapshotLookups.delete(key);
+
+    if (Redis.isConnected()) {
+      try {
+        await GlobalCache.deleteKey(PENDING_INVITEES_CACHE_NAMESPACE, key);
+      } catch (err) {
+        logger.error(
+          `Failed to invalidate pending-invitees cache for project ${key}: ${(err as Error).message}`,
+        );
+      }
+    }
+  }
+
+  public static invalidateReaderCache(userId: ObjectID | string): void {
+    const key: string = userId.toString().toLowerCase();
+    PendingInviteeProfiles.readerProjectIdsCache.delete(key);
+    PendingInviteeProfiles.readerProjectIdsLookups.delete(key);
+  }
+
+  public static async invalidateForMembershipChange(data: {
+    projectId?: ObjectID | string | null | undefined;
+    userId?: ObjectID | string | null | undefined;
+  }): Promise<void> {
+    if (data.userId) {
+      PendingInviteeProfiles.invalidateReaderCache(data.userId);
+    }
+
+    if (data.projectId) {
+      await PendingInviteeProfiles.invalidateProjectCache(data.projectId);
+    }
+  }
   /*
    * OneUptime's own reads and a master admin's see every profile - but not
    * a run of OneUptime's own made for the readers of a subject (see the
@@ -598,23 +718,375 @@ export default class PendingInviteeProfiles {
     reader: ProfileReader;
     manager?: EntityManager | undefined;
   }): Promise<Array<PendingMembershipRow>> {
-    let dataSource: DataSource | EntityManager | null = data.manager || null;
-
-    if (!dataSource && PostgresAppInstance.isConnected()) {
-      dataSource = PostgresAppInstance.getDataSource();
+    if (data.userIds.length === 0) {
+      return [];
     }
 
-    if (!dataSource) {
+    if (data.manager) {
+      return (await data.manager.query(
+        PendingInviteeProfiles.getPendingMembershipsStatement(data.reader),
+        [
+          data.userIds,
+          "userId" in data.reader ? data.reader.userId : data.reader.projectId,
+        ],
+      )) as Array<PendingMembershipRow>;
+    }
+
+    if (!PostgresAppInstance.isConnected()) {
+      return [];
+    }
+
+    const dataSource: DataSource = PostgresAppInstance.getDataSource();
+
+    if ("projectId" in data.reader) {
+      const snapshot: ProjectPendingInviteesSnapshot =
+        await PendingInviteeProfiles.getProjectPendingInviteesSnapshot(
+          data.reader.projectId,
+          dataSource,
+        );
+
+      if (!snapshot.hasPendingInvitees) {
+        return [];
+      }
+
+      return PendingInviteeProfiles.collectRowsFromSnapshot(
+        snapshot,
+        data.userIds,
+      );
+    }
+
+    const readerProjectIds: Array<string> =
+      await PendingInviteeProfiles.getReaderProjectIds(
+        data.reader.userId,
+        dataSource,
+      );
+
+    if (readerProjectIds.length === 0) {
+      return [];
+    }
+
+    const snapshots: Array<ProjectPendingInviteesSnapshot> = await Promise.all(
+      readerProjectIds.map(
+        (projectId: string): Promise<ProjectPendingInviteesSnapshot> => {
+          return PendingInviteeProfiles.getProjectPendingInviteesSnapshot(
+            projectId,
+            dataSource,
+          );
+        },
+      ),
+    );
+
+    const anyPending: boolean = snapshots.some(
+      (snapshot: ProjectPendingInviteesSnapshot): boolean => {
+        return snapshot.hasPendingInvitees;
+      },
+    );
+
+    if (!anyPending) {
+      return [];
+    }
+
+    if (snapshots.length === 1) {
+      return PendingInviteeProfiles.collectRowsFromSnapshot(
+        snapshots[0]!,
+        data.userIds,
+      );
+    }
+
+    /*
+     * Multi-project reader with at least one project that currently has
+     * pending invitees: narrow to only the requested users who are actually
+     * pending in at least one of the reader's projects. Anyone not in any
+     * project's pending snapshot cannot be pending for this reader; if none
+     * match, return immediately without touching Postgres.
+     */
+    const candidateUserIds: Array<string> = [];
+    for (const userId of data.userIds) {
+      const lowerId: string = userId.toLowerCase();
+      const isPendingInAnyProject: boolean = snapshots.some(
+        (snapshot: ProjectPendingInviteesSnapshot): boolean => {
+          return (
+            snapshot.hasPendingInvitees && snapshot.rowsByUserId.has(lowerId)
+          );
+        },
+      );
+
+      if (isPendingInAnyProject) {
+        candidateUserIds.push(lowerId);
+      }
+    }
+
+    if (candidateUserIds.length === 0) {
       return [];
     }
 
     return (await dataSource.query(
       PendingInviteeProfiles.getPendingMembershipsStatement(data.reader),
-      [
-        data.userIds,
-        "userId" in data.reader ? data.reader.userId : data.reader.projectId,
-      ],
+      [candidateUserIds, data.reader.userId],
     )) as Array<PendingMembershipRow>;
+  }
+
+  private static collectRowsFromSnapshot(
+    snapshot: ProjectPendingInviteesSnapshot,
+    userIds: Array<string>,
+  ): Array<PendingMembershipRow> {
+    const matched: Array<PendingMembershipRow> = [];
+
+    for (const userId of userIds) {
+      const rows: Array<PendingMembershipRow> | undefined =
+        snapshot.rowsByUserId.get(userId.toLowerCase());
+
+      if (rows) {
+        for (const row of rows) {
+          matched.push(row);
+        }
+      }
+    }
+
+    return matched;
+  }
+
+  private static buildProjectPendingInviteesSnapshot(
+    rows: Array<PendingMembershipRow>,
+  ): ProjectPendingInviteesSnapshot {
+    const rowsByUserId: Map<string, Array<PendingMembershipRow>> = new Map();
+
+    for (const row of rows) {
+      const userId: string = String(row.userId).toLowerCase();
+      const existing: Array<PendingMembershipRow> =
+        rowsByUserId.get(userId) || [];
+      existing.push(row);
+      rowsByUserId.set(userId, existing);
+    }
+
+    return {
+      hasPendingInvitees: rowsByUserId.size > 0,
+      rowsByUserId: rowsByUserId,
+    };
+  }
+
+  private static serializeProjectPendingInviteesSnapshot(
+    snapshot: ProjectPendingInviteesSnapshot,
+  ): string {
+    if (!snapshot.hasPendingInvitees) {
+      return JSON.stringify({
+        hasPendingInvitees: false,
+      } satisfies SerializedProjectPendingInviteesSnapshot);
+    }
+
+    const rows: Array<SerializedPendingMembershipRow> = [];
+    for (const userRows of snapshot.rowsByUserId.values()) {
+      for (const row of userRows) {
+        rows.push({
+          userId: String(row.userId).toLowerCase(),
+          projectId: String(row.projectId).toLowerCase(),
+          inviteeName: row.inviteeName ?? null,
+          inviteeEmail: row.inviteeEmail ?? null,
+          createdAt:
+            row.createdAt instanceof Date
+              ? row.createdAt.toISOString()
+              : row.createdAt
+                ? String(row.createdAt)
+                : null,
+        });
+      }
+    }
+
+    return JSON.stringify({
+      hasPendingInvitees: true,
+      rows: rows,
+    } satisfies SerializedProjectPendingInviteesSnapshot);
+  }
+
+  private static parseProjectPendingInviteesSnapshot(
+    raw: string,
+  ): ProjectPendingInviteesSnapshot | null {
+    try {
+      const parsed: SerializedProjectPendingInviteesSnapshot = JSON.parse(
+        raw,
+      ) as SerializedProjectPendingInviteesSnapshot;
+
+      if (typeof parsed?.hasPendingInvitees !== "boolean") {
+        return null;
+      }
+
+      if (!parsed.hasPendingInvitees) {
+        return {
+          hasPendingInvitees: false,
+          rowsByUserId: new Map(),
+        };
+      }
+
+      if (!Array.isArray(parsed.rows)) {
+        return null;
+      }
+
+      return PendingInviteeProfiles.buildProjectPendingInviteesSnapshot(
+        parsed.rows,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  private static async getProjectPendingInviteesSnapshot(
+    projectId: string,
+    dataSource: DataSource,
+  ): Promise<ProjectPendingInviteesSnapshot> {
+    const key: string = projectId.toLowerCase();
+
+    const cached: ProjectPendingInviteesSnapshot | undefined =
+      PendingInviteeProfiles.projectPendingInviteesCache.get(key);
+
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const inFlight: Promise<ProjectPendingInviteesSnapshot> | undefined =
+      PendingInviteeProfiles.projectSnapshotLookups.get(key);
+
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const lookup: Promise<ProjectPendingInviteesSnapshot> = (async () => {
+      if (Redis.isConnected()) {
+        try {
+          const cachedRaw: string | null = await GlobalCache.getString(
+            PENDING_INVITEES_CACHE_NAMESPACE,
+            key,
+          );
+
+          if (cachedRaw) {
+            const parsed: ProjectPendingInviteesSnapshot | null =
+              PendingInviteeProfiles.parseProjectPendingInviteesSnapshot(
+                cachedRaw,
+              );
+
+            if (parsed) {
+              if (
+                PendingInviteeProfiles.projectSnapshotLookups.get(key) ===
+                lookup
+              ) {
+                PendingInviteeProfiles.projectPendingInviteesCache.set(
+                  key,
+                  parsed,
+                  PROJECT_PENDING_INVITEES_CACHE_TTL_MS,
+                );
+              }
+              return parsed;
+            }
+          }
+        } catch (err) {
+          logger.error(
+            `Failed to read pending-invitees cache for project ${key}: ${(err as Error).message}`,
+          );
+        }
+      }
+
+      const rows: Array<PendingMembershipRow> = (await dataSource.query(
+        PendingInviteeProfiles.getProjectPendingInviteesStatement(),
+        [key],
+      )) as Array<PendingMembershipRow>;
+
+      const snapshot: ProjectPendingInviteesSnapshot =
+        PendingInviteeProfiles.buildProjectPendingInviteesSnapshot(rows);
+
+      if (PendingInviteeProfiles.projectSnapshotLookups.get(key) === lookup) {
+        PendingInviteeProfiles.projectPendingInviteesCache.set(
+          key,
+          snapshot,
+          PROJECT_PENDING_INVITEES_CACHE_TTL_MS,
+        );
+
+        if (Redis.isConnected()) {
+          try {
+            await GlobalCache.setString(
+              PENDING_INVITEES_CACHE_NAMESPACE,
+              key,
+              PendingInviteeProfiles.serializeProjectPendingInviteesSnapshot(
+                snapshot,
+              ),
+              {
+                expiresInSeconds: PROJECT_PENDING_INVITEES_CACHE_TTL_SECONDS,
+              },
+            );
+          } catch (err) {
+            logger.error(
+              `Failed to write pending-invitees cache for project ${key}: ${(err as Error).message}`,
+            );
+          }
+        }
+      }
+
+      return snapshot;
+    })().finally((): void => {
+      if (PendingInviteeProfiles.projectSnapshotLookups.get(key) === lookup) {
+        PendingInviteeProfiles.projectSnapshotLookups.delete(key);
+      }
+    });
+
+    PendingInviteeProfiles.projectSnapshotLookups.set(key, lookup);
+
+    return lookup;
+  }
+
+  private static async getReaderProjectIds(
+    readerUserId: string,
+    dataSource: DataSource,
+  ): Promise<Array<string>> {
+    const key: string = readerUserId.toLowerCase();
+
+    const cached: Array<string> | undefined =
+      PendingInviteeProfiles.readerProjectIdsCache.get(key);
+
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const inFlight: Promise<Array<string>> | undefined =
+      PendingInviteeProfiles.readerProjectIdsLookups.get(key);
+
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const lookup: Promise<Array<string>> = (async () => {
+      const rows: Array<{ projectId: string }> = (await dataSource.query(
+        `SELECT DISTINCT "projectId" FROM "TeamMember" WHERE "userId" = $1::uuid AND "deletedAt" IS NULL`,
+        [key],
+      )) as Array<{ projectId: string }>;
+
+      const projectIds: Array<string> = rows
+        .map((row: { projectId: string }): string => {
+          return String(row.projectId || "").toLowerCase();
+        })
+        .filter((projectId: string): boolean => {
+          return ObjectID.isValidUUID(projectId);
+        });
+
+      if (PendingInviteeProfiles.readerProjectIdsLookups.get(key) === lookup) {
+        PendingInviteeProfiles.readerProjectIdsCache.set(
+          key,
+          projectIds,
+          READER_PROJECTS_CACHE_TTL_MS,
+        );
+      }
+
+      return projectIds;
+    })().finally((): void => {
+      if (PendingInviteeProfiles.readerProjectIdsLookups.get(key) === lookup) {
+        PendingInviteeProfiles.readerProjectIdsLookups.delete(key);
+      }
+    });
+
+    PendingInviteeProfiles.readerProjectIdsLookups.set(key, lookup);
+
+    return lookup;
+  }
+
+  public static getProjectPendingInviteesStatement(): string {
+    return `SELECT "pending"."userId" AS "userId", "pending"."projectId" AS "projectId", "pending"."inviteeName" AS "inviteeName", "pending"."inviteeEmail" AS "inviteeEmail", "pending"."createdAt" AS "createdAt" FROM "TeamMember" "pending" WHERE "pending"."projectId" = $1::uuid AND "pending"."hasAcceptedInvitation" = false AND "pending"."deletedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM "TeamMember" "accepted" WHERE "accepted"."userId" = "pending"."userId" AND "accepted"."projectId" = $1::uuid AND "accepted"."hasAcceptedInvitation" = true AND "accepted"."deletedAt" IS NULL)`;
   }
 
   /*
