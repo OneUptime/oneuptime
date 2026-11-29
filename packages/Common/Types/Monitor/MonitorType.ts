@@ -1251,6 +1251,15 @@ export class MonitorTypeHelper {
     );
   }
 
+  /*
+   * The monitor types sent to a heartbeat URL (/heartbeat/<key>), whose key
+   * is the monitor's incomingRequestSecretKey: a Cron Job pings the same URL
+   * an Incoming Request monitor is sent to.
+   */
+  public static getIncomingRequestKeyMonitorTypes(): Array<MonitorType> {
+    return [MonitorType.IncomingRequest, MonitorType.CronJob];
+  }
+
   public static doesMonitorTypeHaveInterval(monitorType: MonitorType): boolean {
     return this.isProbableMonitor(monitorType);
   }
