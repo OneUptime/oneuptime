@@ -77,6 +77,7 @@ OneUptime slaat metrieken op zoals OpenTelemetry dat doet. PromQL leest ze met d
 - **De eenheid hoort bij de naam**, zoals Prometheus 3 en de OpenTelemetry Collector haar schrijven: `s` voegt `_seconds` toe, `By` `_bytes`, `By/s` `_bytes_per_second` en `%` `_percent`; een gauge in `1` eindigt op `_ratio` en een teller op `_total`, en een eenheid tussen accolades, zoals `{request}`, voegt niets toe. De naam zonder eenheid vindt de metriek ook, en **Een metriekenaam toevoegen** toont elke metriek met haar eenheid.
 - **Deltatellers worden opgeteld** vanaf het begin van het tijdsbereik van de query, zodat `rate()` en `increase()` ze lezen zoals elke andere teller.
 - **Exponentiële histogrammen** hebben `_count` en `_sum`, maar geen buckets.
+- **Een reeks eindigt waar ze als verouderd wordt gemarkeerd**, zoals in Prometheus. Als de Prometheus-receiver van een collector een staleness-markering stuurt, omdat een scrape mislukte of de reeks verdwenen is, vindt een selector vanaf dat moment niets meer van de reeks tot haar volgende meetwaarde. Haar laatste waarde geldt niet voor de vijf minuten die een selector terugkijkt. Bereiken, `rate()` en de `_over_time`-functies lezen alleen de meetwaarden.
 
 ## Grafana koppelen
 
