@@ -709,6 +709,21 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               },
             ],
           },
+          {
+            page: PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES,
+            title: "Privacy & Scrubbing",
+            icon: IconProp.ShieldCheck,
+            keywords: [
+              "scrub rules",
+              "scrubbing rules",
+              "privacy",
+              "pii",
+              "redact",
+              "mask sensitive data",
+              "drop rules",
+              "telemetry privacy",
+            ],
+          },
           /*
            * On every install, billing on or off. It was Billing and Invoices
            * > Usage History: still found by that name.
@@ -2307,13 +2322,24 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.LOGS_SETTINGS_DROP_FILTERS,
             title: "Drop Filters",
             icon: IconProp.Filter,
-            keywords: ["drop logs", "reduce log volume"],
+            keywords: [
+              "drop logs",
+              "reduce log volume",
+              "drop & sampling",
+              "sampling",
+            ],
           },
           {
             page: PageMap.LOGS_SETTINGS_SCRUB_RULES,
             title: "Scrub Rules",
             icon: IconProp.ShieldCheck,
-            keywords: ["pii", "redact", "mask sensitive data"],
+            keywords: [
+              "pii",
+              "redact",
+              "mask sensitive data",
+              "scrubbing rules",
+              "privacy",
+            ],
           },
           {
             page: PageMap.LOGS_SETTINGS_RECORDING_RULES,
@@ -2390,7 +2416,14 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.METRICS_SETTINGS_PIPELINE_RULES,
             title: "Pipeline Rules",
             icon: IconProp.Filter,
-            keywords: ["metric pipelines", "drop metrics"],
+            keywords: [
+              "metric pipelines",
+              "drop metrics",
+              "drop & sampling",
+              "scrubbing rules",
+              "privacy",
+              "pii",
+            ],
           },
           {
             page: PageMap.METRICS_SETTINGS_RECORDING_RULES,
@@ -2460,13 +2493,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.TRACES_SETTINGS_DROP_FILTERS,
             title: "Drop Filters",
             icon: IconProp.Filter,
-            keywords: ["drop spans", "sampling"],
+            keywords: ["drop spans", "sampling", "drop & sampling"],
           },
           {
             page: PageMap.TRACES_SETTINGS_SCRUB_RULES,
             title: "Scrub Rules",
             icon: IconProp.ShieldCheck,
-            keywords: ["pii", "redact", "mask sensitive data"],
+            keywords: [
+              "pii",
+              "redact",
+              "mask sensitive data",
+              "scrubbing rules",
+              "privacy",
+            ],
           },
           {
             page: PageMap.TRACES_SETTINGS_RECORDING_RULES,
@@ -2585,6 +2624,18 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             title: "Insights (explorer analytics)",
             icon: IconProp.ChartBar,
             keywords: ["error trends", "top errors"],
+          },
+          {
+            page: PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS,
+            title: "Source Maps",
+            icon: IconProp.Code,
+            keywords: [
+              "sourcemaps",
+              "unminify",
+              "stack trace",
+              "minified",
+              "settings",
+            ],
           },
           setupGuide(PageMap.EXCEPTIONS_DOCUMENTATION),
         ],
