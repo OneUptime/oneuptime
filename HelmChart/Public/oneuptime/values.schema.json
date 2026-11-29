@@ -568,6 +568,16 @@
                             },
                             "additionalProperties": false
                         },
+                        "shmVolume": {
+                            "type": "object",
+                            "properties": {
+                                "sizeLimit": {
+                                    "type": "string"
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "Shared memory (/dev/shm) emptyDir volume configuration for PostgreSQL."
+                        },
                         "nodeSelector": {
                             "type": "object"
                         },
@@ -1477,6 +1487,15 @@
                     "maximum": 100,
                     "description": "The share of master.resources.limits.memory that maxmemory is derived from when maxmemory is empty. Empty: 75, or 60 with persistence on, leaving headroom for fragmentation, client buffers and the append-only file rewrite's fork."
                 },
+                "ioThreads": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1,
+                    "maximum": 128,
+                    "description": "Optional number of Valkey I/O threads for network socket reads/writes on multi-core nodes. Empty or 1 keeps single-threaded I/O."
+                },
                 "ipFamily": {
                     "type": [
                         "string",
@@ -1685,6 +1704,15 @@
                     "minimum": 1,
                     "maximum": 100,
                     "description": "The share of master.resources.limits.memory that maxmemory is derived from when maxmemory is empty. Empty: 75, or 60 with persistence on, leaving headroom for fragmentation, client buffers and the append-only file rewrite's fork."
+                },
+                "ioThreads": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1,
+                    "maximum": 128,
+                    "description": "Optional number of Valkey I/O threads for network socket reads/writes on multi-core nodes. Empty or 1 keeps single-threaded I/O."
                 },
                 "ipFamily": {
                     "type": [

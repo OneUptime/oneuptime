@@ -216,7 +216,7 @@ nginx:
   # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
   # for the ingress gateway. It only reads cert/domain rows, so a small value
   # is plenty. Empty = inherit deployment.databaseMaxOpenConnections.
-  databaseMaxOpenConnections:
+  databaseMaxOpenConnections: 5
   disableTelemetryCollection: false
   disableAutoscaler: false
   # Per-service autoscaling (HorizontalPodAutoscaler) override. Any key omitted
@@ -354,6 +354,8 @@ postgresql:
       enabled: true
       size: 25Gi
       storageClass: ""
+    shmVolume:
+      sizeLimit: 1Gi
     nodeSelector: {}
     tolerations: []
     affinity: {}
@@ -426,6 +428,34 @@ postgresql:
       # connections too, but pgbouncer drops that startup parameter, so behind
       # the pooler this is the setting that applies.
       jit = off
+      # Reap orphaned idle transactions so they never pin VACUUM's xmin
+      # horizon and inflate table/index bloat (pgbouncer drops the app's
+      # startup parameter, so enforce it server-side too).
+      idle_in_transaction_session_timeout = '60s'
+      # Compress WAL full-page writes, size WAL buffers and spread checkpoints
+      # across 15 minutes to cut disk I/O and write stalls under burst load.
+      wal_compression = on
+      wal_buffers = 16MB
+      min_wal_size = 1GB
+      checkpoint_timeout = '15min'
+      checkpoint_completion_target = 0.9
+      # Keep background writer flushing dirty pages proactively so query
+      # backends spend less CPU doing synchronous buffer eviction.
+      bgwriter_lru_maxpages = 400
+      bgwriter_lru_multiplier = 4.0
+      # Keep autovacuum and planner statistics ahead of OneUptime's frequent
+      # Monitor/Incident/Alert/Job updates instead of waiting for 20% dead
+      # tuples (the stock default).
+      autovacuum_max_workers = 4
+      autovacuum_vacuum_scale_factor = 0.05
+      autovacuum_analyze_scale_factor = 0.02
+      autovacuum_vacuum_cost_limit = 1000
+      autovacuum_vacuum_cost_delay = '2ms'
+      autovacuum_work_mem = 128MB
+      # Surface slow queries, lock waits, and large disk-spilling sorts/hashes.
+      log_min_duration_statement = 1000
+      log_lock_waits = on
+      log_temp_files = 10MB
     # pg_hba.conf rules. These enable password auth (md5) from any host/IP.
     # Tighten these for production to your pod/service/network CIDRs.
     hbaConfiguration: |-
@@ -496,6 +526,27 @@ postgresOperator:
       lock_timeout: "3s"
       # No JIT compiling: see the jit note in postgresql.primary.configuration.
       jit: "off"
+      # Reap orphaned idle transactions so they never pin VACUUM's xmin horizon.
+      idle_in_transaction_session_timeout: "60s"
+      # WAL, checkpoint, and background-writer tuning for SSD-backed storage.
+      wal_compression: "on"
+      wal_buffers: "16MB"
+      min_wal_size: "1GB"
+      checkpoint_timeout: "15min"
+      checkpoint_completion_target: "0.9"
+      bgwriter_lru_maxpages: "400"
+      bgwriter_lru_multiplier: "4.0"
+      # Proactive autovacuum for high-churn OLTP tables.
+      autovacuum_max_workers: "4"
+      autovacuum_vacuum_scale_factor: "0.05"
+      autovacuum_analyze_scale_factor: "0.02"
+      autovacuum_vacuum_cost_limit: "1000"
+      autovacuum_vacuum_cost_delay: "2ms"
+      autovacuum_work_mem: "128MB"
+      # Diagnostics for slow queries, lock contention, and temp-file spills.
+      log_min_duration_statement: "1000"
+      log_lock_waits: "on"
+      log_temp_files: "10MB"
     resources: {}
     nodeSelector: {}
     tolerations: []
@@ -610,6 +661,14 @@ clickhouse:
              and telemetry queries are not rejected with TOO_MANY_SIMULTANEOUS_QUERIES. -->
         <max_concurrent_queries>10000</max_concurrent_queries>
 
+        <!-- Bound ClickHouse RAM usage to 80% of available memory, disable the
+             8 GiB default uncompressed cache (pointless for LZ4 telemetry data),
+             and cap mark caches to predictable sizes at scale. -->
+        <max_server_memory_usage_to_ram_ratio>0.8</max_server_memory_usage_to_ram_ratio>
+        <uncompressed_cache_size>0</uncompressed_cache_size>
+        <mark_cache_size>536870912</mark_cache_size>
+        <index_mark_cache_size>268435456</index_mark_cache_size>
+
         <!-- System log retention: 6 hour TTL to prevent unbounded disk growth -->
         <query_log>
             <database>system</database>
@@ -653,8 +712,27 @@ clickhouse:
             <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         </asynchronous_metric_log>
-        <!-- Disable processors_profile_log entirely — it was 536 GiB and is not needed -->
+        <asynchronous_insert_log>
+            <database>system</database>
+            <table>asynchronous_insert_log</table>
+            <partition_by>toYYYYMM(event_date)</partition_by>
+            <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
+            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+        </asynchronous_insert_log>
+        <error_log>
+            <database>system</database>
+            <table>error_log</table>
+            <partition_by>toYYYYMM(event_date)</partition_by>
+            <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
+            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+        </error_log>
+        <!-- Disable processors_profile_log and unused per-query/per-thread system
+             logs to avoid continuous background writes and merges at scale. -->
         <processors_profile_log remove="1" />
+        <query_views_log remove="1" />
+        <query_thread_log remove="1" />
+        <query_metric_log remove="1" />
+        <opentelemetry_span_log remove="1" />
 
         <allow_no_password>0</allow_no_password>
         <allow_implicit_no_password>0</allow_implicit_no_password>
@@ -813,6 +891,11 @@ clickhouseOperator:
       # well above ClickHouse's default (100) so bursts of dashboard and telemetry
       # queries are not rejected with TOO_MANY_SIMULTANEOUS_QUERIES.
       max_concurrent_queries: "10000"
+      # Memory bounds and cache caps matching the built-in StatefulSet & compose.
+      max_server_memory_usage_to_ram_ratio: "0.8"
+      uncompressed_cache_size: "0"
+      mark_cache_size: "536870912"
+      index_mark_cache_size: "268435456"
     # User/profile-level settings rendered into users.d (under <profiles>). Slash-separated
     # keys become nested XML (default/max_threads -> <profiles><default><max_threads>).
     #
@@ -834,15 +917,21 @@ clickhouseOperator:
       default/distributed_background_insert_batch: "1"
       default/distributed_background_insert_split_batch_on_failure: "1"
       default/prefer_localhost_replica: "1"
+      default/async_insert_max_data_size: "104857600"
+      default/async_insert_busy_timeout_ms: "1000"
+      default/max_bytes_before_external_group_by: "2147483648"
+      default/max_bytes_before_external_sort: "2147483648"
     # Advanced: raw config files dropped into the server config (map of filename -> content).
-    # By default we disable processors_profile_log entirely: OneUptime does not use it and it
-    # ballooned to 500+ GiB on the standalone deployment. This mirrors the built-in
-    # StatefulSet config (<processors_profile_log remove="1"/>). Remove this entry to keep the
-    # operator's default (bounded ~30d TTL) instead.
+    # By default we disable processors_profile_log and unused per-query/per-thread system logs
+    # to eliminate continuous background writes and merges at scale.
     files:
       config.d/disable-profile-log.xml: |
         <clickhouse>
           <processors_profile_log remove="1"/>
+          <query_views_log remove="1"/>
+          <query_thread_log remove="1"/>
+          <query_metric_log remove="1"/>
+          <opentelemetry_span_log remove="1"/>
         </clickhouse>
     # Bundled ClickHouse Keeper — coordination service required for replication.
     # Adds keeper.replicas extra pods. Set keeper.replicas to 1 for non-HA/testing,
@@ -1202,6 +1291,10 @@ valkey:
   # the append-only file. A cap at the limit itself would let the kernel
   # OOM-kill Valkey before it ever refused a write.
   maxmemoryPercentOfMemoryLimit:
+  # Optional Valkey I/O threads for offloading socket read/write parsing on
+  # multi-core nodes (Valkey 9.1). Empty or 1 = single-threaded default; set
+  # 2-4 on high-throughput deployments with multiple CPU cores available.
+  ioThreads:
   # Liveness and readiness probes for the Valkey container.
   #
   # Liveness is a TCP connect to the Valkey port, so it fails only when the
@@ -2785,7 +2878,9 @@ telemetryWriter:
   replicaCount: 2
   # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
   # for this service. Empty = inherit deployment.databaseMaxOpenConnections.
-  databaseMaxOpenConnections:
+  # Telemetry writers spend almost all their work inserting into ClickHouse,
+  # so a small Postgres pool is plenty.
+  databaseMaxOpenConnections: 10
   # Concurrently-served insert requests per pod before shedding with 429.
   # This is what bounds writer-pod memory: each admitted request holds one
   # shipped token group (a per-signal chunk, ~500-1000 rows by default) in

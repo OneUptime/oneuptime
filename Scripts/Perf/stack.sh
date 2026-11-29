@@ -64,6 +64,7 @@ start_containers() {
       -v "$REPO/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
       -v "$REPO/Clickhouse/config.d/system-log-ttl.xml:/etc/clickhouse-server/config.d/system-log-ttl.xml:ro" \
       -v "$REPO/Clickhouse/config.d/logger.xml:/etc/clickhouse-server/config.d/logger.xml:ro" \
+      -v "$REPO/Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml:ro" \
       -v "$REPO/Clickhouse/users.d/distributed-insert-tuning.xml:/etc/clickhouse-server/users.d/distributed-insert-tuning.xml:ro" \
       clickhouse/clickhouse-server:26.7.38.18 >/dev/null
   fi
