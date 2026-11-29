@@ -181,11 +181,11 @@ const WIDE_CHARACTER: RegExp =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\u{2FF0}-\u{2FFF}\u{3000}-\u{303F}\u{3040}-\u{309F}\u{30A0}-\u{30FF}\u{3190}-\u{319F}\u{31C0}-\u{31EF}\u{3200}-\u{32FF}\u{3300}-\u{33FF}\u{FF00}-\u{FFEF}]/u;
 
 /*
- * Every line of every label a diagram draws, as the diagram breaks them
- * (<br/>): a flowchart's node and link labels; a sequence diagram's
- * participant names, messages and notes.
+ * Every label a diagram draws, whole and in order: a flowchart's quoted
+ * node, link and subgraph labels; a sequence diagram's participant names,
+ * messages and notes.
  */
-export function diagramLabelLines(code: string): Array<string> {
+export function diagramLabels(code: string): Array<string> {
   const labels: Array<string> = [];
 
   if (code.trimStart().startsWith("sequenceDiagram")) {
@@ -204,8 +204,81 @@ export function diagramLabelLines(code: string): Array<string> {
     }
   }
 
-  return labels.flatMap((label: string): Array<string> => {
+  return labels;
+}
+
+/*
+ * Every line of every label a diagram draws, as the diagram breaks them
+ * (<br/>).
+ */
+export function diagramLabelLines(code: string): Array<string> {
+  return diagramLabels(code).flatMap((label: string): Array<string> => {
     return label.split(LABEL_BREAK);
+  });
+}
+
+// A letter of any script: what is left of a label once its names are taken out.
+const ANY_LETTER: RegExp = /\p{L}/u;
+
+/*
+ * The labels of a translated diagram left in English: each label, the
+ * caption among them, that the translation draws word for word as its
+ * English diagram does at the same place, and that says more than the names
+ * every language keeps as written ("PowerStore", "OTLP", "NetApp Harvest").
+ * The skeleton (diagramSkeleton) cannot tell a label left in English from a
+ * translated one, and DocsBlocks' ownWordsOf skips a line that is its
+ * English word for word, as not translated yet: #11577 found three of the
+ * Storage Arrays diagram's lines in English on all 16 translated pages,
+ * beside translated ones.
+ *
+ * A label is read as its lines joined by spaces, so one broken at another
+ * place is still the English. Two diagrams built differently are not
+ * paired (the skeleton check names them), and a name is taken out of a
+ * label wherever it stands, the longest first.
+ */
+export function diagramLabelsLeftInEnglish(
+  english: DocsFence,
+  translated: DocsFence,
+  names: ReadonlyArray<string>,
+): Array<string> {
+  if (comparableFence(english) !== comparableFence(translated)) {
+    return [];
+  }
+
+  const words: (fence: DocsFence) => Array<string> = (
+    fence: DocsFence,
+  ): Array<string> => {
+    const title: RegExpMatchArray | null = fence.info.match(DIAGRAM_TITLE_TEXT);
+    const caption: Array<string> = title
+      ? [(title[1] ?? title[2]) as string]
+      : [];
+
+    return [...caption, ...diagramLabels(fence.code)].map(
+      (label: string): string => {
+        return labelLines(label).join(" ");
+      },
+    );
+  };
+  const longestFirst: Array<string> = [...names].sort(
+    (a: string, b: string): number => {
+      return b.length - a.length;
+    },
+  );
+  const englishWords: Array<string> = words(english);
+
+  return words(translated).filter((label: string, index: number): boolean => {
+    if (label !== englishWords[index]) {
+      return false;
+    }
+
+    const rest: string = longestFirst.reduce(
+      (text: string, name: string): string => {
+        return text.split(name).join(" ");
+      },
+      label,
+    );
+
+    return ANY_LETTER.test(rest);
   });
 }
 
