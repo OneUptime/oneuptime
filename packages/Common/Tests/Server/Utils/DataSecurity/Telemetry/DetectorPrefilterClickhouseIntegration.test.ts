@@ -17,6 +17,8 @@ import BUILT_IN_DETECTORS from "../../../../../Utils/DataSecurity/Detectors/Inde
 import {
   getDataTypePrefilter,
   getDetectorPrefilter,
+  MAX_PREFILTER_RE2_SIZE,
+  re2ProgramSize,
   toRe2Prefilter,
 } from "../../../../../Utils/DataSecurity/DetectorPrefilter";
 import { SeededRandom, seededRandom } from "../../../../Helpers/SeededRandom";
@@ -239,6 +241,104 @@ integration("a data type's patterns, in a real ClickHouse", () => {
           format: "JSONEachRow",
         }),
       ).rejects.toThrow(/invalid repetition size|bad repetition operator/);
+    }
+  });
+
+  // A counted repeat, as the writer writes one: (?:...){n}.
+  const COUNTED_REPEAT: RegExp = /\)\{\d/;
+
+  // Whether the server's RE2 compiles an expression, and matches the text with it, kept out of the plan.
+  async function matchesOnServer(
+    text: string,
+    expression: string,
+  ): Promise<Array<unknown>> {
+    const statement: Statement = SQL`SELECT match(${{
+      type: TableColumnType.Text,
+      value: text,
+    }}, ${{
+      type: TableColumnType.Text,
+      value: expression,
+      keepOutOfPlan: true,
+    }}) AS found`;
+    const result: { json: () => Promise<unknown> } = await client.query({
+      query: statement.query,
+      query_params: statement.query_params,
+      format: "JSONEachRow",
+    });
+
+    return (await result.json()) as Array<unknown>;
+  }
+
+  /*
+   * RE2 compiles a counted repeat as that many copies of what it repeats,
+   * and refuses a program past its memory ("pattern too large - compile
+   * failed"), quoted whole in the Error line (#11623): twenty .{1000} are
+   * enough, and a project's own type comes near - nine [^@\s,;:<>"'()]{1000}
+   * compile, a dozen of [^@\s]{1000} do not. Written for RE2, an expression
+   * past the room drops its counts, compiles and still matches; written with
+   * its counts, RE2 refuses it.
+   */
+  test("an expression RE2 has no room for compiles without its counts, and matches; with them, RE2 refuses it", async () => {
+    for (const [source, text] of [
+      [`${"[a-z]{0,1000}".repeat(500)}x`, "9: x"],
+      [`${".{1000}".repeat(20)}`, "y".repeat(20000)],
+    ] as Array<[string, string]>) {
+      const expression: string = toRe2Prefilter(source, "g")!;
+
+      expect(re2ProgramSize(expression)).toBeLessThanOrEqual(
+        MAX_PREFILTER_RE2_SIZE,
+      );
+      expect({
+        source: source.slice(0, 40),
+        rows: await matchesOnServer(text, expression),
+      }).toEqual({
+        source: source.slice(0, 40),
+        rows: [{ found: 1 }],
+      });
+
+      // The control: written for RE2 with its counts, RE2 has no room for it.
+      await expect(
+        matchesOnServer(
+          text,
+          toRe2Prefilter(source, "g", {}, Number.POSITIVE_INFINITY)!,
+        ),
+      ).rejects.toThrow(/pattern too large/);
+    }
+  });
+
+  /*
+   * The reckoning counts high: an expression of each kind of atom it puts at
+   * its limit - ASCII, folded, a negated set, the dot as written here - is
+   * one the server's RE2 compiles with its counts.
+   */
+  test("an expression reckoned at the limit compiles, whatever it repeats", async () => {
+    for (const [source, flags] of [
+      ["[a-z]{1000}".repeat(200), "g"],
+      ["[a-z]{1000}".repeat(11), "gi"],
+      ["[^@\\s]{1000}", "g"],
+      [".{1000}".repeat(3), "g"],
+      ["\\d{1,1000}".repeat(100), "g"],
+    ] as Array<[string, string]>) {
+      const expression: string = toRe2Prefilter(source, flags)!;
+      const size: number = re2ProgramSize(expression);
+
+      // Kept with its counts, near the limit.
+      expect({
+        source: source.slice(0, 40),
+        counted: COUNTED_REPEAT.test(expression),
+        near: size > MAX_PREFILTER_RE2_SIZE / 2,
+      }).toEqual({
+        source: source.slice(0, 40),
+        counted: true,
+        near: true,
+      });
+      expect({
+        source: source.slice(0, 40),
+        rows: await matchesOnServer("x", expression),
+      }).toEqual({
+        source: source.slice(0, 40),
+        rows: [{ found: 0 }],
+      });
     }
   });
 });
