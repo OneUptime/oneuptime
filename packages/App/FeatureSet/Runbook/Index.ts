@@ -159,6 +159,7 @@ const RunbookFeatureSet: FeatureSet = {
           },
           {
             concurrency: 25,
+            drainDelay: 15,
             /*
              * A runbook execution occupies its job for the whole run, and a
              * single step may now be configured to wait up to an hour for an

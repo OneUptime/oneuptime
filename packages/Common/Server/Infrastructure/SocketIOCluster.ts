@@ -1,10 +1,12 @@
 import Redis, { ClientType } from "./Redis";
+import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
 import {
   ClusterAdapterOptions,
   ClusterAdapterWithHeartbeat,
   ClusterMessage,
   ClusterResponse,
+  MessageType,
   Offset,
   ServerId,
 } from "socket.io-adapter";
@@ -71,15 +73,30 @@ export interface SocketIOClusterBus {
 export const HEARTBEAT_INTERVAL_MS: number = 2_000;
 export const HEARTBEAT_TIMEOUT_MS: number = 6_000;
 
+const EMITTER_UID: ServerId = "emitter";
+
+interface ExtendedClusterMessage extends ClusterMessage {
+  emitterOnly?: boolean | undefined;
+}
+
 export interface SocketIOClusterOptions extends ClusterAdapterOptions {
   bus: SocketIOClusterBus;
   channel?: string | undefined;
+  /*
+   * Whether this server accepts browser sockets and should advertise itself as
+   * a cluster peer (sending heartbeats and answering listener-discovery RPCs).
+   * Non-ingress pods (Workers, TelemetryWriters) set this to false so they can
+   * still emit model events and query ingress peers without adding 100+
+   * zero-socket pods to every server's heartbeat fan-out and ACK sets.
+   */
+  advertiseMember?: boolean | undefined;
 }
 
 export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
   private readonly bus: SocketIOClusterBus;
   private readonly channel: string;
   private readonly responseChannel: string;
+  private readonly advertiseMember: boolean;
   private subscribed: Promise<void> | null = null;
   private isClosed: boolean = false;
   private readonly handler: ClusterBusHandler = (
@@ -97,6 +114,7 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
 
     this.bus = options.bus;
     this.channel = options.channel || SOCKET_IO_CLUSTER_CHANNEL;
+    this.advertiseMember = options.advertiseMember !== false;
     this.responseChannel = SocketIOClusterAdapter.responseChannelOf(
       this.channel,
       this.uid,
@@ -180,14 +198,60 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
       });
   }
 
-  protected override async doPublish(message: ClusterMessage): Promise<Offset> {
+  protected override doPublish(message: ClusterMessage): Promise<Offset> {
     if (!this.isMember()) {
-      return "";
+      return Promise.resolve("");
     }
 
-    await this.bus.publish(this.channel, JSON.stringify(message));
+    if (!this.advertiseMember) {
+      if (
+        message.type === MessageType.HEARTBEAT ||
+        message.type === MessageType.ADAPTER_CLOSE
+      ) {
+        return Promise.resolve("");
+      }
 
-    return "";
+      if (
+        message.type === MessageType.INITIAL_HEARTBEAT ||
+        message.type === MessageType.BROADCAST
+      ) {
+        return this.bus
+          .publish(
+            this.channel,
+            JSON.stringify({ ...message, uid: EMITTER_UID }),
+          )
+          .then((): Offset => {
+            return "";
+          });
+      }
+
+      if (message.type === MessageType.SERVER_SIDE_EMIT) {
+        const tagged: ExtendedClusterMessage = {
+          ...message,
+          emitterOnly: true,
+        };
+
+        return this.bus
+          .publish(this.channel, JSON.stringify(tagged))
+          .then((): Offset => {
+            return "";
+          });
+      }
+    }
+
+    return this.bus
+      .publish(this.channel, JSON.stringify(message))
+      .then((): Offset => {
+        return "";
+      });
+  }
+
+  protected override scheduleHeartbeat(): void {
+    if (!this.advertiseMember) {
+      return;
+    }
+
+    super.scheduleHeartbeat();
   }
 
   protected override async doPublishResponse(
@@ -233,7 +297,30 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
         return;
       }
 
-      this.onMessage(message as ClusterMessage);
+      const clusterMessage: ExtendedClusterMessage =
+        message as ExtendedClusterMessage;
+
+      // Non-ingress pods hold zero sockets and are not members of any peer's nodesMap.
+      if (
+        !this.advertiseMember &&
+        clusterMessage.type === MessageType.SERVER_SIDE_EMIT
+      ) {
+        return;
+      }
+
+      this.onMessage(clusterMessage);
+
+      /*
+       * An emitter-only peer (Worker / TelemetryWriter) kept its real uid on
+       * SERVER_SIDE_EMIT solely so ingress peers can reply on its response
+       * channel. Remove it from nodesMap immediately so ingress peers never
+       * wait for ACKs from it on their own broadcasts.
+       */
+      if (clusterMessage.emitterOnly && clusterMessage.uid) {
+        (
+          this as unknown as { nodesMap?: Map<ServerId, number> }
+        ).nodesMap?.delete(clusterMessage.uid);
+      }
     } catch (err) {
       logger.error("Realtime: a cluster message could not be handled.");
       logger.error(err);
@@ -277,6 +364,21 @@ export class ValkeySocketIOClusterBus implements SocketIOClusterBus {
   private listening: boolean = false;
   private hasListened: boolean = false;
   private listeningAgainListeners: Array<() => void> = [];
+  private shutdownRegistered: boolean = false;
+
+  public close(): void {
+    this.listening = false;
+    this.handlers.clear();
+
+    if (this.subscriber) {
+      try {
+        this.subscriber.disconnect();
+      } catch (err) {
+        logger.debug(err);
+      }
+      this.subscriber = null;
+    }
+  }
 
   public async publish(channel: string, message: string): Promise<void> {
     const client: ClientType | null = Redis.getClient();
@@ -384,6 +486,18 @@ export class ValkeySocketIOClusterBus implements SocketIOClusterBus {
     });
 
     this.subscriber = subscriber;
+
+    if (!this.shutdownRegistered) {
+      this.shutdownRegistered = true;
+      GracefulShutdown.registerHandler(
+        "SocketIOClusterBus",
+        ShutdownPriority.DataStores,
+        (): Promise<void> => {
+          this.close();
+          return Promise.resolve();
+        },
+      );
+    }
 
     return subscriber;
   }
