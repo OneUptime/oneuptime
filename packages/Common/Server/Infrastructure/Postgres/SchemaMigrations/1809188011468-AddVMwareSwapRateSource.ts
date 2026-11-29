@@ -7,10 +7,10 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * column with no default: adding it rewrites no row, and ingest fills it on
  * each part's next report.
  */
-export class AddVMwareSwapRateSource1809187811468
+export class AddVMwareSwapRateSource1809188011468
   implements MigrationInterface
 {
-  public name = "AddVMwareSwapRateSource1809187811468";
+  public name = "AddVMwareSwapRateSource1809188011468";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(

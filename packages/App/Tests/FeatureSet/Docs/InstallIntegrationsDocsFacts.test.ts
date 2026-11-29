@@ -6,6 +6,7 @@ import WorkspaceProjectAuthToken from "Common/Models/DatabaseModels/WorkspacePro
 import ServerTwilioEnvironment, {
   SERVER_TWILIO_CALL_VOICE_VARIABLE,
   SERVER_TWILIO_ENVIRONMENT_VARIABLES,
+  SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE,
   SERVER_TWILIO_USED_FOR_VALUES,
   ServerTwilioEnvironmentVariable,
 } from "Common/Types/CallAndSMS/ServerTwilioEnvironment";
@@ -153,6 +154,7 @@ const SOURCES: Record<string, string> = {
   postgresDataSource: `${COMMON_SERVER}/Infrastructure/Postgres/DataSourceOptions.ts`,
   chartValues: `${CHART}/values.yaml`,
   chartHelpers: `${CHART}/templates/_helpers.tpl`,
+  chartValkeyConfig: `${CHART}/templates/valkey-configmap.yaml`,
   chartApp: `${CHART}/templates/app.yaml`,
   chartProbe: `${CHART}/templates/probe.yaml`,
   chartManifest: `${CHART}/Chart.yaml`,
@@ -2232,7 +2234,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
   const page: string = english(SIZING);
   const values: Record<string, unknown> = yamlOf("chartValues");
 
-  it("the services the chart runs by default set no resources, and PostgreSQL and ClickHouse get 25 Gi", () => {
+  it("the services the chart runs by default set no resources but Valkey, and PostgreSQL and ClickHouse get 25 Gi", () => {
     const runByDefault: Array<[string, string]> = [
       ["app", "app.resources"],
       ["nginx", "nginx.resources"],
@@ -2240,7 +2242,6 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       ["probes.one", "probes.one.resources"],
       ["postgresql", "postgresql.primary.resources"],
       ["clickhouse", "clickhouse.resources"],
-      ["valkey", "valkey.master.resources"],
     ];
 
     for (const [service, resources] of runByDefault) {
@@ -2251,10 +2252,19 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       }).toEqual({ service, enabled: true, noResources: true });
     }
 
+    /*
+     * Valkey ships its resources since #11421: a limit its maxmemory is
+     * derived from, and no CPU limit (the Valkey test below holds the cap).
+     */
+    expect(valueAt(values, "valkey.enabled")).toBe(true);
+    expect(isEmptySetting(valueAt(values, "valkey.master.resources"))).toBe(
+      false,
+    );
+
     expect(valueAt(values, "postgresql.primary.persistence.size")).toBe("25Gi");
     expect(valueAt(values, "clickhouse.persistence.size")).toBe("25Gi");
     expect(page).toContain(
-      "The services it runs by default set **no CPU or memory requests or limits**, and PostgreSQL and ClickHouse get small **25 Gi** volumes",
+      "Except for Valkey, the services it runs by default set **no CPU or memory requests or limits**, and PostgreSQL and ClickHouse get small **25 Gi** volumes",
     );
   });
 
@@ -2351,13 +2361,50 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     );
   });
 
-  it("Valkey keeps nothing on disk by default, and never evicts", () => {
-    expect(valueAt(values, "valkey.master.persistence.enabled")).toBe(false);
-    expect(valueAt(values, "valkey.commonConfiguration")).toMatch(
-      /^maxmemory-policy noeviction$/m,
+  it("Valkey keeps nothing on disk by default, never evicts, and refuses writes at its cap", () => {
+    /*
+     * The chart writes these valkey.conf lines itself, from the values
+     * (#11421); valkey.commonConfiguration only adds lines after them.
+     */
+    const valkeyConf: string = readSource("chartValkeyConfig");
+    const persistence: string = valkeyConf.slice(
+      valkeyConf.indexOf("{{- if (($valkey.master).persistence).enabled }}"),
+      valkeyConf.indexOf("{{- with $valkey.commonConfiguration }}"),
     );
+
+    // Off by default: no append-only file, and no RDB snapshot either way.
+    const [withoutPersistence, afterPersistence] = (
+      persistence.split("{{- else }}")[1] || ""
+    ).split("{{- end }}");
+
+    expect(valueAt(values, "valkey.master.persistence.enabled")).toBe(false);
+    expect(withoutPersistence).toMatch(/^\s*appendonly no$/m);
+    expect(afterPersistence).toMatch(/^\s*save ""$/m);
+    expect(valkeyConf).toMatch(/^\s*maxmemory-policy noeviction$/m);
     expect(page).toContain("persistence is **off by default**");
     expect(page).toContain("Its eviction policy is `noeviction`");
+
+    /*
+     * The cap: valkey.maxmemory, or by default 75% of the memory limit (60%
+     * with persistence on) - 3 GiB of the 4Gi the chart ships.
+     */
+    expect(valueAt(values, "valkey.master.resources.limits.memory")).toBe(
+      "4Gi",
+    );
+    expect(valueAt(values, "valkey.master.resources.limits.cpu")).toBe(
+      undefined,
+    );
+    expect(valueAt(values, "valkey.maxmemory")).toBe("");
+    expect(valueAt(values, "valkey.maxmemoryPercentOfMemoryLimit")).toBe(null);
+    expect(readSource("chartHelpers")).toContain(
+      "{{- $percent = ternary 60 75 (not (not ((($valkey).master).persistence).enabled)) -}}",
+    );
+    expect(valkeyConf).toContain(
+      '{{- with (include "oneuptime.valkey.maxmemory" .) }}\n    maxmemory {{ . }}',
+    );
+    expect(page).toContain(
+      "The chart gives it a 4 Gi memory limit and caps its data at 75% of that, 3 GiB (`valkey.maxmemory`), where it refuses writes.",
+    );
   });
 
   it("the chart bundles KEDA, and each service that scales on its queue has its own switch", () => {
@@ -2589,7 +2636,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
         return unwrap(cells[0] as string);
       });
 
-    expect(fields).toHaveLength(6);
+    expect(fields).toHaveLength(7);
 
     for (const field of fields) {
       expect({ field, answered: answered.includes(field) }).toEqual({
@@ -3630,7 +3677,10 @@ describe("Twilio Integration, against the notification server and the forms", ()
       );
     });
 
-    // The account's, in their order, then the call voice's of its own (#11064).
+    /*
+     * The account's, in their order, then the call voice's of its own
+     * (#11064), then the switch's that lets projects choose theirs (#11462).
+     */
     it("lists every variable the server reads, in its order, and no other", () => {
       expect(
         rows.map((row: Array<string>): string => {
@@ -3639,6 +3689,7 @@ describe("Twilio Integration, against the notification server and the forms", ()
       ).toEqual([
         ...SERVER_TWILIO_ENVIRONMENT_VARIABLES,
         SERVER_TWILIO_CALL_VOICE_VARIABLE,
+        SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE,
       ]);
     });
 
@@ -3684,6 +3735,7 @@ describe("Twilio Integration, against the notification server and the forms", ()
       for (const variable of [
         ...SERVER_TWILIO_ENVIRONMENT_VARIABLES,
         SERVER_TWILIO_CALL_VOICE_VARIABLE,
+        SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE,
       ]) {
         expect({
           variable,
@@ -3738,12 +3790,27 @@ describe("Twilio Integration, against the notification server and the forms", ()
       const helpers: string = readSource("chartHelpers");
 
       expect(section).toContain(
-        "The chart also refuses other `twilio` values without `twilio.accountSid` (all but `twilio.callVoice`, which sets the voice whoever sets the account), an Account SID without an auth token, an auth token given both in `twilio.authToken` and in a Secret, and a `twilio.callVoice` that is not one of the voices.",
+        "The chart also refuses other `twilio` values without `twilio.accountSid` (all but `twilio.callVoice` and `twilio.letProjectsChooseCallVoice`, which apply whoever sets the account), an Account SID without an auth token, an auth token given both in `twilio.authToken` and in a Secret, a `twilio.callVoice` that is not one of the voices, and a `twilio.letProjectsChooseCallVoice` that is not `true` or `false`.",
       );
-      // The voice is never counted among the values nothing reads (#11064)...
+      /*
+       * Neither the voice (#11064) nor the switch (#11462) is counted among
+       * the values nothing reads...
+       */
       expect(helpers).toContain(
         '{{- range $key := list "authToken" "usedFor" "primaryPhoneNumber" "secondaryPhoneNumbers" "smsPhoneNumbers" }}',
       );
+      // ...and the schema takes only true, false or nothing for the switch.
+      expect(
+        valueAt(
+          JSON.parse(
+            fs.readFileSync(
+              path.join(REPO_DIR, CHART, "values.schema.json"),
+              "utf8",
+            ),
+          ),
+          "properties.twilio.properties.letProjectsChooseCallVoice.enum",
+        ),
+      ).toEqual([null, "", true, false, "true", "false"]);
       // ...and the schema takes only OneUptime's voices.
       expect(
         valueAt(

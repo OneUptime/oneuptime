@@ -99,8 +99,12 @@ keytool -genkeypair \
   -keystore oneuptime-android-agent.jks \
   -alias oneuptime-android-agent \
   -keyalg RSA -keysize 4096 -validity 10950 \
-  -dname "CN=OneUptime Android Agent, O=HackerBay, Inc."
+  -dname "CN=OneUptime Android Agent, O=HackerBay\, Inc."
 ```
+
+The backslash keeps the comma inside the organization's name: commas
+separate a distinguished name's fields, so without it keytool reads `Inc.`
+as a field of its own and stops with "Incorrect AVA format".
 
 keytool asks for one password: the keystore it makes (PKCS12) gives the key
 the keystore's password, so `ANDROID_AGENT_KEY_PASSWORD` is the same password
@@ -263,11 +267,12 @@ keytool -genkeypair \
   -keystore oneuptime-android-agent-upload.jks \
   -alias oneuptime-android-agent-upload \
   -keyalg RSA -keysize 4096 -validity 10950 \
-  -dname "CN=OneUptime Android Agent upload key, O=HackerBay, Inc."
+  -dname "CN=OneUptime Android Agent upload key, O=HackerBay\, Inc."
 ```
 
-One password, as for the APK's key. Keep the keystore and its password in
-the organization's password manager. Never upload with the app signing key.
+One password, and the comma kept in the name the same way, as for the APK's
+key. Keep the keystore and its password in the organization's password
+manager. Never upload with the app signing key.
 
 #### 4. Upload the first bundle by hand
 

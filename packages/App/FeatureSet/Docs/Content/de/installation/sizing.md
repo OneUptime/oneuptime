@@ -3,7 +3,7 @@
 Planen Sie CPU, Arbeitsspeicher und Festplatte für ein selbst gehostetes OneUptime auf Kubernetes mit dem [Helm-Chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensionieren Sie die drei Datenspeicher – **ClickHouse**, **PostgreSQL** und **Valkey** – und die Anwendung getrennt, beginnen Sie mit einer der Stufen unten und passen Sie an, sobald Sie echte Zahlen haben.
 
 > [!IMPORTANT]
-> Die Standardwerte des Charts sind keine Produktionsdimensionierung. Die Dienste, die es standardmäßig ausführt, setzen **keine CPU- oder Speicher-Requests oder -Limits**, und PostgreSQL und ClickHouse erhalten kleine Volumes von **25 Gi**, damit sich das Chart auf jedem Cluster installieren lässt. Für alles, was über einen Test hinausgeht, legen Sie Ressourcen und Speicher selbst fest, mit den Zahlen auf dieser Seite.
+> Die Standardwerte des Charts sind keine Produktionsdimensionierung. Bis auf Valkey setzen die Dienste, die es standardmäßig ausführt, **keine CPU- oder Speicher-Requests oder -Limits**, und PostgreSQL und ClickHouse erhalten kleine Volumes von **25 Gi**, damit sich das Chart auf jedem Cluster installieren lässt. Für alles, was über einen Test hinausgeht, legen Sie Ressourcen und Speicher selbst fest, mit den Zahlen auf dieser Seite.
 
 Sie nutzen stattdessen die Docker-Compose-Installation auf einem einzelnen Server? Deren Dimensionierung ist einfacher: Siehe die [Anforderungen](/docs/installation/docker-compose#anforderungen) (empfohlen sind 16 GB Arbeitsspeicher, 8 Kerne und 400 GB Festplatte).
 
@@ -88,7 +88,7 @@ Bei vielen Replikaten von App, Worker und Sonde können die Datenbankverbindunge
 
 ## Valkey – Cache, Warteschlangen und Sitzungen
 
-Die Cache-Schicht führt [Valkey](https://valkey.io) aus, den BSD-lizenzierten Fork von Redis 7.2, als Cache, Arbeitswarteschlange und Sitzungsspeicher. Jeder Server mit Redis-Protokoll kann es ersetzen, und die Dimensionierung unten gilt in beiden Fällen. Es ist **speichergebunden**, und die Persistenz ist **standardmäßig aus**: Es ist keine maßgebliche Datenquelle und lässt sich neu aufbauen. Dimensionieren Sie es nach Warteschlangentiefe und gleichzeitigen Sitzungen; 2–8 GB Arbeitsspeicher reichen für die meisten Installationen. Seine Verdrängungsrichtlinie ist `noeviction`, also beobachten Sie seinen Arbeitsspeicher, wenn sich Warteschlangen unter anhaltender Last stauen.
+Die Cache-Schicht führt [Valkey](https://valkey.io) aus, den BSD-lizenzierten Fork von Redis 7.2, als Cache, Arbeitswarteschlange und Sitzungsspeicher. Jeder Server mit Redis-Protokoll kann es ersetzen, und die Dimensionierung unten gilt in beiden Fällen. Es ist **speichergebunden**, und die Persistenz ist **standardmäßig aus**: Es ist keine maßgebliche Datenquelle und lässt sich neu aufbauen. Dimensionieren Sie es nach Warteschlangentiefe und gleichzeitigen Sitzungen; 2–8 GB Arbeitsspeicher reichen für die meisten Installationen. Das Chart gibt ihm ein Speicher-Limit von 4 Gi und begrenzt seine Daten auf 75 % davon, 3 GiB (`valkey.maxmemory`), ab denen es Schreibvorgänge ablehnt. Seine Verdrängungsrichtlinie ist `noeviction`, also beobachten Sie seinen Arbeitsspeicher, wenn sich Warteschlangen unter anhaltender Last stauen.
 
 ## Rechenleistung der Anwendung
 
@@ -147,6 +147,7 @@ app:
 | `queueDepth` | Sonden-Anfragen, die gerade auf einen Slot warten, auf allen App-Pods. Minutenlang über 0: App-Pods hinzufügen. |
 | `slotWaitP95Ms` | Wie lange Anfragen auf einen Slot gewartet haben, auf dem am stärksten ausgelasteten App-Pod. |
 | `refusalsPerMinute` | Sonden-Anfragen, die als ausgelastet beantwortet wurden. |
+| `reconnectsAskedPerMinute` | Antworten, die die Verbindung einer Sonde gebeten haben, sich neu zu verbinden, damit ihre nächste Anfrage an einen anderen App-Pod gehen kann: einige pro Sekunde, solange ein App-Pod nicht hinterherkommt. Minutenlang über 0: App-Pods hinzufügen. |
 | `dispatchLagP95Seconds` | Wie spät Monitore verteilt wurden, nach dem Moment, zu dem ihr Intervall sie fällig machte. Nahe an Ihrem kürzesten Intervall, während keine Anfrage wartet: Sonden-Replikate hinzufügen. |
 | `monitorsLateByAnIntervalPerMinute` | Monitore, die ein ganzes Intervall zu spät verteilt wurden: Prüfungen, die ausgefallen sind. |
 | `monitorTestWaitP95Seconds` | Wie lange Test-Monitor-Läufe auf eine Sonde gewartet haben. |

@@ -378,6 +378,39 @@ const WRITTEN: ReadonlyArray<Written> = [
           }),
           keeps: ["WB1500KSK02", "WB Ping Monitor Template - No Alert"],
         },
+        // A template's sync, and any other change of criteria (#11453).
+        {
+          writer: `MonitorCriteriaReplaced (${kind}, synced from its template)`,
+          stored: MonitorCriteriaReplaced.getRootCause({
+            kind: kind,
+            because: CriteriaReplacedBecause.SyncedFromTemplate,
+            monitorName: "WB1500KSK02",
+            templateName: "WB Ping Monitor Template v3",
+          }),
+          keeps: ["WB1500KSK02", "WB Ping Monitor Template v3"],
+        },
+        {
+          writer: `MonitorCriteriaReplaced (${kind}, criteria changed by a person)`,
+          stored: MonitorCriteriaReplaced.getRootCause({
+            kind: kind,
+            because: CriteriaReplacedBecause.CriteriaChanged,
+            monitorName: "Checkout API",
+            templateName: "",
+            changedBy: FeedMarkdown.asMarkdown(USER_LINK),
+          }),
+          keeps: ["Checkout API", "Jane Doe"],
+        },
+        {
+          writer: `MonitorCriteriaReplaced (${kind}, criteria changed, nobody named)`,
+          stored: MonitorCriteriaReplaced.getRootCause({
+            kind: kind,
+            because: CriteriaReplacedBecause.CriteriaChanged,
+            monitorName: "Checkout API",
+            templateName: "",
+            changedBy: FeedMarkdown.empty(),
+          }),
+          keeps: ["Checkout API"],
+        },
       ];
     },
   ),
@@ -904,6 +937,11 @@ const MONITOR_STATUS_TEMPLATES: ReadonlyArray<string> = [
   "Monitoring resumed. Uptime, status pages and SLOs count the monitor's time again from here.",
   "Scheduled maintenance is over, and {{incident}} is still open, so the monitor is back in the status the incident puts it in.",
   "Scheduled maintenance ({{event}}) is still in progress, so the monitor is back in the status it puts it in.",
+  // The most severe status of what still pauses the monitor (#11432).
+  "Scheduled maintenance ({{event}}) is still in progress, so the monitor is in the status it puts it in.",
+  "Of what still pauses this monitor, scheduled maintenance ({{event}}) puts it in the most severe status, so the monitor is in that status.",
+  "{{incident}} is still open, so the monitor is in the status it puts it in.",
+  "Of what still pauses this monitor, {{incident}} puts it in the most severe status, so the monitor is in that status.",
   "Something this project uses has an incident.",
   "What this project uses is back.",
 ];

@@ -15,7 +15,7 @@ import {
  * One place for the words of the rules, so the Health Rules page's cards,
  * an override's dialog and its summary in the Overrides list name a rule
  * the same way: grouped as the page's cards group them, each value in the
- * rule's own unit - "Above 90%", "Above 1,024 KiB/s", "Any" for 0, "Off" -
+ * rule's own unit - "Above 90%", "Above 1,024 KiB/s", "Any amount" for 0, "Off" -
  * and a group's wait as "For at least 10 min", or "Latest report" for 0.
  *
  * English, marked with translationKey() and looked up where it is drawn.
@@ -175,7 +175,12 @@ export function getVMwareHealthRuleWordsForScope(
 }
 
 export const VALUE_OFF: string = translationKey("Off");
-export const VALUE_ANY: string = translationKey("Any");
+/*
+ * A threshold of 0 marks any amount at all. Not the bare "Any": that is the
+ * monitor criteria's Match Condition (one filter is enough), and reads so in
+ * Korean, French, Dutch and Persian.
+ */
+export const VALUE_ANY_AMOUNT: string = translationKey("Any amount");
 export const VALUE_LATEST_REPORT: string = translationKey("Latest report");
 export const VALUE_ABOVE_PERCENT: string = translationKey("Above {{percent}}%");
 export const VALUE_ABOVE_RATE: string = translationKey("Above {{rate}} KiB/s");
@@ -193,7 +198,7 @@ export interface VMwareHealthRuleValueText {
 }
 
 /*
- * "Above 90%", "Above 1,024 KiB/s", "Above 512 MiB", "Any" for a threshold
+ * "Above 90%", "Above 1,024 KiB/s", "Above 512 MiB", "Any amount" for a threshold
  * of 0, "Off" for none; a wait "For at least 10 min", or "Latest report"
  * for 0 or none. The number is handed as one, for the reader's digits.
  */
@@ -218,7 +223,7 @@ export function getVMwareHealthRuleValueText(
     return { text: VALUE_OFF };
   }
   if (number === 0) {
-    return { text: VALUE_ANY };
+    return { text: VALUE_ANY_AMOUNT };
   }
 
   switch (getVMwareHealthRuleWords(key).unit) {

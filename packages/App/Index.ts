@@ -40,10 +40,12 @@ import logger from "Common/Server/Utils/Logger";
 import {
   getServerTwilioCallVoice,
   getServerTwilioEnvironment,
+  getServerTwilioProjectCallVoices,
 } from "Common/Server/Utils/ServerTwilioConfig";
 import ServerTwilioEnvironment, {
   ServerTwilioCallVoiceReading,
   ServerTwilioEnvironmentReading,
+  ServerTwilioProjectCallVoicesReading,
 } from "Common/Types/CallAndSMS/ServerTwilioEnvironment";
 import { getServerEmailEnvironment } from "Common/Server/Utils/ServerEmailSettings";
 import ServerEmailEnvironment, {
@@ -98,9 +100,23 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        */
       StartupGate.assertOpen();
 
-      // Ready only while Postgres, Valkey and ClickHouse are all reachable.
+      /*
+       * Ready while Postgres and Valkey are reachable: almost every request
+       * needs them. Not ClickHouse. Only some routes read it (the telemetry
+       * explorers and charts, the monitors that judge a window from it), and
+       * every pod shares it, so when it restarts it is away for all of them
+       * at once. A readiness that waited for it took every app, worker and
+       * telemetry-writer pod out of its Service together, with no pod left
+       * to send traffic to: on 2026-11-28 each of six ClickHouse restarts in
+       * an hour took the whole product down with it. While it is away those
+       * routes fail on their own and its client reconnects, and everything
+       * else keeps being served. A pod that cannot reach it still never
+       * starts (ClickhouseAppInstance.connect below fails init, which exits),
+       * so a release that cannot reach ClickHouse still never becomes ready.
+       * GET /status/analytics-database reports it.
+       */
       return await InfrastructureStatus.checkStatusWithRetry({
-        checkClickhouseStatus: true,
+        checkClickhouseStatus: false,
         checkPostgresStatus: true,
         checkRedisStatus: true,
         retryCount: 3,
@@ -225,6 +241,32 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     if (twilioCallVoiceWarning) {
       logger.warn(twilioCallVoiceWarning);
+    }
+
+    /*
+     * Whether projects choose their call voice, as GLOBAL_TWILIO_LET_
+     * PROJECTS_CHOOSE_CALL_VOICE sets it (#11462), said once - and, by the
+     * variable's name, a value that is neither true nor false (projects
+     * speak with the server's voice until it is fixed), or one set on
+     * OneUptime Cloud, where it is ignored.
+     */
+    const twilioProjectCallVoices: ServerTwilioProjectCallVoicesReading =
+      getServerTwilioProjectCallVoices();
+    const twilioProjectCallVoicesNotice: string | null =
+      ServerTwilioEnvironment.getLetProjectsChooseCallVoiceStartupNotice(
+        twilioProjectCallVoices,
+      );
+    const twilioProjectCallVoicesWarning: string | null =
+      ServerTwilioEnvironment.getLetProjectsChooseCallVoiceStartupWarning(
+        twilioProjectCallVoices,
+      );
+
+    if (twilioProjectCallVoicesNotice) {
+      logger.info(twilioProjectCallVoicesNotice);
+    }
+
+    if (twilioProjectCallVoicesWarning) {
+      logger.warn(twilioProjectCallVoicesWarning);
     }
 
     /*

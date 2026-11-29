@@ -156,6 +156,25 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
    */
   { directory: "packages/Common/Types/Team/ComplianceRule.ts", kind: "keys" },
   /*
+   * What every status of every notification log means (#11138, #11416):
+   * its word and its sentences, as each log, Who Was Told, a test page's
+   * result and a person's On-Call Logs draw them. Who Was Told's server
+   * reads the same file's meanings. Only the words the file marks are read.
+   */
+  {
+    directory: "packages/Common/Types/Notification/NotificationLogStatus.ts",
+    kind: "keys",
+  },
+  /*
+   * What the Twilio error codes an SMS log most often shows mean (#11417),
+   * as its Error Code column says under each code. Only the words the file
+   * marks are read.
+   */
+  {
+    directory: "packages/Common/Types/CallAndSMS/TwilioErrorCode.ts",
+    kind: "keys",
+  },
+  /*
    * What each OneUptime AI feature of Data Security sends, never sends and
    * keeps (#10365): Data Security > Settings > OneUptime AI draws the
    * catalog, and the server and the guard read the same file. Only the
@@ -445,6 +464,16 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
    * and what it alerts on, and the categories More lists them under.
    */
   { directory: "packages/Common/Types/Monitor/MonitorType.ts", kind: "ui" },
+  /*
+   * What a day-by-day uptime strip says - each bar's name, its tooltip and
+   * the dialog a day opens - which the Dashboard's strips word in the
+   * reader's language (getUptimeHistoryLabels): the monitor's Uptime history
+   * and a monitor group's (#11433). Only the words the file marks are read.
+   */
+  {
+    directory: "packages/Common/Types/Monitor/UptimeHistoryLabels.ts",
+    kind: "keys",
+  },
   /*
    * A new monitor's default criteria, written in the language of the person
    * creating it: each criteria's name and description, and the title and

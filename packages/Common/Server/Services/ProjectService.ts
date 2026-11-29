@@ -93,7 +93,6 @@ import {
   toStoredCallVoice,
 } from "../../Types/Call/CallVoice";
 import ProjectCallVoice from "../../Types/Call/ProjectCallVoice";
-import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
 import GlobalConfigService from "./GlobalConfigService";
 import NameTakenException from "../../Types/Exception/NameTakenException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
@@ -2114,12 +2113,17 @@ export class ProjectService extends ProjectReferencesService<Model> {
     data: { callVoice?: unknown },
     props: DatabaseCommonInteractionProps | undefined,
   ): Promise<void> {
-    const value: unknown = data.callVoice;
-
-    if (value === undefined) {
+    /*
+     * Only a write that carries the voice itself is rewritten, so its
+     * caller is held to the column's update list for what they sent: the
+     * test is on the payload's own column, as the hook scan reads it
+     * (Tests/Helpers/HookColumnWriteScan).
+     */
+    if (data.callVoice === undefined) {
       return;
     }
 
+    const value: unknown = data.callVoice;
     const error: string | null = getCallVoiceError(value);
 
     if (error) {
@@ -2127,18 +2131,18 @@ export class ProjectService extends ProjectReferencesService<Model> {
     }
 
     if (!props?.isRoot && getCallVoice(value)) {
-      const config: GlobalConfig | null = IsBillingEnabled
-        ? null
-        : await GlobalConfigService.findOneById({
-            id: ObjectID.getZeroObjectID(),
-            select: { letProjectsChooseCallVoice: true },
-            props: { isRoot: true },
-          });
+      /*
+       * The master admin's switch, or GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_
+       * CALL_VOICE once it is set (#11462): never read on OneUptime Cloud.
+       */
+      const canChoose: boolean = IsBillingEnabled
+        ? false
+        : await GlobalConfigService.canProjectsChooseCallVoice();
 
       const refusal: string | null = ProjectCallVoice.getWriteError({
         value: value,
         isBillingEnabled: IsBillingEnabled,
-        letProjectsChooseCallVoice: config?.letProjectsChooseCallVoice,
+        letProjectsChooseCallVoice: canChoose,
       });
 
       if (refusal) {

@@ -1230,8 +1230,14 @@ import { AddMonitorTemplateChangesAndCreatedFromTemplate1809187801260 } from "./
 import { AddProjectCallVoice1809187801300 } from "./1809187801300-AddProjectCallVoice";
 import { AddVMwareHealthSettingsAndSwapRates1809187811157 } from "./1809187811157-AddVMwareHealthSettingsAndSwapRates";
 import { AddProjectSecurityTrustPrivateAddresses1809187811240 } from "./1809187811240-AddProjectSecurityTrustPrivateAddresses";
-import { AddVMwareSwapRateSource1809187811468 } from "./1809187811468-AddVMwareSwapRateSource";
-import { AddVMwareHealthRuleOverridesAndEvaluationPeriods1809187811469 } from "./1809187811469-AddVMwareHealthRuleOverridesAndEvaluationPeriods";
+import { SwapMonitorProbeClaimIndexForClaimOrder1809187821386 } from "./1809187821386-SwapMonitorProbeClaimIndexForClaimOrder";
+import { AddShownImages1809187821478 } from "./1809187821478-AddShownImages";
+import { BackfillShownImages1809187821479 } from "./1809187821479-BackfillShownImages";
+import { AddMonitorTemplateChangePolicyAndRule1809187821500 } from "./1809187821500-AddMonitorTemplateChangePolicyAndRule";
+import { AddFormFollowUps1809188000000 } from "./1809188000000-AddFormFollowUps";
+import { AddMonitorStatusTimelinePausedBy1809188011433 } from "./1809188011433-AddMonitorStatusTimelinePausedBy";
+import { AddVMwareSwapRateSource1809188011468 } from "./1809188011468-AddVMwareSwapRateSource";
+import { AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188011469 } from "./1809188011469-AddVMwareHealthRuleOverridesAndEvaluationPeriods";
 
 export default [
   InitialMigration,
@@ -2466,6 +2472,12 @@ export default [
   AddProjectCallVoice1809187801300,
   AddVMwareHealthSettingsAndSwapRates1809187811157,
   AddProjectSecurityTrustPrivateAddresses1809187811240,
-  AddVMwareSwapRateSource1809187811468,
-  AddVMwareHealthRuleOverridesAndEvaluationPeriods1809187811469,
+  SwapMonitorProbeClaimIndexForClaimOrder1809187821386,
+  AddShownImages1809187821478,
+  BackfillShownImages1809187821479,
+  AddMonitorTemplateChangePolicyAndRule1809187821500,
+  AddFormFollowUps1809188000000,
+  AddMonitorStatusTimelinePausedBy1809188011433,
+  AddVMwareSwapRateSource1809188011468,
+  AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188011469,
 ];

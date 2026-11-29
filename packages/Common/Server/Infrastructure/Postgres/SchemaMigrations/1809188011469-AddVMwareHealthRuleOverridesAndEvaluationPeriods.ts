@@ -8,10 +8,10 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * rewritten), and a period per group of the project's rules (a constant
  * default: no row is rewritten either).
  */
-export class AddVMwareHealthRuleOverridesAndEvaluationPeriods1809187811469
+export class AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188011469
   implements MigrationInterface
 {
-  public name = "AddVMwareHealthRuleOverridesAndEvaluationPeriods1809187811469";
+  public name = "AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188011469";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(

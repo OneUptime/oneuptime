@@ -3,7 +3,7 @@
 Planera CPU, minne och disk för en egenvärdad OneUptime på Kubernetes med [Helm-charten](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensionera de tre datalagren – **ClickHouse**, **PostgreSQL** och **Valkey** – och applikationen var för sig, börja från en av nivåerna nedan och justera när du har riktiga siffror.
 
 > [!IMPORTANT]
-> Chartens standardvärden är ingen produktionsdimensionering. Tjänsterna den kör som standard sätter **inga CPU- eller minnes-requests eller -gränser**, och PostgreSQL och ClickHouse får små volymer på **25 Gi**, så att charten går att installera på alla kluster. För allt utöver ett test sätter du själv resurser och lagring, med siffrorna på den här sidan.
+> Chartens standardvärden är ingen produktionsdimensionering. Utom Valkey sätter tjänsterna den kör som standard **inga CPU- eller minnes-requests eller -gränser**, och PostgreSQL och ClickHouse får små volymer på **25 Gi**, så att charten går att installera på alla kluster. För allt utöver ett test sätter du själv resurser och lagring, med siffrorna på den här sidan.
 
 Kör du i stället Docker Compose-installationen på en enda server? Den är enklare att dimensionera: se [kraven](/docs/installation/docker-compose#krav) (16 GB minne, 8 kärnor och 400 GB disk rekommenderas).
 
@@ -88,7 +88,7 @@ Med många repliker av app, workers och sonder kan databasanslutningarna ta slut
 
 ## Valkey – cache, köer och sessioner
 
-Cachelagret kör [Valkey](https://valkey.io), den BSD-licensierade forken av Redis 7.2, som cache, arbetskö och sessionslager. Vilken server som helst med Redis-protokollet kan ersätta det, och dimensioneringen nedan gäller i båda fallen. Det är **minnesbundet**, och persistens är **avstängd som standard**: det är ingen auktoritativ datakälla och kan byggas upp igen. Dimensionera det efter ködjup och samtidiga sessioner; 2–8 GB minne räcker för de flesta installationer. Dess eviction-policy är `noeviction`, så håll ett öga på minnet om köer växer under ihållande last.
+Cachelagret kör [Valkey](https://valkey.io), den BSD-licensierade forken av Redis 7.2, som cache, arbetskö och sessionslager. Vilken server som helst med Redis-protokollet kan ersätta det, och dimensioneringen nedan gäller i båda fallen. Det är **minnesbundet**, och persistens är **avstängd som standard**: det är ingen auktoritativ datakälla och kan byggas upp igen. Dimensionera det efter ködjup och samtidiga sessioner; 2–8 GB minne räcker för de flesta installationer. Charten ger det en minnesgräns på 4 Gi och begränsar dess data till 75 % av den, 3 GiB (`valkey.maxmemory`), där det avvisar skrivningar. Dess eviction-policy är `noeviction`, så håll ett öga på minnet om köer växer under ihållande last.
 
 ## Applikationens beräkningskraft
 
@@ -147,6 +147,7 @@ app:
 | `queueDepth` | Sondförfrågningar som väntar på en plats just nu, på alla app-poddar. Över 0 i flera minuter: lägg till app-poddar. |
 | `slotWaitP95Ms` | Hur länge förfrågningar väntade på en plats, på den mest upptagna app-podden. |
 | `refusalsPerMinute` | Sondförfrågningar som fick svar om att servern var upptagen. |
+| `reconnectsAskedPerMinute` | Svar som bad en sonds anslutning att ansluta igen, så att dess nästa förfrågan kan gå till en annan app-podd: några få i sekunden medan en app-podd ligger efter. Över 0 i flera minuter: lägg till app-poddar. |
 | `dispatchLagP95Seconds` | Hur sent monitorer delades ut efter den tidpunkt då deras intervall gjorde dem redo att kontrolleras. Nära ditt kortaste intervall medan ingen förfrågan väntar: lägg till sondrepliker. |
 | `monitorsLateByAnIntervalPerMinute` | Monitorer som delades ut ett helt intervall för sent: kontroller som hoppades över. |
 | `monitorTestWaitP95Seconds` | Hur länge Test Monitor-körningar väntade på en sond. |
