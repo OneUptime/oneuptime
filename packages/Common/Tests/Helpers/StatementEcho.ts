@@ -26,6 +26,12 @@ import { Statement } from "../../Server/Utils/AnalyticsDatabase/Statement";
  * decodes to, and text kept out of the plan as its hex.
  * clickHousePlanLogLines: that echo in the lines that print it.
  *
+ * echoStatementToShards: the query a Distributed table sends each shard,
+ * which the shard writes down in its own system.query_log (issue #11623):
+ * the same echo, every folded constant written as its text - a folded IN
+ * list too, which a plan line names only by its set - and text kept out of
+ * the plan as its hex.
+ *
  * How Statement sends hex encoded text, which this reads back:
  *
  *   unhex({p0:String})                                   a text
@@ -34,6 +40,10 @@ import { Statement } from "../../Server/Utils/AnalyticsDatabase/Statement";
  *   CAST(concat(unhex({p1_0:String}), ...), 'Array(String)')   a long one, in pieces
  *   unhex(identity({p0:String}))                         any of these kept out of the plan:
  *                                                        each piece's hex through identity()
+ *   (SELECT arrayJoin(CAST(unhex(identity({p2:String})), 'Array(String)')))
+ *                                                        an IN list kept out of the plan
+ *   (SELECT CAST(unhex(identity({p3:String})), 'Array(String)'))
+ *                                                        an array an index reads, kept out
  */
 
 interface Placeholder {
@@ -419,6 +429,16 @@ export function echoStatementAsPlanned(statement: Statement): string {
   return echoDecoding(statement, (parameter: ReadParameter): boolean => {
     return !parameter.outOfPlan;
   });
+}
+
+/*
+ * The query a Distributed table sends each shard, as the shard writes it
+ * down (issue #11623): every constant the initiator folded written as its
+ * text, a folded IN list's elements among them; text kept out of the plan
+ * as its hex.
+ */
+export function echoStatementToShards(statement: Statement): string {
+  return echoStatementAsPlanned(statement);
 }
 
 /*
