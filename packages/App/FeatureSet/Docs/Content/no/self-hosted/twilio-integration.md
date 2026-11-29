@@ -188,7 +188,7 @@ Et vaktanrop til noen som bruker OneUptime på et annet språk, er på det språ
 | Arabisk | `Google.ar-XA-Wavenet-A` | `Google.ar-XA-Wavenet-B` |
 | Persisk | Ingen: anrop er på engelsk | Ingen: anrop er på engelsk |
 
-Verken Amazon Polly eller Google har en persisk stemme, så et anrop til noen som bruker OneUptime på persisk, er på engelsk, som alle anrop gjennom en konto som beholder standardstemmen sin, som bare snakker engelsk. Loggen til et anrop tar vare på det anropet sa, på språket det sa det på. Anropet som bekrefter et telefonnummer, er også på språket til personen som nummeret tilhører: det sier koden sin ett siffer om gangen, med en pause mellom sifrene, tre ganger. Det samme gjelder **Send testanrop** og testanropet på **Admin Dashboard > Innstillinger > Anrop og SMS**, på språket til personen som sender dem. Hilsenene i en policy for innkommende anrop er på engelsk. Gjennom din egen [SMS- og anropsgateway](/docs/self-hosted/sms-and-call-gateway) får et anrop ordene sine på engelsk og på personens språk, persisk medregnet, og gatewayen din velger stemmen.
+Verken Amazon Polly eller Google har en persisk stemme, så et anrop til noen som bruker OneUptime på persisk, er på engelsk, som alle anrop gjennom en konto som beholder standardstemmen sin, som bare snakker engelsk. Loggen til et anrop tar vare på det anropet sa, på språket det sa det på. Anropet som bekrefter et telefonnummer, er også på språket til personen som nummeret tilhører: det sier koden sin ett siffer om gangen, med en pause mellom sifrene, tre ganger. Det samme gjelder **Send testanrop** og testanropet på **Admin Dashboard > Innstillinger > Anrop og SMS**, på språket til personen som sender dem. Hilsenene i en policy for innkommende anrop sies på språket teamet sier at de er skrevet på, av språkets stemme av samme slag som kontoens: se [Meldinger på ditt språk](/docs/on-call/incoming-call-policy#meldinger-på-ditt-språk). Gjennom din egen [SMS- og anropsgateway](/docs/self-hosted/sms-and-call-gateway) får et anrop ordene sine på engelsk og på personens språk, persisk medregnet, og gatewayen din velger stemmen.
 
 #### Prosjekter som velger sin egen stemme
 
@@ -292,6 +292,8 @@ Når du legger til et telefonnummer for SMS eller anrop, sendes bekreftelseskode
 Når ingen kode kan sendes, sier dialogen hvorfor i stedet for å påstå at en kode er sendt: for eksempel at ingen Twilio-konto er satt opp, så lenge det verken finnes en standardkonfigurasjon for prosjektet eller konfigurasjonen for hele installasjonen ovenfor. Et nummer der den første koden ikke kan sendes, legges ikke til, og skjemaet viser årsaken, for eksempel at Twilio avviser et mottakerland.
 
 Et nummer som er bekreftet for SMS, er også bekreftet for anrop, uten en ny kode. Bekreftelse via anrop bekrefter ikke SMS, fordi et nummer som tar imot anrop, som en fasttelefon, ikke alltid kan motta tekstmeldinger. Hvis Twilio godtar en kode som aldri kommer fram, viser prosjektets SMS-logg leveringsstatusen.
+
+SMS-en med koden er på språket personen bruker OneUptime på, som anropet, med koden til slutt som vanlige sifre. Den får plass i én SMS på alle språk: en som er skrevet med latinske bokstaver, sendes i GSM-7-alfabetet, så noen få aksenter, som spanskens ó, utelates, og en på en annen skrift, som russisk eller japansk, i Unicode.
 
 ## Neste steg
 

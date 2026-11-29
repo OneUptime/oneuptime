@@ -334,6 +334,10 @@ export const LABELS_DRAWN_BY_OWN_KEY: Readonly<
   "notifications/notification-logs": {
     Read: "Read (message status)",
   },
+  // The same status on a person's On-Call Logs, which draw it as its log does (#11525).
+  "notifications/on-call-rules": {
+    Read: "Read (message status)",
+  },
   /*
    * The Notification Logs' Call and Push tabs: a phone call and a push
    * notification, never the bare words a function call reads as in Chinese

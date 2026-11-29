@@ -363,6 +363,26 @@ router.post(
         });
       }
 
+      /*
+       * A delivered SMS says so on the linked on-call timeline entry too
+       * (#11525), so a person's On-Call Logs draw it Delivered, as its log
+       * does (NotificationLogStatus's readPageNotificationLogStatus): Sent,
+       * with the carrier's report, in place of the message's id alone.
+       * Under the same rule as a failure - over Sent or Sending only - and
+       * Sent once a delivery is reported, so a send that writes its result
+       * after this callback (Sending only) leaves the report in place.
+       */
+      if (
+        smsLog.userOnCallLogTimelineId &&
+        mappedStatus === SmsStatus.Delivered
+      ) {
+        await recordProviderReport({
+          userOnCallLogTimelineId: smsLog.userOnCallLogTimelineId,
+          status: UserNotificationStatus.Sent,
+          statusMessage: statusMessage,
+        });
+      }
+
       return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {
       return next(err);

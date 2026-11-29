@@ -82,6 +82,7 @@ import NotificationLogStatusPill, {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationLogs/NotificationLogStatusPill";
 import CallStatus from "../../../Types/Call/CallStatus";
 import { getSentToCallAndSmsGatewayMessage } from "../../../Types/CallAndSMS/CallAndSmsGatewayLine";
+import { withMeaningKeyAsItsWord } from "../../../Types/MeaningKeys";
 import MailStatus from "../../../Types/Mail/MailStatus";
 import {
   NotificationLogKind,
@@ -101,6 +102,7 @@ import OnCallDutyPolicyStatus from "../../../Types/OnCallDutyPolicy/OnCallDutyPo
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   getCallAnsweredAndLastedMessage,
+  getCallAwaitingOutcomeMessage,
   getCallIdStatusMessage,
   getCallOutcomeMessage,
   getMessageIdStatusMessage,
@@ -243,8 +245,15 @@ function asTheLogsDrawIt(
   const words: NotificationLogStatusWords =
     getNotificationLogStatusWords(reading)!;
 
+  const wording: string =
+    locale[words.text] || english[words.text] || words.text;
+
   return {
-    text: locale[words.text] || english[words.text] || words.text,
+    /*
+     * A meaning key worded as itself - in English - is drawn as its word:
+     * "Read" for "Read (message status)".
+     */
+    text: wording === words.text ? withMeaningKeyAsItsWord(wording) : wording,
     tone: NOTIFICATION_LOG_STATUS_TONES[words.meaning],
     explanation: joinSentences(
       getNotificationLogStatusExplanation(words, true).map(
@@ -796,6 +805,10 @@ function timelineRow(
     [OnCallPageChannel.WhatsApp]: "userWhatsAppId",
     [OnCallPageChannel.Telegram]: "userTelegramId",
     [OnCallPageChannel.Slack]: "userSlackId",
+    [OnCallPageChannel.MicrosoftTeams]: "userMicrosoftTeamsId",
+    [OnCallPageChannel.Mattermost]: "userMattermostId",
+    [OnCallPageChannel.Webhook]: "userWebhookId",
+    [OnCallPageChannel.CustomChannel]: "customNotificationChannelId",
   };
   const { channel, ...rest } = data;
   const field: string | undefined = channel ? fields[channel] : undefined;
@@ -981,6 +994,254 @@ describe("a person's On-Call Logs draw each notification in the logs' colours", 
         status: MailStatus.Success,
       }),
     );
+  });
+});
+
+/*
+ * #11525: the SMS and WhatsApp delivery reports write their line on the
+ * page's notification as a failure's does, and a call placed with its
+ * status callback says it is still ringing - so a person's On-Call Logs say
+ * Delivered, Read and Calling as the SMS, WhatsApp and call logs do, for
+ * every kind of notification, wherever the notification says it for certain.
+ */
+const WHATSAPP_ID: string = "wamid.HBgLMTU1NTU1NTAxNDIVAgARGBI1";
+
+// Each kind of notification that went, with each line it can say: what its log draws, or none.
+const SENT_NOTIFICATIONS: ReadonlyArray<{
+  name: string;
+  channel: OnCallPageChannel;
+  statusMessage?: string | undefined;
+  drawn: NotificationLogStatusReading | null;
+}> = [
+  {
+    name: "an email",
+    channel: OnCallPageChannel.Email,
+    drawn: { kind: NotificationLogKind.Email, status: MailStatus.Success },
+  },
+  {
+    name: "a push notification",
+    channel: OnCallPageChannel.Push,
+    drawn: { kind: NotificationLogKind.Push, status: "Success" },
+  },
+  {
+    name: "a Telegram message",
+    channel: OnCallPageChannel.Telegram,
+    drawn: { kind: NotificationLogKind.Telegram, status: TelegramStatus.Sent },
+  },
+  {
+    name: "a Slack message",
+    channel: OnCallPageChannel.Slack,
+    drawn: { kind: NotificationLogKind.Workspace, status: "Success" },
+  },
+  {
+    name: "a Microsoft Teams message",
+    channel: OnCallPageChannel.MicrosoftTeams,
+    drawn: { kind: NotificationLogKind.Workspace, status: "Success" },
+  },
+  {
+    name: "a Mattermost message",
+    channel: OnCallPageChannel.Mattermost,
+    drawn: { kind: NotificationLogKind.Workspace, status: "Success" },
+  },
+  {
+    name: "a webhook",
+    channel: OnCallPageChannel.Webhook,
+    drawn: { kind: NotificationLogKind.Webhook, status: "Success" },
+  },
+  {
+    name: "an SMS its carrier delivered",
+    channel: OnCallPageChannel.SMS,
+    statusMessage: getProviderDeliveryStatusMessage({
+      status: SmsStatus.Delivered,
+      messageId: SMS_SID,
+    }),
+    drawn: { kind: NotificationLogKind.SMS, status: SmsStatus.Delivered },
+  },
+  {
+    name: "an SMS the gateway took",
+    channel: OnCallPageChannel.SMS,
+    statusMessage: GATEWAY,
+    drawn: {
+      kind: NotificationLogKind.SMS,
+      status: SmsStatus.Sent,
+      line: NotificationLogStatusLine.SentToGateway,
+    },
+  },
+  {
+    name: "an SMS still waiting for its carrier",
+    channel: OnCallPageChannel.SMS,
+    statusMessage: getMessageIdStatusMessage(SMS_SID),
+    drawn: null,
+  },
+  {
+    name: "a WhatsApp message delivered",
+    channel: OnCallPageChannel.WhatsApp,
+    statusMessage: getProviderDeliveryStatusMessage({
+      status: WhatsAppStatus.Delivered,
+      messageId: WHATSAPP_ID,
+    }),
+    drawn: {
+      kind: NotificationLogKind.WhatsApp,
+      status: WhatsAppStatus.Delivered,
+    },
+  },
+  {
+    name: "a WhatsApp message read",
+    channel: OnCallPageChannel.WhatsApp,
+    statusMessage: getProviderDeliveryStatusMessage({
+      status: WhatsAppStatus.Read,
+      messageId: WHATSAPP_ID,
+    }),
+    drawn: { kind: NotificationLogKind.WhatsApp, status: WhatsAppStatus.Read },
+  },
+  {
+    name: "a WhatsApp message still on its way",
+    channel: OnCallPageChannel.WhatsApp,
+    statusMessage: getMessageIdStatusMessage(WHATSAPP_ID),
+    drawn: null,
+  },
+  {
+    name: "a call still ringing",
+    channel: OnCallPageChannel.Call,
+    statusMessage: getCallAwaitingOutcomeMessage(CALL_SID),
+    drawn: { kind: NotificationLogKind.Call, status: CallStatus.Calling },
+  },
+  {
+    name: "an answered call",
+    channel: OnCallPageChannel.Call,
+    statusMessage: ANSWERED,
+    drawn: {
+      kind: NotificationLogKind.Call,
+      status: CallStatus.Success,
+      line: NotificationLogStatusLine.Answered,
+    },
+  },
+  {
+    name: "a call the gateway took",
+    channel: OnCallPageChannel.Call,
+    statusMessage: GATEWAY,
+    drawn: {
+      kind: NotificationLogKind.Call,
+      status: CallStatus.Success,
+      line: NotificationLogStatusLine.SentToGateway,
+    },
+  },
+  {
+    name: "a call that names only its id",
+    channel: OnCallPageChannel.Call,
+    statusMessage: getCallIdStatusMessage(CALL_SID),
+    drawn: null,
+  },
+  {
+    name: "a custom channel's message, which keeps no log",
+    channel: OnCallPageChannel.CustomChannel,
+    drawn: null,
+  },
+];
+
+describe("a person's On-Call Logs say Delivered, Read and Calling as the logs do", () => {
+  test("every kind of notification is drawn", () => {
+    const channels: Array<OnCallPageChannel> = SENT_NOTIFICATIONS.map(
+      (notification: { channel: OnCallPageChannel }): OnCallPageChannel => {
+        return notification.channel;
+      },
+    );
+
+    for (const channel of Object.values(OnCallPageChannel)) {
+      expect(channels).toContain(channel);
+    }
+  });
+
+  test.each(["en", "de", "ja"])(
+    "in %s, each kind as its log draws it, or its own Sent in the blue of a message on its way",
+    async (language: string) => {
+      await inLanguage(language);
+
+      const locale: Record<string, string> = readDashboardLocale(language);
+
+      for (const notification of SENT_NOTIFICATIONS) {
+        const drawn: DrawnStatus = readPill(
+          drawTimelineStatus(
+            timelineRow({
+              channel: notification.channel,
+              status: UserNotificationStatus.Sent,
+              statusMessage: notification.statusMessage,
+            }),
+          ),
+        );
+
+        expect({ name: notification.name, ...drawn }).toEqual({
+          name: notification.name,
+          ...(notification.drawn
+            ? asTheLogsDrawIt(language, notification.drawn)
+            : {
+                text: language === "en" ? "Sent" : locale["Sent"],
+                tone: PillTone.Info,
+                explanation: "",
+              }),
+        });
+        cleanup();
+      }
+    },
+  );
+
+  test("Delivered and Read in green, Calling in blue, with what each means", () => {
+    const expected: Array<[string, string, PillTone]> = [
+      ["an SMS its carrier delivered", "Delivered", PillTone.Success],
+      ["a WhatsApp message delivered", "Delivered", PillTone.Success],
+      ["a WhatsApp message read", "Read", PillTone.Success],
+      ["a call still ringing", "Calling", PillTone.Info],
+    ];
+
+    for (const [name, text, tone] of expected) {
+      const notification: (typeof SENT_NOTIFICATIONS)[number] =
+        SENT_NOTIFICATIONS.find(
+          (each: (typeof SENT_NOTIFICATIONS)[number]): boolean => {
+            return each.name === name;
+          },
+        )!;
+      const drawn: DrawnStatus = readPill(
+        drawTimelineStatus(
+          timelineRow({
+            channel: notification.channel,
+            status: UserNotificationStatus.Sent,
+            statusMessage: notification.statusMessage,
+          }),
+        ),
+      );
+
+      expect([name, drawn.text, drawn.tone]).toEqual([name, text, tone]);
+      expect(drawn.explanation).not.toBe("");
+
+      for (const part of LOG_PARTS) {
+        expect(drawn.explanation).not.toContain(part);
+      }
+
+      cleanup();
+    }
+  });
+
+  test("a delivery report on a notification the person answered from keeps the notification's own word", () => {
+    for (const status of [
+      UserNotificationStatus.Acknowledged,
+      UserNotificationStatus.PassedOn,
+    ]) {
+      const drawn: DrawnStatus = readPill(
+        drawTimelineStatus(
+          timelineRow({
+            channel: OnCallPageChannel.SMS,
+            status: status,
+            statusMessage: getProviderDeliveryStatusMessage({
+              status: SmsStatus.Delivered,
+              messageId: SMS_SID,
+            }),
+          }),
+        ),
+      );
+
+      expect(drawn.text).not.toBe("Delivered");
+      cleanup();
+    }
   });
 });
 

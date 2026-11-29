@@ -4,7 +4,10 @@ import MailStatus from "../Mail/MailStatus";
 import { OnCallPageChannel } from "../OnCallDutyPolicy/OnCallPageChannel";
 import {
   CallOutcomeLine,
+  ProviderDeliveryStatus,
+  readCallAwaitingOutcomeMessage,
   readCallOutcomeMessage,
+  readProviderDeliveryStatusMessage,
 } from "../OnCallDutyPolicy/OnCallSentLine";
 import PushStatus from "../PushNotification/PushStatus";
 import SmsStatus from "../SmsStatus";
@@ -743,6 +746,20 @@ export function getNotificationLogStatusWords(data: {
 }
 
 /*
+ * The status a provider's delivery report on a notification says
+ * ("Delivery status: Delivered. Message ID: SM0123."), or null for any
+ * other line (OnCallSentLine).
+ */
+function getReportedDeliveryStatus(
+  statusMessage: string | null | undefined,
+): string | null {
+  const report: ProviderDeliveryStatus | null =
+    readProviderDeliveryStatusMessage(statusMessage);
+
+  return report ? report.status : null;
+}
+
+/*
  * WHAT A PAGE'S NOTIFICATION SAYS OF ITS LOG, from the notification alone
  * (a person's UserOnCallLogTimeline row: a test page's result, a person's
  * On-Call Logs). The notification says Sent once its provider took the
@@ -756,13 +773,21 @@ export function getNotificationLogStatusWords(data: {
  *     holds its last status - the email's Success, Telegram's Sent;
  *   - an SMS or a call the server's own gateway took, and a call Twilio
  *     said was answered: the notification keeps the line its log keeps
- *     (the call's status callback writes it on both).
+ *     (the call's status callback writes it on both);
+ *   - an SMS its carrier delivered, and a WhatsApp message delivered or
+ *     read (#11525): the delivery report writes its line on the
+ *     notification as it does a failure's (API/SMS.ts, API/WhatsApp.ts);
+ *   - a call still ringing, placed with its status callback (#11525): its
+ *     notification says Twilio will tell how it ended
+ *     (getCallAwaitingOutcomeMessage), as its log says Calling.
  *
- * Null for anything else: an SMS or a WhatsApp message on its way or
- * delivered, and a call still ringing or never answered, whose own logs say
- * which (the test page reads them); a custom channel, which keeps no log; a
- * notification that did not go out, or that the person answered or
- * escalated from, which says more than its log.
+ * Null for anything else: an SMS or a WhatsApp message on its way, whose
+ * provider is still to report, and a call whose notification names only
+ * its id - written before #11525, or placed from a server Twilio cannot
+ * call back - whose own log says which (the test page reads them); a
+ * custom channel, which keeps no log; a notification that did not go out,
+ * or that the person answered or escalated from, which says more than its
+ * log.
  */
 export function readPageNotificationLogStatus(data: {
   channel: OnCallPageChannel | null | undefined;
@@ -796,6 +821,12 @@ export function readPageNotificationLogStatus(data: {
         status: WebhookStatus.Success,
       };
     case OnCallPageChannel.SMS: {
+      if (
+        getReportedDeliveryStatus(data.statusMessage) === SmsStatus.Delivered
+      ) {
+        return { kind: NotificationLogKind.SMS, status: SmsStatus.Delivered };
+      }
+
       const line: NotificationLogStatusLine | null =
         readNotificationLogStatusLine({
           kind: NotificationLogKind.SMS,
@@ -807,7 +838,21 @@ export function readPageNotificationLogStatus(data: {
         ? { kind: NotificationLogKind.SMS, status: SmsStatus.Sent, line: line }
         : null;
     }
+    case OnCallPageChannel.WhatsApp: {
+      const reported: string | null = getReportedDeliveryStatus(
+        data.statusMessage,
+      );
+
+      return reported === WhatsAppStatus.Delivered ||
+        reported === WhatsAppStatus.Read
+        ? { kind: NotificationLogKind.WhatsApp, status: reported }
+        : null;
+    }
     case OnCallPageChannel.Call: {
+      if (readCallAwaitingOutcomeMessage(data.statusMessage)) {
+        return { kind: NotificationLogKind.Call, status: CallStatus.Calling };
+      }
+
       const line: NotificationLogStatusLine | null =
         readNotificationLogStatusLine({
           kind: NotificationLogKind.Call,

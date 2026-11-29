@@ -122,6 +122,12 @@ export interface WhoWasToldNotification {
    * only ever handed to a reader who may read the log itself.
    */
   statusMessage?: string | undefined;
+  /*
+   * The code an SMS's log keeps of why it failed (#11524): Twilio's, which
+   * the Dashboard says the meaning of and what to do about, or the HTTP
+   * status the server's own gateway answered. Only with a statusMessage.
+   */
+  errorCode?: string | undefined;
   // A workspace message's: which workspace said no, for its refusal's words.
   workspaceType?: WorkspaceType | undefined;
   // When it was written, as an ISO date.
@@ -280,6 +286,8 @@ export interface WhoWasToldLogRow {
   // The log's own status (SmsStatus, MailStatus, CallStatus, ...).
   status: string;
   statusMessage?: string | undefined;
+  // An SMS log's Error Code: Twilio's, or the gateway's HTTP status (#11524).
+  errorCode?: string | undefined;
   createdAt: string;
   // The person it went to, when it went to one.
   userId?: string | undefined;
@@ -658,6 +666,11 @@ function toNotification(row: WhoWasToldLogRow): WhoWasToldNotification {
       status === OnCallTestPageDeliveryStatus.NotAnswered)
   ) {
     notification.statusMessage = row.statusMessage;
+
+    // And the code its log keeps of why, for its meaning (#11524).
+    if (row.errorCode && row.errorCode.trim()) {
+      notification.errorCode = row.errorCode.trim();
+    }
   }
 
   if (row.workspaceType) {

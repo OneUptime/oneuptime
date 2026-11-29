@@ -20,7 +20,8 @@ import {
   isSignedWithAuthToken,
 } from "Common/Server/Utils/TwilioWebhookSignature";
 import { toTwimlText } from "Common/Utils/Call/CallSpeech";
-import { CallVoice, getCallVoice } from "Common/Types/Call/CallVoice";
+import { SpokenCallVoice } from "Common/Types/Call/CallVoice";
+import { getIncomingCallGreetingSpeech } from "Common/Types/IncomingCall/IncomingCallGreetingLanguage";
 import VoiceResponse from "twilio/lib/twiml/VoiceResponse";
 
 /*
@@ -195,11 +196,19 @@ export default class TwilioCallProvider implements ICallProvider {
    * How an incoming call policy's greetings speak: in the voice chosen for
    * the config the number belongs to (Types/Call/CallVoice, #10948), with
    * the language it speaks - or, with none chosen, in "alice", as they
-   * always were. A greeting is the policy owner's own words, said as
-   * written: no SSML.
+   * always were. Greetings a policy says are in another language
+   * (#11549) speak with that language's voice of the kind the config's is,
+   * in its language (IncomingCallGreetingLanguage); with no voice chosen,
+   * or none of the language, as before. A greeting is the policy owner's
+   * own words, said as written: no SSML.
    */
-  public getGreetingSayAttributes(): VoiceResponse.SayAttributes {
-    const voice: CallVoice | null = getCallVoice(this.config.callVoice);
+  public getGreetingSayAttributes(
+    greetingLanguage?: string | null,
+  ): VoiceResponse.SayAttributes {
+    const voice: SpokenCallVoice | null = getIncomingCallGreetingSpeech({
+      accountVoice: this.config.callVoice,
+      greetingLanguage: greetingLanguage,
+    }).voice;
 
     if (!voice) {
       return {
@@ -218,10 +227,24 @@ export default class TwilioCallProvider implements ICallProvider {
     };
   }
 
-  public generateGreetingResponse(message: string): string {
+  // The language a policy's greetings are spoken in: theirs with a voice of it, else English.
+  public getGreetingLanguage(greetingLanguage?: string | null): string {
+    return getIncomingCallGreetingSpeech({
+      accountVoice: this.config.callVoice,
+      greetingLanguage: greetingLanguage,
+    }).language;
+  }
+
+  public generateGreetingResponse(
+    message: string,
+    greetingLanguage?: string | null,
+  ): string {
     const response: Twilio.twiml.VoiceResponse =
       new Twilio.twiml.VoiceResponse();
-    response.say(this.getGreetingSayAttributes(), toTwimlText(message));
+    response.say(
+      this.getGreetingSayAttributes(greetingLanguage),
+      toTwimlText(message),
+    );
     return response.toString();
   }
 
@@ -238,11 +261,17 @@ export default class TwilioCallProvider implements ICallProvider {
     return response.toString();
   }
 
-  public generateHangupResponse(message?: string): string {
+  public generateHangupResponse(
+    message?: string,
+    greetingLanguage?: string | null,
+  ): string {
     const response: Twilio.twiml.VoiceResponse =
       new Twilio.twiml.VoiceResponse();
     if (message) {
-      response.say(this.getGreetingSayAttributes(), toTwimlText(message));
+      response.say(
+        this.getGreetingSayAttributes(greetingLanguage),
+        toTwimlText(message),
+      );
     }
     response.hangup();
     return response.toString();
@@ -251,10 +280,14 @@ export default class TwilioCallProvider implements ICallProvider {
   public generateEscalationResponse(
     message: string,
     nextDialOptions: DialOptions,
+    greetingLanguage?: string | null,
   ): string {
     const response: Twilio.twiml.VoiceResponse =
       new Twilio.twiml.VoiceResponse();
-    response.say(this.getGreetingSayAttributes(), toTwimlText(message));
+    response.say(
+      this.getGreetingSayAttributes(greetingLanguage),
+      toTwimlText(message),
+    );
     const dial: ReturnType<Twilio.twiml.VoiceResponse["dial"]> = response.dial({
       action: nextDialOptions.statusCallbackUrl,
       method: "POST",
