@@ -190,8 +190,10 @@ deployment:
   # Update strategy type for all deployments
   updateStrategy:
     type: RollingUpdate
-  # Dynamic timestamp label to force updates
-  includeTimestampLabel: true
+  # Dynamic timestamp label to force pod restarts on every render.
+  # Defaults to false so renders are deterministic for GitOps tools (Argo CD,
+  # Flux) and unrelated `helm upgrade` runs do not restart the entire fleet.
+  includeTimestampLabel: false
   # Spread each service's replicas across nodes, so a node going away (drained
   # by a node-pool upgrade or a scale-down, or failing) cannot take every
   # replica of a service with it. A soft rule: pods still schedule when only
@@ -204,7 +206,7 @@ deployment:
 
 metalLb:
   enabled: false
-  ipAdddressPool:
+  ipAddressPool:
     enabled: false
     addresses:
       # - 51.158.55.153/32 # List of IP addresses of all the servers in the cluster.
@@ -276,7 +278,7 @@ nginx:
     # For a LoadBalancer or NodePort Service, or one with externalIPs.
     externalTrafficPolicy: ""
     externalIPs:
-      # - 51.158.55.153 # Please make sure this is the same as the one in metalLb.ipAdddressPool.addresses
+      # - 51.158.55.153 # Please make sure this is the same as the one in metalLb.ipAddressPool.addresses
   resources: {}
   nodeSelector: {}
   podSecurityContext: {}
@@ -333,23 +335,59 @@ nginx:
     # Idle connections kept warm per worker process, per upstream pool.
     connections: 64
 
+# Optional Kubernetes Ingress resource (networking.k8s.io/v1).
+# Disabled by default because OneUptime ships with its own nginx gateway
+# Service. Enable this when you front OneUptime with an existing cluster
+# Ingress controller (e.g., ingress-nginx, Traefik, AWS ALB, GCE) — typically
+# paired with nginx.service.type=ClusterIP.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # If empty, defaults to a single rule matching .Values.host on path "/" (Prefix).
+  hosts: []
+  # Example:
+  #   - host: oneuptime.example.com
+  #     paths:
+  #       - path: /
+  #         pathType: Prefix
+  tls: []
+  # Example:
+  #   - secretName: oneuptime-tls
+  #     hosts:
+  #       - oneuptime.example.com
+  # Override the backend Service name/port (defaults to <release>-nginx on
+  # nginx.ports.http, or <release>-app on app.ports.http when nginx.enabled=false).
+  serviceName: ""
+  servicePort: null
+
 postgresql:
   enabled: true # Set this to false if you're using an external postgresql database.
   image:
     repository: postgres
-    tag: latest
+    # Pin the PostgreSQL major version (aligned with docker-compose.base.yml).
+    # Never use `latest`: an unannounced major bump cannot read an existing PGDATA volume.
+    tag: "15"
     pullPolicy: IfNotPresent
   auth:
     database: oneuptimedb
     # Username is fixed to "postgres"
     # Will be auto-generated if not provided
     postgresPassword:
+    # Use an existing Secret for the PostgreSQL superuser password (recommended
+    # for GitOps tools such as Argo CD / Flux so passwords are never regenerated
+    # on `helm template`). Leave postgresPassword empty when using existingSecret.
+    existingSecret:
+      name:
+      passwordKey:
   primary:
     service:
       type: ClusterIP
       ports:
         postgresql: "5432"
-    terminationGracePeriodSeconds: 0 # We do this because we do not want to wait for the pod to terminate in case of node failure. https://medium.com/tailwinds-navigator/kubernetes-tip-how-statefulsets-behave-differently-than-deployments-when-node-fails-d29e36bca7d5
+    # Grace period (seconds) for PostgreSQL to checkpoint and flush WAL cleanly
+    # before SIGKILL. Set to 0 only if you explicitly prefer abrupt termination.
+    terminationGracePeriodSeconds: 60
     persistence:
       enabled: true
       size: 25Gi
@@ -460,8 +498,8 @@ postgresOperator:
     # (zero data loss on failover). Requires instances >= synchronousReplicas + 1
     # (ideally + 2, so writes don't block when a single standby is unavailable).
     synchronousReplicas: 0
-    # PostgreSQL operand image. Pin a specific minor for production
-    imageName: "ghcr.io/cloudnative-pg/postgresql:latest"
+    # PostgreSQL operand image. Pinned to an explicit major version (never :latest).
+    imageName: "ghcr.io/cloudnative-pg/postgresql:17"
     # Application database and its owner role, created at bootstrap.
     database: oneuptimedb
     owner: oneuptime
@@ -997,7 +1035,7 @@ pgbouncer:
   enabled: false
   image:
     repository: edoburu/pgbouncer
-    tag: latest
+    tag: "v1.26.1-p0"
     pullPolicy: IfNotPresent
   replicaCount: 1
   # session | transaction | statement.
@@ -2319,6 +2357,13 @@ letsEncrypt:
   # Generate a random private key via openssl, encode it to base64
   # Example: "LS0tLS....1cbg=="
   accountKey:
+  # Use an existing Secret for the Let's Encrypt account private key instead of
+  # putting accountKey in plain text in values.yaml. Leave accountKey empty when
+  # existingSecret.name is set.
+  existingSecret:
+    name:
+    # The key inside the Secret holding the base64-encoded account key (default: accountKey).
+    accountKeyKey:
   # Email address to register with letsencrypt for notifications
   # Example: "hello@yourcompany.com"
   email:

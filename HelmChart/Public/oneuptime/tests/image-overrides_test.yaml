@@ -216,7 +216,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].image
-          pattern: ^(postgres:latest|valkey/valkey:9\.1-alpine)$
+          pattern: ^(postgres:15|valkey/valkey:9\.1-alpine)$
 
   - it: keeps the bundled images as they were when nothing replaces them (valkey-statefulset)
     templates:
@@ -227,7 +227,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].image
-          pattern: ^(postgres:latest|valkey/valkey:9\.1-alpine)$
+          pattern: ^(postgres:15|valkey/valkey:9\.1-alpine)$
 
   - it: replaces the pgbouncer and kubectl images
     templates:
