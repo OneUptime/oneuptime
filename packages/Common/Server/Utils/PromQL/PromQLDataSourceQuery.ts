@@ -29,6 +29,9 @@ import {
 import CallerPermission from "../Permission/CallerPermission";
 import { getMetricReadPermissions } from "../Telemetry/MetricReadPermissions";
 import TelemetryReadAccess from "../Telemetry/TelemetryReadAccess";
+import SnappedWindowCache, {
+  SnappedWindowBucket,
+} from "../Telemetry/SnappedWindowCache";
 import { TelemetryServiceFilter } from "../Telemetry/TelemetryReadScope";
 import PromQLMetricSeriesSource from "./PromQLMetricSeriesSource";
 import {
@@ -151,6 +154,81 @@ const keepNamedSeries: (data: {
   };
 };
 
+const PROMQL_CACHE_NAMESPACE: string = "promql-data-source-query";
+
+/*
+ * Revive Date fields serialized as ISO strings when an AggregatedResult
+ * returns from Redis cache so callers always receive `Date` timestamps.
+ */
+const revivePromQLAnswerDates: (
+  answer: ProjectMetricsQueryAnswer,
+) => ProjectMetricsQueryAnswer = (
+  answer: ProjectMetricsQueryAnswer,
+): ProjectMetricsQueryAnswer => {
+  if (answer.resultKind !== DataSourceResultKind.TimeSeries) {
+    return answer;
+  }
+
+  return {
+    resultKind: DataSourceResultKind.TimeSeries,
+    result: {
+      ...answer.result,
+      data: (answer.result.data || []).map((row) => {
+        const ts: unknown = row["timestamp"];
+        if (typeof ts === "string") {
+          return {
+            ...row,
+            timestamp: new Date(ts),
+          };
+        }
+        return row;
+      }),
+    },
+  };
+};
+
+const buildPromQLCacheKey: (data: {
+  projectId: ObjectID;
+  serviceFilter: TelemetryServiceFilter;
+  query: string;
+  resultKind: DataSourceResultKind;
+  startDate: Date;
+  endDate: Date;
+  stepInSeconds: number;
+  seriesLabels: JSONObject | undefined;
+  bucketMs: number;
+}) => string = (data): string => {
+  const serviceIds: Array<string> = (data.serviceFilter.serviceIds || [])
+    .map((id: ObjectID): string => {
+      return id.toString();
+    })
+    .sort();
+  const excludedServiceIds: Array<string> = (
+    data.serviceFilter.excludedServiceIds || []
+  )
+    .map((id: ObjectID): string => {
+      return id.toString();
+    })
+    .sort();
+
+  const rawKey: string = SnappedWindowCache.stableSerialize(
+    {
+      projectId: data.projectId.toString(),
+      serviceIds,
+      excludedServiceIds,
+      query: data.query,
+      resultKind: data.resultKind,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      stepInSeconds: data.stepInSeconds,
+      seriesLabels: data.seriesLabels || null,
+    },
+    data.bucketMs,
+  );
+
+  return `${data.projectId.toString()}:${SnappedWindowCache.hashKey(rawKey)}`;
+};
+
 /*
  * PromQL over one project's metrics, for the services a filter names, by
  * the PromQL tab's engine and held to its limits, answered in the shape
@@ -163,17 +241,6 @@ export const runPromQLOverProjectMetrics: (
 ) => Promise<ProjectMetricsQueryAnswer> = async (
   request: PromQLOverProjectMetricsRequest,
 ): Promise<ProjectMetricsQueryAnswer> => {
-  const source: PromQLSeriesSource =
-    request.source ||
-    new PromQLMetricSeriesSource({
-      projectId: request.projectId,
-      serviceFilter: request.serviceFilter,
-    });
-
-  const engine: PromQLEngine = new PromQLEngine(source, {
-    timeoutMs: DATA_SOURCE_QUERY_TIMEOUT_IN_MS,
-  });
-
   const stepInSeconds: number =
     request.stepInSeconds ??
     DataSourceLimitsUtil.getStepInSeconds(request.startDate, request.endDate);
@@ -189,47 +256,94 @@ export const runPromQLOverProjectMetrics: (
     stepInSeconds,
   });
 
-  try {
-    if (request.resultKind === DataSourceResultKind.Table) {
-      const result: PromQLQueryResult = await engine.instantQuery(
-        query,
-        request.endDate.getTime(),
-      );
+  const executeLive: () => Promise<ProjectMetricsQueryAnswer> =
+    async (): Promise<ProjectMetricsQueryAnswer> => {
+      const source: PromQLSeriesSource =
+        request.source ||
+        new PromQLMetricSeriesSource({
+          projectId: request.projectId,
+          serviceFilter: request.serviceFilter,
+        });
 
-      return {
-        resultKind: DataSourceResultKind.Table,
-        result: parseInstantQueryResult(
-          prometheusSuccess(formatPrometheusQueryResult(result)),
-        ),
-      };
-    }
+      const engine: PromQLEngine = new PromQLEngine(source, {
+        timeoutMs: DATA_SOURCE_QUERY_TIMEOUT_IN_MS,
+      });
 
-    const result: PromQLQueryResult = keepNamedSeries({
-      result: await engine.rangeQuery(
-        query,
-        request.startDate.getTime(),
-        request.endDate.getTime(),
-        stepInSeconds * 1000,
-      ),
-      seriesLabels: request.seriesLabels,
-    });
+      try {
+        if (request.resultKind === DataSourceResultKind.Table) {
+          const result: PromQLQueryResult = await engine.instantQuery(
+            query,
+            request.endDate.getTime(),
+          );
 
-    return {
-      resultKind: DataSourceResultKind.TimeSeries,
-      result: parseRangeQueryResult(
-        prometheusSuccess(formatPrometheusQueryResult(result)),
-      ),
+          return {
+            resultKind: DataSourceResultKind.Table,
+            result: parseInstantQueryResult(
+              prometheusSuccess(formatPrometheusQueryResult(result)),
+            ),
+          };
+        }
+
+        const result: PromQLQueryResult = keepNamedSeries({
+          result: await engine.rangeQuery(
+            query,
+            request.startDate.getTime(),
+            request.endDate.getTime(),
+            stepInSeconds * 1000,
+          ),
+          seriesLabels: request.seriesLabels,
+        });
+
+        return {
+          resultKind: DataSourceResultKind.TimeSeries,
+          result: parseRangeQueryResult(
+            prometheusSuccess(formatPrometheusQueryResult(result)),
+          ),
+        };
+      } catch (error: unknown) {
+        // A mistake in the query, or one that ran out of room, said as it is.
+        if (error instanceof PromQLError) {
+          throw new BadDataException(
+            `The PromQL query did not run. ${error.message}`,
+          );
+        }
+
+        throw error;
+      }
     };
-  } catch (error: unknown) {
-    // A mistake in the query, or one that ran out of room, said as it is.
-    if (error instanceof PromQLError) {
-      throw new BadDataException(
-        `The PromQL query did not run. ${error.message}`,
-      );
-    }
 
-    throw error;
+  // Callers injecting an explicit series source (unit tests) bypass Redis cache.
+  if (request.source) {
+    return await executeLive();
   }
+
+  const bucket: SnappedWindowBucket = SnappedWindowCache.getBucketForWindow(
+    request.startDate,
+    request.endDate,
+  );
+  const cacheKey: string = buildPromQLCacheKey({
+    projectId: request.projectId,
+    serviceFilter: request.serviceFilter,
+    query,
+    resultKind: request.resultKind,
+    startDate: request.startDate,
+    endDate: request.endDate,
+    stepInSeconds,
+    seriesLabels: request.seriesLabels,
+    bucketMs: bucket.bucketMs,
+  });
+
+  const cachedOrFresh: ProjectMetricsQueryAnswer =
+    (await SnappedWindowCache.getOrCompute({
+      namespace: PROMQL_CACHE_NAMESPACE,
+      key: cacheKey,
+      ttlSeconds: bucket.ttlSeconds,
+      work: async (): Promise<JSONObject> => {
+        return (await executeLive()) as unknown as JSONObject;
+      },
+    })) as unknown as ProjectMetricsQueryAnswer;
+
+  return revivePromQLAnswerDates(cachedOrFresh);
 };
 
 export const runProjectMetricsQuery: (
