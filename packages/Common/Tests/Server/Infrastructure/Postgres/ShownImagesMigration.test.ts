@@ -18,6 +18,8 @@ import {
   getImageColumns,
 } from "../../../../Types/File/MarkdownRecords";
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 import { MigrationInterface, QueryRunner } from "typeorm";
 
 /*
@@ -41,16 +43,27 @@ interface Statement {
 
 /*
  * Columns that can show images added to the models after this migration,
- * as `Table.column`: a record written with one is recorded as it is
- * written (ShownImages), so it needs no backfill. Nor does a server of the
- * release before save one while an upgrade rolls out - it has no such
- * column - so the ShownImages:RecordMissedDuringUpgrade job, which reads
- * this migration's list again, leaves them out too (#11554).
+ * as `Table.column`, each with the migration that made it, registered after
+ * the backfill: no record had one when the backfill ran, and a record
+ * written with one is recorded as it is written (ShownImages), so it needs
+ * no backfill. Nor does a server of the release before save one while an
+ * upgrade rolls out - it has no such column - so the
+ * ShownImages:RecordMissedDuringUpgrade job, which reads this migration's
+ * list again, leaves them out too (#11554).
  */
-const IMAGE_COLUMNS_ADDED_LATER: Array<string> = [
-  // A form submission's conversation: AddFormFollowUps1809188000000, after this one.
-  "FormSubmissionMessage.message",
-];
+const IMAGE_COLUMNS_ADDED_LATER: Array<{ column: string; migration: string }> =
+  [
+    // A form submission's conversation (#11533), whose table comes with 18.1.0 after the backfill.
+    {
+      column: "FormSubmissionMessage.message",
+      migration: "1809188000000-AddFormFollowUps.ts",
+    },
+  ];
+
+const MIGRATIONS_FOLDER: string = path.resolve(
+  __dirname,
+  "../../../../Server/Infrastructure/Postgres/SchemaMigrations",
+);
 
 // The tables a backfill leaves out: OneUptime writes most of them itself, and they are the largest.
 const isFeedOrTimeline: (tableName: string) => boolean = (
@@ -228,13 +241,56 @@ describe("BackfillShownImages1809187821479", () => {
       for (const column of getImageColumns(model)) {
         const key: string = `${model.tableName}.${column}`;
 
-        if (!listed.has(key) && !IMAGE_COLUMNS_ADDED_LATER.includes(key)) {
+        if (
+          !listed.has(key) &&
+          !IMAGE_COLUMNS_ADDED_LATER.some(
+            (added: { column: string }): boolean => {
+              return added.column === key;
+            },
+          )
+        ) {
           missing.push(key);
         }
       }
     }
 
     expect(missing).toEqual([]);
+  });
+
+  test("a column it leaves out as added later is made by a migration registered after it", () => {
+    const names: Array<string> = (
+      SchemaMigrations as Array<{ name: string }>
+    ).map((migration: { name: string }): string => {
+      return migration.name;
+    });
+
+    for (const added of IMAGE_COLUMNS_ADDED_LATER) {
+      const [table, column] = added.column.split(".") as [string, string];
+      const source: string = fs.readFileSync(
+        path.join(MIGRATIONS_FOLDER, added.migration),
+        "utf8",
+      );
+      const createTable: string =
+        source.split("\n").find((line: string): boolean => {
+          return line.includes(`CREATE TABLE "${table}"`);
+        }) || "";
+      const addColumn: boolean = source.includes(
+        `ALTER TABLE "${table}" ADD "${column}"`,
+      );
+
+      expect({
+        column: added.column,
+        made: createTable.includes(`"${column}" `) || addColumn,
+      }).toEqual({ column: added.column, made: true });
+
+      const className: string = `${added.migration
+        .replace(/^\d+-/, "")
+        .replace(/\.ts$/, "")}${added.migration.split("-")[0]}`;
+
+      expect(names.indexOf(className)).toBeGreaterThan(
+        names.indexOf("BackfillShownImages1809187821479"),
+      );
+    }
   });
 
   test("leaves out every feed and every state and status timeline", () => {

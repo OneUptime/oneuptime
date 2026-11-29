@@ -72,8 +72,8 @@ const GENERATE_SCRIPT =
 const CHECKED_BEFORE_THEY_RUN = {
   "crossplane-provider.yml crossplane-e2e":
     "its pull requests run the type check too, as do main's nightly run and the release's pull request",
-  "release.yml publish-crossplane-provider":
-    "it publishes what the release's pull request into `release` type-checked",
+  "release.yml generate-terraform-provider":
+    "it generates what the release's pull request into `release` type-checked",
   "release.yml publish-terraform-provider":
     "it publishes what the release's pull request into `release` type-checked",
   "terraform-provider-e2e.yml terraform-e2e-tests":

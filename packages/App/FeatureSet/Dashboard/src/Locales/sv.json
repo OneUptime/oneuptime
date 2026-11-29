@@ -68393,7 +68393,6 @@
   "Send a test alert": "Skicka ett testlarm",
   "Send alerts": "Skicka larm",
   "Send alerts: {{name}}": "Skicka larm: {{name}}",
-  "Send your profiles' alerts to it": "Skicka dina profilers larm till aviseringen",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Hoppade över att skapa ett larm eftersom ”{{criteria}}”, som står före det här kriteriet, kontrollerar samma sak och också träffade. Två nivåer av samma kontroll öppnar ett larm, från den första.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Hoppade över att skapa ett larm för den här serien ({{series}}) eftersom ”{{criteria}}”, som står före det här kriteriet, kontrollerar samma sak och också träffade den. En serie i två nivåer av samma kontroll får ett larm, från den första.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Hoppade över att skapa en incident eftersom ”{{criteria}}”, som står före det här kriteriet, kontrollerar samma sak och också träffade. Två nivåer av samma kontroll öppnar en incident, från den första.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "De som en import, en regel för automatisk import eller en larmpolicy skapade skapas aldrig igen.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "Om en import, en regel för automatisk import eller en larmpolicy skapade den skapas den aldrig igen.",
   "Unlinked, and its criteria cleared.": "Avlänkad, och dess kriterier rensade.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "En mall kan användas av en policy och kan inte också användas av en regel för automatisk import. Om du pekar policyn mot en annan mall flyttas dess monitorer dit, med sin historik.",
   "A trial Twilio account can send only to numbers verified in it.": "Ett Twilio-provkonto kan bara skicka till nummer som är verifierade i det.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "Rensar kriterierna för {{templateName}} från dess monitorer: {{done}} av {{count}} monitorer klara.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "Rensar kriterierna för {{templateName}} från dess monitorer: {{done}} av {{count}} monitor klar.",
@@ -68760,9 +68758,12 @@
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Instrumentpanelen och det OneUptime skickar till dig använder det här formatet i alla webbläsare. Automatiskt följer din webbläsare, och meddelanden använder då 12 timmar.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ditt namn och din e-postadress som ditt team ser dem, och tidszonen, tidsformatet och språket som OneUptime använder med dig.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime ger inte den här sonden dess arbete: sedan {{time}} har OneUptime svarat upptagen på de flesta av sondernas förfrågningar om arbete. Inget på sonden behöver ändras, och den kommer ikapp så snart OneUptime delar ut arbetet igen.",
+  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "Välj den anslutning som ska läsa den här poolen. Så snart dess första läsning visas här stoppar du XCP-ng-agenten om inget annat behöver den: från och med då utelämnar OneUptime det agenten skickar för den här poolen.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Sparat som {{startDay}} till {{endDay}}, men gäller de visade dagarna, som tiderna infaller på i {{timezone}}. Välj de dagar du menar och spara sedan.",
+  "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "Xen Orchestra-API-tokenet för en XCP-ng-anslutning som läser en pool du äger upphör snart att gälla. Skickas två veckor innan och igen på tokenets sista dag, tills ett nytt token har angetts.",
   "Working hours to check": "Arbetstid att kontrollera",
   "On-Call Rule Changed": "Jourregel ändrad",
+  "XCP-ng API token about to expire": "XCP-ng-API-token upphör snart att gälla",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Din behörighet är begränsad till {{items}} med etiketten {{labels}}, och ingen av de {{items}} som detta hör till har någon av dessa etiketter.",
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Din behörighet är begränsad till {{items}} med etiketten {{labels}}, och det här objektet ({{otherItem}}) har inte heller någon av dessa etiketter.",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Din behörighet är begränsad till {{items}} med vissa etiketter, och ingen av de {{items}} som detta hör till har någon av dessa etiketter.",
@@ -68843,5 +68844,7 @@
   "Which One": "Vilket objekt",
   "Whole vCenter": "Hela vCentern",
   "Worked out from the last two reports": "Uträknad utifrån de två senaste rapporterna",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "En mall används av en policy och av ingen regel för automatisk import. Om du pekar policyn mot en annan mall flyttas dess monitorer dit, med sin historik.",
+  "Send your profiles' alerts to this notification": "Skicka dina profilers larm till aviseringen"
 }

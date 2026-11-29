@@ -85,8 +85,8 @@ Een opgeslagen wachtwoord wordt alleen ooit verzonden naar het adres, via de son
 
 Open de pagina **Instellingen** van de vCenter. De kaart **Gegevensverzameling** biedt **Verzamelen met een sonde** voor een vCenter die de agent verzendt, en **De VMware-agent gebruiken** voor een vCenter die een sonde verzamelt. Overstappen naar de agent vergeet het opgeslagen wachtwoord.
 
-> [!WARNING]
-> Stop de VMware-agent zodra de eerste verzameling door de sonde slaagt. Zolang beide draaien, komt elke metriek twee keer binnen.
+> [!TIP]
+> Stop de VMware-agent zodra de eerste verzameling door de sonde slaagt. Vanaf dan laat OneUptime de metrieken weg die de agent nog voor de vCenter verstuurt, zodat er geen twee keer binnenkomt, en de feed van de vCenter meldt dat één keer per dag zolang ze blijven binnenkomen.
 
 ## Naslag
 

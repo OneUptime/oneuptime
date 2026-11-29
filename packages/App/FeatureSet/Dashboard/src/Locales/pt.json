@@ -68393,7 +68393,6 @@
   "Send a test alert": "Envie um alerta de teste",
   "Send alerts": "Enviar alertas",
   "Send alerts: {{name}}": "Enviar alertas: {{name}}",
-  "Send your profiles' alerts to it": "Envie os alertas dos seus perfis para esta notificação",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Criação de um alerta ignorada porque \"{{criteria}}\", listado antes deste critério, verifica a mesma coisa e também correspondeu. Dois níveis da mesma verificação abrem um único alerta, do primeiro.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Criação de um alerta ignorada para esta série ({{series}}) porque \"{{criteria}}\", listado antes deste critério, verifica a mesma coisa e também correspondeu a ela. Uma série em dois níveis da mesma verificação recebe um único alerta, do primeiro.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Criação de um incidente ignorada porque \"{{criteria}}\", listado antes deste critério, verifica a mesma coisa e também correspondeu. Dois níveis da mesma verificação abrem um único incidente, do primeiro.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "Os que uma importação, uma regra de importação automática ou uma política de alerta criou nunca são criados novamente.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "Se uma importação, uma regra de importação automática ou uma política de alerta o criou, ele nunca é criado novamente.",
   "Unlinked, and its criteria cleared.": "Desvinculado, e os critérios dele foram removidos.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Um modelo pode atender a uma política e não pode ser usado também por uma regra de importação automática. Apontar a política para outro modelo move os monitores dela para lá, com o histórico deles.",
   "A trial Twilio account can send only to numbers verified in it.": "Uma conta de teste do Twilio só pode enviar para números verificados nela.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "Removendo os critérios de {{templateName}} dos seus monitores: {{done}} de {{count}} monitores concluídos.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "Removendo os critérios de {{templateName}} dos seus monitores: {{done}} de {{count}} monitor concluído.",
@@ -68760,9 +68758,12 @@
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "O painel e o que o OneUptime envia a você usam este formato, em qualquer navegador. Automático segue o seu navegador, e nas mensagens é de 12 horas.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Seu nome e seu e-mail como sua equipe os vê, e o fuso horário, o formato da hora e o idioma que o OneUptime usa com você.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "O OneUptime não está entregando o trabalho a esta sonda: desde {{time}}, ele responde que está ocupado à maioria dos pedidos de trabalho das sondas. Nada precisa mudar na sonda, e ela se atualiza assim que o OneUptime voltar a distribuir o trabalho.",
+  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "Escolha a conexão que vai ler este pool. Assim que a primeira leitura dela aparecer aqui, pare o agente XCP-ng se nada mais precisar dele: a partir daí, o OneUptime descarta o que o agente envia para este pool.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Guardada de {{startDay}} a {{endDay}}, mas em vigor nos dias mostrados, em que caem os seus horários em {{timezone}}. Escolha os dias que pretende e depois salve.",
+  "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "O token de API do Xen Orchestra de uma conexão XCP-ng que lê um pool do qual você é proprietário expira em breve. Enviado duas semanas antes e novamente no último dia, até que um novo token seja informado.",
   "Working hours to check": "Horário comercial a verificar",
   "On-Call Rule Changed": "Regra de plantão alterada",
+  "XCP-ng API token about to expire": "Token de API do XCP-ng prestes a expirar",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Sua permissão está limitada a {{items}} com o rótulo {{labels}}, e isto só está em {{items}} que não têm nenhum desses rótulos.",
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Sua permissão está limitada a {{items}} com o rótulo {{labels}}, e este item ({{otherItem}}) também não tem nenhum desses rótulos.",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Sua permissão está limitada a {{items}} com determinados rótulos, e isto só está em {{items}} que não têm nenhum desses rótulos.",
@@ -68843,5 +68844,7 @@
   "Which One": "Qual objeto",
   "Whole vCenter": "vCenter inteiro",
   "Worked out from the last two reports": "Calculado a partir dos dois últimos relatórios",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Um modelo atende a uma política e a nenhuma regra de importação automática. Apontar a política para outro modelo move os monitores dela para lá, com o histórico deles.",
+  "Send your profiles' alerts to this notification": "Envie os alertas dos seus perfis para esta notificação"
 }

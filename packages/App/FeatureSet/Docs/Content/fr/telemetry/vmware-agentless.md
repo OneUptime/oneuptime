@@ -85,8 +85,8 @@ Un mot de passe enregistré n'est jamais envoyé qu'à l'adresse, par la sonde e
 
 Ouvrez la page **Paramètres** du vCenter. Sa carte **Collecte des données** propose **Collecter avec une sonde** pour un vCenter que l'agent envoie, et **Utiliser l'agent VMware** pour un vCenter qu'une sonde collecte. Passer à l'agent oublie le mot de passe enregistré.
 
-> [!WARNING]
-> Arrêtez l'agent VMware dès que la première collecte par la sonde réussit. Tant que les deux tournent, chaque métrique arrive deux fois.
+> [!TIP]
+> Arrêtez l'agent VMware dès que la première collecte par la sonde réussit. À partir de là, OneUptime écarte les métriques que l'agent envoie encore pour le vCenter, si bien qu'aucune n'arrive deux fois, et le fil du vCenter le signale une fois par jour tant qu'elles continuent d'arriver.
 
 ## Référence
 

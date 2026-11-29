@@ -68393,7 +68393,6 @@
   "Send a test alert": "أرسل تنبيهًا تجريبيًا",
   "Send alerts": "إرسال التنبيهات",
   "Send alerts: {{name}}": "إرسال التنبيهات: {{name}}",
-  "Send your profiles' alerts to it": "أرسل تنبيهات ملفات التعريف لديك إلى هذا الإشعار",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "تم تخطي إنشاء تنبيه لأن «{{criteria}}»، المُدرج قبل هذا المعيار، يفحص الشيء نفسه وتطابق أيضًا. مستويان من الفحص نفسه يفتحان تنبيهًا واحدًا، من المستوى الأول.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "تم تخطي إنشاء تنبيه لهذه السلسلة ({{series}}) لأن «{{criteria}}»، المُدرج قبل هذا المعيار، يفحص الشيء نفسه وتطابق معها أيضًا. السلسلة التي تقع في مستويين من الفحص نفسه تحصل على تنبيه واحد، من المستوى الأول.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "تم تخطي إنشاء حادثة لأن «{{criteria}}»، المُدرج قبل هذا المعيار، يفحص الشيء نفسه وتطابق أيضًا. مستويان من الفحص نفسه يفتحان حادثة واحدة، من المستوى الأول.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "لا يُعاد أبدًا إنشاء ما أنشأه استيراد أو قاعدة استيراد تلقائي أو سياسة تنبيه.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "إذا كان استيراد أو قاعدة استيراد تلقائي أو سياسة تنبيه قد أنشأها، فلن يُعاد إنشاؤها أبدًا.",
   "Unlinked, and its criteria cleared.": "أُلغي الربط ومُسحت معاييرها.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "يمكن أن يدعم القالب سياسة واحدة، ولا يمكن أن تستخدمه أيضًا قاعدة استيراد تلقائي. وتوجيه السياسة إلى قالب آخر ينقل مراقباتها إليه مع سجلها.",
   "A trial Twilio account can send only to numbers verified in it.": "لا يمكن لحساب Twilio التجريبي الإرسال إلا إلى الأرقام المُتحقَّق منها فيه.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "{{templateName}}: جارٍ مسح معاييره من مراقباته. المراقبات المنجزة: {{done}} من {{count}}.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "{{templateName}}: جارٍ مسح معاييره من مراقباته. اكتملت {{done}} من أصل {{count}} مراقبة.",
@@ -68760,9 +68758,12 @@
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "تستخدم لوحة المعلومات وما يرسله إليك OneUptime هذا التنسيق، في كل متصفح. التلقائي يتبع متصفحك، ويكون بنظام 12 ساعة في الرسائل.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "اسمك وبريدك الإلكتروني كما يراهما فريقك، والمنطقة الزمنية وتنسيق الوقت واللغة التي يستخدمها OneUptime معك.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "لا يسلّم OneUptime هذا المسبار عمله: منذ {{time}}، يجيب OneUptime عن معظم طلبات المسابير للعمل بأنه مشغول. لا يلزم تغيير شيء في المسبار، وسيلحق بما فاته حين يعود OneUptime إلى توزيع العمل.",
+  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "اختر الاتصال الذي سيقرأ هذا التجمّع. بمجرد أن تظهر أول قراءة له هنا، أوقف وكيل XCP-ng إن لم يكن هناك ما يحتاج إليه: من ذلك الحين يستبعد OneUptime ما يرسله الوكيل لهذا التجمّع.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "حُفظت على أنها من {{startDay}} إلى {{endDay}}، لكنها سارية في الأيام المعروضة، وهي الأيام التي تقع عليها أوقاتها في {{timezone}}. اختر الأيام التي تقصدها، ثم احفظ.",
+  "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "تنتهي قريبًا صلاحية رمز API الخاص بـ Xen Orchestra في اتصال XCP-ng يقرأ تجمّعًا تملكه. يُرسَل قبل أسبوعين ومرة أخرى في آخر يوم من صلاحيته، إلى أن يُدخَل رمز جديد.",
   "Working hours to check": "ساعات العمل بحاجة إلى مراجعة",
   "On-Call Rule Changed": "عُدِّلت قاعدة المناوبة",
+  "XCP-ng API token about to expire": "رمز API لاتصال XCP-ng على وشك انتهاء صلاحيته",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "إذنك مقصور على {{items}} التي تحمل التسمية {{labels}}، ولا يحمل أيٌّ من {{items}} المرتبطة بهذا العنصر أيًّا من هذه التسميات.",
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "إذنك مقصور على {{items}} التي تحمل التسمية {{labels}}، وهذا العنصر ({{otherItem}}) لا يحمل أيًّا من هذه التسميات أيضًا.",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "إذنك مقصور على {{items}} التي تحمل تسميات معيّنة، ولا يحمل أيٌّ من {{items}} المرتبطة بهذا العنصر أيًّا من هذه التسميات.",
@@ -68843,5 +68844,7 @@
   "Which One": "أي عنصر",
   "Whole vCenter": "vCenter بأكمله",
   "Worked out from the last two reports": "محسوب من آخر تقريرين",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "يدعم القالب سياسة واحدة ولا يدعم أي قاعدة استيراد تلقائي. وتوجيه السياسة إلى قالب آخر ينقل مراقباتها إليه مع سجلها.",
+  "Send your profiles' alerts to this notification": "أرسل تنبيهات ملفات التعريف لديك إلى هذا الإشعار"
 }

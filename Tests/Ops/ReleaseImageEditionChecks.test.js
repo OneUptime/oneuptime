@@ -436,7 +436,7 @@ describe("release.yml", () => {
   });
 
   test("the App build and merge publish version tags only, never the release tags", () => {
-    const appRuns = ["app-docker-image-build", "app-docker-image-merge"]
+    const appRuns = ["app-docker-image-build", "merge-core-docker-images"]
       .flatMap((name) => {
         return jobs[name].steps;
       })
@@ -444,7 +444,7 @@ describe("release.yml", () => {
       .join("\n");
 
     expect(appRuns).toContain(
-      '--tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"',
+      '--image app --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"',
     );
     expect(appRuns).not.toMatch(/--extra(-enterprise)?-tags/);
     expect(appRuns).not.toMatch(/\brelease\b/);

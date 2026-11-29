@@ -85,8 +85,8 @@ Ein gespeichertes Passwort wird immer nur an die Adresse, über die Sonde und an
 
 Öffnen Sie die Seite **Einstellungen** des vCenter. Seine Karte **Datenerfassung** bietet **Mit einer Sonde erfassen** für ein vCenter, das der Agent sendet, und **VMware-Agent verwenden** für eines, das eine Sonde erfasst. Beim Wechsel zum Agent wird das gespeicherte Passwort vergessen.
 
-> [!WARNING]
-> Beenden Sie den VMware-Agent, sobald die erste Erfassung durch die Sonde erfolgreich war. Solange beide laufen, kommt jede Metrik doppelt an.
+> [!TIP]
+> Beenden Sie den VMware-Agent, sobald die erste Erfassung durch die Sonde erfolgreich war. Von da an lässt OneUptime die Metriken weg, die der Agent noch für das vCenter sendet, sodass keine doppelt ankommt, und der Feed des vCenter sagt das einmal am Tag, solange sie weiter ankommen.
 
 ## Referenz
 

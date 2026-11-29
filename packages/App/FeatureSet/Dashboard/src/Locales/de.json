@@ -68393,7 +68393,6 @@
   "Send a test alert": "Testwarnung senden",
   "Send alerts": "Warnungen senden",
   "Send alerts: {{name}}": "Warnungen senden: {{name}}",
-  "Send your profiles' alerts to it": "Warnungen Ihrer Profile an die Benachrichtigung senden",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Es wurde keine Warnung erstellt, weil „{{criteria}}“, das vor diesem Kriterium steht, dasselbe prüft und ebenfalls zutraf. Zwei Stufen derselben Prüfung öffnen eine Warnung, von der ersten.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Für diese Serie ({{series}}) wurde keine Warnung erstellt, weil „{{criteria}}“, das vor diesem Kriterium steht, dasselbe prüft und ebenfalls auf sie zutraf. Eine Serie in zwei Stufen derselben Prüfung erhält eine Warnung, von der ersten.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Es wurde kein Vorfall erstellt, weil „{{criteria}}“, das vor diesem Kriterium steht, dasselbe prüft und ebenfalls zutraf. Zwei Stufen derselben Prüfung öffnen einen Vorfall, von der ersten.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "Monitore, die ein Import, eine Regel für automatischen Import oder eine Warnungsrichtlinie erstellt hat, werden nie wieder erstellt.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "Hat ein Import, eine Regel für automatischen Import oder eine Warnungsrichtlinie ihn erstellt, wird er nie wieder erstellt.",
   "Unlinked, and its criteria cleared.": "Verknüpfung aufgehoben und Kriterien entfernt.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Eine Vorlage kann eine Richtlinie speisen, aber nicht zusätzlich von einer Regel für automatischen Import verwendet werden. Wird die Richtlinie auf eine andere Vorlage umgestellt, ziehen ihre Monitore samt Verlauf dorthin um.",
   "A trial Twilio account can send only to numbers verified in it.": "Ein Twilio-Testkonto kann nur an Nummern senden, die darin verifiziert sind.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "Die Kriterien von {{templateName}} werden von ihren Monitoren entfernt: {{done}} von {{count}} Monitoren erledigt.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "Die Kriterien von {{templateName}} werden von ihren Monitoren entfernt: {{done}} von {{count}} Monitor erledigt.",
@@ -68760,9 +68758,12 @@
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Das Dashboard und alles, was OneUptime Ihnen sendet, verwenden dieses Format, in jedem Browser. Automatisch folgt Ihrem Browser, und Nachrichten verwenden dann das 12-Stunden-Format.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ihr Name und Ihre E-Mail-Adresse, wie Ihr Team sie sieht, und die Zeitzone, das Zeitformat und die Sprache, die OneUptime für Sie verwendet.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime übergibt dieser Sonde ihre Arbeit nicht: Seit {{time}} lehnt OneUptime die meisten Arbeitsanfragen der Sonden als ausgelastet ab. An der Sonde muss nichts geändert werden, und sie holt auf, sobald OneUptime die Arbeit wieder verteilt.",
+  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "Wählen Sie die Verbindung, die diesen Pool lesen soll. Sobald ihr erster Lesevorgang hier erscheint, stoppen Sie den XCP-ng-Agent, wenn nichts anderes ihn braucht: OneUptime lässt von da an weg, was der Agent für diesen Pool sendet.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Gespeichert als {{startDay}} bis {{endDay}}, aber an den angezeigten Tagen, auf die seine Zeiten in {{timezone}} fallen. Wählen Sie die gemeinten Tage und speichern Sie dann.",
+  "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "Das Xen-Orchestra-API-Token einer XCP-ng-Verbindung, die einen Ihnen gehörenden Pool liest, läuft bald ab. Wird zwei Wochen vorher und noch einmal an seinem letzten Tag gesendet, bis ein neues Token eingegeben wird.",
   "Working hours to check": "Arbeitszeiten zu prüfen",
   "On-Call Rule Changed": "Bereitschaftsregel geändert",
+  "XCP-ng API token about to expire": "XCP-ng-API-Token läuft bald ab",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Ihre Berechtigung ist auf {{items}} mit der Beschriftung {{labels}} beschränkt, und die {{items}}, zu denen dies gehört, tragen keine dieser Beschriftungen.",
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Ihre Berechtigung ist auf {{items}} mit der Beschriftung {{labels}} beschränkt, und auch dieser Eintrag ({{otherItem}}) trägt keine dieser Beschriftungen.",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Ihre Berechtigung ist auf {{items}} mit bestimmten Beschriftungen beschränkt, und die {{items}}, zu denen dies gehört, tragen keine dieser Beschriftungen.",
@@ -68843,5 +68844,7 @@
   "Which One": "Welches Objekt",
   "Whole vCenter": "Gesamtes vCenter",
   "Worked out from the last two reports": "Aus den letzten zwei Meldungen errechnet",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Eine Vorlage speist eine Richtlinie und keine Regel für automatischen Import. Wird die Richtlinie auf eine andere Vorlage umgestellt, ziehen ihre Monitore samt Verlauf dorthin um.",
+  "Send your profiles' alerts to this notification": "Warnungen Ihrer Profile an die Benachrichtigung senden"
 }

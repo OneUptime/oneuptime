@@ -68393,7 +68393,6 @@
   "Send a test alert": "Send en testadvarsel",
   "Send alerts": "Send advarsler",
   "Send alerts: {{name}}": "Send advarsler: {{name}}",
-  "Send your profiles' alerts to it": "Send dine profilers advarsler til notifikationen",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Der blev ikke oprettet en advarsel, fordi \"{{criteria}}\", der står før dette kriterium, tjekker det samme og også ramte. To niveauer af samme tjek åbner én advarsel, fra det første.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Der blev ikke oprettet en advarsel for denne serie ({{series}}), fordi \"{{criteria}}\", der står før dette kriterium, tjekker det samme og også ramte den. En serie i to niveauer af samme tjek får én advarsel, fra det første.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Der blev ikke oprettet en hændelse, fordi \"{{criteria}}\", der står før dette kriterium, tjekker det samme og også ramte. To niveauer af samme tjek åbner én hændelse, fra det første.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "Monitorer, som en import, en regel for automatisk import eller en advarselspolitik har oprettet, oprettes aldrig igen.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "Hvis en import, en regel for automatisk import eller en advarselspolitik har oprettet den, oprettes den aldrig igen.",
   "Unlinked, and its criteria cleared.": "Frakoblet, og dens kriterier er ryddet.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "En skabelon kan bruges af én politik og kan ikke også bruges af en regel for automatisk import. Peger du politikken på en anden skabelon, flyttes dens monitorer derhen med deres historik.",
   "A trial Twilio account can send only to numbers verified in it.": "En Twilio-prøvekonto kan kun sende til numre, der er verificeret i den.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "Kriterierne fra {{templateName}} ryddes fra monitorerne: {{done}} af {{count}} monitorer færdige.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "Kriterierne fra {{templateName}} ryddes fra monitorerne: {{done}} af {{count}} monitor færdig.",
@@ -68760,9 +68758,12 @@
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Dashboardet og det, OneUptime sender dig, bruger dette format i alle browsere. Automatisk følger din browser, og beskeder bruger så 12 timer.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Dit navn og din e-mail, som dit team ser dem, og den tidszone, det tidsformat og det sprog, OneUptime bruger med dig.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime giver ikke denne sonde dens arbejde: siden {{time}} har OneUptime svaret optaget på de fleste af sondernes anmodninger om arbejde. Intet på sonden skal ændres, og den indhenter det, så snart OneUptime deler arbejdet ud igen.",
+  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "Vælg den forbindelse, der skal læse denne pool. Så snart dens første læsning vises her, skal du stoppe XCP-ng-agenten, hvis intet andet bruger den: fra da af udelader OneUptime det, agenten sender for denne pool.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Gemt som {{startDay}} til {{endDay}}, men gælder de viste dage, som tiderne falder på i {{timezone}}. Vælg de dage, du mener, og gem så.",
+  "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "Xen Orchestra-API-tokenet for en XCP-ng-forbindelse, der læser en pool, du ejer, udløber snart. Sendes to uger før og igen på tokenets sidste dag, indtil et nyt token er indtastet.",
   "Working hours to check": "Arbejdstid at tjekke",
   "On-Call Rule Changed": "Vagtregel ændret",
+  "XCP-ng API token about to expire": "XCP-ng-API-token udløber snart",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Din tilladelse er begrænset til {{items}} med etiketten {{labels}}, og ingen af de {{items}}, som dette hører til, har en af disse etiketter.",
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Din tilladelse er begrænset til {{items}} med etiketten {{labels}}, og dette element ({{otherItem}}) har heller ingen af disse etiketter.",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Din tilladelse er begrænset til {{items}} med bestemte etiketter, og ingen af de {{items}}, som dette hører til, har en af disse etiketter.",
@@ -68843,5 +68844,7 @@
   "Which One": "Hvilket objekt",
   "Whole vCenter": "Hele vCenter",
   "Worked out from the last two reports": "Udregnet ud fra de to seneste rapporter",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "En skabelon bruges af én politik og af ingen regel for automatisk import. Peger du politikken på en anden skabelon, flyttes dens monitorer derhen med deres historik.",
+  "Send your profiles' alerts to this notification": "Send dine profilers advarsler til notifikationen"
 }

@@ -68393,7 +68393,6 @@
   "Send a test alert": "Send a test alert",
   "Send alerts": "Send alerts",
   "Send alerts: {{name}}": "Send alerts: {{name}}",
-  "Send your profiles' alerts to it": "Send your profiles' alerts to it",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "Those that an import, an auto import rule or an alert policy made are never made again.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "If an import, an auto import rule or an alert policy made it, it is never made again.",
   "Unlinked, and its criteria cleared.": "Unlinked, and its criteria cleared.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.",
   "A trial Twilio account can send only to numbers verified in it.": "A trial Twilio account can send only to numbers verified in it.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitor done.",
@@ -68760,9 +68758,12 @@
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.",
+  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.",
+  "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.",
   "Working hours to check": "Working hours to check",
   "On-Call Rule Changed": "On-Call Rule Changed",
+  "XCP-ng API token about to expire": "XCP-ng API token about to expire",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.",
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.",
@@ -68843,5 +68844,7 @@
   "Which One": "Which One",
   "Whole vCenter": "Whole vCenter",
   "Worked out from the last two reports": "Worked out from the last two reports",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.",
+  "Send your profiles' alerts to this notification": "Send your profiles' alerts to this notification"
 }

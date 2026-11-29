@@ -68393,7 +68393,6 @@
   "Send a test alert": "Отправьте тестовое оповещение",
   "Send alerts": "Отправить оповещения",
   "Send alerts: {{name}}": "Отправить оповещения: {{name}}",
-  "Send your profiles' alerts to it": "Направьте оповещения ваших профилей в это уведомление",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Создание оповещения пропущено, так как «{{criteria}}», указанный перед этим критерием, проверяет то же самое и тоже совпал. Два уровня одной проверки открывают одно оповещение — от первого.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Создание оповещения для этого ряда ({{series}}) пропущено, так как «{{criteria}}», указанный перед этим критерием, проверяет то же самое и тоже с ним совпал. Ряд, попавший в два уровня одной проверки, получает одно оповещение — от первого.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Создание инцидента пропущено, так как «{{criteria}}», указанный перед этим критерием, проверяет то же самое и тоже совпал. Два уровня одной проверки открывают один инцидент — от первого.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "То, что создали импорт, правило автоимпорта или политика оповещений, больше никогда не создаётся заново.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "То, что создали импорт, правило автоимпорта или политика оповещений, больше никогда не создаётся заново.",
   "Unlinked, and its criteria cleared.": "Отвязан, критерии удалены.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Шаблон может обслуживать одну политику и не может одновременно использоваться правилом автоматического импорта. Если указать для политики другой шаблон, её мониторы переносятся туда вместе с историей.",
   "A trial Twilio account can send only to numbers verified in it.": "Пробный аккаунт Twilio может отправлять сообщения только на номера, подтверждённые в нём.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "{{templateName}}: удаление критериев шаблона из его мониторов — готово {{done}} из {{count}}.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "{{templateName}}: удаление критериев шаблона из его мониторов — готово {{done}} из {{count}}.",
@@ -68760,9 +68758,12 @@
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Панель и всё, что OneUptime отправляет вам, используют этот формат в любом браузере. «Автоматически» следует вашему браузеру, а в сообщениях время 12-часовое.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ваши имя и адрес электронной почты, как их видит ваша команда, и часовой пояс, формат времени и язык, которые OneUptime использует для вас.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime не передаёт этому зонду его работу: с {{time}} OneUptime отвечает «занято» на большинство запросов зондов на работу. Менять в зонде ничего не нужно: он наверстает отставание, как только OneUptime снова начнёт раздавать работу.",
+  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "Выберите подключение, которое будет читать этот пул. Как только здесь появится его первое чтение, остановите агент XCP-ng, если он больше ни для чего не нужен: с этого момента OneUptime отбрасывает то, что агент присылает для этого пула.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Сохранено как «{{startDay}} – {{endDay}}», но действует в показанные дни: на них приходится это время в {{timezone}}. Выберите нужные дни, затем сохраните.",
+  "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "Срок действия API-токена Xen Orchestra у подключения XCP-ng, которое читает принадлежащий вам пул, скоро истекает. Отправляется за две недели и ещё раз в последний день, пока не будет введён новый токен.",
   "Working hours to check": "Рабочие часы на проверку",
   "On-Call Rule Changed": "Правило дежурства изменено",
+  "XCP-ng API token about to expire": "Срок действия API-токена XCP-ng скоро истекает",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Ваши права распространяются только на {{items}} с меткой {{labels}}, а это относится только к элементам ({{items}}), у которых нет ни одной из этих меток.",
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Ваши права распространяются только на {{items}} с меткой {{labels}}, и у этого элемента ({{otherItem}}) тоже нет ни одной из этих меток.",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Ваши права распространяются только на {{items}} с определёнными метками, а это относится только к элементам ({{items}}), у которых нет ни одной из этих меток.",
@@ -68843,5 +68844,7 @@
   "Which One": "Какой объект",
   "Whole vCenter": "Весь vCenter",
   "Worked out from the last two reports": "Вычислено по двум последним отчётам",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Шаблон обслуживает одну политику и ни одного правила автоматического импорта. Если указать для политики другой шаблон, её мониторы переносятся туда вместе с историей.",
+  "Send your profiles' alerts to this notification": "Направьте оповещения ваших профилей в это уведомление"
 }

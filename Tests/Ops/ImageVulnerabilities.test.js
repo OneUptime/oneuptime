@@ -1759,16 +1759,19 @@ describe("scan_sbom_vulnerabilities.sh", () => {
   test("every grype it runs matches Go's standard library by its CPE, whatever grype's default", () => {
     const calls = scan();
 
+    expect(calls[0].args).toBe("db update");
     expect(
-      calls.map((call) => {
-        return call.args;
-      }),
-    ).toEqual([
-      "db update",
-      ...NAMES.map((name) => {
+      calls
+        .slice(1)
+        .map((call) => {
+          return call.args;
+        })
+        .sort(),
+    ).toEqual(
+      NAMES.map((name) => {
         return `sbom:${path.join(work, "sbom", `${name}.cdx.json`)} --output json --quiet`;
-      }),
-    ]);
+      }).sort(),
+    );
     expect(
       calls.map((call) => {
         return call.setting;

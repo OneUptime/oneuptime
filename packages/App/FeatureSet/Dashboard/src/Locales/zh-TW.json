@@ -68393,7 +68393,6 @@
   "Send a test alert": "傳送測試警示",
   "Send alerts": "傳送警示",
   "Send alerts: {{name}}": "傳送警示：{{name}}",
-  "Send your profiles' alerts to it": "將你的 profile 的警示傳送到此通知",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "已略過建立警示，因為排在此條件之前的「{{criteria}}」檢查的是同一項內容，也同樣相符。同一檢查的兩個級別只會開啟一則警示，來自第一個級別。",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "已略過為此序列（{{series}}）建立警示，因為排在此條件之前的「{{criteria}}」檢查的是同一項內容，也與它相符。處於同一檢查兩個級別的序列只會收到一則警示，來自第一個級別。",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "已略過建立事件，因為排在此條件之前的「{{criteria}}」檢查的是同一項內容，也同樣相符。同一檢查的兩個級別只會開啟一個事件，來自第一個級別。",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "由匯入、自動匯入規則或警示原則建立的監測器不會再次被建立。",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "由匯入、自動匯入規則或警示原則建立的監測器不會再次被建立。",
   "Unlinked, and its criteria cleared.": "已取消連結，並已清除其條件。",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "一個範本只能用於一個原則，也不能同時被自動匯入規則使用。將原則指向另一個範本時，其監測器會連同歷程記錄一起移至該範本。",
   "A trial Twilio account can send only to numbers verified in it.": "Twilio 試用帳戶只能傳送到在該帳戶中驗證過的號碼。",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "正在從 {{templateName}} 的監測器清除其條件：已完成 {{done}}/{{count}} 個監測器。",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "正在從 {{templateName}} 的監測器清除其條件：已完成 {{done}}/{{count}} 個監測器。",
@@ -68760,9 +68758,12 @@
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "儀表板和 OneUptime 發給你的訊息在任何瀏覽器中都使用此格式。自動會跟隨你的瀏覽器，訊息中則使用 12 小時制。",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "團隊看到的您的姓名和電子郵件，以及 OneUptime 對您使用的時區、時間格式和語言。",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime 沒有把工作分派給此探測器：自 {{time}} 起，OneUptime 對大多數探測器的工作請求都回覆忙碌。探測器上無需做任何變更，一旦 OneUptime 重新分派工作，它就會趕上進度。",
+  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "請選擇讀取此資源池的連線。一旦其首次讀取顯示在這裡，如果沒有其他用途，請停止 XCP-ng 代理程式：從那時起，OneUptime 會捨棄該代理程式為此資源池傳送的資料。",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "儲存為 {{startDay}} 至 {{endDay}}，但實際在所顯示的日期生效：在 {{timezone}} 中，其時間落在這些日期上。請選擇您想要的日期，然後儲存。",
+  "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "讀取您所擁有資源池的 XCP-ng 連線，其 Xen Orchestra API 權杖即將到期。會在到期前兩週傳送一次，並在最後一天再傳送一次，直到輸入新權杖為止。",
   "Working hours to check": "待檢查的工作時間",
   "On-Call Rule Changed": "待命規則已變更",
+  "XCP-ng API token about to expire": "XCP-ng API 權杖即將到期",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有標籤 {{labels}} 的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。",
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "您的權限僅限於帶有標籤 {{labels}} 的{{items}}，而此{{otherItem}}也不帶有其中任何一個標籤。",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有特定標籤的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。",
@@ -68843,5 +68844,7 @@
   "Which One": "具體對象",
   "Whole vCenter": "整個 vCenter",
   "Worked out from the last two reports": "根據最近兩次回報計算得出",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "一個範本只用於一個原則，不用於任何自動匯入規則。將原則指向另一個範本時，其監測器會連同歷程記錄一起移至該範本。",
+  "Send your profiles' alerts to this notification": "將你的 profile 的警示傳送到此通知"
 }
