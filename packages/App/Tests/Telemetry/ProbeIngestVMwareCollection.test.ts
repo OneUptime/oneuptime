@@ -1,6 +1,4 @@
-import {
-  ProbeConnectionRefusals,
-} from "Common/Types/Probe/ProbeConnectionRefusals";
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import VMwareVCenterConnectionTestService from "Common/Server/Services/VMwareVCenterConnectionTestService";
 import VMwareVCenterService from "Common/Server/Services/VMwareVCenterService";

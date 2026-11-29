@@ -581,10 +581,10 @@ describe("POST /smtp-config/test", () => {
      * What happened and what to check in OneUptime's words, the mail
      * server's own answer beside them for the dialog's Details (#7268).
      */
-    const expectFailure: (
+    const expectFailure: (result: RouteCallResult, message: string) => void = (
       result: RouteCallResult,
       message: string,
-    ) => void = (result: RouteCallResult, message: string): void => {
+    ): void => {
       const error: Exception = result.thrownToNext as Exception;
 
       expect(error).toBeInstanceOf(BadDataException);

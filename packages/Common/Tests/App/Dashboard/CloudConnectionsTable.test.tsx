@@ -1060,9 +1060,9 @@ describe("its actions", () => {
     await act(async () => {
       await action("View error").onClick(
         connection({
+          // No read summary: a failure of no kind OneUptime words.
           lastError: "Something the cloud said that OneUptime has no words for",
           lastPulledAt: new Date("2026-10-21T10:00:00Z"),
-          lastPullResult: undefined,
         }),
         getJestMockFunction(),
       );

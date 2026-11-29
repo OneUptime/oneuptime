@@ -754,9 +754,7 @@ describe("POST /probe/network-device-diagnostic/response/ingest", () => {
       );
 
       expect(diagnosticService.recordReport).not.toHaveBeenCalled();
-      expectBadDataResponse(
-        'status is neither "Completed" nor "Failed"',
-      );
+      expectBadDataResponse('status is neither "Completed" nor "Failed"');
     },
   );
 

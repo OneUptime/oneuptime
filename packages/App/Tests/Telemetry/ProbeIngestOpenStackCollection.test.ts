@@ -1,6 +1,4 @@
-import {
-  ProbeConnectionRefusals,
-} from "Common/Types/Probe/ProbeConnectionRefusals";
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import OpenStackCloudConnectionTestService from "Common/Server/Services/OpenStackCloudConnectionTestService";
 import OpenStackCloudService from "Common/Server/Services/OpenStackCloudService";

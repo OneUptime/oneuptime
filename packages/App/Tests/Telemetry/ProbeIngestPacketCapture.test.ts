@@ -464,9 +464,7 @@ describe("POST /probe/packet-capture/capability", () => {
   test("a body that is not an object is no report", async () => {
     await call(CAPABILITY_URI, makeRequest({ body: ["x"] }));
 
-    expect(refusal()).toContain(
-      "packetCaptureCapability is not an object",
-    );
+    expect(refusal()).toContain("packetCaptureCapability is not an object");
   });
 
   test("a failure of the service is passed on", async () => {

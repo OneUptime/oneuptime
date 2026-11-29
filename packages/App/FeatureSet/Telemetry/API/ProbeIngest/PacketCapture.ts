@@ -146,7 +146,8 @@ router.post(
           new BadDataException(
             getUnreadableProbeReport({
               report: "what it can capture",
-              problem: "packetCaptureCapability is not an object with isEnabled true or false",
+              problem:
+                "packetCaptureCapability is not an object with isEnabled true or false",
             }),
           ),
         );
@@ -400,7 +401,8 @@ router.post(
               new BadDataException(
                 getUnreadableProbeReport({
                   report: "a packet capture's result",
-                  problem: "pcapBase64 is not the capture file as base64 within the capture's size limit",
+                  problem:
+                    "pcapBase64 is not the capture file as base64 within the capture's size limit",
                 }),
               ),
             );

@@ -1,6 +1,4 @@
-import {
-  ProbeConnectionRefusals,
-} from "Common/Types/Probe/ProbeConnectionRefusals";
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
 import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import { ProbeExpressRequest } from "../../Types/Request";

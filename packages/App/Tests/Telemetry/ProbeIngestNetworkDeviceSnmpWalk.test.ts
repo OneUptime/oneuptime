@@ -1,6 +1,4 @@
-import {
-  getUnreadableProbeReport,
-} from "Common/Types/Probe/ProbeConnectionRefusals";
+import { getUnreadableProbeReport } from "Common/Types/Probe/ProbeConnectionRefusals";
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import NetworkDeviceDiagnosticService from "Common/Server/Services/NetworkDeviceDiagnosticService";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";

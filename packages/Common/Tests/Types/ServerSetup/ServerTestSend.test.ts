@@ -180,7 +180,7 @@ describe("what an answer says", () => {
   });
 
   test("with no provider or reason, the sentence still reads whole", () => {
-    const refused: { template: string; values: Record<string, string> } =
+    const refused: ServerTestSendSentence =
       getServerTestSendSentence(
         answer({
           result: ServerTestSendResult.Refused,

@@ -96,11 +96,11 @@ router.post(
           excludeScanIds.length > MAX_EXCLUDED_SCAN_IDS)
       ) {
         throw new BadDataException(
-                getUnreadableProbeReport({
-                  report: "a request for discovery scans",
-                  problem: `excludeScanIds is not a list of at most ${MAX_EXCLUDED_SCAN_IDS} scan IDs`,
-                }),
-              );
+          getUnreadableProbeReport({
+            report: "a request for discovery scans",
+            problem: `excludeScanIds is not a list of at most ${MAX_EXCLUDED_SCAN_IDS} scan IDs`,
+          }),
+        );
       }
 
       const excludedIds: Array<ObjectID> = [];
@@ -112,11 +112,11 @@ router.post(
             !ObjectID.isValidUUID(excludedId)
           ) {
             throw new BadDataException(
-                    getUnreadableProbeReport({
-                      report: "a request for discovery scans",
-                      problem: "excludeScanIds holds something that is not a scan ID",
-                    }),
-                  );
+              getUnreadableProbeReport({
+                report: "a request for discovery scans",
+                problem: "excludeScanIds holds something that is not a scan ID",
+              }),
+            );
           }
 
           excludedIds.push(new ObjectID(excludedId));
