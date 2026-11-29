@@ -230,9 +230,13 @@ describe("getAttachmentLeftOutReason", () => {
       expect(ATTACHMENT_LEFT_OUT_MESSAGES[reason].length).toBeGreaterThan(20);
     }
 
+    // Each figure and its unit on one line: a no-break space between them.
     expect(
       ATTACHMENT_LEFT_OUT_MESSAGES[AttachmentLeftOutReason.TooLarge],
-    ).toContain("10 MB");
+    ).toContain("10 MB");
+    expect(
+      ATTACHMENT_LEFT_OUT_MESSAGES[AttachmentLeftOutReason.OverTotalSize],
+    ).toContain("10 MB");
     expect(
       ATTACHMENT_LEFT_OUT_MESSAGES[AttachmentLeftOutReason.TooMany],
     ).toContain("20");

@@ -262,6 +262,11 @@ export default class SecurityBlockAPI extends BaseAPI<
                   ),
                   blocks: holder ? [...holder.blocks] : [],
                   quarantinesFiles: Boolean(holder?.quarantinesFiles),
+                  /*
+                   * Whether a challenge is held there as one (#11516): a
+                   * block's Enforced At says what CrowdSec holds it as.
+                   */
+                  canChallenge: destination.canChallenge === true,
                 } as JSONObject;
               },
             ),
@@ -382,6 +387,10 @@ export default class SecurityBlockAPI extends BaseAPI<
                 enforcesOnEveryMachine: holder.enforcesOnEveryMachine,
                 blocks: [...holder.blocks],
                 quarantinesFiles: holder.quarantinesFiles,
+                // Which connection it is enforced through (#11519).
+                ...(holder.connectionId
+                  ? { connectionId: holder.connectionId }
+                  : {}),
               };
             }),
             blocks: inForce.map((block: SecurityBlock): JSONObject => {

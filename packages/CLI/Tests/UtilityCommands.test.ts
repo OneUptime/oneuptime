@@ -245,6 +245,58 @@ describe("UtilityCommands", () => {
 
       expect(consoleLogSpy).toHaveBeenCalled();
     });
+
+    it("filters resources case-insensitively with --search <term>", async () => {
+      const program: Command = createProgram();
+      await program.parseAsync([
+        "node",
+        "test",
+        "resources",
+        "--search",
+        "ON-CALL",
+        "--json",
+      ]);
+
+      const rows: Array<{
+        name: string;
+        singularName: string;
+        pluralName: string;
+        apiPath: string;
+      }> = JSON.parse(consoleLogSpy.mock.calls[0][0]) as Array<{
+        name: string;
+        singularName: string;
+        pluralName: string;
+        apiPath: string;
+      }>;
+      expect(rows.length).toBeGreaterThan(0);
+      expect(
+        rows.some((row: { name: string }): boolean => {
+          return row.name.includes("on-call");
+        }),
+      ).toBe(true);
+      for (const row of rows) {
+        const matches: boolean =
+          row.name.toLowerCase().includes("on-call") ||
+          row.singularName.toLowerCase().includes("on-call") ||
+          row.pluralName.toLowerCase().includes("on-call") ||
+          row.apiPath.toLowerCase().includes("on-call");
+        expect(matches).toBe(true);
+      }
+    });
+
+    it("returns an empty JSON array when --search matches nothing", async () => {
+      const program: Command = createProgram();
+      await program.parseAsync([
+        "node",
+        "test",
+        "resources",
+        "--search",
+        "definitely-not-a-resource-xyz",
+        "--json",
+      ]);
+
+      expect(JSON.parse(consoleLogSpy.mock.calls[0][0])).toEqual([]);
+    });
   });
 
   describe("resources output format through the CLI entry point", () => {

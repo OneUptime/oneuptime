@@ -1,5 +1,9 @@
 import { DashboardResourceScope } from "../../../Types/Dashboard/DashboardResourceScope";
-import { Translator } from "../../../Types/Translator";
+import {
+  Translator,
+  toLabelTerm,
+  translationKey,
+} from "../../../Types/Translator";
 
 /*
  * The words a dashboard says a variable's kind of resource with
@@ -37,36 +41,42 @@ export function getDashboardResourceScopeAllLabel(
   }
 }
 
-// The kind's name, as the Variables dialog offers it.
+// Each kind's name, in English: the keys the Variables dialog looks up.
+const DASHBOARD_RESOURCE_SCOPE_NAMES: Readonly<
+  Record<DashboardResourceScope, string>
+> = {
+  [DashboardResourceScope.KubernetesCluster]: translationKey(
+    "Kubernetes clusters",
+  ),
+  [DashboardResourceScope.Host]: translationKey("Hosts"),
+  [DashboardResourceScope.DockerSwarmCluster]: translationKey(
+    "Docker Swarm clusters",
+  ),
+  [DashboardResourceScope.ProxmoxCluster]: translationKey("Proxmox clusters"),
+  [DashboardResourceScope.OpenStackCloud]: translationKey("OpenStack clouds"),
+  [DashboardResourceScope.VMwareVCenter]: translationKey("VMware vCenters"),
+  [DashboardResourceScope.XcpNgPool]: translationKey("XCP-ng pools"),
+  [DashboardResourceScope.CephCluster]: translationKey("Ceph clusters"),
+  [DashboardResourceScope.StorageArray]: translationKey("Storage arrays"),
+};
+
+/*
+ * The kind's name, as the Variables dialog offers it: an option of its
+ * Resource Type, which starts with a capital in every language. Several of
+ * these nouns are worded for the middle of a sentence elsewhere
+ * ("clústeres de Proxmox", "кластеры Ceph"), so the name goes through
+ * toLabelTerm (#7607).
+ */
 export function getDashboardResourceScopeName(
   translator: Translator,
   scope: DashboardResourceScope,
 ): string {
-  switch (scope) {
-    case DashboardResourceScope.KubernetesCluster:
-      return (
-        translator.translateText("Kubernetes clusters") || "Kubernetes clusters"
-      );
-    case DashboardResourceScope.Host:
-      return translator.translateText("Hosts") || "Hosts";
-    case DashboardResourceScope.DockerSwarmCluster:
-      return (
-        translator.translateText("Docker Swarm clusters") ||
-        "Docker Swarm clusters"
-      );
-    case DashboardResourceScope.ProxmoxCluster:
-      return translator.translateText("Proxmox clusters") || "Proxmox clusters";
-    case DashboardResourceScope.OpenStackCloud:
-      return translator.translateText("OpenStack clouds") || "OpenStack clouds";
-    case DashboardResourceScope.VMwareVCenter:
-      return translator.translateText("VMware vCenters") || "VMware vCenters";
-    case DashboardResourceScope.XcpNgPool:
-      return translator.translateText("XCP-ng pools") || "XCP-ng pools";
-    case DashboardResourceScope.CephCluster:
-      return translator.translateText("Ceph clusters") || "Ceph clusters";
-    case DashboardResourceScope.StorageArray:
-      return translator.translateText("Storage arrays") || "Storage arrays";
-  }
+  const label: string = DASHBOARD_RESOURCE_SCOPE_NAMES[scope];
+
+  return toLabelTerm(
+    translator.translateText(label) || label,
+    translator.language,
+  );
 }
 
 // What a board of the kind says while the project has none of it.

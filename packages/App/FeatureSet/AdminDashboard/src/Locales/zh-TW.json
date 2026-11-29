@@ -4700,5 +4700,12 @@
   "Probe scheduling": "探測器工作分派",
   "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "自 {{time}} 起，{{replicas}} 對大多數探測器的工作請求都回覆忙碌，{{probes}}因此得不到工作：它們的監測器檢查延遲，或根本沒有檢查。",
   "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "重新啟動它列出的 App 副本，並在它們的日誌中尋找探測器警示行。如果只是槽位不足，請調高 PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS：/metrics/probe-scheduling 會顯示每個副本如何向探測器分派工作。",
-  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "探測器上無需做任何變更：App 副本沒有把工作分派給它（見上方的探測器工作分派），一旦它們重新分派，它就會趕上進度。"
+  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "探測器上無需做任何變更：App 副本沒有把工作分派給它（見上方的探測器工作分派），一旦它們重新分派，它就會趕上進度。",
+  "Rename": "重新命名",
+  "Rename {{itemName}}": "重新命名 {{itemName}}",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "選擇器只會以名稱顯示每個 {{kind}}。請為它取一個與此專案中其他 {{kind}} 都不同的名稱。",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "您的權限僅限於帶有標籤 {{labels}} 的{{items}}，而此{{otherItem}}也不帶有其中任何一個標籤。",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "您的權限僅限於帶有特定標籤的{{items}}，而此{{otherItem}}也不帶有其中任何一個標籤。",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有標籤 {{labels}} 的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有特定標籤的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。"
 }

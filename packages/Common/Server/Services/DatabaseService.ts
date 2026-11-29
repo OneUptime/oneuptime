@@ -41,8 +41,10 @@ import UpdateScopePermission from "../Types/Database/Permissions/UpdateScopePerm
 import OwnedScopePermission from "../Types/Database/Permissions/OwnedScopePermission";
 import AccessControlPermission, {
   ColumnKeptToLabels,
-  RelatedColumnsKeptToLabels,
 } from "../Types/Database/Permissions/AccessControlPermission";
+import RelatedRecordReach, {
+  RelatedColumnsKept,
+} from "../Types/Database/Permissions/RelatedRecordReach";
 import SortValidator from "../Types/Database/Permissions/SortValidator";
 import RuleOwningTeams from "../Utils/Rules/RuleOwningTeams";
 import RuleSetCache from "../Utils/Rules/RuleSetCache";
@@ -83,7 +85,10 @@ import ListChangesUtil, { ListChanges } from "../../Types/Database/ListChanges";
 import PresentedKey from "../Utils/PresentedKey/PresentedKey";
 import PresentedKeysAtRest from "../Utils/PresentedKey/PresentedKeysAtRest";
 import PasswordHash from "../Utils/PasswordHash";
-import PostgresErrorTranslator from "../Utils/Database/PostgresErrorTranslator";
+import PostgresErrorTranslator, {
+  TranslatedPostgresException,
+} from "../Utils/Database/PostgresErrorTranslator";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import { StatementContext } from "../Utils/Database/StatementOutcome";
 import WriteProgress from "../Utils/Database/WriteProgress";
 import RetiredColumns, {
@@ -144,7 +149,10 @@ import OneUptimeDate from "../../Types/Date";
 import Dictionary from "../../Types/Dictionary";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { getUniqueValueTakenMessage } from "../../Types/Database/UniqueValueTaken";
-import NameTakenException from "../../Types/Exception/NameTakenException";
+import NameTakenException, {
+  NameHolder,
+  TAKEN_BY_ID_FIELD,
+} from "../../Types/Exception/NameTakenException";
 import ValueTakenException from "../../Types/Exception/ValueTakenException";
 import { ARCHIVED_COLUMN } from "../../Utils/ArchivableValues";
 import DatabaseNotConnectedException from "../../Types/Exception/DatabaseNotConnectedException";
@@ -304,8 +312,8 @@ const RULE_CRITERIA_RELATION_OPERATORS: ReadonlySet<RuleCriteriaOperator> =
  */
 interface KeptColumnsOfRead {
   byProject: Map<string, Array<ColumnKeptToLabels>>;
-  related: Array<RelatedColumnsKeptToLabels>;
-  relatedByProject: Map<string, Array<RelatedColumnsKeptToLabels>>;
+  related: Array<RelatedColumnsKept>;
+  relatedByProject: Map<string, Array<RelatedColumnsKept>>;
 }
 
 // An update or a delete whose rows keepRowsCallerMayWrite reads.
@@ -6743,16 +6751,17 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   }
 
   /*
-   * Whether deleting rows of this table sends delete events: only with the
-   * delete workflow trigger, which _deleteBy sends them alongside.
+   * Whether deleting rows of this table sends delete events: whenever it
+   * announces its deletes, in a project. They went only with the delete
+   * workflow trigger once, so a table that triggers no workflows - a pull
+   * request linked to a case or an issue, an Android device's log session -
+   * said nothing of a delete (#11290).
    */
   private sendsRealtimeDeleteEvents(
     props: DatabaseCommonInteractionProps,
   ): boolean {
     return Boolean(
       this.model.enableRealtimeEventsOn?.delete &&
-        this.getModel().enableWorkflowOn?.delete &&
-        this.getModel().enableWorkflowOn?.create &&
         (props.tenantId || this.getModel().getTenantColumn()),
     );
   }
@@ -7491,7 +7500,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         handedBack.onCreate,
         handedBack.progress.getFailedStatement(),
       );
-      throw this.getException(error as Exception);
+      // In the caller's words, a name an index refused naming its record.
+      throw await this.getExceptionOfWrite(error as Exception, {
+        data: createBy.data as unknown as Record<string, unknown>,
+        props: createBy.props,
+      });
     } finally {
       /*
        * The name a refused or failed create held is free again, however
@@ -9075,7 +9088,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         if (key === "name") {
           await this.refuseTakenName({
             query: sameValueQuery,
-            count: existingItemsWithSameNameCount,
+            props: createBy.props,
           });
         }
 
@@ -9103,37 +9116,152 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * When every record with the name is archived, the code says so, and the
    * sentence too: an archived record is in no list, and nothing an apply
    * does to the records in service gives its name up.
+   *
+   * The record it speaks of - one in service before an archived one - goes
+   * beside its words, by its id, where the caller may read it (NameTakenBy,
+   * #11397): the Terraform provider names it, with the line that imports
+   * it. A severity OneUptime made with the project has a name nothing in an
+   * apply gives up.
    */
   private async refuseTakenName(data: {
     query: Query<TBaseModel>;
-    count: number;
+    props: DatabaseCommonInteractionProps;
   }): Promise<never> {
-    const refusal: string = `${this.model.singularName} with the same name already exists.`;
+    const holder: NameHolder = await NameTakenBy.find({
+      service: this,
+      query: data.query,
+      props: data.props,
+    });
 
-    if (!this.model.hasColumn(ARCHIVED_COLUMN)) {
-      throw new NameTakenException(refusal);
-    }
-
-    const archivedCount: number = (
-      await this.countBy({
-        query: {
-          ...data.query,
-          [ARCHIVED_COLUMN]: true,
-        } as Query<TBaseModel>,
-        props: {
-          isRoot: true,
-        },
-      })
-    ).toNumber();
-
-    if (archivedCount < data.count) {
-      throw new NameTakenException(refusal);
+    if (!holder.isArchived) {
+      throw new NameTakenException(
+        `${this.model.singularName} with the same name already exists.`,
+        holder,
+      );
     }
 
     throw new NameTakenException(
       `${this.model.singularName} with the same name already exists, and it is archived. Unarchive it, or choose another name.`,
-      { isArchived: true },
+      holder,
     );
+  }
+
+  /*
+   * WHAT A FAILED CREATE OR UPDATE ENDS WITH: the failure in the caller's
+   * words (getException) - and, for a name a unique index refused, the
+   * record that holds it (#11397).
+   *
+   * An index that holds a record's name one of its kind (a data product's,
+   * a Ceph cluster's in its project) refuses a taken name by itself, where
+   * no check before the write did: a kind only the index holds, or two
+   * writes of one name at one moment. Its refusal (PostgresErrorTranslator)
+   * knows nothing of the caller, and named no record. The record is found
+   * here by the index's own columns - with the values the write gives them,
+   * or that the row it changes holds - as OneUptime, and named by its id
+   * where the caller may read it, as every other refusal of a taken name
+   * names it (NameTakenBy). Every other failure is handed on as it is, and
+   * so is this one when the record cannot be told: an update of several
+   * rows, a value the write left out, or a read that fails.
+   */
+  private async getExceptionOfWrite(
+    error: Exception,
+    write: {
+      data: Record<string, unknown>;
+      props: DatabaseCommonInteractionProps;
+      // An update's own query: the row it changes holds what it leaves out.
+      updateQuery?: Query<TBaseModel> | undefined;
+    },
+  ): Promise<Exception> {
+    let exception: Exception = error;
+
+    try {
+      this.getException(error);
+    } catch (translated) {
+      exception = translated as Exception;
+    }
+
+    const keyColumns: Array<string> | undefined = (
+      exception as TranslatedPostgresException
+    ).postgresKeyColumns;
+
+    if (
+      !(exception instanceof NameTakenException) ||
+      !keyColumns ||
+      keyColumns.length === 0 ||
+      exception.details[TAKEN_BY_ID_FIELD]
+    ) {
+      return exception;
+    }
+
+    try {
+      const query: Record<string, unknown> = {};
+      let changedRow: Record<string, unknown> | null = null;
+
+      if (write.updateQuery) {
+        const select: Dictionary<boolean> = { _id: true };
+
+        for (const column of keyColumns) {
+          select[column] = true;
+        }
+
+        const rows: Array<TBaseModel> = await this.findBy({
+          query: write.updateQuery,
+          select: select as Select<TBaseModel>,
+          limit: 2,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        // Several rows given one name: no one record holds it.
+        if (rows.length !== 1 || !rows[0]!._id) {
+          return exception;
+        }
+
+        changedRow = rows[0] as unknown as Record<string, unknown>;
+        query["_id"] = QueryHelper.notEquals(rows[0]!._id.toString());
+      }
+
+      for (const column of keyColumns) {
+        const written: unknown = this.getWrittenColumnValue(
+          write.data as PartialEntity<TBaseModel>,
+          column,
+        );
+
+        const value: unknown =
+          written !== undefined ? written : changedRow?.[column];
+
+        if (value === undefined || value === null) {
+          return exception;
+        }
+
+        // As the index compares it: the value itself.
+        query[column] = value;
+      }
+
+      const holder: NameHolder = await NameTakenBy.find({
+        service: this,
+        query: query as Query<TBaseModel>,
+        props: write.props,
+      });
+
+      /*
+       * One the caller may not read is not named. Nor is an archived one:
+       * the index's words, and so its code, are a record in service's.
+       */
+      if (!holder.id || holder.isArchived) {
+        return exception;
+      }
+
+      return PostgresErrorTranslator.carryTags(
+        new NameTakenException(exception.message, holder),
+        exception,
+      );
+    } catch {
+      // Naming the record only helps: the refusal stands as it was.
+      return exception;
+    }
   }
 
   /*
@@ -9259,6 +9387,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         write: write,
         rows: rows,
         data: updateBy.data as Record<string, unknown>,
+        props: updateBy.props,
       });
     }
   }
@@ -9334,6 +9463,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     write: UniqueColumnWrite;
     rows: Array<TBaseModel>;
     data: Record<string, unknown>;
+    // The caller's: a taken name's record is named only where they may read it.
+    props: DatabaseCommonInteractionProps;
   }): Promise<void> {
     const { write } = data;
 
@@ -9420,7 +9551,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       if (write.column === "name") {
         await this.refuseTakenName({
           query: sameValueQuery,
-          count: count,
+          props: data.props,
         });
       }
 
@@ -10699,17 +10830,39 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
                 projectId: tenantId,
                 triggerType: "on-delete",
               });
-              await this.onTriggerRealtime(
-                item.id!,
-                tenantId,
-                ModelEventType.Delete,
-                {
-                  access:
-                    realtimeDeleteAccess.get(tenantId.toString()) ||
-                    NO_READER_ACCESS,
-                },
-              );
             }
+          }
+        }
+      }
+
+      /*
+       * Who could read each row before it went hears that it is gone
+       * (getRealtimeAccessBeforeDelete) - for a table that announces its
+       * deletes, whether or not it also triggers workflows: a colleague
+       * taking a pull request off a case or an issue reached no page open
+       * on it, since neither table triggers any (#11290).
+       */
+      if (this.sendsRealtimeDeleteEvents(deleteBy.props)) {
+        for (const item of items) {
+          let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
+
+          if (!tenantId && this.getModel().getTenantColumn()) {
+            tenantId = item.getValue<ObjectID>(
+              this.getModel().getTenantColumn()!,
+            );
+          }
+
+          if (tenantId) {
+            await this.onTriggerRealtime(
+              item.id!,
+              tenantId,
+              ModelEventType.Delete,
+              {
+                access:
+                  realtimeDeleteAccess.get(tenantId.toString()) ||
+                  NO_READER_ACCESS,
+              },
+            );
           }
         }
       }
@@ -11675,9 +11828,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   /*
    * The ids, in lower case, of the records of `relatedModelType` - a model a
    * read's relation reaches - that `query` finds, read as OneUptime: for a
-   * read that asks only which of the related records it read a grant's
-   * condition keeps (AccessControlPermission
-   * .withholdRelatedColumnsKeptToLabels, #11438).
+   * read that asks only which of the related records it read a reach's
+   * condition keeps (RelatedRecordReach.withholdRelatedColumnsKept, #11438,
+   * #10472).
    */
   private async findRelatedIdsAsOneUptime(
     relatedModelType: { new (): BaseModel },
@@ -11888,20 +12041,21 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     /*
      * And the columns of related records it selects through a relation that
      * are held to their own read there, for a caller who reads them on some
-     * labels only (#11438): left out of the related records their grant
-     * does not reach. They narrow nothing - a relation's select never did -
+     * of those records only - by the related records' labels, owners and
+     * blocks (#11438, #10472): left out of the related records their reach
+     * does not keep. They narrow nothing - a relation's select never did -
      * and were read on every related record.
      */
-    const relatedColumnsKeptToLabels: Array<RelatedColumnsKeptToLabels> =
-      AccessControlPermission.getRelatedColumnsKeptToLabels(
+    const relatedColumnsKept: Array<RelatedColumnsKept> =
+      RelatedRecordReach.getRelatedColumnsKept(
         this.modelType,
         onBeforeFind.select,
         onBeforeFind.props,
       );
-    const relatedColumnsKeptToLabelsByProject: Map<
+    const relatedColumnsKeptByProject: Map<
       string,
-      Array<RelatedColumnsKeptToLabels>
-    > = AccessControlPermission.getRelatedColumnsKeptToLabelsByProject(
+      Array<RelatedColumnsKept>
+    > = RelatedRecordReach.getRelatedColumnsKeptByProject(
       this.modelType,
       onBeforeFind.select,
       onBeforeFind.props,
@@ -11934,6 +12088,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       askedSort,
       {
         columnsWithheldPerRecord: columnsWithheldPerRecord,
+        relatedColumnsWithheldPerRecord: true,
       },
     );
 
@@ -11963,8 +12118,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       columnsKeptToLabels: columnsKeptToLabels,
       keptElsewhere: {
         byProject: columnsKeptToLabelsByProject,
-        related: relatedColumnsKeptToLabels,
-        relatedByProject: relatedColumnsKeptToLabelsByProject,
+        related: relatedColumnsKept,
+        relatedByProject: relatedColumnsKeptByProject,
       },
     };
   }
@@ -12167,6 +12322,21 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       });
 
       /*
+       * And by a related record's column the caller reads on some of the
+       * related records only - by their labels, owners and blocks - only
+       * where no row this read matches names one outside them (#10472). See
+       * RelatedRecordReach.checkRelationSortOfRows.
+       */
+      await RelatedRecordReach.checkRelationSortOfRows({
+        modelType: this.modelType,
+        sort: onBeforeFind.sort,
+        where: onBeforeFind.query,
+        props: narrowed.asker,
+        repository: this.getRepository(),
+        withDeleted: withDeleted || false,
+      });
+
+      /*
        * repository.find, with a page of a joined read taken in one query
        * where one query gives the same page (PagedFind). An order through a
        * relation by a person's name, picture or two-factor flag reads each
@@ -12273,26 +12443,25 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         /*
          * The columns of related records read through a relation that are
          * held to their own read there, left out of the related records the
-         * caller's grant to read them does not reach (#11438,
-         * AccessControlPermission.getRelatedColumnsKeptToLabels).
+         * caller's read of them does not reach - by their labels, owners and
+         * blocks (#11438, #10472, RelatedRecordReach.getRelatedColumnsKept).
          */
-        decryptedItems =
-          await AccessControlPermission.withholdRelatedColumnsKeptToLabels({
-            modelType: this.modelType,
-            rows: decryptedItems,
-            kept: narrowed.keptElsewhere.related,
-            keptByProject: narrowed.keptElsewhere.relatedByProject,
-            props: onBeforeFind.props,
-            findRelatedIds: async (
-              relatedModelType: { new (): BaseModel },
-              query: Query<BaseModel>,
-            ): Promise<Array<string>> => {
-              return await this.findRelatedIdsAsOneUptime(
-                relatedModelType,
-                query,
-              );
-            },
-          });
+        decryptedItems = await RelatedRecordReach.withholdRelatedColumnsKept({
+          modelType: this.modelType,
+          rows: decryptedItems,
+          kept: narrowed.keptElsewhere.related,
+          keptByProject: narrowed.keptElsewhere.relatedByProject,
+          props: onBeforeFind.props,
+          findRelatedIds: async (
+            relatedModelType: { new (): BaseModel },
+            query: Query<BaseModel>,
+          ): Promise<Array<string>> => {
+            return await this.findRelatedIdsAsOneUptime(
+              relatedModelType,
+              query,
+            );
+          },
+        });
 
         /*
          * A record's files only for someone who may see them; anyone else
@@ -13710,7 +13879,12 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         onUpdateOfError,
         progress.getFailedStatement(),
       );
-      throw this.getException(error as Exception);
+      // In the caller's words, a name an index refused naming its record.
+      throw await this.getExceptionOfWrite(error as Exception, {
+        data: (updateBy.data || {}) as unknown as Record<string, unknown>,
+        props: updateBy.props,
+        updateQuery: updateBy.query,
+      });
     } finally {
       // A rename that failed before its row was written holds its name no more.
       await RequiredUniqueNames.giveBack(uniqueNameHold, {

@@ -140,6 +140,8 @@ describe("the list", () => {
       if (
         item.name === InstallScriptName.KubernetesAgent ||
         item.name === InstallScriptName.Cli ||
+        item.name === InstallScriptName.Probe ||
+        item.name === InstallScriptName.Runner ||
         item.name === InstallScriptName.AirGapped
       ) {
         continue;

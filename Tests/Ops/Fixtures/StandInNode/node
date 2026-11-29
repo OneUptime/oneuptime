@@ -1,0 +1,18 @@
+#!/bin/sh
+#
+# A stand-in for node, for HostPostgresPortScripts.test.js: it says it is
+# the stand-in, prints the database settings it was started with and each of
+# its arguments, one a line, and runs nothing.
+#
+# It is a file of the checkout, not one the test writes into a temporary
+# folder, so it can be run wherever the checkout's own scripts can: a
+# temporary folder that does not let its files be run (noexec, a sandbox)
+# left the test's own stand-in unrunnable, the script's `env` went on down
+# the PATH to the real node, and that node could not load ts-node/register
+# from there (#11277).
+printf "STAND_IN=%s\n" "node"
+printf "DATABASE_HOST=%s\n" "$DATABASE_HOST"
+printf "DATABASE_PORT=%s\n" "$DATABASE_PORT"
+printf "RUN_DATABASE_MIGRATIONS_ON_BOOT=%s\n" "$RUN_DATABASE_MIGRATIONS_ON_BOOT"
+printf "DATABASE_MIGRATION_WAIT_TIMEOUT_MS=%s\n" "$DATABASE_MIGRATION_WAIT_TIMEOUT_MS"
+for argument in "$@"; do printf "ARG=%s\n" "$argument"; done

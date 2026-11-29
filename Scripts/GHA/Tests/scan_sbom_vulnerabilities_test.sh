@@ -99,7 +99,9 @@ assert_eq "0" "$?" "scans every SBOM and exits 0"
 assert_eq "3" "$(find "${WORK_DIR}/ok/out" -name '*.grype.json' | wc -l | tr -d ' ')" "writes one report per SBOM"
 assert_eq "db update" "$(head -n 1 "$FAKE_GRYPE_LOG")" "updates the database first"
 assert_eq "1" "$(grep -c '^db update$' "$FAKE_GRYPE_LOG")" "and only once"
-assert_eq "sbom:${WORK_DIR}/ok/sbom/app-14.0.102-linux-amd64.cdx.json --output json --quiet" "$(sed -n 2p "$FAKE_GRYPE_LOG")" "reads each SBOM, not the image"
+assert_eq "sbom:${WORK_DIR}/ok/sbom/app-14.0.102-linux-amd64.cdx.json --output json --quiet
+sbom:${WORK_DIR}/ok/sbom/app-14.0.102-linux-arm64.cdx.json --output json --quiet
+sbom:${WORK_DIR}/ok/sbom/probe-14.0.102-linux-amd64.cdx.json --output json --quiet" "$(tail -n +2 "$FAKE_GRYPE_LOG" | sort)" "reads each SBOM, not the image"
 summary="$(cat "${WORK_DIR}/ok/out/vulnerability-summary.md")"
 assert_contains "$summary" "| Image | Critical | High | Medium | Low | Negligible | Unknown |" "summarizes by severity"
 assert_contains "$summary" "| app-14.0.102-linux-amd64 | 1 | 2 | 0 | 0 | 0 | 0 |" "counts each report's findings"
@@ -125,6 +127,19 @@ export FAKE_GRYPE_LOG="${WORK_DIR}/empty/grype.log"
 bash "$SCAN" --input-dir "${WORK_DIR}/empty/sbom" --output-dir "${WORK_DIR}/empty/out" > "${WORK_DIR}/empty/out.log" 2>&1
 assert_eq "1" "$?" "fails when there is no SBOM"
 assert_contains "$(cat "${WORK_DIR}/empty/out.log")" "nothing to scan" "and says so"
+
+echo "── invalid --jobs ──"
+bash "$SCAN" --input-dir "${WORK_DIR}/ok/sbom" --output-dir "${WORK_DIR}/badjobs/out" --jobs 0 > "${WORK_DIR}/badjobs.log" 2>&1
+assert_eq "1" "$?" "refuses --jobs 0"
+assert_contains "$(cat "${WORK_DIR}/badjobs.log")" "positive integer" "explains invalid --jobs"
+
+echo "── sequential mode (--jobs 1) ──"
+export FAKE_GRYPE_LOG="${WORK_DIR}/seq/grype.log"
+mkdir -p "${WORK_DIR}/seq"
+: > "$FAKE_GRYPE_LOG"
+FAKE_GRYPE_FAIL="" bash "$SCAN" --input-dir "${WORK_DIR}/ok/sbom" --output-dir "${WORK_DIR}/seq/out" --jobs 1 > "${WORK_DIR}/seq/out.log" 2>&1
+assert_eq "0" "$?" "succeeds with --jobs 1"
+assert_eq "sbom:${WORK_DIR}/ok/sbom/app-14.0.102-linux-amd64.cdx.json --output json --quiet" "$(sed -n 2p "$FAKE_GRYPE_LOG")" "preserves sequential order with --jobs 1"
 
 echo ""
 echo "scan_sbom_vulnerabilities: ${PASS} passed, ${FAIL} failed"

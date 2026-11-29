@@ -20,14 +20,16 @@ CLI 发送的每个请求都带有你项目的 API 密钥。可以用 `oneuptime
 `oneuptime login` 将 API 密钥和你的 OneUptime 地址保存为上下文，并将其设为当前上下文：
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | 参数或选项 | 说明 |
 | --- | --- |
-| `<api-key>` | 你项目的 API 密钥 |
-| `<instance-url>` | 你的 OneUptime 地址：`https://oneuptime.com`，或你自己服务器的地址，例如 `https://oneuptime.example.com` |
+| `[api-key]` | 你项目的 API 密钥（省略将以安全提示输入，或使用 `--api-key-stdin`、设置 `ONEUPTIME_API_KEY`） |
+| `[instance-url]` | 你的 OneUptime 地址：`https://oneuptime.com`，或你自己服务器的地址，例如 `https://oneuptime.example.com` |
 | `--context-name <name>` | 保存上下文所用的名称。默认值：`default` |
+| `--api-key-stdin` | 从标准输入读取 API 密钥 |
+| `--skip-verify` | 不向 OneUptime 验证直接保存凭据 |
 
 例如，一个名为 `production` 的上下文：
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 它回答 `Logged in successfully. Context "production" is now active.`。地址末尾的斜杠会被去掉，用同一名称再次登录会替换该上下文。
 
 > [!NOTE]
-> `login` 保存密钥时不会向 OneUptime 询问它。运行 `oneuptime whoami --check` 即可确认 OneUptime 接受该密钥。
+> 除非指定 `--skip-verify`，否则 `login` 会在保存前向 OneUptime 验证密钥。在终端中可省略 `[api-key]` 通过隐藏提示输入，或使用 `--api-key-stdin` 通过管道传入。
 
 ## 上下文
 

@@ -3,8 +3,10 @@ import WorkflowService from "./WorkflowService";
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
+import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
 import UpdateBy from "../Types/Database/UpdateBy";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import logger from "../Utils/Logger";
 import WorkflowRunAsAuthority, {
@@ -998,34 +1000,43 @@ export class Service extends ProjectReferencesService<Model> {
         );
       }
 
+      const sameName: Query<Model> = {
+        name: QueryHelper.findWithSameText(newName),
+        projectId: item.projectId,
+        /*
+         * Global variables are the rows with a null workflowId, and they
+         * share a namespace of their own. Querying `workflowId: undefined`
+         * would drop the clause entirely and compare a global variable
+         * against every workflow-local one in the project.
+         */
+        workflowId: item.workflowId ? item.workflowId : QueryHelper.isNull(),
+        _id: QueryHelper.notEquals(item.id as ObjectID),
+      };
+
       const conflictCount: number = (
         await this.countBy({
-          query: {
-            name: QueryHelper.findWithSameText(newName),
-            projectId: item.projectId,
-            /*
-             * Global variables are the rows with a null workflowId, and they
-             * share a namespace of their own. Querying `workflowId: undefined`
-             * would drop the clause entirely and compare a global variable
-             * against every workflow-local one in the project.
-             */
-            workflowId: item.workflowId
-              ? item.workflowId
-              : QueryHelper.isNull(),
-            _id: QueryHelper.notEquals(item.id as ObjectID),
-          },
+          query: sameName,
           props: {
             isRoot: true,
           },
         })
       ).toNumber();
 
-      // With the code a program tells a taken name by (#10065).
+      /*
+       * With the code a program tells a taken name by (#10065), and the
+       * variable that has it, by its id, where the caller may read it
+       * (NameTakenBy, #11397).
+       */
       if (conflictCount > 0) {
         throw new NameTakenException(
           item.workflowId
             ? `A workflow variable named "${newName}" already exists on this workflow. Variable names must be unique within a workflow.`
             : `A global variable named "${newName}" already exists in this project. Global variable names must be unique.`,
+          await NameTakenBy.find({
+            service: this,
+            query: sameName,
+            props: updateBy.props,
+          }),
         );
       }
     }

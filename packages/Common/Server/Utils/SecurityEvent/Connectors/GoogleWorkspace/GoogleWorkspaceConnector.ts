@@ -28,6 +28,7 @@ import DataSourceHttpFetch, {
 } from "../../../DataSource/HttpFetch";
 import { redactLogString } from "../../../LogRedaction";
 import ConnectorErrorMessage from "../../ConnectorErrorMessage";
+import { GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE } from "../../Response/GoogleWorkspaceResponseClient";
 import GoogleSecOpsClient from "../GoogleSecOps/GoogleSecOpsClient";
 import {
   ConnectorFetchBudget,
@@ -170,6 +171,15 @@ const DRIVE_CHECK: { key: string; name: string } = {
 const LATE_SWEEP_CHECK: { key: string; name: string } = {
   key: "read-late-activity",
   name: "Read late OAuth token activity",
+};
+
+/*
+ * Whether a security case can read a group back (#11552): the scope its
+ * account-changes step reads a group's member with, beside the audit one.
+ */
+export const GOOGLE_WORKSPACE_GROUPS_CHECK: { key: string; name: string } = {
+  key: "read-groups",
+  name: "Read groups for security cases",
 };
 
 const AVAILABILITY_CHECK: { key: string; name: string } = {
@@ -455,9 +465,65 @@ export default class GoogleWorkspaceConnector
   }
 
   /*
+   * Whether a security case can read a group back (#11552). Its step "Undo
+   * what changed on the account" asks a group whether an account an attack
+   * added to it is still a member, with a read-only scope of its own
+   * (GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE) that the domain-wide
+   * delegation lists beside the audit one. Asked here as a token for that
+   * scope alone, for the connection's administrator - what Google holds to
+   * the delegation - so a person who adds it sees it took, before a case
+   * needs it. A warning, never a failure: polling works without it.
+   */
+  private async checkGroupMemberScope(
+    parsed: ParsedSettings,
+    requestTimeoutInMs: number,
+  ): Promise<SecurityConnectorCheck> {
+    const startedAtMs: number = Date.now();
+    const scope: string = GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE;
+    const client: GoogleWorkspaceClient = new GoogleWorkspaceClient({
+      serviceAccountJson: parsed.serviceAccountJson,
+      adminEmail: parsed.adminEmail,
+      transport: this.transport,
+      requestTimeoutInMs,
+      scope,
+    });
+
+    try {
+      await client.getAccessToken();
+
+      return makeCheck({
+        key: GOOGLE_WORKSPACE_GROUPS_CHECK.key,
+        name: GOOGLE_WORKSPACE_GROUPS_CHECK.name,
+        status: "pass",
+        startedAtMs,
+        message: `Google let the service account read a group's members as ${parsed.adminEmail}: a security case can check that an account an attack added to a group was taken out of it.`,
+      });
+    } catch (error) {
+      const reason: string =
+        error instanceof GoogleWorkspaceHttpError ? error.reason : "";
+      const isRefused: boolean =
+        reason === "unauthorized_client" || reason === "access_denied";
+
+      return makeCheck({
+        key: GOOGLE_WORKSPACE_GROUPS_CHECK.key,
+        name: GOOGLE_WORKSPACE_GROUPS_CHECK.name,
+        status: "warn",
+        startedAtMs,
+        message: isRefused
+          ? `The domain-wide delegation does not have the scope ${scope}, so a security case cannot check that an account an attack added to a group was taken out of it: it names the change for you to confirm. Polling works without it.`
+          : `Google did not say whether the domain-wide delegation has the scope ${scope}: ${GoogleWorkspaceConnector.errorMessage(error)}`,
+        remediation: isRefused
+          ? `In the Google Admin console, open Security > Access and data control > API controls > Manage domain-wide delegation, edit the service account's client ID (client_id in the key), and add ${scope} beside the scopes it has. Google can take a few minutes to apply it.`
+          : GoogleWorkspaceConnector.remediationFor(error),
+      });
+    }
+  }
+
+  /*
    * Provider checks in dependency order: authentication (which is where
    * domain-wide delegation is checked), a read of the sign-in and admin
    * logs over the last 24 hours, Drive's log when the connection reads it,
+   * the scope security cases read groups with (#11552, a warning at most),
    * and what there is to import. A later check is skipped rather than
    * failed when one it depends on fails.
    */
@@ -475,6 +541,7 @@ export default class GoogleWorkspaceConnector
       for (const check of [
         READ_CHECK,
         ...(readsDrive ? [DRIVE_CHECK] : []),
+        GOOGLE_WORKSPACE_GROUPS_CHECK,
         AVAILABILITY_CHECK,
       ]) {
         checks.push(
@@ -646,6 +713,11 @@ export default class GoogleWorkspaceConnector
         }
       }
     }
+
+    // What a security case reads groups back with (#11552), whatever the audit logs said.
+    checks.push(
+      await this.checkGroupMemberScope(parsed, options.requestTimeoutInMs),
+    );
 
     if (!readable) {
       checks.push(

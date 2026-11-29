@@ -2,6 +2,7 @@ import {
   ConnectCallbackNoticeText,
   getConnectCallbackNotice,
 } from "../../Utils/Workspace/ConnectCallbackMessage";
+import { readConnectedVideoCallConnection } from "./VideoCallConnectionReads";
 import VideoCallConnection from "Common/Models/DatabaseModels/VideoCallConnection";
 import ObjectID from "Common/Types/ObjectID";
 import VideoCallProvider, {
@@ -17,7 +18,6 @@ import ConnectCallbackUtil, {
 } from "Common/Types/Workspace/ConnectCallback";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -37,7 +37,8 @@ import React, {
  *
  * A connection made is named with the account it signed in as, next to a
  * test meeting - the one check that proves the provider lets that account
- * create meetings.
+ * create meetings. Someone who may connect a provider but not read how a
+ * connection is set up is told it is connected, without the account.
  *
  * A sign-in Zoom started itself, from the Zoom App Marketplace, comes back
  * with a notice instead (`?notice=`, ConnectProviderNotice.ZoomAdded): it
@@ -113,15 +114,8 @@ const VideoCallConnectNotice: FunctionComponent<ComponentProps> = (
       result.connectedId &&
       ObjectID.isValidUUID(result.connectedId)
     ) {
-      ModelAPI.getItem<VideoCallConnection>({
-        modelType: VideoCallConnection,
-        id: new ObjectID(result.connectedId),
-        select: {
-          name: true,
-          provider: true,
-          connectedAccount: true,
-        },
-      })
+      // Its account only for a reader who may read it (VideoCallConnectionReads).
+      readConnectedVideoCallConnection(new ObjectID(result.connectedId))
         .then((item: VideoCallConnection | null) => {
           setConnection(item);
         })

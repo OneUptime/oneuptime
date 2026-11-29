@@ -10,6 +10,7 @@ import LIMIT_MAX from "../../Types/Database/LimitMax";
 import Dictionary from "../../Types/Dictionary";
 import ObjectID from "../../Types/ObjectID";
 import CreateBy from "../Types/Database/CreateBy";
+import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
@@ -19,6 +20,7 @@ import {
   validateCustomFieldMappingOnUpdate,
 } from "../Utils/CustomField/CustomFieldMappingValidator";
 import { renameCustomField } from "../Utils/CustomField/CustomFieldRename";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import {
   applyCustomFieldOptionEdit,
   CustomFieldOptionEditCarryForward,
@@ -280,23 +282,34 @@ export class Service extends DatabaseService<Model> {
      * anything else of the rename, since a rename onto another field's name
      * would move this field's values over that field's.
      */
+    const sameName: Query<Model> = {
+      projectId: field.projectId!,
+      name: QueryHelper.findWithSameText(newName),
+      _id: QueryHelper.notEquals(field.id!.toString()),
+    };
+
     const clashes: number = (
       await this.countBy({
-        query: {
-          projectId: field.projectId!,
-          name: QueryHelper.findWithSameText(newName),
-          _id: QueryHelper.notEquals(field.id!.toString()),
-        },
+        query: sameName,
         props: {
           isRoot: true,
         },
       })
     ).toNumber();
 
-    // With the code a program tells a taken name by (#10065).
+    /*
+     * With the code a program tells a taken name by (#10065), and the field
+     * that has it, by its id, where the caller may read it (NameTakenBy,
+     * #11397).
+     */
     if (clashes > 0) {
       throw new NameTakenException(
         "Another incident custom field already has this name. Choose a different name.",
+        await NameTakenBy.find({
+          service: this,
+          query: sameName,
+          props: updateBy.props,
+        }),
       );
     }
 

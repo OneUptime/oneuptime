@@ -126,6 +126,7 @@ jest.mock("../../../UI/Utils/User", () => {
 
 import Welcome, {
   WELCOME_PAGE_TITLE,
+  WELCOME_ROADMAP_STEPS,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Onboarding/Welcome";
 import Route from "../../../Types/API/Route";
 
@@ -365,8 +366,54 @@ describe("what did not change", () => {
 
     expect(screen.getByTestId("pending-invitations")).toBeInTheDocument();
     expect(document.getElementById("empty-state-no-projects")).toBeNull();
+    expect(screen.queryByTestId("welcome-roadmap")).toBeNull();
     expect(
       document.getElementById("create-project-alternative"),
     ).not.toBeNull();
+  });
+});
+
+describe("the three-stage onboarding roadmap", () => {
+  test("shows what follows project creation on the no-projects card", async () => {
+    await renderWelcome();
+
+    const roadmap: HTMLElement = screen.getByTestId("welcome-roadmap");
+    expect(roadmap).toBeInTheDocument();
+
+    for (const step of WELCOME_ROADMAP_STEPS) {
+      const item: HTMLElement = within(roadmap).getByTestId(
+        `welcome-roadmap-${step.key}`,
+      );
+      expect(item).toHaveTextContent(step.title);
+      expect(item).toHaveTextContent(step.description);
+    }
+  });
+
+  test("is translated in every non-English locale", () => {
+    const codes: Array<string> = fs
+      .readdirSync(LOCALES_DIR)
+      .filter((file: string): boolean => {
+        return file.endsWith(".json") && file !== "en.json";
+      })
+      .map((file: string): string => {
+        return file.replace(/\.json$/, "");
+      });
+
+    for (const code of codes) {
+      const locale: LocaleData = readLocale(code);
+      for (const step of WELCOME_ROADMAP_STEPS) {
+        for (const key of [step.title, step.description]) {
+          const translated: unknown = locale[key];
+          expect({ code, key, isText: typeof translated === "string" }).toEqual(
+            { code, key, isText: true },
+          );
+          expect({ code, key, sameAsEnglish: translated === key }).toEqual({
+            code,
+            key,
+            sameAsEnglish: false,
+          });
+        }
+      }
+    }
   });
 });

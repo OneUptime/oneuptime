@@ -18,11 +18,9 @@ import {
 } from "../../Components/Cloud/Budgets/CloudBudgetForm";
 import CloudBudgetMonths from "../../Components/Cloud/Budgets/CloudBudgetMonths";
 import {
-  CLOUD_BUDGET_ALERT_STATE_COLUMN,
   CLOUD_BUDGET_PAGE_SELECT,
   fetchCloudBudgetPage,
   getCloudBudgetPassedThresholds,
-  readsCloudBudgetPassedThresholds,
 } from "../../Components/Cloud/Budgets/CloudBudgetReads";
 import CloudBudgetScopeCell from "../../Components/Cloud/Budgets/CloudBudgetScopeCell";
 import {
@@ -156,27 +154,18 @@ const CloudBudgetPage: FunctionComponent<
   const [planToSave, setPlanToSave] = useState<Array<number> | null>(null);
   const [isSavingPlan, setIsSavingPlan] = useState<boolean>(false);
   const [planError, setPlanError] = useState<string>("");
-  // Whether the budget was read with the thresholds it passed this period.
-  const [isAlertStateRead, setIsAlertStateRead] = useState<boolean>(false);
 
   useEffect(() => {
     let ignore: boolean = false;
-    const readsPassedThresholds: boolean = readsCloudBudgetPassedThresholds();
 
     ModelAPI.getItem<CloudBudget>({
       modelType: CloudBudget,
       id: budgetId,
-      select: {
-        ...CLOUD_BUDGET_PAGE_SELECT,
-        ...(readsPassedThresholds
-          ? { [CLOUD_BUDGET_ALERT_STATE_COLUMN]: true }
-          : {}),
-      } as never,
+      select: CLOUD_BUDGET_PAGE_SELECT as never,
     })
       .then((found: CloudBudget | null): void => {
         if (!ignore) {
           setBudget(found);
-          setIsAlertStateRead(readsPassedThresholds);
         }
       })
       .catch((err: Error): void => {
@@ -330,10 +319,13 @@ const CloudBudgetPage: FunctionComponent<
       return policy.name || "";
     })
     .filter(Boolean);
-  // Null when not read: then nothing is said of them, rather than that none passed.
+  /*
+   * Of the window the page shows, once its spend is read: null until then,
+   * and nothing is said of them rather than that none passed.
+   */
   const passed: Array<number> | null = getCloudBudgetPassedThresholds({
     budget: budget,
-    isAlertStateRead: isAlertStateRead,
+    windowKey: page?.window.key,
   });
 
   const openSavePlan: () => void = (): void => {

@@ -19,6 +19,7 @@ import Entities from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import Dictionary from "../../../Types/Dictionary";
+import NotFoundException from "../../../Types/Exception/NotFoundException";
 import { JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import JSONWebTokenData from "../../../Types/JsonWebTokenData";
@@ -94,6 +95,16 @@ export interface ListRequest {
   limit: number;
   skip?: number | undefined;
   // Who asks, and in which project: the member set up first, unless named.
+  userId?: ObjectID | undefined;
+  projectId?: ObjectID | undefined;
+}
+
+export interface ItemRequest {
+  // The model's route, as its crudApiPath names it: "/project".
+  path: string;
+  id: ObjectID;
+  select: Dictionary<unknown>;
+  // Who asks, and in which project.
   userId?: ObjectID | undefined;
   projectId?: ObjectID | undefined;
 }
@@ -378,22 +389,113 @@ export default class PostgresListRouteHarness {
       }),
     );
 
-    const req: ExpressRequest = {
-      method: "POST",
-      params: {},
-      // ModelAPI sends the page in the query string.
-      query: {
-        limit: String(request.limit),
-        skip: String(request.skip || 0),
-      },
-      cookies: {},
-      headers: {
-        authorization: `Bearer ${request.userId.toString()}`,
-        tenantid: request.projectId.toString(),
-      },
-      body: body,
-    } as unknown as ExpressRequest;
+    await this.answer({
+      uri: `${request.path}/get-list`,
+      what: "The list",
+      req: {
+        method: "POST",
+        params: {},
+        // ModelAPI sends the page in the query string.
+        query: {
+          limit: String(request.limit),
+          skip: String(request.skip || 0),
+        },
+        cookies: {},
+        headers: {
+          authorization: `Bearer ${request.userId.toString()}`,
+          tenantid: request.projectId.toString(),
+        },
+        body: body,
+      } as unknown as ExpressRequest,
+    });
 
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendEntityArrayResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `${request.path}/get-list answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    return {
+      rows: call[2] as Array<TModel>,
+      count: Number((call[3] as { toNumber: () => number }).toNumber()),
+    };
+  }
+
+  /*
+   * One record, through POST <path>/:id/get-item, as ModelAPI.getItem sends
+   * it: the select serialized for the wire (#11615). Throws with the
+   * server's answer when the read is refused, and answers null for a record
+   * the server answers as missing (404), as ModelAPI.getItem does.
+   */
+  public async getItem<TModel extends BaseModel = BaseModel>(
+    request: ItemRequest & { userId: ObjectID; projectId: ObjectID },
+  ): Promise<TModel | null> {
+    jest.mocked(Response.sendEntityResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    const body: JSONObject = JSON.parse(
+      JSON.stringify({
+        select: JSONFunctions.serialize(request.select as JSONObject),
+      }),
+    );
+
+    try {
+      await this.answer({
+        uri: `${request.path}/:id/get-item`,
+        what: "The read",
+        req: {
+          method: "POST",
+          params: { id: request.id.toString() },
+          query: {},
+          cookies: {},
+          headers: {
+            authorization: `Bearer ${request.userId.toString()}`,
+            tenantid: request.projectId.toString(),
+          },
+          body: body,
+        } as unknown as ExpressRequest,
+      });
+    } catch (error) {
+      if (error instanceof NotFoundException) {
+        return null;
+      }
+
+      throw error;
+    }
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendEntityResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `${request.path}/:id/get-item answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    return call[2] as TModel;
+  }
+
+  /*
+   * A request through a route the app registers, as the browser sends it:
+   * every middleware (the user's, reading their teams and permission rows
+   * from the tables), then the handler. Keeps the headers the middlewares
+   * set for the browser, and throws what the handler forwards.
+   */
+  private async answer(data: {
+    uri: string;
+    // What was asked, for the refusal: "The list".
+    what: string;
+    req: ExpressRequest;
+  }): Promise<void> {
     const res: ExpressResponse = {
       set: jest.fn(),
       setHeader: jest.fn(),
@@ -404,13 +506,13 @@ export default class PostgresListRouteHarness {
 
     const route: (typeof mockRouter.routes)[number] = mockRouter.match(
       "post",
-      `${request.path}/get-list`,
+      data.uri,
     );
 
     for (const middleware of route.middlewares) {
       let isPassed: boolean = false;
 
-      await middleware(req, res, ((error?: unknown) => {
+      await middleware(data.req, res, ((error?: unknown) => {
         if (!error) {
           isPassed = true;
         }
@@ -418,7 +520,7 @@ export default class PostgresListRouteHarness {
 
       if (!isPassed) {
         throw new Error(
-          `The list was refused before it was read: ${String(
+          `${data.what} was refused before it was read: ${String(
             jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
           )}`,
         );
@@ -438,30 +540,13 @@ export default class PostgresListRouteHarness {
 
     let forwardedError: unknown = undefined;
 
-    await route.handlerFunction(req, res, ((error: unknown) => {
+    await route.handlerFunction(data.req, res, ((error: unknown) => {
       forwardedError = error;
     }) as NextFunction);
 
     if (forwardedError) {
       throw forwardedError;
     }
-
-    const call: Array<unknown> | undefined = jest.mocked(
-      Response.sendEntityArrayResponse,
-    ).mock.calls[0];
-
-    if (!call) {
-      throw new Error(
-        `${request.path}/get-list answered nothing: ${String(
-          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
-        )}`,
-      );
-    }
-
-    return {
-      rows: call[2] as Array<TModel>,
-      count: Number((call[3] as { toNumber: () => number }).toNumber()),
-    };
   }
 
   /*
@@ -522,6 +607,51 @@ export default class PostgresListRouteHarness {
         skip: options.skip,
         limit: options.limit,
       };
+    }) as never);
+
+    return reads;
+  }
+
+  /*
+   * The dashboard's own reads of one record, through the real get-item
+   * routes (#11615): every ModelAPI.getItem answered by getItem(), as the
+   * reader, as routeModelAPIReads answers the lists - so a page's read code
+   * runs as it runs in the browser, its select decided as the read goes
+   * out. Answered one at a time, for the same reason. The reads are kept,
+   * in order.
+   */
+  public routeModelAPIItemReads(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+  }): Array<ItemRequest> {
+    const reads: Array<ItemRequest> = [];
+    let previous: Promise<unknown> = Promise.resolve();
+
+    getJestSpyOn(ModelAPI, "getItem").mockImplementation((async (options: {
+      modelType: { new (): BaseModel };
+      id: ObjectID;
+      select: Dictionary<unknown>;
+    }): Promise<BaseModel | null> => {
+      const request: ItemRequest & { userId: ObjectID; projectId: ObjectID } = {
+        path: new options.modelType().crudApiPath!.toString(),
+        id: options.id,
+        select: options.select,
+        userId: data.userId,
+        projectId: data.projectId,
+      };
+
+      reads.push(request);
+
+      const answered: Promise<BaseModel | null> = previous.then(() => {
+        return this.getItem(request);
+      });
+
+      // The next read waits for this one, answered or refused.
+      previous = answered.catch(() => {
+        return undefined;
+      });
+
+      return await answered;
     }) as never);
 
     return reads;

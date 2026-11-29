@@ -218,7 +218,7 @@
                 "enabled": {
                     "type": "boolean"
                 },
-                "ipAdddressPool": {
+                "ipAddressPool": {
                     "type": "object",
                     "properties": {
                         "enabled": {
@@ -235,6 +235,115 @@
                         }
                     },
                     "additionalProperties": false
+                },
+                "ipAdddressPool": {
+                    "type": "object",
+                    "description": "Deprecated alias for metalLb.ipAddressPool (kept for backwards compatibility).",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "addresses": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "ingress": {
+            "type": "object",
+            "description": "Optional Kubernetes networking.k8s.io/v1 Ingress fronting the OneUptime gateway or app Service.",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "className": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "annotations": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "hosts": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "host": {
+                                "type": "string"
+                            },
+                            "paths": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "path": {
+                                            "type": "string"
+                                        },
+                                        "pathType": {
+                                            "type": "string",
+                                            "enum": [
+                                                "Prefix",
+                                                "Exact",
+                                                "ImplementationSpecific"
+                                            ]
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "tls": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "secretName": {
+                                "type": "string"
+                            },
+                            "hosts": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "serviceName": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "servicePort": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ]
                 }
             },
             "additionalProperties": false
@@ -520,6 +629,24 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -3488,6 +3615,24 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "accountKeyKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
                 },
                 "email": {
                     "type": [

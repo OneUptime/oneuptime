@@ -224,7 +224,7 @@ async function main(): Promise<void> {
     );
     try {
       await runGoCommand(
-        "go build -o terraform-provider-oneuptime",
+        "go build -trimpath -o terraform-provider-oneuptime",
         providerDir,
       );
       Logger.info("✅ Provider compiled successfully");
@@ -252,7 +252,7 @@ async function main(): Promise<void> {
     );
     try {
       await runGoCommand(
-        `ONEUPTIME_PROVIDER_SCHEMA_OUT="${schemaDumpPath}" go test ./internal/provider -run '^TestWriteProviderSchemaForDocs$' -count=1`,
+        `ONEUPTIME_PROVIDER_SCHEMA_OUT="${schemaDumpPath}" go test -trimpath ./internal/provider -run '^TestWriteProviderSchemaForDocs$' -count=1`,
         providerDir,
       );
     } catch (error) {

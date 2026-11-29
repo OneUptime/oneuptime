@@ -8,9 +8,11 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 import {
   OnCallRuleRecord,
+  WORKING_HOURS_TO_CHECK,
   WorkingHoursOfRule,
   getWorkingHoursRowSummary,
   getWorkingHoursSummary,
+  hasWorkingHoursToCheck,
 } from "./WorkingHoursText";
 import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 
@@ -27,6 +29,8 @@ export const WORKING_HOURS_ROW_SUMMARY_TEST_ID: string =
   "on-call-rule-row-working-hours";
 export const OBSERVERS_ROW_SUMMARY_TEST_ID: string =
   "on-call-rule-row-observers";
+export const WORKING_HOURS_TO_CHECK_TEST_ID: string =
+  "on-call-rule-row-working-hours-to-check";
 
 /*
  * Under the name of a rule that pages its policies as observers
@@ -94,13 +98,14 @@ export const OnCallRuleNameCell: FunctionComponent<RowComponentProps> = (
     use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
   });
   const pagesObservers: boolean = isPageAsObservers(props.rule.pageAs);
+  const isToCheck: boolean = hasWorkingHoursToCheck(props.rule);
 
   /*
    * The rule's name reads the way it is written, on a line of its own cut
    * short at its own end (IsolatedLine): an English rule's name on an
    * Arabic page, drawn inline, lost its start.
    */
-  if (!summary && !pagesObservers) {
+  if (!summary && !pagesObservers && !isToCheck) {
     return <IsolatedLine text={props.name} className="truncate" />;
   }
 
@@ -131,6 +136,20 @@ export const OnCallRuleNameCell: FunctionComponent<RowComponentProps> = (
             className="mt-px h-3.5 w-3.5 flex-shrink-0 text-gray-400"
           />
           <span className="min-w-0">{summary}</span>
+        </div>
+      ) : null}
+      {isToCheck ? (
+        <div
+          className="mt-0.5 flex items-start gap-1 whitespace-normal text-xs font-normal text-amber-700"
+          data-testid={WORKING_HOURS_TO_CHECK_TEST_ID}
+        >
+          <Icon
+            icon={IconProp.ExclaimationCircle}
+            className="mt-px h-3.5 w-3.5 flex-shrink-0 text-amber-500"
+          />
+          <span className="min-w-0">
+            {translator.translateText(WORKING_HOURS_TO_CHECK)}
+          </span>
         </div>
       ) : null}
     </div>

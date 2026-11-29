@@ -12,6 +12,7 @@ import OTelIngestService, {
 } from "../../../../../Server/Services/OpenTelemetryIngestService";
 import SecurityEventConnectionService from "../../../../../Server/Services/SecurityEventConnectionService";
 import SecurityEventService from "../../../../../Server/Services/SecurityEventService";
+import SecurityBlocklistFeedProtection from "../../../../../Server/Utils/SecurityBlocklist/SecurityBlocklistFeedProtection";
 import SecurityConnectionCases from "../../../../../Server/Utils/SecurityCase/SecurityConnectionCases";
 import PushedConnectionAlerts, {
   PushedAlertsResult,
@@ -151,6 +152,13 @@ beforeEach(() => {
     .mockImplementation((async (args: JSONObject) => {
       updates.push(args);
     }) as never);
+
+  // None of these alerts' addresses is the project's own: CrowdSecOwnAddressBans.test.ts holds those (#11519).
+  jest
+    .spyOn(SecurityBlocklistFeedProtection, "check")
+    .mockImplementation((async () => {
+      return { isReadable: true, served: [], withheld: [] };
+    }) as never);
 });
 
 afterEach(() => {
@@ -234,6 +242,8 @@ describe("alerts sent through it", () => {
       stored: 4,
       detections: 2,
       casesOpened: 2,
+      // None of their addresses is the project's own (#11519).
+      ownAddressBans: 0,
     });
 
     expect(inserted).toHaveLength(4);

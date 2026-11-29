@@ -97,9 +97,12 @@ L'elenco mostra ogni tipo di record con cui puoi lavorare, e il suo comando, com
 
 | Comando | Che cosa fa | Per saperne di più |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | Salva una chiave API e un indirizzo come contesto | [Autenticazione](/docs/cli/authentication#accedere) |
+| `oneuptime login [api-key] [instance-url]` | Verifica e salva una chiave API e un indirizzo come contesto | [Autenticazione](/docs/cli/authentication#accedere) |
 | `oneuptime context list`, `use`, `current`, `delete` | Elenca, cambia, mostra ed elimina i contesti salvati | [Autenticazione](/docs/cli/authentication#contesti) |
 | `oneuptime whoami` | Mostra l'URL e la chiave API che userà il prossimo comando, e con `--check` se OneUptime accetta la chiave | [Autenticazione](/docs/cli/authentication#verificare-che-cosa-userà-la-cli) |
+| `oneuptime doctor` | Controlla credenziali, raggiungibilità del server, corrispondenza della versione CLI e stato amministratore | [Riferimento dei comandi](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | Interroga o segue i log dell'applicazione filtrati per servizio, gravità o intervallo di tempo | [Riferimento dei comandi](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | Stampa uno script di completamento shell per `bash`, `zsh` o `fish` | [Riferimento dei comandi](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registra un deploy, o un'altra modifica, per i grafici e OneUptime AI | [Deploy e modifiche](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Fa corrispondere i controlli dei dati del progetto a un file nel tuo repository | [Riferimento dei comandi](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Invia gli artefatti di un progetto dbt dopo una build a Osservabilità dei dati | [Riferimento dei comandi](/docs/cli/command-reference#oneuptime-dbt-upload) |

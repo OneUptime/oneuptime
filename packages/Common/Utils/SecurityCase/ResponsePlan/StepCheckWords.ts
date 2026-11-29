@@ -777,6 +777,12 @@ export const CHECK_ACCOUNT_CHANGES_FACT_AWS_RUN_AGAIN: string = translationKey(
  */
 export const CHECK_ACCOUNT_CHANGES_EDIT_CONNECTION: string =
   translationKey("Edit Connection");
+/*
+ * The same link for a reader who may only see connections (#11553): the
+ * list, on the one connection the line means, named.
+ */
+export const CHECK_ACCOUNT_CHANGES_VIEW_CONNECTION: string =
+  translationKey("View Connection");
 export const CHECK_ACCOUNT_CHANGES_OPEN_CLOUD_CONNECTIONS: string =
   translationKey("Open Cloud Connections");
 /*

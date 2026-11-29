@@ -632,6 +632,8 @@ describe("POST /security-block/destinations", () => {
             SecurityBlockIndicatorType.FileMd5,
             SecurityBlockIndicatorType.Asn,
           ],
+          // Whether it holds a challenge as one, which Enforced At reads its rule by (#11516).
+          canChallenge: true,
           enforcesOnEveryMachine: false,
           quarantinesFiles: false,
         },
@@ -690,6 +692,8 @@ describe("POST /security-block/destinations", () => {
             SecurityBlockIndicatorType.FileSha1,
             SecurityBlockIndicatorType.FileMd5,
           ],
+          // A machine's block turns a request away: neither challenges (#11516).
+          canChallenge: false,
           enforcesOnEveryMachine: true,
           quarantinesFiles: true,
         },
@@ -702,6 +706,7 @@ describe("POST /security-block/destinations", () => {
             SecurityBlockIndicatorType.FileSha256,
             SecurityBlockIndicatorType.FileMd5,
           ],
+          canChallenge: false,
           enforcesOnEveryMachine: true,
           quarantinesFiles: false,
         },

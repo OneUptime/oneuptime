@@ -1,3 +1,7 @@
+import GuidedSetupSummaryCard, {
+  GuidedSetupSummaryDetailRow,
+  GuidedSetupSummaryNextLink,
+} from "../GuidedSetupSummaryCard";
 import TelemetrySetupApi, {
   TelemetryMonitorCreateResult,
   TelemetrySetupMonitor,
@@ -839,114 +843,101 @@ const TelemetryGuidedSetup: FunctionComponent = (): ReactElement => {
   /*
    * THE SUMMARY.
    */
+  const summaryDetailRows: Array<GuidedSetupSummaryDetailRow> = [
+    {
+      key: "watched-by",
+      label:
+        translator.translateText(TELEMETRY_SETUP_COPY.summaryWatchedBy) || "",
+      value:
+        monitors.length > 0 ? (
+          <ul className="space-y-1">
+            {monitors.map((monitor: TelemetrySetupMonitor) => {
+              return (
+                <li key={monitor.id}>
+                  <AppLink
+                    to={routeOf(PageMap.MONITOR_VIEW, monitor.id)}
+                    className={linkClassName}
+                  >
+                    {monitor.name}
+                  </AppLink>
+                </li>
+              );
+            })}
+          </ul>
+        ) : facts.isAlertConfirmed ? (
+          translator.translateTemplate(TELEMETRY_SETUP_COPY.allWatched, {
+            service: serviceName,
+          })
+        ) : (
+          translator.translateText(TELEMETRY_SETUP_COPY.summaryNotWatched)
+        ),
+      dataTestId: "guided-setup-summary-watched-by",
+    },
+    {
+      key: "who-is-told",
+      label:
+        translator.translateText(TELEMETRY_SETUP_COPY.summaryWhoIsTold) || "",
+      value: (
+        /*
+         * Read from the monitors the setup made, as their own "When
+         * this goes down" says it (#7164); the counts' sentence when
+         * there is no monitor, or none could be read.
+         */
+        <TelemetryWhoIsTold
+          monitors={monitors}
+          fallback={describeWhoIsToldAboutAlerts({
+            translator: translator,
+            mode: whoMode,
+          })}
+        />
+      ),
+      dataTestId: "guided-setup-summary-who-is-told",
+    },
+  ];
+
+  const summaryNextLinks: Array<GuidedSetupSummaryNextLink> = service
+    ? [
+        {
+          key: "logs",
+          label: translator.translateText(TELEMETRY_SETUP_COPY.nextLogs) || "",
+          to: routeOf(PageMap.SERVICE_VIEW_LOGS, service.id),
+        },
+        {
+          key: "traces",
+          label:
+            translator.translateText(TELEMETRY_SETUP_COPY.nextTraces) || "",
+          to: routeOf(PageMap.SERVICE_VIEW_TRACES, service.id),
+        },
+        {
+          key: "metrics",
+          label:
+            translator.translateText(TELEMETRY_SETUP_COPY.nextMetrics) || "",
+          to: routeOf(PageMap.SERVICE_VIEW_METRICS, service.id),
+        },
+        {
+          key: "recommendations",
+          label:
+            translator.translateText(
+              TELEMETRY_SETUP_COPY.nextRecommendations,
+            ) || "",
+          to: routeOf(PageMap.SERVICE_VIEW_RECOMMENDATIONS, service.id),
+          dataTestId: "guided-setup-more-recommendations",
+        },
+      ]
+    : [];
+
   const summary: ReactElement = (
-    <div className="rounded-lg border border-gray-200 bg-white p-5">
-      <h2 className="text-lg font-semibold text-gray-900">
-        {translator.translateTemplate(TELEMETRY_SETUP_COPY.summaryTitle, {
-          service: serviceName,
-        })}
-      </h2>
-      <dl className="mt-4 divide-y divide-gray-100">
-        <div
-          className="py-3 sm:grid sm:grid-cols-4 sm:gap-4"
-          data-testid="guided-setup-summary-watched-by"
-        >
-          <dt className="text-sm font-medium text-gray-900">
-            {translator.translateText(TELEMETRY_SETUP_COPY.summaryWatchedBy)}
-          </dt>
-          <dd className="mt-1 text-sm text-gray-700 sm:col-span-3 sm:mt-0">
-            {monitors.length > 0 ? (
-              <ul className="space-y-1">
-                {monitors.map((monitor: TelemetrySetupMonitor) => {
-                  return (
-                    <li key={monitor.id}>
-                      <AppLink
-                        to={routeOf(PageMap.MONITOR_VIEW, monitor.id)}
-                        className={linkClassName}
-                      >
-                        {monitor.name}
-                      </AppLink>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : facts.isAlertConfirmed ? (
-              translator.translateTemplate(TELEMETRY_SETUP_COPY.allWatched, {
-                service: serviceName,
-              })
-            ) : (
-              translator.translateText(TELEMETRY_SETUP_COPY.summaryNotWatched)
-            )}
-          </dd>
-        </div>
-        <div
-          className="py-3 sm:grid sm:grid-cols-4 sm:gap-4"
-          data-testid="guided-setup-summary-who-is-told"
-        >
-          <dt className="text-sm font-medium text-gray-900">
-            {translator.translateText(TELEMETRY_SETUP_COPY.summaryWhoIsTold)}
-          </dt>
-          <dd className="mt-1 text-sm text-gray-700 sm:col-span-3 sm:mt-0">
-            {/*
-             * Read from the monitors the setup made, as their own "When
-             * this goes down" says it (#7164); the counts' sentence when
-             * there is no monitor, or none could be read.
-             */}
-            <TelemetryWhoIsTold
-              monitors={monitors}
-              fallback={describeWhoIsToldAboutAlerts({
-                translator: translator,
-                mode: whoMode,
-              })}
-            />
-          </dd>
-        </div>
-      </dl>
-      <h3 className="mt-5 text-sm font-semibold text-gray-900">
-        {translator.translateText(TELEMETRY_SETUP_COPY.summaryNext)}
-      </h3>
-      {service ? (
-        <ul className="mt-2 space-y-1">
-          <li>
-            <AppLink
-              to={routeOf(PageMap.SERVICE_VIEW_LOGS, service.id)}
-              className={linkClassName}
-            >
-              {translator.translateText(TELEMETRY_SETUP_COPY.nextLogs) || ""}
-            </AppLink>
-          </li>
-          <li>
-            <AppLink
-              to={routeOf(PageMap.SERVICE_VIEW_TRACES, service.id)}
-              className={linkClassName}
-            >
-              {translator.translateText(TELEMETRY_SETUP_COPY.nextTraces) || ""}
-            </AppLink>
-          </li>
-          <li>
-            <AppLink
-              to={routeOf(PageMap.SERVICE_VIEW_METRICS, service.id)}
-              className={linkClassName}
-            >
-              {translator.translateText(TELEMETRY_SETUP_COPY.nextMetrics) || ""}
-            </AppLink>
-          </li>
-          <li>
-            <AppLink
-              to={routeOf(PageMap.SERVICE_VIEW_RECOMMENDATIONS, service.id)}
-              className={linkClassName}
-              dataTestId="guided-setup-more-recommendations"
-            >
-              {translator.translateText(
-                TELEMETRY_SETUP_COPY.nextRecommendations,
-              ) || ""}
-            </AppLink>
-          </li>
-        </ul>
-      ) : (
-        <></>
-      )}
-      <div className={`mt-5 ${ACTIONS_CLASS_NAME}`}>
+    <GuidedSetupSummaryCard
+      title={translator.translateTemplate(TELEMETRY_SETUP_COPY.summaryTitle, {
+        service: serviceName,
+      })}
+      rows={summaryDetailRows}
+      nextTitle={
+        translator.translateText(TELEMETRY_SETUP_COPY.summaryNext) || ""
+      }
+      nextLinks={summaryNextLinks}
+      backToSetupRoute={routeOf(PageMap.HOME)}
+      actions={
         <Button
           title={TELEMETRY_SETUP_COPY.startOver}
           buttonStyle={ButtonStyleType.NORMAL}
@@ -970,8 +961,8 @@ const TelemetryGuidedSetup: FunctionComponent = (): ReactElement => {
               });
           }}
         />
-      </div>
-    </div>
+      }
+    />
   );
 
   return (

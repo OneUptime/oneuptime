@@ -26,11 +26,20 @@ import {
   AwsInventoryType,
   ELASTIC_IP,
   addAwsLoadBalancerEdges,
+  addAwsLoadBalancerInterfaceFacts,
   addAwsNatGatewayAddresses,
   addAwsPassOnLoadBalancerFacts,
   buildAwsInventoryItem,
 } from "./AwsInventoryCatalog";
+import {
+  UNREAD_LOAD_BALANCER_INTERFACES,
+  listLoadBalancerInterfaces,
+} from "./AwsLoadBalancerInterfaces";
 import { addTargetGroupAttributes } from "./AwsTargetGroupAttributes";
+import {
+  AWS_CLASSIC_LOAD_BALANCER_TYPE,
+  AWS_ELBV2_LOAD_BALANCER_TYPE,
+} from "../../../../Utils/SecurityEvent/OwnLoadBalancers";
 
 // The Region's target groups and subnets, which load balancers' facts are read from.
 const AWS_TARGET_GROUP_TYPE: string =
@@ -313,6 +322,40 @@ async function listRegion(data: {
       targetGroups,
     });
   }
+
+  /*
+   * The network interfaces the Region's load balancers reach their targets
+   * from (#11492, #11495): an Application Load Balancer's private
+   * addresses, which Security Events trusts as its own, and a Network Load
+   * Balancer's, which it never trusts while the load balancer passes on
+   * what a client wrote. One listing for the Region, only where it has a
+   * load balancer; a read the budget stops leaves them unread.
+   */
+  const hasLoadBalancers: boolean = outcome.items.some(
+    (item: CloudInventoryItem): boolean => {
+      return (
+        item.resource.resourceType === AWS_ELBV2_LOAD_BALANCER_TYPE ||
+        item.resource.resourceType === AWS_CLASSIC_LOAD_BALANCER_TYPE
+      );
+    },
+  );
+
+  addAwsLoadBalancerInterfaceFacts({
+    items: outcome.items,
+    listedByItem,
+    listing:
+      hasLoadBalancers && !outcome.budgetSpent
+        ? await listLoadBalancerInterfaces({
+            transport: data.options.transport,
+            credentials: data.credentials,
+            region: data.region,
+            now: data.options.now,
+            timeoutInMs: data.options.requestTimeoutInMs,
+            sleep: data.options.sleep,
+            budget: data.budget,
+          })
+        : UNREAD_LOAD_BALANCER_INTERFACES,
+  });
 
   addAwsLoadBalancerEdges({
     items: outcome.items,

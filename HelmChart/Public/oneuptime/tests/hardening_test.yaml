@@ -1,0 +1,557 @@
+# Hardening and GitOps safety assertions for the OneUptime chart (#11688):
+#   - terminationGracePeriodSeconds renders on spec.template.spec (never on containers[0])
+#   - deployment.includeTimestampLabel defaults to false (deterministic GitOps renders)
+#   - PostgreSQL, CNPG, and PgBouncer pin explicit versions (never :latest)
+#   - postgresql.auth.existingSecret and letsEncrypt.existingSecret wire into pods & skip secret generation
+#   - ClickHouse and Valkey substitute credentials via awk (not unescaped sed)
+#   - Valkey honors global.storageClass
+#   - nginx Service is gated by nginx.enabled and not deployment.disableDeployments
+#   - metalLb.ipAddressPool works and keeps backwards-compatible fallback for metalLb.ipAdddressPool
+#   - optional ingress template renders cleanly when enabled
+#   - profiles/small.yaml and profiles/production.yaml render valid manifests with resources
+suite: oneuptime chart hardening and GitOps safety
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  # ---------------------------------------------------------------------------
+  # 1. PostgreSQL terminationGracePeriodSeconds placement and default
+  # ---------------------------------------------------------------------------
+  - it: sets terminationGracePeriodSeconds on spec.template.spec (not containers[0]) by default
+    templates:
+      - templates/postgresql-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+      - notExists:
+          path: spec.template.spec.containers[0].terminationGracePeriodSeconds
+
+  - it: honors custom terminationGracePeriodSeconds including explicit 0 on spec.template.spec
+    templates:
+      - templates/postgresql-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      postgresql.primary.terminationGracePeriodSeconds: 0
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 0
+      - notExists:
+          path: spec.template.spec.containers[0].terminationGracePeriodSeconds
+
+  # ---------------------------------------------------------------------------
+  # 2. Deterministic GitOps renders: includeTimestampLabel defaults to false
+  # ---------------------------------------------------------------------------
+  - it: omits the dynamic date timestamp label on app Deployment by default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: metadata.labels.date
+      - notExists:
+          path: spec.template.metadata.labels.date
+
+  - it: omits the dynamic date timestamp label on nginx Deployment by default
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: metadata.labels.date
+      - notExists:
+          path: spec.template.metadata.labels.date
+
+  - it: still includes the date timestamp label when deployment.includeTimestampLabel is opted into
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      deployment.includeTimestampLabel: true
+    asserts:
+      - exists:
+          path: metadata.labels.date
+      - exists:
+          path: spec.template.metadata.labels.date
+
+  # ---------------------------------------------------------------------------
+  # 3. Pinned PostgreSQL, CNPG, and PgBouncer image tags (never :latest)
+  # ---------------------------------------------------------------------------
+  - it: pins an explicit PostgreSQL major version tag instead of :latest
+    templates:
+      - templates/postgresql-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: postgres:15
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ':latest$'
+
+  - it: pins an explicit CloudNativePG PostgreSQL version instead of :latest
+    templates:
+      - templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - equal:
+          path: spec.imageName
+          value: ghcr.io/cloudnative-pg/postgresql:17
+      - notMatchRegex:
+          path: spec.imageName
+          pattern: ':latest$'
+
+  - it: pins an explicit PgBouncer image tag instead of :latest
+    templates:
+      - templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      pgbouncer.enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^edoburu/pgbouncer:v[0-9]+\.[0-9]+\.[0-9]+'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ':latest$'
+
+  # ---------------------------------------------------------------------------
+  # 4. postgresql.auth.existingSecret and letsEncrypt.existingSecret
+  # ---------------------------------------------------------------------------
+  - it: skips generating the bundled PostgreSQL Secret when postgresql.auth.existingSecret is set
+    templates:
+      - templates/secrets.yaml
+    set:
+      postgresql.auth.existingSecret.name: external-pg-creds
+    asserts:
+      - not: true
+        containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: oneuptime-postgresql
+
+  - it: wires postgresql.auth.existingSecret into postgresql StatefulSet, app, and pgbouncer
+    templates:
+      - templates/postgresql-statefulset.yaml
+      - templates/app.yaml
+      - templates/pgbouncer.yaml
+    set:
+      pgbouncer.enabled: true
+      postgresql.auth.existingSecret:
+        name: external-pg-creds
+        passwordKey: custom-pg-pass
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: external-pg-creds
+                key: custom-pg-pass
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: external-pg-creds
+                key: custom-pg-pass
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PGB_DB_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: external-pg-creds
+                key: custom-pg-pass
+
+  - it: defaults postgresql.auth.existingSecret.passwordKey to postgres-password when omitted
+    templates:
+      - templates/postgresql-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      postgresql.auth.existingSecret.name: external-pg-creds
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: external-pg-creds
+                key: postgres-password
+
+  - it: refuses setting both postgresql.auth.postgresPassword and postgresql.auth.existingSecret.name
+    templates:
+      - templates/secrets.yaml
+    set:
+      postgresql.auth.postgresPassword: inline-secret
+      postgresql.auth.existingSecret.name: external-pg-creds
+    asserts:
+      - failedTemplate:
+          errorMessage: 'postgresql.auth.postgresPassword and postgresql.auth.existingSecret.name are both set. Set one of them: to read the PostgreSQL password from the Secret external-pg-creds, clear postgresPassword (--set postgresql.auth.postgresPassword="").'
+
+  - it: wires letsEncrypt.existingSecret into LETS_ENCRYPT_ACCOUNT_KEY without a plain value
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      letsEncrypt.existingSecret:
+        name: letsencrypt-secret
+        accountKeyKey: acme-key
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LETS_ENCRYPT_ACCOUNT_KEY
+            valueFrom:
+              secretKeyRef:
+                name: letsencrypt-secret
+                key: acme-key
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "LETS_ENCRYPT_ACCOUNT_KEY")].value
+
+  - it: defaults letsEncrypt.existingSecret.accountKeyKey to accountKey when omitted
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      letsEncrypt.existingSecret.name: letsencrypt-secret
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LETS_ENCRYPT_ACCOUNT_KEY
+            valueFrom:
+              secretKeyRef:
+                name: letsencrypt-secret
+                key: accountKey
+
+  - it: refuses setting both letsEncrypt.accountKey and letsEncrypt.existingSecret.name
+    templates:
+      - templates/app.yaml
+    set:
+      letsEncrypt.accountKey: inline-key
+      letsEncrypt.existingSecret.name: letsencrypt-secret
+      nginx.enabled: false
+      migrate.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: 'letsEncrypt.accountKey and letsEncrypt.existingSecret.name are both set. Set one of them: to read the Let''s Encrypt account key from the Secret letsencrypt-secret, clear accountKey (--set letsEncrypt.accountKey="").'
+
+  - it: warns cleanly in NOTES.txt about GitOps secret regeneration when secrets are auto-generated
+    templates:
+      - templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: 'Note for GitOps \(Argo CD / Flux / helm template\):'
+      - matchRegexRaw:
+          pattern: 'postgresql\.auth\.existingSecret'
+
+  - it: omits the GitOps auto-generated secret notice when existingSecrets are supplied
+    templates:
+      - templates/NOTES.txt
+    set:
+      externalSecrets.oneuptimeSecret.existingSecret.name: app-secrets
+      externalSecrets.oneuptimeSecret.existingSecret.passwordKey: oneuptime-secret
+      externalSecrets.encryptionSecret.existingSecret.name: app-secrets
+      externalSecrets.encryptionSecret.existingSecret.passwordKey: encryption-secret
+      externalSecrets.registerProbeKey.existingSecret.name: app-secrets
+      externalSecrets.registerProbeKey.existingSecret.passwordKey: register-probe-key
+      postgresql.auth.existingSecret.name: pg-secret
+      clickhouse.auth.existingSecret.name: ch-secret
+      clickhouse.auth.existingSecret.passwordKey: admin-password
+      valkey.auth.existingSecret.name: vk-secret
+      valkey.auth.existingSecret.passwordKey: valkey-password
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'Note for GitOps'
+
+  # ---------------------------------------------------------------------------
+  # 5. Safe password substitution in ClickHouse and Valkey (no unescaped sed)
+  # ---------------------------------------------------------------------------
+  - it: uses awk with XML escaping instead of unescaped sed in ClickHouse config init
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: '\bsed\b'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'ENVIRON\["CLICKHOUSE_PASSWORD"\]'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'xml_escape'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: '(?m)^set -e$'
+
+  - it: uses awk literal substitution instead of unescaped sed in Valkey startup command
+    templates:
+      - templates/valkey-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\bsed\b'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'ENVIRON\["VALKEY_PASSWORD"\]'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'replace_all'
+
+  # ---------------------------------------------------------------------------
+  # 6. Valkey honors global.storageClass
+  # ---------------------------------------------------------------------------
+  - it: honors global.storageClass in Valkey volumeClaimTemplates when persistence is enabled
+    templates:
+      - templates/valkey-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      global.storageClass: fast-ssd
+      valkey.master.persistence.enabled: true
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: fast-ssd
+
+  - it: prefers valkey.master.persistence.storageClass over global.storageClass
+    templates:
+      - templates/valkey-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      global.storageClass: fast-ssd
+      valkey.master.persistence.enabled: true
+      valkey.master.persistence.storageClass: valkey-nvme
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: valkey-nvme
+
+  # ---------------------------------------------------------------------------
+  # 7. nginx Service gated by nginx.enabled and deployment.disableDeployments
+  # ---------------------------------------------------------------------------
+  - it: renders no nginx Deployment, Service, HPA, or PDB when nginx.enabled is false
+    templates:
+      - templates/nginx.yaml
+    set:
+      nginx.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no nginx Service when deployment.disableDeployments is true
+    templates:
+      - templates/nginx.yaml
+    set:
+      deployment.disableDeployments: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: omits nginx Service externalTrafficPolicy note when nginx.enabled is false
+    templates:
+      - templates/NOTES.txt
+    set:
+      nginx.enabled: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'The oneuptime-nginx Service hands every visitor'
+
+  # ---------------------------------------------------------------------------
+  # 8. metalLb.ipAddressPool with backwards-compatible ipAdddressPool fallback
+  # ---------------------------------------------------------------------------
+  - it: renders MetalLB IPAddressPool using the corrected metalLb.ipAddressPool key
+    templates:
+      - templates/metallb-address-pool.yaml
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 203.0.113.10/32
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: IPAddressPool
+      - equal:
+          path: spec.addresses[0]
+          value: 203.0.113.10/32
+
+  - it: keeps backwards compatibility for the legacy metalLb.ipAdddressPool key
+    templates:
+      - templates/metallb-address-pool.yaml
+    set:
+      metalLb.ipAdddressPool.enabled: true
+      metalLb.ipAdddressPool.addresses:
+        - 198.51.100.20/32
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: IPAddressPool
+      - equal:
+          path: spec.addresses[0]
+          value: 198.51.100.20/32
+
+  # ---------------------------------------------------------------------------
+  # 9. Optional Kubernetes Ingress template
+  # ---------------------------------------------------------------------------
+  - it: renders no Ingress by default
+    templates:
+      - templates/ingress.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders a networking.k8s.io/v1 Ingress pointing at nginx Service when enabled
+    templates:
+      - templates/ingress.yaml
+    set:
+      host: oneuptime.example.com
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.tls:
+        - secretName: oneuptime-tls
+          hosts:
+            - oneuptime.example.com
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isAPIVersion:
+          of: networking.k8s.io/v1
+      - isKind:
+          of: Ingress
+      - equal:
+          path: spec.ingressClassName
+          value: nginx
+      - equal:
+          path: spec.rules[0].host
+          value: oneuptime.example.com
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.name
+          value: oneuptime-nginx
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.port.number
+          value: 80
+      - equal:
+          path: spec.tls[0].secretName
+          value: oneuptime-tls
+
+  - it: points Ingress at the app Service when nginx.enabled is false
+    templates:
+      - templates/ingress.yaml
+    set:
+      host: oneuptime.example.com
+      nginx.enabled: false
+      ingress.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.name
+          value: oneuptime-app
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.port.number
+          value: 3002
+
+  # ---------------------------------------------------------------------------
+  # 10. Sizing profiles render valid manifests with resources
+  # ---------------------------------------------------------------------------
+  - it: profiles/small.yaml sets baseline resources on app and postgresql
+    values:
+      - ../profiles/small.yaml
+    templates:
+      - templates/app.yaml
+      - templates/postgresql-statefulset.yaml
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 1Gi
+      - template: templates/postgresql-statefulset.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 2Gi
+
+  - it: profiles/production.yaml enables HA replicas, PDB, PgBouncer, and resources
+    values:
+      - ../profiles/production.yaml
+    templates:
+      - templates/app.yaml
+      - templates/pgbouncer.yaml
+      - templates/nginx.yaml
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 2
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 2
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Service
+        equal:
+          path: spec.externalTrafficPolicy
+          value: Local

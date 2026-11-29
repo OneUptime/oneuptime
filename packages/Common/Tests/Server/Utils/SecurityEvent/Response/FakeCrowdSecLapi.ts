@@ -1,14 +1,18 @@
 import http from "http";
+import https from "https";
 import { AddressInfo } from "net";
+import tls from "tls";
 import {
   DataSourceHttpRequest,
   DataSourceHttpResponse,
   getDataSourceHttpStatusError,
 } from "../../../../../Server/Utils/DataSource/HttpFetch";
+import BadDataException from "../../../../../Types/Exception/BadDataException";
 import { JSONArray, JSONObject, JSONValue } from "../../../../../Types/JSON";
 import NetworkAddressBlockUtil, {
   NetworkAddressBlock,
 } from "../../../../../Utils/NetworkTraffic/NetworkAddressBlock";
+import { withRequestErrorCause } from "../../../../../Utils/RequestErrorCode";
 
 /*
  * A CROWDSEC LOCAL API, AS v1.8.2 ANSWERS (#11158).
@@ -39,9 +43,11 @@ import NetworkAddressBlockUtil, {
  *   GET /v1/alerts             QueryAlertWithFilter and alertfilter.go:
  *                              scenario (the alert's or a decision's),
  *                              origin, has_active_decision, scope, value,
- *                              ip, since and until (durations), limit (100
- *                              by default, 0 for all), sort; any other
- *                              parameter refused 500 as an unknown filter.
+ *                              ip (a decision that holds it), range (a
+ *                              decision that holds all of it), since and
+ *                              until (durations), limit (100 by default, 0
+ *                              for all), sort; any other parameter refused
+ *                              500 as an unknown filter.
  *                              Each alert as FormatOneAlert writes it: a
  *                              decision's duration is what it has left
  *                              ("3h59m49s", "-1m2s" once ended), an
@@ -56,8 +62,35 @@ import NetworkAddressBlockUtil, {
  *
  * A route it has no handler for is gin's 404 "404 page not found". The
  * clock is the test's (setNow), and ids and tokens count up, so every run
- * is the same.
+ * is the same. A token is shaped as LAPI's JWT is, its "id" claim the
+ * machine it was handed to.
+ *
+ * Over TLS (#11517), started with a certificate, as api.server.tls serves
+ * one: given a CA for its machines (ca_cert_path), it asks every client
+ * for a certificate. "VerifyClientCertIfGiven", LAPI's default, takes a
+ * client without one and refuses one whose certificate that CA did not
+ * sign; "RequireAndVerifyClientCert" refuses a client without one too,
+ * with TLS's own alerts. A login with a verified certificate is the JWT
+ * middleware's authTLS: the certificate's OU must be one agents_allowed_ou
+ * names ("agent-ou"), the body must be JSON (the scenarios the machine
+ * runs), and the machine is "<CN>@<address>", made validated at its first
+ * login - refused when a machine of that ID signs in with a password.
  */
+
+// How a TLS fake checks its clients' certificates (api.server.tls.client_verification).
+export type FakeLapiClientVerification =
+  | "VerifyClientCertIfGiven"
+  | "RequireAndVerifyClientCert";
+
+export interface FakeLapiTls {
+  // The Local API's own certificate and key (api.server.tls.cert_file, key_file).
+  certificate: { certificate: string; key: string };
+  // The CA its machines' certificates are signed by (ca_cert_path): none asks for none.
+  clientCa?: string | undefined;
+  clientVerification?: FakeLapiClientVerification | undefined;
+  // The OUs a machine's certificate may have (agents_allowed_ou).
+  agentsAllowedOu?: Array<string> | undefined;
+}
 
 export interface FakeLapiMachine {
   password: string;
@@ -250,7 +283,8 @@ export default class FakeCrowdSecLapi {
   // Answer every request with this status, as a LAPI behind a broken proxy would.
   public failEveryRequestWith: number | null = null;
 
-  private server: http.Server | null = null;
+  private server: http.Server | https.Server | null = null;
+  private tlsOptions: FakeLapiTls | null = null;
   private now: Date = new Date("2026-11-28T10:00:00.000Z");
   private nextAlertId: number = 1;
   private nextDecisionId: number = 1;
@@ -270,33 +304,88 @@ export default class FakeCrowdSecLapi {
     this.machines.set(id, machine);
   }
 
-  public async start(): Promise<string> {
-    this.server = http.createServer(
-      (request: http.IncomingMessage, response: http.ServerResponse): void => {
-        const chunks: Array<Buffer> = [];
+  /*
+   * Starts it on loopback: over http, or over https given a certificate
+   * (#11517). Answers with its base URL; `host` is the name a TLS test
+   * reaches it by (the one its certificate names).
+   */
+  public async start(options?: {
+    tls?: FakeLapiTls | undefined;
+    host?: string | undefined;
+  }): Promise<string> {
+    const listener: http.RequestListener = (
+      request: http.IncomingMessage,
+      response: http.ServerResponse,
+    ): void => {
+      const chunks: Array<Buffer> = [];
 
-        request.on("data", (chunk: Buffer): void => {
-          chunks.push(chunk);
+      request.on("data", (chunk: Buffer): void => {
+        chunks.push(chunk);
+      });
+
+      request.on("end", (): void => {
+        const body: string = Buffer.concat(chunks).toString("utf8");
+
+        this.requests.push({
+          method: request.method || "",
+          path: request.url || "",
+          headers: request.headers,
+          body,
         });
 
-        request.on("end", (): void => {
-          const body: string = Buffer.concat(chunks).toString("utf8");
+        try {
+          this.handle(request, body, response);
+        } catch (error) {
+          json(response, 500, { message: String(error) });
+        }
+      });
+    };
 
-          this.requests.push({
-            method: request.method || "",
-            path: request.url || "",
-            headers: request.headers,
-            body,
-          });
+    this.tlsOptions = options?.tls || null;
 
-          try {
-            this.handle(request, body, response);
-          } catch (error) {
-            json(response, 500, { message: String(error) });
+    if (this.tlsOptions) {
+      const asks: boolean = Boolean(this.tlsOptions.clientCa);
+      const requires: boolean =
+        asks &&
+        this.tlsOptions.clientVerification === "RequireAndVerifyClientCert";
+
+      this.server = https.createServer(
+        {
+          cert: this.tlsOptions.certificate.certificate,
+          key: this.tlsOptions.certificate.key,
+          ...(asks
+            ? {
+                ca: this.tlsOptions.clientCa,
+                requestCert: true,
+                rejectUnauthorized: requires,
+              }
+            : {}),
+        },
+        listener,
+      );
+
+      /*
+       * VerifyClientCertIfGiven: a client that showed a certificate the
+       * CA did not sign goes no further. A client that showed none is
+       * served, as a password machine is.
+       */
+      if (asks && !requires) {
+        this.server.on("secureConnection", (socket: tls.TLSSocket): void => {
+          const peer: tls.PeerCertificate = socket.getPeerCertificate();
+
+          if (peer && Object.keys(peer).length > 0 && !socket.authorized) {
+            socket.destroy();
           }
         });
-      },
-    );
+      }
+
+      // A client that refused the certificate, or was refused, drops the connection: not news.
+      this.server.on("tlsClientError", (): void => {
+        return undefined;
+      });
+    } else {
+      this.server = http.createServer(listener);
+    }
 
     await new Promise<void>((resolve: () => void): void => {
       this.server!.listen(0, "127.0.0.1", resolve);
@@ -304,13 +393,20 @@ export default class FakeCrowdSecLapi {
 
     const address: AddressInfo = this.server.address() as AddressInfo;
 
-    return `http://127.0.0.1:${address.port}`;
+    return `${this.tlsOptions ? "https" : "http"}://${options?.host || "127.0.0.1"}:${address.port}`;
+  }
+
+  // The port it listens on, once started.
+  public getPort(): number {
+    return (this.server?.address() as AddressInfo | null)?.port || 0;
   }
 
   public async stop(): Promise<void> {
     if (!this.server) {
       return;
     }
+
+    this.server.closeAllConnections();
 
     await new Promise<void>((resolve: () => void): void => {
       this.server!.close((): void => {
@@ -343,23 +439,31 @@ export default class FakeCrowdSecLapi {
     origin: string;
     value: string;
     scope?: string | undefined;
+    // "ban" unless given: CrowdSec's own captchas (#11516).
+    type?: string | undefined;
     durationInMs: number;
     meta?: Array<{ key: string; value: string }> | undefined;
   }): FakeLapiAlert {
+    const scope: string = data.scope || "Ip";
     const alert: FakeLapiAlert = this.newAlert({
       machineId: data.machineId,
       scenario: data.scenario,
       message: data.scenario,
       stoppedAt: this.now,
-      source: { scope: data.scope || "Ip", value: data.value, ip: data.value },
+      source:
+        scope === "Range"
+          ? { scope, value: data.value, range: data.value }
+          : scope === "Ip"
+            ? { scope, value: data.value, ip: data.value }
+            : { scope, value: data.value },
       meta: data.meta || [],
     });
 
     alert.decisions.push({
       id: this.nextDecisionId++,
       origin: data.origin,
-      type: "ban",
-      scope: data.scope || "Ip",
+      type: data.type || "ban",
+      scope,
       value: data.value,
       scenario: data.scenario,
       until: new Date(this.now.getTime() + data.durationInMs),
@@ -488,11 +592,136 @@ export default class FakeCrowdSecLapi {
     json(response, 405, { message: "405 method not allowed" });
   }
 
+  // The certificate a TLS client signed in with, when the CA verified it.
+  private verifiedPeer(
+    request: http.IncomingMessage,
+  ): tls.PeerCertificate | null {
+    const socket: tls.TLSSocket = request.socket as tls.TLSSocket;
+
+    if (
+      !this.tlsOptions?.clientCa ||
+      typeof socket.getPeerCertificate !== "function"
+    ) {
+      return null;
+    }
+
+    const peer: tls.PeerCertificate = socket.getPeerCertificate();
+
+    return peer && Object.keys(peer).length > 0 && socket.authorized
+      ? peer
+      : null;
+  }
+
+  // jwt.go's authTLS: the machine is the certificate's, made at its first login.
+  private loginWithCertificate(
+    request: http.IncomingMessage,
+    peer: tls.PeerCertificate,
+    body: string,
+    response: http.ServerResponse,
+  ): void {
+    const allowed: Array<string> = this.tlsOptions?.agentsAllowedOu || [
+      "agent-ou",
+    ];
+    const ous: Array<string> = ([] as Array<string>).concat(
+      (peer.subject as unknown as Record<string, string | Array<string>>)[
+        "OU"
+      ] || [],
+    );
+
+    if (
+      !ous.some((ou: string): boolean => {
+        return allowed.includes(ou);
+      })
+    ) {
+      json(response, 401, {
+        code: 401,
+        message: `client certificate OU [${ous.join(" ")}] doesn't match expected OU [${allowed.join(" ")}]`,
+      });
+      return;
+    }
+
+    const commonName: string = String(
+      (peer.subject as unknown as Record<string, string>)["CN"] || "",
+    );
+    const machineId: string = `${commonName}@${request.socket.remoteAddress?.replace(/^::ffff:/, "") || ""}`;
+    const machine: FakeLapiMachine | undefined = this.machines.get(machineId);
+
+    if (machine && (machine.authType || "password") !== "tls") {
+      json(response, 401, {
+        code: 401,
+        message: `machine ${machineId} attempted to auth with TLS cert but it is configured to use ${machine.authType || "password"}`,
+      });
+      return;
+    }
+
+    try {
+      JSON.parse(body);
+    } catch {
+      json(response, 401, {
+        code: 401,
+        message: "missing scenarios list in login request for TLS auth: EOF",
+      });
+      return;
+    }
+
+    if (!machine) {
+      this.machines.set(machineId, {
+        password: `generated-${this.nextToken}`,
+        isValidated: true,
+        authType: "tls",
+      });
+    }
+
+    this.issueToken(request, machineId, response);
+  }
+
+  // The token of a login LAPI took, unless its User-Agent is not "name/version".
+  private issueToken(
+    request: http.IncomingMessage,
+    machineId: string,
+    response: http.ServerResponse,
+  ): void {
+    // jwt.go: `strings.Split(c.Request.UserAgent(), "/")` must give two parts.
+    if (String(request.headers["user-agent"] || "").split("/").length !== 2) {
+      json(response, 401, {
+        code: 401,
+        message: "incorrect Username or Password",
+      });
+      return;
+    }
+
+    const counter: number = this.nextToken++;
+    const expiresAt: Date = new Date(this.now.getTime() + 60 * 60 * 1000);
+    const claims: string = Buffer.from(
+      JSON.stringify({
+        exp: Math.floor(expiresAt.getTime() / 1000),
+        id: machineId,
+        orig_iat: Math.floor(this.now.getTime() / 1000),
+      }),
+    ).toString("base64url");
+    const token: string = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.${claims}.fake-signature-${counter}`;
+
+    this.tokens.set(token, { machineId, expiresAt });
+    json(response, 200, {
+      code: 200,
+      expire: expiresAt.toISOString(),
+      token,
+    });
+  }
+
   private login(
     request: http.IncomingMessage,
     body: string,
     response: http.ServerResponse,
   ): void {
+    const peer: tls.PeerCertificate | null = this.verifiedPeer(request);
+
+    // A client that signs in with a certificate is that certificate's machine, whatever its body says.
+    if (peer) {
+      this.loginWithCertificate(request, peer, body, response);
+      return;
+    }
+
     let input: JSONObject;
 
     try {
@@ -505,10 +734,19 @@ export default class FakeCrowdSecLapi {
     const machineId: unknown = input["machine_id"];
     const password: unknown = input["password"];
 
+    // models.WatcherAuthRequest's Validate: each field it lacks, in order.
     if (typeof machineId !== "string" || typeof password !== "string") {
       json(response, 401, {
         code: 401,
-        message: "validation failure list:\nmachine_id in body is required",
+        message: [
+          "validation failure list:",
+          ...(typeof machineId !== "string"
+            ? ["machine_id in body is required"]
+            : []),
+          ...(typeof password !== "string"
+            ? ["password in body is required"]
+            : []),
+        ].join("\n"),
       });
       return;
     }
@@ -544,24 +782,7 @@ export default class FakeCrowdSecLapi {
       return;
     }
 
-    // jwt.go: `strings.Split(c.Request.UserAgent(), "/")` must give two parts.
-    if (String(request.headers["user-agent"] || "").split("/").length !== 2) {
-      json(response, 401, {
-        code: 401,
-        message: "incorrect Username or Password",
-      });
-      return;
-    }
-
-    const token: string = `fake-jwt-${this.nextToken++}`;
-    const expiresAt: Date = new Date(this.now.getTime() + 60 * 60 * 1000);
-
-    this.tokens.set(token, { machineId, expiresAt });
-    json(response, 200, {
-      code: 200,
-      expire: expiresAt.toISOString(),
-      token,
-    });
+    this.issueToken(request, machineId, response);
   }
 
   private authenticate(
@@ -735,6 +956,7 @@ export default class FakeCrowdSecLapi {
     );
     const value: string | null = url.searchParams.get("value");
     const ip: string | null = url.searchParams.get("ip");
+    const range: string | null = url.searchParams.get("range");
     const limitText: string | null = url.searchParams.get("limit");
     const sort: string =
       url.searchParams.get("sort") === "ASC" ? "ASC" : "DESC";
@@ -789,6 +1011,29 @@ export default class FakeCrowdSecLapi {
 
               return Boolean(
                 held && NetworkAddressBlockUtil.overlaps(held, block),
+              );
+            })
+          ) {
+            return false;
+          }
+        }
+
+        // alertfilter.go's range, with contains (its default): a decision that holds the whole range.
+        if (range !== null) {
+          const block: NetworkAddressBlock | null =
+            NetworkAddressBlockUtil.parse(range);
+
+          if (
+            !block ||
+            !alert.decisions.some((decision: FakeLapiDecision): boolean => {
+              const held: NetworkAddressBlock | null =
+                NetworkAddressBlockUtil.parse(decision.value);
+
+              return Boolean(
+                held &&
+                  held.family === block.family &&
+                  held.prefixLength <= block.prefixLength &&
+                  NetworkAddressBlockUtil.overlaps(held, block),
               );
             })
           ) {
@@ -951,10 +1196,14 @@ export default class FakeCrowdSecLapi {
 }
 
 /*
- * The transport the tests reach the fake LAPI through: plain HTTP on
- * 127.0.0.1, answered as DataSourceHttpFetch answers - every status when
- * asked, otherwise a throw for one outside 2xx. (DataSourceHttpFetch itself
- * never dials loopback.)
+ * The transport the tests reach the fake LAPI through: HTTP on 127.0.0.1,
+ * answered as DataSourceHttpFetch answers - every status when asked,
+ * otherwise a throw for one outside 2xx, and a failure to connect as its
+ * "Could not reach data source", the error kept as its cause. Over https
+ * it checks the fake's certificate as a request's TLS options say (its CA
+ * alone, never no check unless told) and signs in with their client
+ * certificate, at whatever name the URL gives, which it dials on loopback.
+ * (DataSourceHttpFetch itself never dials loopback.)
  */
 export async function loopbackTransport(
   request: DataSourceHttpRequest,
@@ -966,6 +1215,7 @@ export async function loopbackTransport(
       : request.body === undefined
         ? undefined
         : JSON.stringify(request.body);
+  const isHttps: boolean = target.protocol === "https:";
 
   /*
    * Node's http, as DataSourceHttpFetch's: Common's tests run in jsdom,
@@ -979,14 +1229,40 @@ export async function loopbackTransport(
       resolve: (value: { status: number; bodyText: string }) => void,
       reject: (error: Error) => void,
     ): void => {
-      const outgoing: http.ClientRequest = http.request(
-        {
-          hostname: target.hostname,
-          port: target.port,
-          path: `${target.pathname}${target.search}`,
-          method: request.method,
-          headers: request.headers || {},
-        },
+      const options: https.RequestOptions = {
+        hostname: target.hostname,
+        port: target.port,
+        path: `${target.pathname}${target.search}`,
+        method: request.method,
+        headers: request.headers || {},
+        // The name the URL gives is the fake's, on loopback.
+        lookup: ((
+          _hostname: string,
+          lookupOptions: { all?: boolean },
+          callback: (...args: Array<unknown>) => void,
+        ): void => {
+          if (lookupOptions && lookupOptions.all) {
+            callback(null, [{ address: "127.0.0.1", family: 4 }]);
+            return;
+          }
+
+          callback(null, "127.0.0.1", 4);
+        }) as never,
+        ...(isHttps
+          ? {
+              servername: target.hostname,
+              agent: false,
+              rejectUnauthorized: request.tls?.rejectUnauthorized !== false,
+              ...(request.tls?.ca ? { ca: request.tls.ca } : {}),
+              ...(request.tls?.cert && request.tls?.key
+                ? { cert: request.tls.cert, key: request.tls.key }
+                : {}),
+            }
+          : {}),
+      };
+
+      const outgoing: http.ClientRequest = (isHttps ? https : http).request(
+        options,
         (incoming: http.IncomingMessage): void => {
           const chunks: Array<Buffer> = [];
 
@@ -1002,7 +1278,17 @@ export async function loopbackTransport(
         },
       );
 
-      outgoing.on("error", reject);
+      // As DataSourceHttpFetch fails: its sentence, the error kept beneath it.
+      outgoing.on("error", (error: Error): void => {
+        reject(
+          withRequestErrorCause(
+            new BadDataException(
+              `Could not reach data source: ${error.message}`,
+            ),
+            error,
+          ),
+        );
+      });
 
       if (body !== undefined) {
         outgoing.write(body);

@@ -729,7 +729,12 @@ const CloudAiAgentSetupModal: FunctionComponent<ComponentProps> = (
     },
     {
       key: "tag",
-      title: "Tag",
+      /*
+       * The cloud tag the choice above names ("Only change resources tagged
+       * ..."), in the Cloud pages' word for it (MeaningKeys): the bare "Tag"
+       * is a Microsoft Teams tag's too, "Balise" in French (#11569).
+       */
+      title: "Tag (cloud tag)",
       isSet: choices.onlyTaggedResources,
       value: CLOUD_AI_DEFAULT_REQUIRED_TAG,
     },
