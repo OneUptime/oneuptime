@@ -21,6 +21,7 @@ import Semaphore, {
 } from "../../../Server/Infrastructure/Semaphore";
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import IncidentStateTimelineService from "../../../Server/Services/IncidentStateTimelineService";
+import MonitorService from "../../../Server/Services/MonitorService";
 import MonitorTemplateService from "../../../Server/Services/MonitorTemplateService";
 import NetworkAlertPolicyEngineService from "../../../Server/Services/NetworkAlertPolicyEngineService";
 import NetworkAlertPolicyService from "../../../Server/Services/NetworkAlertPolicyService";
@@ -36,6 +37,7 @@ import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInsta
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import {
+  MONITOR_NO_LONGER_THE_POLICYS,
   MonitorTemplateChangeKind,
   MonitorTemplateChangeLine,
   MonitorTemplateChangeOutcome,
@@ -78,6 +80,12 @@ import { DataSource } from "typeorm";
  * and keeps the template it was created from - so the auto import rule and
  * the alert policy that made them make none of them again, and leave what
  * the person chose alone.
+ *
+ * An alert policy's monitor a person moves while the policy's own move to
+ * another template runs is theirs too, and its device gets no second one,
+ * whatever step of the policy's move or the engine's passes the person's
+ * move lands at (#11541): each step is raced on its own device, then all at
+ * once.
  *
  * Opt in with RUN_POSTGRES_MONITOR_TEMPLATE_CHANGE_TESTS=true against a
  * database the registered migrations have been applied to, e.g. from
@@ -1408,6 +1416,671 @@ describePostgres(
       expect(Number(total[0]!.count)).toBe(FLEET_SIZE);
       expect(tookMs).toBeLessThan(FLEET_SIZE * 250);
     }, 3600000);
+
+    /*
+     * ---- #11541. A PERSON MOVES ONE OF A POLICY'S MONITORS WHILE THE
+     * POLICY'S OWN MOVE TO ANOTHER TEMPLATE RUNS. The monitor is the
+     * person's, and the policy lets it go - and keeps it so whatever order
+     * the person's move, the policy's move of that monitor and the engine's
+     * passes come in. The engine used to know a person's move only by the
+     * template the monitor was created from being the policy's, which it is
+     * not until the policy's move reaches the monitor: its next pass gave the
+     * device a second monitor, from the new template, beside the person's.
+     */
+
+    // Who edits policies: they point a policy at another template.
+    const policyEditorProps: () => DatabaseCommonInteractionProps =
+      (): DatabaseCommonInteractionProps => {
+        return {
+          ...personProps,
+          userTenantAccessPermission: {
+            [projectId.toString()]: {
+              _type: "UserTenantAccessPermission",
+              projectId: projectId,
+              permissions: [
+                ...personProps.userTenantAccessPermission![
+                  projectId.toString()
+                ]!.permissions,
+                ...[
+                  Permission.ReadNetworkAlertPolicy,
+                  Permission.EditNetworkAlertPolicy,
+                  Permission.CreateProjectMonitor,
+                ].map((permission: Permission): UserPermission => {
+                  return {
+                    _type: "UserPermission",
+                    permission: permission,
+                    labelIds: [],
+                    isBlockPermission: false,
+                  };
+                }),
+              ],
+            },
+          },
+        };
+      };
+
+    interface PolicyRace {
+      oldTemplate: MonitorTemplate;
+      newTemplate: MonitorTemplate;
+      // Where the person moves the monitors they take.
+      thirdTemplate: MonitorTemplate;
+      policy: NetworkAlertPolicy;
+      fleet: Array<FleetMonitor>;
+    }
+
+    // A policy on its first template, with a monitor on each of its devices.
+    const policyRace: (data: {
+      prefix: string;
+      subnet: number;
+      count: number;
+    }) => Promise<PolicyRace> = async (data: {
+      prefix: string;
+      subnet: number;
+      count: number;
+    }): Promise<PolicyRace> => {
+      const oldTemplate: { template: MonitorTemplate } = await saveTemplate({
+        name: `${data.prefix} switch pack`,
+        prefix: `${data.prefix.toLowerCase()}o`,
+        interval: "*/5 * * * *",
+      });
+      const newTemplate: { template: MonitorTemplate } = await saveTemplate({
+        name: `${data.prefix} switch pack v2`,
+        prefix: `${data.prefix.toLowerCase()}n`,
+        interval: "*/2 * * * *",
+      });
+      const thirdTemplate: { template: MonitorTemplate } = await saveTemplate({
+        name: `${data.prefix} core switches`,
+        prefix: `${data.prefix.toLowerCase()}t`,
+        interval: "*/1 * * * *",
+      });
+
+      const policy: NetworkAlertPolicy = new NetworkAlertPolicy();
+      policy.projectId = projectId;
+      policy.name = `${data.prefix} switches`;
+      policy.isEnabled = true;
+      policy.monitorTemplateId = oldTemplate.template.id!;
+      policy.scope = {};
+      const savedPolicy: NetworkAlertPolicy =
+        await database.manager.save(policy);
+
+      return {
+        oldTemplate: oldTemplate.template,
+        newTemplate: newTemplate.template,
+        thirdTemplate: thirdTemplate.template,
+        policy: savedPolicy,
+        fleet: await seedFleet({
+          count: data.count,
+          template: oldTemplate.template,
+          prefix: data.prefix,
+          subnet: data.subnet,
+          networkAlertPolicyId: savedPolicy.id!,
+        }),
+      };
+    };
+
+    // The person moves a monitor to a template, with its settings, or unlinks it.
+    const personMoves: (data: {
+      monitorId: ObjectID;
+      to: MonitorTemplate | null;
+    }) => Promise<void> = async (data: {
+      monitorId: ObjectID;
+      to: MonitorTemplate | null;
+    }): Promise<void> => {
+      if (data.to) {
+        await MonitorTemplateService.linkMonitor({
+          monitorTemplateId: data.to.id!,
+          monitorId: data.monitorId,
+          props: personProps,
+          applyTemplateSettings: true,
+        });
+        return;
+      }
+
+      await MonitorTemplateService.unlinkMonitor({
+        monitorId: data.monitorId,
+        props: personProps,
+      });
+    };
+
+    // The policy pointed at its new template, as the form saves it.
+    const repoint: (race: PolicyRace) => Promise<void> = async (
+      race: PolicyRace,
+    ): Promise<void> => {
+      await NetworkAlertPolicyService.updateOneById({
+        id: race.policy.id!,
+        data: {
+          monitorTemplate: race.newTemplate,
+        } as never,
+        props: policyEditorProps(),
+      });
+    };
+
+    // Each of the race's devices, with the monitors it has now.
+    const monitorsOfDevices: (
+      race: PolicyRace,
+    ) => Promise<Map<string, Array<Monitor>>> = async (
+      race: PolicyRace,
+    ): Promise<Map<string, Array<Monitor>>> => {
+      const rows: Array<Monitor> = await database.manager.find(Monitor, {
+        where: { projectId: projectId } as never,
+        select: {
+          _id: true,
+          monitorTemplateId: true,
+          createdFromMonitorTemplateId: true,
+          networkAlertPolicyId: true,
+          releasedFromNetworkAlertPolicyId: true,
+          autoProvisionedNetworkDeviceId: true,
+        } as never,
+      });
+      const byDevice: Map<string, Array<Monitor>> = new Map<
+        string,
+        Array<Monitor>
+      >();
+
+      for (const member of race.fleet) {
+        byDevice.set(member.deviceId.toString(), []);
+      }
+
+      for (const row of rows) {
+        const device: string =
+          row.autoProvisionedNetworkDeviceId?.toString() || "";
+
+        if (byDevice.has(device)) {
+          byDevice.get(device)!.push(row);
+        }
+      }
+
+      return byDevice;
+    };
+
+    // Where a device's one monitor is, and whose.
+    interface Placed {
+      monitorId: string | undefined;
+      count: number;
+      linkedTo: string | null;
+      policy: string | null;
+      releasedFrom: string | null;
+    }
+
+    const placedOn: (monitors: Array<Monitor>) => Placed = (
+      monitors: Array<Monitor>,
+    ): Placed => {
+      const monitor: Monitor | undefined = monitors[0];
+
+      return {
+        monitorId: monitor?.id?.toString(),
+        count: monitors.length,
+        linkedTo: monitor?.monitorTemplateId?.toString() || null,
+        policy: monitor?.networkAlertPolicyId?.toString() || null,
+        releasedFrom:
+          monitor?.releasedFromNetworkAlertPolicyId?.toString() || null,
+      };
+    };
+
+    // The engine's sweep of the policy, and a pass of each device's own.
+    const engineSettles: (race: PolicyRace) => Promise<void> = async (
+      race: PolicyRace,
+    ): Promise<void> => {
+      for (let pass: number = 0; pass < 2; pass++) {
+        await NetworkAlertPolicyEngineService.syncPolicy({
+          policyId: race.policy.id!,
+        });
+
+        for (const member of race.fleet) {
+          await NetworkAlertPolicyEngineService.reconcileDevice({
+            projectId: projectId,
+            deviceId: member.deviceId,
+          });
+        }
+      }
+    };
+
+    test("#11541 a person's move at each step of the policy's own move, and of the engine's passes, leaves the device one monitor, the person's", async () => {
+      const race: PolicyRace = await policyRace({
+        prefix: "RC",
+        subnet: 31,
+        count: 8,
+      });
+      const policyId: string = race.policy.id!.toString();
+      const third: string = race.thirdTemplate.id!.toString();
+      const [
+        movedFirst,
+        beforeItsCheck,
+        afterItsCheck,
+        beforeItsWrite,
+        afterItsMove,
+        duringEnginesRead,
+        backOntoItsTemplate,
+        untouched,
+      ] = race.fleet as [
+        FleetMonitor,
+        FleetMonitor,
+        FleetMonitor,
+        FleetMonitor,
+        FleetMonitor,
+        FleetMonitor,
+        FleetMonitor,
+        FleetMonitor,
+      ];
+
+      // Before the policy is pointed elsewhere: two the person takes now.
+      await personMoves({
+        monitorId: movedFirst.monitorId,
+        to: race.thirdTemplate,
+      });
+      await personMoves({
+        monitorId: backOntoItsTemplate.monitorId,
+        to: race.thirdTemplate,
+      });
+
+      await repoint(race);
+
+      const pending: Array<MonitorTemplateChange> =
+        await MonitorTemplateChangeRunner.findActiveChangesOfAlertPolicy({
+          projectId: projectId,
+          policyId: race.policy.id!,
+        });
+
+      expect(pending).toHaveLength(1);
+      expect((pending[0]!.monitorIds || []).length).toBe(6);
+
+      // The engine's sweep while the move waits: nothing made, nothing taken.
+      expect(
+        await NetworkAlertPolicyEngineService.syncPolicy({
+          policyId: race.policy.id!,
+          stampTemplateSyncedOnCleanPass: true,
+        }),
+      ).toMatchObject({
+        monitorsCreated: 0,
+        monitorsDeleted: 0,
+        monitorsAdopted: 0,
+      });
+
+      /*
+       * The engine reads a device's monitors - the policy's still, on its
+       * way - and the person moves it before the pass is over.
+       */
+      // Each interleaving's stand-in is taken out again once it has raced.
+      const findBy: typeof MonitorService.findBy =
+        MonitorService.findBy.bind(MonitorService);
+      let isEnginesReadRaced: boolean = false;
+
+      const findBySpy: { mockRestore: () => void } = jest
+        .spyOn(MonitorService, "findBy")
+        .mockImplementation((async (
+          findByOf: Parameters<typeof MonitorService.findBy>[0],
+        ): Promise<Array<Monitor>> => {
+          const rows: Array<Monitor> = await findBy(findByOf);
+          const query: Record<string, unknown> = findByOf.query as Record<
+            string,
+            unknown
+          >;
+
+          if (
+            !isEnginesReadRaced &&
+            String(query["autoProvisionedNetworkDeviceId"]) ===
+              duringEnginesRead.deviceId.toString() &&
+            "networkAlertPolicyId" in query
+          ) {
+            isEnginesReadRaced = true;
+            await personMoves({
+              monitorId: duringEnginesRead.monitorId,
+              to: race.thirdTemplate,
+            });
+          }
+
+          return rows;
+        }) as never);
+
+      await NetworkAlertPolicyEngineService.reconcileDevice({
+        projectId: projectId,
+        deviceId: duringEnginesRead.deviceId,
+      });
+
+      expect(isEnginesReadRaced).toBe(true);
+      findBySpy.mockRestore();
+
+      /*
+       * The engine finds no monitor of the policy's on a device whose one the
+       * person took, asks whether one waits on the template to be adopted -
+       * none - and before it asks whether the person moved it, the person
+       * moves it onto that very template.
+       */
+      const findOneBy: typeof MonitorService.findOneBy =
+        MonitorService.findOneBy.bind(MonitorService);
+      let isMovedCheckRaced: boolean = false;
+
+      const findOneBySpy: { mockRestore: () => void } = jest
+        .spyOn(MonitorService, "findOneBy")
+        .mockImplementation((async (
+          findOneByOf: Parameters<typeof MonitorService.findOneBy>[0],
+        ): Promise<Monitor | null> => {
+          const query: Record<string, unknown> = findOneByOf.query as Record<
+            string,
+            unknown
+          >;
+
+          if (
+            !isMovedCheckRaced &&
+            String(query["autoProvisionedNetworkDeviceId"]) ===
+              backOntoItsTemplate.deviceId.toString() &&
+            "releasedFromNetworkAlertPolicyId" in query
+          ) {
+            isMovedCheckRaced = true;
+            await personMoves({
+              monitorId: backOntoItsTemplate.monitorId,
+              to: race.newTemplate,
+            });
+          }
+
+          return await findOneBy(findOneByOf);
+        }) as never);
+
+      await NetworkAlertPolicyEngineService.reconcileDevice({
+        projectId: projectId,
+        deviceId: backOntoItsTemplate.deviceId,
+      });
+
+      expect(isMovedCheckRaced).toBe(true);
+      findOneBySpy.mockRestore();
+
+      await NetworkAlertPolicyEngineService.reconcileDevice({
+        projectId: projectId,
+        deviceId: movedFirst.deviceId,
+      });
+
+      /*
+       * The policy's move, with the person's move landing before its check
+       * of one monitor, just after it, and between its read of one and its
+       * write.
+       */
+      const runner: {
+        isStillThePolicys: (
+          state: unknown,
+          monitorId: string,
+        ) => Promise<boolean>;
+      } = MonitorTemplateChangeRunner as unknown as {
+        isStillThePolicys: (
+          state: unknown,
+          monitorId: string,
+        ) => Promise<boolean>;
+      };
+      const isStillThePolicys: (
+        state: unknown,
+        monitorId: string,
+      ) => Promise<boolean> = runner.isStillThePolicys.bind(
+        MonitorTemplateChangeRunner,
+      );
+      const raced: Set<string> = new Set<string>();
+
+      const checkSpy: { mockRestore: () => void } = jest
+        .spyOn(runner, "isStillThePolicys")
+        .mockImplementation(
+          async (state: unknown, monitorId: string): Promise<boolean> => {
+            if (
+              monitorId === beforeItsCheck.monitorId.toString() &&
+              !raced.has(monitorId)
+            ) {
+              raced.add(monitorId);
+              await personMoves({
+                monitorId: beforeItsCheck.monitorId,
+                to: race.thirdTemplate,
+              });
+            }
+
+            const isThePolicys: boolean = await isStillThePolicys(
+              state,
+              monitorId,
+            );
+
+            if (
+              monitorId === afterItsCheck.monitorId.toString() &&
+              !raced.has(monitorId)
+            ) {
+              raced.add(monitorId);
+              // Unlinked, this one.
+              await personMoves({
+                monitorId: afterItsCheck.monitorId,
+                to: null,
+              });
+            }
+
+            return isThePolicys;
+          },
+        );
+
+      const updateOneBy: typeof MonitorService.updateOneBy =
+        MonitorService.updateOneBy.bind(MonitorService);
+
+      const writeSpy: { mockRestore: () => void } = jest
+        .spyOn(MonitorService, "updateOneBy")
+        .mockImplementation((async (
+          updateOneByOf: Parameters<typeof MonitorService.updateOneBy>[0],
+        ): Promise<number> => {
+          const monitorId: string = String(
+            (updateOneByOf.query as Record<string, unknown>)["_id"],
+          );
+
+          if (
+            monitorId === beforeItsWrite.monitorId.toString() &&
+            !raced.has(monitorId)
+          ) {
+            raced.add(monitorId);
+            await personMoves({
+              monitorId: beforeItsWrite.monitorId,
+              to: race.thirdTemplate,
+            });
+          }
+
+          return await updateOneBy(updateOneByOf);
+        }) as never);
+
+      await MonitorTemplateChangeRunner.runProjectChanges(projectId);
+
+      checkSpy.mockRestore();
+      writeSpy.mockRestore();
+
+      expect([...raced].sort()).toEqual(
+        [
+          beforeItsCheck.monitorId.toString(),
+          afterItsCheck.monitorId.toString(),
+          beforeItsWrite.monitorId.toString(),
+        ].sort(),
+      );
+
+      const change: MonitorTemplateChangeView =
+        MonitorTemplateChangeRunner.toView({
+          row: await MonitorTemplateChangeRunner.findChange({
+            changeId: pending[0]!.id!,
+            projectId: projectId,
+          }),
+          allLines: true,
+        });
+
+      expect(change.progress).toMatchObject({
+        total: 6,
+        changed: 2,
+        skipped: 4,
+        failed: 0,
+      });
+      expect(
+        change.lines
+          .map((line: MonitorTemplateChangeLine): string => {
+            return `${line.monitorId}:${line.reason}`;
+          })
+          .sort(),
+      ).toEqual(
+        [beforeItsCheck, afterItsCheck, beforeItsWrite, duringEnginesRead]
+          .map((member: FleetMonitor): string => {
+            return `${member.monitorId.toString()}:${MONITOR_NO_LONGER_THE_POLICYS}`;
+          })
+          .sort(),
+      );
+
+      // After the policy's move reached it, the person moves one more.
+      await personMoves({
+        monitorId: afterItsMove.monitorId,
+        to: race.thirdTemplate,
+      });
+
+      await engineSettles(race);
+
+      const devices: Map<string, Array<Monitor>> = await monitorsOfDevices(
+        race,
+      );
+      const theirs: (
+        member: FleetMonitor,
+        linkedTo: string | null,
+      ) => Placed = (member: FleetMonitor, linkedTo: string | null): Placed => {
+        return {
+          monitorId: member.monitorId.toString(),
+          count: 1,
+          linkedTo: linkedTo,
+          policy: null,
+          releasedFrom: policyId,
+        };
+      };
+
+      expect({
+        movedFirst: placedOn(devices.get(movedFirst.deviceId.toString())!),
+        beforeItsCheck: placedOn(
+          devices.get(beforeItsCheck.deviceId.toString())!,
+        ),
+        afterItsCheck: placedOn(
+          devices.get(afterItsCheck.deviceId.toString())!,
+        ),
+        beforeItsWrite: placedOn(
+          devices.get(beforeItsWrite.deviceId.toString())!,
+        ),
+        afterItsMove: placedOn(devices.get(afterItsMove.deviceId.toString())!),
+        duringEnginesRead: placedOn(
+          devices.get(duringEnginesRead.deviceId.toString())!,
+        ),
+        backOntoItsTemplate: placedOn(
+          devices.get(backOntoItsTemplate.deviceId.toString())!,
+        ),
+        untouched: placedOn(devices.get(untouched.deviceId.toString())!),
+      }).toEqual({
+        movedFirst: theirs(movedFirst, third),
+        beforeItsCheck: theirs(beforeItsCheck, third),
+        afterItsCheck: theirs(afterItsCheck, null),
+        beforeItsWrite: theirs(beforeItsWrite, third),
+        afterItsMove: theirs(afterItsMove, third),
+        duringEnginesRead: theirs(duringEnginesRead, third),
+        // Moved onto the policy's template: the policy's again, not a second.
+        backOntoItsTemplate: {
+          monitorId: backOntoItsTemplate.monitorId.toString(),
+          count: 1,
+          linkedTo: race.newTemplate.id!.toString(),
+          policy: policyId,
+          releasedFrom: policyId,
+        },
+        untouched: {
+          monitorId: untouched.monitorId.toString(),
+          count: 1,
+          linkedTo: race.newTemplate.id!.toString(),
+          policy: policyId,
+          releasedFrom: null,
+        },
+      });
+
+      const total: Array<{ count: string }> = await database.query(
+        `SELECT count(*) AS count FROM "${schema}"."Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL`,
+        [projectId.toString()],
+      );
+
+      expect(Number(total[0]!.count)).toBe(8);
+    }, 1200000);
+
+    test("#11541 people moving a third of a policy's monitors while its own move and the engine's sweep run, all at once: one monitor per device, each where its mover put it", async () => {
+      const race: PolicyRace = await policyRace({
+        prefix: "RA",
+        subnet: 32,
+        count: 36,
+      });
+      const policyId: string = race.policy.id!.toString();
+
+      await repoint(race);
+
+      // Every third monitor is the person's: every sixth unlinked, the others moved.
+      const takenByAPerson: Array<FleetMonitor> = race.fleet.filter(
+        (_member: FleetMonitor, index: number): boolean => {
+          return index % 3 === 1;
+        },
+      );
+      const unlinked: Set<string> = new Set<string>(
+        race.fleet
+          .filter((_member: FleetMonitor, index: number): boolean => {
+            return index % 6 === 1;
+          })
+          .map((member: FleetMonitor): string => {
+            return member.monitorId.toString();
+          }),
+      );
+
+      await Promise.all([
+        MonitorTemplateChangeRunner.runProjectChanges(projectId),
+        NetworkAlertPolicyEngineService.syncPolicy({
+          policyId: race.policy.id!,
+        }),
+        ...takenByAPerson.map(async (member: FleetMonitor): Promise<void> => {
+          await personMoves({
+            monitorId: member.monitorId,
+            to: unlinked.has(member.monitorId.toString())
+              ? null
+              : race.thirdTemplate,
+          });
+        }),
+      ]);
+
+      // The move finishes what it had left, and the engine settles.
+      await MonitorTemplateChangeRunner.runProjectChanges(projectId);
+      await engineSettles(race);
+
+      const devices: Map<string, Array<Monitor>> = await monitorsOfDevices(
+        race,
+      );
+      const taken: Set<string> = new Set<string>(
+        takenByAPerson.map((member: FleetMonitor): string => {
+          return member.monitorId.toString();
+        }),
+      );
+
+      for (const member of race.fleet) {
+        const monitorId: string = member.monitorId.toString();
+        const placed: Placed = placedOn(
+          devices.get(member.deviceId.toString())!,
+        );
+
+        expect({ monitorId, placed }).toEqual({
+          monitorId,
+          placed: taken.has(monitorId)
+            ? {
+                monitorId: monitorId,
+                count: 1,
+                linkedTo: unlinked.has(monitorId)
+                  ? null
+                  : race.thirdTemplate.id!.toString(),
+                policy: null,
+                releasedFrom: policyId,
+              }
+            : {
+                monitorId: monitorId,
+                count: 1,
+                linkedTo: race.newTemplate.id!.toString(),
+                policy: policyId,
+                releasedFrom: null,
+              },
+        });
+      }
+
+      const total: Array<{ count: string }> = await database.query(
+        `SELECT count(*) AS count FROM "${schema}"."Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL`,
+        [projectId.toString()],
+      );
+
+      expect(Number(total[0]!.count)).toBe(36);
+    }, 1200000);
 
     // Who edits auto import rules: they point a rule at a template.
     const ruleEditorProps: () => DatabaseCommonInteractionProps =

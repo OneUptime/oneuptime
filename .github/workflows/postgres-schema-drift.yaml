@@ -6035,8 +6035,11 @@ jobs:
       # alert policy that made them make none again. Unlinking with the
       # criteria cleared resolves what they left open; a device that has the
       # target template's monitor already keeps both, named; a template's
-      # delete clears its monitors first. On copies of every migrated table,
-      # with MonitorNetworkDevice's triggers installed.
+      # delete clears its monitors first. #11541: a person who moves an alert
+      # policy's monitor at any step of the policy's own move, or of the
+      # engine's passes, keeps it, and its device gets no second one. On
+      # copies of every migrated table, with MonitorNetworkDevice's triggers
+      # installed.
       - name: Test moving a fleet's monitors to another template, on migrated Postgres
         if: matrix.shard == 5
         working-directory: packages/Common
