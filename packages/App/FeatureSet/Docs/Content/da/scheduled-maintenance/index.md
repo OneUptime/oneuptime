@@ -88,10 +88,9 @@ Mens en begivenhed står på, behandler OneUptime det nedbrud, den planlægger, 
 | Sektion i sidemenuen | Sider                                                                                      |
 | ----------------- | --------------------------------------------------------------------------------------------- |
 | **Oversigt** | **Oversigt**, **Tilstandstidslinje**, **Beskrivelse**, **Runbooks**, **Ejere** |
-| **Notifikationer**   | **Notifikationslogs** og **AI-logs**: hver besked, der er sendt om begivenheden, og hvad AI har gjort for den |
 | **Noter**         | **Private noter** og **Offentlige noter**                                                      |
 | **Udvikler**      | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: begivenheden styret fra kode            |
-| **Avanceret**     | **Brugerdefinerede felter**, **Indstillinger**, **Auditlogs**, **Slet vedligeholdelseshændelse**             |
+| **Avanceret**     | **Brugerdefinerede felter**, **Indstillinger**, **Notifikationslogs**, **Auditlogs**, **Slet vedligeholdelseshændelse**             |
 
 **Oversigt** og **Noter** er åbne; de andre sektioner forbliver foldet sammen, indtil du klikker på dem.
 

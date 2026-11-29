@@ -143,18 +143,14 @@ describe("the side menu's Branding section", () => {
     "</SideMenuSection>",
   );
 
-  test("is three entries: Branding, Custom Domains, then HTML, CSS & JavaScript", () => {
+  test("is two entries: Appearance (Visual Branding + Custom Code) and Custom Domains", () => {
     const titles: Array<string> = Array.from(
       section.matchAll(/title: "([^"]+)"/g),
     ).map((match: RegExpMatchArray): string => {
       return match[1]!;
     });
 
-    expect(titles).toEqual([
-      "Branding",
-      "Custom Domains",
-      "HTML, CSS & JavaScript",
-    ]);
+    expect(titles).toEqual(["Appearance", "Custom Domains"]);
   });
 
   test("each entry opens its own page", () => {
@@ -167,9 +163,8 @@ describe("the side menu's Branding section", () => {
     expect(pages).toEqual([
       "STATUS_PAGE_VIEW_BRANDING",
       "STATUS_PAGE_VIEW_DOMAINS",
-      "STATUS_PAGE_VIEW_CUSTOM_HTML_CSS",
     ]);
-    expect(section.match(/<SideMenuItem\b/g) || []).toHaveLength(3);
+    expect(section.match(/<SideMenuItem\b/g) || []).toHaveLength(2);
   });
 
   test("folds by its title, like every rarely used section, with no flag of its own", () => {
@@ -234,7 +229,7 @@ describe("the screens the Branding page replaced", () => {
     }
   });
 
-  test("the Branding page's breadcrumb is Branding", () => {
+  test("the Appearance page's breadcrumb is Appearance", () => {
     const breadcrumbs: string = readSource(
       path.join(
         DASHBOARD_SRC,
@@ -245,7 +240,7 @@ describe("the screens the Branding page replaced", () => {
     );
 
     expect(breadcrumbs).toContain(
-      'BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_BRANDING, [ "Project", "Status Pages", "View Status Page", "Branding", ])',
+      'BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_BRANDING, [ "Project", "Status Pages", "View Status Page", "Appearance", ])',
     );
     expect(breadcrumbs).not.toContain("Essential Branding");
   });
@@ -306,7 +301,7 @@ describe("the Branding page", () => {
       'name="Status Page > Branding > Header Style"',
     );
     const theme: number = main.indexOf(
-      "<StatusPageThemeCard statusPageId={modelId} />",
+      "<StatusPageThemeCard statusPageId={modelId}",
     );
     const title: number = main.indexOf('name="Status Page > Header Links"');
 
@@ -506,6 +501,18 @@ describe("one place for each branding setting", () => {
    */
   const READ_TO_NAME_IT: Record<string, Array<string>> = {
     defaultLanguage: ["Components/StatusPage/StatusPageSubscriberList.tsx"],
+    logoFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    darkThemeLogoFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    logoAltText: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    coverImageFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    coverImageAltText: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    pageTitle: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    overviewPageDescription: [
+      "Components/StatusPage/StatusPageLivePreview.tsx",
+    ],
+    copyrightText: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    defaultBarColor: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    theme: ["Components/StatusPage/StatusPageLivePreview.tsx"],
   };
 
   const statusPageSources: Array<string> = [
@@ -535,11 +542,11 @@ describe("one place for each branding setting", () => {
       for (const file of readers) {
         const source: string = readSource(path.join(DASHBOARD_SRC, file));
 
-        // Read with the page, and given no field of a form.
-        expect([file, source.includes(`${column}: true`)]).toEqual([
+        // Read with the page (scalar `true` or file relation `{`), never a form field.
+        expect([
           file,
-          true,
-        ]);
+          new RegExp(`\\b${column}:\\s*(true|\\{)`).test(source),
+        ]).toEqual([file, true]);
         expect([
           file,
           new RegExp(`field:\\s*\\{\\s*${column}\\s*:`).test(source),

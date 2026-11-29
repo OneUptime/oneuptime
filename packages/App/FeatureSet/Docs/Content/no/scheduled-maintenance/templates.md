@@ -35,7 +35,7 @@ Gå til **Planlagt vedlikehold → Innstillinger → Vedlikeholdsmaler**. **Inns
 
 ### Gi malen et navn
 
-Under **Malinformasjon** gir du den et **Malnavn** og en **Malbeskrivelse**, slik at teamet ditt vet når den skal brukes. Begge er påkrevd.
+Under **Malinformasjon** gir du den et **Malnavn** og eventuelt en **Malbeskrivelse**, slik at teamet ditt vet når den skal brukes.
 
 ### Beskriv hendelsen
 
@@ -50,7 +50,7 @@ Under **Berørte ressurser** velger du **Monitorer**, **Endre monitorstatus til*
 Under **Gjentakende** lar du **Gjentakende hendelse** være av for en mal du bruker manuelt, eller slår den på, velger hvor ofte den gjentas og dens **Tidssone**, og angir tidspunktene for den første hendelsen under **Første hendelse**. Klikk på **Neste** for å se gjennom oversikten, og opprett deretter malen.
 :::
 
-En mal spør om **Endre monitorstatus til** selv når den ikke nevner noen monitorer: statusen gjelder også monitorene du legger til når du planlegger en hendelse fra den. Under **Andre berørte ressurser** tar en mal verter, Kubernetes-klynger, Docker-verter, Podman-verter og tjenester.
+En mal spør om **Endre monitorstatus til** selv når den ikke nevner noen monitorer: statusen gjelder også monitorene du legger til når du planlegger en hendelse fra den. Under **Andre berørte ressurser** tar en mal de samme ressursene som en vedlikeholdshendelse: verter, klynger, databaser, skyressurser, nettverkssteder, tjenester med mer.
 
 ## Hva en mal fyller ut
 
@@ -142,7 +142,7 @@ Sjekk at **Gjentakende hendelse** fortsatt er på, og se på tidspunktet i kolon
 :::
 
 :::details En hendelse fra en mal mangler en ressurs jeg valgte
-En mal tar verter, Kubernetes-klynger, Docker-verter, Podman-verter og tjenester under **Andre berørte ressurser**. Legg til andre typer ressurser på selve hendelsen, med **Rediger** på kortet **Berørte ressurser**.
+Under **Andre berørte ressurser** tar en mal de samme ressurstypene som en vedlikeholdshendelse. Du kan også justere dem på selve hendelsen med **Rediger** på kortet **Berørte ressurser**.
 :::
 
 ## Neste steg

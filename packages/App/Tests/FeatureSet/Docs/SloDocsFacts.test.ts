@@ -554,21 +554,25 @@ describe("SLOs Overview, against the product", () => {
     const titles: Array<string> = allMatches(fields, TITLE_ENTRY);
 
     /*
-     * What it measures (with a request SLO's services and threshold), the
-     * open fields, then the folded ones, then the shared Labels field.
+     * What it measures (with a monitor uptime SLO's optional inline monitors
+     * picker and a request SLO's services, latency threshold and filter), the
+     * open fields on Objective (including optional On-Call Policies), then the
+     * folded ones, then the shared Labels field.
      */
-    expect(titles.slice(0, 6)).toEqual([
+    expect(titles.slice(0, 8)).toEqual([
       "What It Measures",
+      "Monitors",
       "Services",
       "Latency Threshold (ms)",
       // Which of the services' requests count (#8444).
       "Request Filter",
       "Name",
       "Target (%)",
+      "On-Call Policies",
     ]);
     expect(fields).toContain("getLabelsFormField<ServiceLevelObjective>({");
 
-    const folded: Array<string> = [...titles.slice(6), "Labels"];
+    const folded: Array<string> = [...titles.slice(8), "Labels"];
     const table: string = page.slice(
       page.indexOf("The fields under **More fields**:"),
     );
@@ -855,7 +859,7 @@ describe("SLOs Overview, against the product", () => {
       "Burn Rate Rules",
       "Error Budget Policy",
     ]);
-    expect(sections["Management"]).toEqual([
+    expect(sections["Advanced"]).toEqual([
       "Owners",
       "Settings",
       "Audit Logs",
@@ -863,16 +867,16 @@ describe("SLOs Overview, against the product", () => {
     ]);
     expect(menu).toContain("getDeveloperSideMenuSection(");
 
-    // In the menu's order: Overview, then Rules, then Management.
+    // In the menu's order: Overview, then Rules, then Advanced.
     expect(
       Object.keys(sections).filter((title: string): boolean => {
-        return ["Overview", "Rules", "Management"].includes(title);
+        return ["Overview", "Rules", "Advanced"].includes(title);
       }),
-    ).toEqual(["Overview", "Rules", "Management"]);
+    ).toEqual(["Overview", "Rules", "Advanced"]);
 
     expect(startsFolded("Overview")).toBe(false);
 
-    for (const title of ["Rules", "Management", "Developer"]) {
+    for (const title of ["Rules", "Advanced", "Developer"]) {
       expect({ title, folded: startsFolded(title) }).toEqual({
         title,
         folded: true,
@@ -880,7 +884,7 @@ describe("SLOs Overview, against the product", () => {
     }
 
     expect(page).toContain(
-      "**Monitors** sits in the **Overview** section, under **Overview**; **Monitor Rules**, **Burn Rate Rules** and **Error Budget Policy** in a **Rules** section; and **Owners**, **Settings**, **Audit Logs** and **Delete SLO** in a **Management** section. **Rules** and **Management** start folded, as does a **Developer** section",
+      "**Monitors** sits in the **Overview** section, under **Overview**; **Monitor Rules**, **Burn Rate Rules** and **Error Budget Policy** in a **Rules** section; and **Owners**, **Settings**, **Audit Logs** and **Delete SLO** in an **Advanced** section. **Rules** and **Advanced** start folded, as does a **Developer** section",
     );
   });
 

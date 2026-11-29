@@ -25,14 +25,25 @@ import MaintenanceTemplateSchedule, {
 } from "Common/Types/ScheduledMaintenance/MaintenanceTemplateSchedule";
 import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseService from "Common/Server/Services/DatabaseService";
+import CephClusterService from "Common/Server/Services/CephClusterService";
+import CloudResourceService from "Common/Server/Services/CloudResourceService";
+import DatabaseServerService from "Common/Server/Services/DatabaseServerService";
 import DockerHostService from "Common/Server/Services/DockerHostService";
+import DockerSwarmClusterService from "Common/Server/Services/DockerSwarmClusterService";
 import HostService from "Common/Server/Services/HostService";
+import IoTFleetService from "Common/Server/Services/IoTFleetService";
 import KubernetesClusterService from "Common/Server/Services/KubernetesClusterService";
 import LabelService from "Common/Server/Services/LabelService";
 import MonitorService from "Common/Server/Services/MonitorService";
+import NetworkSiteService from "Common/Server/Services/NetworkSiteService";
+import OpenStackCloudService from "Common/Server/Services/OpenStackCloudService";
 import PodmanHostService from "Common/Server/Services/PodmanHostService";
+import ProxmoxClusterService from "Common/Server/Services/ProxmoxClusterService";
 import ServiceService from "Common/Server/Services/ServiceService";
 import StatusPageService from "Common/Server/Services/StatusPageService";
+import StorageArrayService from "Common/Server/Services/StorageArrayService";
+import VMwareVCenterService from "Common/Server/Services/VMwareVCenterService";
+import XcpNgPoolService from "Common/Server/Services/XcpNgPoolService";
 import ProjectScopedReferenceValidator from "Common/Server/Utils/Database/ProjectScopedReferenceValidator";
 import ObjectID from "Common/Types/ObjectID";
 
@@ -131,6 +142,17 @@ RunCron(
           kubernetesClusters: true,
           dockerHosts: true,
           podmanHosts: true,
+          proxmoxClusters: true,
+          openStackClouds: true,
+          vmwareVCenters: true,
+          xcpNgPools: true,
+          cephClusters: true,
+          storageArrays: true,
+          dockerSwarmClusters: true,
+          iotFleets: true,
+          databaseServers: true,
+          cloudResources: true,
+          networkSites: true,
           services: true,
           statusPages: true,
           scheduleNextEventAt: true,
@@ -276,6 +298,83 @@ RunCron(
             records: recurringTemplate.podmanHosts,
             modelName: "Podman host",
             service: PodmanHostService,
+          }))!;
+        scheduledMaintenanceEvent.proxmoxClusters =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.proxmoxClusters,
+            modelName: "Proxmox cluster",
+            service: ProxmoxClusterService,
+          }))!;
+        scheduledMaintenanceEvent.openStackClouds =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.openStackClouds,
+            modelName: "OpenStack cloud",
+            service: OpenStackCloudService,
+          }))!;
+        scheduledMaintenanceEvent.vmwareVCenters =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.vmwareVCenters,
+            modelName: "VMware vCenter",
+            service: VMwareVCenterService,
+          }))!;
+        scheduledMaintenanceEvent.xcpNgPools = (await getRecordsUsableInProject(
+          {
+            template: recurringTemplate,
+            records: recurringTemplate.xcpNgPools,
+            modelName: "XCP-ng pool",
+            service: XcpNgPoolService,
+          },
+        ))!;
+        scheduledMaintenanceEvent.cephClusters =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.cephClusters,
+            modelName: "Ceph cluster",
+            service: CephClusterService,
+          }))!;
+        scheduledMaintenanceEvent.storageArrays =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.storageArrays,
+            modelName: "storage array",
+            service: StorageArrayService,
+          }))!;
+        scheduledMaintenanceEvent.dockerSwarmClusters =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.dockerSwarmClusters,
+            modelName: "Docker Swarm cluster",
+            service: DockerSwarmClusterService,
+          }))!;
+        scheduledMaintenanceEvent.iotFleets = (await getRecordsUsableInProject({
+          template: recurringTemplate,
+          records: recurringTemplate.iotFleets,
+          modelName: "IoT fleet",
+          service: IoTFleetService,
+        }))!;
+        scheduledMaintenanceEvent.databaseServers =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.databaseServers,
+            modelName: "database",
+            service: DatabaseServerService,
+          }))!;
+        scheduledMaintenanceEvent.cloudResources =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.cloudResources,
+            modelName: "cloud resource",
+            service: CloudResourceService,
+          }))!;
+        scheduledMaintenanceEvent.networkSites =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.networkSites,
+            modelName: "network site",
+            service: NetworkSiteService,
           }))!;
         scheduledMaintenanceEvent.services = (await getRecordsUsableInProject({
           template: recurringTemplate,

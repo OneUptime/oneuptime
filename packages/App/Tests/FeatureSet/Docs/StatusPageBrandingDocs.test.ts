@@ -605,7 +605,7 @@ describe("the rest of the English docs", () => {
     expect(pages).toEqual([]);
   });
 
-  it("the status pages overview maps the Branding section as three entries", () => {
+  it("the status pages overview maps the Branding section as two entries", () => {
     const overview: string = readPage("en/status-pages/index.md");
 
     const row: string | undefined = overview
@@ -614,7 +614,8 @@ describe("the rest of the English docs", () => {
         return line.startsWith("| **Branding** ");
       });
 
-    expect(row).toContain("**Custom Domains**, **HTML, CSS & JavaScript**");
+    expect(row).toContain("**Appearance**");
+    expect(row).toContain("**Custom Domains**");
     expect(row).not.toContain("**Essential Branding**");
     expect(row).not.toContain("**Header**");
     expect(overview).toContain(

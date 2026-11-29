@@ -88,10 +88,9 @@ Mens en hendelse pågår, behandler OneUptime avbruddet den planlegger, som forv
 | Seksjon i sidemenyen | Sider                                                                                      |
 | ----------------- | --------------------------------------------------------------------------------------------- |
 | **Oversikt** | **Oversikt**, **Tilstandstidslinje**, **Beskrivelse**, **Runbooks**, **Eiere** |
-| **Varslinger**        | **Varslingslogger** og **AI-logger**: hver melding som er sendt om hendelsen, og hva AI har gjort for den |
 | **Notater**       | **Private notater** og **Offentlige notater**                                                  |
 | **Utvikler**      | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: hendelsen styrt fra kode                |
-| **Avansert**      | **Egendefinerte felt**, **Innstillinger**, **Revisjonslogger**, **Slett vedlikeholdshendelse**             |
+| **Avansert**      | **Egendefinerte felt**, **Innstillinger**, **Varslingslogger**, **Revisjonslogger**, **Slett vedlikeholdshendelse**             |
 
 **Oversikt** og **Notater** er åpne; de andre seksjonene forblir sammenslått til du klikker på dem.
 

@@ -88,10 +88,9 @@ Open an event from the list to see its pages. Its side menu holds:
 | Side menu section | Pages                                                                                         |
 | ----------------- | --------------------------------------------------------------------------------------------- |
 | **Overview** | **Overview**, **State Timeline**, **Description**, **Runbooks**, **Owners** |
-| **Notifications**          | **Notification Logs** and **AI Logs**: every message sent about the event, and what AI did for it |
 | **Notes**         | **Private Notes** and **Public Notes**                                                         |
 | **Developer**     | **Terraform**, **Crossplane**, **API**, **CLI** and **AI Assistants**: the event managed from code            |
-| **Advanced**      | **Custom Fields**, **Settings**, **Audit Logs**, **Delete Maintenance Event**                 |
+| **Advanced**      | **Custom Fields**, **Settings**, **Notification Logs**, **Audit Logs**, **Delete Maintenance Event**                 |
 
 **Overview** and **Notes** are open; the other sections start folded until you click them.
 
