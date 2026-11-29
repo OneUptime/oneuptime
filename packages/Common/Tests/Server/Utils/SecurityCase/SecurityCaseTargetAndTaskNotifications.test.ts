@@ -110,6 +110,8 @@ interface Member {
   // Their New Security Case setting.
   setting?: Partial<UserNotificationSetting> | undefined;
   timezone?: Timezone | undefined;
+  // The clock they chose (User.clockFormat): none for Automatic (#11595).
+  clockFormat?: string | undefined;
 }
 
 function member(
@@ -200,6 +202,10 @@ function toUser(person: Member): User {
 
   if (person.timezone) {
     user.timezone = person.timezone;
+  }
+
+  if (person.clockFormat) {
+    user.clockFormat = person.clockFormat;
   }
 
   return user;
@@ -540,6 +546,48 @@ describe("what a target alert says", () => {
       }),
     );
   });
+
+  /*
+   * #11595: the due time on the clock the reader chose, in their zone.
+   * 11:44 UTC is 17:14 in Kolkata: 17:14 on 24-hour, 5:14 PM on 12-hour,
+   * and on Automatic as every message always wrote it, 12-hour.
+   */
+  test.each<[string, string | undefined, string, string]>([
+    ["24-hour", "24-hour", "17:14", "5:14 PM"],
+    ["12-hour", "12-hour", "5:14 PM", "17:14"],
+    ["Automatic", undefined, "5:14 PM", "17:14"],
+  ])(
+    "the due time on a reader's %s clock, in their own zone",
+    (
+      _: string,
+      clockFormat: string | undefined,
+      reads: string,
+      never: string,
+    ) => {
+      const dueTime: string = String(
+        message(
+          SecurityCaseTarget.Acknowledge,
+          SecurityCaseTargetAlertKind.AtRisk,
+          {
+            dueAt: new Date("2026-10-14T11:44:00.000Z"),
+            now: new Date("2026-10-14T11:41:00.000Z"),
+            timezone: Timezone.AsiaKolkata,
+            ...(clockFormat ? { clockFormat } : {}),
+          },
+        ).emailVars["dueTime"],
+      );
+
+      expect(dueTime).toContain(reads);
+      expect(dueTime).not.toContain(never);
+      expect(dueTime).toBe(
+        OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+          date: new Date("2026-10-14T11:44:00.000Z"),
+          timezones: [Timezone.AsiaKolkata],
+          use12HourFormat: clockFormat !== "24-hour",
+        }),
+      );
+    },
+  );
 
   test("why the reader is told: the case is theirs, their team's, or nobody's at their priority", () => {
     expect(
@@ -936,6 +984,41 @@ describe("who is told that a case is about to miss a target", () => {
 
     expect(sent).toEqual([]);
   });
+
+  /*
+   * #11595: each reader's due time on the clock they chose, in their zone:
+   * the acknowledge target, due at 12:15 UTC, is 17:45 in Kolkata.
+   */
+  test.each<[string, string | undefined, string]>([
+    ["24-hour", "24-hour", "17:45"],
+    ["12-hour", "12-hour", "5:45 PM"],
+    ["Automatic", undefined, "5:45 PM"],
+  ])(
+    "each reader's due time on their %s clock",
+    async (_: string, clockFormat: string | undefined, reads: string) => {
+      members = [
+        member("Owner", 1, [Permission.ProjectOwner], {
+          timezone: Timezone.AsiaKolkata,
+          ...(clockFormat ? { clockFormat } : {}),
+        }),
+      ];
+
+      await alert();
+
+      const vars: JSONObject = (
+        sent[0]!.data["emailEnvelope"] as unknown as { vars: JSONObject }
+      ).vars;
+
+      expect(String(vars["dueTime"])).toContain(reads);
+      expect(vars["dueTime"]).toBe(
+        OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+          date: at(15),
+          timezones: [Timezone.AsiaKolkata],
+          use12HourFormat: clockFormat !== "24-hour",
+        }),
+      );
+    },
+  );
 
   test("the due time is written in each reader's own time zone", async () => {
     members = [
