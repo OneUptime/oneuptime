@@ -105,7 +105,7 @@ export const GUIDED_SETUP_PANEL_TEST_IDS: {
 };
 
 const linkClassName: string =
-  "inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-800 underline-offset-2 hover:underline";
+  "inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800 underline-offset-2 hover:underline";
 
 // The mark beside a step's outcome, by the state of its step.
 export const OutcomeMark: FunctionComponent<{
@@ -237,13 +237,40 @@ const ResourceItem: FunctionComponent<{
             />
           )}
         </div>
-        {row.name ? (
-          <p
-            className="mt-0.5 break-words text-sm text-gray-700"
-            data-testid={`guided-setup-resource-${row.key}-name`}
-          >
-            {row.name}
-          </p>
+        {row.name || row.route ? (
+          <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+            {row.name ? (
+              <p
+                className="min-w-0 break-words text-sm text-gray-700"
+                data-testid={`guided-setup-resource-${row.key}-name`}
+              >
+                {row.name}
+              </p>
+            ) : (
+              <span />
+            )}
+            {row.route ? (
+              /*
+               * In a new tab, as the setup's other links to the records
+               * open: the setup keeps its place, and its open step.
+               */
+              <a
+                href={row.route.toString()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`flex-none ${linkClassName}`}
+                data-testid={`guided-setup-resource-${row.key}-open`}
+              >
+                {translator.translateText(GUIDED_SETUP_PANEL_COPY.open)}
+                <Icon
+                  icon={IconProp.ExternalLink}
+                  className="h-3.5 w-3.5 flex-shrink-0"
+                />
+              </a>
+            ) : (
+              <></>
+            )}
+          </div>
         ) : (
           <></>
         )}
@@ -267,43 +294,17 @@ const ResourceItem: FunctionComponent<{
         ) : (
           <></>
         )}
-        {row.route ||
-        (row.status === GuidedSetupResourceStatus.Failed && row.onRetry) ? (
+        {row.status === GuidedSetupResourceStatus.Failed && row.onRetry ? (
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
-            {row.route ? (
-              /*
-               * In a new tab, as the setup's other links to the records
-               * open: the setup keeps its place, and its open step.
-               */
-              <a
-                href={row.route.toString()}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={linkClassName}
-                data-testid={`guided-setup-resource-${row.key}-open`}
-              >
-                {translator.translateText(GUIDED_SETUP_PANEL_COPY.open)}
-                <Icon
-                  icon={IconProp.ExternalLink}
-                  className="h-3.5 w-3.5 flex-shrink-0"
-                />
-              </a>
-            ) : (
-              <></>
-            )}
-            {row.status === GuidedSetupResourceStatus.Failed && row.onRetry ? (
-              <Button
-                title={GUIDED_SETUP_PANEL_COPY.tryAgain}
-                buttonStyle={ButtonStyleType.LINK}
-                icon={IconProp.Refresh}
-                dataTestId={`guided-setup-resource-${row.key}-retry`}
-                onClick={() => {
-                  row.onRetry?.();
-                }}
-              />
-            ) : (
-              <></>
-            )}
+            <Button
+              title={GUIDED_SETUP_PANEL_COPY.tryAgain}
+              buttonStyle={ButtonStyleType.LINK}
+              icon={IconProp.Refresh}
+              dataTestId={`guided-setup-resource-${row.key}-retry`}
+              onClick={() => {
+                row.onRetry?.();
+              }}
+            />
           </div>
         ) : (
           <></>
@@ -418,14 +419,14 @@ const GuidedSetupResourcePanel: FunctionComponent<ComponentProps> = (
       className="lg:sticky lg:top-6 lg:self-start"
     >
       <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-        <div className="bg-gradient-to-br from-indigo-50 via-white to-white px-5 pb-3 pt-4">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <div className="border-b border-gray-200 bg-white px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <h2 className="text-sm font-semibold text-gray-900">
               {translator.translateText(GUIDED_SETUP_PANEL_COPY.title)}
             </h2>
             {counts.total > 0 ? (
               <span
-                className="text-xs font-medium text-gray-600"
+                className="rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-600"
                 data-testid={GUIDED_SETUP_PANEL_TEST_IDS.ready}
               >
                 {translator.translatePlural(
@@ -439,19 +440,22 @@ const GuidedSetupResourcePanel: FunctionComponent<ComponentProps> = (
             )}
           </div>
           {counts.total > 0 ? (
-            <p className="mt-0.5 text-xs text-gray-500">
+            <p className="mt-1 text-xs leading-5 text-gray-500">
               {translator.translateText(GUIDED_SETUP_PANEL_COPY.description)}
             </p>
           ) : (
             <></>
           )}
         </div>
-        <ol className="space-y-1 px-5 pb-4 pt-2">
+        <ol className="divide-y divide-gray-100 px-5 py-2">
           {props.groups.map((group: GuidedSetupPanelGroup, index: number) => {
+            const isGroupDone: boolean =
+              group.state === GuidedSetupStepState.Done;
+
             return (
               <li
                 key={group.stepKey}
-                className="py-2"
+                className="py-3"
                 data-testid={`guided-setup-outcome-${group.stepKey}`}
                 data-state={group.state}
                 aria-current={
@@ -461,7 +465,7 @@ const GuidedSetupResourcePanel: FunctionComponent<ComponentProps> = (
                 <div className="flex items-start gap-3">
                   <OutcomeMark state={group.state} number={index + 1} />
                   <span
-                    className={`pt-0.5 text-sm ${
+                    className={`pt-0.5 text-sm leading-5 ${
                       group.state === GuidedSetupStepState.Upcoming
                         ? "text-gray-500"
                         : "font-medium text-gray-900"
@@ -472,7 +476,11 @@ const GuidedSetupResourcePanel: FunctionComponent<ComponentProps> = (
                   </span>
                 </div>
                 {group.resources.length > 0 ? (
-                  <ul className="mt-2.5 space-y-3 ps-9">
+                  <ul
+                    className={`ms-3 mt-2.5 space-y-2.5 border-s-2 ps-5 ${
+                      isGroupDone ? "border-emerald-200" : "border-gray-200"
+                    }`}
+                  >
                     {group.resources.map((row: GuidedSetupResourceRow) => {
                       return <ResourceItem key={row.key} row={row} />;
                     })}
@@ -485,7 +493,7 @@ const GuidedSetupResourcePanel: FunctionComponent<ComponentProps> = (
           })}
         </ol>
         {props.sync || props.minutes ? (
-          <div className="space-y-2 border-t border-gray-100 bg-gray-50 px-5 py-3">
+          <div className="space-y-2.5 border-t border-gray-200 bg-gray-50 px-5 py-3.5">
             {props.sync ? (
               <div
                 className="flex items-start gap-2 text-xs text-gray-600"
