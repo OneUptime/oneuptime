@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import TraceRecordingRule from "Common/Models/DatabaseModels/TraceRecordingRule";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -37,7 +38,7 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
  * ClickHouse and the catalogue.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: JobDeadline) => Promise<void>;
 
 interface CronOptions {
   schedule: string;
@@ -280,7 +281,7 @@ async function flushPromises(): Promise<void> {
   });
 }
 
-async function runTick(): Promise<void> {
+async function runTick(deadline?: JobDeadline): Promise<void> {
   const handler: CronHandler | undefined = mockCapturedJobs[JOB_NAME];
 
   if (!handler) {
@@ -289,7 +290,7 @@ async function runTick(): Promise<void> {
     );
   }
 
-  await handler();
+  await handler(deadline);
 }
 
 beforeEach(() => {
@@ -536,7 +537,7 @@ describe("registering the output metric", () => {
     );
   });
 
-  test("every rule registers its own output metric, under its own project", async () => {
+  test("every rule registers its own output metric, under its own project, with rows batched into one ClickHouse insert", async () => {
     ruleService.findBy.mockResolvedValue([
       makeRule(),
       makeRule({
@@ -546,14 +547,27 @@ describe("registering the output metric", () => {
         outputMetricName: OTHER_OUTPUT_METRIC_NAME,
       }),
     ]);
-    answerCheckoutErrors();
-    answerSources(
-      [{ groupKey: "search", value: 1 }],
-      [{ groupKey: "search", value: 50 }],
-    );
+    executeQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes(OTHER_PROJECT_ID.toString())) {
+        return resultSet([
+          {
+            groupKey: "search",
+            value: sql.includes("countIf(statusCode = 2)") ? 1 : 50,
+          },
+        ]);
+      }
+      return resultSet([
+        {
+          groupKey: "checkout",
+          value: sql.includes("countIf(statusCode = 2)") ? 3 : 120,
+        },
+      ]);
+    });
 
     await runTick();
 
+    expect(insertJsonRows).toHaveBeenCalledTimes(1);
+    expect(writtenRows()).toHaveLength(2);
     expect(
       registrations().map((registration: Registration) => {
         return {
@@ -635,7 +649,8 @@ describe("registering the output metric", () => {
 
     await expect(runTick()).resolves.toBeUndefined();
 
-    expect(insertJsonRows).toHaveBeenCalledTimes(2);
+    expect(insertJsonRows).toHaveBeenCalledTimes(1);
+    expect(writtenRows()).toHaveLength(2);
     expect(indexMetricTypes).toHaveBeenCalledTimes(2);
   }, 10000);
 
@@ -656,7 +671,8 @@ describe("registering the output metric", () => {
     await expect(runTick()).resolves.toBeUndefined();
     await flushPromises();
 
-    expect(insertJsonRows).toHaveBeenCalledTimes(2);
+    expect(insertJsonRows).toHaveBeenCalledTimes(1);
+    expect(writtenRows()).toHaveLength(2);
     expect(
       registrations().map((registration: Registration) => {
         return Object.keys(registration.metricNameServiceNameMap);
@@ -714,5 +730,60 @@ describe("when something fails", () => {
         "Traces:ComputeRecordingRules cron failed: Postgres unavailable",
       ),
     );
+  });
+
+  test("attribute filters use skip-index friendly has(mapValues(attributes)) and exact-key has(attributeKeys) fast path", async () => {
+    const rule: TraceRecordingRule = makeRule();
+    rule.definition = {
+      sources: [
+        {
+          alias: "A",
+          aggregationType: TraceAggregationType.Count,
+          filterAttributes: [{ key: "http.route", value: "/orders" }],
+        },
+      ],
+      expression: "A",
+    };
+    ruleService.findBy.mockResolvedValue([rule]);
+    answerSources([{ groupKey: "", value: 12 }]);
+
+    await runTick();
+
+    expect(queries()).toHaveLength(1);
+    const sql: string = queries()[0]!;
+    expect(sql).toContain("has(mapValues(attributes), '/orders')");
+    expect(sql).toContain(
+      "has(attributeKeys, 'http.route') AND attributes['http.route'] = '/orders'",
+    );
+    expect(sql).toContain("lowerUTF8(k) = lowerUTF8('http.route')");
+  });
+
+  test("stops cleanly when JobDeadline has already passed", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    deadline.end();
+
+    await runTick(deadline);
+
+    expect(ruleService.findBy).not.toHaveBeenCalled();
+    expect(executeQuery).not.toHaveBeenCalled();
+  });
+
+  test("paginates past LIMIT_MAX when more than LIMIT_MAX rules are enabled", async () => {
+    const firstPage: Array<TraceRecordingRule> = Array.from(
+      { length: LIMIT_MAX },
+      () => {
+        return makeRule({ outputMetricName: null });
+      },
+    );
+    ruleService.findBy
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce([makeRule()]);
+    answerCheckoutErrors();
+
+    await runTick();
+
+    expect(ruleService.findBy).toHaveBeenCalledTimes(2);
+    expect(ruleService.findBy.mock.calls[1]![0].skip).toBe(LIMIT_MAX);
+    expect(insertJsonRows).toHaveBeenCalledTimes(1);
   });
 });

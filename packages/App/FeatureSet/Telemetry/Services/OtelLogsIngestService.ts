@@ -43,6 +43,8 @@ import LogSeverity, {
   logSeverityNumberFromText,
 } from "Common/Types/Log/LogSeverity";
 import { resolveTelemetryRetentionInDays } from "Common/Types/Telemetry/TelemetryRetentionConfig";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+import TelemetryUsageIngestTracker from "Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker";
 import {
   IngestionStamp,
   getIngestionStamp,
@@ -284,6 +286,18 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
         LogService,
         batch,
       );
+      void submission.flushed.then(
+        () => {
+          TelemetryUsageIngestTracker.recordRows({
+            tableName: AnalyticsTableName.Log,
+            rows: batch,
+            timestampColumn: "time",
+          });
+        },
+        () => {
+          // Do not meter rows whose ClickHouse flush failed.
+        },
+      );
       pushObservedAck(pendingAcks, submission.flushed, (error: Error) => {
         return new LogStorageFlushError(error);
       });
@@ -319,6 +333,18 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       const submission: FanInSubmitResult = await TelemetryFanInWriter.submit(
         ExceptionInstanceService,
         batch,
+      );
+      void submission.flushed.then(
+        () => {
+          TelemetryUsageIngestTracker.recordRows({
+            tableName: AnalyticsTableName.ExceptionInstance,
+            rows: batch,
+            timestampColumn: "time",
+          });
+        },
+        () => {
+          // Do not meter rows whose ClickHouse flush failed.
+        },
       );
       pushObservedAck(pendingAcks, submission.flushed, (error: Error) => {
         return new LogStorageFlushError(error);

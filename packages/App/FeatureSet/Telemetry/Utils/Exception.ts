@@ -3,6 +3,10 @@ import TelemetryExceptionActivityService, {
   TelemetryExceptionActivityEntry,
 } from "Common/Server/Services/TelemetryExceptionActivityService";
 import { TelemetryExceptionActivityType } from "Common/Models/DatabaseModels/TelemetryExceptionActivity";
+import InMemoryTTLCache from "Common/Server/Infrastructure/InMemoryTTLCache";
+import GracefulShutdown, {
+  ShutdownPriority,
+} from "Common/Server/Utils/GracefulShutdown";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import { fingerprintSha256 } from "./FingerprintHash";
@@ -200,6 +204,304 @@ const MAX_SPLIT_HEAL_DECISIONS: number = 10000;
 let heldRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 /*
+ * Per-project cache of merged exception aliases, invalidated via
+ * TelemetryExceptionService's CacheGenerations on merge/unmerge/rekey/update
+ * (#11741). Projects with zero merged exceptions (the vast majority) pay 0
+ * Postgres SELECTs per batch for the TTL window.
+ */
+export const MERGED_EXCEPTIONS_CACHE_TTL_MS: number = 60 * 1000;
+const MAX_MERGED_EXCEPTIONS_CACHED_PROJECTS: number = 10_000;
+export const MAX_MERGED_EXCEPTIONS_PER_PROJECT: number = 5_000;
+const MAX_CACHED_FINGERPRINTS_OVERFLOW_PROJECT: number = 5_000;
+
+interface CachedProjectMergedExceptions {
+  /*
+   * True when every merged exception of the project fit inside
+   * MAX_MERGED_EXCEPTIONS_PER_PROJECT (including 0 rows). Any fingerprint
+   * lookup for this project is then answered strictly in memory.
+   */
+  isComplete: boolean;
+  survivorsByKey: Map<string, MergedExceptionSurvivor>;
+  // Fallback per-fingerprint cache when a project exceeds the complete cap.
+  byFingerprint: Map<
+    string,
+    Array<{ primaryEntityId: string; survivor: MergedExceptionSurvivor }>
+  >;
+}
+
+const mergedExceptionsCache: InMemoryTTLCache<CachedProjectMergedExceptions> =
+  new InMemoryTTLCache<CachedProjectMergedExceptions>(
+    MAX_MERGED_EXCEPTIONS_CACHED_PROJECTS,
+  );
+
+export function clearMergedExceptionsCache(): void {
+  mergedExceptionsCache.clear();
+}
+
+/*
+ * Known-active (projectId, primaryEntityId, fingerprint, generation) tuples
+ * that already exist as rows in Postgres and can safely coalesce hot
+ * occurrence-count + lastSeenAt increments in ExceptionOccurrenceBuffer
+ * instead of hammering the same Postgres row lock on every batch (#11741).
+ *
+ * Including the project's CacheGenerations number ensures that resolving,
+ * archiving, merging, or unmerging via TelemetryExceptionService immediately
+ * invalidates the known-active status so the next occurrence flushes
+ * synchronously and detects regressions without delay.
+ */
+export const KNOWN_ACTIVE_EXCEPTION_TTL_MS: number = 60 * 1000;
+const MAX_KNOWN_ACTIVE_EXCEPTIONS: number = 50_000;
+const knownActiveExceptions: InMemoryTTLCache<boolean> =
+  new InMemoryTTLCache<boolean>(MAX_KNOWN_ACTIVE_EXCEPTIONS);
+
+export const DEFAULT_EXCEPTION_UPSERT_FLUSH_MS: number = 3_000;
+export const DEFAULT_EXCEPTION_UPSERT_MAX_PENDING: number = 500;
+export const EXCEPTION_UPSERT_FLUSH_MS_ENV: string =
+  "TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS";
+export const EXCEPTION_UPSERT_MAX_PENDING_ENV: string =
+  "TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING";
+
+function mergeAggregatedExceptionInto(
+  target: AggregatedException,
+  incoming: AggregatedException,
+): void {
+  target.occuranceCount += incoming.occuranceCount;
+  target.unhandled = target.unhandled || incoming.unhandled;
+  if (!target.primaryEntityType && incoming.primaryEntityType) {
+    target.primaryEntityType = incoming.primaryEntityType;
+  }
+  target.message = pickNonEmpty(target.message, incoming.message);
+  target.stackTrace = pickNonEmpty(target.stackTrace, incoming.stackTrace);
+  target.exceptionType = pickNonEmpty(
+    target.exceptionType,
+    incoming.exceptionType,
+  );
+  target.environment = pickNonEmpty(target.environment, incoming.environment);
+
+  if (incoming.firstSeenAt.getTime() < target.firstSeenAt.getTime()) {
+    target.firstSeenAt = incoming.firstSeenAt;
+  }
+  if (incoming.lastSeenAt.getTime() > target.lastSeenAt.getTime()) {
+    target.lastSeenAt = incoming.lastSeenAt;
+  }
+
+  if (incoming.firstSeenInRelease) {
+    if (
+      !target.firstSeenInRelease ||
+      incoming.firstReleaseAt.getTime() < target.firstReleaseAt.getTime()
+    ) {
+      target.firstSeenInRelease = incoming.firstSeenInRelease;
+      target.firstReleaseAt = incoming.firstReleaseAt;
+    }
+  }
+  if (incoming.lastSeenInRelease) {
+    if (
+      !target.lastSeenInRelease ||
+      incoming.lastReleaseAt.getTime() > target.lastReleaseAt.getTime()
+    ) {
+      target.lastSeenInRelease = incoming.lastSeenInRelease;
+      target.lastReleaseAt = incoming.lastReleaseAt;
+    }
+  }
+}
+
+export class ExceptionOccurrenceBuffer {
+  private static pending: Map<string, AggregatedException> = new Map();
+  private static pendingDeltas: number = 0;
+  private static flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private static inFlightFlush: Promise<void> = Promise.resolve();
+  private static shutdownRegistered: boolean = false;
+
+  public static getFlushIntervalMs(): number {
+    const raw: string | undefined = process.env[EXCEPTION_UPSERT_FLUSH_MS_ENV];
+
+    if (raw === undefined || raw.trim() === "") {
+      /*
+       * Under Jest, existing unit and Postgres integration suites assert
+       * immediate writes on saveOrUpdateTelemetryExceptionsBatch unless they
+       * explicitly enable buffering via TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS.
+       * Production defaults to 3s coalescing.
+       */
+      if (process.env["JEST_WORKER_ID"]) {
+        return 0;
+      }
+
+      return DEFAULT_EXCEPTION_UPSERT_FLUSH_MS;
+    }
+
+    const parsed: number = Number(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return 0;
+    }
+
+    return Math.floor(parsed);
+  }
+
+  public static getMaxPendingDeltas(): number {
+    const raw: string | undefined =
+      process.env[EXCEPTION_UPSERT_MAX_PENDING_ENV];
+
+    if (raw === undefined || raw.trim() === "") {
+      return DEFAULT_EXCEPTION_UPSERT_MAX_PENDING;
+    }
+
+    const parsed: number = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      return DEFAULT_EXCEPTION_UPSERT_MAX_PENDING;
+    }
+
+    return Math.floor(parsed);
+  }
+
+  public static isKnownActive(
+    projectId: string,
+    primaryEntityId: string,
+    fingerprint: string,
+    generation: string,
+  ): boolean {
+    const key: string = `${projectId.toLowerCase()}|${primaryEntityId.toLowerCase()}|${fingerprint}|${generation}`;
+    return knownActiveExceptions.get(key) === true;
+  }
+
+  public static markKnownActive(
+    projectId: string,
+    primaryEntityId: string,
+    fingerprint: string,
+    generation: string,
+  ): void {
+    const key: string = `${projectId.toLowerCase()}|${primaryEntityId.toLowerCase()}|${fingerprint}|${generation}`;
+    knownActiveExceptions.set(key, true, KNOWN_ACTIVE_EXCEPTION_TTL_MS);
+  }
+
+  public static getPendingRowCount(): number {
+    return ExceptionOccurrenceBuffer.pending.size;
+  }
+
+  public static getPendingDeltaCount(): number {
+    return ExceptionOccurrenceBuffer.pendingDeltas;
+  }
+
+  public static enqueue(key: string, row: AggregatedException): void {
+    ExceptionOccurrenceBuffer.ensureShutdownRegistered();
+
+    const existing: AggregatedException | undefined =
+      ExceptionOccurrenceBuffer.pending.get(key);
+    if (existing) {
+      mergeAggregatedExceptionInto(existing, row);
+    } else {
+      ExceptionOccurrenceBuffer.pending.set(key, { ...row });
+    }
+
+    ExceptionOccurrenceBuffer.pendingDeltas += row.occuranceCount;
+
+    if (
+      ExceptionOccurrenceBuffer.pendingDeltas >=
+        ExceptionOccurrenceBuffer.getMaxPendingDeltas() ||
+      ExceptionOccurrenceBuffer.pending.size >=
+        TELEMETRY_EXCEPTION_UPSERT_BATCH_SIZE
+    ) {
+      void ExceptionOccurrenceBuffer.flush().catch((err: unknown) => {
+        logger.warn(
+          `ExceptionOccurrenceBuffer threshold flush failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      });
+      return;
+    }
+
+    ExceptionOccurrenceBuffer.scheduleFlush();
+  }
+
+  private static ensureShutdownRegistered(): void {
+    if (ExceptionOccurrenceBuffer.shutdownRegistered) {
+      return;
+    }
+
+    ExceptionOccurrenceBuffer.shutdownRegistered = true;
+    GracefulShutdown.registerHandler(
+      "exception-occurrence-buffer",
+      ShutdownPriority.Buffers,
+      async (): Promise<void> => {
+        await ExceptionOccurrenceBuffer.flush();
+      },
+    );
+  }
+
+  private static scheduleFlush(): void {
+    if (ExceptionOccurrenceBuffer.flushTimer) {
+      return;
+    }
+
+    const delayMs: number = ExceptionOccurrenceBuffer.getFlushIntervalMs();
+    if (delayMs <= 0) {
+      return;
+    }
+
+    ExceptionOccurrenceBuffer.flushTimer = setTimeout(() => {
+      ExceptionOccurrenceBuffer.flushTimer = null;
+      void ExceptionOccurrenceBuffer.flush().catch((err: unknown) => {
+        logger.warn(
+          `ExceptionOccurrenceBuffer scheduled flush failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      });
+    }, delayMs);
+
+    ExceptionOccurrenceBuffer.flushTimer.unref?.();
+  }
+
+  public static async flush(): Promise<void> {
+    if (ExceptionOccurrenceBuffer.flushTimer) {
+      clearTimeout(ExceptionOccurrenceBuffer.flushTimer);
+      ExceptionOccurrenceBuffer.flushTimer = null;
+    }
+
+    const toFlush: Map<string, AggregatedException> =
+      ExceptionOccurrenceBuffer.pending;
+    if (toFlush.size === 0) {
+      await ExceptionOccurrenceBuffer.inFlightFlush;
+      return;
+    }
+
+    ExceptionOccurrenceBuffer.pending = new Map();
+    ExceptionOccurrenceBuffer.pendingDeltas = 0;
+
+    const sortedRows: Array<AggregatedException> = Array.from(toFlush.keys())
+      .sort()
+      .map((key: string): AggregatedException => {
+        return toFlush.get(key) as AggregatedException;
+      });
+
+    const runFlush: Promise<void> = ExceptionOccurrenceBuffer.inFlightFlush
+      .catch(() => {
+        // Previous flush error already handled.
+      })
+      .then(async (): Promise<void> => {
+        await ExceptionUtil.upsertAggregatedRows(sortedRows);
+      });
+
+    ExceptionOccurrenceBuffer.inFlightFlush = runFlush.catch(() => {
+      // Keep the serialized chain healthy for subsequent flushes.
+    });
+
+    await runFlush;
+  }
+
+  // Drops pending buffered deltas, timer, and known-active cache. For tests.
+  public static reset(): void {
+    if (ExceptionOccurrenceBuffer.flushTimer) {
+      clearTimeout(ExceptionOccurrenceBuffer.flushTimer);
+      ExceptionOccurrenceBuffer.flushTimer = null;
+    }
+    ExceptionOccurrenceBuffer.pending.clear();
+    ExceptionOccurrenceBuffer.pendingDeltas = 0;
+    knownActiveExceptions.clear();
+  }
+}
+
+/*
  * Forgets which exceptions exist under which fingerprints, and the
  * occurrences held while they could not be read (tests).
  */
@@ -208,6 +510,8 @@ export function clearExistingV1FingerprintCache(): void {
   refusedMoves.clear();
   recordedSplits.clear();
   splitHealDecisions.clear();
+  mergedExceptionsCache.clear();
+  knownActiveExceptions.clear();
   HeldExceptionOccurrences.clear();
 
   if (heldRetryTimer) {
@@ -1475,6 +1779,10 @@ export default class ExceptionUtil {
       failed: outcome === ExceptionSplitHealOutcome.Failed,
     });
 
+    if (outcome === ExceptionSplitHealOutcome.Merged) {
+      mergedExceptionsCache.deleteByPrefix(`${heal.projectId.toLowerCase()}:`);
+    }
+
     return outcome;
   }
 
@@ -1958,13 +2266,104 @@ export default class ExceptionUtil {
      * the deadlock cycle. (Map.keys() preserves insertion order, i.e.
      * event-arrival order, which is arbitrary across workers — hence
      * the explicit sort.)
+     *
+     * When ExceptionOccurrenceBuffer coalescing is enabled, already-known
+     * active (projectId, primaryEntityId, fingerprint) tuples are buffered
+     * and flushed every few seconds instead of contending on hot Postgres
+     * row locks on every batch, while brand-new fingerprints (or projects
+     * whose resolution/merge generation bumped) still upsert immediately
+     * (#11741).
      */
-    const rows: Array<AggregatedException> = Array.from(aggregated.keys())
-      .sort()
-      .map((key: string): AggregatedException => {
-        return aggregated.get(key) as AggregatedException;
-      });
+    const flushIntervalMs: number =
+      ExceptionOccurrenceBuffer.getFlushIntervalMs();
+    const sortedKeys: Array<string> = Array.from(aggregated.keys()).sort();
 
+    if (flushIntervalMs <= 0) {
+      const rows: Array<AggregatedException> = sortedKeys.map(
+        (key: string): AggregatedException => {
+          return aggregated.get(key) as AggregatedException;
+        },
+      );
+      await ExceptionUtil.upsertAggregatedRows(rows);
+      return;
+    }
+
+    const generationByProject: Map<string, string> = new Map();
+    for (const key of sortedKeys) {
+      const row: AggregatedException = aggregated.get(
+        key,
+      ) as AggregatedException;
+      const projectIdStr: string = row.projectId.toString();
+      if (!generationByProject.has(projectIdStr)) {
+        const generation: string =
+          await ExceptionUtil.readProjectExceptionGeneration(projectIdStr);
+        generationByProject.set(projectIdStr, generation);
+      }
+    }
+
+    const immediateRows: Array<AggregatedException> = [];
+
+    for (const key of sortedKeys) {
+      const row: AggregatedException = aggregated.get(
+        key,
+      ) as AggregatedException;
+      const projectIdStr: string = row.projectId.toString();
+      const primaryEntityIdStr: string = row.primaryEntityId.toString();
+      const generation: string = generationByProject.get(projectIdStr) ?? "";
+
+      if (
+        ExceptionOccurrenceBuffer.isKnownActive(
+          projectIdStr,
+          primaryEntityIdStr,
+          row.fingerprint,
+          generation,
+        )
+      ) {
+        ExceptionOccurrenceBuffer.enqueue(key, row);
+      } else {
+        immediateRows.push(row);
+      }
+    }
+
+    if (immediateRows.length === 0) {
+      return;
+    }
+
+    await ExceptionUtil.upsertAggregatedRows(immediateRows);
+
+    for (const row of immediateRows) {
+      const projectIdStr: string = row.projectId.toString();
+      const generation: string = generationByProject.get(projectIdStr) ?? "";
+      ExceptionOccurrenceBuffer.markKnownActive(
+        projectIdStr,
+        row.primaryEntityId.toString(),
+        row.fingerprint,
+        generation,
+      );
+    }
+  }
+
+  private static async readProjectExceptionGeneration(
+    projectId: string,
+  ): Promise<string> {
+    try {
+      return await TelemetryExceptionService.getGroupFingerprintsGeneration(
+        projectId,
+      );
+    } catch {
+      return "";
+    }
+  }
+
+  /*
+   * Executes the chunked INSERT ... ON CONFLICT DO UPDATE statement(s) for an
+   * already-sorted list of aggregated exceptions and records any regressions
+   * reopened by each statement. Shared by immediate upserts and
+   * ExceptionOccurrenceBuffer.flush().
+   */
+  public static async upsertAggregatedRows(
+    rows: Array<AggregatedException>,
+  ): Promise<void> {
     for (
       let i: number = 0;
       i < rows.length;
@@ -2220,6 +2619,111 @@ export default class ExceptionUtil {
 
     for (const [projectId, fingerprints] of fingerprintsByProject) {
       try {
+        const generation: string =
+          await ExceptionUtil.readProjectExceptionGeneration(projectId);
+        const cacheKey: string = `${projectId.toLowerCase()}:${generation}`;
+        let cached: CachedProjectMergedExceptions | undefined =
+          mergedExceptionsCache.get(cacheKey);
+
+        if (!cached) {
+          const rows: Array<{
+            fingerprint: string;
+            primaryEntityId: string;
+            survivorPrimaryEntityId: string;
+            survivorFingerprint: string;
+          }> = await TelemetryExceptionService.getRepository().manager.query(
+            `SELECT m."fingerprint" AS "fingerprint",
+                    m."primaryEntityId"::text AS "primaryEntityId",
+                    s."primaryEntityId"::text AS "survivorPrimaryEntityId",
+                    s."fingerprint" AS "survivorFingerprint"
+             FROM "TelemetryException" m
+             JOIN "TelemetryException" s
+               ON s."_id" = m."mergedIntoTelemetryExceptionId"
+              AND s."deletedAt" IS NULL
+             WHERE m."projectId" = $1
+               AND m."mergedIntoTelemetryExceptionId" IS NOT NULL
+               AND m."deletedAt" IS NULL
+             LIMIT $2`,
+            [projectId, MAX_MERGED_EXCEPTIONS_PER_PROJECT + 1],
+          );
+
+          const isComplete: boolean =
+            (rows || []).length <= MAX_MERGED_EXCEPTIONS_PER_PROJECT;
+          const survivorsByKey: Map<string, MergedExceptionSurvivor> =
+            new Map();
+
+          if (isComplete) {
+            for (const row of rows || []) {
+              if (!row.survivorFingerprint || !row.survivorPrimaryEntityId) {
+                continue;
+              }
+
+              survivorsByKey.set(
+                mergedExceptionKey(
+                  projectId,
+                  row.primaryEntityId,
+                  row.fingerprint,
+                ),
+                {
+                  primaryEntityId: new ObjectID(row.survivorPrimaryEntityId),
+                  fingerprint: row.survivorFingerprint,
+                },
+              );
+            }
+          }
+
+          cached = {
+            isComplete,
+            survivorsByKey,
+            byFingerprint: new Map(),
+          };
+          mergedExceptionsCache.set(
+            cacheKey,
+            cached,
+            MERGED_EXCEPTIONS_CACHE_TTL_MS,
+          );
+        }
+
+        if (cached.isComplete) {
+          if (cached.survivorsByKey.size === 0) {
+            continue;
+          }
+
+          for (const [key, survivor] of cached.survivorsByKey) {
+            survivors.set(key, survivor);
+          }
+          continue;
+        }
+
+        /*
+         * Overflow project (> MAX_MERGED_EXCEPTIONS_PER_PROJECT merged rows):
+         * look up only the fingerprints of this batch not yet memoized under
+         * the current generation.
+         */
+        const uncachedFingerprints: Array<string> = [];
+        for (const fp of fingerprints) {
+          const hit:
+            | Array<{
+                primaryEntityId: string;
+                survivor: MergedExceptionSurvivor;
+              }>
+            | undefined = cached.byFingerprint.get(fp);
+          if (hit !== undefined) {
+            for (const entry of hit) {
+              survivors.set(
+                mergedExceptionKey(projectId, entry.primaryEntityId, fp),
+                entry.survivor,
+              );
+            }
+          } else {
+            uncachedFingerprints.push(fp);
+          }
+        }
+
+        if (uncachedFingerprints.length === 0) {
+          continue;
+        }
+
         const rows: Array<{
           fingerprint: string;
           primaryEntityId: string;
@@ -2238,21 +2742,45 @@ export default class ExceptionUtil {
              AND m."fingerprint" = ANY($2::text[])
              AND m."mergedIntoTelemetryExceptionId" IS NOT NULL
              AND m."deletedAt" IS NULL`,
-          [projectId, Array.from(fingerprints)],
+          [projectId, uncachedFingerprints],
         );
+
+        const foundByFp: Map<
+          string,
+          Array<{ primaryEntityId: string; survivor: MergedExceptionSurvivor }>
+        > = new Map();
+        for (const fp of uncachedFingerprints) {
+          foundByFp.set(fp, []);
+        }
 
         for (const row of rows || []) {
           if (!row.survivorFingerprint || !row.survivorPrimaryEntityId) {
             continue;
           }
 
+          const survivor: MergedExceptionSurvivor = {
+            primaryEntityId: new ObjectID(row.survivorPrimaryEntityId),
+            fingerprint: row.survivorFingerprint,
+          };
           survivors.set(
             mergedExceptionKey(projectId, row.primaryEntityId, row.fingerprint),
-            {
-              primaryEntityId: new ObjectID(row.survivorPrimaryEntityId),
-              fingerprint: row.survivorFingerprint,
-            },
+            survivor,
           );
+          const list: Array<{
+            primaryEntityId: string;
+            survivor: MergedExceptionSurvivor;
+          }> = foundByFp.get(row.fingerprint) || [];
+          list.push({ primaryEntityId: row.primaryEntityId, survivor });
+          foundByFp.set(row.fingerprint, list);
+        }
+
+        if (
+          cached.byFingerprint.size + foundByFp.size <=
+          MAX_CACHED_FINGERPRINTS_OVERFLOW_PROJECT
+        ) {
+          for (const [fp, list] of foundByFp) {
+            cached.byFingerprint.set(fp, list);
+          }
         }
       } catch (err) {
         logger.warn(

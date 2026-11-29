@@ -42,11 +42,17 @@ import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import { mergeOwnValues, readOwnValue } from "Common/Utils/LookupTable";
 import MetricCatalog from "../Utils/MetricCatalog";
+import IngestSnapshotThrottle, {
+  SnapshotThrottleSelection,
+} from "../Utils/IngestSnapshotThrottle";
 import MetricsQueueService from "./Queue/MetricsQueueService";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import { DiscoveredResourceKinds } from "Common/Server/Utils/Telemetry/DiscoveredResourceIdCache";
 import { ProbeReadAgentDataBatch } from "Common/Server/Utils/Telemetry/ProbeReadAgentData";
 import { ResourceHeartbeatResult } from "Common/Server/Utils/Telemetry/ResourceHeartbeat";
+import ActiveTelemetryProjects from "Common/Server/Utils/Telemetry/ActiveTelemetryProjects";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+import TelemetryUsageIngestTracker from "Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker";
 import OtelIngestBaseService, {
   DatabaseServerResourceResolution,
 } from "./OtelIngestBaseService";
@@ -636,6 +642,29 @@ class MetricStorageFlushError extends Error {
 
 export default class OtelMetricsIngestService extends OtelIngestBaseService {
   /*
+   * Optional ClickHouse settings for metric fan-in batches. By default we do
+   * NOT set `distributed_foreground_insert=1` so ClickHouse's
+   * `distributed_background_insert_batch=1` coalesces distributed shard writes
+   * instead of blocking every flush on synchronous MV execution across remote
+   * shards (#11741). Operators or strict-read tests that need synchronous
+   * distributed delivery can opt in via
+   * TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT=true.
+   */
+  public static getMetricsClickhouseSettings():
+    | Record<string, string | number | boolean>
+    | undefined {
+    if (
+      process.env["TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT"] === "true"
+    ) {
+      return {
+        distributed_foreground_insert: 1,
+      };
+    }
+
+    return undefined;
+  }
+
+  /*
    * Hand accumulated metric rows to the shared fan-in writer, which batches
    * them ACROSS jobs and inserts through a small per-pod concurrency gate
    * (see TelemetryFanInWriter). Awaiting this method is only the writer's
@@ -660,22 +689,25 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         continue;
       }
 
-      /*
-       * distributed_foreground_insert=1: when the async buffer flushes, the
-       * Distributed table delivers the block to the shard-local
-       * MetricItemV3Local table synchronously instead of via its own async
-       * queue. Whether the ack also waits for that flush follows the global
-       * TELEMETRY_WAIT_FOR_ASYNC_INSERT policy in insertJsonRows.
-       * The writer applies the first submission's settings to each combined
-       * batch — sound here because this is the only Metric-table submitter.
-       */
+      const clickhouseSettings:
+        | Record<string, string | number | boolean>
+        | undefined = this.getMetricsClickhouseSettings();
+
       const submission: FanInSubmitResult = await TelemetryFanInWriter.submit(
         MetricService,
         batch,
-        {
-          clickhouseSettings: {
-            distributed_foreground_insert: 1,
-          },
+        clickhouseSettings ? { clickhouseSettings } : undefined,
+      );
+      void submission.flushed.then(
+        () => {
+          TelemetryUsageIngestTracker.recordRows({
+            tableName: AnalyticsTableName.Metric,
+            rows: batch,
+            timestampColumn: "time",
+          });
+        },
+        () => {
+          // Do not meter rows whose ClickHouse flush failed.
         },
       );
       pushObservedAck(pendingAcks, submission.flushed, (error: Error) => {
@@ -2826,6 +2858,10 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
        */
       await Promise.all(pendingAcks);
 
+      if (totalMetricsProcessed > 0) {
+        ActiveTelemetryProjects.markActive(projectId);
+      }
+
       /*
        * Drain the snapshot buffers. Failures are logged and swallowed —
        * snapshots are best-effort and must not affect ClickHouse ingest.
@@ -3809,27 +3845,47 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         if (byKey.size === 0) {
           continue;
         }
+        const selection: SnapshotThrottleSelection<ResourceMetricBufferEntry> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "k8s-resource",
+            items: Array.from(byKey.values()),
+            getEntityKey: (e: ResourceMetricBufferEntry): string => {
+              return `${clusterIdStr}:${e.kind}:${e.namespaceKey}:${e.name}`;
+            },
+            getFingerprint: (e: ResourceMetricBufferEntry): string => {
+              return IngestSnapshotThrottle.computeFingerprint([
+                e.controllerDeploymentName,
+                e.controllerCronJobName,
+              ]);
+            },
+          });
+        if (selection.dueItems.length === 0) {
+          continue;
+        }
         try {
-          const metrics: Array<ResourceLatestMetric> = [];
-          for (const e of byKey.values()) {
-            metrics.push({
-              kind: e.kind,
-              namespaceKey: e.namespaceKey,
-              name: e.name,
-              cpuPercent: e.cpuPercent,
-              memoryBytes: e.memoryBytes,
-              memoryPercent: e.memoryPercent,
-              observedAt: e.observedAt,
-              controllerDeploymentName: e.controllerDeploymentName,
-              controllerCronJobName: e.controllerCronJobName,
-            });
-          }
+          const metrics: Array<ResourceLatestMetric> = selection.dueItems.map(
+            (e: ResourceMetricBufferEntry): ResourceLatestMetric => {
+              return {
+                kind: e.kind,
+                namespaceKey: e.namespaceKey,
+                name: e.name,
+                cpuPercent: e.cpuPercent,
+                memoryBytes: e.memoryBytes,
+                memoryPercent: e.memoryPercent,
+                observedAt: e.observedAt,
+                controllerDeploymentName: e.controllerDeploymentName,
+                controllerCronJobName: e.controllerCronJobName,
+              };
+            },
+          );
           await KubernetesResourceService.bulkUpdateLatestMetrics({
             projectId: data.projectId,
             kubernetesClusterId: new ObjectID(clusterIdStr),
             metrics,
           });
+          selection.commit();
         } catch (err) {
+          await selection.release();
           logger.warn(
             `K8s snapshot writeback (resource) failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
           );
@@ -3842,24 +3898,41 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         if (byKey.size === 0) {
           continue;
         }
+        const selection: SnapshotThrottleSelection<ContainerMetricBufferEntry> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "k8s-container",
+            items: Array.from(byKey.values()),
+            getEntityKey: (e: ContainerMetricBufferEntry): string => {
+              return `${clusterIdStr}:${e.podNamespaceKey}:${e.podName}:${e.name}`;
+            },
+            getFingerprint: (): string => {
+              return "1";
+            },
+          });
+        if (selection.dueItems.length === 0) {
+          continue;
+        }
         try {
-          const metrics: Array<ContainerLatestMetric> = [];
-          for (const e of byKey.values()) {
-            metrics.push({
-              podNamespaceKey: e.podNamespaceKey,
-              podName: e.podName,
-              name: e.name,
-              cpuPercent: e.cpuPercent,
-              memoryBytes: e.memoryBytes,
-              observedAt: e.observedAt,
-            });
-          }
+          const metrics: Array<ContainerLatestMetric> = selection.dueItems.map(
+            (e: ContainerMetricBufferEntry): ContainerLatestMetric => {
+              return {
+                podNamespaceKey: e.podNamespaceKey,
+                podName: e.podName,
+                name: e.name,
+                cpuPercent: e.cpuPercent,
+                memoryBytes: e.memoryBytes,
+                observedAt: e.observedAt,
+              };
+            },
+          );
           await KubernetesContainerService.bulkUpdateLatestMetrics({
             projectId: data.projectId,
             kubernetesClusterId: new ObjectID(clusterIdStr),
             metrics,
           });
+          selection.commit();
         } catch (err) {
+          await selection.release();
           logger.warn(
             `K8s snapshot writeback (container) failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
           );
@@ -3872,25 +3945,43 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         if (byKey.size === 0) {
           continue;
         }
+        const selection: SnapshotThrottleSelection<VolumeClaimMetricBufferEntry> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "k8s-volume-claim",
+            items: Array.from(byKey.values()),
+            getEntityKey: (e: VolumeClaimMetricBufferEntry): string => {
+              return `${clusterIdStr}:${e.namespaceKey}:${e.claimName}`;
+            },
+            getFingerprint: (): string => {
+              return "1";
+            },
+          });
+        if (selection.dueItems.length === 0) {
+          continue;
+        }
         try {
-          const volumes: Array<ResourceLatestVolumeStats> = [];
-          for (const e of byKey.values()) {
-            volumes.push({
-              namespaceKey: e.namespaceKey,
-              name: e.claimName,
-              capacityBytes: e.capacityBytes,
-              availableBytes: e.availableBytes,
-              inodes: e.inodes,
-              inodesFree: e.inodesFree,
-              observedAt: e.observedAt,
-            });
-          }
+          const volumes: Array<ResourceLatestVolumeStats> =
+            selection.dueItems.map(
+              (e: VolumeClaimMetricBufferEntry): ResourceLatestVolumeStats => {
+                return {
+                  namespaceKey: e.namespaceKey,
+                  name: e.claimName,
+                  capacityBytes: e.capacityBytes,
+                  availableBytes: e.availableBytes,
+                  inodes: e.inodes,
+                  inodesFree: e.inodesFree,
+                  observedAt: e.observedAt,
+                };
+              },
+            );
           await KubernetesResourceService.bulkUpdateLatestVolumeStats({
             projectId: data.projectId,
             kubernetesClusterId: new ObjectID(clusterIdStr),
             volumes,
           });
+          selection.commit();
         } catch (err) {
+          await selection.release();
           logger.warn(
             `K8s snapshot writeback (volume claim) failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
           );
@@ -3906,17 +3997,36 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         if (byNode.size === 0) {
           continue;
         }
+        const allNodes: Array<ResourceLatestNodeFilesystem> = Array.from(
+          byNode.values(),
+        ).map((entry: NodeFilesystemBufferEntry) => {
+          return this.toNodeFilesystem(entry);
+        });
+        const selection: SnapshotThrottleSelection<ResourceLatestNodeFilesystem> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "k8s-node-fs",
+            items: allNodes,
+            getEntityKey: (node: ResourceLatestNodeFilesystem): string => {
+              return `${clusterIdStr}:${node.name}`;
+            },
+            getFingerprint: (node: ResourceLatestNodeFilesystem): string => {
+              return IngestSnapshotThrottle.computeFingerprint([
+                node.imageFs.state,
+              ]);
+            },
+          });
+        if (selection.dueItems.length === 0) {
+          continue;
+        }
         try {
-          const nodes: Array<ResourceLatestNodeFilesystem> = [];
-          for (const entry of byNode.values()) {
-            nodes.push(this.toNodeFilesystem(entry));
-          }
           await KubernetesResourceService.bulkUpdateLatestNodeFilesystems({
             projectId: data.projectId,
             kubernetesClusterId: new ObjectID(clusterIdStr),
-            nodes,
+            nodes: selection.dueItems,
           });
+          selection.commit();
         } catch (err) {
+          await selection.release();
           logger.warn(
             `K8s snapshot writeback (node filesystem) failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
           );
@@ -4060,25 +4170,45 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       if (byKey.size === 0) {
         continue;
       }
+      const selection: SnapshotThrottleSelection<DockerSwarmTaskMetricBufferEntry> =
+        await IngestSnapshotThrottle.filterDueItems({
+          namespace: "docker-swarm-task",
+          items: Array.from(byKey.values()),
+          getEntityKey: (e: DockerSwarmTaskMetricBufferEntry): string => {
+            return `${clusterIdStr}:${e.taskExternalId}`;
+          },
+          getFingerprint: (): string => {
+            return "1";
+          },
+        });
+      if (selection.dueItems.length === 0) {
+        continue;
+      }
       try {
-        const metrics: Array<DockerSwarmResourceLatestMetric> = [];
-        for (const e of byKey.values()) {
-          metrics.push({
-            kind: "Task",
-            externalId: e.taskExternalId,
-            cpuPercent: e.cpuPercent,
-            memoryBytes: e.memoryBytes,
-            maxMemoryBytes: null,
-            memoryPercent: e.memoryPercent,
-            observedAt: e.observedAt,
-          });
-        }
+        const metrics: Array<DockerSwarmResourceLatestMetric> =
+          selection.dueItems.map(
+            (
+              e: DockerSwarmTaskMetricBufferEntry,
+            ): DockerSwarmResourceLatestMetric => {
+              return {
+                kind: "Task",
+                externalId: e.taskExternalId,
+                cpuPercent: e.cpuPercent,
+                memoryBytes: e.memoryBytes,
+                maxMemoryBytes: null,
+                memoryPercent: e.memoryPercent,
+                observedAt: e.observedAt,
+              };
+            },
+          );
         await DockerSwarmResourceService.bulkUpdateLatestMetrics({
           projectId: data.projectId,
           dockerSwarmClusterId: new ObjectID(clusterIdStr),
           metrics,
         });
+        selection.commit();
       } catch (err) {
+        await selection.release();
         logger.warn(
           `Docker Swarm task metric writeback failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -4275,21 +4405,41 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       if (byKey.size === 0) {
         continue;
       }
+      const selection: SnapshotThrottleSelection<DockerContainerMetricBufferEntry> =
+        await IngestSnapshotThrottle.filterDueItems({
+          namespace: "docker-container",
+          items: Array.from(byKey.values()),
+          getEntityKey: (e: DockerContainerMetricBufferEntry): string => {
+            return `${hostIdStr}:${e.containerName}`;
+          },
+          getFingerprint: (e: DockerContainerMetricBufferEntry): string => {
+            return IngestSnapshotThrottle.computeFingerprint([
+              e.containerId,
+              e.imageName,
+              e.labels,
+              e.startedAt,
+            ]);
+          },
+        });
+      if (selection.dueItems.length === 0) {
+        continue;
+      }
       try {
-        const containers: Array<ParsedDockerContainer> = [];
-        for (const e of byKey.values()) {
-          containers.push({
-            containerName: e.containerName,
-            containerId: e.containerId,
-            imageName: e.imageName,
-            state: "running",
-            cpuPercent: e.cpuPercent,
-            memoryBytes: e.memoryBytes,
-            observedAt: e.observedAt,
-            labels: e.labels,
-            startedAt: e.startedAt,
-          });
-        }
+        const containers: Array<ParsedDockerContainer> = selection.dueItems.map(
+          (e: DockerContainerMetricBufferEntry): ParsedDockerContainer => {
+            return {
+              containerName: e.containerName,
+              containerId: e.containerId,
+              imageName: e.imageName,
+              state: "running",
+              cpuPercent: e.cpuPercent,
+              memoryBytes: e.memoryBytes,
+              observedAt: e.observedAt,
+              labels: e.labels,
+              startedAt: e.startedAt,
+            };
+          },
+        );
         await this.writeForDiscoveredResource({
           kind: DiscoveredResourceKinds.DockerHost,
           id: hostIdStr,
@@ -4301,7 +4451,9 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
             });
           },
         });
+        selection.commit();
       } catch (err) {
+        await selection.release();
         logger.warn(
           `Docker snapshot writeback failed for host ${hostIdStr}: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -4457,21 +4609,41 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       if (byKey.size === 0) {
         continue;
       }
+      const selection: SnapshotThrottleSelection<PodmanContainerMetricBufferEntry> =
+        await IngestSnapshotThrottle.filterDueItems({
+          namespace: "podman-container",
+          items: Array.from(byKey.values()),
+          getEntityKey: (e: PodmanContainerMetricBufferEntry): string => {
+            return `${hostIdStr}:${e.containerName}`;
+          },
+          getFingerprint: (e: PodmanContainerMetricBufferEntry): string => {
+            return IngestSnapshotThrottle.computeFingerprint([
+              e.containerId,
+              e.imageName,
+              e.labels,
+              e.startedAt,
+            ]);
+          },
+        });
+      if (selection.dueItems.length === 0) {
+        continue;
+      }
       try {
-        const containers: Array<ParsedPodmanContainer> = [];
-        for (const e of byKey.values()) {
-          containers.push({
-            containerName: e.containerName,
-            containerId: e.containerId,
-            imageName: e.imageName,
-            state: "running",
-            cpuPercent: e.cpuPercent,
-            memoryBytes: e.memoryBytes,
-            observedAt: e.observedAt,
-            labels: e.labels,
-            startedAt: e.startedAt,
-          });
-        }
+        const containers: Array<ParsedPodmanContainer> = selection.dueItems.map(
+          (e: PodmanContainerMetricBufferEntry): ParsedPodmanContainer => {
+            return {
+              containerName: e.containerName,
+              containerId: e.containerId,
+              imageName: e.imageName,
+              state: "running",
+              cpuPercent: e.cpuPercent,
+              memoryBytes: e.memoryBytes,
+              observedAt: e.observedAt,
+              labels: e.labels,
+              startedAt: e.startedAt,
+            };
+          },
+        );
         await this.writeForDiscoveredResource({
           kind: DiscoveredResourceKinds.PodmanHost,
           id: hostIdStr,
@@ -4483,7 +4655,9 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
             });
           },
         });
+        selection.commit();
       } catch (err) {
+        await selection.release();
         logger.warn(
           `Podman snapshot writeback failed for host ${hostIdStr}: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -4643,10 +4817,29 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       if (byInstance.size === 0) {
         continue;
       }
+      const selection: SnapshotThrottleSelection<CloudResourceInstanceMetricBufferEntry> =
+        await IngestSnapshotThrottle.filterDueItems({
+          namespace: "cloud-resource-instance",
+          items: Array.from(byInstance.values()),
+          getEntityKey: (e: CloudResourceInstanceMetricBufferEntry): string => {
+            return `${cloudResourceIdStr}:${e.instanceName}`;
+          },
+          getFingerprint: (
+            e: CloudResourceInstanceMetricBufferEntry,
+          ): string => {
+            return IngestSnapshotThrottle.computeFingerprint([
+              e.cpu !== null,
+              e.memory !== null,
+            ]);
+          },
+        });
+      if (selection.dueItems.length === 0) {
+        continue;
+      }
       try {
         // The id this flush writes against: see writeForDiscoveredResource.
         let liveIdStr: string = cloudResourceIdStr;
-        for (const e of byInstance.values()) {
+        for (const e of selection.dueItems) {
           liveIdStr = await this.writeForDiscoveredResource({
             kind: DiscoveredResourceKinds.CloudResource,
             id: liveIdStr,
@@ -4661,7 +4854,9 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
             },
           });
         }
+        selection.commit();
       } catch (err) {
+        await selection.release();
         logger.warn(
           `Cloud resource instance snapshot writeback failed for ${cloudResourceIdStr}: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -4895,11 +5090,35 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
     resourceBuffer: Map<string, Map<string, OpenStackResourceBufferEntry>>;
   }): Promise<void> {
     for (const [cloudIdStr, byKey] of data.resourceBuffer) {
+      const finishedEntries: Array<OpenStackResourceBufferEntry> =
+        finishOpenStackBatch(byKey.values());
+      const selection: SnapshotThrottleSelection<OpenStackResourceBufferEntry> =
+        await IngestSnapshotThrottle.filterDueItems({
+          namespace: "openstack-resource",
+          items: finishedEntries,
+          getEntityKey: (finished: OpenStackResourceBufferEntry): string => {
+            return `${cloudIdStr}:${finished.kind}:${finished.externalId}`;
+          },
+          getFingerprint: (finished: OpenStackResourceBufferEntry): string => {
+            return IngestSnapshotThrottle.computeFingerprint([
+              finished.name,
+              finished.regionName,
+              finished.availabilityZone,
+              finished.hypervisorName,
+              finished.openStackProjectId,
+              finished.status,
+              finished.adminState,
+              finished.disabledReason,
+              finished.facts,
+            ]);
+          },
+        });
+      if (selection.dueItems.length === 0) {
+        continue;
+      }
       try {
-        const finishedEntries: Array<OpenStackResourceBufferEntry> =
-          finishOpenStackBatch(byKey.values());
-        const resources: Array<ParsedOpenStackResource> = finishedEntries.map(
-          (finished: OpenStackResourceBufferEntry) => {
+        const resources: Array<ParsedOpenStackResource> =
+          selection.dueItems.map((finished: OpenStackResourceBufferEntry) => {
             return {
               kind: finished.kind,
               externalId: finished.externalId,
@@ -4921,8 +5140,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
               facts: finished.facts,
               lastSeenAt: finished.observedAt,
             };
-          },
-        );
+          });
 
         await this.writeForDiscoveredResource({
           kind: DiscoveredResourceKinds.OpenStackCloud,
@@ -4937,23 +5155,24 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
             await OpenStackResourceService.reconcileHypervisorStates({
               projectId: data.projectId,
               openStackCloudId,
-              shortHostNames: getOpenStackHostsToReconcile(finishedEntries),
+              shortHostNames: getOpenStackHostsToReconcile(selection.dueItems),
             });
 
             await OpenStackResourceService.reconcileHypervisorCapacity({
               projectId: data.projectId,
               openStackCloudId,
-              hypervisorNames:
-                getOpenStackHostsWithPartReadings(finishedEntries),
+              hypervisorNames: getOpenStackHostsWithPartReadings(
+                selection.dueItems,
+              ),
             });
 
             await OpenStackResourceService.forgetAgentsOfRouters({
               projectId: data.projectId,
               openStackCloudId,
-              routers: getOpenStackRoutersWithoutAgents(finishedEntries),
+              routers: getOpenStackRoutersWithoutAgents(selection.dueItems),
             });
 
-            if (hasOpenStackContainerClusterProjectToJoin(finishedEntries)) {
+            if (hasOpenStackContainerClusterProjectToJoin(selection.dueItems)) {
               await OpenStackResourceService.reconcileContainerClusterProjects({
                 projectId: data.projectId,
                 openStackCloudId,
@@ -4997,7 +5216,9 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
             });
           },
         });
+        selection.commit();
       } catch (err) {
+        await selection.release();
         logger.warn(
           `OpenStack snapshot writeback failed for cloud ${cloudIdStr}: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -5015,6 +5236,23 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
     scrapes: Map<string, Map<string, OpenStackOptionalServiceScrape>>;
   }): Promise<void> {
     for (const [cloudIdStr, byKey] of data.scrapes) {
+      const selection: SnapshotThrottleSelection<OpenStackOptionalServiceScrape> =
+        await IngestSnapshotThrottle.filterDueItems({
+          namespace: "openstack-optional-scrape",
+          items: Array.from(byKey.values()),
+          getEntityKey: (scrape: OpenStackOptionalServiceScrape): string => {
+            return `${cloudIdStr}:${scrape.service}:${scrape.regionName || ""}`;
+          },
+          getFingerprint: (scrape: OpenStackOptionalServiceScrape): string => {
+            return IngestSnapshotThrottle.computeFingerprint([
+              scrape.answered,
+              scrape.samples !== null && scrape.samples > 0,
+            ]);
+          },
+        });
+      if (selection.dueItems.length === 0) {
+        continue;
+      }
       try {
         await this.writeForDiscoveredResource({
           kind: DiscoveredResourceKinds.OpenStackCloud,
@@ -5023,11 +5261,13 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
             await OpenStackResourceService.recordOptionalServiceScrapes({
               projectId: data.projectId,
               openStackCloudId,
-              scrapes: Array.from(byKey.values()),
+              scrapes: selection.dueItems,
             });
           },
         });
+        selection.commit();
       } catch (err) {
+        await selection.release();
         logger.warn(
           `OpenStack service scrape writeback failed for cloud ${cloudIdStr}: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -5076,112 +5316,161 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         data.clusterBuffer.get(clusterIdStr);
 
       if (entries.length > 0) {
-        try {
-          const resources: Array<ParsedProxmoxResource> = entries.map(
-            (e: ProxmoxResourceBufferEntry) => {
-              return {
-                kind: e.kind,
-                externalId: e.externalId,
-                name: e.name,
-                vmid: e.vmid,
-                guestType: e.guestType,
-                parentNodeName: e.parentNodeName,
-                isUp: e.isUp,
-                haState: e.haState,
-                onboot: e.onboot,
-                isBackedUp: computeProxmoxGuestBackedUp(e, snap),
-                uptimeSeconds: e.uptimeSeconds,
-                isTemplate: e.isTemplate,
-                tags: e.tags,
-                lockState: e.lockState,
-                cpuCount: e.cpuCount,
-                storageType: e.storageType,
-                storageContent: e.storageContent,
-                isShared: e.isShared,
-                subscriptionLevel: e.subscriptionLevel,
-                lastSeenAt: e.observedAt,
-              };
+        const selection: SnapshotThrottleSelection<ProxmoxResourceBufferEntry> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "proxmox-resource",
+            items: entries,
+            getEntityKey: (e: ProxmoxResourceBufferEntry): string => {
+              return `${clusterIdStr}:${e.kind}:${e.externalId}`;
             },
-          );
-          liveIdStr = await this.writeForDiscoveredResource({
-            kind: DiscoveredResourceKinds.ProxmoxCluster,
-            id: liveIdStr,
-            write: async (proxmoxClusterId: ObjectID): Promise<void> => {
-              await ProxmoxResourceService.bulkUpsert({
-                projectId: data.projectId,
-                proxmoxClusterId,
-                resources,
-                // A native push is exactly the batch that counts from inventory.
-                isNativePush: Boolean(snap?.countsFromInventory),
-              });
+            getFingerprint: (e: ProxmoxResourceBufferEntry): string => {
+              return IngestSnapshotThrottle.computeFingerprint([
+                e.name,
+                e.vmid,
+                e.guestType,
+                e.parentNodeName,
+                e.isUp,
+                e.haState,
+                e.onboot,
+                computeProxmoxGuestBackedUp(e, snap),
+                e.isTemplate,
+                e.tags,
+                e.lockState,
+                e.cpuCount,
+                e.storageType,
+                e.storageContent,
+                e.isShared,
+                e.subscriptionLevel,
+                Boolean(snap?.countsFromInventory),
+              ]);
             },
           });
+        if (selection.dueItems.length > 0) {
+          try {
+            const resources: Array<ParsedProxmoxResource> =
+              selection.dueItems.map((e: ProxmoxResourceBufferEntry) => {
+                return {
+                  kind: e.kind,
+                  externalId: e.externalId,
+                  name: e.name,
+                  vmid: e.vmid,
+                  guestType: e.guestType,
+                  parentNodeName: e.parentNodeName,
+                  isUp: e.isUp,
+                  haState: e.haState,
+                  onboot: e.onboot,
+                  isBackedUp: computeProxmoxGuestBackedUp(e, snap),
+                  uptimeSeconds: e.uptimeSeconds,
+                  isTemplate: e.isTemplate,
+                  tags: e.tags,
+                  lockState: e.lockState,
+                  cpuCount: e.cpuCount,
+                  storageType: e.storageType,
+                  storageContent: e.storageContent,
+                  isShared: e.isShared,
+                  subscriptionLevel: e.subscriptionLevel,
+                  lastSeenAt: e.observedAt,
+                };
+              });
+            liveIdStr = await this.writeForDiscoveredResource({
+              kind: DiscoveredResourceKinds.ProxmoxCluster,
+              id: liveIdStr,
+              write: async (proxmoxClusterId: ObjectID): Promise<void> => {
+                await ProxmoxResourceService.bulkUpsert({
+                  projectId: data.projectId,
+                  proxmoxClusterId,
+                  resources,
+                  // A native push is exactly the batch that counts from inventory.
+                  isNativePush: Boolean(snap?.countsFromInventory),
+                });
+              },
+            });
 
-          if (snap?.countsFromInventory) {
-            await this.adoptProxmoxNodesAsNativePush({
+            if (snap?.countsFromInventory) {
+              await this.adoptProxmoxNodesAsNativePush({
+                projectId: data.projectId,
+                proxmoxClusterId: new ObjectID(liveIdStr),
+                seenUpTo: selection.dueItems.reduce(
+                  (newest: Date, e: ProxmoxResourceBufferEntry) => {
+                    return e.observedAt > newest ? e.observedAt : newest;
+                  },
+                  selection.dueItems[0]!.observedAt,
+                ),
+              });
+            }
+
+            const metrics: Array<ProxmoxResourceLatestMetric> =
+              selection.dueItems.map((e: ProxmoxResourceBufferEntry) => {
+                return {
+                  kind: e.kind,
+                  externalId: e.externalId,
+                  cpuPercent: e.latestCpuPercent,
+                  memoryBytes: e.latestMemoryBytes,
+                  maxMemoryBytes: e.maxMemoryBytes,
+                  memoryPercent:
+                    e.latestMemoryBytes !== null &&
+                    e.maxMemoryBytes !== null &&
+                    e.maxMemoryBytes > 0
+                      ? (e.latestMemoryBytes / e.maxMemoryBytes) * 100
+                      : null,
+                  diskBytes: e.latestDiskBytes,
+                  maxDiskBytes: e.maxDiskBytes,
+                  observedAt: e.observedAt,
+                };
+              });
+            await ProxmoxResourceService.bulkUpdateLatestMetrics({
               projectId: data.projectId,
               proxmoxClusterId: new ObjectID(liveIdStr),
-              seenUpTo: entries.reduce(
-                (newest: Date, e: ProxmoxResourceBufferEntry) => {
-                  return e.observedAt > newest ? e.observedAt : newest;
-                },
-                entries[0]!.observedAt,
-              ),
+              metrics,
             });
+            selection.commit();
+          } catch (err) {
+            await selection.release();
+            logger.warn(
+              `Proxmox snapshot writeback (inventory) failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
+            );
           }
-
-          const metrics: Array<ProxmoxResourceLatestMetric> = entries.map(
-            (e: ProxmoxResourceBufferEntry) => {
-              return {
-                kind: e.kind,
-                externalId: e.externalId,
-                cpuPercent: e.latestCpuPercent,
-                memoryBytes: e.latestMemoryBytes,
-                maxMemoryBytes: e.maxMemoryBytes,
-                memoryPercent:
-                  e.latestMemoryBytes !== null &&
-                  e.maxMemoryBytes !== null &&
-                  e.maxMemoryBytes > 0
-                    ? (e.latestMemoryBytes / e.maxMemoryBytes) * 100
-                    : null,
-                diskBytes: e.latestDiskBytes,
-                maxDiskBytes: e.maxDiskBytes,
-                observedAt: e.observedAt,
-              };
-            },
-          );
-          await ProxmoxResourceService.bulkUpdateLatestMetrics({
-            projectId: data.projectId,
-            proxmoxClusterId: new ObjectID(liveIdStr),
-            metrics,
-          });
-        } catch (err) {
-          logger.warn(
-            `Proxmox snapshot writeback (inventory) failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
-          );
         }
       }
 
       if (configOnlyEntries.length > 0) {
-        try {
-          await ProxmoxResourceService.bulkUpdateStartOnBoot({
-            projectId: data.projectId,
-            proxmoxClusterId: new ObjectID(liveIdStr),
-            resources: configOnlyEntries.map(
-              (e: ProxmoxResourceBufferEntry) => {
-                return {
-                  kind: e.kind,
-                  externalId: e.externalId,
-                  onboot: e.onboot,
-                  parentNodeName: e.parentNodeName,
-                };
-              },
-            ),
+        const configSelection: SnapshotThrottleSelection<ProxmoxResourceBufferEntry> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "proxmox-config-only",
+            items: configOnlyEntries,
+            getEntityKey: (e: ProxmoxResourceBufferEntry): string => {
+              return `${clusterIdStr}:${e.kind}:${e.externalId}`;
+            },
+            getFingerprint: (e: ProxmoxResourceBufferEntry): string => {
+              return IngestSnapshotThrottle.computeFingerprint([
+                e.onboot,
+                e.parentNodeName,
+              ]);
+            },
           });
-        } catch (err) {
-          logger.warn(
-            `Proxmox snapshot writeback (start-on-boot) failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+        if (configSelection.dueItems.length > 0) {
+          try {
+            await ProxmoxResourceService.bulkUpdateStartOnBoot({
+              projectId: data.projectId,
+              proxmoxClusterId: new ObjectID(liveIdStr),
+              resources: configSelection.dueItems.map(
+                (e: ProxmoxResourceBufferEntry) => {
+                  return {
+                    kind: e.kind,
+                    externalId: e.externalId,
+                    onboot: e.onboot,
+                    parentNodeName: e.parentNodeName,
+                  };
+                },
+              ),
+            });
+            configSelection.commit();
+          } catch (err) {
+            await configSelection.release();
+            logger.warn(
+              `Proxmox snapshot writeback (start-on-boot) failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
       }
 
@@ -5301,60 +5590,84 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         data.vcenterBuffer.get(vcenterIdStr);
 
       if (entries.length > 0) {
-        try {
-          const resources: Array<ParsedVMwareResource> = entries.map(
-            (e: VMwareResourceBufferEntry) => {
-              return {
-                kind: e.kind,
-                externalId: e.externalId,
-                name: e.name,
-                datacenterName: e.datacenterName,
-                clusterName: e.clusterName,
-                hostName: e.hostName,
-                resourcePoolName: e.resourcePoolName,
-                resourcePoolPath: e.resourcePoolPath,
-                virtualAppName: e.virtualAppName,
-                vmInstanceUuid: e.vmInstanceUuid,
-                isTemplate: e.isTemplate,
-                isPoweredOn: computeVMwareIsPoweredOn(e),
-                lastSeenAt: e.observedAt,
-              };
+        const selection: SnapshotThrottleSelection<VMwareResourceBufferEntry> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "vmware-resource",
+            items: entries,
+            getEntityKey: (e: VMwareResourceBufferEntry): string => {
+              return `${vcenterIdStr}:${e.kind}:${e.externalId}`;
             },
-          );
-          liveIdStr = await this.writeForDiscoveredResource({
-            kind: DiscoveredResourceKinds.VMwareVCenter,
-            id: liveIdStr,
-            write: async (vmwareVCenterId: ObjectID): Promise<void> => {
-              await VMwareResourceService.bulkUpsert({
-                projectId: data.projectId,
-                vmwareVCenterId,
-                resources,
-              });
+            getFingerprint: (e: VMwareResourceBufferEntry): string => {
+              return IngestSnapshotThrottle.computeFingerprint([
+                e.name,
+                e.datacenterName,
+                e.clusterName,
+                e.hostName,
+                e.resourcePoolName,
+                e.resourcePoolPath,
+                e.virtualAppName,
+                e.vmInstanceUuid,
+                e.isTemplate,
+                computeVMwareIsPoweredOn(e),
+              ]);
             },
           });
-
-          const metrics: Array<VMwareResourceLatestMetric> = entries.map(
-            (e: VMwareResourceBufferEntry) => {
-              return deriveVMwareResourceLatestMetric(e);
-            },
-          );
-          const swapRates: Array<VMwareResourceSwapRateReading> =
-            await VMwareResourceService.bulkUpdateLatestMetrics({
-              projectId: data.projectId,
-              vmwareVCenterId: new ObjectID(liveIdStr),
-              metrics,
+        if (selection.dueItems.length > 0) {
+          try {
+            const resources: Array<ParsedVMwareResource> =
+              selection.dueItems.map((e: VMwareResourceBufferEntry) => {
+                return {
+                  kind: e.kind,
+                  externalId: e.externalId,
+                  name: e.name,
+                  datacenterName: e.datacenterName,
+                  clusterName: e.clusterName,
+                  hostName: e.hostName,
+                  resourcePoolName: e.resourcePoolName,
+                  resourcePoolPath: e.resourcePoolPath,
+                  virtualAppName: e.virtualAppName,
+                  vmInstanceUuid: e.vmInstanceUuid,
+                  isTemplate: e.isTemplate,
+                  isPoweredOn: computeVMwareIsPoweredOn(e),
+                  lastSeenAt: e.observedAt,
+                };
+              });
+            liveIdStr = await this.writeForDiscoveredResource({
+              kind: DiscoveredResourceKinds.VMwareVCenter,
+              id: liveIdStr,
+              write: async (vmwareVCenterId: ObjectID): Promise<void> => {
+                await VMwareResourceService.bulkUpsert({
+                  projectId: data.projectId,
+                  vmwareVCenterId,
+                  resources,
+                });
+              },
             });
 
-          await this.writeVMwareSwapRateMetrics({
-            projectId: data.projectId,
-            vcenterIdStr: vcenterIdStr,
-            readings: swapRates,
-            contexts: data.swapRateContexts?.get(vcenterIdStr),
-          });
-        } catch (err) {
-          logger.warn(
-            `VMware snapshot writeback (inventory) failed for vCenter ${vcenterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+            const metrics: Array<VMwareResourceLatestMetric> =
+              selection.dueItems.map((e: VMwareResourceBufferEntry) => {
+                return deriveVMwareResourceLatestMetric(e);
+              });
+            const swapRates: Array<VMwareResourceSwapRateReading> =
+              await VMwareResourceService.bulkUpdateLatestMetrics({
+                projectId: data.projectId,
+                vmwareVCenterId: new ObjectID(liveIdStr),
+                metrics,
+              });
+
+            await this.writeVMwareSwapRateMetrics({
+              projectId: data.projectId,
+              vcenterIdStr: vcenterIdStr,
+              readings: swapRates,
+              contexts: data.swapRateContexts?.get(vcenterIdStr),
+            });
+            selection.commit();
+          } catch (err) {
+            await selection.release();
+            logger.warn(
+              `VMware snapshot writeback (inventory) failed for vCenter ${vcenterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
       }
 
@@ -5471,63 +5784,85 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         : [];
 
       if (entries.length > 0) {
-        try {
-          const resources: Array<ParsedCephResource> = entries.map(
-            (e: CephResourceBufferEntry) => {
-              return {
-                kind: e.kind,
-                externalId: e.externalId,
-                name: e.name,
-                hostname: e.hostname,
-                daemonVersion: e.daemonVersion,
-                deviceClass: e.deviceClass,
-                isUp: e.isUp,
-                isIn: e.isIn,
-                inQuorum: e.inQuorum,
-                lastSeenAt: e.observedAt,
-              };
+        const selection: SnapshotThrottleSelection<CephResourceBufferEntry> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "ceph-resource",
+            items: entries,
+            getEntityKey: (e: CephResourceBufferEntry): string => {
+              return `${clusterIdStr}:${e.kind}:${e.externalId}`;
             },
-          );
-          liveIdStr = await this.writeForDiscoveredResource({
-            kind: DiscoveredResourceKinds.CephCluster,
-            id: liveIdStr,
-            write: async (cephClusterId: ObjectID): Promise<void> => {
-              await CephResourceService.bulkUpsert({
-                projectId: data.projectId,
-                cephClusterId,
-                resources,
-              });
+            getFingerprint: (e: CephResourceBufferEntry): string => {
+              return IngestSnapshotThrottle.computeFingerprint([
+                e.name,
+                e.hostname,
+                e.daemonVersion,
+                e.deviceClass,
+                e.isUp,
+                e.isIn,
+                e.inQuorum,
+              ]);
             },
           });
+        if (selection.dueItems.length > 0) {
+          try {
+            const resources: Array<ParsedCephResource> = selection.dueItems.map(
+              (e: CephResourceBufferEntry) => {
+                return {
+                  kind: e.kind,
+                  externalId: e.externalId,
+                  name: e.name,
+                  hostname: e.hostname,
+                  daemonVersion: e.daemonVersion,
+                  deviceClass: e.deviceClass,
+                  isUp: e.isUp,
+                  isIn: e.isIn,
+                  inQuorum: e.inQuorum,
+                  lastSeenAt: e.observedAt,
+                };
+              },
+            );
+            liveIdStr = await this.writeForDiscoveredResource({
+              kind: DiscoveredResourceKinds.CephCluster,
+              id: liveIdStr,
+              write: async (cephClusterId: ObjectID): Promise<void> => {
+                await CephResourceService.bulkUpsert({
+                  projectId: data.projectId,
+                  cephClusterId,
+                  resources,
+                });
+              },
+            });
 
-          const metrics: Array<CephResourceLatestMetric> = entries.map(
-            (e: CephResourceBufferEntry) => {
-              return {
-                kind: e.kind,
-                externalId: e.externalId,
-                statBytes: e.statBytes,
-                statBytesUsed: e.statBytesUsed,
-                applyLatencyMs: e.applyLatencyMs,
-                commitLatencyMs: e.commitLatencyMs,
-                pgCount: e.pgCount,
-                storedBytes: e.storedBytes,
-                maxAvailBytes: e.maxAvailBytes,
-                objects: e.objects,
-                readOpsCounter: e.readOpsCounter,
-                writeOpsCounter: e.writeOpsCounter,
-                observedAt: e.observedAt,
-              };
-            },
-          );
-          await CephResourceService.bulkUpdateLatestMetrics({
-            projectId: data.projectId,
-            cephClusterId: new ObjectID(liveIdStr),
-            metrics,
-          });
-        } catch (err) {
-          logger.warn(
-            `Ceph snapshot writeback (inventory) failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+            const metrics: Array<CephResourceLatestMetric> =
+              selection.dueItems.map((e: CephResourceBufferEntry) => {
+                return {
+                  kind: e.kind,
+                  externalId: e.externalId,
+                  statBytes: e.statBytes,
+                  statBytesUsed: e.statBytesUsed,
+                  applyLatencyMs: e.applyLatencyMs,
+                  commitLatencyMs: e.commitLatencyMs,
+                  pgCount: e.pgCount,
+                  storedBytes: e.storedBytes,
+                  maxAvailBytes: e.maxAvailBytes,
+                  objects: e.objects,
+                  readOpsCounter: e.readOpsCounter,
+                  writeOpsCounter: e.writeOpsCounter,
+                  observedAt: e.observedAt,
+                };
+              });
+            await CephResourceService.bulkUpdateLatestMetrics({
+              projectId: data.projectId,
+              cephClusterId: new ObjectID(liveIdStr),
+              metrics,
+            });
+            selection.commit();
+          } catch (err) {
+            await selection.release();
+            logger.warn(
+              `Ceph snapshot writeback (inventory) failed for cluster ${clusterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
       }
 
@@ -5594,51 +5929,74 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         );
 
       if (entries.length > 0) {
-        try {
-          const resources: Array<ParsedStorageArrayResource> = entries.map(
-            (e: StorageArrayResourceBufferEntry) => {
-              return {
-                kind: e.kind,
-                externalId: e.externalId,
-                name: e.name,
-                status: e.status,
-                statusDetail: e.statusDetail,
-                componentType: e.componentType,
-                model: e.model,
-                firmwareVersion: e.firmwareVersion,
-                groupName: e.groupName,
-                capacityBytes: e.capacityBytes,
-                usedBytes: e.usedBytes,
-                dataReductionRatio: e.dataReductionRatio,
-                readLatencyUsec: e.readLatencyUsec,
-                writeLatencyUsec: e.writeLatencyUsec,
-                readIops: e.readIops,
-                writeIops: e.writeIops,
-                readBytesPerSec: e.readBytesPerSec,
-                writeBytesPerSec: e.writeBytesPerSec,
-                temperatureCelsius: e.temperatureCelsius,
-                replicationLagMs: e.replicationLagMs,
-                connectionCount: e.connectionCount,
-                details: e.details,
-                lastSeenAt: e.observedAt,
-              };
+        const selection: SnapshotThrottleSelection<StorageArrayResourceBufferEntry> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "storage-array-resource",
+            items: entries,
+            getEntityKey: (e: StorageArrayResourceBufferEntry): string => {
+              return `${arrayIdStr}:${e.kind}:${e.externalId}`;
             },
-          );
-          liveIdStr = await this.writeForDiscoveredResource({
-            kind: DiscoveredResourceKinds.StorageArray,
-            id: liveIdStr,
-            write: async (storageArrayId: ObjectID): Promise<void> => {
-              await StorageArrayResourceService.bulkUpsert({
-                projectId: data.projectId,
-                storageArrayId,
-                resources,
-              });
+            getFingerprint: (e: StorageArrayResourceBufferEntry): string => {
+              return IngestSnapshotThrottle.computeFingerprint([
+                e.name,
+                e.status,
+                e.statusDetail,
+                e.componentType,
+                e.model,
+                e.firmwareVersion,
+                e.groupName,
+                e.connectionCount,
+              ]);
             },
           });
-        } catch (err) {
-          logger.warn(
-            `Storage array snapshot writeback (inventory) failed for storage array ${arrayIdStr}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+        if (selection.dueItems.length > 0) {
+          try {
+            const resources: Array<ParsedStorageArrayResource> =
+              selection.dueItems.map((e: StorageArrayResourceBufferEntry) => {
+                return {
+                  kind: e.kind,
+                  externalId: e.externalId,
+                  name: e.name,
+                  status: e.status,
+                  statusDetail: e.statusDetail,
+                  componentType: e.componentType,
+                  model: e.model,
+                  firmwareVersion: e.firmwareVersion,
+                  groupName: e.groupName,
+                  capacityBytes: e.capacityBytes,
+                  usedBytes: e.usedBytes,
+                  dataReductionRatio: e.dataReductionRatio,
+                  readLatencyUsec: e.readLatencyUsec,
+                  writeLatencyUsec: e.writeLatencyUsec,
+                  readIops: e.readIops,
+                  writeIops: e.writeIops,
+                  readBytesPerSec: e.readBytesPerSec,
+                  writeBytesPerSec: e.writeBytesPerSec,
+                  temperatureCelsius: e.temperatureCelsius,
+                  replicationLagMs: e.replicationLagMs,
+                  connectionCount: e.connectionCount,
+                  details: e.details,
+                  lastSeenAt: e.observedAt,
+                };
+              });
+            liveIdStr = await this.writeForDiscoveredResource({
+              kind: DiscoveredResourceKinds.StorageArray,
+              id: liveIdStr,
+              write: async (storageArrayId: ObjectID): Promise<void> => {
+                await StorageArrayResourceService.bulkUpsert({
+                  projectId: data.projectId,
+                  storageArrayId,
+                  resources,
+                });
+              },
+            });
+            selection.commit();
+          } catch (err) {
+            await selection.release();
+            logger.warn(
+              `Storage array snapshot writeback (inventory) failed for storage array ${arrayIdStr}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
       }
 
@@ -5651,24 +6009,43 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       const volumeConnectionCounts: Record<string, number> | null =
         getVolumeConnectionCounts(entries, snap);
       if (volumeConnectionCounts) {
-        try {
-          /*
-           * The named volumes' counts get their own UPDATE too: the
-           * connection-only rows above ride the upsert's lastSeenAt guard,
-           * which drops them when the volumes scrape was flushed first.
-           */
-          await StorageArrayResourceService.setVolumeConnectionCounts({
-            storageArrayId: new ObjectID(liveIdStr),
-            connectionCounts: volumeConnectionCounts,
+        const volConnFingerprint: string =
+          IngestSnapshotThrottle.computeFingerprint([volumeConnectionCounts]);
+        const shouldWriteVolConn: boolean =
+          await IngestSnapshotThrottle.shouldWrite({
+            namespace: "storage-array-vol-conn",
+            entityKey: arrayIdStr,
+            fingerprint: volConnFingerprint,
           });
-          await StorageArrayResourceService.resetVolumeConnectionCounts({
-            storageArrayId: new ObjectID(liveIdStr),
-            connectedVolumeNames: Object.keys(volumeConnectionCounts),
-          });
-        } catch (err) {
-          logger.warn(
-            `Storage array snapshot writeback (volume connections) failed for storage array ${arrayIdStr}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+        if (shouldWriteVolConn) {
+          try {
+            /*
+             * The named volumes' counts get their own UPDATE too: the
+             * connection-only rows above ride the upsert's lastSeenAt guard,
+             * which drops them when the volumes scrape was flushed first.
+             */
+            await StorageArrayResourceService.setVolumeConnectionCounts({
+              storageArrayId: new ObjectID(liveIdStr),
+              connectionCounts: volumeConnectionCounts,
+            });
+            await StorageArrayResourceService.resetVolumeConnectionCounts({
+              storageArrayId: new ObjectID(liveIdStr),
+              connectedVolumeNames: Object.keys(volumeConnectionCounts),
+            });
+            IngestSnapshotThrottle.markWritten({
+              namespace: "storage-array-vol-conn",
+              entityKey: arrayIdStr,
+              fingerprint: volConnFingerprint,
+            });
+          } catch (err) {
+            await IngestSnapshotThrottle.release({
+              namespace: "storage-array-vol-conn",
+              entityKey: arrayIdStr,
+            });
+            logger.warn(
+              `Storage array snapshot writeback (volume connections) failed for storage array ${arrayIdStr}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
       }
 
@@ -5711,10 +6088,33 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         const countsByKind: Record<string, number> | null =
           deriveStorageArrayCountsByKind(entries, snap);
         if (countsByKind) {
-          await StorageArrayService.mergeCountsByKind({
-            storageArrayId: new ObjectID(liveIdStr),
-            countsByKind: countsByKind,
-          });
+          const countsFingerprint: string =
+            IngestSnapshotThrottle.computeFingerprint([countsByKind]);
+          const shouldWriteCounts: boolean =
+            await IngestSnapshotThrottle.shouldWrite({
+              namespace: "storage-array-counts",
+              entityKey: arrayIdStr,
+              fingerprint: countsFingerprint,
+            });
+          if (shouldWriteCounts) {
+            try {
+              await StorageArrayService.mergeCountsByKind({
+                storageArrayId: new ObjectID(liveIdStr),
+                countsByKind: countsByKind,
+              });
+              IngestSnapshotThrottle.markWritten({
+                namespace: "storage-array-counts",
+                entityKey: arrayIdStr,
+                fingerprint: countsFingerprint,
+              });
+            } catch (writeErr) {
+              await IngestSnapshotThrottle.release({
+                namespace: "storage-array-counts",
+                entityKey: arrayIdStr,
+              });
+              throw writeErr;
+            }
+          }
         }
       } catch (err) {
         logger.warn(
@@ -5755,22 +6155,47 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       );
 
       if (rows.length > 0) {
-        try {
-          liveIdStr = await this.writeForDiscoveredResource({
-            kind: DiscoveredResourceKinds.XcpNgPool,
-            id: liveIdStr,
-            write: async (xcpNgPoolId: ObjectID): Promise<void> => {
-              await XcpNgResourceService.bulkUpsert({
-                projectId: data.projectId,
-                xcpNgPoolId,
-                resources: rows,
-              });
+        const selection: SnapshotThrottleSelection<ParsedXcpNgResource> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "xcpng-resource",
+            items: rows,
+            getEntityKey: (r: ParsedXcpNgResource): string => {
+              return `${poolIdStr}:${r.kind}:${r.externalId}`;
+            },
+            getFingerprint: (r: ParsedXcpNgResource): string => {
+              return IngestSnapshotThrottle.computeFingerprint([
+                r.name,
+                r.powerState,
+                r.isUp,
+                r.isEnabled,
+                r.isControlDomain,
+                r.parentHostExternalId,
+                r.parentHostName,
+                r.storageRepositoryExternalId,
+                r.vmExternalId,
+              ]);
             },
           });
-        } catch (err) {
-          logger.warn(
-            `XCP-ng snapshot writeback (inventory) failed for XCP-ng pool ${poolIdStr}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+        if (selection.dueItems.length > 0) {
+          try {
+            liveIdStr = await this.writeForDiscoveredResource({
+              kind: DiscoveredResourceKinds.XcpNgPool,
+              id: liveIdStr,
+              write: async (xcpNgPoolId: ObjectID): Promise<void> => {
+                await XcpNgResourceService.bulkUpsert({
+                  projectId: data.projectId,
+                  xcpNgPoolId,
+                  resources: selection.dueItems,
+                });
+              },
+            });
+            selection.commit();
+          } catch (err) {
+            await selection.release();
+            logger.warn(
+              `XCP-ng snapshot writeback (inventory) failed for XCP-ng pool ${poolIdStr}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
       }
 
@@ -5781,28 +6206,78 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         continue;
       }
 
-      try {
-        const summary: XcpNgInventorySummary =
-          await XcpNgResourceService.getInventorySummary({
-            projectId: data.projectId,
-            xcpNgPoolId: new ObjectID(liveIdStr),
+      const summaryFingerprint: string =
+        IngestSnapshotThrottle.computeFingerprint([rows.length]);
+      const shouldWriteSummary: boolean =
+        await IngestSnapshotThrottle.shouldWrite({
+          namespace: "xcpng-pool-summary",
+          entityKey: poolIdStr,
+          fingerprint: summaryFingerprint,
+        });
+      if (shouldWriteSummary) {
+        try {
+          const summary: XcpNgInventorySummary =
+            await XcpNgResourceService.getInventorySummary({
+              projectId: data.projectId,
+              xcpNgPoolId: new ObjectID(liveIdStr),
+            });
+          await XcpNgPoolService.updateLastSeen(
+            new ObjectID(liveIdStr),
+            summary,
+          );
+          IngestSnapshotThrottle.markWritten({
+            namespace: "xcpng-pool-summary",
+            entityKey: poolIdStr,
+            fingerprint: summaryFingerprint,
           });
-        await XcpNgPoolService.updateLastSeen(new ObjectID(liveIdStr), summary);
-      } catch (err) {
-        logger.warn(
-          `XCP-ng snapshot writeback (pool) failed for XCP-ng pool ${poolIdStr}: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        } catch (err) {
+          await IngestSnapshotThrottle.release({
+            namespace: "xcpng-pool-summary",
+            entityKey: poolIdStr,
+          });
+          logger.warn(
+            `XCP-ng snapshot writeback (pool) failed for XCP-ng pool ${poolIdStr}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
 
       const names:
         | { reportedName: string | null; xenOrchestraName: string | null }
         | undefined = data.reportedNames.get(poolIdStr);
       if (names) {
-        await XcpNgPoolService.recordReportedNames({
-          xcpNgPoolId: new ObjectID(liveIdStr),
-          reportedName: names.reportedName || undefined,
-          xenOrchestraName: names.xenOrchestraName || undefined,
-        });
+        const namesFingerprint: string =
+          IngestSnapshotThrottle.computeFingerprint([
+            names.reportedName,
+            names.xenOrchestraName,
+          ]);
+        const shouldWriteNames: boolean =
+          await IngestSnapshotThrottle.shouldWrite({
+            namespace: "xcpng-pool-names",
+            entityKey: poolIdStr,
+            fingerprint: namesFingerprint,
+          });
+        if (shouldWriteNames) {
+          try {
+            await XcpNgPoolService.recordReportedNames({
+              xcpNgPoolId: new ObjectID(liveIdStr),
+              reportedName: names.reportedName || undefined,
+              xenOrchestraName: names.xenOrchestraName || undefined,
+            });
+            IngestSnapshotThrottle.markWritten({
+              namespace: "xcpng-pool-names",
+              entityKey: poolIdStr,
+              fingerprint: namesFingerprint,
+            });
+          } catch (err) {
+            await IngestSnapshotThrottle.release({
+              namespace: "xcpng-pool-names",
+              entityKey: poolIdStr,
+            });
+            logger.warn(
+              `XCP-ng snapshot writeback (names) failed for XCP-ng pool ${poolIdStr}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
       }
     }
   }
@@ -5866,7 +6341,21 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         const values: Record<string, number> =
           finishDatabaseEngineReadings(accumulators);
 
-        if (Object.keys(values).length === 0) {
+        const metricKeys: Array<string> = Object.keys(values).sort();
+        if (metricKeys.length === 0) {
+          continue;
+        }
+
+        const entityKey: string = `${databaseServerId}:${instance}`;
+        const fingerprint: string = IngestSnapshotThrottle.computeFingerprint([
+          metricKeys,
+        ]);
+        const shouldWrite: boolean = await IngestSnapshotThrottle.shouldWrite({
+          namespace: "db-engine-readings",
+          entityKey,
+          fingerprint,
+        });
+        if (!shouldWrite) {
           continue;
         }
 
@@ -5876,7 +6365,16 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
             instance: instance,
             values: values,
           });
+          IngestSnapshotThrottle.markWritten({
+            namespace: "db-engine-readings",
+            entityKey,
+            fingerprint,
+          });
         } catch (error) {
+          await IngestSnapshotThrottle.release({
+            namespace: "db-engine-readings",
+            entityKey,
+          });
           logger.warn(
             `Database engine readings for ${databaseServerId} failed (best-effort): ${
               error instanceof Error ? error.message : String(error)
@@ -5909,63 +6407,82 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         data.fleetBuffer.get(fleetIdStr);
 
       if (entries.length > 0) {
-        try {
-          const devices: Array<ParsedIoTDevice> = entries.map(
-            (e: IoTDeviceBufferEntry) => {
-              return {
-                kind: e.kind,
-                externalId: e.externalId,
-                name: e.name,
-                deviceType: e.deviceType,
-                firmwareVersion: e.firmwareVersion,
-                isUp: e.isUp,
-                uptimeSeconds: e.uptimeSeconds,
-                lastSeenAt: e.observedAt,
-              };
+        const selection: SnapshotThrottleSelection<IoTDeviceBufferEntry> =
+          await IngestSnapshotThrottle.filterDueItems({
+            namespace: "iot-device",
+            items: entries,
+            getEntityKey: (e: IoTDeviceBufferEntry): string => {
+              return `${fleetIdStr}:${e.kind}:${e.externalId}`;
             },
-          );
-          liveIdStr = await this.writeForDiscoveredResource({
-            kind: DiscoveredResourceKinds.IoTFleet,
-            id: liveIdStr,
-            write: async (iotFleetId: ObjectID): Promise<void> => {
-              await IoTDeviceService.bulkUpsert({
-                projectId: data.projectId,
-                iotFleetId,
-                devices,
-              });
+            getFingerprint: (e: IoTDeviceBufferEntry): string => {
+              return IngestSnapshotThrottle.computeFingerprint([
+                e.name,
+                e.deviceType,
+                e.firmwareVersion,
+                e.isUp,
+              ]);
             },
           });
+        if (selection.dueItems.length > 0) {
+          try {
+            const devices: Array<ParsedIoTDevice> = selection.dueItems.map(
+              (e: IoTDeviceBufferEntry) => {
+                return {
+                  kind: e.kind,
+                  externalId: e.externalId,
+                  name: e.name,
+                  deviceType: e.deviceType,
+                  firmwareVersion: e.firmwareVersion,
+                  isUp: e.isUp,
+                  uptimeSeconds: e.uptimeSeconds,
+                  lastSeenAt: e.observedAt,
+                };
+              },
+            );
+            liveIdStr = await this.writeForDiscoveredResource({
+              kind: DiscoveredResourceKinds.IoTFleet,
+              id: liveIdStr,
+              write: async (iotFleetId: ObjectID): Promise<void> => {
+                await IoTDeviceService.bulkUpsert({
+                  projectId: data.projectId,
+                  iotFleetId,
+                  devices,
+                });
+              },
+            });
 
-          const metrics: Array<IoTDeviceLatestMetric> = entries.map(
-            (e: IoTDeviceBufferEntry) => {
-              return {
-                kind: e.kind,
-                externalId: e.externalId,
-                cpuPercent: e.latestCpuPercent,
-                memoryBytes: e.latestMemoryBytes,
-                maxMemoryBytes: e.maxMemoryBytes,
-                memoryPercent:
-                  e.latestMemoryBytes !== null &&
-                  e.maxMemoryBytes !== null &&
-                  e.maxMemoryBytes > 0
-                    ? (e.latestMemoryBytes / e.maxMemoryBytes) * 100
-                    : null,
-                batteryPercent: e.latestBatteryPercent,
-                signalStrengthDbm: e.latestSignalStrengthDbm,
-                temperatureCelsius: e.latestTemperatureCelsius,
-                observedAt: e.observedAt,
-              };
-            },
-          );
-          await IoTDeviceService.bulkUpdateLatestMetrics({
-            projectId: data.projectId,
-            iotFleetId: new ObjectID(liveIdStr),
-            metrics,
-          });
-        } catch (err) {
-          logger.warn(
-            `IoT snapshot writeback (inventory) failed for fleet ${fleetIdStr}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+            const metrics: Array<IoTDeviceLatestMetric> =
+              selection.dueItems.map((e: IoTDeviceBufferEntry) => {
+                return {
+                  kind: e.kind,
+                  externalId: e.externalId,
+                  cpuPercent: e.latestCpuPercent,
+                  memoryBytes: e.latestMemoryBytes,
+                  maxMemoryBytes: e.maxMemoryBytes,
+                  memoryPercent:
+                    e.latestMemoryBytes !== null &&
+                    e.maxMemoryBytes !== null &&
+                    e.maxMemoryBytes > 0
+                      ? (e.latestMemoryBytes / e.maxMemoryBytes) * 100
+                      : null,
+                  batteryPercent: e.latestBatteryPercent,
+                  signalStrengthDbm: e.latestSignalStrengthDbm,
+                  temperatureCelsius: e.latestTemperatureCelsius,
+                  observedAt: e.observedAt,
+                };
+              });
+            await IoTDeviceService.bulkUpdateLatestMetrics({
+              projectId: data.projectId,
+              iotFleetId: new ObjectID(liveIdStr),
+              metrics,
+            });
+            selection.commit();
+          } catch (err) {
+            await selection.release();
+            logger.warn(
+              `IoT snapshot writeback (inventory) failed for fleet ${fleetIdStr}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
       }
 

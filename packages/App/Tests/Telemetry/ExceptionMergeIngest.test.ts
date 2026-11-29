@@ -9,8 +9,10 @@
  * same against a real Postgres.
  */
 import ExceptionUtil, {
+  MAX_MERGED_EXCEPTIONS_PER_PROJECT,
   MergedExceptionSurvivor,
   TelemetryExceptionPayload,
+  clearMergedExceptionsCache,
 } from "../../FeatureSet/Telemetry/Utils/Exception";
 import TelemetryExceptionService from "Common/Server/Services/TelemetryExceptionService";
 import logger from "Common/Server/Utils/Logger";
@@ -66,6 +68,8 @@ let mergedRows: Array<Record<string, string>> | Error;
 beforeEach(() => {
   calls = [];
   mergedRows = [];
+  clearMergedExceptionsCache();
+  TelemetryExceptionService.clearGroupFingerprints();
 
   jest.spyOn(TelemetryExceptionService, "getRepository").mockReturnValue({
     manager: {
@@ -106,7 +110,7 @@ function upserts(): Array<QueryCall> {
 }
 
 describe("looking a batch's fingerprints up among the merged exceptions", () => {
-  test("one read per project, with every fingerprint of its batch, through the partial index's predicate", async () => {
+  test("one cached read per project through the partial index's predicate, zero reads on subsequent batches", async () => {
     await ExceptionUtil.resolveMergedExceptions([
       occurrence("a"),
       occurrence("b"),
@@ -115,16 +119,30 @@ describe("looking a batch's fingerprints up among the merged exceptions", () => 
     ]);
 
     expect(lookups()).toHaveLength(2);
-    expect(lookups()[0]!.params).toEqual([PROJECT_ID.toString(), ["a", "b"]]);
-    expect(lookups()[1]!.params).toEqual([OTHER_PROJECT_ID.toString(), ["c"]]);
+    expect(lookups()[0]!.params).toEqual([
+      PROJECT_ID.toString(),
+      MAX_MERGED_EXCEPTIONS_PER_PROJECT + 1,
+    ]);
+    expect(lookups()[1]!.params).toEqual([
+      OTHER_PROJECT_ID.toString(),
+      MAX_MERGED_EXCEPTIONS_PER_PROJECT + 1,
+    ]);
 
     const sql: string = lookups()[0]!.sql;
     expect(sql).toContain('m."projectId" = $1');
-    expect(sql).toContain('m."fingerprint" = ANY($2::text[])');
     expect(sql).toContain('s."_id" = m."mergedIntoTelemetryExceptionId"');
     // Deleted rows are neither aliases nor survivors.
     expect(sql).toContain('m."deletedAt" IS NULL');
     expect(sql).toContain('s."deletedAt" IS NULL');
+
+    // A second batch for the same project hits the per-project cache (0 SQL).
+    await ExceptionUtil.resolveMergedExceptions([occurrence("d")]);
+    expect(lookups()).toHaveLength(2);
+
+    // Bumping the project's generation invalidates the cache immediately.
+    await TelemetryExceptionService.forgetGroupFingerprints([PROJECT_ID]);
+    await ExceptionUtil.resolveMergedExceptions([occurrence("d")]);
+    expect(lookups()).toHaveLength(3);
   });
 
   test("each merged fingerprint points at its survivor", async () => {
