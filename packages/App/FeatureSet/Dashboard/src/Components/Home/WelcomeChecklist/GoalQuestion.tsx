@@ -122,7 +122,7 @@ export const GOAL_MARK_AT_REST_CLASS_NAME: string = "border-gray-300 bg-white";
  * the panel a column of its own.
  */
 export const GOAL_QUESTION_BODY_CLASS_NAME: string =
-  "grid grid-cols-1 gap-6 px-5 py-6 sm:px-8 lg:grid-cols-[minmax(0,1fr)_17rem] xl:grid-cols-[minmax(0,1fr)_19rem]";
+  "grid grid-cols-1 gap-6 px-5 py-6 sm:px-8 lg:grid-cols-[minmax(0,1fr)_17rem] xl:grid-cols-[minmax(0,1fr)_20rem] 2xl:grid-cols-[minmax(0,1fr)_24rem]";
 
 /*
  * The goals: one a row on a phone, two from sm, and three once the column
@@ -176,9 +176,9 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
 
   return (
     <section
-      className={`overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${
+      className={`w-full overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${
         props.className || ""
-      }`}
+      }`.trim()}
       aria-labelledby={questionId}
     >
       <form
