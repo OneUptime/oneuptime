@@ -80,6 +80,7 @@ export const DASHBOARD_TOOLBAR_SCREEN_TEST_ID: string =
   "dashboard-toolbar-screen";
 export const DASHBOARD_FULL_SCREEN_BUTTON_TEST_ID: string =
   "dashboard-full-screen";
+export const DASHBOARD_EDIT_BUTTON_TEST_ID: string = "dashboard-edit-button";
 export const DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID: string =
   "dashboard-exit-full-screen";
 export const DASHBOARD_FILL_SCREEN_BUTTON_TEST_ID: string =
@@ -714,7 +715,7 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                 )}
               </div>
               {props.dashboardDescription && !isEditMode && (
-                <p className="text-xs text-gray-400 mt-0.5 max-w-md">
+                <p className="text-xs text-gray-500 mt-0.5 max-w-md">
                   <IsolatedText
                     text={props.dashboardDescription}
                     title={props.dashboardDescription}
@@ -800,6 +801,18 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                       isOnDefault={props.isOnDefaultAutoRefresh}
                       onDefaultSelect={props.onDefaultAutoRefreshSelect}
                     />
+
+                    {/* Direct Edit action in view mode for editors (Edit Dashboard also stays in ⋯) */}
+                    {props.canEditDashboard && (
+                      <Button
+                        title="Edit"
+                        icon={IconProp.Pencil}
+                        buttonStyle={ButtonStyleType.OUTLINE}
+                        buttonSize={ButtonSize.Small}
+                        onClick={props.onEditClick}
+                        dataTestId={DASHBOARD_EDIT_BUTTON_TEST_ID}
+                      />
+                    )}
                   </>
                 )}
 

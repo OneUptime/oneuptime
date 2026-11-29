@@ -358,7 +358,7 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
                         )}
                       </span>
                       {item.description ? (
-                        <span className="mt-0.5 line-clamp-2 block text-xs leading-5 text-gray-500">
+                        <span className="mt-0.5 line-clamp-3 block text-xs leading-5 text-gray-500">
                           {item.description}
                         </span>
                       ) : (
@@ -367,7 +367,7 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
                     </span>
                     <Icon
                       icon={IconProp.ChevronRight}
-                      className="mt-0.5 h-4 w-4 flex-none text-gray-300"
+                      className="mt-0.5 h-4 w-4 flex-none text-gray-400 transition-transform group-hover:translate-x-0.5"
                     />
                   </span>
                 </AppLink>
