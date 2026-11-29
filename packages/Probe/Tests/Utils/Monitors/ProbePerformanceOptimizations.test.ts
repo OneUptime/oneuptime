@@ -17,7 +17,16 @@ import API from "Common/Utils/API";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import ApiMonitor from "../../../Utils/Monitors/MonitorTypes/ApiMonitor";
+import WebsiteMonitor from "../../../Utils/Monitors/MonitorTypes/WebsiteMonitor";
 import HttpMonitorRequest from "../../../Utils/Monitors/HttpMonitorRequest";
+import {
+  MonitorCheckLane,
+  SplitMonitorCheckSlots,
+} from "../../../Utils/Monitors/MonitorCheckSlots";
+import { CheckOn, FilterType } from "Common/Types/Monitor/CriteriaFilter";
+import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
+import MonitorCriteriaInstance from "Common/Types/Monitor/MonitorCriteriaInstance";
+import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 import URL from "Common/Types/API/URL";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import fs from "fs";
@@ -192,5 +201,162 @@ describe("Probe CPU and memory performance optimizations", () => {
     expect(res?.isOnline).toBe(true);
     expect(destroyHttpSpy).toHaveBeenCalledTimes(1);
     expect(destroyHttpsSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("MonitorUtil skips writeResultForLog in probeMonitorTest when DEBUG logging is disabled (#10956)", async () => {
+    jest
+      .spyOn(logger, "isLevelEnabled")
+      .mockImplementation((level: ConfigLogLevel): boolean => {
+        return level !== ConfigLogLevel.DEBUG;
+      });
+    const writeSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      MonitorUtil,
+      "writeResultForLog",
+    );
+
+    jest
+      .spyOn(
+        MonitorUtil as unknown as {
+          probeMonitorStep: () => Promise<Record<string, unknown>>;
+        },
+        "probeMonitorStep",
+      )
+      .mockResolvedValue({
+        monitorId: ObjectID.generate(),
+        monitorStepId: ObjectID.generate(),
+        probeId: ObjectID.generate(),
+        isOnline: true,
+        ingestedAt: new Date(),
+      });
+
+    jest
+      .spyOn(API, "fetch")
+      .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
+
+    const step: MonitorStep = new MonitorStep();
+    step.id = ObjectID.generate();
+    const steps: MonitorSteps = new MonitorSteps();
+    steps.data = {
+      monitorStepsInstanceArray: [step],
+      defaultMonitorStatusId: ObjectID.generate(),
+    };
+    const monitorTest: MonitorTest = new MonitorTest();
+    monitorTest.id = ObjectID.generate();
+    monitorTest.projectId = ObjectID.generate();
+    monitorTest.monitorType = MonitorType.API;
+    monitorTest.monitorSteps = steps;
+
+    await MonitorUtil.probeMonitorTest(monitorTest);
+
+    expect(writeSpy).not.toHaveBeenCalled();
+  });
+
+  test("MonitorUtil.isHeadRequest and needsDnssecCheck honor precomputed flags when criteria is stripped (#11745)", () => {
+    const emptyCriteria: MonitorCriteria = new MonitorCriteria();
+    emptyCriteria.data = { monitorCriteriaInstanceArray: [] };
+
+    const headFalseStep: MonitorStep = new MonitorStep();
+    headFalseStep.data!.requestType = HTTPMethod.GET;
+    headFalseStep.data!.monitorCriteria = emptyCriteria;
+    headFalseStep.data!.useHeadRequest = false;
+    expect(MonitorUtil.isHeadRequest(headFalseStep)).toBe(false);
+
+    const headTrueStep: MonitorStep = new MonitorStep();
+    headTrueStep.data!.requestType = HTTPMethod.POST;
+    headTrueStep.data!.monitorCriteria = emptyCriteria;
+    headTrueStep.data!.useHeadRequest = true;
+    expect(MonitorUtil.isHeadRequest(headTrueStep)).toBe(true);
+
+    const dnsTrueStep: MonitorStep = new MonitorStep();
+    dnsTrueStep.data!.monitorCriteria = emptyCriteria;
+    dnsTrueStep.data!.checkDnssec = true;
+    expect(MonitorUtil.needsDnssecCheck(dnsTrueStep)).toBe(true);
+
+    const dnsFalseStep: MonitorStep = new MonitorStep();
+    dnsFalseStep.data!.monitorCriteria = emptyCriteria;
+    dnsFalseStep.data!.checkDnssec = false;
+    expect(MonitorUtil.needsDnssecCheck(dnsFalseStep)).toBe(false);
+
+    // Fallback when flag is absent (older server): inspects monitorCriteria directly.
+    const legacyDnsStep: MonitorStep = new MonitorStep();
+    const instance: MonitorCriteriaInstance = new MonitorCriteriaInstance();
+    instance.data!.filters = [
+      { checkOn: CheckOn.DnssecIsValid, filterType: FilterType.True },
+    ];
+    const criteria: MonitorCriteria = new MonitorCriteria();
+    criteria.data!.monitorCriteriaInstanceArray = [instance];
+    legacyDnsStep.data!.monitorCriteria = criteria;
+    expect(MonitorUtil.needsDnssecCheck(legacyDnsStep)).toBe(true);
+  });
+
+  test("SplitMonitorCheckSlots isolates Synthetic checks from lightweight checks (#11745)", async () => {
+    const slots: SplitMonitorCheckSlots = new SplitMonitorCheckSlots({
+      lightweightCapacity: 10,
+      syntheticCapacity: 2,
+    });
+
+    expect(
+      SplitMonitorCheckSlots.laneForMonitorType(MonitorType.SyntheticMonitor),
+    ).toBe(MonitorCheckLane.Synthetic);
+    expect(SplitMonitorCheckSlots.laneForMonitorType(MonitorType.Website)).toBe(
+      MonitorCheckLane.Lightweight,
+    );
+
+    // Saturate synthetic lane completely.
+    expect(await slots.synthetic.reserve(2, 2)).toBe(2);
+    expect(slots.synthetic.getFree()).toBe(0);
+
+    // Lightweight lane remains 100% available.
+    expect(slots.lightweight.getFree()).toBe(10);
+    expect(await slots.lightweight.reserve(5, 5)).toBe(5);
+
+    slots.reset();
+    expect(slots.lightweight.getInUse()).toBe(0);
+    expect(slots.synthetic.getInUse()).toBe(0);
+  });
+
+  test("WebsiteMonitor.ping omits huge responseBody from logger.error while returning it on response (#11745)", async () => {
+    const hugeBody: string = "A".repeat(256 * 1024);
+    const errorLogs: Array<unknown> = [];
+    jest.spyOn(logger, "error").mockImplementation((msg: unknown) => {
+      errorLogs.push(msg);
+    });
+
+    jest.spyOn(HttpMonitorRequest, "prepare").mockResolvedValue({
+      url: URL.fromString("https://example.com/slow"),
+      dispatchUrl: "https://example.com/slow",
+      headers: {},
+      httpAgent: new http.Agent({ keepAlive: false }),
+      httpsAgent: new https.Agent({ keepAlive: false }),
+      doNotFollowRedirects: true,
+      disableProxy: true,
+      maxContentLength: 1024 * 1024,
+      maxBodyLength: 1024 * 1024,
+    });
+
+    const axiosLikeError: Error & {
+      response?: {
+        status: number;
+        data: string;
+        headers: Record<string, string>;
+      };
+    } = Object.assign(new Error("Request failed with status code 500"), {
+      response: {
+        status: 500,
+        data: hugeBody,
+        headers: { "content-type": "text/html" },
+      },
+    });
+
+    jest.spyOn(API, "fetch").mockRejectedValue(axiosLikeError);
+
+    await WebsiteMonitor.ping(URL.fromString("https://example.com/slow"), {
+      isHeadRequest: false,
+      retry: 0,
+      isOnlineCheckRequest: true,
+    });
+
+    const serializedLogs: string = errorLogs.map(String).join("\n");
+    expect(serializedLogs).not.toContain("A".repeat(1024));
   });
 });
