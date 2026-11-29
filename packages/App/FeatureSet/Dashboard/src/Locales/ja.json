@@ -68724,5 +68724,16 @@
   "Postal Code": "郵便番号",
   "Scrub coordinates": "座標をスクラブ",
   "Scrub postal codes": "郵便番号をスクラブ",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英国とカナダの郵便番号、および zip などの語の近くや address.zip などのキーの下にある米国の ZIP コード。"
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英国とカナダの郵便番号、および zip などの語の近くや address.zip などのキーの下にある米国の ZIP コード。",
+  "Enter the email address to send the test email to.": "テストメールの送信先メールアドレスを入力してください。",
+  "Microsoft Graph did not take the test email. Check that the app has the Mail.Send application permission with admin consent, that OAuth Scope is https://graph.microsoft.com/.default, and that From Email is a licensed mailbox in your tenant.": "Microsoft Graph がテストメールを受け付けませんでした。アプリに管理者の同意付きの Mail.Send アプリケーションアクセス許可があること、OAuth スコープが https://graph.microsoft.com/.default であること、送信元メールアドレスがテナント内のライセンス済みメールボックスであることを確認してください。",
+  "That plan is not one this server offers, so nothing was changed or charged. Choose one of these plans: {{plans}}.": "そのプランはこのサーバーでは提供されていないため、何も変更・請求されていません。次のいずれかのプランを選択してください: {{plans}}。",
+  "The OAuth sign-in to the mail server failed, so the test email was not sent. Check the OAuth Client ID, OAuth Client Secret, OAuth Token URL and OAuth Scope, and that admin consent was granted. If your Microsoft 365 tenant has SMTP AUTH turned off, set Transport to Microsoft Graph.": "メールサーバーへの OAuth サインインに失敗したため、テストメールは送信されませんでした。OAuth クライアント ID、OAuth クライアントシークレット、OAuth トークン URL、OAuth スコープと、管理者の同意が付与されていることを確認してください。Microsoft 365 テナントで SMTP AUTH が無効になっている場合は、トランスポートを Microsoft Graph に設定してください。",
+  "The SMTP server did not take the test email. Check the Hostname, Port, Username and Password. If your server does not offer TLS, turn Require TLS off under More fields, then send the test again.": "SMTP サーバーがテストメールを受け付けませんでした。ホスト名、ポート、ユーザー名、パスワードを確認してください。サーバーが TLS に対応していない場合は、「その他の項目」で「TLS を必須にする」をオフにしてから、もう一度テストを送信してください。",
+  "This SMTP config is missing a setting it needs to send email. Edit it and fill in its server settings, then send the test again.": "この SMTP 設定には、メールの送信に必要な設定が足りません。設定を編集してサーバー設定を入力してから、もう一度テストを送信してください。",
+  "This SMTP config is not in this project any more. Reload the page, then send the test again.": "この SMTP 設定はもうこのプロジェクトにありません。ページを再読み込みしてから、もう一度テストを送信してください。",
+  "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "このプロジェクトには決済プロバイダーの顧客レコードがないため、何も変更・請求されていません。プロジェクトの請求を設定するには、サポートにお問い合わせください。",
+  "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.": "このプロジェクトにはまだプランがないため、OneUptime は使用できる機能を判断できません。「プロジェクト設定 > 請求と請求書 > 請求」でプランを選択してください。",
+  "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "このプロジェクトには決済プロバイダーのサブスクリプションがないため、何も変更・請求されていません。プロジェクトの請求を設定するには、サポートにお問い合わせください。",
+  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "このプロジェクトには決済プロバイダーの従量課金サブスクリプションがないため、何も変更・請求されていません。プロジェクトの請求を設定するには、サポートにお問い合わせください。"
 }
