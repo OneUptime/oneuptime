@@ -249,6 +249,7 @@
     "SQL Query Monitor": "مانیتور کوئری SQL",
     "Synthetic Monitor": "مانیتور سینتتیک",
     "Incoming Request Monitor": "مانیتور درخواست ورودی",
+    "Cron Job Monitor": "مانیتور کار کرون",
     "Incoming Email Monitor": "مانیتور ایمیل ورودی",
     "External Status Page Monitor": "مانیتور صفحه وضعیت خارجی",
     "Server / VM Monitor": "مانیتور سرور / ماشین مجازی",

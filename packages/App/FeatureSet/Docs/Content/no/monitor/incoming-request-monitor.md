@@ -42,6 +42,8 @@ Bruk den til å:
 - Motta varsler fra Prometheus Alertmanager, Grafana og andre varslingssystemer
 - Følge heartbeat-signaler fra ethvert system som kan snakke HTTP
 
+For en jobb som kjører etter en tidsplan, bruk [Cron-jobb-monitor](/docs/monitor/cron-job-monitor): den kjenner tidsplanen, samt varighet og resultat for hver kjøring.
+
 ## Opprett en monitor for innkommende forespørsler
 
 :::steps

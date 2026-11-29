@@ -249,6 +249,7 @@
     "SQL Query Monitor": "SQL-Abfrage-Überwachung",
     "Synthetic Monitor": "Synthetische Überwachung",
     "Incoming Request Monitor": "Eingehende-Anfrage-Überwachung",
+    "Cron Job Monitor": "Cron-Job-Überwachung",
     "Incoming Email Monitor": "Eingehende-E-Mail-Überwachung",
     "External Status Page Monitor": "Externe-Statusseite-Überwachung",
     "Server / VM Monitor": "Server- / VM-Überwachung",

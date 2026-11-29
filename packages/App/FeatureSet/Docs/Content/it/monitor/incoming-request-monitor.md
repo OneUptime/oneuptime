@@ -42,6 +42,8 @@ Usatelo per:
 - Ricevere avvisi da Prometheus Alertmanager, Grafana e altri sistemi di avviso
 - Seguire i segnali di heartbeat di qualsiasi sistema in grado di usare HTTP
 
+Per un job che viene eseguito secondo una pianificazione, usa il [Monitor job cron](/docs/monitor/cron-job-monitor): conosce la pianificazione, oltre alla durata e al risultato di ogni esecuzione.
+
 ## Creare un monitor di richieste in arrivo
 
 :::steps

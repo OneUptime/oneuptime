@@ -42,6 +42,8 @@ sequenceDiagram
 - 接收来自 Prometheus Alertmanager、Grafana 及其他警报系统的警报
 - 跟踪任何支持 HTTP 的系统发来的心跳信号
 
+对于按计划运行的任务，请使用[Cron 任务监控](/docs/monitor/cron-job-monitor)：它了解计划，以及每次运行的时长和结果。
+
 ## 创建入站请求监视器
 
 :::steps

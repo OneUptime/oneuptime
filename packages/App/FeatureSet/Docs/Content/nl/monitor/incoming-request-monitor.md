@@ -42,6 +42,8 @@ Gebruik hem om:
 - Waarschuwingen te ontvangen van Prometheus Alertmanager, Grafana en andere waarschuwingssystemen
 - Heartbeat-signalen te volgen van elk systeem dat HTTP spreekt
 
+Gebruik voor een taak die volgens een schema draait de [Cronjob-monitor](/docs/monitor/cron-job-monitor): die kent het schema, en de duur en het resultaat van elke run.
+
 ## Een monitor voor inkomende verzoeken maken
 
 :::steps
