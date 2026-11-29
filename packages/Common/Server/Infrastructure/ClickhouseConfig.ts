@@ -5,6 +5,10 @@ import {
   ClickhouseHost,
   ClickhousePassword,
   ClickhousePort,
+  ClickhouseReadHost,
+  ClickhouseReadPassword,
+  ClickhouseReadPort,
+  ClickhouseReadUsername,
   ClickhouseTlsCa,
   ClickhouseTlsCert,
   ClickhouseTlsKey,
@@ -169,6 +173,30 @@ if (
 }
 
 export const dataSourceOptions: ClickHouseClientConfigOptions = options;
+
+export const hasClickhouseReadReplica: boolean = Boolean(ClickhouseReadHost);
+
+/*
+ * Dedicated read-replica pool options for ClickhouseAppInstance. When
+ * CLICKHOUSE_READ_HOST is configured, interactive reads route to the read
+ * replica endpoint with `prefer_localhost_replica = 1` so multi-replica
+ * clusters serve queries locally where possible while ingest writes and
+ * schema migrations stay on the primary pool. When unset, falls back cleanly
+ * to the primary `dataSourceOptions`.
+ */
+export const readDataSourceOptions: ClickHouseClientConfigOptions =
+  ClickhouseReadHost
+    ? {
+        ...options,
+        url: `${hostProtocol}://${ClickhouseReadHost.toString()}:${(ClickhouseReadPort || ClickhousePort || 8123).toString()}`,
+        username: ClickhouseReadUsername || ClickhouseUsername,
+        password: ClickhouseReadPassword || ClickhousePassword,
+        clickhouse_settings: {
+          ...(options.clickhouse_settings || {}),
+          prefer_localhost_replica: 1,
+        },
+      }
+    : options;
 
 export const ingestDataSourceOptions: ClickHouseClientConfigOptions = {
   ...options,

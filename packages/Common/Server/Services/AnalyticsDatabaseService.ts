@@ -30,6 +30,7 @@ import UpdateBy from "../Types/AnalyticsDatabase/UpdateBy";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "../Utils/AnalyticsDatabase/StatementGenerator";
 import {
+  getGlobalReadGuardrailSettings,
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
   TimeoutOverflowMode,
@@ -3257,9 +3258,24 @@ export default class AnalyticsDatabaseService<
   }
 
   private getClientFor(options?: ClickhouseExecuteOptions): ClickhouseClient {
-    return options?.useMigrationConnection
-      ? this.getMigrationClient()
-      : this.getDatabaseClient();
+    if (options?.useMigrationConnection) {
+      return this.getMigrationClient();
+    }
+
+    /*
+     * execute() / executeAndReadText() run write statements (INSERT, ALTER
+     * DELETE/UPDATE, DDL). When ClickhouseAppInstance points at a dedicated
+     * read replica (CLICKHOUSE_READ_HOST), route writes to the primary ingest
+     * pool instead of the read replica.
+     */
+    if (
+      typeof this.database?.isReadReplicaDatabase === "function" &&
+      this.database.isReadReplicaDatabase()
+    ) {
+      return this.getIngestClient();
+    }
+
+    return this.getDatabaseClient();
   }
 
   private toExecParams(
@@ -3430,12 +3446,20 @@ export default class AnalyticsDatabaseService<
     hasTimeLimit: boolean;
     useMigrationConnection: boolean;
   }): ClickHouseSettings | undefined {
-    if (data.useMigrationConnection || !data.hasTimeLimit) {
+    if (data.useMigrationConnection) {
+      return data.clickhouseSettings;
+    }
+
+    const globalGuardrails: Record<string, string> | undefined =
+      getGlobalReadGuardrailSettings();
+
+    if (!data.hasTimeLimit && !globalGuardrails) {
       return data.clickhouseSettings;
     }
 
     return {
-      http_wait_end_of_query: 1,
+      ...(globalGuardrails || {}),
+      ...(data.hasTimeLimit ? { http_wait_end_of_query: 1 } : {}),
       ...(data.clickhouseSettings || {}),
     };
   }
