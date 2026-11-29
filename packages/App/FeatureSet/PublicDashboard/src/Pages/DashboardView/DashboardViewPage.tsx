@@ -492,7 +492,9 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
   }
 
   const dashboardName: string =
-    rawDashboardName || translator.translateText("Untitled Dashboard");
+    rawDashboardName ||
+    translator.translateText("Untitled Dashboard") ||
+    "Untitled Dashboard";
 
   const toggleFullscreen: VoidFunction = (): void => {
     if (document.fullscreenElement) {
