@@ -143,7 +143,7 @@ describe("POST /mcp rate limiting", () => {
   }
 
   it("returns 429 JSON-RPC error with Retry-After when McpRequest bucket is rate-limited", async () => {
-    const consumeSpy: jest.SpyInstance = jest
+    const consumeSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(McpOAuthRateLimit, "consume")
       .mockResolvedValue({
         outcome: McpOAuthRateLimitOutcome.RateLimited,
