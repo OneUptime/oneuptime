@@ -12,6 +12,7 @@ import { keyForKubernetesCluster } from "Common/Utils/Telemetry/EntityKey";
 import {
   KubernetesCostAllocationIngestRow,
   KubernetesCostIngestPayload,
+  MAX_KUBERNETES_COST_ALLOCATIONS_PER_REQUEST,
 } from "Common/Types/Kubernetes/KubernetesCostIngest";
 import { readOwnValue } from "Common/Utils/LookupTable";
 import { INHERITED_PROPERTY_NAMES } from "Common/Tests/Helpers/InheritedNames";
@@ -854,20 +855,31 @@ describe("KubernetesCostIngestService.processFromQueue", () => {
     expect(rows[0]!["namespace"]).toBe("new-a");
   });
 
-  test("chunks large payloads into multiple fan-in submissions", async () => {
-    const allocations: Array<KubernetesCostAllocationIngestRow> = [];
-    for (let i: number = 0; i < 501; i++) {
-      allocations.push(makeAllocation({ namespace: `ns-${i}` }));
-    }
+  /*
+   * A retry skips a window whose chunk of the shipment is stored
+   * (isWindowAlreadyIngested), so a job's rows must be stored together or
+   * not at all: split into submissions, the first could be stored and a
+   * later one fail, and the retry then skipped the window without the
+   * later one's rows (#11545). The fan-in writer never splits a submission
+   * across inserts, so the job hands over one, whatever its size - the
+   * agent ships 1,000 rows a request by default, the API takes 5,000.
+   */
+  test.each([501, 1000, MAX_KUBERNETES_COST_ALLOCATIONS_PER_REQUEST])(
+    "a payload of %i rows is one fan-in submission, so the job's rows are stored together or not at all",
+    async (count: number) => {
+      const allocations: Array<KubernetesCostAllocationIngestRow> = [];
+      for (let i: number = 0; i < count; i++) {
+        allocations.push(makeAllocation({ namespace: `ns-${i}` }));
+      }
 
-    await KubernetesCostIngestService.processFromQueue(
-      makeJobData({ clusterName: "prod-cluster", allocations }),
-    );
+      await KubernetesCostIngestService.processFromQueue(
+        makeJobData({ clusterName: "prod-cluster", allocations }),
+      );
 
-    expect(submitMock).toHaveBeenCalledTimes(2);
-    expect(getSubmittedRows(0)).toHaveLength(500);
-    expect(getSubmittedRows(1)).toHaveLength(1);
-  });
+      expect(submitMock).toHaveBeenCalledTimes(1);
+      expect(getSubmittedRows(0)).toHaveLength(count);
+    },
+  );
 
   test("a failed flush fails the job with a KubernetesCostStorageFlushError", async () => {
     submitMock.mockResolvedValue({

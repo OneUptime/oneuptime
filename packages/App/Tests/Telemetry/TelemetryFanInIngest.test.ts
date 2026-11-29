@@ -18,7 +18,6 @@ import ExceptionInstanceService from "Common/Server/Services/ExceptionInstanceSe
 import TelemetryFanInWriter, {
   readAsyncInsertBufferSettingsFromEnv,
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
-import { runWithInsertDedup } from "Common/Server/Services/AnalyticsDatabaseService";
 import TelemetryUtil from "Common/Server/Utils/Telemetry/Telemetry";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import { JSONObject } from "Common/Types/JSON";
@@ -673,7 +672,7 @@ describe("Telemetry fan-in ingest — metrics end to end through the writer", ()
     expect(rows[0]!["projectId"]).toBe(PROJECT_ID.toString());
     expect(rows[0]!["primaryEntityId"]).toBe(SERVICE_ID.toString());
 
-    // Outside any dedup scope the writer mints per-batch fanin: tokens...
+    // A job's rows carry no token of their own: the writer mints per-batch fanin: tokens...
     expectEveryCallHasFanInDedupToken(metricInsertSpy);
 
     /*
@@ -705,35 +704,5 @@ describe("Telemetry fan-in ingest — metrics end to end through the writer", ()
 
     // Non-retryable -> the writer gave up after exactly one attempt.
     expect(metricInsertSpy).toHaveBeenCalledTimes(1);
-  });
-
-  test("dedup scope: a job wrapped in runWithInsertDedup gets deterministic per-job tokens, not fanin:-minted ones", async () => {
-    await expect(
-      runWithInsertDedup("job-x", () => {
-        return OtelMetricsIngestService.processMetricsFromQueue(
-          metricsRequest([makeGaugeMetric("scoped.metric", [1, 2])]),
-        );
-      }),
-    ).resolves.toBeUndefined();
-
-    expect(insertedRows(metricInsertSpy)).toHaveLength(2);
-
-    /*
-     * One submission (the end-of-job force submit) -> one insert under the
-     * deterministic "<jobId>:<table>:<chunkIndex>" token. A BullMQ retry of
-     * the same payload would re-derive the byte-identical token, so
-     * ClickHouse drops blocks a prior attempt already landed.
-     */
-    expect(metricInsertSpy).toHaveBeenCalledTimes(1);
-    const options: InsertOptions = metricInsertSpy.mock
-      .calls[0]![1] as InsertOptions;
-    expect(MetricService.model.tableName).toBe("MetricItemV3");
-    expect(options?.dedupToken).toBe(
-      `job-x:${MetricService.model.tableName}:0`,
-    );
-    expect(options?.dedupToken).not.toMatch(/^fanin:/);
-    expect(options?.clickhouseSettings).toEqual(
-      METRICS_INSERT_CLICKHOUSE_SETTINGS,
-    );
   });
 });

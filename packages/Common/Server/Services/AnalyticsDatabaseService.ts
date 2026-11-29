@@ -205,24 +205,6 @@ export const MigrationExecuteOptions: ClickhouseExecuteOptions = {
 };
 
 /*
- * The insert-dedup ambient context lives in
- * Utils/AnalyticsDatabase/InsertDedupContext so that both this service and
- * TelemetryFanInWriter can consume deterministic tokens without an import
- * cycle. Re-exported here for existing callers.
- *
- * TELEMETRY_WAIT_FOR_ASYNC_INSERT (shouldWaitForAsyncInsert below) is the
- * ack mode of every async insertJsonRows call. The context's tokens shape
- * only the fan-in writer's groups now: no ClickHouse insert carries them
- * (getInsertJsonRowsSettings, #11536) - see shouldUseInsertDedup in
- * App/FeatureSet/Telemetry/Jobs/TelemetryIngest/ProcessTelemetry.ts.
- */
-export {
-  runWithInsertDedup,
-  nextInsertDedupToken,
-  type InsertDedupContextStore,
-} from "../Utils/AnalyticsDatabase/InsertDedupContext";
-
-/*
  * The settings an insertJsonRows sends (#11536). A dedup token rides only a
  * SYNCHRONOUS insert: OneUptime inserts into Distributed tables, and
  * through one an async flush is deduplicated under its first entry's token
@@ -238,9 +220,10 @@ export {
  *     twice, and never drops anyone else's rows;
  *   - with no token, the insert is async as it always was.
  *
- * Only an explicit token counts: the ambient runWithInsertDedup context of
- * a telemetry job shapes the fan-in writer's groups, never a ClickHouse
- * setting, so a job's direct inserts stay async however much it sends.
+ * Only an explicit token counts. No telemetry job carries one of its own
+ * (ProcessTelemetry, #11545), so a job's direct inserts stay async however
+ * much it sends. TELEMETRY_WAIT_FOR_ASYNC_INSERT (shouldWaitForAsyncInsert
+ * below) is the ack mode of every async insert.
  */
 export function getInsertJsonRowsSettings(data: {
   dedupToken?: string | undefined;

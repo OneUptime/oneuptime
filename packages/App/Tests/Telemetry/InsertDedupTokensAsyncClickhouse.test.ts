@@ -48,8 +48,8 @@ import {
  *     jobs' rows with it (#11536);
  *   - with no token nothing is lost: a retry lands again;
  *   - a job re-processed into a differently composed batch lands twice: the
- *     trade the high-volume signals accept (ProcessTelemetry's
- *     INSERT_DEDUP_TYPES).
+ *     trade every signal accepts now that every type's inserts merge across
+ *     jobs (ProcessTelemetry, #11545).
  *
  * Jobs meant for one flush are sent STAGGER_MS apart inside a fixed window
  * of WINDOW_MS, so each flush holds them in the order sent.
