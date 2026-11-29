@@ -44,8 +44,9 @@ const PROJECT_SCOPED_ROUTES: Array<string> = [
   "/sync-to-linked-monitors",
   "/sync-to-monitor/",
   /*
-   * A template's /link-monitor/ and /unlink-monitor/ are reached through
-   * the template change module since #11411, and checked there (below).
+   * A template's /unlink-monitor/ is reached through the template change
+   * module since #11411, and checked there (below). Its /link-monitor/ is
+   * reached by nothing in the Dashboard: a link is a change (#11574).
    */
   "/incident/generate-postmortem-from-ai/",
   "/incident-episode/generate-postmortem-from-ai/",
@@ -264,12 +265,19 @@ const MONITOR_TEMPLATE_CHANGE_FILE: Array<string> = [
   "MonitorTemplateChangeApi.ts",
 ];
 
-// The routes only the module may name. A template's /link-monitor/ is one.
+// The routes only the module may name. A template's /unlink-monitor/ is one.
 const MONITOR_TEMPLATE_CHANGE_MODULE_ROUTES: Array<string> = [
   "/monitor-template-change/",
-  "/link-monitor/",
   "/unlink-monitor/",
 ];
+
+/*
+ * A template's /link-monitor/, which nothing in the Dashboard reaches: Link
+ * Existing Monitors and Move to Another Template start a change the server
+ * runs, which links each monitor itself (#11574). Before #11411 the browser
+ * linked monitors one request at a time.
+ */
+const LINK_ONE_MONITOR_ROUTE: string = "/link-monitor/";
 
 // How the module asks for the routes it is the way to.
 const MONITOR_TEMPLATE_CHANGE_CALLS: Array<string> = [
@@ -770,6 +778,18 @@ describe("project-scoped routes reached through the template change module", () 
     expect(pagesNamingRoutes).toEqual([
       path.join(...MONITOR_TEMPLATE_CHANGE_FILE),
     ]);
+  });
+
+  test("no file names a template's link-monitor route: a link is a change the server runs (#11574)", () => {
+    const filesNamingIt: Array<string> = [];
+
+    for (const file of listSourceFiles(DASHBOARD_SRC)) {
+      if (fs.readFileSync(file, "utf8").includes(LINK_ONE_MONITOR_ROUTE)) {
+        filesNamingIt.push(path.relative(DASHBOARD_SRC, file));
+      }
+    }
+
+    expect(filesNamingIt).toEqual([]);
   });
 });
 

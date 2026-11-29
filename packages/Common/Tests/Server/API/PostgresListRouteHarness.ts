@@ -25,7 +25,9 @@ import JSONWebTokenData from "../../../Types/JsonWebTokenData";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
+import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import { showProjectInTab } from "../../Helpers/TabProjectPermissions";
 import { getJestSpyOn } from "../../Spy";
 import { jest } from "@jest/globals";
 import { DataSource } from "typeorm";
@@ -96,10 +98,19 @@ export interface ListRequest {
   projectId?: ObjectID | undefined;
 }
 
+// The Dashboard's own handling of an answer's headers: it keeps the permission snapshots they carry.
+type AnswerHeadersHandler = {
+  onResponseSuccessHeaders: (
+    headers: Dictionary<string>,
+  ) => Promise<Dictionary<string>>;
+};
+
 export default class PostgresListRouteHarness {
   public readonly schema: string;
   private readonly tables: Array<string>;
   private dataSource: DataSource | null = null;
+  // The headers the last answer set (res.set), by name.
+  private lastAnswerHeaders: Dictionary<string> = {};
 
   public constructor(data: { schemaPrefix: string; tables: Array<string> }) {
     this.schema = `${data.schemaPrefix}_${ObjectID.generate()
@@ -414,6 +425,17 @@ export default class PostgresListRouteHarness {
       }
     }
 
+    // What the middlewares told the browser: its permission snapshots among them.
+    this.lastAnswerHeaders = {};
+
+    for (const call of jest.mocked(res.set).mock.calls as Array<
+      Array<unknown>
+    >) {
+      if (typeof call[0] === "string" && typeof call[1] === "string") {
+        this.lastAnswerHeaders[call[0].toLowerCase()] = call[1];
+      }
+    }
+
     let forwardedError: unknown = undefined;
 
     await route.handlerFunction(req, res, ((error: unknown) => {
@@ -503,6 +525,55 @@ export default class PostgresListRouteHarness {
     }) as never);
 
     return reads;
+  }
+
+  /*
+   * WHAT A READER'S BROWSER KNOWS OF THEIR PERMISSIONS, AS THE SERVER
+   * TELLS IT (#11561).
+   *
+   * The dashboard's read code decides what to ask for by the reader's
+   * permission snapshot - a column they may not read is left out of a
+   * select (PermissionGate.canReadColumn) - and that snapshot is what the
+   * server's answers carry in their permission headers (UserAuthorization),
+   * kept by the Dashboard's own API code. One read through a list route
+   * the app registers, as the reader, and its answer's headers handed to
+   * that code, in a tab that shows the project: PermissionGate then reads
+   * this reader's permissions as the server holds them, as a page does
+   * once its first answer has landed. forgetReaderPermissions forgets them.
+   */
+  public async keepReaderPermissions(data: {
+    // A list route the suite registers: "/service".
+    path: string;
+    userId: ObjectID;
+    projectId: ObjectID;
+  }): Promise<void> {
+    await this.list({
+      path: data.path,
+      query: {},
+      select: { _id: true },
+      sort: {},
+      limit: 1,
+      userId: data.userId,
+      projectId: data.projectId,
+    });
+
+    if (!this.lastAnswerHeaders["project-permissions"]) {
+      throw new Error(
+        `${data.path}/get-list carried no project permissions to keep.`,
+      );
+    }
+
+    showProjectInTab(data.projectId);
+
+    await (API as unknown as AnswerHeadersHandler).onResponseSuccessHeaders({
+      ...this.lastAnswerHeaders,
+    });
+  }
+
+  // Forgets every permission snapshot the browser kept, and the project its tab showed.
+  public forgetReaderPermissions(): void {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
   }
 }
 

@@ -28,12 +28,20 @@ import type {
   EntityKeyScopedRows,
 } from "../../FeatureSet/Dashboard/src/Utils/LockedTelemetryScope";
 /*
- * A STATIC namespace import, on purpose: this module must stay importable
- * from plain Node without a browser stub, because the chip builders of all
- * three viewers import it and their suites run renderer-free. If a future
- * change drags RouteMap / Navigation / Common/UI/Config into it, this file
- * fails at load with "window is not defined" — which is the point.
+ * A STATIC namespace import, on purpose: this module must stay
+ * renderer-free, because the chip builders of all three viewers import it
+ * and their suites run without a page. A page's settings, Common/UI/Config,
+ * are what RouteMap and ProjectUtil read, and here the config is a module
+ * that throws as it loads: if a future change drags RouteMap, ProjectUtil or
+ * the config into this module, this file fails at load — which is the
+ * point. (The config itself loads in Node since #11575; before, it threw
+ * "window is not defined" on its own, and that was the tripwire.)
  */
+jest.mock("Common/UI/Config", () => {
+  throw new Error(
+    "LockedTelemetryScope must stay renderer-free, and it loaded Common/UI/Config.",
+  );
+});
 import * as Scope from "../../FeatureSet/Dashboard/src/Utils/LockedTelemetryScope";
 
 /*

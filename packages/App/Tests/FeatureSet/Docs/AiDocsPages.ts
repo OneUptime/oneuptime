@@ -160,6 +160,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       '"…points to an address OneUptime is not allowed to connect to"',
       '"…the request is larger than the model\'s context window"',
       '"no user query found in messages"',
+      // LLMService's REASONING_WITHOUT_ANSWER_ERROR (#11444).
+      '"The model stopped without an answer: its reply was only its reasoning."',
     ],
   };
 
@@ -467,6 +469,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Who can see a provider.",
     "Testing a provider.",
     "Raise the context window.",
+    "Reasoning models.",
     "Popular Ollama models:",
     "OneUptime server",
     "Loopback addresses are always refused.",

@@ -43,6 +43,7 @@ import {
   resolvePromQLMetricName,
   toPromQLStoredMetric,
 } from "../../../Utils/PromQL/PromQLMetricNames";
+import PromQLLabelOrigins from "../../../Utils/PromQL/PromQLLabelOrigins";
 import {
   PromQLMetricRow,
   parsePromQLMetricRow,
@@ -371,6 +372,13 @@ export interface PromQLMetricSeriesSourceOptions {
    * hand in their own.
    */
   listStoredNames?: (() => Promise<Array<PromQLStoredMetricEntry>>) | undefined;
+  /*
+   * Where to record which attributes made each label of the rows it reads
+   * (#10559): a PromQL monitor's check reads its series back to them, for
+   * the links of what it opens. None elsewhere: the PromQL tab, the
+   * Prometheus API and Grafana read labels only.
+   */
+  labelOrigins?: PromQLLabelOrigins | undefined;
 }
 
 export default class PromQLMetricSeriesSource implements PromQLSeriesSource {
@@ -477,6 +485,7 @@ export default class PromQLMetricSeriesSource implements PromQLSeriesSource {
       matchers: selection.matchers,
       startTimeMs: selection.startTimeMs,
       endTimeMs: selection.endTimeMs,
+      labelOrigins: this.options.labelOrigins,
     });
   }
 }

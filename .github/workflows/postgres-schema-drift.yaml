@@ -6042,8 +6042,11 @@ jobs:
       # alert policy that made them make none again. Unlinking with the
       # criteria cleared resolves what they left open; a device that has the
       # target template's monitor already keeps both, named; a template's
-      # delete clears its monitors first. On copies of every migrated table,
-      # with MonitorNetworkDevice's triggers installed.
+      # delete clears its monitors first. #11541: a person who moves an alert
+      # policy's monitor at any step of the policy's own move, or of the
+      # engine's passes, keeps it, and its device gets no second one. On
+      # copies of every migrated table, with MonitorNetworkDevice's triggers
+      # installed.
       - name: Test moving a fleet's monitors to another template, on migrated Postgres
         if: matrix.shard == 5
         working-directory: packages/Common
@@ -6063,6 +6066,8 @@ jobs:
       # Template, a person's edit, an API key's, a Terraform resend whose
       # steps carry no ids, link and unlink. One whose criteria are still
       # there stays open, and one set to be resolved by hand is left alone.
+      # #11540: the same paths keeping the criteria but taking out of it the
+      # incident or alert that opened a record resolve that record too.
       # On copies of every migrated table.
       - name: Test resolving what removed criteria left open, on migrated Postgres
         if: matrix.shard == 5
@@ -6378,4 +6383,39 @@ jobs:
         run: >-
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/Server/Services/MonitorPauseHeldStatusPostgres.test.ts
+          --forceExit
+
+      # #11478: a private inline image's address opens it only for its
+      # uploader and the members who may read a record that shows it, through
+      # the real FileAPI route, the backfill's rows and DatabaseService's,
+      # and what a page of twenty images costs. In a schema of its own.
+      - name: Test who a private inline image opens for, on migrated Postgres
+        if: matrix.shard == 2
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_IMAGE_RECORD_ACCESS_TESTS: "true"
+          IMAGE_RECORD_ACCESS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          IMAGE_RECORD_ACCESS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          IMAGE_RECORD_ACCESS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/API/FileImageRecordAccessPostgres.test.ts
+          --forceExit
+
+      # #11554: a rolling upgrade's records, saved by servers of the release
+      # before after the backfill, refused to their readers on the old code
+      # and served to them alone a day after the job's first run, through the
+      # real FileAPI route; and what the job's pass costs over 100,000
+      # incidents against the backfill's. In a schema of its own.
+      - name: Test the images a rolling upgrade's records show, on migrated Postgres
+        if: matrix.shard == 2
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_SHOWN_IMAGES_MISSED_TESTS: "true"
+          SHOWN_IMAGES_MISSED_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SHOWN_IMAGES_MISSED_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SHOWN_IMAGES_MISSED_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/API/ShownImagesMissedDuringUpgradePostgres.test.ts
           --forceExit
