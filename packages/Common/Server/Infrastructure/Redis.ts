@@ -1,9 +1,25 @@
 import {
+  RedisCommandTimeoutMs,
+  RedisConnectTimeoutMs,
   RedisDb,
   RedisHostname,
   RedisIPFamily,
   RedisPassword,
   RedisPort,
+  RedisQueueDb,
+  RedisQueueHostname,
+  RedisQueuePassword,
+  RedisQueuePort,
+  RedisQueueSentinelName,
+  RedisQueueSentinelPassword,
+  RedisQueueSentinelUsername,
+  RedisQueueSentinels,
+  RedisQueueUsername,
+  RedisSentinelEndpoint,
+  RedisSentinelName,
+  RedisSentinelPassword,
+  RedisSentinelUsername,
+  RedisSentinels,
   RedisTlsCa,
   RedisTlsCert,
   RedisTlsKey,
@@ -21,6 +37,11 @@ import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 export type ClientType = RedisClient;
 export type RedisOptionsType = RedisOptions;
 
+export interface BuildRedisOptionsParams {
+  allowBlockingCommands?: boolean | undefined;
+  useQueueOverrides?: boolean | undefined;
+}
+
 export default abstract class Redis {
   private static client: RedisClient | null = null;
   /*
@@ -32,6 +53,23 @@ export default abstract class Redis {
    * only duplicates its own blocking connection).
    */
   private static bullMqClient: RedisClient | null = null;
+
+  /*
+   * Exponential backoff with full jitter for ioredis reconnects and Sentinel
+   * retries so a Valkey failover does not cause every pod to reconnect in
+   * lockstep. Capped at 5s so recovery remains fast.
+   */
+  public static computeRetryDelay(times: number): number {
+    const attempt: number = Math.max(times - 1, 0);
+    const baseMs: number = Math.min(
+      50 * Math.pow(2, Math.min(attempt, 8)),
+      5_000,
+    );
+    const jitterMs: number = Math.floor(
+      Math.random() * Math.min(baseMs, 1_000),
+    );
+    return Math.min(baseMs + jitterMs, 5_000);
+  }
 
   /*
    * No @CaptureSpan on the accessors: they answer in microseconds and run
@@ -51,13 +89,50 @@ export default abstract class Redis {
     return this.client;
   }
 
-  public static getRedisOptions(): RedisOptions {
+  public static getRedisOptions(
+    params?: BuildRedisOptionsParams,
+  ): RedisOptions {
+    const useQueueOverrides: boolean = Boolean(params?.useQueueOverrides);
+    const hasQueueSentinels: boolean =
+      useQueueOverrides &&
+      RedisQueueSentinels.length > 0 &&
+      Boolean(RedisQueueSentinelName);
+    const hasPrimarySentinels: boolean =
+      RedisSentinels.length > 0 && Boolean(RedisSentinelName);
+    const hasQueueStandaloneHost: boolean =
+      useQueueOverrides && Boolean(RedisQueueHostname);
+
+    const useSentinels: boolean =
+      hasQueueSentinels || (!hasQueueStandaloneHost && hasPrimarySentinels);
+
+    const sentinels: Array<RedisSentinelEndpoint> = hasQueueSentinels
+      ? RedisQueueSentinels
+      : RedisSentinels;
+    const sentinelName: string | undefined = hasQueueSentinels
+      ? RedisQueueSentinelName
+      : RedisSentinelName;
+    const sentinelUsername: string | undefined = hasQueueSentinels
+      ? RedisQueueSentinelUsername
+      : RedisSentinelUsername;
+    const sentinelPassword: string | undefined = hasQueueSentinels
+      ? RedisQueueSentinelPassword
+      : RedisSentinelPassword;
+
+    const retryStrategy: (times: number) => number = (
+      times: number,
+    ): number => {
+      return this.computeRetryDelay(times);
+    };
+
     const redisOptions: RedisOptions = {
-      host: RedisHostname,
-      port: RedisPort.toNumber(),
-      username: RedisUsername,
-      password: RedisPassword,
-      db: RedisDb,
+      username:
+        (useQueueOverrides ? RedisQueueUsername : undefined) || RedisUsername,
+      password:
+        (useQueueOverrides ? RedisQueuePassword : undefined) || RedisPassword,
+      db:
+        useQueueOverrides && RedisQueueDb !== undefined
+          ? RedisQueueDb
+          : RedisDb,
       enableTLSForSentinelMode: RedisTlsSentinelMode,
       family: RedisIPFamily,
       lazyConnect: true,
@@ -66,7 +141,39 @@ export default abstract class Redis {
        * fail fast instead of hanging until the OS retransmit timeout (~15 min).
        */
       keepAlive: 30_000,
+      connectTimeout: RedisConnectTimeoutMs,
+      retryStrategy,
     };
+
+    /*
+     * Only apply commandTimeout to non-blocking clients. BullMQ workers
+     * duplicate their connection for long-lived blocking commands (BZPOPMIN /
+     * BRPOPLPUSH), which must never be cut short by a client commandTimeout.
+     */
+    if (!params?.allowBlockingCommands && RedisCommandTimeoutMs > 0) {
+      redisOptions.commandTimeout = RedisCommandTimeoutMs;
+    }
+
+    if (useSentinels && sentinelName) {
+      redisOptions.sentinels = sentinels;
+      redisOptions.name = sentinelName;
+      redisOptions.sentinelRetryStrategy = retryStrategy;
+      redisOptions.sentinelCommandTimeout = RedisConnectTimeoutMs;
+
+      if (sentinelUsername) {
+        redisOptions.sentinelUsername = sentinelUsername;
+      }
+
+      if (sentinelPassword) {
+        redisOptions.sentinelPassword = sentinelPassword;
+      }
+    } else {
+      redisOptions.host =
+        (useQueueOverrides ? RedisQueueHostname : undefined) || RedisHostname;
+      redisOptions.port = (
+        (useQueueOverrides ? RedisQueuePort : undefined) || RedisPort
+      ).toNumber();
+    }
 
     if (ShouldRedisTlsEnable) {
       redisOptions.tls = {
@@ -74,9 +181,24 @@ export default abstract class Redis {
         cert: RedisTlsCert || undefined,
         key: RedisTlsKey || undefined,
       };
+
+      if (useSentinels && RedisTlsSentinelMode) {
+        redisOptions.sentinelTLS = redisOptions.tls;
+      }
     }
 
     return redisOptions;
+  }
+
+  public static getBullMQOptions(): RedisOptions {
+    return {
+      ...this.getRedisOptions({
+        allowBlockingCommands: true,
+        useQueueOverrides: true,
+      }),
+      maxRetriesPerRequest: null,
+      enableReadyCheck: false,
+    };
   }
 
   /*
@@ -86,16 +208,11 @@ export default abstract class Redis {
    */
   public static getBullMQConnection(): RedisClient | RedisOptions {
     if (!this.client) {
-      return this.getRedisOptions();
+      return this.getBullMQOptions();
     }
 
     if (!this.bullMqClient || this.bullMqClient.status === "end") {
-      const options: RedisOptions = {
-        ...this.getRedisOptions(),
-        maxRetriesPerRequest: null,
-        enableReadyCheck: false,
-      };
-      this.bullMqClient = new RedisClient(options);
+      this.bullMqClient = new RedisClient(this.getBullMQOptions());
       this.bullMqClient.on("error", (error: Error) => {
         logger.error("Valkey BullMQ shared connection error:");
         logger.error(error);
@@ -103,6 +220,14 @@ export default abstract class Redis {
     }
 
     return this.bullMqClient;
+  }
+
+  private static getTargetDescription(): string {
+    if (RedisSentinels.length > 0 && RedisSentinelName) {
+      return `sentinel://${RedisSentinelName}`;
+    }
+
+    return `${RedisHostname}:${RedisPort.toNumber()}`;
   }
 
   @CaptureSpan()
@@ -180,7 +305,7 @@ export default abstract class Redis {
 
         if (retry >= 3) {
           throw new Error(
-            `Unable to connect to Redis at ${RedisHostname}:${RedisPort.toNumber()} (status: ${client.status})`,
+            `Unable to connect to Redis at ${this.getTargetDescription()} (status: ${client.status})`,
           );
         }
 
@@ -195,9 +320,7 @@ export default abstract class Redis {
 
       await connectToDatabase(this.client);
 
-      logger.debug(
-        `Redis connected on ${RedisHostname}:${RedisPort.toNumber()}`,
-      );
+      logger.debug(`Redis connected on ${this.getTargetDescription()}`);
 
       // Close the Redis connection on shutdown.
       GracefulShutdown.registerHandler(

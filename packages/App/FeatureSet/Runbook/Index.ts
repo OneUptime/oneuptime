@@ -22,6 +22,10 @@ import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import logger from "Common/Server/Utils/Logger";
 
 const APP_NAME: string = "runbook";
+const RUNBOOK_CONCURRENCY: number = (() => {
+  const parsed: number = parseInt(process.env["RUNBOOK_CONCURRENCY"] || "", 10);
+  return !isNaN(parsed) && parsed > 0 ? parsed : 25;
+})();
 /*
  * The Runner's work mount. Renamed from runbook-agent-ingest when the
  * Runbook Agent and AI Agent merged into the OneUptime Runner.
@@ -158,7 +162,7 @@ const RunbookFeatureSet: FeatureSet = {
             });
           },
           {
-            concurrency: 25,
+            concurrency: RUNBOOK_CONCURRENCY,
             drainDelay: 15,
             /*
              * A runbook execution occupies its job for the whole run, and a
@@ -166,12 +170,11 @@ const RunbookFeatureSet: FeatureSet = {
              * agent and run for another hour. BullMQ renews the lock while the
              * process is alive, so this is not a cap on job length — it is how
              * long after a Worker dies before the job is treated as stalled and
-             * handed to another Worker. Kept short deliberately: redelivery is
-             * how an interrupted execution resumes, and the dispatcher
-             * re-attaches to an in-flight agent job instead of dispatching a
-             * second one, so recovering quickly is safe.
+             * handed to another Worker. 120s avoids spurious stall redelivery
+             * during GC/CPU spikes while still recovering a crashed pod within
+             * two minutes (#11749).
              */
-            lockDuration: 30_000,
+            lockDuration: 120_000,
             /*
              * Default is 1, which spends the execution's only recovery on the
              * first restart — a rolling deploy that bounces this pod twice

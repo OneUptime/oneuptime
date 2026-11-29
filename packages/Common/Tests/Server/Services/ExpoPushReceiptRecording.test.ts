@@ -168,15 +168,21 @@ beforeEach(() => {
   jest
     .spyOn(Expo.prototype, "sendPushNotificationsAsync")
     .mockImplementation((async (messages: Array<ExpoPushMessage>) => {
-      const ticket: ExpoPushTicket | Error | undefined = tickets.get(
-        messages[0]!.to as string,
-      );
+      const results: Array<ExpoPushTicket> = [];
 
-      if (ticket instanceof Error) {
-        throw ticket;
+      for (const msg of messages) {
+        const ticket: ExpoPushTicket | Error | undefined = tickets.get(
+          msg.to as string,
+        );
+
+        if (ticket instanceof Error) {
+          throw ticket;
+        }
+
+        results.push(ticket || { status: "ok", id: receiptIdOf(99) });
       }
 
-      return [ticket || { status: "ok", id: receiptIdOf(99) }];
+      return results;
     }) as never);
 
   jest

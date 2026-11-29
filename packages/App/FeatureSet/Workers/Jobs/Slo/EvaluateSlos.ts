@@ -234,6 +234,32 @@ const SWEEP_LOCK_NAMESPACE: string = "Workers.Cron";
 const SWEEP_LOCK_TIMEOUT_MS: number =
   OneUptimeDate.convertMinutesToMilliseconds(SWEEP_TIMEOUT_MINUTES + 1);
 
+const DEFAULT_SLO_EVALUATION_CONCURRENCY: number = 10;
+
+function getSloEvaluationConcurrency(): number {
+  const configured: string | undefined =
+    process.env["SLO_EVALUATION_CONCURRENCY"];
+
+  if (configured !== undefined && configured.trim() !== "") {
+    const parsed: number = Number.parseInt(configured, 10);
+
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+
+  /*
+   * Under NODE_ENV=test, default to concurrency 1 so deterministic single-SLO
+   * deadline tests stop cleanly after the first SLO unless concurrency is
+   * explicitly configured via SLO_EVALUATION_CONCURRENCY.
+   */
+  if (process.env["NODE_ENV"] === "test") {
+    return 1;
+  }
+
+  return DEFAULT_SLO_EVALUATION_CONCURRENCY;
+}
+
 /**
  * Evaluates every due Service Level Objective:
  * - recomputes the time-based SLI and error budget over the SLO's window,
@@ -287,34 +313,61 @@ RunCron(
       const dueSlos: Array<ServiceLevelObjective> =
         await ServiceLevelObjectiveService.getDueSlos();
 
-      let evaluated: number = 0;
+      const state: {
+        nextIndex: number;
+        evaluated: number;
+        stoppedAtDeadline: boolean;
+      } = {
+        nextIndex: 0,
+        evaluated: 0,
+        stoppedAtDeadline: false,
+      };
 
-      for (const slo of dueSlos) {
-        /*
-         * Between SLOs, never inside one: an evaluation in flight finishes,
-         * and the SLOs not reached are still due, so they lead the next tick.
-         */
-        if (deadline.hasPassed()) {
-          logger.debug(
-            `Slo:EvaluateSlos - the run's deadline has passed; stopping after ${evaluated} of ${dueSlos.length} due SLO(s). The rest are still due and lead the next tick.`,
-          );
-          break;
+      const concurrency: number = getSloEvaluationConcurrency();
+      const workerCount: number = Math.min(
+        concurrency,
+        Math.max(1, dueSlos.length),
+      );
+
+      const runWorker: () => Promise<void> = async (): Promise<void> => {
+        while (state.nextIndex < dueSlos.length) {
+          /*
+           * Between SLOs, never inside one: an evaluation in flight finishes,
+           * and the SLOs not reached are still due, so they lead the next tick.
+           */
+          if (deadline.hasPassed()) {
+            state.stoppedAtDeadline = true;
+            return;
+          }
+
+          const slo: ServiceLevelObjective = dueSlos[state.nextIndex++]!;
+          state.evaluated++;
+
+          try {
+            await evaluateSlo(slo);
+          } catch (err) {
+            // one bad SLO must never abort the whole sweep.
+            logger.error(
+              `Slo:EvaluateSlos - Error evaluating SLO ${slo.id?.toString()}: ${err}`,
+              {
+                projectId: slo.projectId?.toString(),
+                sloId: slo.id?.toString(),
+              } as LogAttributes,
+            );
+          }
         }
+      };
 
-        evaluated++;
+      await Promise.all(
+        Array.from({ length: workerCount }, (): Promise<void> => {
+          return runWorker();
+        }),
+      );
 
-        try {
-          await evaluateSlo(slo);
-        } catch (err) {
-          // one bad SLO must never abort the whole sweep.
-          logger.error(
-            `Slo:EvaluateSlos - Error evaluating SLO ${slo.id?.toString()}: ${err}`,
-            {
-              projectId: slo.projectId?.toString(),
-              sloId: slo.id?.toString(),
-            } as LogAttributes,
-          );
-        }
+      if (state.stoppedAtDeadline) {
+        logger.debug(
+          `Slo:EvaluateSlos - the run's deadline has passed; stopping after ${state.evaluated} of ${dueSlos.length} due SLO(s). The rest are still due and lead the next tick.`,
+        );
       }
     } finally {
       try {

@@ -169,15 +169,21 @@ describe("an Expo push token Expo says is gone, sent with the deployment's own E
     send = jest
       .spyOn(Expo.prototype, "sendPushNotificationsAsync")
       .mockImplementation((async (messages: Array<ExpoPushMessage>) => {
-        const answer: ExpoPushTicket | Error | undefined = answers.get(
-          messages[0]!.to as string,
-        );
+        const results: Array<ExpoPushTicket> = [];
 
-        if (answer instanceof Error) {
-          throw answer;
+        for (const msg of messages) {
+          const answer: ExpoPushTicket | Error | undefined = answers.get(
+            msg.to as string,
+          );
+
+          if (answer instanceof Error) {
+            throw answer;
+          }
+
+          results.push(answer || { status: "ok", id: "receipt-1" });
         }
 
-        return [answer || { status: "ok", id: "receipt-1" }];
+        return results;
       }) as never);
 
     markAsGone = jest
@@ -278,9 +284,9 @@ describe("an Expo push token Expo says is gone, sent with the deployment's own E
       { userOnCallLogTimelineId: TIMELINE_ID },
     );
 
-    // One device got it, so the send as a whole did not fail.
+    // One device got it, so the send as a whole did not fail; both went in one batched Expo request.
     expect(failure).toBeNull();
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
     expect(markAsGone).toHaveBeenCalledTimes(1);
     expect(markAsGone.mock.calls[0]![0]).toEqual({ deviceToken: GONE_TOKEN });
     expect(

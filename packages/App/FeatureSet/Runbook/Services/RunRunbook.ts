@@ -76,21 +76,19 @@ export default class RunRunbook {
     }
 
     if (!execution.startedAt) {
-      await RunbookExecutionService.updateOneById({
+      await RunbookExecutionService.updateColumnsByIdWithoutHooks({
         id: new ObjectID(execution._id!),
         data: {
           status: RunbookExecutionStatus.Running,
           startedAt: new Date(),
-        } as unknown as JSONObject,
-        props: { isRoot: true },
+        },
       });
     } else if (execution.status !== RunbookExecutionStatus.Running) {
-      await RunbookExecutionService.updateOneById({
+      await RunbookExecutionService.updateColumnsByIdWithoutHooks({
         id: new ObjectID(execution._id!),
         data: {
           status: RunbookExecutionStatus.Running,
-        } as unknown as JSONObject,
-        props: { isRoot: true },
+        },
       });
     }
 
@@ -241,11 +239,6 @@ export default class RunRunbook {
         }
         if (!stepExec.step.continueOnFailure) {
           didFail = true;
-          await this.persistStepExecutions(
-            execution._id!,
-            stepExecutions,
-            RunbookExecutionStatus.Running,
-          );
           break;
         }
       }
@@ -274,18 +267,7 @@ export default class RunRunbook {
     }
 
     if (allDone) {
-      await this.persistStepExecutions(
-        execution._id!,
-        stepExecutions,
-        RunbookExecutionStatus.Completed,
-      );
-      await RunbookExecutionService.updateOneById({
-        id: new ObjectID(execution._id!),
-        data: {
-          completedAt: new Date(),
-        } as unknown as JSONObject,
-        props: { isRoot: true },
-      });
+      await this.markExecutionCompleted(execution._id!, stepExecutions);
     }
   }
 
@@ -335,25 +317,37 @@ export default class RunRunbook {
     );
   }
 
+  /*
+   * Per-step progress writes bypass full update hooks (no extra SELECT,
+   * audit-log write, or hook traversal per step). Terminal completion and
+   * failure transitions still flow through updateOneById so
+   * RunbookExecutionService.onUpdateSuccess records the finished run.
+   */
   private async persistStepExecutions(
     executionId: string,
     stepExecutions: RunbookStepExecutionState[],
     status: RunbookExecutionStatus,
   ): Promise<void> {
-    await RunbookExecutionService.updateOneById({
+    await RunbookExecutionService.updateColumnsByIdWithoutHooks({
       id: new ObjectID(executionId),
       data: {
-        stepExecutions: stepExecutions as unknown as JSONArray,
+        // Cast avoids TS2589 recursive JSONArray instantiation depth inside updateColumnsByIdWithoutHooks.
+        stepExecutions: stepExecutions as unknown as any,
         status,
-      } as unknown as JSONObject,
-      props: { isRoot: true },
+      },
     });
   }
 
-  private async markExecutionCompleted(executionId: string): Promise<void> {
+  private async markExecutionCompleted(
+    executionId: string,
+    stepExecutions?: RunbookStepExecutionState[],
+  ): Promise<void> {
     await RunbookExecutionService.updateOneById({
       id: new ObjectID(executionId),
       data: {
+        ...(stepExecutions
+          ? { stepExecutions: stepExecutions as unknown as JSONArray }
+          : {}),
         status: RunbookExecutionStatus.Completed,
         completedAt: new Date(),
       } as unknown as JSONObject,
@@ -392,6 +386,7 @@ export default class RunRunbook {
     await RunbookExecutionService.updateOneById({
       id: new ObjectID(executionId),
       data: {
+        stepExecutions: stepExecutions as unknown as JSONArray,
         status: RunbookExecutionStatus.Failed,
         completedAt: new Date(),
         failureReason,

@@ -41,6 +41,13 @@ import {
 // Where a member's messages to every member go.
 export const SOCKET_IO_CLUSTER_CHANNEL: string = "oneuptime:realtime:cluster";
 
+/*
+ * Custom cluster message type carrying multiple fire-and-forget BROADCAST
+ * payloads coalesced into a single Valkey publish (either per target ingress
+ * pod or on the cluster channel). Outside socket.io-adapter's MessageType enum.
+ */
+export const BATCHED_BROADCAST_MESSAGE_TYPE: number = 100;
+
 export type ClusterBusHandler = (channel: string, message: string) => void;
 
 // How a member talks to the others: Valkey, or a bus of the tests' own.
@@ -63,6 +70,21 @@ export interface SocketIOClusterBus {
   isListening(): boolean;
   // Called each time the subscription works again after it stopped.
   onListeningAgain(listener: () => void): void;
+  /*
+   * Optional ingress-member registry backed by Redis/Valkey so non-ingress
+   * emitter-only pods can discover live ingress pods without subscribing to
+   * the global broadcast/heartbeat channel.
+   */
+  registerIngressMember?: (
+    channel: string,
+    uid: ServerId,
+    ttlSeconds: number,
+  ) => Promise<void>;
+  unregisterIngressMember?: (channel: string, uid: ServerId) => Promise<void>;
+  getActiveIngressMembers?: (
+    channel: string,
+    maxAgeMs: number,
+  ) => Promise<Array<ServerId> | null>;
 }
 
 /*
@@ -74,10 +96,27 @@ export const HEARTBEAT_INTERVAL_MS: number = 2_000;
 export const HEARTBEAT_TIMEOUT_MS: number = 6_000;
 
 const EMITTER_UID: ServerId = "emitter";
+const MAX_TRACKED_REMOTE_SOCKET_OWNERS: number = 50_000;
+const REMOTE_SOCKET_OWNER_TTL_MS: number = 60_000;
+const INGRESS_MEMBERS_CACHE_MS: number = 1_500;
 
 type ExtendedClusterMessage = ClusterMessage & {
   emitterOnly?: boolean | undefined;
 };
+
+interface BatchedBroadcastMessage {
+  uid: ServerId;
+  nsp: string;
+  type: number;
+  data: {
+    broadcasts: Array<Record<string, unknown>>;
+  };
+}
+
+interface RemoteSocketOwnerEntry {
+  uid: ServerId;
+  recordedAtMs: number;
+}
 
 export interface SocketIOClusterOptions extends ClusterAdapterOptions {
   bus: SocketIOClusterBus;
@@ -86,8 +125,8 @@ export interface SocketIOClusterOptions extends ClusterAdapterOptions {
    * Whether this server accepts browser sockets and should advertise itself as
    * a cluster peer (sending heartbeats and answering listener-discovery RPCs).
    * Non-ingress pods (Workers, TelemetryWriters) set this to false so they can
-   * still emit model events and query ingress peers without adding 100+
-   * zero-socket pods to every server's heartbeat fan-out and ACK sets.
+   * still emit model events and query ingress peers without subscribing to
+   * the global broadcast/heartbeat channel or entering peers' ACK sets.
    */
   advertiseMember?: boolean | undefined;
 }
@@ -97,8 +136,16 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
   private readonly channel: string;
   private readonly responseChannel: string;
   private readonly advertiseMember: boolean;
+  private readonly effectiveHeartbeatTimeoutMs: number;
   private subscribed: Promise<void> | null = null;
   private isClosed: boolean = false;
+  private pendingBroadcasts: Array<Record<string, unknown>> = [];
+  private broadcastFlushScheduled: boolean = false;
+  private remoteSocketOwners: Map<string, RemoteSocketOwnerEntry> = new Map<
+    string,
+    RemoteSocketOwnerEntry
+  >();
+  private lastIngressSyncMs: number = 0;
   private readonly handler: ClusterBusHandler = (
     channel: string,
     message: string,
@@ -107,14 +154,18 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
   };
 
   public constructor(nsp: unknown, options: SocketIOClusterOptions) {
+    const heartbeatTimeout: number =
+      options.heartbeatTimeout ?? HEARTBEAT_TIMEOUT_MS;
+
     super(nsp, {
       heartbeatInterval: options.heartbeatInterval ?? HEARTBEAT_INTERVAL_MS,
-      heartbeatTimeout: options.heartbeatTimeout ?? HEARTBEAT_TIMEOUT_MS,
+      heartbeatTimeout: heartbeatTimeout,
     });
 
     this.bus = options.bus;
     this.channel = options.channel || SOCKET_IO_CLUSTER_CHANNEL;
     this.advertiseMember = options.advertiseMember !== false;
+    this.effectiveHeartbeatTimeoutMs = heartbeatTimeout;
     this.responseChannel = SocketIOClusterAdapter.responseChannelOf(
       this.channel,
       this.uid,
@@ -126,6 +177,7 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
      */
     this.bus.onListeningAgain((): void => {
       if (!this.isClosed) {
+        this.registerIngressPresence();
         super.init();
       }
     });
@@ -141,6 +193,108 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
   // This member's id in the cluster.
   public getUid(): ServerId {
     return this.uid;
+  }
+
+  // The cluster channel name (used to namespace active-room presence keys).
+  public getChannel(): string {
+    return this.channel;
+  }
+
+  /*
+   * Non-ingress pods only listen on their own private reply channel so
+   * Valkey never fans out global heartbeats or broadcasts to 100+ workers.
+   */
+  private getSubscribedChannels(): Array<string> {
+    return this.advertiseMember
+      ? [this.channel, this.responseChannel]
+      : [this.responseChannel];
+  }
+
+  private getIngressPresenceTtlSeconds(): number {
+    return Math.max(
+      15,
+      Math.ceil((this.effectiveHeartbeatTimeoutMs * 3) / 1000),
+    );
+  }
+
+  private registerIngressPresence(): void {
+    if (!this.advertiseMember || !this.bus.registerIngressMember) {
+      return;
+    }
+
+    void this.bus
+      .registerIngressMember(
+        this.channel,
+        this.uid,
+        this.getIngressPresenceTtlSeconds(),
+      )
+      .catch((err: unknown): void => {
+        logger.debug(err);
+      });
+  }
+
+  private async refreshIngressMembersFromBus(): Promise<void> {
+    if (
+      this.advertiseMember ||
+      this.isClosed ||
+      !this.bus.getActiveIngressMembers
+    ) {
+      return;
+    }
+
+    const now: number = Date.now();
+    if (
+      this.lastIngressSyncMs > 0 &&
+      now - this.lastIngressSyncMs < INGRESS_MEMBERS_CACHE_MS
+    ) {
+      return;
+    }
+
+    try {
+      const activeUids: Array<ServerId> | null =
+        await this.bus.getActiveIngressMembers(
+          this.channel,
+          this.effectiveHeartbeatTimeoutMs * 2,
+        );
+
+      if (!activeUids) {
+        return;
+      }
+
+      this.lastIngressSyncMs = now;
+      const nodesMap: Map<ServerId, number> | undefined = (
+        this as unknown as { nodesMap?: Map<ServerId, number> }
+      ).nodesMap;
+
+      if (!nodesMap) {
+        return;
+      }
+
+      const activeSet: Set<ServerId> = new Set<ServerId>(activeUids);
+      for (const existingUid of Array.from(nodesMap.keys())) {
+        if (!activeSet.has(existingUid)) {
+          nodesMap.delete(existingUid);
+        }
+      }
+
+      for (const uid of activeUids) {
+        if (uid && uid !== this.uid) {
+          nodesMap.set(uid, now);
+        }
+      }
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
+
+  public override async serverCount(): Promise<number> {
+    await this.refreshIngressMembersFromBus();
+    return await super.serverCount();
+  }
+
+  public override async serverSideEmit(packet: Array<unknown>): Promise<void> {
+    await this.refreshIngressMembersFromBus();
+    await super.serverSideEmit(packet);
   }
 
   /*
@@ -160,9 +314,10 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
   public override init(): Promise<void> {
     if (!this.subscribed) {
       this.subscribed = this.bus
-        .subscribe([this.channel, this.responseChannel], this.handler)
+        .subscribe(this.getSubscribedChannels(), this.handler)
         .then((): void => {
           if (!this.isClosed) {
+            this.registerIngressPresence();
             super.init();
           }
         })
@@ -190,9 +345,20 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
     // The others let this member go at once, rather than wait for it.
     super.close();
     this.isClosed = true;
+    this.pendingBroadcasts = [];
+    this.broadcastFlushScheduled = false;
+    this.remoteSocketOwners.clear();
+
+    if (this.advertiseMember && this.bus.unregisterIngressMember) {
+      void this.bus
+        .unregisterIngressMember(this.channel, this.uid)
+        .catch((err: unknown): void => {
+          logger.debug(err);
+        });
+    }
 
     this.bus
-      .unsubscribe([this.channel, this.responseChannel], this.handler)
+      .unsubscribe(this.getSubscribedChannels(), this.handler)
       .catch((err: unknown): void => {
         logger.debug(err);
       });
@@ -201,6 +367,14 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
   protected override doPublish(message: ClusterMessage): Promise<Offset> {
     if (!this.isMember()) {
       return Promise.resolve("");
+    }
+
+    if (
+      this.advertiseMember &&
+      (message.type === MessageType.HEARTBEAT ||
+        message.type === MessageType.INITIAL_HEARTBEAT)
+    ) {
+      this.registerIngressPresence();
     }
 
     if (!this.advertiseMember) {
@@ -213,19 +387,13 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
 
       if (
         message.type === MessageType.INITIAL_HEARTBEAT ||
-        message.type === MessageType.BROADCAST
+        message.type === MessageType.SERVER_SIDE_EMIT
       ) {
-        return this.bus
-          .publish(
-            this.channel,
-            JSON.stringify({ ...message, uid: EMITTER_UID }),
-          )
-          .then((): Offset => {
-            return "";
-          });
-      }
-
-      if (message.type === MessageType.SERVER_SIDE_EMIT) {
+        /*
+         * Keep the emitter's real uid with emitterOnly: true so ingress pods
+         * reply directly to this pod's private response channel without adding
+         * it to their nodesMap or broadcasting to every other pod.
+         */
         const tagged: ExtendedClusterMessage = {
           ...message,
           emitterOnly: true,
@@ -239,11 +407,304 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
       }
     }
 
+    if (message.type === MessageType.BROADCAST) {
+      const dataRecord: Record<string, unknown> | undefined =
+        message.data && typeof message.data === "object"
+          ? (message.data as Record<string, unknown>)
+          : undefined;
+
+      // Coalesce fire-and-forget broadcasts (no ack requestId) in the same turn.
+      if (dataRecord && dataRecord["requestId"] === undefined) {
+        return this.enqueueBroadcastPublish(dataRecord);
+      }
+
+      if (!this.advertiseMember) {
+        return this.bus
+          .publish(
+            this.channel,
+            JSON.stringify({ ...message, uid: EMITTER_UID }),
+          )
+          .then((): Offset => {
+            return "";
+          });
+      }
+    }
+
     return this.bus
       .publish(this.channel, JSON.stringify(message))
       .then((): Offset => {
         return "";
       });
+  }
+
+  private enqueueBroadcastPublish(
+    broadcastData: Record<string, unknown>,
+  ): Promise<Offset> {
+    const rooms: Array<string> =
+      SocketIOClusterAdapter.extractBroadcastRooms(broadcastData);
+
+    /*
+     * Fast path: if every target room is a local socket connected to THIS
+     * server, socket.io-adapter already delivered to them locally — skip
+     * publishing to Valkey entirely.
+     */
+    if (
+      rooms.length > 0 &&
+      rooms.every((room: string): boolean => {
+        return this.sids.has(room);
+      })
+    ) {
+      return Promise.resolve("");
+    }
+
+    this.pendingBroadcasts.push(broadcastData);
+
+    if (!this.broadcastFlushScheduled) {
+      this.broadcastFlushScheduled = true;
+      queueMicrotask((): void => {
+        void this.flushPendingBroadcasts();
+      });
+    }
+
+    return Promise.resolve("");
+  }
+
+  private async flushPendingBroadcasts(): Promise<void> {
+    this.broadcastFlushScheduled = false;
+
+    const batch: Array<Record<string, unknown>> =
+      this.pendingBroadcasts.splice(0);
+
+    if (!this.isMember() || batch.length === 0) {
+      return;
+    }
+
+    const now: number = Date.now();
+    const senderUid: ServerId = this.advertiseMember ? this.uid : EMITTER_UID;
+    const nspName: string = this.nsp.name;
+    const byTargetPod: Map<ServerId, Array<Record<string, unknown>>> = new Map<
+      ServerId,
+      Array<Record<string, unknown>>
+    >();
+    const globalBroadcasts: Array<Record<string, unknown>> = [];
+
+    for (const item of batch) {
+      const rooms: Array<string> =
+        SocketIOClusterAdapter.extractBroadcastRooms(item);
+
+      if (rooms.length === 0) {
+        globalBroadcasts.push(item);
+        continue;
+      }
+
+      const perPodRooms: Map<ServerId, Array<string>> = new Map<
+        ServerId,
+        Array<string>
+      >();
+      const unknownRooms: Array<string> = [];
+
+      for (const room of rooms) {
+        // Already delivered locally on this pod.
+        if (this.sids.has(room)) {
+          continue;
+        }
+
+        const owner: ServerId | null = this.getKnownSocketOwner(room, now);
+        if (owner && owner !== this.uid) {
+          let podRooms: Array<string> | undefined = perPodRooms.get(owner);
+          if (!podRooms) {
+            podRooms = [];
+            perPodRooms.set(owner, podRooms);
+          }
+          podRooms.push(room);
+        } else {
+          unknownRooms.push(room);
+        }
+      }
+
+      for (const [targetUid, podRooms] of perPodRooms) {
+        let podBatch: Array<Record<string, unknown>> | undefined =
+          byTargetPod.get(targetUid);
+        if (!podBatch) {
+          podBatch = [];
+          byTargetPod.set(targetUid, podBatch);
+        }
+        podBatch.push(
+          SocketIOClusterAdapter.cloneBroadcastDataWithRooms(item, podRooms),
+        );
+      }
+
+      if (unknownRooms.length > 0) {
+        globalBroadcasts.push(
+          SocketIOClusterAdapter.cloneBroadcastDataWithRooms(
+            item,
+            unknownRooms,
+          ),
+        );
+      }
+    }
+
+    const publishes: Array<Promise<void>> = [];
+
+    for (const [targetUid, podItems] of byTargetPod) {
+      const targetChannel: string = SocketIOClusterAdapter.responseChannelOf(
+        this.channel,
+        targetUid,
+      );
+      publishes.push(
+        this.publishBroadcastGroup(targetChannel, senderUid, nspName, podItems),
+      );
+    }
+
+    if (globalBroadcasts.length > 0) {
+      publishes.push(
+        this.publishBroadcastGroup(
+          this.channel,
+          senderUid,
+          nspName,
+          globalBroadcasts,
+        ),
+      );
+    }
+
+    try {
+      await Promise.all(publishes);
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
+
+  private publishBroadcastGroup(
+    targetChannel: string,
+    senderUid: ServerId,
+    nspName: string,
+    items: Array<Record<string, unknown>>,
+  ): Promise<void> {
+    if (items.length === 1) {
+      return this.bus.publish(
+        targetChannel,
+        JSON.stringify({
+          uid: senderUid,
+          nsp: nspName,
+          type: MessageType.BROADCAST,
+          data: items[0],
+        }),
+      );
+    }
+
+    const batched: BatchedBroadcastMessage = {
+      uid: senderUid,
+      nsp: nspName,
+      type: BATCHED_BROADCAST_MESSAGE_TYPE,
+      data: {
+        broadcasts: items,
+      },
+    };
+
+    return this.bus.publish(targetChannel, JSON.stringify(batched));
+  }
+
+  private static extractBroadcastRooms(
+    broadcastData: Record<string, unknown>,
+  ): Array<string> {
+    const opts: unknown = broadcastData["opts"];
+    if (!opts || typeof opts !== "object") {
+      return [];
+    }
+
+    const rawRooms: unknown = (opts as Record<string, unknown>)["rooms"];
+    if (Array.isArray(rawRooms)) {
+      return rawRooms.filter((room: unknown): room is string => {
+        return typeof room === "string" && room.length > 0;
+      });
+    }
+
+    if (rawRooms instanceof Set) {
+      return Array.from(rawRooms).filter((room: unknown): room is string => {
+        return typeof room === "string" && room.length > 0;
+      });
+    }
+
+    return [];
+  }
+
+  private static cloneBroadcastDataWithRooms(
+    broadcastData: Record<string, unknown>,
+    rooms: Array<string>,
+  ): Record<string, unknown> {
+    const opts: Record<string, unknown> =
+      broadcastData["opts"] && typeof broadcastData["opts"] === "object"
+        ? (broadcastData["opts"] as Record<string, unknown>)
+        : {};
+
+    return {
+      ...broadcastData,
+      opts: {
+        ...opts,
+        rooms: rooms,
+      },
+    };
+  }
+
+  private getKnownSocketOwner(socketId: string, now: number): ServerId | null {
+    const entry: RemoteSocketOwnerEntry | undefined =
+      this.remoteSocketOwners.get(socketId);
+
+    if (!entry) {
+      return null;
+    }
+
+    if (now - entry.recordedAtMs > REMOTE_SOCKET_OWNER_TTL_MS) {
+      this.remoteSocketOwners.delete(socketId);
+      return null;
+    }
+
+    return entry.uid;
+  }
+
+  private recordRemoteSocketOwners(
+    ownerUid: ServerId,
+    responseData: unknown,
+  ): void {
+    if (
+      !ownerUid ||
+      ownerUid === this.uid ||
+      !responseData ||
+      typeof responseData !== "object"
+    ) {
+      return;
+    }
+
+    const packet: unknown = (responseData as Record<string, unknown>)["packet"];
+    if (!Array.isArray(packet)) {
+      return;
+    }
+
+    const now: number = Date.now();
+    for (const entry of packet) {
+      if (!entry || typeof entry !== "object") {
+        continue;
+      }
+
+      const id: unknown = (entry as Record<string, unknown>)["id"];
+      if (typeof id !== "string" || id.length === 0) {
+        continue;
+      }
+
+      if (
+        this.remoteSocketOwners.size >= MAX_TRACKED_REMOTE_SOCKET_OWNERS &&
+        !this.remoteSocketOwners.has(id)
+      ) {
+        const oldestKey: string | undefined = this.remoteSocketOwners
+          .keys()
+          .next().value;
+        if (oldestKey) {
+          this.remoteSocketOwners.delete(oldestKey);
+        }
+      }
+
+      this.remoteSocketOwners.set(id, { uid: ownerUid, recordedAtMs: now });
+    }
   }
 
   public override publish(
@@ -289,6 +750,30 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
     return !this.isClosed && this.bus.isListening();
   }
 
+  private applyBatchedBroadcast(batched: BatchedBroadcastMessage): void {
+    if (batched.uid === this.uid || batched.nsp !== this.nsp.name) {
+      return;
+    }
+
+    const items: unknown = batched.data?.broadcasts;
+    if (!Array.isArray(items)) {
+      return;
+    }
+
+    for (const item of items) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+
+      this.onMessage({
+        uid: batched.uid,
+        nsp: batched.nsp,
+        type: MessageType.BROADCAST,
+        data: item,
+      } as unknown as ClusterMessage);
+    }
+  }
+
   private receive(channel: string, raw: string): void {
     if (this.isClosed) {
       return;
@@ -309,18 +794,104 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
 
     try {
       if (channel === this.responseChannel) {
-        this.onResponse(message as ClusterResponse);
+        const directMessage: ExtendedClusterMessage =
+          message as ExtendedClusterMessage;
+
+        // Direct heartbeat reply to a non-ingress pod after INITIAL_HEARTBEAT.
+        if (
+          directMessage.type === MessageType.HEARTBEAT ||
+          directMessage.type === MessageType.ADAPTER_CLOSE
+        ) {
+          this.onMessage(directMessage);
+          return;
+        }
+
+        // Targeted single broadcast sent directly to this ingress pod.
+        if (directMessage.type === MessageType.BROADCAST) {
+          if (this.advertiseMember) {
+            this.onMessage(directMessage);
+          }
+          return;
+        }
+
+        // Targeted coalesced batched broadcast sent directly to this ingress pod.
+        if (
+          (directMessage as unknown as BatchedBroadcastMessage).type ===
+          BATCHED_BROADCAST_MESSAGE_TYPE
+        ) {
+          if (this.advertiseMember) {
+            this.applyBatchedBroadcast(
+              directMessage as unknown as BatchedBroadcastMessage,
+            );
+          }
+          return;
+        }
+
+        const response: ClusterResponse = message as ClusterResponse;
+        if (response.uid) {
+          this.recordRemoteSocketOwners(response.uid, response.data);
+
+          if (!this.advertiseMember && response.uid !== this.uid) {
+            (
+              this as unknown as { nodesMap?: Map<ServerId, number> }
+            ).nodesMap?.set(response.uid, Date.now());
+          }
+        }
+
+        this.onResponse(response);
         return;
       }
 
       const clusterMessage: ExtendedClusterMessage =
         message as ExtendedClusterMessage;
 
+      /*
+       * An emitter-only pod sent INITIAL_HEARTBEAT to discover ingress peers.
+       * Reply directly on its private response channel without broadcasting on
+       * the global channel or adding the emitter to our nodesMap.
+       */
+      if (
+        clusterMessage.type === MessageType.INITIAL_HEARTBEAT &&
+        clusterMessage.emitterOnly &&
+        clusterMessage.uid
+      ) {
+        if (this.advertiseMember && this.isMember()) {
+          void this.bus
+            .publish(
+              SocketIOClusterAdapter.responseChannelOf(
+                this.channel,
+                clusterMessage.uid,
+              ),
+              JSON.stringify({
+                uid: this.uid,
+                nsp: this.nsp.name,
+                type: MessageType.HEARTBEAT,
+              }),
+            )
+            .catch((err: unknown): void => {
+              logger.debug(err);
+            });
+        }
+        return;
+      }
+
       // Non-ingress pods hold zero sockets and are not members of any peer's nodesMap.
       if (
         !this.advertiseMember &&
         clusterMessage.type === MessageType.SERVER_SIDE_EMIT
       ) {
+        return;
+      }
+
+      if (
+        (clusterMessage as unknown as BatchedBroadcastMessage).type ===
+        BATCHED_BROADCAST_MESSAGE_TYPE
+      ) {
+        if (this.advertiseMember) {
+          this.applyBatchedBroadcast(
+            clusterMessage as unknown as BatchedBroadcastMessage,
+          );
+        }
         return;
       }
 
@@ -343,7 +914,7 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
     }
   }
 
-  private static responseChannelOf(channel: string, uid: ServerId): string {
+  public static responseChannelOf(channel: string, uid: ServerId): string {
     return `${channel}#${uid}`;
   }
 }
@@ -454,6 +1025,58 @@ export class ValkeySocketIOClusterBus implements SocketIOClusterBus {
 
   public onListeningAgain(listener: () => void): void {
     this.listeningAgainListeners.push(listener);
+  }
+
+  public async registerIngressMember(
+    channel: string,
+    uid: ServerId,
+    ttlSeconds: number,
+  ): Promise<void> {
+    const client: ClientType | null = Redis.getClient();
+    if (!client) {
+      return;
+    }
+
+    const key: string = `${channel}:ingress-members`;
+    await client.hset(key, uid, Date.now().toString());
+    await client.expire(key, ttlSeconds);
+  }
+
+  public async unregisterIngressMember(
+    channel: string,
+    uid: ServerId,
+  ): Promise<void> {
+    const client: ClientType | null = Redis.getClient();
+    if (!client) {
+      return;
+    }
+
+    const key: string = `${channel}:ingress-members`;
+    await client.hdel(key, uid);
+  }
+
+  public async getActiveIngressMembers(
+    channel: string,
+    maxAgeMs: number,
+  ): Promise<Array<ServerId> | null> {
+    const client: ClientType | null = Redis.getClient();
+    if (!client) {
+      return null;
+    }
+
+    const key: string = `${channel}:ingress-members`;
+    const entries: Record<string, string> = await client.hgetall(key);
+    const now: number = Date.now();
+    const active: Array<ServerId> = [];
+
+    for (const [uid, rawTs] of Object.entries(entries)) {
+      const ts: number = Number(rawTs);
+      if (Number.isFinite(ts) && now - ts <= maxAgeMs) {
+        active.push(uid);
+      }
+    }
+
+    return active;
   }
 
   private getSubscriber(): ClientType {

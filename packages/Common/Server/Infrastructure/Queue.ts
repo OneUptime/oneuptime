@@ -16,6 +16,19 @@ import Redis from "./Redis";
 export enum QueueName {
   Workflow = "Workflow",
   Worker = "Worker",
+  /*
+   * Latency-sensitive / life-critical crons (on-call paging, escalations,
+   * heartbeat & online-status checks, SLA checks). Isolated from general
+   * batch crons and subscriber fan-outs so head-of-line blocking can never
+   * delay paging (#11749).
+   */
+  WorkerCritical = "WorkerCritical",
+  /*
+   * StatusPage subscriber fan-outs, status page reports, email rollups, and
+   * bulk notification chunk jobs. Isolated so a 100k-subscriber burst never
+   * starves crons or on-call paging (#11749).
+   */
+  WorkerNotifications = "WorkerNotifications",
   Telemetry = "Telemetry",
   /*
    * Probe check results (single and batched), monitor tests, SNMP traps,
@@ -135,8 +148,14 @@ export default class Queue {
     typeof setInterval
   > | null = null;
 
+  private static readonly SCHEDULE_CLAIMED_QUEUES: ReadonlyArray<QueueName> = [
+    QueueName.Worker,
+    QueueName.WorkerCritical,
+    QueueName.WorkerNotifications,
+  ];
+
   public static isScheduleClaimedQueue(queueName: QueueName): boolean {
-    return queueName === QueueName.Worker;
+    return this.SCHEDULE_CLAIMED_QUEUES.includes(queueName);
   }
 
   private static getScheduleClaimKey(
@@ -225,44 +244,44 @@ export default class Queue {
 
   // Claims again every schedule this process holds. Never throws.
   public static async refreshScheduleClaims(): Promise<void> {
-    const queueName: QueueName = QueueName.Worker;
-
-    const held: Array<{
-      jobName: string;
-      data: JSONObject;
-      options: JobsOptions;
-    }> = Object.values(this.repeatableJobs[queueName] || {}).filter(
-      (
-        entry:
-          | { jobName: string; data: JSONObject; options: JobsOptions }
-          | undefined,
-      ): entry is {
+    for (const queueName of this.SCHEDULE_CLAIMED_QUEUES) {
+      const held: Array<{
         jobName: string;
         data: JSONObject;
         options: JobsOptions;
-      } => {
-        return Boolean(entry);
-      },
-    );
-
-    if (held.length === 0) {
-      return;
-    }
-
-    try {
-      await this.claimSchedules(
-        queueName,
-        held.map((entry: { jobName: string }) => {
-          return entry.jobName;
-        }),
+      }> = Object.values(this.repeatableJobs[queueName] || {}).filter(
+        (
+          entry:
+            | { jobName: string; data: JSONObject; options: JobsOptions }
+            | undefined,
+        ): entry is {
+          jobName: string;
+          data: JSONObject;
+          options: JobsOptions;
+        } => {
+          return Boolean(entry);
+        },
       );
 
-      await this.restoreRetiredSchedules(queueName, held);
-    } catch (err) {
-      logger.error(
-        `Could not refresh the schedule claims on queue ${queueName}`,
-      );
-      logger.error(err);
+      if (held.length === 0) {
+        continue;
+      }
+
+      try {
+        await this.claimSchedules(
+          queueName,
+          held.map((entry: { jobName: string }) => {
+            return entry.jobName;
+          }),
+        );
+
+        await this.restoreRetiredSchedules(queueName, held);
+      } catch (err) {
+        logger.error(
+          `Could not refresh the schedule claims on queue ${queueName}`,
+        );
+        logger.error(err);
+      }
     }
   }
 
@@ -680,6 +699,25 @@ export default class Queue {
     return await this.removeSchedulesNamed(queueName, jobName);
   }
 
+  private static getRepeatableJobsCoalesced(
+    queueName: QueueName,
+    queue: BullQueue,
+  ): Promise<RepeatableJob[]> {
+    let repeatableJobsPromise: Promise<RepeatableJob[]> | undefined =
+      this.inFlightRepeatableJobs[queueName];
+
+    if (!repeatableJobsPromise) {
+      repeatableJobsPromise = queue.getRepeatableJobs().finally(() => {
+        if (this.inFlightRepeatableJobs[queueName] === repeatableJobsPromise) {
+          delete this.inFlightRepeatableJobs[queueName];
+        }
+      });
+      this.inFlightRepeatableJobs[queueName] = repeatableJobsPromise;
+    }
+
+    return repeatableJobsPromise;
+  }
+
   /*
    * The removal in Redis alone. Retiring a schedule nobody claims uses only
    * this: the worker that retires it does not hold it, and must not touch
@@ -691,7 +729,8 @@ export default class Queue {
   ): Promise<number> {
     const queue: BullQueue = this.getQueue(queueName);
 
-    const repeatableJobs: RepeatableJob[] = await queue.getRepeatableJobs();
+    const repeatableJobs: RepeatableJob[] =
+      await this.getRepeatableJobsCoalesced(queueName, queue);
 
     let removedCount: number = 0;
 
@@ -857,6 +896,8 @@ export default class Queue {
 
     const queue: BullQueue = this.getQueue(queueName);
 
+    let existingMatchingRepeatable: RepeatableJob | null = null;
+
     if (options && options.scheduleAt) {
       optionsObject.repeat = {
         pattern: options.scheduleAt,
@@ -876,34 +917,35 @@ export default class Queue {
         this.startScheduleClaimRefresh();
       }
 
-      let repeatableJobsPromise: Promise<RepeatableJob[]> | undefined =
-        this.inFlightRepeatableJobs[queueName];
-
-      if (!repeatableJobsPromise) {
-        repeatableJobsPromise = queue.getRepeatableJobs().finally(() => {
-          if (
-            this.inFlightRepeatableJobs[queueName] === repeatableJobsPromise
-          ) {
-            delete this.inFlightRepeatableJobs[queueName];
-          }
-        });
-        this.inFlightRepeatableJobs[queueName] = repeatableJobsPromise;
-      }
-
-      const repeatableJobs: RepeatableJob[] = await repeatableJobsPromise;
+      const repeatableJobs: RepeatableJob[] =
+        await this.getRepeatableJobsCoalesced(queueName, queue);
 
       for (const repeatableJob of repeatableJobs) {
-        /*
-         * A claimed queue's job has one schedule, so its schedules with
-         * another pattern are the ones an earlier release registered before
-         * the cron's schedule changed: left alone, they would keep running the
-         * job on the old schedule too, forever.
-         */
-        const isSameJob: boolean =
-          repeatableJob.name === jobName &&
-          (isClaimed || repeatableJob.pattern === options.scheduleAt);
+        if (repeatableJob.name !== jobName) {
+          continue;
+        }
 
-        if (isSameJob) {
+        if (isClaimed) {
+          /*
+           * A claimed queue's job has one schedule. Remove stale patterns from
+           * earlier releases and deduplicate extras, but when an existing
+           * repeatable ALREADY matches name and pattern (with no explicit
+           * repeatableKey override and empty payload), keep it in place rather
+           * than deleting and re-adding every cron on every booting pod
+           * (#11749).
+           */
+          const canKeepExisting: boolean =
+            repeatableJob.pattern === options.scheduleAt &&
+            !options.repeatableKey &&
+            Object.keys(data).length === 0 &&
+            existingMatchingRepeatable === null;
+
+          if (canKeepExisting) {
+            existingMatchingRepeatable = repeatableJob;
+          } else {
+            await queue.removeRepeatableByKey(repeatableJob.key);
+          }
+        } else if (repeatableJob.pattern === options.scheduleAt) {
           await queue.removeRepeatableByKey(repeatableJob.key);
         }
       }
@@ -932,6 +974,15 @@ export default class Queue {
         data,
         options: optionsObject,
       };
+    }
+
+    if (existingMatchingRepeatable) {
+      return {
+        id: existingMatchingRepeatable.id ?? sanitizedJobId,
+        name: jobName,
+        data,
+        repeatJobKey: existingMatchingRepeatable.key,
+      } as unknown as Job;
     }
 
     /*

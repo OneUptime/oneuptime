@@ -4,6 +4,7 @@ import Recurring from "Common/Types/Events/Recurring";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import StatusPageService from "Common/Server/Services/StatusPageService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import BlockedProjectStatusPages from "Common/Server/Utils/StatusPage/BlockedProjectStatusPages";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
@@ -15,7 +16,7 @@ RunCron(
     schedule: EVERY_MINUTE,
     runOnStartup: false,
   },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     // get all scheduled events of all the projects.
     const statusPagesWithReportDue: Array<StatusPage> =
       await StatusPageService.findAllBy({
@@ -52,6 +53,10 @@ RunCron(
       );
 
     for (const statusPageToSendReport of statusPageToSendReports) {
+      if (deadline.hasPassed()) {
+        break;
+      }
+
       /*
        * Calendar-correct so a monthly schedule keeps landing on the same day of
        * the month. The old fixed-millisecond arithmetic treated a month as
@@ -82,6 +87,7 @@ RunCron(
       try {
         await StatusPageService.sendEmailReport({
           statusPageId: statusPageToSendReport.id!,
+          deadline,
         });
       } catch (err) {
         logger.error("Error sending report to subscribers", {
