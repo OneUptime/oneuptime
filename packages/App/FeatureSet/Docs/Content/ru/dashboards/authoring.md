@@ -37,7 +37,7 @@
 
 | Категория | Шаблоны |
 | --- | --- |
-| Мониторинг и APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Мониторинг и APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Реагирование на инциденты | Incident Dashboard, Alert Dashboard |
 | Инфраструктура | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ### Задайте, что он показывает
 
-Диалог настроек показывает **Live Preview** виджета над его настройками, и предпросмотр следует за каждым вашим изменением. Выберите, что читает виджет (запрос метрик, фильтр, текст) и как он выглядит, затем нажмите **Готово**.
+Диалог настроек показывает **Live Preview** виджета над его настройками, и предпросмотр следует за каждым вашим изменением. Выберите, что читает виджет (запрос метрик, фильтр, текст) и как он выглядит, затем нажмите **Применить**, чтобы сохранить изменения, или **Отмена**, чтобы отменить правки этого виджета.
 
 ### Поставьте его на место
 

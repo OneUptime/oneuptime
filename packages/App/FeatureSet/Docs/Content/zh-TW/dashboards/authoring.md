@@ -37,7 +37,7 @@
 
 | 類別 | 範本 |
 | --- | --- |
-| 監控與 APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 監控與 APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 事件應變 | Incident Dashboard, Alert Dashboard |
 | 基礎設施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ### 設定顯示內容
 
-設定對話方塊會在設定上方顯示小工具的 **Live Preview** ，預覽會跟著你的每一次修改更新。選擇小工具讀取的內容（指標查詢、篩選器、文字）和外觀，然後點選 **完成** 。
+設定對話方塊會在設定上方顯示小工具的 **Live Preview** ，預覽會跟著你的每一次修改更新。選擇小工具讀取的內容（指標查詢、篩選器、文字）和外觀，然後點選 **套用** 以保留變更，或點選 **取消** 以放棄對該小工具的編輯。
 
 ### 擺到定位
 

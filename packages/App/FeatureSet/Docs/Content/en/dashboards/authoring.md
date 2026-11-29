@@ -37,7 +37,7 @@ The templates, by the category the picker lists them under:
 
 | Category | Templates |
 | --- | --- |
-| Monitoring & APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoring & APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incident Response | Incident Dashboard, Alert Dashboard |
 | Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ Click it. The widget lands at the first free spot on the grid that fits it, and 
 
 ### Set what it shows
 
-The settings dialog shows a **Live Preview** of the widget above its settings, and the preview follows every change you make. Choose what the widget reads (a metric query, a filter, a text) and how it looks, then click **Done**.
+The settings dialog shows a **Live Preview** of the widget above its settings, and the preview follows every change you make. Choose what the widget reads (a metric query, a filter, a text) and how it looks, then click **Apply** to keep your changes or **Cancel** to discard edits to that widget.
 
 ### Put it in place
 
