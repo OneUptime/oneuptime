@@ -351,9 +351,8 @@ if [ -n "$INSTANCE_NAME" ]; then
     if [ -z "${INSTALL_DIR:-}" ]; then
         INSTALL_DIR="${INSTALL_BASE_DIR}/oneuptime-database-agent-${INSTANCE_NAME}"
     fi
-else
-    INSTALL_DIR="${INSTALL_DIR:-/opt/oneuptime-database-agent}"
 fi
+INSTALL_DIR="${INSTALL_DIR:-/opt/oneuptime-database-agent}"
 ENV_FILE="$INSTALL_DIR/.env"
 # What this script installed (see download_agent_file).
 AGENT_FILES_RECORD="$INSTALL_DIR/.agent-files.sha256"
