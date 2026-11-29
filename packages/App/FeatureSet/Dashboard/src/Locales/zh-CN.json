@@ -68740,5 +68740,8 @@
   "24-hour ({{time}})": "24 小时制（{{time}}）",
   "Automatic (from your browser)": "自动（跟随浏览器）",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "仪表板和 OneUptime 发给你的消息在任何浏览器中都使用此格式。自动跟随你的浏览器，消息中则使用 12 小时制。",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "团队看到的您的姓名和电子邮件，以及 OneUptime 对您使用的时区、时间格式和语言。"
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "团队看到的您的姓名和电子邮件，以及 OneUptime 对您使用的时区、时间格式和语言。",
+  "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "保存为 {{startDay}} 至 {{endDay}}，但实际在所显示的日期生效：在 {{timezone}} 中，其时间落在这些日期上。请选择您想要的日期，然后保存。",
+  "Working hours to check": "待检查的工作时间",
+  "On-Call Rule Changed": "值班规则已更改"
 }

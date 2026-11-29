@@ -68740,5 +68740,8 @@
   "24-hour ({{time}})": "24 ساعة ({{time}})",
   "Automatic (from your browser)": "تلقائي (من متصفحك)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "تستخدم لوحة المعلومات وما يرسله إليك OneUptime هذا التنسيق، في كل متصفح. التلقائي يتبع متصفحك، ويكون بنظام 12 ساعة في الرسائل.",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "اسمك وبريدك الإلكتروني كما يراهما فريقك، والمنطقة الزمنية وتنسيق الوقت واللغة التي يستخدمها OneUptime معك."
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "اسمك وبريدك الإلكتروني كما يراهما فريقك، والمنطقة الزمنية وتنسيق الوقت واللغة التي يستخدمها OneUptime معك.",
+  "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "حُفظت على أنها من {{startDay}} إلى {{endDay}}، لكنها سارية في الأيام المعروضة، وهي الأيام التي تقع عليها أوقاتها في {{timezone}}. اختر الأيام التي تقصدها، ثم احفظ.",
+  "Working hours to check": "ساعات العمل بحاجة إلى مراجعة",
+  "On-Call Rule Changed": "عُدِّلت قاعدة المناوبة"
 }

@@ -68740,5 +68740,8 @@
   "24-hour ({{time}})": "24시간제 ({{time}})",
   "Automatic (from your browser)": "자동 (브라우저 설정)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "대시보드와 OneUptime이 보내는 메시지가 모든 브라우저에서 이 형식을 사용합니다. 자동은 브라우저 설정을 따르고, 메시지에서는 12시간제를 사용합니다.",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "팀에 보이는 이름과 이메일, 그리고 OneUptime이 사용하는 시간대, 시간 형식과 언어입니다."
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "팀에 보이는 이름과 이메일, 그리고 OneUptime이 사용하는 시간대, 시간 형식과 언어입니다.",
+  "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "{{startDay}}부터 {{endDay}}까지로 저장되었지만 표시된 요일에 적용됩니다. {{timezone}}에서 이 시간이 해당 요일에 해당하기 때문입니다. 원하는 요일을 선택한 다음 저장하세요.",
+  "Working hours to check": "확인이 필요한 근무 시간",
+  "On-Call Rule Changed": "온콜 규칙 변경됨"
 }

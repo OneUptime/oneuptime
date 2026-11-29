@@ -68740,5 +68740,8 @@
   "24-hour ({{time}})": "24 timer ({{time}})",
   "Automatic (from your browser)": "Automatisk (fra din browser)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Dashboardet og det, OneUptime sender dig, bruger dette format i alle browsere. Automatisk følger din browser, og beskeder bruger så 12 timer.",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Dit navn og din e-mail, som dit team ser dem, og den tidszone, det tidsformat og det sprog, OneUptime bruger med dig."
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Dit navn og din e-mail, som dit team ser dem, og den tidszone, det tidsformat og det sprog, OneUptime bruger med dig.",
+  "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Gemt som {{startDay}} til {{endDay}}, men gælder de viste dage, som tiderne falder på i {{timezone}}. Vælg de dage, du mener, og gem så.",
+  "Working hours to check": "Arbejdstid at tjekke",
+  "On-Call Rule Changed": "Vagtregel ændret"
 }

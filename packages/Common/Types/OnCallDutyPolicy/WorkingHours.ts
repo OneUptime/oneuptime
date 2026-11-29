@@ -8,6 +8,7 @@ import RestrictionTimes, {
 import WeeklyWindowDays, {
   WindowOnClock,
   WindowTimeOnClock,
+  WindowToCheck,
 } from "./WeeklyWindowDays";
 import moment from "moment-timezone";
 
@@ -305,6 +306,26 @@ export default class WorkingHours {
     return windows.sort((a: WorkingHoursWindow, b: WorkingHoursWindow) => {
       return a.startMinuteOfWeek - b.startMinuteOfWeek;
     });
+  }
+
+  /*
+   * The weekly windows of the hours to show to be checked (#11522): those
+   * whose times fall on other days than they name in the zone, which the
+   * upgrade left as they page - a time zone could explain them - with the
+   * days they name and the days they are on. None for hours in no zone
+   * OneUptime knows: they are on no clock.
+   */
+  public static getWindowsToCheck(
+    input: WorkingHoursInput,
+  ): Array<WindowToCheck> {
+    if (!this.isKnownTimezone(input.timezone)) {
+      return [];
+    }
+
+    return WeeklyWindowDays.getWindowsToCheck(
+      this.toRestrictionTimes(input.hours),
+      input.timezone!.trim(),
+    );
   }
 
   // Whether the moment is inside the hours, on the zone's clock.

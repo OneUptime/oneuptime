@@ -68740,5 +68740,8 @@
   "24-hour ({{time}})": "24-часовой ({{time}})",
   "Automatic (from your browser)": "Автоматически (как в вашем браузере)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Панель и всё, что OneUptime отправляет вам, используют этот формат в любом браузере. «Автоматически» следует вашему браузеру, а в сообщениях время 12-часовое.",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ваши имя и адрес электронной почты, как их видит ваша команда, и часовой пояс, формат времени и язык, которые OneUptime использует для вас."
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ваши имя и адрес электронной почты, как их видит ваша команда, и часовой пояс, формат времени и язык, которые OneUptime использует для вас.",
+  "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Сохранено как «{{startDay}} – {{endDay}}», но действует в показанные дни: на них приходится это время в {{timezone}}. Выберите нужные дни, затем сохраните.",
+  "Working hours to check": "Рабочие часы на проверку",
+  "On-Call Rule Changed": "Правило дежурства изменено"
 }

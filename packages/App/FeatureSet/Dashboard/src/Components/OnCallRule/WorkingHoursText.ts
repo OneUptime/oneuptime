@@ -364,6 +364,28 @@ export const getWorkingHoursSummary: (
  * The rule's row: "Pages only Mon–Fri 09:00–17:00 (Europe/London)" - or
  * null for a rule that pages right away, or whose hours never open.
  */
+/*
+ * Under the name of a rule that waits for working hours with a window to
+ * check (#11522): one saved on other days than its times fall on, which
+ * the upgrade left as it pages. Its form says which, and what to do.
+ */
+export const WORKING_HOURS_TO_CHECK: string = translationKey(
+  "Working hours to check",
+);
+
+// Whether a rule that waits for its working hours has a window to check.
+export const hasWorkingHoursToCheck: (rule: WorkingHoursOfRule) => boolean = (
+  rule: WorkingHoursOfRule,
+): boolean => {
+  return (
+    rule.whenToPage === OnCallRuleWhenToPage.WorkingHours &&
+    WorkingHours.getWindowsToCheck({
+      hours: rule.workingHours,
+      timezone: rule.workingHoursTimezone,
+    }).length > 0
+  );
+};
+
 export const getWorkingHoursRowSummary: (
   rule: WorkingHoursOfRule,
   options: WorkingHoursTextOptions,
