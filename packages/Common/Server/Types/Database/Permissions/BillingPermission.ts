@@ -7,6 +7,7 @@ import BaseModel, {
   DatabaseBaseModelType,
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
 import {
   canDeletePlanGatedTableBelowPlan,
   canReadPlanGatedTableBelowPlan,
@@ -91,7 +92,7 @@ export default class BillingPermissions {
       return;
     }
 
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     /*
      * Props that act in a project but carry no plan are never read as "any

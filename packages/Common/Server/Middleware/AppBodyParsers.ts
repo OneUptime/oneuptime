@@ -10,6 +10,7 @@ import {
   headerValueToString,
 } from "../Utils/Express";
 import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
+import ConfigLogLevel from "../Types/ConfigLogLevel";
 import RequestBodyJson from "../Utils/RequestBodyJson";
 import {
   LARGE_REQUEST_BODY_LIMIT,
@@ -130,10 +131,12 @@ export const createJsonBodyParserOptions: (
       );
 
       keepRawBody(req as OneUptimeRequest, buf, ["rawBody"]);
-      logger.debug(
-        `Raw JSON Body for signature verification captured`,
-        getLogAttributesFromRequest(req as OneUptimeRequest),
-      );
+      if (logger.isLevelEnabled(ConfigLogLevel.DEBUG)) {
+        logger.debug(
+          `Raw JSON Body for signature verification captured`,
+          getLogAttributesFromRequest(req as OneUptimeRequest),
+        );
+      }
     },
   };
 };
@@ -154,10 +157,12 @@ export const createUrlEncodedBodyParserOptions: (
         "rawFormUrlEncodedBody",
         "rawBody",
       ]);
-      logger.debug(
-        `Raw Form Url Encoded Body for signature verification captured`,
-        getLogAttributesFromRequest(req as OneUptimeRequest),
-      );
+      if (logger.isLevelEnabled(ConfigLogLevel.DEBUG)) {
+        logger.debug(
+          `Raw Form Url Encoded Body for signature verification captured`,
+          getLogAttributesFromRequest(req as OneUptimeRequest),
+        );
+      }
     },
   };
 };
