@@ -57,7 +57,9 @@ export class CronJobRunStateUtil {
       return Number.isInteger(value) ? value : undefined;
     }
 
-    if (typeof value !== "string" || !/^-?\d+$/.test(value.trim())) {
+    const wholeNumber: RegExp = /^-?\d+$/;
+
+    if (typeof value !== "string" || !wholeNumber.test(value.trim())) {
       return undefined;
     }
 
