@@ -79,16 +79,6 @@ jest.mock("Common/UI/Utils/Project", () => {
   };
 });
 
-jest.mock("Common/UI/Config", () => {
-  const { default: MockURL } = jest.requireActual("Common/Types/API/URL") as {
-    default: { fromString: (value: string) => unknown };
-  };
-  return {
-    __esModule: true,
-    APP_API_URL: MockURL.fromString("http://localhost/api"),
-  };
-});
-
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import ProbeUtil from "../../FeatureSet/Dashboard/src/Utils/Probe";
