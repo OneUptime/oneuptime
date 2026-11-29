@@ -45,7 +45,7 @@ REGISTRY="ghcr.io/oneuptime"
 
 usage() {
 	cat <<'EOF' >&2
-Usage: check_tested_digests.sh --images "<image> <image> ..." --version <version>
+Usage: check_tested_digests.sh --images "<image> <image> ..." --version <version> [--jobs <n>]
 
 Fails unless each image's <version> and enterprise-<version> tags carry, as
 their linux/amd64 image, the image of the matching -amd64 tag.
@@ -54,6 +54,7 @@ EOF
 
 IMAGES=""
 VERSION=""
+JOBS="${CHECK_DIGESTS_CONCURRENCY:-8}"
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -73,6 +74,14 @@ while [[ $# -gt 0 ]]; do
 			VERSION="$2"
 			shift 2
 			;;
+		--jobs)
+			if [[ $# -lt 2 ]]; then
+				usage
+				exit 2
+			fi
+			JOBS="$2"
+			shift 2
+			;;
 		-h|--help)
 			usage
 			exit 0
@@ -87,6 +96,12 @@ done
 
 if [[ -z "$VERSION" ]]; then
 	echo "Missing --version" >&2
+	usage
+	exit 2
+fi
+
+if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+	echo "--jobs must be a positive integer, got '${JOBS}'" >&2
 	usage
 	exit 2
 fi
@@ -133,8 +148,8 @@ AMD64_DIGEST_FILTER='
 # "tested" (an index's linux/amd64 image, or the manifest itself). Says why on
 # stderr, last line, and returns non-zero when it cannot tell.
 amd64_digest() {
-	local reference="$1" kind="$2"
-	local file="${WORK_DIR}/manifest.json"
+	local reference="$1" kind="$2" task_dir="$3"
+	local file="${task_dir}/manifest.json"
 	local digest
 
 	# retry.sh's own lines go to the log, never into the answer.
@@ -162,11 +177,11 @@ amd64_digest() {
 # line), and returns non-zero.
 read_amd64_digest() {
 	local -n answer="$1"
-	local reference="$2" kind="$3"
-	local why="${WORK_DIR}/why.txt"
+	local reference="$2" kind="$3" task_dir="$4"
+	local why="${task_dir}/why.txt"
 	local status=0
 
-	answer="$(amd64_digest "$reference" "$kind" 2>"$why")" || status=$?
+	answer="$(amd64_digest "$reference" "$kind" "$task_dir" 2>"$why")" || status=$?
 	cat "$why" >&2
 	if (( status != 0 )); then
 		answer="$(tail -n 1 "$why")"
@@ -175,34 +190,77 @@ read_amd64_digest() {
 	return 0
 }
 
-failed=()
-
+TASK_IMAGES=()
+TASK_TAGS=()
 for image in "${IMAGE_LIST[@]}"; do
 	for tag in "${SANITIZED_VERSION}" "enterprise-${SANITIZED_VERSION}"; do
-		merged="${REGISTRY}/${image}:${tag}"
-		tested="${merged}-amd64"
-		merged_digest=""
-		tested_digest=""
+		TASK_IMAGES+=("$image")
+		TASK_TAGS+=("$tag")
+	done
+done
 
-		if ! read_amd64_digest merged_digest "$merged" merged; then
+check_one() {
+	local idx="$1"
+	local image="$2"
+	local tag="$3"
+	local task_dir="${WORK_DIR}/task-${idx}"
+	mkdir -p "$task_dir"
+	local log_file="${task_dir}/out.log"
+	local status_file="${task_dir}/status"
+	local merged="${REGISTRY}/${image}:${tag}"
+	local tested="${merged}-amd64"
+	local merged_digest=""
+	local tested_digest=""
+
+	{
+		if ! read_amd64_digest merged_digest "$merged" merged "$task_dir"; then
 			echo "::error title=Untested image::${image}:${tag} - ${merged_digest}"
-			failed+=("${image}:${tag}")
-			continue
+			echo "fail" >"$status_file"
+			return 0
 		fi
 
-		if ! read_amd64_digest tested_digest "$tested" tested; then
+		if ! read_amd64_digest tested_digest "$tested" tested "$task_dir"; then
 			echo "::error title=Untested image::${image}:${tag} - ${tested_digest}"
-			failed+=("${image}:${tag}")
-			continue
+			echo "fail" >"$status_file"
+			return 0
 		fi
 
 		if [[ "$merged_digest" == "$tested_digest" ]]; then
 			echo "✅ ${image}:${tag}'s linux/amd64 image is ${merged_digest}, the one the e2e jobs ran (${image}:${tag}-amd64)"
+			echo "ok" >"$status_file"
 		else
 			echo "::error title=Untested image::${image}:${tag}'s linux/amd64 image is ${merged_digest}, but the e2e jobs ran ${image}:${tag}-amd64, ${tested_digest}"
-			failed+=("${image}:${tag}")
+			echo "fail" >"$status_file"
 		fi
-	done
+	} >"$log_file" 2>&1
+}
+
+ACTIVE=0
+PIDS=()
+for idx in "${!TASK_IMAGES[@]}"; do
+	if (( JOBS == 1 )); then
+		check_one "$idx" "${TASK_IMAGES[$idx]}" "${TASK_TAGS[$idx]}"
+	else
+		check_one "$idx" "${TASK_IMAGES[$idx]}" "${TASK_TAGS[$idx]}" &
+		PIDS+=("$!")
+		ACTIVE=$(( ACTIVE + 1 ))
+		if (( ACTIVE >= JOBS )); then
+			wait -n || true
+			ACTIVE=$(( ACTIVE - 1 ))
+		fi
+	fi
+done
+
+for pid in "${PIDS[@]+"${PIDS[@]}"}"; do
+	wait "$pid" || true
+done
+
+failed=()
+for idx in "${!TASK_IMAGES[@]}"; do
+	cat "${WORK_DIR}/task-${idx}/out.log"
+	if [[ "$(cat "${WORK_DIR}/task-${idx}/status" 2>/dev/null || echo fail)" != "ok" ]]; then
+		failed+=("${TASK_IMAGES[$idx]}:${TASK_TAGS[$idx]}")
+	fi
 done
 
 if (( ${#failed[@]} > 0 )); then

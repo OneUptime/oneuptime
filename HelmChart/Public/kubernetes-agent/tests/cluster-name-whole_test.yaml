@@ -450,6 +450,7 @@ tests:
       path: kind
       value: Deployment
     set:
+      aiAgent.enabled: true
       clusterName: "  prod \"eu\" \n"
     asserts:
       - contains:

@@ -187,10 +187,13 @@ interface MenuParts {
   trigger: string;
   panelClass: string;
   refreshItem: string;
-  filterItemClass: string;
+  refreshItemClass: string;
+  filterItemClass?: string | undefined;
 }
 
-const readOpenMenu: () => MenuParts = (): MenuParts => {
+const readOpenMenu: (expectFilterItem: boolean) => MenuParts = (
+  expectFilterItem: boolean,
+): MenuParts => {
   const trigger: HTMLElement = screen.getByRole("button", {
     name: "More options",
   });
@@ -202,17 +205,20 @@ const readOpenMenu: () => MenuParts = (): MenuParts => {
   const refresh: HTMLElement = within(menu).getByRole("menuitem", {
     name: "Refresh",
   });
-  const filter: HTMLElement = within(menu)
-    .getAllByRole("menuitem")
-    .find((item: HTMLElement): boolean => {
-      return (item.textContent || "").startsWith("Filter");
-    })!;
+  const filter: HTMLElement | undefined = expectFilterItem
+    ? within(menu)
+        .getAllByRole("menuitem")
+        .find((item: HTMLElement): boolean => {
+          return (item.textContent || "").startsWith("Filter");
+        })
+    : undefined;
 
   return {
     trigger: triggerMarkup,
     panelClass: menu.className,
     refreshItem: withoutIds(refresh),
-    filterItemClass: filter.className,
+    refreshItemClass: refresh.className,
+    filterItemClass: filter?.className,
   };
 };
 
@@ -230,20 +236,20 @@ describe("a feed's ⋯ is the table's card-header ⋯", () => {
       ).toBeInTheDocument();
     });
 
-    const table: MenuParts = readOpenMenu();
+    const table: MenuParts = readOpenMenu(false);
 
     cleanup();
     renderFeedMenu();
 
-    const feed: MenuParts = readOpenMenu();
+    const feed: MenuParts = readOpenMenu(true);
 
     // The trigger: tag, classes, icon, name - everything but its id.
     expect(feed.trigger).toBe(table.trigger);
     expect(feed.panelClass).toBe(table.panelClass);
     // Refresh is the same item in both, down to its icon.
     expect(feed.refreshItem).toBe(table.refreshItem);
-    // The table's "Filter" and the feed's "Filter by event type" look alike.
-    expect(feed.filterItemClass).toBe(table.filterItemClass);
+    // The feed's "Filter by event type" uses the same menu item style.
+    expect(feed.filterItemClass).toBe(table.refreshItemClass);
   });
 
   test("both name the button More options and draw it with no label", async () => {

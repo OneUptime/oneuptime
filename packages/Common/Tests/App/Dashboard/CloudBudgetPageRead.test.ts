@@ -8,17 +8,19 @@ import {
 } from "@jest/globals";
 
 /*
- * WHAT A BUDGET'S PAGE READS OF THE BUDGET, AS EACH OF ITS READERS MAY.
+ * WHAT A BUDGET'S PAGE READS OF THE BUDGET, AS EACH OF ITS READERS MAY
+ * (#11628).
  *
- * Cloud > Budgets > a budget read the budget with its alerts' state, for
- * the thresholds it passed this period. OneUptime keeps that state to
- * itself - nobody but a master admin may read CloudBudget.alertState - and
- * the server refuses a whole read that selects a column its reader may not
- * read (SelectPermission), so the page was an error for every reader of
- * the budget. It reads the state only for a reader who may read it now
- * (PermissionGate.canReadColumn), and says nothing of the passed
- * thresholds otherwise, rather than that none passed. The server's own
- * select check weighs the page's read as each reader of a budget.
+ * Cloud > Budgets > a budget says, under Alert At, which thresholds it
+ * passed this period: from its alerts' state, CloudBudget.alertState.
+ * OneUptime kept that state to itself - nobody but a master admin might
+ * read it - and the server refuses a whole read that selects a column its
+ * reader may not read (SelectPermission). Asked of every reader, the page
+ * was an error for each of them; asked only of who might read it (#11614),
+ * the line showed to master admins alone. Every reader of the budget reads
+ * it now, as they read its spend, and the page asks each of them for it.
+ * The server's own select check weighs the page's read as each reader of a
+ * budget, and the old rule, put back, shows the refusal it made.
  */
 
 let isMasterAdminForTest: boolean = false;
@@ -38,15 +40,15 @@ jest.mock("../../../UI/Utils/User", () => {
 });
 
 import {
-  CLOUD_BUDGET_ALERT_STATE_COLUMN,
   CLOUD_BUDGET_PAGE_SELECT,
   getCloudBudgetPassedThresholds,
-  readsCloudBudgetPassedThresholds,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Budgets/CloudBudgetReads";
 import CloudBudget from "../../../Models/DatabaseModels/CloudBudget";
 import ColumnRefusalMessage from "../../../Server/Types/Database/Permissions/ColumnRefusalMessage";
 import SelectPermission from "../../../Server/Types/Database/Permissions/SelectPermission";
+import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import Dictionary from "../../../Types/Dictionary";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
@@ -56,10 +58,13 @@ import Permission, {
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import { keepProjectPermissionsInTab } from "../../Helpers/TabProjectPermissions";
+import { getJestSpyOn } from "../../Spy";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "7c000000-0000-4000-8000-0000000cb0d6",
 );
+
+const ALERT_STATE_COLUMN: string = "alertState";
 
 // What every person signed in holds, whatever their teams say.
 const SIGNED_IN: Array<Permission> = [
@@ -118,20 +123,36 @@ const keepInBrowser: (permissions: Array<Permission>) => void = (
   });
 };
 
+/*
+ * The alerts' state kept to OneUptime, as it was before #11628, wherever
+ * the rule is read: the server's checks and the browser's gate alike.
+ */
+const keepAlertStateToOneUptime: () => void = (): void => {
+  const columnsOf: () => Dictionary<ColumnAccessControl> =
+    CloudBudget.prototype.getColumnAccessControlForAllColumns;
+
+  getJestSpyOn(
+    CloudBudget.prototype,
+    "getColumnAccessControlForAllColumns",
+  ).mockImplementation(function (
+    this: CloudBudget,
+  ): Dictionary<ColumnAccessControl> {
+    const columns: Dictionary<ColumnAccessControl> = columnsOf.call(this);
+
+    return {
+      ...columns,
+      [ALERT_STATE_COLUMN]: {
+        ...(columns[ALERT_STATE_COLUMN] as ColumnAccessControl),
+        read: [],
+      },
+    };
+  } as never);
+};
+
 // Every reader a budget's table lets in, each by the one permission that does.
 const BUDGET_READERS: Array<Permission> = Array.from(
   new Set(new CloudBudget().getReadPermissions()),
 );
-
-// The page's read for a reader, as it goes out.
-const pageSelectFor: (readsPassed: boolean) => JSONObject = (
-  readsPassed: boolean,
-): JSONObject => {
-  return {
-    ...CLOUD_BUDGET_PAGE_SELECT,
-    ...(readsPassed ? { [CLOUD_BUDGET_ALERT_STATE_COLUMN]: true } : {}),
-  };
-};
 
 beforeEach(() => {
   isMasterAdminForTest = false;
@@ -141,30 +162,42 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
   localStorage.clear();
   sessionStorage.clear();
 });
 
 describe("a budget's page, read as each of its readers", () => {
-  test("what the page reads of every reader never names the alerts' state", () => {
-    expect(Object.keys(CLOUD_BUDGET_PAGE_SELECT)).not.toContain(
-      CLOUD_BUDGET_ALERT_STATE_COLUMN,
-    );
+  test("what the page reads of every reader names the alerts' state, beside the budget's settings and spend", () => {
     expect(CLOUD_BUDGET_PAGE_SELECT).toMatchObject({
       name: true,
       alertThresholds: true,
       spentThisPeriod: true,
       projectedThisPeriod: true,
+      [ALERT_STATE_COLUMN]: true,
     });
   });
 
+  test("the alerts' state is read by whoever reads the budget's spend: the same list", () => {
+    const budget: CloudBudget = new CloudBudget();
+
+    expect(budget.getColumnAccessControlFor(ALERT_STATE_COLUMN)?.read).toEqual(
+      budget.getColumnAccessControlFor("spentThisPeriod")?.read,
+    );
+    expect(
+      [
+        ...(budget.getColumnAccessControlFor(ALERT_STATE_COLUMN)?.read || []),
+      ].sort(),
+    ).toEqual([...BUDGET_READERS].sort());
+  });
+
   test.each(BUDGET_READERS)(
-    "a reader with %s is answered the page's read: the server reads every column of it to them",
+    "a reader with %s is answered the page's read, the alerts' state among it: the server reads every column of it to them",
     (reader: Permission) => {
       expect(() => {
         SelectPermission.checkSelectPermission(
           CloudBudget,
-          pageSelectFor(false) as never,
+          CLOUD_BUDGET_PAGE_SELECT as never,
           serverProps([reader]),
         );
       }).not.toThrow();
@@ -172,46 +205,38 @@ describe("a budget's page, read as each of its readers", () => {
   );
 
   test.each(BUDGET_READERS)(
-    "the page's read with the alerts' state, as it went out before, is refused a reader with %s - in the server's own words",
+    "with the alerts' state kept to OneUptime, as before #11628, the page's read is refused a reader with %s - in the server's own words",
     (reader: Permission) => {
+      keepAlertStateToOneUptime();
+
       expect(() => {
         SelectPermission.checkSelectPermission(
           CloudBudget,
-          pageSelectFor(true) as never,
+          CLOUD_BUDGET_PAGE_SELECT as never,
           serverProps([reader]),
         );
       }).toThrow(
         ColumnRefusalMessage.getSelectRefusal({
-          column: CLOUD_BUDGET_ALERT_STATE_COLUMN,
+          column: ALERT_STATE_COLUMN,
           permissions:
-            new CloudBudget().getColumnAccessControlFor(
-              CLOUD_BUDGET_ALERT_STATE_COLUMN,
-            )?.read || [],
+            new CloudBudget().getColumnAccessControlFor(ALERT_STATE_COLUMN)
+              ?.read || [],
         }),
       );
     },
   );
 
   test.each(BUDGET_READERS)(
-    "a reader with %s is never asked for the alerts' state: their browser says they may not read it",
+    "a reader with %s may read it in their browser too: the gate every other read asks says so",
     (reader: Permission) => {
       keepInBrowser([reader]);
 
       expect(PermissionGate.hasPermissionSnapshot()).toBe(true);
-      expect(readsCloudBudgetPassedThresholds()).toBe(false);
+      expect(
+        PermissionGate.canReadColumn(new CloudBudget(), ALERT_STATE_COLUMN),
+      ).toBe(true);
     },
   );
-
-  test("until the permission snapshot lands, the state is not asked for either", () => {
-    expect(PermissionGate.hasPermissionSnapshot()).toBe(false);
-    expect(readsCloudBudgetPassedThresholds()).toBe(false);
-  });
-
-  test("a master admin, who reads every column, is asked for it", () => {
-    isMasterAdminForTest = true;
-
-    expect(readsCloudBudgetPassedThresholds()).toBe(true);
-  });
 });
 
 describe("the thresholds a budget passed this period, as the page says them", () => {
@@ -225,41 +250,68 @@ describe("the thresholds a budget passed this period, as the page says them", ()
     return budget;
   };
 
-  test("not read: nothing is said of them - not that none passed", () => {
-    expect(
-      getCloudBudgetPassedThresholds({
-        budget: budgetWith({ thresholds: [80] }),
-        isAlertStateRead: false,
-      }),
-    ).toBeNull();
+  test("until the page knows the period it shows, nothing is said of them - not that none passed", () => {
+    for (const windowKey of [null, undefined, ""]) {
+      expect(
+        getCloudBudgetPassedThresholds({
+          budget: budgetWith({ month: "2026-11", thresholds: [80] }),
+          windowKey: windowKey,
+        }),
+      ).toBeNull();
+    }
   });
 
-  test("read: the thresholds it passed, or none", () => {
+  test("of the period the page shows: the thresholds it passed, or none", () => {
     expect(
       getCloudBudgetPassedThresholds({
         budget: budgetWith({ month: "2026-11", thresholds: [50, 80] }),
-        isAlertStateRead: true,
+        windowKey: "2026-11",
       }),
     ).toEqual([50, 80]);
+    // A quarter's window is named as the evaluator names it.
+    expect(
+      getCloudBudgetPassedThresholds({
+        budget: budgetWith({ month: "2026-10/3", thresholds: [100] }),
+        windowKey: "2026-10/3",
+      }),
+    ).toEqual([100]);
     expect(
       getCloudBudgetPassedThresholds({
         budget: budgetWith(undefined),
-        isAlertStateRead: true,
+        windowKey: "2026-11",
       }),
     ).toEqual([]);
     expect(
       getCloudBudgetPassedThresholds({
-        budget: budgetWith({ thresholds: "80" }),
-        isAlertStateRead: true,
+        budget: budgetWith({ month: "2026-11", thresholds: "80" }),
+        windowKey: "2026-11",
       }),
     ).toEqual([]);
   });
 
-  test("read: anything but a percent in the list is left out", () => {
+  test("a state of another period - the last one's, before the budget is next checked - passed none of this one's yet", () => {
     expect(
       getCloudBudgetPassedThresholds({
-        budget: budgetWith({ thresholds: [50, "80", null, 100] }),
-        isAlertStateRead: true,
+        budget: budgetWith({ month: "2026-10", thresholds: [50, 80, 100] }),
+        windowKey: "2026-11",
+      }),
+    ).toEqual([]);
+    expect(
+      getCloudBudgetPassedThresholds({
+        budget: budgetWith({ thresholds: [80] }),
+        windowKey: "2026-11",
+      }),
+    ).toEqual([]);
+  });
+
+  test("anything but a percent in the list is left out", () => {
+    expect(
+      getCloudBudgetPassedThresholds({
+        budget: budgetWith({
+          month: "2026-11",
+          thresholds: [50, "80", null, 100],
+        }),
+        windowKey: "2026-11",
       }),
     ).toEqual([50, 100]);
   });

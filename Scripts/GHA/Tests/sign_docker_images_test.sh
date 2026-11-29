@@ -126,6 +126,15 @@ FAKE_INSPECT_FAIL="" FAKE_COSIGN_FAIL="" run_sign no-version
 assert_eq "1" "$(cat "${WORK_DIR}/status")" "refuses to run without a version"
 assert_eq "0" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "and signs nothing"
 
+echo "── invalid --jobs and sequential mode ──"
+FAKE_INSPECT_FAIL="" FAKE_COSIGN_FAIL="" run_sign bad-jobs --version 14.0.102 --jobs 0
+assert_eq "1" "$(cat "${WORK_DIR}/status")" "refuses --jobs 0"
+assert_contains "$(cat "${WORK_DIR}/out.log")" "positive integer" "explains invalid --jobs"
+
+FAKE_INSPECT_FAIL="" FAKE_COSIGN_FAIL="" run_sign seq --version 14.0.102 --registries "ghcr.io/oneuptime" --jobs 1
+assert_eq "0" "$(cat "${WORK_DIR}/status")" "succeeds with --jobs 1"
+assert_eq "28" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "signs every tag in sequential mode"
+
 echo ""
 echo "sign_docker_images: ${PASS} passed, ${FAIL} failed"
 (( FAIL == 0 ))

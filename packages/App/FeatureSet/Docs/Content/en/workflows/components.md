@@ -421,7 +421,7 @@ It returns:
 - **Count**: how many images **Files** holds.
 - **Left Out**: the files the Markdown shows that aren't in **Files**, each with its `name`, `urls`, `fields`, a `reason` and a `message` that says why.
 
-**Files** holds the images' data, so the run's log hides it and shows **Count** and **Left Out** instead. A later block that is handed the images shows them hidden too, in what it received and in what it returned (see [Runs and logs](/docs/workflows/runs-and-logs#the-steps-tab)).
+**Files** holds the images' data, so the run's log hides it and shows **Count** and **Left Out** instead. A later block that is handed the images shows them hidden too, in what it received and in what it returned (see [Runs](/docs/workflows/runs-and-logs#the-steps-tab)).
 
 ### Which images it hands out
 

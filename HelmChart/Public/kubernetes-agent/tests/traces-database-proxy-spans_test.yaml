@@ -26,6 +26,7 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  ebpf.enabled: true
 tests:
   - it: drops every OBI database span of a proxy by default, as the filter's last condition
     asserts:

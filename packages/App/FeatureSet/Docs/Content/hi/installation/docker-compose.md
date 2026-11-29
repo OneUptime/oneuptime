@@ -205,9 +205,10 @@ grep -c "please-change-this" config.env
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` एक डोमेन नाम होना चाहिए: OneUptime किसी IP पते या `localhost` के लिए सर्टिफ़िकेट नहीं ले सकता।
+`HOST` एक डोमेन नाम होना चाहिए: OneUptime किसी IP पते या `localhost` के लिए सर्टिफ़िकेट नहीं ले सकता। खाली छोड़ने पर `npm start` अपने-आप `LETS_ENCRYPT_ACCOUNT_KEY` बना देता है, और `LETS_ENCRYPT_NOTIFICATION_EMAIL` को Let's Encrypt से नवीनीकरण सूचनाएँ मिलती हैं।
 
 #### नई सेटिंग्स के साथ फिर से शुरू करें
 
@@ -381,7 +382,7 @@ Docker Compose एक सर्वर पर हर सेवा की एक �
 | **विज़िटर के पते** | Admin Dashboard का **OneUptime स्वास्थ्य** पेज यह नहीं बताता कि कई लोग एक ही पते से साइन इन करते हैं। [विज़िटर के पते](#विज़िटर-के-पते) देखें। |
 | **बैकअप** | PostgreSQL का बैकअप हर दिन होता है और कॉपियाँ सर्वर से बाहर जाती हैं। देखें [बैकअप और रीस्टोर](#बैकअप-और-रीस्टोर)। |
 | **ईमेल** | Admin Dashboard में **सेटिंग्स > सूचनाएँ > ईमेल** के तहत एक मेल सर्वर सेट है, ताकि OneUptime निमंत्रण और सूचनाएँ भेज सके। देखें [SMTP](/docs/emails/smtp)। |
-| **डिस्क** | ख़ाली जगह पर नज़र रखी जाती है। ClickHouse आपकी रखी टेलीमेट्री के साथ बढ़ता है (देखें [साइज़िंग और क्षमता नियोजन](/docs/installation/sizing)); हर कंटेनर का लॉग 1000 MB तक सीमित है। |
+| **डिस्क** | ख़ाली जगह पर नज़र रखी जाती है। ClickHouse आपकी रखी टेलीमेट्री के साथ बढ़ता है (देखें [साइज़िंग और क्षमता नियोजन](/docs/installation/sizing)); हर कंटेनर का लॉग 50 MB (3 रोटेटेड फ़ाइलें) तक सीमित है। |
 | **अपडेट** | OneUptime हफ़्ते में कम से कम एक बार अपडेट होता है। रिलीज़ अक्सर आती हैं। देखें [OneUptime अपडेट करें](#oneuptime-अपडेट-करें)। |
 | **हाई अवेलेबिलिटी** | अगर इसकी ज़रूरत है, तो Kubernetes पर [Helm चार्ट](https://artifacthub.io/packages/helm/oneuptime/oneuptime) पर जाएँ। |
 
@@ -405,7 +406,7 @@ PostgreSQL में वह सब है जो आप कॉन्फ़िग
 :::steps
 ### बैकअप स्क्रिप्ट को डेटाबेस पासवर्ड दें
 
-`config.env` में `DATABASE_BACKUP_PASSWORD` को `DATABASE_PASSWORD` के मान पर सेट करें। स्क्रिप्ट `config.env` को सादे टेक्स्ट की तरह पढ़ती है, इसलिए साथ आने वाला `${DATABASE_PASSWORD}` कभी भरा नहीं जाता।
+`DATABASE_PASSWORD` को अपने-आप उपयोग करने के लिए `config.env` में `DATABASE_BACKUP_PASSWORD` खाली छोड़ दें (या यदि PostgreSQL बाहरी है तो अलग पासवर्ड सेट करें)।
 
 ### बैकअप चलाएँ
 
@@ -413,7 +414,7 @@ PostgreSQL में वह सब है जो आप कॉन्फ़िग
 npm run backup
 ```
 
-यह आपका sudo पासवर्ड माँगता है और `Backups/db-<day of the month>.backup` लिखता है, इसलिए रोज़ के बैकअप एक महीने पहले वालों की जगह ले लेते हैं। इसे दिन में कम से कम एक बार चलाएँ।
+यह `sudo` के बिना सीधे Docker चलाता है और `Backups/db-<day of the month>.backup` लिखता है, इसलिए रोज़ के बैकअप एक महीने पहले वालों की जगह ले लेते हैं। इसे दिन में कम से कम एक बार चलाएँ, और `config.env` (विशेषकर `ENCRYPTION_SECRET`) का अलग से बैकअप लें।
 
 हर रन OneUptime को बताता है कि वह कैसा रहा, इसलिए Admin Dashboard में सर्वर सेटअप दिखाता है कि पिछला बैकअप कब पूरा हुआ, और बताता है जब कोई बैकअप विफल हुआ हो या पिछला बैकअप एक हफ़्ते से ज़्यादा पुराना हो। जिस रन का dump विफल हुआ, वह यह बताता है और एक त्रुटि के साथ खत्म होता है, ताकि cron job भी जान सके।
 
@@ -443,7 +444,7 @@ services:
 
 ClickHouse आपकी टेलीमेट्री को Docker वॉल्यूम `oneuptime_clickhouse` में रखता है, और कोई स्क्रिप्ट उसका बैकअप नहीं लेती। अगर वह टेलीमेट्री रखनी है, तो [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) जैसे ClickHouse टूल से वॉल्यूम का बैकअप लें, या OneUptime रुके रहने पर उसे कॉपी करें।
 
-PostgreSQL रीस्टोर करने के लिए, `config.env` में `DATABASE_RESTORE_*` मान सेट करें: `DATABASE_RESTORE_PASSWORD` को `DATABASE_PASSWORD` के मान पर, जैसे बैकअप के लिए, और `DATABASE_RESTORE_FILENAME` को रीस्टोर किए जाने वाले बैकअप पर, जैसे `db-31.backup`। फिर `bash restore.sh` चलाएँ। जिस डेटाबेस में यह रीस्टोर करता है, वह पहले से मौजूद होना चाहिए; चल रहे इंस्टॉलेशन में वह होता है।
+PostgreSQL रीस्टोर करने के लिए PostgreSQL चालू रखें, `config.env` में `DATABASE_RESTORE_*` सेट करें (`DATABASE_RESTORE_PASSWORD` खाली छोड़ने पर `DATABASE_PASSWORD` उपयोग होता है), और `DATABASE_RESTORE_FILENAME` को रीस्टोर किए जाने वाले बैकअप पर सेट करें, जैसे `db-31.backup`। फिर `npm run restore` (या `bash restore.sh`) चलाएँ। जिस डेटाबेस में यह रीस्टोर करता है, वह पहले से मौजूद होना चाहिए; चल रहे इंस्टॉलेशन में वह होता है।
 
 > [!CAUTION]
 > `restore.sh` बैकअप के हर ऑब्जेक्ट को फिर से बनाने से पहले लक्ष्य डेटाबेस से हटा देता है। यह शुरू करने से पहले पूछता है; जो डेटाबेस नाम यह दिखाए, उसे जाँच लें।

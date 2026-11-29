@@ -26,8 +26,13 @@
 #   - --progress logs the transfer's size and rate as it goes.
 #
 # BLOG_REPOSITORY_URL (https://github.com/oneuptime/blog) is what to clone.
-# Tests/Ops/HomeBlogClone.test.js sets it, and the timings, to serve the
-# script a repository that stalls.
+# BLOG_SEED_DIR, when set to an existing full (non-shallow) git clone of the
+# blog (for example mounted from the previous release's Home image in CI),
+# seeds the destination locally and fetches only the new commits instead of
+# re-downloading ~4 GB from GitHub. Any problem with the seed (missing,
+# shallow, corrupt, or failed fetch) falls back to a fresh full clone.
+# Tests/Ops/HomeBlogClone.test.js sets BLOG_REPOSITORY_URL, BLOG_SEED_DIR and
+# the timings to exercise stalls and seeded updates.
 
 set -euo pipefail
 
@@ -38,6 +43,7 @@ fi
 
 DESTINATION="$1"
 URL="${BLOG_REPOSITORY_URL:-https://github.com/oneuptime/blog}"
+SEED_DIR="${BLOG_SEED_DIR:-}"
 ATTEMPTS="${BLOG_CLONE_ATTEMPTS:-3}"
 LOW_SPEED_LIMIT="${BLOG_CLONE_LOW_SPEED_LIMIT:-102400}"
 LOW_SPEED_TIME="${BLOG_CLONE_LOW_SPEED_TIME:-120}"
@@ -70,6 +76,90 @@ fi
 if [ -e "$DESTINATION" ]; then
 	echo "CloneBlog: ${DESTINATION} already exists; not cloning into it." >&2
 	exit 1
+fi
+
+# Seed from an existing full clone when available, then incrementally fetch
+# every branch and tag from origin so the result is a clean, full-history
+# checkout identical to a fresh clone. Returns 0 on success; returns 1 (with
+# DESTINATION cleaned up) so the caller falls back to a full clone.
+try_seed_and_fetch() {
+	local seed="$1"
+
+	if [ -z "$seed" ] || [ ! -d "${seed}/.git" ]; then
+		return 1
+	fi
+
+	if ! git -c safe.directory='*' -C "$seed" rev-parse --verify HEAD >/dev/null 2>&1; then
+		echo "CloneBlog: seed at ${seed} has no valid HEAD; falling back to full clone." >&2
+		return 1
+	fi
+
+	if [ "$(git -c safe.directory='*' -C "$seed" rev-parse --is-shallow-repository 2>/dev/null || echo true)" != "false" ]; then
+		echo "CloneBlog: seed at ${seed} is shallow; falling back to full clone." >&2
+		return 1
+	fi
+
+	echo "CloneBlog: seeding ${DESTINATION} from ${seed}"
+	if ! cp -R "$seed" "$DESTINATION"; then
+		rm -rf -- "$DESTINATION"
+		echo "CloneBlog: failed to copy seed from ${seed}; falling back to full clone." >&2
+		return 1
+	fi
+	chmod -R u+w "$DESTINATION" 2>/dev/null || true
+
+	if ! git -C "$DESTINATION" remote set-url origin "$URL"; then
+		rm -rf -- "$DESTINATION"
+		return 1
+	fi
+
+	local seed_attempt=1
+	while true; do
+		echo "CloneBlog: fetching updates from ${URL} into seeded ${DESTINATION} (attempt ${seed_attempt} of ${ATTEMPTS})"
+		if git -C "$DESTINATION" \
+			-c http.lowSpeedLimit="$LOW_SPEED_LIMIT" \
+			-c http.lowSpeedTime="$LOW_SPEED_TIME" \
+			fetch --prune --tags --progress origin; then
+			local default_branch=""
+			default_branch="$(git -C "$DESTINATION" \
+				-c http.lowSpeedLimit="$LOW_SPEED_LIMIT" \
+				-c http.lowSpeedTime="$LOW_SPEED_TIME" \
+				ls-remote --symref origin HEAD 2>/dev/null \
+				| sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' \
+				| head -n 1 || true)"
+			if [ -z "$default_branch" ]; then
+				default_branch="$(git -C "$DESTINATION" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
+			fi
+			if [ -z "$default_branch" ]; then
+				default_branch="$(git -C "$DESTINATION" symbolic-ref --short HEAD 2>/dev/null || true)"
+			fi
+			if [ -n "$default_branch" ] \
+				&& git -C "$DESTINATION" rev-parse --verify "refs/remotes/origin/${default_branch}" >/dev/null 2>&1 \
+				&& git -C "$DESTINATION" checkout -B "$default_branch" "refs/remotes/origin/${default_branch}" >/dev/null 2>&1 \
+				&& git -C "$DESTINATION" reset --hard "refs/remotes/origin/${default_branch}" >/dev/null 2>&1 \
+				&& git -C "$DESTINATION" clean -fdx >/dev/null 2>&1 \
+				&& [ "$(git -C "$DESTINATION" rev-parse --is-shallow-repository 2>/dev/null || echo true)" = "false" ]; then
+				echo "CloneBlog: updated seeded blog from ${URL} on attempt ${seed_attempt}"
+				return 0
+			fi
+			echo "CloneBlog: could not check out remote HEAD in seeded ${DESTINATION}; falling back to full clone." >&2
+			rm -rf -- "$DESTINATION"
+			return 1
+		fi
+
+		if [ "$seed_attempt" -ge "$ATTEMPTS" ]; then
+			echo "CloneBlog: seeded fetch from ${URL} failed after ${seed_attempt} attempts; falling back to full clone." >&2
+			rm -rf -- "$DESTINATION"
+			return 1
+		fi
+
+		echo "CloneBlog: seeded fetch attempt ${seed_attempt} failed; trying again in ${RETRY_DELAY}s." >&2
+		sleep "$RETRY_DELAY"
+		seed_attempt=$((seed_attempt + 1))
+	done
+}
+
+if [ -n "$SEED_DIR" ] && try_seed_and_fetch "$SEED_DIR"; then
+	exit 0
 fi
 
 attempt=1

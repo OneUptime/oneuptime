@@ -3,6 +3,7 @@ import SecurityEventConnectorProvider from "../../../Types/SecurityEvent/Connect
 import {
   AccountChange,
   AccountChangeKind,
+  AccountChangePolicyEvent,
   AccountChangeProvider,
   AccountChangeSubject,
 } from "../../../Utils/SecurityCase/AttackAccountChanges";
@@ -25,6 +26,7 @@ import {
   AwsIamRole,
   AwsIamSession,
   AwsIamUser,
+  getAwsCloudTrailEventRecord,
   getAwsIamLoginProfile,
   getAwsIamRole,
   getAwsIamRolePolicyDocument,
@@ -41,6 +43,7 @@ import {
   listAwsIamRolePolicyNames,
   listAwsIamUserPolicyNames,
 } from "../CloudConnection/Aws/AwsIamUsers";
+import { CloudReadBudgetSpent } from "../CloudConnection/CloudConnectorTypes";
 import DataSourceHttpFetch from "../DataSource/HttpFetch";
 import {
   ConnectorTransport,
@@ -92,7 +95,9 @@ import {
  *                       managed or inline policy (#11038), naming the
  *                       outside accounts the role trusts now; an inline
  *                       policy by its document, held to the ones the
- *                       attack wrote (#11377)
+ *                       attack wrote (#11377), each read whole, from
+ *                       the account's CloudTrail event history where
+ *                       OneUptime kept it cut short (#11551)
  *
  * A change the product cannot say anything of, or one the connection was
  * not given the access to read (NotGranted: a delegation without the
@@ -148,8 +153,9 @@ export enum AccountChangePolicyDocument {
   // None the case's events show, each read whole: what the attack wrote is gone.
   Changed = "Changed",
   /*
-   * There is no telling: CloudTrail cut one of them short (OneUptime keeps
-   * an attribute's first 1,000 characters), or it or the one IAM has now
+   * There is no telling: one of them is cut short (OneUptime keeps an
+   * attribute's first 1,000 characters) and the account's CloudTrail event
+   * history could not give it whole (#11551), or it or the one IAM has now
    * is not a whole policy.
    */
   NotComparable = "NotComparable",
@@ -271,6 +277,67 @@ export function compareInlinePolicyDocument(data: {
   })
     ? AccountChangePolicyDocument.Changed
     : AccountChangePolicyDocument.NotComparable;
+}
+
+// A text of a CloudTrail record, by its path: "" for anything that is not one.
+function readRecordText(record: JSONObject, path: Array<string>): string {
+  let value: unknown = record;
+
+  for (const key of path) {
+    value =
+      value && typeof value === "object" && !Array.isArray(value)
+        ? (value as Record<string, unknown>)[key]
+        : undefined;
+  }
+
+  return typeof value === "string" ? value : "";
+}
+
+/*
+ * The document a CloudTrail record holds whole, when the record is the
+ * call a case's event recorded (#11551): the same event, the change's own
+ * call (PutRolePolicy, PutUserPolicy, UpdateAssumeRolePolicy) to IAM that
+ * succeeded, in the change's account, on its role or user - and, for an
+ * inline policy, its policy - names case aside, as IAM reads them; and a
+ * whole policy that begins with what OneUptime kept of it. Anything else
+ * is not that call, and is never read in its place: null.
+ */
+export function readRecordedPolicyDocument(data: {
+  record: JSONObject;
+  change: AccountChange;
+  eventId: string;
+  // The document as the case's event kept it: cut short.
+  kept: string;
+}): string | null {
+  const { record, change } = data;
+  const kept: string = data.kept.trim();
+  const parameter: (name: string) => string = (name: string): string => {
+    return readRecordText(record, ["requestParameters", name]);
+  };
+  const account: string = readRecordText(record, ["recipientAccountId"]);
+  const document: string = parameter("policyDocument");
+  const isTheCall: boolean =
+    Boolean(data.eventId) &&
+    readRecordText(record, ["eventID"]) === data.eventId &&
+    readRecordText(record, ["eventSource"]) === "iam.amazonaws.com" &&
+    readRecordText(record, ["eventName"]) === change.eventName &&
+    !readRecordText(record, ["errorCode"]) &&
+    (!account || !change.cloudAccountId || account === change.cloudAccountId) &&
+    sameText(
+      parameter(
+        change.subject === AccountChangeSubject.Role ? "roleName" : "userName",
+      ),
+      change.account,
+    ) &&
+    (change.kind !== AccountChangeKind.Policy ||
+      sameText(parameter("policyName"), change.objectName));
+
+  return isTheCall &&
+    Boolean(kept) &&
+    document.trimStart().startsWith(kept) &&
+    readAwsPolicyDocument(document) !== null
+    ? document
+    : null;
 }
 
 function names(items: Array<{ name: string }>): Array<string> {
@@ -842,6 +909,71 @@ export default class AccountChangeReadBack {
     }
   }
 
+  /*
+   * The documents the case's events show written to a policy, each whole
+   * where it can be read so (#11551). OneUptime keeps an event's first
+   * 1,000 characters of each value, so a longer document - a statement
+   * appended to a long CI policy - is read again from the account's
+   * CloudTrail event history, by the event that set it
+   * (getAwsCloudTrailEventRecord), and taken only when that record is the
+   * very call the case's event recorded (readRecordedPolicyDocument). The
+   * attack's last is read first: it alone can say what the attack wrote
+   * is still there.
+   *
+   * One the history does not give - it keeps 90 days, AWS refused the
+   * read, or the session's reads of it are spent - stays as it was kept,
+   * cut short, and the comparison never reads it as done or undone. A read
+   * the history fails at is thrown, as every read is.
+   */
+  public static async readWholePolicyDocuments(data: {
+    session: AwsIamSession;
+    change: AccountChange;
+  }): Promise<AccountChange> {
+    const { session, change } = data;
+    const documents: Array<string> = [...change.policyDocuments];
+
+    for (let index: number = documents.length - 1; index >= 0; index--) {
+      const kept: string = documents[index]!;
+      const event: AccountChangePolicyEvent | undefined =
+        change.policyDocumentEvents?.[index];
+
+      if (readAwsPolicyDocument(kept) || !event?.eventId) {
+        continue;
+      }
+
+      let record: JSONObject | null;
+
+      try {
+        record = await getAwsCloudTrailEventRecord(session, event);
+      } catch (error) {
+        // Refused, or the reads a case makes of it spent: every other stays cut too.
+        if (
+          error instanceof AwsIamAccessNotGranted ||
+          error instanceof CloudReadBudgetSpent
+        ) {
+          break;
+        }
+
+        throw error;
+      }
+
+      const whole: string | null = record
+        ? readRecordedPolicyDocument({
+            record,
+            change,
+            eventId: event.eventId,
+            kept,
+          })
+        : null;
+
+      if (whole) {
+        documents[index] = whole;
+      }
+    }
+
+    return { ...change, policyDocuments: documents };
+  }
+
   private static async readIamUser(data: {
     session: AwsIamSession;
     change: AccountChange;
@@ -979,6 +1111,7 @@ export default class AccountChangeReadBack {
         }
 
         return await AccountChangeReadBack.readInlinePolicy({
+          session,
           change,
           facts,
           gone,
@@ -1123,7 +1256,13 @@ export default class AccountChangeReadBack {
       case AccountChangeKind.Trust:
         return AccountChangeReadBack.readIamTrust({
           providersNow,
-          change,
+          // Each trust policy the attack set whole, where one was cut short (#11551).
+          change: trustsNow
+            ? await AccountChangeReadBack.readWholePolicyDocuments({
+                session,
+                change,
+              })
+            : change,
           trustsNow,
           outsideNow,
           facts,
@@ -1152,6 +1291,7 @@ export default class AccountChangeReadBack {
         }
 
         return await AccountChangeReadBack.readInlinePolicy({
+          session,
           change,
           facts,
           gone,
@@ -1186,14 +1326,22 @@ export default class AccountChangeReadBack {
    *                 it, each read whole;
    *   still there   its document is the last one the attack wrote;
    *   to confirm    it is an earlier one the case's events show (the old
-   *                 one, or the attack's first), one of theirs CloudTrail
-   *                 cut short, or no policy - never undone on a document
-   *                 OneUptime could not compare - or AWS refused the
-   *                 document's read: a connection whose command was run
-   *                 before it was granted, which the step says to run
-   *                 again. The user's or role's page stays linked.
+   *                 one, or the attack's first), one of theirs cut short
+   *                 that the account's CloudTrail event history could not
+   *                 give whole (#11551: past its 90 days, or refused), or
+   *                 no policy - never undone on a document OneUptime could
+   *                 not compare - or AWS refused the document's read: a
+   *                 connection whose command was run before it was
+   *                 granted, which the step says to run again. The user's
+   *                 or role's page stays linked.
+   *
+   * Each of the case's documents is compared whole: one cut short at
+   * OneUptime's 1,000 characters is read whole again first
+   * (readWholePolicyDocuments).
    */
   private static async readInlinePolicy(data: {
+    // The account's: what reads a document cut short whole (#11551).
+    session: AwsIamSession;
     change: AccountChange;
     facts: (
       state: AccountChangeState,
@@ -1248,9 +1396,21 @@ export default class AccountChangeReadBack {
       return facts(AccountChangeState.Undone);
     }
 
+    /*
+     * Each written document whole, where one was cut short (#11551): worth
+     * reading only when IAM's is a policy to compare them with.
+     */
+    const written: Array<string> = readAwsPolicyDocument(document)
+      ? (
+          await AccountChangeReadBack.readWholePolicyDocuments({
+            session: data.session,
+            change,
+          })
+        ).policyDocuments
+      : change.policyDocuments;
     const reading: AccountChangePolicyDocument = compareInlinePolicyDocument({
       now: document,
-      written: change.policyDocuments,
+      written,
     });
 
     switch (reading) {
@@ -1283,10 +1443,15 @@ export default class AccountChangeReadBack {
    *   to confirm   anything else: changed since, but still letting in one
    *                of them (it may have been let in before the attack, or
    *                be held tighter now), a policy that let in neither
-   *                changed since, or one CloudTrail cut short - never
-   *                undone on what OneUptime could not read. It names what
-   *                the person checks: what the attack's let in that is let
-   *                in now, or, past telling, everything let in now.
+   *                changed since, or one cut short that the account's
+   *                CloudTrail event history could not give whole (#11551)
+   *                - never undone on what OneUptime could not read. It
+   *                names what the person checks: what the attack's let in
+   *                that is let in now, or, past telling, everything let in
+   *                now.
+   *
+   * The attack's policies are read whole first, by its caller
+   * (readWholePolicyDocuments).
    */
   private static readIamTrust(data: {
     change: AccountChange;

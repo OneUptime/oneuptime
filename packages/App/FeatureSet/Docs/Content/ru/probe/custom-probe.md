@@ -128,7 +128,7 @@ spec:
 :::
 
 > [!TIP]
-> Зонду, который должен проверять частные адреса, например `http://10.0.0.5/health`, нужно `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Зонды отклоняют частные адреса, пока вы их не разрешите: см. [Доступ к частной сети](/docs/self-hosted/private-network-access).
+> Зонду, который должен проверять частные адреса, например `http://10.0.0.5/health`, нужно `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Зонды отклоняют частные адреса, пока вы их не разрешите: см. [Доступ к частной сети](/docs/self-hosted/private-network-access). Если вам не нужен пассивный сбор Syslog или потоков на портах хоста, задайте `PROBE_SYSLOG_RECEIVER_ENABLED=false` и `PROBE_NETFLOW_RECEIVER_ENABLED=false` (или используйте скрипт `/install/probe` вашего сервера, который отключает их по умолчанию).
 
 ## Обновите зонд
 

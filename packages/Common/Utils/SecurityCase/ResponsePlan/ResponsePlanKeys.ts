@@ -32,6 +32,8 @@ export const RESPONSE_STEP_KINDS: {
   fixCredentials: string;
   fixBruteForce: string;
   fixAccountChanges: string;
+  liftCrowdSecBan: string;
+  allowlistInCrowdSec: string;
 } = {
   take: "confirm:take",
   requests: "confirm:requests",
@@ -56,6 +58,9 @@ export const RESPONSE_STEP_KINDS: {
   fixCredentials: "fix:credentials",
   fixBruteForce: "fix:brute-force",
   fixAccountChanges: "fix:account-changes",
+  // CrowdSec's ban of the project's own address (#11519): lifted, then allowlisted there.
+  liftCrowdSecBan: "contain:lift-crowdsec-ban",
+  allowlistInCrowdSec: "fix:crowdsec-allowlist",
 };
 
 // A short, stable hash of a text: FNV-1a, 32 bits, as hex.

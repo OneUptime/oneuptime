@@ -194,6 +194,12 @@ export const ROLLUP_CATEGORY_BY_EVENT_TYPE: Record<
    */
   [NotificationSettingEventType.SEND_CLOUD_BUDGET_THRESHOLD_NOTIFICATION]:
     RollupCategory.ServicesAndInfrastructure,
+  /*
+   * An XCP-ng connection's API token about to expire (#11316): filed with
+   * the notices of the pools it reads.
+   */
+  [NotificationSettingEventType.SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION]:
+    RollupCategory.ServicesAndInfrastructure,
 
   // AI Agent Status change Notification
   [NotificationSettingEventType.SEND_AI_AGENT_STATUS_CHANGED_OWNER_NOTIFICATION]:

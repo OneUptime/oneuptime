@@ -31,6 +31,13 @@ import LinkedPullRequestReader from "./LinkedPullRequestReader";
  *      where it belongs - a case's steps checked, an issue's production
  *      check started.
  *
+ * A row is written without the hooks a person's change runs, so nothing
+ * would tell the pages open on it (#11290): the kind announces what changed
+ * (LinkedPullRequestKind.announce) once it is written, and a colleague
+ * watching the case's Response Plan or the issue's How to Fix card sees the
+ * merge, the close and the deploy as they happen - each reader only the
+ * links their own read finds, as for any live update (RealtimeAudience).
+ *
  * Each kind of link (LinkedPullRequestKind) says where its rows are kept
  * and what it does once something changed. Each link is followed in
  * isolation: one host that does not answer never stops the others, and is
@@ -73,6 +80,12 @@ export interface LinkedPullRequestKind<T extends FollowedLink> {
     update: JSONObject;
     isChanged: boolean;
   }) => Promise<void>;
+  /*
+   * Tells the pages open on the link that it changed, once a change is
+   * written (written without hooks, nothing else does): its service's live
+   * update, which reaches only those who may read the link.
+   */
+  announce: (row: T) => Promise<void>;
   // What else a merge writes on the row (a Data Security fix's production status).
   fieldsWhenMerged?: ((data: { row: T; now: Date }) => JSONObject) | undefined;
   // The deploy that shipped it, said where it belongs, as soon as it is found.
@@ -225,9 +238,15 @@ export default class LinkedPullRequestFollower {
     try {
       await kind.write({ row, update, isChanged: followed.isChanged });
 
-      if (followed.isChanged && kind.afterChange) {
+      if (followed.isChanged) {
         Object.assign(row, update);
-        await kind.afterChange({ row, followed, run });
+
+        // The merge, the close or the deploy shows at once, before what follows it.
+        await LinkedPullRequestFollower.announce({ kind, row });
+
+        if (kind.afterChange) {
+          await kind.afterChange({ row, followed, run });
+        }
       }
     } catch (error) {
       logger.error(
@@ -237,5 +256,22 @@ export default class LinkedPullRequestFollower {
     }
 
     return followed;
+  }
+
+  /*
+   * A changed link announced through its kind. Never throws: the change is
+   * written either way, and a page reads it at its next read.
+   */
+  public static async announce<T extends FollowedLink>(data: {
+    kind: LinkedPullRequestKind<T>;
+    row: T;
+  }): Promise<void> {
+    try {
+      await data.kind.announce(data.row);
+    } catch (error) {
+      logger.debug(
+        `LinkedPullRequestFollower: could not announce a change of ${data.kind.name} ${data.row.id?.toString() || ""}; pages read it at their next read: ${String(error)}`,
+      );
+    }
   }
 }

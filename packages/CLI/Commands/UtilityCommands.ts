@@ -120,7 +120,7 @@ export function getVersionMismatchWarning(
 }
 
 // The project an API key belongs to: the one project it may read.
-async function readKeyProject(
+export async function readKeyProject(
   creds: ResolvedCredentials,
 ): Promise<{ _id: string; name: string } | null> {
   try {
@@ -333,16 +333,29 @@ export function registerUtilityCommands(program: Command): void {
     .command("resources")
     .description("List all available resource types")
     .option("--type <type>", "Filter by model type: database, analytics")
+    .option("--search <term>", "Filter resources matching name or API path")
     .addOption(createOutputOption())
     .addOption(createJsonOption())
-    .action((options: { type?: string }, cmd: Command) => {
+    .action((options: { type?: string; search?: string }, cmd: Command) => {
       const resources: ResourceInfo[] = discoverResources();
 
-      const filtered: ResourceInfo[] = options.type
+      let filtered: ResourceInfo[] = options.type
         ? resources.filter((r: ResourceInfo) => {
             return r.modelType === options.type;
           })
         : resources;
+
+      if (options.search) {
+        const needle: string = options.search.trim().toLowerCase();
+        filtered = filtered.filter((r: ResourceInfo) => {
+          return (
+            r.name.toLowerCase().includes(needle) ||
+            r.singularName.toLowerCase().includes(needle) ||
+            r.pluralName.toLowerCase().includes(needle) ||
+            r.apiPath.toLowerCase().includes(needle)
+          );
+        });
+      }
 
       const outputFormat: OutputFormat = resolveOutputFormat(cmd);
 

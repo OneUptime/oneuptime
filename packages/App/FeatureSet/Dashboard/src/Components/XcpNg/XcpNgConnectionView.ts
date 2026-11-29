@@ -13,6 +13,7 @@ import XcpNgConnectionTestStatus from "Common/Types/XcpNg/XcpNgConnectionTestSta
 import XcpNgConnectionType, {
   XcpNgConnectionTypeUtil,
 } from "Common/Types/XcpNg/XcpNgConnectionType";
+import { isEditConnectionAsked } from "Common/Types/XcpNg/XcpNgEditConnectionLink";
 import {
   XcpNgApiTokenSummary,
   XcpNgCollectionSummary,
@@ -66,6 +67,19 @@ import { getProbeCollectionDescription } from "../Probe/ProbeCollectionDescripti
 
 // ?connect=1 on the Connections page opens Connect (the Pools page links so).
 export const XCP_NG_CONNECT_QUERY_PARAM: string = "connect";
+
+/*
+ * ?edit=connection on a connection's page opens Edit Connection once the
+ * connection is read (#11316): an API token's expiry notice links so, and
+ * the new token is typed in at once - for one who may edit the connection.
+ * Anyone else sees the page as ever.
+ */
+export function shouldOpenEditConnectionFromLink(data: {
+  queryValue: string | null | undefined;
+  canEdit: boolean;
+}): boolean {
+  return data.canEdit && isEditConnectionAsked(data.queryValue);
+}
 
 // How often a page asks again while a test or a first read is pending.
 export const XCP_NG_TEST_POLL_INTERVAL_IN_MS: number = 2000;

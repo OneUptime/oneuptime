@@ -128,7 +128,7 @@ spec:
 :::
 
 > [!TIP]
-> پرابی که باید نشانی‌های خصوصی، مانند `http://10.0.0.5/health`، را بررسی کند به `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` نیاز دارد. پراب‌ها نشانی‌های خصوصی را رد می‌کنند تا وقتی که اجازه‌شان را بدهید: [دسترسی به شبکه خصوصی](/docs/self-hosted/private-network-access) را ببینید.
+> پرابی که باید نشانی‌های خصوصی، مانند `http://10.0.0.5/health`، را بررسی کند به `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` نیاز دارد. پراب‌ها نشانی‌های خصوصی را رد می‌کنند تا وقتی که اجازه‌شان را بدهید: [دسترسی به شبکه خصوصی](/docs/self-hosted/private-network-access) را ببینید. اگر به دریافت غیرفعال Syslog یا جریان روی پورت‌های میزبان نیاز ندارید، `PROBE_SYSLOG_RECEIVER_ENABLED=false` و `PROBE_NETFLOW_RECEIVER_ENABLED=false` را تنظیم کنید (یا از اسکریپت `/install/probe` سرور خود استفاده کنید که به‌طور پیش‌فرض آن‌ها را خاموش می‌کند).
 
 ## به‌روزرسانی پراب
 

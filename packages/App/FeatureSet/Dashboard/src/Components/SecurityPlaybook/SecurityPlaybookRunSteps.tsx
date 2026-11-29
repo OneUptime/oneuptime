@@ -25,6 +25,10 @@ import {
   getSkippedRunIf,
 } from "./SecurityPlaybookRunStepRows";
 import SecurityPlaybookStepFlag from "./SecurityPlaybookStepFlag";
+import {
+  UNVOUCHED_PROXY_TARGET,
+  UNVOUCHED_PROXY_TARGET_UNKNOWN,
+} from "../SecurityEvents/UnvouchedProxyCopy";
 import Button, {
   ButtonSize,
   ButtonStyleType,
@@ -41,15 +45,10 @@ import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence
 /*
  * A proposed address whose block waits for a person (#11389): the case's
  * requests named it as a client that came through a proxy nothing vouches
- * for, so the client may have written it.
+ * for, so the client may have written it. The same words as the case's
+ * Response Plan says beside the address's block (#11498).
  */
-export const UNVOUCHED_PROXY_TARGET: string = translationKey(
-  "Came through {{proxy}}, a private address you haven't listed as a proxy: the client may have written this address",
-);
-
-export const UNVOUCHED_PROXY_TARGET_UNKNOWN: string = translationKey(
-  "Came through proxies OneUptime can't name: the client may have written this address",
-);
+export { UNVOUCHED_PROXY_TARGET, UNVOUCHED_PROXY_TARGET_UNKNOWN };
 
 function getMarker(status: string | undefined): {
   icon: IconProp;

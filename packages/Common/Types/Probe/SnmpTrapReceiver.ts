@@ -160,8 +160,10 @@ export interface SnmpTrapReceiverReport {
  * One SNMPv3 user a probe's receiver accepts, as the server hands it over:
  * already read with the parse() the poller uses, so a stored "SHA-256" is
  * SHA256 here and an unset protocol is the poller's default (MD5, DES).
- * `addresses` are the addresses of the devices the user belongs to: the
- * receiver tries a user on the devices it belongs to first. A site's
+ * `addresses` are the addresses of the devices the user belongs to - their
+ * hostnames when those are addresses, their Other Addresses, and what the
+ * DNS names of the devices added by one resolve to (#11559) - and the
+ * receiver tries the users at a message's source address first. A site's
  * default credential profile belongs to no device yet, and has none.
  */
 export interface SnmpTrapReceiverUser {

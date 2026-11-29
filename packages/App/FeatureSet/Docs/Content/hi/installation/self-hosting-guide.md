@@ -73,6 +73,7 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 क्या आप पहले से कोई रिवर्स प्रॉक्सी चलाते हैं, जैसे Caddy, Nginx या लोड बैलेंसर? `PROVISION_SSL=false` रखें, `HTTP_PROTOCOL=https` और `TRUSTED_PROXY_HOPS=2` सेट करें, और देखें [अपनी ख़ुद की रिवर्स प्रॉक्सी इस्तेमाल करें](/docs/installation/docker-compose#अपनी-ख़ुद-की-रिवर्स-प्रॉक्सी-इस्तेमाल-करें)।

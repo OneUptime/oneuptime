@@ -128,7 +128,7 @@ spec:
 :::
 
 > [!TIP]
-> `http://10.0.0.5/health` 같은 사설 주소를 확인해야 하는 프로브에는 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`가 필요합니다. 허용하기 전까지 프로브는 사설 주소를 거부합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요.
+> `http://10.0.0.5/health` 같은 사설 주소를 확인해야 하는 프로브에는 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`가 필요합니다. 허용하기 전까지 프로브는 사설 주소를 거부합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요. 호스트 포트에서 수동 Syslog 또는 플로우 수집이 필요 없다면 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 및 `PROBE_NETFLOW_RECEIVER_ENABLED=false`를 설정하세요(또는 이를 기본 비활성화하는 서버의 `/install/probe` 스크립트를 사용하세요).
 
 ## 프로브 업데이트
 

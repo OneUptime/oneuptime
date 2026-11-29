@@ -18,6 +18,14 @@
  * These run the scripts' own lines - the package.json script as npm runs it,
  * the drift check's config.env loader and port line as bash runs them - with
  * a stand-in node that prints what it was started with.
+ *
+ * The stand-in is a file of the checkout (Fixtures/StandInNode/node), and the
+ * line runs with a PATH of that stand-in and links to the tools it runs
+ * besides - its shells and env - so no other node can be found (#11277). The
+ * stand-in was written into a temporary folder, and the PATH was the
+ * machine's own after it: where that folder's files could not be run, `env`
+ * went on down the PATH to the real node, which could not load
+ * ts-node/register from there, and the suite failed on a developer's Mac.
  */
 
 const fs = require("fs");
@@ -53,23 +61,61 @@ const SHELLS = [
   );
 });
 
-// A node that prints its environment's database settings and its arguments.
-const STAND_IN_NODE = [
-  "#!/bin/sh",
-  'printf "DATABASE_HOST=%s\\n" "$DATABASE_HOST"',
-  'printf "DATABASE_PORT=%s\\n" "$DATABASE_PORT"',
-  'printf "RUN_DATABASE_MIGRATIONS_ON_BOOT=%s\\n" "$RUN_DATABASE_MIGRATIONS_ON_BOOT"',
-  'printf "DATABASE_MIGRATION_WAIT_TIMEOUT_MS=%s\\n" "$DATABASE_MIGRATION_WAIT_TIMEOUT_MS"',
-  'for argument in "$@"; do printf "ARG=%s\\n" "$argument"; done',
-  "",
-].join("\n");
+/*
+ * The stand-in node, a file of the checkout: it prints its environment's
+ * database settings and its arguments, and runs nothing.
+ */
+const STAND_IN_DIRECTORY = path.join(__dirname, "Fixtures", "StandInNode");
+
+// What the script line runs besides node: its shells, and env.
+const LINE_TOOLS = ["sh", "env", "dash", "bash", "busybox"];
+
+// The first `name` this machine's PATH can run, or null.
+function onPath(name) {
+  for (const directory of (process.env.PATH || "").split(path.delimiter)) {
+    const candidate = path.join(directory || ".", name);
+
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+
+      if (fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // Not here: the next directory.
+    }
+  }
+
+  return null;
+}
+
+/*
+ * A folder of links to LINE_TOOLS, those this machine has, in `directory`:
+ * a PATH of it and the stand-in's folder has no other node on it.
+ */
+function lineToolsIn(directory) {
+  const tools = path.join(directory, "tools");
+
+  fs.mkdirSync(tools);
+
+  for (const name of LINE_TOOLS) {
+    const found = onPath(name);
+
+    if (found) {
+      fs.symlinkSync(found, path.join(tools, name));
+    }
+  }
+
+  return tools;
+}
 
 /*
  * Runs the ai-eval script line, as npm would with `npm run ai-eval --
  * <extra>`, in a throwaway folder holding config.env (none when null) and
- * the real WithConfig.sh, with the stand-in node first on the PATH.
+ * the real WithConfig.sh, with a PATH of the stand-in node and the line's
+ * tools (without the stand-in when `withStandIn` is false).
  */
-function runAiEval({ config, extra, shell }) {
+function runAiEval({ config, extra, shell, withStandIn = true }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-eval-"));
 
   try {
@@ -80,14 +126,11 @@ function runAiEval({ config, extra, shell }) {
       path.join(REPO_ROOT, "Scripts", "Install", "WithConfig.sh"),
       path.join(directory, "Scripts", "Install", "WithConfig.sh"),
     );
-    fs.mkdirSync(path.join(directory, "bin"));
-    fs.writeFileSync(path.join(directory, "bin", "node"), STAND_IN_NODE, {
-      mode: 0o755,
-    });
     if (config !== null) {
       fs.writeFileSync(path.join(directory, "config.env"), config);
     }
 
+    const tools = lineToolsIn(directory);
     const runner = shell || ["sh"];
     const result = spawnSync(
       runner[0],
@@ -96,7 +139,9 @@ function runAiEval({ config, extra, shell }) {
         cwd: directory,
         encoding: "utf8",
         env: {
-          PATH: `${path.join(directory, "bin")}:${process.env.PATH}`,
+          PATH: (withStandIn ? [STAND_IN_DIRECTORY, tools] : [tools]).join(
+            path.delimiter,
+          ),
         },
       },
     );
@@ -104,17 +149,27 @@ function runAiEval({ config, extra, shell }) {
     const lines = (result.stdout || "").split("\n").filter(Boolean);
     const values = new Map();
     const args = [];
+    let standIn = null;
     for (const line of lines) {
       const at = line.indexOf("=");
       const name = line.slice(0, at);
       if (name === "ARG") {
         args.push(line.slice(at + 1));
+      } else if (name === "STAND_IN") {
+        standIn = line.slice(at + 1);
       } else {
         values.set(name, line.slice(at + 1));
       }
     }
 
-    return { status: result.status, stderr: result.stderr, values, args };
+    return {
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      standIn,
+      values,
+      args,
+    };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -147,6 +202,7 @@ describe("npm run ai-eval reaches PostgreSQL where the stack publishes it", () =
 
       expect(run.stderr).toBe("");
       expect(run.status).toBe(0);
+      expect(run.standIn).toBe("node");
       expect(Object.fromEntries(run.values)).toEqual({
         DATABASE_HOST: "localhost",
         DATABASE_PORT: "5411",
@@ -184,6 +240,7 @@ describe("npm run ai-eval reaches PostgreSQL where the stack publishes it", () =
     const run = runAiEval({ config: TEMPLATE });
 
     expect(run.status).toBe(0);
+    expect(run.standIn).toBe("node");
     expect(published).toBe("DATABASE_PUBLISHED_PORT=5400");
     expect(run.values.get("DATABASE_PORT")).toBe("5400");
   });
@@ -196,6 +253,7 @@ describe("npm run ai-eval reaches PostgreSQL where the stack publishes it", () =
     });
 
     expect(run.status).toBe(0);
+    expect(run.standIn).toBe("node");
     expect(run.values.get("DATABASE_PORT")).toBe("5412");
     expect(run.args).toEqual([
       "--require",
@@ -205,6 +263,26 @@ describe("npm run ai-eval reaches PostgreSQL where the stack publishes it", () =
       "--limit=5",
       "two words",
     ]);
+  });
+
+  test("the line finds no node but the stand-in: without it there is none at all, the machine's own included", () => {
+    // The checkout's stand-in can be run, as git keeps it.
+    expect(
+      fs.statSync(path.join(STAND_IN_DIRECTORY, "node")).mode & 0o111,
+    ).not.toBe(0);
+    // Its folder holds nothing else a PATH could find.
+    expect(fs.readdirSync(STAND_IN_DIRECTORY)).toEqual(["node"]);
+
+    const run = runAiEval({
+      config: "DATABASE_PUBLISHED_PORT=5411\n",
+      withStandIn: false,
+    });
+
+    // env finds no node to run, so nothing can try to load ts-node/register.
+    expect(run.status).toBe(127);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toMatch(/node/);
+    expect(run.stderr).not.toContain("ts-node");
   });
 });
 

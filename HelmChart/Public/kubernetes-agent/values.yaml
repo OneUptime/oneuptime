@@ -70,13 +70,30 @@ installedAs: ""
 # the profiler back on, because those platforms cannot run them.
 preset: ""
 
+# Feature profile controlling optional, higher-overhead modules (eBPF
+# auto-instrumentation, Kubernetes AI agent, and OpenCost / Prometheus cost
+# monitoring).
+#
+#   "" / lightweight (default) — Lightweight install: cluster/node metrics, pod
+#                                logs, and Kubernetes events only. Optional
+#                                modules (ebpf, aiAgent, cost) stay off until
+#                                you enable them individually or pick `full`.
+#   full                       — Enables eBPF auto-instrumentation (on platforms
+#                                that allow privileged pods), the Kubernetes AI
+#                                agent (read-only), and Kubernetes cost
+#                                monitoring (on node-priced platforms).
+profile: ""
+
 # Required: Your OneUptime instance connection details
 oneuptime:
   # URL of your OneUptime instance (e.g., https://oneuptime.example.com)
   url: ""
   # Telemetry ingestion key from OneUptime (Project Settings > Telemetry &
-  # APM > Ingestion Keys). The agent sends it as the x-oneuptime-token
-  # header, so a project API key (Settings > API Keys) does not work here.
+  # APM > Ingestion Keys). Preferred alias for apiKey — the agent sends it as
+  # the x-oneuptime-token header, so a project API key (Settings > API Keys)
+  # does not work here. Set ingestionKey, apiKey, or existingSecretName (only one).
+  ingestionKey: ""
+  # Legacy alias for ingestionKey (still fully supported).
   apiKey: ""
   # Or keep the key out of your values: the name of a Secret you create in
   # this release's namespace, holding the key under `api-key`:
@@ -884,7 +901,10 @@ kubeStateMetrics:
 #      existing OTLP pipeline, for the engine's own price metrics in
 #      Metric Explorer and the Kubernetes Cost dashboard.
 cost:
-  enabled: auto
+  # Disabled by default for a lightweight install (~3 fewer pods / ~1 GiB RAM).
+  # Opt in with `--set cost.enabled=true`, `--set cost.enabled=auto`, or
+  # `--set profile=full`.
+  enabled: false
   engine:
     # Which cost engine prices the cluster.
     #
@@ -1169,9 +1189,9 @@ cost:
 # calls from Go, .NET, Java, Node.js, Python, Ruby, and Rust workloads and
 # ships them to OneUptime as OTLP traces plus RED-style request metrics.
 #
-# **Enabled by default.** Turn off with `--set ebpf.enabled=false` if you
-# don't want auto-instrumentation, are already exporting traces via OTel
-# SDKs, or are running on a kernel that doesn't support eBPF.
+# **Opt-in (disabled by default)** so a stock install stays lightweight and
+# requires no privileged hostPID DaemonSet. Turn on with
+# `--set ebpf.enabled=true` (or `--set profile=full`).
 #
 # Requirements:
 #   - Linux kernel 5.8+ with BTF (default on Debian 11+, Ubuntu 20.10+,
@@ -1182,9 +1202,9 @@ cost:
 #     gke-autopilot and eks-fargate presets leave it out whatever this says.
 #     So does openshift-restricted, which runs under restricted-v2 alone.
 #     If another cluster's Pod Security Standard rejects privileged pods,
-#     set `ebpf.enabled: false`.
+#     leave `ebpf.enabled: false`.
 ebpf:
-  enabled: true
+  enabled: false
   image:
     repository: otel/ebpf-instrument
     # v0.14.0, for what changed since the v0.9.0 this chart used to run:
@@ -2079,7 +2099,9 @@ serviceAccount:
 #     --set aiAgent.fixes=ask-for-approval \
 #     --set "aiAgent.remediation.namespaces={web,api}"
 aiAgent:
-  enabled: true
+  # Opt-in (disabled by default) so a stock install only ships telemetry.
+  # Enable with `--set aiAgent.enabled=true` (or `--set profile=full`).
+  enabled: false
   # What OneUptime AI may do on this cluster. The cluster's AI → Agent page
   # shows these two and offers no way to change them there: change them
   # here. They are left unset on purpose. A release that sets neither lets

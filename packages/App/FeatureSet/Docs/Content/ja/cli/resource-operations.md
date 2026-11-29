@@ -205,7 +205,7 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.` と応答します。`-o json` では、レコードの `_id` と `"deleted": true` で応答します。
 
 > [!CAUTION]
-> `delete` はレコードをすぐに削除します。CLI は確認を求めず、元に戻すこともできません。そのフラグを付けて書かれたスクリプトのために `--force` を受け付けますが、`--force` は何も変えません。
+> 元に戻すことはできません。ターミナルでは `delete` は削除前に確認を求めます。非対話スクリプトやパイプでは、`--force` または `-y`（`--yes`）を指定しない限り拒否されます。
 
 ### ワークフローが実行に使っているカスタムロール
 

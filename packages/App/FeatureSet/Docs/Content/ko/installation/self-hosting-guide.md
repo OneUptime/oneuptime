@@ -73,6 +73,7 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Caddy, Nginx, 로드 밸런서 같은 리버스 프록시를 이미 쓰고 있나요? `PROVISION_SSL=false`를 그대로 두고, `HTTP_PROTOCOL=https`와 `TRUSTED_PROXY_HOPS=2`를 설정한 뒤 [직접 운영하는 리버스 프록시 사용](/docs/installation/docker-compose#직접-운영하는-리버스-프록시-사용)을 참고하세요.

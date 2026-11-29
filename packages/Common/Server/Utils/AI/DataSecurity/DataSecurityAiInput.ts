@@ -5112,6 +5112,19 @@ export function exposureAssessmentFacts(data: {
     });
   }
 
+  /*
+   * Whose data it is, once a person said (#11513): a draft of the notice to
+   * the data's owner rests on it, and only an organization that holds the
+   * data for another is asked for one. Unanswered, nothing is said.
+   */
+  if (view.holdsForAnother !== undefined) {
+    list.add({
+      key: "data:held-for",
+      kind: ComplianceFactKind.DataHeldFor,
+      forAnother: view.holdsForAnother,
+    });
+  }
+
   view.secretsToRotate
     .slice(0, MAX_EXPOSURE_SECRETS_FOR_AI)
     .forEach((secret: ExposureSecret, index: number): void => {
@@ -5193,6 +5206,18 @@ export function exposureAssessmentFacts(data: {
         .filter((check: string): boolean => {
           return check.length > 0;
         }),
+      /*
+       * A notice owed to the data's owner (#11513): what its law says of the
+       * deadline beyond its length, and what the notice must carry, which a
+       * draft of the notice to the data's owner says.
+       */
+      ...(rule.forDataHolders
+        ? {
+            toDataOwner: true,
+            deadlineWords: rule.deadlineNote,
+            note: rule.note,
+          }
+        : {}),
     });
   }
 

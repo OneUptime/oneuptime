@@ -97,9 +97,12 @@ Listen viser hver type post du kan jobbe med, og kommandoen dens, for eksempel `
 
 | Kommando | Hva den gjør | Les mer |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | Lagrer en API-nøkkel og en adresse som en kontekst | [Autentisering](/docs/cli/authentication#logg-inn) |
+| `oneuptime login [api-key] [instance-url]` | Bekrefter og lagrer en API-nøkkel og en adresse som en kontekst | [Autentisering](/docs/cli/authentication#logg-inn) |
 | `oneuptime context list`, `use`, `current`, `delete` | Lister, bytter, viser og sletter lagrede kontekster | [Autentisering](/docs/cli/authentication#kontekster) |
 | `oneuptime whoami` | Viser URL-en og API-nøkkelen som neste kommando vil bruke, og med `--check` om OneUptime godtar nøkkelen | [Autentisering](/docs/cli/authentication#sjekk-hva-cli-en-vil-bruke) |
+| `oneuptime doctor` | Sjekker legitimasjon, servertilgjengelighet, CLI-versjonssamsvar og administratorhelse | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | Spør etter eller følger applikasjonslogger filtrert etter tjeneste, alvorlighetsgrad eller tid | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | Skriver ut et shell-fullføringsskript for `bash`, `zsh` eller `fish` | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registrerer en utrulling, eller en annen endring, for diagrammer og OneUptime AI | [Utrullinger og endringer](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Får prosjektets datasjekker til å samsvare med en fil i repositoriet ditt | [Kommandoreferanse](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Sender artefaktene til et dbt-prosjekt etter et bygg til Dataobserverbarhet | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-dbt-upload) |

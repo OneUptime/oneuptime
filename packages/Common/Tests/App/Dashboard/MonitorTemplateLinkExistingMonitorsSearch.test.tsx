@@ -363,6 +363,7 @@ const runChange: (monitorIds: Array<string>) => MonitorTemplateChangeView = (
     isStopRequested: false,
     retryableCount: lines.length,
     isTemplateDeleted: false,
+    isAutoImportRulePointed: false,
   };
 
   changes[view.id] = view;

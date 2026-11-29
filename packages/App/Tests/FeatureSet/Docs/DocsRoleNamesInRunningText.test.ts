@@ -800,6 +800,30 @@ describe("the English pages name the built-in roles they mean", () => {
         '"this incident is private, so only its owners, Project Owners and Project Admins can see it."',
       ),
     ).toEqual([]);
+    /*
+     * A capitalised second word is general words too (#11568): "Project
+     * Owners and Admins" names a role and then "Admins", which is none.
+     */
+    expect(
+      generalRoleWords(
+        "Home tells the Project Owners and Admins and offers **Show It**.",
+      ),
+    ).toEqual(["Owners and Admins"]);
+    expect(generalRoleWords("A Project Owner or Admin can hide them.")).toEqual(
+      ["Owner or Admin"],
+    );
+    expect(
+      generalRoleWords("the Cloud Admin permission, or Project Admin or Owner"),
+    ).toEqual(["Admin or Owner"]);
+    expect(
+      generalRoleWords(
+        "Project Owners and Project Admins change them, and so does anyone given the permissions.",
+      ),
+    ).toEqual([]);
+    // The teams every project comes with, Owners and Admin.
+    expect(
+      generalRoleWords("Owners and Admin, which cannot be renamed, are used."),
+    ).toEqual([]);
   });
 
   it("lists only words the English pages use, each with its reason", () => {

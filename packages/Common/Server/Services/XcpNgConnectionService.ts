@@ -128,12 +128,15 @@ export class Service extends ProjectReferencesService<Model> {
 
   /*
    * The Xen Orchestra connections whose API token expires within the
-   * warning window and whose owners were not warned yet (#10996): what the
-   * daily warning job writes to.
+   * warning window (#10996, #11316), whatever their people were told of it:
+   * which step is due, and whether it was told, is the hourly warning job's
+   * to say (XcpNgApiTokenExpiry), from apiTokenExpiryWarnedAt.
    */
   @CaptureSpan()
-  public async findApiTokensExpiringSoon(): Promise<Array<Model>> {
-    const now: Date = OneUptimeDate.getCurrentDate();
+  public async findApiTokensExpiringSoon(options?: {
+    now?: Date | undefined;
+  }): Promise<Array<Model>> {
+    const now: Date = options?.now || OneUptimeDate.getCurrentDate();
 
     return await this.findBy({
       query: {
@@ -147,33 +150,23 @@ export class Service extends ProjectReferencesService<Model> {
             XCP_NG_API_TOKEN_WARNING_DAYS,
           ),
         ),
-        apiTokenExpiryWarnedAt: QueryHelper.isNull(),
       },
       select: {
         _id: true,
         projectId: true,
         name: true,
+        isApiTokenSet: true,
         apiTokenExpiresAt: true,
-        collectionSummary: true,
+        apiTokenExpiryWarnedAt: true,
+        project: {
+          name: true,
+        },
       },
       limit: LIMIT_MAX,
       skip: 0,
       props: {
         isRoot: true,
       },
-    });
-  }
-
-  // Once its owners were warned of a token, they are not warned again.
-  @CaptureSpan()
-  public async markApiTokenExpiryWarned(
-    xcpNgConnectionId: ObjectID,
-  ): Promise<void> {
-    await this.updateColumnsByIdWithoutHooks({
-      id: xcpNgConnectionId,
-      data: {
-        apiTokenExpiryWarnedAt: OneUptimeDate.getCurrentDate(),
-      } as never,
     });
   }
 

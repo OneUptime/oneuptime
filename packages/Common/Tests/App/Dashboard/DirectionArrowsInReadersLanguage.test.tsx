@@ -624,6 +624,7 @@ describe("a link's arrow, after its words", () => {
           title: "Connect Slack",
           description: "Get notified in Slack.",
           detail: "",
+          detailWords: null,
           status: SetupStepStatus.Incomplete,
           importance: SetupStepImportance.Optional,
           icon: IconProp.Slack,

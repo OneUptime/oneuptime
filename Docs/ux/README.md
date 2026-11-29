@@ -65,9 +65,9 @@ learned one can find their way around the next.
   same first click (#8897). Only what cannot wait shows above it: an open incident or anything else
   that needs someone, and an unfinished server, to its admin. Hiding the checklist or finishing it
   brings the rest of Home back, with the line that shows it again; once finished, "More to set up" is
-  one card among Home's others while core steps no goal brought are left (#7986). While it is all of
-  Home, the page is centred, its title over it, as wide as the guided setups it leads to: a wide
-  screen drew it in the left half of the page with nothing beside it (#10276). From lg up, the
+  one card among Home's others while core steps no goal brought are left (#7986). Both while it is
+  all of Home and in the overview, Home keeps the full page width so breadcrumbs, the title and
+  cards stay aligned flush with the navigation bar. From lg up, the
   question lists the steps the goals picked bring beside the goals, as they are picked, and the
   checklist puts how far the person is and the goals beside its steps. Enforced by
   [HomePage](../../packages/Common/Tests/App/Dashboard/HomePage.test.tsx) and
@@ -90,8 +90,8 @@ learned one can find their way around the next.
   exists and what to do next: a monitor and an on-call policy were made with nothing on screen to
   say so (#10276). Every setup lists what it makes: a status page and what it shows, a service and
   the monitors watching it too, and Try again makes only what is still missing. A step not reached yet says why it is there, a bar shows how far the person is,
-  and the page is centred, as wide as its steps and its panel need, where a wide screen left two
-  thirds of it empty. The run - what it made and how each record is getting on - is kept on the
+  and the page takes the full page width — keeping breadcrumbs, the title, steps and the panel
+  aligned flush with the rest of the Dashboard. The run - what it made and how each record is getting on - is kept on the
   server, so another device or a reload opens the setup where the person left it, and the panel
   says whether it is saved (#7253). Its journey gets a budget of its own, with `"path": "guided"`.
   Enforced by
@@ -1507,9 +1507,15 @@ then `npm run i18n:validate` from the root.
   The authenticator app has one word in each language too, the Dashboard's Authenticator apps
   card's, on the sign-in page, in the setup key both draw, in the server's messages and the
   docs: setting up two-factor authentication in Hindi offered "प्रमाणीकरण ऐप", asked for the
-  code from the "प्रमाणक ऐप" and listed it under "ऑथेंटिकेटर ऐप" (#10915). Enforced by
+  code from the "प्रमाणक ऐप" and listed it under "ऑथेंटिकेटर ऐप" (#10915).
+  Where a language rightly says two words for two things one English word names, a feature says
+  one of them for its thing on all its pages: French says "balise" for an HTML tag and a Microsoft
+  Teams tag and "étiquette" for a cloud's tag, and the Required Tags card titled its tags
+  "Étiquettes obligatoires" over a Tag Key field named "Clé de balise", the key the Schedules and
+  Cost Groups shared, in French, Danish and Persian (#11569). Enforced by
   [OneNamePerThingGuard](../../packages/App/Tests/Dashboard/OneNamePerThingGuard.test.ts),
   [OneWordInSentencesPerThing](../../packages/App/Tests/Dashboard/OneWordInSentencesPerThing.test.ts),
+  [OneWordForAThingPerFeature](../../packages/App/Tests/Dashboard/OneWordForAThingPerFeature.test.ts),
   [ProbeWordPerLanguage](../../packages/App/Tests/FeatureSet/Docs/ProbeWordPerLanguage.test.ts),
   [AuthenticatorAppWordPerLanguage](../../packages/App/Tests/Dashboard/AuthenticatorAppWordPerLanguage.test.ts)
   and
@@ -1564,6 +1570,13 @@ then `npm run i18n:validate` from the root.
   that belongs to the English, as written, stays next to its word: a field a search is typed with
   ("user:"), or a setting in a vendor's console. Enforced by
   [DashboardFrenchPunctuation](../../packages/App/Tests/Dashboard/DashboardFrenchPunctuation.test.ts).
+- **Values are joined with the reader's marks.** A template with no words of its own still joins its
+  values with marks, and a language writes them its own way: Arabic and Persian join with "،",
+  Chinese with "，" and "：", Japanese with "、", and French spaces its colon. Such a template is a
+  key like any other, worded in each language, never English's marks for everyone: the uptime bars
+  joined a day's name and its maintenance with ", " in Arabic, Persian and Chinese, where the
+  status page's own key said "،" and "，" (#11556). Enforced by
+  [JoiningMarksInReadersLanguage](../../packages/App/Tests/Dashboard/JoiningMarksInReadersLanguage.test.ts).
 - **French keeps each mark on the line of its words.** A line may break at a plain space, and the
   empty Archived Workflows page started a line with "»" (#8032). The locale files keep the plain
   space their translators type, and OneUptime draws it as French typography writes it: a narrow

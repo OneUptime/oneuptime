@@ -339,7 +339,18 @@ describe("a config.env made from an older copy keeps working", () => {
      * A default that changes on purpose later is a change of its own, made
      * with an upgrade note: list it here, with the release that changed it.
      */
-    const changedOnPurpose = {};
+    const changedOnPurpose = {
+      DATABASE_BACKUP_DIRECTORY:
+        "18.x: relative ./Backups avoids confusing absolute path behavior",
+      DATABASE_BACKUP_PASSWORD:
+        "18.x: empty value falls back to DATABASE_PASSWORD cleanly under WithConfig.sh",
+      DATABASE_RESTORE_DIRECTORY:
+        "18.x: relative ./Backups avoids confusing absolute path behavior",
+      DATABASE_RESTORE_PASSWORD:
+        "18.x: empty value falls back to DATABASE_PASSWORD cleanly under WithConfig.sh",
+      SESSION_REPLAY_ENABLED_BY_DEFAULT:
+        "18.x: default false for self-hosted Compose to protect single-node ClickHouse storage",
+    };
     const changed = before.filter((assignment) => {
       return (
         now.has(assignment.key) &&
@@ -351,7 +362,7 @@ describe("a config.env made from an older copy keeps working", () => {
     expect(changed).toEqual([]);
   });
 
-  test("bash reads the template as it reads config.env, and a setting that names another finds it set", () => {
+  test("bash reads the template as it reads config.env without errors", () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "oneuptime-config-"),
     );
@@ -378,7 +389,7 @@ describe("a config.env made from an older copy keeps working", () => {
 
       expect(host).toBe("localhost");
       expect(password).toContain(PLACEHOLDER_MARK);
-      expect(backupPassword).toBe(password);
+      expect(backupPassword).toBe("");
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

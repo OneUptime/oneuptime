@@ -76,7 +76,8 @@ export const PHONE_OFFER_ENTRY: WelcomeStepEntry = {
   title: WELCOME_MORE_COPY.phoneTitle,
   description: WELCOME_MORE_COPY.phoneDescription,
   icon: IconProp.DevicePhoneMobile,
-  iconBackgroundClassName: "bg-rose-500",
+  iconBackgroundClassName: "bg-rose-50 ring-1 ring-inset ring-rose-200",
+  iconColorClassName: "text-rose-600",
   pageMap: PageMap.ON_CALL_DUTY_GUIDED_SETUP,
 };
 
@@ -110,13 +111,13 @@ const WelcomeMoreSteps: FunctionComponent<ComponentProps> = (
         props.className || ""
       }`}
     >
-      <div className="flex items-start justify-between gap-4 px-5 pt-5 sm:px-6">
+      <div className="flex items-start justify-between gap-4 border-b border-gray-200 px-5 py-4 sm:px-6">
         <div className="flex min-w-0 items-start gap-3">
           <span
             aria-hidden="true"
-            className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-emerald-500"
+            className="flex h-9 w-9 flex-none items-center justify-center rounded-xl bg-emerald-50 ring-1 ring-inset ring-emerald-200"
           >
-            <Icon icon={IconProp.Check} className="h-5 w-5 text-white" />
+            <Icon icon={IconProp.Check} className="h-5 w-5 text-emerald-600" />
           </span>
           <div className="min-w-0">
             <h2
