@@ -31,6 +31,7 @@ import ProjectProductsStore, {
 import ObjectID from "../../../Types/ObjectID";
 import ProductKey from "../../../Types/Product/ProductKey";
 import { ProductUsage } from "../../../Types/Product/ProductUsage";
+import { ServerProductOffReason } from "../../../Types/Product/ServerProductOffReason";
 import ProjectUtil from "../../../UI/Utils/Project";
 
 /*
@@ -46,7 +47,7 @@ let mockProductsState: ProjectProductsState = {
   answer: {
     offOnServer: {},
     usage: {},
-    hidden: {},
+    hidden: [],
   },
 };
 
@@ -64,7 +65,7 @@ beforeEach(() => {
     answer: {
       offOnServer: {},
       usage: {},
-      hidden: {},
+      hidden: [],
     },
   };
 
@@ -217,7 +218,7 @@ describe("ConnectHubView", () => {
           [ProductKey.Hosts]: ProductUsage.InUse,
           [ProductKey.Kubernetes]: ProductUsage.InUse,
         },
-        hidden: {},
+        hidden: [],
       },
     };
 
@@ -281,10 +282,10 @@ describe("ConnectHubView", () => {
       isLoading: false,
       answer: {
         offOnServer: {
-          [ProductKey.Inventory]: true,
+          [ProductKey.Inventory]: ServerProductOffReason.SwitchedOff,
         },
         usage: {},
-        hidden: {},
+        hidden: [],
       },
     };
 

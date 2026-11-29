@@ -3748,6 +3748,7 @@ describe("fleet health findings (#11670)", () => {
       policyIds: new Set<string>(),
       scheduleIds: new Set<string>(),
       statusPageIds: new Set<string>(),
+      ingestionKeyIds: new Set<string>(),
       canReadResponders: true,
     };
 

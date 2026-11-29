@@ -641,7 +641,11 @@ describe("when Valkey is nearly full", () => {
     expect(refusalFor(QUIET, ProductType.Logs)).toBeNull();
     await TelemetryIngestShedding.getRunningRefresh();
 
-    for (const signal of [ProductType.Logs, ProductType.Metrics]) {
+    const signals: ReadonlyArray<TelemetryIngestSheddingSignal> = [
+      ProductType.Logs,
+      ProductType.Metrics,
+    ];
+    for (const signal of signals) {
       const refusal: TelemetryIngestionBudgetRefusal | null = refusalFor(
         QUIET,
         signal,

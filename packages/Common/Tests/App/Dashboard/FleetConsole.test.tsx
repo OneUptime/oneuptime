@@ -38,6 +38,7 @@ import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import ProductKey from "../../../Types/Product/ProductKey";
+import { ServerProductOffReason } from "../../../Types/Product/ServerProductOffReason";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
 
@@ -84,7 +85,7 @@ let mockProductsState: ProjectProductsState = {
   answer: {
     offOnServer: {},
     usage: {},
-    hidden: {},
+    hidden: [],
   },
 };
 
@@ -182,7 +183,7 @@ beforeEach(() => {
     answer: {
       offOnServer: {},
       usage: {},
-      hidden: {},
+      hidden: [],
     },
   };
 
@@ -384,11 +385,11 @@ describe("FleetConsoleView component", () => {
       isLoading: false,
       answer: {
         offOnServer: {
-          [ProductKey.Monitors]: true,
-          [ProductKey.Runbooks]: true,
+          [ProductKey.Monitors]: ServerProductOffReason.SwitchedOff,
+          [ProductKey.Runbooks]: ServerProductOffReason.SwitchedOff,
         },
         usage: {},
-        hidden: {},
+        hidden: [],
       },
     };
 

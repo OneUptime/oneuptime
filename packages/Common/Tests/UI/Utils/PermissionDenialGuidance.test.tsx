@@ -198,7 +198,7 @@ describe("Permission denial guidance, blocking team names, and access requests",
   });
 
   test("buildNoAccessState renders suggested role note and copy access request action when supplied", () => {
-    const onCopy: jest.Mock = jest.fn();
+    const onCopy: ReturnType<typeof jest.fn> = jest.fn();
 
     const idleProps: TableEmptyStateProps = buildNoAccessState({
       neededPermissions: "You need this permission: Read Monitor.",

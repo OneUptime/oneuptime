@@ -182,7 +182,7 @@ let mockProductsState: ProjectProductsState = {
   answer: {
     offOnServer: {},
     usage: {},
-    hidden: {},
+    hidden: [],
   },
 };
 
@@ -205,7 +205,7 @@ beforeEach(() => {
     answer: {
       offOnServer: {},
       usage: {},
-      hidden: {},
+      hidden: [],
     },
   };
 

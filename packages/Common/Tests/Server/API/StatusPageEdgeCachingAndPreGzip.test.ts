@@ -16,7 +16,9 @@ import StatusPageAPI, {
   PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL,
   PUBLIC_STATUS_PAGE_CACHE_CONTROL,
 } from "../../../Server/API/StatusPageAPI";
-import StatusPageOverviewCache from "../../../Server/Utils/StatusPage/StatusPageOverviewCache";
+import StatusPageOverviewCache, {
+  StatusPageOverviewBase,
+} from "../../../Server/Utils/StatusPage/StatusPageOverviewCache";
 import Response, {
   PreEncodedJsonPayload,
 } from "../../../Server/Utils/Response";
@@ -259,13 +261,13 @@ describe("StatusPageOverviewCache stale-while-revalidate & pre-encoded payloads"
 
     const fetchEncoded: () => Promise<PreEncodedJsonPayload> =
       async (): Promise<PreEncodedJsonPayload> => {
-        const overview: Awaited<
-          ReturnType<typeof StatusPageOverviewCache.getOrBuild>
-        > = await StatusPageOverviewCache.getOrBuild({
-          statusPageId: pageId,
-          readProjectId,
-          build: buildOverviewBase as never,
-        });
+        const overview: StatusPageOverviewBase =
+          await StatusPageOverviewCache.getOrBuild<StatusPageOverviewBase>({
+            statusPageId: pageId,
+            readProjectId,
+            build:
+              buildOverviewBase as unknown as () => Promise<StatusPageOverviewBase>,
+          });
 
         return await StatusPageOverviewCache.getOrBuildEncodedOverviewInZone({
           overview,

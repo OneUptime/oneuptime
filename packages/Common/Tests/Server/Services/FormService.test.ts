@@ -668,7 +668,7 @@ describe("FormService.onBeforeUpdate", () => {
             customFieldId: DELETED_FIELD_ID,
             label: "Old region",
           },
-        ],
+        ] as unknown as JSONArray,
       }),
     ).resolves.toBeDefined();
     expect(customFieldFindBy).not.toHaveBeenCalled();
@@ -677,7 +677,9 @@ describe("FormService.onBeforeUpdate", () => {
   test("a custom field added by the update is checked", async () => {
     const error: Error | undefined = await refusal(
       update({
-        fields: [{ ...REGION_QUESTION, customFieldId: FOREIGN_FIELD_ID }],
+        fields: [
+          { ...REGION_QUESTION, customFieldId: FOREIGN_FIELD_ID },
+        ] as unknown as JSONArray,
       }),
     );
 
@@ -699,7 +701,7 @@ describe("FormService.onBeforeUpdate", () => {
       update({
         fields: [
           { ...MONITORS_QUESTION, allowedOptionIds: [FOREIGN_MONITOR_ID] },
-        ],
+        ] as unknown as JSONArray,
       }),
     ).resolves.toBeDefined();
     expect(monitorFindBy).not.toHaveBeenCalled();
@@ -711,7 +713,7 @@ describe("FormService.onBeforeUpdate", () => {
             ...MONITORS_QUESTION,
             allowedOptionIds: [FOREIGN_MONITOR_ID, MONITOR_ID],
           },
-        ],
+        ] as unknown as JSONArray,
       }),
     ).resolves.toBeDefined();
     expect(monitorFindBy).toHaveBeenCalledTimes(1);

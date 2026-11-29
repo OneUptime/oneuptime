@@ -37,6 +37,7 @@ const EXPECTED: Record<ComponentInputType, ArgumentControl> = {
   [ComponentInputType.Operator]: ArgumentControl.Plain,
   [ComponentInputType.ValueType]: ArgumentControl.Plain,
   [ComponentInputType.WorkflowSelect]: ArgumentControl.Plain,
+  [ComponentInputType.RunbookSelect]: ArgumentControl.Plain,
   [ComponentInputType.IncidentTemplateSelect]: ArgumentControl.Plain,
   [ComponentInputType.AlertSeveritySelect]: ArgumentControl.Plain,
   [ComponentInputType.IncidentSeveritySelect]: ArgumentControl.Plain,

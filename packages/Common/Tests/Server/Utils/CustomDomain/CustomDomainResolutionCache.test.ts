@@ -71,14 +71,15 @@ describe("CustomDomainResolutionCache", () => {
     const dashboardDomain: DashboardDomain = new DashboardDomain();
     dashboardDomain.dashboardId = dashboardId;
 
-    const dashSpy: jest.SpiedFunction<typeof DashboardDomainService.findOneBy> =
-      jest
-        .spyOn(DashboardDomainService, "findOneBy")
-        .mockResolvedValue(dashboardDomain);
-    const formSpy: jest.SpiedFunction<typeof FormDomainService.isFormDomain> =
-      jest.spyOn(FormDomainService, "isFormDomain").mockResolvedValue(false);
-    const spSpy: jest.SpiedFunction<typeof StatusPageDomainService.findOneBy> =
-      jest.spyOn(StatusPageDomainService, "findOneBy").mockResolvedValue(null);
+    const dashSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DashboardDomainService, "findOneBy")
+      .mockResolvedValue(dashboardDomain);
+    const formSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(FormDomainService, "isFormDomain")
+      .mockResolvedValue(false);
+    const spSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(StatusPageDomainService, "findOneBy")
+      .mockResolvedValue(null);
 
     const first: CustomDomainResolution =
       await CustomDomainResolutionCache.resolve("Dash.Acme.Example:443");
@@ -114,29 +115,27 @@ describe("CustomDomainResolutionCache", () => {
 
     jest.spyOn(DashboardDomainService, "findOneBy").mockResolvedValue(null);
 
-    const formSpy: jest.SpiedFunction<typeof FormDomainService.isFormDomain> =
-      jest
-        .spyOn(FormDomainService, "isFormDomain")
-        .mockImplementation(async (host: string) => {
-          return host === "forms.acme.example";
-        });
+    const formSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(FormDomainService, "isFormDomain")
+      .mockImplementation(async (host: string | null | undefined) => {
+        return host === "forms.acme.example";
+      });
 
-    const spSpy: jest.SpiedFunction<typeof StatusPageDomainService.findOneBy> =
-      jest
-        .spyOn(StatusPageDomainService, "findOneBy")
-        .mockImplementation(
-          async (
-            options: Parameters<typeof StatusPageDomainService.findOneBy>[0],
-          ) => {
-            if (
-              (options.query as { fullDomain?: string }).fullDomain ===
-              "status.acme.example"
-            ) {
-              return spDomain;
-            }
-            return null;
-          },
-        );
+    const spSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(StatusPageDomainService, "findOneBy")
+      .mockImplementation(
+        async (
+          options: Parameters<typeof StatusPageDomainService.findOneBy>[0],
+        ) => {
+          if (
+            (options.query as { fullDomain?: string }).fullDomain ===
+            "status.acme.example"
+          ) {
+            return spDomain;
+          }
+          return null;
+        },
+      );
 
     expect(
       await CustomDomainResolutionCache.isFormDomain("forms.acme.example"),
@@ -169,12 +168,15 @@ describe("CustomDomainResolutionCache", () => {
       JSON.stringify({ kind: "statusPage", id: statusPageId }),
     );
 
-    const dashSpy: jest.SpiedFunction<typeof DashboardDomainService.findOneBy> =
-      jest.spyOn(DashboardDomainService, "findOneBy").mockResolvedValue(null);
-    const formSpy: jest.SpiedFunction<typeof FormDomainService.isFormDomain> =
-      jest.spyOn(FormDomainService, "isFormDomain").mockResolvedValue(false);
-    const spSpy: jest.SpiedFunction<typeof StatusPageDomainService.findOneBy> =
-      jest.spyOn(StatusPageDomainService, "findOneBy").mockResolvedValue(null);
+    const dashSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DashboardDomainService, "findOneBy")
+      .mockResolvedValue(null);
+    const formSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(FormDomainService, "isFormDomain")
+      .mockResolvedValue(false);
+    const spSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(StatusPageDomainService, "findOneBy")
+      .mockResolvedValue(null);
 
     const resolved: CustomDomainResolution =
       await CustomDomainResolutionCache.resolve("status.cold-pod.example");
@@ -187,8 +189,9 @@ describe("CustomDomainResolutionCache", () => {
 
   it("coalesces concurrent misses for the same hostname into a single DB query", async () => {
     let releaseQuery: (() => void) | null = null;
-    const dashSpy: jest.SpiedFunction<typeof DashboardDomainService.findOneBy> =
-      jest.spyOn(DashboardDomainService, "findOneBy").mockImplementation(() => {
+    const dashSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DashboardDomainService, "findOneBy")
+      .mockImplementation(() => {
         return new Promise<DashboardDomain | null>(
           (resolve: (value: DashboardDomain | null) => void) => {
             releaseQuery = () => {
@@ -197,10 +200,12 @@ describe("CustomDomainResolutionCache", () => {
           },
         );
       });
-    const formSpy: jest.SpiedFunction<typeof FormDomainService.isFormDomain> =
-      jest.spyOn(FormDomainService, "isFormDomain").mockResolvedValue(false);
-    const spSpy: jest.SpiedFunction<typeof StatusPageDomainService.findOneBy> =
-      jest.spyOn(StatusPageDomainService, "findOneBy").mockResolvedValue(null);
+    const formSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(FormDomainService, "isFormDomain")
+      .mockResolvedValue(false);
+    const spSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(StatusPageDomainService, "findOneBy")
+      .mockResolvedValue(null);
 
     const promises: Array<Promise<CustomDomainResolution>> = [];
     for (let i: number = 0; i < 15; i++) {
@@ -225,8 +230,9 @@ describe("CustomDomainResolutionCache", () => {
   });
 
   it("invalidates both L1 and Redis entries when a domain changes", async () => {
-    const dashSpy: jest.SpiedFunction<typeof DashboardDomainService.findOneBy> =
-      jest.spyOn(DashboardDomainService, "findOneBy").mockResolvedValue(null);
+    const dashSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DashboardDomainService, "findOneBy")
+      .mockResolvedValue(null);
     jest.spyOn(FormDomainService, "isFormDomain").mockResolvedValue(false);
     jest.spyOn(StatusPageDomainService, "findOneBy").mockResolvedValue(null);
 
@@ -254,10 +260,9 @@ describe("CustomDomainResolutionCache", () => {
   });
 
   it("fails open without caching when Postgres throws an error", async () => {
-    const dashSpy: jest.SpiedFunction<typeof DashboardDomainService.findOneBy> =
-      jest
-        .spyOn(DashboardDomainService, "findOneBy")
-        .mockRejectedValueOnce(new Error("Connection terminated"));
+    const dashSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DashboardDomainService, "findOneBy")
+      .mockRejectedValueOnce(new Error("Connection terminated"));
     jest.spyOn(FormDomainService, "isFormDomain").mockResolvedValue(false);
     jest.spyOn(StatusPageDomainService, "findOneBy").mockResolvedValue(null);
 

@@ -6,7 +6,7 @@ import TransformDataComponent from "../../../../../Server/Types/Workflow/Compone
 import {
   RunOptions,
   RunReturnType,
-} from "../../../../../Server/Types/Workflow/Components/ComponentCode";
+} from "../../../../../Server/Types/Workflow/ComponentCode";
 import WorkspaceProjectAuthTokenService from "../../../../../Server/Services/WorkspaceProjectAuthTokenService";
 import RunbookStarter, {
   RunbookStartRefusal,
@@ -267,7 +267,7 @@ describe("RunRunbook workflow component", () => {
   const component: RunRunbookComponent = new RunRunbookComponent();
 
   test("starts a runbook with RunbookTriggerType.Workflow, inputs, and incident linkage", async () => {
-    const startSpy: jest.SpyInstance = jest
+    const startSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(RunbookStarter, "start")
       .mockResolvedValue({
         isStarted: true,
@@ -327,7 +327,7 @@ describe("Connected workspace messaging in Slack & Microsoft Teams workflow comp
     jest
       .spyOn(WorkspaceProjectAuthTokenService, "getProjectAuth")
       .mockResolvedValue(auth);
-    const sendSpy: jest.SpyInstance = jest
+    const sendSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(SlackUtil, "sendMessage")
       .mockResolvedValue({
         threads: [{ threadId: "1700000000.000100", channelId: "C01234567" }],
@@ -353,7 +353,7 @@ describe("Connected workspace messaging in Slack & Microsoft Teams workflow comp
   });
 
   test("Slack keeps incoming webhook URL path working when no connected channel is given", async () => {
-    const webhookSpy: jest.SpyInstance = jest
+    const webhookSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(SlackUtil, "sendMessageToChannelViaIncomingWebhook")
       .mockResolvedValue(new HTTPResponse(200, {}, {}));
 
@@ -393,7 +393,7 @@ describe("Connected workspace messaging in Slack & Microsoft Teams workflow comp
     jest
       .spyOn(WorkspaceProjectAuthTokenService, "getProjectAuth")
       .mockResolvedValue(auth);
-    const sendSpy: jest.SpyInstance = jest
+    const sendSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(MicrosoftTeamsUtil, "sendMessage")
       .mockResolvedValue({
         threads: [{ threadId: "msg-1", channelId: "19:abc@thread.tacv2" }],

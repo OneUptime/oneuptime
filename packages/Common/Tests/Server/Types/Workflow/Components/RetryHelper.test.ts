@@ -3,7 +3,7 @@ import {
   isRetryableHttpStatus,
   readStepRetrySettings,
 } from "../../../../../Server/Types/Workflow/Components/RetryHelper";
-import { RunOptions } from "../../../../../Server/Types/Workflow/Components/ComponentCode";
+import { RunOptions } from "../../../../../Server/Types/Workflow/ComponentCode";
 import HTTPErrorResponse from "../../../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../../../Types/JSON";
@@ -142,7 +142,7 @@ describe("executeWithStepRetry", () => {
 
   test("does not retry non-retryable 400 errors", async () => {
     const { options } = makeOptions();
-    const sleep: jest.Mock = jest.fn();
+    const sleep: ReturnType<typeof jest.fn> = jest.fn();
     let calls: number = 0;
 
     const badRequest: HTTPErrorResponse = new HTTPErrorResponse(400, {}, {});

@@ -45,7 +45,7 @@ import {
   getIncidentPublicNoteKind,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/NoteKinds/IncidentNoteKinds";
 import { getAlertPrivateNoteKind } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/NoteKinds/AlertNoteKinds";
-import { EventStatusPanelAction } from "../../../UI/Components/Events/EventStatusPanel";
+import { EventPanelAction } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
 import IncidentAffectedResources from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/AffectedResources";
 import AlertAffectedResources from "../../../../App/FeatureSet/Dashboard/src/Pages/Alerts/View/AffectedResources";
 
@@ -222,7 +222,7 @@ const HeroPostUpdateHarness: React.FunctionComponent<HeroHarnessProps> = (
 
   return (
     <div>
-      {result.actions.map((action: EventStatusPanelAction): ReactElement => {
+      {result.actions.map((action: EventPanelAction): ReactElement => {
         return (
           <button
             key={action.id}
@@ -267,7 +267,9 @@ describe("1-click Acknowledge on Incidents and Alerts (#11674)", () => {
     const onPostUpdate: MockFunction = getJestMockFunction();
     const toastSuccessSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Toast, "success")
-      .mockImplementation((): void => {});
+      .mockImplementation((): string => {
+        return "";
+      });
 
     createMock.mockResolvedValue({ data: {} } as never);
     getListMock.mockImplementation((...args: Array<unknown>) => {
@@ -347,7 +349,9 @@ describe("1-click Acknowledge on Incidents and Alerts (#11674)", () => {
     const onActionComplete: MockFunction = getJestMockFunction();
     const toastErrorSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Toast, "error")
-      .mockImplementation((): void => {});
+      .mockImplementation((): string => {
+        return "";
+      });
 
     createMock.mockRejectedValue(new Error("Network offline") as never);
     getListMock.mockImplementation((...args: Array<unknown>) => {

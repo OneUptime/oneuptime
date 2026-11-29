@@ -9,8 +9,7 @@ import GracefulShutdown, {
   ShutdownPriority,
 } from "../../../../Server/Utils/GracefulShutdown";
 import logger from "../../../../Server/Utils/Logger";
-import DataToProcess from "../../../../Types/Monitor/DataToProcess";
-import MonitorType from "../../../../Types/Monitor/MonitorType";
+import DataToProcess from "../../../../Server/Utils/Monitor/DataToProcess";
 import ObjectID from "../../../../Types/ObjectID";
 import { JSONObject } from "../../../../Types/JSON";
 import {
@@ -231,16 +230,16 @@ describe("MonitorMetricUtil buffered ClickHouse writes", () => {
     await MonitorMetricUtil.saveMonitorMetrics({
       monitorId: monitorId1,
       projectId,
-      monitorType: MonitorType.API,
       dataToProcess: makeProbeData(monitorId1),
-      probeId,
+      probeName: undefined,
+      monitorName: undefined,
     });
     await MonitorMetricUtil.saveMonitorMetrics({
       monitorId: monitorId2,
       projectId,
-      monitorType: MonitorType.API,
       dataToProcess: makeProbeData(monitorId2),
-      probeId,
+      probeName: undefined,
+      monitorName: undefined,
     });
 
     // Neither check blocked on ClickHouse while buffered.
@@ -264,7 +263,6 @@ describe("MonitorMetricUtil buffered ClickHouse writes", () => {
     await MonitorMetricUtil.saveMonitorMetrics({
       monitorId,
       projectId,
-      monitorType: MonitorType.API,
       dataToProcess: {
         monitorId,
         projectId,
@@ -274,7 +272,8 @@ describe("MonitorMetricUtil buffered ClickHouse writes", () => {
         isOnline: true,
         responseTimeInMs: 55,
       } as DataToProcess,
-      probeId,
+      probeName: undefined,
+      monitorName: undefined,
       waitUntilReadable: true,
     });
 
@@ -296,7 +295,6 @@ describe("MonitorMetricUtil buffered ClickHouse writes", () => {
         { filterKey: "crit-1:0", matched: true },
         { filterKey: "crit-2:0", matched: false },
       ],
-      monitoredAt: new Date("2026-11-29T12:00:00Z"),
     });
 
     expect(insertSpy).not.toHaveBeenCalled();

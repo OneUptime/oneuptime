@@ -583,7 +583,7 @@ describe("snapped-window Redis + SingleFlight caching for PromQL", () => {
         },
       );
 
-    const selectSpy: SpyInstance = jest
+    const selectSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(PromQLMetricSeriesSource.prototype, "select")
       .mockImplementation(async (selection: PromQLSeriesSelection) => {
         return await new HeldSeries().select(selection);

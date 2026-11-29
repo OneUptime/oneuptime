@@ -118,10 +118,12 @@ describe("DashboardReadCache", () => {
       .mockRejectedValue(new Error("Cache is not connected"));
 
     const dashboardId: ObjectID = ObjectID.generate();
-    const readAccess: jest.Mock<() => Promise<Dashboard | null>> = jest
+    const readAccess: ReturnType<
+      typeof jest.fn<() => Promise<Dashboard | null>>
+    > = jest
       .fn<() => Promise<Dashboard | null>>()
       .mockResolvedValue(new Dashboard());
-    const readQuery: jest.Mock<() => Promise<string>> = jest
+    const readQuery: ReturnType<typeof jest.fn<() => Promise<string>>> = jest
       .fn<() => Promise<string>>()
       .mockResolvedValue("live-value");
 
@@ -158,9 +160,9 @@ describe("DashboardReadCache", () => {
     dashboard.projectId = projectId;
     dashboard.dashboardViewConfig = { components: [{ id: "w1" }] } as never;
 
-    const readViewConfig: jest.Mock<() => Promise<Dashboard | null>> = jest
-      .fn<() => Promise<Dashboard | null>>()
-      .mockResolvedValue(dashboard);
+    const readViewConfig: ReturnType<
+      typeof jest.fn<() => Promise<Dashboard | null>>
+    > = jest.fn<() => Promise<Dashboard | null>>().mockResolvedValue(dashboard);
 
     const first: Dashboard | null =
       await DashboardReadCache.getOrReadViewConfig({
@@ -227,7 +229,9 @@ describe("DashboardReadCache", () => {
   it("coalesces concurrent widget queries via SingleFlight and hydrates from Redis across pods", async () => {
     const dashboardId: ObjectID = ObjectID.generate();
     let release: (() => void) | null = null;
-    const readQuery: jest.Mock<() => Promise<{ series: Array<number> }>> = jest
+    const readQuery: ReturnType<
+      typeof jest.fn<() => Promise<{ series: Array<number> }>>
+    > = jest
       .fn<() => Promise<{ series: Array<number> }>>()
       .mockImplementation(() => {
         return new Promise<{ series: Array<number> }>(
@@ -303,12 +307,14 @@ describe("DashboardReadCache", () => {
   it("caches binary dashboard images with strong SHA-256 ETag and invalidates on dashboard update", async () => {
     const dashboardId: ObjectID = ObjectID.generate();
     const pngBytes: Buffer = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
-    const readImage: jest.Mock<
-      () => Promise<{
-        bytes: Buffer;
-        fileType: string | undefined;
-        name: string | undefined;
-      } | null>
+    const readImage: ReturnType<
+      typeof jest.fn<
+        () => Promise<{
+          bytes: Buffer;
+          fileType: string | undefined;
+          name: string | undefined;
+        } | null>
+      >
     > = jest
       .fn<
         () => Promise<{

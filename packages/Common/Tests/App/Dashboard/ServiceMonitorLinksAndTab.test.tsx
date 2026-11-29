@@ -82,7 +82,7 @@ describe("Bidirectional Monitor <-> Service linking (#11677)", () => {
     monitor.services = [existingService];
 
     jest.spyOn(ModelAPI, "getItem").mockResolvedValueOnce(monitor as never);
-    const updateSpy: jest.SpyInstance = jest
+    const updateSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(ModelAPI, "updateById")
       .mockResolvedValueOnce({} as never);
 
@@ -112,7 +112,7 @@ describe("Bidirectional Monitor <-> Service linking (#11677)", () => {
     monitor.services = [existingService];
 
     jest.spyOn(ModelAPI, "getItem").mockResolvedValueOnce(monitor as never);
-    const updateSpy: jest.SpyInstance = jest
+    const updateSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(ModelAPI, "updateById")
       .mockResolvedValueOnce({} as never);
 
@@ -135,7 +135,7 @@ describe("Bidirectional Monitor <-> Service linking (#11677)", () => {
     monitor.services = [svcA, svcB];
 
     jest.spyOn(ModelAPI, "getItem").mockResolvedValueOnce(monitor as never);
-    const updateSpy: jest.SpyInstance = jest
+    const updateSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(ModelAPI, "updateById")
       .mockResolvedValueOnce({} as never);
 
