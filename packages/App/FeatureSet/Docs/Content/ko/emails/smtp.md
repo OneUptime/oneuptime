@@ -278,20 +278,20 @@ Google Workspace에는 도메인 전체 위임이 있는 **서비스 계정** �
 
 ### 기타 문제
 
-:::details "Cannot send email. Please check your SMTP config."
-사용자 이름과 비밀번호로 로그인하거나 로그인 없이 쓰는 서버가 메일을 받지 않으면 **테스트 이메일 보내기** 에 이 메시지가 표시됩니다. **호스트 이름**, **포트**, **사용자 이름**, **비밀번호** 를 확인하세요. 서버가 TLS를 지원하지 않거나 인증서가 호스트 이름에 유효하지 않으면 **추가 필드** 에서 **TLS 필수** 를 끄고 다시 시도합니다. 서버 자체의 응답은 테스트와 함께 저장됩니다. **프로젝트 설정 > 알림 > 알림 로그** 의 **이메일** 탭을 열고 해당 행에서 **상태 메시지 보기** 를 선택하세요.
+:::details "The SMTP server did not take the test email."
+사용자 이름과 비밀번호로 로그인하거나 로그인 없이 쓰는 서버가 메일을 받지 않으면 **테스트 이메일 보내기** 에 이 메시지가 표시됩니다. **호스트 이름**, **포트**, **사용자 이름**, **비밀번호** 를 확인하세요. 서버가 TLS를 지원하지 않거나 인증서가 호스트 이름에 유효하지 않으면 **추가 필드** 에서 **TLS 필수** 를 끄고 다시 시도합니다. 서버 자체의 응답은 메시지 아래 **세부 정보** 에 있습니다.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-OAuth 로그인이 실패했으며, 메시지 끝에 공급자가 반환한 오류가 붙어 있습니다. **OAuth 클라이언트 ID**, **OAuth 클라이언트 시크릿**, **OAuth 토큰 URL**, **OAuth 범위** 를 확인하고, 애플리케이션에 위의 권한이 있는지와 관리자 동의가 부여되었는지 확인하세요. Microsoft 365 테넌트에서 SMTP AUTH가 꺼져 있으면 대신 **전송** 을 `Microsoft Graph` 로 설정합니다.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+OAuth 로그인이 실패했으며, 공급자가 반환한 오류는 메시지 아래 **세부 정보** 에 있습니다. **OAuth 클라이언트 ID**, **OAuth 클라이언트 시크릿**, **OAuth 토큰 URL**, **OAuth 범위** 를 확인하고, 애플리케이션에 위의 권한이 있는지와 관리자 동의가 부여되었는지 확인하세요. Microsoft 365 테넌트에서 SMTP AUTH가 꺼져 있으면 대신 **전송** 을 `Microsoft Graph` 로 설정합니다.
 :::
 
-:::details "Microsoft Graph send failed"
-**전송** 이 `Microsoft Graph` 인 구성에서 Graph가 메일을 받지 않으면 이 메시지가 표시되고, 이어서 Microsoft 자체의 오류가 나옵니다. 앱에 관리자 동의가 부여된 **Mail.Send** 애플리케이션 권한이 있는지, **OAuth 범위** 가 `https://graph.microsoft.com/.default` 인지, **보낸 사람 이메일** 이 테넌트에서 라이선스가 있는 사서함인지 확인하세요.
+:::details "Microsoft Graph did not take the test email."
+**전송** 이 `Microsoft Graph` 인 구성에서 Graph가 메일을 받지 않으면 이 메시지가 표시되고, Microsoft 자체의 오류는 **세부 정보** 에 나옵니다. 앱에 관리자 동의가 부여된 **Mail.Send** 애플리케이션 권한이 있는지, **OAuth 범위** 가 `https://graph.microsoft.com/.default` 인지, **보낸 사람 이메일** 이 테넌트에서 라이선스가 있는 사서함인지 확인하세요.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime이 프로젝트의 메일 서버 연결을 거부했습니다. OneUptime Cloud에서는 확인되지 않거나 사설, 루프백, 링크 로컬 주소로 확인되는 호스트 이름이 이 메시지로 거부되며, 어떤 경우인지는 알려 주지 않습니다. 메일 서버의 공개 호스트 이름을 사용하세요. 자체 호스팅 설치이거나 IP 주소로 지정한 메일 서버라면 메시지에 이유가 대신 표시됩니다. **테스트 이메일 보내기** 는 OAuth 구성에서만 이 메시지를 보여 주며, 다른 구성에서는 알림 로그의 **이메일** 탭에서 **상태 메시지 보기** 로 찾을 수 있습니다.
+OneUptime이 프로젝트의 메일 서버 연결을 거부했습니다. OneUptime Cloud에서는 확인되지 않거나 사설, 루프백, 링크 로컬 주소로 확인되는 호스트 이름이 이 메시지로 거부되며, 어떤 경우인지는 알려 주지 않습니다. 메일 서버의 공개 호스트 이름을 사용하세요. 자체 호스팅 설치이거나 IP 주소로 지정한 메일 서버라면 메시지에 이유가 대신 표시됩니다. **테스트 이메일 보내기** 는 이 메시지를 메시지 아래 **세부 정보** 에 보여 줍니다.
 :::
 
 :::details 테스트 이메일이 도착하지 않음

@@ -278,20 +278,20 @@ Then use **Send Test Email** to check it.
 
 ### Other problems
 
-:::details "Cannot send email. Please check your SMTP config."
-**Send Test Email** says this when a server that signs in with a username and password, or without signing in, does not take the email. Check the **Hostname**, **Port**, **Username** and **Password**. If your server does not offer TLS, or its certificate is not valid for its hostname, turn **Require TLS** off under **More fields** and try again. The server's own answer is kept with the test: open the **Email** tab of **Project Settings > Notifications > Notification Logs** and select **View Status Message** on its row.
+:::details "The SMTP server did not take the test email."
+**Send Test Email** says this when a server that signs in with a username and password, or without signing in, does not take the email. Check the **Hostname**, **Port**, **Username** and **Password**. If your server does not offer TLS, or its certificate is not valid for its hostname, turn **Require TLS** off under **More fields** and try again. The server's own answer is under **Details**, below the message.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-The OAuth sign-in failed, and the message ends with the error your provider returned. Check the **OAuth Client ID**, **OAuth Client Secret**, **OAuth Token URL** and **OAuth Scope**, that the application has the permissions above, and that admin consent was granted. If your Microsoft 365 tenant has SMTP AUTH turned off, set **Transport** to `Microsoft Graph` instead.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+The OAuth sign-in failed, and the error your provider returned is under **Details**, below the message. Check the **OAuth Client ID**, **OAuth Client Secret**, **OAuth Token URL** and **OAuth Scope**, that the application has the permissions above, and that admin consent was granted. If your Microsoft 365 tenant has SMTP AUTH turned off, set **Transport** to `Microsoft Graph` instead.
 :::
 
-:::details "Microsoft Graph send failed"
-A config whose **Transport** is `Microsoft Graph` says this when Graph does not take the email, followed by Microsoft's own error. Check that the app has the **Mail.Send** application permission with admin consent granted, that **OAuth Scope** is `https://graph.microsoft.com/.default`, and that the **From Email** is a licensed mailbox in your tenant.
+:::details "Microsoft Graph did not take the test email."
+A config whose **Transport** is `Microsoft Graph` says this when Graph does not take the email, with Microsoft's own error under **Details**. Check that the app has the **Mail.Send** application permission with admin consent granted, that **OAuth Scope** is `https://graph.microsoft.com/.default`, and that the **From Email** is a licensed mailbox in your tenant.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime refused to connect to the project's mail server. On OneUptime Cloud, a hostname that does not resolve, or resolves to a private, loopback or link-local address, is refused with this message, which never says which it was: use the mail server's public hostname. On a self-hosted installation, and for a mail server given as an IP address, the message says why instead. **Send Test Email** shows it only for an OAuth config; for the others, find it under **View Status Message** on the **Email** tab of the notification logs.
+OneUptime refused to connect to the project's mail server. On OneUptime Cloud, a hostname that does not resolve, or resolves to a private, loopback or link-local address, is refused with this message, which never says which it was: use the mail server's public hostname. On a self-hosted installation, and for a mail server given as an IP address, the message says why instead. **Send Test Email** shows it under **Details**, below its message.
 :::
 
 :::details The test email does not arrive
