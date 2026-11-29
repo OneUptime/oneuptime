@@ -1,0 +1,52 @@
+#!/bin/sh
+#
+# A stand-in for adb, for AndroidAgentDeviceSettles.test.js: what
+# agents/AndroidAgent/scripts/wait-for-device-to-settle.sh asks of a device.
+#
+#   adb wait-for-device        answers at once.
+#   adb shell cat /proc/stat   prints the device's next sample: the next
+#                              line of the file ADB_SAMPLES names, as the
+#                              first line of a /proc/stat. A line that is
+#                              FAIL, or none left, is a device adb cannot
+#                              reach. A line that starts with "CRLF " ends
+#                              its lines with a carriage return, as an
+#                              older adb's shell does.
+#
+# Each read of /proc/stat is counted in the file ADB_CALLS names. Being a
+# file of the checkout, it runs wherever the checkout's scripts do.
+
+case "$*" in
+    "wait-for-device")
+        exit 0
+        ;;
+    "shell cat /proc/stat") ;;
+    *)
+        echo "stand-in adb: nothing to answer to: $*" >&2
+        exit 64
+        ;;
+esac
+
+calls=$(cat "$ADB_CALLS" 2>/dev/null || echo 0)
+calls=$((calls + 1))
+echo "$calls" >"$ADB_CALLS"
+
+sample=$(sed -n "${calls}p" "$ADB_SAMPLES")
+
+if [ -z "$sample" ] || [ "$sample" = "FAIL" ]; then
+    echo "error: device offline" >&2
+    exit 1
+fi
+
+cr=""
+
+case "$sample" in
+    "CRLF "*)
+        sample="${sample#CRLF }"
+        cr=$(printf '\r')
+        ;;
+esac
+
+# As /proc/stat is: all the CPUs' line, each CPU's, then the rest.
+for line in "$sample" "cpu0 1 1 1 1 1 1 1 1 0 0" "intr 12345"; do
+    printf '%s%s\n' "$line" "$cr"
+done
