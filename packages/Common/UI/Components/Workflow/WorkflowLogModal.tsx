@@ -228,6 +228,7 @@ const WorkflowLogModal: FunctionComponent<ComponentProps> = (
           label="Workflow Logs"
           tabs={tabs}
           initialTabName={props.initialTabName}
+          urlParamKey={false}
           onTabChange={() => {
             // Nothing to do — the modal shows both tabs from data it already has.
           }}
