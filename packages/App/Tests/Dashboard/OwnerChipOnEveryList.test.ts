@@ -106,8 +106,6 @@ const NO_OWNER_CHIP: Record<string, string> = {
     "The pools one Xen Orchestra connection reads; the XCP-ng Pools list filters them by owner.",
   "Pages/Rum/Settings/SessionReplay.tsx#rum-application-session-replay-roster-table":
     "Each application's session replay settings, not a list to find applications in.",
-  "Components/TelemetryService/TelemetryServiceTable.tsx#services-table":
-    "Rendered by no page.",
 };
 
 // Kinds with owners whose records no project list shows.

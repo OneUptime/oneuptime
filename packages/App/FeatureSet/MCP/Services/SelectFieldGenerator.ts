@@ -71,6 +71,7 @@ const HEAVY_COLUMN_EXEMPTIONS: Set<string> = new Set<string>([
   "TeamCustomField.dropdownOptions",
   "TeamMemberCustomField.dropdownOptions",
   "SecurityCaseCustomField.dropdownOptions",
+  "ServiceCustomField.dropdownOptions",
 ]);
 
 function isHeavyColumn(

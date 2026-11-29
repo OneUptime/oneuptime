@@ -3741,6 +3741,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         labelRules: PageMap.SERVICE_SETTINGS_LABEL_RULES,
         rulesAuditLogs: PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS,
         archived: PageMap.SERVICE_ARCHIVED,
+        more: [customFields(PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS)],
       }),
     ],
   },

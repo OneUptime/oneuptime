@@ -8,6 +8,8 @@ import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
+import Service from "Common/Models/DatabaseModels/Service";
+import { SERVICE_MONITOR_QUERY_PARAM } from "../../Components/Service/ServiceMonitorLinks";
 import MonitorTemplateCustomFieldUtil from "Common/Utils/Monitor/MonitorTemplateCustomFieldUtil";
 import Label from "Common/Models/DatabaseModels/Label";
 import getLabelsFormField from "../../Utils/Form/LabelsFormField";
@@ -442,6 +444,10 @@ const MonitorCreate: FunctionComponent<
   );
   const [error, setError] = useState<string>("");
   const [initialValues, setInitialValues] = useState<JSONObject>({});
+  // "Create Monitor" from a Service's Monitors tab (?serviceId=..., #11677).
+  const linkToServiceId: MutableRefObject<ObjectID | null> =
+    useRef<ObjectID | null>(null);
+  const [linkedServiceName, setLinkedServiceName] = useState<string>("");
 
   // What a "Create monitor" link from an explorer shows, for the criteria.
   const [seedQuery, setSeedQuery] = useState<
@@ -1768,6 +1774,28 @@ const MonitorCreate: FunctionComponent<
       return;
     }
 
+    const linkServiceIdParam: string | null = Navigation.getQueryStringByName(
+      SERVICE_MONITOR_QUERY_PARAM,
+    );
+
+    if (linkServiceIdParam && ObjectID.isValidUUID(linkServiceIdParam.trim())) {
+      const targetServiceId: ObjectID = new ObjectID(linkServiceIdParam.trim());
+      linkToServiceId.current = targetServiceId;
+      ModelAPI.getItem<Service>({
+        modelType: Service,
+        id: targetServiceId,
+        select: { name: true },
+      })
+        .then((svc: Service | null) => {
+          if (svc?.name) {
+            setLinkedServiceName(svc.name);
+          }
+        })
+        .catch(() => {
+          // Best-effort banner label: linking by serviceId still runs on save.
+        });
+    }
+
     const aiInsightId: string | null = Navigation.getQueryStringByName(
       AI_INSIGHT_MONITOR_QUERY_PARAM,
     );
@@ -2137,6 +2165,17 @@ const MonitorCreate: FunctionComponent<
         className="mb-10"
       >
         <div>
+          {linkedServiceName && (
+            <div
+              className="mb-4 rounded-md border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800"
+              data-testid="monitor-create-linked-service-banner"
+            >
+              {translator.translateTemplate(
+                "This monitor will be automatically linked to {{serviceName}}.",
+                { serviceName: linkedServiceName },
+              )}
+            </div>
+          )}
           {(isLoading || isLoadingProbes || isBinding) && (
             <DetailListSkeleton fields={4} columns={1} />
           )}
@@ -2531,6 +2570,23 @@ const MonitorCreate: FunctionComponent<
                   item.customFields = MonitorTemplateCustomFieldUtil.clone(
                     templateCustomFields.current,
                   );
+                }
+                if (linkToServiceId.current) {
+                  const targetId: string = linkToServiceId.current.toString();
+                  const existingServices: Array<Service> = item.services || [];
+                  const alreadyLinked: boolean = existingServices.some(
+                    (svc: Service): boolean => {
+                      return (
+                        (svc.id?.toString() || svc._id?.toString() || "") ===
+                        targetId
+                      );
+                    },
+                  );
+                  if (!alreadyLinked) {
+                    const linkedService: Service = new Service();
+                    linkedService.id = linkToServiceId.current;
+                    item.services = [...existingServices, linkedService];
+                  }
                 }
                 return item;
               }}

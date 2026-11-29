@@ -547,16 +547,29 @@ export const resolveTypedRowLink: ResolveTypedRowLinkFunction = async (
         return null;
       }
 
-      const result: ListResult<Service> = await ModelAPI.getList<Service>({
-        modelType: Service,
-        query: { projectId, name },
-        select: { _id: true },
-        sort: {},
-        skip: 0,
-        limit: 1,
-      });
+      const byTelemetryName: ListResult<Service> =
+        await ModelAPI.getList<Service>({
+          modelType: Service,
+          query: { projectId, telemetryServiceName: name },
+          select: { _id: true },
+          sort: {},
+          skip: 0,
+          limit: 1,
+        });
 
-      const id: string | undefined = result.data[0]?._id;
+      let id: string | undefined = byTelemetryName.data[0]?._id;
+
+      if (!id) {
+        const byName: ListResult<Service> = await ModelAPI.getList<Service>({
+          modelType: Service,
+          query: { projectId, name },
+          select: { _id: true },
+          sort: {},
+          skip: 0,
+          limit: 1,
+        });
+        id = byName.data[0]?._id;
+      }
 
       if (!id) {
         return null;
@@ -643,4 +656,35 @@ export const resolveTypedRowLink: ResolveTypedRowLinkFunction = async (
   }
 
   return null;
+};
+
+/*
+ * Canonical navigation when opening a row from the Inventory list (#11677):
+ * Services open directly in the canonical Service detail view (`/service/:id`)
+ * instead of trapping the user inside a duplicate Inventory/View shell. Any
+ * other entity type (or an unbacked Service item with no matching Service row)
+ * opens its Inventory detail page as before.
+ */
+export const resolveInventoryRowViewRoute: (
+  entity: InventoryItem,
+) => Promise<Route> = async (entity: InventoryItem): Promise<Route> => {
+  if (entity.resourceType === "Service" && entity.resourceId) {
+    return RouteUtil.populateRouteParams(RouteMap[PageMap.SERVICE_VIEW]!, {
+      modelId: new ObjectID(entity.resourceId.toString()),
+    });
+  }
+
+  if (entity.entityType === EntityType.Service) {
+    const link: TypedRowLink | null = await resolveTypedRowLink(entity);
+    if (link) {
+      return link.route;
+    }
+  }
+
+  const fallbackRoot: Route = RouteUtil.populateRouteParams(
+    RouteMap[PageMap.INVENTORY_VIEW_ROOT]!,
+  );
+  const id: string = entity.id?.toString() || "";
+
+  return new Route(fallbackRoot.toString()).addRoute("/" + id);
 };

@@ -549,6 +549,7 @@ import TelemetryDsym from "./TelemetryDsym";
 import InventoryItem from "./InventoryItem";
 import InventoryItemCustomField from "./InventoryItemCustomField";
 import InventoryItemRelationship from "./InventoryItemRelationship";
+import ServiceCustomField from "./ServiceCustomField";
 import ScheduledMaintenanceTemplate from "./ScheduledMaintenanceTemplate";
 import ScheduledMaintenanceTemplateOwnerTeam from "./ScheduledMaintenanceTemplateOwnerTeam";
 import ScheduledMaintenanceTemplateOwnerUser from "./ScheduledMaintenanceTemplateOwnerUser";
@@ -1264,6 +1265,7 @@ const AllModelTypes: Array<{
   InventoryItem,
   InventoryItemCustomField,
   InventoryItemRelationship,
+  ServiceCustomField,
 
   TableView,
 

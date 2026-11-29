@@ -170,6 +170,7 @@ describe("the saved views a renamed option is rewritten in", () => {
         .sort(),
     ).toEqual([
       "OnCallDutyPolicyCustomField",
+      "ServiceCustomField",
       "StatusPageCustomField",
       "TeamCustomField",
     ]);

@@ -412,6 +412,7 @@ import TelemetryDsymService from "./TelemetryDsymService";
 import InventoryItemService from "./InventoryItemService";
 import InventoryItemCustomFieldService from "./InventoryItemCustomFieldService";
 import InventoryItemRelationshipService from "./InventoryItemRelationshipService";
+import ServiceCustomFieldService from "./ServiceCustomFieldService";
 import ExceptionInstanceService from "./ExceptionInstanceService";
 import KubernetesCostAllocationService from "./KubernetesCostAllocationService";
 import CloudCostService from "./CloudCostService";
@@ -1085,6 +1086,7 @@ const services: Array<BaseService> = [
   InventoryItemService,
   InventoryItemCustomFieldService,
   InventoryItemRelationshipService,
+  ServiceCustomFieldService,
 
   // scheduled maintenance templates
   ScheduledMaintenanceTemplateService,
