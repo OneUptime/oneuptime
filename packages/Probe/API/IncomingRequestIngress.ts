@@ -98,11 +98,31 @@ function buildForwardHeaders(
  * directly (the Helm chart's own probes). The public "/heartbeat" path would
  * not: nginx rewrites it, and the App itself does not serve it.
  */
-export function getForwardUrl(secretKey: string): URL {
-  return URL.fromString(ONEUPTIME_BASE_URL.toString())
+export function getForwardUrl(
+  secretKey: string,
+  cronJobPing?: {
+    cronJobEvent?: string | undefined;
+    exitCode?: string | undefined;
+  },
+): URL {
+  const url: URL = URL.fromString(ONEUPTIME_BASE_URL.toString())
     .addRoute("/incoming-request-ingest")
     .addRoute("/incoming-request")
     .addRoute(`/${secretKey}`);
+
+  /*
+   * A Cron Job ping keeps what it says - /start, /success or /fail, and its
+   * ?exitCode= - so OneUptime reads it as it would have directly.
+   */
+  if (cronJobPing?.cronJobEvent) {
+    url.addRoute(`/${encodeURIComponent(cronJobPing.cronJobEvent)}`);
+  }
+
+  if (cronJobPing?.exitCode) {
+    url.addQueryParam("exitCode", cronJobPing.exitCode, true);
+  }
+
+  return url;
 }
 
 /*
@@ -297,7 +317,12 @@ const forwardToOneUptime: RequestHandler = (
       return;
     }
 
-    const forwardUrl: URL = getForwardUrl(secretKey);
+    const exitCode: unknown = req.query?.["exitCode"];
+
+    const forwardUrl: URL = getForwardUrl(secretKey, {
+      cronJobEvent: req.params["cronJobEvent"],
+      exitCode: typeof exitCode === "string" ? exitCode : undefined,
+    });
 
     const headers: Headers = buildForwardHeaders(
       req.headers as Dictionary<string | string[] | undefined>,
@@ -334,6 +359,11 @@ router.post("/incoming-request/:secretkey", forwardToOneUptime);
 router.get("/incoming-request/:secretkey", forwardToOneUptime);
 router.post("/heartbeat/:secretkey", forwardToOneUptime);
 router.get("/heartbeat/:secretkey", forwardToOneUptime);
+// A Cron Job ping: /start, /success or /fail after the key.
+router.post("/incoming-request/:secretkey/:cronJobEvent", forwardToOneUptime);
+router.get("/incoming-request/:secretkey/:cronJobEvent", forwardToOneUptime);
+router.post("/heartbeat/:secretkey/:cronJobEvent", forwardToOneUptime);
+router.get("/heartbeat/:secretkey/:cronJobEvent", forwardToOneUptime);
 
 /*
  * The listener's own app, on its own port. It reads the bodies OneUptime

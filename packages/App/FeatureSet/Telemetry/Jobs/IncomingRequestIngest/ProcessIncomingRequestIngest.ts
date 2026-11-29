@@ -13,7 +13,9 @@ import IncomingMonitorRequest from "Common/Types/Monitor/IncomingMonitor/Incomin
 import WebhookVerificationProvider, {
   WebhookVerificationProviderUtil,
 } from "Common/Types/Monitor/IncomingMonitor/WebhookVerificationProvider";
-import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import MonitorService from "Common/Server/Services/MonitorService";
 import MonitorResourceUtil, {
@@ -47,6 +49,9 @@ import {
   INCOMING_REQUEST_MAX_REQUESTS_PER_JOB,
   INCOMING_REQUEST_MAX_REQUESTS_PER_JOB_SETTING,
 } from "../../Config";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import CronJobPing from "Common/Server/Utils/Monitor/CronJobPing";
+import { CronJobPingEvent } from "Common/Types/Monitor/CronJobMonitor/CronJobRunState";
 
 /*
  * The most requests one job evaluates in turn. A monitor with more waiting
@@ -248,7 +253,9 @@ async function isEveryRequestEvaluated(secretKey: string): Promise<boolean> {
         column: "incomingRequestSecretKey",
         presentedKey: secretKey,
         query: {
-          monitorType: MonitorType.IncomingRequest,
+          monitorType: QueryHelper.any(
+            MonitorTypeHelper.getIncomingRequestKeyMonitorTypes(),
+          ),
         },
         select: select,
         props: {
@@ -258,6 +265,15 @@ async function isEveryRequestEvaluated(secretKey: string): Promise<boolean> {
 
   if (!monitor) {
     return false;
+  }
+
+  /*
+   * A Cron Job's every ping changes its run state - a start skipped for the
+   * success behind it would lose the run's duration - so each is evaluated
+   * in turn.
+   */
+  if (monitor.monitorType === MonitorType.CronJob) {
+    return true;
   }
 
   return (
@@ -594,12 +610,15 @@ export async function processIncomingRequestFromQueue(
       column: "incomingRequestSecretKey",
       presentedKey: monitorSecretKeyAsString,
       query: {
-        monitorType: MonitorType.IncomingRequest,
+        monitorType: QueryHelper.any(
+          MonitorTypeHelper.getIncomingRequestKeyMonitorTypes(),
+        ),
       },
       select: {
         ...MONITOR_NOT_EVALUATED_SELECT,
         _id: true,
         projectId: true,
+        monitorType: true,
         ...MONITOR_PAUSE_FLAGS_SELECT,
       },
       props: {
@@ -618,6 +637,7 @@ export async function processIncomingRequestFromQueue(
     monitorOfKey = {
       monitorId: new ObjectID(monitor._id.toString()),
       projectId: monitor.projectId,
+      monitorType: monitor.monitorType,
     };
 
     /*
@@ -767,6 +787,24 @@ export async function processIncomingRequestFromQueue(
     return false;
   }
 
+  /*
+   * A Cron Job ping is folded into its run state first, at the time it
+   * arrived, so the criteria judge the run it ended or began.
+   */
+  if ((await getMonitorTypeOfKey(monitorOfKey)) === MonitorType.CronJob) {
+    const cronJobEvent: CronJobPingEvent =
+      jobData.cronJobEvent || CronJobPingEvent.Success;
+
+    incomingRequest.cronJobEvent = cronJobEvent;
+    incomingRequest.exitCode = jobData.exitCode;
+    incomingRequest.cronJobRunState = await CronJobPing.record({
+      monitorId: monitorOfKey.monitorId,
+      event: cronJobEvent,
+      receivedAt: getReceivedAt(jobData),
+      exitCode: jobData.exitCode,
+    });
+  }
+
   // process probe response here.
   try {
     await MonitorResourceUtil.monitorResource(incomingRequest, {
@@ -823,6 +861,30 @@ export function isNotCheckedRefusal(error: unknown): boolean {
       error.message ===
         ExceptionMessages.MonitorDisabledBecauseOfScheduledMaintenanceEvent)
   );
+}
+
+/*
+ * The type of the monitor a key belongs to. Kept with the key in the cache;
+ * an entry kept before the type was (for at most its minute) is looked up.
+ */
+async function getMonitorTypeOfKey(
+  monitorOfKey: MonitorOfSecretKey,
+): Promise<MonitorType | undefined> {
+  if (monitorOfKey.monitorType) {
+    return monitorOfKey.monitorType;
+  }
+
+  const monitor: Monitor | null = await MonitorService.findOneById({
+    id: monitorOfKey.monitorId,
+    select: {
+      monitorType: true,
+    },
+    props: {
+      isRoot: true,
+    },
+  });
+
+  return monitor?.monitorType;
 }
 
 /*

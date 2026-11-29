@@ -10,6 +10,7 @@ import logger from "Common/Server/Utils/Logger";
 import Dictionary from "Common/Types/Dictionary";
 import ObjectID from "Common/Types/ObjectID";
 import WebhookVerificationProvider from "Common/Types/Monitor/IncomingMonitor/WebhookVerificationProvider";
+import { CronJobPingEvent } from "Common/Types/Monitor/CronJobMonitor/CronJobRunState";
 import { IncomingRequestSecretProblem } from "Common/Types/Monitor/IncomingMonitor/IncomingRequestSecret";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
@@ -451,6 +452,13 @@ export interface IncomingRequestIngestJobData {
    * upgrade carry it.
    */
   coalescedPayloadId?: string | undefined;
+  /*
+   * For a Cron Job monitor: what the ping said (the start, success or fail
+   * at the end of its URL) and the exit code it carried (?exitCode=). Absent
+   * on a plain heartbeat URL, which a Cron Job reads as success.
+   */
+  cronJobEvent?: CronJobPingEvent | undefined;
+  exitCode?: number | undefined;
 }
 
 /*
@@ -2439,6 +2447,9 @@ export default class TelemetryQueueService {
     signatureProblem?: IncomingRequestSecretProblem | undefined;
     // See IncomingRequestIngestJobData.answeredVerification.
     answeredVerification?: WebhookVerificationProvider | undefined;
+    // See IncomingRequestIngestJobData.cronJobEvent and exitCode.
+    cronJobEvent?: CronJobPingEvent | undefined;
+    exitCode?: number | undefined;
   }): Promise<void> {
     try {
       const incomingRequestData: IncomingRequestIngestJobData = {
@@ -2455,6 +2466,8 @@ export default class TelemetryQueueService {
         ...(data.answeredVerification
           ? { answeredVerification: data.answeredVerification }
           : {}),
+        ...(data.cronJobEvent ? { cronJobEvent: data.cronJobEvent } : {}),
+        ...(data.exitCode !== undefined ? { exitCode: data.exitCode } : {}),
       };
 
       if (INCOMING_REQUEST_INGEST_COALESCE_ENABLED) {
