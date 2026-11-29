@@ -15,6 +15,7 @@ import {
 import { PlanType } from "../../../../Types/Billing/SubscriptionPlan";
 import { LIMIT_PER_PROJECT } from "../../../../Types/Database/LimitMax";
 import {
+  SET_UP_MONITOR_TOOL_NAME,
   SET_UP_SERVICE_MONITOR_TOOL_NAME,
   SET_UP_WEBSITE_MONITORING_TOOL_NAME,
 } from "../../../../Types/AI/AISetupActions";
@@ -263,6 +264,23 @@ export function countMonitorsSetUpInPlan(
 
       if (address && !isChecked?.(address)) {
         monitors.add(`website ${address.url}`);
+      }
+    }
+
+    if (call.name === SET_UP_MONITOR_TOOL_NAME) {
+      const kind: string = (
+        ToolArgs.getString(args, "kind") || ""
+      ).toLowerCase();
+      const keyPart: string =
+        ToolArgs.getString(args, "address") ||
+        ToolArgs.getString(args, "metricName") ||
+        ToolArgs.getString(args, "logContains") ||
+        ToolArgs.getString(args, "name") ||
+        "";
+      const port: string = args["port"] !== undefined ? `:${args["port"]}` : "";
+
+      if (kind) {
+        monitors.add(`monitor ${kind} ${keyPart.toLowerCase()}${port}`);
       }
     }
 
