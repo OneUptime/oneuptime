@@ -15,6 +15,7 @@ import {
   PublicFormTemplate,
   validateFormSubmission,
 } from "../../../Types/Form/FormPublic";
+import { FormFieldVisibilityOperator } from "../../../Types/Form/FormField";
 import { FormTemplateFieldSetting } from "../../../Types/Form/FormTemplate";
 import { JSONObject } from "../../../Types/JSON";
 import { describe, expect, test } from "@jest/globals";
@@ -595,5 +596,82 @@ describe("the inputs, as a template asks the questions", () => {
       answer_title: "Planned work",
       answer_severity: SEVERITY_ID,
     });
+  });
+});
+
+describe("conditional field visibility in public form UI", () => {
+  const CONDITIONAL_FORM: PublicForm = {
+    name: "Conditional Form",
+    fields: [
+      {
+        id: "env",
+        label: "Environment",
+        type: PublicFormFieldType.Dropdown,
+        isRequired: true,
+        options: [
+          { value: "prod", label: "Prod" },
+          { value: "dev", label: "Dev" },
+        ],
+      },
+      {
+        id: "ticket",
+        label: "Ticket ID",
+        type: PublicFormFieldType.Text,
+        isRequired: true,
+        visibleWhen: {
+          fieldId: "env",
+          operator: FormFieldVisibilityOperator.Equals,
+          value: "prod",
+        },
+      },
+    ],
+    isCaptchaRequired: false,
+  };
+
+  test("wires showIf, skips validation when hidden, and omits hidden answers when packing", () => {
+    const fields: Array<Field<JSONObject>> =
+      buildPublicFormFields(CONDITIONAL_FORM);
+    const ticketField: Field<JSONObject> = fields.find(
+      (f: Field<JSONObject>): boolean => {
+        return f.dataTestId === "form-field-ticket";
+      },
+    )!;
+
+    expect(ticketField.showIf!({ answer_env: "dev" })).toBe(false);
+    expect(ticketField.showIf!({ answer_env: "prod" })).toBe(true);
+
+    // Hidden required field passes client validation; visible blank field fails.
+    expect(
+      ticketField.customValidation!({
+        answer_env: "dev",
+        answer_ticket: "   ",
+      }),
+    ).toBeNull();
+    expect(
+      ticketField.customValidation!({
+        answer_env: "prod",
+        answer_ticket: "   ",
+      }),
+    ).toBe("Ticket ID is required.");
+
+    // Packing drops answers for hidden fields and keeps them when visible.
+    expect(
+      packPublicFormAnswers({
+        form: CONDITIONAL_FORM,
+        values: {
+          answer_env: "dev",
+          answer_ticket: "INC-99",
+        },
+      }),
+    ).toEqual({ env: "dev" });
+    expect(
+      packPublicFormAnswers({
+        form: CONDITIONAL_FORM,
+        values: {
+          answer_env: "prod",
+          answer_ticket: "INC-99",
+        },
+      }),
+    ).toEqual({ env: "prod", ticket: "INC-99" });
   });
 });

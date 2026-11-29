@@ -23,6 +23,8 @@ import FormTargetType, { FORM_TARGET_TYPE_TEXT } from "./FormTargetType";
  * Pure, with no database or React imports.
  */
 
+const HTTP_URL_PREFIX_PATTERN: RegExp = /^https?:\/\//i;
+
 export interface IncidentFormTargetSettings {
   // The title when the form does not ask for one, or it is left empty.
   defaultTitle?: string | undefined;
@@ -387,7 +389,11 @@ export const readFormTargetSettings: ReadFormTargetSettingsFunction = (data: {
       case "url": {
         const trimmed: string = typeof raw === "string" ? raw.trim() : "";
 
-        if (trimmed && trimmed.length <= WEBHOOK_URL_MAX_LENGTH) {
+        if (
+          trimmed &&
+          trimmed.length <= WEBHOOK_URL_MAX_LENGTH &&
+          HTTP_URL_PREFIX_PATTERN.test(trimmed)
+        ) {
           try {
             const parsed: URL = URL.fromString(trimmed);
 
@@ -510,6 +516,10 @@ export const validateFormTargetSettings: ValidateFormTargetSettingsFunction =
             if (trimmed.length > WEBHOOK_URL_MAX_LENGTH) {
               problems.push(
                 `${definition.title} cannot be more than ${WEBHOOK_URL_MAX_LENGTH} characters.`,
+              );
+            } else if (!HTTP_URL_PREFIX_PATTERN.test(trimmed)) {
+              problems.push(
+                `${definition.title} must start with http:// or https://.`,
               );
             } else {
               try {
