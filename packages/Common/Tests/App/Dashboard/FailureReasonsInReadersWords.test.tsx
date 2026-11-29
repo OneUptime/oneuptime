@@ -87,6 +87,7 @@ import NotificationLogKind from "../../../Types/Notification/NotificationLogKind
 import {
   WhoWasToldLogKind,
   WhoWasToldLogRow,
+  WhoWasToldNotification,
   WhoWasToldResult,
   buildWhoWasTold,
 } from "../../../Types/Notification/WhoWasTold";
@@ -467,13 +468,15 @@ describe("Who Was Told says why, in the reader's language", () => {
 
   test("the server carries an SMS log's code with the line of one that failed, and only then", () => {
     const result: WhoWasToldResult = answer();
-    const notifications: Array<{ statusMessage?: string; errorCode?: string }> =
+    const notifications: Array<WhoWasToldNotification> =
       result.people[0]!.notifications;
 
     expect(
-      notifications.map((notification: { errorCode?: string }) => {
-        return notification.errorCode;
-      }),
+      notifications.map(
+        (notification: WhoWasToldNotification): string | undefined => {
+          return notification.errorCode;
+        },
+      ),
     ).toEqual([undefined, undefined, "21211", undefined]);
 
     // A delivered SMS carries neither its line nor a code.
