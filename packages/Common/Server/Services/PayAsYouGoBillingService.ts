@@ -77,6 +77,15 @@ export class Service {
   > = new InMemoryTTLCache(10_000);
 
   /*
+   * Single-flight map of in-progress payment-authorization lookups per
+   * project. When a project's 60s positive TTL or 10s denial TTL expires
+   * under concurrent telemetry ingest, every arrival shares one Postgres +
+   * Stripe round trip instead of stampeding both backends.
+   */
+  private inFlightAuthorizationChecks: Map<string, Promise<boolean>> =
+    new Map();
+
+  /*
    * Whether a project bills under an agreement that already covers its earlier
    * telemetry, and so takes no cutoff. Kept apart from authorizedProjects,
    * which records plan eligibility separately from payment and invoice terms.
@@ -84,6 +93,8 @@ export class Service {
   private noCutoffAgreements: InMemoryTTLCache<boolean> = new InMemoryTTLCache(
     10_000,
   );
+
+  private inFlightNoCutoffChecks: Map<string, Promise<boolean>> = new Map();
 
   /**
    * Free projects need a payment method before incurring usage charges.
@@ -103,7 +114,9 @@ export class Service {
     }
 
     const cacheKey: string = projectId.toString();
-    if (options?.useCache !== false) {
+    const useCache: boolean = options?.useCache !== false;
+
+    if (useCache) {
       const cached: PaymentAuthorization | NotAuthorized | undefined =
         this.authorizedProjects.get(cacheKey);
 
@@ -114,24 +127,50 @@ export class Service {
       if (cached === NOT_AUTHORIZED && options?.allowStaleDenial) {
         return false;
       }
+
+      const inFlight: Promise<boolean> | undefined =
+        this.inFlightAuthorizationChecks.get(cacheKey);
+
+      if (inFlight) {
+        return await inFlight;
+      }
     }
 
-    const authorization: PaymentAuthorization | null =
-      await this.checkPaymentAuthorization(projectId);
-    if (authorization) {
-      this.authorizedProjects.set(
-        cacheKey,
-        authorization,
-        AUTHORIZATION_CACHE_TTL_IN_MS,
-      );
-    } else {
-      this.authorizedProjects.set(
-        cacheKey,
-        NOT_AUTHORIZED,
-        DENIAL_CACHE_TTL_IN_MS,
-      );
-    }
-    return Boolean(authorization);
+    const checkPromise: Promise<boolean> = (async (): Promise<boolean> => {
+      const authorization: PaymentAuthorization | null =
+        await this.checkPaymentAuthorization(projectId);
+
+      /*
+       * Only cache the answer if this lookup is still the active single-flight
+       * check for this project (i.e. not invalidated or superseded by a fresh
+       * live check while in flight).
+       */
+      if (this.inFlightAuthorizationChecks.get(cacheKey) === checkPromise) {
+        if (authorization) {
+          this.authorizedProjects.set(
+            cacheKey,
+            authorization,
+            AUTHORIZATION_CACHE_TTL_IN_MS,
+          );
+        } else {
+          this.authorizedProjects.set(
+            cacheKey,
+            NOT_AUTHORIZED,
+            DENIAL_CACHE_TTL_IN_MS,
+          );
+        }
+      }
+
+      return Boolean(authorization);
+    })().finally(() => {
+      if (this.inFlightAuthorizationChecks.get(cacheKey) === checkPromise) {
+        this.inFlightAuthorizationChecks.delete(cacheKey);
+      }
+    });
+
+    this.inFlightAuthorizationChecks.set(cacheKey, checkPromise);
+
+    return await checkPromise;
   }
 
   /**
@@ -182,8 +221,11 @@ export class Service {
    * admission check rather than at the end of the denial TTL.
    */
   public invalidate(projectId: ObjectID): void {
-    this.authorizedProjects.delete(projectId.toString());
-    this.noCutoffAgreements.delete(projectId.toString());
+    const cacheKey: string = projectId.toString();
+    this.authorizedProjects.delete(cacheKey);
+    this.inFlightAuthorizationChecks.delete(cacheKey);
+    this.noCutoffAgreements.delete(cacheKey);
+    this.inFlightNoCutoffChecks.delete(cacheKey);
   }
 
   public async requirePayAsYouGo(
@@ -358,21 +400,40 @@ export class Service {
       return cached;
     }
 
-    const project: Project | null = await this.findBillingSetup(projectId);
+    const inFlight: Promise<boolean> | undefined =
+      this.inFlightNoCutoffChecks.get(cacheKey);
 
-    const hasAgreement: boolean = project
-      ? Boolean(project.billingMarketplace) ||
-        (await this.hasResellerAgreement(projectId, project)) ||
-        (await this.hasInvoiceAgreement(project))
-      : false;
+    if (inFlight) {
+      return await inFlight;
+    }
 
-    this.noCutoffAgreements.set(
-      cacheKey,
-      hasAgreement,
-      AUTHORIZATION_CACHE_TTL_IN_MS,
-    );
+    const checkPromise: Promise<boolean> = (async (): Promise<boolean> => {
+      const project: Project | null = await this.findBillingSetup(projectId);
 
-    return hasAgreement;
+      const hasAgreement: boolean = project
+        ? Boolean(project.billingMarketplace) ||
+          (await this.hasResellerAgreement(projectId, project)) ||
+          (await this.hasInvoiceAgreement(project))
+        : false;
+
+      if (this.inFlightNoCutoffChecks.get(cacheKey) === checkPromise) {
+        this.noCutoffAgreements.set(
+          cacheKey,
+          hasAgreement,
+          AUTHORIZATION_CACHE_TTL_IN_MS,
+        );
+      }
+
+      return hasAgreement;
+    })().finally(() => {
+      if (this.inFlightNoCutoffChecks.get(cacheKey) === checkPromise) {
+        this.inFlightNoCutoffChecks.delete(cacheKey);
+      }
+    });
+
+    this.inFlightNoCutoffChecks.set(cacheKey, checkPromise);
+
+    return await checkPromise;
   }
 
   private async findBillingSetup(projectId: ObjectID): Promise<Project | null> {
