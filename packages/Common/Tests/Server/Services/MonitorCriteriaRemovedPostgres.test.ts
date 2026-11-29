@@ -27,6 +27,7 @@ import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
 import URL from "../../../Types/API/URL";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { JSONObject } from "../../../Types/JSON";
+import { CriteriaIncident } from "../../../Types/Monitor/CriteriaIncident";
 import MonitorCriteria from "../../../Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
@@ -72,6 +73,11 @@ import { DataSource } from "typeorm";
  * has auto-resolve off (a person resolves it by hand), and anything a
  * criteria the write keeps - by its id - goes on resolving itself.
  *
+ * A write that keeps the criteria but takes out of it the incident or alert
+ * that opened a record strands it just the same (#11540): on the same
+ * paths, that record is resolved, with a note that says the criteria no
+ * longer has it, and the criteria's other records stay open.
+ *
  * Every write runs through the real services, as the person, on a copy of
  * every table of the migrated schema. The resolve's timeline rows are
  * caught as they are written, so each incident's own pipeline (its
@@ -115,7 +121,12 @@ type CriteriaKind =
   // Opens an incident a person resolves by hand: auto-resolve off.
   | "paged"
   // Sets the monitor online; opens nothing.
-  | "online";
+  | "online"
+  /*
+   * Opens two incidents and an alert, each set to resolve on its own: the
+   * criteria a write keeps while it takes one of them out (#11540).
+   */
+  | "pair";
 
 const ALL_CRITERIA: Array<CriteriaKind> = [
   "offline",
@@ -451,7 +462,93 @@ describePostgres(
         ];
       }
 
+      if (data.kind === "pair") {
+        instance.data!.incidents = [
+          {
+            ...instance.data!.incidents![0]!,
+            id: `${id}-incident`,
+            title: "Checkout is down",
+            autoResolveIncident: true,
+          },
+          {
+            ...instance.data!.incidents![0]!,
+            id: `${id}-page`,
+            title: "Page the on-call",
+            autoResolveIncident: true,
+          },
+        ];
+        instance.data!.createAlerts = true;
+        instance.data!.alerts = [
+          {
+            id: `${id}-alert`,
+            title: "Checkout is down",
+            description: "No answer",
+            alertSeverityId: alertSeverityId,
+            autoResolveAlert: true,
+          },
+        ];
+      }
+
       return instance;
+    };
+
+    // What a write changes in the "pair" criteria it keeps, by its id.
+    interface PairChange {
+      // Its second incident, "Page the on-call", taken out.
+      withoutPage?: boolean;
+      // Both its incidents taken out.
+      withoutIncidents?: boolean;
+      // Its alert taken out.
+      withoutAlert?: boolean;
+      // The second incident kept, with Auto Resolve Incident turned off.
+      pageByHand?: boolean;
+    }
+
+    const changePair: (data: {
+      steps: MonitorSteps;
+      prefix: string;
+      change: PairChange;
+    }) => MonitorSteps = (data: {
+      steps: MonitorSteps;
+      prefix: string;
+      change: PairChange;
+    }): MonitorSteps => {
+      const pair: MonitorCriteriaInstance =
+        data.steps.data!.monitorStepsInstanceArray[0]!.data!.monitorCriteria.data!.monitorCriteriaInstanceArray.find(
+          (instance: MonitorCriteriaInstance): boolean => {
+            return instance.data!.id === `${data.prefix}-pair`;
+          },
+        )!;
+
+      if (data.change.withoutIncidents) {
+        pair.data!.createIncidents = false;
+        pair.data!.incidents = [];
+      }
+
+      if (data.change.withoutPage) {
+        pair.data!.incidents = pair.data!.incidents!.filter(
+          (template: CriteriaIncident): boolean => {
+            return template.id !== `${data.prefix}-pair-page`;
+          },
+        );
+      }
+
+      if (data.change.pageByHand) {
+        pair.data!.incidents = pair.data!.incidents!.map(
+          (template: CriteriaIncident): CriteriaIncident => {
+            return template.id === `${data.prefix}-pair-page`
+              ? { ...template, autoResolveIncident: false }
+              : template;
+          },
+        );
+      }
+
+      if (data.change.withoutAlert) {
+        pair.data!.createAlerts = false;
+        pair.data!.alerts = [];
+      }
+
+      return data.steps;
     };
 
     const websiteSteps: (data: {
@@ -1240,6 +1337,504 @@ describePostgres(
       expect(resolvedAlerts[0]!.rootCause).toContain(
         "**Checkout health, old**",
       );
+    }, 600000);
+
+    /*
+     * ---- A CRITERIA KEPT, WITHOUT THE INCIDENT OR ALERT THAT OPENED A
+     * RECORD (#11540). The write keeps the criteria by its id and takes one
+     * of its templates out: what that template opened, set to resolve on its
+     * own, has nothing to resolve it any more - a check resolves only by the
+     * criteria's templates as they are - and is resolved as a removed
+     * criteria's is. What another template of the criteria opened stays, and
+     * so does an alert while the criteria has an alert, and an incident that
+     * names no template while it has an incident: a check still matches
+     * them to it.
+     */
+
+    const PAIR_CRITERIA: Array<CriteriaKind> = ["pair", "online"];
+
+    // The template's "pair" criteria edited, kept by its id.
+    const editTemplatePair: (data: {
+      template: MonitorTemplate;
+      prefix: string;
+      change: PairChange;
+      doNotSyncDestination?: boolean | undefined;
+    }) => Promise<void> = async (data: {
+      template: MonitorTemplate;
+      prefix: string;
+      change: PairChange;
+      doNotSyncDestination?: boolean | undefined;
+    }): Promise<void> => {
+      await MonitorTemplateService.updateOneById({
+        id: data.template.id!,
+        // Cast: the template's partial type is too deep for tsc to infer here.
+        data: {
+          monitorSteps: changePair({
+            steps: websiteSteps({
+              prefix: data.prefix,
+              url: "https://template.example.com",
+              criteria: PAIR_CRITERIA,
+              doNotSyncDestination: data.doNotSyncDestination,
+            }),
+            prefix: data.prefix,
+            change: data.change,
+          }),
+        } as never,
+        props: personProps,
+      });
+    };
+
+    // What a monitor's "pair" criteria opened.
+    interface PairRecords {
+      // By its first incident, "Checkout is down".
+      downIncidentId: string;
+      // By its second, "Page the on-call".
+      pageIncidentId: string;
+      // Before templates had ids: it names none of them.
+      olderIncidentId: string;
+      // By its alert.
+      alertId: string;
+    }
+
+    const openPairRecords: (data: {
+      monitor: SeededMonitor;
+      prefix: string;
+    }) => Promise<PairRecords> = async (data: {
+      monitor: SeededMonitor;
+      prefix: string;
+    }): Promise<PairRecords> => {
+      const criteriaId: string = `${data.prefix}-pair`;
+
+      const incident: (templateId: string | null) => Promise<string> = async (
+        templateId: string | null,
+      ): Promise<string> => {
+        const incidentId: ObjectID = ObjectID.generate();
+
+        await database.query(
+          `INSERT INTO "${schema}"."Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "createdCriteriaId", "createdIncidentTemplateId") VALUES ($1, 1, $2, 'Checkout is down', $3, $4, $5, $6, $7)`,
+          [
+            incidentId.toString(),
+            projectId.toString(),
+            `incident-${incidentId.toString()}`,
+            incidentCreatedStateId.toString(),
+            incidentSeverityId.toString(),
+            criteriaId,
+            templateId,
+          ],
+        );
+        await database.query(
+          `INSERT INTO "${schema}"."IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)`,
+          [incidentId.toString(), data.monitor.monitorId.toString()],
+        );
+
+        return incidentId.toString();
+      };
+
+      const alertId: ObjectID = ObjectID.generate();
+
+      await database.query(
+        `INSERT INTO "${schema}"."Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId", "monitorId", "createdCriteriaId") VALUES ($1, 1, $2, 'Checkout is down', $3, $4, $5, $6)`,
+        [
+          alertId.toString(),
+          projectId.toString(),
+          alertCreatedStateId.toString(),
+          alertSeverityId.toString(),
+          data.monitor.monitorId.toString(),
+          criteriaId,
+        ],
+      );
+
+      return {
+        downIncidentId: await incident(`${criteriaId}-incident`),
+        pageIncidentId: await incident(`${criteriaId}-page`),
+        olderIncidentId: await incident(null),
+        alertId: alertId.toString(),
+      };
+    };
+
+    // The incident templates of a monitor's "pair" criteria, by their ids.
+    const pairIncidentIdsOf: (data: {
+      steps: MonitorSteps;
+      prefix: string;
+    }) => Array<string> = (data: {
+      steps: MonitorSteps;
+      prefix: string;
+    }): Array<string> => {
+      const pair: MonitorCriteriaInstance | undefined = (
+        data.steps.data?.monitorStepsInstanceArray[0]?.data?.monitorCriteria
+          ?.data?.monitorCriteriaInstanceArray || []
+      ).find((instance: MonitorCriteriaInstance): boolean => {
+        return instance.data!.id === `${data.prefix}-pair`;
+      });
+
+      return (pair?.data?.incidents || []).map(
+        (template: CriteriaIncident): string => {
+          return template.id || "";
+        },
+      );
+    };
+
+    const KEPT_CRITERIA_SYNC_NOTE: (kind: "incident" | "alert") => string = (
+      kind: "incident" | "alert",
+    ): string => {
+      return `The criteria of the template **{{template}}** were synced to the monitor **{{monitor}}**, and the template took this ${kind} out of the criteria that opened it. This ${kind} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new ${kind}.`;
+    };
+
+    test("#11540 Sync Criteria to Linked Monitors, on the bulk path: the template takes an incident and the alert out of a criteria it keeps, and what they opened is resolved and counted", async () => {
+      const template: MonitorTemplate = await saveTemplate({
+        name: "Checkout health, paging",
+        prefix: "kbulk",
+        criteria: PAIR_CRITERIA,
+      });
+      const monitors: Array<SeededMonitor> = await seedMonitors({
+        count: 30,
+        template: template,
+        prefix: "kbulk",
+        criteria: PAIR_CRITERIA,
+      });
+      const open: Array<PairRecords> = [];
+
+      for (const monitor of monitors) {
+        open.push(await openPairRecords({ monitor: monitor, prefix: "kbulk" }));
+      }
+
+      const monitorIds: Array<ObjectID> = monitors.map(
+        (monitor: SeededMonitor): ObjectID => {
+          return monitor.monitorId;
+        },
+      );
+      const before: Record<string, number> = await historyOf(monitorIds);
+
+      // The template stops paging the on-call and alerting: "pair" stays.
+      await editTemplatePair({
+        template: template,
+        prefix: "kbulk",
+        change: { withoutPage: true, withoutAlert: true },
+      });
+
+      const result: SyncLinkedMonitorsResult =
+        await MonitorTemplateService.syncLinkedMonitors({
+          monitorTemplateId: template.id!,
+          props: personProps,
+          fields: ["monitorSteps"],
+        });
+
+      expect(result).toEqual({
+        totalLinkedMonitors: 30,
+        syncedMonitors: 30,
+        resolvedIncidentCount: 30,
+        resolvedAlertCount: 30,
+      });
+      expect(ids(resolvedIncidents)).toEqual(
+        open
+          .map((records: PairRecords): string => {
+            return records.pageIncidentId;
+          })
+          .sort(),
+      );
+      expect(ids(resolvedAlerts)).toEqual(
+        open
+          .map((records: PairRecords): string => {
+            return records.alertId;
+          })
+          .sort(),
+      );
+
+      // The criteria's other incident goes on resolving its own, and its older one.
+      const resolvedIds: Set<string> = new Set<string>(ids(resolvedIncidents));
+
+      for (const records of open) {
+        expect(resolvedIds.has(records.downIncidentId)).toBe(false);
+        expect(resolvedIds.has(records.olderIncidentId)).toBe(false);
+      }
+
+      expect(noteOf(resolvedIncidents[0]!.rootCause)).toBe(
+        KEPT_CRITERIA_SYNC_NOTE("incident"),
+      );
+      expect(noteOf(resolvedAlerts[0]!.rootCause)).toBe(
+        KEPT_CRITERIA_SYNC_NOTE("alert"),
+      );
+      expect(resolvedIncidents[0]!.rootCause).toContain(
+        "**Checkout health, paging**",
+      );
+
+      const steps: MonitorSteps = await stepsOf(monitors[0]!.monitorId);
+
+      expect(criteriaIdsOf(steps)).toEqual(["kbulk-pair", "kbulk-online"]);
+      expect(pairIncidentIdsOf({ steps: steps, prefix: "kbulk" })).toEqual([
+        "kbulk-pair-incident",
+      ]);
+      expect(await historyOf(monitorIds)).toEqual(before);
+    }, 600000);
+
+    test("#11540 Sync Criteria to Linked Monitors, one monitor at a time: every incident taken out of a kept criteria resolves what it opened, the older one too, and its alert stays", async () => {
+      const template: MonitorTemplate = await saveTemplate({
+        name: "Checkout health, alerts only",
+        prefix: "keach",
+        criteria: PAIR_CRITERIA,
+        doNotSyncDestination: true,
+      });
+      const monitors: Array<SeededMonitor> = await seedMonitors({
+        count: 12,
+        template: template,
+        prefix: "keach",
+        criteria: PAIR_CRITERIA,
+      });
+      const open: Array<PairRecords> = [];
+
+      for (const monitor of monitors) {
+        open.push(await openPairRecords({ monitor: monitor, prefix: "keach" }));
+      }
+
+      await editTemplatePair({
+        template: template,
+        prefix: "keach",
+        change: { withoutIncidents: true },
+        doNotSyncDestination: true,
+      });
+
+      const result: SyncLinkedMonitorsResult =
+        await MonitorTemplateService.syncLinkedMonitors({
+          monitorTemplateId: template.id!,
+          props: personProps,
+          fields: ["monitorSteps"],
+        });
+
+      expect(result).toEqual({
+        totalLinkedMonitors: 12,
+        syncedMonitors: 12,
+        resolvedIncidentCount: 36,
+      });
+      expect(ids(resolvedIncidents)).toEqual(
+        open
+          .flatMap((records: PairRecords): Array<string> => {
+            return [
+              records.downIncidentId,
+              records.pageIncidentId,
+              records.olderIncidentId,
+            ];
+          })
+          .sort(),
+      );
+      // The criteria still has its alert: a check resolves the alert.
+      expect(resolvedAlerts).toEqual([]);
+
+      const steps: MonitorSteps = await stepsOf(monitors[5]!.monitorId);
+
+      expect(
+        steps
+          .data!.monitorStepsInstanceArray[0]!.data!.monitorDestination?.toString()
+          .replace(/\/$/, ""),
+      ).toBe(monitors[5]!.url);
+      expect(pairIncidentIdsOf({ steps: steps, prefix: "keach" })).toEqual([]);
+    }, 600000);
+
+    test("#11540 Sync from Template, one monitor: an incident whose Auto Resolve the template turned off is left to a person, and the alert it took out resolves", async () => {
+      const template: MonitorTemplate = await saveTemplate({
+        name: "Checkout health, paged by hand",
+        prefix: "kone",
+        criteria: PAIR_CRITERIA,
+      });
+      const monitors: Array<SeededMonitor> = await seedMonitors({
+        count: 2,
+        template: template,
+        prefix: "kone",
+        criteria: PAIR_CRITERIA,
+      });
+      const synced: PairRecords = await openPairRecords({
+        monitor: monitors[0]!,
+        prefix: "kone",
+      });
+      const other: PairRecords = await openPairRecords({
+        monitor: monitors[1]!,
+        prefix: "kone",
+      });
+
+      await editTemplatePair({
+        template: template,
+        prefix: "kone",
+        change: { pageByHand: true, withoutAlert: true },
+      });
+
+      const result: SyncToMonitorResult =
+        await MonitorTemplateService.syncToMonitor({
+          monitorTemplateId: template.id!,
+          monitorId: monitors[0]!.monitorId,
+          props: personProps,
+          fields: ["monitorSteps"],
+        });
+
+      expect(result).toEqual({ resolvedAlertCount: 1 });
+      expect(resolvedIncidents).toEqual([]);
+      expect(ids(resolvedAlerts)).toEqual([synced.alertId]);
+      expect(ids(resolvedAlerts)).not.toContain(other.alertId);
+      expect(noteOf(resolvedAlerts[0]!.rootCause)).toBe(
+        KEPT_CRITERIA_SYNC_NOTE("alert"),
+      );
+    }, 600000);
+
+    test("#11540 a person's edit takes an incident out of a criteria they keep: what it opened resolves, named on its timeline, and the rest of the criteria's stay", async () => {
+      const template: MonitorTemplate = await saveTemplate({
+        name: "Checkout health, edited",
+        prefix: "kedit",
+        criteria: PAIR_CRITERIA,
+      });
+      const [monitor] = await seedMonitors({
+        count: 1,
+        template: template,
+        prefix: "kedit",
+        criteria: PAIR_CRITERIA,
+      });
+      const open: PairRecords = await openPairRecords({
+        monitor: monitor!,
+        prefix: "kedit",
+      });
+
+      await MonitorService.updateOneById({
+        id: monitor!.monitorId,
+        data: {
+          monitorSteps: changePair({
+            steps: await stepsOf(monitor!.monitorId),
+            prefix: "kedit",
+            change: { withoutPage: true },
+          }),
+        } as never,
+        props: personProps,
+      });
+
+      expect(ids(resolvedIncidents)).toEqual([open.pageIncidentId]);
+      expect(resolvedAlerts).toEqual([]);
+      expect(noteOf(resolvedIncidents[0]!.rootCause)).toBe(
+        "{{user}} changed the criteria of the monitor **{{monitor}}** and took this incident out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.",
+      );
+      expect(resolvedIncidents[0]!.rootCause).toContain(`**${monitor!.name}**`);
+      expect(resolvedIncidents[0]!.rootCause).toContain("Kiru");
+
+      // Saving the form again as it is now takes nothing more out.
+      await MonitorService.updateOneById({
+        id: monitor!.monitorId,
+        data: { monitorSteps: await stepsOf(monitor!.monitorId) } as never,
+        props: personProps,
+      });
+
+      expect(resolvedIncidents).toHaveLength(1);
+    }, 600000);
+
+    test("#11540 an API key's edit takes the alert out of a criteria it keeps: the alert resolves, nobody named", async () => {
+      const template: MonitorTemplate = await saveTemplate({
+        name: "Checkout health, quiet",
+        prefix: "kapi",
+        criteria: PAIR_CRITERIA,
+      });
+      const [monitor] = await seedMonitors({
+        count: 1,
+        template: template,
+        prefix: "kapi",
+        criteria: PAIR_CRITERIA,
+      });
+      const open: PairRecords = await openPairRecords({
+        monitor: monitor!,
+        prefix: "kapi",
+      });
+
+      await MonitorService.updateOneById({
+        id: monitor!.monitorId,
+        data: {
+          monitorSteps: changePair({
+            steps: await stepsOf(monitor!.monitorId),
+            prefix: "kapi",
+            change: { withoutAlert: true },
+          }),
+        } as never,
+        props: apiKeyProps,
+      });
+
+      expect(resolvedIncidents).toEqual([]);
+      expect(ids(resolvedAlerts)).toEqual([open.alertId]);
+      expect(noteOf(resolvedAlerts[0]!.rootCause)).toBe(
+        "The criteria of the monitor **{{monitor}}** were changed, and this alert was taken out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
+      );
+    }, 600000);
+
+    test("#11540 Terraform resending the steps with no ids at all: the incident it leaves out of a criteria it resends resolves, the rest keep their ids", async () => {
+      const template: MonitorTemplate = await saveTemplate({
+        name: "Checkout health, Terraform",
+        prefix: "ktf",
+        criteria: PAIR_CRITERIA,
+      });
+      const [monitor] = await seedMonitors({
+        count: 1,
+        template: template,
+        prefix: "ktf",
+        criteria: PAIR_CRITERIA,
+      });
+      const open: PairRecords = await openPairRecords({
+        monitor: monitor!,
+        prefix: "ktf",
+      });
+
+      /*
+       * The provider sends no ids: not the step's, a criteria's or a
+       * template's. "Page the on-call" is not resent.
+       */
+      const resend: () => JSONObject = (): JSONObject => {
+        const json: JSONObject = changePair({
+          steps: websiteSteps({
+            prefix: "ktf",
+            url: monitor!.url,
+            criteria: PAIR_CRITERIA,
+          }),
+          prefix: "ktf",
+          change: { withoutPage: true },
+        }).toJSON() as JSONObject;
+        const step: JSONObject = (
+          (json["value"] as JSONObject)[
+            "monitorStepsInstanceArray"
+          ] as Array<JSONObject>
+        )[0]!["value"] as JSONObject;
+        delete step["id"];
+
+        for (const criteria of (
+          (step["monitorCriteria"] as JSONObject)["value"] as JSONObject
+        )["monitorCriteriaInstanceArray"] as Array<JSONObject>) {
+          const value: JSONObject = criteria["value"] as JSONObject;
+          delete value["id"];
+
+          for (const key of ["incidents", "alerts"]) {
+            for (const template of (value[key] as Array<JSONObject>) || []) {
+              delete template["id"];
+            }
+          }
+        }
+
+        return json;
+      };
+
+      await MonitorService.updateOneById({
+        id: monitor!.monitorId,
+        data: { monitorSteps: MonitorSteps.fromJSON(resend()) } as never,
+        props: apiKeyProps,
+      });
+
+      expect(ids(resolvedIncidents)).toEqual([open.pageIncidentId]);
+      expect(resolvedAlerts).toEqual([]);
+
+      const steps: MonitorSteps = await stepsOf(monitor!.monitorId);
+
+      expect(criteriaIdsOf(steps)).toEqual(["ktf-pair", "ktf-online"]);
+      expect(pairIncidentIdsOf({ steps: steps, prefix: "ktf" })).toEqual([
+        "ktf-pair-incident",
+      ]);
+
+      // The same apply again takes nothing more out.
+      await MonitorService.updateOneById({
+        id: monitor!.monitorId,
+        data: { monitorSteps: MonitorSteps.fromJSON(resend()) } as never,
+        props: apiKeyProps,
+      });
+
+      expect(resolvedIncidents).toHaveLength(1);
+      expect(resolvedAlerts).toEqual([]);
     }, 600000);
   },
 );
