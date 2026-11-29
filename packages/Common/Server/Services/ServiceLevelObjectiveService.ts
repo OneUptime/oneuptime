@@ -1127,6 +1127,7 @@ export class Service extends ProjectReferencesService<Model> {
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
         props: {

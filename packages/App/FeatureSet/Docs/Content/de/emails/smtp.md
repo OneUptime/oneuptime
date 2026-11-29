@@ -278,20 +278,20 @@ Prüfen Sie sie dann mit **Test-E-Mail senden**.
 
 ### Andere Probleme
 
-:::details "Cannot send email. Please check your SMTP config."
-**Test-E-Mail senden** meldet dies, wenn ein Server, bei dem man sich mit Benutzername und Passwort oder gar nicht anmeldet, die E-Mail nicht annimmt. Prüfen Sie **Hostname**, **Port**, **Benutzername** und **Passwort**. Wenn Ihr Server kein TLS anbietet oder sein Zertifikat für seinen Hostnamen nicht gültig ist, schalten Sie **TLS erzwingen** unter **Weitere Felder** aus und versuchen Sie es erneut. Die eigene Antwort des Servers wird mit dem Test aufbewahrt: Öffnen Sie den Tab **E-Mail** unter **Projekteinstellungen > Benachrichtigungen > Benachrichtigungsprotokolle** und wählen Sie in seiner Zeile **Statusmeldung anzeigen**.
+:::details "The SMTP server did not take the test email."
+**Test-E-Mail senden** meldet dies, wenn ein Server, bei dem man sich mit Benutzername und Passwort oder gar nicht anmeldet, die E-Mail nicht annimmt. Prüfen Sie **Hostname**, **Port**, **Benutzername** und **Passwort**. Wenn Ihr Server kein TLS anbietet oder sein Zertifikat für seinen Hostnamen nicht gültig ist, schalten Sie **TLS erzwingen** unter **Weitere Felder** aus und versuchen Sie es erneut. Die eigene Antwort des Servers steht unter **Details**, unter der Meldung.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-Die Anmeldung mit OAuth ist gescheitert, und die Meldung endet mit dem Fehler, den Ihr Anbieter zurückgegeben hat. Prüfen Sie **OAuth-Client-ID**, **OAuth-Client-Secret**, **OAuth-Token-URL** und **OAuth-Scope**, ob die Anwendung die oben genannten Berechtigungen hat und ob die Administratorzustimmung erteilt wurde. Wenn in Ihrem Microsoft-365-Mandanten SMTP AUTH ausgeschaltet ist, setzen Sie **Transport** stattdessen auf `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+Die Anmeldung mit OAuth ist gescheitert, und der Fehler, den Ihr Anbieter zurückgegeben hat, steht unter **Details**, unter der Meldung. Prüfen Sie **OAuth-Client-ID**, **OAuth-Client-Secret**, **OAuth-Token-URL** und **OAuth-Scope**, ob die Anwendung die oben genannten Berechtigungen hat und ob die Administratorzustimmung erteilt wurde. Wenn in Ihrem Microsoft-365-Mandanten SMTP AUTH ausgeschaltet ist, setzen Sie **Transport** stattdessen auf `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-Eine Konfiguration, deren **Transport** `Microsoft Graph` ist, meldet dies, wenn Graph die E-Mail nicht annimmt, gefolgt vom eigenen Fehler von Microsoft. Prüfen Sie, ob die App die Anwendungsberechtigung **Mail.Send** mit erteilter Administratorzustimmung hat, ob **OAuth-Scope** `https://graph.microsoft.com/.default` ist und ob die **Absender-E-Mail** ein lizenziertes Postfach in Ihrem Mandanten ist.
+:::details "Microsoft Graph did not take the test email."
+Eine Konfiguration, deren **Transport** `Microsoft Graph` ist, meldet dies, wenn Graph die E-Mail nicht annimmt, mit dem eigenen Fehler von Microsoft unter **Details**. Prüfen Sie, ob die App die Anwendungsberechtigung **Mail.Send** mit erteilter Administratorzustimmung hat, ob **OAuth-Scope** `https://graph.microsoft.com/.default` ist und ob die **Absender-E-Mail** ein lizenziertes Postfach in Ihrem Mandanten ist.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime hat die Verbindung zum Mailserver des Projekts abgelehnt. In OneUptime Cloud wird ein Hostname, der sich nicht auflösen lässt oder zu einer privaten, Loopback- oder Link-Local-Adresse aufgelöst wird, mit dieser Meldung abgelehnt, die nie sagt, welcher Fall vorliegt: Verwenden Sie den öffentlichen Hostnamen des Mailservers. In einer selbst gehosteten Installation und bei einem Mailserver, der als IP-Adresse angegeben ist, nennt die Meldung stattdessen den Grund. **Test-E-Mail senden** zeigt sie nur bei einer OAuth-Konfiguration; bei den anderen finden Sie sie unter **Statusmeldung anzeigen** im Tab **E-Mail** der Benachrichtigungsprotokolle.
+OneUptime hat die Verbindung zum Mailserver des Projekts abgelehnt. In OneUptime Cloud wird ein Hostname, der sich nicht auflösen lässt oder zu einer privaten, Loopback- oder Link-Local-Adresse aufgelöst wird, mit dieser Meldung abgelehnt, die nie sagt, welcher Fall vorliegt: Verwenden Sie den öffentlichen Hostnamen des Mailservers. In einer selbst gehosteten Installation und bei einem Mailserver, der als IP-Adresse angegeben ist, nennt die Meldung stattdessen den Grund. **Test-E-Mail senden** zeigt sie unter **Details**, unter ihrer Meldung.
 :::
 
 :::details Die Test-E-Mail kommt nicht an

@@ -190,6 +190,7 @@ export default class SsoSignInLinksEmail {
         isBlocked: true,
         isMasterAdmin: true,
         timezone: true,
+        clockFormat: true,
         language: true,
       },
       props: {
@@ -350,6 +351,7 @@ export default class SsoSignInLinksEmail {
               origin: data.request.origin,
               at: data.request.at,
               timezone: data.account.timezone,
+              clockFormat: data.account.clockFormat,
             },
           );
 

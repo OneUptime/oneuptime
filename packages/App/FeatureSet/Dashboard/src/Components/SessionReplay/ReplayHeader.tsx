@@ -263,10 +263,11 @@ const ReplayHeaderStartedAt: FunctionComponent<ReplayHeaderStartedAtProps> = (
       data-testid="replay-header-started-at"
     >
       {writeDates((): string => {
+        // On the clock the reader chose, else 24-hour, as it always read.
         return OneUptimeDate.getDateAsLocalFormattedString(
           new Date(props.startTimeUnixMs),
           false,
-          false,
+          OneUptimeDate.getChosen12HourFormatOr(false),
           true,
         );
       })}
