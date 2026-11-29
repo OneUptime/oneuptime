@@ -1452,9 +1452,15 @@ then `npm run i18n:validate` from the root.
   The authenticator app has one word in each language too, the Dashboard's Authenticator apps
   card's, on the sign-in page, in the setup key both draw, in the server's messages and the
   docs: setting up two-factor authentication in Hindi offered "प्रमाणीकरण ऐप", asked for the
-  code from the "प्रमाणक ऐप" and listed it under "ऑथेंटिकेटर ऐप" (#10915). Enforced by
+  code from the "प्रमाणक ऐप" and listed it under "ऑथेंटिकेटर ऐप" (#10915).
+  Where a language rightly says two words for two things one English word names, a feature says
+  one of them for its thing on all its pages: French says "balise" for an HTML tag and a Microsoft
+  Teams tag and "étiquette" for a cloud's tag, and the Required Tags card titled its tags
+  "Étiquettes obligatoires" over a Tag Key field named "Clé de balise", the key the Schedules and
+  Cost Groups shared, in French, Danish and Persian (#11569). Enforced by
   [OneNamePerThingGuard](../../packages/App/Tests/Dashboard/OneNamePerThingGuard.test.ts),
   [OneWordInSentencesPerThing](../../packages/App/Tests/Dashboard/OneWordInSentencesPerThing.test.ts),
+  [OneWordForAThingPerFeature](../../packages/App/Tests/Dashboard/OneWordForAThingPerFeature.test.ts),
   [ProbeWordPerLanguage](../../packages/App/Tests/FeatureSet/Docs/ProbeWordPerLanguage.test.ts),
   [AuthenticatorAppWordPerLanguage](../../packages/App/Tests/Dashboard/AuthenticatorAppWordPerLanguage.test.ts)
   and

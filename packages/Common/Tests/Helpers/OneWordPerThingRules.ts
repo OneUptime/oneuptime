@@ -648,3 +648,77 @@ export const INGESTION_KEY_WORDS: Readonly<Record<string, RegExp>> = {
   "zh-CN": /摄取密钥/,
   "zh-TW": /擷取金鑰/,
 };
+
+/*
+ * ONE WORD FOR A THING ACROSS A FEATURE, WHERE A LANGUAGE NEEDS TWO (#11569).
+ *
+ * A word can name two things in a language and be right for each: French
+ * says "balise" for an HTML tag (a session replay's script tag) and for a
+ * Microsoft Teams tag, as Microsoft's own French does, and "étiquette" for
+ * a cloud's tag. So these are not rules that a word is never said. They are
+ * rules that a feature (the Dashboard's Components/<X> and Pages/<X>, read
+ * as one) names its thing with one word: the Required Tags card titled its
+ * tags "Étiquettes obligatoires" and named its Tag Key field "Clé de
+ * balise", because the Tag Key key was the Schedules' and Cost Groups'
+ * too, which said "balise" - in French, Danish ("tags" and "Mærkenøgle")
+ * and Persian ("تگ" and "کلید برچسب"). Cloud's own word is the one the rest
+ * of its pages say: étiquette, tag, تگ (OneWordForAThingPerFeature).
+ *
+ * The English that names the thing is held, past English that names
+ * another thing the word is right for, or names the thing beside one (a
+ * text that names a tag and a label keeps the other word for the label:
+ * Persian's label is برچسب).
+ */
+export interface FeatureWordRule {
+  language: string;
+  thing: string;
+  english: RegExp;
+  except: RegExp;
+  // The language's word for the thing.
+  word: RegExp;
+  // Its word for something else, which a feature never says for the thing too.
+  other: RegExp;
+}
+
+// English that names a tag: a cloud's, or the key=value tags a page sets.
+export const NAMES_A_TAG: RegExp = /\btag(?:s|ged|ging)?\b/i;
+
+/*
+ * English that names a tag of something else, or names a label too: an
+ * HTML tag (the session replay's script tag), a Microsoft Teams tag, a
+ * Docker image's tag, a warehouse query's tag, tagging telemetry or devices
+ * with attributes or labels, and the bare "Tag" and "Tags" keys that every
+ * one of them shares. The cost group rule editor names its tag field with
+ * the bare "Tag" ("Balise", "Mærke"), and its condition ("Tag {{key}}")
+ * and its "choose the tag's key" say the field's word, until #11169 gives
+ * a cloud tag a key of its own there.
+ */
+export const NOT_A_TAG_OF_ITS_OWN: RegExp =
+  /script tag|\bthe tag (?:above|is the same)|paste the (?:tag|snippet)|install is broken|teams tags?|\btag's members|connect (?:a |another )?(?:microsoft teams )?tag|\bin the tag\b|\ba tag (?:holds|can only)|manage tags|team's tag|load the tags|^no tags yet$|image tag|\blabels?\b|tags logs|collector that tags|^tags?$|bulk-add by tag|tag matching|^tag (?:database|p1|public|bullmq|functions|the|this|your)\b|tagged with|tagging by|, tagged\b|warehouses run|fix and tag|^tag \{\{key\}\}$|choose the tag's key/i;
+
+export const FEATURE_WORD_RULES: ReadonlyArray<FeatureWordRule> = [
+  {
+    language: "fr",
+    thing: "Tags",
+    english: NAMES_A_TAG,
+    except: NOT_A_TAG_OF_ITS_OWN,
+    word: /étiquet/i,
+    other: /balis/i,
+  },
+  {
+    language: "da",
+    thing: "Tags",
+    english: NAMES_A_TAG,
+    except: NOT_A_TAG_OF_ITS_OWN,
+    word: /\btag/i,
+    other: /mærke/i,
+  },
+  {
+    language: "fa",
+    thing: "Tags",
+    english: NAMES_A_TAG,
+    except: NOT_A_TAG_OF_ITS_OWN,
+    word: /تگ/,
+    other: /برچسب/,
+  },
+];
