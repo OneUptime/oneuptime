@@ -2,21 +2,40 @@ import {
   FanInInsertError,
   FanInInsertTarget,
   FanInSubmitResult,
+  TelemetryFanInWriter,
   TransientInsertError,
 } from "../../../../Server/Utils/Telemetry/TelemetryFanInWriter";
 import {
+  DEFAULT_UNKNOWN_CONTENT_LENGTH_BYTES,
+  DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
+  GZIP_INFLIGHT_EXPANSION_FACTOR,
   InflightGate,
   TableTargetResolver,
   WriterInsertDeps,
   WriterInsertOutcome,
   createTableTargetResolver,
+  estimateWriterRequestBytes,
   handleWriterInsert,
   parseWriterInsertRequest,
+  readWriterMaxInflightBytesFromEnv,
   readWriterMaxInflightRequestsFromEnv,
+  readWriterWaitForAsyncInsertFromEnv,
 } from "../../../../Server/Utils/Telemetry/TelemetryWriterServer";
 import { JSONObject } from "../../../../Types/JSON";
 import { type ClickHouseSettings } from "@clickhouse/client";
-import { afterEach, describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
+
+jest.mock("../../../../Server/Utils/Logger", () => {
+  return {
+    __esModule: true,
+    default: {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    },
+  };
+});
 
 /*
  * Writer-tier request handling: admission gate, validation, table
@@ -37,6 +56,7 @@ type SubmitCall = {
   rows: Array<JSONObject>;
   dedupToken: string;
   clickhouseSettings: ClickHouseSettings | undefined;
+  coalesce: boolean | undefined;
   due: boolean | undefined;
 };
 
@@ -44,6 +64,7 @@ function makeDeps(data?: {
   flushed?: Promise<void>;
   forwardingEnabled?: boolean;
   tables?: Array<string>;
+  waitForAsyncInsert?: boolean | undefined;
 }): { deps: WriterInsertDeps; calls: Array<SubmitCall> } {
   const calls: Array<SubmitCall> = [];
   const resolver: TableTargetResolver = createTableTargetResolver(
@@ -54,12 +75,14 @@ function makeDeps(data?: {
   const deps: WriterInsertDeps = {
     resolveTarget: resolver,
     forwardingEnabled: data?.forwardingEnabled ?? false,
+    waitForAsyncInsert: data?.waitForAsyncInsert,
     submit: async (
       target: FanInInsertTarget,
       rows: Array<JSONObject>,
       options: {
         dedupToken: string;
         clickhouseSettings?: ClickHouseSettings | undefined;
+        coalesce?: boolean | undefined;
         due?: boolean | undefined;
       },
     ): Promise<FanInSubmitResult> => {
@@ -68,6 +91,7 @@ function makeDeps(data?: {
         rows,
         dedupToken: options.dedupToken,
         clickhouseSettings: options.clickhouseSettings,
+        coalesce: options.coalesce,
         due: options.due,
       });
       return { flushed: data?.flushed ?? Promise.resolve() };
@@ -96,6 +120,164 @@ describe("InflightGate", () => {
     gate.release();
     expect(gate.tryAcquire()).toBe(true);
     expect(gate.tryAcquire()).toBe(false);
+  });
+
+  test("enforces the byte budget alongside the request cap and releases cleanly", () => {
+    const gate: InflightGate = new InflightGate(10, 1000);
+    expect(gate.tryAcquire(600)).toBe(true);
+    expect(gate.inflight).toBe(1);
+    expect(gate.inflightBytes).toBe(600);
+
+    // Next request would exceed 1000 bytes -> shed.
+    expect(gate.tryAcquire(500)).toBe(false);
+    expect(gate.inflight).toBe(1);
+    expect(gate.inflightBytes).toBe(600);
+
+    // Smaller request fits exactly at 1000 bytes -> admitted.
+    expect(gate.tryAcquire(400)).toBe(true);
+    expect(gate.inflight).toBe(2);
+    expect(gate.inflightBytes).toBe(1000);
+
+    // At cap, even 0-byte requests are shed until capacity is freed.
+    expect(gate.tryAcquire(0)).toBe(false);
+
+    gate.release(600);
+    expect(gate.inflight).toBe(1);
+    expect(gate.inflightBytes).toBe(400);
+    expect(gate.tryAcquire(500)).toBe(true);
+    expect(gate.inflightBytes).toBe(900);
+
+    gate.release(400);
+    gate.release(500);
+    expect(gate.inflight).toBe(0);
+    expect(gate.inflightBytes).toBe(0);
+
+    // Extra release clamps at 0.
+    gate.release(100);
+    expect(gate.inflight).toBe(0);
+    expect(gate.inflightBytes).toBe(0);
+  });
+
+  test("a single request larger than maxBytes makes forward progress when idle while shedding concurrent traffic", () => {
+    const gate: InflightGate = new InflightGate(10, 1000);
+    expect(gate.tryAcquire(2500)).toBe(true);
+    expect(gate.inflight).toBe(1);
+    expect(gate.inflightBytes).toBe(2500);
+
+    expect(gate.tryAcquire(10)).toBe(false);
+
+    gate.release(2500);
+    expect(gate.inflight).toBe(0);
+    expect(gate.inflightBytes).toBe(0);
+    expect(gate.tryAcquire(500)).toBe(true);
+  });
+});
+
+describe("readWriterMaxInflightBytesFromEnv", () => {
+  const saved: string | undefined =
+    process.env["TELEMETRY_WRITER_MAX_INFLIGHT_BYTES"];
+
+  afterEach(() => {
+    if (saved === undefined) {
+      delete process.env["TELEMETRY_WRITER_MAX_INFLIGHT_BYTES"];
+    } else {
+      process.env["TELEMETRY_WRITER_MAX_INFLIGHT_BYTES"] = saved;
+    }
+  });
+
+  test("defaults to 256 MiB; honors valid overrides; rejects junk", () => {
+    delete process.env["TELEMETRY_WRITER_MAX_INFLIGHT_BYTES"];
+    expect(readWriterMaxInflightBytesFromEnv()).toBe(
+      DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
+    );
+
+    process.env["TELEMETRY_WRITER_MAX_INFLIGHT_BYTES"] = "67108864";
+    expect(readWriterMaxInflightBytesFromEnv()).toBe(67108864);
+
+    process.env["TELEMETRY_WRITER_MAX_INFLIGHT_BYTES"] = "0";
+    expect(readWriterMaxInflightBytesFromEnv()).toBe(
+      DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
+    );
+
+    process.env["TELEMETRY_WRITER_MAX_INFLIGHT_BYTES"] = "bogus";
+    expect(readWriterMaxInflightBytesFromEnv()).toBe(
+      DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
+    );
+  });
+});
+
+describe("estimateWriterRequestBytes", () => {
+  const CAP: number = 50 * 1024 * 1024;
+
+  test("uses Content-Length directly for uncompressed payloads and bounds by cap", () => {
+    expect(estimateWriterRequestBytes({ "content-length": "12345" }, CAP)).toBe(
+      12345,
+    );
+    expect(
+      estimateWriterRequestBytes({ "content-length": String(CAP * 2) }, CAP),
+    ).toBe(CAP);
+  });
+
+  test("scales compressed payloads by the expansion factor up to the cap", () => {
+    expect(
+      estimateWriterRequestBytes(
+        { "content-length": "10000", "content-encoding": "gzip" },
+        CAP,
+      ),
+    ).toBe(10000 * GZIP_INFLIGHT_EXPANSION_FACTOR);
+
+    expect(
+      estimateWriterRequestBytes(
+        {
+          "content-length": String(20 * 1024 * 1024),
+          "content-encoding": "gzip",
+        },
+        CAP,
+      ),
+    ).toBe(CAP);
+  });
+
+  test("falls back to DEFAULT_UNKNOWN_CONTENT_LENGTH_BYTES when Content-Length is missing or invalid", () => {
+    expect(estimateWriterRequestBytes({}, CAP)).toBe(
+      DEFAULT_UNKNOWN_CONTENT_LENGTH_BYTES,
+    );
+    expect(estimateWriterRequestBytes({ "content-length": "nope" }, CAP)).toBe(
+      DEFAULT_UNKNOWN_CONTENT_LENGTH_BYTES,
+    );
+    expect(estimateWriterRequestBytes({}, 4096)).toBe(4096);
+  });
+});
+
+describe("readWriterWaitForAsyncInsertFromEnv", () => {
+  const saved: string | undefined =
+    process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"];
+
+  afterEach(() => {
+    if (saved === undefined) {
+      delete process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"];
+    } else {
+      process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = saved;
+    }
+  });
+
+  test("returns undefined when unset/unrecognized and honors true/1/false/0", () => {
+    delete process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"];
+    expect(readWriterWaitForAsyncInsertFromEnv()).toBeUndefined();
+
+    process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = "true";
+    expect(readWriterWaitForAsyncInsertFromEnv()).toBe(true);
+
+    process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = " 1 ";
+    expect(readWriterWaitForAsyncInsertFromEnv()).toBe(true);
+
+    process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = "false";
+    expect(readWriterWaitForAsyncInsertFromEnv()).toBe(false);
+
+    process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = "0";
+    expect(readWriterWaitForAsyncInsertFromEnv()).toBe(false);
+
+    process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = "maybe";
+    expect(readWriterWaitForAsyncInsertFromEnv()).toBeUndefined();
   });
 });
 
@@ -180,17 +362,63 @@ describe("handleWriterInsert", () => {
   });
 
   /*
-   * A worker's fan-in writer gathered these rows, and its jobs wait on the
-   * answer holding their worker slots: the writer pod inserts them as soon
-   * as an insert slot is free rather than waiting out its own window too
-   * (#6086). With its token the request is inserted on its own anyway.
+   * Cross-worker batch coalescing (#11739, #11726): async worker POSTs are
+   * submitted WITHOUT `due: true` and WITH `coalesce: true` so TableBuffer
+   * merges concurrent worker submissions up to maxBatchRows/maxWaitMs into a
+   * single large ClickHouse INSERT instead of firing one INSERT per worker.
    */
-  test("the rows are due at once: no second window on the writer pod", async () => {
+  test("async worker submissions coalesce across workers (no due: true, coalesce: true)", async () => {
     const { deps, calls } = makeDeps();
     await handleWriterInsert(validBody(), deps);
 
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.due).toBe(true);
+    expect(calls[0]!.due).toBeUndefined();
+    expect(calls[0]!.coalesce).toBe(true);
+  });
+
+  test("explicit synchronous inserts (async_insert: 0) keep coalesce: false to preserve dedup tokens", async () => {
+    const { deps, calls } = makeDeps();
+    await handleWriterInsert(
+      validBody({ clickhouseSettings: { async_insert: 0 } }),
+      deps,
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.coalesce).toBe(false);
+    expect(calls[0]!.clickhouseSettings).toEqual({ async_insert: 0 });
+  });
+
+  test("waitForAsyncInsert override attaches wait_for_async_insert without clobbering existing settings", async () => {
+    const { deps, calls } = makeDeps({ waitForAsyncInsert: true });
+    await handleWriterInsert(
+      validBody({ clickhouseSettings: { distributed_foreground_insert: 1 } }),
+      deps,
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.clickhouseSettings).toEqual({
+      distributed_foreground_insert: 1,
+      wait_for_async_insert: 1,
+    });
+
+    const explicit: ReturnType<typeof makeDeps> = makeDeps({
+      waitForAsyncInsert: true,
+    });
+    await handleWriterInsert(
+      validBody({ clickhouseSettings: { wait_for_async_insert: 0 } }),
+      explicit.deps,
+    );
+    expect(explicit.calls[0]!.clickhouseSettings).toEqual({
+      wait_for_async_insert: 0,
+    });
+
+    const disabled: ReturnType<typeof makeDeps> = makeDeps({
+      waitForAsyncInsert: false,
+    });
+    await handleWriterInsert(validBody(), disabled.deps);
+    expect(disabled.calls[0]!.clickhouseSettings).toEqual({
+      wait_for_async_insert: 0,
+    });
   });
 
   test("empty rows short-circuit to 200 without submitting", async () => {
@@ -283,5 +511,317 @@ describe("createTableTargetResolver", () => {
     expect(resolver("A")?.model.tableName).toBe("A");
     expect(resolver("B")?.model.tableName).toBe("B");
     expect(resolver("C")).toBeUndefined();
+  });
+});
+
+describe("cross-worker batch coalescing through a real TelemetryFanInWriter", () => {
+  test("multiple concurrent worker POSTs for the same table merge into one ClickHouse INSERT", async () => {
+    const inserts: Array<{
+      rows: Array<JSONObject>;
+      dedupToken: string | undefined;
+      clickhouseSettings: ClickHouseSettings | undefined;
+    }> = [];
+
+    const target: FanInInsertTarget = {
+      model: { tableName: "LogTable" },
+      insertJsonRows: async (
+        rows: Array<JSONObject>,
+        options?: {
+          dedupToken?: string | undefined;
+          clickhouseSettings?: ClickHouseSettings | undefined;
+        },
+      ): Promise<void> => {
+        inserts.push({
+          rows,
+          dedupToken: options?.dedupToken,
+          clickhouseSettings: options?.clickhouseSettings,
+        });
+      },
+    };
+
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter({
+      maxBatchRows: 10,
+      maxWaitMs: 60_000,
+      maxConcurrentInserts: 4,
+      maxPendingRows: 1000,
+      retryMaxAttempts: 2,
+      retryBaseDelayMs: 1,
+      retryMaxDelayMs: 2,
+      sleep: async (): Promise<void> => {},
+    });
+
+    const deps: WriterInsertDeps = {
+      resolveTarget: createTableTargetResolver([target]),
+      forwardingEnabled: false,
+      waitForAsyncInsert: true,
+      submit: (
+        insertTarget: FanInInsertTarget,
+        rows: Array<JSONObject>,
+        options: {
+          dedupToken: string;
+          clickhouseSettings?: ClickHouseSettings | undefined;
+          coalesce?: boolean | undefined;
+          due?: boolean | undefined;
+        },
+      ): Promise<FanInSubmitResult> => {
+        return writer.submit(insertTarget, rows, options);
+      },
+    };
+
+    /*
+     * 5 distinct workers each POST 2 rows under their own dedup tokens.
+     * Total = 10 rows == maxBatchRows -> flushes immediately as ONE ClickHouse
+     * INSERT instead of 5 separate statements.
+     */
+    const outcomes: Array<WriterInsertOutcome> = await Promise.all([
+      handleWriterInsert(
+        {
+          tableName: "LogTable",
+          rows: [{ seq: 0 }, { seq: 1 }],
+          dedupToken: "worker-1:LogTable:0",
+        },
+        deps,
+      ),
+      handleWriterInsert(
+        {
+          tableName: "LogTable",
+          rows: [{ seq: 2 }, { seq: 3 }],
+          dedupToken: "worker-2:LogTable:0",
+        },
+        deps,
+      ),
+      handleWriterInsert(
+        {
+          tableName: "LogTable",
+          rows: [{ seq: 4 }, { seq: 5 }],
+          dedupToken: "worker-3:LogTable:0",
+        },
+        deps,
+      ),
+      handleWriterInsert(
+        {
+          tableName: "LogTable",
+          rows: [{ seq: 6 }, { seq: 7 }],
+          dedupToken: "worker-4:LogTable:0",
+        },
+        deps,
+      ),
+      handleWriterInsert(
+        {
+          tableName: "LogTable",
+          rows: [{ seq: 8 }, { seq: 9 }],
+          dedupToken: "worker-5:LogTable:0",
+        },
+        deps,
+      ),
+    ]);
+
+    expect(outcomes).toEqual([
+      { statusCode: 200, body: { rowsAccepted: 2 } },
+      { statusCode: 200, body: { rowsAccepted: 2 } },
+      { statusCode: 200, body: { rowsAccepted: 2 } },
+      { statusCode: 200, body: { rowsAccepted: 2 } },
+      { statusCode: 200, body: { rowsAccepted: 2 } },
+    ]);
+
+    expect(inserts).toHaveLength(1);
+    expect(
+      inserts[0]!.rows.map((row: JSONObject) => {
+        return row["seq"];
+      }),
+    ).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(inserts[0]!.dedupToken).toMatch(/^fanin:LogTable:/);
+    expect(inserts[0]!.clickhouseSettings).toEqual({
+      async_insert: 1,
+      wait_for_async_insert: 1,
+    });
+  });
+
+  test("incompatible ClickHouse settings stay in separate inserts while compatible ones coalesce", async () => {
+    const inserts: Array<{
+      rows: Array<JSONObject>;
+      dedupToken: string | undefined;
+      clickhouseSettings: ClickHouseSettings | undefined;
+    }> = [];
+
+    const target: FanInInsertTarget = {
+      model: { tableName: "MetricTable" },
+      insertJsonRows: async (
+        rows: Array<JSONObject>,
+        options?: {
+          dedupToken?: string | undefined;
+          clickhouseSettings?: ClickHouseSettings | undefined;
+        },
+      ): Promise<void> => {
+        inserts.push({
+          rows,
+          dedupToken: options?.dedupToken,
+          clickhouseSettings: options?.clickhouseSettings,
+        });
+      },
+    };
+
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter({
+      maxBatchRows: 6,
+      maxWaitMs: 60_000,
+      maxConcurrentInserts: 4,
+      maxPendingRows: 1000,
+      retryMaxAttempts: 1,
+      retryBaseDelayMs: 1,
+      retryMaxDelayMs: 1,
+      sleep: async (): Promise<void> => {},
+    });
+
+    const deps: WriterInsertDeps = {
+      resolveTarget: createTableTargetResolver([target]),
+      forwardingEnabled: false,
+      submit: (
+        insertTarget: FanInInsertTarget,
+        rows: Array<JSONObject>,
+        options: {
+          dedupToken: string;
+          clickhouseSettings?: ClickHouseSettings | undefined;
+          coalesce?: boolean | undefined;
+          due?: boolean | undefined;
+        },
+      ): Promise<FanInSubmitResult> => {
+        return writer.submit(insertTarget, rows, options);
+      },
+    };
+
+    const outcomes: Array<WriterInsertOutcome> = await Promise.all([
+      handleWriterInsert(
+        {
+          tableName: "MetricTable",
+          rows: [{ seq: 0 }, { seq: 1 }],
+          dedupToken: "w1:MetricTable",
+          clickhouseSettings: { distributed_foreground_insert: 1 },
+        },
+        deps,
+      ),
+      handleWriterInsert(
+        {
+          tableName: "MetricTable",
+          rows: [{ seq: 2 }],
+          dedupToken: "sync-change:1",
+          clickhouseSettings: { async_insert: 0 },
+        },
+        deps,
+      ),
+      handleWriterInsert(
+        {
+          tableName: "MetricTable",
+          rows: [{ seq: 3 }, { seq: 4 }],
+          dedupToken: "w2:MetricTable",
+          clickhouseSettings: { distributed_foreground_insert: 1 },
+        },
+        deps,
+      ),
+      handleWriterInsert(
+        {
+          tableName: "MetricTable",
+          rows: [{ seq: 5 }],
+          dedupToken: "w3:MetricTable",
+          clickhouseSettings: { max_execution_time: 30 },
+        },
+        deps,
+      ),
+    ]);
+
+    expect(
+      outcomes.every((o: WriterInsertOutcome) => {
+        return o.statusCode === 200;
+      }),
+    ).toBe(true);
+
+    /*
+     * Three ClickHouse INSERTs for four worker POSTs:
+     * 1) the explicit async_insert=0 submission alone under "sync-change:1",
+     * 2) w1 + w2 merged (both distributed_foreground_insert=1),
+     * 3) w3 alone (max_execution_time=30).
+     */
+    expect(inserts).toHaveLength(3);
+    expect(inserts[0]!.dedupToken).toBe("sync-change:1");
+    expect(inserts[0]!.clickhouseSettings).toEqual({ async_insert: 0 });
+    expect(inserts[0]!.rows).toEqual([{ seq: 2 }]);
+
+    expect(inserts[1]!.dedupToken).toMatch(/^fanin:MetricTable:/);
+    expect(inserts[1]!.clickhouseSettings).toEqual({
+      async_insert: 1,
+      distributed_foreground_insert: 1,
+    });
+    expect(inserts[1]!.rows).toEqual([
+      { seq: 0 },
+      { seq: 1 },
+      { seq: 3 },
+      { seq: 4 },
+    ]);
+
+    expect(inserts[2]!.dedupToken).toBe("w3:MetricTable");
+    expect(inserts[2]!.clickhouseSettings).toEqual({
+      async_insert: 1,
+      max_execution_time: 30,
+    });
+    expect(inserts[2]!.rows).toEqual([{ seq: 5 }]);
+  });
+
+  test("a failed merged insert returns 503 to every worker in the coalesced batch so each retries", async () => {
+    const target: FanInInsertTarget = {
+      model: { tableName: "LogTable" },
+      insertJsonRows: async (): Promise<void> => {
+        throw new TransientInsertError("ClickHouse overloaded");
+      },
+    };
+
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter({
+      maxBatchRows: 4,
+      maxWaitMs: 60_000,
+      maxConcurrentInserts: 2,
+      maxPendingRows: 1000,
+      retryMaxAttempts: 2,
+      retryBaseDelayMs: 1,
+      retryMaxDelayMs: 1,
+      sleep: async (): Promise<void> => {},
+    });
+
+    const deps: WriterInsertDeps = {
+      resolveTarget: createTableTargetResolver([target]),
+      forwardingEnabled: false,
+      submit: (
+        insertTarget: FanInInsertTarget,
+        rows: Array<JSONObject>,
+        options: {
+          dedupToken: string;
+          clickhouseSettings?: ClickHouseSettings | undefined;
+          coalesce?: boolean | undefined;
+          due?: boolean | undefined;
+        },
+      ): Promise<FanInSubmitResult> => {
+        return writer.submit(insertTarget, rows, options);
+      },
+    };
+
+    const [a, b]: [WriterInsertOutcome, WriterInsertOutcome] =
+      await Promise.all([
+        handleWriterInsert(
+          {
+            tableName: "LogTable",
+            rows: [{ seq: 0 }, { seq: 1 }],
+            dedupToken: "w1:LogTable",
+          },
+          deps,
+        ),
+        handleWriterInsert(
+          {
+            tableName: "LogTable",
+            rows: [{ seq: 2 }, { seq: 3 }],
+            dedupToken: "w2:LogTable",
+          },
+          deps,
+        ),
+      ]);
+
+    expect(a.statusCode).toBe(503);
+    expect(b.statusCode).toBe(503);
   });
 });

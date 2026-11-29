@@ -252,17 +252,49 @@ type PendingSubmission = {
   estimatedBytes: number;
   clickhouseSettings: ClickHouseSettings | undefined;
   /*
-   * The token the submission named (submit's options.dedupToken): the
-   * writer tier's, handed on with a worker's group. Such a submission is
-   * inserted on its own under it; every other one - every telemetry job's -
-   * is merged with the rest of its batch under a minted per-batch token.
+   * The token the submission named (submit's options.dedupToken). When
+   * `coalesce` is false, a tokened submission is inserted on its own under
+   * this token (for synchronous/explicitly-deduped callers). When `coalesce`
+   * is true (the telemetry-writer tier merging async worker groups, #11739 /
+   * #11726), the token is kept as a label for logs/traces while compatible
+   * submissions merge into a single ClickHouse INSERT per batch.
    */
   dedupToken: string | undefined;
+  coalesce: boolean;
   resolveAck: () => void;
   rejectAck: (err: Error) => void;
   // The submission's span, when it was submitted inside a trace.
   span: Span | undefined;
 };
+
+/*
+ * Canonical key for grouping coalesced submissions that share compatible
+ * ClickHouse settings so merging never drops or cross-contaminates settings.
+ */
+function canonicalizeClickhouseSettings(
+  settings: ClickHouseSettings | undefined,
+): string {
+  if (!settings) {
+    return "";
+  }
+
+  const record: Record<string, unknown> = settings as Record<string, unknown>;
+  const keys: Array<string> = Object.keys(record)
+    .filter((key: string): boolean => {
+      return record[key] !== undefined;
+    })
+    .sort();
+
+  if (keys.length === 0) {
+    return "";
+  }
+
+  const ordered: Record<string, unknown> = {};
+  for (const key of keys) {
+    ordered[key] = record[key];
+  }
+  return JSON.stringify(ordered);
+}
 
 /*
  * Fast approximate JSON byte-size estimator used for byte-bounded batching
@@ -477,7 +509,36 @@ export const DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES: number =
   100 * 1024 * 1024;
 export const DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS: number = 1000;
 
+/*
+ * Optional writer-tier durability override for ClickHouse async inserts
+ * (#11739): once the telemetry-writer tier coalesces worker POSTs into large
+ * blocks, setting TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT=true lets writer
+ * pods wait for ClickHouse's durable flush (`wait_for_async_insert=1`) before
+ * acking workers without altering unrelated direct inserts. Returns undefined
+ * when unset so TELEMETRY_WAIT_FOR_ASYNC_INSERT remains the default policy.
+ */
+export function readWriterWaitForAsyncInsertFromEnv(): boolean | undefined {
+  const raw: string = (
+    process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] || ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (raw === "true" || raw === "1") {
+    return true;
+  }
+
+  if (raw === "false" || raw === "0") {
+    return false;
+  }
+
+  return undefined;
+}
+
 export function readAsyncInsertBufferSettingsFromEnv(): ClickHouseSettings {
+  const waitForAsyncInsert: boolean | undefined =
+    readWriterWaitForAsyncInsertFromEnv();
+
   return {
     // A UInt64 setting, which the client types as a string.
     async_insert_max_data_size: String(
@@ -490,6 +551,9 @@ export function readAsyncInsertBufferSettingsFromEnv(): ClickHouseSettings {
       "TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS",
       DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS,
     ),
+    ...(waitForAsyncInsert !== undefined
+      ? { wait_for_async_insert: waitForAsyncInsert ? 1 : 0 }
+      : {}),
   };
 }
 
@@ -667,17 +731,22 @@ export class TelemetryFanInWriter {
     options?: {
       clickhouseSettings?: ClickHouseSettings | undefined;
       /*
-       * A token the rows already carry - the telemetry-writer endpoint
-       * passes through the token the worker-side writer minted for its
-       * group. Inserted on its own under it. Telemetry jobs pass none, so
-       * their rows merge across jobs (#11545).
+       * A token the rows already carry. Without `coalesce: true`, a tokened
+       * submission is inserted on its own under it. Telemetry jobs pass none,
+       * so their rows merge across jobs (#11545).
        */
       dedupToken?: string | undefined;
       /*
+       * Allow this submission to merge with other compatible submissions for
+       * the same table even when `dedupToken` is set (#11739, #11726). Used by
+       * the telemetry-writer tier so concurrent worker POSTs coalesce into
+       * large ClickHouse blocks while preserving the incoming token as a
+       * trace/log label.
+       */
+      coalesce?: boolean | undefined;
+      /*
        * Insert the table as soon as an insert slot is free, without waiting
-       * for more rows - for the telemetry-writer endpoint: a worker's writer
-       * has already gathered these rows, its jobs wait on them, and a
-       * tokened submission is inserted on its own whatever joins it.
+       * for more rows.
        */
       due?: boolean | undefined;
     },
@@ -691,6 +760,7 @@ export class TelemetryFanInWriter {
     const tableName: string = target.model.tableName;
 
     const dedupToken: string | undefined = options?.dedupToken;
+    const coalesce: boolean = Boolean(options?.coalesce);
 
     /*
      * Which projects' first telemetry of this kind the rows may be (issue
@@ -705,7 +775,11 @@ export class TelemetryFanInWriter {
       TelemetryMilestones.collectLlmCalls(tableName, rows);
 
     // Started before the capacity wait, so the span shows that wait too.
-    const span: Span | undefined = startSubmissionSpan(tableName, rows.length);
+    const span: Span | undefined = startSubmissionSpan(
+      tableName,
+      rows.length,
+      dedupToken,
+    );
     const estimatedBytes: number = this.hasByteLimits()
       ? estimateRowsBytes(rows)
       : 0;
@@ -764,6 +838,7 @@ export class TelemetryFanInWriter {
         estimatedBytes,
         clickhouseSettings: options?.clickhouseSettings,
         dedupToken,
+        coalesce,
         resolveAck,
         rejectAck,
         span,
@@ -1180,9 +1255,13 @@ export class TelemetryFanInWriter {
 
     try {
       const untokened: Array<PendingSubmission> = [];
+      const coalescedBySettings: Map<
+        string,
+        Array<PendingSubmission>
+      > = new Map();
 
       for (const submission of batch) {
-        if (submission.dedupToken) {
+        if (submission.dedupToken && !submission.coalesce) {
           const inserted: boolean = await this.insertGroupWithRetry(
             target,
             tableName,
@@ -1192,8 +1271,35 @@ export class TelemetryFanInWriter {
           if (!inserted) {
             failedGroups++;
           }
+        } else if (submission.coalesce) {
+          const settingsKey: string = canonicalizeClickhouseSettings(
+            submission.clickhouseSettings,
+          );
+          let group: Array<PendingSubmission> | undefined =
+            coalescedBySettings.get(settingsKey);
+          if (!group) {
+            group = [];
+            coalescedBySettings.set(settingsKey, group);
+          }
+          group.push(submission);
         } else {
           untokened.push(submission);
+        }
+      }
+
+      for (const group of coalescedBySettings.values()) {
+        const groupToken: string =
+          group.length === 1 && group[0]!.dedupToken
+            ? group[0]!.dedupToken
+            : `fanin:${tableName}:${UUID.generateTimeOrdered()}`;
+        const inserted: boolean = await this.insertGroupWithRetry(
+          target,
+          tableName,
+          group,
+          groupToken,
+        );
+        if (!inserted) {
+          failedGroups++;
         }
       }
 
@@ -1363,6 +1469,7 @@ export class TelemetryFanInWriter {
 function startSubmissionSpan(
   tableName: string,
   rowCount: number,
+  dedupToken?: string | undefined,
 ): Span | undefined {
   if (
     !Telemetry.isSpanExportEnabled() ||
@@ -1377,6 +1484,7 @@ function startSubmissionSpan(
       attributes: {
         "oneuptime.fanin.table": tableName,
         "oneuptime.fanin.rows": rowCount,
+        ...(dedupToken ? { "oneuptime.fanin.token": dedupToken } : {}),
       },
     },
   );
