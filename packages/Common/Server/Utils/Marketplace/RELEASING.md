@@ -350,12 +350,13 @@ by hand the fixed way, it was accepted. Production runs both fixes since
 18.0.0 (29 November): the daily sync kept the purchase on its own order,
 the next hour's report was accepted at once, and Cloud Billing shows the
 test billing account's usage of "OneUptime" (discounted in full): usage
-billing works end to end. Google approved OneUptime Cloud (case 77068529)
+billing works end to end. Cancelling the test order, the same day, ended
+the purchase with its final usage billed (step 9); with one plan there is
+no plan change to test. Google approved OneUptime Cloud (case 77068529)
 with an adjusted revenue share, which the maintainer accepted on the case
-on 19 November; Google's approval letter of that day sets it. **Left**: a
-cancellation tested (step 9; with one plan there is no plan change to
-test); the technical integration's review (step 10); then **Publish** once
-all three reviews are approved (the maintainer's go-ahead).
+on 19 November; Google's approval letter of that day sets it. **Left**: the
+technical integration's review (step 10); then **Publish** once all three
+reviews are approved (the maintainer's go-ahead).
 
 The listing, its service account, its Pub/Sub subscription and its Service
 Control service live in a Google Cloud project made for the listings,
@@ -569,6 +570,16 @@ rules do.
    billing account then listed the service "OneUptime" with the 28
    November hour's $0.13, discounted in full: Google's billing shows usage
    about a day after it is reported.
+
+   Cancelling, tested at 09:21 UTC on 29 November with the maintainer's
+   go-ahead: in the console, **Marketplace** > **Your orders**, pick the
+   billing account, then the order's menu > **Cancel order**, and type the
+   order number to confirm. Google cancels at once (`user-cancelled`), and
+   within two seconds production had the purchase `Cancelled`, a final
+   report for the hour so far (5 units, 09:00 to the cancellation)
+   `Reported` at the first attempt, and the project's subscription status
+   `canceled`. The test billing account's Kubernetes order was left as it
+   was. Another test needs a new test purchase.
 
    A buyer's procurement account holds their orders of all of the
    provider's products. The test billing account also bought OneUptime
@@ -870,6 +881,8 @@ Add a row for every submission, approval, rejection and go-live.
 | 2026-11-28 | Google Cloud | Test paused until production runs #11472 and #11529: the project's trial end moved to 1 January 2027                  | Agent      |
 | 2026-11-29 | Google Cloud | 18.0.0 in production (#11472, #11529): the sync kept the test purchase on its order; trial ended again                | Maintainer |
 | 2026-11-29 | Google Cloud | Usage report (14 units, 08:00 to 09:00 UTC) Reported at once; Cloud Billing shows "OneUptime" usage                   | Agent      |
+| 2026-11-29 | Google Cloud | Told on the case: usage billing works end to end                                                                      | Agent      |
+| 2026-11-29 | Google Cloud | Test order cancelled (go-ahead): purchase Cancelled within 2 s, its final report (5 units) Reported                   | Agent      |
 
 ## Notes for agents driving the browser
 
