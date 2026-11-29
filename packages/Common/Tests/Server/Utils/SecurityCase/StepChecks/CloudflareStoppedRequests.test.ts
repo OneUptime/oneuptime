@@ -20,6 +20,7 @@ import {
   CHECK_BLOCK_CLOUDFLARE_STOPPED_ABOUT,
 } from "../../../../../Utils/SecurityCase/ResponsePlan/StepCheckWords";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { readStatementValues } from "../../../../Helpers/StatementEcho";
 
 /*
  * WHAT CLOUDFLARE STOPPED OF AN ADDRESS SINCE ITS BLOCK (#10343): the fact
@@ -55,7 +56,7 @@ function statementFor(
 }
 
 function paramsOf(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params);
+  return readStatementValues(statement);
 }
 
 function queryResult(rows: Array<JSONObject>): never {
@@ -74,7 +75,7 @@ describe("the count's query", () => {
   test("reads the address's events from Cloudflare since the block, stopped at the edge, each the requests of its sample interval", () => {
     const statement: Statement = statementFor();
     const params: Array<unknown> = paramsOf(statement);
-    const asText: string = JSON.stringify(statement.query_params);
+    const asText: string = JSON.stringify(readStatementValues(statement));
 
     expect(statement.query).toContain(
       "sum(greatest(toUInt64(1), toUInt64OrZero(attributes[",
@@ -112,7 +113,7 @@ describe("the count's query", () => {
 
     expect(statement.query).toContain(" OR attributes[");
     expect(paramsOf(statement)).toContain("92f17202ed8bd63d69a66b86a49a8f6b");
-    expect(JSON.stringify(statement.query_params)).toContain(
+    expect(JSON.stringify(readStatementValues(statement))).toContain(
       "cloudflare.rule.id",
     );
 
@@ -250,9 +251,9 @@ describe("reading the facts", () => {
       });
 
     expect(query).toHaveBeenCalledTimes(1);
-    expect(
-      Object.values((query.mock.calls[0]![0] as Statement).query_params),
-    ).toContain("item-1");
+    expect(readStatementValues(query.mock.calls[0]![0] as Statement)).toContain(
+      "item-1",
+    );
     expect(facts).toEqual([
       {
         template: CHECK_BLOCK_CLOUDFLARE_STOPPED,

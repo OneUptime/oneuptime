@@ -1810,15 +1810,13 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             }})`,
           );
         } else {
-          whereStatement
-            .append(SQL`AND `)
-            .append(
-              StatementGenerator.equalsValue({
-                column: columnRef(key),
-                value: (value as EqualTo<string>).value,
-                type: tableColumn.type,
-              }),
-            );
+          whereStatement.append(SQL`AND `).append(
+            StatementGenerator.equalsValue({
+              column: columnRef(key),
+              value: (value as EqualTo<string>).value,
+              type: tableColumn.type,
+            }),
+          );
         }
       } else if (value instanceof EqualToOrNull) {
         this.throwIfMapOrJsonColumn({ operator: value, tableColumn, key });

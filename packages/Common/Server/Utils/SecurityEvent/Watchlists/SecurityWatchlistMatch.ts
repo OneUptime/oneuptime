@@ -5,11 +5,7 @@ import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import { SigmaWatchlist } from "../../../../Types/SecurityEvent/SecurityWatchlist";
 import ThreatIntelIndicatorService from "../../../Services/ThreatIntelIndicatorService";
-import {
-  SQL,
-  Statement,
-  toArrayText,
-} from "../../AnalyticsDatabase/Statement";
+import { SQL, Statement, toArrayText } from "../../AnalyticsDatabase/Statement";
 import {
   buildIpInAnyRangeExpression,
   orAllStatements,
@@ -413,8 +409,7 @@ export function getWatchlistsParameterUrlBytes(
 
     for (const pattern of watchlist.patterns) {
       total +=
-        perParameter +
-        getHexTextUrlBytes(wildcardValueToLikePattern(pattern));
+        perParameter + getHexTextUrlBytes(wildcardValueToLikePattern(pattern));
     }
 
     for (const range of watchlist.ranges) {

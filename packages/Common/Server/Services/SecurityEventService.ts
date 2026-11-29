@@ -1141,9 +1141,7 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     );
     own.append(`${databaseName}.${this.model.tableName}`);
     inWindow(own);
-    own.append(
-      SQL` AND principalIp IN ${keptOutList(spellings)}`,
-    );
+    own.append(SQL` AND principalIp IN ${keptOutList(spellings)}`);
     TelemetryReadScopeUtil.appendServiceFilter(own, data.serviceFilter || {});
     own.append(getQuerySettings({ maxExecutionTimeInSeconds: 30 }));
 

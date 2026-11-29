@@ -40,6 +40,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 
 jest.mock("../../../../Server/Utils/Logger");
 
@@ -102,7 +103,7 @@ function rule(
 }
 
 function valuesOf(statement: Statement): string {
-  return JSON.stringify(statement.query_params);
+  return JSON.stringify(readStatementValues(statement));
 }
 
 beforeEach(() => {

@@ -10,7 +10,11 @@ import { SecurityEntityType } from "../../../../../Types/SecurityCase/SecurityEn
 import SecurityEventService from "../../../../Services/SecurityEventService";
 import ThreatIntelIndicatorService from "../../../../Services/ThreatIntelIndicatorService";
 import { getQuerySettings } from "../../../AnalyticsDatabase/QuerySettingsHelper";
-import { SQL, Statement, keptOutList } from "../../../AnalyticsDatabase/Statement";
+import {
+  SQL,
+  Statement,
+  keptOutList,
+} from "../../../AnalyticsDatabase/Statement";
 /*
  * The connections, taken from ConnectionsLoader when the facts are first read,
  * never imported at load: the step checks load with SecurityCaseTaskService,

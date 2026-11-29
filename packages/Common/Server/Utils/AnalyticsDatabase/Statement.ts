@@ -221,9 +221,7 @@ export function anyKeptOutOfPlan(values: ReadonlyArray<unknown>): boolean {
  * prune by as by the list itself (see "An IN list kept out of the plan"
  * below). `x IN ${keptOutList(values)}`, or `x IN (${...})`.
  */
-export function keptOutList(
-  values: ReadonlyArray<string>,
-): StatementParameter {
+export function keptOutList(values: ReadonlyArray<string>): StatementParameter {
   return {
     type: TableColumnType.Text,
     value: new Includes([...values]),

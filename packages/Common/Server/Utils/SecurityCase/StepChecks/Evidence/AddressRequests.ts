@@ -17,7 +17,11 @@ import {
   QuerySettingsOptions,
   getQuerySettings,
 } from "../../../AnalyticsDatabase/QuerySettingsHelper";
-import { SQL, Statement, keptOutList } from "../../../AnalyticsDatabase/Statement";
+import {
+  SQL,
+  Statement,
+  keptOutList,
+} from "../../../AnalyticsDatabase/Statement";
 
 /*
  * THE APP'S OWN REQUESTS FROM ONE ADDRESS, as its traces and logs show them

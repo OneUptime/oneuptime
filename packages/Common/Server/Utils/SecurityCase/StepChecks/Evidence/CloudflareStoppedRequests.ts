@@ -25,7 +25,11 @@ import {
   CHECK_BLOCK_CLOUDFLARE_STOPPED_ABOUT,
 } from "../../../../../Utils/SecurityCase/ResponsePlan/StepCheckWords";
 import { getQuerySettings } from "../../../AnalyticsDatabase/QuerySettingsHelper";
-import { SQL, Statement, keptOutList } from "../../../AnalyticsDatabase/Statement";
+import {
+  SQL,
+  Statement,
+  keptOutList,
+} from "../../../AnalyticsDatabase/Statement";
 import SecurityEventService, {
   SECURITY_CONNECTION_READ_TIME_LIMIT,
 } from "../../../../Services/SecurityEventService";

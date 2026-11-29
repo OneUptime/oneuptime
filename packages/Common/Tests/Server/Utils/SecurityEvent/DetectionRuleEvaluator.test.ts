@@ -134,6 +134,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 
 type Spy = ReturnType<typeof getJestSpyOn>;
 
@@ -3852,7 +3853,7 @@ describe("DetectionRuleEvaluator", () => {
       expect(args.startTime).toEqual(TEST_START);
       expect(args.endTime).toEqual(TEST_END);
       expect(args.whereFragment.query).toContain(") AND (productName = ");
-      expect(Object.values(args.whereFragment.query_params)).toContain(
+      expect(readStatementValues(args.whereFragment)).toContain(
         "OneUptime setup test",
       );
     });
@@ -4303,7 +4304,7 @@ describe("DetectionRuleEvaluator", () => {
       expect(whereFragment.query).toContain("lowerUTF8(principalUser) = ");
       expect(whereFragment.query).toContain("lowerUTF8(targetUser) = ");
       expect(whereFragment.query).toContain("arrayExists(");
-      expect(Object.values(whereFragment.query_params)).toContain("alice");
+      expect(readStatementValues(whereFragment)).toContain("alice");
 
       expect(result.exceptionsApplied).toBe(1);
       expect(result.matchedGroups).toBe(1);
@@ -4363,8 +4364,8 @@ describe("DetectionRuleEvaluator", () => {
       // The name, as events stored before #10630 hold it, and the key's principal.
       expect(whereFragment.query).toContain("lowerUTF8(principalUser) = ");
       expect(whereFragment.query).toContain("lowerUTF8(principalUser) IN ");
-      expect(Object.values(whereFragment.query_params)).toContain("terraform");
-      expect(Object.values(whereFragment.query_params)).toContainEqual([
+      expect(readStatementValues(whereFragment)).toContain("terraform");
+      expect(readStatementValues(whereFragment)).toContainEqual([
         `api-key:${keyId}`,
       ]);
     });
@@ -4403,10 +4404,10 @@ describe("DetectionRuleEvaluator", () => {
       const whereFragment: Statement = findMatchesArg(spies).whereFragment;
 
       expect(whereFragment.query).not.toContain("NOT");
-      expect(Object.values(whereFragment.query_params)).toContain(
+      expect(readStatementValues(whereFragment)).toContain(
         "OneUptime setup test",
       );
-      expect(Object.values(whereFragment.query_params)).not.toContain("alice");
+      expect(readStatementValues(whereFragment)).not.toContain("alice");
       expect(result.exceptionsApplied).toBe(0);
     });
   });
