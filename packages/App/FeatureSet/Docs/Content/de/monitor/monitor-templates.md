@@ -75,7 +75,7 @@ Um einen einzelnen Monitor zu synchronisieren, klicken Sie in seiner Zeile unter
 
 Nach einer Synchronisierung nennt eine Zusammenfassung, wie viele Monitore aktualisiert wurden. **Teilweise synchronisiert** bedeutet, dass einige verknüpfte Monitore noch die vorherige Konfiguration haben, meist weil Ihre Berechtigungen sie nicht abdecken.
 
-Nimmt eine Synchronisierung die Kriterien weg, die einen offenen Vorfall oder eine offene Warnung eröffnet haben, wird dieser oder diese behoben, sofern sie sich automatisch beheben sollten: Ohne diese Kriterien könnte nichts sie mehr beheben. Ihre Zeitleiste nennt den Grund, und die Zusammenfassung sagt, wie viele behoben wurden. Ein Vorfall oder eine Warnung, deren Kriterien die Vorlage noch hat, bleibt offen, und einer, der von Hand behoben werden soll, bleibt Ihnen überlassen. Bearbeiten Sie die Kriterien eines Monitors selbst, im Dashboard, über die API oder mit Terraform, geschieht dasselbe.
+Nimmt eine Synchronisierung die Kriterien weg, die einen offenen Vorfall oder eine offene Warnung eröffnet haben, wird dieser oder diese behoben, sofern sie sich automatisch beheben sollten: Ohne diese Kriterien könnte nichts sie mehr beheben. Ihre Zeitleiste nennt den Grund, und die Zusammenfassung sagt, wie viele behoben wurden. Dasselbe tut eine Synchronisierung, die die Kriterien behält, den Vorfall oder die Warnung aber aus ihnen herausnimmt. Ein Vorfall oder eine Warnung bleibt offen, solange die Kriterien der Vorlage ihn oder sie noch enthalten, und einer, der von Hand behoben werden soll, bleibt Ihnen überlassen. Bearbeiten Sie die Kriterien eines Monitors selbst, im Dashboard, über die API oder mit Terraform, geschieht dasselbe.
 
 ## Monitore zu einer anderen Vorlage verschieben
 
@@ -99,7 +99,7 @@ Was das Verschieben bewirkt:
 
 - Kriterien, Intervall und Sondenübereinstimmung der Monitore werden durch die der Vorlage ersetzt. Ein offener Vorfall oder eine offene Warnung, die ihre alten Kriterien automatisch beheben sollten, wird behoben, und die neuen Kriterien eröffnen einen neuen Vorfall oder eine neue Warnung, wenn das Problem noch besteht. Jeder Netzwerkgerät-Monitor überwacht weiter sein eigenes Gerät, und jeder Monitor, der eine Adresse oder URL prüft, prüft weiter die Adresse seines eigenen Geräts.
 - Namen, Beschreibungen, Statusverlauf, Beschriftungen, Eigentümer, Werte benutzerdefinierter Felder und Verknüpfungen zu Vorfällen bleiben unverändert.
-- Ein Monitor, den ein Import, eine Regel für den automatischen Import oder eine Netzwerk-Warnungsrichtlinie erstellt hat, behält die Vorlage, aus der er erstellt wurde. Diese Regel erstellt ihn nie wieder, und eine Warnungsrichtlinie gibt ihn frei: Sie löscht oder ersetzt ihn nicht mehr.
+- Ein Monitor, den ein Import, eine Regel für den automatischen Import oder eine Netzwerk-Warnungsrichtlinie erstellt hat, behält die Vorlage, aus der er erstellt wurde. Diese Regel erstellt ihn nie wieder, und eine Warnungsrichtlinie gibt ihn frei: Sie löscht oder ersetzt ihn nicht mehr und gibt seinem Gerät keinen anderen Monitor, auch nicht, wenn die Richtlinie auf eine andere Vorlage umgestellt wird oder während sie ihre Monitore dorthin verschiebt.
 - Ein Gerät hat aus jeder Vorlage einen Monitor. Hat ein Gerät bereits einen aus der neuen Vorlage für es erstellten Monitor, wird sein anderer Monitor ausgelassen, und die Änderung nennt den, der im Weg ist: Löschen Sie einen der beiden und verschieben Sie dann erneut.
 - Ein Monitor mit einem anderen Typ als die Vorlage wird ausgelassen.
 

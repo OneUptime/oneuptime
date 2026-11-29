@@ -24,7 +24,10 @@ import ObjectID from "../../Types/ObjectID";
  *     person moved to another template and make it again. Let go, the monitor
  *     is the person's - the policy neither deletes it nor makes another for
  *     its device (NetworkAlertPolicyEngineService). OneUptime's own writes
- *     (root) keep the owner: they move nothing a person chose.
+ *     (root) keep the owner: they move nothing a person chose. The policy it
+ *     is let go from is kept on it (Monitor.releasedFromNetworkAlertPolicyId,
+ *     #11541), for the engine to know it by whatever template it was created
+ *     from: a policy pointed at another template meanwhile names that one.
  *
  * Nothing changes for a write that leaves the monitor on the template it has.
  *
@@ -39,10 +42,12 @@ export interface StoredTemplateProvenance {
   networkAlertPolicyId?: ObjectID | string | null | undefined;
 }
 
-// What the write adds to the monitor's own row: nothing, one, or both.
+// What the write adds to the monitor's own row: nothing, or some of these.
 export interface TemplateChangeProvenancePatch {
   createdFromMonitorTemplateId?: ObjectID | undefined;
   networkAlertPolicyId?: null | undefined;
+  // Written with networkAlertPolicyId's null: the policy it lets go of.
+  releasedFromNetworkAlertPolicyId?: ObjectID | undefined;
 }
 
 const toKey: (id: ObjectID | string | null | undefined) => string = (
@@ -119,6 +124,9 @@ export default class MonitorTemplateChangeProvenance {
 
     if (toKey(data.stored.networkAlertPolicyId) && !data.isOneUptimesOwnWrite) {
       patch.networkAlertPolicyId = null;
+      patch.releasedFromNetworkAlertPolicyId = new ObjectID(
+        data.stored.networkAlertPolicyId!.toString(),
+      );
     }
 
     return patch;
@@ -143,7 +151,9 @@ export default class MonitorTemplateChangeProvenance {
     return (
       toKey(first.createdFromMonitorTemplateId) ===
         toKey(second.createdFromMonitorTemplateId) &&
-      first.networkAlertPolicyId === second.networkAlertPolicyId
+      first.networkAlertPolicyId === second.networkAlertPolicyId &&
+      toKey(first.releasedFromNetworkAlertPolicyId) ===
+        toKey(second.releasedFromNetworkAlertPolicyId)
     );
   }
 }

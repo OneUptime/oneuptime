@@ -278,20 +278,20 @@ Google Workspace 需要一個具有全網域委派權限的 **服務帳戶**，�
 
 ### 其他問題
 
-:::details "Cannot send email. Please check your SMTP config."
-使用使用者名稱和密碼登入或不需登入的伺服器不接收郵件時，**傳送測試電子郵件** 會顯示這則訊息。請檢查 **主機名稱**、**連接埠**、**使用者名稱** 和 **密碼**。如果您的伺服器不提供 TLS，或其憑證對其主機名稱無效，請在 **更多欄位** 中關閉 **要求 TLS** 後再試一次。伺服器本身的回應會隨測試一起保存：開啟 **專案設定 > 通知 > 通知日誌** 的 **電子郵件** 分頁，然後在對應的列上選擇 **檢視狀態訊息**。
+:::details "The SMTP server did not take the test email."
+使用使用者名稱和密碼登入或不需登入的伺服器不接收郵件時，**傳送測試電子郵件** 會顯示這則訊息。請檢查 **主機名稱**、**連接埠**、**使用者名稱** 和 **密碼**。如果您的伺服器不提供 TLS，或其憑證對其主機名稱無效，請在 **更多欄位** 中關閉 **要求 TLS** 後再試一次。伺服器本身的回應在訊息下方的 **詳細資料** 中。
 :::
 
-:::details "Cannot send email with OAuth authentication"
-OAuth 登入失敗，訊息結尾附有提供者傳回的錯誤。請檢查 **OAuth Client ID**、**OAuth Client Secret**、**OAuth 權杖 URL** 和 **OAuth Scope**，確認應用程式具有上述權限，且已授予系統管理員同意。如果您的 Microsoft 365 租用戶已關閉 SMTP AUTH，請改為將 **傳輸** 設為 `Microsoft Graph`。
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+OAuth 登入失敗，提供者傳回的錯誤在訊息下方的 **詳細資料** 中。請檢查 **OAuth Client ID**、**OAuth Client Secret**、**OAuth 權杖 URL** 和 **OAuth Scope**，確認應用程式具有上述權限，且已授予系統管理員同意。如果您的 Microsoft 365 租用戶已關閉 SMTP AUTH，請改為將 **傳輸** 設為 `Microsoft Graph`。
 :::
 
-:::details "Microsoft Graph send failed"
-**傳輸** 為 `Microsoft Graph` 的設定在 Graph 不接收郵件時會顯示這則訊息，後面接著 Microsoft 本身的錯誤。請確認應用程式具有已授予系統管理員同意的 **Mail.Send** 應用程式權限、**OAuth Scope** 為 `https://graph.microsoft.com/.default`，且 **寄件者電子郵件** 是您租用戶中已取得授權的信箱。
+:::details "Microsoft Graph did not take the test email."
+**傳輸** 為 `Microsoft Graph` 的設定在 Graph 不接收郵件時會顯示這則訊息，Microsoft 本身的錯誤在 **詳細資料** 中。請確認應用程式具有已授予系統管理員同意的 **Mail.Send** 應用程式權限、**OAuth Scope** 為 `https://graph.microsoft.com/.default`，且 **寄件者電子郵件** 是您租用戶中已取得授權的信箱。
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime 拒絕連線到專案的郵件伺服器。在 OneUptime Cloud 上，無法解析的主機名稱，或解析為私人、迴路或鏈路本機位址的主機名稱，都會以這則訊息被拒絕，而且訊息不會說明屬於哪種情況：請使用郵件伺服器的公開主機名稱。在自行託管的安裝中，以及對於以 IP 位址指定的郵件伺服器，訊息會改為說明原因。**傳送測試電子郵件** 只會對 OAuth 設定顯示這則訊息；對於其他設定，請在通知日誌的 **電子郵件** 分頁中透過 **檢視狀態訊息** 查看。
+OneUptime 拒絕連線到專案的郵件伺服器。在 OneUptime Cloud 上，無法解析的主機名稱，或解析為私人、迴路或鏈路本機位址的主機名稱，都會以這則訊息被拒絕，而且訊息不會說明屬於哪種情況：請使用郵件伺服器的公開主機名稱。在自行託管的安裝中，以及對於以 IP 位址指定的郵件伺服器，訊息會改為說明原因。**傳送測試電子郵件** 會在其訊息下方的 **詳細資料** 中顯示這則訊息。
 :::
 
 :::details 測試郵件沒有送達

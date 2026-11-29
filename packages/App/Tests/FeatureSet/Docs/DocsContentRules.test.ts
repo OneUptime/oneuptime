@@ -881,6 +881,161 @@ describe("the rules, on pages written here", () => {
     });
   });
 
+  describe("emphasisClosed", () => {
+    const SHOWS: string = "shows a span's markers to the reader:";
+
+    it("reports a bold span that ends in punctuation and runs into a particle, quoting it", async () => {
+      // The lines #11153 found on the Korean incident pages.
+      expect(
+        await failuresOf(
+          "emphasisClosed",
+          {
+            pages: {
+              ko: {
+                "a/colon": md(
+                  "# 콜론",
+                  "",
+                  "그 아래 **상태 페이지 구독자:**에 알림이 표시됩니다.",
+                ),
+                "a/bracket": md(
+                  "# 괄호",
+                  "",
+                  "**드롭다운(단일 선택)**이나 드롭다운(다중 선택) 필드의 옵션을 바꿉니다.",
+                ),
+              },
+            },
+          },
+          "ko",
+        ),
+      ).toEqual([
+        `a/bracket ${SHOWS} "**드롭다운(단일 선택)**이나 드롭다운(다중 선택) 필드의 옵션을 바…"`,
+        `a/colon ${SHOWS} "그 아래 **상태 페이지 구독자:**에 알림이 표시됩니다."`,
+      ]);
+    });
+
+    it("reports a span opened after a letter by punctuation, and an underscore italic inside a word", async () => {
+      expect(
+        await failuresOf(
+          "emphasisClosed",
+          {
+            pages: {
+              ja: {
+                "a/open": md("# 開く", "", "設定を**「保存」**します。"),
+              },
+            },
+          },
+          "ja",
+        ),
+      ).toEqual([`a/open ${SHOWS} "設定を**「保存」**します。"`]);
+      expect(
+        await failuresOf(
+          "emphasisClosed",
+          {
+            pages: {
+              ko: {
+                "a/italic": md(
+                  "# 기울임",
+                  "",
+                  "레이블은 _Acme Corp_처럼 조직 이름입니다.",
+                ),
+              },
+            },
+          },
+          "ko",
+        ),
+      ).toEqual([
+        `a/italic ${SHOWS} "레이블은 _Acme Corp_처럼 조직 이름입니다."`,
+      ]);
+    });
+
+    it("quotes each span left open apart, around its markers, wherever it is drawn", async () => {
+      const filler: string = "가".repeat(120);
+
+      expect(
+        await failuresOf(
+          "emphasisClosed",
+          {
+            pages: {
+              ko: {
+                "a/two": md(
+                  "# 둘",
+                  "",
+                  `시작 **미리 보기:**가 ${filler} 끝에 **노트 검색…**는 찾습니다.`,
+                ),
+                "a/table": md(
+                  "# 표",
+                  "",
+                  "| 필드 | 뜻 |",
+                  "| --- | --- |",
+                  "| 하나 | **로그(GB/일)**에 입력합니다 |",
+                ),
+                "a/details": md(
+                  "# 접기",
+                  "",
+                  ":::details 더 보기",
+                  "**×**로 뺍니다.",
+                  ":::",
+                ),
+              },
+            },
+          },
+          "ko",
+        ),
+      ).toEqual([
+        // A folded section's title and a table's cells are drawn on the line of their text.
+        `a/details ${SHOWS} "더 보기**×**로 뺍니다."`,
+        `a/table ${SHOWS} "필드뜻하나**로그(GB/일)**에 입력합니다"`,
+        `a/two ${SHOWS} "시작 **미리 보기:**가 ${"가".repeat(22)}…"`,
+        `a/two ${SHOWS} "…${"가".repeat(20)} 끝에 **노트 검색…**는 찾습니다."`,
+      ]);
+    });
+
+    it("quotes the text as the reader reads it, entities decoded", async () => {
+      expect(
+        await failuresOf("emphasisClosed", {
+          pages: {
+            en: {
+              "a/one": md("# One", "", "Open **Q&A:**it's there."),
+            },
+          },
+        }),
+      ).toEqual([`a/one ${SHOWS} "Open **Q&A:**it's there."`]);
+    });
+
+    it("passes spans closed before a space or punctuation, code, diagrams, names and globs", async () => {
+      expect(
+        await failuresOf(
+          "emphasisClosed",
+          {
+            pages: {
+              ko: {
+                "a/one": md(
+                  "# 하나",
+                  "",
+                  "그 아래 **상태 페이지 구독자:** 에 표시되고, **설정**을 엽니다.",
+                  "",
+                  "레이블은 *Acme Corp*처럼 조직 이름입니다. **(any)**, **비밀번호를 잊으셨나요?**",
+                  "",
+                  "`**x**`와 `_y_`는 코드이고, pve_network_receive_bytes, openstack_* 시리즈와 iot_* 메트릭은 이름입니다.",
+                  "",
+                  "```bash",
+                  "export A=**not_bold**",
+                  "```",
+                  "",
+                  "```mermaid",
+                  "flowchart LR",
+                  '    A["**Probe**:가"] --> B["con_name"]',
+                  "```",
+                ),
+              },
+            },
+          },
+          "ko",
+        ),
+      ).toEqual([]);
+    });
+  });
+
   describe("placeholderLinks", () => {
     const FIX: string = "(write the address as code, between backticks)";
 

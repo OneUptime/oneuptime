@@ -108,6 +108,7 @@ beforeEach(() => {
     .spyOn(UserService, "getUserMarkdownString")
     .mockResolvedValue(mdText`[Ana Lee](${ANA_LINK})` as never);
   jest.spyOn(UserService, "getTimezoneForUser").mockResolvedValue(null);
+  jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue(null);
 
   jest
     .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyName")

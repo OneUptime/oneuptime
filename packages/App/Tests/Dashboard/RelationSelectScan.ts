@@ -149,6 +149,25 @@ export interface RelationSelectSite {
   isReadPerReader: boolean;
 }
 
+/*
+ * A column a select names at its top level, beside the model it reads
+ * (SelectedColumnsEveryReaderReads, #11561): `select: { name: true }` of
+ * `{ modelType: Service, select }`. Only a `select` handed as it is: a
+ * table's columns and a detail's fields are each left out of the read for a
+ * reader who may not read them (BaseModelTable, ModelDetail:
+ * PermissionGate.canReadColumn), and so are a table's selectMoreFields.
+ */
+export interface SelectedColumnSite {
+  // The file that reads it, from the packages folder: where its model is named.
+  file: string;
+  // Its line in that file: the key, or the constant or spread that brings it in.
+  line: number;
+  // Where the column's key is written: "<file>:<line>".
+  writtenAt: string;
+  modelName: string;
+  column: string;
+}
+
 export interface RelationSelectScan {
   sites: Array<RelationSelectSite>;
   // The sites that are relations, checked against the related model.
@@ -681,10 +700,33 @@ function collectFromFieldList(
   }
 }
 
+// Each column a select names at its top level, as `true`: not a relation's select.
+function collectSelectedColumns(
+  site: ReadSite,
+  select: ts.ObjectLiteralExpression,
+  readAt: ts.Node | null,
+  columnsOut: Array<SelectedColumnSite>,
+): void {
+  for (const [column, entry] of readSelectProperties(select, readAt)) {
+    if (unwrapExpression(entry.value).kind !== ts.SyntaxKind.TrueKeyword) {
+      continue;
+    }
+
+    columnsOut.push({
+      file: path.relative(REPO_ROOT, site.sourceFile.fileName),
+      line: lineOf(entry.readAt),
+      writtenAt: `${fileOf(entry.key)}:${lineOf(entry.key)}`,
+      modelName: site.modelName,
+      column: column,
+    });
+  }
+}
+
 /*
  * What each shape beside a `modelType` reads. `isReadPerReader`: the props
  * are themselves what getSelectReadableThroughRelations is handed (the
- * server's `{ modelType, select, props }`).
+ * server's `{ modelType, select, props }`). `columnsOut`, when given, takes
+ * the columns a `select` names at its top level.
  */
 function collectFromProps(
   props: Map<string, ts.Expression>,
@@ -692,6 +734,7 @@ function collectFromProps(
   modelNames: Set<string>,
   out: Array<RelationSelectSite>,
   isReadPerReader: boolean = false,
+  columnsOut: Array<SelectedColumnSite> | null = null,
 ): void {
   const modelType: ts.Expression | undefined = props.get("modelType");
 
@@ -757,6 +800,10 @@ function collectFromProps(
 
       if (select) {
         collectFromSelect(site, select, readAt, out);
+
+        if (columnsOut && shape === SelectShape.Select) {
+          collectSelectedColumns(site, select, readAt, columnsOut);
+        }
       }
 
       continue;
@@ -774,6 +821,7 @@ function collectFromFile(
   sourceFile: ts.SourceFile,
   modelNames: Set<string>,
   out: Array<RelationSelectSite>,
+  columnsOut: Array<SelectedColumnSite> | null = null,
 ): void {
   const visit: (node: ts.Node) => void = (node: ts.Node): void => {
     if (ts.isObjectLiteralExpression(node)) {
@@ -784,6 +832,7 @@ function collectFromFile(
         out,
         // The server's getSelectReadableThroughRelations({ modelType, select, props }).
         isPerReaderSelectCall(node.parent) && node.parent.arguments[0] === node,
+        columnsOut,
       );
     }
 
@@ -793,6 +842,8 @@ function collectFromFile(
         sourceFile,
         modelNames,
         out,
+        false,
+        columnsOut,
       );
     }
 
@@ -802,11 +853,12 @@ function collectFromFile(
   visit(sourceFile);
 }
 
-export function collectRelationSelectSites(
-  directories: Array<string> = SCAN_DIRECTORIES,
-): Array<RelationSelectSite> {
+// Every file of `directories`, read once, each handed to `read`.
+function readEachFile(
+  directories: Array<string>,
+  read: (sourceFile: ts.SourceFile, modelNames: Set<string>) => void,
+): void {
   const modelNames: Set<string> = listModelNames();
-  const sites: Array<RelationSelectSite> = [];
 
   for (const directory of directories) {
     if (!fs.existsSync(directory)) {
@@ -814,7 +866,7 @@ export function collectRelationSelectSites(
     }
 
     for (const filePath of listSourceFiles(directory)) {
-      collectFromFile(parseFile(filePath), modelNames, sites);
+      read(parseFile(filePath), modelNames);
 
       // Read: let it go, unless a constant was imported from it (parsedFiles).
       if (!importedFiles.has(filePath)) {
@@ -822,8 +874,42 @@ export function collectRelationSelectSites(
       }
     }
   }
+}
+
+export function collectRelationSelectSites(
+  directories: Array<string> = SCAN_DIRECTORIES,
+): Array<RelationSelectSite> {
+  const sites: Array<RelationSelectSite> = [];
+
+  readEachFile(
+    directories,
+    (sourceFile: ts.SourceFile, modelNames: Set<string>): void => {
+      collectFromFile(sourceFile, modelNames, sites);
+    },
+  );
 
   return sites;
+}
+
+/*
+ * Every column a `select` names at its top level beside its `modelType`,
+ * in every shape the relations' scan reads a select in: written out, or a
+ * constant named or spread in, from this file or the one it is imported
+ * from (SelectedColumnSite).
+ */
+export function collectSelectedColumnSites(
+  directories: Array<string>,
+): Array<SelectedColumnSite> {
+  const columns: Array<SelectedColumnSite> = [];
+
+  readEachFile(
+    directories,
+    (sourceFile: ts.SourceFile, modelNames: Set<string>): void => {
+      collectFromFile(sourceFile, modelNames, [], columns);
+    },
+  );
+
+  return columns;
 }
 
 /*
@@ -831,7 +917,7 @@ export function collectRelationSelectSites(
  * whole DatabaseModels index - a few dozen instead of several hundred, which is
  * the difference between this costing seconds and costing a minute.
  */
-async function loadModel(modelName: string): Promise<BaseModel | null> {
+export async function loadModel(modelName: string): Promise<BaseModel | null> {
   try {
     const imported: { default: { new (): BaseModel } } = await import(
       path.join(MODEL_DIR, modelName)

@@ -75,6 +75,7 @@ import OpenStackScopedRules, {
   OpenStackScopedRulesMatch,
 } from "../OpenStack/OpenStackScopedRules";
 import SeriesResourceLinker from "./SeriesResourceLinker";
+import SeriesResourceLabels from "./SeriesResourceLabels";
 import IncidentRoleFeedText from "../Incident/IncidentRoleFeedText";
 import CreatedNotificationHold, {
   OwnersAddedBy,
@@ -1178,10 +1179,14 @@ export default class MonitorIncident {
           if (seriesLabels && Object.keys(seriesLabels).length > 0) {
             incident.seriesLabels = toStorableJson(seriesLabels);
 
-            // Read with the pass's other series, above.
+            /*
+             * Read with the pass's other series, above, by what the series
+             * is about: a PromQL series' attributes, not its labels (#10559).
+             */
             await recordResources.seriesResources.linkSeriesResourcesToModel({
               model: incident,
-              seriesLabels,
+              seriesLabels:
+                SeriesResourceLabels.identityOf(seriesMatch!) || seriesLabels,
             });
           }
 
@@ -1603,7 +1608,10 @@ export default class MonitorIncident {
       );
 
       if (opensOne) {
-        labelsToOpen.push(seriesLabels);
+        // What it is linked by: a PromQL series' attributes (#10559).
+        labelsToOpen.push(
+          SeriesResourceLabels.identityOf(seriesMatch) || seriesLabels,
+        );
       }
     }
 

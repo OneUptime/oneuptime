@@ -69,7 +69,7 @@ import DataStoreService from "../../../Services/DataStoreService";
 import LabelService from "../../../Services/LabelService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import CrudRouteWrites from "../../Database/CrudRouteWrites";
-import { DATA_SECURITY_READ_PERMISSIONS } from "../../DataSecurity/DataSecurityButtons";
+import { DATA_SECURITY_READ_PERMISSIONS } from "../../DataSecurity/DataSecurityButtonPermissions";
 import {
   DATA_SECURITY_PAGE_PATHS,
   getDataSecurityPageTarget,

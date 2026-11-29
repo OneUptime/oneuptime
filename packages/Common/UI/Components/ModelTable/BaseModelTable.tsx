@@ -274,6 +274,7 @@ import UserPreferences, {
 import RequestOptions from "../../Utils/API/RequestOptions";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
+import ArchiveSwitchSelect from "../../Utils/ArchiveSwitchSelect";
 import { ARCHIVED_COLUMN } from "../../../Utils/ArchivableValues";
 import {
   SharedNameFacts,
@@ -1226,14 +1227,15 @@ const toRecordFilterOption: (
  * .hasRecordArchiveSwitch) the reader may read. A resource filter listed an
  * archived monitor unmarked beside a live one of the same name unless it
  * opted in (#10921). A reader who may not read the switch is never asked
- * for it: the server refuses a whole read that selects a column it may not
- * read.
+ * for it, whatever the filter says (ArchiveSwitchSelect): the server
+ * refuses a whole read that selects a column it may not read (#11561), as
+ * it refuses one that selects a column the table does not have.
  */
 export const isMarkingArchivedRecords: (filter: Filter<any>) => boolean = (
   filter: Filter<any>,
 ): boolean => {
-  if (filter.marksArchivedRecords !== undefined) {
-    return filter.marksArchivedRecords;
+  if (filter.marksArchivedRecords === false) {
+    return false;
   }
 
   if (!(filter.filterEntityType?.prototype instanceof BaseModel)) {
@@ -1243,11 +1245,14 @@ export const isMarkingArchivedRecords: (filter: Filter<any>) => boolean = (
   const modelType: DatabaseBaseModelType =
     filter.filterEntityType as DatabaseBaseModelType;
 
-  if (!ArchivedValuePicker.hasRecordArchiveSwitch(modelType)) {
+  if (
+    filter.marksArchivedRecords !== true &&
+    !ArchivedValuePicker.hasRecordArchiveSwitch(modelType)
+  ) {
     return false;
   }
 
-  return PermissionGate.canReadColumn(new modelType(), ARCHIVED_COLUMN);
+  return ArchiveSwitchSelect.isReadable(modelType);
 };
 
 /*
