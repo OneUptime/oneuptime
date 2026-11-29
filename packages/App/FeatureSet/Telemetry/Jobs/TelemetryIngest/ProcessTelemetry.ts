@@ -45,6 +45,12 @@ import {
 import OtelPayloadDecoder, {
   OtelDecodedPayload,
 } from "../../Utils/OtelPayloadDecoder";
+import defaultDecodeByteBudget, {
+  DecodeByteLease,
+  TelemetryDecodeByteBudget,
+  estimateDecodedPayloadBytes,
+  estimateInitialDecodeBytes,
+} from "../../Utils/TelemetryDecodeByteBudget";
 import TelemetryIngestionBudget from "Common/Server/Utils/Telemetry/TelemetryIngestionBudget";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
 import SessionReplayChunkStore from "../../Utils/SessionReplayChunkStore";
@@ -191,12 +197,41 @@ interface ResolvedOtelBody {
   decodedBytes: number | null;
 }
 
+let otelDecodeByteBudget: TelemetryDecodeByteBudget = defaultDecodeByteBudget;
+
+export function getTelemetryDecodeByteBudget(): TelemetryDecodeByteBudget {
+  return otelDecodeByteBudget;
+}
+
+export function setTelemetryDecodeByteBudgetForTesting(
+  budget: TelemetryDecodeByteBudget,
+): void {
+  otelDecodeByteBudget = budget;
+}
+
+async function withOtelDecodeByteBudget(
+  jobData: TelemetryIngestJobData,
+  fn: (adjustDecodedBytes: (decodedBytes: number) => void) => Promise<void>,
+): Promise<void> {
+  const initialBytes: number = estimateInitialDecodeBytes(jobData);
+  await otelDecodeByteBudget.run(
+    initialBytes,
+    async (lease: DecodeByteLease): Promise<void> => {
+      await fn((decodedBytes: number): void => {
+        lease.adjust(decodedBytes);
+      });
+    },
+  );
+}
+
 async function resolveOtelBody(
   jobData: TelemetryIngestJobData,
   options: {
     isFirstAttempt?: boolean | undefined;
     // Whether the batch is attributed, and so needs its size.
     isMeasured: boolean;
+    // Adjusts the held decode-byte lease once the payload is inflated.
+    onDecodedBytes?: ((decodedBytes: number) => void) | undefined;
   },
 ): Promise<ResolvedOtelBody> {
   if (!jobData.bodyKey || !jobData.bodyFormat || !jobData.productType) {
@@ -222,6 +257,8 @@ async function resolveOtelBody(
     const body: JSONObject =
       await OtelPayloadDecoder.decodeFromQueue(decodeInput);
 
+    options.onDecodedBytes?.(estimateDecodedPayloadBytes(body));
+
     applyPinnedServiceName(body, jobData);
 
     return { body: body, decodedBytes: null };
@@ -229,6 +266,12 @@ async function resolveOtelBody(
 
   const decoded: OtelDecodedPayload =
     await OtelPayloadDecoder.decodeFromQueueMeasured(decodeInput);
+
+  options.onDecodedBytes?.(
+    decoded.decodedBytes !== null
+      ? decoded.decodedBytes
+      : estimateDecodedPayloadBytes(decoded.body),
+  );
 
   /*
    * Only a body counted at an estimate has a charge to settle (one counted
@@ -281,6 +324,7 @@ export function getAttributedBatchBytes(data: {
 export async function resolveAttributedOtelRequest(data: {
   jobData: TelemetryIngestJobData;
   isFirstAttempt: boolean;
+  onDecodedBytes?: ((decodedBytes: number) => void) | undefined;
 }): Promise<{
   body: JSONObject;
   attribution: TelemetryIngestAttribution | null;
@@ -300,6 +344,7 @@ export async function resolveAttributedOtelRequest(data: {
   const resolved: ResolvedOtelBody = await resolveOtelBody(data.jobData, {
     isFirstAttempt: data.isFirstAttempt,
     isMeasured: isAttributed,
+    onDecodedBytes: data.onDecodedBytes,
   });
 
   const attribution: TelemetryIngestAttribution | null =
@@ -616,21 +661,29 @@ if (DisableQueueWorkers) {
           // Process based on telemetry type
           switch (jobData.type) {
             case TelemetryType.Logs: {
-              const otel: {
-                body: JSONObject;
-                attribution: TelemetryIngestAttribution | null;
-              } = await resolveAttributedOtelRequest({
-                jobData: jobData,
-                isFirstAttempt: isFirstAttempt,
-              });
-              const mockRequest: TelemetryRequest = {
-                projectId: new ObjectID(jobData.projectId!.toString()),
-                body: otel.body,
-                headers: jobData.requestHeaders!,
-                telemetryIngestAttribution: otel.attribution,
-              } as TelemetryRequest;
+              await withOtelDecodeByteBudget(
+                jobData,
+                async (
+                  adjustDecodedBytes: (decodedBytes: number) => void,
+                ): Promise<void> => {
+                  const otel: {
+                    body: JSONObject;
+                    attribution: TelemetryIngestAttribution | null;
+                  } = await resolveAttributedOtelRequest({
+                    jobData: jobData,
+                    isFirstAttempt: isFirstAttempt,
+                    onDecodedBytes: adjustDecodedBytes,
+                  });
+                  const mockRequest: TelemetryRequest = {
+                    projectId: new ObjectID(jobData.projectId!.toString()),
+                    body: otel.body,
+                    headers: jobData.requestHeaders!,
+                    telemetryIngestAttribution: otel.attribution,
+                  } as TelemetryRequest;
 
-              await OtelLogsIngestService.processLogsFromQueue(mockRequest);
+                  await OtelLogsIngestService.processLogsFromQueue(mockRequest);
+                },
+              );
               logger.debug(
                 `Successfully processed logs for project: ${jobData.projectId}`,
               );
@@ -638,21 +691,31 @@ if (DisableQueueWorkers) {
             }
 
             case TelemetryType.Traces: {
-              const otel: {
-                body: JSONObject;
-                attribution: TelemetryIngestAttribution | null;
-              } = await resolveAttributedOtelRequest({
-                jobData: jobData,
-                isFirstAttempt: isFirstAttempt,
-              });
-              const mockRequest: TelemetryRequest = {
-                projectId: new ObjectID(jobData.projectId!.toString()),
-                body: otel.body,
-                headers: jobData.requestHeaders!,
-                telemetryIngestAttribution: otel.attribution,
-              } as TelemetryRequest;
+              await withOtelDecodeByteBudget(
+                jobData,
+                async (
+                  adjustDecodedBytes: (decodedBytes: number) => void,
+                ): Promise<void> => {
+                  const otel: {
+                    body: JSONObject;
+                    attribution: TelemetryIngestAttribution | null;
+                  } = await resolveAttributedOtelRequest({
+                    jobData: jobData,
+                    isFirstAttempt: isFirstAttempt,
+                    onDecodedBytes: adjustDecodedBytes,
+                  });
+                  const mockRequest: TelemetryRequest = {
+                    projectId: new ObjectID(jobData.projectId!.toString()),
+                    body: otel.body,
+                    headers: jobData.requestHeaders!,
+                    telemetryIngestAttribution: otel.attribution,
+                  } as TelemetryRequest;
 
-              await OtelTracesIngestService.processTracesFromQueue(mockRequest);
+                  await OtelTracesIngestService.processTracesFromQueue(
+                    mockRequest,
+                  );
+                },
+              );
               logger.debug(
                 `Successfully processed traces for project: ${jobData.projectId}`,
               );
@@ -660,24 +723,32 @@ if (DisableQueueWorkers) {
             }
 
             case TelemetryType.Metrics: {
-              const otel: {
-                body: JSONObject;
-                attribution: TelemetryIngestAttribution | null;
-              } = await resolveAttributedOtelRequest({
-                jobData: jobData,
-                isFirstAttempt: isFirstAttempt,
-              });
-              const mockRequest: TelemetryRequest = {
-                projectId: new ObjectID(jobData.projectId!.toString()),
-                body: otel.body,
-                headers: jobData.requestHeaders!,
-                // When the batch arrived, not when this worker got to it.
-                receivedAt: jobData.ingestionTimestamp,
-                telemetryIngestAttribution: otel.attribution,
-              } as TelemetryRequest;
+              await withOtelDecodeByteBudget(
+                jobData,
+                async (
+                  adjustDecodedBytes: (decodedBytes: number) => void,
+                ): Promise<void> => {
+                  const otel: {
+                    body: JSONObject;
+                    attribution: TelemetryIngestAttribution | null;
+                  } = await resolveAttributedOtelRequest({
+                    jobData: jobData,
+                    isFirstAttempt: isFirstAttempt,
+                    onDecodedBytes: adjustDecodedBytes,
+                  });
+                  const mockRequest: TelemetryRequest = {
+                    projectId: new ObjectID(jobData.projectId!.toString()),
+                    body: otel.body,
+                    headers: jobData.requestHeaders!,
+                    // When the batch arrived, not when this worker got to it.
+                    receivedAt: jobData.ingestionTimestamp,
+                    telemetryIngestAttribution: otel.attribution,
+                  } as TelemetryRequest;
 
-              await OtelMetricsIngestService.processMetricsFromQueue(
-                mockRequest,
+                  await OtelMetricsIngestService.processMetricsFromQueue(
+                    mockRequest,
+                  );
+                },
               );
               logger.debug(
                 `Successfully processed metrics for project: ${jobData.projectId}`,
@@ -686,22 +757,30 @@ if (DisableQueueWorkers) {
             }
 
             case TelemetryType.Profiles: {
-              const otel: {
-                body: JSONObject;
-                attribution: TelemetryIngestAttribution | null;
-              } = await resolveAttributedOtelRequest({
-                jobData: jobData,
-                isFirstAttempt: isFirstAttempt,
-              });
-              const mockRequest: TelemetryRequest = {
-                projectId: new ObjectID(jobData.projectId!.toString()),
-                body: otel.body,
-                headers: jobData.requestHeaders!,
-                telemetryIngestAttribution: otel.attribution,
-              } as TelemetryRequest;
+              await withOtelDecodeByteBudget(
+                jobData,
+                async (
+                  adjustDecodedBytes: (decodedBytes: number) => void,
+                ): Promise<void> => {
+                  const otel: {
+                    body: JSONObject;
+                    attribution: TelemetryIngestAttribution | null;
+                  } = await resolveAttributedOtelRequest({
+                    jobData: jobData,
+                    isFirstAttempt: isFirstAttempt,
+                    onDecodedBytes: adjustDecodedBytes,
+                  });
+                  const mockRequest: TelemetryRequest = {
+                    projectId: new ObjectID(jobData.projectId!.toString()),
+                    body: otel.body,
+                    headers: jobData.requestHeaders!,
+                    telemetryIngestAttribution: otel.attribution,
+                  } as TelemetryRequest;
 
-              await OtelProfilesIngestService.processProfilesFromQueue(
-                mockRequest,
+                  await OtelProfilesIngestService.processProfilesFromQueue(
+                    mockRequest,
+                  );
+                },
               );
               logger.debug(
                 `Successfully processed profiles for project: ${jobData.projectId}`,
