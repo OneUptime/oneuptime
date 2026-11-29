@@ -1,23 +1,3 @@
-/*
- * Common/UI/Config computes every URL constant at import time from
- * `window?.process?.env`, and a node test environment has no `window` BINDING
- * at all - so the optional chain does not save it, it throws a ReferenceError
- * and the whole suite fails to load. The UI modules these validators' types
- * come from reach Config eventually.
- *
- * Sibling suites stub Config down to the one or two constants they need
- * (ReferenceDataCache.test.ts, NetworkSummaryApi.test.ts). Declaring the
- * binding and then loading the real module keeps every constant real and
- * leaves nothing to keep in step.
- */
-jest.mock("Common/UI/Config", (): unknown => {
-  (globalThis as unknown as { window: unknown }).window = {
-    process: { env: {} },
-  };
-
-  return jest.requireActual("Common/UI/Config");
-});
-
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

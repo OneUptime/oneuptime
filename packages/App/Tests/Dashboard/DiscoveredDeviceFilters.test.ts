@@ -8,19 +8,8 @@ import {
 } from "Common/Types/NetworkDevice/DiscoveredDevice";
 import OneUptimeDate from "Common/Types/Date";
 /*
- * The browser-bound modules the API module imports are mocked: Common/UI/
- * Config reads `window` at import time.
+ * The API module's clients are mocked: nothing here asks the server.
  */
-jest.mock("Common/UI/Config", () => {
-  const { default: MockURL } = jest.requireActual("Common/Types/API/URL") as {
-    default: { fromString: (value: string) => unknown };
-  };
-  return {
-    __esModule: true,
-    APP_API_URL: MockURL.fromString("http://localhost/api"),
-  };
-});
-
 jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
   return { __esModule: true, default: { getCommonHeaders: jest.fn() } };
 });

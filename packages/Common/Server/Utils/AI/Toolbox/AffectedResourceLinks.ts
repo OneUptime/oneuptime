@@ -5,12 +5,10 @@ import {
   AI_AFFECTED_RESOURCE_KINDS,
   AiAffectedResourceArgument,
   AiAffectedResourceKind,
-  AiAffectedResourceKindInfo,
   AiAffectedResourceRef,
   AiAffectedResourceRelation,
   getAiAffectedResourceKindInfo,
   getPageAffectedResource,
-  MAX_AI_AFFECTED_RESOURCES,
   readAiAffectedResourceArgument,
 } from "../../../../Types/AI/AiAffectedResources";
 import {
@@ -43,6 +41,10 @@ import { toAffectedResourceStub } from "../../AffectedResources/AffectedResource
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import logger from "../../Logger";
 import { ToolContext } from "./ToolTypes";
+import {
+  AFFECTED_RESOURCES_ARGUMENT_NAME,
+  AFFECTED_RESOURCES_ARGUMENT_SCHEMA,
+} from "./AffectedResourcesArgument";
 
 /*
  * THE RESOURCES AN INCIDENT OR ALERT THE AI DECLARES, OR CHANGES, IS
@@ -99,36 +101,11 @@ export interface RequestedAffectedResources {
   isNamedByCall: boolean;
 }
 
-// The argument's name in every tool that links.
-export const AFFECTED_RESOURCES_ARGUMENT_NAME: string = "affectedResources";
-
 /*
- * The argument's JSON schema. Its resourceType is one of the kinds, its
- * resourceId the OneUptime ID query_telemetry_resources (or, for a
- * service, lookup_context) returned.
+ * The argument's name and schema in every tool that links:
+ * AffectedResourcesArgument's, which says why it is a file of its own.
  */
-export const AFFECTED_RESOURCES_ARGUMENT_SCHEMA: JSONObject = {
-  type: "array",
-  description: `The infrastructure and services this is about, at most ${MAX_AI_AFFECTED_RESOURCES}: each { resourceType, resourceId } with the resource's OneUptime ID from query_telemetry_resources (or lookup_context for a service). OneUptime AI investigates and fixes what an incident or alert is linked to.`,
-  items: {
-    type: "object",
-    properties: {
-      resourceType: {
-        type: "string",
-        enum: AI_AFFECTED_RESOURCE_KINDS.map(
-          (info: AiAffectedResourceKindInfo): string => {
-            return info.kind;
-          },
-        ),
-      },
-      resourceId: {
-        type: "string",
-        description: "The resource's OneUptime ID (a UUID).",
-      },
-    },
-    required: ["resourceType", "resourceId"],
-  },
-};
+export { AFFECTED_RESOURCES_ARGUMENT_NAME, AFFECTED_RESOURCES_ARGUMENT_SCHEMA };
 
 interface AffectedResourceReader {
   findBy: (data: FindBy<BaseModel>) => Promise<Array<BaseModel>>;

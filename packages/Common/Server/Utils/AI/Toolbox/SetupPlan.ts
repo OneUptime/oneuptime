@@ -37,6 +37,7 @@ import TeamMemberService from "../../../Services/TeamMemberService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import ActiveMonitorLimit from "../../Billing/ActiveMonitorLimit";
 import { PlannedToolCall, ToolArgs, ToolContext } from "./ToolTypes";
+import { SETUP_PLAN_ORDER } from "./SetupPlanOrder";
 
 /*
  * WHAT EVERY PART OF AN ASK AI SETUP PLAN SHARES (#6829): where each runs
@@ -48,32 +49,10 @@ import { PlannedToolCall, ToolArgs, ToolContext } from "./ToolTypes";
  */
 
 /*
- * The order a plan's parts run in once approved: the people it invites
- * first, so the policy can page them (#7242); who is paged next, so the
- * monitor's first incident already has someone to page - a new policy,
- * people added to one (#7244), and how pages reach the person (#7454);
- * then the monitors - a website's, a service's (#7243); then the status
- * page that shows them.
+ * The order a plan's parts run in once approved: SetupPlanOrder's, which
+ * says why it is a file of its own.
  */
-export const SETUP_PLAN_ORDER: {
-  invitation: number;
-  paging: number;
-  onCallPolicyPeople: number;
-  howToReachMe: number;
-  websiteMonitoring: number;
-  serviceMonitor: number;
-  statusPage: number;
-  statusPageMonitors: number;
-} = {
-  invitation: 5,
-  paging: 10,
-  onCallPolicyPeople: 12,
-  howToReachMe: 15,
-  websiteMonitoring: 20,
-  serviceMonitor: 25,
-  statusPage: 30,
-  statusPageMonitors: 40,
-};
+export { SETUP_PLAN_ORDER };
 
 /*
  * What a setup action's result tells the model the person can do next, by

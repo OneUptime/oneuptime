@@ -71,14 +71,6 @@ import CaptureSpan from "../../Telemetry/CaptureSpan";
  */
 
 /*
- * Persisted LlmLog label, and a member of AUTONOMOUS_AI_FEATURES (G4 budget).
- * Owned by AIService so this writer and the budget match-list cannot drift —
- * a drift would silently drop classification out of the budget forever.
- */
-export const CONFIDENCE_CLASSIFICATION_FEATURE: string =
-  AI_CONFIDENCE_CLASSIFICATION_FEATURE;
-
-/*
  * Classification is a one-token, best-effort control signal. Bound it to one
  * provider attempt so report publication cannot inherit a provider's much
  * longer retry budget; failures already degrade safely to classification-
@@ -379,7 +371,16 @@ export default class AIConfidenceSignal {
       const classification: Promise<AILogResponse> =
         AIService.executeWithLogging({
           projectId: data.projectId,
-          feature: CONFIDENCE_CLASSIFICATION_FEATURE,
+          /*
+           * Persisted LlmLog label, and a member of AUTONOMOUS_AI_FEATURES
+           * (G4 budget). Owned by AIService so this writer and the budget
+           * match-list cannot drift - a drift would silently drop
+           * classification out of the budget forever. Read here, never
+           * copied as this module loads: AIService and this module import
+           * each other through the services, and a copy made while AIService
+           * was still loading held undefined (#11566).
+           */
+          feature: AI_CONFIDENCE_CLASSIFICATION_FEATURE,
           aiRunId: data.aiRunId,
           llmProviderId: data.llmProviderId,
           incidentId: data.incidentId,
