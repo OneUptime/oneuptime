@@ -1581,8 +1581,13 @@ export class ProjectService extends ProjectReferencesService<Model> {
 
     /*
      * With the code a program tells a taken name by (#10065), and the
-     * project that has it, by its id, where the caller may read it
-     * (NameTakenBy, #11397).
+     * project that has it, by its id (NameTakenBy, #11397). It is one of the
+     * person's own: the check's query holds it to the projects their access
+     * says they belong to, and every member reads their project (Project
+     * User, which membership itself grants, is one of its reads). A new
+     * project is asked for outside any project, so the props of the request
+     * hold no permission in that one: it is read as OneUptime, by that
+     * query alone.
      */
     if (existingProjectWithSameNameCount > 0) {
       throw new NameTakenException(
@@ -1590,7 +1595,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
         await NameTakenBy.find({
           service: this,
           query: ownProjectWithSameName,
-          props: data.props,
+          props: {
+            isRoot: true,
+          },
         }),
       );
     }
