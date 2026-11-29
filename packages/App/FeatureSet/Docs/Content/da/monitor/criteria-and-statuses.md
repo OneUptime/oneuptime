@@ -354,7 +354,7 @@ Advarslens kriterium ændrer ingen status, så det holder ikke monitoren i den s
 :::
 
 :::details Hændelsen forbliver åben, efter at monitoren er kommet sig
-Åbn hændelsens kriterium, og fold **Flere felter** ud i dens hændelse: **Løs hændelse automatisk** skal være slået til. Sletter du en hændelses kriterium, eller synkroniserer du en skabelon, der ikke længere har det, løses hændelsen, hvis den var sat til at blive løst af sig selv. En, der stod åben efter et kriterium, der blev slettet tidligere, eller som skal løses manuelt, løser du selv.
+Åbn hændelsens kriterium, og fold **Flere felter** ud i dens hændelse: **Løs hændelse automatisk** skal være slået til. Sletter du en hændelses kriterium, eller synkroniserer du en skabelon, der ikke længere har det, løses hændelsen, hvis den var sat til at blive løst af sig selv, og det samme sker, når du tager hændelsen ud af et kriterium, du beholder, via API'et, Terraform eller en skabelons synkronisering. En, der stod åben efter en sådan ændring i en tidligere version af OneUptime, eller som skal løses manuelt, løser du selv.
 :::
 
 :::details Sletteknappen for Offline er låst

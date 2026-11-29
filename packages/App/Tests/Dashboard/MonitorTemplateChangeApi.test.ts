@@ -337,6 +337,71 @@ describe("one monitor's Unlink from Template, at once", () => {
   });
 });
 
+/*
+ * The module's routes, each one a call of the module makes (#11574): a link
+ * of one monitor is a change too, so the table has no route of its own for
+ * one - Link Existing Monitors and Move to Another Template start a change,
+ * and only Unlink from Template posts a template's own route.
+ */
+describe("the routes the module calls", () => {
+  test("are the change's own routes and one monitor's unlink, and no link of one monitor", () => {
+    expect(Object.keys(MONITOR_TEMPLATE_CHANGE_ROUTES).sort()).toEqual(
+      [
+        "activeOfTemplate",
+        "autoImportRuleMonitors",
+        "change",
+        "ofProject",
+        "retry",
+        "start",
+        "stop",
+        "unlinkOne",
+      ].sort(),
+    );
+    expect(MONITOR_TEMPLATE_CHANGE_ROUTES).not.toHaveProperty("linkOne");
+  });
+
+  test("build each path with its ids escaped", () => {
+    expect(MONITOR_TEMPLATE_CHANGE_ROUTES.start).toBe(
+      "/monitor-template-change/start",
+    );
+    expect(MONITOR_TEMPLATE_CHANGE_ROUTES.change("a/b")).toBe(
+      "/monitor-template-change/change/a%2Fb",
+    );
+    expect(MONITOR_TEMPLATE_CHANGE_ROUTES.activeOfTemplate(TEMPLATE_ID)).toBe(
+      `/monitor-template-change/template/${TEMPLATE_ID}/active`,
+    );
+    expect(MONITOR_TEMPLATE_CHANGE_ROUTES.stop(CHANGE_ID)).toBe(
+      `/monitor-template-change/change/${CHANGE_ID}/stop`,
+    );
+    expect(MONITOR_TEMPLATE_CHANGE_ROUTES.retry(CHANGE_ID)).toBe(
+      `/monitor-template-change/change/${CHANGE_ID}/retry`,
+    );
+    expect(MONITOR_TEMPLATE_CHANGE_ROUTES.unlinkOne("t/1", "m 1")).toBe(
+      "/monitor-template/t%2F1/unlink-monitor/m%201",
+    );
+  });
+
+  test("no route of the table is a template's link-monitor route", () => {
+    const built: Array<string> = [
+      MONITOR_TEMPLATE_CHANGE_ROUTES.start,
+      MONITOR_TEMPLATE_CHANGE_ROUTES.change(CHANGE_ID),
+      MONITOR_TEMPLATE_CHANGE_ROUTES.activeOfTemplate(TEMPLATE_ID),
+      MONITOR_TEMPLATE_CHANGE_ROUTES.ofProject,
+      MONITOR_TEMPLATE_CHANGE_ROUTES.autoImportRuleMonitors(RULE_ID),
+      MONITOR_TEMPLATE_CHANGE_ROUTES.stop(CHANGE_ID),
+      MONITOR_TEMPLATE_CHANGE_ROUTES.retry(CHANGE_ID),
+      MONITOR_TEMPLATE_CHANGE_ROUTES.unlinkOne(TEMPLATE_ID, MONITOR_ID),
+    ];
+
+    for (const route of built) {
+      expect({ route, isLinkOfOne: route.includes("/link-monitor/") }).toEqual({
+        route,
+        isLinkOfOne: false,
+      });
+    }
+  });
+});
+
 describe("the project's changes, for the Monitors list (#11454)", () => {
   test("reads the project's running and recently finished changes, with the project's headers, leaving out what it cannot read", async () => {
     getMock.mockResolvedValue(

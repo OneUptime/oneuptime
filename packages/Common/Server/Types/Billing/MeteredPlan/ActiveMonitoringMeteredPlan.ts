@@ -73,3 +73,13 @@ export default class ActiveMonitoringMeteredPlan extends ServerMeteredPlan {
     }
   }
 }
+
+/*
+ * The active monitoring plan: AllMeteredPlans' ActiveMonitoringMeteredPlan.
+ * Made here, where its class is, and not where AllMeteredPlans lists it:
+ * this module imported first, for its class, left AllMeteredPlans to load
+ * while it was still loading, through the services it reads, and `new` of
+ * a class still loading threw ("is not a constructor") (#11566).
+ */
+export const ACTIVE_MONITORING_METERED_PLAN: ActiveMonitoringMeteredPlan =
+  new ActiveMonitoringMeteredPlan();

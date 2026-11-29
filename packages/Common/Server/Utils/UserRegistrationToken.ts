@@ -10,6 +10,7 @@ import EmailVerificationToken from "../../Models/DatabaseModels/EmailVerificatio
 import DatabaseConfig from "../DatabaseConfig";
 import EmailVerificationTokenService from "../Services/EmailVerificationTokenService";
 import CaptureSpan from "./Telemetry/CaptureSpan";
+import { REGISTRATION_TOKEN_EXPIRY_IN_DAYS } from "./UserRegistrationTokenExpiry";
 
 /*
  * An invited user exists in the database before they have ever authenticated.
@@ -33,12 +34,8 @@ import CaptureSpan from "./Telemetry/CaptureSpan";
  * the account verified on the way through.
  */
 
-/*
- * Invitations are read when the person gets round to them, not when they are
- * sent, so these live longer than the 24 hours an email-verification link gets.
- * Expiring in a week still bounds how long a leaked invite mail stays useful.
- */
-export const REGISTRATION_TOKEN_EXPIRY_IN_DAYS: number = 7;
+// How long an invitation's sign-up link lives: UserRegistrationTokenExpiry's.
+export { REGISTRATION_TOKEN_EXPIRY_IN_DAYS };
 
 export default class UserRegistrationToken {
   /*

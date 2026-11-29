@@ -75,7 +75,7 @@ Para sincronizar un solo monitor, haga clic en **Sincronizar desde la plantilla*
 
 Después de una sincronización, un resumen indica cuántos monitores se actualizaron. **Sincronizado parcialmente** significa que algunos monitores vinculados todavía tienen la configuración anterior, normalmente porque sus permisos no los cubren.
 
-Una sincronización que quita los criterios que abrieron un incidente o una alerta abiertos los resuelve si estaban configurados para resolverse automáticamente, ya que nada podría resolverlos una vez desaparecidos esos criterios: su cronología indica por qué, y el resumen indica cuántos se resolvieron. Un incidente o una alerta cuyos criterios la plantilla todavía tiene sigue abierto, y el que debe resolverse a mano queda en sus manos. Editar usted mismo los criterios de un monitor, en el panel, mediante la API o con Terraform, hace lo mismo.
+Una sincronización que quita los criterios que abrieron un incidente o una alerta abiertos los resuelve si estaban configurados para resolverse automáticamente, ya que nada podría resolverlos una vez desaparecidos esos criterios: su cronología indica por qué, y el resumen indica cuántos se resolvieron. Una sincronización que conserva los criterios pero quita de ellos el incidente o la alerta hace lo mismo. Un incidente o una alerta sigue abierto mientras los criterios de la plantilla todavía lo tengan, y el que debe resolverse a mano queda en sus manos. Editar usted mismo los criterios de un monitor, en el panel, mediante la API o con Terraform, hace lo mismo.
 
 ## Mover monitores a otra plantilla
 
@@ -99,7 +99,7 @@ Lo que hace el traslado:
 
 - Los criterios, el intervalo y el acuerdo de sondas de los monitores se sustituyen por los de la plantilla. Se resuelve el incidente o la alerta abiertos que sus criterios anteriores tenían configurados para resolverse automáticamente, y los nuevos criterios abren uno nuevo si el problema sigue presente. Cada monitor de dispositivo de red sigue vigilando su propio dispositivo, y cada monitor de dirección o de URL sigue comprobando la dirección de su propio dispositivo.
 - Los nombres, las descripciones, el historial de estado, las etiquetas, los propietarios, los valores de los campos personalizados y los enlaces a incidentes se mantienen como están.
-- Un monitor que creó una importación, una regla de importación automática o una política de alertas de red conserva la plantilla a partir de la que se creó. Esa regla no vuelve a crearlo, y una política de alertas lo deja ir: ya no lo elimina ni lo sustituye.
+- Un monitor que creó una importación, una regla de importación automática o una política de alertas de red conserva la plantilla a partir de la que se creó. Esa regla no vuelve a crearlo, y una política de alertas lo deja ir: ya no lo elimina ni lo sustituye, y no le da a su dispositivo ningún otro monitor, ni siquiera cuando la política apunta a otra plantilla o mientras mueve sus monitores a ella.
 - Un dispositivo tiene un monitor de cada plantilla. Cuando un dispositivo ya tiene un monitor creado para él a partir de la nueva plantilla, su otro monitor se omite, y el cambio nombra el que estorba: elimine uno de los dos y vuelva a moverlo.
 - Se omite un monitor de un tipo distinto al de la plantilla.
 

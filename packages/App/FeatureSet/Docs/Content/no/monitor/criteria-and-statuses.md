@@ -354,7 +354,7 @@ Kriteriet til varselet endrer ingen status, så det holder ikke monitoren i stat
 :::
 
 :::details Hendelsen forblir åpen etter at monitoren har kommet seg
-Åpne kriteriet til hendelsen og utvid **Flere felt** i hendelsen: **Løs hendelse automatisk** må være slått på. Sletter du kriteriet til en hendelse, eller synkroniserer en mal som ikke lenger har det, løses hendelsen når den var satt til å løses av seg selv. En som ble stående åpen etter et kriterium som ble slettet tidligere, eller som skal løses manuelt, løser du selv.
+Åpne kriteriet til hendelsen og utvid **Flere felt** i hendelsen: **Løs hendelse automatisk** må være slått på. Sletter du kriteriet til en hendelse, eller synkroniserer en mal som ikke lenger har det, løses hendelsen når den var satt til å løses av seg selv, og det samme skjer når du tar hendelsen ut av et kriterium du beholder, gjennom API-et, Terraform eller en mals synkronisering. En som ble stående åpen etter en slik endring i en tidligere versjon av OneUptime, eller som skal løses manuelt, løser du selv.
 :::
 
 :::details Slett-knappen for Offline er låst

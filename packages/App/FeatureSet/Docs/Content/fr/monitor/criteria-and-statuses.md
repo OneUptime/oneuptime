@@ -354,7 +354,7 @@ Le critère de l'alerte ne change aucun statut : il ne retient donc pas le monit
 :::
 
 :::details L'incident reste ouvert après le rétablissement du moniteur
-Ouvrez le critère de l'incident et dépliez **Plus de champs** dans son incident : **Résoudre automatiquement l'incident** doit être activé. Supprimer le critère d'un incident, ou synchroniser un modèle qui ne l'a plus, résout l'incident s'il était configuré pour se résoudre automatiquement. Celui resté ouvert par un critère supprimé plus tôt, ou qui doit être résolu à la main, vous le résolvez vous-même.
+Ouvrez le critère de l'incident et dépliez **Plus de champs** dans son incident : **Résoudre automatiquement l'incident** doit être activé. Supprimer le critère d'un incident, ou synchroniser un modèle qui ne l'a plus, résout l'incident s'il était configuré pour se résoudre automatiquement, tout comme retirer l'incident d'un critère que vous gardez, par l'API, Terraform ou la synchronisation d'un modèle. Celui resté ouvert par un tel changement dans une version antérieure de OneUptime, ou qui doit être résolu à la main, vous le résolvez vous-même.
 :::
 
 :::details Le bouton de suppression de Hors ligne est verrouillé

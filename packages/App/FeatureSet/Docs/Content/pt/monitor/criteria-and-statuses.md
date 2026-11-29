@@ -354,7 +354,7 @@ O critério do alerta não altera nenhum status, então não segura o monitor no
 :::
 
 :::details O incidente continua aberto depois que o monitor se recuperou
-Abra o critério do incidente e expanda **Mais campos** no incidente dele: **Resolver incidente automaticamente** precisa estar ligado. Excluir o critério de um incidente, ou sincronizar um modelo que não o tem mais, resolve o incidente quando ele estava configurado para se resolver sozinho. Um que ficou aberto por um critério excluído antes, ou configurado para ser resolvido manualmente, você mesmo resolve.
+Abra o critério do incidente e expanda **Mais campos** no incidente dele: **Resolver incidente automaticamente** precisa estar ligado. Excluir o critério de um incidente, ou sincronizar um modelo que não o tem mais, resolve o incidente quando ele estava configurado para se resolver sozinho, e o mesmo vale para tirar o incidente de um critério que você mantém, pela API, pelo Terraform ou pela sincronização de um modelo. Um que ficou aberto por uma mudança assim em uma versão anterior do OneUptime, ou configurado para ser resolvido manualmente, você mesmo resolve.
 :::
 
 :::details O botão de excluir de Offline está bloqueado

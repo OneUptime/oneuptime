@@ -354,7 +354,7 @@ Larmets kriterium ändrar ingen status, så det håller inte kvar monitorn i den
 :::
 
 :::details Incidenten förblir öppen efter att monitorn har återhämtat sig
-Öppna incidentens kriterium och fäll ut **Fler fält** i dess incident: **Lös incident automatiskt** måste vara påslaget. Tar du bort en incidents kriterium, eller synkroniserar en mall som inte längre har det, löses incidenten när den var inställd på att lösas av sig själv. En som blev kvar öppen efter ett kriterium som togs bort tidigare, eller som ska lösas manuellt, löser du själv.
+Öppna incidentens kriterium och fäll ut **Fler fält** i dess incident: **Lös incident automatiskt** måste vara påslaget. Tar du bort en incidents kriterium, eller synkroniserar en mall som inte längre har det, löses incidenten när den var inställd på att lösas av sig själv, och detsamma gäller när du tar ut incidenten ur ett kriterium du behåller, via API:t, Terraform eller en malls synkronisering. En som blev kvar öppen efter en sådan ändring i en tidigare version av OneUptime, eller som ska lösas manuellt, löser du själv.
 :::
 
 :::details Ta bort-knappen för Offline är låst

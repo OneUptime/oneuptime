@@ -354,7 +354,7 @@ El criterio de la alerta no cambia ningún estado, así que no retiene el monito
 :::
 
 :::details El incidente sigue abierto después de que el monitor se recuperara
-Abra el criterio del incidente y despliegue **Más campos** en su incidente: **Resolver incidente automáticamente** debe estar activado. Eliminar el criterio de un incidente, o sincronizar una plantilla que ya no lo tiene, resuelve el incidente si estaba configurado para resolverse automáticamente. El que quedó abierto por un criterio eliminado antes, o que debe resolverse a mano, lo resuelve usted.
+Abra el criterio del incidente y despliegue **Más campos** en su incidente: **Resolver incidente automáticamente** debe estar activado. Eliminar el criterio de un incidente, o sincronizar una plantilla que ya no lo tiene, resuelve el incidente si estaba configurado para resolverse automáticamente, y también lo hace quitar el incidente de un criterio que conserva, mediante la API, Terraform o la sincronización de una plantilla. El que quedó abierto por un cambio así en una versión anterior de OneUptime, o que debe resolverse a mano, lo resuelve usted.
 :::
 
 :::details El botón de eliminar de Sin conexión está bloqueado

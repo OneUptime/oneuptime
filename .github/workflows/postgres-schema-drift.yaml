@@ -6035,8 +6035,11 @@ jobs:
       # alert policy that made them make none again. Unlinking with the
       # criteria cleared resolves what they left open; a device that has the
       # target template's monitor already keeps both, named; a template's
-      # delete clears its monitors first. On copies of every migrated table,
-      # with MonitorNetworkDevice's triggers installed.
+      # delete clears its monitors first. #11541: a person who moves an alert
+      # policy's monitor at any step of the policy's own move, or of the
+      # engine's passes, keeps it, and its device gets no second one. On
+      # copies of every migrated table, with MonitorNetworkDevice's triggers
+      # installed.
       - name: Test moving a fleet's monitors to another template, on migrated Postgres
         if: matrix.shard == 5
         working-directory: packages/Common
@@ -6056,6 +6059,8 @@ jobs:
       # Template, a person's edit, an API key's, a Terraform resend whose
       # steps carry no ids, link and unlink. One whose criteria are still
       # there stays open, and one set to be resolved by hand is left alone.
+      # #11540: the same paths keeping the criteria but taking out of it the
+      # incident or alert that opened a record resolve that record too.
       # On copies of every migrated table.
       - name: Test resolving what removed criteria left open, on migrated Postgres
         if: matrix.shard == 5

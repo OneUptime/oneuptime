@@ -354,7 +354,7 @@ Het criterium van de waarschuwing wijzigt geen status, dus het houdt de monitor 
 :::
 
 :::details Het incident blijft open nadat de monitor herstelde
-Open het criterium van het incident en klap **Meer velden** in zijn incident uit: **Incident automatisch oplossen** moet aan staan. Het criterium van een incident verwijderen, of een sjabloon synchroniseren dat het niet meer heeft, lost het incident op als het was ingesteld om zichzelf op te lossen. Een incident dat open is gebleven door een eerder verwijderd criterium, of dat handmatig moet worden opgelost, lost u zelf op.
+Open het criterium van het incident en klap **Meer velden** in zijn incident uit: **Incident automatisch oplossen** moet aan staan. Het criterium van een incident verwijderen, of een sjabloon synchroniseren dat het niet meer heeft, lost het incident op als het was ingesteld om zichzelf op te lossen, en dat doet ook het incident uit een criterium halen dat u houdt, via de API, Terraform of de synchronisatie van een sjabloon. Een incident dat open is gebleven door zo'n wijziging in een eerdere versie van OneUptime, of dat handmatig moet worden opgelost, lost u zelf op.
 :::
 
 :::details De verwijderknop van Offline is vergrendeld

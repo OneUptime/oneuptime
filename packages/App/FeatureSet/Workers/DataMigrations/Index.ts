@@ -171,6 +171,7 @@ import MoveWorkingAndActiveHoursOntoTheirDays from "./MoveWorkingAndActiveHoursO
 import ArchiveHostsRegisteredFromNonHostTelemetry from "./ArchiveHostsRegisteredFromNonHostTelemetry";
 import ScopeTemplateDashboardVariablesToTheirResources from "./ScopeTemplateDashboardVariablesToTheirResources";
 import GroupHostsDashboardChartsByHost from "./GroupHostsDashboardChartsByHost";
+import RecordPoliciesMonitorsWereLetGoFrom from "./RecordPoliciesMonitorsWereLetGoFrom";
 import RemoveNotificationSettingsOfFormerMembers from "./RemoveNotificationSettingsOfFormerMembers";
 import NotifyOwnersOfStoppedApiKeysAndScim from "./NotifyOwnersOfStoppedApiKeysAndScim";
 import RepairGoogleSecOpsDetectionSeverity from "./RepairGoogleSecOpsDetectionSeverity";
@@ -1821,6 +1822,14 @@ const DataMigrations: Array<DataMigrationBase> = [
    * the two slots kept last.
    */
   new ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType(),
+  /*
+   * The alert policy each monitor a person moved off a policy, before this
+   * release, was let go from (Monitor.releasedFromNetworkAlertPolicyId,
+   * #11541), so the policy gives its device no second monitor once it is
+   * pointed at another template. After the schema migration that adds the
+   * column; Postgres only, idempotent; before the two slots kept last.
+   */
+  new RecordPoliciesMonitorsWereLetGoFrom(),
   /*
    * The weekly windows of on-call rules' working hours and of monitor
    * criteria's and monitor templates' active hours whose times fall on

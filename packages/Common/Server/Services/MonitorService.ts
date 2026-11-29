@@ -1550,9 +1550,11 @@ export class Service extends ProjectReferencesService<Model> {
   /*
    * Once a write of steps is written: what each monitor's old criteria
    * opened and would have resolved on their own, resolved, with why
-   * (MonitorCriteriaReplaced.resolveAfterWrite) - a criteria the write keeps,
-   * by its id, goes on resolving its own records. Each monitor on its own,
-   * and a failure never fails the save. A template's name is read once.
+   * (MonitorCriteriaReplaced.resolveAfterWrite) - and what the incident and
+   * alert templates the write took out of a criteria it kept opened
+   * (#11540). What a criteria the write keeps, by its id, still has goes on
+   * resolving its own records. Each monitor on its own, and a failure never
+   * fails the save. A template's name is read once.
    */
   private async resolveWhatTheWriteTookOff(data: {
     criteriaChange: MonitorCriteriaChangeCarry;
