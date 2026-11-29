@@ -160,15 +160,13 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
       </SideMenuSection>
 
       {/*
-       * Three entries, as on a dashboard's menu: the one Branding page (the
-       * logo, title, favicon, links, footer, colors and languages, which
-       * were five screens), the page's own domain, and the custom code that
-       * goes past what the Branding page offers.
+       * Two entries: the unified Appearance page (visual branding + HTML, CSS
+       * & JavaScript with a live split-screen preview) and Custom Domains.
        */}
       <SideMenuSection title="Branding">
         <SideMenuItem
           link={{
-            title: "Branding",
+            title: "Appearance",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.STATUS_PAGE_VIEW_BRANDING] as Route,
               { modelId: props.modelId },
@@ -187,79 +185,6 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Globe}
         />
-
-        <SideMenuItem
-          link={{
-            title: "HTML, CSS & JavaScript",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.STATUS_PAGE_VIEW_CUSTOM_HTML_CSS] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.Code}
-        />
-      </SideMenuSection>
-
-      {/*
-       * Access first: who can see the page is one choice there (anyone with
-       * the link, only people who sign in, anyone with the password). The
-       * entries after it set up the sign-in that the second choice uses. It
-       * is the old "Authentication Settings" page, at the same address.
-       * Private Users, Single Sign-On and SCIM do nothing while the page is
-       * public, and each of their pages says so then
-       * (Components/StatusPage/StatusPagePrivateOnlySettings).
-       */}
-      <SideMenuSection title="Security">
-        <SideMenuItem
-          link={{
-            title: "Access",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[
-                PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS
-              ] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.Eye}
-        />
-
-        <SideMenuItem
-          link={{
-            title: "Private Users",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.STATUS_PAGE_VIEW_PRIVATE_USERS] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.User}
-        />
-
-        {/*
-         * One page for the page's sign-on providers, a tab per protocol
-         * (SAML, OIDC): they were two entries, "SSO" and "OIDC", with the
-         * same icon, until #9130. The old OIDC address opens its tab.
-         */}
-        <SideMenuItem
-          link={{
-            title: "Single Sign-On",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.STATUS_PAGE_VIEW_SSO] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.Lock}
-        />
-
-        <SideMenuItem
-          link={{
-            title: "SCIM",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.STATUS_PAGE_VIEW_SCIM] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.Refresh}
-        />
       </SideMenuSection>
 
       {getDeveloperSideMenuSection({
@@ -270,34 +195,30 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
 
       <SideMenuSection title="Advanced">
         {/*
-         * The page's MCP server, for AI agents to read it. It was a section of
-         * its own, "AI", for this one entry (#9216); it is set up once, as the
-         * others here are.
+         * Access & Security consolidates Access (who can see the page),
+         * Private Users, Single Sign-On (SAML & OIDC), and SCIM into one
+         * tabbed page; every legacy route forwards to its tab.
          */}
         <SideMenuItem
           link={{
-            title: "MCP",
+            title: "Access & Security",
             to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.STATUS_PAGE_VIEW_MCP] as Route,
+              RouteMap[
+                PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS
+              ] as Route,
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Terminal}
-        />
-        <SideMenuItem
-          link={{
-            title: "Embedded Status",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.STATUS_PAGE_VIEW_EMBEDDED] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.Circle}
+          icon={IconProp.Lock}
         />
 
+        {/*
+         * Sharing & Reports consolidates Email Reports, Embedded Status
+         * badge, and MCP server setup into one tabbed page.
+         */}
         <SideMenuItem
           link={{
-            title: "Reports",
+            title: "Sharing & Reports",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.STATUS_PAGE_VIEW_REPORTS] as Route,
               { modelId: props.modelId },

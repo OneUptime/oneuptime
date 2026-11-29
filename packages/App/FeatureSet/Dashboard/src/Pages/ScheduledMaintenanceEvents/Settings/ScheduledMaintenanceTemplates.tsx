@@ -14,9 +14,20 @@ import useResourceOwners from "../../../Components/ResourceOwners/useResourceOwn
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
+import CephCluster from "Common/Models/DatabaseModels/CephCluster";
+import CloudResource from "Common/Models/DatabaseModels/CloudResource";
+import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
+import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
+import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
+import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
+import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
 import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
+import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
 import Service from "Common/Models/DatabaseModels/Service";
+import StorageArray from "Common/Models/DatabaseModels/StorageArray";
+import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import Host from "Common/Models/DatabaseModels/Host";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import AffectedResourcesPicker, {
@@ -116,11 +127,8 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
       title: "Template Description",
       fieldType: FormFieldSchemaType.LongText,
       stepId: "template-info",
-      required: true,
+      required: false,
       placeholder: "Template Description",
-      validation: {
-        minLength: 2,
-      },
     },
     {
       field: {
@@ -260,7 +268,7 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
         title: "Other Affected Resources",
         stepId: "resources-affected",
         description:
-          "Search and attach hosts, Kubernetes clusters, Docker hosts, or services that events created from this template should pre-populate.",
+          "Hosts, clusters, databases, cloud resources, network sites and other resources pre-populated on events from this template.",
         fieldType: FormFieldSchemaType.CustomComponent,
         required: false,
         getCustomElement: (
@@ -275,12 +283,36 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
               }
               dockerHosts={values.dockerHosts as Array<DockerHost>}
               podmanHosts={values.podmanHosts as Array<PodmanHost>}
+              proxmoxClusters={values.proxmoxClusters as Array<ProxmoxCluster>}
+              openStackClouds={values.openStackClouds as Array<OpenStackCloud>}
+              vmwareVCenters={values.vmwareVCenters as Array<VMwareVCenter>}
+              xcpNgPools={values.xcpNgPools as Array<XcpNgPool>}
+              cephClusters={values.cephClusters as Array<CephCluster>}
+              storageArrays={values.storageArrays as Array<StorageArray>}
+              dockerSwarmClusters={
+                values.dockerSwarmClusters as Array<DockerSwarmCluster>
+              }
+              iotFleets={values.iotFleets as Array<IoTFleet>}
+              databaseServers={values.databaseServers as Array<DatabaseServer>}
+              cloudResources={values.cloudResources as Array<CloudResource>}
+              networkSites={values.networkSites as Array<NetworkSite>}
               services={values.services as Array<Service>}
               resourceTypes={[
                 "Host",
                 "KubernetesCluster",
                 "DockerHost",
                 "PodmanHost",
+                "ProxmoxCluster",
+                "OpenStackCloud",
+                "VMwareVCenter",
+                "XcpNgPool",
+                "CephCluster",
+                "StorageArray",
+                "DockerSwarmCluster",
+                "IoTFleet",
+                "DatabaseServer",
+                "CloudResource",
+                "NetworkSite",
                 "Service",
               ]}
               ariaLabelledby={elementProps.ariaLabelledby}
@@ -307,6 +339,17 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
                 kubernetesClusters: payload.kubernetesClusters,
                 dockerHosts: payload.dockerHosts,
                 podmanHosts: payload.podmanHosts,
+                proxmoxClusters: payload.proxmoxClusters,
+                openStackClouds: payload.openStackClouds,
+                vmwareVCenters: payload.vmwareVCenters,
+                xcpNgPools: payload.xcpNgPools,
+                cephClusters: payload.cephClusters,
+                storageArrays: payload.storageArrays,
+                dockerSwarmClusters: payload.dockerSwarmClusters,
+                iotFleets: payload.iotFleets,
+                databaseServers: payload.databaseServers,
+                cloudResources: payload.cloudResources,
+                networkSites: payload.networkSites,
                 services: payload.services,
               } as FormValues<ScheduledMaintenanceTemplate>);
             });
@@ -314,9 +357,9 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
         },
       },
       /*
-       * Hidden registrations so ModelForm.getSelectFields includes
-       * kubernetesClusters/dockerHosts/podmanHosts/services on load and
-       * submit (hosts is the picker's anchor above).
+       * Hidden registrations so ModelForm.getSelectFields includes every
+       * other affected-resource relation on load and submit (hosts is the
+       * picker's anchor above).
        */
       {
         field: { kubernetesClusters: true },
@@ -340,6 +383,116 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
       },
       {
         field: { podmanHosts: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { proxmoxClusters: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { openStackClouds: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { vmwareVCenters: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { xcpNgPools: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { cephClusters: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { storageArrays: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { dockerSwarmClusters: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { iotFleets: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { databaseServers: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { cloudResources: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { networkSites: true },
         stepId: "resources-affected",
         title: "",
         fieldType: FormFieldSchemaType.Text,

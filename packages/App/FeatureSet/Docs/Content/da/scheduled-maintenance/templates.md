@@ -35,7 +35,7 @@ Gå til **Planlagt vedligeholdelse → Indstillinger → Vedligeholdelsesskabelo
 
 ### Navngiv skabelonen
 
-Under **Skabeloninformation** giver du den et **Skabelonnavn** og en **Skabelonbeskrivelse**, så dit team ved, hvornår den skal bruges. Begge er påkrævede.
+Under **Skabeloninformation** giver du den et **Skabelonnavn** og eventuelt en **Skabelonbeskrivelse**, så dit team ved, hvornår den skal bruges.
 
 ### Beskriv begivenheden
 
@@ -50,7 +50,7 @@ Under **Berørte ressourcer** vælger du **Monitorer**, **Skift monitorstatus ti
 Under **Tilbagevendende** lader du **Tilbagevendende begivenhed** være slået fra for en skabelon, du bruger manuelt, eller slår den til, vælger, hvor ofte den gentages, og dens **Tidszone**, og angiver den første begivenheds tidspunkter under **Første begivenhed**. Klik på **Næste** for at gennemgå oversigten, og opret derefter skabelonen.
 :::
 
-En skabelon spørger om **Skift monitorstatus til**, selv når den ikke nævner nogen monitorer: statussen gælder også de monitorer, du tilføjer, når du planlægger en begivenhed ud fra den. Under **Andre berørte ressourcer** tager en skabelon værter, Kubernetes-klynger, Docker-værter, Podman-værter og tjenester.
+En skabelon spørger om **Skift monitorstatus til**, selv når den ikke nævner nogen monitorer: statussen gælder også de monitorer, du tilføjer, når du planlægger en begivenhed ud fra den. Under **Andre berørte ressourcer** tager en skabelon de samme ressourcer som en vedligeholdelseshændelse: værter, klynger, databaser, cloud-ressourcer, netværkssteder, tjenester med mere.
 
 ## Hvad en skabelon udfylder
 
@@ -142,7 +142,7 @@ Kontrollér, at **Tilbagevendende begivenhed** stadig er slået til, og se på t
 :::
 
 :::details En begivenhed fra en skabelon mangler en ressource, jeg valgte
-En skabelon tager værter, Kubernetes-klynger, Docker-værter, Podman-værter og tjenester under **Andre berørte ressourcer**. Tilføj andre slags ressourcer til selve begivenheden med **Rediger** på dens kort **Berørte ressourcer**.
+Under **Andre berørte ressourcer** tager en skabelon de samme ressourcetyper som en vedligeholdelseshændelse. Du kan også justere dem på selve begivenheden med **Rediger** på dens kort **Berørte ressourcer**.
 :::
 
 ## Næste skridt

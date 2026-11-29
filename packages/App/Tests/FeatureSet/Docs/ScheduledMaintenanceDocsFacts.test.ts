@@ -3050,16 +3050,20 @@ describe("maintenance templates", () => {
     );
   });
 
-  it("asks for a name and a description, both required, on Template Info", () => {
-    for (const title of ["Template Name", "Template Description"]) {
-      const field: string = fieldObject(TEMPLATES_PAGE, title);
+  it("asks for a required name and an optional description on Template Info", () => {
+    const nameField: string = fieldObject(TEMPLATES_PAGE, "Template Name");
+    const descriptionField: string = fieldObject(
+      TEMPLATES_PAGE,
+      "Template Description",
+    );
 
-      expect(stepOf(field)).toBe("template-info");
-      expect(field).toContain("required: true");
-    }
+    expect(stepOf(nameField)).toBe("template-info");
+    expect(nameField).toContain("required: true");
+    expect(stepOf(descriptionField)).toBe("template-info");
+    expect(descriptionField).toContain("required: false");
 
     expect(templates).toContain(
-      "On **Template Info**, give it a **Template Name** and a **Template Description**, so your team knows when to use it. Both are required.",
+      "On **Template Info**, give it a **Template Name** and, optionally, a **Template Description**, so your team knows when to use it.",
     );
   });
 
@@ -3075,7 +3079,7 @@ describe("maintenance templates", () => {
     );
   });
 
-  it("always asks for Change Monitor Status to, and takes five kinds of other affected resource", () => {
+  it("always asks for Change Monitor Status to, and takes every kind of other affected resource an event takes", () => {
     const status: string = fieldObject(
       TEMPLATES_PAGE,
       "Change Monitor Status to",
@@ -3087,10 +3091,10 @@ describe("maintenance templates", () => {
 
     expect(status).not.toContain("showIf");
     expect(others).toContain(
-      '"Host",\n                "KubernetesCluster",\n                "DockerHost",\n                "PodmanHost",\n                "Service",',
+      '"Host",\n                "KubernetesCluster",\n                "DockerHost",\n                "PodmanHost",\n                "ProxmoxCluster",\n                "OpenStackCloud",\n                "VMwareVCenter",\n                "XcpNgPool",\n                "CephCluster",\n                "StorageArray",\n                "DockerSwarmCluster",\n                "IoTFleet",\n                "DatabaseServer",\n                "CloudResource",\n                "NetworkSite",\n                "Service",',
     );
     expect(templates).toContain(
-      "A template asks for **Change Monitor Status to** even when it names no monitors: the status also applies to the monitors you add when you schedule an event from it. Under **Other Affected Resources**, a template takes hosts, Kubernetes clusters, Docker hosts, Podman hosts and services.",
+      "A template asks for **Change Monitor Status to** even when it names no monitors: the status also applies to the monitors you add when you schedule an event from it. Under **Other Affected Resources**, a template takes the same resources as a maintenance event: hosts, clusters, databases, cloud resources, network sites, services and more.",
     );
   });
 

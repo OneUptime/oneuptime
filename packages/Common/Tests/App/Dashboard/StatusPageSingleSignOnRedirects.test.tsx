@@ -122,15 +122,9 @@ jest.mock(
   },
 );
 jest.mock(
-  "../../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/SingleSignOn",
+  "../../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/AccessAndSecurity",
   () => {
-    return mockPage("SingleSignOn");
-  },
-);
-jest.mock(
-  "../../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/SCIM",
-  () => {
-    return mockPage("SCIM");
+    return mockPage("AccessAndSecurity");
   },
 );
 jest.mock(
@@ -204,30 +198,37 @@ afterEach(() => {
   cleanup();
 });
 
-describe("the Single Sign-On page", () => {
-  test("keeps the old SSO page's address, and opens as itself there", () => {
+describe("the Single Sign-On, Private Users and SCIM URLs", () => {
+  test("SSO keeps its route and forwards to the Access & Security Single Sign-On tab", () => {
     expect(
       RouteMap[PageMap.STATUS_PAGE_VIEW_SSO]!.toString().endsWith("/:id/sso"),
     ).toBe(true);
 
     visit(`${BASE}/${STATUS_PAGE_ID}/sso`);
 
-    expect(pageName()).toBe("SingleSignOn");
-    expect(landedOn()).toBe(`${BASE}/${STATUS_PAGE_ID}/sso`);
-    expect(screen.getByTestId("navigation-type")).toHaveTextContent("POP");
+    expect(pageName()).toBe("AccessAndSecurity");
+    expect(landedOn()).toBe(
+      `${BASE}/${STATUS_PAGE_ID}/authentication-settings?tab=sso`,
+    );
+    expect(screen.getByTestId("navigation-type")).toHaveTextContent("REPLACE");
   });
 
-  test("opens on the OIDC tab when its address says so", () => {
+  test("SSO with ?protocol=oidc preserves the protocol on the Single Sign-On tab", () => {
     visit(`${BASE}/${STATUS_PAGE_ID}/sso?protocol=oidc`);
 
-    expect(pageName()).toBe("SingleSignOn");
-    expect(landedOn()).toBe(`${BASE}/${STATUS_PAGE_ID}/sso?protocol=oidc`);
+    expect(pageName()).toBe("AccessAndSecurity");
+    expect(landedOn()).toBe(
+      `${BASE}/${STATUS_PAGE_ID}/authentication-settings?protocol=oidc&tab=sso`,
+    );
   });
 
-  test("SCIM keeps a page of its own beside it", () => {
+  test("SCIM forwards to the Access & Security SCIM tab", () => {
     visit(`${BASE}/${STATUS_PAGE_ID}/scim`);
 
-    expect(pageName()).toBe("SCIM");
+    expect(pageName()).toBe("AccessAndSecurity");
+    expect(landedOn()).toBe(
+      `${BASE}/${STATUS_PAGE_ID}/authentication-settings?tab=scim`,
+    );
   });
 });
 
@@ -238,11 +239,13 @@ describe("the old OIDC page's URL", () => {
     });
   });
 
-  test("arrives at the Single Sign-On page, on its OIDC tab, inside the status page's layout", () => {
+  test("arrives at Access & Security on its Single Sign-On OIDC tab, inside the status page's layout", () => {
     visit(`${BASE}/${STATUS_PAGE_ID}/oidc`);
 
-    expect(pageName()).toBe("SingleSignOn");
-    expect(landedOn()).toBe(`${BASE}/${STATUS_PAGE_ID}/sso?protocol=oidc`);
+    expect(pageName()).toBe("AccessAndSecurity");
+    expect(landedOn()).toBe(
+      `${BASE}/${STATUS_PAGE_ID}/authentication-settings?tab=sso&protocol=oidc`,
+    );
     expect(
       screen.getAllByTestId("layout").map((element: HTMLElement) => {
         return element.getAttribute("data-layout");
@@ -256,7 +259,7 @@ describe("the old OIDC page's URL", () => {
     visit(`${BASE}/${otherStatusPageId}/oidc?from=wiki#providers`);
 
     expect(landedOn()).toBe(
-      `${BASE}/${otherStatusPageId}/sso?from=wiki&protocol=oidc#providers`,
+      `${BASE}/${otherStatusPageId}/authentication-settings?from=wiki&tab=sso&protocol=oidc#providers`,
     );
   });
 

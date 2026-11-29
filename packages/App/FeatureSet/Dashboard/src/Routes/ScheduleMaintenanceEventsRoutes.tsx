@@ -38,7 +38,7 @@ import ScheduledMaintenanceEventsViewCustomFields from "../Pages/ScheduledMainte
 
 import ScheduledMaintenanceEventViewNotificationLogs from "../Pages/ScheduledMaintenanceEvents/View/NotificationLogs";
 
-import ScheduledMaintenanceEventViewAILogs from "../Pages/ScheduledMaintenanceEvents/View/AILogs";
+import MovedPageRedirect from "../Components/Routing/MovedPageRedirect";
 
 import ScheduledMaintenanceEventViewDescription from "../Pages/ScheduledMaintenanceEvents/View/Description";
 
@@ -631,16 +631,18 @@ const ScheduledMaintenanceEventsRoutes: FunctionComponent<ComponentProps> = (
             />
           }
         />
+        {/*
+         * Scheduled maintenance events have no AI rules or remediation, so the
+         * orphaned AI Logs tab was removed (#11676). Old bookmarks forward to
+         * Notification Logs instead of showing a permanently empty page.
+         */}
         <PageRoute
           path={RouteUtil.getLastPathForKey(
             PageMap.SCHEDULED_MAINTENANCE_VIEW_AI_LOGS,
           )}
           element={
-            <ScheduledMaintenanceEventViewAILogs
-              {...props}
-              pageRoute={
-                RouteMap[PageMap.SCHEDULED_MAINTENANCE_VIEW_AI_LOGS] as Route
-              }
+            <MovedPageRedirect
+              pageMap={PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS}
             />
           }
         />

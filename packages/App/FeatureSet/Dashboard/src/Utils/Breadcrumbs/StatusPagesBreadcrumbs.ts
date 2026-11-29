@@ -124,13 +124,13 @@ export function getStatusPagesBreadcrumbs(
       "Project",
       "Status Pages",
       "View Status Page",
-      "Branding",
+      "Appearance",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_CUSTOM_HTML_CSS, [
       "Project",
       "Status Pages",
       "View Status Page",
-      "HTML, CSS & JavaScript",
+      "Appearance",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_DOMAINS, [
       "Project",
@@ -142,25 +142,25 @@ export function getStatusPagesBreadcrumbs(
       "Project",
       "Status Pages",
       "View Status Page",
-      "Private Users",
+      "Access & Security",
     ]),
-    // SAML and OIDC, a tab each (#9130).
+    // SAML and OIDC, a tab each under Access & Security.
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_SSO, [
       "Project",
       "Status Pages",
       "View Status Page",
-      "Single Sign-On",
+      "Access & Security",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_SCIM, [
       "Project",
       "Status Pages",
       "View Status Page",
-      "SCIM",
+      "Access & Security",
     ]),
-    // "Access": who can see the page (the old Authentication Settings).
+    // "Access & Security": who can see the page, private users, SSO and SCIM.
     ...BuildBreadcrumbLinksByTitles(
       PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
-      ["Project", "Status Pages", "View Status Page", "Access"],
+      ["Project", "Status Pages", "View Status Page", "Access & Security"],
     ),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_CUSTOM_FIELDS, [
       "Project",
@@ -172,13 +172,13 @@ export function getStatusPagesBreadcrumbs(
       "Project",
       "Status Pages",
       "View Status Page",
-      "Embedded Status",
+      "Sharing & Reports",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_REPORTS, [
       "Project",
       "Status Pages",
       "View Status Page",
-      "Reports",
+      "Sharing & Reports",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_SETTINGS, [
       "Project",
@@ -196,7 +196,7 @@ export function getStatusPagesBreadcrumbs(
       "Project",
       "Status Pages",
       "View Status Page",
-      "MCP",
+      "Sharing & Reports",
     ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.STATUS_PAGE_VIEW_NOTIFICATION_LOGS,

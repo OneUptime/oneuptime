@@ -88,10 +88,9 @@ Open een gebeurtenis uit de lijst om haar pagina's te zien. Haar zijmenu bevat:
 | Sectie van het zijmenu | Pagina's                                                                                 |
 | ----------------- | --------------------------------------------------------------------------------------------- |
 | **Overzicht** | **Overzicht**, **Statustijdlijn**, **Beschrijving**, **Runbooks**, **Eigenaren** |
-| **Meldingen**     | **Meldingslogboeken** en **AI-logboeken**: elk bericht dat over de gebeurtenis is verstuurd, en wat AI ervoor deed |
 | **Notities**      | **Privénotities** en **Openbare notities**                                                     |
 | **Ontwikkelaars** | **Terraform**, **Crossplane**, **API**, **CLI** en **AI-assistenten**: de gebeurtenis beheerd vanuit code     |
-| **Geavanceerd**   | **Aangepaste velden**, **Instellingen**, **Auditlogboeken**, **Onderhoudsgebeurtenis verwijderen**       |
+| **Geavanceerd**   | **Aangepaste velden**, **Instellingen**, **Meldingslogboeken**, **Auditlogboeken**, **Onderhoudsgebeurtenis verwijderen**       |
 
 **Overzicht** en **Notities** zijn open; de andere secties blijven ingeklapt tot je erop klikt.
 
