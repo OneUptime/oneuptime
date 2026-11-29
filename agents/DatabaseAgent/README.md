@@ -4,7 +4,7 @@ Collect engine metrics — connections, throughput, cache hit ratio, locks, repl
 
 The agent is config-only: a stock `otel/opentelemetry-collector-contrib` container running the collector's native receiver for your engine, with a config that stamps every batch with the database's identity and ships it to OneUptime over OTLP. No exporter sidecar and nothing installed on the database server. The compose file also runs the [OneUptime AI agent](#oneuptime-ai-agent), which lets OneUptime AI read the database's diagnostics while it investigates an incident — read-only unless you allow fixes.
 
-**One agent monitors one database server.** The identity (`server.address` / `server.port`) is stamped on everything the agent sends, so a second server added to the same config would merge into the first. Install a second copy in a second directory for a second server.
+**One agent instance monitors one database server by default.** The identity (`server.address` / `server.port`) is stamped on everything a pipeline sends, so a second server added to the same pipeline would merge into the first. To monitor multiple databases from one host, run named side-by-side instances with `bash install.sh --instance <name>` (or configure separate per-target pipelines in a single collector — see [Monitoring Multiple Databases on One Host](#monitoring-multiple-databases-on-one-host)).
 
 The full guide — how databases are detected without any agent, what each source provides, every engine OneUptime knows and where its metrics come from, Kubernetes, endpoints and troubleshooting — is at [oneuptime.com/docs/telemetry/databases](https://oneuptime.com/docs/telemetry/databases).
 
@@ -182,6 +182,115 @@ docker compose up -d
 The database appears automatically under **Databases** in OneUptime after the first collection — or, if OneUptime already detected it from traces or containers at the same address, its **Engine metrics** status turns to Connected. For a private IP or a name that only resolves inside your network (`db.prod.internal`, a cluster-local name), create the database first (**Databases → Create Database**, same address and port) or set `DATABASE_SERVER_ID`.
 
 To run the agent inside Kubernetes (a Deployment next to the database, with `DATABASE_SERVER_ID` pointing at the database the Kubernetes agent detected), see [the Kubernetes section of the docs](https://oneuptime.com/docs/telemetry/databases#kubernetes).
+
+## Monitoring Multiple Databases on One Host
+
+You can monitor multiple databases from a single host in two ways:
+
+### Option 1: Named side-by-side instances (Recommended)
+
+`docker-compose.yml` deliberately omits `container_name`, so Docker Compose isolates each directory automatically. Pass `--instance <name>` (or set `INSTANCE_NAME=<name>` / `INSTALL_DIR=...`) to `install.sh` to create an isolated directory per database using the same `ONEUPTIME_INGESTION_KEY`:
+
+```bash
+# Instance 1: Orders PostgreSQL -> /opt/oneuptime-database-agent-orders-pg
+ONEUPTIME_URL=https://oneuptime.com \
+  ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key \
+  DATABASE_SYSTEM=postgresql \
+  DATABASE_ENDPOINT=orders-db.internal:5432 \
+  DATABASE_SERVER_ADDRESS=orders-db.internal \
+  DATABASE_SERVER_PORT=5432 \
+  DATABASE_USERNAME=oneuptime_monitor \
+  DATABASE_PASSWORD='a-strong-password' \
+  bash install.sh --instance orders-pg
+
+# Instance 2: Billing MySQL -> /opt/oneuptime-database-agent-billing-mysql
+ONEUPTIME_URL=https://oneuptime.com \
+  ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key \
+  DATABASE_SYSTEM=mysql \
+  DATABASE_ENDPOINT=billing-db.internal:3306 \
+  DATABASE_SERVER_ADDRESS=billing-db.internal \
+  DATABASE_SERVER_PORT=3306 \
+  DATABASE_USERNAME=oneuptime_monitor \
+  DATABASE_PASSWORD='another-strong-password' \
+  bash install.sh --instance billing-mysql
+```
+
+Each instance has its own `.env`, `otel-collector-config.yaml`, and optional AI agent, and can be upgraded or diagnosed independently (`bash troubleshoot.sh -d /opt/oneuptime-database-agent-orders-pg`).
+
+### Option 2: Single collector with per-target pipelines (Advanced)
+
+If you prefer running a single OpenTelemetry Collector container against multiple databases, give each target its own receiver, its own `resource` processor (stamping that database's `server.address`, `server.port`, and optional `oneuptime.database.server.id`), and its own pipeline in `otel-collector-config.yaml` so telemetry from different servers never merges:
+
+```yaml
+receivers:
+  postgresql/orders:
+    endpoint: orders-db.internal:5432
+    username: ${env:ORDERS_DB_USERNAME}
+    password: ${env:ORDERS_DB_PASSWORD}
+    collection_interval: 30s
+  postgresql/billing:
+    endpoint: billing-db.internal:5432
+    username: ${env:BILLING_DB_USERNAME}
+    password: ${env:BILLING_DB_PASSWORD}
+    collection_interval: 30s
+
+processors:
+  resource/orders:
+    attributes:
+      - key: db.system.name
+        value: postgresql
+        action: upsert
+      - key: server.address
+        value: orders-db.internal
+        action: upsert
+      - key: server.port
+        value: 5432
+        action: upsert
+      - key: oneuptime.database.agent
+        value: "true"
+        action: upsert
+  resource/billing:
+    attributes:
+      - key: db.system.name
+        value: postgresql
+        action: upsert
+      - key: server.address
+        value: billing-db.internal
+        action: upsert
+      - key: server.port
+        value: 5432
+        action: upsert
+      - key: oneuptime.database.agent
+        value: "true"
+        action: upsert
+  batch: {}
+
+exporters:
+  otlphttp:
+    endpoint: "${env:ONEUPTIME_URL}/otlp"
+    headers:
+      x-oneuptime-token: "${env:ONEUPTIME_INGESTION_KEY}"
+
+service:
+  pipelines:
+    metrics/orders:
+      receivers: [postgresql/orders]
+      processors: [resource/orders, batch]
+      exporters: [otlphttp]
+    metrics/billing:
+      receivers: [postgresql/billing]
+      processors: [resource/billing, batch]
+      exporters: [otlphttp]
+```
+
+## Remote Configuration (OpAMP) Roadmap
+
+OneUptime already uses [OpAMP](https://oneuptime.com/docs/telemetry/hosts) (`opampsupervisor`) to push collector configurations remotely to **Hosts** without editing `config.yaml` on every machine. The Database Agent currently uses a local `otel-collector-config.yaml` and `.env` (authenticating with `ONEUPTIME_INGESTION_KEY`, consistent across all OneUptime agents).
+
+Planned phases for Database Agent remote management:
+
+1. **Phase 1 (Current):** Standardized `ONEUPTIME_INGESTION_KEY` authentication across every agent and clean multi-instance / multi-pipeline deployment on a single host (`install.sh --instance <name>`).
+2. **Phase 2 (Planned — OpAMP):** Optional `opampsupervisor`-managed Database Agent mode so collection intervals, target lists, and receiver toggles can be updated centrally from OneUptime while keeping credentials local to the host and maintaining full backwards compatibility with existing Docker Compose setups.
 
 ## Environment Variables
 

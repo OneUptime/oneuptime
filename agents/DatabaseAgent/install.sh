@@ -1,6 +1,39 @@
 #!/bin/bash
 set -e
 
+# Parse optional CLI flags (non-breaking: default behavior is unchanged).
+INSTANCE_NAME="${INSTANCE_NAME:-}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --instance)
+            if [ -z "${2:-}" ]; then
+                echo "Error: --instance requires a name (e.g., --instance orders-pg)."
+                exit 1
+            fi
+            INSTANCE_NAME="$2"
+            shift 2
+            ;;
+        --instance=*)
+            INSTANCE_NAME="${1#--instance=}"
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: bash install.sh [--instance <name>]"
+            echo ""
+            echo "Options:"
+            echo "  --instance <name>  Install a named agent instance under"
+            echo "                     /opt/oneuptime-database-agent-<name> so multiple"
+            echo "                     databases can be monitored from one host."
+            echo "                     (Also configurable via INSTANCE_NAME or INSTALL_DIR.)"
+            exit 0
+            ;;
+        *)
+            echo "Error: unknown option '$1'. Run 'bash install.sh --help' for usage."
+            exit 1
+            ;;
+    esac
+done
+
 echo "=========================================="
 echo "  OneUptime Database Agent Installer"
 echo "=========================================="
@@ -305,9 +338,22 @@ is_valid_port() {
 }
 
 # Installation directory (decided first so an existing .env can be reused).
-# One agent monitors ONE database: install a second copy with a different
-# INSTALL_DIR for a second database.
-INSTALL_DIR="${INSTALL_DIR:-/opt/oneuptime-database-agent}"
+# One agent monitors ONE database: pass --instance <name> (or INSTANCE_NAME=<name>)
+# or set INSTALL_DIR to install side-by-side copies for multiple databases on one host.
+if [ -n "$INSTANCE_NAME" ]; then
+    case "$INSTANCE_NAME" in
+        *[!A-Za-z0-9._-]*|.*|-*)
+            echo "Error: INSTANCE_NAME ('$INSTANCE_NAME') may only contain letters, digits, dots, hyphens and underscores, and must start with a letter or digit."
+            exit 1
+            ;;
+    esac
+    INSTALL_BASE_DIR="${INSTALL_BASE_DIR:-/opt}"
+    if [ -z "${INSTALL_DIR:-}" ]; then
+        INSTALL_DIR="${INSTALL_BASE_DIR}/oneuptime-database-agent-${INSTANCE_NAME}"
+    fi
+else
+    INSTALL_DIR="${INSTALL_DIR:-/opt/oneuptime-database-agent}"
+fi
 ENV_FILE="$INSTALL_DIR/.env"
 # What this script installed (see download_agent_file).
 AGENT_FILES_RECORD="$INSTALL_DIR/.agent-files.sha256"

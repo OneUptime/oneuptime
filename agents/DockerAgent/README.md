@@ -305,3 +305,7 @@ docker logs -f oneuptime-docker-agent
 # throwaway container that shares its mounts
 docker run --rm --volumes-from oneuptime-docker-agent alpine:3.19 ls -la /var/run/docker.sock
 ```
+
+## Remote Configuration (OpAMP) Roadmap
+
+Today, **Hosts** in OneUptime already receive centralized collector configuration over [OpAMP](https://oneuptime.com/docs/telemetry/hosts). The Docker Agent currently uses its bundled `otel-collector-config.yaml` and environment variables (`ONEUPTIME_INGESTION_KEY`, with `ONEUPTIME_SERVICE_TOKEN` accepted as a legacy alias). Planned OpAMP support will enable centralized remote configuration updates from OneUptime while maintaining full backwards compatibility with `docker run` and Docker Compose deployments.

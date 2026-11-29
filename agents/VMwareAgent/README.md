@@ -474,3 +474,7 @@ docker run --rm --network container:oneuptime-vmware-agent curlimages/curl -s ht
 ```
 
 See the [VMware telemetry docs](https://oneuptime.com/docs/telemetry/vmware) for the full walkthrough and the [VMware monitor docs](https://oneuptime.com/docs/monitor/vmware-monitor) for the metric catalog and alert templates.
+
+## Remote Configuration (OpAMP) Roadmap
+
+Today, **Hosts** in OneUptime already receive centralized collector configuration over [OpAMP](https://oneuptime.com/docs/telemetry/hosts). The VMware Agent currently reads its local `otel-collector-config.yaml` and `.env` (using `ONEUPTIME_INGESTION_KEY`, with `ONEUPTIME_TELEMETRY_INGESTION_KEY` accepted as a legacy alias). Planned OpAMP support will allow centralized collector configuration updates from OneUptime while keeping vCenter credentials local to the agent host and preserving full backwards compatibility with Docker Compose and native systemd installs.
