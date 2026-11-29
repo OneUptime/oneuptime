@@ -223,6 +223,73 @@ function samePosition(position: number): number {
   return position;
 }
 
+// An escaped space: what an escaped "+" of a query string inside a URL stands for (#11341).
+const ESCAPED_SPACE: string = "%20";
+
+const PERCENT_CODE: number = 0x25;
+const QUESTION_MARK_CODE: number = 0x3f;
+const EQUALS_SIGN_CODE: number = 0x3d;
+
+// What ends a value of a form's own query string, written: its separators, a quote, a bracket.
+const ENDS_A_FORM_VALUE: string = "&=?#\"'<>";
+
+/*
+ * Where each escaped "+" of a text a form wrote is that of a query string
+ * inside a URL in it (PlusAsSpaceText.readNested, #11341): the "%" of each
+ * %2B, read where the escapes are read, that an escaped "?" or "=" before
+ * it in the same value of the form's own query string opens, and that
+ * sits between two characters of a value (isEscapedPlusASpace). A written
+ * "&", "=", "?", "#", quote or bracket, a space - written, a form's "+",
+ * or escaped - ends that value. In time in line with the text's length.
+ */
+function innerQueryStringPlusesOf(text: string): Array<number> {
+  const decoded: PercentDecodedText | null = PercentDecodedText.read(text);
+
+  if (!decoded) {
+    return [];
+  }
+
+  const readable: string = decoded.readable;
+  const found: Array<number> = [];
+  let isInner: boolean = false;
+
+  for (let at: number = 0; at < readable.length; at++) {
+    const written: number = decoded.toWritten(at);
+    const character: string = readable[at]!;
+    const isEscaped: boolean = text.charCodeAt(written) === PERCENT_CODE;
+
+    if (character.trim() === "") {
+      isInner = false;
+      continue;
+    }
+
+    if (!isEscaped) {
+      if (
+        ENDS_A_FORM_VALUE.includes(character) ||
+        (character === PLUS && isWrittenPlusASpace(text, written))
+      ) {
+        isInner = false;
+      }
+
+      continue;
+    }
+
+    const code: number = readable.charCodeAt(at);
+
+    if (code === QUESTION_MARK_CODE || code === EQUALS_SIGN_CODE) {
+      isInner = true;
+    } else if (
+      code === PLUS_CODE &&
+      isInner &&
+      isEscapedPlusASpace(readable, at)
+    ) {
+      found.push(written);
+    }
+  }
+
+  return found;
+}
+
 export default class PlusAsSpaceText {
   // The text as it is written.
   public readonly written: string;
@@ -298,6 +365,73 @@ export default class PlusAsSpaceText {
       isFormWritten: false,
       placeOf: (position: number): number => {
         return decoded.toWritten(position);
+      },
+    });
+  }
+
+  /*
+   * A TEXT A FORM WROTE, THE URL INSIDE IT READ AS ITS OWN QUERY STRING
+   * READS IT (#11341).
+   *
+   * In a text a form wrote, an escaped "+" is the "+" the form escaped
+   * (step 2), so a centenarian's personnummer, pnr=19991231%2B1234, keeps
+   * its own. But a URL inside such a text - a redirect's return=, a
+   * callback's next= - writes its own query string's spaces as "+"s, which
+   * the form escaped once more: in q=red+shoes&return=%2Fcheckout%3Fcard%3D
+   * 4111%2B1111%2B1111%2B1111 the card's groups are joined by "+"s read so,
+   * and no detector or rule found it. Read as well as the form wrote it
+   * (read), this reading takes such an escaped "+" for the space of the
+   * inner query string - only one inside it: after an escaped "?" or "="
+   * in the same value of the form's own query string, between two
+   * characters of a value, as step 3 reads one. A form's own value keeps
+   * its escaped "+", the personnummer's among them, as does a number's
+   * sign inside the inner query string (phone%3D%2B44...: nothing of a
+   * value before it). The inner query string ends where the form's value
+   * does: at a written "&", "=", "?" or "#", a quote, a space - written,
+   * escaped (%20) or a form's "+".
+   *
+   * Null for a text no form wrote (read reads every escaped "+" between
+   * two characters of a value there already, step 3), or one with no such
+   * "+". Each such "+" is written as the escaped space it stands for, one
+   * escape for one, so read places every position on the text as written.
+   */
+  public static readNested(text: string): PlusAsSpaceText | null {
+    if (
+      !text ||
+      text.indexOf("%") === -1 ||
+      withWrittenPlusesAsSpaces(text) === null
+    ) {
+      return null;
+    }
+
+    const escapes: Array<number> = innerQueryStringPlusesOf(text);
+
+    if (escapes.length === 0) {
+      return null;
+    }
+
+    const pieces: Array<string> = [];
+    let copiedUpTo: number = 0;
+
+    for (const at of escapes) {
+      pieces.push(text.slice(copiedUpTo, at), ESCAPED_SPACE);
+      copiedUpTo = at + ESCAPED_SPACE.length;
+    }
+
+    pieces.push(text.slice(copiedUpTo));
+
+    const read: PlusAsSpaceText | null = PlusAsSpaceText.read(pieces.join(""));
+
+    if (!read) {
+      return null;
+    }
+
+    return new PlusAsSpaceText({
+      written: text,
+      readable: read.readable,
+      isFormWritten: true,
+      placeOf: (position: number): number => {
+        return read.toWritten(position);
       },
     });
   }
