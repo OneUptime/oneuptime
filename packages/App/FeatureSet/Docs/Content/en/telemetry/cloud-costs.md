@@ -305,13 +305,14 @@ The answer's `forecast` has its `method` (`pace`, `trend` or `trendAndSeason`), 
 
 ## Where the money goes
 
-**Cloud → Spend → Costs** breaks a period's spend down by service, Region, account or resource, and three more ways:
+**Cloud → Spend → Costs** breaks a period's spend down by service, Region, account or resource, and four more ways:
 
 - By App Platforms environment: each environment's platform service in its account and Region, such as Amazon ECS or Cloud Run, and an Elastic Beanstalk environment's resources by the tag AWS gives them.
 - By app: what a platform bills an app by name, such as a Cloud Run service or a Container App. Amazon ECS bills its tasks and App Service its plans, so their apps' costs stay their environment's.
 - By tag: each value of the tag you pick. A cost keeps the tags it had when it was read: a Google Cloud billing export's labels, else the tags of the resource it is billed to, which on AWS needs Costs per resource.
+- By cost group: each group of the [cost view](/docs/telemetry/cloud-cost-allocation) you choose, as its rules sort the spend.
 
-Under the list, the card says what the rest came to: what is in no environment, what an environment is billed as a whole, or what does not carry the tag. Costs read before tags were kept are read again once, as far back as a first read, so their tags fill in.
+Under the list, the card says what the rest came to: what is in no environment, what an environment is billed as a whole, what does not carry the tag, or what is in no group. Costs read before tags were kept are read again once, as far back as a first read, so their tags fill in.
 
 ## Required tags
 
