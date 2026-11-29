@@ -392,6 +392,7 @@ async function notifyOwnersOfStateChange(data: {
             OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
               date: scheduledMaintenanceStateTimeline.startsAt!,
               timezones: user.timezone ? [user.timezone] : [],
+              use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
             }),
           scheduledMaintenanceViewLink: (
             await ScheduledMaintenanceService.getScheduledMaintenanceLinkInDashboard(

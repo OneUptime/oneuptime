@@ -2699,6 +2699,7 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
 

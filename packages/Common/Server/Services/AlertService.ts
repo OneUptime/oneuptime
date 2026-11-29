@@ -2343,6 +2343,7 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
         props: {

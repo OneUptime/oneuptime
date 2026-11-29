@@ -72,6 +72,8 @@ export interface MaterializedUserInfo {
   userName: string;
   email?: string;
   timezone?: string;
+  // Their 12- or 24-hour clock (Types/UserClock), when they chose one.
+  clockFormat?: string;
 }
 
 export interface MaterializedScheduleInfo {
@@ -1031,6 +1033,7 @@ export default class OnCallShiftMaterializer {
         name: true,
         email: true,
         timezone: true,
+        clockFormat: true,
       },
       limit: LIMIT_PER_PROJECT,
       skip: 0,
@@ -1048,6 +1051,7 @@ export default class OnCallShiftMaterializer {
       const name: string = row.name?.toString().trim() || "";
       const email: string = row.email?.toString().trim() || "";
       const timezone: string = row.timezone?.toString() || "";
+      const clockFormat: string = row.clockFormat?.toString() || "";
 
       const info: MaterializedUserInfo = {
         userId,
@@ -1060,6 +1064,10 @@ export default class OnCallShiftMaterializer {
 
       if (timezone) {
         info.timezone = timezone;
+      }
+
+      if (clockFormat) {
+        info.clockFormat = clockFormat;
       }
 
       users.set(userId, info);

@@ -3360,6 +3360,7 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           } as Select<User>,
         },
         props: {

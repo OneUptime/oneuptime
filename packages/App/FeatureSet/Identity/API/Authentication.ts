@@ -1719,6 +1719,7 @@ router.post(
           requestOrigin: RequestOriginUtil.getEmailVars({
             origin: RequestOriginUtil.fromRequest(req),
             timezone: alreadySavedUser.timezone,
+            clockFormat: alreadySavedUser.clockFormat,
           }),
         }).catch((err: Error) => {
           logger.error(err, getLogAttributesFromRequest(req as RequestLike));
@@ -1783,6 +1784,7 @@ router.post(
             ...RequestOriginUtil.getEmailVars({
               origin: RequestOriginUtil.fromRequest(req),
               timezone: alreadySavedUser.timezone,
+              clockFormat: alreadySavedUser.clockFormat,
             }),
           },
         }).catch((err: Error) => {
@@ -1953,6 +1955,7 @@ router.post(
             ...RequestOriginUtil.getEmailVars({
               origin: RequestOriginUtil.fromRequest(req),
               timezone: account.timezone,
+              clockFormat: account.clockFormat,
             }),
           },
         }).catch((err: Error) => {

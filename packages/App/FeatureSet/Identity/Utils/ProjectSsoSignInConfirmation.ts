@@ -421,6 +421,7 @@ export default class ProjectSsoSignInConfirmation {
           ...RequestOriginUtil.getEmailVars({
             origin: data.origin,
             timezone: data.user.timezone,
+            clockFormat: data.user.clockFormat,
           }),
         },
       });

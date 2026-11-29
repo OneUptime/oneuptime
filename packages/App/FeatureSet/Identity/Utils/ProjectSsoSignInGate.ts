@@ -108,6 +108,7 @@ export const PROJECT_SSO_SIGN_IN_USER_SELECT: {
   isBlocked: true;
   profilePictureId: true;
   timezone: true;
+  clockFormat: true;
 } = {
   _id: true,
   name: true,
@@ -117,6 +118,7 @@ export const PROJECT_SSO_SIGN_IN_USER_SELECT: {
   isBlocked: true,
   profilePictureId: true,
   timezone: true,
+  clockFormat: true,
 };
 
 /*

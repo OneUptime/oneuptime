@@ -2949,17 +2949,21 @@ export default class OneUptimeDate {
    * clock: the one they chose in User Settings (User.clockFormat), else this
    * side's own (getUserPrefers12HourFormat): 12-hour on the server, as
    * every message always was, so nothing changes for a person on
-   * Automatic. A writer that knows its reader hands this its use12HourFormat
-   * beside their time zone (TimesInAPersonsZoneOnTheirClockGuard).
+   * Automatic. A writer that kept a clock of its own before a reader could
+   * choose - a shift reminder's 24-hour "Thu 3 Sep 18:00" - hands it as
+   * `otherwise`, and keeps it for a person on Automatic. A writer that knows
+   * its reader hands this its use12HourFormat beside their time zone
+   * (TimesInAPersonsZoneOnTheirClockGuard).
    */
   public static getPrefers12HourFormatFor(
     reader: UserWithClock | null | undefined,
+    otherwise?: boolean | undefined,
   ): boolean {
     const chosen: boolean | null = isTwelveHourClock(
       getUserChosenClock(reader),
     );
 
-    return chosen ?? this.getUserPrefers12HourFormat();
+    return chosen ?? otherwise ?? this.getUserPrefers12HourFormat();
   }
 
   /*

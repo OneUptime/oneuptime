@@ -1618,6 +1618,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicyUserOverri
           name: true,
           email: true,
           timezone: true,
+          clockFormat: true,
         },
       });
 
@@ -1663,6 +1664,10 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicyUserOverri
 
     const timezone: Timezone =
       (callerId && findUser(callerId)?.timezone) || Timezone.UTC;
+    // And on the clock they chose (#10304): the sentence is theirs.
+    const use12HourFormat: boolean = OneUptimeDate.getPrefers12HourFormatFor(
+      callerId ? findUser(callerId) : null,
+    );
 
     const sentence: UserOverrideSentence =
       UserOverrideOverlap.getConflictSentence({
@@ -1679,10 +1684,12 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicyUserOverri
         from: OneUptimeDate.getDateAsFormattedStringInTimezone({
           date: data.conflict.startsAt!,
           timezone: timezone,
+          use12HourFormat: use12HourFormat,
         }),
         until: OneUptimeDate.getDateAsFormattedStringInTimezone({
           date: data.conflict.endsAt!,
           timezone: timezone,
+          use12HourFormat: use12HourFormat,
         }),
       });
 

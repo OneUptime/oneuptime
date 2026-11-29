@@ -556,6 +556,7 @@ async function notifyOwnersOfIncidentsAdded(data: {
                       addedAtByIncidentId[incident.id!.toString()] ||
                       OneUptimeDate.getCurrentDate(),
                     timezones: user.timezone ? [user.timezone] : [],
+                    use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
                   }),
                 incidentViewLink: incidentLink,
               };

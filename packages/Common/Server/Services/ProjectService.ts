@@ -5404,6 +5404,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
           email: true,
           name: true,
           timezone: true,
+          clockFormat: true,
         } as Select<User>,
       },
     });
