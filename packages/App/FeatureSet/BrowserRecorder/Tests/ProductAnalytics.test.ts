@@ -773,6 +773,60 @@ describe("ProductAnalytics", (): void => {
         } as Location),
       ).toBe("/orders/42");
     });
+
+    it("pauses 1s route polling while document is hidden and resumes on visibilitychange", async (): Promise<void> => {
+      const tracker: ProductAnalytics = makeTracker();
+      tracker.start();
+
+      /* Hide tab: pageTimer must stop so background tabs do not wake every 1s. */
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "hidden",
+      });
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        value: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+
+      const beforeCount: number = allEvents().filter(
+        (e: ProductAnalyticsWireEvent): boolean => {
+          return e.kind === ProductAnalyticsEventKind.Page;
+        },
+      ).length;
+
+      window.history.pushState({}, "", "/while-hidden");
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(
+        allEvents().filter((e: ProductAnalyticsWireEvent): boolean => {
+          return e.page === "/while-hidden";
+        }),
+      ).toHaveLength(0);
+
+      /* Tab becomes visible again: checks page immediately and resumes polling. */
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
+      });
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        value: false,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await jest.advanceTimersByTimeAsync(PRODUCT_ANALYTICS_FLUSH_INTERVAL_MS);
+
+      const afterPages: Array<string> = allEvents()
+        .filter((e: ProductAnalyticsWireEvent): boolean => {
+          return e.kind === ProductAnalyticsEventKind.Page;
+        })
+        .map((e: ProductAnalyticsWireEvent): string => {
+          return e.name;
+        });
+
+      expect(afterPages.length).toBeGreaterThan(beforeCount);
+      expect(afterPages).toContain("/while-hidden");
+    });
   });
 
   describe("batches", (): void => {

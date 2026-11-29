@@ -216,21 +216,19 @@ const FORBIDDEN_IN_BUNDLE = [
  * 352802 / 105353, which had left 119 bytes of gzip headroom. The loader
  * carries none of it and is unchanged at 13333 bytes raw. Same rule.
  *
- * Held at 348 KB on 2026-11-19 for the replay policy's page rules and
- * readable event properties (issues #7502, #7501): the recorder pauses as
- * the address changes to a page the policy keeps out, before the router
- * draws it, names that page nowhere, and goes on at the next page the
- * policy records; and under Mask all text it keeps a listed event
- * property's short code as written. The code nothing called, and the
- * ingest's arithmetic and the loader's artifact URL the recorder carried,
- * went first (issue #8019), and paid for most of it. Measured after:
- * recorder.js 356274 bytes raw / 106688 gzip; before it 355297 / 106391.
- * The loader is 13532 / 5008, against 13579 / 5019 before. That leaves 78
- * bytes of raw headroom: the next feature raises this budget, by the same
- * rule.
+ * Raised from 13.5 KB / 5 KB gzip to 16.5 KB / 6.5 KB gzip for loader.js and
+ * from 348 KB to 352 KB raw for recorder.js (gzip unchanged at 105 KB) on
+ * 2026-11-29 (issue #11752): loader.js now evaluates deterministic Always
+ * sampling before downloading recorder.js (saving ~105 KB gzip on every
+ * unsampled visitor page load) and requests content-hashed immutable
+ * `recorder.<hash>.js` URLs (eliminating repeated 105 KB downloads across
+ * navigations); recorder.js adds multi-frame batching (up to 8 chunks/POST),
+ * a 25s AbortController timeout on uploads, retry/throttle jitter, and
+ * pauses ProductAnalytics route polling while hidden. Measured after:
+ * recorder.js 358691 bytes raw / 107444 gzip; loader.js 15514 raw / 5750 gzip.
  */
-const LOADER_MAX_BYTES = 13.5 * 1024;
-const RECORDER_MAX_BYTES = 348 * 1024;
+const LOADER_MAX_BYTES = 16.5 * 1024;
+const RECORDER_MAX_BYTES = 352 * 1024;
 
 /*
  * Gzip budgets, which are the numbers a customer's browser actually pays.
@@ -329,7 +327,7 @@ const RECORDER_MAX_BYTES = 348 * 1024;
  * what they are). Measured after: recorder.js 106688 gzip, 832 bytes under
  * it; before it 106391.
  */
-const LOADER_MAX_GZIP_BYTES = 5 * 1024;
+const LOADER_MAX_GZIP_BYTES = 6.5 * 1024;
 const RECORDER_MAX_GZIP_BYTES = 105 * 1024;
 
 function isInside(directory, candidate) {

@@ -391,3 +391,40 @@ describe("an exhausted daily budget is still visible to the readers", () => {
     expect(usedToday as number).toBeLessThan(limit + chunkBytes);
   });
 });
+
+describe("SessionReplayRateLimiter.consumeChunkAllowance Retry-After jitter", () => {
+  test("adds randomized 0-14s spread to Retry-After to break :00 minute-boundary herds", async () => {
+    const client: FakeRedisClient = buildClient();
+    getClientMock.mockReturnValue(client);
+    isConnectedMock.mockReturnValue(true);
+    client.expire.mockResolvedValue(1 as never);
+    client.incrby.mockResolvedValue(1_000_000 as never);
+
+    const nowSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(60_000 * 100 + 20_000);
+    const lowRand: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Math, "random")
+      .mockReturnValue(0);
+    const lowDecision: SessionReplayLimitDecision =
+      await SessionReplayRateLimiter.consumeChunkAllowance({
+        projectId: PROJECT_ID,
+        chunkCount: 1,
+      });
+
+    lowRand.mockReturnValue(0.99);
+    const highDecision: SessionReplayLimitDecision =
+      await SessionReplayRateLimiter.consumeChunkAllowance({
+        projectId: PROJECT_ID,
+        chunkCount: 1,
+      });
+
+    expect(lowDecision.outcome).toBe(SessionReplayLimitOutcome.RateLimited);
+    expect(lowDecision.retryAfterSeconds).toBe(40);
+    expect(highDecision.outcome).toBe(SessionReplayLimitOutcome.RateLimited);
+    expect(highDecision.retryAfterSeconds).toBe(54);
+
+    nowSpy.mockRestore();
+    lowRand.mockRestore();
+  });
+});

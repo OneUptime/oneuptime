@@ -901,6 +901,21 @@ const TELEMETRY_INGEST_ADDRESSES = [
   },
   {
     method: "GET",
+    route: "/session-replay/latest/recorder.:hash.js",
+    addresses: [
+      {
+        address: "/telemetry/session-replay/latest/recorder.:hash.js",
+        handedOutBy: [
+          {
+            file: "packages/App/FeatureSet/BrowserRecorder/src/Config.ts",
+            contains: "latest/recorder.${artifactHash}.js",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    method: "GET",
     route: "/session-replay/latest/recorder.js",
     addresses: [
       {
