@@ -39,6 +39,7 @@ import OnCallDutySchedules from "../Pages/OnCallDuty/OnCallDutySchedules";
 import OnCallDutyScheduleView from "../Pages/OnCallDuty/OnCallDutySchedule/Index";
 import OnCallDutyScheduleViewDelete from "../Pages/OnCallDuty/OnCallDutySchedule/Delete";
 import OnCallDutyScheduleViewLayers from "../Pages/OnCallDuty/OnCallDutySchedule/Layers";
+import OnCallDutyScheduleViewOverrides from "../Pages/OnCallDuty/OnCallDutySchedule/Overrides";
 
 import OnCallDutyScheduleViewNotificationLogs from "../Pages/OnCallDuty/OnCallDutySchedule/NotificationLogs";
 import OnCallDutyScheduleViewOwners from "../Pages/OnCallDuty/OnCallDutySchedule/Owners";
@@ -695,6 +696,20 @@ const OnCallDutyRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_LAYERS] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES,
+          )}
+          element={
+            <OnCallDutyScheduleViewOverrides
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES] as Route
               }
             />
           }

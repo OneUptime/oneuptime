@@ -4,7 +4,9 @@ import {
 } from "Common/UI/Components/Button/ButtonStates";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
-import LayerConfigForm from "./LayerConfigForm";
+import LayerConfigForm, {
+  LayerConfigValidationErrors,
+} from "./LayerConfigForm";
 import LayerRotationSummary from "./LayerRotationSummary";
 import { getLayerPreviewEvents, LayerPreviewResult } from "./LayerShiftPreview";
 import {
@@ -110,6 +112,7 @@ export interface ComponentProps {
    * or null when it is not.
    */
   getSkipLockedReason?: ((userId: string) => string | null) | undefined;
+  validationErrors?: LayerConfigValidationErrors | undefined;
 }
 
 interface SummaryChipProps {
@@ -715,17 +718,13 @@ const LayerCard: FunctionComponent<ComponentProps> = (
           </div>
 
           <div className="border-t border-gray-200 pt-5">
-            {/*
-             * Read again when the schedule's zone changes: the server keeps
-             * the layer's times on the new zone's clock, so the times the
-             * form fetched before are no longer the layer's.
-             */}
             <LayerConfigForm
-              key={`layer-configuration-${layer.id?.toString() || "new"}-${props.timezone || ""}`}
               layer={layer}
               timezone={props.timezone}
               onLayerChange={props.onLayerChange}
               focusesNameOnOpen={props.focusesNameOnOpen}
+              disabled={props.actionsDisabled}
+              validationErrors={props.validationErrors}
             />
           </div>
         </div>

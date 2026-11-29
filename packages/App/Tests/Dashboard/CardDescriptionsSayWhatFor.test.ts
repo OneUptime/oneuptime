@@ -457,7 +457,10 @@ const TITLE_SAYS_IT_ALL: Array<[string, string]> = [
     "Pages/OnCallDuty/IncomingCallPolicy/Index.tsx",
     "Incoming Call Policy Details",
   ],
-  ["Pages/OnCallDuty/OnCallDutyPolicy/Index.tsx", "On-Call Policy Details"],
+  /*
+   * OnCallDutyPolicy/Index.tsx now opens with ResourceHeroLayout instead of a
+   * CardModelDetail "On-Call Policy Details" card (#11675).
+   */
   ["Pages/Code/Repository/Settings.tsx", "Repository Details"],
   [
     "Pages/StatusPages/AnnouncementView.tsx",

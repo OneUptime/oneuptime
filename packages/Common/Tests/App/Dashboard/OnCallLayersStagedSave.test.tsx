@@ -1344,9 +1344,11 @@ describe("Save changes", () => {
 });
 
 /*
- * Add Layer still adds the layer at once, changes held or not: a layer with
- * nobody in it changes nothing for anyone on call, and its settings form
- * needs a saved layer to save to.
+ * Add Layer stages the new layer in the unified page draft until Save changes
+ * (issue #11675): clicking Add Layer writes nothing to the database, lists the
+ * pending layer in the save bar alongside any other staged edits, and Save
+ * changes persists existing layer changes first (catching 409 conflicts) and
+ * then creates the new layer.
  */
 describe("Add Layer while changes are held", () => {
   const NEW_LAYER: string = "0d750000-0000-4000-8000-000000000005";
@@ -1387,7 +1389,7 @@ describe("Add Layer while changes are held", () => {
     });
   }
 
-  test("keeps the changes; Save then sends them with the new layer, in one request, with no conflict", async () => {
+  test("stages the new layer in the draft and Save persists both existing edits and the new layer", async () => {
     await renderLayers();
     await drag(CAROL, -2);
     letLayersBeAdded();
@@ -1395,21 +1397,20 @@ describe("Add Layer while changes are held", () => {
     await clickAddLayer();
     await waitForLayers(3);
 
-    // The new layer was added - and only it.
-    expect(
-      rowWriteMock.mock.calls.map((call: Array<unknown>) => {
-        return call[0];
-      }),
-    ).toEqual(["create"]);
+    // Nothing was written to the server yet — both the drag and the new layer wait for Save.
+    expect(rowWriteMock).not.toHaveBeenCalled();
     expect(saveCalls).toEqual([]);
 
-    // The drag is still held, and still says so.
+    // The drag and new layer are both held in the draft and named in the bar.
     expect(shownPeople()).toEqual([
       "Carol Chen",
       "Alice Andersson",
       "Bob Berg",
     ]);
-    expect(barLines()).toEqual(["New turn order in Primary"]);
+    expect(barLines()).toEqual([
+      "Layer 3 will be added",
+      "New turn order in Primary",
+    ]);
     expect(screen.queryByTestId("layers-save-bar-conflict")).toBeNull();
     expect(LeaveGuard.isHeld()).toBe(true);
 
@@ -1432,8 +1433,12 @@ describe("Add Layer while changes are held", () => {
         layerId: BACKUP,
         users: [{ layerUserId: ROW[DANA], userId: DANA }],
       },
-      { layerId: NEW_LAYER, users: [] },
     ]);
+    expect(
+      rowWriteMock.mock.calls.map((call: Array<unknown>) => {
+        return call[0];
+      }),
+    ).toEqual(["create"]);
     expect(
       stored.layers.map((layer: StoredLayer) => {
         return `${layer.name}:${layer.order}`;
@@ -1453,7 +1458,7 @@ describe("Add Layer while changes are held", () => {
     ).toEqual([CAROL, ALICE, BOB]);
   });
 
-  test("after someone else changed the layers, asks for a reload rather than save over their change", async () => {
+  test("after someone else changed the layers, Save asks for a reload without creating the staged layer", async () => {
     await renderLayers();
     await drag(CAROL, -2);
     letLayersBeAdded();
@@ -1467,11 +1472,15 @@ describe("Add Layer while changes are held", () => {
     });
 
     await clickAddLayer();
+    await waitForLayers(3);
+    expect(rowWriteMock).not.toHaveBeenCalled();
+
+    await clickSave();
 
     expect(
       await screen.findByTestId("layers-save-bar-conflict"),
     ).toHaveTextContent("Someone else changed these layers");
-    expect(saveCalls).toEqual([]);
+    expect(rowWriteMock).not.toHaveBeenCalled();
     // The drag is still on the page, unsaved, until the reload.
     expect(shownPeople()[0]).toBe("Carol Chen");
     // Another layer, like any other change, waits for the reload.
@@ -1484,15 +1493,15 @@ describe("Add Layer while changes are held", () => {
       fireEvent.click(screen.getByTestId("layers-save-bar-reload"));
     });
 
-    // As saved now: the new layer, Erin in Backup, and no drag.
-    await waitForLayers(3);
+    // As saved now: the two saved layers (staged Layer 3 was not created due to the 409 conflict), Erin in Backup, and no drag.
+    await waitForLayers(2);
     await waitFor(() => {
       expect(screen.queryByTestId("layers-save-bar-conflict")).toBeNull();
     });
     expect(shownPeople()[0]).toBe("Alice Andersson");
     expect(screen.queryByTestId("layers-save-bar")).toBeNull();
     expect(LeaveGuard.isHeld()).toBe(false);
-    expect(saveCalls).toEqual([]);
+    expect(saveCalls.length).toBe(1);
     expectChangesToBeOpen();
   });
 });

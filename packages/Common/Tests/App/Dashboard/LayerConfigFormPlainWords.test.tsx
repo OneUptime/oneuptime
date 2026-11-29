@@ -122,9 +122,9 @@ describe("a layer's form", () => {
     for (const line of [
       "What the layer covers.",
       "When turns start, and how long each lasts.",
-      "When the first person in the layer goes on call.",
-      "How long each turn lasts.",
-      "When the first turn passes to the next person. Later hand-offs follow every turn.",
+      "Cadence",
+      "Handoff day and time",
+      "When each turn passes to the next person.",
     ]) {
       expect(screen.getByText(line)).toBeInTheDocument();
     }
@@ -150,7 +150,7 @@ describe("a layer's form", () => {
     ).toBeInTheDocument();
   });
 
-  test("keeps the description under More fields, folded", async () => {
+  test("keeps Description and Effective from under More fields, folded", async () => {
     await renderForm();
 
     const fold: HTMLElement = await screen.findByRole("button", {
@@ -158,19 +158,21 @@ describe("a layer's form", () => {
     });
 
     expect(fold).toHaveAttribute("aria-expanded", "false");
-    expect(
-      screen.queryByRole("textbox", { name: /^Description/ }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("folded-section-body")).toHaveClass("invisible");
 
     await act(async () => {
       fireEvent.click(fold);
     });
 
     expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("folded-section-body")).not.toHaveClass(
+      "invisible",
+    );
     expect(screen.getByRole("textbox", { name: /^Description/ })).toBeVisible();
+    expect(screen.getByText("Effective from")).toBeVisible();
   });
 
-  test("still has its three sections and its one Save", async () => {
+  test("has its three sections and edits live without a separate Save Layer button", async () => {
     await renderForm();
 
     await screen.findByText("Layer name");
@@ -183,8 +185,9 @@ describe("a layer's form", () => {
       expect(screen.getByText(section)).toBeInTheDocument();
     }
 
+    // Edits flow live into the unified schedule draft save bar (#11675).
     expect(
-      screen.getByRole("button", { name: "Save Layer" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: "Save Layer" }),
+    ).not.toBeInTheDocument();
   });
 });

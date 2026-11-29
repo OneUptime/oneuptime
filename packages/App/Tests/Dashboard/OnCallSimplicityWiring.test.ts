@@ -279,10 +279,6 @@ describe("names and descriptions in the area's forms", () => {
       file: "Pages/OnCallDuty/IncomingCallPolicy/Index.tsx",
       nameAndDescription: 2,
     },
-    {
-      file: "Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm.tsx",
-      nameAndDescription: 2,
-    },
   ];
 
   test.each(FORMS)(

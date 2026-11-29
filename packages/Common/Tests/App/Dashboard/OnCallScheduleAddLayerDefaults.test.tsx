@@ -171,6 +171,17 @@ async function addLayerToEmptySchedule(): Promise<OnCallDutyPolicyScheduleLayer>
     fireEvent.click(screen.getByRole("button", { name: "Add Layer" }));
   });
 
+  // Staged in the draft first — no DB write until Save changes.
+  expect(createMock).not.toHaveBeenCalled();
+
+  const saveButton: HTMLElement = await screen.findByRole("button", {
+    name: "Save changes",
+  });
+
+  await act(async (): Promise<void> => {
+    fireEvent.click(saveButton);
+  });
+
   await waitFor(() => {
     expect(createMock).toHaveBeenCalledTimes(1);
   });
