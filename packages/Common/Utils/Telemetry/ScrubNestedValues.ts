@@ -75,6 +75,16 @@ export interface ScrubOfNestedValue {
 
 export type ScrubNestedOf = (key: string, value: unknown) => ScrubOfNestedValue;
 
+/*
+ * Which numbers of a value under a key that looks secret a Sensitive
+ * Attribute Keys rule hides (#11565): a test of a number's text, as JSON
+ * writes it, or null where it hides none of them.
+ */
+export type SensitiveKeyNumbersOf = (
+  key: string,
+  value: unknown,
+) => ((numberText: string) => boolean) | null;
+
 const JSON_WHITESPACE: string = " \t\n\r";
 
 // A list, or a map as JSON writes one: what a rule reads inside.
@@ -569,7 +579,12 @@ export default class ScrubNestedValuesUtil {
    * `readJsonText`: what becomes of a text under no secret key that arrived
    * as text - the value itself, or one inside a list or a map value: the
    * services read the keys of a JSON text in it (Utils/Telemetry/
-   * ScrubJsonKeys.ts, #8993). Kept when left out.
+   * ScrubJsonKeys.ts, #8993). Kept when left out. `numbersOf`: which
+   * numbers of a value under a secret key are hidden too - those Data
+   * Security finds sensitive data in (Utils/Telemetry/
+   * ScrubSensitiveKeyNumbers, #11565): a card number sent as a number
+   * under `card_number`, never an AI call's token counts. None are when
+   * left out.
    */
   public static hideAttributeTextsUnderSensitiveKeys(
     attributes: Record<string, unknown>,
@@ -578,6 +593,7 @@ export default class ScrubNestedValuesUtil {
     heldAsText: ReadonlySet<string>,
     keptKeys?: ReadonlySet<string> | undefined,
     readJsonText?: ReadJsonText,
+    numbersOf?: SensitiveKeyNumbersOf | undefined,
   ): void {
     for (const key of Object.keys(attributes)) {
       const value: unknown = attributes[key];
@@ -587,8 +603,32 @@ export default class ScrubNestedValuesUtil {
       }
 
       if (isSensitiveKey(key)) {
+        if (typeof value === "number") {
+          const text: string = String(value);
+
+          if (numbersOf?.(key, value)?.(text)) {
+            attributes[key] = hideText(text);
+          }
+
+          continue;
+        }
+
         if (typeof value === "string" || isNested(value)) {
-          attributes[key] = scrubTextsAt(value, hideText, 0);
+          const hidesNumber: ((numberText: string) => boolean) | null =
+            isNested(value) && numbersOf ? numbersOf(key, value) : null;
+
+          attributes[key] = scrubTextsAt(
+            value,
+            hideText,
+            0,
+            hidesNumber
+              ? (numberText: string): string => {
+                  return hidesNumber(numberText)
+                    ? hideText(numberText)
+                    : numberText;
+                }
+              : null,
+          );
         }
 
         continue;

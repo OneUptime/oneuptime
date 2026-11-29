@@ -13,6 +13,7 @@ import PatternWorkScope from "Common/Server/Utils/PatternWorkScope";
 import ScrubAction from "Common/Server/Utils/Telemetry/ScrubAction";
 import { getScrubRulesOfRecord } from "Common/Types/Telemetry/ScrubRuleScope";
 import { getHintsOfKey } from "Common/Utils/Telemetry/ScrubBuiltInPatterns";
+import { findSensitiveKeyNumbers } from "Common/Utils/Telemetry/ScrubSensitiveKeyNumbers";
 import { CompiledScrubRule as EngineCompiledScrubRule } from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
 import LogScrubEngine from "Common/Server/Utils/Telemetry/ScrubEngine/LogScrubEngine";
 import { SessionReplayCustomEventTag } from "Common/Types/Rum/SessionReplayCustomEvents";
@@ -901,7 +902,11 @@ export default class SessionReplayScrubService {
    * unless a pattern rule reads a number under that key - a Phone Number
    * rule under `phone`, an SSN rule under `ssn` - and hides some of its
    * text: then the rule's text, as a string. A key that names nothing
-   * keeps its number, as an id or a position must.
+   * keeps its number, as an id or a position must - but for one whose
+   * digits alone the rule's type's detectors find a value in, a card
+   * number (#11565). Under a key that looks secret, a Sensitive Attribute
+   * Keys rule hides a number Data Security finds sensitive data in, and
+   * keeps every other (ScrubSensitiveKeyNumbers).
    */
   private static scrubNumberForKey(
     key: string,
@@ -920,6 +925,20 @@ export default class SessionReplayScrubService {
       const patternType: string = (compiled.rule.patternType as string) || "";
 
       if (patternType === LogScrubPatternType.SensitiveKeys) {
+        if (
+          compiled.regex.test(key) &&
+          findSensitiveKeyNumbers(key, value)?.(text)
+        ) {
+          state.stringsScrubbed++;
+
+          return this.applyScrubAction(
+            text,
+            (compiled.rule.scrubAction as string) || LogScrubAction.Redact,
+            LogScrubPatternType.SensitiveKeys,
+            compiled.rule.projectId,
+          );
+        }
+
         continue;
       }
 

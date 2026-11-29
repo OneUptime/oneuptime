@@ -29,8 +29,10 @@ import {
   CompiledScrubRule,
   isNamedKeysRule,
   isSensitiveKeysRule,
+  readsNumbersOfNamed,
   ScrubEngineRule,
 } from "./CompiledScrubRule";
+import { findSensitiveKeyNumbers } from "../../../../Utils/Telemetry/ScrubSensitiveKeyNumbers";
 import { countScrubbedValues, ScrubValueTally } from "./ScrubValueTally";
 
 /*
@@ -270,6 +272,8 @@ export default class LogScrubEngine {
         (text: string): string => {
           return ScrubJsonKeysUtil.hideUnderSensitiveKeys(text, rule);
         },
+        // A number Data Security finds sensitive data in, too (#11565).
+        findSensitiveKeyNumbers,
       );
 
       return;
@@ -347,7 +351,10 @@ export default class LogScrubEngine {
 
     /*
      * A number, only under a key that changes what the rule finds:
-     * 536221234 sent as a number under `customer.ssn` (#11383).
+     * 536221234 sent as a number under `customer.ssn` (#11383) - or one
+     * whose digits alone the rule's type's detectors find a value in, a
+     * card number under `payment.ref` (#11565); or in an attribute a Custom
+     * Regex rule names, which reads its values whole (readsNumbersOfNamed).
      */
     const scrubNumberOf: ScrubNumberOf = (
       key: string,
@@ -359,7 +366,7 @@ export default class LogScrubEngine {
         value,
       );
 
-      return regex === compiled.regex
+      return regex === compiled.regex && !readsNumbersOfNamed(compiled)
         ? null
         : (text: string): string => {
             return this.scrubString(

@@ -2,6 +2,11 @@ import { ResponseJSON } from "@clickhouse/client";
 import DataConfidence from "../../../../Types/DataSecurity/DataConfidence";
 import { getBuiltInDataType } from "../../../../Types/DataSecurity/DataTypeCatalog";
 import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
+import {
+  getScrubTarget,
+  ScrubbedField,
+  ScrubTarget,
+} from "../../../../Types/DataSecurity/TelemetryScrubTarget";
 import { FindingSampleRecord } from "../../../../Types/DataSecurity/FindingSampleRecord";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject, JSONValue } from "../../../../Types/JSON";
@@ -854,6 +859,14 @@ export async function proveScrubRule(data: {
     return failed(proof, ScrubProofFailure.RuleScrubsNothing);
   }
 
+  // The attribute at the place, whose value the table keeps as text alone.
+  const target: ScrubTarget | null = getScrubTarget(
+    data.finding.kind,
+    data.finding.location,
+  );
+  const placeKey: string | undefined =
+    target?.field === ScrubbedField.Attributes ? target.key : undefined;
+
   return await countAtPlace({
     projectId: data.projectId,
     finding: data.finding,
@@ -866,22 +879,98 @@ export async function proveScrubRule(data: {
     model: data.model,
     getRecognizer: data.getRecognizer,
     scrubRow: (row: JSONObject): JSONObject => {
-      return toReadRow({
+      const record: JSONObject = toEngineRecord({
         row,
-        record: scrubCopy({
-          record: toEngineRecord({
-            row,
-            source: plan.source,
-            serviceId: data.rule.serviceId,
-          }),
+        source: plan.source,
+        serviceId: data.rule.serviceId,
+      });
+      const scrub: (of: JSONObject) => JSONObject = (
+        of: JSONObject,
+      ): JSONObject => {
+        return scrubCopy({
+          record: of,
           compiled,
           signal: data.rule.signal,
           source: plan.source,
-        }),
+        });
+      };
+
+      return toReadRow({
+        row,
+        record: withNumbersSentAsNumbers({ record, placeKey, scrub }),
         source: plan.source,
       });
     },
   });
+}
+
+// What JSON writes a finite number as: a sign, digits with no leading zero, a fraction, an exponent.
+const JSON_NUMBER_TEXT: RegExp =
+  /^-?(?:0|[1-9][0-9]{0,40})(?:\.[0-9]{1,40})?(?:[eE][+-]?[0-9]{1,3})?$/;
+
+/*
+ * The number a stored text may have been sent as (#11565): one JSON writes
+ * as exactly that text - 4539148803436467, but not 02012345678, which no
+ * number is written as - or null.
+ */
+export function readAsSentNumber(value: unknown): number | null {
+  if (typeof value !== "string" || !JSON_NUMBER_TEXT.test(value)) {
+    return null;
+  }
+
+  const asNumber: number = Number(value);
+
+  return Number.isFinite(asNumber) && String(asNumber) === value
+    ? asNumber
+    : null;
+}
+
+/*
+ * A record as a rule leaves it, its value at the place read both ways it
+ * may have arrived (#11565). The attributes column keeps text alone, so a
+ * number ingest scrubbed as the number it was sent as is read back as its
+ * digits - and a rule that hides those digits as text, but keeps the
+ * number, kept the data at ingest. So where the value at the place is the
+ * text of a number, the rule is run on it as that number too, and where it
+ * keeps the number, the value is read as kept: such a rule is no proof for
+ * the place. A rule that hides both, or a value no number is written as,
+ * reads as the rule leaves the text.
+ */
+function withNumbersSentAsNumbers(data: {
+  record: JSONObject;
+  placeKey: string | undefined;
+  scrub: (record: JSONObject) => JSONObject;
+}): JSONObject {
+  const left: JSONObject = data.scrub(data.record);
+  const attributes: JSONObject =
+    (data.record["attributes"] as JSONObject) || {};
+  const sent: number | null =
+    data.placeKey === undefined
+      ? null
+      : readAsSentNumber(attributes[data.placeKey]);
+
+  if (sent === null || data.placeKey === undefined) {
+    return left;
+  }
+
+  const leftOfNumber: JSONObject = data.scrub({
+    ...data.record,
+    attributes: { ...attributes, [data.placeKey]: sent },
+  });
+
+  if (
+    ((leftOfNumber["attributes"] as JSONObject) || {})[data.placeKey] !== sent
+  ) {
+    return left;
+  }
+
+  return {
+    ...left,
+    attributes: {
+      ...((left["attributes"] as JSONObject) || {}),
+      [data.placeKey]: attributes[data.placeKey]!,
+    },
+  };
 }
 
 /*

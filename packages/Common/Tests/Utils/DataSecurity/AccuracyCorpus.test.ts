@@ -4367,14 +4367,17 @@ describe("values written the ways the detectors now read them too", () => {
  * would make of it is put together as a scan writes it: its type, its
  * place (a log's body, or the attribute its field is; a span's attribute),
  * and whether it was found only with what is around it (TextMatch's
- * fromContext, as FieldClassifier keeps it). Scrub It's rule for the
- * finding is the planner's first candidate. Wherever coverage counts that
- * rule for the finding, the rule, run as ingest runs it, must leave nothing
- * of the type for Data Security to find - in the text, and in a list or a
- * map held as an attribute's value, its numbers too (#11500). A type whose
- * rule kept a value its coverage counted fails here, by name: the US ZIP
- * code and the lone coordinate a Custom Regex rule of their shapes kept,
- * the Bearer token its Authorization pattern left out.
+ * fromContext, as FieldClassifier keeps it). Scrub It's rules for the
+ * finding are the planner's candidates, narrowest first. Wherever coverage
+ * counts one of them for the finding, the rule, run as ingest runs it, must
+ * leave nothing of the type for Data Security to find - in the text, in a
+ * list or a map held as an attribute's value, its numbers too (#11500), and
+ * in the value sent as a bare number where JSON can write it as one, under
+ * its key and under a key that names nothing (#11565). A type whose rule
+ * kept a value its coverage counted fails here, by name: the US ZIP code
+ * and the lone coordinate a Custom Regex rule of their shapes kept, the
+ * Bearer token its Authorization pattern left out, the card number and the
+ * PESEL a rule kept as numbers.
  * ---------------------------------------------------------------------------
  */
 
@@ -4422,26 +4425,48 @@ function findsOfType(
   });
 }
 
-// Scrub It's rule for a finding at a place: the planner's first candidate, or none.
-function scrubItRuleOf(
+/*
+ * Scrub It's rules for a finding at a place, narrowest first: the planner's
+ * candidates. Coverage must never count one for a value it keeps (#11565):
+ * the first one Scrub It makes, and every other it may make where the first
+ * is not counted - an attribute's rule, the rule of keys that look secret.
+ */
+function scrubItRulesOf(
   dataTypeId: string,
   place: GuardPlace,
-): ScrubRuleCandidate | null {
+): Array<ScrubRuleCandidate> {
   const target: ScrubTarget | null = getScrubTarget(place.kind, place.location);
 
   if (!target || target.signal === "metric") {
+    return [];
+  }
+
+  return planScrubRuleCandidates({
+    finding: {
+      dataTypeId,
+      location: place.location,
+      target: target as ScrubTarget & { signal: "log" | "trace" },
+    },
+  });
+}
+
+// What JSON writes a finite number as: a value of the corpus a JSON number can be sent as.
+const JSON_NUMBER_TEXT: RegExp =
+  /^-?(?:0|[1-9][0-9]{0,40})(?:\.[0-9]{1,40})?(?:[eE][+-]?[0-9]{1,3})?$/;
+
+/*
+ * The number a labelled value may be sent as - a card's 16 digits, a
+ * PESEL's 11, an SSN's 9 - exactly as JSON writes it, or null for one no
+ * number is written as: 02012345678, a value in groups (#11565).
+ */
+function asSentNumber(text: string): number | null {
+  if (!JSON_NUMBER_TEXT.test(text)) {
     return null;
   }
 
-  return (
-    planScrubRuleCandidates({
-      finding: {
-        dataTypeId,
-        location: place.location,
-        target: target as ScrubTarget & { signal: "log" | "trace" },
-      },
-    })[0] || null
-  );
+  const value: number = Number(text);
+
+  return Number.isFinite(value) && String(value) === text ? value : null;
 }
 
 function coveringRuleOf(candidate: ScrubRuleCandidate): CoveringScrubRule {
@@ -4525,6 +4550,8 @@ interface GuardTally {
   notCoveredOtherwise: number;
   // Lists and maps read as attributes' values, their numbers too.
   nested: number;
+  // Values sent as a bare number, under their key or one that names nothing (#11565).
+  numbers: number;
 }
 
 function guardCorpus(
@@ -4535,6 +4562,7 @@ function guardCorpus(
     notCoveredByContext: 0,
     notCoveredOtherwise: 0,
     nested: 0,
+    numbers: 0,
   };
   const byType: Map<string, GuardTally> = new Map<string, GuardTally>();
   const kept: Array<string> = [];
@@ -4551,6 +4579,7 @@ function guardCorpus(
         notCoveredByContext: 0,
         notCoveredOtherwise: 0,
         nested: 0,
+        numbers: 0,
       };
       byType.set(dataTypeId, ofType);
     }
@@ -4559,19 +4588,19 @@ function guardCorpus(
     tally[kind]++;
   };
 
-  // One value at one place: kept fails the guard where coverage counts the rule.
+  // One value at one place: kept fails the guard where coverage counts a rule.
   const guard: (data: {
     label: string;
     dataTypeId: string;
     place: GuardPlace;
     value: unknown;
-    isNested: boolean;
+    kind: "covered" | "nested" | "numbers";
   }) => void = (data: {
     label: string;
     dataTypeId: string;
     place: GuardPlace;
     value: unknown;
-    isNested: boolean;
+    kind: "covered" | "nested" | "numbers";
   }): void => {
     const stored: string = storedTextOf(data.value);
     const finds: Array<TextMatch> = findsOfType(
@@ -4584,34 +4613,50 @@ function guardCorpus(
       return;
     }
 
-    const candidate: ScrubRuleCandidate | null = scrubItRuleOf(
-      data.dataTypeId,
-      data.place,
-    );
-
-    if (!candidate) {
-      count(data.dataTypeId, "notCoveredOtherwise");
-      return;
-    }
-
     const isFoundByContext: boolean = finds.some(
       (match: TextMatch): boolean => {
         return match.fromContext === true;
       },
     );
+    let isCounted: boolean = false;
 
-    if (
-      !isFindingScrubbed(
-        { rules: [coveringRuleOf(candidate)] },
-        {
-          kind: data.place.kind,
-          dataTypeId: data.dataTypeId,
-          location: data.place.location,
-          isFoundByContext,
-          isFoundByModel: false,
-        },
-      )
-    ) {
+    for (const candidate of scrubItRulesOf(data.dataTypeId, data.place)) {
+      if (
+        !isFindingScrubbed(
+          { rules: [coveringRuleOf(candidate)] },
+          {
+            kind: data.place.kind,
+            dataTypeId: data.dataTypeId,
+            location: data.place.location,
+            isFoundByContext,
+            isFoundByModel: false,
+          },
+        )
+      ) {
+        continue;
+      }
+
+      isCounted = true;
+
+      const left: string = storedTextOf(
+        leftAt(candidate, data.place, data.value),
+      );
+      const remaining: Array<TextMatch> = findsOfType(
+        data.dataTypeId,
+        left,
+        data.place.key,
+      );
+
+      if (remaining.length > 0) {
+        kept.push(
+          `${data.dataTypeId} (${data.label}, ${data.place.signal} ${data.place.location}, ${candidate.source} ${candidate.patternType}${
+            isFoundByContext ? ", found by context" : ""
+          }): ${stored} left ${left}`,
+        );
+      }
+    }
+
+    if (!isCounted) {
       count(
         data.dataTypeId,
         isFoundByContext ? "notCoveredByContext" : "notCoveredOtherwise",
@@ -4619,24 +4664,7 @@ function guardCorpus(
       return;
     }
 
-    count(data.dataTypeId, data.isNested ? "nested" : "covered");
-
-    const left: string = storedTextOf(
-      leftAt(candidate, data.place, data.value),
-    );
-    const remaining: Array<TextMatch> = findsOfType(
-      data.dataTypeId,
-      left,
-      data.place.key,
-    );
-
-    if (remaining.length > 0) {
-      kept.push(
-        `${data.dataTypeId} (${data.label}, ${data.place.signal} ${data.place.location}, ${candidate.patternType}${
-          isFoundByContext ? ", found by context" : ""
-        }): ${stored} left ${left}`,
-      );
-    }
+    count(data.dataTypeId, data.kind);
   };
 
   for (const [seedLabel, corpus] of cases) {
@@ -4648,8 +4676,31 @@ function guardCorpus(
             dataTypeId: positive.dataTypeId,
             place,
             value: positive.text,
-            isNested: false,
+            kind: "covered",
           });
+        }
+
+        /*
+         * A labelled value JSON can write as a number, sent as one alone
+         * (#11565): under its field, and under a key that names nothing -
+         * payment.ref: 4539148803436467 - which the table stores as its
+         * digits.
+         */
+        const asNumber: number | null = asSentNumber(positive.value);
+
+        if (asNumber !== null) {
+          for (const place of [
+            ...placesOf(positive.field ?? UNNAMED_LIST_KEY),
+            ...(positive.field === undefined ? [] : placesOf(UNNAMED_LIST_KEY)),
+          ]) {
+            guard({
+              label: `${seedLabel} ${name}, as a number`,
+              dataTypeId: positive.dataTypeId,
+              place,
+              value: asNumber,
+              kind: "numbers",
+            });
+          }
         }
 
         // A list or a map written as JSON, held as an attribute's value as OTLP sends one (#11500).
@@ -4669,7 +4720,7 @@ function guardCorpus(
             dataTypeId: positive.dataTypeId,
             place,
             value: nested,
-            isNested: true,
+            kind: "nested",
           });
         }
       }
@@ -4691,6 +4742,20 @@ describe("the guard: Scrub It's rule hides what its coverage counts, for every t
     expect(tally.covered).toBeGreaterThan(400);
     expect(tally.nested).toBeGreaterThan(20);
     expect(tally.notCoveredByContext).toBeGreaterThan(10);
+
+    /*
+     * Values sent as bare numbers are read and counted (#11565): a card
+     * number, and the national ids a Custom Regex rule of their shapes
+     * covers, under a key that names nothing.
+     */
+    expect(tally.numbers).toBeGreaterThan(8);
+
+    for (const dataTypeId of ["credit-card-number", "pl-pesel", "br-cpf"]) {
+      expect([dataTypeId, (byType.get(dataTypeId)?.numbers || 0) > 0]).toEqual([
+        dataTypeId,
+        true,
+      ]);
+    }
 
     // Every type found by value the corpus holds is read, its rule covering it somewhere.
     for (const info of VALUE_TYPES) {
