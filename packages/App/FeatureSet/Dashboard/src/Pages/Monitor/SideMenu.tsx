@@ -211,7 +211,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
         },
         {
           link: {
-            title: "Secrets",
+            title: "Outbound Monitor Secrets",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.MONITORS_SETTINGS_SECRETS] as Route,
             ),
@@ -220,7 +220,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
         },
         {
           link: {
-            title: "Incoming Request Secrets",
+            title: "Inbound Webhook Secrets",
             to: RouteUtil.populateRouteParams(
               RouteMap[
                 PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS

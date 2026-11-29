@@ -1284,15 +1284,23 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           customFields(PageMap.MONITORS_SETTINGS_CUSTOM_FIELDS),
           {
             page: PageMap.MONITORS_SETTINGS_SECRETS,
-            title: "Secrets",
+            title: "Outbound Monitor Secrets",
             icon: IconProp.Lock,
-            keywords: ["monitor secrets", "credentials", "passwords"],
+            keywords: [
+              "secrets",
+              "monitor secrets",
+              "outbound secrets",
+              "credentials",
+              "passwords",
+            ],
           },
           {
             page: PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS,
-            title: "Incoming Request Secrets",
+            title: "Inbound Webhook Secrets",
             icon: IconProp.Key,
             keywords: [
+              "incoming request secrets",
+              "inbound secrets",
               "webhook secret",
               "heartbeat secret",
               "x-oneuptime-secret",
