@@ -1105,7 +1105,8 @@ what was further down.
   "오전 5:14", "5:14 ص"), the zero on a 24-hour one ("05:14"), in every component and the mobile app,
   English's whole dates too ("Nov 5, 2025, 5:14 AM", not "Nov 05 2025, 05:14 AM", #7652). A feed
   and a status timeline read "5:14" in German beside a table's "05:14" (#7649), and the mobile app
-  "Nov 5, 05:14 AM" (#7650). The clock is always the reader's (`getUserPrefers12HourFormat`): a
+  "Nov 5, 05:14 AM" (#7650). The clock is always the reader's (`getUserPrefers12HourFormat`: the
+  one they chose in User Settings, else their browser's): a
   calendar's grid, an AI chat's PDF axis and a connection's local time followed their language's
   own, "17:14" down a German calendar beside a table's "5:14 PM" (#7651). An Intl options object
   asks `getHourOption` for its hour (`Common/Types/DateLanguage`, or the mobile app's own in
@@ -1133,6 +1134,22 @@ what was further down.
   language's own clock, with seconds: Topology's "Last refreshed" read "05:14:00" in the browser's
   zone beside a table's "5:14 AM" in the zone the reader picked (#8231). Enforced by
   [DatesOnTheReadersClockGuard](../../packages/Common/Tests/Types/DatesOnTheReadersClockGuard.test.ts).
+- **A time is on the clock the reader chose.** A person picks a 12- or 24-hour clock of their own on
+  User Profile, Basic Info's Time Format, beside their time zone; Automatic, the default, is their
+  browser's clock, which Chromium reads from the region alone and never from a computer's own
+  24-hour switch (#10304). The Dashboard and the Admin Dashboard write every time on it
+  (`OneUptimeDate.setUserClock`): a table's, a chart's time axis, a calendar's, a time picker's AM
+  and PM, a feed's. A writer that kept a clock of its own before there was a choice - a chart's
+  compact 24-hour axis, a long date nobody asked the reader's clock for - keeps it on Automatic and
+  follows a clock the reader chose (`getChosen12HourFormatOr`); a page never pins one itself: a
+  widget's hover title read "14:05:00" beside its own "2:05 PM" for a reader who chose 12-hour.
+  What OneUptime emails, texts or messages a person takes their clock beside their time zone
+  (`getPrefers12HourFormatFor`; 12-hour on Automatic, as messages always were). Status pages and
+  public dashboards are read by visitors with no account, and follow the browser. Enforced by
+  [TimesFollowTheChosenClockGuard](../../packages/Common/Tests/Types/TimesFollowTheChosenClockGuard.test.ts)
+  and
+  [TimesInAPersonsZoneOnTheirClockGuard](../../packages/Common/Tests/Types/TimesInAPersonsZoneOnTheirClockGuard.test.ts),
+  whose lists of exceptions only shrink.
 - **A chart of days names whose days they are when they are not the reader's:** an Ask AI chart is
   a snapshot, cut in the asker's zone or in UTC, and read later anywhere, so it draws each day where
   it counted and says "Days are in America/New_York." A New York day sat under the day before in Los

@@ -68735,5 +68735,10 @@
   "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "У этого проекта нет записи клиента у платёжного провайдера, поэтому ничего не изменено и не списано. Обратитесь в поддержку, чтобы настроить биллинг проекта.",
   "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.": "У этого проекта ещё нет плана, поэтому OneUptime не может определить, что ему доступно. Выберите план в Настройки проекта > Биллинг и счета > Биллинг.",
   "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "У этого проекта нет подписки у платёжного провайдера, поэтому ничего не изменено и не списано. Обратитесь в поддержку, чтобы настроить биллинг проекта.",
-  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "У этого проекта нет подписки с оплатой по использованию у платёжного провайдера, поэтому ничего не изменено и не списано. Обратитесь в поддержку, чтобы настроить биллинг проекта."
+  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "У этого проекта нет подписки с оплатой по использованию у платёжного провайдера, поэтому ничего не изменено и не списано. Обратитесь в поддержку, чтобы настроить биллинг проекта.",
+  "12-hour ({{time}})": "12-часовой ({{time}})",
+  "24-hour ({{time}})": "24-часовой ({{time}})",
+  "Automatic (from your browser)": "Автоматически (как в вашем браузере)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Панель и всё, что OneUptime отправляет вам, используют этот формат в любом браузере. «Автоматически» следует вашему браузеру, а в сообщениях время 12-часовое.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ваши имя и адрес электронной почты, как их видит ваша команда, и часовой пояс, формат времени и язык, которые OneUptime использует для вас."
 }

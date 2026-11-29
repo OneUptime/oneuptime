@@ -7,6 +7,7 @@ import ThemeUtil, {
 } from "../../../UI/Utils/Theme";
 import UserUtil from "../../../UI/Utils/User";
 import Timezone from "../../../Types/Timezone";
+import { ClockFormat } from "../../../Types/UserClock";
 import OneUptimeDate from "../../../Types/Date";
 import CookieName from "../../../Types/CookieName";
 import {
@@ -113,6 +114,7 @@ const THE_PERSONS_OWN: Record<string, string> = {
   // Their settings, read again from their account at sign-in.
   user_timezone: "Europe/Berlin",
   user_timezone_dismissed: "Europe/Berlin",
+  user_clock: "24-hour",
   // Their work.
   project: '{"_id":"' + PROJECT_ID + '","name":"Acme"}',
   ["project_" + PROJECT_ID]: '{"name":"Acme"}',
@@ -384,6 +386,17 @@ describe("the rest of signing out is as it was", () => {
 
     expect(OneUptimeDate.getUserTimezone()).toBeNull();
     expect(UserUtil.getSavedUserTimezone()).toBeNull();
+  });
+
+  test("the next person on this browser does not inherit the clock (#10304)", () => {
+    UserUtil.setSavedUserClock(ClockFormat.TwentyFourHour);
+    expect(OneUptimeDate.getUserClock()).toBe(ClockFormat.TwentyFourHour);
+    expect(UserUtil.getSavedUserClock()).toBe(ClockFormat.TwentyFourHour);
+
+    UserUtil.logout();
+
+    expect(OneUptimeDate.getUserClock()).toBeNull();
+    expect(UserUtil.getSavedUserClock()).toBeNull();
   });
 
   test("the person is no longer signed in", () => {

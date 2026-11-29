@@ -114,6 +114,7 @@ beforeEach(() => {
   lines = [];
 
   jest.spyOn(UserService, "getTimezoneForUser").mockResolvedValue(null);
+  jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue(null);
   jest
     .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyLinkInDashboard")
     .mockResolvedValue(URL.fromString(POLICY_LINK));

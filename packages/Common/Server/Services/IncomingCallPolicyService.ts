@@ -352,6 +352,7 @@ export class Service extends ProjectReferencesService<IncomingCallPolicy> {
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           } as Select<User>,
         },
         skip: 0,

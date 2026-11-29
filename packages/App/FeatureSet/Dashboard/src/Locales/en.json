@@ -68735,5 +68735,10 @@
   "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.",
   "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.": "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.",
   "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.",
-  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing."
+  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.",
+  "12-hour ({{time}})": "12-hour ({{time}})",
+  "24-hour ({{time}})": "24-hour ({{time}})",
+  "Automatic (from your browser)": "Automatic (from your browser)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you."
 }

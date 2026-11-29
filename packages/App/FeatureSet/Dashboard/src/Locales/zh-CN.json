@@ -68735,5 +68735,10 @@
   "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "此项目在支付服务商处没有客户记录，因此未做任何更改，也未收取任何费用。请联系支持人员为项目设置账单。",
   "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.": "此项目还没有套餐，因此 OneUptime 无法判断它可以使用哪些功能。请在 项目设置 > 账单和发票 > 账单 中选择套餐。",
   "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "此项目在支付服务商处没有订阅，因此未做任何更改，也未收取任何费用。请联系支持人员为项目设置账单。",
-  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "此项目在支付服务商处没有按用量计费的订阅，因此未做任何更改，也未收取任何费用。请联系支持人员为项目设置账单。"
+  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "此项目在支付服务商处没有按用量计费的订阅，因此未做任何更改，也未收取任何费用。请联系支持人员为项目设置账单。",
+  "12-hour ({{time}})": "12 小时制（{{time}}）",
+  "24-hour ({{time}})": "24 小时制（{{time}}）",
+  "Automatic (from your browser)": "自动（跟随浏览器）",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "仪表板和 OneUptime 发给你的消息在任何浏览器中都使用此格式。自动跟随你的浏览器，消息中则使用 12 小时制。",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "团队看到的您的姓名和电子邮件，以及 OneUptime 对您使用的时区、时间格式和语言。"
 }

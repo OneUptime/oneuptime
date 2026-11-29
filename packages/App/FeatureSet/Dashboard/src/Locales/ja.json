@@ -68735,5 +68735,10 @@
   "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "このプロジェクトには決済プロバイダーの顧客レコードがないため、何も変更・請求されていません。プロジェクトの請求を設定するには、サポートにお問い合わせください。",
   "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.": "このプロジェクトにはまだプランがないため、OneUptime は使用できる機能を判断できません。「プロジェクト設定 > 請求と請求書 > 請求」でプランを選択してください。",
   "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "このプロジェクトには決済プロバイダーのサブスクリプションがないため、何も変更・請求されていません。プロジェクトの請求を設定するには、サポートにお問い合わせください。",
-  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "このプロジェクトには決済プロバイダーの従量課金サブスクリプションがないため、何も変更・請求されていません。プロジェクトの請求を設定するには、サポートにお問い合わせください。"
+  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "このプロジェクトには決済プロバイダーの従量課金サブスクリプションがないため、何も変更・請求されていません。プロジェクトの請求を設定するには、サポートにお問い合わせください。",
+  "12-hour ({{time}})": "12 時間制（{{time}}）",
+  "24-hour ({{time}})": "24 時間制（{{time}}）",
+  "Automatic (from your browser)": "自動（ブラウザの設定）",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "ダッシュボードと OneUptime から届くメッセージは、どのブラウザでもこの形式を使います。自動はブラウザの設定に従い、メッセージでは 12 時間制になります。",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "チームに表示されるあなたの名前とメールアドレス、そして OneUptime があなたに使うタイムゾーン、時刻の形式、言語。"
 }

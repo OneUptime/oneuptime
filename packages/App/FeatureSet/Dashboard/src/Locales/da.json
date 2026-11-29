@@ -68735,5 +68735,10 @@
   "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "Dette projekt har ingen kundepost hos betalingsudbyderen, så intet blev ændret eller opkrævet. Kontakt support for at få projektets fakturering sat op.",
   "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.": "Dette projekt har endnu ingen plan, så OneUptime kan ikke vide, hvad det må bruge. Vælg en plan under Projektindstillinger > Fakturering og fakturaer > Fakturering.",
   "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "Dette projekt har intet abonnement hos betalingsudbyderen, så intet blev ændret eller opkrævet. Kontakt support for at få projektets fakturering sat op.",
-  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "Dette projekt har intet forbrugsabonnement hos betalingsudbyderen, så intet blev ændret eller opkrævet. Kontakt support for at få projektets fakturering sat op."
+  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "Dette projekt har intet forbrugsabonnement hos betalingsudbyderen, så intet blev ændret eller opkrævet. Kontakt support for at få projektets fakturering sat op.",
+  "12-hour ({{time}})": "12 timer ({{time}})",
+  "24-hour ({{time}})": "24 timer ({{time}})",
+  "Automatic (from your browser)": "Automatisk (fra din browser)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Dashboardet og det, OneUptime sender dig, bruger dette format i alle browsere. Automatisk følger din browser, og beskeder bruger så 12 timer.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Dit navn og din e-mail, som dit team ser dem, og den tidszone, det tidsformat og det sprog, OneUptime bruger med dig."
 }

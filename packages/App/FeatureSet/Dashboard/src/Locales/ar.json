@@ -68735,5 +68735,10 @@
   "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "لا يملك هذا المشروع سجلّ عميل لدى مزوّد الدفع، لذلك لم يُغيَّر أي شيء ولم يُحتسب أي مبلغ. تواصل مع الدعم لإعداد الفوترة للمشروع.",
   "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.": "لا يملك هذا المشروع خطة بعد، لذلك لا يستطيع OneUptime معرفة ما يمكنه استخدامه. اختر خطة في إعدادات المشروع > الفوترة والفواتير > الفوترة.",
   "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "لا يملك هذا المشروع اشتراكًا لدى مزوّد الدفع، لذلك لم يُغيَّر أي شيء ولم يُحتسب أي مبلغ. تواصل مع الدعم لإعداد الفوترة للمشروع.",
-  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "لا يملك هذا المشروع اشتراكًا قائمًا على الاستخدام لدى مزوّد الدفع، لذلك لم يُغيَّر أي شيء ولم يُحتسب أي مبلغ. تواصل مع الدعم لإعداد الفوترة للمشروع."
+  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "لا يملك هذا المشروع اشتراكًا قائمًا على الاستخدام لدى مزوّد الدفع، لذلك لم يُغيَّر أي شيء ولم يُحتسب أي مبلغ. تواصل مع الدعم لإعداد الفوترة للمشروع.",
+  "12-hour ({{time}})": "12 ساعة ({{time}})",
+  "24-hour ({{time}})": "24 ساعة ({{time}})",
+  "Automatic (from your browser)": "تلقائي (من متصفحك)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "تستخدم لوحة المعلومات وما يرسله إليك OneUptime هذا التنسيق، في كل متصفح. التلقائي يتبع متصفحك، ويكون بنظام 12 ساعة في الرسائل.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "اسمك وبريدك الإلكتروني كما يراهما فريقك، والمنطقة الزمنية وتنسيق الوقت واللغة التي يستخدمها OneUptime معك."
 }

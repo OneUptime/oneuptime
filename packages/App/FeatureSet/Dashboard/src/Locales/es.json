@@ -68735,5 +68735,10 @@
   "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "Este proyecto no tiene registro de cliente en el proveedor de pagos, así que no se cambió ni se cobró nada. Contacte con soporte para configurar la facturación del proyecto.",
   "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.": "Este proyecto aún no tiene plan, así que OneUptime no puede saber qué puede usar. Elija un plan en Ajustes del proyecto > Facturación y facturas > Facturación.",
   "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "Este proyecto no tiene suscripción en el proveedor de pagos, así que no se cambió ni se cobró nada. Contacte con soporte para configurar la facturación del proyecto.",
-  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "Este proyecto no tiene suscripción por uso en el proveedor de pagos, así que no se cambió ni se cobró nada. Contacte con soporte para configurar la facturación del proyecto."
+  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "Este proyecto no tiene suscripción por uso en el proveedor de pagos, así que no se cambió ni se cobró nada. Contacte con soporte para configurar la facturación del proyecto.",
+  "12-hour ({{time}})": "12 horas ({{time}})",
+  "24-hour ({{time}})": "24 horas ({{time}})",
+  "Automatic (from your browser)": "Automático (según tu navegador)",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "El panel y lo que OneUptime te envía usan este formato, en cada navegador. Automático sigue a tu navegador, y en los mensajes es de 12 horas.",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Tu nombre y tu correo electrónico tal como los ve tu equipo, y la zona horaria, el formato de hora y el idioma que OneUptime usa contigo."
 }

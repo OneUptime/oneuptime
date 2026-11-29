@@ -15,10 +15,12 @@ import { WorkflowViewOnlyContext } from "./WorkflowViewOnly";
 import IconProp from "../../../Types/Icon/IconProp";
 import CronTab from "../../../Utils/CronTab";
 import { describeCronSchedule } from "../../../Utils/CronScheduleText";
+import OneUptimeDate from "../../../Types/Date";
 import {
   ReaderDateTimeFormat,
   getDateLocale,
   getDateTimeFormat,
+  getHourOption,
   isEnglishDateLanguage,
   writeStandAloneDayName,
 } from "../../../Types/DateLanguage";
@@ -103,31 +105,47 @@ const inferInitialMode: (value: string) => ScheduleMode = (
   return "preset";
 };
 
-const NEXT_RUN_FORMAT: Intl.DateTimeFormatOptions = {
-  weekday: "short",
-  year: "numeric",
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
+/*
+ * A next run's shape, on `use12HourFormat`'s clock: "09:00", or "9:00 AM"
+ * with no zero (getHourOption).
+ */
+const getNextRunFormat: (
+  use12HourFormat: boolean,
+) => Intl.DateTimeFormatOptions = (
+  use12HourFormat: boolean,
+): Intl.DateTimeFormatOptions => {
+  return {
+    weekday: "short",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: getHourOption(use12HourFormat),
+    minute: "2-digit",
+    hour12: use12HourFormat,
+  };
 };
 
 /*
  * A next run, in UTC as the schedule is: "Mon, Oct 26, 2026, 09:00 UTC",
  * or in the language of the list it is under - "Mo., 26. Okt. 2026, 09:00
  * UTC" - on the Gregorian calendar and in the language's own digits, as
- * every date is (Common/Types/DateLanguage).
+ * every date is (Common/Types/DateLanguage). On a 24-hour clock unless the
+ * reader chose a 12-hour one in User Settings: "Mon, Oct 26, 2026, 9:00 AM
+ * UTC" (#10304).
  */
 export const formatNextRun: (date: Date, language: string) => string = (
   date: Date,
   language: string,
 ): string => {
+  const options: Intl.DateTimeFormatOptions = getNextRunFormat(
+    OneUptimeDate.getChosen12HourFormatOr(false),
+  );
+
   const english: () => string = (): string => {
     const englishFormat: ReaderDateTimeFormat | null = getDateTimeFormat({
       locale: "en-US",
       timezones: ["UTC"],
-      options: NEXT_RUN_FORMAT,
+      options: options,
     });
 
     return englishFormat
@@ -142,7 +160,7 @@ export const formatNextRun: (date: Date, language: string) => string = (
   const format: ReaderDateTimeFormat | null = getDateTimeFormat({
     locale: getDateLocale(language),
     timezones: ["UTC"],
-    options: NEXT_RUN_FORMAT,
+    options: options,
   });
 
   if (!format) {

@@ -133,6 +133,8 @@ const KEPT_FOR_THE_PERSON: Record<string, string> = {
     "the person's timezone, from their account: every date in every project is shown in it",
   user_timezone_dismissed:
     "the timezone whose prompt the person put away - theirs, not a project's",
+  user_clock:
+    "the person's 12- or 24-hour clock, from their account: every time in every project is written on it",
   // Sign-up's hand-offs, read once when the account or its first project is made.
   cardRegistered: "whether the person added a payment card at sign-up",
   initialUrl: "the address the person first opened, for sign-up",

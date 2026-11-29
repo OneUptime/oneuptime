@@ -23,6 +23,12 @@ export default abstract class LoginUtil {
       UserUtil.setSavedUserTimezone(user.timezone);
     }
 
+    /*
+     * The clock this person chose, or none: never the clock of whoever
+     * used this browser before (Types/UserClock).
+     */
+    UserUtil.setSavedUserClock(user.clockFormat || null);
+
     if (user.isMasterAdmin) {
       UserUtil.setIsMasterAdmin(user.isMasterAdmin as boolean);
     } else {
