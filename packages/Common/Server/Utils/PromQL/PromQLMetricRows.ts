@@ -11,10 +11,13 @@ import {
   promQLLabelsKey,
 } from "../../../Utils/PromQL/PromQLLabels";
 import {
+  PromQLLabelsWithOrigins,
   PromQLMetricRequest,
   PromQLSeriesKind,
   attributesToPromQLLabels,
+  attributesToPromQLLabelsWithOrigins,
 } from "../../../Utils/PromQL/PromQLMetricNames";
+import PromQLLabelOrigins from "../../../Utils/PromQL/PromQLLabelOrigins";
 import { assignOwnValues } from "../../../Utils/LookupTable";
 
 /*
@@ -157,7 +160,9 @@ const ownSeriesLabels: (row: PromQLMetricRow) => PromQLLabels = (
 /*
  * The series a set of rows holds for the requests, keeping only the series
  * whose labels satisfy every matcher, and only samples after `startTimeMs`
- * and up to `endTimeMs`.
+ * and up to `endTimeMs`. Told where (labelOrigins), it also records which
+ * attributes made each label of every row a kept series was read from, so
+ * a series the expression returns can be read back to them (#10559).
  */
 export const promQLSeriesFromRows: (data: {
   rows: Array<PromQLMetricRow>;
@@ -165,12 +170,14 @@ export const promQLSeriesFromRows: (data: {
   matchers: Array<PromQLLabelMatcher>;
   startTimeMs: number;
   endTimeMs: number;
+  labelOrigins?: PromQLLabelOrigins | undefined;
 }) => Array<PromQLSeries> = (data: {
   rows: Array<PromQLMetricRow>;
   requests: Array<PromQLMetricRequest>;
   matchers: Array<PromQLLabelMatcher>;
   startTimeMs: number;
   endTimeMs: number;
+  labelOrigins?: PromQLLabelOrigins | undefined;
 }): Array<PromQLSeries> => {
   const requestsByName: Map<string, Array<PromQLMetricRequest>> = new Map();
 
@@ -194,6 +201,10 @@ export const promQLSeriesFromRows: (data: {
   // Label sets already checked against the matchers, by key.
   const accepted: Map<string, boolean> = new Map();
 
+  /*
+   * One sample of a series. Whether the matchers keep the series, which a
+   * row's labels are recorded for (labelOrigins) - whatever its time.
+   */
   const push: (
     seriesName: string,
     baseLabels: PromQLLabels,
@@ -201,14 +212,14 @@ export const promQLSeriesFromRows: (data: {
     timestampMs: number,
     value: number,
     accumulate: boolean,
-  ) => void = (
+  ) => boolean = (
     seriesName: string,
     baseLabels: PromQLLabels,
     extraLabels: PromQLLabels,
     timestampMs: number,
     value: number,
     accumulate: boolean,
-  ): void => {
+  ): boolean => {
     // Own keys: a row's attribute may be a label named __proto__.
     const labels: PromQLLabels = assignOwnValues<string>(
       {},
@@ -225,7 +236,7 @@ export const promQLSeriesFromRows: (data: {
     }
 
     if (!isAccepted) {
-      return;
+      return false;
     }
 
     let builder: SeriesBuilder | undefined = builders.get(key);
@@ -244,7 +255,7 @@ export const promQLSeriesFromRows: (data: {
 
     // A window's edges bound what is kept, after delta totals have added up.
     if (timestampMs <= data.startTimeMs || timestampMs > data.endTimeMs) {
-      return;
+      return true;
     }
 
     const last: number = builder.timestampsMs.length - 1;
@@ -252,11 +263,12 @@ export const promQLSeriesFromRows: (data: {
     // Two points at one time are one sample: the later row wins.
     if (last >= 0 && builder.timestampsMs[last] === timestampMs) {
       builder.values[last] = sampleValue;
-      return;
+      return true;
     }
 
     builder.timestampsMs.push(timestampMs);
     builder.values.push(sampleValue);
+    return true;
   };
 
   for (const row of rows) {
@@ -268,23 +280,31 @@ export const promQLSeriesFromRows: (data: {
       continue;
     }
 
-    const baseLabels: PromQLLabels = attributesToPromQLLabels(row.attributes);
+    // With their origins only when asked: the PromQL tab and Grafana read none.
+    const withOrigins: PromQLLabelsWithOrigins | null = data.labelOrigins
+      ? attributesToPromQLLabelsWithOrigins(row.attributes)
+      : null;
+    const baseLabels: PromQLLabels = withOrigins
+      ? withOrigins.labels
+      : attributesToPromQLLabels(row.attributes);
     const pointType: string = row.metricPointType || "Gauge";
     const delta: boolean = isDelta(row);
+    let isKept: boolean = false;
 
     for (const request of requests) {
       switch (request.kind) {
         case PromQLSeriesKind.Value: {
           if (pointType === "Gauge" || pointType === "Sum") {
             if (row.value !== undefined) {
-              push(
-                request.seriesName,
-                baseLabels,
-                ownSeriesLabels(row),
-                row.timestampMs,
-                row.value,
-                pointType === "Sum" && delta,
-              );
+              isKept =
+                push(
+                  request.seriesName,
+                  baseLabels,
+                  ownSeriesLabels(row),
+                  row.timestampMs,
+                  row.value,
+                  pointType === "Sum" && delta,
+                ) || isKept;
             }
           } else if (pointType === "Summary") {
             row.summaryQuantiles.forEach(
@@ -292,14 +312,15 @@ export const promQLSeriesFromRows: (data: {
                 const value: number | undefined = row.summaryValues[index];
 
                 if (value !== undefined) {
-                  push(
-                    request.seriesName,
-                    baseLabels,
-                    { quantile: formatPromQLValue(quantile) },
-                    row.timestampMs,
-                    value,
-                    false,
-                  );
+                  isKept =
+                    push(
+                      request.seriesName,
+                      baseLabels,
+                      { quantile: formatPromQLValue(quantile) },
+                      row.timestampMs,
+                      value,
+                      false,
+                    ) || isKept;
                 }
               },
             );
@@ -322,26 +343,28 @@ export const promQLSeriesFromRows: (data: {
                 ? "+Inf"
                 : formatPromQLValue(bound);
 
-            push(
-              request.seriesName,
-              baseLabels,
-              { le },
-              row.timestampMs,
-              cumulative,
-              delta,
-            );
+            isKept =
+              push(
+                request.seriesName,
+                baseLabels,
+                { le },
+                row.timestampMs,
+                cumulative,
+                delta,
+              ) || isKept;
           });
 
           // A histogram whose counts stop short of +Inf still has its total.
           if (row.bucketCounts.length <= row.explicitBounds.length) {
-            push(
-              request.seriesName,
-              baseLabels,
-              { le: "+Inf" },
-              row.timestampMs,
-              row.count ?? cumulative,
-              delta,
-            );
+            isKept =
+              push(
+                request.seriesName,
+                baseLabels,
+                { le: "+Inf" },
+                row.timestampMs,
+                row.count ?? cumulative,
+                delta,
+              ) || isKept;
           }
           break;
         }
@@ -352,14 +375,15 @@ export const promQLSeriesFromRows: (data: {
               pointType === "Summary") &&
             row.count !== undefined
           ) {
-            push(
-              request.seriesName,
-              baseLabels,
-              {},
-              row.timestampMs,
-              row.count,
-              delta,
-            );
+            isKept =
+              push(
+                request.seriesName,
+                baseLabels,
+                {},
+                row.timestampMs,
+                row.count,
+                delta,
+              ) || isKept;
           }
           break;
         }
@@ -372,19 +396,25 @@ export const promQLSeriesFromRows: (data: {
             const sum: number | undefined = row.sum ?? row.value;
 
             if (sum !== undefined) {
-              push(
-                request.seriesName,
-                baseLabels,
-                {},
-                row.timestampMs,
-                sum,
-                delta,
-              );
+              isKept =
+                push(
+                  request.seriesName,
+                  baseLabels,
+                  {},
+                  row.timestampMs,
+                  sum,
+                  delta,
+                ) || isKept;
             }
           }
           break;
         }
       }
+    }
+
+    // Only the rows of series the selector keeps: what the expression read.
+    if (withOrigins && isKept) {
+      data.labelOrigins!.record(withOrigins);
     }
   }
 

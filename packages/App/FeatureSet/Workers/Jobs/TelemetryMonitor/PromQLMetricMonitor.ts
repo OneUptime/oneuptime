@@ -25,6 +25,7 @@ import { PromQLLabels } from "Common/Utils/PromQL/PromQLLabels";
 import { getPromQLMonitorSeriesNames } from "Common/Utils/PromQL/PromQLMonitorSeries";
 import { getPromQLMonitorExpressionProblem } from "Common/Utils/PromQL/PromQLMonitorExpression";
 import PromQLMetricSeriesSource from "Common/Server/Utils/PromQL/PromQLMetricSeriesSource";
+import PromQLLabelOrigins from "Common/Utils/PromQL/PromQLLabelOrigins";
 import { TelemetryServiceFilter } from "Common/Server/Utils/Telemetry/TelemetryReadScope";
 import IncidentService from "Common/Server/Services/IncidentService";
 import IncidentStateService from "Common/Server/Services/IncidentStateService";
@@ -251,8 +252,36 @@ export interface MonitorPromQLMetricInput {
   evaluateUntil?: Date | undefined;
   // Where the series come from: the project's metrics; tests hand in their own.
   source?: PromQLSeriesSource | undefined;
+  /*
+   * What the source records of the attributes its series' labels came from
+   * (PromQLLabelOrigins): the check's own, for the source it makes. A test
+   * that hands in a source hands in what that source records, or nothing.
+   */
+  labelOrigins?: PromQLLabelOrigins | undefined;
   readOpenFingerprints?: ReadOpenSeriesFingerprints | undefined;
 }
+
+/*
+ * Each series of a check with the attributes its labels came from (#10559):
+ * what its incident's links read its logs and traces by. `resource_host_name`
+ * is the PromQL name of `resource.host.name`, which logs and spans carry,
+ * and `job` is made from the resource's service; a label read back to no
+ * one attribute is said to be left out.
+ */
+export const withPromQLLabelAttributes: (data: {
+  breakdown: Array<MetricSeriesResult>;
+  labelOrigins: PromQLLabelOrigins;
+}) => Array<MetricSeriesResult> = (data: {
+  breakdown: Array<MetricSeriesResult>;
+  labelOrigins: PromQLLabelOrigins;
+}): Array<MetricSeriesResult> => {
+  return data.breakdown.map((series: MetricSeriesResult): MetricSeriesResult => {
+    return {
+      ...series,
+      labelAttributes: data.labelOrigins.attributesOf(series.labels),
+    };
+  });
+};
 
 export const monitorPromQLMetric: (
   input: MonitorPromQLMetricInput,
@@ -283,11 +312,15 @@ export const monitorPromQLMetric: (
   const serviceFilter: TelemetryServiceFilter =
     serviceIds.length > 0 ? { serviceIds } : {};
 
+  const labelOrigins: PromQLLabelOrigins =
+    input.labelOrigins || new PromQLLabelOrigins();
+
   const source: PromQLSeriesSource =
     input.source ||
     new PromQLMetricSeriesSource({
       projectId: input.projectId,
       serviceFilter,
+      labelOrigins,
     });
 
   const times: PromQLMonitorEvaluationTimes =
@@ -321,6 +354,12 @@ export const monitorPromQLMetric: (
       openFingerprints,
     });
   }
+
+  // Only the series a check judges: what anything it opens is about.
+  seriesBreakdown = withPromQLLabelAttributes({
+    breakdown: seriesBreakdown,
+    labelOrigins,
+  });
 
   // The whole check's points, for what reads the monitor as one series.
   const allPoints: Array<AggregatedModel> = [];
