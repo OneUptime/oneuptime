@@ -4,7 +4,7 @@ VMware 監測器會監看一個 vCenter——它的資料中心、叢集、ESXi 
 
 :::cards
 - [建立監測器](#建立-vmware-監測器): 在儀表板中的六個步驟。
-- [範本](#預建警示範本): 二十五個現成的警示，每台主機、每個 VM 或每個資料存放區一個事件。
+- [範本](#預建警示範本): 二十六個現成的警示，每台主機、每個 VM 或每個資料存放區一個事件。
 - [識別屬性](#識別屬性): 如何鎖定一台主機、一個 VM 或一個資料存放區。
 - [指標](#收集的指標): 監測器可以據以發出警示的每個 `vcenter.*` 序列。
 :::
@@ -106,7 +106,7 @@ vCenter 每個收集間隔(預設 2 分鐘)讀取一次，因此 1 分鐘的視�
 
 ## 預建警示範本
 
-OneUptime 為常見的 VMware 問題提供 25 個範本，**告警內容** 清單會提供全部範本。每個範本都會建構一個完整的監測器：指標查詢、其屬性篩選器、依物件自身識別屬性的分組、一個觸發條件和一個復原條件。臨界值是可以編輯的起點。
+OneUptime 為常見的 VMware 問題提供 26 個範本，**告警內容** 清單會提供全部範本。每個範本都會建構一個完整的監測器：指標查詢、其屬性篩選器、依物件自身識別屬性的分組、一個觸發條件和一個復原條件。臨界值是可以編輯的起點。
 
 除非表格另有說明，範本讀取過去 5 分鐘。只有當條件在視窗的每一分鐘都成立時，條件才會觸發；臨界值條件會在超過臨界值 10% 之後復原，因此在這條線附近徘徊的值不會來回切換。
 
@@ -123,7 +123,8 @@ OneUptime 為常見的 VMware 問題提供 25 個範本，**告警內容** 清�
 | VM CPU Ready Contention | 虛擬機器 | 警告 | `vcenter.vm.cpu.readiness`，依 VM 取 Avg | 高於 10%：VM 已準備好執行，但主機沒有實體核心分配給它。在客體內部看不到 | 達到或低於 9% |
 | VM Memory Saturation | 虛擬機器 | 警告 | `vcenter.vm.memory.utilization`，依 VM 取 Avg | 高於其記憶體的 90%：客體即將開始分頁 | 達到或低於 81% |
 | VM Memory Ballooning | 虛擬機器 | 警告 | `vcenter.vm.memory.ballooned`，依 VM 取 Max | 高於 0：主機記憶體不足，正在從這個客體收回記憶體 | 恢復為 0 |
-| VM Memory Swapping | 虛擬機器 | 嚴重 | `vcenter.vm.memory.swapped`，依 VM 取 Max | 高於 0：VM 的部分記憶體位於主機置換檔中，可能是目前置換出的，也可能是先前記憶體壓力遺留的，ESXi 會一直保留它，直到 VM 存取它。vCenter 的概覽會區分這兩種情況：請參閱 [已置換出的記憶體不等於正在置換](/docs/telemetry/vmware#已置換出的記憶體不等於正在置換) | 恢復為 0 |
+| VM Memory Swapping | 虛擬機器 | 嚴重 | `oneuptime.vmware.vm.memory.swap_out.rate`，依 VM 取 Max | 高於 0：主機目前正在把 VM 的記憶體置換出到磁碟。先前記憶體壓力遺留在置換檔中的記憶體不會觸發它：請參閱 [已置換出的記憶體不等於正在置換](/docs/telemetry/vmware#已置換出的記憶體不等於正在置換) | 恢復為 0，或 VM 停止回報後 |
+| VM Swapped Memory High | 虛擬機器 | 警告 | `vcenter.vm.memory.swapped`，依 VM 取 Max | 高於 1024 MiB：VM 有超過 1 GiB 的記憶體位於主機置換檔中。目前並沒有在置換，但客體讀回這麼多記憶體時會停頓 | 達到或低於 1024 MiB |
 | VM Disk Latency High | 虛擬機器 | 警告 | `vcenter.vm.disk.latency.max`，依 VM 取 Max | 高於 50 ms：客體中的應用程式 I/O 逾時 | 達到或低於 45 ms |
 | VM Disk Usage High | 虛擬機器 | 警告 | `vcenter.vm.disk.utilization`，依 VM 取 Avg | 已佔用其佈建儲存的 90% 以上：精簡佈建的 VM 即將佔滿其全部大小 | 達到或低於 81% |
 | Datastore Capacity Warning | 資料存放區 | 警告 | `vcenter.datastore.disk.utilization`，依 `resource.vcenter.datastore.name` 取 Avg | 高於 80%：一個提前的警告，因為精簡磁碟和快照會很快用完剩餘空間 | 達到或低於 72% |
@@ -136,7 +137,7 @@ OneUptime 為常見的 VMware 問題提供 25 個範本，**告警內容** 清�
 | Datacenter Clusters Unhealthy | 資料中心 | 嚴重 | `vcenter.datacenter.cluster.count` 篩選到 `status = red`，依資料中心取 Max | 高於 0：某個叢集有嚴重警報，例如 HA 容錯移轉資源不足、HA 選舉失敗或嚴重的 vSAN 健康狀態檢查 | 恢復為 0 |
 | vSAN Latency High | vSAN | 警告 | `vcenter.cluster.vsan.latency.avg`，依叢集取 Avg，**過去 15 分鐘** | 高於 20 000 µs (20 ms)：vSAN 資料存放區上每個 VM 的儲存都變慢。在沒有 vSAN 的叢集上保持靜默 | 達到或低於 18 000 µs |
 | vSAN Congestion | vSAN | 警告 | `vcenter.cluster.vsan.congestions`，依叢集取 Max，**過去 15 分鐘** | 高於 0：某個磁碟群組跟不上，vSAN 正在減慢其用戶端的 I/O | 恢復為 0 |
-| Resource Pool Memory Swapped | 叢集 | 警告 | `vcenter.resource_pool.memory.swapped`，依 `resource.vcenter.resource_pool.inventory_path` 取 Max | 高於 0：資源集區的 VM 正從主機置換空間取得記憶體，通常是因為資源集區的記憶體限制或配額過低 | 恢復為 0 |
+| Resource Pool Memory Swapping | 叢集 | 警告 | `oneuptime.vmware.resource_pool.memory.swap_out.rate`，依 `resource.vcenter.resource_pool.inventory_path` 取 Max | 高於 0：主機目前正在把資源集區中 VM 的記憶體置換出到磁碟，通常是因為資源集區的記憶體限制或配額過低 | 恢復為 0，或資源集區停止回報後 |
 
 **嚴重程度** 是選擇器顯示的標籤。範本建立的事件和警示會以專案中最嚴重的事件和警示嚴重程度開始；可以在條件中修改。
 
@@ -146,11 +147,16 @@ OneUptime 為常見的 VMware 問題提供 25 個範本，**告警內容** 清�
 - **Host Not Responding 使用 Max，並在 0 時觸發**：執行中的 ESXi 主機一定會使用記憶體，因此只要有一次收集回報了使用中的記憶體，就表示主機在回應，只有在整個時段內沒有任何一次收集回報時才會觸發。
 - **每個範本都依物件自身的識別屬性分組**，因此每個受影響的物件各觸發一個事件，並且事件中會寫出該物件。例外是 **vCenter Stopped Reporting**，它監看整個 vCenter：資料中斷時，其他範本沒有可比較的資料，會維持最後的狀態，因此要靠這個範本告訴你。
 - **資料中心計數範本在序列消失後復原**：接收器只為存在的狀態記錄計數，因此最後一台紅色主機變綠後就沒有序列了，而它們的復原條件將缺少的序列計為 0。當所有資料中心都沒有序列時，只有在同一時間視窗內收到 `vcenter.datacenter.cpu.limit` 才會復原，因此已停止回報的 vCenter 不會關閉任何內容。
-- **臨界值固定在其單位上**(`%`、`ms`、`us`)，因此無論圖表顯示什麼單位，它們的意義都不變。
+- **臨界值固定在其單位上**(`%`、`ms`、`us`、`MiBy`)，因此無論圖表顯示什麼單位，它們的意義都不變。
+- **置換範本讀取置換出速率**，即 `oneuptime.vmware.vm.memory.swap_out.rate` 和 `oneuptime.vmware.resource_pool.memory.swap_out.rate`：OneUptime 根據每次回報寫入它們，由探測器收集 vCenter 時為 vSphere 自身的速率，否則為根據已置換出記憶體計算得出的速率。它們的 `source` 屬性表明是哪一種(`vsphere` 或 `derived`)。
+
+### 置換出速率推出之前建立的監測器
+
+VM Memory Swapping 和 Resource Pool Memory Swapped 過去只要有任何已置換出的記憶體就會觸發(`vcenter.vm.memory.swapped` 或 `vcenter.resource_pool.memory.swapped` 高於 0)，因此在記憶體壓力消失後的幾週內仍會呼叫。用其中任一範本建立的監測器不會被自動變更。它的 **概覽** 和 **條件** 頁面會說明它因什麼而觸發，並提供 **更新為「目前置換」**：這會讓它改為讀取置換出速率，並保留它的臨界值、事件、警示和通知對象。**建議** 會把它計為該範本，因此不會重複提供該範本。
 
 ## 收集的指標
 
-下面的指標是監測器表單提供的目錄。單位是接收器自己的單位：`MHz`、`%`、`MiBy`(MiB)、`By`(位元組)、`KiBy`、`ms`、`us`(微秒)、`{KiBy/s}`、`By/s` 和計數。標記為 _預設關閉_ 的指標在你於代理程式的 `otel-collector-config.yaml` 中開啟之前不會被收集；隨附的設定已經開啟了 `vcenter.host.memory.capacity`。
+下面的指標是監測器表單提供的目錄：接收器的 `vcenter.*` 序列，以及 OneUptime 寫入的置換速率 `oneuptime.vmware.*`。單位是接收器自己的單位：`MHz`、`%`、`MiBy`(MiB)、`By`(位元組)、`KiBy`、`ms`、`us`(微秒)、`{KiBy/s}`、`By/s` 和計數。標記為 _預設關閉_ 的指標在你於代理程式的 `otel-collector-config.yaml` 中開啟之前不會被收集；隨附的設定已經開啟了 `vcenter.host.memory.capacity`。
 
 ### 資料中心
 
@@ -198,6 +204,8 @@ OneUptime 為常見的 VMware 問題提供 25 個範本，**告警內容** 清�
 | `vcenter.host.network.packet.rate` | `{packets/s}` | 每個實體 NIC 上每秒傳送或接收的封包，依 `direction` 和 `object` |
 | `vcenter.host.network.throughput` | `{KiBy/s}` | 主機每秒傳送或接收的 KB 數，依 `direction` 和 `object` |
 | `vcenter.host.network.usage` | `{KiBy/s}` | 主機所有 NIC 的傳送與接收合計速率，依 `object` |
+| `vcenter.host.memory.swap_in.rate` | `By/s` | 主機從其置換檔讀回已置換出記憶體的速度，取自 vSphere 的 `mem.swapinRate`，為自上次收集以來的平均值。僅由探測器傳送：代理程式的接收器不讀取它 |
+| `vcenter.host.memory.swap_out.rate` | `By/s` | 主機將記憶體置換出到其置換檔的速度，取自 vSphere 的 `mem.swapoutRate`，為自上次收集以來的平均值。僅由探測器傳送 |
 
 ### 虛擬機器
 
@@ -214,7 +222,7 @@ OneUptime 為常見的 VMware 問題提供 25 個範本，**告警內容** 清�
 | `vcenter.vm.disk.utilization` | `%` | VM 的佈建儲存中已在資料存放區上佔用的百分比(0–100)——接近 100% 的精簡佈建 VM 即將佔滿其全部大小 |
 | `vcenter.vm.memory.ballooned` | `MiBy` | 氣球驅動程式(VMware Tools)從 VM 回收的客體記憶體。高於 0 表示 ESXi 主機記憶體不足 |
 | `vcenter.vm.memory.granted` | `MiBy` | 主機分配給 VM 的機器記憶體。_預設關閉_——開啟 `vcenter.vm.memory.granted` |
-| `vcenter.vm.memory.swapped` | `MiBy` | 從主機置換檔分配給 VM 的記憶體——氣球回收和壓縮之後的最後手段。ESXi 會保留已置換出的分頁，直到 VM 存取它，因此高於 0 的值可能是先前記憶體壓力遺留的 |
+| `vcenter.vm.memory.swapped` | `MiBy` | 從主機置換檔分配給 VM 的記憶體——氣球回收和壓縮之後的最後手段。ESXi 會保留已置換出的分頁，直到 VM 存取它，因此高於 0 的值可能是先前記憶體壓力遺留的；`oneuptime.vmware.vm.memory.swap_out.rate` 才說明主機目前是否正在置換 |
 | `vcenter.vm.memory.swapped_ssd` | `KiBy` | VM 被置換到主機快閃置換快取中的記憶體——比置換檔的影響小，但仍然是記憶體壓力 |
 | `vcenter.vm.memory.usage` | `MiBy` | VM 的客體正在使用中的記憶體。已開機和已關機的 VM 都會傳送(關機時為 0) |
 | `vcenter.vm.memory.utilization` | `%` | VM 的記憶體使用率，佔其設定之記憶體的百分比(0–100) |
@@ -224,6 +232,8 @@ OneUptime 為常見的 VMware 問題提供 25 個範本，**告警內容** 清�
 | `vcenter.vm.network.packet.rate` | `{packets/s}` | 每個 vNIC 每秒傳送或接收的封包，依 `direction` 和 `object` |
 | `vcenter.vm.network.throughput` | `By/s` | VM 網路每秒傳送或接收的位元組數，依 `direction` 和 `object` |
 | `vcenter.vm.network.usage` | `{KiBy/s}` | VM 的傳送與接收合計速率，依 `object` |
+| `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | 主機目前將 VM 的記憶體置換出到磁碟的速度：由探測器收集 vCenter 時為 vSphere 的 `mem.swapoutRate`，否則根據兩次回報之間 `vcenter.vm.memory.swapped` 的增加計算得出。由 OneUptime 寫入，帶有 `source` 屬性(`vsphere` 或 `derived`) |
+| `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | VM 讀回其已置換出記憶體的速度：vSphere 的 `mem.swapinRate`，否則根據其已置換出記憶體的減少計算得出。由 OneUptime 寫入，帶有 `source` 屬性 |
 
 ### 資料存放區
 
@@ -243,6 +253,8 @@ OneUptime 為常見的 VMware 問題提供 25 個範本，**告警內容** 清�
 | `vcenter.resource_pool.memory.shares` | `{shares}` | 資源集區上設定的記憶體配額 |
 | `vcenter.resource_pool.memory.swapped` | `MiBy` | 從 ESXi 主機置換空間分配給資源集區 VM 的記憶體——高於 0 的值表示資源集區中至少有一個 VM 在主機置換空間中有記憶體，可能是目前的，也可能是先前遺留的 |
 | `vcenter.resource_pool.memory.usage` | `MiBy` | 資源集區使用的記憶體，在較新的收集器組建中依 `type`(`guest` / `host` / `overhead`)細分；較舊的組建傳送一個不帶類型的序列。篩選 `type = guest` |
+| `oneuptime.vmware.resource_pool.memory.swap_out.rate` | `By/s` | 主機目前將資源集區中 VM 的記憶體置換出到磁碟的速度，根據兩次回報之間 `vcenter.resource_pool.memory.swapped` 的增加計算得出：vSphere 沒有資源集區的置換速率。由 OneUptime 寫入 |
+| `oneuptime.vmware.resource_pool.memory.swap_in.rate` | `By/s` | 資源集區中的 VM 讀回已置換出記憶體的速度，根據資源集區已置換出記憶體的減少計算得出。由 OneUptime 寫入 |
 
 ### vSAN
 
@@ -288,7 +300,7 @@ OneUptime 為常見的 VMware 問題提供 25 個範本，**告警內容** 清�
 - **某個資料存放區即將寫滿：** `vcenter.datastore.disk.utilization`，平均，依 `resource.vcenter.datastore.name` 分組，**大於** `80`。
 - **某個叢集失去了一台主機：** `vcenter.cluster.host.count` 篩選到 `effective = false`，最大值，依 `resource.vcenter.cluster.name` 分組，**大於** `0`。
 - **執行中的 VM 少於預期：** `vcenter.cluster.vm.count` 篩選到 `power_state = on` 和 `resource.vcenter.cluster.name = Production`，總和，**小於** 你預期的數量。
-- **某個 VM 在主機置換空間中保留了大量記憶體：** `vcenter.vm.memory.swapped`，最大值，依 `resource.vcenter.vm.name` 分組，**大於** `1024`。記憶體壓力消失很久之後，幾 MiB 仍可能留在那裡，因此高於 0 的閾值可以避免先前遺留的記憶體觸發該條件。
+- **某個 VM 在主機置換空間中保留了大量記憶體：** `vcenter.vm.memory.swapped`，最大值，依 `resource.vcenter.vm.name` 分組，**大於** `1024`，與 **VM Swapped Memory High** 範本相同。記憶體壓力消失很久之後，幾 MiB 仍可能留在那裡，因此高於 0 的閾值可以避免先前遺留的記憶體觸發該條件。
 
 ### 預設條件
 
