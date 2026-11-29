@@ -1,5 +1,5 @@
 import URL from "Common/Types/API/URL";
-import { DOCS_URL } from "Common/UI/Config";
+import { API_DOCS_URL, DOCS_URL } from "Common/UI/Config";
 import IconProp from "Common/Types/Icon/IconProp";
 import HeaderIconDropdownButton from "Common/UI/Components/Header/HeaderIconDropdownButton";
 import IconDropdownItem from "Common/UI/Components/Header/IconDropdown/IconDropdownItem";
@@ -13,6 +13,7 @@ import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import {
   GLOSSARY_INDEX_DOCS_PAGE,
   QUICKSTART_DOCS_PAGE,
+  WHICH_ONE_DOCS_PAGE,
   getDocsPageUrl,
 } from "Common/UI/Utils/Glossary";
 import EventName from "../../Utils/EventName";
@@ -150,11 +151,27 @@ export const useHelpEntries: (
         icon: IconProp.BookOpen,
         url: URL.fromString(getDocsPageUrl(GLOSSARY_INDEX_DOCS_PAGE, language)),
       },
+      /*
+       * Side-by-side tables for products and concepts that look alike
+       * (Incident vs Alert, Server Monitor vs Hosts, Drop Filter vs Scrub Rule, etc.).
+       */
+      {
+        id: "which-one",
+        title: t("help.whichOne", "Which One Do I Use?"),
+        icon: IconProp.Compass,
+        url: URL.fromString(getDocsPageUrl(WHICH_ONE_DOCS_PAGE, language)),
+      },
       {
         id: "documentation",
         title: t("help.documentation", "Documentation"),
         icon: IconProp.Book,
         url: URL.fromString(DOCS_URL.toString()),
+      },
+      {
+        id: "api-reference",
+        title: t("help.apiReference", "API Reference"),
+        icon: IconProp.Code,
+        url: API_DOCS_URL,
       },
     ],
     ask: [

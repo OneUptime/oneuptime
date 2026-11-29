@@ -252,3 +252,28 @@ describe("card icons", () => {
     expect(findDocsNavGroupForUrl("https://example.com")).toBeNull();
   });
 });
+
+describe("Docs header API Reference link", () => {
+  it("renders a localized API Reference link to /reference/<lang>/introduction in Header.ejs", () => {
+    const headerTemplate: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../FeatureSet/Docs/Views/Partials/Header.ejs",
+      ),
+      "utf8",
+    );
+
+    expect(headerTemplate).toContain(
+      'href="/reference/<%= lang %>/introduction"',
+    );
+    expect(headerTemplate).toContain("t('ui.apiReference')");
+
+    for (const lang of SUPPORTED_DOCS_LANGUAGE_CODES) {
+      const t: ReturnType<typeof makeT> = makeT(lang);
+      const label: string = t("ui.apiReference");
+
+      expect(label).not.toBe("ui.apiReference");
+      expect(label.trim().length).toBeGreaterThan(0);
+    }
+  });
+});
