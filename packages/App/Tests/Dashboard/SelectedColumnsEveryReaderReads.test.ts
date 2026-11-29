@@ -1,6 +1,9 @@
 import {
+  SIGNED_IN_PERMISSIONS,
   SelectedColumnFinding,
   SelectedColumnsScan,
+  getFindingKey,
+  getReaderHeldPermissions,
   getRefusedReaders,
   getTableReaders,
   scanSelectedColumns,
@@ -10,10 +13,20 @@ import CloudBudget from "Common/Models/DatabaseModels/CloudBudget";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Project from "Common/Models/DatabaseModels/Project";
 import Service from "Common/Models/DatabaseModels/Service";
+import VideoCallConnection from "Common/Models/DatabaseModels/VideoCallConnection";
 import ColumnRefusalMessage from "Common/Server/Types/Database/Permissions/ColumnRefusalMessage";
+import UserPermissionUtil from "Common/Server/Utils/UserPermission/UserPermission";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
 import Dictionary from "Common/Types/Dictionary";
-import Permission from "Common/Types/Permission";
+import HeldPermissionsUtil, {
+  HeldPermissions,
+} from "Common/Types/HeldPermissions";
+import ObjectID from "Common/Types/ObjectID";
+import Permission, {
+  PermissionHelper,
+  UserPermission,
+  UserTenantAccessPermission,
+} from "Common/Types/Permission";
 import {
   afterAll,
   beforeAll,
@@ -44,13 +57,17 @@ import path from "path";
  * reader may (ArchiveSwitchSelect, MonitorSecretKeySelect), decided as the
  * read goes out - which the scan does not see, and should not.
  *
- * KNOWN_UNREADABLE_SELECTS were on main when the guard came: settings of
- * the project that its billing and security roles read the project
- * without (Project's columns each decide: Common/Utils/Project/
- * ProjectBilling), and a video call connection's account and configuration
- * read by members who may read only its name. Each one fails for a reader
- * with only those roles. They are follow-up #11615: the list only
- * shrinks, and an entry whose read is fixed fails the guard until it goes.
+ * KNOWN_UNREADABLE_SELECTS are reads on main that some reader is refused.
+ * The list only shrinks: an entry whose read is fixed fails the guard
+ * until it goes. The guard came listing 36 (#11615). 34 were the
+ * project's settings, weighed for its billing roles and Security Admin
+ * without what the server gives every member of a project - Project User
+ * and the rows every project's set starts with, which those settings' lists
+ * name (getReaderHeldPermissions) - so the server answers them all
+ * (READS_11615_FOUND_REFUSED below; on the real server:
+ * Common/Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres). The
+ * other two are a video call connection's account and configuration, read
+ * by members who may read only its name.
  */
 
 /*
@@ -58,6 +75,17 @@ import path from "path";
  * may not read, on main when this guard came (#11615).
  */
 const KNOWN_UNREADABLE_SELECTS: Array<string> = [
+  "App/FeatureSet/Dashboard/src/Components/VideoCall/VideoCallConnectNotice.tsx VideoCallConnection.connectedAccount",
+  "App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceNotificationRulesTable.tsx VideoCallConnection.config",
+];
+
+/*
+ * The 34 reads of the project's settings the guard found refused when it
+ * came (#11615), weighed for the billing roles and Security Admin without
+ * what every member holds. Every one is still made as it was, and none is
+ * refused to anyone: each column's list names Project User.
+ */
+const READS_11615_FOUND_REFUSED: Array<string> = [
   "App/FeatureSet/Dashboard/src/Components/AISettings/useProjectAiReadiness.ts Project.enableAi",
   "App/FeatureSet/Dashboard/src/Components/AutoRemediation/useTwoApprovalsRule.ts Project.requireTwoApprovalsForRiskierFixes",
   "App/FeatureSet/Dashboard/src/Components/DashboardRecording/DashboardRecording.tsx Project.disableDashboardRecording",
@@ -78,8 +106,6 @@ const KNOWN_UNREADABLE_SELECTS: Array<string> = [
   "App/FeatureSet/Dashboard/src/Components/SecurityEvents/TrustedProxies/SecurityTrustedAutomaticallyCard.tsx Project.securityTrustPrivateAddresses",
   "App/FeatureSet/Dashboard/src/Components/Topology/NetworkTopologyDefaultLayout.ts Project.defaultNetworkTopologyLayout",
   "App/FeatureSet/Dashboard/src/Components/UserSettings/SetupChecklist/useSetupChecklist.ts Project.disableOnCallNotificationFallback",
-  "App/FeatureSet/Dashboard/src/Components/VideoCall/VideoCallConnectNotice.tsx VideoCallConnection.connectedAccount",
-  "App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceNotificationRulesTable.tsx VideoCallConnection.config",
   "App/FeatureSet/Dashboard/src/Pages/Global/ActiveAlertEpisodes.tsx Project.name",
   "App/FeatureSet/Dashboard/src/Pages/Global/ActiveAlerts.tsx Project.name",
   "App/FeatureSet/Dashboard/src/Pages/Global/ActiveIncidentEpisodes.tsx Project.name",
@@ -94,6 +120,14 @@ const KNOWN_UNREADABLE_SELECTS: Array<string> = [
   "App/FeatureSet/Dashboard/src/Pages/Settings/Invoices.tsx Project.paymentProviderSubscriptionStatus",
   "App/FeatureSet/Dashboard/src/Pages/Users/View/OnCall/Context.tsx Project.disableOnCallNotificationFallback",
   "Common/UI/Components/ModelTable/ProjectDefaultColumns.ts Project.defaultTableColumns",
+];
+
+// The readers #11615 named: the project's billing roles and Security Admin.
+const ROLES_11615_NAMED: Array<Permission> = [
+  Permission.BillingAdmin,
+  Permission.BillingMember,
+  Permission.BillingViewer,
+  Permission.SecurityAdmin,
 ];
 
 describe("every column a select names is one every reader of its table reads", () => {
@@ -138,6 +172,44 @@ describe("every column a select names is one every reader of its table reads", (
     expect(new Set(KNOWN_UNREADABLE_SELECTS).size).toBe(
       KNOWN_UNREADABLE_SELECTS.length,
     );
+  });
+
+  test("the 34 reads of the project's settings #11615 found refused are each still made as they were, and refused to nobody", () => {
+    const readKeys: Set<string> = new Set(
+      result.sites.map((site: SelectedColumnSite): string => {
+        return getFindingKey(site);
+      }),
+    );
+    const findingKeys: Set<string> = new Set(
+      result.findings.map((finding: SelectedColumnFinding): string => {
+        return finding.key;
+      }),
+    );
+
+    // Still read where #11615 found them: the guard weighs them, and passes them.
+    expect(
+      READS_11615_FOUND_REFUSED.filter((key: string): boolean => {
+        return !readKeys.has(key);
+      }),
+    ).toEqual([]);
+    expect(
+      READS_11615_FOUND_REFUSED.filter((key: string): boolean => {
+        return findingKeys.has(key);
+      }),
+    ).toEqual([]);
+    expect(new Set(READS_11615_FOUND_REFUSED).size).toBe(34);
+
+    for (const key of READS_11615_FOUND_REFUSED) {
+      const column: string = key.split(" Project.")[1]!;
+
+      expect({
+        column,
+        refused: getRefusedReaders(new Project(), column),
+      }).toEqual({
+        column,
+        refused: [],
+      });
+    }
   });
 
   test("the scan found selects to weigh: thousands of columns, as the Dashboard reads them", () => {
@@ -240,10 +312,127 @@ describe("the readers a table lets in, as the server weighs them", () => {
     expect(getRefusedReaders(new Service(), "isArchived")).toEqual([]);
   });
 
-  test("a project's setting is refused the billing and security roles, who read the project only for its billing record", () => {
-    expect(getRefusedReaders(new Project(), "enableAi")).toContain(
-      Permission.SecurityAdmin,
+  test("a member holds, besides their role, what the server gives every member of a project: Project User and the rows every project's set starts with", () => {
+    // As AccessTokenService builds a member's set, by the same functions.
+    const membership: Array<Permission> =
+      UserPermissionUtil.withProjectUserPermission(
+        UserPermissionUtil.getDefaultUserTenantAccessPermission(
+          ObjectID.generate(),
+        ),
+      ).permissions.map((row: UserPermission): Permission => {
+        return row.permission;
+      });
+
+    expect(membership).toEqual(
+      expect.arrayContaining([
+        Permission.ProjectUser,
+        Permission.CurrentUser,
+        Permission.UnAuthorizedSsoUser,
+      ]),
     );
+
+    for (const role of [...ROLES_11615_NAMED, Permission.MonitorViewer]) {
+      const held: HeldPermissions = getReaderHeldPermissions(role);
+
+      expect([...held.allowed].sort()).toEqual(
+        [...new Set([role, ...membership, ...SIGNED_IN_PERMISSIONS])].sort(),
+      );
+      expect(held.allowedProjectWide).toEqual(
+        expect.arrayContaining([role, Permission.ProjectUser]),
+      );
+      expect(held.blocked).toEqual([]);
+    }
+  });
+
+  test("a reader let in by a permission no team holds is weighed with it alone: Public, User and Logged in User need be no member", () => {
+    for (const reader of [
+      Permission.Public,
+      Permission.User,
+      Permission.CurrentUser,
+    ]) {
+      expect(PermissionHelper.isAssignableToTenant(reader)).toBe(false);
+
+      const held: HeldPermissions = getReaderHeldPermissions(reader);
+
+      expect(held.allowed).not.toContain(Permission.ProjectUser);
+      expect(held.allowed).not.toContain(Permission.UnAuthorizedSsoUser);
+      expect([...held.allowed].sort()).toEqual(
+        [...new Set([reader, ...SIGNED_IN_PERMISSIONS])].sort(),
+      );
+    }
+  });
+
+  test("the browser weighs a member as the guard does: their snapshot is the set the server built, read by the same rule (#11615)", () => {
+    // The member's set as their browser keeps it (PermissionGate.getHeldPermissionsInProject).
+    const defaults: UserTenantAccessPermission =
+      UserPermissionUtil.getDefaultUserTenantAccessPermission(
+        ObjectID.generate(),
+      );
+    const member: UserTenantAccessPermission =
+      UserPermissionUtil.withProjectUserPermission({
+        ...defaults,
+        permissions: [
+          ...defaults.permissions,
+          {
+            permission: Permission.BillingViewer,
+            labelIds: [],
+            isBlockPermission: false,
+            _type: "UserPermission",
+          },
+        ],
+      });
+    const asTheBrowserHoldsIt: HeldPermissions = HeldPermissionsUtil.fromRows({
+      rows: member.permissions,
+      globalPermissions: SIGNED_IN_PERMISSIONS,
+    });
+
+    expect([...asTheBrowserHoldsIt.allowed].sort()).toEqual(
+      [...getReaderHeldPermissions(Permission.BillingViewer).allowed].sort(),
+    );
+  });
+
+  test("the project's settings #11615 named are read by every member of the project, whatever their role: their lists name Project User", () => {
+    const project: Project = new Project();
+    const tableReaders: Array<Permission> = getTableReaders(project);
+
+    for (const role of ROLES_11615_NAMED) {
+      expect(tableReaders).toContain(role);
+    }
+
+    for (const key of READS_11615_FOUND_REFUSED) {
+      const column: string = key.split(" Project.")[1]!;
+
+      expect(project.getColumnAccessControlFor(column)?.read).toEqual(
+        expect.arrayContaining([Permission.ProjectUser]),
+      );
+      expect(getRefusedReaders(project, column)).toEqual([]);
+    }
+  });
+
+  test("a column kept from some members is still refused them: a project's AI context, a video call connection's account and configuration", () => {
+    // Narrower than membership on purpose: no Project User in its list.
+    expect(getRefusedReaders(new Project(), "aiContext")).toEqual(
+      expect.arrayContaining(ROLES_11615_NAMED),
+    );
+    expect(getRefusedReaders(new Project(), "aiContext")).not.toContain(
+      Permission.ProjectMember,
+    );
+
+    // How a connection is set up: the people who look after the settings read it.
+    for (const column of ["connectedAccount", "config"]) {
+      expect(getRefusedReaders(new VideoCallConnection(), column)).toEqual([
+        Permission.ProjectMember,
+        Permission.Viewer,
+        Permission.IncidentAdmin,
+        Permission.IncidentMember,
+        Permission.IncidentViewer,
+        Permission.AlertAdmin,
+        Permission.AlertMember,
+        Permission.AlertViewer,
+      ]);
+    }
+
+    expect(getRefusedReaders(new VideoCallConnection(), "name")).toEqual([]);
   });
 });
 
@@ -270,14 +459,14 @@ describe("the guard finds a planted select some readers are refused", () => {
       "  });",
       "}",
     ].join("\n"),
-    // A setting in a constant of another file, named whole.
+    // A setting kept from some members, in a constant of another file, named whole.
     "PlantedSettingSelect.ts": [
       'import Project from "Common/Models/DatabaseModels/Project";',
       'import Select from "Common/Types/BaseDatabase/Select";',
       "",
       "export const PLANTED_PROJECT_SELECT: Select<Project> = {",
       "  _id: true,",
-      "  enableAi: true,",
+      "  aiContext: true,",
       "};",
     ].join("\n"),
     "PlantedSettingRead.ts": [
@@ -448,9 +637,58 @@ describe("the guard finds a planted select some readers are refused", () => {
     );
 
     expect(findings).toHaveLength(1);
-    expect(findings[0]!.site.column).toBe("enableAi");
+    expect(findings[0]!.site.column).toBe("aiContext");
     expect(findings[0]!.site.writtenAt).toContain("PlantedSettingSelect.ts");
-    expect(findings[0]!.refusedReaders).toContain(Permission.SecurityAdmin);
+    expect(findings[0]!.refusedReaders).toEqual(
+      expect.arrayContaining(ROLES_11615_NAMED),
+    );
+  });
+
+  test("a setting every member reads is no finding, whatever role lets them in: what #11615 found refused, planted", async () => {
+    const memberFolder: string = fs.mkdtempSync(
+      path.join(os.tmpdir(), "selected-columns-guard-members-"),
+    );
+
+    try {
+      fs.writeFileSync(
+        path.join(memberFolder, "PlantedMemberSetting.ts"),
+        [
+          'import Project from "Common/Models/DatabaseModels/Project";',
+          'import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";',
+          "",
+          "export async function readProject(id: never): Promise<unknown> {",
+          "  return await ModelAPI.getItem<Project>({",
+          "    modelType: Project,",
+          "    id: id,",
+          "    select: { _id: true, enableAi: true, requireSsoForLogin: true, securityRiskCaseThreshold: true },",
+          "  });",
+          "}",
+        ].join("\n"),
+      );
+
+      const scanned: SelectedColumnsScan = await scanSelectedColumns([
+        memberFolder,
+      ]);
+
+      expect(
+        scanned.sites
+          .map((site: SelectedColumnSite): string => {
+            return site.column;
+          })
+          .filter((column: string): boolean => {
+            return column !== "_id";
+          })
+          .sort(),
+      ).toEqual([
+        "enableAi",
+        "requireSsoForLogin",
+        "securityRiskCaseThreshold",
+      ]);
+      expect(scanned.checkedCount).toBe(3);
+      expect(scanned.findings).toEqual([]);
+    } finally {
+      fs.rmSync(memberFolder, { recursive: true, force: true });
+    }
   });
 
   test("a column nobody but OneUptime reads is found, refused to every reader, spread in or not", () => {
