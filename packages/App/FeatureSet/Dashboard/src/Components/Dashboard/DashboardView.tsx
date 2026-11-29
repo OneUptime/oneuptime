@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import DashboardResourceScopeNotice from "./DashboardResourceScopeNotice";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import DashboardToolbar, {
   DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID,
   DASHBOARD_FULL_SCREEN_BUTTON_TEST_ID,
@@ -303,9 +304,6 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     Array<DashboardVariable>
   >([]);
 
-  const autoRefreshTimerRef: React.MutableRefObject<ReturnType<
-    typeof setInterval
-  > | null> = useRef<ReturnType<typeof setInterval> | null>(null);
   const [refreshTick, setRefreshTick] = useState<number>(0);
 
   // ref for dashboard div.
@@ -791,34 +789,12 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     }, 500);
   }, []);
 
-  useEffect(() => {
-    // Clear existing timer
-    if (autoRefreshTimerRef.current) {
-      clearInterval(autoRefreshTimerRef.current);
-      autoRefreshTimerRef.current = null;
-    }
+  const autoRefreshIntervalMs: number | null =
+    dashboardMode === DashboardMode.Edit
+      ? null
+      : getAutoRefreshIntervalInMs(autoRefreshInterval);
 
-    // Don't auto-refresh in edit mode
-    if (dashboardMode === DashboardMode.Edit) {
-      return;
-    }
-
-    const intervalMs: number | null =
-      getAutoRefreshIntervalInMs(autoRefreshInterval);
-
-    if (intervalMs !== null) {
-      autoRefreshTimerRef.current = setInterval(() => {
-        triggerRefresh();
-      }, intervalMs);
-    }
-
-    return () => {
-      if (autoRefreshTimerRef.current) {
-        clearInterval(autoRefreshTimerRef.current);
-        autoRefreshTimerRef.current = null;
-      }
-    };
-  }, [autoRefreshInterval, dashboardMode, triggerRefresh]);
+  useVisibilityAwareInterval(triggerRefresh, autoRefreshIntervalMs);
 
   /*
    * `canEditDashboard` is ANDed in here rather than only at the point the

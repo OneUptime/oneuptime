@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import TelemetryViewer from "Common/UI/Components/TelemetryViewer/TelemetryViewer";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
@@ -1122,9 +1123,6 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   >({});
 
   const [isLive, setIsLive] = useState<boolean>(false);
-  const livePollRef: React.MutableRefObject<ReturnType<
-    typeof setInterval
-  > | null> = useRef(null);
 
   // spanId of the row whose inline detail panel is open (null = all collapsed).
   const [expandedSpanId, setExpandedSpanId] = useState<string | null>(null);
@@ -2509,32 +2507,21 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     void fetchHistogramAndFacets();
   }, [fetchHistogramAndFacets]);
 
-  // Live polling
-  useEffect(() => {
-    if (livePollRef.current) {
-      clearInterval(livePollRef.current);
-      livePollRef.current = null;
-    }
-    if (isLive) {
-      livePollRef.current = setInterval(() => {
-        /*
-         * A poll never replaces a request still out: it asks for the same
-         * list, and replacing it would drop its answer - on a list slower
-         * than the interval, every answer.
-         */
-        if (spansInFlightRef.current) {
-          return;
-        }
-        void fetchSpans({ skipLoadingState: true });
-      }, LIVE_POLL_INTERVAL_MS);
-    }
-    return () => {
-      if (livePollRef.current) {
-        clearInterval(livePollRef.current);
-        livePollRef.current = null;
+  // Live polling (visibility-aware, jittered, overlap-guarded)
+  useVisibilityAwareInterval(
+    (): void | Promise<void> => {
+      /*
+       * A poll never replaces a request still out: it asks for the same
+       * list, and replacing it would drop its answer - on a list slower
+       * than the interval, every answer.
+       */
+      if (spansInFlightRef.current) {
+        return undefined;
       }
-    };
-  }, [isLive, fetchSpans]);
+      return fetchSpans({ skipLoadingState: true });
+    },
+    isLive ? LIVE_POLL_INTERVAL_MS : null,
+  );
 
   // Max duration in visible set — for duration bar scaling
   const maxDurationNano: number = useMemo(() => {

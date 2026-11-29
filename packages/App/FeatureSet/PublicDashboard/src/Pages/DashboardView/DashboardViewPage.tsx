@@ -7,6 +7,7 @@ import React, {
   useState,
 } from "react";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import DashboardCanvas from "../../Components/DashboardCanvas";
 import DashboardViewConfig, {
   AutoRefreshInterval,
@@ -205,9 +206,6 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
   const [dashboardVariables, setDashboardVariables] = useState<
     Array<DashboardVariable>
   >([]);
-  const autoRefreshTimerRef: React.MutableRefObject<ReturnType<
-    typeof setInterval
-  > | null> = useRef<ReturnType<typeof setInterval> | null>(null);
   const [refreshTick, setRefreshTick] = useState<number>(0);
 
   // The board itself: as wide as the page.
@@ -395,28 +393,10 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
     }, 500);
   }, []);
 
-  useEffect(() => {
-    if (autoRefreshTimerRef.current) {
-      clearInterval(autoRefreshTimerRef.current);
-      autoRefreshTimerRef.current = null;
-    }
-
-    const intervalMs: number | null =
-      getAutoRefreshIntervalInMs(autoRefreshInterval);
-
-    if (intervalMs !== null) {
-      autoRefreshTimerRef.current = setInterval(() => {
-        triggerRefresh();
-      }, intervalMs);
-    }
-
-    return () => {
-      if (autoRefreshTimerRef.current) {
-        clearInterval(autoRefreshTimerRef.current);
-        autoRefreshTimerRef.current = null;
-      }
-    };
-  }, [autoRefreshInterval, triggerRefresh]);
+  useVisibilityAwareInterval(
+    triggerRefresh,
+    getAutoRefreshIntervalInMs(autoRefreshInterval),
+  );
 
   const dashboardCanvasRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
