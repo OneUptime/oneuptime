@@ -44,7 +44,8 @@ import ProjectUtil from "../../../UI/Utils/Project";
 const PROJECT_ID: string = "11670000-0000-4000-8000-000000000001";
 
 let mockProductsState: ProjectProductsState = {
-  isLoading: false,
+  isFresh: true,
+  error: null,
   answer: {
     ...getEmptyProjectProductsAnswer(),
     offOnServer: {},
@@ -63,7 +64,8 @@ function renderConnectHub(): void {
 
 beforeEach(() => {
   mockProductsState = {
-    isLoading: false,
+    isFresh: true,
+    error: null,
     answer: {
       ...getEmptyProjectProductsAnswer(),
       offOnServer: {},
@@ -214,7 +216,8 @@ describe("ConnectHubCatalog", () => {
 describe("ConnectHubView", () => {
   test("renders heading, categories, guided setup & in-use pills, and Fleet bridge", () => {
     mockProductsState = {
-      isLoading: false,
+      isFresh: true,
+      error: null,
       answer: {
         ...getEmptyProjectProductsAnswer(),
         offOnServer: {},
@@ -283,7 +286,8 @@ describe("ConnectHubView", () => {
 
   test("hides Fleet bridge when Inventory is off on the server", () => {
     mockProductsState = {
-      isLoading: false,
+      isFresh: true,
+      error: null,
       answer: {
         ...getEmptyProjectProductsAnswer(),
         offOnServer: {

@@ -82,7 +82,8 @@ jest.mock(
 const PROJECT_ID: string = "11670000-0000-4000-8000-000000000003";
 
 let mockProductsState: ProjectProductsState = {
-  isLoading: false,
+  isFresh: true,
+  error: null,
   answer: {
     ...getEmptyProjectProductsAnswer(),
     offOnServer: {},
@@ -181,7 +182,8 @@ function renderFleet(): void {
 
 beforeEach(() => {
   mockProductsState = {
-    isLoading: false,
+    isFresh: true,
+    error: null,
     answer: {
       ...getEmptyProjectProductsAnswer(),
       offOnServer: {},
@@ -385,7 +387,8 @@ describe("FleetConsoleView component", () => {
 
   test("renders empty state when no fleet resources are connected and hides off-product cross-links", async () => {
     mockProductsState = {
-      isLoading: false,
+      isFresh: true,
+      error: null,
       answer: {
         ...getEmptyProjectProductsAnswer(),
         offOnServer: {

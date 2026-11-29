@@ -91,12 +91,12 @@ describe("ToolSubsetter: core invariants & <= 25 budget", () => {
       {
         label: "Data Security review",
         prompt: "Which data stores expose sensitive PII?",
-        pageContext: { type: AIChatPageContextType.DataStores },
+        pageContext: { type: AIChatPageContextType.DataSecurity },
       },
       {
         label: "Workflow authoring",
         prompt: "Build a workflow that triggers when an incident is created",
-        pageContext: { type: AIChatPageContextType.Workflows },
+        pageContext: { type: AIChatPageContextType.Workflow },
       },
     ];
 
@@ -135,7 +135,7 @@ describe("ToolSubsetter: core invariants & <= 25 budget", () => {
       ALL_READONLY_TOOLS,
       {
         prompt: "Monitor example.com and check active monitors",
-        pageContext: { type: AIChatPageContextType.Monitors },
+        pageContext: { type: AIChatPageContextType.MonitorsList },
       },
     );
 
@@ -153,7 +153,7 @@ describe("ToolSubsetter: core invariants & <= 25 budget", () => {
       {
         prompt:
           "Monitor example.com, create an SLO, and declare an incident now",
-        pageContext: { type: AIChatPageContextType.Monitors },
+        pageContext: { type: AIChatPageContextType.MonitorsList },
       },
     );
     expect(broad.length).toBe(ALL_READONLY_TOOLS.length);

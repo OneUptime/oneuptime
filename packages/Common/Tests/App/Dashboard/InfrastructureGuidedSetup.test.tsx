@@ -179,7 +179,8 @@ const PROJECT_ID: string = "11670000-0000-4000-8000-000000000002";
 const USER_ID: string = "11670000-0000-4000-8000-000000000009";
 
 let mockProductsState: ProjectProductsState = {
-  isLoading: false,
+  isFresh: true,
+  error: null,
   answer: {
     ...getEmptyProjectProductsAnswer(),
     offOnServer: {},
@@ -203,7 +204,8 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   mockProductsState = {
-    isLoading: false,
+    isFresh: true,
+    error: null,
     answer: {
       ...getEmptyProjectProductsAnswer(),
       offOnServer: {},

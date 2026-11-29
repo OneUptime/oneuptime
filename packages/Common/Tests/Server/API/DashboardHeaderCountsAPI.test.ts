@@ -291,7 +291,7 @@ describe("DashboardHeaderCountsAPI (computeDashboardHeaderCounts)", () => {
       await computeDashboardHeaderCounts({
         props: makeUserProps({
           tenantId: PROJECT_ID,
-          permissions: [Permission.ReadIncident],
+          permissions: [Permission.ReadProjectIncident],
         }),
         request: {
           includeDataObservability: true,

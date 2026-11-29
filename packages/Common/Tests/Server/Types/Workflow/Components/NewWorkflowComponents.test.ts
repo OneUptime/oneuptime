@@ -15,6 +15,7 @@ import MicrosoftTeamsUtil from "../../../../../Server/Utils/Workspace/MicrosoftT
 import SlackUtil from "../../../../../Server/Utils/Workspace/Slack/Slack";
 import WorkspaceProjectAuthToken from "../../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import HTTPResponse from "../../../../../Types/API/HTTPResponse";
+import Exception from "../../../../../Types/Exception/Exception";
 import ObjectID from "../../../../../Types/ObjectID";
 import RunbookTriggerType from "../../../../../Types/Runbook/RunbookTriggerType";
 import { ForEachOperation } from "../../../../../Types/Workflow/Components/ForEach";
@@ -48,9 +49,10 @@ function makeOptions(): RunOptions {
     workflowLogId: WORKFLOW_LOG_ID,
     workflowId: WORKFLOW_ID,
     projectId: PROJECT_ID,
-    onError: (err: Error): Error => {
+    onError: (err: Exception): Exception => {
       return err;
     },
+    executeWorkflow: async (): Promise<void> => {},
   };
 }
 

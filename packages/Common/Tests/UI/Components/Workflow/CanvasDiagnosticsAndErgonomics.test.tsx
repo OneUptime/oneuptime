@@ -67,7 +67,6 @@ describe("buildNodeExecutionOverlays", () => {
     ];
 
     const trace: WorkflowStepTrace = {
-      version: 1,
       isDryRun: true,
       steps: [
         {
@@ -141,7 +140,6 @@ describe("buildNodeExecutionOverlays", () => {
       makeNode("n2", "transform-1"),
     ];
     const trace: WorkflowStepTrace = {
-      version: 1,
       singleStepComponentId: "transform-1",
       steps: [
         {
