@@ -1,9 +1,15 @@
 import { CloudConnectionAuthMethod } from "../../../../Types/CloudConnection/CloudConnectionCatalog";
 import { CloudConnectionFailureKind } from "../../../../Types/CloudConnection/CloudConnectionTest";
 import Dictionary from "../../../../Types/Dictionary";
+import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import DataSourceHttpFetch from "../../DataSource/HttpFetch";
 import LlmProviderError from "../../LlmObservability/LlmProviderError";
+import {
+  readArray,
+  readObject,
+  readText,
+} from "../../LlmObservability/LlmProviderHttp";
 import {
   CLOUD_DEFAULT_SLEEP,
   CloudConnectionSettings,
@@ -20,6 +26,7 @@ import {
   readXmlTag,
   sendAwsRequest,
 } from "./AwsApi";
+import { parseTrailEvent } from "./AwsChanges";
 import AwsCloudConnector from "./AwsCloudConnector";
 import { getIamEndpoint } from "./AwsInventory";
 
@@ -45,6 +52,13 @@ import { getIamEndpoint } from "./AwsInventory";
  *   ListAttachedRolePolicies   the managed policies attached to the role
  *   ListRolePolicies           the names of the role's inline policies
  *   GetRolePolicy              one of them's document (#11377)
+ *
+ * and, from the account's CloudTrail event history, with the read every
+ * connection has for what changed (cloudtrail:LookupEvents):
+ *
+ *   LookupEvents (EventId)     the call an attack made, whole: a policy
+ *                              document longer than the 1,000 characters
+ *                              OneUptime keeps of an event (#11551)
  *
  * IAM is global: one endpoint a partition (getIamEndpoint), signed for its
  * Region, through the query protocol, answered in XML. A connection that
@@ -74,6 +88,26 @@ export const AWS_IAM_MAX_LIST_PAGES: number = 5;
 const DEFAULT_MAX_REQUESTS: number = 80;
 const DEFAULT_MAX_DURATION_MS: number = 60 * 1000;
 
+/*
+ * One case's reads of one account's CloudTrail event history (#11551): a
+ * document cut short is rare - a policy longer than 1,000 characters - and
+ * LookupEvents answers two requests a second, so a few documents, with
+ * room for a throttled request asked again.
+ */
+export const AWS_IAM_EVENT_HISTORY_MAX_REQUESTS: number = 10;
+
+const CLOUDTRAIL_LOOKUP_TARGET: string =
+  "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.LookupEvents";
+
+export const AWS_CLOUDTRAIL_PROVIDER_TITLE: string = "AWS CloudTrail";
+
+// A Region's name, as AWS writes one: us-east-1, us-gov-west-1, cn-north-1.
+const AWS_REGION: RegExp =
+  /^[a-z]{2}(?:-gov|-iso|-isob)?-[a-z]{2,12}-[0-9]{1,2}$/;
+
+// A CloudTrail event's id: a UUID, as CloudTrail writes one, and AWS's examples' too.
+const CLOUDTRAIL_EVENT_ID: RegExp = /^[A-Za-z0-9-]{1,128}$/;
+
 // IAM's code for a user, or a user's login profile, that is not there.
 const NO_SUCH_ENTITY: string = "NoSuchEntity";
 
@@ -82,6 +116,14 @@ export interface AwsIamSession {
   transport: CloudConnectorTransport;
   credentials: AwsCredentials;
   budget: CloudReadBudget;
+  /*
+   * The reads of the account's CloudTrail event history the session may
+   * still make (#11551): a policy document CloudTrail's attribute was cut
+   * short of, read whole (getAwsCloudTrailEventRecord). A budget of their
+   * own, so they never take an IAM read's place. None: it reads no event
+   * history, and a document cut short stays a person's to confirm.
+   */
+  eventHistoryBudget?: CloudReadBudget | undefined;
   now?: (() => Date) | undefined;
   sleep: (milliseconds: number) => Promise<void>;
   partition: AwsPartition;
@@ -191,6 +233,10 @@ export async function openAwsIamSession(
     transport,
     credentials,
     budget,
+    eventHistoryBudget: new CloudReadBudget({
+      maxRequests: AWS_IAM_EVENT_HISTORY_MAX_REQUESTS,
+      maxDurationMs: DEFAULT_MAX_DURATION_MS,
+    }),
     now: options.now,
     sleep: options.sleep || CLOUD_DEFAULT_SLEEP,
     partition: getAwsIamPartition(settings),
@@ -630,6 +676,102 @@ export async function getAwsIamRolePolicyDocument(
     policyName: data.policyName,
     step: "IAM role inline policy document lookup",
   });
+}
+
+// ---------- The call an attack made, whole (#11551) ----------
+
+/*
+ * The Region a CloudTrail event is looked up in: the one its record names,
+ * where the event history shows it - IAM's own calls are us-east-1's - or,
+ * when it names none of the session's partition, the one IAM's calls are
+ * recorded in there (getIamEndpoint): us-east-1, us-gov-west-1,
+ * cn-north-1.
+ */
+export function getAwsEventHistoryRegion(
+  session: Pick<AwsIamSession, "partition">,
+  region: string,
+): string {
+  const named: string = region.trim();
+
+  return AWS_REGION.test(named) && getAwsPartition(named) === session.partition
+    ? named
+    : getIamEndpoint(session.partition).region;
+}
+
+/*
+ * The record CloudTrail keeps of one event, whole, from the account's
+ * event history: LookupEvents by its EventId (one lookup attribute, the
+ * history's own), in the Region getAwsEventHistoryRegion names, with the
+ * read of what changed every AWS connection is granted
+ * (cloudtrail:LookupEvents). OneUptime keeps an event's first 1,000
+ * characters of each value, so a policy document longer than that is read
+ * whole here (#11551).
+ *
+ * The history keeps 90 days: null for an event it no longer has, or never
+ * had. Read within the session's own budget of these reads
+ * (eventHistoryBudget) - none, no read: null - two requests a second at
+ * most, as CloudTrail answers them. A refusal is AwsIamAccessNotGranted;
+ * any other failure is thrown, as AWS answered it.
+ */
+export async function getAwsCloudTrailEventRecord(
+  session: AwsIamSession,
+  event: { eventId: string; region: string },
+): Promise<JSONObject | null> {
+  const eventId: string = event.eventId.trim();
+
+  if (!session.eventHistoryBudget || !CLOUDTRAIL_EVENT_ID.test(eventId)) {
+    return null;
+  }
+
+  const region: string = getAwsEventHistoryRegion(session, event.region);
+  let answer: { json: JSONObject };
+
+  try {
+    answer = await sendAwsRequest({
+      transport: session.transport,
+      credentials: session.credentials,
+      service: "cloudtrail",
+      region,
+      target: CLOUDTRAIL_LOOKUP_TARGET,
+      jsonVersion: "1.1",
+      body: {
+        LookupAttributes: [
+          { AttributeKey: "EventId", AttributeValue: eventId },
+        ],
+      },
+      step: `CloudTrail event lookup in ${region}`,
+      providerTitle: AWS_CLOUDTRAIL_PROVIDER_TITLE,
+      now: session.now,
+      sleep: session.sleep,
+      budget: session.eventHistoryBudget,
+    });
+  } catch (error) {
+    if (
+      error instanceof LlmProviderError &&
+      error.kind === CloudConnectionFailureKind.Permission
+    ) {
+      throw new AwsIamAccessNotGranted({
+        action: "cloudtrail:LookupEvents",
+        subject: session.subject,
+      });
+    }
+
+    throw error;
+  }
+
+  for (const raw of readArray(answer.json["Events"])) {
+    const found: JSONObject = readObject(raw);
+
+    if (readText(found["EventId"]) !== eventId) {
+      continue;
+    }
+
+    const record: JSONObject = parseTrailEvent(found["CloudTrailEvent"]);
+
+    return readText(record["eventID"]) === eventId ? record : null;
+  }
+
+  return null;
 }
 
 // ---------- Where a person undoes it ----------
