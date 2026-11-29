@@ -79,6 +79,8 @@ export interface ComponentProps {
   currentProject: Project | null;
   // How many rows the table holds after each load.
   onPermissionCountChange?: ((count: number) => void) | undefined;
+  // Changes whenever Product Access saves a level: read again.
+  refreshToggle?: string | undefined;
   /*
    * How many custom roles the key has (folded under More settings): with
    * one, the empty allow card says the roles give the key its access
@@ -251,6 +253,7 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
   return (
     <ModelTable<ApiKeyPermission>
       modelType={ApiKeyPermission}
+      refreshToggle={props.refreshToggle}
       id={
         isBlock ? "api-key-block-permission-table" : "api-key-permission-table"
       }

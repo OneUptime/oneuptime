@@ -15,6 +15,7 @@ import {
 } from "@oneuptime/dashboard/Components/CustomRole/CustomRoleCopy";
 import { getCustomRoleEditFormFields } from "./CustomRoleCreateForm";
 import CustomRolePermissionTable from "./CustomRolePermissionTable";
+import CustomRoleProductAccess from "@oneuptime/dashboard/Components/Permission/CustomRoleProductAccess";
 import {
   CustomRoleReachDetails,
   loadCustomRoleReach,
@@ -112,6 +113,8 @@ const TeamRoleView: FunctionComponent<PageComponentProps> = (
   // Counts the reads of the role's permissions: what its API keys get follows.
   const [permissionsChangeToggle, setPermissionsChangeToggle] =
     useState<number>(0);
+  const [tableRefresh, setTableRefresh] = useState<string>("");
+  const [productAccessRefresh, setProductAccessRefresh] = useState<string>("");
 
   /*
    * Whether the reader may read the project's workflows: then the reach
@@ -240,7 +243,21 @@ const TeamRoleView: FunctionComponent<PageComponentProps> = (
         roleName={roleName}
         description={permissionsDescription}
         isReadOnly={isReadOnly}
+        refreshToggle={tableRefresh}
         onPermissionCountChange={() => {
+          setPermissionsChangeToggle((count: number): number => {
+            return count + 1;
+          });
+          setProductAccessRefresh(ObjectID.generate().toString());
+        }}
+      />
+
+      <CustomRoleProductAccess
+        customRoleId={modelId}
+        isReadOnly={isReadOnly}
+        refreshToggle={productAccessRefresh}
+        onLevelChange={() => {
+          setTableRefresh(ObjectID.generate().toString());
           setPermissionsChangeToggle((count: number): number => {
             return count + 1;
           });

@@ -85,6 +85,8 @@ export interface ComponentProps {
   description: string;
   // After every load: how many permissions the role holds.
   onPermissionCountChange?: ((count: number) => void) | undefined;
+  // Changes whenever Product Access saves a level: read again.
+  refreshToggle?: string | undefined;
   /*
    * The Enterprise license has lapsed or leaves custom roles out: nothing
    * can be added or changed, and permissions can still be removed.
@@ -237,6 +239,7 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
   return (
     <ModelTable<CustomRolePermission>
       modelType={CustomRolePermission}
+      refreshToggle={props.refreshToggle}
       userPreferencesKey="custom-role-permission-table"
       id="table-custom-role-permission"
       isDeleteable={true}

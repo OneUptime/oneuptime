@@ -14,7 +14,15 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 export const PRODUCT_ACCESS_TITLE: string = translationKey("Product Access");
 
 export const PRODUCT_ACCESS_DESCRIPTION: string = translationKey(
-  "Give this team a level in the products it works with. A level reaches that product alone. Monitors, Incidents and other areas with roles of their own are given with Add Role.",
+  "Set this team's access level for every product in one place. Optionally narrow any row to owned resources or specific labels.",
+);
+
+export const API_KEY_PRODUCT_ACCESS_DESCRIPTION: string = translationKey(
+  "Set this API key's access level for every product in one place. Optionally narrow any row to specific labels.",
+);
+
+export const CUSTOM_ROLE_PRODUCT_ACCESS_DESCRIPTION: string = translationKey(
+  "Set this custom role's access level for every product in one place. Optionally narrow any row to owned resources or specific labels.",
 );
 
 // A cleared list: the team holds none of the product's levels.
