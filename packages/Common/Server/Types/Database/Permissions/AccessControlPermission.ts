@@ -17,9 +17,8 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import NotFoundException from "../../../../Types/Exception/NotFoundException";
 import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
-import MultiSearch from "../../../../Types/BaseDatabase/MultiSearch";
-import FilterGroups from "../../../../Types/BaseDatabase/FilterGroups";
 import OwnedScopePermission from "./OwnedScopePermission";
+import QueryColumnsCompared from "./QueryColumnsCompared";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../../Types/Permission";
 import LabelAccess, {
@@ -1412,39 +1411,17 @@ export default class AccessControlPermission {
   }
 
   /*
-   * The columns a query compares: its own keys, the fields a free-text
-   * search reads, and the columns each group of a filter compares - as a
-   * column kept to its owners is looked for in a filter
-   * (OwnedScopePermission.getTeamListsOfColumnsKeptToOwnersNamed).
+   * The columns a query compares: its own keys, and for a filter shape whose
+   * key is no column the columns it compares instead - a free-text search's
+   * fields, each group's columns, the relations a filter by linked records
+   * names (#11429) - by the one reading every rule that narrows by a
+   * filter's columns shares (QueryColumnsCompared), the columns kept to
+   * owners among them.
    */
   private static getColumnsNamedByQuery<TBaseModel extends BaseModel>(
     query: Query<TBaseModel>,
   ): Array<string> {
-    const named: Set<string> = new Set<string>();
-
-    for (const key of Object.keys(query || {})) {
-      const value: unknown = (query as Dictionary<unknown>)[key];
-
-      if (value instanceof MultiSearch) {
-        for (const field of value.fields || []) {
-          named.add(field);
-        }
-
-        continue;
-      }
-
-      if (value instanceof FilterGroups) {
-        for (const column of value.columns) {
-          named.add(column);
-        }
-
-        continue;
-      }
-
-      named.add(key);
-    }
-
-    return Array.from(named);
+    return QueryColumnsCompared.getColumns(query);
   }
 
   /*

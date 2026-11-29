@@ -43,6 +43,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import { DataSource, FindOperator, Repository } from "typeorm";
 
 /*
@@ -469,7 +470,7 @@ describe("the condition a reach keeps the related records by", () => {
   });
 
   test("scoped to Owned: the records the owners' answer names", async () => {
-    const owned: jest.SpiedFunction<
+    const owned: SpyInstance<
       typeof OwnedScopePermission.getOwnedRecordsCondition
     > = jest
       .spyOn(OwnedScopePermission, "getOwnedRecordsCondition")
