@@ -417,4 +417,70 @@ export default class ApiKey extends BaseModel {
     nullable: true,
   })
   public apiKeyHint?: string = undefined;
+
+  /*
+   * Kill-switch for pausing an API key without deleting or rotating it
+   * (#11686): turning it off immediately rejects requests presenting this
+   * key while keeping the record, its permissions, and its audit history.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectApiKey,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ReadProjectApiKey,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectApiKey,
+    ],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.Boolean,
+    title: "Enabled",
+    description:
+      "Turn this off to immediately stop accepting API requests with this key, without deleting it. Turn it back on to resume.",
+    defaultValue: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: true,
+  })
+  public isEnabled?: boolean = undefined;
+
+  /*
+   * Written by the API key authentication path only (`create: []`,
+   * `update: []`), throttled in-process so it answers "is anything still
+   * using this key?" without hammering Postgres.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ReadProjectApiKey,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Last Used At",
+    description:
+      "The last time an API request authenticated with this key. Empty means it has never been used since this was recorded.",
+    example: "2025-12-31T23:59:59Z",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public lastUsedAt?: Date = undefined;
 }

@@ -35,6 +35,13 @@ const POSITIVE_TTL_MS: number = 60 * 1000;
 const NEGATIVE_TTL_MS: number = 10 * 1000;
 
 /*
+ * How often a single API key's `lastUsedAt` column may be rewritten per
+ * process (#11686): answers "is anything still using this key?" without
+ * turning every authenticated API request into a Postgres UPDATE.
+ */
+export const API_KEY_LAST_USED_THROTTLE_MS: number = 5 * 60 * 1000;
+
+/*
  * How long a process goes by what it last found about keys stored as they
  * were written (mayHoldKeysStoredAsWritten), before it asks again.
  */
@@ -144,6 +151,13 @@ export class Service extends DatabaseService<Model> {
    * the key's hash, so what the process keeps is no key.
    */
   private apiKeyCache: InMemoryTTLCache<CachedApiKey | null> =
+    new InMemoryTTLCache(10_000);
+
+  /*
+   * Per-key throttle for the lastUsedAt stamp (#11686). Mirrors
+   * TelemetryIngestionKeyService.lastUsedWriteThrottle.
+   */
+  private lastUsedWriteThrottle: InMemoryTTLCache<boolean> =
     new InMemoryTTLCache(10_000);
 
   /*
@@ -478,7 +492,7 @@ export class Service extends DatabaseService<Model> {
       row = await this.findLiveKeyStoredAs(normalizedKey);
     }
 
-    if (!row || !row.id || !row.projectId) {
+    if (!row || !row.id || !row.projectId || row.isEnabled === false) {
       this.apiKeyCache.set(cacheKey, null, NEGATIVE_TTL_MS);
       return null;
     }
@@ -530,6 +544,7 @@ export class Service extends DatabaseService<Model> {
     return await this.findOneBy({
       query: {
         apiKey: new HashedString(storedValue, true),
+        isEnabled: true,
         expiresAt: QueryHelper.greaterThan(OneUptimeDate.getCurrentDate()),
       },
       select: {
@@ -537,9 +552,50 @@ export class Service extends DatabaseService<Model> {
         projectId: true,
         name: true,
         expiresAt: true,
+        isEnabled: true,
       },
       props: { isRoot: true },
     });
+  }
+
+  /*
+   * Stamps `lastUsedAt` for an API key that just authenticated a request
+   * (#11686). Throttled per process and written without hooks so liveness
+   * tracking never invalidates `apiKeyCache`, never mutates `updatedAt`, and
+   * never fails an authenticated API request if Postgres hiccups.
+   */
+  @CaptureSpan()
+  public async markUsed(apiKeyId: ObjectID): Promise<void> {
+    if (!apiKeyId) {
+      return;
+    }
+
+    const throttleKey: string = apiKeyId.toString();
+
+    try {
+      if (this.lastUsedWriteThrottle.get(throttleKey) !== undefined) {
+        return;
+      }
+
+      this.lastUsedWriteThrottle.set(
+        throttleKey,
+        true,
+        API_KEY_LAST_USED_THROTTLE_MS,
+      );
+
+      await this.updateColumnsByIdWithoutHooks({
+        id: apiKeyId,
+        data: {
+          lastUsedAt: OneUptimeDate.getCurrentDate(),
+        },
+        skipUpdateDateColumn: true,
+      });
+    } catch (err) {
+      logger.warn(
+        `ApiKeyService: could not stamp lastUsedAt for API key ${throttleKey}`,
+      );
+      logger.warn(err);
+    }
   }
 
   /*

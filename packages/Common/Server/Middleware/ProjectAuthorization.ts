@@ -428,6 +428,13 @@ export default class ProjectMiddleware {
               .userTenantAccessPermission as Dictionary<UserTenantAccessPermission>
           )[tenantId.toString()] = userTenantAccessPermission;
 
+          /*
+           * Stamp lastUsedAt asynchronously (throttled per process, hook-free)
+           * so administrators can tell which keys are active before rotating
+           * or deleting them (#11686).
+           */
+          void ApiKeyService.markUsed(apiKeyRow.id);
+
           return next();
         }
       }
