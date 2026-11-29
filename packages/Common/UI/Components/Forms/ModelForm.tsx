@@ -206,6 +206,10 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   formRef?: undefined | MutableRefObject<FormProps<FormValues<TBaseModel>>>;
   // Whether the step on screen is the last one (see BasicForm).
   onIsLastFormStep?: undefined | ((isLastFormStep: boolean) => void);
+  // Whether the step on screen is the first one (see BasicForm).
+  onIsFirstFormStep?: undefined | ((isFirstFormStep: boolean) => void);
+  // Whether the reader has unsaved edits in the form (see BasicForm).
+  onDirtyChange?: undefined | ((isDirty: boolean) => void);
   onLoadingChange?: undefined | ((isLoading: boolean) => void);
   initialValues?: FormValues<TBaseModel> | undefined;
   modelIdToEdit?: ObjectID | undefined;
@@ -277,7 +281,11 @@ const ModelForm: <TBaseModel extends BaseModel>(
 ): ReactElement => {
   const [fields, setFields] = useState<Fields<TBaseModel>>([]);
   const [isLoading, setLoading] = useState<boolean>(false);
-  const [isFetching, setIsFetching] = useState<boolean>(false);
+  const [isFetching, setIsFetching] = useState<boolean>(
+    props.formType === FormType.Update &&
+      !props.doNotFetchExistingModel &&
+      Boolean(props.modelIdToEdit),
+  );
   /*
    * A rule's form, while the condition builder's file is on its way
    * (LazyRuleCriteriaModelForm), and why it did not arrive if it did not.
@@ -2095,6 +2103,9 @@ const ModelForm: <TBaseModel extends BaseModel>(
         )}
         onFormStepChange={props.onFormStepChange}
         onIsLastFormStep={props.onIsLastFormStep}
+        onIsFirstFormStep={props.onIsFirstFormStep}
+        onDirtyChange={props.onDirtyChange}
+        isEditingExistingRecord={props.formType === FormType.Update}
         fields={fieldsToRender}
         steps={props.steps}
         onChange={(

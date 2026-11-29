@@ -4718,5 +4718,7 @@
   "Remove this filter": "Remove this filter",
   "Remove {{filter}} filter": "Remove {{filter}} filter",
   "Filter: {{count}} applied": "Filter: {{count}} applied",
-  "Filter: {{count}} applied_one": "Filter: {{count}} applied"
+  "Filter: {{count}} applied_one": "Filter: {{count}} applied",
+  "Discard unsaved changes?": "Discard unsaved changes?",
+  "Keep Editing": "Keep Editing"
 }

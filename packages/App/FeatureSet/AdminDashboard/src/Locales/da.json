@@ -4718,5 +4718,7 @@
   "Remove this filter": "Fjern dette filter",
   "Remove {{filter}} filter": "Fjern filteret for {{filter}}",
   "Filter: {{count}} applied": "Filter: {{count}} anvendt",
-  "Filter: {{count}} applied_one": "Filter: {{count}} anvendt"
+  "Filter: {{count}} applied_one": "Filter: {{count}} anvendt",
+  "Discard unsaved changes?": "Kassér ikke-gemte ændringer?",
+  "Keep Editing": "Fortsæt med at redigere"
 }
