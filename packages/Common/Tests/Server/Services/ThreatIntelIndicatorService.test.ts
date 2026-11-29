@@ -95,6 +95,59 @@ function capturedQueryTexts(spy: Spy): Array<string> {
   });
 }
 
+// A parameter's text sent hex encoded, kept out of ClickHouse's records (#11623).
+const HEX_TEXT_PATTERN: RegExp = /^(?:[0-9a-f]{2})+$/;
+// A piece of a long hex parameter: p3_0, p3_1, ...
+const PIECE_KEY_PATTERN: RegExp = /^(p\d+)_(\d+)$/;
+
+/*
+ * What a statement sends ClickHouse, one text a parameter, as ClickHouse
+ * decodes it: a value kept out of the plan goes as hex, a long one in
+ * pieces (Statement), and is read back here as the text it was.
+ */
+function sentTextsOf(statement: Statement): Array<string> {
+  const params: Record<string, unknown> = (statement.query_params ||
+    {}) as Record<string, unknown>;
+  const pieces: Map<string, Array<[number, string]>> = new Map();
+  const texts: Array<string> = [];
+
+  for (const [key, value] of Object.entries(params)) {
+    const piece: RegExpMatchArray | null = key.match(PIECE_KEY_PATTERN);
+
+    if (piece && typeof value === "string") {
+      const list: Array<[number, string]> = pieces.get(piece[1]!) || [];
+
+      list.push([Number(piece[2]), value]);
+      pieces.set(piece[1]!, list);
+      continue;
+    }
+
+    texts.push(
+      typeof value === "string" && HEX_TEXT_PATTERN.test(value)
+        ? Buffer.from(value, "hex").toString("utf8")
+        : JSON.stringify(value),
+    );
+  }
+
+  for (const list of pieces.values()) {
+    list.sort((a: [number, string], b: [number, string]): number => {
+      return a[0] - b[0];
+    });
+    texts.push(
+      Buffer.from(
+        list
+          .map(([, hex]: [number, string]): string => {
+            return hex;
+          })
+          .join(""),
+        "hex",
+      ).toString("utf8"),
+    );
+  }
+
+  return texts;
+}
+
 /*
  * The read of which lengths a project's or a feed's address ranges have
  * (#11518), which the lookups of addresses and each check ask first.
@@ -291,26 +344,27 @@ describe("ThreatIntelIndicatorService.findActiveIndicatorsByValues", () => {
       now: NOW,
     });
 
+    // What each lookup sent, one text a parameter.
     const lookups: Array<Array<string>> = spy.mock.calls.map(
       (call: Array<unknown>): Array<string> => {
-        const params: Record<string, unknown> = (call[0] as Statement)
-          .query_params as Record<string, unknown>;
-
-        return Object.values(params).find((param: unknown): boolean => {
-          return Array.isArray(param);
-        }) as Array<string>;
+        return sentTextsOf(call[0] as Statement);
       },
     );
+    const asked: Array<string> = lookups
+      .flat()
+      .join(" ")
+      .match(/host-\d+\.corp\.example\.com/g) as Array<string>;
 
     // No address among them: the values' lookups alone.
     expect(lookups.length).toBe(chunkLookupValues(values).length);
     expect(lookups.length).toBeGreaterThan(1);
-    expect(lookups.flat()).toEqual(values);
+    // Every value once, in its order.
+    expect(asked).toEqual(values);
 
-    for (const lookup of lookups) {
-      expect(JSON.stringify(lookup).length).toBeLessThanOrEqual(
-        LOOKUP_VALUES_MAX_BYTES,
-      );
+    for (const texts of lookups) {
+      for (const text of texts) {
+        expect(text.length).toBeLessThanOrEqual(LOOKUP_VALUES_MAX_BYTES);
+      }
     }
   });
 
@@ -825,8 +879,9 @@ describe("ThreatIntelIndicatorService and address ranges", () => {
     }) as never);
   }
 
+  // What a call sent, its kept-out values decoded.
   function paramsOf(spy: Spy, call: number): string {
-    return JSON.stringify((spy.mock.calls[call]![0] as Statement).query_params);
+    return sentTextsOf(spy.mock.calls[call]![0] as Statement).join(" ");
   }
 
   const LENGTH_ROWS: Array<JSONObject> = [
@@ -1005,10 +1060,17 @@ describe("ThreatIntelIndicatorService and address ranges", () => {
     const queries: Array<string> = capturedQueryTexts(spy);
 
     expect(queries).toHaveLength(4);
-    expect(paramsOf(spy, 2).split("/24").length - 1).toBe(
-      RANGE_CANDIDATES_PER_LOOKUP,
-    );
-    expect(paramsOf(spy, 3).split("/24").length - 1).toBe(500);
+
+    const candidates: (call: number) => number = (call: number): number => {
+      return (
+        sentTextsOf(spy.mock.calls[call]![0] as Statement)
+          .join(" ")
+          .split("/24").length - 1
+      );
+    };
+
+    expect(candidates(2)).toBe(RANGE_CANDIDATES_PER_LOOKUP);
+    expect(candidates(3)).toBe(500);
   });
 
   test("a check joins the window's addresses against the feed's ranges, by family, length and range", async () => {
