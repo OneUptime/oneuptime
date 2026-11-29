@@ -35,8 +35,9 @@
  *     upgrade, with failures ignored where there may be no service;
  *   - every custom action placed by sequence number, as wixl does not place
  *     one After or Before a standard action;
- *   - build-msi.sh builds both MSIs from this one file, the amd64 MSI as an
- *     x64 package and the arm64 one as x86 (wixl builds no ARM64 package);
+ *   - build-msi.sh builds both MSIs from this one file, each as an x64
+ *     package (wixl builds no ARM64 package, and as an x86 one the arm64
+ *     program landed in the 32-bit Program Files);
  *   - the workflow runs on every change to the agent, on both architectures.
  */
 

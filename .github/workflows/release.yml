@@ -1618,6 +1618,14 @@ jobs:
   # digest as the release's images are. It verifies and publishes the exact
   # packages built and E2E-tested in crossplane-provider-e2e (which used the
   # same generated Terraform provider artifact from generate-terraform-provider).
+  #
+  # A version a registry has is never pushed again (#11506): a job re-run
+  # after the publish, or a new run of the version, built the packages again,
+  # and pushed other bytes under the tag Crossplane had resolved to a digest
+  # (18.0.0's second run replaced sha256:35cd1e05... with sha256:de333107...).
+  # publish-package.sh asks each registry first, and copies a published
+  # package to a registry that lacks it, so both hold the same one
+  # (Tests/Ops/CrossplanePackagePublishOnce).
   publish-crossplane-provider:
     runs-on: ubuntu-latest
     needs: [read-version, crossplane-provider-e2e]
@@ -3325,9 +3333,11 @@ jobs:
       # re-runs this one too, and draft-github-release says so), nothing is
       # attached. The SBOMs, the reports and the apps stay the ones
       # published (--when-published skip). The infrastructure agent's
-      # checksums file, and every file it lists, must be the ones this run
-      # built, byte for byte (--when-published verify-checksums): a second
-      # build of the same commit, with the pinned toolchain, is the same bytes.
+      # checksums file, every file it lists, and its MSIs and their SBOMs,
+      # which build-msi.sh makes after the checksums file, must be the ones
+      # this run built, byte for byte (--when-published verify-checksums): a
+      # second build of the same commit, with the pinned toolchain, is the
+      # same bytes (#11466, #11504).
       # Otherwise the job fails, and the publish-infrastructure-agent-* jobs,
       # which need it, do not publish this run's checksums for files the
       # release does not hold.

@@ -252,6 +252,13 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   leaves it as it is: a published provider release is never changed, since the
   registries keep the checksums of what they first read
   ([Scripts/TerraformProvider/README.md](Scripts/TerraformProvider/README.md#-publishing)).
+  So it does the Helm charts and the Crossplane package (#11506):
+  `helm-chart-deploy` packages only the chart versions `OneUptime/helm-chart`
+  lacks, and pushes nothing when it has both, and `publish-crossplane-provider`
+  pushes `provider-oneuptime:v<version>` only to a registry that lacks it,
+  copying it there from the other registry when that one has it. Flux, Argo CD
+  and Crossplane keep a chart or package by its version, so a change to either
+  ships with the next version.
 - A Terraform provider version that `terraform init` refuses with "checksum
   list has unexpected SHA-256 hash": publish its provider again as the next
   patch version, with **Republish a Terraform provider version**
@@ -276,12 +283,16 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   `finalize-github-release` can run again against the published release. Then
   `draft-github-release` warns that it is published and makes no draft, and
   `finalize-github-release` attaches nothing and checks that the
-  infrastructure agent the run built is the one published: the checksums file
-  and every file it lists, byte for byte. A second build of the same commit is
-  the same bytes, so it is, and the `publish-infrastructure-agent-*` jobs go on
-  and publish only what apt, yum, Homebrew and winget lack. When the files
-  differ, `finalize-github-release` fails, and nothing is published anywhere
-  else with checksums the release does not hold.
+  infrastructure agent the run built is the one published: the checksums file,
+  every file it lists, and the MSIs and their SBOMs, byte for byte (#11504). A
+  second build of the same commit is the same bytes, so it is, and the
+  `publish-infrastructure-agent-*` jobs go on and publish only what apt, yum,
+  Homebrew and winget lack. When the files differ, `finalize-github-release`
+  fails, and nothing is published anywhere else with checksums the release
+  does not hold. The MSIs are built with the runner's wixl: a re-run on a
+  runner image with another one makes other MSIs, and the check names them.
+  `helm-chart-deploy` and `publish-crossplane-provider` run again too, and keep
+  the charts and the package published, as above (#11506).
 - Never re-run a job of a release run of 18.0.0 or earlier once its version
   is published: that run's own `draft-github-release` turns the published
   release back into a draft, and its `finalize-github-release` uploads the
