@@ -30,3 +30,26 @@ export function getRequestErrorCode(
     getRequestErrorCode(value.error, depth + 1)
   );
 }
+
+/*
+ * `error`, with the error a request failed with kept as its cause, so a
+ * caller further up still finds the request's code (getRequestErrorCode)
+ * under the sentence that replaced its words: a TLS client words a refused
+ * certificate by it (CrowdSec's Local API, #11517). The cause is not
+ * enumerable, so it never lands in what the error is logged or sent as.
+ */
+export function withRequestErrorCause<T extends Error>(
+  error: T,
+  cause: unknown,
+): T {
+  if (cause !== undefined && cause !== error) {
+    Object.defineProperty(error, "cause", {
+      value: cause,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+
+  return error;
+}
