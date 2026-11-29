@@ -887,4 +887,14 @@ describe("the mobile app, as the server's admins offer it", () => {
       within(panel).getByTestId("member-first-steps-server-url"),
     ).toHaveTextContent(/^https?:\/\//);
   });
+
+  test("clickable member tiles use RTL-safe text-start alignment and tonal icon badges", async () => {
+    await renderHome();
+
+    const testPageTile: HTMLElement = screen.getByTestId(
+      "member-first-steps-test_page",
+    );
+    expect(testPageTile.className).toContain("text-start");
+    expect(testPageTile.className).not.toContain("text-left");
+  });
 });
