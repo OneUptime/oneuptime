@@ -12,13 +12,21 @@
 # OnAndroid, which takes 0.5 to 0.75 s on a settled emulator, took 3.2 to
 # 7.9 s there: over its 5 s budget in 2 of 7 runs.
 #
+# Measured on an Android 15 google_apis x86_64 emulator started as CI
+# starts it (two cores, no window, swiftshader, no snapshot): 97 to 100%
+# busy for the first 70 s after sys.boot_completed, settled by this script
+# 101 s after it, and 1 to 12% busy for the minute after that.
+#
 # Settled is measured, not slept: the share of the device's CPU time that
-# was busy - all of it but idle, from the first line of /proc/stat - over
-# each window of SETTLE_WINDOW_SECONDS, until SETTLE_QUIET_WINDOWS windows
-# in a row are at or under SETTLE_MOST_BUSY_PERCENT. Each window's share is
-# printed. A device that has not settled after SETTLE_MOST_WINDOWS windows
-# is waited for no longer: a warning says so, and the tests run on it as
-# they did before. ADB names the adb to ask, adb on the PATH by default.
+# was busy, from the first line of /proc/stat, over each window of
+# SETTLE_WINDOW_SECONDS, until SETTLE_QUIET_WINDOWS windows in a row are at
+# or under SETTLE_MOST_BUSY_PERCENT. Busy is all of the device's own time
+# but idle: waiting on its disk and serving interrupts are its post-boot
+# work too. Time the host kept from it (steal) counts for neither: no wait
+# ends that. Each window's share is printed. A device that has not settled
+# after SETTLE_MOST_WINDOWS windows is waited for no longer: a warning says
+# so, and the tests run on it as they did before. ADB names the adb to ask,
+# adb on the PATH by default.
 
 set -u
 
@@ -52,8 +60,9 @@ cpu_times() {
         esac
     done
 
-    # Guest time is counted in user time already: the first eight are all of it.
-    total=$(($1 + $2 + $3 + $4 + $5 + $6 + $7 + $8))
+    # The device's own time: user (guest time is in it already), nice,
+    # system, idle, iowait, irq and softirq - all but the host's steal.
+    total=$(($1 + $2 + $3 + $4 + $5 + $6 + $7))
     echo "$((total - $4)) $total"
 }
 

@@ -181,17 +181,18 @@ describe("wait-for-device-to-settle.sh", () => {
     );
   });
 
-  test("only idle time is idle: waiting on a disk, interrupts and time the host took are busy", () => {
+  test("only idle time is idle: waiting on a disk and serving interrupts are busy, and time the host kept from the device counts for neither", () => {
     const run = settle(
       samplesOf([
         { idle: 80, iowait: 60, busy: 20, steal: 40 },
         { idle: 150, irq: 20, softirq: 30 },
+        { idle: 60, busy: 20, steal: 120 },
       ]),
-      { env: { SETTLE_MOST_WINDOWS: "2" } },
+      { env: { SETTLE_MOST_WINDOWS: "3" } },
     );
 
-    // 120 of 200 ticks, then 50 of 200.
-    expect(sharesOf(run.lines)).toEqual([60, 25]);
+    // 80 of 160 ticks of its own, 50 of 200, then 20 of 80.
+    expect(sharesOf(run.lines)).toEqual([50, 25, 25]);
   });
 
   test("a device that never settles is waited for SETTLE_MOST_WINDOWS windows, then a warning says so and the tests go on", () => {
