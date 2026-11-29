@@ -58,7 +58,7 @@ const hasEnvsubst = isOnPath("envsubst");
  * Ubuntu runners carry 1.24, so validating there would fail on a config that
  * is correct for the version OneUptime actually runs.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 27, 4];
 
 /** [major, minor, patch] of the nginx on PATH, or null if there is none. */
 function localNginxVersion() {
@@ -134,7 +134,21 @@ function render(environment) {
 
   if (env.NGINX_UPSTREAM_KEEPALIVE !== "true") {
     source = source.replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/,
+      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/g,
+      "",
+    );
+  }
+
+  if (env.NGINX_STATUS_PAGE_PROXY_CACHE !== "true") {
+    source = source.replace(
+      /# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/g,
+      "",
+    );
+  }
+
+  if (env.NGINX_EDGE_RATE_LIMIT !== "true") {
+    source = source.replace(
+      /# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/g,
       "",
     );
   }
@@ -180,6 +194,7 @@ function baseEnvironment(overrides = {}) {
     NGINX_LISTEN_OPTIONS: "",
     BACKEND_APP_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
+    NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
@@ -525,21 +540,12 @@ test(
 );
 
 test(
-  "the /api proxy timeouts survive rendering",
+  "the AI /api, /mqtt, and /mcp proxy timeouts survive rendering while regular /api uses 60s default",
   { skip: hasEnvsubst ? false : "envsubst not on PATH" },
   () => {
-    /*
-     * envsubst-on-templates.sh runs sed passes over the template before
-     * envsubst, and one of them strips a whole "# BEGIN upstream-keepalive"
-     * block. A directive that is correct in the source but eaten in rendering
-     * leaves /api back on nginx's 60s default, which is GH#3434 all over
-     * again — and the source-level assertions in NginxConfig.test.js cannot
-     * see it. Assert on what the container actually loads.
-     */
     const rendered = render(baseEnvironment());
 
-    // /api, /mqtt and /mcp — the three locations allowed to hold a connection
-    // open for minutes. See PROXY_TIMEOUT_LOCATIONS in NginxConfig.test.js.
+    // AI /api regex (300s), /mqtt (300s), and /mcp (120s).
     assert.equal(
       (rendered.match(/proxy_read_timeout\s+\S+;/g) || []).length,
       3,
@@ -549,25 +555,52 @@ test(
       3,
     );
 
-    const apiBlockStart = rendered.indexOf("location /api {");
+    const aiMarker =
+      'location ~ "^/api/(ai-chat/|ai-insight/|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)" {';
+    const aiBlockStart = rendered.indexOf(aiMarker);
 
+    assert.ok(
+      aiBlockStart >= 0,
+      "the AI /api regex location did not survive rendering intact",
+    );
+
+    const aiBlock = rendered.slice(
+      aiBlockStart,
+      rendered.indexOf("\n    }", aiBlockStart),
+    );
+
+    assert.ok(
+      aiBlock.includes("proxy_read_timeout 300s;"),
+      "AI /api location lost its proxy_read_timeout in rendering",
+    );
+    assert.ok(
+      aiBlock.includes("proxy_send_timeout 300s;"),
+      "AI /api location lost its proxy_send_timeout in rendering",
+    );
+
+    const apiBlockStart = rendered.indexOf("location /api {");
     assert.ok(
       apiBlockStart >= 0,
       "the /api location did not survive rendering",
     );
-
     const apiBlock = rendered.slice(
       apiBlockStart,
       rendered.indexOf("\n    }", apiBlockStart),
     );
-
     assert.ok(
-      apiBlock.includes("proxy_read_timeout 300s;"),
-      "location /api lost its proxy_read_timeout in rendering: a synchronous 'Generate with AI' call would 504 at 60s (GH#3434)",
+      !apiBlock.includes("proxy_read_timeout"),
+      "regular /api should inherit nginx's 60s default timeout",
+    );
+
+    const mcpBlockStart = rendered.indexOf("location /mcp {");
+    assert.ok(mcpBlockStart >= 0, "the /mcp location did not survive rendering");
+    const mcpBlock = rendered.slice(
+      mcpBlockStart,
+      rendered.indexOf("\n    }", mcpBlockStart),
     );
     assert.ok(
-      apiBlock.includes("proxy_send_timeout 300s;"),
-      "location /api lost its proxy_send_timeout in rendering",
+      mcpBlock.includes("proxy_read_timeout 120s;"),
+      "/mcp must be bounded to 120s instead of 86400s",
     );
   },
 );
