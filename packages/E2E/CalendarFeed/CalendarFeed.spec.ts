@@ -2,6 +2,7 @@ import { expect, Locator, Page, test } from "@playwright/test";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The on-call calendar feed cards, end to end in a browser, against the
@@ -167,13 +168,11 @@ test.describe("User Settings > Calendar Feed on a laptop (1280px)", () => {
   }) => {
     await open(page, "state=google");
 
-    const links: Box = await box(
+    const [links, status, card] = (await boxesInOneFrame([
       page.getByTestId("personal-calendar-feed-links"),
-    );
-    const status: Box = await box(
       page.getByTestId("personal-calendar-feed-status"),
-    );
-    const card: Box = await box(linkCard(page));
+      linkCard(page),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // Side by side: the options on the left, the status on the right.
     expect(status.x).toBeGreaterThan(links.x + links.width);
@@ -183,12 +182,10 @@ test.describe("User Settings > Calendar Feed on a laptop (1280px)", () => {
     expect(links.width).toBeGreaterThan(card.width * 0.45);
 
     // In that column the two options stack, each with room for its name.
-    const google: Box = await box(
+    const [google, webcal] = (await boxesInOneFrame([
       page.getByTestId("personal-calendar-feed-google"),
-    );
-    const webcal: Box = await box(
       page.getByTestId("personal-calendar-feed-webcal"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.round(google.x)).toBe(Math.round(webcal.x));
     expect(webcal.y).toBeGreaterThanOrEqual(google.y + google.height);
@@ -246,10 +243,10 @@ test.describe("User Settings > Calendar Feed on a laptop (1280px)", () => {
     await open(page, "state=google");
 
     const frame: Locator = linkCard(page).locator(":scope > div").first();
-    const frameBox: Box = await box(frame);
-    const footer: Box = await box(
+    const [frameBox, footer] = (await boxesInOneFrame([
+      frame,
       page.getByTestId("personal-calendar-feed-time-log"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     // Inside the frame's 1px border on three sides.
     expect(Math.abs(footer.x - (frameBox.x + 1))).toBeLessThanOrEqual(1);
@@ -316,8 +313,10 @@ test.describe("User Settings > Calendar Feed on a laptop (1280px)", () => {
     const masked: Locator = page.getByTestId(
       "personal-calendar-feed-link-masked",
     );
-    const buttonBefore: Box = await box(copy);
-    const maskedBefore: Box = await box(masked);
+    const [buttonBefore, maskedBefore] = (await boxesInOneFrame([
+      copy,
+      masked,
+    ])) as [FrameBox, FrameBox];
 
     await copy.click();
 
@@ -331,8 +330,10 @@ test.describe("User Settings > Calendar Feed on a laptop (1280px)", () => {
      * "Copied!" is shorter than "Copy link": the button keeps its width
      * for those two seconds, so the hidden link beside it does not jump.
      */
-    const buttonCopied: Box = await box(copy);
-    const maskedCopied: Box = await box(masked);
+    const [buttonCopied, maskedCopied] = (await boxesInOneFrame([
+      copy,
+      masked,
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.abs(buttonCopied.width - buttonBefore.width)).toBeLessThan(0.5);
     expect(Math.abs(maskedCopied.width - maskedBefore.width)).toBeLessThan(0.5);
@@ -594,15 +595,11 @@ test.describe("User Settings > Calendar Feed on a laptop (1280px)", () => {
   }) => {
     await open(page, "state=warnings");
 
-    const notices: Box = await box(
+    const [notices, links, status] = (await boxesInOneFrame([
       page.getByTestId("personal-calendar-feed-notices"),
-    );
-    const links: Box = await box(
       page.getByTestId("personal-calendar-feed-links"),
-    );
-    const status: Box = await box(
       page.getByTestId("personal-calendar-feed-status"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(notices.y + notices.height).toBeLessThanOrEqual(links.y);
     // As wide as both columns together.
@@ -626,10 +623,10 @@ test.describe("User Settings > Calendar Feed on a laptop (1280px)", () => {
       0,
     );
 
-    const status: Box = await box(
+    const [status, card] = (await boxesInOneFrame([
       page.getByTestId("personal-calendar-feed-status"),
-    );
-    const card: Box = await box(linkCard(page));
+      linkCard(page),
+    ])) as [FrameBox, FrameBox];
 
     expect(status.width).toBeGreaterThan(card.width * 0.8);
     await expect(
@@ -659,18 +656,12 @@ test.describe("the cards on a phone (390px)", () => {
   }) => {
     await open(page, "state=google", 390);
 
-    const links: Box = await box(
+    const [links, status, google, webcal] = (await boxesInOneFrame([
       page.getByTestId("personal-calendar-feed-links"),
-    );
-    const status: Box = await box(
       page.getByTestId("personal-calendar-feed-status"),
-    );
-    const google: Box = await box(
       page.getByTestId("personal-calendar-feed-google"),
-    );
-    const webcal: Box = await box(
       page.getByTestId("personal-calendar-feed-webcal"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(status.y).toBeGreaterThan(links.y + links.height);
     expect(Math.round(google.width)).toBe(Math.round(webcal.width));
@@ -696,12 +687,10 @@ test.describe("the cards on a phone (390px)", () => {
     for (const state of ["disabled", "stale"]) {
       await open(page, `state=${state}`, 390);
 
-      const links: Box = await box(
+      const [links, status] = (await boxesInOneFrame([
         page.getByTestId("personal-calendar-feed-links"),
-      );
-      const status: Box = await box(
         page.getByTestId("personal-calendar-feed-status"),
-      );
+      ])) as [FrameBox, FrameBox];
 
       expect(status.y + status.height).toBeLessThanOrEqual(links.y);
       await expectNoSidewaysScroll(page);
@@ -729,12 +718,10 @@ test.describe("a wide screen (1536px)", () => {
   }) => {
     await open(page, "state=google", 1536);
 
-    const google: Box = await box(
+    const [google, webcal] = (await boxesInOneFrame([
       page.getByTestId("personal-calendar-feed-google"),
-    );
-    const webcal: Box = await box(
       page.getByTestId("personal-calendar-feed-webcal"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.round(google.y)).toBe(Math.round(webcal.y));
     expect(webcal.x).toBeGreaterThan(google.x + google.width);
@@ -832,15 +819,11 @@ test.describe("German", () => {
     for (const width of [390, 360]) {
       await open(page, "state=google&lang=de", width);
 
-      const masked: Box = await box(
+      const [masked, hint, reveal] = (await boxesInOneFrame([
         page.getByTestId("personal-calendar-feed-link-masked"),
-      );
-      const hint: Box = await box(
         page.getByTestId("personal-calendar-feed-link-mask-hint"),
-      );
-      const reveal: Box = await box(
         page.getByTestId("personal-calendar-feed-reveal"),
-      );
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       expect({ width, hintEnd: hint.x + hint.width <= reveal.x }).toEqual({
         width,
@@ -876,12 +859,10 @@ test.describe("the shared links", () => {
 
     expect(personal.width).toBeLessThanOrEqual(769);
 
-    const sharedLinks: Box = await box(
+    const [sharedLinks, sharedStatus] = (await boxesInOneFrame([
       page.getByTestId("schedule-shared-calendar-feed-links"),
-    );
-    const sharedStatus: Box = await box(
       page.getByTestId("schedule-shared-calendar-feed-status"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(sharedStatus.x).toBeGreaterThan(sharedLinks.x + sharedLinks.width);
     await expect(
@@ -954,12 +935,10 @@ test.describe("the empty state", () => {
   }) => {
     await open(page, "state=empty");
 
-    const title: Box = await box(
+    const [title, generate] = (await boxesInOneFrame([
       page.getByTestId("personal-calendar-feed-empty-title"),
-    );
-    const generate: Box = await box(
       page.getByTestId("personal-calendar-feed-generate"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.abs(generate.x - title.x)).toBeLessThanOrEqual(1);
 
@@ -980,15 +959,11 @@ test.describe("the empty state", () => {
   }) => {
     await open(page, "state=empty", 390);
 
-    const icon: Box = await box(
+    const [icon, title, generate] = (await boxesInOneFrame([
       page.getByTestId("personal-calendar-feed-empty-icon"),
-    );
-    const title: Box = await box(
       page.getByTestId("personal-calendar-feed-empty-title"),
-    );
-    const generate: Box = await box(
       page.getByTestId("personal-calendar-feed-generate"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(title.y).toBeGreaterThan(icon.y + icon.height);
     expect(Math.abs(generate.x - title.x)).toBeLessThanOrEqual(1);
@@ -1018,8 +993,10 @@ test.describe("the empty state", () => {
     for (const [query, prefix] of cases) {
       await open(page, query);
 
-      const title: Box = await box(page.getByTestId(prefix + "-empty-title"));
-      const publish: Box = await box(page.getByTestId(prefix + "-publish"));
+      const [title, publish] = (await boxesInOneFrame([
+        page.getByTestId(prefix + "-empty-title"),
+        page.getByTestId(prefix + "-publish"),
+      ])) as [FrameBox, FrameBox];
 
       expect({ query, offset: Math.round(publish.x - title.x) }).toEqual({
         query,

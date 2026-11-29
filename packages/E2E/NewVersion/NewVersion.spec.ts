@@ -11,6 +11,7 @@ import {
 } from "@playwright/test";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A new version of OneUptime deployed while a tab is open.
@@ -963,12 +964,11 @@ test.describe("one part of a page whose code is gone after a deploy", () => {
      * both in the middle of the widget's place - not a row at its top.
      */
     await atRest(page);
-    const place: { x: number; y: number; width: number; height: number } =
-      (await recovery(page).boundingBox())!;
-    const circle: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("chunk-load-recovery-icon").boundingBox())!;
-    const words: { x: number; y: number; width: number; height: number } =
-      (await recovery(page).locator("p").boundingBox())!;
+    const [place, circle, words] = (await boxesInOneFrame([
+      recovery(page),
+      page.getByTestId("chunk-load-recovery-icon"),
+      recovery(page).locator("p"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(
       Math.abs(circle.x + circle.width / 2 - (place.x + place.width / 2)),

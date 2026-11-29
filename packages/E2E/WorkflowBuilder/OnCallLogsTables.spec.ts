@@ -1,5 +1,6 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The Dashboard's on-call logs with a direct page in them, in a browser.
@@ -258,12 +259,12 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
     await expect(startedBy).toContainText("Alex Kim");
 
     for (const part of [workflows.nth(0), startedBy]) {
-      const under: Box = await boxOf(part);
-      const label: Box = await boxOf(
+      const [under, label] = (await boxesInOneFrame([
+        part,
         part
           .locator("xpath=ancestor::*[@data-testid='on-call-direct-page']")
           .getByTestId("on-call-direct-page-label"),
-      );
+      ])) as [FrameBox, FrameBox];
 
       expect(under.y).toBeGreaterThanOrEqual(label.y + label.height - 0.5);
     }
@@ -300,10 +301,10 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
     const groups: Locator = page.getByTestId("on-call-direct-page");
 
     for (let index: number = 0; index < 4; index++) {
-      const label: Box = await boxOf(
+      const [label, group] = (await boxesInOneFrame([
         groups.nth(index).getByTestId("on-call-direct-page-label"),
-      );
-      const group: Box = await boxOf(groups.nth(index));
+        groups.nth(index),
+      ])) as [FrameBox, FrameBox];
 
       // One line of small text, with its padding.
       expect(label.height).toBeLessThan(32);
@@ -332,8 +333,10 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
     const name: Locator = longWorkflowLine(page);
     const cell: Locator = name.locator("xpath=ancestor::td");
 
-    const nameBox: Box = await boxOf(name);
-    const cellBox: Box = await boxOf(cell);
+    const [nameBox, cellBox] = (await boxesInOneFrame([name, cell])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     // On more than one line, and inside its cell.
     expect(nameBox.height).toBeGreaterThan(24);
@@ -396,8 +399,10 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
     });
     const cell: Locator = name.locator("xpath=ancestor::td");
 
-    const nameBox: Box = await boxOf(name);
-    const cellBox: Box = await boxOf(cell);
+    const [nameBox, cellBox] = (await boxesInOneFrame([name, cell])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     // On more than one line, inside its cell, and the cell within the cap.
     expect(nameBox.height).toBeGreaterThan(24);
@@ -411,10 +416,10 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
      * inside the card. With the name on one line, the status began past the
      * card's edge.
      */
-    const card: Box = await boxOf(page.getByTestId("card"));
-    const statusHeader: Box = await boxOf(
+    const [card, statusHeader] = (await boxesInOneFrame([
+      page.getByTestId("card"),
       page.locator("table thead th").filter({ hasText: "Status" }),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(statusHeader.x).toBeLessThan(card.x + card.width);
 
@@ -461,8 +466,10 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
     });
     const cell: Locator = title.locator("xpath=ancestor::td");
 
-    const titleBox: Box = await boxOf(title);
-    const cellBox: Box = await boxOf(cell);
+    const [titleBox, cellBox] = (await boxesInOneFrame([title, cell])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     // On more than one line, and inside its cell.
     expect(titleBox.height).toBeGreaterThan(24);
@@ -564,10 +571,10 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
      * Triggered By is the second column: it begins right after the first,
      * which the long name must not have widened past its cap.
      */
-    const table: Box = await boxOf(page.locator("table"));
-    const secondHeader: Box = await boxOf(
+    const [table, secondHeader] = (await boxesInOneFrame([
+      page.locator("table"),
       page.locator("table thead th").nth(1),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(secondHeader.x - table.x).toBeLessThanOrEqual(
       NAME_COLUMN_CAP_IN_PX + 0.5,
@@ -589,8 +596,10 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
     await expect(page.locator("table")).toHaveCount(0);
 
     const name: Locator = longWorkflowLine(page);
-    const nameBox: Box = await boxOf(name);
-    const card: Box = await boxOf(page.getByTestId("card"));
+    const [nameBox, card] = (await boxesInOneFrame([
+      name,
+      page.getByTestId("card"),
+    ])) as [FrameBox, FrameBox];
 
     expect(nameBox.height).toBeGreaterThan(24);
     expect(nameBox.x).toBeGreaterThanOrEqual(card.x);
@@ -1011,8 +1020,10 @@ test.describe("On-call logs: a run that passed levels with nobody to page", () =
       // Its fast-forward mark, beside the words, and under the level's chip.
       await expect(movedOn.nth(index).locator("svg")).toHaveCount(1);
 
-      const chip: Box = await boxOf(levels.nth(index).locator("span").first());
-      const line: Box = await boxOf(movedOn.nth(index));
+      const [chip, line] = (await boxesInOneFrame([
+        levels.nth(index).locator("span").first(),
+        movedOn.nth(index),
+      ])) as [FrameBox, FrameBox];
 
       expect(line.y).toBeGreaterThanOrEqual(chip.y + chip.height - 1);
     }

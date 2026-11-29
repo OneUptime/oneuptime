@@ -1,5 +1,6 @@
 import { Locator, Page, TestInfo, expect, test } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A dropdown custom field's option editor in a real browser, with the app's
@@ -109,8 +110,10 @@ const drag: DragFunction = async (
   from: Locator,
   to: Locator,
 ): Promise<void> => {
-  const start: Box = await boxOf(from);
-  const end: Box = await boxOf(to);
+  const [start, end] = (await boxesInOneFrame([from, to])) as [
+    FrameBox,
+    FrameBox,
+  ];
 
   await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
   await page.mouse.down();

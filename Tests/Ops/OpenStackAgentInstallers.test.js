@@ -943,6 +943,7 @@ describe("a secret reaches the exporter as typed", () => {
     const result = spawnSync(
       "bash",
       [
+        "--norc",
         "-c",
         `${helpers}
 CLOUDS_FILE="$1"
