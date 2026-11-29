@@ -128,7 +128,7 @@ Monitors die sondes niet controleren (Handmatig, Inkomend verzoek, Inkomende e-m
 :::
 
 > [!TIP]
-> Een sonde die privéadressen moet controleren, zoals `http://10.0.0.5/health`, heeft `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` nodig. Sondes weigeren privéadressen totdat u ze toestaat: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
+> Een sonde die privéadressen moet controleren, zoals `http://10.0.0.5/health`, heeft `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` nodig. Sondes weigeren privéadressen totdat u ze toestaat: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access). Als u geen passieve Syslog- of flow-verzameling op hostpoorten nodig hebt, zet dan `PROBE_SYSLOG_RECEIVER_ENABLED=false` en `PROBE_NETFLOW_RECEIVER_ENABLED=false` (of gebruik het `/install/probe`-script van uw server, dat deze standaard uitschakelt).
 
 ## Een sonde bijwerken
 

@@ -1844,7 +1844,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(job).toContain("if (!ProvisionSsl) {");
     expect(job).toContain("if (!Domain.isValidDomain(hostnameOnly)) {");
-    expect(job).toContain("logger.error(`${JOB_NAME}: failed to provision SSL");
+    expect(job).toMatch(/logger\.error\(\s*`\$\{JOB_NAME\}: failed to provision SSL/);
     expect(Domain.isValidDomain("localhost")).toBe(false);
     expect(Domain.isValidDomain("203.0.113.10")).toBe(false);
     expect(Domain.isValidDomain("oneuptime.example.com")).toBe(true);
@@ -2040,7 +2040,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     }
   });
 
-  it("every container's log is capped at 1000 MB", () => {
+  it("every container's log is capped at 50 MB with 3 rotated files", () => {
     const base: Record<string, ComposeService> = composeServices("baseCompose");
 
     expect(Object.keys(base).length).toBeGreaterThan(8);
@@ -2049,35 +2049,40 @@ describe("Docker Compose, against the compose files and scripts", () => {
       expect({
         service,
         cap: valueAt(definition, "logging.options.max-size"),
-      }).toEqual({ service, cap: "1000m" });
+        maxFile: valueAt(definition, "logging.options.max-file"),
+      }).toEqual({ service, cap: "50m", maxFile: "3" });
     }
 
-    expect(page).toContain("each container's log is capped at 1000 MB");
+    expect(page).toContain(
+      "each container's log is capped at 50 MB (3 rotated files)",
+    );
   });
 
-  it("the backup reads config.env as text, asks for sudo and writes one file per day of the month", () => {
+  it("the backup reads config.env as text, runs docker without sudo, reuses DATABASE_PASSWORD when blank, and writes one file per day of the month", () => {
     const backup: string = readSource("backup");
     const config: Map<string, string> = configExample();
 
     expect(scriptsOf("rootPackage")["backup"]).toBe("bash backup.sh");
+    expect(scriptsOf("rootPackage")["restore"]).toBe("bash ./restore.sh");
     // config.env read as text, value by value (Scripts/Install/WithConfig.sh).
     expect(backup).toContain(
       'exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"',
     );
-    expect(backup).toContain("sudo docker run");
+    expect(backup).not.toContain("sudo docker run");
+    expect(backup).toContain("docker run --net=host --rm");
     // One name a run, worked out once: a backup past midnight is reported under the name it wrote.
     expect(backup).toContain('BACKUP_FILE_NAME="db-$(date +%d).backup"');
     expect(backup).toContain(
       '--file="/var/lib/postgresql/data/$BACKUP_FILE_NAME"',
     );
-    expect(config.get("DATABASE_BACKUP_DIRECTORY")).toBe("/Backups");
-    expect(config.get("DATABASE_BACKUP_PASSWORD")).toBe("${DATABASE_PASSWORD}");
+    expect(config.get("DATABASE_BACKUP_DIRECTORY")).toBe("./Backups");
+    expect(config.get("DATABASE_BACKUP_PASSWORD")).toBe("");
 
     expect(page).toContain(
-      "The script reads `config.env` as plain text, so the `${DATABASE_PASSWORD}` it ships with is never filled in.",
+      "Leave `DATABASE_BACKUP_PASSWORD` empty in `config.env` to reuse `DATABASE_PASSWORD` automatically",
     );
     expect(page).toContain(
-      "It asks for your sudo password and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier.",
+      "It runs Docker directly without `sudo` and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier.",
     );
   });
 
@@ -2111,12 +2116,10 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(command).toContain("--clean --if-exists");
     expect(command).not.toContain("--create");
     expect(config.get("DATABASE_RESTORE_FILENAME")).toBe("db-31.backup");
-    expect(config.get("DATABASE_RESTORE_PASSWORD")).toBe(
-      "${DATABASE_PASSWORD}",
-    );
+    expect(config.get("DATABASE_RESTORE_PASSWORD")).toBe("");
 
     expect(page).toContain(
-      "`DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `bash restore.sh`. The database it restores into has to exist already",
+      "`DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `npm run restore` (or `bash restore.sh`). The database it restores into has to exist already",
     );
     expect(page).toContain(
       "`restore.sh` drops every object in the backup from the target database before recreating it. It asks before it starts; check the database name it shows.",
