@@ -6,34 +6,10 @@
  * "Service: 84858d6c-…". These tests pin the display precedence and — just as
  * important — that nothing about the filter itself changes.
  *
- * The helper imports the shared resolver module, which imports ModelAPI; it
- * is mocked so nothing reaches the network.
+ * The helpers take the display half of the entity names
+ * (TelemetryEntityDisplay), which reads nothing: they load in Node as
+ * they are, with nothing stubbed (#11576).
  */
-jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: jest.fn(),
-    },
-  };
-});
-
-/*
- * The resolver also asks PermissionGate whether the reader may read a
- * table's archive switch (f5f416c04ac); the gate's import chain reads
- * `window` as well. A member who reads the services reads it too.
- */
-jest.mock("Common/UI/Utils/PermissionGate", () => {
-  return {
-    __esModule: true,
-    default: {
-      canReadColumn: (): boolean => {
-        return true;
-      },
-    },
-  };
-});
-
 import { describe, expect, test } from "@jest/globals";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
@@ -48,7 +24,7 @@ import {
   FacetConfig,
   FacetData,
 } from "Common/UI/Components/TelemetryViewer/types";
-import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import {
   EXCEPTION_ENTITY_ID_FACET_KEYS,
   EXCEPTION_TYPED_RESOURCE_FACET_TYPES,

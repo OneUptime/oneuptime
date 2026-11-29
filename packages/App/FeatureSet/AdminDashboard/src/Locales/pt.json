@@ -4691,5 +4691,17 @@
   "Behind by {{count}} hours": "Com {{count}} horas de atraso",
   "Behind by {{count}} hours_one": "Com {{count}} hora de atraso",
   "Behind by {{count}} days": "Com {{count}} dias de atraso",
-  "Behind by {{count}} days_one": "Com {{count}} dia de atraso"
+  "Behind by {{count}} days_one": "Com {{count}} dia de atraso",
+  "{{probe}} is behind by {{behindBy}}: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.": "{{probe}} está atrasada em {{behindBy}}: desde {{time}}, os monitores dela esperam mais de um minuto além do horário de verificação, então são verificados com menos frequência do que o configurado.",
+  "{{probe}} is behind on its network devices by {{behindBy}}: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.": "{{probe}} está atrasada em {{behindBy}} com seus dispositivos de rede: desde {{time}}, eles esperam mais de um minuto além do horário de consulta, então são consultados com menos frequência do que o configurado.",
+  "{{count}} hours_one": "{{count}} hora",
+  "{{count}} probes": "{{count}} sondas",
+  "{{count}} probes_one": "{{count}} sonda",
+  "Probe scheduling": "Distribuição de trabalho às sondas",
+  "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "Desde {{time}}, a maioria dos pedidos de trabalho das sondas é recusada por {{replicas}} por falta de capacidade. Sem trabalho: {{probes}}, cujos monitores são verificados com atraso ou não são verificados.",
+  "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "Reinicie as réplicas do App que ele cita e procure no log delas as linhas de alarme das sondas. Se só faltarem slots, aumente PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling mostra como cada réplica distribui o trabalho às sondas.",
+  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "Nada precisa mudar na sonda: as réplicas do App não estão entregando o trabalho a ela (veja Distribuição de trabalho às sondas acima), e ela se atualiza assim que voltarem a fazê-lo.",
+  "Rename": "Renomear",
+  "Rename {{itemName}}": "Renomear: {{itemName}}",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Os seletores mostram cada item do tipo {{kind}} apenas pelo nome. Dê a este item um nome que nenhum outro item do tipo {{kind}} deste projeto tenha."
 }

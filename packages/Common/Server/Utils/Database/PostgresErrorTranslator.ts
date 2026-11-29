@@ -73,6 +73,13 @@ export interface TranslatedPostgresException extends Exception {
    * index tells it from any other (isUniqueViolationOf).
    */
   postgresConstraintName?: string | undefined;
+  /*
+   * For a write a unique index refused: the columns it holds, as Postgres
+   * named them (["projectId", "name"]), never their values. The service
+   * that ran the write finds the record that holds a taken name by them
+   * (DatabaseService, NameTakenBy, #11397).
+   */
+  postgresKeyColumns?: Array<string> | undefined;
 }
 
 /*
@@ -123,6 +130,42 @@ export default class PostgresErrorTranslator {
     context?: PostgresErrorContext | undefined,
   ): Exception {
     return this.translate(error, context) as Exception;
+  }
+
+  /*
+   * A translated exception's tags - its SQLSTATE, the constraint and the
+   * columns that refused the write - copied onto one said in its place: a
+   * taken name's refusal that names the record holding it (DatabaseService,
+   * #11397). isUniqueViolation and isUniqueViolationOf answer for it as for
+   * the one it replaces.
+   */
+  public static carryTags<T extends Exception>(to: T, from: unknown): T {
+    if (!from || typeof from !== "object") {
+      return to;
+    }
+
+    const source: TranslatedPostgresException =
+      from as TranslatedPostgresException;
+    const target: TranslatedPostgresException =
+      to as unknown as TranslatedPostgresException;
+
+    if (source.postgresErrorCode !== undefined) {
+      target.postgresErrorCode = source.postgresErrorCode;
+    }
+
+    if (source.postgresConstraintName !== undefined) {
+      target.postgresConstraintName = source.postgresConstraintName;
+    }
+
+    if (source.postgresKeyColumns !== undefined) {
+      target.postgresKeyColumns = [...source.postgresKeyColumns];
+    }
+
+    if (source.postgresMissingRowTable !== undefined) {
+      target.postgresMissingRowTable = source.postgresMissingRowTable;
+    }
+
+    return to;
   }
 
   /*
@@ -337,10 +380,19 @@ export default class PostgresErrorTranslator {
      * nothing was written. Said with the code a program tells a taken name
      * by, as the checks before the write say it (NameTakenException,
      * #10065), so a client may ask again once the other record gives the
-     * name up.
+     * name up. The index's columns go with it, so the service that ran the
+     * write can name the record that holds the name to a caller who may
+     * read it (postgresKeyColumns, #11397).
      */
     if (columns.includes("name")) {
-      return this.tag(new NameTakenException(refusal), driverError);
+      const nameTaken: BadDataException = this.tag(
+        new NameTakenException(refusal),
+        driverError,
+      );
+
+      (nameTaken as TranslatedPostgresException).postgresKeyColumns = columns;
+
+      return nameTaken;
     }
 
     /*

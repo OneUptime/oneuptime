@@ -57,7 +57,7 @@ export enum NotAHostReason {
  * A Kubernetes object's identity. UID-only pod / node resources count, since
  * their resolvers accept the UID when the name is absent; a cluster's UID does
  * not, as cluster identity is name-keyed throughout OneUptime. The same keys
- * the Inventory's Kubernetes resolvers read (TelemetryEntity).
+ * the Inventory's Kubernetes resolvers read (Server/Utils/Telemetry/TelemetryEntity).
  */
 export const KUBERNETES_IDENTITY_ATTRIBUTE_KEYS: ReadonlyArray<string> = [
   "k8s.cluster.name",

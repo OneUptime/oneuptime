@@ -9,7 +9,7 @@ import {
 } from "../../../../../Server/Utils/SecurityCase/StepChecks/IndicatorBlockStepChecks";
 import { StepCheckResult } from "../../../../../Server/Utils/SecurityCase/StepChecks/StepCheck";
 import {
-  STEP_CHECKS,
+  getStepChecks,
   getStepCheck,
 } from "../../../../../Server/Utils/SecurityCase/StepChecks/StepCheckRegistry";
 import {
@@ -129,7 +129,7 @@ describe("the three steps are checked", () => {
       QuarantineFileStepCheck,
       BlockAddressEverywhereStepCheck,
     ]) {
-      expect(STEP_CHECKS).toContain(check);
+      expect(getStepChecks()).toContain(check);
     }
 
     expect(getStepCheck(DOMAIN_KEY)).toBe(BlockDomainStepCheck);

@@ -240,7 +240,7 @@ ghcr.io/oneuptime/app:enterprise-14.0.101-amd64
 ghcr.io/oneuptime/nginx:14.0.101
 ghcr.io/oneuptime/nginx:14.0.101-amd64
 ghcr.io/oneuptime/nginx:enterprise-14.0.101
-ghcr.io/oneuptime/nginx:enterprise-14.0.101-amd64" "$(cat "${FAKE_REGISTRY}/reads")" "reads each merged tag and its -amd64 tag on GHCR, once each"
+ghcr.io/oneuptime/nginx:enterprise-14.0.101-amd64" "$(sort "${FAKE_REGISTRY}/reads")" "reads each merged tag and its -amd64 tag on GHCR, once each"
 assert_not_contains "$output" "::error" "says nothing is wrong"
 
 # --- The env push-release-tags passes: a list over lines, and commas. ---
@@ -405,6 +405,17 @@ assert_eq 2 "$status" "refuses a flag with no value"
 status=0
 output="$(run_check --image app --version 14.0.101)" || status=$?
 assert_eq 2 "$status" "refuses an unknown flag"
+
+status=0
+output="$(run_check --images app --version 14.0.101 --jobs 0)" || status=$?
+assert_eq 2 "$status" "refuses --jobs 0"
+assert_contains "$output" "positive integer" "explains invalid --jobs"
+
+reset_registry
+put_release app 14.0.101 "$(digest 1)" "$(digest 2)"
+status=0
+output="$(run_check --images "app" --version 14.0.101 --jobs 1)" || status=$?
+assert_eq 0 "$status" "passes with --jobs 1"
 
 echo
 echo "check_tested_digests.sh: ${PASS} passed, ${FAIL} failed"

@@ -61,7 +61,7 @@ Eine Beziehung, die OneUptime erkannt hat, wird entfernt, sobald sie 30 Tage lan
 | Seite | Was Sie dort finden |
 | --- | --- |
 | **Übersicht** | Wie viele Elemente Sie haben, was sie sind, wie viele verstummt sind und was zuletzt hinzugekommen ist. |
-| **Alle Elemente** | Jedes Element. Suchen Sie nach Name, Beschreibung oder Identitätsschlüssel, grenzen Sie die Liste nach Typ, Quelle, Status oder benutzerdefiniertem Feld ein und fügen Sie ein Element von Hand hinzu. |
+| **Alle Elemente** | Jedes Element. Suchen Sie nach Name, Beschreibung oder Identitätsschlüssel, grenzen Sie die Liste nach Typ, Quelle, Status, Platzierung oder benutzerdefiniertem Feld ein und fügen Sie ein Element von Hand hinzu. |
 | **Verwaltete Geräte** | Ihre Verbindungen zu Geräteverwaltungen – Esper, Microsoft Intune, Workspace ONE UEM und SOTI MobiControl – und jedes Gerät, das sie importieren, mit Status, Gruppe, Modell und Betriebssystem. |
 | **Topologie** | Wie die Elemente verbunden sind: Dienste, was sie aufrufen, und die Hosts, Pods und Geräte, auf denen sie laufen. |
 | **Verstummt** | Die Elemente, von denen seit mehr als einem Tag nichts zu hören war: erkannte Elemente, die keine Telemetrie gesendet haben, und Geräte, die sich nicht mehr bei ihrer Geräteverwaltung melden. |
@@ -71,6 +71,18 @@ Eine Beziehung, die OneUptime erkannt hat, wird entfernt, sobald sie 30 Tage lan
 | **Erweitert → Archiviert** | Die Elemente, die Sie archiviert haben. Dearchivieren Sie sie hier. |
 
 Öffnen Sie ein Element, und sein eigenes Seitenmenü hat seine **Übersicht** (sein Typ, seine Quelle und sein Status und jedes an ihm beobachtete Attribut), seine **Verbindungen** und seine **Benutzerdefinierte Felder**; seine **Protokolle**, **Traces**, **Metriken**, **Profile** und **Ausnahmen**; und seine **Vorfälle**, **Warnungen** und **Geplante Wartung**. Unter **Erweitert** liegen seine **Einstellungen**, seine **Audit-Protokolle** und **Element löschen**. Die Telemetrieseiten zeigen, was das Element selbst gesendet hat. Die Vorfälle, Warnungen und Wartungsereignisse sind die des Dienstes, Hosts oder Kubernetes-Clusters, für den das Element steht; bei jedem anderen Element sagen diese Seiten, welche Ressource Sie stattdessen ansehen sollten.
+
+### Wo sich ein Element befindet
+
+Unter dem Namen jedes Elements zeigt **Alle Elemente**, wo es sich befindet: bei einer VMware-VM ihr ESXi-Host und Cluster, bei einem ESXi-Host sein Cluster und Rechenzentrum, bei einem Pod sein Namespace und Cluster. Die Filter **Cluster**, **Host** und **Rechenzentrum** grenzen die Liste auf die Elemente in einem oder mehreren davon ein: etwa jede VM auf `esx-node-07` oder jeder Host in `cluster-alpha`. Jeder Filter listet die Orte auf, an denen sich Ihre Elemente befinden, jeweils mit der Anzahl der Elemente darin; geben Sie einen Namen ein, um einen unter Tausenden zu finden.
+
+| Filter | Trifft zu auf |
+| --- | --- |
+| **Cluster** | VMware-VMs und ESXi-Hosts nach ihrem vSphere-Cluster, Proxmox-Knoten und -Gäste nach ihrem Proxmox-Cluster sowie Kubernetes-Namespaces, -Knoten, -Pods und -Deployments nach ihrem Kubernetes-Cluster |
+| **Host** | VMware-VMs nach ihrem ESXi-Host und OpenStack-Instanzen nach ihrem Hypervisor |
+| **Rechenzentrum** | VMware-VMs, ESXi-Hosts, Cluster und Datenspeicher nach ihrem vSphere-Rechenzentrum |
+
+OneUptime wertet die Filter über alle Elemente aus, nicht nur über die Seite, die Sie gerade ansehen, sodass die Anzahl und jede Seite übereinstimmen, egal wie viele Elemente Sie haben. Mit **ist nicht** bleiben die Elemente, die sich an keinem solchen Ort befinden, und die Filter lassen sich miteinander und mit **Typ** kombinieren: etwa die VMs eines Clusters in einem Rechenzentrum.
 
 ### Asset-Details
 

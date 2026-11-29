@@ -44,6 +44,12 @@ import {
   canTargetGroupDropClientIp,
 } from "./AwsTargetGroupAttributes";
 import {
+  AwsLoadBalancerInterface,
+  AwsLoadBalancerInterfaceListing,
+  getElbV2InterfaceKey,
+} from "./AwsLoadBalancerInterfaces";
+import { AWS_LOAD_BALANCER_INTERFACE_PROPERTIES } from "../../../../Utils/SecurityEvent/OwnLoadBalancers";
+import {
   AWS_PASS_ON_PROPERTIES,
   AwsClientIpPreservation,
 } from "../../../../Utils/SecurityEvent/PassOnLoadBalancers";
@@ -2036,6 +2042,93 @@ function targetGroupName(group: AwsListedResource): string {
   const parts: Array<string> = arn.split("/");
 
   return parts.length >= 3 ? parts[parts.length - 2]! : arn;
+}
+
+// The key a load balancer's network interfaces are read by: an ELBv2 one's ARN after ":loadbalancer/", a Classic one's name.
+function getLoadBalancerInterfaceKey(
+  item: CloudInventoryItem,
+  listed: AwsListedResource,
+): string {
+  if (
+    item.resource.resourceType === "AWS::ElasticLoadBalancingV2::LoadBalancer"
+  ) {
+    return getElbV2InterfaceKey(item.resource.providerResourceId);
+  }
+
+  if (
+    item.resource.resourceType === "AWS::ElasticLoadBalancing::LoadBalancer"
+  ) {
+    return (textAt(listed.properties, "LoadBalancerName") || listed.identifier)
+      .trim()
+      .toLowerCase();
+  }
+
+  return "";
+}
+
+/*
+ * THE NETWORK INTERFACES A LOAD BALANCER REACHES ITS TARGETS FROM (#11492,
+ * #11495), kept on its record for Security Events (Utils/SecurityEvent/
+ * OwnLoadBalancers, PassOnLoadBalancers), from the Region's listing
+ * (AwsLoadBalancerInterfaces): an Application, Network or Classic Load
+ * Balancer's InterfaceAddresses - its interfaces' private IPv4 and IPv6
+ * addresses - and InterfaceSubnets, the subnets they are in; and
+ * InterfacesRead, whether the listing was whole. A listing cut short
+ * still gives what it read: an address it named is the load balancer's.
+ */
+export function addAwsLoadBalancerInterfaceFacts(data: {
+  items: Array<CloudInventoryItem>;
+  listedByItem: Map<CloudInventoryItem, AwsListedResource>;
+  listing: AwsLoadBalancerInterfaceListing;
+}): void {
+  const byLoadBalancer: Map<
+    string,
+    Array<AwsLoadBalancerInterface>
+  > = new Map();
+
+  for (const networkInterface of data.listing.interfaces) {
+    byLoadBalancer.set(networkInterface.loadBalancer, [
+      ...(byLoadBalancer.get(networkInterface.loadBalancer) || []),
+      networkInterface,
+    ]);
+  }
+
+  for (const item of data.items) {
+    const listed: AwsListedResource | undefined = data.listedByItem.get(item);
+    const key: string = listed ? getLoadBalancerInterfaceKey(item, listed) : "";
+
+    if (!key) {
+      continue;
+    }
+
+    const found: Array<AwsLoadBalancerInterface> =
+      byLoadBalancer.get(key) || [];
+
+    item.properties = {
+      ...item.properties,
+      [AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.addresses]: Array.from(
+        new Set(
+          found.flatMap(
+            (networkInterface: AwsLoadBalancerInterface): Array<string> => {
+              return networkInterface.addresses;
+            },
+          ),
+        ),
+      ),
+      [AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.subnets]: Array.from(
+        new Set(
+          found
+            .map((networkInterface: AwsLoadBalancerInterface): string => {
+              return networkInterface.subnetId;
+            })
+            .filter((subnet: string): boolean => {
+              return subnet.length > 0;
+            }),
+        ),
+      ),
+      [AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.isRead]: data.listing.isRead,
+    };
+  }
 }
 
 /*

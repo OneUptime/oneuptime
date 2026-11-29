@@ -1,6 +1,10 @@
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
-import { diagramSkeleton } from "./DocsTranslationChecks";
+import {
+  diagramLabelsLeftInEnglish,
+  diagramSkeleton,
+} from "./DocsTranslationChecks";
+import { DocsFence, scanMarkdown } from "./DocsContentSupport";
 import {
   StorageArrayAlertTemplate,
   getAllStorageArrayAlertTemplates,
@@ -131,6 +135,42 @@ const HEARTBEAT_TEMPLATE_IDS: ReadonlyArray<string> =
 const FENCE_LINE: RegExp = /^\s*```/;
 /* The opening fence of a mermaid diagram. */
 const MERMAID_FENCE: RegExp = /^\s*```mermaid\b/;
+
+/*
+ * What a translated diagram of the agent page keeps as written: the
+ * products, platforms and protocols every language names in English, and
+ * the Collector, which ten languages keep as the OpenTelemetry Collector's
+ * name. Everything else a label says is in the page's own words (#11577:
+ * Dell's exporter, its user and password and its syslog were English on
+ * all 16 translated pages).
+ */
+const DIAGRAM_NAMES: ReadonlyArray<string> = [
+  "OneUptime",
+  "Collector",
+  "OTLP",
+  "SNMP",
+  "UDP",
+  "REST API",
+  "API",
+  "Pure",
+  "FlashArray",
+  "FlashBlade",
+  "Purity//FA",
+  "NetApp",
+  "Harvest",
+  "ONTAP",
+  "Dell",
+  "PowerStore",
+  "PowerScale",
+  "syslog",
+];
+
+/* A page's mermaid diagrams, in order. */
+function diagramsOf(markdown: string): Array<DocsFence> {
+  return scanMarkdown(markdown).fences.filter((fence: DocsFence): boolean => {
+    return fence.lang === "mermaid";
+  });
+}
 /* The divider row under a markdown table header: `| --- | --- |`. */
 const TABLE_DIVIDER: RegExp = /^\|\s*-/;
 
@@ -1230,6 +1270,49 @@ describe("Storage Array docs", (): void => {
           blocks: codeBlocks(readPage(page), { diagramsBySkeleton: true }),
         });
       }
+    });
+
+    it("draw the agent page's diagram in their own words, leaving only names in English", (): void => {
+      const english: Array<DocsFence> = diagramsOf(readPage(TELEMETRY_PAGE));
+
+      expect(english.length).toBeGreaterThan(0);
+
+      for (const language of TRANSLATED_LANGUAGES) {
+        const translated: Array<DocsFence> = diagramsOf(
+          readPage(TELEMETRY_PAGE, language),
+        );
+
+        expect({
+          language,
+          leftInEnglish: english.flatMap(
+            (fence: DocsFence, index: number): Array<string> => {
+              const ownFence: DocsFence | undefined = translated[index];
+
+              return ownFence
+                ? diagramLabelsLeftInEnglish(fence, ownFence, DIAGRAM_NAMES)
+                : [];
+            },
+          ),
+        }).toEqual({ language, leftInEnglish: [] });
+      }
+    });
+
+    it("draw PowerStore's and PowerScale's own paths on the agent page's diagram", (): void => {
+      const [diagram] = diagramsOf(readPage(TELEMETRY_PAGE));
+      const code: string = diagram?.code || "";
+
+      // PowerStore: Dell's exporter reads its own cluster, which sends its syslog to the syslog collector.
+      expect(code).toContain('collector -->|"PowerStore"| dell[');
+      expect(code).toMatch(/dell -->\|"[^"]*password[^"]*"\| powerstore\[/);
+      expect(code).toMatch(
+        /powerstore -->\|"syslog,<br\/>port 5514"\| syslog\[/,
+      );
+      expect(code).not.toMatch(/dell -->\|[^|]*\| array\b/);
+      expect(code).not.toMatch(/array -->\|[^|]*\| syslog\b/);
+      // PowerScale: the collector polls each node over SNMP, UDP 161, with nothing beside it.
+      expect(code).toMatch(
+        /collector -->\|"SNMP"\| nodes\["PowerScale:<br\/>each node,<br\/>UDP 161"\]/,
+      );
     });
 
     it("keep the same heading structure, table row counts and line count", (): void => {

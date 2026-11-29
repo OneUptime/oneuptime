@@ -1364,7 +1364,11 @@ describe("Inviting People", () => {
       const token: string = readCommonSource(
         "Server/Utils/UserRegistrationToken.ts",
       );
-      const days: number = capturedNumber(token, REGISTRATION_TOKEN_DAYS);
+      // The lifetime is a file of its own, outside the services' cycle (#11566).
+      const days: number = capturedNumber(
+        readCommonSource("Server/Utils/UserRegistrationTokenExpiry.ts"),
+        REGISTRATION_TOKEN_DAYS,
+      );
 
       expect(days).toBe(7);
       // The link a master admin is handed is minted as the email's is.

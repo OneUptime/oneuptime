@@ -647,6 +647,40 @@ const MONITOR_CRITERIA_REPLACED_NOTES: ReadonlyArray<StatusChangeNote> = [
       "The criteria of the monitor **{{monitor}}** were changed, and the ones that opened this alert were removed. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
     ),
   },
+  /*
+   * #11540: the same writes, of a criteria they kept, taking out of it the
+   * incident or alert that opened the record.
+   */
+  {
+    written: translationKey(
+      "The criteria of the template **{{template}}** were synced to the monitor **{{monitor}}**, and the template took this incident out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.",
+    ),
+  },
+  {
+    written: translationKey(
+      "The criteria of the template **{{template}}** were synced to the monitor **{{monitor}}**, and the template took this alert out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
+    ),
+  },
+  {
+    written: translationKey(
+      "{{user}} changed the criteria of the monitor **{{monitor}}** and took this incident out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.",
+    ),
+  },
+  {
+    written: translationKey(
+      "{{user}} changed the criteria of the monitor **{{monitor}}** and took this alert out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
+    ),
+  },
+  {
+    written: translationKey(
+      "The criteria of the monitor **{{monitor}}** were changed, and this incident was taken out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.",
+    ),
+  },
+  {
+    written: translationKey(
+      "The criteria of the monitor **{{monitor}}** were changed, and this alert was taken out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
+    ),
+  },
 ];
 
 /*

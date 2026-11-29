@@ -71,6 +71,11 @@ export interface AutomaticTrustedLoadBalancer {
   // The cloud account it is in, by its connection's name: '' when not known.
   where: string;
   addresses: Array<string>;
+  /*
+   * An internet-facing AWS load balancer whose own private addresses - the
+   * ones it reaches the app from - could not be read (#11492).
+   */
+  arePrivateAddressesUnread: boolean;
 }
 
 // A load balancer named where Google's front ends are said.
@@ -112,6 +117,11 @@ export interface AutomaticPassOnLoadBalancer {
   // Empty when they could not be read.
   ranges: Array<string>;
   areRangesIncomplete: boolean;
+  /*
+   * An AWS Network Load Balancer whose own addresses could not be read, so
+   * its subnets are never trusted, whole (#11495).
+   */
+  areOwnAddressesUnread: boolean;
 }
 
 export interface AutomaticTrustedProxies {
@@ -168,6 +178,7 @@ export function automaticTrustedProxiesToJSON(
           name: loadBalancer.name,
           where: loadBalancer.where,
           addresses: [...loadBalancer.addresses],
+          arePrivateAddressesUnread: loadBalancer.arePrivateAddressesUnread,
         };
       },
     ),
@@ -195,6 +206,7 @@ export function automaticTrustedProxiesToJSON(
           targetGroups: [...loadBalancer.targetGroups],
           ranges: [...loadBalancer.ranges],
           areRangesIncomplete: loadBalancer.areRangesIncomplete,
+          areOwnAddressesUnread: loadBalancer.areOwnAddressesUnread,
         };
       },
     ),
@@ -245,6 +257,7 @@ function readPassOnLoadBalancers(
       ranges,
       areRangesIncomplete:
         loadBalancer["areRangesIncomplete"] === true || ranges.length === 0,
+      areOwnAddressesUnread: loadBalancer["areOwnAddressesUnread"] === true,
     });
   }
 
@@ -363,6 +376,8 @@ export function readAutomaticTrustedProxies(
       name: readText(loadBalancer?.["name"]),
       where: readText(loadBalancer?.["where"]),
       addresses,
+      arePrivateAddressesUnread:
+        loadBalancer?.["arePrivateAddressesUnread"] === true,
     });
   }
 

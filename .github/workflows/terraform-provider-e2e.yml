@@ -45,6 +45,12 @@ on:
       release_run_id:
         type: string
         required: false
+      # Optional pre-generated Terraform/ artifact from release.yml so this
+      # workflow does not regenerate the provider a second time.
+      provider_artifact:
+        type: string
+        required: false
+        default: ""
 
 jobs:
   terraform-e2e-tests:
@@ -55,6 +61,8 @@ jobs:
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
       APP_TAG: latest
+      # Consistent with GoReleaser and Crossplane so Go steps share GOCACHE.
+      CGO_ENABLED: "0"
       # Go's soft memory limit, for every step that compiles the provider. A
       # guard rail: compiled as one package the provider took the compiler
       # ~15 GB of the runner's 16 without it, and the job lost its runner;
@@ -328,28 +336,42 @@ jobs:
           check_version terraform "Terraform v${TERRAFORM_VERSION}"
           check_version tofu "OpenTofu v${TOFU_VERSION}"
 
+      - name: Download pre-generated Terraform provider
+        if: ${{ inputs.provider_artifact != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.provider_artifact }}
+          path: Terraform
+
       # Dependencies are installed and the provider is generated BEFORE the
       # OneUptime services stack starts: generation loads the whole codebase
       # through ts-node and shells out to the Go toolchain, and overlapping
       # that memory peak with the running services kills the CI runner.
+      # Skipped when release.yml already generated the provider once and passed
+      # it via inputs.provider_artifact.
       - name: Clean node_modules
+        if: ${{ inputs.provider_artifact == '' }}
         # Avoids permission issues with npm cache in CI.
         run: rm -rf packages/Common/node_modules Scripts/node_modules || true
 
       - name: Install root dependencies
+        if: ${{ inputs.provider_artifact == '' }}
         uses: ./.github/actions/npm-install
 
       - name: Install Common dependencies
+        if: ${{ inputs.provider_artifact == '' }}
         uses: ./.github/actions/npm-install
         with:
           working-directory: packages/Common
 
       - name: Install Script dependencies
+        if: ${{ inputs.provider_artifact == '' }}
         uses: ./.github/actions/npm-install
         with:
           working-directory: Scripts
 
       - name: Generate Terraform provider
+        if: ${{ inputs.provider_artifact == '' }}
         run: npm run generate-terraform-provider
 
       - name: Vet and unit test generated provider
@@ -357,7 +379,7 @@ jobs:
         run: |
           go mod tidy
           go vet ./...
-          go test ./...
+          go test -trimpath ./...
 
       # Every "Example Usage" block on the provider's registry pages, validated
       # against the provider just built, by both engines. An example with a

@@ -34,15 +34,18 @@ En **Dell PowerScale**-klynge læses på en anden måde: agenten aflæser hver a
 
 ```mermaid title="Fra arrayet til OneUptime"
 flowchart TB
-    collector["Collector"] -->|"FlashArray,<br/>Purity//FA 6.7+"| array["Arrayet,<br/>port 443"]
-    collector -->|"ældre FlashArray,<br/>FlashBlade"| exporter["Pures<br/>exporter"]
+    collector["Collector"] -->|"FlashArray,<br/>Purity//FA<br/>6.7+"| array["Arrayet,<br/>port 443"]
+    collector -->|"ældre FlashArray,<br/>FlashBlade"| exporter["Pures<br/>eksportør"]
     exporter -->|"API-token"| array
     collector -->|"ONTAP"| harvest["NetApp<br/>Harvest"]
     harvest -->|"skrivebeskyttet bruger,<br/>REST-API"| cluster["Klyngen,<br/>port 443"]
+    array ~~~ nodes
+    collector -->|"SNMP"| nodes["PowerScale:<br/>hver node,<br/>UDP 161"]
     collector -->|"OTLP"| oneuptime["OneUptime"]
-    collector -->|"PowerStore"| dell["Dell's<br/>exporter"]
-    dell -->|"user and password"| array
-    array -->|"syslog, port 5514"| syslog["Syslog collector"]
+    cluster ~~~ dell
+    collector -->|"PowerStore"| dell["Dells<br/>eksportør"]
+    dell -->|"brugernavn og<br/>adgangskode,<br/>REST-API"| powerstore["PowerStore-<br/>klyngen,<br/>port 443"]
+    powerstore -->|"syslog på<br/>port 5514"| syslog["Syslog-<br/>collector"]
     syslog -->|"OTLP"| oneuptime
 ```
 

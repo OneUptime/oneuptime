@@ -19,7 +19,7 @@ import {
   getTelemetryEntityDisplay,
   getTelemetryEntityTypeLabel,
   withTelemetryEntityChipMarks,
-} from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+} from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 
 /*
  * Display for the logs viewer's chips that name a telemetry entity by id.

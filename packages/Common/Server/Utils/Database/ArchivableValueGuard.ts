@@ -4,6 +4,7 @@ import Query from "../../Types/Database/Query";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import Select from "../../Types/Database/Select";
 import UpdateBy from "../../Types/Database/UpdateBy";
+import NameTakenBy from "./NameTakenBy";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import NameTakenException from "../../../Types/Exception/NameTakenException";
@@ -132,7 +133,9 @@ export default class ArchivableValueGuard {
        * beside its words (NameTakenException, #9855). The code says an
        * archived value has it (#10065): nothing an apply does to the values
        * in service gives the name up, so the Terraform provider answers at
-       * once, with where to unarchive it, rather than ask again.
+       * once, with where to unarchive it, rather than ask again. Its id
+       * goes beside them where the caller may read it (NameTakenBy,
+       * #11397).
        */
       if (archivedNamesake) {
         throw new NameTakenException(
@@ -140,7 +143,12 @@ export default class ArchivableValueGuard {
             definition: data.definition,
             name: name,
           }),
-          { isArchived: true },
+          await NameTakenBy.getHolder({
+            service: data.service,
+            record: archivedNamesake,
+            isArchived: true,
+            props: data.createBy.props,
+          }),
         );
       }
     }

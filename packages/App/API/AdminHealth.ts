@@ -57,6 +57,8 @@ import InstallationHealthUtil, {
   InstallationHealthProbeBehind,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
+import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
+import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ClickhouseJsonResult,
@@ -1035,6 +1037,12 @@ export interface InstallationHealthReaders {
    * Probes reads.
    */
   globalProbesBehind: () => Promise<Array<InstallationHealthProbeBehind>>;
+  /*
+   * The App replicas in an episode of refusing the probes their work
+   * (#11323), from the view every replica writes to Valkey; null when it
+   * could not be read.
+   */
+  probeWorkRefusals: () => Promise<ProbeWorkRefusals | null>;
 }
 
 /*
@@ -1126,6 +1134,9 @@ const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   globalProbesBehind: (): Promise<Array<InstallationHealthProbeBehind>> => {
     return readGlobalProbesBehind();
   },
+  probeWorkRefusals: (): Promise<ProbeWorkRefusals | null> => {
+    return ProbeSchedulingFleetMetrics.readWorkRefusals();
+  },
 };
 
 // A reader that fails answers its fallback: one datastore down must not hide the rest.
@@ -1201,6 +1212,7 @@ export async function getInstallationHealthFacts(
     serverSetup,
     serverProducts,
     globalProbesBehind,
+    probeWorkRefusals,
   ] = await Promise.all([
     isPostgresConnected
       ? readOr<JSONObject | null>(readers.migrations, null, "migrations")
@@ -1234,6 +1246,14 @@ export async function getInstallationHealthFacts(
           readers.globalProbesBehind,
           null,
           "whether the global probes are behind",
+        )
+      : Promise.resolve(null),
+    // Every replica writes its view in Valkey.
+    isValkeyConnected
+      ? readOr<ProbeWorkRefusals | null>(
+          readers.probeWorkRefusals,
+          null,
+          "whether the App replicas hand the probes their work",
         )
       : Promise.resolve(null),
   ]);
@@ -1278,6 +1298,7 @@ export async function getInstallationHealthFacts(
         return Boolean(queue.name);
       }),
     globalProbesBehind: globalProbesBehind,
+    probeWorkRefusals: probeWorkRefusals,
     version: {
       current: AppVersion,
       latest: latestVersion,

@@ -9,6 +9,7 @@ import { getLabelListSort } from "../../Utils/LabelOrder";
 import { getNaturalSortKey } from "../../Utils/NaturalOrder";
 import DatabaseService from "./DatabaseService";
 import ArchivableValueGuard from "../Utils/Database/ArchivableValueGuard";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import UniqueNameInProject from "../Utils/Database/UniqueNameInProject";
 import {
   ARCHIVABLE_VALUES,
@@ -147,9 +148,23 @@ export class Service extends DatabaseService<Model> {
     ).toNumber();
 
     if (existingProjectWithSameNameCount > 0) {
-      // With its code beside its words: nothing was written (#9855).
+      /*
+       * With its code beside its words: nothing was written (#9855). The
+       * label in use that has the name goes beside them, by its id, where
+       * the caller may read it (NameTakenBy, #11397); an archived one was
+       * answered above, with where to unarchive it.
+       */
       throw new NameTakenException(
         getLabelNameTakenRefusal(createBy.data.name),
+        await NameTakenBy.find({
+          service: this,
+          query: {
+            name: QueryHelper.findWithSameName(createBy.data.name!),
+            projectId: projectId,
+            isArchived: false,
+          },
+          props: createBy.props,
+        }),
       );
     }
 

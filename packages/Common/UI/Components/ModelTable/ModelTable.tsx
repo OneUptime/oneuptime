@@ -31,6 +31,7 @@ import {
   ModelFormOnBeforeUpdate,
 } from "../Forms/ModelForm";
 import ModelFormModal from "../ModelFormModal/ModelFormModal";
+import { getTwinRenameField } from "./TwinMarks";
 import BaseModelTable, {
   BaseTableProps,
   BulkActionProps,
@@ -832,6 +833,47 @@ const ModelTable: <TBaseModel extends BaseModel>(
                       : undefined,
                 }}
                 modelIdToEdit={modelIdToEdit}
+              />
+            );
+          },
+
+          /*
+           * A marked row's Rename (#11398): the kind's name alone, through
+           * the list's own API, a taken name said under the field
+           * (getTwinRenameField). Its one button renames: "Rename Monitor".
+           */
+          showRenameModal: (data: {
+            modelIdToEdit: ObjectID;
+            title: string;
+            description: string;
+            onSuccess: (item: TBaseModel) => void;
+            onClose: () => void;
+          }): ReactElement => {
+            const nameField: ModelField<TBaseModel> | null =
+              getTwinRenameField<TBaseModel>(model);
+
+            return (
+              <ModelFormModal<TBaseModel>
+                modelAPI={props.modelAPI}
+                title={data.title}
+                isTitleTranslated={true}
+                description={data.description}
+                name={`${props.name} > Rename ${
+                  props.singularName || model.singularName
+                }`}
+                submitButtonText={data.title}
+                onClose={data.onClose}
+                onSuccess={data.onSuccess}
+                modelType={props.modelType}
+                formProps={{
+                  name: `rename-${props.modelType.name}-form`,
+                  modelType: props.modelType,
+                  id: `rename-${props.modelType.name}-form`,
+                  fields: nameField ? [nameField] : [],
+                  steps: [],
+                  formType: FormType.Update,
+                }}
+                modelIdToEdit={data.modelIdToEdit}
               />
             );
           },

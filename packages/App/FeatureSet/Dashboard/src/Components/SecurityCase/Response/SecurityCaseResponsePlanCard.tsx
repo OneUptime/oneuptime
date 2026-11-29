@@ -17,6 +17,11 @@ import {
   loadAddressBlocking,
 } from "./SecurityCaseAddressBlocks";
 import BlockWholeCampaignModal from "./BlockWholeCampaignModal";
+import SecurityCaseUnvouchedForwarding from "./SecurityCaseUnvouchedForwarding";
+import {
+  TrustedProxiesAccess,
+  getTrustedProxiesAccess,
+} from "../../SecurityEvents/TrustedProxies/TrustedProxiesPlaces";
 import {
   readCampaignOfCaseAddress,
   readRepeatOffenders,
@@ -430,6 +435,8 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
    * line links to one only then, and words the link by what the reader may
    * do on it.
    */
+  // What the reader may do with Trusted Proxies: a block step of an unvouched address says how to trust its proxy (#11498).
+  const trustedProxiesAccess: TrustedProxiesAccess = getTrustedProxiesAccess();
   const linkAccess: StepCheckLinkAccess = {
     cloudConnections: {
       mayRead: PermissionGate.check(new CloudConnection(), ModelAction.Read)
@@ -1589,6 +1596,18 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
               >
                 {readText(step.detail, translator)}
               </p>
+            ) : (
+              <></>
+            )}
+            {/*
+             * Its address came through a proxy nothing vouches for (#11498):
+             * which, why, and how to trust it, before anyone blocks it.
+             */}
+            {step.unvouchedForwarding ? (
+              <SecurityCaseUnvouchedForwarding
+                forwarding={step.unvouchedForwarding}
+                access={trustedProxiesAccess}
+              />
             ) : (
               <></>
             )}

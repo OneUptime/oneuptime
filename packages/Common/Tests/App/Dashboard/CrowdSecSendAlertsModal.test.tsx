@@ -166,7 +166,7 @@ describe("CrowdSec's Send alerts", () => {
     ).toEqual([
       "Pick an ingestion key",
       "Save this as /etc/crowdsec/notifications/oneuptime.yaml",
-      "Send your profiles' alerts to it",
+      "Send your profiles' alerts to this notification",
       "Send a test alert",
     ]);
   });

@@ -52,6 +52,7 @@ import OpenStackScopedRules, {
   OpenStackScopedRulesMatch,
 } from "../OpenStack/OpenStackScopedRules";
 import SeriesResourceLinker from "./SeriesResourceLinker";
+import SeriesResourceLabels from "./SeriesResourceLabels";
 import MonitorDependencySuppression, {
   DependencySuppressionResult,
 } from "./MonitorDependencySuppression";
@@ -1085,7 +1086,9 @@ export default class MonitorAlert {
              */
             await recordResources.seriesResources.linkSeriesResourcesToModel({
               model: alert,
-              seriesLabels,
+              // A PromQL series by its attributes, not its labels (#10559).
+              seriesLabels:
+                SeriesResourceLabels.identityOf(seriesMatch!) || seriesLabels,
             });
           }
 
@@ -1456,7 +1459,10 @@ export default class MonitorAlert {
         continue;
       }
 
-      labelsToOpen.push(seriesLabels);
+      // What it is linked by: a PromQL series' attributes (#10559).
+      labelsToOpen.push(
+        SeriesResourceLabels.identityOf(seriesMatch) || seriesLabels,
+      );
     }
 
     return labelsToOpen;

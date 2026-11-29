@@ -5,10 +5,17 @@ import type { ActiveFilter } from "Common/UI/Components/TelemetryViewer/types";
 /*
  * STATIC imports, on purpose: the shell hands this map to five viewers whose
  * chip builders run renderer-free, so the builder — and the type catalog it
- * reads — must load in plain Node. A change that drags RouteMap / Navigation
- * / Common/UI/Config into either fails this file at load with "window is not
- * defined", which is the point.
+ * reads — must load without a page. Here a page's settings, Common/UI/Config
+ * (what RouteMap and ProjectUtil read), are a module that throws as it
+ * loads: a change that drags RouteMap, ProjectUtil or the config into either
+ * fails this file at load, which is the point. (The config loads in Node
+ * since #11575; before, its own "window is not defined" was the tripwire.)
  */
+jest.mock("Common/UI/Config", () => {
+  throw new Error(
+    "The Inventory display map must stay renderer-free, and it loaded Common/UI/Config.",
+  );
+});
 import {
   INVENTORY_ITEM_FALLBACK_DISPLAY_KEY,
   buildInventoryEntityKeyDisplays,
