@@ -29,8 +29,9 @@ flowchart TB
 | 需要访问什么 | 从探测器通过 TCP 443 访问 vCenter | 从代理通过 TCP 443 访问 vCenter |
 | 最大的 vCenter | 每次收集约 48 MiB 指标 | 无限制 |
 | ESXi syslog 和 AI 代理 | 不包含 | 包含 |
+| VM 当前是否正在交换 | vSphere 自身的交换速率（`mem.swapoutRate`、`mem.swapinRate`） | 根据两次报告之间已换出内存的变化计算得出 |
 
-两者发送相同的数据。您可以随时在 vCenter 的 **设置** 页面上将其从一种方式切换到另一种方式。
+两者发送相同的数据，而探测器还会添加 vSphere 自身的交换速率，代理的收集器无法读取这些速率：请参阅 [已换出的内存不等于正在交换](/docs/telemetry/vmware#已换出的内存不等于正在交换)。您可以随时在 vCenter 的 **设置** 页面上将其从一种方式切换到另一种方式。
 
 ## 开始之前
 

@@ -238,6 +238,8 @@ Tællings- og kapacitetsmetrikker fordeler sig over **datapunktattributter**, so
 
 Enhederne er receiverens egne OTLP-enheder, som OneUptime skalerer til visning: `MHz` for CPU-forbrug og -kapacitet, `%` for udnyttelse og CPU-ready, `MiBy` for hukommelse i værter, VM'er og ressourcepuljer, `By` for hukommelse i klynger og datacentre og al diskplads, `ms` for disklatens i værter og VM'er og `us` (mikrosekunder) for vSAN-latens. I monitorkriterier får identitetsattributterne præfikset `resource.` (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), mens datapunktattributter står uden præfiks (`disk_state`, `power_state`, `status`).
 
+OneUptime skriver også de swaprater, som hver VM og ressourcepulje bedømmes efter, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` og `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, ud fra det, receiveren sender: se [Swappet hukommelse betyder ikke, at der swappes](#swappet-hukommelse-betyder-ikke-at-der-swappes).
+
 `vcenter.host.memory.capacity` er som standard slået fra upstream; den medfølgende konfiguration slår den til, fordi OneUptime dividerer med den for værternes hukommelsesudnyttelse. En kommentar i `otel-collector-config.yaml` viser de andre valgfrie metrikker (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): Slå enhver af dem til på samme måde.
 
 ### VM'ers strømtilstand
@@ -272,20 +274,22 @@ vCenter rapporterer kun en værts CPU- og hukommelsesforbrug, mens værten er fo
 
 `vcenter.vm.memory.swapped` er, hvor meget af en VM's hukommelse der ligger i dens værts swapfil. ESXi lader en swappet side ligge der, indtil VM'en tilgår den igen, så en VM kan beholde nogle få MiB swappet i ugevis, efter at det hukommelsespres, der lagde dem der, er forsvundet. Hukommelse, der er tilbage fra tidligere, er ikke et problem i sig selv: Det er, at værten swapper hukommelse ud lige nu.
 
-Hverken agentens `vcenter`-receiver eller en sonde sender en swaprate, så OneUptime udleder den af, hvordan en VM's swappede hukommelse ændrer sig mellem to rapporter. En VM's side viser under **Swapping nu**, hvilken vej den bevæger sig. Med standardreglerne:
+Hvor en sonde indsamler vCenter, læser den vSpheres egne swaprater, `mem.swapoutRate` og `mem.swapinRate`, i gennemsnit siden den forrige indsamling: de fanger også hukommelse, der er swappet ud og læst tilbage mellem to rapporter. Agentens `vcenter`-receiver sender ingen swaprate, så for et vCenter, som agenten indsamler, udleder OneUptime raten af, hvordan en VM's swappede hukommelse ændrer sig mellem to rapporter. En VM's side viser under **Swapping nu**, hvilken vej dens hukommelse bevæger sig, og hvor raten kom fra: **Målt af vSphere** eller **Udregnet ud fra de to seneste rapporter**. Med standardreglerne:
 
 | En VM's swappede hukommelse | Kræver opmærksomhed siger |
 | --- | --- |
-| Vokser: værten swapper den ud lige nu | Kritisk |
-| Skrumper hurtigere end 1 MiB/s: VM'en læser swappet hukommelse tilbage | Trænger til et kig |
+| Værten swapper den ud lige nu | Kritisk |
+| VM'en læser swappet hukommelse tilbage hurtigere end 1 MiB/s | Trænger til et kig |
 | Forbliver den samme, mere end 1 GiB af den | Trænger til et kig, som swappet tidligere |
 | Forbliver den samme, 1 GiB eller mindre | Intet |
 
-En rate kræver to rapporter med mindre end 15 minutters mellemrum, så en VM's første rapport, eller en efter et hul, siger kun, hvor meget der er swappet. En ressourcepulje trænger kun til et kig, mens dens hukommelse swappes ud.
+En udregnet rate kræver to rapporter med mindre end 15 minutters mellemrum, så en VM's første rapport, eller en efter et hul, siger kun, hvor meget der er swappet. En ressourcepulje trænger kun til et kig, mens dens hukommelse swappes ud; vSphere har ingen egen swaprate for en pulje, så dens rate udregnes altid.
+
+Den rate, som VM'er og puljer bedømmes efter, skriver OneUptime som egne metrikker, `oneuptime.vmware.vm.memory.swap_out.rate` og `oneuptime.vmware.resource_pool.memory.swap_out.rate` (og deres `swap_in`-modstykker), uanset om en sonde eller agenten indsamler vCenter. [Advarselsskabelonerne](/docs/monitor/vmware-monitor#færdige-advarselsskabeloner) **VM Memory Swapping** og **Resource Pool Memory Swapping** læser dem.
 
 ### Sundhedsregler
 
-Hver tærskel ovenfor er en regel, dit projekt kan ændre: Åbn **Produkter → Infrastruktur → VMware**, derefter **Indstillinger → Sundhedsregler**. Reglerne gælder for hvert vCenter i projektet: **Kræver opmærksomhed**, hvert objekts side, listernes kolonne Status og bjælker samt Topologi. Oversigtens felter, der tager gennemsnittet på tværs af værter eller VM'er, har deres egne tærskler. Lad en tærskel stå tom for at slå dens regel fra. Det, der ikke har nogen tærskel, vises altid: en vært, som vCenter ikke når, en klynge uden hukommelsen til at miste en vært, og de alarmer, vCenter tæller.
+Hver tærskel ovenfor er en regel, dit projekt kan ændre: Åbn **Produkter → Infrastruktur → VMware**, derefter **Indstillinger → Sundhedsregler**. Reglerne gælder for hvert vCenter i projektet, medmindre det har [egne regler](#regler-for-ét-vcenter-én-klynge-én-vært-eller-én-vm): **Kræver opmærksomhed**, hvert objekts side, listernes kolonne Status og bjælker samt Topologi. Oversigtens felter, der tager gennemsnittet på tværs af værter eller VM'er, har deres egne tærskler. Lad en tærskel stå tom for at slå dens regel fra. Det, der ikke har nogen tærskel, vises altid: en vært, som vCenter ikke når, en klynge uden hukommelsen til at miste en vært, og de alarmer, vCenter tæller.
 
 | Kort | Regel | Standard |
 | --- | --- | --- |
@@ -297,7 +301,15 @@ Hver tærskel ovenfor er en regel, dit projekt kan ændre: Åbn **Produkter → 
 | **Ballooning og CPU Ready for VM'er** | Hukommelse taget ved ballooning, CPU ready | En advarsel over 0 MiB (al ballooning), over 10 % |
 | **Swapping i ressourcepuljer** | Swapping ud nu | En advarsel over 0 KiB/s: al swapping ud |
 
-Standardværdierne er de tærskler, som [advarselsskabelonerne](/docs/monitor/vmware-monitor#færdige-advarselsskabeloner) udløses ved, undtagen for swapping: skabelonen VM Memory Swapping udløses ved al swappet hukommelse. At ændre en regel ændrer, hvad siderne markerer, ikke dine monitorer, som beholder deres egne kriterier.
+Standardværdierne er de tærskler, som [advarselsskabelonerne](/docs/monitor/vmware-monitor#færdige-advarselsskabeloner) udløses ved: VM Memory Swapping udløses, mens værten swapper en VM's hukommelse ud, og VM Swapped Memory High ved mere end 1 GiB tilbage i swapfilen. At ændre en regel ændrer, hvad siderne markerer, ikke dine monitorer, som beholder deres egne kriterier.
+
+**Minimumsvarighed.** Hvert kort kan vente, før det markerer et objekt: Åbn **Flere felter** på kortet, og angiv **Minimumsvarighed (minutter)**. Et objekt markeres så først, når hver rapport i så lang tid har ligget over tærsklen, så en vært, der er travl i én rapport, ikke markeres som en, der har været travl hele tiden. 0, standardværdien, bedømmer kun den seneste rapport; den længste ventetid er 30 minutter. **Kræver opmærksomhed** viser, hvornår en regel, der ventede, begyndte at gælde.
+
+#### Regler for ét vCenter, én klynge, én vært eller én VM
+
+Under **Tilsidesættelser**, nederst på samme side, giver **Tilføj tilsidesættelse** ét vCenter, én klynge, én ESXi-vært eller én VM sine egne regler: et lab-vCenter, der aldrig må tilkalde nogen, eller en klynge af batchværter, der er beregnet til at køre med høj belastning. Vælg, hvor de gælder, og derefter de regler, de ændrer; hver regel viser, hvad den erstatter. Regler, som en tilsidesættelse ikke indeholder, forbliver, som de er.
+
+Regel for regel har den mest specifikke tilsidesættelse forrang: en VM's frem for dens værts, en værts frem for dens klynges, en klynges frem for dens vCenters, og et vCenters frem for projektets. En klynges regler bedømmer også dens værter, deres VM'er og dens ressourcepuljer, og en værts regler bedømmer dens VM'er; en datastore følger sit vCenters regler. Hver række under **Tilsidesættelser** viser, hvad den gælder for, i hvilket vCenter, og hvad den ændrer. Slet en for at give objektet tilbage til de bredere regler.
 
 ### ESXi-værter
 
@@ -320,7 +332,7 @@ De seks værtsadvarsler (en vært, der ikke svarer, CPU- og hukommelsesmætning,
 
 Slukkede virtuelle maskiner og skabeloner vises også. vCenter rapporterer kun CPU-tællere for tændte VM'er, så deres CPU-kolonner viser N/A i stedet for et misvisende nul.
 
-En VM's side siger, hvad den laver (**Kører**, **Slukket**, **Skabelon**, eller **Afbrudt** mens vCenter ikke når dens vært), og hvor den kører, med dens vært og klynge et skridt væk. Dens **Oversigt** har **Kræver opmærksomhed** for VM'en, dens CPU, CPU ready, hukommelse og disk, de hændelser og advarsler, der er åbne på den, hvilke af de syv VM-advarsler der er slået til, og dens detaljer, med hvor meget af dens hukommelse der er swappet, og om værten flytter den lige nu (**Swapping nu**). **Metrikker** har dens diagrammer.
+En VM's side siger, hvad den laver (**Kører**, **Slukket**, **Skabelon**, eller **Afbrudt** mens vCenter ikke når dens vært), og hvor den kører, med dens vært og klynge et skridt væk. Dens **Oversigt** har **Kræver opmærksomhed** for VM'en, dens CPU, CPU ready, hukommelse og disk, de hændelser og advarsler, der er åbne på den, hvilke af de otte VM-advarsler der er slået til, og dens detaljer, med hvor meget af dens hukommelse der er swappet, og om værten flytter den lige nu (**Swapping nu**). **Metrikker** har dens diagrammer.
 
 ### Datastores
 

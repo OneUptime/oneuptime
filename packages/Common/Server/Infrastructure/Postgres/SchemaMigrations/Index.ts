@@ -1239,6 +1239,8 @@ import { AddFormFollowUps1809188000000 } from "./1809188000000-AddFormFollowUps"
 import { AddMonitorStatusTimelinePausedBy1809188011433 } from "./1809188011433-AddMonitorStatusTimelinePausedBy";
 import { AddUserClockFormat1809188021304 } from "./1809188021304-AddUserClockFormat";
 import { AddMonitorReleasedFromNetworkAlertPolicy1809188021541 } from "./1809188021541-AddMonitorReleasedFromNetworkAlertPolicy";
+import { AddVMwareSwapRateSource1809188031468 } from "./1809188031468-AddVMwareSwapRateSource";
+import { AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469 } from "./1809188031469-AddVMwareHealthRuleOverridesAndEvaluationPeriods";
 
 export default [
   InitialMigration,
@@ -2482,4 +2484,6 @@ export default [
   AddMonitorStatusTimelinePausedBy1809188011433,
   AddUserClockFormat1809188021304,
   AddMonitorReleasedFromNetworkAlertPolicy1809188021541,
+  AddVMwareSwapRateSource1809188031468,
+  AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469,
 ];
