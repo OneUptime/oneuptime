@@ -261,7 +261,7 @@ describe("no member, key or workflow step reads a column more or less than befor
   });
 
   test.each(
-    MODEL_TYPES.map((modelType: ModelType) => {
+    MODEL_TYPES.map((modelType: ModelType): [string, ModelType] => {
       return [modelType.name, modelType];
     }),
   )(
@@ -284,7 +284,7 @@ describe("no member, key or workflow step reads a column more or less than befor
   );
 
   test.each(
-    MODEL_TYPES.map((modelType: ModelType) => {
+    MODEL_TYPES.map((modelType: ModelType): [string, ModelType] => {
       return [modelType.name, modelType];
     }),
   )(
