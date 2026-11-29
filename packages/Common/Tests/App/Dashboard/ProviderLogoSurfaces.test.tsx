@@ -295,6 +295,7 @@ describe("the setup checklist", () => {
       title: "Connect Slack",
       description: "Get notified in Slack.",
       detail: "",
+      detailWords: null,
       status,
       importance: SetupStepImportance.Optional,
       icon: IconProp.Slack,

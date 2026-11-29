@@ -8,16 +8,29 @@ import {
   SettingsPageLink,
   UserReadinessWire,
   getCoverageGaps,
-  getRuleTypeLabel,
   getSelfAddressedConsequence,
   getSettingsPageForRuleType,
   getVerifiedMethods,
 } from "../../OnCallPolicy/Readiness/ReadinessTypes";
+import { getChannelWordOfLabel } from "../../NotificationSettings/NotificationChannelWords";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
 import ProviderLogo from "Common/Types/ProviderLogo/ProviderLogo";
-import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { formatNameList } from "Common/UI/Utils/NameList";
+import {
+  composedValue,
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  formatList,
+  PluralTemplate,
+  SentenceOptions,
+  TemplateValues,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateListType";
 
 /*
  * What a person still has to do in User Settings, in the order that decides
@@ -103,8 +116,16 @@ export interface SetupStep {
    * that explains the concept, and this is the part that changes as the
    * reader fixes things. A single blended string would either lose the
    * explanation once there was a gap, or bury the gap inside the explanation.
+   *
+   * In English: the sentence `detailWords` says, filled in. The tile draws
+   * `detailWords` in the reader's language (getSetupStepDetailText).
    */
   detail: string;
+  /*
+   * The sentence `detail` is, as a key and its values: null when there is
+   * nothing to say (`detail` is empty).
+   */
+  detailWords: SetupStepDetailWords | null;
   status: SetupStepStatus;
   importance: SetupStepImportance;
   icon: IconProp;
@@ -313,6 +334,125 @@ export const ChannelStepCopy: {
 };
 
 /*
+ * WHAT IS LEFT TO DO, IN SENTENCES A LANGUAGE CAN SAY WHOLE (#11523).
+ *
+ * A step's detail names what is wrong right now: how many methods wait to
+ * be verified, which severities have no rule, which channels are switched
+ * on with nothing behind them. Each was an English sentence glued from its
+ * values, which no locale has a key for: the tile looked it up, found
+ * nothing, and every language read it in English, on a page a new person
+ * meets early. Each is a key now, with a {{placeholder}} for each value and
+ * a "one" form where its words depend on a count, and a step carries the
+ * sentence and its values (SetupStepDetailWords): the tile words them in the
+ * reader's language, and `detail` is the same sentence in English.
+ *
+ * The values are the reader's words too: a severity OneUptime named
+ * ("Critical") in the reader's language and one the project named as
+ * written (translateRecordName), joined as the language lists names
+ * (formatNameList, formatList); a channel as Notification Settings draws its
+ * column ("Call" by its phone call's word, getChannelWordOfLabel).
+ */
+export interface SetupStepDetailWords {
+  // A key, or a count-dependent sentence's two English forms.
+  sentence: string | PluralTemplate;
+  // What a PluralTemplate is counted by.
+  count?: number | undefined;
+  values?: TemplateValues | undefined;
+}
+
+interface SetupStepDetailCopyShape {
+  unverifiedMethods: PluralTemplate;
+  // A gap whose severity has no name on the wire: counted, not named.
+  unnamedSeveritiesWithoutRule: PluralTemplate;
+  // Up to three severities, by name: counted by the names.
+  severitiesWithoutRule: PluralTemplate;
+  // The first three by name, and how many more.
+  moreSeveritiesWithoutRule: PluralTemplate;
+  undeliverableChannels: string;
+  emptyFields: PluralTemplate;
+}
+
+// A plural's two forms are one key and its "_one" form (Types/Translator).
+export const SetupStepDetailCopy: SetupStepDetailCopyShape = {
+  unverifiedMethods: {
+    one: "{{count}} method is still waiting to be verified.",
+    other: "{{count}} methods are still waiting to be verified.",
+  },
+  unnamedSeveritiesWithoutRule: {
+    one: "{{count}} severity has no rule.",
+    other: "{{count}} severities have no rule.",
+  },
+  severitiesWithoutRule: {
+    one: "{{names}} has no rule.",
+    other: "{{names}} have no rule.",
+  },
+  moreSeveritiesWithoutRule: {
+    one: "{{names}} and {{count}} more have no rule.",
+    other: "{{names}} and {{count}} more have no rule.",
+  },
+  undeliverableChannels: translationKey(
+    "You switched on {{channels}}, but have no verified method there, so those updates are not sent.",
+  ),
+  emptyFields: {
+    one: "{{count}} field is still empty.",
+    other: "{{count}} fields are still empty.",
+  },
+};
+
+/*
+ * A step's detail in `translator`'s reader's words: the whole sentence in
+ * their language, or in English while their language has not worded it.
+ */
+export const getSetupStepDetailText: (
+  words: SetupStepDetailWords,
+  translator: Translator,
+  options?: SentenceOptions,
+) => string = (
+  words: SetupStepDetailWords,
+  translator: Translator,
+  options?: SentenceOptions,
+): string => {
+  if (typeof words.sentence === "string") {
+    return translator.translateTemplate(
+      words.sentence,
+      words.values || {},
+      options,
+    );
+  }
+
+  return translator.translatePlural(
+    words.sentence,
+    words.count ?? 0,
+    words.values || {},
+    options,
+  );
+};
+
+// The translator a step's English detail is written with: no lookup.
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
+
+type StepDetailFunction = (
+  words: SetupStepDetailWords | null,
+) => Pick<SetupStep, "detail" | "detailWords">;
+
+// A step's detail: its sentence's English, and the sentence itself.
+const stepDetail: StepDetailFunction = (
+  words: SetupStepDetailWords | null,
+): Pick<SetupStep, "detail" | "detailWords"> => {
+  return {
+    detail: words ? getSetupStepDetailText(words, ENGLISH) : "",
+    detailWords: words,
+  };
+};
+
+// A detail that is one fixed sentence: a key with no values.
+const fixedDetail: (sentence: string) => SetupStepDetailWords = (
+  sentence: string,
+): SetupStepDetailWords => {
+  return { sentence: sentence };
+};
+
+/*
  * The four severity-scoped rule types, in the order a reader meets them, with
  * the copy for each.
  *
@@ -325,6 +465,10 @@ interface RuleTypeStepDefinition {
   ruleType: NotificationRuleType;
   title: string;
   description: string;
+  // The detail while the project has no severities of this kind.
+  noSeveritiesDetail: string;
+  // The list the rule type's severities are of: their default names are OneUptime's.
+  severityTable: StateListType;
   icon: IconProp;
   iconBackgroundClassName: string;
 }
@@ -336,6 +480,10 @@ const RULE_TYPE_STEPS: Array<RuleTypeStepDefinition> = [
     title: "Say how to reach you for incidents",
     description:
       "For each incident severity, choose which of your methods to try and how long to wait before the next one.",
+    noSeveritiesDetail: translationKey(
+      "This project has no incident severities yet.",
+    ),
+    severityTable: StateListType.IncidentSeverity,
     icon: IconProp.Alert,
     iconBackgroundClassName: "bg-rose-500",
   },
@@ -345,6 +493,11 @@ const RULE_TYPE_STEPS: Array<RuleTypeStepDefinition> = [
     title: "Say how to reach you for incident episodes",
     description:
       "Episodes group related incidents. They page you separately, so they need their own rules.",
+    noSeveritiesDetail: translationKey(
+      "This project has no incident episode severities yet.",
+    ),
+    // An episode is paged by its incidents' severities (OnCallReadinessService).
+    severityTable: StateListType.IncidentSeverity,
     icon: IconProp.Squares,
     iconBackgroundClassName: "bg-rose-400",
   },
@@ -354,6 +507,10 @@ const RULE_TYPE_STEPS: Array<RuleTypeStepDefinition> = [
     title: "Say how to reach you for alerts",
     description:
       "Alerts have their own severities and their own rules, separate from incidents.",
+    noSeveritiesDetail: translationKey(
+      "This project has no alert severities yet.",
+    ),
+    severityTable: StateListType.AlertSeverity,
     icon: IconProp.ExclaimationCircle,
     iconBackgroundClassName: "bg-amber-500",
   },
@@ -363,24 +520,14 @@ const RULE_TYPE_STEPS: Array<RuleTypeStepDefinition> = [
     title: "Say how to reach you for alert episodes",
     description:
       "Episodes group related alerts. They page you separately, so they need their own rules.",
+    noSeveritiesDetail: translationKey(
+      "This project has no alert episode severities yet.",
+    ),
+    severityTable: StateListType.AlertSeverity,
     icon: IconProp.Squares,
     iconBackgroundClassName: "bg-amber-400",
   },
 ];
-
-type JoinWithAndFunction = (items: Array<string>) => string;
-
-const joinWithAnd: JoinWithAndFunction = (items: Array<string>): string => {
-  if (items.length === 0) {
-    return "";
-  }
-
-  if (items.length === 1) {
-    return items[0]!;
-  }
-
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-};
 
 /*
  * At most this many severities are named before the sentence stops listing
@@ -390,11 +537,15 @@ const joinWithAnd: JoinWithAndFunction = (items: Array<string>): string => {
  */
 const MAX_NAMED_SEVERITIES: number = 3;
 
-type DescribeGapsFunction = (gaps: Array<ReadinessCoverageCellWire>) => string;
+type DescribeGapsFunction = (
+  gaps: Array<ReadinessCoverageCellWire>,
+  severityTable: StateListType,
+) => SetupStepDetailWords;
 
 const describeGapSeverities: DescribeGapsFunction = (
   gaps: Array<ReadinessCoverageCellWire>,
-): string => {
+  severityTable: StateListType,
+): SetupStepDetailWords => {
   const names: Array<string> = gaps
     .map((gap: ReadinessCoverageCellWire): string => {
       return gap.severityName || "";
@@ -408,21 +559,48 @@ const describeGapSeverities: DescribeGapsFunction = (
      * A cell with no severity name is possible on the wire (the field is
      * optional), and counting is still truthful when naming is not.
      */
-    return gaps.length === 1
-      ? "1 severity has no rule."
-      : `${gaps.length} severities have no rule.`;
+    return {
+      sentence: SetupStepDetailCopy.unnamedSeveritiesWithoutRule,
+      count: gaps.length,
+    };
   }
 
-  if (names.length <= MAX_NAMED_SEVERITIES) {
-    const subject: string = names.length === 1 ? "has" : "have";
+  // Each name in the sentence's language: OneUptime's own, or as written.
+  const namesIn: (
+    translator: Translator,
+    shown: Array<string>,
+  ) => Array<string> = (
+    translator: Translator,
+    shown: Array<string>,
+  ): Array<string> => {
+    return shown.map((name: string): string => {
+      return translateRecordName(translator, severityTable, name);
+    });
+  };
 
-    return `${joinWithAnd(names)} ${subject} no rule.`;
+  if (names.length <= MAX_NAMED_SEVERITIES) {
+    return {
+      sentence: SetupStepDetailCopy.severitiesWithoutRule,
+      count: names.length,
+      values: {
+        names: composedValue((translator: Translator): string => {
+          return formatNameList(namesIn(translator, names), "and", translator);
+        }),
+      },
+    };
   }
 
   const shown: Array<string> = names.slice(0, MAX_NAMED_SEVERITIES);
-  const remaining: number = names.length - MAX_NAMED_SEVERITIES;
 
-  return `${shown.join(", ")} and ${remaining} more have no rule.`;
+  return {
+    sentence: SetupStepDetailCopy.moreSeveritiesWithoutRule,
+    count: names.length - MAX_NAMED_SEVERITIES,
+    values: {
+      names: composedValue((translator: Translator): string => {
+        return formatList(namesIn(translator, shown), translator);
+      }),
+    },
+  };
 };
 
 type CountMethodsFunction = (readiness: UserReadinessWire) => number;
@@ -464,10 +642,13 @@ const buildReachabilitySteps: BuildStepsFunction = (
     title: "Add a way for us to reach you",
     description:
       "An email address, phone number, push device or webhook. Without one, nothing OneUptime sends can arrive.",
-    detail:
+    ...stepDetail(
       readiness.methods.length > 0
-        ? ""
-        : "You have no notification methods on this project.",
+        ? null
+        : fixedDetail(
+            translationKey("You have no notification methods on this project."),
+          ),
+    ),
     status:
       readiness.methods.length > 0
         ? SetupStepStatus.Complete
@@ -490,12 +671,14 @@ const buildReachabilitySteps: BuildStepsFunction = (
       title: "Verify every method you added",
       description:
         "An unverified method looks configured but is never used. Verification is what proves the address reaches you.",
-      detail:
+      ...stepDetail(
         unverifiedCount === 0
-          ? ""
-          : unverifiedCount === 1
-            ? "1 method is still waiting to be verified."
-            : `${unverifiedCount} methods are still waiting to be verified.`,
+          ? null
+          : {
+              sentence: SetupStepDetailCopy.unverifiedMethods,
+              count: unverifiedCount,
+            },
+      ),
       status:
         unverifiedCount === 0
           ? SetupStepStatus.Complete
@@ -539,11 +722,15 @@ const buildReachabilitySteps: BuildStepsFunction = (
       title: "At least one of your channels is usable here",
       description:
         "A project can switch off SMS, calls, WhatsApp and Telegram. A verified method on a channel that is off cannot be used.",
-      detail: !isChannelOff
-        ? ""
-        : canTurnOn
-          ? ChannelStepCopy.canTurnOnDetail
-          : ChannelStepCopy.whoCanTurnOnDetail,
+      ...stepDetail(
+        !isChannelOff
+          ? null
+          : fixedDetail(
+              canTurnOn
+                ? ChannelStepCopy.canTurnOnDetail
+                : ChannelStepCopy.whoCanTurnOnDetail,
+            ),
+      ),
       status: !isChannelOff
         ? SetupStepStatus.Complete
         : canTurnOn
@@ -617,14 +804,18 @@ const buildRuleSteps: BuildStepsFunction = (
             ? SetupStepStatus.Complete
             : SetupStepStatus.Incomplete;
 
-      const detail: string =
+      /*
+       * One sentence per rule type, not "{{ruleType}} severities": the rule
+       * type's name was translated, lowercased and glued into the English
+       * ("This project has no vorfall severities yet."), and a language
+       * words "no incident severities" its own way.
+       */
+      const detailWords: SetupStepDetailWords | null =
         status === SetupStepStatus.NotApplicable
-          ? `This project has no ${getRuleTypeLabel(
-              definition.ruleType,
-            ).toLowerCase()} severities yet.`
+          ? fixedDetail(definition.noSeveritiesDetail)
           : status === SetupStepStatus.Incomplete
-            ? describeGapSeverities(gapsForType)
-            : "";
+            ? describeGapSeverities(gapsForType, definition.severityTable)
+            : null;
 
       const fixPage: SettingsPageLink = getSettingsPageForRuleType(
         definition.ruleType,
@@ -634,7 +825,7 @@ const buildRuleSteps: BuildStepsFunction = (
         key: definition.key,
         title: definition.title,
         description: definition.description,
-        detail: detail,
+        ...stepDetail(detailWords),
         status: status,
         importance: SetupStepImportance.Required,
         icon: definition.icon,
@@ -681,9 +872,15 @@ const buildAwarenessSteps: BuildStepsFunction = (
       title: "Know when your on-call shift starts",
       description:
         "Separate from being paged: this is the heads-up that your turn on the roster has begun.",
-      detail: input.onCallShiftAlerts.hasAnyChannelEnabled
-        ? ""
-        : "No channel is switched on for the on-call roster notification, so your shift will start without telling you.",
+      ...stepDetail(
+        input.onCallShiftAlerts.hasAnyChannelEnabled
+          ? null
+          : fixedDetail(
+              translationKey(
+                "No channel is switched on for the on-call roster notification, so your shift will start without telling you.",
+              ),
+            ),
+      ),
       status: input.onCallShiftAlerts.hasAnyChannelEnabled
         ? SetupStepStatus.Complete
         : SetupStepStatus.Incomplete,
@@ -709,12 +906,31 @@ const buildAwarenessSteps: BuildStepsFunction = (
        */
       description:
         "Switching a channel on in Notification Settings does nothing unless you have a verified method on that channel.",
-      detail:
+      /*
+       * The channels as Notification Settings draws its columns, in the
+       * sentence's language: "SMS and Call" in English, Call by its phone
+       * call's own word wherever "Call" reads otherwise (#7178).
+       */
+      ...stepDetail(
         undeliverable.length === 0
-          ? ""
-          : `You switched on ${joinWithAnd(
-              undeliverable,
-            )}, but have no verified method there, so those updates are not sent.`,
+          ? null
+          : {
+              sentence: SetupStepDetailCopy.undeliverableChannels,
+              values: {
+                channels: composedValue((translator: Translator): string => {
+                  return formatNameList(
+                    undeliverable.map((label: string): string => {
+                      return translator.translateTerm(
+                        getChannelWordOfLabel(label),
+                      );
+                    }),
+                    "and",
+                    translator,
+                  );
+                }),
+              },
+            },
+      ),
       status:
         undeliverable.length === 0
           ? SetupStepStatus.Complete
@@ -751,9 +967,15 @@ const buildOptionalSteps: BuildStepsFunction = (
       title: "Add a number for inbound calls",
       description:
         "This project routes incoming phone calls to whoever is on call. Without a verified number, calls skip you.",
-      detail: input.incomingCall.hasVerifiedNumber
-        ? ""
-        : "You have no verified incoming call number on this project.",
+      ...stepDetail(
+        input.incomingCall.hasVerifiedNumber
+          ? null
+          : fixedDetail(
+              translationKey(
+                "You have no verified incoming call number on this project.",
+              ),
+            ),
+      ),
       status: input.incomingCall.hasVerifiedNumber
         ? SetupStepStatus.Complete
         : SetupStepStatus.Incomplete,
@@ -771,9 +993,15 @@ const buildOptionalSteps: BuildStepsFunction = (
       title: "Connect your Slack account",
       description:
         "Acknowledge incidents and get messages from OneUptime as yourself, in Slack.",
-      detail: input.slack.isConnectedForUser
-        ? ""
-        : "This project is connected to Slack, but your account is not linked yet.",
+      ...stepDetail(
+        input.slack.isConnectedForUser
+          ? null
+          : fixedDetail(
+              translationKey(
+                "This project is connected to Slack, but your account is not linked yet.",
+              ),
+            ),
+      ),
       status: input.slack.isConnectedForUser
         ? SetupStepStatus.Complete
         : SetupStepStatus.Incomplete,
@@ -795,9 +1023,15 @@ const buildOptionalSteps: BuildStepsFunction = (
       title: "Connect your Microsoft Teams account",
       description:
         "Acknowledge incidents and get messages from OneUptime as yourself, in Teams.",
-      detail: input.microsoftTeams.isConnectedForUser
-        ? ""
-        : "This project is connected to Microsoft Teams, but your account is not linked yet.",
+      ...stepDetail(
+        input.microsoftTeams.isConnectedForUser
+          ? null
+          : fixedDetail(
+              translationKey(
+                "This project is connected to Microsoft Teams, but your account is not linked yet.",
+              ),
+            ),
+      ),
       status: input.microsoftTeams.isConnectedForUser
         ? SetupStepStatus.Complete
         : SetupStepStatus.Incomplete,
@@ -821,9 +1055,15 @@ const buildOptionalSteps: BuildStepsFunction = (
       title: "Add your on-call shifts to your calendar",
       description:
         "Subscribe to a private link from Google Calendar, Outlook or Apple Calendar so your shifts show up next to everything else.",
-      detail: input.calendarFeed.hasEnabledLink
-        ? ""
-        : "You have not generated a calendar link for this project yet.",
+      ...stepDetail(
+        input.calendarFeed.hasEnabledLink
+          ? null
+          : fixedDetail(
+              translationKey(
+                "You have not generated a calendar link for this project yet.",
+              ),
+            ),
+      ),
       status: input.calendarFeed.hasEnabledLink
         ? SetupStepStatus.Complete
         : SetupStepStatus.Incomplete,
@@ -844,12 +1084,11 @@ const buildOptionalSteps: BuildStepsFunction = (
       title: "Fill in your profile fields",
       description:
         "Your project asks team members for a few extra details, like a desk phone or a timezone.",
-      detail:
+      ...stepDetail(
         missing <= 0
-          ? ""
-          : missing === 1
-            ? "1 field is still empty."
-            : `${missing} fields are still empty.`,
+          ? null
+          : { sentence: SetupStepDetailCopy.emptyFields, count: missing },
+      ),
       status:
         missing <= 0 ? SetupStepStatus.Complete : SetupStepStatus.Incomplete,
       importance: SetupStepImportance.Optional,

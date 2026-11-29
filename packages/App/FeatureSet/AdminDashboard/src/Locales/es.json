@@ -4703,5 +4703,9 @@
   "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "No hay que cambiar nada en la sonda: las réplicas de App no le están dando su trabajo (consulta Reparto de trabajo a las sondas más arriba), y se pondrá al día en cuanto lo hagan.",
   "Rename": "Cambiar nombre",
   "Rename {{itemName}}": "Renombrar {{itemName}}",
-  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Los selectores muestran cada elemento de tipo {{kind}} solo por su nombre. Dale a este elemento un nombre que no tenga ningún otro elemento de tipo {{kind}} de este proyecto."
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Los selectores muestran cada elemento de tipo {{kind}} solo por su nombre. Dale a este elemento un nombre que no tenga ningún otro elemento de tipo {{kind}} de este proyecto.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Tu permiso está limitado a {{items}} con la etiqueta {{labels}}, y este elemento ({{otherItem}}) tampoco lleva ninguna de esas etiquetas.",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Tu permiso está limitado a {{items}} con ciertas etiquetas, y este elemento ({{otherItem}}) tampoco lleva ninguna de esas etiquetas.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Tu permiso está limitado a {{items}} con la etiqueta {{labels}}, y esto solo está en {{items}} que no llevan ninguna de esas etiquetas.",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Tu permiso está limitado a {{items}} con ciertas etiquetas, y esto solo está en {{items}} que no llevan ninguna de esas etiquetas."
 }
