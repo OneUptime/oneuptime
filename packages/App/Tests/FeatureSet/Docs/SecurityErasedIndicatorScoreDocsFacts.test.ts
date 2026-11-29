@@ -22,8 +22,10 @@ import { describe, expect, it } from "@jest/globals";
  * address, and so could the severity the matcher took from it. So the
  * erasure keeps neither: the page says the confidence goes, as the
  * un-naming takes it out, and names the severity every erased match reads,
- * as the code sets it. What it leaves - a case's priority, an alert's or
- * an incident's severity, the feed, the type and when - is said too.
+ * as the code sets it. Since #11535 it says a case's priority and an
+ * alert's or an incident's severity are worked out again too, where nobody
+ * set them by hand. What it leaves - what was set by hand, an episode's
+ * severity, the feed, the type and when - is said too.
  */
 
 const LINE_BREAK: RegExp = /\n/;
@@ -121,9 +123,38 @@ describe("the Security Events page on an erased person's threat intel match (#11
     );
   });
 
-  it("says what it leaves: a case's priority, an alert's or incident's severity, and which feed matched, the type and when", () => {
+  /*
+   * #11535: a case's priority and an alert's or incident's severity were
+   * worked out from the same confidence, and now are again, as if the
+   * indicator had none - where nobody set them by hand.
+   */
+  it("says a case's priority and an alert's or incident's severity are worked out again, as if the indicator had no confidence, where nobody set them by hand - and nobody is told", () => {
     expect(erase).toContain(
-      "- The priority of a case, and the severity of an alert or incident, a threat intel match opened: people were paged and triaged by them, and may have changed them since.",
+      "- What that confidence decided is worked out again as if the indicator had none, where nobody set it by hand.",
+    );
+    expect(erase).toContain(
+      "A case the match opened takes the most urgent priority its detections give now",
+    );
+    expect(erase).toContain(
+      "An alert or incident the match opened takes the severity a match with no confidence gets",
+    );
+    expect(erase).toContain(
+      "Nobody is paged or told again: no on-call policy runs and nothing is posted.",
+    );
+    expect(erase).toContain(
+      "A case a person opened, or whose priority a person, a playbook or OneUptime AI changed, keeps its priority",
+    );
+    // A match with no confidence: the band every erased match's severity is from.
+    expect(ocsfSeverityForConfidence(0)).toBe(ERASED_THREAT_INTEL_SEVERITY);
+  });
+
+  it("says what it leaves: a priority or severity set by hand, an episode's severity, and which feed matched, the type and when", () => {
+    expect(erase).toContain(
+      "- A case's priority, or an alert's or incident's severity, that was set by hand, as above. And the severity of an episode the alert or incident joined: an episode's severity only rises with its members', and stays as it is.",
+    );
+    // Not what it said before #11535: they are worked out again now.
+    expect(erase).not.toContain(
+      "people were paged and triaged by them, and may have changed them since",
     );
     expect(erase).toContain(
       "Which feed matched, the indicator's type and when stay too, so a feed that lists a single email address, or each of its few addresses at a different time, can still point at the person.",
