@@ -37,12 +37,15 @@ const ANSWER: AutomaticTrustedProxies = {
       name: "web-https",
       where: "Google Cloud shop",
       addresses: ["34.120.1.2"],
+      arePrivateAddressesUnread: false,
     },
     {
       kind: OwnLoadBalancerKind.AwsApplicationLoadBalancer,
       name: "web",
       where: "",
       addresses: ["52.1.2.3", "2600:1f18:4000::7"],
+      // An internet-facing one whose own private addresses could not be read (#11492).
+      arePrivateAddressesUnread: true,
     },
   ],
   googleFrontEnds: {
@@ -62,6 +65,8 @@ const ANSWER: AutomaticTrustedProxies = {
       targetGroups: ["ingress-ip", "ingress-ip-v6"],
       ranges: ["10.0.1.0/24", "10.0.2.0/24"],
       areRangesIncomplete: false,
+      // Its own addresses could not be read, so its subnets, whole (#11495).
+      areOwnAddressesUnread: true,
     },
     {
       kind: PassOnLoadBalancerKind.GoogleCloudProxyNetworkLoadBalancer,
@@ -71,6 +76,7 @@ const ANSWER: AutomaticTrustedProxies = {
       targetGroups: [],
       ranges: ["10.129.0.0/23"],
       areRangesIncomplete: false,
+      areOwnAddressesUnread: false,
     },
     {
       kind: PassOnLoadBalancerKind.AwsClassicLoadBalancer,
@@ -80,6 +86,7 @@ const ANSWER: AutomaticTrustedProxies = {
       targetGroups: [],
       ranges: [],
       areRangesIncomplete: true,
+      areOwnAddressesUnread: false,
     },
   ],
   areLoadBalancersRead: true,
@@ -136,6 +143,7 @@ describe("the answer", () => {
           name: "web-agw",
           where: "",
           addresses: ["20.50.1.7"],
+          arePrivateAddressesUnread: false,
         },
       ],
       googleFrontEnds: null,
@@ -197,6 +205,7 @@ describe("the load balancers that pass on what a client wrote, in the answer", (
         targetGroups: ["ingress-ip"],
         ranges: ["10.0.1.0/24"],
         areRangesIncomplete: false,
+        areOwnAddressesUnread: false,
       },
     ]);
   });
@@ -272,6 +281,7 @@ describe("a listed range that holds where one connects from", () => {
       targetGroups: [],
       ranges: ["35.191.0.0/16", "130.211.0.0/22", "2600:2d00:1:1::/64"],
       areRangesIncomplete: false,
+      areOwnAddressesUnread: false,
     };
 
   test("the old docs' Google front ends, while a TCP or SSL proxy load balancer connects from them", () => {

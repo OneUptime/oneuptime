@@ -282,6 +282,13 @@ const COUNT_CLASS_NAME: Record<StatTileTone, string> = {
   [StatTileTone.NotSetUp]: "text-gray-400",
 };
 
+const TOP_ACCENT_CLASS_NAME: Record<StatTileTone, string> = {
+  [StatTileTone.Attention]: "border-t-2 border-red-500",
+  [StatTileTone.Warning]: "border-t-2 border-amber-500",
+  [StatTileTone.AllClear]: "border-t-2 border-transparent",
+  [StatTileTone.NotSetUp]: "border-t-2 border-transparent",
+};
+
 /*
  * The cells sit on a 1px grey grid: the container is grey and every cell is
  * white, so the hairlines between them line up at every breakpoint.
@@ -343,7 +350,7 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
               <div
                 key={definition.key}
                 data-testid={`home-stat-${definition.key}-loading`}
-                className={`${CELL_ROWS} bg-white px-5 py-4 ${spanClassName}`}
+                className={`${CELL_ROWS} border-t-2 border-transparent bg-white px-5 py-4 ${spanClassName}`}
               >
                 <div className="break-words text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
                   {translator.translateText(definition.label)}
@@ -358,14 +365,23 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
             <AppLink
               key={tile.key}
               to={getHomeListRoute(tile.pageMap, tile.linkQuery)}
-              className={`group ${CELL_ROWS} bg-white px-5 py-4 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
+              className={`group relative ${CELL_ROWS} ${TOP_ACCENT_CLASS_NAME[tile.tone]} bg-white px-5 py-4 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
             >
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-4 end-4"
+              >
+                <Icon
+                  icon={IconProp.ChevronRight}
+                  className="h-3.5 w-3.5 text-gray-400 transition-transform group-hover:translate-x-0.5"
+                />
+              </span>
               <div
                 data-testid={`home-stat-${tile.key}-tile`}
                 data-tone={tile.tone}
                 className={`${CELL_ROWS} min-w-0`}
               >
-                <div className="break-words text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
+                <div className="break-words pe-5 text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
                   {translator.translateText(tile.label)}
                 </div>
                 <div

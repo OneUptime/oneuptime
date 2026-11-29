@@ -191,6 +191,7 @@ describe("POST /security-trusted-proxies/automatic", () => {
           name: "web-agw",
           where: "Azure subscription",
           addresses: ["20.50.1.7"],
+          arePrivateAddressesUnread: false,
         },
       ],
       googleFrontEnds: null,
@@ -259,6 +260,8 @@ describe("POST /security-trusted-proxies/automatic", () => {
           targetGroups: ["ingress-ip"],
           ranges: ["10.0.1.0/24", "10.0.2.0/24"],
           areRangesIncomplete: false,
+          // Its own addresses could not be read (#11495).
+          areOwnAddressesUnread: true,
         },
         {
           kind: PassOnLoadBalancerKind.GoogleCloudProxyNetworkLoadBalancer,
@@ -285,6 +288,7 @@ describe("POST /security-trusted-proxies/automatic", () => {
         targetGroups: ["ingress-ip"],
         ranges: ["10.0.1.0/24", "10.0.2.0/24"],
         areRangesIncomplete: false,
+        areOwnAddressesUnread: true,
       },
       {
         kind: PassOnLoadBalancerKind.GoogleCloudProxyNetworkLoadBalancer,
@@ -294,6 +298,7 @@ describe("POST /security-trusted-proxies/automatic", () => {
         targetGroups: [],
         ranges: ["10.129.0.0/23"],
         areRangesIncomplete: false,
+        areOwnAddressesUnread: false,
       },
     ]);
   });
@@ -310,6 +315,47 @@ describe("POST /security-trusted-proxies/automatic", () => {
     expect(
       readAutomaticTrustedProxies(sent as never).passOnLoadBalancers,
     ).toEqual([]);
+  });
+
+  test("an internet-facing AWS load balancer whose own private addresses could not be read says so (#11492)", async () => {
+    readLoadBalancers.mockResolvedValue({
+      loadBalancers: [
+        {
+          kind: OwnLoadBalancerKind.AwsApplicationLoadBalancer,
+          name: "web",
+          recordId: "11492000-0000-4000-8000-0000000000a1",
+          where: "Production AWS",
+          addresses: ["52.1.2.3"],
+          arePrivateAddressesUnread: true,
+        },
+        {
+          kind: OwnLoadBalancerKind.AwsApplicationLoadBalancer,
+          name: "orders",
+          recordId: "11492000-0000-4000-8000-0000000000a2",
+          where: "Production AWS",
+          addresses: ["52.1.2.4", "10.0.1.57"],
+        },
+      ],
+      isComplete: true,
+      googleFrontEnds: null,
+      passOnLoadBalancers: [],
+    });
+
+    const { sent } = await ask();
+
+    expect(
+      readAutomaticTrustedProxies(sent as never).loadBalancers.map(
+        (loadBalancer: {
+          name: string;
+          arePrivateAddressesUnread: boolean;
+        }) => {
+          return [loadBalancer.name, loadBalancer.arePrivateAddressesUnread];
+        },
+      ),
+    ).toEqual([
+      ["web", true],
+      ["orders", false],
+    ]);
   });
 
   test("never names the cloud resource a load balancer was read from", async () => {
@@ -384,6 +430,7 @@ describe("POST /security-trusted-proxies/automatic", () => {
           name: "web-agw",
           where: "Azure subscription",
           addresses: ["20.50.1.7"],
+          arePrivateAddressesUnread: false,
         },
       ],
       googleFrontEnds: null,
