@@ -170,7 +170,7 @@ OneUptime AI 自行做出的更改：
 
 - **跨度或 AI 调用**：其 `code.*` 属性指出的文件、行和函数，以及跨度的名称。
 - **异常**：它自身最顶部的帧，即服务代码中的那些帧。
-- **日志行**：其属性指出的文件、行和函数（如果有）、它的记录器，以及作为模板的这一行，其中每个值都替换为其类型名称，例如 `User <Email address> signed up`，而不是代码写日志行所用词语的每个词（例如人名或用户名），无论该行有多少条记录共有这个词，都替换为 `<value>`：`Payment declined for Maria Gonzalez` 会变成 `Payment declined for <value>`，而从该行的每条记录中读到的 `Ticket assigned to jdoe` 会变成 `Ticket assigned to <value>`。跨度的名称和指标的名称也以同样的方式读取。
+- **日志行**：其属性指出的文件、行和函数（如果有）、它的记录器，以及作为模板的这一行，其中每个值都替换为其类型名称，例如 `User <Email address> signed up`，而不是代码写日志行所用词语的每个词（例如人名或用户名），无论该行有多少条记录共有这个词，都替换为 `<value>`：`Payment declined for Maria Gonzalez` 会变成 `Payment declined for <value>`，而从该行的每条记录中读到的 `Ticket assigned to jdoe` 会变成 `Ticket assigned to <value>`。用德语、法语、西班牙语、葡萄牙语、意大利语、荷兰语或日语写成的行，也会保留代码用该语言书写日志行时所用的词：`Zahlung für Maria Gonzalez abgelehnt` 会变成 `Zahlung für <value> abgelehnt`，而词与词连写的 `田中さんの注文が失敗しました` 会变成 `<value>の注文が失敗しました`。用其他语言写成的行不会保留任何词，OneUptime AI 会根据其余信息找到它的书写位置：它的文件和行、它的函数或它的记录器。跨度的名称和指标的名称也以同样的方式读取。
 - **指标**：指标的名称。
 - **任何泄露**：它的属性键，例如 `user.email`，代码通常按原样写入它。
 

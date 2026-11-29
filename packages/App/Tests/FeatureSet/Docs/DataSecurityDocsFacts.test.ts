@@ -4427,6 +4427,10 @@ describe("What a value is read as, and what a leak's template keeps", () => {
       // #11115: a number typed wholly in fullwidth, its signs and separators too.
       ["＋８１ ３－１２３４－５６７８", "phone-number"],
       ["５３６－２２－８７３１", "us-ssn"],
+      // #11340: every type found by its value, read every way: a MAC address and coordinates.
+      ["00%3A1A%3A2B%3A3C%3A4D%3A5E", "mac-address"],
+      ["００：１Ａ：２Ｂ：３Ｃ：４Ｄ：５Ｅ", "mac-address"],
+      ["51.50722%2C%20-0.12750", "geolocation"],
     ] as Array<[string, string]>) {
       expect(paragraph).toContain(`\`${value}\``);
       expect({ value, found: foundWhole(value, dataTypeId) }).toEqual({
@@ -4434,6 +4438,20 @@ describe("What a value is read as, and what a leak's template keeps", () => {
         found: value,
       });
     }
+
+    // #11341: a query string written inside another's, its plus signs escaped.
+    expect(paragraph).toContain(
+      "`next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111` holds a card number",
+    );
+    expect(
+      foundWhole(
+        "next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111",
+        "credit-card-number",
+      ),
+    ).toBe("4111%2B1111%2B1111%2B1111");
+    expect(paragraph).toContain(
+      "Every data type Data Security finds by its value is read each of these ways",
+    );
 
     // A date of birth needs its words: the date after them, as it is written.
     expect(paragraph).toContain("`dob=12%2F03%2F1985`");
@@ -4846,6 +4864,31 @@ describe("What a value is read as, and what a leak's template keeps", () => {
         differing.get("Ticket assigned to jdoe with priority urgent") || "",
       ),
     ).toBe("Ticket assigned to <value> with priority <value>");
+    /*
+     * A line in another language keeps the code's words of it (#11339):
+     * German's, and Japanese's, written together, around the name.
+     */
+    expect(bullet).toContain(
+      "`Zahlung für Maria Gonzalez abgelehnt` is `Zahlung für <value> abgelehnt`",
+    );
+    expect(maskUnprovenWords("Zahlung für Maria Gonzalez abgelehnt")).toBe(
+      "Zahlung für <value> abgelehnt",
+    );
+    expect(bullet).toContain(
+      "`田中さんの注文が失敗しました`, its words written together, is `<value>の注文が失敗しました`",
+    );
+    expect(maskUnprovenWords("田中さんの注文が失敗しました")).toBe(
+      "<value>の注文が失敗しました",
+    );
+    expect(bullet).toContain(
+      "A line written in German, French, Spanish, Portuguese, Italian, Dutch or Japanese keeps the code's words of that language too",
+    );
+    // A language no vocabulary holds: nothing of it is kept, so there is no template.
+    expect(bullet).toContain(
+      "A line in another language keeps none of its words",
+    );
+    expect(maskUnprovenWords("결제 거부: 김민준")).toBe("");
+
     // The page's other example keeps every word: each is the code's.
     expect(bullet).toContain("`User <Email address> signed up`");
     expect(maskUnprovenWords("User <Email address> signed up")).toBe(

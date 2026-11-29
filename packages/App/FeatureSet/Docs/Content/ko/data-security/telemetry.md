@@ -170,7 +170,7 @@ OneUptime AI가 시작하기 전에, 데이터 보안은 각 유출이 발견된
 
 - **스팬 또는 AI 호출**: `code.*` 속성이 가리키는 파일, 줄, 함수, 그리고 스팬의 이름.
 - **예외**: 예외 자체의 상위 프레임 중 서비스 코드에 있는 것.
-- **로그 줄**: 속성이 있으면 그 속성이 가리키는 파일, 줄, 함수, 로거, 그리고 각 값을 유형 이름으로 바꾼 템플릿 형태의 줄. 예: `User <Email address> signed up`. 사람 이름이나 사용자 이름처럼, 코드가 로그 줄을 쓸 때 사용하는 단어가 아닌 단어는 그 줄의 레코드 중 몇 개가 그 단어를 공유하든 각각 `<value>`로 바꿉니다: `Payment declined for Maria Gonzalez`는 `Payment declined for <value>`가 되고, 그 줄의 모든 레코드에서 읽은 `Ticket assigned to jdoe`는 `Ticket assigned to <value>`가 됩니다. 스팬의 이름과 메트릭의 이름도 같은 방식으로 읽습니다.
+- **로그 줄**: 속성이 있으면 그 속성이 가리키는 파일, 줄, 함수, 로거, 그리고 각 값을 유형 이름으로 바꾼 템플릿 형태의 줄. 예: `User <Email address> signed up`. 사람 이름이나 사용자 이름처럼, 코드가 로그 줄을 쓸 때 사용하는 단어가 아닌 단어는 그 줄의 레코드 중 몇 개가 그 단어를 공유하든 각각 `<value>`로 바꿉니다: `Payment declined for Maria Gonzalez`는 `Payment declined for <value>`가 되고, 그 줄의 모든 레코드에서 읽은 `Ticket assigned to jdoe`는 `Ticket assigned to <value>`가 됩니다. 독일어, 프랑스어, 스페인어, 포르투갈어, 이탈리아어, 네덜란드어, 일본어로 쓴 줄에서는 코드가 로그 줄을 쓸 때 사용하는 그 언어의 단어도 남습니다: `Zahlung für Maria Gonzalez abgelehnt`는 `Zahlung für <value> abgelehnt`가 되고, 단어를 띄어 쓰지 않고 이어 쓰는 `田中さんの注文が失敗しました`는 `<value>の注文が失敗しました`가 됩니다. 다른 언어로 쓴 줄은 단어를 하나도 남기지 않으며, OneUptime AI는 나머지 정보, 즉 파일과 줄, 함수, 로거로 그 줄이 쓰인 곳을 찾습니다. 스팬의 이름과 메트릭의 이름도 같은 방식으로 읽습니다.
 - **메트릭**: 메트릭의 이름.
 - **모든 유출**: `user.email` 같은 속성 키. 코드는 보통 이 키를 그대로 기록합니다.
 
