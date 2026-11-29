@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "एडमिन से बाहर निकलें",
+    "search": "खोजें",
     "help": "सहायता",
     "userProfile": "उपयोगकर्ता प्रोफ़ाइल"
+  },
+  "commandPalette": {
+    "browseHint": "एडमिन डैशबोर्ड के किसी भी पेज, सेटिंग, उपयोगकर्ता या प्रोजेक्ट पर जाएँ।"
   },
   "help": {
     "supportEmail": "समर्थन ईमेल",
@@ -731,6 +735,7 @@
   "Global Probes": "ग्लोबल प्रोब",
   "Data Retention": "डेटा प्रतिधारण",
   "AI": "एआई",
+  "AI & Code": "AI और कोड",
   "Global LLM Providers": "ग्लोबल LLM प्रदाता",
   "API and Integrations": "API और एकीकरण",
   "API Key": "API कुंजी",
@@ -4722,5 +4727,14 @@
   "Discard unsaved changes?": "सहेजे नहीं गए बदलाव रद्द करें?",
   "Keep Editing": "संपादन जारी रखें",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "हल्के रंग वाली थीम पर जाएँ",
+  "Switch to Dark Theme": "गहरे रंग वाली थीम पर जाएँ",
+  "Global Runners": "ग्लोबल Runner",
+  "Command palette": "कमांड पैलेट",
+  "Search pages, actions…": "पेज, क्रियाएँ खोजें…",
+  "Commands": "कमांड",
+  "to navigate": "ऊपर-नीचे जाने के लिए",
+  "to select": "चुनने के लिए",
+  "to close": "बंद करने के लिए"
 }

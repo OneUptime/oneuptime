@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "Esci dall'admin",
+    "search": "Cerca",
     "help": "Aiuto",
     "userProfile": "Profilo utente"
+  },
+  "commandPalette": {
+    "browseHint": "Vai a qualsiasi pagina, impostazione, utente o progetto della dashboard di amministrazione."
   },
   "help": {
     "supportEmail": "Email di supporto",
@@ -731,6 +735,7 @@
   "Global Probes": "Sonde globali",
   "Data Retention": "Conservazione dei dati",
   "AI": "IA",
+  "AI & Code": "IA e codice",
   "Global LLM Providers": "Provider LLM globali",
   "API and Integrations": "API e integrazioni",
   "API Key": "Chiave API",
@@ -4722,5 +4727,14 @@
   "Discard unsaved changes?": "Annullare le modifiche non salvate?",
   "Keep Editing": "Continua a modificare",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "Passa al tema chiaro",
+  "Switch to Dark Theme": "Passa al tema scuro",
+  "Global Runners": "Runner globali",
+  "Command palette": "Palette dei comandi",
+  "Search pages, actions…": "Cerca pagine, azioni…",
+  "Commands": "Comandi",
+  "to navigate": "per spostarti",
+  "to select": "per selezionare",
+  "to close": "per chiudere"
 }

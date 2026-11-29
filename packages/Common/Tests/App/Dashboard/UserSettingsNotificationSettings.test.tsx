@@ -75,6 +75,7 @@ describe("user settings > notification settings", () => {
      * ModelAPI.getList, whose calls these tests read as the matrix's own.
      */
     window.localStorage.clear();
+    window.history.replaceState({}, "", "/");
     ConnectedWorkspaces.reset();
     ConnectedWorkspaces.setFetcher(async (): Promise<Array<WorkspaceType>> => {
       return [WorkspaceType.Slack, WorkspaceType.MicrosoftTeams];
@@ -1192,6 +1193,7 @@ describe("user settings > notification settings", () => {
         "Every case",
       ]);
       cleanup();
+      window.history.replaceState({}, "", "/");
 
       // A member who chose Low before it was archived keeps it, and sees it.
       openedRow().minimumSecurityCasePriorityId = testPriorityId(

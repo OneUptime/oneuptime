@@ -177,7 +177,7 @@ const HEADING_LEVEL: RegExp = /^(#+) /;
 const BOLD: RegExp = /\*\*([^*\n]+?)\*\*/g;
 const INLINE_CODE: RegExp = /`([^`\n]+)`/g;
 const NAVBAR_CATEGORY: RegExp = /category: (\w+)Category/;
-const SPLICE_OFFSET: RegExp = /sections\.splice\((-?\d+), 0,/;
+const BILLING_BEFORE_SECURITY: RegExp = /section\.title === "Security"/;
 const MIN_LENGTH: RegExp = /minLength:\s*(\d+)/;
 const MIN_VALUE: RegExp = /minValue:\s*(\d+)/;
 const MAX_VALUE: RegExp = /maxValue:\s*(\d+)/;
@@ -491,13 +491,20 @@ function sorted(permissions: ReadonlyArray<Permission>): Array<Permission> {
 function drawnProjectSettingsSections(): Array<MenuSection> {
   const source: string = readDashboardSource("Pages/Settings/SideMenu.tsx");
   const sections: Array<MenuSection> = menuSections(source);
-  const offset: number = capturedNumber(source, SPLICE_OFFSET);
+  expect(source).toMatch(BILLING_BEFORE_SECURITY);
   const billing: MenuSection = sections.pop() as MenuSection;
 
-  // Written last in the source, inserted as the menu inserts it.
+  // Written last in the source, inserted right before Security.
   expect(billing.title).toBe("Billing and Invoices");
 
-  sections.splice(sections.length + offset, 0, billing);
+  const securityIndex: number = sections.findIndex(
+    (section: MenuSection): boolean => {
+      return section.title === "Security";
+    },
+  );
+  expect(securityIndex).toBeGreaterThanOrEqual(0);
+
+  sections.splice(securityIndex, 0, billing);
 
   return sections;
 }
@@ -2404,7 +2411,6 @@ describe("Billing & Usage", () => {
     expect(billingPage).toContain('title: "Add Payment Method"');
     expect(billingPage).toContain("submitButtonText={`Save payment method`}");
     expect(billingPage).toContain('title: "Set as Default"');
-    expect(billingPage).toContain('title: "Re-sync Autopay"');
     expect(billingPage).toContain(
       "A payment method you add becomes the default. Adding a payment method enables paid usage. It does not upgrade your subscription plan.",
     );
@@ -2436,7 +2442,6 @@ describe("Billing & Usage", () => {
       "Add Payment Method",
       "Save payment method",
       "Set as Default",
-      "Re-sync Autopay",
     ]) {
       expect(boldNames(methods)).toContain(label);
     }

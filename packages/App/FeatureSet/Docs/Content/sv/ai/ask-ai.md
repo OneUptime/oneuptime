@@ -3,7 +3,7 @@
 Fråga AI är OneUptimes chatt över ditt projekts data. Fråga om loggar, spår, mätvärden, undantag, incidenter, larm, monitorer, jour, statussidor, SLO:er, runbooks eller arbetsflöden: chatten frågar ditt projekt live, stöder varje påstående med en källa och agerar åt dig när du tillåter det.
 
 :::cards
-- [Öppna Fråga AI](#öppna-fråga-ai): Från sidhuvudet, tangentbordet, ett diagram eller produktmenyn.
+- [Öppna Fråga AI](#öppna-fråga-ai): Från sidhuvudet, tangentbordet, ett diagram eller en samtalslänk.
 - [Vad den kan se](#vad-den-kan-se): De data den läser för att svara dig.
 - [Åtgärder och behörighetslägen](#åtgärder-och-behörighetslägen): Välj om den får agera och när den frågar först.
 - [Åtgärder görs som du](#åtgärder-görs-som-du): Dina behörigheter, ditt namn på varje ändring.
@@ -39,7 +39,7 @@ Ett svar på ”hur gör jag” slutar med en knapp som öppnar sidan i ditt pro
 | Vilken sida som helst | Klicka på **Fråga AI** i sidhuvudet, eller tryck `Ctrl` + `I` (`Cmd` + `I` på en Mac). Medan du skriver i en textruta eller en redigerare förblir tangenterna redigerarens kortkommando för kursiv. |
 | Kommandopaletten | Tryck `Ctrl` + `K` (`Cmd` + `K` på en Mac) och välj **Fråga AI**. |
 | Ett felmönster i loggarna, eller ett diagrams fynd | Klicka på **Förklara med AI**: Fråga AI öppnas med bevisen som en fråga du kan redigera innan du skickar den. |
-| Produktmenyn | Öppna **Produkter → AI → Fråga AI**. Fråga AI öppnas bredvid sidan du var på. Varje samtal har en egen adress, så du kan bokmärka det och komma tillbaka till det. |
+| En samtalslänk | Öppna en sparad samtalsadress (`/ai/chat`). Fråga AI öppnas bredvid sidan du var på. Varje samtal har en egen adress, så du kan bokmärka det och komma tillbaka till det. |
 
 Fråga AI öppnas vid sidan av fönstret, och sidan gör plats för den: inget döljs bakom den, så du kan fortsätta arbeta på sidan, gå till andra sidor och fråga igen. Dra i kanten för att göra den bredare eller smalare. Tryck på `Esc` i den, eller klicka på **Fråga AI** igen, för att ge sidan hela fönstret tillbaka. Medan den är öppen går `Ctrl` + `I` (`Cmd` + `I` på en Mac) från sidan till rutan du skriver i, och stänger den därifrån. Samtalet stannar där du lämnade det: öppna Fråga AI igen för att fortsätta. Stänger du den medan den fortfarande svarar säger en påminnelse i hörnet när svaret är klart, och öppnar det. På en surfplatta eller en telefon, där det inte finns plats för båda, öppnas den över sidan, och på en telefon fyller den hela skärmen.
 

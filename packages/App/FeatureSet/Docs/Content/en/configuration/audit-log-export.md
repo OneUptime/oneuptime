@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Open the export page
 
-For a project, go to **Project Settings → Audit Logs → Export**. For the whole instance, go to **Settings → Audit Log Export** in the Admin Dashboard.
+For a project, go to **Project Settings → Security → Audit Logs** and open the **Export** tab. For the whole instance, go to **Settings → Audit Log Export** in the Admin Dashboard.
 
 ### Pick a destination
 

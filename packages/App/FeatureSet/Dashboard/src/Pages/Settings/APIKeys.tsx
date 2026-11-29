@@ -16,6 +16,7 @@ import {
 import RoleAccessNotice from "../../Components/Permission/RoleAccessNotice";
 import { getApiKeyCreateFormFields } from "../../Components/ApiKey/ApiKeyCreateForm";
 import ApiKeyHint from "../../Components/ApiKey/ApiKeyHint";
+import WhichKeyDoINeedCard from "../../Components/Settings/WhichKeyDoINeedCard";
 import {
   API_KEY_SHOWN_ONCE_TEST_ID,
   API_KEY_SHOWN_ONCE_VALUE_TEST_ID,
@@ -38,6 +39,7 @@ import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import ShownOnceSecretModal from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
@@ -409,6 +411,13 @@ const APIKeys: FunctionComponent<PageComponentProps> = (): ReactElement => {
             type: FieldType.Date,
             title: "Expires",
           },
+          {
+            field: {
+              isEnabled: true,
+            },
+            type: FieldType.Boolean,
+            title: "Enabled",
+          },
         ]}
         columns={[
           {
@@ -420,10 +429,21 @@ const APIKeys: FunctionComponent<PageComponentProps> = (): ReactElement => {
           },
           {
             field: {
-              description: true,
+              isEnabled: true,
             },
-            title: "Description",
-            type: FieldType.LongText,
+            title: "Status",
+            type: FieldType.Element,
+            getElement: (item: ApiKey): ReactElement => {
+              return <EnabledPill isEnabled={item.isEnabled !== false} />;
+            },
+          },
+          {
+            field: {
+              lastUsedAt: true,
+            },
+            title: "Last Used",
+            type: FieldType.DateTime,
+            noValueMessage: "Never",
           },
           {
             field: {
@@ -448,6 +468,7 @@ const APIKeys: FunctionComponent<PageComponentProps> = (): ReactElement => {
           },
         ]}
       />
+      <WhichKeyDoINeedCard currentCredential="api-key" />
     </Fragment>
   );
 };

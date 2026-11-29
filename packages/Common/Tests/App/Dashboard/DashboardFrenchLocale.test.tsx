@@ -68,7 +68,7 @@ const PRODUCTS_MENU_FRENCH: Array<[string, string]> = [
   ["navbar.items.securityEventsTitle", "Événements de sécurité"],
   [
     "navbar.items.securityEventsDescription",
-    "Signaux SIEM corrélés avec vos données d'observabilité.",
+    "Détectez les menaces dans vos événements de sécurité, traitez-les sous forme de dossiers et automatisez votre réponse.",
   ],
   ["navbar.items.networkTitle", "Réseau"],
   [
@@ -265,7 +265,7 @@ describe("the products menu in French", () => {
     expect(within(menu).queryByText("Security Events")).toBeNull();
     expect(
       within(menu).queryByText(
-        "SIEM signals correlated with your observability data.",
+        "Detect threats in your security events, work them as cases, and automate your response.",
       ),
     ).toBeNull();
     expect(

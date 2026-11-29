@@ -1070,15 +1070,15 @@ describe.each(LANGUAGES)("%s", (language: string) => {
 });
 
 describe("the helpers, on these pages' shapes", () => {
-  it("draw the AI and Code products from the Products menu's own keys", () => {
-    expect(drawnPath("en", ["Products", "AI", "Ask AI"])).toBe(
-      "**Products → AI → Ask AI**",
+  it("draw the AI & Code products from the Products menu's own keys", () => {
+    expect(drawnPath("en", ["Products", "AI & Code", "AI Insights"])).toBe(
+      "**Products → AI & Code → AI Insights**",
     );
     expect(drawnPath("en", ["Products", "Code"])).toBe("**Products → Code**");
-    // The German menu says the Ask AI panel's name, where it said "Chat" (#7474).
-    expect(drawnPathSegment("de", ["Products", "AI", "Ask AI"], 2)).toBe(
-      "KI fragen",
-    );
+    // The German menu names the merged AI & Code group and AI Insights from its locale.
+    expect(
+      drawnPathSegment("de", ["Products", "AI & Code", "AI Insights"], 1),
+    ).toBe("KI & Code");
     // A Persian path is a bold span per segment.
     expect(drawnPath("fa", ["Products", "Code"])).toBe(
       `**${drawnPathSegment("fa", ["Products", "Code"], 0)}** > **${drawnPathSegment("fa", ["Products", "Code"], 1)}**`,
@@ -1086,16 +1086,13 @@ describe("the helpers, on these pages' shapes", () => {
   });
 
   /*
-   * "Products → Code" names the menu's Code group, and Code, its one
-   * product: a page names the two as one only while every menu reads them
-   * alike.
+   * "AI & Code" holds both AI Insights and Code in every language, and
+   * drawnMenuGroup / drawnMenuItem read each from its Dashboard locale key.
    */
-  it("read the Code group and its one product alike in every language", () => {
+  it("read the AI & Code group and Code product from every language's locale", () => {
     for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
-      expect({
-        language,
-        product: drawnMenuItem(language, "Code"),
-      }).toEqual({ language, product: drawnMenuGroup(language, "Code") });
+      expect(drawnMenuGroup(language, "AI & Code").length).toBeGreaterThan(0);
+      expect(drawnMenuItem(language, "Code").length).toBeGreaterThan(0);
     }
   });
 

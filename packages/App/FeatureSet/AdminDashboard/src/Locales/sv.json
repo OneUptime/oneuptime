@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "Lämna admin",
+    "search": "Sök",
     "help": "Hjälp",
     "userProfile": "Användarprofil"
+  },
+  "commandPalette": {
+    "browseHint": "Hoppa till valfri sida, inställning, användare eller projekt i administratörspanelen."
   },
   "help": {
     "supportEmail": "Support-e-post",
@@ -731,6 +735,7 @@
   "Global Probes": "Globala sonder",
   "Data Retention": "Datalagring",
   "AI": "AI",
+  "AI & Code": "AI och kod",
   "Global LLM Providers": "Globala LLM-leverantörer",
   "API and Integrations": "API och integrationer",
   "API Key": "API-nyckel",
@@ -4722,5 +4727,14 @@
   "Discard unsaved changes?": "Kasta osparade ändringar?",
   "Keep Editing": "Fortsätt redigera",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "Byt till ljust tema",
+  "Switch to Dark Theme": "Byt till mörkt tema",
+  "Global Runners": "Globala Runners",
+  "Command palette": "Kommandopalett",
+  "Search pages, actions…": "Sök sidor, åtgärder…",
+  "Commands": "Kommandon",
+  "to navigate": "för att navigera",
+  "to select": "för att välja",
+  "to close": "för att stänga"
 }

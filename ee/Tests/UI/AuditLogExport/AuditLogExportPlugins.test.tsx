@@ -42,6 +42,7 @@ import { BACKUPS_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/Backups/Back
 import { CUSTOM_CHANNELS_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/CustomChannels/CustomChannelsPaths";
 import {
   ENTERPRISE_SETTINGS_PAGES,
+  EnterpriseSettingsServerSideMenuItems,
   EnterpriseSettingsSideMenuItems,
 } from "../../../AdminDashboard/EnterpriseSettings";
 import { WHITE_LABEL_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/WhiteLabel/WhiteLabelSettingsAPI";
@@ -131,16 +132,19 @@ describe("the Admin Dashboard plugin", () => {
     expect(AdminEnterprisePlugins.SettingsSideMenuItems).toBe(
       EnterpriseSettingsSideMenuItems,
     );
+    expect(AdminEnterprisePlugins.SettingsServerSideMenuItems).toBe(
+      EnterpriseSettingsServerSideMenuItems,
+    );
   });
 
-  test("core's Settings side menu shows Audit Log Export in Basic, after Authentication", () => {
+  test("core's Settings side menu shows Audit Log Export under Server, after API Key", () => {
     jest.spyOn(Navigation, "isOnThisPage").mockReturnValue(false);
 
     render(<SettingsSideMenu />);
 
     const entry: HTMLElement = screen.getByText("Audit Log Export");
-    const authentication: HTMLElement = screen.getAllByText(
-      "sideMenu.settingsAuthentication",
+    const apiKey: HTMLElement = screen.getAllByText(
+      "sideMenu.settingsApiKey",
     )[0] as HTMLElement;
 
     expect(entry.closest("a")).toHaveAttribute(
@@ -148,15 +152,14 @@ describe("the Admin Dashboard plugin", () => {
       "/admin/settings/audit-log-export",
     );
     expect(
-      authentication.compareDocumentPosition(entry) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      apiKey.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 
-  test("its entry is there without the white-label license, and White Label's is not", () => {
+  test("its entry is in Server settings without the white-label license, and White Label's is not", () => {
     jest.spyOn(Navigation, "isOnThisPage").mockReturnValue(false);
 
-    render(<EnterpriseSettingsSideMenuItems />);
+    render(<EnterpriseSettingsServerSideMenuItems />);
 
     expect(screen.getByText("Audit Log Export")).toBeInTheDocument();
     expect(document.querySelector('a[href*="white-label"]')).toBeNull();

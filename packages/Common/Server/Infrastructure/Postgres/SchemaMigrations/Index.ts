@@ -1248,6 +1248,7 @@ import { AddIncomingCallPolicyGreetingLanguage1809188121549 } from "./1809188121
 import { AddServiceCatalogMetadataAndCustomFields1809188140000 } from "./1809188140000-AddServiceCatalogMetadataAndCustomFields";
 import { AddServiceCatalogIndexesAndForeignKeyOnline1809188140001 } from "./1809188140001-AddServiceCatalogIndexesAndForeignKeyOnline";
 import { AddScheduledMaintenanceTemplateAffectedResources1809188140002 } from "./1809188140002-AddScheduledMaintenanceTemplateAffectedResources";
+import { AddApiKeyIsEnabledAndLastUsedAt1809188150000 } from "./1809188150000-AddApiKeyIsEnabledAndLastUsedAt";
 
 export default [
   InitialMigration,
@@ -2500,4 +2501,5 @@ export default [
   AddServiceCatalogMetadataAndCustomFields1809188140000,
   AddServiceCatalogIndexesAndForeignKeyOnline1809188140001,
   AddScheduledMaintenanceTemplateAffectedResources1809188140002,
+  AddApiKeyIsEnabledAndLastUsedAt1809188150000,
 ];

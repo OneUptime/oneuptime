@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Open the audit log settings
 
-Go to **Project Settings → Audit Logs → Settings**. **Audit Logs** starts folded in the side menu: click it to open it.
+Go to **Project Settings → Security → Audit Logs** and open the **Settings** tab. **Security** starts folded in the side menu: click it to open it.
 
 ### Edit the settings
 
@@ -60,7 +60,7 @@ A change to these settings applies within a minute.
 
 ## Read the audit log
 
-**Project Settings → Audit Logs → Audit Logs** lists every entry in the project, newest first:
+**Project Settings → Security → Audit Logs** lists every entry in the project, newest first:
 
 | Column | What it shows |
 | --- | --- |

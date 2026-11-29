@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "Sair do admin",
+    "search": "Pesquisar",
     "help": "Ajuda",
     "userProfile": "Perfil do usuário"
+  },
+  "commandPalette": {
+    "browseHint": "Acesse qualquer página, configuração, usuário ou projeto do painel administrativo."
   },
   "help": {
     "supportEmail": "E-mail de suporte",
@@ -731,6 +735,7 @@
   "Global Probes": "Sondas globais",
   "Data Retention": "Retenção de dados",
   "AI": "IA",
+  "AI & Code": "IA e código",
   "Global LLM Providers": "Provedores LLM globais",
   "API and Integrations": "API e integrações",
   "API Key": "Chave de API",
@@ -4722,5 +4727,14 @@
   "Discard unsaved changes?": "Descartar alterações não salvas?",
   "Keep Editing": "Continuar Editando",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "Mudar para o tema claro",
+  "Switch to Dark Theme": "Mudar para o tema escuro",
+  "Global Runners": "Runners globais",
+  "Command palette": "Paleta de comandos",
+  "Search pages, actions…": "Pesquisar páginas, ações…",
+  "Commands": "Comandos",
+  "to navigate": "para navegar",
+  "to select": "para selecionar",
+  "to close": "para fechar"
 }

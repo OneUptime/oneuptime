@@ -124,6 +124,30 @@ const ExtraNotificationItem: () => ReactElement = (): ReactElement => {
   );
 };
 
+const ExtraAuthItem: () => ReactElement = (): ReactElement => {
+  return (
+    <SideMenuItem
+      link={{
+        title: "Extra Auth",
+        to: getEnterpriseSettingsPageRoute("extra-auth"),
+      }}
+      icon={IconProp.Clock}
+    />
+  );
+};
+
+const ExtraServerItem: () => ReactElement = (): ReactElement => {
+  return (
+    <SideMenuItem
+      link={{
+        title: "Extra Server",
+        to: getEnterpriseSettingsPageRoute("extra-server"),
+      }}
+      icon={IconProp.Archive}
+    />
+  );
+};
+
 const renderSettingsMenu: () => Promise<Array<MenuLink>> = async (): Promise<
   Array<MenuLink>
 > => {
@@ -212,6 +236,32 @@ describe("the Admin Dashboard's settings menu", () => {
     const links: Array<MenuLink> = await renderNotificationSettingsMenu();
 
     expect(links).toEqual(coreLinks);
+  });
+
+  test("draws the plugin's auth entries right after Single Sign-On in Basic", async () => {
+    mockPlugins = { SettingsAuthSideMenuItems: ExtraAuthItem };
+
+    const links: Array<MenuLink> = await renderSettingsMenu();
+    const titles: Array<string> = links.map((link: MenuLink): string => {
+      return link.title;
+    });
+
+    expect(titles.indexOf("Extra Auth")).toBe(
+      titles.indexOf("sideMenu.settingsSso") + 1,
+    );
+  });
+
+  test("draws the plugin's server entries at the end of Server and opens Server on their page", async () => {
+    mockPlugins = { SettingsServerSideMenuItems: ExtraServerItem };
+    goTo(getEnterpriseSettingsPageRoute("extra-server").toString());
+    await renderMenu(<AdminSettingsSideMenu />);
+
+    expect(isExpanded("sideMenu.settingsServer")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Extra Server"]);
+    expect(linksIn("sideMenu.settingsServer").pop()).toEqual({
+      title: "Extra Server",
+      href: "/admin/settings/extra-server",
+    });
   });
 
   test("reads the plugin door while rendering, not when the module loads", async () => {

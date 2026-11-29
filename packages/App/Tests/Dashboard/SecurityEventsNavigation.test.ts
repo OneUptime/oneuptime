@@ -347,7 +347,7 @@ describe("the Security Events menu", () => {
     ).toEqual(Object.keys(SecurityEventsRoutePath).sort());
   });
 
-  test("folds the sections set up once - Detections, AI, Connections and Settings - and keeps the everyday ones open", () => {
+  test("folds the secondary sections - Detections, Playbooks, AI, Connections and Settings - and keeps the everyday ones open", () => {
     expect(
       SECURITY_EVENTS_MENU.map(
         (section: SecurityEventsMenuSection): [string, boolean] => {
@@ -359,8 +359,7 @@ describe("the Security Events menu", () => {
       ["Security Cases", false],
       ["Events", false],
       ["Detections", true],
-      // Open: a run held for an approval does nothing until somebody decides.
-      ["Playbooks", false],
+      ["Playbooks", true],
       ["AI", true],
       ["Connections", true],
       ["Settings", true],

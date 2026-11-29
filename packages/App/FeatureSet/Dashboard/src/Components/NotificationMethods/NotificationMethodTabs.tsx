@@ -1,6 +1,7 @@
 import UserCall from "./Call";
 import UserCustomChannels from "./CustomChannels";
 import UserEmail from "./Email";
+import IncomingCallNumber from "./IncomingCallNumber";
 import UserMattermost from "./Mattermost";
 import UserMicrosoftTeams from "./MicrosoftTeams";
 import UserPush from "./Push";
@@ -10,6 +11,10 @@ import UserSlack from "./Slack";
 import UserTelegram from "./Telegram";
 import UserWebhook from "./Webhook";
 import UserWhatsApp from "./WhatsApp";
+import MattermostIntegration from "../Mattermost/MattermostIntegration";
+import MicrosoftTeamsIntegration from "../MicrosoftTeams/MicrosoftTeamsIntegration";
+import SlackIntegration from "../Slack/SlackIntegration";
+import { ConnectStartPage } from "Common/Types/Workspace/ConnectCallback";
 import {
   getOfferedWorkspaces,
   useWorkspaceConnections,
@@ -62,14 +67,42 @@ export function getWorkspaceAppsTab(
     name: translationKey("Workspace Apps"),
     children: (
       <div className="space-y-4">
-        {offered.includes(WorkspaceType.Slack) ? <UserSlack /> : <></>}
+        {offered.includes(WorkspaceType.Slack) ? (
+          <div className="space-y-4">
+            <SlackIntegration
+              onConnected={() => {}}
+              onDisconnected={() => {}}
+              hideProjectCards={true}
+              startPage={ConnectStartPage.UserSettings}
+            />
+            <UserSlack />
+          </div>
+        ) : (
+          <></>
+        )}
         {offered.includes(WorkspaceType.MicrosoftTeams) ? (
-          <UserMicrosoftTeams />
+          <div className="space-y-4">
+            <MicrosoftTeamsIntegration
+              onConnected={() => {}}
+              onDisconnected={() => {}}
+              hideProjectCards={true}
+              startPage={ConnectStartPage.UserSettings}
+            />
+            <UserMicrosoftTeams />
+          </div>
         ) : (
           <></>
         )}
         {offered.includes(WorkspaceType.Mattermost) ? (
-          <UserMattermost />
+          <div className="space-y-4">
+            <MattermostIntegration
+              onConnected={() => {}}
+              onDisconnected={() => {}}
+              hideProjectCards={true}
+              startPage={ConnectStartPage.UserSettings}
+            />
+            <UserMattermost />
+          </div>
         ) : (
           <></>
         )}
@@ -136,6 +169,7 @@ const NotificationMethodTabs: FunctionComponent = (): ReactElement => {
           <UserEmail />
           <UserSMS />
           <UserCall />
+          <IncomingCallNumber />
           <UserWhatsApp />
           <UserTelegram />
         </div>

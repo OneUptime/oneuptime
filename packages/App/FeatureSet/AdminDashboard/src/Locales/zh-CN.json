@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "退出管理员",
+    "search": "搜索",
     "help": "帮助",
     "userProfile": "用户资料"
+  },
+  "commandPalette": {
+    "browseHint": "跳转到管理控制台中的任意页面、设置、用户或项目。"
   },
   "help": {
     "supportEmail": "支持邮箱",
@@ -731,6 +735,7 @@
   "Global Probes": "全局探测器",
   "Data Retention": "数据保留",
   "AI": "人工智能",
+  "AI & Code": "AI 与代码",
   "Global LLM Providers": "全局 LLM 提供商",
   "API and Integrations": "API 和集成",
   "API Key": "API 密钥",
@@ -4722,5 +4727,14 @@
   "Discard unsaved changes?": "放弃未保存的更改？",
   "Keep Editing": "继续编辑",
   "{{label}}: {{identifier}}": "{{label}}：{{identifier}}",
-  "{{label}}:": "{{label}}："
+  "{{label}}:": "{{label}}：",
+  "Switch to Light Theme": "切换到浅色主题",
+  "Switch to Dark Theme": "切换到深色主题",
+  "Global Runners": "全局 Runner",
+  "Command palette": "命令面板",
+  "Search pages, actions…": "搜索页面、操作…",
+  "Commands": "命令",
+  "to navigate": "移动",
+  "to select": "选择",
+  "to close": "关闭"
 }

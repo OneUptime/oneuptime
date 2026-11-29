@@ -21,9 +21,13 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
    */
   const EnterpriseSettingsItems: EnterprisePluginComponent | undefined =
     getAdminDashboardPlugins().SettingsSideMenuItems;
+  const EnterpriseAuthSettingsItems: EnterprisePluginComponent | undefined =
+    getAdminDashboardPlugins().SettingsAuthSideMenuItems;
   const EnterpriseNotificationSettingsItems:
     | EnterprisePluginComponent
     | undefined = getAdminDashboardPlugins().SettingsNotificationSideMenuItems;
+  const EnterpriseServerSettingsItems: EnterprisePluginComponent | undefined =
+    getAdminDashboardPlugins().SettingsServerSideMenuItems;
 
   return (
     <SideMenu>
@@ -54,6 +58,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           }}
           icon={IconProp.ShieldCheck}
         />
+        {EnterpriseAuthSettingsItems ? <EnterpriseAuthSettingsItems /> : <></>}
         {/*
          * The products every project on this server offers (#6815): a
          * preset in one click, or a switch per product.
@@ -242,6 +247,11 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           }}
           icon={IconProp.Code}
         />
+        {EnterpriseServerSettingsItems ? (
+          <EnterpriseServerSettingsItems />
+        ) : (
+          <></>
+        )}
       </SideMenuSection>
     </SideMenu>
   );

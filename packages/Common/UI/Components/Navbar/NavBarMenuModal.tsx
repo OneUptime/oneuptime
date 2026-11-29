@@ -12,22 +12,27 @@ import Navigation from "../../Utils/Navigation";
 import useTranslateValue from "../../Utils/Translation";
 import IconProp from "../../../Types/Icon/IconProp";
 import URL from "../../../Types/API/URL";
-import type { MoreMenuItem } from "./NavBar";
+import type { MoreMenuHub, MoreMenuItem } from "./NavBar";
 import NavBarCategoryToggle, {
   CATEGORY_LIST_COLUMNS,
   NavBarCategoryToggleLayout,
 } from "./NavBarCategoryToggle";
 import {
   CategoryFolds,
+  categoryHasHubs,
   DEFAULT_HIDDEN_PRODUCTS_TITLE,
   doesItemMatchSearch,
   getCategoryHeading,
+  getHubDescription,
+  getHubTitle,
   getItemDescription,
   getItemTitle,
   getMenuItemsWithHidden,
   groupItemsByCategory,
+  groupItemsByHub,
   isMoreMenuItemActive,
   MenuCategory,
+  MenuHub,
   useCategoryFolds,
 } from "./NavBarMenuCatalog";
 import {
@@ -209,6 +214,11 @@ interface CategoryEntry {
 
 type MenuEntry = ItemEntry | CategoryEntry;
 
+interface MenuHubEntries {
+  hub: MoreMenuHub;
+  entries: Array<ItemEntry>;
+}
+
 interface MenuGroup {
   key: string;
   // The row of the products the project hides (#6814).
@@ -224,6 +234,10 @@ interface MenuGroup {
   items: Array<MoreMenuItem>;
   // The product cards on screen.
   shownEntries: Array<ItemEntry>;
+  // Cohesive hub cards for idle categories whose products carry hub metadata.
+  shownHubs: Array<MenuHubEntries>;
+  // Any unhubbed entries rendered after shownHubs when a category mixes both.
+  unhubbedEntries: Array<ItemEntry>;
 }
 
 interface RawGroup {
@@ -417,25 +431,68 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         entries.push(toggle);
       }
 
+      const isHiddenRow: boolean =
+        hasHiddenRow && !group.isRecent && group.title === hiddenTitle;
       const shownEntries: Array<ItemEntry> = [];
+      const shownHubs: Array<MenuHubEntries> = [];
+      const unhubbedEntries: Array<ItemEntry> = [];
 
       if (isOpen) {
-        group.items.forEach((item: MoreMenuItem) => {
-          const entry: ItemEntry = {
-            kind: "item",
-            key: `${group.isRecent ? "recent" : `item:${group.title}`}:${item.route.toString()}`,
-            flatIndex: entries.length,
-            item,
-          };
-          entries.push(entry);
-          shownEntries.push(entry);
-        });
+        const useHubs: boolean =
+          !isSearching &&
+          !group.isRecent &&
+          !isHiddenRow &&
+          categoryHasHubs(group.items);
+
+        if (useHubs) {
+          const groupedHubs: Array<MenuHub> = groupItemsByHub(group.items);
+          for (const grouped of groupedHubs) {
+            const hubEntries: Array<ItemEntry> = [];
+            for (const item of grouped.items) {
+              const entry: ItemEntry = {
+                kind: "item",
+                key: `item:${group.title}:${item.route.toString()}`,
+                flatIndex: entries.length,
+                item,
+              };
+              entries.push(entry);
+              shownEntries.push(entry);
+              hubEntries.push(entry);
+            }
+            shownHubs.push({ hub: grouped.hub, entries: hubEntries });
+          }
+
+          for (const item of group.items) {
+            if (item.hub) {
+              continue;
+            }
+            const entry: ItemEntry = {
+              kind: "item",
+              key: `item:${group.title}:${item.route.toString()}`,
+              flatIndex: entries.length,
+              item,
+            };
+            entries.push(entry);
+            shownEntries.push(entry);
+            unhubbedEntries.push(entry);
+          }
+        } else {
+          group.items.forEach((item: MoreMenuItem) => {
+            const entry: ItemEntry = {
+              kind: "item",
+              key: `${group.isRecent ? "recent" : `item:${group.title}`}:${item.route.toString()}`,
+              flatIndex: entries.length,
+              item,
+            };
+            entries.push(entry);
+            shownEntries.push(entry);
+          });
+        }
       }
 
       return {
         key: group.isRecent ? "recent" : `category:${group.title}`,
-        isHiddenRow:
-          hasHiddenRow && !group.isRecent && group.title === hiddenTitle,
+        isHiddenRow,
         index,
         title: group.title,
         isRecent: group.isRecent,
@@ -443,6 +500,8 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         isOpen,
         items: group.items,
         shownEntries,
+        shownHubs,
+        unhubbedEntries,
       };
     },
   );
@@ -716,9 +775,13 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
     }
   };
 
-  // A product's card.
-  const renderProduct: (entry: ItemEntry) => ReactElement = (
+  // A product's card (compact inside a hub card, full-size otherwise).
+  const renderProduct: (
     entry: ItemEntry,
+    isCompact?: boolean,
+  ) => ReactElement = (
+    entry: ItemEntry,
+    isCompact: boolean = false,
   ): ReactElement => {
     const item: MoreMenuItem = entry.item;
     // Its words in the reader's language, looked up once (#8075).
@@ -762,22 +825,28 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
           onClick={() => {
             selectItem(item);
           }}
-          className={`group flex h-full items-start gap-3 rounded-xl border p-3 text-left transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-            canPin ? "pe-9" : ""
-          } ${
+          className={`group flex h-full items-start rounded-xl border text-left transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            isCompact ? "gap-2.5 p-2" : "gap-3 p-3"
+          } ${canPin ? "pe-9" : ""} ${
             isActive
               ? "border-indigo-300 bg-indigo-50 shadow-sm"
               : isCurrent
                 ? "border-indigo-100 bg-indigo-50/40"
-                : "border-transparent"
+                : isCompact
+                  ? "border-transparent bg-white/80 hover:border-gray-200 hover:bg-white"
+                  : "border-transparent"
           }`}
         >
           <div
-            className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg ${colors.bg} ring-1 ${colors.ring}`}
+            className={`flex flex-shrink-0 items-center justify-center rounded-lg ${colors.bg} ring-1 ${colors.ring} ${
+              isCompact ? "h-8 w-8" : "h-10 w-10"
+            }`}
           >
             <Icon
               icon={item.icon}
-              className={`h-5 w-5 transition-transform duration-150 group-hover:scale-110 ${colors.text}`}
+              className={`transition-transform duration-150 group-hover:scale-110 ${colors.text} ${
+                isCompact ? "h-4 w-4" : "h-5 w-5"
+              }`}
             />
           </div>
           <div className="min-w-0 flex-1">
@@ -811,7 +880,11 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                 </span>
               ) : null}
             </p>
-            <p className="mt-0.5 text-xs leading-relaxed text-gray-500 line-clamp-3">
+            <p
+              className={`mt-0.5 text-xs leading-relaxed text-gray-500 ${
+                isCompact ? "line-clamp-2" : "line-clamp-3"
+              }`}
+            >
               {highlightMatch(description)}
             </p>
           </div>
@@ -964,24 +1037,96 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
             </h3>
           </div>
         )}
-        {group.shownEntries.length > 0 && (
-          <div
-            id={bodyId}
-            className={`grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 ${
-              toggle ? "col-span-full px-2 pb-2" : ""
-            }`}
-          >
-            {group.shownEntries.map(renderProduct)}
-            {group.isHiddenRow && !isSearching && props.hiddenFooter && (
-              <div
-                data-testid="navbar-menu-hidden-footer"
-                className="col-span-full px-1 pb-1 text-xs text-gray-500"
-              >
-                {props.hiddenFooter(props.onClose)}
-              </div>
-            )}
-          </div>
-        )}
+        {group.shownEntries.length > 0 &&
+          (group.shownHubs.length > 0 ? (
+            <div
+              id={bodyId}
+              className={`grid grid-cols-1 gap-3 ${
+                group.shownHubs.length > 1 ? "sm:grid-cols-2" : ""
+              } ${toggle ? "col-span-full px-3 pb-3 pt-1" : ""}`}
+            >
+              {group.shownHubs.map((hubGroup: MenuHubEntries): ReactElement => {
+                const hubTitle: string = getHubTitle(hubGroup.hub, tx);
+                const hubDescription: string | undefined = getHubDescription(
+                  hubGroup.hub,
+                  tx,
+                );
+                const hubColors: IconColorClasses =
+                  ICON_COLOR_CLASSES[hubGroup.hub.iconColor || "blue"] ||
+                  ICON_COLOR_CLASSES["blue"]!;
+                const isSingleHub: boolean = group.shownHubs.length === 1;
+
+                return (
+                  <div
+                    key={hubGroup.hub.id}
+                    data-testid="navbar-menu-hub-card"
+                    data-hub-id={hubGroup.hub.id}
+                    className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3"
+                  >
+                    <div className="mb-2 flex items-start gap-2.5 px-1">
+                      {hubGroup.hub.icon && (
+                        <div
+                          className={`mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md ${hubColors.bg} ring-1 ${hubColors.ring}`}
+                        >
+                          <Icon
+                            icon={hubGroup.hub.icon}
+                            className={`h-3.5 w-3.5 ${hubColors.text}`}
+                          />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-gray-900">
+                          {hubTitle}
+                        </p>
+                        {hubDescription && (
+                          <p className="text-xs text-gray-500">
+                            {hubDescription}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div
+                      className={
+                        isSingleHub
+                          ? "grid grid-cols-1 gap-1.5 sm:grid-cols-3"
+                          : "grid grid-cols-1 gap-1"
+                      }
+                    >
+                      {hubGroup.entries.map((entry: ItemEntry) => {
+                        return renderProduct(entry, true);
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+              {group.unhubbedEntries.length > 0 && (
+                <div className="col-span-full grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {group.unhubbedEntries.map((entry: ItemEntry) => {
+                    return renderProduct(entry, false);
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              id={bodyId}
+              className={`grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 ${
+                toggle ? "col-span-full px-2 pb-2" : ""
+              }`}
+            >
+              {group.shownEntries.map((entry: ItemEntry) => {
+                return renderProduct(entry, false);
+              })}
+              {group.isHiddenRow && !isSearching && props.hiddenFooter && (
+                <div
+                  data-testid="navbar-menu-hidden-footer"
+                  className="col-span-full px-1 pb-1 text-xs text-gray-500"
+                >
+                  {props.hiddenFooter(props.onClose)}
+                </div>
+              )}
+            </div>
+          ))}
       </div>
     );
   };

@@ -6,7 +6,11 @@ import {
   getProductTitle,
   isCatalogComplete,
 } from "../../../Types/Product/ProductCatalog";
-import ProductKey, { PRODUCT_KEYS } from "../../../Types/Product/ProductKey";
+import ProductKey, {
+  HEADER_ONLY_PRODUCT_KEYS,
+  PRODUCT_KEYS,
+  PRODUCTS_MENU_KEYS,
+} from "../../../Types/Product/ProductKey";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -99,7 +103,7 @@ describe("the product catalog", () => {
   });
 
   test("reads every entry of the Dashboard's products menu", () => {
-    expect(MENU_ENTRIES).toHaveLength(PRODUCT_KEYS.length);
+    expect(MENU_ENTRIES).toHaveLength(PRODUCTS_MENU_KEYS.length);
   });
 
   test("names each product as the Dashboard's English menu does, or by its new name while #6817 renames the menu", () => {
@@ -158,7 +162,19 @@ describe("the product catalog", () => {
       }
     }
 
-    expect(PRODUCT_CATEGORIES).toEqual(fromMenu);
+    const catalogMenuCategories: Array<ProductCategory> =
+      PRODUCT_CATEGORIES.map((category: ProductCategory): ProductCategory => {
+        return {
+          title: category.title,
+          products: category.products.filter((product: ProductKey): boolean => {
+            return !HEADER_ONLY_PRODUCT_KEYS.includes(product);
+          }),
+        };
+      }).filter((category: ProductCategory): boolean => {
+        return category.products.length > 0;
+      });
+
+    expect(catalogMenuCategories).toEqual(fromMenu);
   });
 
   test("has a title for every product, and nothing else", () => {

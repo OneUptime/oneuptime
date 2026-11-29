@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "Avslutt admin",
+    "search": "Søk",
     "help": "Hjelp",
     "userProfile": "Brukerprofil"
+  },
+  "commandPalette": {
+    "browseHint": "Hopp til hvilken som helst side, innstilling, bruker eller prosjekt i administrasjonspanelet."
   },
   "help": {
     "supportEmail": "Støtte-e-post",
@@ -731,6 +735,7 @@
   "Global Probes": "Globale sonder",
   "Data Retention": "Dataoppbevaring",
   "AI": "KI",
+  "AI & Code": "AI og kode",
   "Global LLM Providers": "Globale LLM-leverandører",
   "API and Integrations": "API og integrasjoner",
   "API Key": "API-nøkkel",
@@ -4722,5 +4727,14 @@
   "Discard unsaved changes?": "Forkaste ulagrede endringer?",
   "Keep Editing": "Fortsett å redigere",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "Bytt til lyst tema",
+  "Switch to Dark Theme": "Bytt til mørkt tema",
+  "Global Runners": "Globale Runnere",
+  "Command palette": "Kommandopalett",
+  "Search pages, actions…": "Søk i sider, handlinger…",
+  "Commands": "Kommandoer",
+  "to navigate": "for å navigere",
+  "to select": "for å velge",
+  "to close": "for å lukke"
 }

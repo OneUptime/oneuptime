@@ -65,9 +65,6 @@ const SEARCH_CASES: Array<[string, string, string]> = [
   ["prometheus", "Metrics", PageMap.METRICS],
   ["error tracking", "Exceptions", PageMap.EXCEPTIONS],
   ["genai", "AI / LLM", PageMap.LLM],
-  ["copilot", "Ask AI", PageMap.AI_COPILOT],
-  // Its name in the menu until #7474.
-  ["chat", "Ask AI", PageMap.AI_COPILOT],
   ["ai agents", "Code", PageMap.CODE],
   // Tasks and Code Repositories became Code, so their words lead there.
   ["tasks", "Code", PageMap.CODE],
@@ -95,6 +92,8 @@ const SEARCH_CASES: Array<[string, string, string]> = [
   ["frontend", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
   ["front end", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
   ["web vitals", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
+  ["product analytics", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
+  ["funnels", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
   ["session replay", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
   ["user experience", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
   ["k8s", "Kubernetes", PageMap.KUBERNETES_CLUSTERS],

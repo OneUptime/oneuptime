@@ -199,13 +199,12 @@ export default class MonitorMaintenanceSuppression {
   public static readonly CACHE_NAMESPACE: string =
     "monitor-maintenance-suppression-generation";
 
-  private static readonly cacheGenerations: CacheGenerations =
-    new CacheGenerations({
-      namespace: MonitorMaintenanceSuppression.CACHE_NAMESPACE,
-      ttlSeconds: MonitorMaintenanceSuppression.GENERATION_TTL_SECONDS,
-      maxKeys: MonitorMaintenanceSuppression.MAX_CACHED_PROJECTS,
-      description: "ongoing maintenance resources",
-    });
+  private static readonly generations: CacheGenerations = new CacheGenerations({
+    namespace: MonitorMaintenanceSuppression.CACHE_NAMESPACE,
+    ttlSeconds: MonitorMaintenanceSuppression.GENERATION_TTL_SECONDS,
+    maxKeys: MonitorMaintenanceSuppression.MAX_CACHED_PROJECTS,
+    description: "ongoing maintenance resources",
+  });
 
   private static readonly ongoingMaintenanceCache: InMemoryTTLCache<
     Promise<MaintainedResourceKeys>
@@ -237,7 +236,7 @@ export default class MonitorMaintenanceSuppression {
     }
 
     try {
-      await this.cacheGenerations.bump(keys);
+      await this.generations.bump(keys);
     } catch (err) {
       logger.error(err);
     }
@@ -251,7 +250,7 @@ export default class MonitorMaintenanceSuppression {
 
   // Drops every cached project entry and remembered generation. For tests.
   public static clearCache(): void {
-    this.cacheGenerations.clear();
+    this.generations.clear();
     this.ongoingMaintenanceCache.clear();
   }
   /*
@@ -986,7 +985,7 @@ export default class MonitorMaintenanceSuppression {
     }
 
     const projectKey: string = projectId.toString().trim().toLowerCase();
-    const generation: string = await this.cacheGenerations.get(projectKey);
+    const generation: string = await this.generations.get(projectKey);
 
     if (!CacheGenerations.isSharedGeneration(generation)) {
       return await this.loadResourcesUnderOngoingMaintenance(projectId);

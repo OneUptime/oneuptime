@@ -39,7 +39,7 @@ import {
   BACKUPS_SETTINGS_PAGE_PATH,
   BACKUPS_SETTINGS_PAGE_TITLE,
 } from "../../../AdminDashboard/Backups/BackupsPaths";
-import { EnterpriseSettingsSideMenuItems } from "../../../AdminDashboard/EnterpriseSettings";
+import { EnterpriseSettingsServerSideMenuItems } from "../../../AdminDashboard/EnterpriseSettings";
 import AdminCommunityPlugins from "@oneuptime/admin-dashboard/Enterprise/CommunityPlugins";
 import {
   EnterpriseSettingsPage,
@@ -133,11 +133,11 @@ describe("Settings > Backups in the Enterprise Admin Dashboard", () => {
     );
   });
 
-  test("is part of the plugin the Enterprise image builds, with its side menu entry", () => {
+  test("is part of the plugin the Enterprise image builds, with its side menu entry under Server", () => {
     expect(AdminEnterprisePlugins.SettingsPages).toEqual(
       expect.arrayContaining([...(BackupsPlugins.SettingsPages || [])]),
     );
-    expect(BackupsPlugins.SettingsSideMenuItems).toBe(BackupsSideMenuItem);
+    expect(BackupsPlugins.SettingsServerSideMenuItems).toBe(BackupsSideMenuItem);
   });
 
   test("its side menu entry links to the page, with no license asked for", () => {
@@ -168,10 +168,10 @@ describe("Settings > Backups in the Enterprise Admin Dashboard", () => {
     ).toBeTruthy();
   });
 
-  test("the Enterprise settings entries draw it whatever White Label's license says", () => {
+  test("the Enterprise server settings entries draw it whatever White Label's license says", () => {
     jest.spyOn(Navigation, "isOnThisPage").mockReturnValue(false);
 
-    render(<EnterpriseSettingsSideMenuItems />);
+    render(<EnterpriseSettingsServerSideMenuItems />);
 
     expect(screen.getByText("Backups")).toBeInTheDocument();
   });

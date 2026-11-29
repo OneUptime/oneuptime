@@ -49,13 +49,12 @@ import SettingsMattermostIntegration from "../Pages/Settings/MattermostIntegrati
 import SettingsUsageHistory from "../Pages/Settings/UsageHistory";
 
 import SettingsSlackIntegration from "../Pages/Settings/SlackIntegration";
+import SettingsWorkspaceNotificationRules from "../Pages/Settings/WorkspaceNotificationRules";
 import SettingsVideoCalls from "../Pages/Settings/VideoCalls";
 
 import SettingsMobileApps from "../Pages/Settings/MobileApps";
 
 import SettingsAuditLogs from "../Pages/Settings/AuditLogs";
-import SettingsAuditLogsSettings from "../Pages/Settings/AuditLogsSettings";
-import SettingsAuditLogExport from "../Pages/Settings/AuditLogExport";
 
 import SettingsLlmProviders from "../Pages/Settings/LlmProviders";
 
@@ -201,6 +200,7 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
           element={
             <SettingsAuditLogs
               {...props}
+              initialTab="logs"
               pageRoute={RouteMap[PageMap.SETTINGS_AUDIT_LOGS] as Route}
             />
           }
@@ -211,8 +211,9 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             2,
           )}
           element={
-            <SettingsAuditLogsSettings
+            <SettingsAuditLogs
               {...props}
+              initialTab="settings"
               pageRoute={
                 RouteMap[PageMap.SETTINGS_AUDIT_LOGS_SETTINGS] as Route
               }
@@ -225,8 +226,9 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             2,
           )}
           element={
-            <SettingsAuditLogExport
+            <SettingsAuditLogs
               {...props}
+              initialTab="export"
               pageRoute={RouteMap[PageMap.SETTINGS_AUDIT_LOGS_EXPORT] as Route}
             />
           }
@@ -402,6 +404,20 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.SETTINGS_MATTERMOST_INTEGRATION] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
+          )}
+          element={
+            <SettingsWorkspaceNotificationRules
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES] as Route
               }
             />
           }

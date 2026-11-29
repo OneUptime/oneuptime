@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "Admin verlaten",
+    "search": "Zoeken",
     "help": "Hulp",
     "userProfile": "Gebruikersprofiel"
+  },
+  "commandPalette": {
+    "browseHint": "Ga direct naar elke pagina, instelling, gebruiker of project in het beheerdersdashboard."
   },
   "help": {
     "supportEmail": "Support-e-mail",
@@ -731,6 +735,7 @@
   "Global Probes": "Globale sondes",
   "Data Retention": "Gegevensbewaring",
   "AI": "AI",
+  "AI & Code": "AI & code",
   "Global LLM Providers": "Globale LLM-providers",
   "API and Integrations": "API en integraties",
   "API Key": "API-sleutel",
@@ -4722,5 +4727,14 @@
   "Discard unsaved changes?": "Niet-opgeslagen wijzigingen verwerpen?",
   "Keep Editing": "Doorgaan met bewerken",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "Overschakelen naar licht thema",
+  "Switch to Dark Theme": "Overschakelen naar donker thema",
+  "Global Runners": "Globale Runners",
+  "Command palette": "Opdrachtpalet",
+  "Search pages, actions…": "Pagina's, acties zoeken…",
+  "Commands": "Opdrachten",
+  "to navigate": "om te navigeren",
+  "to select": "om te selecteren",
+  "to close": "om te sluiten"
 }

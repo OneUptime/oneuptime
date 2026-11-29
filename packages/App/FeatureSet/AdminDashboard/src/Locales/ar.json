@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "الخروج من وضع المسؤول",
+    "search": "بحث",
     "help": "المساعدة",
     "userProfile": "الملف الشخصي"
+  },
+  "commandPalette": {
+    "browseHint": "انتقل إلى أي صفحة أو إعداد أو مستخدم أو مشروع في لوحة المشرف."
   },
   "help": {
     "supportEmail": "البريد الإلكتروني للدعم",
@@ -731,6 +735,7 @@
   "Global Probes": "المسابر العامة",
   "Data Retention": "الاحتفاظ بالبيانات",
   "AI": "الذكاء الاصطناعي",
+  "AI & Code": "الذكاء الاصطناعي والتعليمات البرمجية",
   "Global LLM Providers": "موفّرو LLM العامّون",
   "API and Integrations": "API والتكاملات",
   "API Key": "مفتاح API",
@@ -4722,5 +4727,14 @@
   "Discard unsaved changes?": "هل تريد تجاهل التغييرات غير المحفوظة؟",
   "Keep Editing": "متابعة التعديل",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "التبديل إلى المظهر الفاتح",
+  "Switch to Dark Theme": "التبديل إلى المظهر الداكن",
+  "Global Runners": "المشغّلات العامة",
+  "Command palette": "لوحة الأوامر",
+  "Search pages, actions…": "ابحث في الصفحات والإجراءات…",
+  "Commands": "الأوامر",
+  "to navigate": "للتنقل",
+  "to select": "للتحديد",
+  "to close": "للإغلاق"
 }

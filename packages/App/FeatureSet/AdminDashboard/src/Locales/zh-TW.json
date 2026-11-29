@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "退出管理員",
+    "search": "搜尋",
     "help": "說明",
     "userProfile": "使用者個人資料"
+  },
+  "commandPalette": {
+    "browseHint": "跳至管理主控台中的任意頁面、設定、使用者或專案。"
   },
   "help": {
     "supportEmail": "支援信箱",
@@ -731,6 +735,7 @@
   "Global Probes": "全域探測器",
   "Data Retention": "資料保留",
   "AI": "人工智慧",
+  "AI & Code": "AI 與程式碼",
   "Global LLM Providers": "全域 LLM 供應商",
   "API and Integrations": "API 與整合",
   "API Key": "API 金鑰",
@@ -4722,5 +4727,14 @@
   "Discard unsaved changes?": "捨棄未儲存的變更？",
   "Keep Editing": "繼續編輯",
   "{{label}}: {{identifier}}": "{{label}}：{{identifier}}",
-  "{{label}}:": "{{label}}："
+  "{{label}}:": "{{label}}：",
+  "Switch to Light Theme": "切換至淺色主題",
+  "Switch to Dark Theme": "切換至深色主題",
+  "Global Runners": "全域 Runner",
+  "Command palette": "命令面板",
+  "Search pages, actions…": "搜尋頁面、操作…",
+  "Commands": "指令",
+  "to navigate": "移動",
+  "to select": "選取",
+  "to close": "關閉"
 }

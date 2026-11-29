@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "خروج از بخش مدیریت",
+    "search": "جستجو",
     "help": "راهنما",
     "userProfile": "پروفایل کاربری"
+  },
+  "commandPalette": {
+    "browseHint": "به هر صفحه، تنظیم، کاربر یا پروژه در داشبورد مدیر بروید."
   },
   "help": {
     "supportEmail": "ایمیل پشتیبانی",
@@ -731,6 +735,7 @@
   "Global Probes": "پراب‌های سراسری",
   "Data Retention": "نگهداری داده",
   "AI": "هوش مصنوعی",
+  "AI & Code": "هوش مصنوعی و کد",
   "Global LLM Providers": "ارائه‌دهندگان LLM سراسری",
   "API and Integrations": "API و یکپارچه‌سازی‌ها",
   "API Key": "کلید API",
@@ -4722,5 +4727,14 @@
   "Discard unsaved changes?": "تغییرهای ذخیره‌نشده را نادیده می‌گیرید؟",
   "Keep Editing": "ادامه ویرایش",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "تغییر به پوسته روشن",
+  "Switch to Dark Theme": "تغییر به پوسته تیره",
+  "Global Runners": "Runnerهای سراسری",
+  "Command palette": "پالت فرمان",
+  "Search pages, actions…": "جستجوی صفحه‌ها، اقدام‌ها…",
+  "Commands": "دستورها",
+  "to navigate": "برای جابه‌جایی",
+  "to select": "برای انتخاب",
+  "to close": "برای بستن"
 }
