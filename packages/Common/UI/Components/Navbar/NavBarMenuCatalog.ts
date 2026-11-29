@@ -1,6 +1,6 @@
 import Route from "../../../Types/API/Route";
 import Navigation from "../../Utils/Navigation";
-import type { MoreMenuItem } from "./NavBar";
+import type { MoreMenuHub, MoreMenuItem } from "./NavBar";
 import { useState } from "react";
 
 /*
@@ -36,6 +36,11 @@ export function categoryOf(item: MoreMenuItem): string {
 
 export interface MenuCategory {
   title: string;
+  items: Array<MoreMenuItem>;
+}
+
+export interface MenuHub {
+  hub: MoreMenuHub;
   items: Array<MoreMenuItem>;
 }
 
@@ -89,11 +94,65 @@ export function getCategoryHeading(
   return first.isCategoryTranslated ? category.title : lookUp(category.title);
 }
 
+export function getHubTitle(hub: MoreMenuHub, lookUp: MenuWordLookup): string {
+  return hub.isTitleTranslated ? hub.title : lookUp(hub.title);
+}
+
+export function getHubDescription(
+  hub: MoreMenuHub,
+  lookUp: MenuWordLookup,
+): string | undefined {
+  if (!hub.description) {
+    return undefined;
+  }
+
+  return hub.isDescriptionTranslated
+    ? hub.description
+    : lookUp(hub.description);
+}
+
+export function categoryHasHubs(items: ReadonlyArray<MoreMenuItem>): boolean {
+  return items.some((item: MoreMenuItem): boolean => {
+    return Boolean(item.hub);
+  });
+}
+
+/*
+ * Products within a category grouped by their hub, in the order each hub
+ * first appears: when products in use float to the top of a category, their
+ * hub floats first too, with the active runtime leading it.
+ */
+export function groupItemsByHub(
+  items: ReadonlyArray<MoreMenuItem>,
+): Array<MenuHub> {
+  const hubs: Array<MenuHub> = [];
+  const byId: Map<string, MenuHub> = new Map();
+
+  for (const item of items) {
+    if (!item.hub) {
+      continue;
+    }
+
+    let group: MenuHub | undefined = byId.get(item.hub.id);
+
+    if (!group) {
+      group = { hub: item.hub, items: [] };
+      byId.set(item.hub.id, group);
+      hubs.push(group);
+    }
+
+    group.items.push(item);
+  }
+
+  return hubs;
+}
+
 /*
  * Whether a product matches what was typed into the menu's search: its
  * words as drawn - so a German admin finds Users by typing "Benutzer" - and
- * as handed over, with its keywords, so the familiar English names and
- * acronyms still find it whatever the language.
+ * as handed over, with its hub title and keywords, so both hub names
+ * ("containers", "virtualization", "storage") and familiar product acronyms
+ * find it whatever the language.
  */
 export function doesItemMatchSearch(
   item: MoreMenuItem,
@@ -106,13 +165,19 @@ export function doesItemMatchSearch(
     return true;
   }
 
-  return [
+  const values: Array<string> = [
     getItemTitle(item, lookUp),
     getItemDescription(item, lookUp),
     item.title,
     item.description,
     ...(item.keywords || []),
-  ].some((value: string): boolean => {
+  ];
+
+  if (item.hub) {
+    values.push(getHubTitle(item.hub, lookUp), item.hub.title);
+  }
+
+  return values.some((value: string): boolean => {
     return value.toLowerCase().includes(normalizedQuery);
   });
 }

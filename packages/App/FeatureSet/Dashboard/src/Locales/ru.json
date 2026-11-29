@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "пространства имён и рабочие нагрузки",
   "navbar": {
     "home": "Главная",
+    "hubs": {
+      "cloudDescription": "Облачные аккаунты, управляемые платформы приложений и бессерверные функции.",
+      "cloudTitle": "Облако",
+      "containersAndClustersDescription": "Kubernetes, Docker, Docker Swarm и Podman.",
+      "containersAndClustersTitle": "Контейнеры и кластеры",
+      "hostsAndNetworkDescription": "Серверы, сетевые устройства и парки IoT.",
+      "hostsAndNetworkTitle": "Хосты и сеть",
+      "storageDescription": "Кластеры Ceph и корпоративные массивы хранения.",
+      "storageTitle": "Хранилище",
+      "virtualizationDescription": "Proxmox, OpenStack, VMware и XCP-ng.",
+      "virtualizationTitle": "Виртуализация и частное облако"
+    },
     "userSettings": "Настройки пользователя",
     "categories": {
       "essentials": "Основные",
       "observability": "Наблюдаемость",
       "security": "Безопасность",
-      "ai": "ИИ",
-      "code": "Код",
+      "ai": "ИИ и код",
       "resources": "Ресурсы",
       "infrastructure": "Инфраструктура",
       "analyticsAutomation": "Панели и автоматизация",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "События безопасности",
       "sentinelInsightsDescription": "Проактивные находки из наблюдения OneUptime AI за телеметрией — новые исключения, всплески, рост задержек и дрейф метрик.",
       "sentinelInsightsTitle": "Аналитика ИИ",
-      "securityEventsDescription": "Сигналы SIEM, сопоставленные с вашими данными наблюдаемости.",
+      "securityEventsDescription": "Обнаруживайте угрозы в событиях безопасности, разбирайте их как инциденты безопасности и автоматизируйте реагирование.",
       "metricsTitle": "Метрики",
       "metricsDescription": "Отслеживайте и визуализируйте системные метрики ваших сервисов.",
       "tracesTitle": "Трассировки",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "Облако",
       "cloudDescription": "Подключите учётные записи AWS, Azure и Google Cloud и отслеживайте каждый ресурс в них.",
       "rumTitle": "Мониторинг реальных пользователей",
-      "rumDescription": "Мониторинг браузерных и мобильных приложений с помощью OpenTelemetry RUM.",
+      "rumDescription": "Мониторинг реальных пользователей, продуктовая аналитика и запись сеансов для ваших веб- и мобильных приложений.",
       "dashboardsTitle": "Панели",
       "dataObservabilityDescription": "Узнавайте, когда таблица перестаёт обновляться, уменьшается или меняет структуру, и какие таблицы в ваших базах данных отстают.",
       "dataObservabilityTitle": "Наблюдаемость данных",
@@ -70013,5 +70024,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Объявление: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Объявление: {{announcementTitle}}",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "Получайте проактивные находки ИИ, подключайте репозитории и позволяйте ИИ менять код и открывать pull request.",
+  "Product Analytics & funnels": "Продуктовая аналитика и воронки",
+  "Real User Monitoring, Product Analytics & Session Replay": "Мониторинг реальных пользователей, продуктовая аналитика и запись сеансов",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "Мониторинг реальных пользователей, продуктовая аналитика и запись сеансов в одном SDK. Отслеживайте загрузки страниц, Core Web Vitals, воронки, удержание, пользовательские потоки и записи сеансов, связанные с трассировками бэкенда."
 }

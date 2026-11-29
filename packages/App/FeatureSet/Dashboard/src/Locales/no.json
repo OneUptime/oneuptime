@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "navnerom og arbeidsbelastninger",
   "navbar": {
     "home": "Hjem",
+    "hubs": {
+      "cloudDescription": "Skykontoer, administrerte app-plattformer og serverløse funksjoner.",
+      "cloudTitle": "Sky",
+      "containersAndClustersDescription": "Kubernetes, Docker, Docker Swarm og Podman.",
+      "containersAndClustersTitle": "Containere og klynger",
+      "hostsAndNetworkDescription": "Servere, nettverksenheter og IoT-flåter.",
+      "hostsAndNetworkTitle": "Verter og nettverk",
+      "storageDescription": "Ceph-klynger og lagringsmatriser for virksomheter.",
+      "storageTitle": "Lagring",
+      "virtualizationDescription": "Proxmox, OpenStack, VMware og XCP-ng.",
+      "virtualizationTitle": "Virtualisering og privat sky"
+    },
     "userSettings": "Brukerinnstillinger",
     "categories": {
       "essentials": "Grunnleggende",
       "observability": "Observerbarhet",
       "security": "Sikkerhet",
-      "ai": "AI",
-      "code": "Kode",
+      "ai": "AI og kode",
       "resources": "Ressurser",
       "infrastructure": "Infrastruktur",
       "analyticsAutomation": "Dashbord og automatisering",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "Sikkerhetshendelser",
       "sentinelInsightsDescription": "Proaktive funn fra OneUptime AIs overvåking av telemetrien — nye unntak, topper, forverret latens og målingsdrift.",
       "sentinelInsightsTitle": "KI-innsikt",
-      "securityEventsDescription": "SIEM-signaler sett i sammenheng med observerbarhetsdataene dine.",
+      "securityEventsDescription": "Oppdag trusler i sikkerhetshendelsene dine, håndter dem som saker og automatiser responsen din.",
       "metricsTitle": "Målinger",
       "metricsDescription": "Overvåk og visualiser systemmålinger på tvers av tjenestene dine.",
       "tracesTitle": "Spor",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "Sky",
       "cloudDescription": "Koble til AWS-, Azure- og Google Cloud-kontoene dine, og overvåk hver ressurs i dem.",
       "rumTitle": "Overvåking av reelle brukere",
-      "rumDescription": "Overvåk nettleser- og mobilapplikasjoner med OpenTelemetry RUM.",
+      "rumDescription": "Real User Monitoring, produktanalyse og øktavspilling for nett- og mobilappene dine.",
       "dashboardsTitle": "Dashbord",
       "dataObservabilityDescription": "Få vite når en tabell slutter å oppdateres, krymper eller endrer struktur, og hvilke tabeller i databasene dine er forsinket.",
       "dataObservabilityTitle": "Dataobserverbarhet",
@@ -70013,5 +70024,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Kunngjøring: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Kunngjøring: {{announcementTitle}}",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "Få proaktive AI-funn, koble til repositoriene dine og la AI endre koden din og åpne pull-forespørsler.",
+  "Product Analytics & funnels": "Produktanalyse og trakter",
+  "Real User Monitoring, Product Analytics & Session Replay": "Real User Monitoring, produktanalyse og øktavspilling",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "Real User Monitoring, produktanalyse og øktavspilling i én SDK. Spor sideinnlastinger, Core Web Vitals, trakter, oppbevaring, brukerflyter og øktavspillinger koblet til backend-spor."
 }

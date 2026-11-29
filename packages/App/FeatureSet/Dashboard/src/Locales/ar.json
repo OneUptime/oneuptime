@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "مساحات الأسماء وأحمال العمل",
   "navbar": {
     "home": "الرئيسية",
+    "hubs": {
+      "cloudDescription": "حسابات السحابة ومنصات التطبيقات المُدارة والوظائف بدون خادم.",
+      "cloudTitle": "السحابة",
+      "containersAndClustersDescription": "Kubernetes وDocker وDocker Swarm وPodman.",
+      "containersAndClustersTitle": "الحاويات والمجموعات",
+      "hostsAndNetworkDescription": "الخوادم وأجهزة الشبكة وأساطيل إنترنت الأشياء.",
+      "hostsAndNetworkTitle": "المضيفون والشبكة",
+      "storageDescription": "مجموعات Ceph ومصفوفات التخزين المؤسسية.",
+      "storageTitle": "التخزين",
+      "virtualizationDescription": "Proxmox وOpenStack وVMware وXCP-ng.",
+      "virtualizationTitle": "المحاكاة الافتراضية والسحابة الخاصة"
+    },
     "userSettings": "إعدادات المستخدم",
     "categories": {
       "essentials": "الأساسيات",
       "observability": "قابلية الملاحظة",
       "security": "الأمان",
-      "ai": "الذكاء الاصطناعي",
-      "code": "التعليمات البرمجية",
+      "ai": "الذكاء الاصطناعي والتعليمات البرمجية",
       "resources": "الموارد",
       "infrastructure": "البنية التحتية",
       "analyticsAutomation": "لوحات المعلومات والأتمتة",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "الأحداث الأمنية",
       "sentinelInsightsDescription": "نتائج استباقية من مراقبة OneUptime AI للقياس عن بُعد — استثناءات جديدة وارتفاعات وتراجعات في زمن الانتقال وانحرافات في المقاييس.",
       "sentinelInsightsTitle": "رؤى الذكاء الاصطناعي",
-      "securityEventsDescription": "إشارات SIEM مربوطة ببيانات قابلية الملاحظة لديك.",
+      "securityEventsDescription": "اكتشف التهديدات في أحداث الأمان، وعالجها كحالات، وأتمت استجابتك.",
       "metricsTitle": "المقاييس",
       "metricsDescription": "راقب مقاييس النظام عبر خدماتك واعرضها مرئيًا.",
       "tracesTitle": "التتبعات",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "السحابة",
       "cloudDescription": "اربط حساباتك في AWS وAzure وGoogle Cloud وراقب كل مورد فيها.",
       "rumTitle": "مراقبة المستخدمين الحقيقيين",
-      "rumDescription": "راقب تطبيقات المتصفح والجوال باستخدام OpenTelemetry RUM.",
+      "rumDescription": "مراقبة المستخدم الحقيقي وتحليلات المنتج وإعادة تشغيل الجلسات لتطبيقات الويب والجوال.",
       "dashboardsTitle": "لوحات المعلومات",
       "dataObservabilityDescription": "اعرف متى يصبح جدول قديمًا أو يتقلص أو يتغير شكله - وأي الجداول في قواعد بياناتك متأخرة.",
       "dataObservabilityTitle": "قابلية ملاحظة البيانات",
@@ -70013,5 +70024,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 تحديث إعلان: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 إعلان: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 إعلان: {{announcementTitle}}",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "احصل على نتائج استباقية من الذكاء الاصطناعي، واربط مستودعاتك، ودع الذكاء الاصطناعي يعدّل تعليماتك البرمجية ويفتح طلبات السحب.",
+  "Product Analytics & funnels": "تحليلات المنتج ومسارات التحويل",
+  "Real User Monitoring, Product Analytics & Session Replay": "مراقبة المستخدم الحقيقي وتحليلات المنتج وإعادة تشغيل الجلسات",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "مراقبة المستخدم الحقيقي وتحليلات المنتج وإعادة تشغيل الجلسات في حزمة SDK واحدة. تتبع تحميلات الصفحات ومؤشرات Core Web Vitals ومسارات التحويل والاحتفاظ وتدفقات المستخدم وإعادة تشغيل الجلسات المرتبطة بتتبعات الخلفية."
 }

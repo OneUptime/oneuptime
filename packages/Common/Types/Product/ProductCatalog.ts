@@ -108,12 +108,8 @@ export const PRODUCT_CATEGORIES: ReadonlyArray<ProductCategory> = [
     products: [ProductKey.SecurityEvents, ProductKey.DataSecurity],
   },
   {
-    title: "AI",
-    products: [ProductKey.AIChat, ProductKey.AIInsights],
-  },
-  {
-    title: "Code",
-    products: [ProductKey.Code],
+    title: "AI & Code",
+    products: [ProductKey.AIChat, ProductKey.AIInsights, ProductKey.Code],
   },
   {
     title: "Resources",

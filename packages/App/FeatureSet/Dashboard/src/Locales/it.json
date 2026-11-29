@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "namespace e carichi di lavoro",
   "navbar": {
     "home": "Home",
+    "hubs": {
+      "cloudDescription": "Account cloud, piattaforme di app gestite e funzioni serverless.",
+      "cloudTitle": "Cloud",
+      "containersAndClustersDescription": "Kubernetes, Docker, Docker Swarm e Podman.",
+      "containersAndClustersTitle": "Container e cluster",
+      "hostsAndNetworkDescription": "Server, dispositivi di rete e flotte IoT.",
+      "hostsAndNetworkTitle": "Host e rete",
+      "storageDescription": "Cluster Ceph e array di archiviazione aziendali.",
+      "storageTitle": "Archiviazione",
+      "virtualizationDescription": "Proxmox, OpenStack, VMware e XCP-ng.",
+      "virtualizationTitle": "Virtualizzazione e cloud privato"
+    },
     "userSettings": "Impostazioni utente",
     "categories": {
       "essentials": "Essenziali",
       "observability": "Osservabilità",
       "security": "Sicurezza",
-      "ai": "IA",
-      "code": "Codice",
+      "ai": "IA e codice",
       "resources": "Risorse",
       "infrastructure": "Infrastruttura",
       "analyticsAutomation": "Dashboard e automazione",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "Eventi di sicurezza",
       "sentinelInsightsDescription": "Rilevamenti proattivi dalla sorveglianza della telemetria di OneUptime AI — nuove eccezioni, picchi, regressioni di latenza e deriva delle metriche.",
       "sentinelInsightsTitle": "Insight IA",
-      "securityEventsDescription": "Segnali SIEM correlati ai tuoi dati di osservabilità.",
+      "securityEventsDescription": "Rileva le minacce nei tuoi eventi di sicurezza, gestiscile come casi e automatizza la tua risposta.",
       "metricsTitle": "Metriche",
       "metricsDescription": "Monitora e visualizza le metriche di sistema sui tuoi servizi.",
       "tracesTitle": "Tracce",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "Cloud",
       "cloudDescription": "Collega i tuoi account AWS, Azure e Google Cloud e monitora ogni risorsa al loro interno.",
       "rumTitle": "Monitoraggio degli utenti reali",
-      "rumDescription": "Monitora applicazioni browser e mobili con OpenTelemetry RUM.",
+      "rumDescription": "Monitoraggio degli utenti reali, analisi di prodotto e replay delle sessioni per le tue app web e mobili.",
       "dashboardsTitle": "Dashboard",
       "dataObservabilityDescription": "Scopri quando una tabella smette di aggiornarsi, si riduce o cambia struttura, e quali tabelle dei tuoi database sono in ritardo.",
       "dataObservabilityTitle": "Osservabilità dei dati",
@@ -70013,5 +70024,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Annuncio: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Annuncio: {{announcementTitle}}",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "Ottieni risultati proattivi dall'IA, collega i tuoi repository e lascia che l'IA modifichi il codice e apra pull request.",
+  "Product Analytics & funnels": "Analisi di prodotto e funnel",
+  "Real User Monitoring, Product Analytics & Session Replay": "Monitoraggio degli utenti reali, analisi di prodotto e replay delle sessioni",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "Monitoraggio degli utenti reali, analisi di prodotto e replay delle sessioni in un unico SDK. Traccia caricamenti di pagina, Core Web Vitals, funnel, fidelizzazione, flussi utente e replay collegati alle tracce backend."
 }

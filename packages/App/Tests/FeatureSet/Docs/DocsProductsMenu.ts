@@ -102,9 +102,8 @@ export const PRODUCTS_MENU_ITEM_KEYS: Readonly<Record<string, string>> = {
  */
 export const PRODUCTS_MENU_GROUP_KEYS: Readonly<Record<string, string>> = {
   Resources: "navbar.categories.resources",
-  // The groups the AI pages open their products from.
-  AI: "navbar.categories.ai",
-  Code: "navbar.categories.code",
+  // The merged group the AI and Code pages open their products from.
+  "AI & Code": "navbar.categories.ai",
   Observability: "navbar.categories.observability",
   // The group Security Events and Data Security are filed under.
   Security: "navbar.categories.security",

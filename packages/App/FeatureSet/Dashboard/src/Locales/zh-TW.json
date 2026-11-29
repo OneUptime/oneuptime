@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "命名空間和工作負載",
   "navbar": {
     "home": "首頁",
+    "hubs": {
+      "cloudDescription": "雲端帳戶、受控應用程式平台與無伺服器函式。",
+      "cloudTitle": "雲端",
+      "containersAndClustersDescription": "Kubernetes、Docker、Docker Swarm 與 Podman。",
+      "containersAndClustersTitle": "容器與叢集",
+      "hostsAndNetworkDescription": "伺服器、網路裝置與物聯網裝置群。",
+      "hostsAndNetworkTitle": "主機與網路",
+      "storageDescription": "Ceph 叢集與企業級儲存陣列。",
+      "storageTitle": "儲存",
+      "virtualizationDescription": "Proxmox、OpenStack、VMware 與 XCP-ng。",
+      "virtualizationTitle": "虛擬化與私有雲"
+    },
     "userSettings": "使用者設定",
     "categories": {
       "essentials": "基礎",
       "observability": "可觀測性",
       "security": "安全性",
-      "ai": "AI",
-      "code": "程式碼",
+      "ai": "AI 與程式碼",
       "resources": "資源",
       "infrastructure": "基礎設施",
       "analyticsAutomation": "儀表板與自動化",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "安全事件",
       "sentinelInsightsDescription": "OneUptime AI 監看遙測資料時主動發現的問題 — 新例外、峰值、延遲變差與指標漂移。",
       "sentinelInsightsTitle": "AI 洞察",
-      "securityEventsDescription": "與可觀測性資料關聯的 SIEM 訊號。",
+      "securityEventsDescription": "在安全性事件中偵測威脅、以案件方式處理，並自動化你的回應。",
       "metricsTitle": "指標",
       "metricsDescription": "監測並視覺化跨服務的系統指標。",
       "tracesTitle": "追蹤",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "雲端",
       "cloudDescription": "連結你的 AWS、Azure 和 Google Cloud 帳戶，並監測其中的每個資源。",
       "rumTitle": "真實使用者監測",
-      "rumDescription": "使用 OpenTelemetry RUM 監測瀏覽器和行動應用程式。",
+      "rumDescription": "適用於網頁與行動應用程式的真實使用者監測、產品分析與工作階段重播。",
       "dashboardsTitle": "儀表板",
       "dataObservabilityDescription": "當資料表停止更新、資料量減少或結構變更時立即得知，並掌握資料庫中哪些資料表已延遲。",
       "dataObservabilityTitle": "資料可觀測性",
@@ -70013,5 +70024,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 公告：{{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 公告：{{announcementTitle}}",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "取得主動的 AI 洞察、連接你的程式碼儲存庫，並讓 AI 修改程式碼與開啟拉取請求。",
+  "Product Analytics & funnels": "產品分析與漏斗",
+  "Real User Monitoring, Product Analytics & Session Replay": "真實使用者監測、產品分析與工作階段重播",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "單一 SDK 整合真實使用者監測、產品分析與工作階段重播。追蹤頁面載入、Core Web Vitals、漏斗、留存、使用者流程，以及連結後端追蹤的工作階段重播。"
 }

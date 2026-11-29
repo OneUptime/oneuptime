@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "namespaceها و بارهای کاری",
   "navbar": {
     "home": "خانه",
+    "hubs": {
+      "cloudDescription": "حساب‌های ابری، پلتفرم‌های مدیریت‌شده برنامه و توابع بدون سرور.",
+      "cloudTitle": "ابر",
+      "containersAndClustersDescription": "Kubernetes، Docker، Docker Swarm و Podman.",
+      "containersAndClustersTitle": "کانتینرها و خوشه‌ها",
+      "hostsAndNetworkDescription": "سرورها، دستگاه‌های شبکه و ناوگان IoT.",
+      "hostsAndNetworkTitle": "میزبان‌ها و شبکه",
+      "storageDescription": "خوشه‌های Ceph و آرایه‌های ذخیره‌سازی سازمانی.",
+      "storageTitle": "ذخیره‌سازی",
+      "virtualizationDescription": "Proxmox، OpenStack، VMware و XCP-ng.",
+      "virtualizationTitle": "مجازی‌سازی و ابر خصوصی"
+    },
     "userSettings": "تنظیمات کاربر",
     "categories": {
       "essentials": "ملزومات",
       "observability": "مشاهده‌پذیری",
       "security": "امنیت",
-      "ai": "هوش مصنوعی",
-      "code": "کد",
+      "ai": "هوش مصنوعی و کد",
       "resources": "منابع",
       "infrastructure": "زیرساخت",
       "analyticsAutomation": "داشبوردها و خودکارسازی",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "رویدادهای امنیتی",
       "sentinelInsightsDescription": "یافته‌های پیشگیرانه از پایش تله‌متری توسط OneUptime AI — استثناهای تازه، جهش‌ها، بدتر شدن تأخیر و انحراف متریک‌ها.",
       "sentinelInsightsTitle": "بینش‌های هوش مصنوعی",
-      "securityEventsDescription": "سیگنال‌های SIEM هم‌بسته با داده‌های مشاهده‌پذیری شما.",
+      "securityEventsDescription": "تهدیدها را در رویدادهای امنیتی خود شناسایی کنید، به‌عنوان پرونده پیگیری کنید و پاسخ خود را خودکار سازید.",
       "metricsTitle": "متریک‌ها",
       "metricsDescription": "متریک‌های سامانه را در همه سرویس‌هایتان پایش و مصورسازی کنید.",
       "tracesTitle": "ترِیس‌ها",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "ابر",
       "cloudDescription": "حساب‌های AWS، Azure و Google Cloud خود را متصل کنید و همه منابع آن‌ها را پایش کنید.",
       "rumTitle": "پایش کاربر واقعی",
-      "rumDescription": "برنامه‌های مرورگری و موبایلی را با OpenTelemetry RUM پایش کنید.",
+      "rumDescription": "پایش کاربران واقعی، تحلیل محصول و بازپخش نشست برای برنامه‌های وب و موبایل شما.",
       "dashboardsTitle": "داشبوردها",
       "dataObservabilityDescription": "بدانید چه زمانی یک جدول دیگر به‌روز نمی‌شود، کوچک می‌شود یا ساختارش تغییر می‌کند، و کدام جدول‌های پایگاه داده شما عقب افتاده‌اند.",
       "dataObservabilityTitle": "مشاهده‌پذیری داده",
@@ -70013,5 +70024,9 @@
   "≤ 400 ms": "تا ۴۰۰ میلی‌ثانیه",
   "≤ 50 ms": "تا ۵۰ میلی‌ثانیه",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 اطلاعیه به‌روزرسانی شد: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 اطلاعیه: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 اطلاعیه: {{announcementTitle}}",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "یافته‌های پیشگیرانه هوش مصنوعی دریافت کنید، مخازن خود را متصل کنید و به هوش مصنوعی اجازه دهید کد شما را تغییر دهد و درخواست ادغام باز کند.",
+  "Product Analytics & funnels": "تحلیل محصول و قیف‌ها",
+  "Real User Monitoring, Product Analytics & Session Replay": "پایش کاربران واقعی، تحلیل محصول و بازپخش نشست",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "پایش کاربران واقعی، تحلیل محصول و بازپخش نشست در یک SDK. بارگذاری صفحات، Core Web Vitals، قیف‌ها، نرخ نگهداشت، جریان‌های کاربر و بازپخش نشست‌ها را متصل به ردیابی‌های سمت سرور پیگیری کنید."
 }

@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "namespaces en workloads",
   "navbar": {
     "home": "Start",
+    "hubs": {
+      "cloudDescription": "Cloudaccounts, beheerde app-platformen en serverless functies.",
+      "cloudTitle": "Cloud",
+      "containersAndClustersDescription": "Kubernetes, Docker, Docker Swarm en Podman.",
+      "containersAndClustersTitle": "Containers & clusters",
+      "hostsAndNetworkDescription": "Servers, netwerkapparaten en IoT-vloten.",
+      "hostsAndNetworkTitle": "Hosts & netwerk",
+      "storageDescription": "Ceph-clusters en enterprise-opslagarrays.",
+      "storageTitle": "Opslag",
+      "virtualizationDescription": "Proxmox, OpenStack, VMware en XCP-ng.",
+      "virtualizationTitle": "Virtualisatie & private cloud"
+    },
     "userSettings": "Gebruikersinstellingen",
     "categories": {
       "essentials": "Essenties",
       "observability": "Observability",
       "security": "Beveiliging",
-      "ai": "AI",
-      "code": "Code",
+      "ai": "AI & code",
       "resources": "Bronnen",
       "infrastructure": "Infrastructuur",
       "analyticsAutomation": "Dashboards & automatisering",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "Beveiligingsgebeurtenissen",
       "sentinelInsightsDescription": "Proactieve bevindingen van de telemetriebewaking van OneUptime AI — nieuwe uitzonderingen, pieken, latentieverslechteringen en metriekafwijkingen.",
       "sentinelInsightsTitle": "AI-inzichten",
-      "securityEventsDescription": "SIEM-signalen gecorreleerd met uw observabilitygegevens.",
+      "securityEventsDescription": "Detecteer bedreigingen in uw beveiligingsgebeurtenissen, behandel ze als zaken en automatiseer uw reactie.",
       "metricsTitle": "Metrieken",
       "metricsDescription": "Bewaak en visualiseer systeemmetrieken over uw services.",
       "tracesTitle": "Traces",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "Cloud",
       "cloudDescription": "Koppel je AWS-, Azure- en Google Cloud-accounts en bewaak elke resource erin.",
       "rumTitle": "Real User Monitoring",
-      "rumDescription": "Bewaak browser- en mobiele applicaties met OpenTelemetry RUM.",
+      "rumDescription": "Real User Monitoring, productanalyse en session replay voor uw web- en mobiele apps.",
       "dashboardsTitle": "Dashboards",
       "dataObservabilityDescription": "Weet wanneer een tabel verouderd raakt, krimpt of van structuur verandert, en welke tabellen in je databases achterlopen.",
       "dataObservabilityTitle": "Data Observability",
@@ -70013,5 +70024,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Aankondiging: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Aankondiging: {{announcementTitle}}",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "Ontvang proactieve AI-bevindingen, koppel uw repositories en laat AI uw code aanpassen en pull requests openen.",
+  "Product Analytics & funnels": "Productanalyse & funnels",
+  "Real User Monitoring, Product Analytics & Session Replay": "Real User Monitoring, productanalyse & session replay",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "Real User Monitoring, productanalyse en session replay in één SDK. Volg paginaladingen, Core Web Vitals, funnels, retentie, gebruikersstromen en session replays gekoppeld aan backend-traces."
 }
