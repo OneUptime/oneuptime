@@ -19,6 +19,9 @@ const dataSourceOptionToMigrate: any = {
   port: getHostPostgresPort(process.env),
 };
 
+// Migrations and schema drift checks always target the single primary host.
+delete dataSourceOptionToMigrate.replication;
+
 const PostgresDataSource: DataSource = new DataSource(
   dataSourceOptionToMigrate,
 );

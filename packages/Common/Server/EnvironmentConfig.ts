@@ -295,6 +295,30 @@ export const DatabasePassword: string =
 export const DatabaseName: string =
   process.env["DATABASE_NAME"] || "oneuptimedb";
 
+/*
+ * Optional PostgreSQL read-replica endpoint (e.g. CloudNativePG's `-ro`
+ * service or an external RDS/Aurora reader). When DATABASE_READ_REPLICA_HOST
+ * is set, TypeORM opens a standby pool alongside the primary so opt-in read
+ * queries (`useReadReplica: true`) can offload dashboard reads, status page
+ * misses, and historical aggregations without competing with primary writes.
+ * Primary remains the default for all reads (`defaultMode: "master"`).
+ */
+export const DatabaseReadReplicaHost: Hostname | null = process.env[
+  "DATABASE_READ_REPLICA_HOST"
+]?.trim()
+  ? Hostname.fromString(process.env["DATABASE_READ_REPLICA_HOST"].trim())
+  : null;
+
+export const DatabaseReadReplicaPort: Port = new Port(
+  process.env["DATABASE_READ_REPLICA_PORT"]?.trim() || DatabasePort.toString(),
+);
+
+export const DatabaseReadReplicaUsername: string =
+  process.env["DATABASE_READ_REPLICA_USERNAME"]?.trim() || DatabaseUsername;
+
+export const DatabaseReadReplicaPassword: string =
+  process.env["DATABASE_READ_REPLICA_PASSWORD"] || DatabasePassword;
+
 export const DatabaseSslCa: string | undefined =
   process.env["DATABASE_SSL_CA"] || undefined;
 
