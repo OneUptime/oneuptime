@@ -712,7 +712,7 @@ describe("the API's project access check follows the provider", () => {
     } as unknown as UserTenantAccessPermission;
     getJestSpyOn(
       UserPermissionUtil,
-      "getDefaultUserTenantAccessPermission",
+      "getSsoSignInAwaitedTenantAccessPermission",
     ).mockReturnValue(noAccess as never);
 
     const thisProject: string = samlSignIn();

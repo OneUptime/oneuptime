@@ -68,13 +68,19 @@ const PROJECT_SHARED_MODELS: Array<string> = [
  * Whatever ProjectUser reaches on one of these is what it already declared,
  * column by column.
  *
- * All three reach every member another way already: Project, ProjectSSO and
- * ProjectOIDC name UnAuthorizedSsoUser, which every principal in a project
+ * All three reached every member another way already: Project, ProjectSSO and
+ * ProjectOIDC named UnAuthorizedSsoUser, which every principal in a project
  * holds. Making the grant real changed nothing about who can read them. The
  * test below pins that, because it is the only reason this list is safe to
  * have. A status page's own SSO and OIDC providers are not on it: they are
  * read by the roles that read the status page's configuration, and the
  * status page's sign-in page reads them itself.
+ *
+ * Since #11653 that marker reads only what a session that has not signed in
+ * with the SSO its project requires may: the project in its project list.
+ * ProjectSSO and ProjectOIDC name Project User and Project API Key where it
+ * stood - every member who may open the project, and every key - so they
+ * read them as before, and nobody reads more.
  */
 const LEGACY_PROJECT_USER_MODELS: Array<string> = [
   "Project",
@@ -176,9 +182,11 @@ describe("Project-shared resources", () => {
   /*
    * The legacy list earns its place by not mattering: every model on it is
    * already readable by any principal in the project through Public or
-   * UnAuthorizedSsoUser, so ProjectUser changed nothing there. If one of them
-   * ever loses that, it is no longer legacy - it is a new grant, and it belongs
-   * in the reviewed list above with the column rule applied to it.
+   * UnAuthorizedSsoUser - or, since #11653, through Project User and Project
+   * API Key together, where the marker stood for every caller - so
+   * ProjectUser changed nothing there. If one of them ever loses that, it is
+   * no longer legacy - it is a new grant, and it belongs in the reviewed list
+   * above with the column rule applied to it.
    */
   test("the legacy models were already readable by every member anyway", () => {
     const modelsByName: Map<string, ModelType> = new Map(
@@ -200,10 +208,13 @@ describe("Project-shared resources", () => {
       const read: Array<Permission> =
         new modelType().readRecordPermissions || [];
 
-      if (
-        !read.includes(Permission.Public) &&
-        !read.includes(Permission.UnAuthorizedSsoUser)
-      ) {
+      const isReadByEveryPrincipal: boolean =
+        read.includes(Permission.Public) ||
+        read.includes(Permission.UnAuthorizedSsoUser) ||
+        (read.includes(Permission.ProjectUser) &&
+          read.includes(Permission.ProjectApiKey));
+
+      if (!isReadByEveryPrincipal) {
         noLongerLegacy.push(name);
       }
     }

@@ -399,7 +399,7 @@ describe(`at most ${MULTI_TENANT_PROJECT_LOOKUPS_AT_ONCE} projects are asked abo
 });
 
 describe("each project is answered as before", () => {
-  test("blocked or gone: left out, and its permissions not read; SSO not met: the default set; a non-member: left out", async () => {
+  test("blocked or gone: left out, and its permissions not read; SSO not met: the SSO marker alone (#11653); a non-member: left out", async () => {
     const [member, isBlocked, isGone, notSignedIn, signedIn, nonMember] =
       projects(6);
 
@@ -431,7 +431,9 @@ describe("each project is answered as before", () => {
     expect(result![member!.toString()]).toEqual(setOf(member!));
     expect(result![signedIn!.toString()]).toEqual(setOf(signedIn!));
     expect(result![notSignedIn!.toString()]).toEqual(
-      UserPermissionUtil.getDefaultUserTenantAccessPermission(notSignedIn!),
+      UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(
+        notSignedIn!,
+      ),
     );
 
     // Only the projects the person may open have their sets read.
