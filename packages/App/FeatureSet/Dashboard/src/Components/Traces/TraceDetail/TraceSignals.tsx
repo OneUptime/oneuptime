@@ -5,21 +5,26 @@ import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue"
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import Log from "Common/Models/AnalyticsModels/Log";
 import Metric from "Common/Models/AnalyticsModels/Metric";
+import Span from "Common/Models/AnalyticsModels/Span";
 import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
+import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import Query from "Common/Types/BaseDatabase/Query";
+import Select from "Common/Types/BaseDatabase/Select";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import OneUptimeDate from "Common/Types/Date";
+import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { APP_API_URL } from "Common/UI/Config";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -30,6 +35,7 @@ import {
   PluralTemplate,
   Translator,
   composedValue,
+  translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import useResizableColumns, {
@@ -63,6 +69,12 @@ import {
 } from "../../../Utils/TraceCorrelatedSignals";
 import { LockedEntityKeyDisplayMap } from "../../../Utils/LockedEntityKeyChips";
 import {
+  TraceInfrastructureKind,
+  TraceInfrastructureLink,
+  TraceInfrastructureResolution,
+  resolveTraceOwningInfrastructure,
+} from "../../../Utils/TraceOwningInfrastructure";
+import {
   POD_LOGS_OTHER_REQUESTS,
   PodLogWindow,
   TRACE_LOGS_LINKED_DESCRIPTION,
@@ -81,6 +93,20 @@ import ExceptionInstanceTable from "../../Exceptions/ExceptionInstanceTable";
 import ExceptionSegmentedControl from "../../Exceptions/ExceptionSegmentedControl";
 import { InventoryEntityKeyDisplaySource } from "../../Inventory/InventoryTelemetryScope";
 import DashboardLogsViewer from "../../Logs/LogsViewer";
+import {
+  TRACE_ID_QUERY_PARAM,
+  TRACE_TIME_QUERY_PARAM,
+} from "../../Metrics/Utils/TraceMetricMarker";
+import {
+  SpanMetrics,
+  TimePoint,
+  fetchMetricSeries,
+  fetchSpanMetrics,
+  formatBytes,
+  formatCompact,
+  formatDurationMsInLanguage,
+  formatPercent,
+} from "../../TelemetryResource/telemetryMetrics";
 import TraceScopedFlamegraph from "../TraceScopedFlamegraph";
 import TraceProfilerLink from "./TraceProfilerLink";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
@@ -112,6 +138,48 @@ const METRICS_FOR_TRACE_LIMIT: number = 500;
 // Metric links widen the trace's window so near-instant traces still chart.
 export const TRACE_METRIC_WINDOW_PADDING_MINUTES: number = 5;
 const MAX_SAMPLED_METRIC_VALUES: number = 5;
+const TRACE_INFRA_SPAN_SAMPLE_LIMIT: number = 20;
+
+interface InfraResourceReading {
+  id: string;
+  labelKey: string;
+  metricName: string;
+  targetName: string;
+  formattedValue: string;
+  attributes?: Record<string, string> | undefined;
+}
+
+const INFRA_KIND_LABELS: Readonly<Record<TraceInfrastructureKind, string>> = {
+  pod: translationKey("Kubernetes Pod"),
+  host: translationKey("Host"),
+  database: translationKey("Database"),
+};
+
+const INFRA_KIND_ICONS: Readonly<Record<TraceInfrastructureKind, IconProp>> = {
+  pod: IconProp.Cube,
+  host: IconProp.Server,
+  database: IconProp.Database,
+};
+
+function getPeakMetricValue(points: Array<TimePoint>): number | null {
+  if (points.length === 0) {
+    return null;
+  }
+
+  let peak: number = points[0]!.y;
+  for (const point of points) {
+    if (point.y > peak) {
+      peak = point.y;
+    }
+  }
+  return Number.isFinite(peak) ? peak : null;
+}
+
+function formatUtilizationReading(value: number): string {
+  // OTel utilization metrics are typically 0..1 ratios; values > 1 are already percentages.
+  const percent: number = value <= 1 ? value * 100 : value;
+  return formatPercent(percent);
+}
 
 // The line above the trace's flame graph, by the number of its samples.
 const TRACE_PROFILE_SCOPE: PluralTemplate = {
@@ -213,6 +281,20 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
   const [metricsFetched, setMetricsFetched] = useState<boolean>(false);
   const [metricsError, setMetricsError] = useState<string | null>(null);
 
+  // Service RED metrics, Host/Pod CPU & Memory, and owning infrastructure links (#11684).
+  const [serviceRedMetrics, setServiceRedMetrics] =
+    useState<SpanMetrics | null>(null);
+  const [infraReadings, setInfraReadings] = useState<
+    Array<InfraResourceReading>
+  >([]);
+  const [owningInfraLinks, setOwningInfraLinks] = useState<
+    Array<TraceInfrastructureLink>
+  >([]);
+  const [contextMetricsLoading, setContextMetricsLoading] =
+    useState<boolean>(false);
+  const [contextMetricsFetched, setContextMetricsFetched] =
+    useState<boolean>(false);
+
   /*
    * Generation counter for the lazy metrics fetch (same pattern as
    * TraceScopedFlamegraph's loadGenerationRef): the effect's cleanup bumps
@@ -247,6 +329,11 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
     setMetricsLoading(false);
     setMetricsFetched(false);
     setMetricsError(null);
+    setServiceRedMetrics(null);
+    setInfraReadings([]);
+    setOwningInfraLinks([]);
+    setContextMetricsLoading(false);
+    setContextMetricsFetched(false);
   }, [traceId]);
 
   /*
@@ -597,6 +684,279 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
   }, [activeSignalTab, metricsFetched, traceId]);
 
   /*
+   * Non-exemplar context metrics & owning infrastructure (#11684):
+   * Always load owning service RED metrics, host/pod CPU & Memory metrics,
+   * and owning Pod/Host/Database links around the trace's padded window so
+   * the Metrics tab is useful even when the service emits zero OTel exemplars.
+   */
+  useEffect(() => {
+    if (
+      !canReadMetrics ||
+      activeSignalTab !== "metrics" ||
+      contextMetricsFetched ||
+      !props.traceWindow ||
+      !traceId
+    ) {
+      return;
+    }
+
+    let cancelled: boolean = false;
+    const paddedStart: Date = OneUptimeDate.addRemoveMinutes(
+      props.traceWindow.startTime,
+      -TRACE_METRIC_WINDOW_PADDING_MINUTES,
+    );
+    const paddedEnd: Date = OneUptimeDate.addRemoveMinutes(
+      props.traceWindow.endTime,
+      TRACE_METRIC_WINDOW_PADDING_MINUTES,
+    );
+
+    const loadContextMetrics: () => Promise<void> = async (): Promise<void> => {
+      setContextMetricsLoading(true);
+
+      try {
+        const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+        // 1. Owning service RED metrics around the trace window.
+        const redPromise: Promise<SpanMetrics | null> =
+          props.rootServiceId && ObjectID.isValidUUID(props.rootServiceId)
+            ? fetchSpanMetrics({
+                primaryEntityId: new ObjectID(props.rootServiceId),
+                entrySpansOnly: true,
+                start: paddedStart,
+                end: paddedEnd,
+              }).catch(() => {
+                return null;
+              })
+            : Promise.resolve(null);
+
+        // 2. Sample span attributes to discover owning Pod, Host, and Database links.
+        const infraPromise: Promise<TraceInfrastructureResolution> =
+          (async () => {
+            let attributesList: Array<JSONObject | undefined> = [];
+
+            try {
+              const spanSample: ListResult<Span> =
+                await AnalyticsModelAPI.getList<Span>({
+                  modelType: Span,
+                  query: {
+                    ...(projectId ? { projectId } : {}),
+                    traceId,
+                  } as Query<Span>,
+                  select: {
+                    attributes: true,
+                  } as Select<Span>,
+                  limit: TRACE_INFRA_SPAN_SAMPLE_LIMIT,
+                  skip: 0,
+                  sort: {},
+                });
+              attributesList = (spanSample.data || []).map(
+                (s: Span): JSONObject | undefined => {
+                  return s.attributes as JSONObject | undefined;
+                },
+              );
+            } catch {
+              // Fall back to podEntityKeys alone when attribute sampling fails.
+            }
+
+            return resolveTraceOwningInfrastructure({
+              podEntityKeys,
+              attributesList,
+            });
+          })();
+
+        const [redResult, infraResult] = await Promise.all([
+          redPromise,
+          infraPromise,
+        ]);
+
+        if (cancelled) {
+          return;
+        }
+
+        if (redResult && !redResult.failed) {
+          setServiceRedMetrics(redResult);
+        }
+        setOwningInfraLinks(infraResult.links);
+
+        // 3. Host / Pod CPU & Memory metrics around the trace's window.
+        const readings: Array<InfraResourceReading> = [];
+        const primaryPod: string | undefined = infraResult.podNames[0];
+        const primaryHost: string | undefined = infraResult.hostNames[0];
+
+        const metricTasks: Array<Promise<void>> = [];
+
+        if (primaryPod) {
+          metricTasks.push(
+            fetchMetricSeries({
+              name: "k8s.pod.cpu.utilization",
+              attributes: { "k8s.pod.name": primaryPod },
+              aggregationType: AggregationType.Avg,
+              start: paddedStart,
+              end: paddedEnd,
+            }).then((points: Array<TimePoint>) => {
+              const peak: number | null = getPeakMetricValue(points);
+              if (peak !== null) {
+                readings.push({
+                  id: `pod-cpu-${primaryPod}`,
+                  labelKey: translationKey("Pod CPU"),
+                  metricName: "k8s.pod.cpu.utilization",
+                  targetName: primaryPod,
+                  formattedValue: formatUtilizationReading(peak),
+                  attributes: { "k8s.pod.name": primaryPod },
+                });
+              }
+            }),
+          );
+          metricTasks.push(
+            fetchMetricSeries({
+              name: "k8s.pod.memory.usage",
+              attributes: { "k8s.pod.name": primaryPod },
+              aggregationType: AggregationType.Avg,
+              start: paddedStart,
+              end: paddedEnd,
+            }).then((points: Array<TimePoint>) => {
+              const peak: number | null = getPeakMetricValue(points);
+              if (peak !== null) {
+                readings.push({
+                  id: `pod-mem-${primaryPod}`,
+                  labelKey: translationKey("Pod Memory"),
+                  metricName: "k8s.pod.memory.usage",
+                  targetName: primaryPod,
+                  formattedValue: formatBytes(peak),
+                  attributes: { "k8s.pod.name": primaryPod },
+                });
+              }
+            }),
+          );
+        }
+
+        if (primaryHost) {
+          metricTasks.push(
+            fetchMetricSeries({
+              name: "system.cpu.utilization",
+              attributes: { "host.name": primaryHost },
+              aggregationType: AggregationType.Avg,
+              start: paddedStart,
+              end: paddedEnd,
+            }).then((points: Array<TimePoint>) => {
+              const peak: number | null = getPeakMetricValue(points);
+              if (peak !== null) {
+                readings.push({
+                  id: `host-cpu-${primaryHost}`,
+                  labelKey: translationKey("Host CPU"),
+                  metricName: "system.cpu.utilization",
+                  targetName: primaryHost,
+                  formattedValue: formatUtilizationReading(peak),
+                  attributes: { "host.name": primaryHost },
+                });
+              }
+            }),
+          );
+          metricTasks.push(
+            fetchMetricSeries({
+              name: "system.memory.utilization",
+              attributes: { "host.name": primaryHost },
+              aggregationType: AggregationType.Avg,
+              start: paddedStart,
+              end: paddedEnd,
+            }).then((points: Array<TimePoint>) => {
+              const peak: number | null = getPeakMetricValue(points);
+              if (peak !== null) {
+                readings.push({
+                  id: `host-mem-${primaryHost}`,
+                  labelKey: translationKey("Host Memory"),
+                  metricName: "system.memory.utilization",
+                  targetName: primaryHost,
+                  formattedValue: formatUtilizationReading(peak),
+                  attributes: { "host.name": primaryHost },
+                });
+              }
+            }),
+          );
+        }
+
+        if (
+          !primaryPod &&
+          !primaryHost &&
+          props.rootServiceId &&
+          ObjectID.isValidUUID(props.rootServiceId)
+        ) {
+          const serviceOid: ObjectID = new ObjectID(props.rootServiceId);
+          const targetLabel: string = props.rootServiceName || "";
+          metricTasks.push(
+            fetchMetricSeries({
+              name: "process.cpu.utilization",
+              primaryEntityId: serviceOid,
+              aggregationType: AggregationType.Avg,
+              start: paddedStart,
+              end: paddedEnd,
+            }).then((points: Array<TimePoint>) => {
+              const peak: number | null = getPeakMetricValue(points);
+              if (peak !== null) {
+                readings.push({
+                  id: `proc-cpu-${props.rootServiceId}`,
+                  labelKey: translationKey("Process CPU"),
+                  metricName: "process.cpu.utilization",
+                  targetName: targetLabel,
+                  formattedValue: formatUtilizationReading(peak),
+                });
+              }
+            }),
+          );
+          metricTasks.push(
+            fetchMetricSeries({
+              name: "process.memory.usage",
+              primaryEntityId: serviceOid,
+              aggregationType: AggregationType.Avg,
+              start: paddedStart,
+              end: paddedEnd,
+            }).then((points: Array<TimePoint>) => {
+              const peak: number | null = getPeakMetricValue(points);
+              if (peak !== null) {
+                readings.push({
+                  id: `proc-mem-${props.rootServiceId}`,
+                  labelKey: translationKey("Process Memory"),
+                  metricName: "process.memory.usage",
+                  targetName: targetLabel,
+                  formattedValue: formatBytes(peak),
+                });
+              }
+            }),
+          );
+        }
+
+        if (metricTasks.length > 0) {
+          await Promise.all(metricTasks);
+        }
+
+        if (!cancelled) {
+          setInfraReadings(readings);
+        }
+      } finally {
+        if (!cancelled) {
+          setContextMetricsLoading(false);
+          setContextMetricsFetched(true);
+        }
+      }
+    };
+
+    void loadContextMetrics();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    canReadMetrics,
+    activeSignalTab,
+    contextMetricsFetched,
+    props.traceWindow,
+    props.rootServiceId,
+    props.rootServiceName,
+    traceId,
+    podEntityKeys,
+  ]);
+
+  /*
    * The scope every metric link carries: this trace over its padded window.
    * The serializer cannot express a trace filter in the metric explorer's
    * grammar; its `dropped` report is surfaced above the table so the
@@ -628,15 +988,33 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
     );
   }, [metricScope]);
 
-  const getMetricExplorerUrl: (metricName: string) => URL | null = (
+  const getMetricExplorerUrl: (
     metricName: string,
+    options?: {
+      attributes?: Record<string, string> | undefined;
+      includeRootService?: boolean | undefined;
+    },
+  ) => URL | null = (
+    metricName: string,
+    options?: {
+      attributes?: Record<string, string> | undefined;
+      includeRootService?: boolean | undefined;
+    },
   ): URL | null => {
-    if (!metricScope) {
+    if (!metricScope || !props.traceWindow) {
       return null;
     }
 
+    const scoped: TelemetryCrossSignalScope = {
+      ...metricScope,
+      ...(options?.attributes ? { attributes: options.attributes } : {}),
+      ...(options?.includeRootService && props.rootServiceId
+        ? { serviceIds: [props.rootServiceId] }
+        : {}),
+    };
+
     const serialized: CrossSignalQueryParams = toMetricsExplorerQueryParams(
-      metricScope,
+      scoped,
       metricName,
     );
 
@@ -656,6 +1034,16 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
         serialized.params[paramName] as string,
         true,
       );
+    }
+
+    // Carry the trace's exact timestamp so Metric Explorer draws a marker on the spike (#11684).
+    targetUrl.addQueryParam(
+      TRACE_TIME_QUERY_PARAM,
+      props.traceWindow.startTime.toISOString(),
+      true,
+    );
+    if (traceId) {
+      targetUrl.addQueryParam(TRACE_ID_QUERY_PARAM, traceId, true);
     }
 
     return targetUrl;
@@ -842,7 +1230,212 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
         )}
 
         {shownSignalTab === "metrics" && (
-          <div data-testid="trace-metrics">
+          <div className="space-y-4" data-testid="trace-metrics">
+            {owningInfraLinks.length > 0 && (
+              <div
+                className="rounded-lg border border-gray-200 bg-gray-50/70 p-3"
+                data-testid="trace-owning-infrastructure"
+              >
+                <div className="mb-2 text-xs font-semibold text-gray-700">
+                  {translator.translateText("Owning infrastructure")}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {owningInfraLinks.map(
+                    (link: TraceInfrastructureLink): ReactElement => {
+                      return (
+                        <Link
+                          key={`${link.kind}:${link.route.toString()}`}
+                          to={link.route}
+                          dataTestId={`trace-infra-link-${link.kind}`}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-indigo-700 shadow-sm hover:border-indigo-300 hover:bg-indigo-50"
+                        >
+                          <Icon
+                            icon={INFRA_KIND_ICONS[link.kind]}
+                            className="h-3.5 w-3.5 text-indigo-600"
+                          />
+                          <span className="text-gray-500">
+                            {translator.translateText(
+                              INFRA_KIND_LABELS[link.kind],
+                            )}
+                          </span>
+                          <span className="font-mono text-gray-900">
+                            {link.name}
+                          </span>
+                          {link.subtitle && (
+                            <span className="text-gray-500">
+                              ({link.subtitle})
+                            </span>
+                          )}
+                        </Link>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            )}
+
+            {props.rootServiceId && props.traceWindow && (
+              <div
+                className="rounded-lg border border-gray-200 bg-white p-3"
+                data-testid="trace-service-red-metrics"
+              >
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold text-gray-900">
+                      {props.rootServiceName
+                        ? translator.translateTemplate(
+                            "Service metrics for {{service}} (±{{minutes}} min)",
+                            {
+                              service: props.rootServiceName,
+                              minutes: translator.formatNumber(
+                                TRACE_METRIC_WINDOW_PADDING_MINUTES,
+                              ),
+                            },
+                          )
+                        : translator.translateTemplate(
+                            "Service metrics around this trace (±{{minutes}} min)",
+                            {
+                              minutes: translator.formatNumber(
+                                TRACE_METRIC_WINDOW_PADDING_MINUTES,
+                              ),
+                            },
+                          )}
+                    </h3>
+                  </div>
+                  {(() => {
+                    const serviceMetricUrl: URL | null = getMetricExplorerUrl(
+                      "http.server.duration",
+                      { includeRootService: true },
+                    );
+                    if (!serviceMetricUrl) {
+                      return null;
+                    }
+                    return (
+                      <Link
+                        to={serviceMetricUrl}
+                        openInNewTab={true}
+                        dataTestId="trace-service-metrics-open-explorer"
+                        className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
+                      >
+                        {translator.translateText("Open in Metric Explorer")}
+                      </Link>
+                    );
+                  })()}
+                </div>
+
+                {contextMetricsLoading && !serviceRedMetrics ? (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {[0, 1, 2].map((index: number) => {
+                      return (
+                        <div
+                          key={index}
+                          className="h-14 animate-pulse rounded-md border border-gray-100 bg-gray-50"
+                        />
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div
+                      className="rounded-md border border-gray-200 bg-gray-50/50 px-3 py-2"
+                      data-testid="trace-red-requests"
+                    >
+                      <div className="text-xs text-gray-500">
+                        {translator.translateText("Requests")}
+                      </div>
+                      <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900">
+                        {serviceRedMetrics
+                          ? formatCompact(serviceRedMetrics.total)
+                          : EMPTY_VALUE_MARK}
+                      </div>
+                    </div>
+                    <div
+                      className="rounded-md border border-gray-200 bg-gray-50/50 px-3 py-2"
+                      data-testid="trace-red-error-rate"
+                    >
+                      <div className="text-xs text-gray-500">
+                        {translator.translateText("Error rate")}
+                      </div>
+                      <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900">
+                        {serviceRedMetrics &&
+                        serviceRedMetrics.errorRatePercent !== null
+                          ? formatPercent(serviceRedMetrics.errorRatePercent)
+                          : EMPTY_VALUE_MARK}
+                      </div>
+                    </div>
+                    <div
+                      className="rounded-md border border-gray-200 bg-gray-50/50 px-3 py-2"
+                      data-testid="trace-red-p95-latency"
+                    >
+                      <div className="text-xs text-gray-500">
+                        {translator.translateText("p95 latency")}
+                      </div>
+                      <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900">
+                        {serviceRedMetrics &&
+                        serviceRedMetrics.p95DurationMs !== null
+                          ? formatDurationMsInLanguage(
+                              serviceRedMetrics.p95DurationMs,
+                              translator,
+                            )
+                          : EMPTY_VALUE_MARK}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {infraReadings.length > 0 && (
+              <div
+                className="rounded-lg border border-gray-200 bg-white p-3"
+                data-testid="trace-infra-metrics"
+              >
+                <h3 className="mb-2 text-xs font-semibold text-gray-900">
+                  {translator.translateText("Host and pod resource metrics")}
+                </h3>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  {infraReadings.map(
+                    (reading: InfraResourceReading): ReactElement => {
+                      const metricUrl: URL | null = getMetricExplorerUrl(
+                        reading.metricName,
+                        {
+                          attributes: reading.attributes,
+                          includeRootService: !reading.attributes,
+                        },
+                      );
+                      return (
+                        <div
+                          key={reading.id}
+                          className="rounded-md border border-gray-200 bg-gray-50/50 px-3 py-2"
+                          data-testid={`trace-infra-metric-${reading.id}`}
+                        >
+                          <div className="text-xs text-gray-500">
+                            {translator.translateText(reading.labelKey)}
+                          </div>
+                          <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900">
+                            {reading.formattedValue}
+                          </div>
+                          {metricUrl ? (
+                            <Link
+                              to={metricUrl}
+                              openInNewTab={true}
+                              className="mt-1 block truncate font-mono text-xs text-indigo-600 hover:text-indigo-700 hover:underline"
+                            >
+                              {reading.metricName}
+                            </Link>
+                          ) : (
+                            <div className="mt-1 truncate font-mono text-xs text-gray-500">
+                              {reading.metricName}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            )}
+
             {metricsLoading ? (
               <div className="flex h-32 items-center justify-center">
                 <ChartSkeleton />
@@ -850,7 +1443,14 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
             ) : metricsError ? (
               <ErrorMessage message={metricsError} />
             ) : traceMetricSeries.length === 0 ? (
-              <ErrorMessage message="No metric datapoints reference this trace." />
+              <div
+                className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-xs text-gray-600"
+                data-testid="trace-metrics-no-exemplars"
+              >
+                {translator.translateText(
+                  "No metric datapoints reference this trace.",
+                )}
+              </div>
             ) : (
               <div className="space-y-3">
                 {metricLinkDroppedHints.length > 0 && (

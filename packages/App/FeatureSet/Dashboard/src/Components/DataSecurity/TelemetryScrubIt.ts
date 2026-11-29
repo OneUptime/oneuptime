@@ -95,6 +95,36 @@ export function getRulesRoute(signal: DataSecurityScrubSignal): Route {
   );
 }
 
+/*
+ * Unified Telemetry Privacy & Scrubbing Rules hub (#11684): all Log Scrub
+ * Rules, Trace Scrub Rules, and Metric Scrub & Drop Rules in one tabbed page.
+ */
+export const PRIVACY_RULES_HUB_PAGE: PageMap =
+  PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES;
+
+export const PRIVACY_HUB_TAB_OF_SIGNAL: Readonly<
+  Record<DataSecurityScrubSignal, string>
+> = {
+  log: "logs",
+  trace: "traces",
+  metric: "metrics",
+};
+
+export function getPrivacyRulesHubRoute(
+  signal?: DataSecurityScrubSignal,
+): Route {
+  const base: Route = RouteUtil.populateRouteParams(
+    RouteMap[PRIVACY_RULES_HUB_PAGE] as Route,
+  );
+
+  if (!signal) {
+    return base;
+  }
+
+  const tab: string = PRIVACY_HUB_TAB_OF_SIGNAL[signal] || "logs";
+  return new Route(`${base.toString()}?tab=${tab}`);
+}
+
 // Whether the reader may create each kind of rule, read once for a page.
 export type ScrubItGates = Readonly<
   Record<DataSecurityScrubSignal, PermissionGateResult>
