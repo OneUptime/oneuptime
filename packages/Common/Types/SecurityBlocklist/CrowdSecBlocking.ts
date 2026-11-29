@@ -17,10 +17,11 @@ import { SecurityBlockReason } from "./SecurityBlockReason";
  *   - a ban of an address or a range: every bouncer;
  *   - a captcha (Challenge with a captcha on the connection): the nginx and
  *     OpenResty bouncers show one once they have a captcha provider's keys,
- *     and ban until then (their FALLBACK_REMEDIATION, ban by default), and
- *     the Traefik and Cloudflare Worker bouncers show one; the firewall
- *     bouncer enforces bans only (supported_decisions_types: [ban]), and
- *     lets the address through;
+ *     and ban until then (their FALLBACK_REMEDIATION, ban by default); the
+ *     Traefik bouncer once its captcha provider is set, banning until then;
+ *     the Cloudflare Worker bouncer shows Turnstile in a zone whose actions
+ *     include captcha. The firewall bouncer enforces bans only
+ *     (supported_decisions_types: [ban]), and lets the address through;
  *   - a decision of scope AS, a whole network: only a bouncer that asks
  *     LAPI for AS decisions reads it - the Cloudflare Worker bouncer, which
  *     matches it against each request's AS. The firewall, nginx, OpenResty
