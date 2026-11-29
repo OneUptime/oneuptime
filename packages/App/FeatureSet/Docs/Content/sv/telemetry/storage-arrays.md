@@ -34,15 +34,18 @@ Ett **Dell PowerScale**-kluster läses på ett annat sätt: agenten avfrågar va
 
 ```mermaid title="Från arrayen till OneUptime"
 flowchart TB
-    collector["Collector"] -->|"FlashArray,<br/>Purity//FA 6.7+"| array["Arrayen,<br/>port 443"]
+    collector["Collector"] -->|"FlashArray,<br/>Purity//FA<br/>6.7+"| array["Arrayen,<br/>port 443"]
     collector -->|"äldre FlashArray,<br/>FlashBlade"| exporter["Pures<br/>exportör"]
     exporter -->|"API-token"| array
     collector -->|"ONTAP"| harvest["NetApp<br/>Harvest"]
     harvest -->|"skrivskyddad användare,<br/>REST-API"| cluster["Klustret,<br/>port 443"]
+    array ~~~ nodes
+    collector -->|"SNMP"| nodes["PowerScale:<br/>varje nod,<br/>UDP 161"]
     collector -->|"OTLP"| oneuptime["OneUptime"]
-    collector -->|"PowerStore"| dell["Dell's<br/>exporter"]
-    dell -->|"user and password"| array
-    array -->|"syslog, port 5514"| syslog["Syslog collector"]
+    cluster ~~~ dell
+    collector -->|"PowerStore"| dell["Dells<br/>exportör"]
+    dell -->|"användarnamn<br/>och lösenord,<br/>REST-API"| powerstore["PowerStore-<br/>klustret,<br/>port 443"]
+    powerstore -->|"syslog på<br/>port 5514"| syslog["Syslog-<br/>insamlare"]
     syslog -->|"OTLP"| oneuptime
 ```
 

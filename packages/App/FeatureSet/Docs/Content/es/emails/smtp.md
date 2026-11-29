@@ -278,20 +278,20 @@ Después usa **Enviar correo de prueba** para comprobarla.
 
 ### Otros problemas
 
-:::details "Cannot send email. Please check your SMTP config."
-**Enviar correo de prueba** muestra esto cuando un servidor en el que se inicia sesión con nombre de usuario y contraseña, o sin iniciar sesión, no acepta el correo. Comprueba el **Nombre de host**, el **Puerto**, el **Nombre de usuario** y la **Contraseña**. Si tu servidor no ofrece TLS, o su certificado no es válido para su nombre de host, desactiva **Exigir TLS** en **Más campos** y vuelve a intentarlo. La respuesta del propio servidor se guarda con la prueba: abre la pestaña **Correo electrónico** de **Ajustes del proyecto > Notificaciones > Registros de notificación** y selecciona **Ver mensaje de estado** en su fila.
+:::details "The SMTP server did not take the test email."
+**Enviar correo de prueba** muestra esto cuando un servidor en el que se inicia sesión con nombre de usuario y contraseña, o sin iniciar sesión, no acepta el correo. Comprueba el **Nombre de host**, el **Puerto**, el **Nombre de usuario** y la **Contraseña**. Si tu servidor no ofrece TLS, o su certificado no es válido para su nombre de host, desactiva **Exigir TLS** en **Más campos** y vuelve a intentarlo. La respuesta del propio servidor está en **Detalles**, debajo del mensaje.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-El inicio de sesión con OAuth falló, y el mensaje termina con el error que devolvió tu proveedor. Comprueba el **ID de cliente de OAuth**, el **Secreto de cliente de OAuth**, la **URL del token de OAuth** y el **Ámbito de OAuth**, que la aplicación tiene los permisos indicados arriba y que se concedió el consentimiento de administrador. Si tu inquilino de Microsoft 365 tiene SMTP AUTH desactivado, establece **Transporte** en `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+El inicio de sesión con OAuth falló, y el error que devolvió tu proveedor está en **Detalles**, debajo del mensaje. Comprueba el **ID de cliente de OAuth**, el **Secreto de cliente de OAuth**, la **URL del token de OAuth** y el **Ámbito de OAuth**, que la aplicación tiene los permisos indicados arriba y que se concedió el consentimiento de administrador. Si tu inquilino de Microsoft 365 tiene SMTP AUTH desactivado, establece **Transporte** en `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-Una configuración cuyo **Transporte** es `Microsoft Graph` muestra esto cuando Graph no acepta el correo, seguido del error de Microsoft. Comprueba que la aplicación tiene el permiso de aplicación **Mail.Send** con el consentimiento de administrador concedido, que el **Ámbito de OAuth** es `https://graph.microsoft.com/.default` y que el **Correo del remitente** es un buzón con licencia de tu inquilino.
+:::details "Microsoft Graph did not take the test email."
+Una configuración cuyo **Transporte** es `Microsoft Graph` muestra esto cuando Graph no acepta el correo, con el error de Microsoft en **Detalles**. Comprueba que la aplicación tiene el permiso de aplicación **Mail.Send** con el consentimiento de administrador concedido, que el **Ámbito de OAuth** es `https://graph.microsoft.com/.default` y que el **Correo del remitente** es un buzón con licencia de tu inquilino.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime se negó a conectarse al servidor de correo del proyecto. En OneUptime Cloud, un nombre de host que no se resuelve, o que se resuelve en una dirección privada, de loopback o link-local, se rechaza con este mensaje, que nunca dice cuál de esos casos es: usa el nombre de host público del servidor de correo. En una instalación autoalojada, y para un servidor de correo indicado con su dirección IP, el mensaje dice el motivo. **Enviar correo de prueba** solo lo muestra en una configuración de OAuth; en las demás, encuéntralo con **Ver mensaje de estado** en la pestaña **Correo electrónico** de los registros de notificación.
+OneUptime se negó a conectarse al servidor de correo del proyecto. En OneUptime Cloud, un nombre de host que no se resuelve, o que se resuelve en una dirección privada, de loopback o link-local, se rechaza con este mensaje, que nunca dice cuál de esos casos es: usa el nombre de host público del servidor de correo. En una instalación autoalojada, y para un servidor de correo indicado con su dirección IP, el mensaje dice el motivo. **Enviar correo de prueba** lo muestra en **Detalles**, debajo de su mensaje.
 :::
 
 :::details El correo de prueba no llega

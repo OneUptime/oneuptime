@@ -1,6 +1,5 @@
 import InvestigationTldr, {
   INVESTIGATION_TLDR_DEADLINE_MS,
-  INVESTIGATION_TLDR_FEATURE,
   INVESTIGATION_TLDR_TIMEOUT_MS,
   MAX_TLDR_CHARS,
   MAX_TLDR_COMPLETION_TOKENS,
@@ -8,6 +7,7 @@ import InvestigationTldr, {
 } from "../../../../Server/Utils/AI/SRE/InvestigationTldr";
 import AIService, {
   AILogResponse,
+  AI_INVESTIGATION_TLDR_FEATURE,
   AUTONOMOUS_AI_FEATURES,
 } from "../../../../Server/Services/AIService";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
@@ -530,7 +530,7 @@ describe("InvestigationTldr.generateTldr", () => {
         aiRunId,
         incidentId,
         alertId: undefined,
-        feature: INVESTIGATION_TLDR_FEATURE,
+        feature: AI_INVESTIGATION_TLDR_FEATURE,
         storeContentPreviews: false,
         temperature: 0,
         maxTokens: MAX_TLDR_COMPLETION_TOKENS,
@@ -581,7 +581,7 @@ describe("InvestigationTldr.generateTldr", () => {
   });
 
   test("the feature label is inside the daily autonomous budget", () => {
-    expect(AUTONOMOUS_AI_FEATURES).toContain(INVESTIGATION_TLDR_FEATURE);
+    expect(AUTONOMOUS_AI_FEATURES).toContain(AI_INVESTIGATION_TLDR_FEATURE);
   });
 
   /*

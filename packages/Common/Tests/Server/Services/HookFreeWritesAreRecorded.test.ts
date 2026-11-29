@@ -742,6 +742,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     "(module) ShownImage": Why.Derived,
   },
   /*
+   * The same rows, for the records a server of the release before saved
+   * while the upgrade rolled out, a day later (#11554): read from what each
+   * record shows now, a change nobody made.
+   */
+  "packages/Common/Server/Utils/File/ShownImagesMissedDuringUpgrade.ts": {
+    "ShownImagesMissedDuringUpgrade.getRecordMissedSql ShownImage": Why.Derived,
+  },
+  /*
    * The Hosts earlier releases registered from a Docker host's, a pod's or an
    * app's telemetry, archived on upgrade, each feed saying why (#11257).
    */
@@ -812,6 +820,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
       Why.Recorded,
     "DiscoveredDevices.writeSuppressions NetworkTopologySuppression":
       Why.Recorded,
+  },
+  /*
+   * The alert policy each monitor a person moved off it before this was
+   * kept was let go from, recorded once by a data migration (#11541): what
+   * the engine read already from the template it was created from.
+   */
+  "packages/Common/Server/Utils/NetworkDevice/PolicyMonitorsLetGoEarlier.ts": {
+    "(module) Monitor": Why.Migration,
   },
   "packages/Common/Server/Utils/OnCall/FirstPagedAt.ts": {
     "(module) Alert": Why.Bookkeeping,

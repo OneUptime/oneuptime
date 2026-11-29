@@ -1,5 +1,13 @@
 import "@testing-library/jest-dom";
-import { afterEach, beforeAll, describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
@@ -19,6 +27,10 @@ import ProbeChecksElement, {
   PROBE_WORKERS_SETTING,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Probe/ProbeChecks";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
+import { forgetProbeWorkStatus } from "../../../../App/FeatureSet/Dashboard/src/Components/Probe/ProbeWorkStatus";
+import API from "../../../UI/Utils/API/API";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 import Probe, {
   ProbeConnectionStatus,
 } from "../../../Models/DatabaseModels/Probe";
@@ -119,8 +131,27 @@ beforeAll(async () => {
   });
 });
 
+/*
+ * A behind probe's page asks whether OneUptime hands the probes their work
+ * (#11322): here it does, so a behind probe is one that cannot keep up.
+ * ProbeWorkRefusedOnItsPage covers the other answer.
+ */
+beforeEach(() => {
+  forgetProbeWorkStatus();
+  jest
+    .spyOn(API, "get")
+    .mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        { isKnown: true, refusedSince: null },
+        {},
+      ) as never,
+    );
+});
+
 afterEach(async () => {
   cleanup();
+  jest.restoreAllMocks();
   await act(async () => {
     await i18next.changeLanguage("en");
   });

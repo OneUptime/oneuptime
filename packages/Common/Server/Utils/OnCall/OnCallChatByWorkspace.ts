@@ -16,10 +16,13 @@ import UserService from "../../Services/UserService";
 import WorkspaceProjectAuthTokenService from "../../Services/WorkspaceProjectAuthTokenService";
 import WorkspaceUserAuthTokenService from "../../Services/WorkspaceUserAuthTokenService";
 import logger, { LogAttributes } from "../Logger";
-import FeedPersonName, {
-  FEED_NOBODY_NAMED,
-  FeedPersonStanding,
-} from "../Feed/FeedPersonName";
+import FeedPersonName, { FeedPersonStanding } from "../Feed/FeedPersonName";
+/*
+ * The words from the rule's own file, which reads nothing: this module
+ * copies them as it loads, and FeedPersonName reads the services, so taken
+ * through it while it was still loading they were undefined (#11566).
+ */
+import { FEED_NOBODY_NAMED } from "../Feed/FeedPersonNameRule";
 import WorkspaceUtil from "../Workspace/Workspace";
 import WorkspaceMentions from "../Workspace/WorkspaceMentions";
 import WorkspaceMessageTime from "../Workspace/WorkspaceMessageTime";

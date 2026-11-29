@@ -34,8 +34,8 @@ import { ENTITY_DROPDOWN_NOT_FOUND_LABEL } from "Common/UI/Components/EntityDrop
 import { withSearchIn } from "Common/UI/Components/EntityDropdown/EntityDropdownQuery";
 import { HeldValueOptions } from "Common/UI/Components/EntityDropdown/HeldValueOptions";
 import { ARCHIVED_COLUMN } from "Common/Utils/ArchivableValues";
+import ArchiveSwitchSelect from "Common/UI/Utils/ArchiveSwitchSelect";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import PermissionGate from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import RecordsById from "Common/UI/Utils/RecordsById";
 import { useEffect, useState } from "react";
@@ -248,26 +248,10 @@ export const getTelemetryScopeSearchKinds: (data: {
 };
 
 /*
- * Whether a kind's records are read with their archive switch: when the
- * reader may read it - the server refuses a whole read that selects a
- * column it may not read.
+ * What a record of a kind is read with: its name, identifier and switch -
+ * the switch when the reader may read it (ArchiveSwitchSelect): the server
+ * refuses a whole read that selects a column it may not read.
  */
-const readsArchiveSwitch: (kind: TelemetryScopeKind) => boolean = (
-  kind: TelemetryScopeKind,
-): boolean => {
-  try {
-    const model: BaseModel = new kind.modelType();
-
-    return (
-      model.hasColumn(ARCHIVED_COLUMN) &&
-      PermissionGate.canReadColumn(model, ARCHIVED_COLUMN)
-    );
-  } catch {
-    return false;
-  }
-};
-
-// What a record of a kind is read with: its name, identifier and switch.
 export const getTelemetryScopeKindSelect: (
   kind: TelemetryScopeKind,
 ) => Record<string, true> = (
@@ -278,7 +262,7 @@ export const getTelemetryScopeKindSelect: (
     name: true,
     ...(kind.identifierField ? { [kind.identifierField]: true } : {}),
     ...(kind.modelType === Service ? { [SERVICE_COLOR_FIELD]: true } : {}),
-    ...(readsArchiveSwitch(kind) ? { [ARCHIVED_COLUMN]: true } : {}),
+    ...ArchiveSwitchSelect.getSelect(kind.modelType),
   };
 };
 

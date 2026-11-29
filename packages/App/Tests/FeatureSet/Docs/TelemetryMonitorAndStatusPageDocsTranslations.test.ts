@@ -451,6 +451,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "The anomaly conditions are not offered",
     // Its Overview's and its incidents' charts (#10227).
     "Its charts draw the expression.",
+    // Its links to the series' logs and traces (#10559).
+    "Its status changes link to the series' logs and traces.",
   ],
   [TRACES_MONITOR]: [
     "Every minute.",

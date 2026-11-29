@@ -234,13 +234,15 @@ Em um servidor auto-hospedado, **Configurações > Notificações > E-mails** no
 
 ## Ser avisado quando o e-mail ou as sondas param
 
-Quando o e-mail do servidor deixa de funcionar, nenhuma sonda global reporta, ou uma sonda global fica atrasada (seus monitores são verificados, ou seus dispositivos de rede consultados, com menos frequência do que o configurado), o OneUptime avisa os administradores master, e mais uma vez quando tudo volta ao normal. Escolha onde no cartão **Notificações de interrupção** da mesma página:
+Quando o e-mail do servidor deixa de funcionar, nenhuma sonda global reporta, uma sonda global fica atrasada (seus monitores são verificados, ou seus dispositivos de rede consultados, com menos frequência do que o configurado), ou as réplicas do App deixam de entregar o trabalho às sondas (recusam a maioria dos pedidos de trabalho delas por minutos), o OneUptime avisa os administradores master, e mais uma vez quando tudo volta ao normal. Um servidor cujas sondas são todas personalizadas também é avisado das réplicas do App. Escolha onde no cartão **Notificações de interrupção** da mesma página:
 
 - **Push para os dispositivos dos administradores principais** envia uma notificação push a cada dispositivo em que um administrador master entrou no app do OneUptime. Fica ativado até você desativá-lo.
 - **Enviar SMS para este número** envia um SMS pelas configurações de SMS do próprio servidor.
 - O **E-mail de notificação do admin** também é avisado sobre as sondas.
 
 Um aviso nunca passa pelo canal que parou, então um aviso sobre o e-mail nunca vai por e-mail, nem por um canal pelo qual o servidor não consegue enviar agora. Só uma mudança é avisada, no máximo uma vez por hora para cada uma, e os membros dos projetos nunca são avisados.
+
+Um aviso sobre as réplicas do App diz quais são, há quanto tempo recusam o trabalho às sondas e a quantas sondas. Só se avisa que voltaram a distribuir o trabalho depois que nenhuma recusou por meia hora, então uma réplica que para e volta sem parar é avisada uma vez só. A Integridade do OneUptime no Painel do administrador as lista em **Distribuição de trabalho às sondas**, com quando começou, no seu fuso horário e no seu formato de hora.
 
 ## Solução de problemas
 

@@ -329,7 +329,7 @@ The URLs each marketplace asks for (production):
 approved OneUptime Cloud; on 11 November the decision had been not to list it):
 see the hosting rule under
 [Before you start](#before-you-start-decisions-and-facts-that-are-the-businesss).
-**Where it stands** (28 November 2026): the SaaS product `oneuptime-cloud`
+**Where it stands** (29 November 2026): the SaaS product `oneuptime-cloud`
 ("OneUptime") is in Producer Portal next to OneUptime Enterprise's
 Kubernetes app
 ([SELF_HOSTED_RELEASING.md](SELF_HOSTED_RELEASING.md#google-cloud-marketplace-kubernetes-app)),
@@ -346,16 +346,17 @@ OneUptime Cloud leave other products' orders alone); it was put back on its
 own order and its trial ended by hand. Its first usage report was refused,
 because Service Control's check takes no user labels
 ([#11529](https://github.com/OneUptime/oneuptime/pull/11529)); sent again
-by hand the fixed way, it was accepted. Google approved OneUptime Cloud
-(case 77068529) with an adjusted revenue share, which the maintainer
-accepted on the case on 19 November; Google's approval letter of that day
-sets it. **Left**: production running #11472 and #11529 (both merged on 28
-November; the maintainer is deploying them that day), then the paused test
-resumed and an hour's report seen `Reported` (step 9); the accepted report
-seen in Google's billing, which takes hours, then a plan change and a
-cancellation tested (step 9); the technical integration's review (step
-10); then **Publish** once all three reviews are approved (the maintainer's
-go-ahead).
+by hand the fixed way, it was accepted. Production runs both fixes since
+18.0.0 (29 November): the daily sync kept the purchase on its own order,
+the next hour's report was accepted at once, and Cloud Billing shows the
+test billing account's usage of "OneUptime" (discounted in full): usage
+billing works end to end. Cancelling the test order, the same day, ended
+the purchase with its final usage billed (step 9); with one plan there is
+no plan change to test. Google approved OneUptime Cloud (case 77068529)
+with an adjusted revenue share, which the maintainer accepted on the case
+on 19 November; Google's approval letter of that day sets it. **Left**: the
+technical integration's review (step 10); then **Publish** once all three
+reviews are approved (the maintainer's go-ahead).
 
 The listing, its service account, its Pub/Sub subscription and its Service
 Control service live in a Google Cloud project made for the listings,
@@ -561,10 +562,24 @@ rules do.
    the report with it, under the report's own ID as the operation ID - and
    Service Control accepted both (HTTP 200, no errors); its row was then
    marked `Reported`. At 12:31 UTC the test was paused until production
-   runs both fixes: the project's trial end was moved to 1 January 2027, so
-   its hours are trial hours again and nothing is reported. Once the
-   release is in production, end the trial again (`trialEndsAt` to the
-   start of the hour) and watch the next hour's report.
+   ran both fixes: the project's trial end was moved to 1 January 2027, so
+   its hours were trial hours again and nothing was reported. 18.0.0, with
+   both, was in production by 08:07 UTC on 29 November; the trial was ended
+   again at 08:00, and the 09:01 run's report (14 units, 08:00 to 09:00)
+   was `Reported` at the first attempt. Cloud Billing's report for the test
+   billing account then listed the service "OneUptime" with the 28
+   November hour's $0.13, discounted in full: Google's billing shows usage
+   about a day after it is reported.
+
+   Cancelling, tested at 09:21 UTC on 29 November with the maintainer's
+   go-ahead: in the console, **Marketplace** > **Your orders**, pick the
+   billing account, then the order's menu > **Cancel order**, and type the
+   order number to confirm. Google cancels at once (`user-cancelled`), and
+   within two seconds production had the purchase `Cancelled`, a final
+   report for the hour so far (5 units, 09:00 to the cancellation)
+   `Reported` at the first attempt, and the project's subscription status
+   `canceled`. The test billing account's Kubernetes order was left as it
+   was. Another test needs a new test purchase.
 
    A buyer's procurement account holds their orders of all of the
    provider's products. The test billing account also bought OneUptime
@@ -579,12 +594,10 @@ rules do.
    purchase was put back on its own order in the same transaction, as the
    Procurement API had it: entitlement `bdb78216-…`, plan `pay-as-you-go`,
    product `oneuptime-cloud.endpoints.…` and that order's usage reporting
-   ID. Until production runs the fix, the daily sync (08:00 UTC) moves the
-   purchase back to the Kubernetes app's order, and the reports after it go
-   to the wrong consumer; with the fix, the sync keeps it on its own order.
-   Until then, too, do not cancel the Kubernetes app's test order:
-   OneUptime Cloud would take the cancellation as its own and end the test
-   purchase.
+   ID. Without the fix, the daily sync (08:00 UTC) would move the purchase
+   back to the Kubernetes app's order; with it (18.0.0 on), the sync of 29
+   November kept the purchase on its own order. Cancelling the Kubernetes
+   app's test order no longer touches OneUptime Cloud's purchase either.
 
 10. **Submit for review** - a maintainer's decision. Product details and
     pricing went in on 19 November 2026. The technical integration's
@@ -866,6 +879,10 @@ Add a row for every submission, approval, rejection and go-live.
 | 2026-11-28 | Google Cloud | Test project's trial ended by hand (maintainer's request); the purchase put back on its own order                     | Agent      |
 | 2026-11-28 | Google Cloud | First usage report (13 units) refused: check takes no user labels (#11529); resent the fixed way, accepted            | Agent      |
 | 2026-11-28 | Google Cloud | Test paused until production runs #11472 and #11529: the project's trial end moved to 1 January 2027                  | Agent      |
+| 2026-11-29 | Google Cloud | 18.0.0 in production (#11472, #11529): the sync kept the test purchase on its order; trial ended again                | Maintainer |
+| 2026-11-29 | Google Cloud | Usage report (14 units, 08:00 to 09:00 UTC) Reported at once; Cloud Billing shows "OneUptime" usage                   | Agent      |
+| 2026-11-29 | Google Cloud | Told on the case: usage billing works end to end                                                                      | Agent      |
+| 2026-11-29 | Google Cloud | Test order cancelled (go-ahead): purchase Cancelled within 2 s, its final report (5 units) Reported                   | Agent      |
 
 ## Notes for agents driving the browser
 

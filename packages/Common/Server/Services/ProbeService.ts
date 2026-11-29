@@ -903,6 +903,7 @@ export class Service extends ProjectReferencesService<Model> {
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
         props: {
@@ -1127,6 +1128,7 @@ export class Service extends ProjectReferencesService<Model> {
           lastAlive: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
             date: probe.lastAlive || OneUptimeDate.getCurrentDate(),
             timezones: user.timezone ? [user.timezone] : [],
+            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
           }),
           viewProbesLink: (
             await this.getLinkInDashboard(probe.projectId!, probe.id!)

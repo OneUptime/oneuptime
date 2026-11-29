@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > 保存後、プロバイダーの **テスト** で接続、モデル名、ベース URL を確認してください。
 
+**推論モデル。** DeepSeek-R1、QwQ、Qwen3 の思考モデルなどの推論モデルは、回答の前に思考します。サーバーが思考を分けて送る場合 (`--reasoning-parser` 付きで起動した vLLM や SGLang、DeepSeek の API、Ollama) も、テキストに残す場合 (`<think>` タグの中、またはモデルのチャットテンプレートが開いたブロックを閉じる `</think>` の前) も、OneUptime はすべての回答、要約、ポストモーテム、タイトルから思考を除きます。思考が回答として表示または保存されることはありません。AI ログには回答だけが残り、思考のトークンは引き続き呼び出しのトークンとコストに数えられます。Alibaba Cloud Model Studio の QwQ のように、プロバイダーがストリーミングでしか提供しないモデルには、**追加パラメーター** に `{"stream": true}` が必要です。OneUptime はストリーミングされた回答をまとめて読み取ります。
+
 ### Kubernetes 上のセルフホストの vLLM(Helm)
 
 Helm チャートで OneUptime をセルフホストしている場合、OpenAI 互換の推論サーバーである [vLLM](https://docs.vllm.ai) をクラスター内で動かし、自分の GPU でローカルモデルを提供できます。データがインフラの外に出ることはありません。
@@ -300,6 +302,10 @@ GPU のスケジューリング、アクセス制限のあるモデル、チュ�
 :::details コンテキストウィンドウが小さすぎる
 - **"…the request is larger than the model's context window"**: リクエストがモデルのコンテキストウィンドウに収まりませんでした。多くの場合、AI 調査が多くの証拠を集めたためです。プロバイダーの **追加パラメーター** で `num_ctx` を上げるか、Ollama サーバーで `OLLAMA_CONTEXT_LENGTH` を上げます。[Ollama(セルフホスト)](#ollamaセルフホスト) を参照してください
 - **"no user query found in messages"**: 同じ問題を Qwen が報告したものです。OneUptime は常に質問を送っていますが、残りのリクエストを収めるために Ollama が質問を捨てました
+:::
+
+:::details モデルが回答せずに停止した
+**"The model stopped without an answer: its reply was only its reasoning."** 推論モデルが思考の後、回答を書くかツールを呼び出す前に停止したため、表示する回答がありませんでした。もう一度試すか、プロバイダーに別のモデルを選んでください。
 :::
 
 まだ解決しない場合は、[OneUptime の GitHub の issue](https://github.com/OneUptime/oneuptime/issues) でエラーを探すか、プランにサポートが含まれていればサポートにお問い合わせください。

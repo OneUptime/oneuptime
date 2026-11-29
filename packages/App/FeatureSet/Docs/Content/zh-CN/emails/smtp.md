@@ -278,20 +278,20 @@ Google Workspace 需要一个具有域范围委派权限的 **服务账号**，�
 
 ### 其他问题
 
-:::details "Cannot send email. Please check your SMTP config."
-使用用户名和密码登录或无需登录的服务器不接收邮件时，**发送测试电子邮件** 会显示此消息。请检查 **主机名**、**端口**、**用户名** 和 **密码**。如果您的服务器不提供 TLS，或其证书对其主机名无效，请在 **更多字段** 中关闭 **要求 TLS** 并重试。服务器自己的回复会随测试一起保存：打开 **项目设置 > 通知 > 通知日志** 的 **电子邮件** 选项卡，然后在对应行上选择 **查看状态消息**。
+:::details "The SMTP server did not take the test email."
+使用用户名和密码登录或无需登录的服务器不接收邮件时，**发送测试电子邮件** 会显示此消息。请检查 **主机名**、**端口**、**用户名** 和 **密码**。如果您的服务器不提供 TLS，或其证书对其主机名无效，请在 **更多字段** 中关闭 **要求 TLS** 并重试。服务器自己的回复在消息下方的 **详情** 中。
 :::
 
-:::details "Cannot send email with OAuth authentication"
-OAuth 登录失败，消息末尾附有提供商返回的错误。请检查 **OAuth 客户端 ID**、**OAuth 客户端密钥**、**OAuth 令牌 URL** 和 **OAuth 范围**，确认应用程序具有上述权限，并且已授予管理员同意。如果您的 Microsoft 365 租户已关闭 SMTP AUTH，请改为将 **传输** 设置为 `Microsoft Graph`。
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+OAuth 登录失败，提供商返回的错误在消息下方的 **详情** 中。请检查 **OAuth 客户端 ID**、**OAuth 客户端密钥**、**OAuth 令牌 URL** 和 **OAuth 范围**，确认应用程序具有上述权限，并且已授予管理员同意。如果您的 Microsoft 365 租户已关闭 SMTP AUTH，请改为将 **传输** 设置为 `Microsoft Graph`。
 :::
 
-:::details "Microsoft Graph send failed"
-**传输** 为 `Microsoft Graph` 的配置在 Graph 不接收邮件时会显示此消息，后面跟着 Microsoft 自己的错误。请确认应用具有已授予管理员同意的 **Mail.Send** 应用程序权限、**OAuth 范围** 为 `https://graph.microsoft.com/.default`，并且 **发件人邮箱** 是您租户中已获得许可的邮箱。
+:::details "Microsoft Graph did not take the test email."
+**传输** 为 `Microsoft Graph` 的配置在 Graph 不接收邮件时会显示此消息，Microsoft 自己的错误在 **详情** 中。请确认应用具有已授予管理员同意的 **Mail.Send** 应用程序权限、**OAuth 范围** 为 `https://graph.microsoft.com/.default`，并且 **发件人邮箱** 是您租户中已获得许可的邮箱。
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime 拒绝连接项目的邮件服务器。在 OneUptime Cloud 上，无法解析的主机名，或解析为私有、环回或链路本地地址的主机名，都会以此消息被拒绝，而且消息不会说明属于哪种情况：请使用邮件服务器的公共主机名。在自托管安装中，以及对于以 IP 地址指定的邮件服务器，消息会改为说明原因。**发送测试电子邮件** 只会对 OAuth 配置显示此消息；对于其他配置，请在通知日志的 **电子邮件** 选项卡中通过 **查看状态消息** 查找。
+OneUptime 拒绝连接项目的邮件服务器。在 OneUptime Cloud 上，无法解析的主机名，或解析为私有、环回或链路本地地址的主机名，都会以此消息被拒绝，而且消息不会说明属于哪种情况：请使用邮件服务器的公共主机名。在自托管安装中，以及对于以 IP 地址指定的邮件服务器，消息会改为说明原因。**发送测试电子邮件** 会在其消息下方的 **详情** 中显示此消息。
 :::
 
 :::details 测试邮件没有送达

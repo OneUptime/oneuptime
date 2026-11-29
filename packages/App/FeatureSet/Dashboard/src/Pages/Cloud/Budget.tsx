@@ -17,7 +17,13 @@ import {
   getCloudBudgetFormFields,
 } from "../../Components/Cloud/Budgets/CloudBudgetForm";
 import CloudBudgetMonths from "../../Components/Cloud/Budgets/CloudBudgetMonths";
-import { fetchCloudBudgetPage } from "../../Components/Cloud/Budgets/CloudBudgetReads";
+import {
+  CLOUD_BUDGET_ALERT_STATE_COLUMN,
+  CLOUD_BUDGET_PAGE_SELECT,
+  fetchCloudBudgetPage,
+  getCloudBudgetPassedThresholds,
+  readsCloudBudgetPassedThresholds,
+} from "../../Components/Cloud/Budgets/CloudBudgetReads";
 import CloudBudgetScopeCell from "../../Components/Cloud/Budgets/CloudBudgetScopeCell";
 import {
   AT_PERIOD_END,
@@ -119,42 +125,6 @@ import React, {
 export const BUDGET_PAUSED: string = translationKey("Paused");
 export const BUDGET_ENABLED: string = translationKey("Enabled");
 
-const BUDGET_SELECT: JSONObject = {
-  _id: true,
-  name: true,
-  description: true,
-  isEnabled: true,
-  scope: true,
-  cloudAccountId: true,
-  cloudAccount: { name: true },
-  cloudCostGroupId: true,
-  cloudCostGroup: { name: true, cloudCostViewId: true },
-  filterRules: true,
-  monthlyAmount: true,
-  currency: true,
-  costBasis: true,
-  period: true,
-  fiscalYearStartMonth: true,
-  planSplit: true,
-  monthlyPlan: true,
-  alertThresholds: true,
-  alertOnProjection: true,
-  alertOnAnomaly: true,
-  unusualDayThreshold: true,
-  unusualDayThresholdUnit: true,
-  notifyCostGroupTeam: true,
-  notifyUsers: { name: true, email: true },
-  notifyTeams: { name: true },
-  onCallDutyPolicies: { name: true },
-  alertSeverity: { name: true },
-  spentThisMonth: true,
-  projectedThisMonth: true,
-  spentThisPeriod: true,
-  projectedThisPeriod: true,
-  lastCheckedAt: true,
-  alertState: true,
-};
-
 // The noun a budget's window tile is titled with.
 function windowTitle(page: CloudBudgetPageResult): string {
   if (page.window.isPlanMonth) {
@@ -186,18 +156,27 @@ const CloudBudgetPage: FunctionComponent<
   const [planToSave, setPlanToSave] = useState<Array<number> | null>(null);
   const [isSavingPlan, setIsSavingPlan] = useState<boolean>(false);
   const [planError, setPlanError] = useState<string>("");
+  // Whether the budget was read with the thresholds it passed this period.
+  const [isAlertStateRead, setIsAlertStateRead] = useState<boolean>(false);
 
   useEffect(() => {
     let ignore: boolean = false;
+    const readsPassedThresholds: boolean = readsCloudBudgetPassedThresholds();
 
     ModelAPI.getItem<CloudBudget>({
       modelType: CloudBudget,
       id: budgetId,
-      select: BUDGET_SELECT as never,
+      select: {
+        ...CLOUD_BUDGET_PAGE_SELECT,
+        ...(readsPassedThresholds
+          ? { [CLOUD_BUDGET_ALERT_STATE_COLUMN]: true }
+          : {}),
+      } as never,
     })
       .then((found: CloudBudget | null): void => {
         if (!ignore) {
           setBudget(found);
+          setIsAlertStateRead(readsPassedThresholds);
         }
       })
       .catch((err: Error): void => {
@@ -351,11 +330,11 @@ const CloudBudgetPage: FunctionComponent<
       return policy.name || "";
     })
     .filter(Boolean);
-  const passed: Array<number> = Array.isArray(
-    (budget.alertState as { thresholds?: unknown } | undefined)?.thresholds,
-  )
-    ? (budget.alertState as { thresholds: Array<number> }).thresholds || []
-    : [];
+  // Null when not read: then nothing is said of them, rather than that none passed.
+  const passed: Array<number> | null = getCloudBudgetPassedThresholds({
+    budget: budget,
+    isAlertStateRead: isAlertStateRead,
+  });
 
   const openSavePlan: () => void = (): void => {
     if (!page) {
@@ -559,17 +538,19 @@ const CloudBudgetPage: FunctionComponent<
                   return `${translator.formatNumber(threshold)}%`;
                 })
                 .join(", ")}
-              <div className="mt-1 text-xs text-gray-500">
-                {passed.length > 0
-                  ? translator.translateTemplate(THRESHOLDS_PASSED, {
-                      thresholds: passed
-                        .map((threshold: number): string => {
-                          return `${translator.formatNumber(threshold)}%`;
-                        })
-                        .join(", "),
-                    })
-                  : translator.translateText(NO_THRESHOLD_PASSED)}
-              </div>
+              {passed ? (
+                <div className="mt-1 text-xs text-gray-500">
+                  {passed.length > 0
+                    ? translator.translateTemplate(THRESHOLDS_PASSED, {
+                        thresholds: passed
+                          .map((threshold: number): string => {
+                            return `${translator.formatNumber(threshold)}%`;
+                          })
+                          .join(", "),
+                      })
+                    : translator.translateText(NO_THRESHOLD_PASSED)}
+                </div>
+              ) : null}
             </dd>
           </div>
         </dl>

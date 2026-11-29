@@ -6,7 +6,7 @@ import BillingService, {
   SubscriptionItem,
 } from "Common/Server/Services/BillingService";
 import ProjectService from "Common/Server/Services/ProjectService";
-import AllMeteredPlans from "Common/Server/Types/Billing/MeteredPlan/AllMeteredPlans";
+import { MeteredPlanUtil } from "Common/Server/Types/Billing/MeteredPlan/AllMeteredPlans";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Project from "Common/Models/DatabaseModels/Project";
 
@@ -71,7 +71,7 @@ export default class MigrateToMeteredSubscription extends DataMigrationBase {
       } = await BillingService.subscribeToMeteredPlan({
         projectId: project.id!,
         customerId: project.paymentProviderCustomerId!,
-        serverMeteredPlans: AllMeteredPlans,
+        serverMeteredPlans: MeteredPlanUtil.getAllMeteredPlans(),
         trialDate: project.trialEndsAt || null,
       });
 

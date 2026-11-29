@@ -48,15 +48,18 @@ jobs:
   # client tools the backup suite needs are shard 3's. Put a new suite in
   # the shard with the least time, and add a shard rather than raise the
   # cap. Tests/Ops/PostgresSchemaDriftShards holds these rules.
-  # Shards 6, 7 and 8 also share one suite: ProbeResultsBurstPostgres
-  # (#11369) drives two probes and the ingest queue for nine runs of real
-  # time - six of three minutes (#11247, #11333) and #11386's of five, five
-  # and nine - some 37 minutes, more than any shard holds: with all of it,
-  # shard 6 ran out of its 30 (2026-11-28). Each runs a share of its tests
-  # (jest's -t), a run another compares with in the same shard, every test
-  # in exactly one: about 12, 11 and 14 minutes of runs, and the monitors
-  # seeded again in each. A slow runner does not stretch those runs, so
-  # shards 6 and 7 take about 2 and 4 minutes of other suites besides.
+  # Shards 6, 7, 8 and 9 also share one suite: ProbeResultsBurstPostgres
+  # (#11369) drives two probes and the ingest queue for ten runs of real
+  # time - six of three minutes (#11247, #11333), #11386's of five, five
+  # and nine, and #11508's of six - some 43 minutes, more than any shard
+  # holds: with all of it, shard 6 ran out of its 30 (2026-11-28). Each
+  # runs a share of its tests (jest's -t), a run another compares with in
+  # the same shard, every test in exactly one: about 12, 11, 14 and 6
+  # minutes of runs, and the monitors seeded again in each. A slow runner
+  # does not stretch those runs, so shards 6 and 7 take about 2 and 4
+  # minutes of other suites besides. #11508's run went to a shard of its
+  # own: in any of the other three it would have passed 20 minutes of
+  # suites.
   postgres-schema-drift:
     name: postgres-schema-drift (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
@@ -65,7 +68,7 @@ jobs:
       # One shard's failure should not hide the others' results.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
       # LocalMigrationGenerationDataSource defaults to localhost:5400, which is
@@ -1286,6 +1289,21 @@ jobs:
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/Server/Utils/Monitor/ProbeResultsBurstPostgres.test.ts
           -t "#11386: (one worker a probe|a probe whose round passes)" --forceExit
+
+      # Shard 9: #11508's probe of one worker whose round passes the next
+      # minute, bringing its moment earlier - 6 minutes.
+      - name: Test that a probe whose round passes the next minute brings its moment earlier, and misses no minute after
+        if: matrix.shard == 9
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_PROBE_RESULTS_BURST_TESTS: "true"
+          PROBE_RESULTS_BURST_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PROBE_RESULTS_BURST_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PROBE_RESULTS_BURST_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/Utils/Monitor/ProbeResultsBurstPostgres.test.ts
+          -t "#11508" --forceExit
 
       # Clones the migrated Workflow table (its unique key included) into an
       # isolated schema: the incoming email key's compare-and-set must write
@@ -6077,8 +6095,11 @@ jobs:
       # alert policy that made them make none again. Unlinking with the
       # criteria cleared resolves what they left open; a device that has the
       # target template's monitor already keeps both, named; a template's
-      # delete clears its monitors first. On copies of every migrated table,
-      # with MonitorNetworkDevice's triggers installed.
+      # delete clears its monitors first. #11541: a person who moves an alert
+      # policy's monitor at any step of the policy's own move, or of the
+      # engine's passes, keeps it, and its device gets no second one. On
+      # copies of every migrated table, with MonitorNetworkDevice's triggers
+      # installed.
       - name: Test moving a fleet's monitors to another template, on migrated Postgres
         if: matrix.shard == 5
         working-directory: packages/Common
@@ -6098,6 +6119,8 @@ jobs:
       # Template, a person's edit, an API key's, a Terraform resend whose
       # steps carry no ids, link and unlink. One whose criteria are still
       # there stays open, and one set to be resolved by hand is left alone.
+      # #11540: the same paths keeping the criteria but taking out of it the
+      # incident or alert that opened a record resolve that record too.
       # On copies of every migrated table.
       - name: Test resolving what removed criteria left open, on migrated Postgres
         if: matrix.shard == 5
@@ -6413,4 +6436,39 @@ jobs:
         run: >-
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/Server/Services/MonitorPauseHeldStatusPostgres.test.ts
+          --forceExit
+
+      # #11478: a private inline image's address opens it only for its
+      # uploader and the members who may read a record that shows it, through
+      # the real FileAPI route, the backfill's rows and DatabaseService's,
+      # and what a page of twenty images costs. In a schema of its own.
+      - name: Test who a private inline image opens for, on migrated Postgres
+        if: matrix.shard == 2
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_IMAGE_RECORD_ACCESS_TESTS: "true"
+          IMAGE_RECORD_ACCESS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          IMAGE_RECORD_ACCESS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          IMAGE_RECORD_ACCESS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/API/FileImageRecordAccessPostgres.test.ts
+          --forceExit
+
+      # #11554: a rolling upgrade's records, saved by servers of the release
+      # before after the backfill, refused to their readers on the old code
+      # and served to them alone a day after the job's first run, through the
+      # real FileAPI route; and what the job's pass costs over 100,000
+      # incidents against the backfill's. In a schema of its own.
+      - name: Test the images a rolling upgrade's records show, on migrated Postgres
+        if: matrix.shard == 2
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_SHOWN_IMAGES_MISSED_TESTS: "true"
+          SHOWN_IMAGES_MISSED_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SHOWN_IMAGES_MISSED_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SHOWN_IMAGES_MISSED_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/API/ShownImagesMissedDuringUpgradePostgres.test.ts
           --forceExit

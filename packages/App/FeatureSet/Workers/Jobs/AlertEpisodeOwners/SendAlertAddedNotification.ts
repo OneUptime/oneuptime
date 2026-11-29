@@ -542,6 +542,7 @@ async function notifyOwnersOfAlertsAdded(data: {
                   addedAtByAlertId[alert.id!.toString()] ||
                   OneUptimeDate.getCurrentDate(),
                 timezones: user.timezone ? [user.timezone] : [],
+                use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
               }),
               alertViewLink: alertLink,
             };
