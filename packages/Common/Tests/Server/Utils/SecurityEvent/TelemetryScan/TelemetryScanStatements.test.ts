@@ -335,8 +335,13 @@ describe("the flow reads", () => {
 
     expect(addresses.query).toContain("arrayJoin([srcIp, dstIp]) AS address");
     expect(addresses.query).toContain("ORDER BY flows DESC");
-    expect(traffic.query).toContain("AND (srcIp IN ({");
-    expect(traffic.query).toContain("OR dstIp IN ({");
+    // A network's addresses, kept out of ClickHouse's records (#11623).
+    expect(traffic.query).toContain(
+      "AND (srcIp IN ((SELECT arrayJoin(CAST(unhex(identity({",
+    );
+    expect(traffic.query).toContain(
+      "OR dstIp IN ((SELECT arrayJoin(CAST(unhex(identity({",
+    );
     expect(boundIncludes(traffic)).toContainEqual([
       "203.0.113.50",
       "198.51.100.9",

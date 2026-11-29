@@ -36,6 +36,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 
 /*
  * A CASE'S REPEAT-OFFENDER LINE COUNTS AN ASN CHALLENGE THAT HELD ITS
@@ -68,7 +69,7 @@ afterEach(() => {
 });
 
 function paramsOf(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params);
+  return readStatementValues(statement);
 }
 
 describe("the read of the networks an address's events named", () => {
@@ -83,7 +84,7 @@ describe("the read of the networks an address's events named", () => {
 
   test("reads each spelling's ASNs from the project's events of the window, only where an event named one", () => {
     const statement: Statement = statementFor([ADDRESS, `::ffff:${ADDRESS}`]);
-    const asText: string = JSON.stringify(statement.query_params);
+    const asText: string = JSON.stringify(readStatementValues(statement));
 
     expect(statement.query).toContain("SELECT principalIp AS address, ");
     expect(statement.query).toContain(
