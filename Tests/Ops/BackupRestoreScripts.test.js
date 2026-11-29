@@ -345,9 +345,13 @@ function runScript(scriptPath, options) {
       fs.rmSync(path.join(binDirectory, "node"));
 
       for (const command of ["bash", "sh", "mkdir", "date"]) {
-        const found = spawnSync("bash", ["-c", `command -v ${command}`], {
-          encoding: "utf8",
-        }).stdout.trim();
+        const found = spawnSync(
+          "bash",
+          ["--norc", "-c", `command -v ${command}`],
+          {
+            encoding: "utf8",
+          },
+        ).stdout.trim();
         fs.symlinkSync(found, path.join(binDirectory, command));
       }
 

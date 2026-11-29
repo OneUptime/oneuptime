@@ -920,7 +920,7 @@ const runShell = (data) => {
   fs.mkdirSync(bin);
 
   for (const tool of TOOLS) {
-    const found = spawnSync("bash", ["-c", `command -v ${tool}`], {
+    const found = spawnSync("bash", ["--norc", "-c", `command -v ${tool}`], {
       encoding: "utf8",
     }).stdout.trim();
 

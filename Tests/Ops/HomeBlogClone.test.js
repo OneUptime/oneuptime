@@ -812,7 +812,7 @@ describe("CloneBlog.sh's defaults, and what it does between attempts", () => {
     // Only what the script needs besides git.
     for (const tool of ["bash", "rm", "sleep"]) {
       fs.symlinkSync(
-        execFileSync("bash", ["-c", `command -v ${tool}`], {
+        execFileSync("bash", ["--norc", "-c", `command -v ${tool}`], {
           encoding: "utf8",
         }).trim(),
         path.join(bin, tool),

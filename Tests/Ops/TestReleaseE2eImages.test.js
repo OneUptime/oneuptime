@@ -154,7 +154,7 @@ function pinnedTag(job, workDir) {
     throw new Error("the job has no step that pins APP_TAG");
   }
   const dir = fs.mkdtempSync(path.join(workDir, "pin-"));
-  const result = spawnSync("bash", ["-c", withVersion(pin.run)], {
+  const result = spawnSync("bash", ["--norc", "-c", withVersion(pin.run)], {
     cwd: dir,
     encoding: "utf8",
   });

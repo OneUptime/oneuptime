@@ -364,6 +364,7 @@ describe("a config.env made from an older copy keeps working", () => {
       const run = spawnSync(
         "bash",
         [
+          "--norc",
           "-c",
           'set -a; . ./config.env; printf "%s|%s|%s" "$HOST" "$DATABASE_BACKUP_PASSWORD" "$DATABASE_PASSWORD"',
         ],
