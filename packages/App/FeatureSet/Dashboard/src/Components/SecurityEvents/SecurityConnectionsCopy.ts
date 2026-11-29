@@ -9,6 +9,7 @@ import {
   MICROSOFT_365_AUDIT_KEY,
 } from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import SecurityEventConnectorProvider from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
+import { CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY } from "Common/Types/SecurityEvent/CrowdSec/CrowdSecConnectionSettings";
 import SecurityEventDestinationScope from "Common/Types/SecurityEvent/Destinations/SecurityEventDestinationScope";
 import SecurityEventDestinationProvider from "Common/Types/SecurityEvent/Destinations/SecurityEventDestinationProvider";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -353,6 +354,21 @@ export const SECURITY_EVENT_CONNECTION_OPTION_TEXTS: Partial<
       title: translationKey("Block files with CrowdStrike"),
       description: translationKey(
         "OneUptime adds custom IOCs that stop a file running on every computer. Needs the IOC Management: Read and Write scopes.",
+      ),
+    },
+  },
+  // CrowdSec bans through its Local API (#11158), and challenges with its captcha decisions once its bouncers can show one (#11516).
+  [SecurityEventConnectorProvider.CrowdSec]: {
+    [BLOCK_INDICATORS_KEY]: {
+      title: translationKey("Block addresses with CrowdSec"),
+      description: translationKey(
+        "OneUptime bans each address, range and AS you block in CrowdSec, until the block ends. Needs the Local API URL and a machine.",
+      ),
+    },
+    [CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY]: {
+      title: translationKey("Challenge with a captcha"),
+      description: translationKey(
+        "Your bouncers can show a captcha: OneUptime challenges with a captcha decision. A firewall bouncer cannot, and lets the address through.",
       ),
     },
   },

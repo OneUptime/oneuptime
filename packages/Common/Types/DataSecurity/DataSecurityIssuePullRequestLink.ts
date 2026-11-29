@@ -28,6 +28,22 @@ import DataSecurityIssueStatus from "./DataSecurityIssueStatus";
 // The most pull requests one issue holds: a fix is one or two, never a list.
 export const DATA_SECURITY_ISSUE_PULL_REQUESTS_MAX: number = 10;
 
+/*
+ * What a link's production check writes that the issue's How to Fix card
+ * shows of it (#11290): all of it but the baseline, which only the next
+ * check reads. A check that writes one of these announces the link once it
+ * is done (Server/Utils/DataSecurity/DataSecurityLinkedFixLive), so the
+ * card shows the deploy and the verdict as they happen.
+ */
+export const LINKED_FIX_SHOWN_PRODUCTION_COLUMNS: ReadonlyArray<string> = [
+  "productionStatus",
+  "productionSummary",
+  "productionStatusAt",
+  "deployedAt",
+  "deployedVersion",
+  "deployedCommitSha",
+];
+
 export {
   PULL_REQUEST_LINK_CLOSED,
   PULL_REQUEST_LINK_NOT_AN_ADDRESS,

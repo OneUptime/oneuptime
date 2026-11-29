@@ -111,6 +111,7 @@ const SecurityBlocklistPage: FunctionComponent<PageComponentProps> = (
                 kind={kind}
                 onChanged={refresh}
                 pageRefreshCount={refreshCount}
+                destinations={destinations?.destinations}
               />
             ),
           };

@@ -75,4 +75,43 @@ export enum CrowdSecAlertKind {
 export enum CrowdSecScope {
   Ip = "Ip",
   Range = "Range",
+  /*
+   * A whole network by its autonomous system number (#11520), as
+   * types.NormalizeScope writes it. Its value is the number alone ("64500"):
+   * the bouncers that read AS decisions match it against the request's AS
+   * number as digits (the Cloudflare Worker bouncer reads cf.asn), so
+   * "AS64500" would match nothing.
+   */
+  As = "AS",
+}
+
+/*
+ * An AS as a decision of scope AS holds it: the number alone, from the way
+ * blocks write one ("AS64500" -> "64500"). Null for anything else.
+ */
+export function toCrowdSecAsValue(value: string): string | null {
+  const match: RegExpMatchArray | null = (value || "")
+    .trim()
+    .match(/^(?:AS)?\s*(\d{1,10})$/i);
+
+  if (!match || !match[1]) {
+    return null;
+  }
+
+  const number: number = Number(match[1]);
+
+  return Number.isSafeInteger(number) && number >= 1 && number <= 4294967295
+    ? String(number)
+    : null;
+}
+
+/*
+ * An AS decision's value as blocks write an AS ("64500" -> "AS64500"):
+ * what a decision OneUptime made reads back as. LAPI keeps the value as it
+ * was sent, so "AS64500" reads back as itself too.
+ */
+export function fromCrowdSecAsValue(value: string): string | null {
+  const number: string | null = toCrowdSecAsValue(value);
+
+  return number ? `AS${number}` : null;
 }
