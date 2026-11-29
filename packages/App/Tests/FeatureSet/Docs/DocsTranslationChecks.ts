@@ -355,41 +355,142 @@ const NOT_MARKDOWN: RegExp =
 
 /*
  * A name written with underscores outside code, as a metric is in a details
- * title ("pve_network_receive_bytes"): CommonMark never reads an underscore
- * between two letters or digits as emphasis, so it is the name, not a
- * marker left over.
+ * title ("pve_network_receive_bytes"), or a family of them written as a glob
+ * ("openstack_* series", "iot_* metrics"): CommonMark never reads an
+ * underscore between two letters or digits as emphasis, and one that runs
+ * from a name into a glob's "*" is only ever left as it is written, so it is
+ * the name, not a marker left over.
  */
-const UNDERSCORED_NAME: RegExp = /[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+/g;
+const UNDERSCORED_NAME: RegExp = /[A-Za-z0-9]+(?:_(?:[A-Za-z0-9]+|\*))+/g;
+const BOLD_MARKER: string = "**";
 
 /*
- * A page as the docs route draws it, without its title line, and the
- * emphasis markers left in its text: a bold or italic span CommonMark did
- * not close. A bold span that ends in punctuation and runs straight into a
- * letter, as in "**リクエストタイムアウト（秒）**を", is not closed, and its
- * asterisks show. An underscore never closes inside a word, so "_之后_的"
- * shows both underscores.
+ * Where a line of a drawn page shows an emphasis marker: each "**", and each
+ * underscore that is not part of a name. A bold span left open shows two
+ * "**" - the one that opened it and the one that did not close it - and an
+ * italic one two underscores.
+ */
+export function strayMarkerPositions(line: string): Array<number> {
+  const positions: Array<number> = [];
+  let bold: number = line.indexOf(BOLD_MARKER);
+
+  while (bold !== -1) {
+    positions.push(bold);
+    bold = line.indexOf(BOLD_MARKER, bold + BOLD_MARKER.length);
+  }
+
+  const names: Array<[number, number]> = Array.from(
+    line.matchAll(UNDERSCORED_NAME),
+    (match: RegExpMatchArray): [number, number] => {
+      return [match.index || 0, (match.index || 0) + match[0].length];
+    },
+  );
+  let underscore: number = line.indexOf("_");
+
+  while (underscore !== -1) {
+    const at: number = underscore;
+    const inName: boolean = names.some((name: [number, number]): boolean => {
+      return at >= name[0] && at < name[1];
+    });
+
+    if (!inName) {
+      positions.push(at);
+    }
+
+    underscore = line.indexOf("_", at + 1);
+  }
+
+  return positions.sort((a: number, b: number): number => {
+    return a - b;
+  });
+}
+
+// How much of the text on each side of a marker an excerpt shows.
+const EXCERPT_CONTEXT: number = 24;
+// Markers closer than this share an excerpt: the two of one span left open.
+const EXCERPT_JOIN: number = 80;
+
+/*
+ * The text around each marker a line of a drawn page shows, as a reader
+ * would quote it to say where: markers near each other - the two of one
+ * span left open - share one excerpt, and "…" marks where the line goes on.
+ * The renderer draws a page's paragraphs on one line, so a line can run to
+ * thousands of characters; the excerpt is what a writer searches the page
+ * for.
+ */
+export function strayMarkerExcerpts(line: string): Array<string> {
+  const excerpts: Array<string> = [];
+  let start: number = -1;
+  let end: number = -1;
+
+  const close: () => void = (): void => {
+    const from: number = Math.max(0, start - EXCERPT_CONTEXT);
+    const to: number = Math.min(line.length, end + EXCERPT_CONTEXT);
+
+    excerpts.push(
+      `${from > 0 ? "…" : ""}${line.slice(from, to).trim()}${to < line.length ? "…" : ""}`,
+    );
+  };
+
+  for (const position of strayMarkerPositions(line)) {
+    if (start !== -1 && position - end > EXCERPT_JOIN) {
+      close();
+      start = -1;
+    }
+
+    if (start === -1) {
+      start = position;
+    }
+
+    end =
+      position +
+      (line.startsWith(BOLD_MARKER, position) ? BOLD_MARKER.length : 1);
+  }
+
+  if (start !== -1) {
+    close();
+  }
+
+  return excerpts;
+}
+
+/*
+ * The emphasis markers left in a drawn page's text: a bold or italic span
+ * CommonMark did not close. A bold span that ends in punctuation and runs
+ * straight into a letter, as in "**リクエストタイムアウト（秒）**を" or
+ * "**상태 페이지 구독자:**에", is not closed, and its asterisks show. An
+ * underscore never closes inside a word, so "_之后_的" shows both
+ * underscores.
  *
  * What it returns are the lines of the drawn page, as text, that show "**"
  * or an underscore (the renderer draws a run of paragraphs on one line); a
  * page that draws every span it opens returns none. Code and diagram source
  * are left out first, then the tags (stripHtmlTags), so an underscore in an
  * attribute - a link's address, an image's file name - is no marker either.
+ * The content rule "emphasisClosed" holds every page in every language to
+ * it, from the HTML the docs serve.
  */
+export function strayMarkersInHtml(html: string): Array<string> {
+  return stripHtmlTags(html.replace(NOT_MARKDOWN, ""))
+    .split("\n")
+    .filter((line: string): boolean => {
+      return strayMarkerPositions(line).length > 0;
+    });
+}
+
+// A page as the docs route draws it, without its title line, and the markers left in its text.
 export async function strayMarkers(
   markdown: string,
   language: string,
 ): Promise<Array<string>> {
-  const html: string = await DocsRender.render(
-    DocsPlaceholders.render(markdown.split("\n").slice(1).join("\n"), language),
+  return strayMarkersInHtml(
+    await DocsRender.render(
+      DocsPlaceholders.render(
+        markdown.split("\n").slice(1).join("\n"),
+        language,
+      ),
+    ),
   );
-
-  return stripHtmlTags(html.replace(NOT_MARKDOWN, ""))
-    .split("\n")
-    .filter((line: string): boolean => {
-      return (
-        line.includes("**") || line.replace(UNDERSCORED_NAME, "").includes("_")
-      );
-    });
 }
 
 /*
