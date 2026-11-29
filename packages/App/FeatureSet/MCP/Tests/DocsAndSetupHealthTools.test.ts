@@ -107,17 +107,17 @@ describe("DocsTools (search_docs & read_docs)", () => {
       sections: [{ title: "How it works", anchor: "how-it-works" }],
     };
 
-    const readPageSpy: jest.Mock<
-      (data: { page: string; language: string }) => Promise<AIDocsPage | null>
-    > = jest
-      .fn<
-        (data: { page: string; language: string }) => Promise<AIDocsPage | null>
-      >()
-      .mockResolvedValue(mockPage);
+    const readPageCalls: Array<{ page: string; language: string }> = [];
 
     AIDocsLibrary.setReader({
       search: jest.fn<() => Promise<AIDocsSearchHit[]>>().mockResolvedValue([]),
-      readPage: readPageSpy,
+      readPage: async (data: {
+        page: string;
+        language: string;
+      }): Promise<AIDocsPage | null> => {
+        readPageCalls.push(data);
+        return mockPage;
+      },
     });
 
     const parsed: {
@@ -130,10 +130,12 @@ describe("DocsTools (search_docs & read_docs)", () => {
       }),
     );
 
-    expect(readPageSpy).toHaveBeenCalledWith({
-      page: "ai/mcp-server",
-      language: "en",
-    });
+    expect(readPageCalls).toEqual([
+      {
+        page: "ai/mcp-server",
+        language: "en",
+      },
+    ]);
     expect(parsed.success).toBe(true);
     expect(parsed.url).toBe("/docs/ai/mcp-server");
     expect(parsed.markdown).toContain("Connect to `/mcp`.");
