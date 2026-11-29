@@ -4707,5 +4707,16 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Din behörighet är begränsad till {{items}} med etiketten {{labels}}, och det här objektet ({{otherItem}}) har inte heller någon av dessa etiketter.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Din behörighet är begränsad till {{items}} med vissa etiketter, och det här objektet ({{otherItem}}) har inte heller någon av dessa etiketter.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Din behörighet är begränsad till {{items}} med etiketten {{labels}}, och ingen av de {{items}} som detta hör till har någon av dessa etiketter.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Din behörighet är begränsad till {{items}} med vissa etiketter, och ingen av de {{items}} som detta hör till har någon av dessa etiketter."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Din behörighet är begränsad till {{items}} med vissa etiketter, och ingen av de {{items}} som detta hör till har någon av dessa etiketter.",
+  "Personal Views": "Personliga vyer",
+  "Project Views": "Projektvyer",
+  "Update Current View": "Uppdatera aktuell vy",
+  "Share with project": "Dela med projektet",
+  "Everyone in this project can see and use this view.": "Alla i det här projektet kan se och använda den här vyn.",
+  "Duplicate": "Duplicera",
+  "Duplicate {{itemName}}": "Duplicera {{itemName}}",
+  "Remove this filter": "Ta bort det här filtret",
+  "Remove {{filter}} filter": "Ta bort filtret för {{filter}}",
+  "Filter: {{count}} applied": "Filter: {{count}} tillämpade",
+  "Filter: {{count}} applied_one": "Filter: {{count}} tillämpat"
 }

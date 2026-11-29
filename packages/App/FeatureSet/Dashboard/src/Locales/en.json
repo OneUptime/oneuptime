@@ -68940,5 +68940,10 @@
   "It answers with the new one, and its _id.": "It answers with the new one, and its _id.",
   "It prints the new one, with its _id.": "It prints the new one, with its _id.",
   "Replace the values in angle brackets with your own.": "Replace the values in angle brackets with your own.",
-  "Tag (cloud tag)": "Tag (cloud tag)"
+  "Tag (cloud tag)": "Tag (cloud tag)",
+  "Personal Views": "Personal Views",
+  "Project Views": "Project Views",
+  "Update Current View": "Update Current View",
+  "Share with project": "Share with project",
+  "Everyone in this project can see and use this view.": "Everyone in this project can see and use this view."
 }

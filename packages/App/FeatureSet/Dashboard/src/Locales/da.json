@@ -68940,5 +68940,10 @@
   "It answers with the new one, and its _id.": "Svaret indeholder det nye element og dets _id.",
   "It prints the new one, with its _id.": "Kommandoen udskriver det nye element med dets _id.",
   "Replace the values in angle brackets with your own.": "Erstat værdierne i vinkelparenteser med dine egne.",
-  "Tag (cloud tag)": "Tag"
+  "Tag (cloud tag)": "Tag",
+  "Personal Views": "Personlige visninger",
+  "Project Views": "Projektvisninger",
+  "Update Current View": "Opdater aktuel visning",
+  "Share with project": "Del med projektet",
+  "Everyone in this project can see and use this view.": "Alle i dette projekt kan se og bruge denne visning."
 }

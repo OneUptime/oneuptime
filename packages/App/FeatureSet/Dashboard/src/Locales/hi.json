@@ -68940,5 +68940,10 @@
   "It answers with the new one, and its _id.": "जवाब में नया आइटम और उसका _id मिलता है।",
   "It prints the new one, with its _id.": "कमांड नया आइटम उसके _id के साथ दिखाती है।",
   "Replace the values in angle brackets with your own.": "कोण कोष्ठकों में दिए मानों को अपने मानों से बदलें।",
-  "Tag (cloud tag)": "टैग"
+  "Tag (cloud tag)": "टैग",
+  "Personal Views": "व्यक्तिगत व्यू",
+  "Project Views": "प्रोजेक्ट व्यू",
+  "Update Current View": "वर्तमान व्यू अपडेट करें",
+  "Share with project": "प्रोजेक्ट के साथ साझा करें",
+  "Everyone in this project can see and use this view.": "इस प्रोजेक्ट के सभी सदस्य इस व्यू को देख और उपयोग कर सकते हैं।"
 }

@@ -68940,5 +68940,10 @@
   "It answers with the new one, and its _id.": "回應會傳回新建的項目及其 _id。",
   "It prints the new one, with its _id.": "命令會輸出新建的項目及其 _id。",
   "Replace the values in angle brackets with your own.": "將角括號中的值替換為您自己的值。",
-  "Tag (cloud tag)": "標記"
+  "Tag (cloud tag)": "標記",
+  "Personal Views": "個人檢視",
+  "Project Views": "專案檢視",
+  "Update Current View": "更新目前檢視",
+  "Share with project": "與專案共用",
+  "Everyone in this project can see and use this view.": "此專案中的每個人都可以檢視並使用此檢視。"
 }

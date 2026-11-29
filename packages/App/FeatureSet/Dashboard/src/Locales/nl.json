@@ -68940,5 +68940,10 @@
   "It answers with the new one, and its _id.": "Het antwoord bevat het nieuwe item en zijn _id.",
   "It prints the new one, with its _id.": "De opdracht toont het nieuwe item, met zijn _id.",
   "Replace the values in angle brackets with your own.": "Vervang de waarden tussen punthaken door je eigen waarden.",
-  "Tag (cloud tag)": "Tag"
+  "Tag (cloud tag)": "Tag",
+  "Personal Views": "Persoonlijke weergaven",
+  "Project Views": "Projectweergaven",
+  "Update Current View": "Huidige weergave bijwerken",
+  "Share with project": "Delen met project",
+  "Everyone in this project can see and use this view.": "Iedereen in dit project kan deze weergave bekijken en gebruiken."
 }

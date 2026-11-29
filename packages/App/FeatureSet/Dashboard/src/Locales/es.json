@@ -68940,5 +68940,10 @@
   "It answers with the new one, and its _id.": "La respuesta incluye el nuevo elemento y su _id.",
   "It prints the new one, with its _id.": "El comando muestra el nuevo elemento, con su _id.",
   "Replace the values in angle brackets with your own.": "Reemplaza los valores entre corchetes angulares por los tuyos.",
-  "Tag (cloud tag)": "Etiqueta"
+  "Tag (cloud tag)": "Etiqueta",
+  "Personal Views": "Vistas personales",
+  "Project Views": "Vistas del proyecto",
+  "Update Current View": "Actualizar vista actual",
+  "Share with project": "Compartir con el proyecto",
+  "Everyone in this project can see and use this view.": "Todas las personas de este proyecto pueden ver y usar esta vista."
 }

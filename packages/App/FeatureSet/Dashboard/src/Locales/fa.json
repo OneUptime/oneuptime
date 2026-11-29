@@ -68940,5 +68940,10 @@
   "It answers with the new one, and its _id.": "پاسخ، مورد تازه و _id آن را برمی‌گرداند.",
   "It prints the new one, with its _id.": "فرمان، مورد تازه را همراه با _id آن چاپ می‌کند.",
   "Replace the values in angle brackets with your own.": "مقدارهای داخل براکت‌های زاویه‌ای را با مقدارهای خودتان جایگزین کنید.",
-  "Tag (cloud tag)": "تگ"
+  "Tag (cloud tag)": "تگ",
+  "Personal Views": "نماهای شخصی",
+  "Project Views": "نماهای پروژه",
+  "Update Current View": "به‌روزرسانی نمای فعلی",
+  "Share with project": "اشتراک‌گذاری با پروژه",
+  "Everyone in this project can see and use this view.": "همه اعضای این پروژه می‌توانند این نما را ببینند و از آن استفاده کنند."
 }

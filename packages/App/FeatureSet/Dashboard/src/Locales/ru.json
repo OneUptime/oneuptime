@@ -68940,5 +68940,10 @@
   "It answers with the new one, and its _id.": "В ответе приходит новая запись и её _id.",
   "It prints the new one, with its _id.": "Команда выводит новую запись с её _id.",
   "Replace the values in angle brackets with your own.": "Замените значения в угловых скобках своими.",
-  "Tag (cloud tag)": "Тег"
+  "Tag (cloud tag)": "Тег",
+  "Personal Views": "Личные представления",
+  "Project Views": "Представления проекта",
+  "Update Current View": "Обновить текущее представление",
+  "Share with project": "Поделиться с проектом",
+  "Everyone in this project can see and use this view.": "Все участники этого проекта могут просматривать и использовать это представление."
 }

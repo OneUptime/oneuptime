@@ -68940,5 +68940,10 @@
   "It answers with the new one, and its _id.": "响应会返回新建的项及其 _id。",
   "It prints the new one, with its _id.": "命令会输出新建的项及其 _id。",
   "Replace the values in angle brackets with your own.": "将尖括号中的值替换为您自己的值。",
-  "Tag (cloud tag)": "标记"
+  "Tag (cloud tag)": "标记",
+  "Personal Views": "个人视图",
+  "Project Views": "项目视图",
+  "Update Current View": "更新当前视图",
+  "Share with project": "与项目共享",
+  "Everyone in this project can see and use this view.": "此项目中的每个人都可以查看和使用此视图。"
 }
