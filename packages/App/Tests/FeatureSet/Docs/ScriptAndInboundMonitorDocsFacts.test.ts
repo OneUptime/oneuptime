@@ -1552,8 +1552,10 @@ describe("Incoming Request Monitor", () => {
       NGINX_BLOCK_END,
     );
 
-    expect(api).toContain('router.post(\n  "/incoming-request/:secretkey",');
-    expect(api).toContain('router.get(\n  "/incoming-request/:secretkey",');
+    // The URL, and the same with a Cron Job's /start, /success or /fail.
+    expect(api).toContain('  "/incoming-request/:secretkey",\n');
+    expect(api).toContain("router.post(\n  INCOMING_REQUEST_ROUTES,");
+    expect(api).toContain("router.get(\n  INCOMING_REQUEST_ROUTES,");
     expect(api).not.toContain("router.put(");
     expect(heartbeat).toContain(
       "rewrite ^/heartbeat(.*)$ /incoming-request$1 break;",
