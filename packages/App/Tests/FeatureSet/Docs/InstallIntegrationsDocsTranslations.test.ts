@@ -476,6 +476,9 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Presets",
     // The Monitoring and status pages profile, as measured (#7477).
     "What it needs.",
+    // ClickHouse backup modes alongside PostgreSQL (#11758).
+    "Small instances",
+    "Large telemetry volumes (native `BACKUP DATABASE`)",
   ],
   [SIZING]: [
     "no CPU or memory requests or limits",
@@ -636,11 +639,16 @@ const NUMBERS: Record<string, Array<string>> = {
     "5400",
     "3874",
     "30",
-    "1000",
+    // Container log rotation cap (50 MB, 3 rotated files).
+    "50",
+    "3",
     "13",
     "14",
     // Docker Engine 27, which IPv6 for OneUptime's network needs.
     "27",
+    // Standalone quickstart 256-bit secrets and PgBouncer port 6432.
+    "256",
+    "6432",
   ],
   /*
    * ...and the Node.js heap: three quarters (75%) of a container's memory

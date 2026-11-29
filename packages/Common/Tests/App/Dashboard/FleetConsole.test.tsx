@@ -38,6 +38,8 @@ import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import ProductKey from "../../../Types/Product/ProductKey";
+import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
+import { ServerProductOffReason } from "../../../Types/Product/ServerProductOffReason";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
 
@@ -80,11 +82,13 @@ jest.mock(
 const PROJECT_ID: string = "11670000-0000-4000-8000-000000000003";
 
 let mockProductsState: ProjectProductsState = {
-  isLoading: false,
+  isFresh: true,
+  error: null,
   answer: {
+    ...getEmptyProjectProductsAnswer(),
     offOnServer: {},
     usage: {},
-    hidden: {},
+    hidden: [],
   },
 };
 
@@ -178,11 +182,13 @@ function renderFleet(): void {
 
 beforeEach(() => {
   mockProductsState = {
-    isLoading: false,
+    isFresh: true,
+    error: null,
     answer: {
+      ...getEmptyProjectProductsAnswer(),
       offOnServer: {},
       usage: {},
-      hidden: {},
+      hidden: [],
     },
   };
 
@@ -381,14 +387,16 @@ describe("FleetConsoleView component", () => {
 
   test("renders empty state when no fleet resources are connected and hides off-product cross-links", async () => {
     mockProductsState = {
-      isLoading: false,
+      isFresh: true,
+      error: null,
       answer: {
+        ...getEmptyProjectProductsAnswer(),
         offOnServer: {
-          [ProductKey.Monitors]: true,
-          [ProductKey.Runbooks]: true,
+          [ProductKey.Monitors]: ServerProductOffReason.SwitchedOff,
+          [ProductKey.Runbooks]: ServerProductOffReason.SwitchedOff,
         },
         usage: {},
-        hidden: {},
+        hidden: [],
       },
     };
 

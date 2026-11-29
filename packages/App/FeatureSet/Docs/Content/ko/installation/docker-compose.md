@@ -97,6 +97,19 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+### 독립 실행 빠른 시작 (클론 없음, Node.js 없음)
+
+Compose v2 플러그인이 포함된 Docker가 이미 설치되어 있고 저장소를 클론하거나 호스트에 Node.js를 설치하지 않고 OneUptime을 시작하려는 경우, 독립형 `compose.quickstart.yml` 파일을 내려받아 바로 실행하세요.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/OneUptime/oneuptime/release/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+첫 실행 시 `init-secrets`가 무작위 256비트 시크릿을 영구 Docker 볼륨에 생성해 재시작 시 자동으로 재사용되며, ClickHouse 설정도 Compose 파일 안에 직접 포함되어 있습니다. 사용자 지정 `HOST`, HTTPS, 포트 또는 직접 만든 시크릿을 사용하려면 `compose.quickstart.yml` 옆에 표준 `.env` 파일을 두고 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요.
+
+### 전체 저장소 설치
+
 :::steps
 ### release 브랜치 클론
 
@@ -442,7 +455,10 @@ services:
 `10.0.0.5` 자리에는 서버 자신의 사설 주소를 넣고, 공인 주소는 절대 쓰지 마세요. 그리고 먼저 PostgreSQL에 고유한 비밀번호를 주세요([데이터베이스 비밀번호 바꾸기](#데이터베이스-비밀번호-바꾸기) 참고). 그런 다음 `npm start`를 실행하면 PostgreSQL이 그 주소의 포트 5401에서도 응답합니다.
 :::
 
-ClickHouse는 텔레메트리를 Docker 볼륨 `oneuptime_clickhouse`에 보관하며, 이를 백업하는 스크립트는 없습니다. 그 텔레메트리를 남겨야 한다면 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) 같은 ClickHouse 도구로 볼륨을 백업하거나, OneUptime을 멈춘 상태에서 복사하세요.
+ClickHouse는 텔레메트리를 Docker 볼륨 `oneuptime_clickhouse`에 보관합니다. PostgreSQL과 함께 ClickHouse를 백업하려면:
+
+- **소규모 인스턴스**: `--with-clickhouse` 옵션을 전달하여(`npm run backup -- --with-clickhouse` 또는 `config.env`에 `BACKUP_CLICKHOUSE=true` 설정) 각 ClickHouse 테이블을 `Backups/clickhouse-<day>/`로 내보냅니다.
+- **대용량 텔레메트리(네이티브 `BACKUP DATABASE`)**: `config.env`의 `CLICKHOUSE_BACKUP_DESTINATION`을 `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` 또는 `Disk('backups', 'clickhouse-{DAY}')` 같은 ClickHouse 백업 대상으로 설정하고 `npm run backup -- --clickhouse-native-backup`을 실행합니다(또는 `CLICKHOUSE_NATIVE_BACKUP=true` 설정). ClickHouse가 stdout으로 행을 스트리밍하지 않고 객체 스토리지나 백업 디스크에 직접 기록하며 `{DAY}`와 `{TIMESTAMP}` 자리 표시자는 자동으로 치환됩니다.
 
 PostgreSQL을 복원하려면 PostgreSQL을 실행 상태로 두고 `config.env`에서 `DATABASE_RESTORE_*` 값을 설정한 뒤(`DATABASE_RESTORE_PASSWORD`를 비워 두면 `DATABASE_PASSWORD`를 재사용합니다) `DATABASE_RESTORE_FILENAME`을 복원할 백업(예: `db-31.backup`)으로 설정하세요. 그런 다음 `npm run restore`(또는 `bash restore.sh`)를 실행합니다. 복원 대상 데이터베이스는 이미 있어야 하며, 실행 중인 설치라면 이미 있습니다.
 
@@ -500,6 +516,36 @@ MQTT_INGEST_ENABLED=false
 따라서 이 프로필은 CPU 코어 4개와 메모리 6 GB 서버에서 실행되며, 시스템과 Docker, 업데이트를 위한 여유도 남습니다. `ingress`의 nginx는 코어마다 worker를 하나씩 시작하므로 코어가 더 많은 서버에서는 더 많이 사용합니다. 32코어에서는 약 510 MiB였습니다.
 
 프로브 하나는 기본 설정으로 한 번에 최대 50개의 모니터를 확인합니다. worker 5개(`GLOBAL_PROBE_1_MONITORING_WORKERS`)가 각각 10개씩(`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`) 확인합니다. 자리가 나는 대로 더 요청하므로 1분에 50개로 제한되지 않습니다. 매분 확인하는 웹사이트, API, 포트 모니터 252개로 측정한 결과, 모두를 매분 확인했습니다. 릴리스 15.0.0의 프로브는 1분에 한 번만 요청했기 때문에 1분에 최대 50개만 확인했습니다. 그래서 위의 측정에서는 모니터 100개를 매분 확인하도록 `config.env`에 `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20`을 설정했습니다. 지연되는 프로브는 관리자 대시보드의 OneUptime 상태에 표시됩니다. `config.env`에서 두 설정 중 하나를 높이면 한 번에 더 많이 확인합니다.
+
+## 저사양 RAM 및 확장 프로필
+
+기본 파일을 수정하지 않고 자원이 제한된 호스트나 멀티코어 서버에 맞게 OneUptime 규모를 조정할 수 있도록 `docker-compose.yml`과 함께 두 개의 Compose 오버레이 파일이 제공됩니다.
+
+### 저사양 RAM 오버레이 (4–8 GB 서버)
+
+`docker-compose.low-ram.yml`을 함께 적용하면 컨테이너 메모리를 제한하고 PostgreSQL(`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), Valkey(`VALKEY_MAX_MEMORY=256mb`), ClickHouse 마크 캐시(`64 MiB` / `32 MiB`)를 조정하며 텔레메트리 수집을 끄고 `global-runner`를 건너뜁니다.
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### 확장 오버레이 및 선택 프로필 (16+ GB 서버)
+
+`docker-compose.scale.yml`을 함께 적용하면 PostgreSQL, ClickHouse, Valkey 메모리 한도를 높이고 필요에 따라 Docker Compose 프로필로 전용 `worker`, `telemetry-writer`, `pgbouncer` 계층을 분리할 수 있습니다.
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| 프로필 | 추가되는 구성 | 일치하는 `config.env` 설정 |
+| --- | --- | --- |
+| `worker` | 전용 BullMQ 큐 워커(`WORKER_REPLICAS`, 기본값 `2`). | `app`이 API/UI/수집만 처리하도록 `DISABLE_QUEUE_WORKERS=true`를 설정합니다. |
+| `telemetry-writer` | 고정 크기 ClickHouse 팬인 쓰기 계층(`TELEMETRY_WRITER_REPLICAS`, 기본값 `2`). | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`를 설정합니다. |
+| `pgbouncer` | 내부 포트 `6432`의 PgBouncer 트랜잭션 커넥션 풀러. | `DATABASE_HOST=pgbouncer`와 `DATABASE_PORT=6432`를 설정합니다. |
+
+또한 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 및 `VALKEY_MAX_MEMORY`를 통해 `config.env`에서 데이터 저장소 한도를 직접 세밀하게 조정할 수 있습니다.
 
 ## OneUptime 업데이트
 

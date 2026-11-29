@@ -300,7 +300,7 @@ describe("Saved Views sharing, Update Current View, and search persistence (#116
         tableId="monitors-table"
         tableView={personalView}
         currentItemsOnPage={50}
-        currentQuery={{ isActive: true }}
+        currentQuery={{ disableActiveMonitoring: false }}
         currentSortBy="name"
         currentSortOrder={SortOrder.Ascending}
         currentSearchText="checkout"
@@ -336,7 +336,7 @@ describe("Saved Views sharing, Update Current View, and search persistence (#116
 
     expect(updateArg.id.toString()).toBe(PERSONAL_VIEW_ID);
     expect(updateArg.data["itemsOnPage"]).toBe(50);
-    expect(updateArg.data["query"]).toEqual({ isActive: true });
+    expect(updateArg.data["query"]).toEqual({ disableActiveMonitoring: false });
     expect(updateArg.data["sort"]).toEqual({ name: SortOrder.Ascending });
     expect(updateArg.data["facets"]).toEqual({
       owner: ["user-1"],

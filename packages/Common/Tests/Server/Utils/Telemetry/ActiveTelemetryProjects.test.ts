@@ -18,9 +18,9 @@ const PROJECT_2: string = "22222222-2222-4222-8222-222222222222";
 const PROJECT_3: string = "33333333-3333-4333-8333-333333333333";
 
 interface FakePipeline {
-  sadd: jest.Mock;
-  expire: jest.Mock;
-  exec: jest.Mock;
+  sadd: ReturnType<typeof jest.fn>;
+  expire: ReturnType<typeof jest.fn>;
+  exec: ReturnType<typeof jest.fn>;
 }
 
 describe("ActiveTelemetryProjects (#11741)", () => {

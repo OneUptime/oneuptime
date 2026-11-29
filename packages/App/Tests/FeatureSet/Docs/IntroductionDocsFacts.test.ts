@@ -593,7 +593,10 @@ describe("Quickstart", () => {
         ),
       );
       const summaryLink: string = oneLine(
-        blockFrom(websiteSetup, "to={statusPageSetupRoute}", "</AppLink>"),
+        blockFrom(websiteSetup, 'key: "status-page",', "});"),
+      );
+      const summaryCard: string = oneLine(
+        dashboard("Components/GuidedSetup/GuidedSetupSummaryCard.tsx"),
       );
 
       expect(where).toEqual({
@@ -612,7 +615,9 @@ describe("Quickstart", () => {
       expect(summaryRoute).toContain(
         "routeOf(PageMap.STATUS_PAGES_GUIDED_SETUP)",
       );
+      expect(summaryLink).toContain("to: statusPageSetupRoute");
       expect(summaryLink).toContain("WEBSITE_DOWN_COPY.nextStatusPage");
+      expect(summaryCard).toContain("<AppLink to={link.to!}");
       expect(setupWord(QUICKSTART_SETUP_COPIES.website, "nextStatusPage")).toBe(
         "Show it on a status page",
       );
@@ -721,8 +726,8 @@ describe("Quickstart", () => {
           dashboard(
             "Components/GuidedSetup/WebsiteDown/WebsiteDownGuidedSetup.tsx",
           ),
-          'dataTestId="guided-setup-next-phone"',
-          "</AppLink>",
+          'key: "phone",',
+          "});",
         ),
       );
       const phonePage: string = oneLine(
@@ -738,6 +743,8 @@ describe("Quickstart", () => {
       );
 
       expect(phoneLink).toContain("WEBSITE_DOWN_COPY.nextPhone");
+      expect(phoneLink).toContain("to: pagedByPhoneRoute");
+      expect(phoneLink).toContain('dataTestId: "guided-setup-next-phone"');
       expect(phonePage).toContain(
         `return mayUseOnCallSetup ? PageMap.${where.mayCreate} :`,
       );
@@ -1886,7 +1893,7 @@ const PAGE_TITLE_PROP: RegExp = /title=\{(\w+)\.(\w+)\}/;
 const PAGE_ONLY_CHILD: RegExp = /<(\w+) \/>/;
 const MODEL_PLURAL_NAME: RegExp = /pluralName: "([^"]+)"/;
 
-// The file a default or named import of a source file brings in.
+// The file a default, named, or lazy dynamic import of a source file brings in.
 function importedFile(
   fromFile: string,
   name: string,
@@ -1896,7 +1903,14 @@ function importedFile(
   const named: string = escapeRegExp(name);
   const match: RegExpMatchArray | null =
     source.match(new RegExp(`^import ${named} from "([^"]+)";$`, "m")) ||
-    source.match(new RegExp(`^import \\{ ${named} \\} from "([^"]+)";$`, "m"));
+    source.match(
+      new RegExp(`^import \\{ ${named} \\} from "([^"]+)";$`, "m"),
+    ) ||
+    source.match(
+      new RegExp(
+        `const ${named}[^=]*=\\s*lazy\\([\\s\\S]*?import\\("([^"]+)"\\)`,
+      ),
+    );
 
   expect({ file: fromFile, name: name, imported: match !== null }).toEqual({
     file: fromFile,
@@ -1920,37 +1934,49 @@ interface RoutedGuidedSetup {
 
 /*
  * A guided setup, read through the Dashboard's routing: the route that
- * draws the page for this PageMap entry (Routes/), the page file it imports,
- * the title that page gives itself and the setup component it draws.
+ * draws the page for this PageMap entry (Routes/ or App.tsx), the page file
+ * it imports, the title that page gives itself and the setup component it
+ * draws.
  */
 function routedGuidedSetup(pageMap: string): RoutedGuidedSetup {
   const element: RegExp = new RegExp(
-    `<(\\w+)\\s+\\{\\.\\.\\.props\\}\\s+pageRoute=\\{RouteMap\\[PageMap\\.${escapeRegExp(pageMap)}\\] as Route\\}`,
+    `<(\\w+)\\s+\\{\\.\\.\\.(?:props|commonPageProps)\\}\\s+pageRoute=\\{\\s*RouteMap\\[PageMap\\.${escapeRegExp(pageMap)}\\] as Route\\s*\\}`,
   );
-  const routes: Array<{ file: string; component: string }> = fs
-    .readdirSync(ROUTES_DIR)
-    .filter((file: string): boolean => {
-      return file.endsWith(".tsx");
-    })
-    .flatMap((file: string): Array<{ file: string; component: string }> => {
-      const match: RegExpMatchArray | null = readSource(ROUTES_DIR, file).match(
-        element,
-      );
+  const routeFiles: Array<string> = [
+    ...fs
+      .readdirSync(ROUTES_DIR)
+      .filter((file: string): boolean => {
+        return file.endsWith(".tsx");
+      })
+      .map((file: string): string => {
+        return path.join(ROUTES_DIR, file);
+      }),
+    path.join(DASHBOARD_DIR, "App.tsx"),
+  ];
+  const routes: Array<{ filePath: string; component: string }> =
+    routeFiles.flatMap(
+      (filePath: string): Array<{ filePath: string; component: string }> => {
+        const match: RegExpMatchArray | null = fs
+          .readFileSync(filePath, "utf8")
+          .match(element);
 
-      return match ? [{ file: file, component: match[1] as string }] : [];
-    });
+        return match
+          ? [{ filePath: filePath, component: match[1] as string }]
+          : [];
+      },
+    );
 
   expect({ page: pageMap, routes: routes.length }).toEqual({
     page: pageMap,
     routes: 1,
   });
 
-  const route: { file: string; component: string } = routes[0] as {
-    file: string;
+  const route: { filePath: string; component: string } = routes[0] as {
+    filePath: string;
     component: string;
   };
   const pageFile: string = importedFile(
-    path.join(ROUTES_DIR, route.file),
+    route.filePath,
     route.component,
     ".tsx",
   );
@@ -2821,13 +2847,14 @@ describe("Home Page & Shortcuts", () => {
       },
     );
 
-    // The four guided setups (#6804, #6805, #6806), in the checklist's order.
+    // The five guided setups (#6804, #6805, #6806, #11670), in the checklist's order.
     expect(
       guided.map((task: ChecklistTask): [string, string, string | null] => {
         return [task.step, task.guidedSetupPage as string, task.gateModel];
       }),
     ).toEqual([
       ["Monitor", "MONITOR_GUIDED_SETUP", "Monitor"],
+      ["Infrastructure", "INFRASTRUCTURE_GUIDED_SETUP", null],
       ["Telemetry", "SERVICES_GUIDED_SETUP", null],
       ["OnCall", "ON_CALL_DUTY_GUIDED_SETUP", null],
       ["StatusPage", "STATUS_PAGES_GUIDED_SETUP", "StatusPage"],
@@ -2840,6 +2867,7 @@ describe("Home Page & Shortcuts", () => {
       }),
     ).toEqual([
       "Know when my website or API is down",
+      "Connect your servers, Kubernetes or cloud",
       "Send logs, metrics and traces, then get alerted",
       "Page the right person when something breaks",
       "Publish a status page",
@@ -2850,7 +2878,7 @@ describe("Home Page & Shortcuts", () => {
       guided.map((task: ChecklistTask): string | null => {
         return stepDestinations(task).mayNotCreate;
       }),
-    ).toEqual(["MONITORS", null, null, "STATUS_PAGES"]);
+    ).toEqual(["MONITORS", null, null, null, "STATUS_PAGES"]);
 
     // The steps with no guided setup say none.
     for (const task of tasks) {
@@ -2921,7 +2949,7 @@ describe("Home Page & Shortcuts", () => {
       "Components/CommandPalette/PageSearchIndex.ts",
     );
 
-    expect(guided).toHaveLength(4);
+    expect(guided).toHaveLength(5);
 
     for (const setup of guided) {
       const source: string = fs.readFileSync(setup.setupFile, "utf8");
@@ -4035,7 +4063,13 @@ describe("Your Account", () => {
       },
     );
 
-    expect(keys).toEqual(["label", "profile", "adminDashboard", "signOut"]);
+    expect(keys).toEqual([
+      "label",
+      "profile",
+      "userSettings",
+      "adminDashboard",
+      "signOut",
+    ]);
 
     /*
      * The theme is one row between Admin Dashboard and Sign Out, which draws
@@ -4079,6 +4113,7 @@ describe("Your Account", () => {
       }),
     ).toEqual([
       english.userProfile["profile"] as string,
+      english.userProfile["userSettings"] as string,
       english.userProfile["adminDashboard"] as string,
       "Theme",
       english.userProfile["signOut"] as string,
@@ -4087,15 +4122,15 @@ describe("Your Account", () => {
     expect(menu).toContain(
       'User.isMasterAdmin() ? ( <IconDropdownItem title={t("userProfile.adminDashboard")}',
     );
-    expect((rows[1] as Array<string>)[1]).toContain(
+    expect((rows[2] as Array<string>)[1]).toContain(
       "Only master admins of a self-hosted installation see it.",
     );
-    expect(boldSpans((rows[2] as Array<string>)[1] as string)).toEqual([
+    expect(boldSpans((rows[3] as Array<string>)[1] as string)).toEqual([
       "Light",
       "Dark",
       "System",
     ]);
-    expect((rows[2] as Array<string>)[1]).toContain(
+    expect((rows[3] as Array<string>)[1]).toContain(
       "which is light or dark as your device is set",
     );
   });

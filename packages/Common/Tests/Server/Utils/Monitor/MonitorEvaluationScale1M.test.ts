@@ -86,6 +86,7 @@ function buildStep(filterOverrides?: Partial<CriteriaFilter>): MonitorStep {
       },
     ],
     changeMonitorStatus: true,
+    monitorStatusId: undefined,
     createIncidents: true,
     createAlerts: false,
     incidents: [],

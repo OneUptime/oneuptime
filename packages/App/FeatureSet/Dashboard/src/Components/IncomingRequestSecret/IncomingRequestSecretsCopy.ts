@@ -87,7 +87,7 @@ export const IncomingRequestSecretsCopy: {
   confirmTurnOnButton: translationKey("Require a Secret"),
   tableTitle: translationKey("Inbound Webhook Secrets"),
   tableDescription: translationKey(
-    "Secrets external callers send to OneUptime Incoming Request monitors. For credentials your monitors send out, use Outbound Monitor Secrets. To replace one, create a new secret, move your senders to it, then delete the old one once its Last Used stops changing.",
+    "Secrets external callers send to Incoming Request monitors. Use Outbound Monitor Secrets for outgoing calls. To replace one, add a new secret, move senders, then delete the old when Last Used stops.",
   ),
   noSecretsTitle: translationKey("No inbound webhook secrets yet"),
   noSecretsDescription: translationKey(

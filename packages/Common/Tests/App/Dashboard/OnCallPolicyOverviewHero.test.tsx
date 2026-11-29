@@ -192,7 +192,11 @@ describe("OnCallDutyPolicy Overview ResourceHeroLayout (issue #11675)", () => {
   test("renders ResourceHeroLayout with policy name, Active badge, description, and key controls", async () => {
     render(
       <MemoryRouter>
-        <OnCallDutyPolicyView pageRoute={new Route("/")} />
+        <OnCallDutyPolicyView
+          pageRoute={new Route("/")}
+          currentProject={null}
+          hasPaymentMethod={false}
+        />
       </MemoryRouter>,
     );
 
@@ -224,7 +228,11 @@ describe("OnCallDutyPolicy Overview ResourceHeroLayout (issue #11675)", () => {
   test("navigates to Escalation Rules and opens Edit modal from hero controls", async () => {
     render(
       <MemoryRouter>
-        <OnCallDutyPolicyView pageRoute={new Route("/")} />
+        <OnCallDutyPolicyView
+          pageRoute={new Route("/")}
+          currentProject={null}
+          hasPaymentMethod={false}
+        />
       </MemoryRouter>,
     );
 

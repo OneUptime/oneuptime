@@ -16,6 +16,7 @@ import Button, {
 import Icon from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { LABEL_WITH_COLON } from "Common/UI/Utils/LabelWithColon";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
@@ -106,7 +107,9 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
           </div>
           {props.item.lastSeenAt ? (
             <span className="text-xs text-gray-600">
-              {translate(FLEET_CONSOLE_COPY.troubleshootLastSeen)}:{" "}
+              {translator.translateTemplate(LABEL_WITH_COLON, {
+                label: translate(FLEET_CONSOLE_COPY.troubleshootLastSeen),
+              })}{" "}
               {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                 props.item.lastSeenAt,
               )}

@@ -4,7 +4,7 @@ import {
   LOG_PAGE_LINE_SENTENCES,
   LOG_PROVIDER_STATUS_SENTENCES,
 } from "../OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
-import { TWILIO_ERROR_CODE_LINK_TITLE } from "./SmsErrorCode";
+import { TWILIO_ERROR_CODE_LINK_TITLE } from "./SmsErrorCodeWords";
 import URL from "Common/Types/API/URL";
 import {
   getTwilioErrorCodeAction,

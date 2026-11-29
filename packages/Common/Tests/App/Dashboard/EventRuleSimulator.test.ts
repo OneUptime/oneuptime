@@ -6,19 +6,19 @@ import {
 } from "../../../Types/Rules/RuleCriteria";
 import {
   getRuleStages,
-  RuleStageDefinition,
-  SimulatedRuleEvaluation,
   SimulatedRuleItem,
+  SimulatedRuleResult,
   SimulatedRuleStageKey,
+  SimulatedStageDefinition,
+  SimulatedStageResult,
   simulateEventRules,
   SimulationResult,
-  StageSimulationResult,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/Rules/EventRuleSimulator";
 
 describe("EventRuleSimulator", () => {
   test("defines exact 8-stage execution order for incidents and alerts", () => {
     expect(
-      getRuleStages("incident").map((s: RuleStageDefinition): string => {
+      getRuleStages("incident").map((s: SimulatedStageDefinition): string => {
         return s.key;
       }),
     ).toEqual([
@@ -33,7 +33,7 @@ describe("EventRuleSimulator", () => {
     ]);
 
     expect(
-      getRuleStages("alert").map((s: RuleStageDefinition): string => {
+      getRuleStages("alert").map((s: SimulatedStageDefinition): string => {
         return s.key;
       }),
     ).toEqual([
@@ -112,8 +112,8 @@ describe("EventRuleSimulator", () => {
       rulesByStage,
     });
 
-    const privacyStage: StageSimulationResult = result.stages.find(
-      (s: StageSimulationResult): boolean => {
+    const privacyStage: SimulatedStageResult = result.stages.find(
+      (s: SimulatedStageResult): boolean => {
         return s.stage.key === "privacy";
       },
     )!;
@@ -123,8 +123,8 @@ describe("EventRuleSimulator", () => {
     expect(privacyStage.rules[0]!.status).toBe("matched");
     expect(privacyStage.rules[1]!.status).toBe("disabled");
 
-    const ownerStage: StageSimulationResult = result.stages.find(
-      (s: StageSimulationResult): boolean => {
+    const ownerStage: SimulatedStageResult = result.stages.find(
+      (s: SimulatedStageResult): boolean => {
         return s.stage.key === "owner";
       },
     )!;
@@ -202,8 +202,8 @@ describe("EventRuleSimulator", () => {
       resolutionTimeInMinutes: 60,
     });
 
-    const onCallRuleResult: SimulatedRuleEvaluation = result.stages.find(
-      (s: StageSimulationResult): boolean => {
+    const onCallRuleResult: SimulatedRuleResult = result.stages.find(
+      (s: SimulatedStageResult): boolean => {
         return s.stage.key === "onCall";
       },
     )!.rules[0]!;
@@ -267,8 +267,8 @@ describe("EventRuleSimulator", () => {
       rulesByStage,
     });
 
-    const incidentStage: StageSimulationResult = result.stages.find(
-      (s: StageSimulationResult): boolean => {
+    const incidentStage: SimulatedStageResult = result.stages.find(
+      (s: SimulatedStageResult): boolean => {
         return s.stage.key === "alertToIncident";
       },
     )!;
@@ -282,8 +282,8 @@ describe("EventRuleSimulator", () => {
       declareAfterInMinutes: 0,
     });
 
-    const groupingStage: StageSimulationResult = result.stages.find(
-      (s: StageSimulationResult): boolean => {
+    const groupingStage: SimulatedStageResult = result.stages.find(
+      (s: SimulatedStageResult): boolean => {
         return s.stage.key === "grouping";
       },
     )!;

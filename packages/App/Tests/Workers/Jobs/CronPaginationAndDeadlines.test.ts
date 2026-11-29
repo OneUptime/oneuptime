@@ -33,8 +33,9 @@ jest.mock("Common/Server/Utils/Logger", () => {
   };
 });
 
-const mockWorkflowLogFindAllBy: jest.Mock = jest.fn();
-const mockMarkTimedOutWithoutSelectingLogs: jest.Mock = jest.fn();
+const mockWorkflowLogFindAllBy: ReturnType<typeof jest.fn> = jest.fn();
+const mockMarkTimedOutWithoutSelectingLogs: ReturnType<typeof jest.fn> =
+  jest.fn();
 
 jest.mock("Common/Server/Services/WorkflowLogService", () => {
   return {
@@ -50,10 +51,10 @@ jest.mock("Common/Server/Services/WorkflowLogService", () => {
   };
 });
 
-const mockMarkDisconnectedClusters: jest.Mock = jest.fn();
-const mockClusterFindBy: jest.Mock = jest.fn();
-const mockDeleteStaleResources: jest.Mock = jest.fn();
-const mockDeleteStaleContainers: jest.Mock = jest.fn();
+const mockMarkDisconnectedClusters: ReturnType<typeof jest.fn> = jest.fn();
+const mockClusterFindBy: ReturnType<typeof jest.fn> = jest.fn();
+const mockDeleteStaleResources: ReturnType<typeof jest.fn> = jest.fn();
+const mockDeleteStaleContainers: ReturnType<typeof jest.fn> = jest.fn();
 
 jest.mock("Common/Server/Services/KubernetesClusterService", () => {
   return {

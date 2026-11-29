@@ -24,6 +24,7 @@ Klicka på din bild uppe till höger i instrumentpanelen.
 | Post | Vad den gör |
 | --- | --- |
 | **Användarprofil** | Öppnar **Användarprofil**: ditt namn, din e-postadress, din tidszon, ditt språk, din bild och säkerheten för din inloggning. |
+| **Mina aviseringar och jour** | Öppnar **Användarinställningar** för det aktuella projektet: hur OneUptime når dig och när du larmas på jour. |
 | **Administratörspanel** | Öppnar Admin Dashboard. Bara huvudadministratörer för en självhostad installation ser den. |
 | **Tema** | Väljer instrumentpanelens tema: **Ljust**, **Mörkt** eller **System**, som är ljust eller mörkt beroende på hur din enhet är inställd. |
 | **Logga ut** | Loggar ut dig, direkt på varje OneUptime-server. Där din administratör har ställt in det loggar den även ut dig från din identitetsleverantör. |

@@ -208,10 +208,12 @@ describe("every agent's install script, from this OneUptime's own files", () => 
   });
 
   test("/install/probe and /install/runner serve the Custom Probe and Runner installers", async () => {
-    for (const [route, pkg] of [
+    const installers: ReadonlyArray<readonly [string, string]> = [
       ["/install/probe", "Probe"],
       ["/install/runner", "Runner"],
-    ]) {
+    ];
+
+    for (const [route, pkg] of installers) {
       const reply: Reply = await request(app, route);
 
       expect(reply.status).toBe(200);

@@ -50,7 +50,7 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
   });
 
   test("buildAdminPageCommands indexes core Admin pages, Health pages, Settings pages, and dynamic EE Settings pages", () => {
-    const navigate: jest.Mock<(route: Route) => void> =
+    const navigate: ReturnType<typeof jest.fn<(route: Route) => void>> =
       jest.fn<(route: Route) => void>();
 
     const commands: Array<PaletteCommand> = buildAdminPageCommands({
@@ -58,7 +58,9 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
       enterpriseSettingsPages: [
         {
           path: "custom-plugin",
-          element: <div />,
+          component: (): React.ReactElement => {
+            return <div />;
+          },
           title: "Custom Plugin",
           section: "Server",
           icon: IconProp.Server,

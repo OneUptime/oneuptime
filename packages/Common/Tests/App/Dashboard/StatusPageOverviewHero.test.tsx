@@ -225,7 +225,7 @@ describe("computeStatusPageAggregateStatus", () => {
 });
 
 describe("StatusPageOverviewHero", () => {
-  let windowOpenSpy: jest.SpiedFunction<typeof window.open>;
+  let windowOpenSpy: ReturnType<typeof jest.spyOn>;
 
   beforeEach(() => {
     jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);

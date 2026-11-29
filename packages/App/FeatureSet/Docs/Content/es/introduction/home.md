@@ -66,7 +66,7 @@ Cada paso se marca solo cuando la cosa funciona, no cuando existe un registro, y
 | --- | --- | --- |
 | **Importa desde tu herramienta actual** | Termina una importación desde otra herramienta. | **Importar desde otra herramienta** |
 | **Crea tu primer monitor** | Llega su primera comprobación. | La configuración guiada **Saber cuándo cae mi sitio web o mi API**, o la lista **Monitores** para quien no puede crear monitores. |
-| **Conecta un servidor o un clúster** | Llegan sus primeras métricas. | **Hosts** |
+| **Conecta un servidor o un clúster** | Llegan sus primeras métricas. | La configuración guiada **Conecta tus servidores, Kubernetes o nube** |
 | **Envía tus primeros logs, métricas o trazas** | Llegan los primeros logs, métricas, trazas, excepciones o perfiles del proyecto. | La configuración guiada **Envía registros, métricas y trazas, y recibe alertas** |
 | **Configura una política de guardia** | Se confirma un aviso de prueba, un aviso llega a alguien, o una regla de guardia o un monitor ejecuta una política que puede llegar a alguien. | La configuración guiada **Avisar a la persona adecuada cuando algo falle** |
 | **Publica una página de estado** | Una página de estado muestra un monitor. | La configuración guiada **Publica una página de estado**, o la lista **Páginas de estado** para quien no puede crear páginas de estado. |

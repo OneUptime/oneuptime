@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import React from "react";
 import Log from "../../../../Models/AnalyticsModels/Log";
+import LogSeverity from "../../../../Types/Log/LogSeverity";
 import LogsTable, {
   computeLogsTableVirtualWindow,
   LOGS_TABLE_BOTTOM_SPACER_TEST_ID,
@@ -26,7 +27,7 @@ function makeLogs(count: number): Array<Log> {
     const log: Log = new Log();
     (log as unknown as { id: string }).id = `log-${i}`;
     log.body = `Log entry message #${i}`;
-    log.severityText = "INFO";
+    log.severityText = LogSeverity.Information;
     log.time = new Date(1_700_000_000_000 + i * 1000);
     logs.push(log);
   }

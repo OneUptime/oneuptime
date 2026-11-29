@@ -190,7 +190,12 @@ function makeTextWidget(
   const widget: ReturnType<
     typeof DashboardTextComponentUtil.getDefaultComponent
   > = DashboardTextComponentUtil.getDefaultComponent();
-  widget.arguments = { text, isBold: false };
+  widget.arguments = {
+    text,
+    isBold: false,
+    isItalic: false,
+    isUnderline: false,
+  };
   return widget;
 }
 

@@ -438,7 +438,10 @@ const MatrixRow: FunctionComponent<MatrixRowProps> = (
       SCOPE_SHORT_TITLES[PermissionScope.Labels];
 
     if (labelNames.length > 0) {
-      return `${labelsScopeTitle}: ${labelNames.join(", ")}`;
+      return translator.translateTemplate("{{label}}: {{value}}", {
+        label: labelsScopeTitle,
+        value: labelNames.join(", "),
+      });
     }
 
     return labelsScopeTitle;

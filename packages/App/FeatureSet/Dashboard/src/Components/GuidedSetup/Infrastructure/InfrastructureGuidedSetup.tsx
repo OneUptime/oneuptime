@@ -705,7 +705,9 @@ const InfrastructureGuidedSetup: FunctionComponent = (): ReactElement => {
       )}
       titleDataTestId="infrastructure-setup-summary-title"
       rows={summaryRows}
-      nextTitle={translate(INFRASTRUCTURE_SETUP_COPY.summaryNext)}
+      nextTitle={
+        translator.translateText(INFRASTRUCTURE_SETUP_COPY.summaryNext) || ""
+      }
       nextLinks={nextLinks}
       backToSetupRoute={routeOf(PageMap.HOME)}
       actions={

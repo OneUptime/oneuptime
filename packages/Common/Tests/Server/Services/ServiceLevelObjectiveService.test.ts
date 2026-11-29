@@ -3183,14 +3183,14 @@ describe("ServiceLevelObjectiveService - optional on-call duty policies on creat
     expect(seeded).toHaveLength(3);
     expect(seeded[0]!.name).toBe("Fast burn");
     expect(
-      seeded[0]!.onCallDutyPolicies?.map((policy: { id?: ObjectID }) => {
+      seeded[0]!.onCallDutyPolicies?.map((policy: { id?: ObjectID | null }) => {
         return policy.id?.toString();
       }),
     ).toEqual([POLICY_ID.toString()]);
 
     expect(seeded[1]!.name).toBe("Slow burn");
     expect(
-      seeded[1]!.onCallDutyPolicies?.map((policy: { id?: ObjectID }) => {
+      seeded[1]!.onCallDutyPolicies?.map((policy: { id?: ObjectID | null }) => {
         return policy.id?.toString();
       }),
     ).toEqual([POLICY_ID.toString()]);

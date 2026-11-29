@@ -121,12 +121,11 @@ describe("Notification pooling and caching (#11749)", () => {
       twilioPrimaryPhoneNumber: new Phone("+14155550100"),
     });
 
-    const findSpy: jest.SpiedFunction<typeof GlobalConfigService.findOneBy> =
-      jest
-        .spyOn(GlobalConfigService, "findOneBy")
-        .mockImplementation(async (): Promise<GlobalConfig> => {
-          return row;
-        });
+    const findSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(GlobalConfigService, "findOneBy")
+      .mockImplementation(async (): Promise<GlobalConfig> => {
+        return row;
+      });
 
     // Fire 3 different getters concurrently on cold cache: only 1 DB query executes.
     const [serverType, smtpConfig, twilioConfig] = await Promise.all([
@@ -154,15 +153,13 @@ describe("Notification pooling and caching (#11749)", () => {
   test("TransporterPool caches DNS egress checks on pool hits, bounds pools with LRU eviction, and pools/closes OAuth transporters", async () => {
     process.env["SMTP_MAX_TRANSPORTER_POOLS"] = "2";
 
-    const guardSpy: jest.SpiedFunction<
-      typeof DataSourceEgressGuard.assertHostnameAllowed
-    > = jest
+    const guardSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(DataSourceEgressGuard, "assertHostnameAllowed")
       .mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
 
-    const closeSpies: Array<jest.Mock> = [];
+    const closeSpies: Array<ReturnType<typeof jest.fn>> = [];
     jest.spyOn(nodemailer, "createTransport").mockImplementation(() => {
-      const close: jest.Mock = jest.fn();
+      const close: ReturnType<typeof jest.fn> = jest.fn();
       closeSpies.push(close);
       return {
         sendMail: jest.fn(),
@@ -191,10 +188,9 @@ describe("Notification pooling and caching (#11749)", () => {
     expect(closeSpies[0]).not.toHaveBeenCalled();
 
     // OAuth transporters are pooled per token and closed when the token rotates.
-    const tokenSpy: jest.SpiedFunction<typeof SMTPOAuthService.getAccessToken> =
-      jest
-        .spyOn(SMTPOAuthService, "getAccessToken")
-        .mockResolvedValue("token-v1");
+    const tokenSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(SMTPOAuthService, "getAccessToken")
+      .mockResolvedValue("token-v1");
 
     const oauthServer: EmailServer = makeProjectServer("04", {
       authType: SMTPAuthenticationType.OAuth,
@@ -216,7 +212,8 @@ describe("Notification pooling and caching (#11749)", () => {
     );
     expect(oauthT2).toBe(oauthT1);
 
-    const oauthV1Close: jest.Mock = closeSpies[closeSpies.length - 1]!;
+    const oauthV1Close: ReturnType<typeof jest.fn> =
+      closeSpies[closeSpies.length - 1]!;
     tokenSpy.mockResolvedValue("token-v2");
 
     const oauthT3: unknown = await TransporterPool.getTransporter(
@@ -239,7 +236,7 @@ describe("Notification pooling and caching (#11749)", () => {
 
     try {
       process.env["TWILIO_CA_BUNDLE"] = caPath;
-      const readSpy: jest.SpiedFunction<typeof fs.readFileSync> = jest.spyOn(
+      const readSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
         fs,
         "readFileSync",
       );

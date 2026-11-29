@@ -8,6 +8,7 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * Regression tests for POST /alive.
@@ -379,11 +380,8 @@ describe("POST /alive keeps the probe's interface addresses", () => {
   });
 
   test("returns optional pendingWork hints when cached in Redis, with zero Postgres work (#11745)", async () => {
-    const hintsSpy: jest.SpiedFunction<
-      typeof ProbePendingWorkHints.getHintsForProbe
-    > = jest
-      .spyOn(ProbePendingWorkHints, "getHintsForProbe")
-      .mockResolvedValue({
+    const hintsSpy: SpyInstance<typeof ProbePendingWorkHints.getHintsForProbe> =
+      jest.spyOn(ProbePendingWorkHints, "getHintsForProbe").mockResolvedValue({
         [ProbePendingWorkFeature.VMware]: false,
         [ProbePendingWorkFeature.MonitorTests]: true,
       });

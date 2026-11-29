@@ -97,6 +97,19 @@ Auf einem neuen Ubuntu-, Debian- oder RHEL-basierten Server kann ein einziger Be
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+### Eigenständiger Schnellstart (ohne Klonen, ohne Node.js)
+
+Wenn Docker mit dem Compose-v2-Plugin bereits installiert ist und Sie OneUptime starten möchten, ohne das Repository zu klonen oder Node.js auf dem Host zu installieren, laden Sie die eigenständige Datei `compose.quickstart.yml` herunter und starten sie direkt:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/OneUptime/oneuptime/release/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+Beim ersten Start erzeugt `init-secrets` zufällige 256-Bit-Secrets in persistenten Docker-Volumes, sodass Neustarts sie automatisch wiederverwenden, und die ClickHouse-Konfiguration ist direkt in die Compose-Datei eingebettet. Um einen eigenen `HOST`, HTTPS, Ports oder eigene Secrets festzulegen, legen Sie eine reguläre `.env`-Datei neben `compose.quickstart.yml` ab und führen `docker compose -f compose.quickstart.yml up -d` erneut aus.
+
+### Vollständige Repository-Installation
+
 :::steps
 ### Den Release-Branch klonen
 
@@ -442,7 +455,10 @@ services:
 Setzen Sie die eigene private Adresse des Servers an die Stelle von `10.0.0.5`, nie eine öffentliche, und geben Sie PostgreSQL zuerst ein eigenes Passwort (siehe [Das Datenbankpasswort ändern](#das-datenbankpasswort-ändern)). Führen Sie dann `npm start` aus, und PostgreSQL antwortet auch auf Port 5401 dieser Adresse.
 :::
 
-ClickHouse bewahrt Ihre Telemetrie im Docker-Volume `oneuptime_clickhouse` auf, und kein Skript sichert es. Wenn Sie diese Telemetrie behalten müssen, sichern Sie das Volume mit einem ClickHouse-Werkzeug wie [clickhouse-backup](https://github.com/Altinity/clickhouse-backup), oder kopieren Sie es, während OneUptime gestoppt ist.
+ClickHouse bewahrt Ihre Telemetrie im Docker-Volume `oneuptime_clickhouse` auf. So sichern Sie ClickHouse zusammen mit PostgreSQL:
+
+- **Kleine Instanzen**: Übergeben Sie `--with-clickhouse` (`npm run backup -- --with-clickhouse`, oder setzen Sie `BACKUP_CLICKHOUSE=true` in `config.env`), um jede ClickHouse-Tabelle nach `Backups/clickhouse-<day>/` zu exportieren.
+- **Große Telemetriemengen (natives `BACKUP DATABASE`)**: Setzen Sie `CLICKHOUSE_BACKUP_DESTINATION` in `config.env` auf ein ClickHouse-Backupziel wie `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` oder `Disk('backups', 'clickhouse-{DAY}')` und führen Sie `npm run backup -- --clickhouse-native-backup` aus (oder setzen Sie `CLICKHOUSE_NATIVE_BACKUP=true`). ClickHouse schreibt direkt in den Objektspeicher oder auf die Backup-Festplatte, ohne Zeilen über stdout zu streamen; die Platzhalter `{DAY}` und `{TIMESTAMP}` werden automatisch ersetzt.
 
 Um PostgreSQL wiederherzustellen, lassen Sie PostgreSQL laufen, setzen Sie `DATABASE_RESTORE_*` in `config.env` (ein leeres `DATABASE_RESTORE_PASSWORD` übernimmt `DATABASE_PASSWORD`), und setzen Sie `DATABASE_RESTORE_FILENAME` auf das Backup, etwa `db-31.backup`. Führen Sie dann `npm run restore` (oder `bash restore.sh`) aus. Die Zieldatenbank muss bereits existieren; in einer laufenden Installation tut sie das.
 
@@ -500,6 +516,36 @@ Nach diesen 30 Minuten belegten die Daten von PostgreSQL 163 MiB und die von Cli
 Dieses Profil läuft also auf einem Server mit 4 CPU-Kernen und 6 GB Arbeitsspeicher, mit Platz für das System, Docker und ein Update. nginx in `ingress` startet einen Worker pro Kern, auf einem Server mit mehr Kernen braucht es also mehr: etwa 510 MiB bei 32 Kernen.
 
 Eine Sonde prüft mit ihren Standardeinstellungen bis zu 50 Monitore gleichzeitig: 5 Worker (`GLOBAL_PROBE_1_MONITORING_WORKERS`) mit je 10 Monitoren (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Sie fragt nach weiteren, sobald sie Platz hat, und ist so nicht auf 50 Monitore pro Minute begrenzt: Gemessen mit 252 Website-, API- und Port-Monitoren, die jede Minute prüfen, prüfte sie jeden davon jede Minute. Die Sonde von Release 15.0.0 fragte nur einmal pro Minute und prüfte daher höchstens 50 Monitore pro Minute: Damit die 100 Monitore jede Minute geprüft werden, setzte die Messung oben `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` in `config.env`. Eine Sonde, die in Rückstand gerät, zeigt das unter OneUptime-Zustand im Admin-Dashboard: Erhöhen Sie eine der beiden Einstellungen in `config.env`, damit sie mehr gleichzeitig prüft.
+
+## Profile für wenig RAM und Skalierung
+
+Zwei Compose-Overlay-Dateien liegen neben `docker-compose.yml`, um OneUptime für knappe Hosts oder Mehrkernserver zu dimensionieren, ohne die Basisdatei zu ändern.
+
+### Low-RAM-Overlay (Server mit 4–8 GB)
+
+Schichten Sie `docker-compose.low-ram.yml` darüber, um den Container-Speicher zu begrenzen, PostgreSQL abzustimmen (`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), Valkey (`VALKEY_MAX_MEMORY=256mb`) und ClickHouse-Mark-Caches (`64 MiB` / `32 MiB`) zu deckeln, die Telemetrie-Aufnahme abzuschalten und `global-runner` auszulassen:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### Scale-Overlay und optionale Profile (Server mit 16+ GB)
+
+Schichten Sie `docker-compose.scale.yml` darüber, um die Speicherlimits für PostgreSQL, ClickHouse und Valkey anzuheben und optional eigene `worker`-, `telemetry-writer`- und `pgbouncer`-Schichten über Docker-Compose-Profile abzutrennen:
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| Profil | Was es hinzufügt | Passende Einstellungen in `config.env` |
+| --- | --- | --- |
+| `worker` | Dedizierte BullMQ-Queue-Worker (`WORKER_REPLICAS`, Standard `2`). | Setzen Sie `DISABLE_QUEUE_WORKERS=true`, damit `app` nur API/UI/Ingest bedient. |
+| `telemetry-writer` | ClickHouse-Fan-in-Schreibschicht fester Größe (`TELEMETRY_WRITER_REPLICAS`, Standard `2`). | Setzen Sie `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
+| `pgbouncer` | PgBouncer-Transaktions-Verbindungspooler auf dem internen Port `6432`. | Setzen Sie `DATABASE_HOST=pgbouncer` und `DATABASE_PORT=6432`. |
+
+Sie können die Datenspeicher-Limits auch direkt in `config.env` über `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` und `VALKEY_MAX_MEMORY` feinabstimmen.
 
 ## OneUptime aktualisieren
 

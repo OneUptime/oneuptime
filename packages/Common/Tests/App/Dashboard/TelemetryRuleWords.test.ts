@@ -1220,11 +1220,13 @@ describe("a rule's name and titles follow an edit while OneUptime wrote them", (
   });
 
   describe("what a rule's measure takes with it", () => {
-    const unusual: Pick<TelemetryAlertRule, "filterType"> = {
+    const unusual: Pick<TelemetryAlertRule, "filterType" | "threshold"> = {
       filterType: FilterType.AnomalouslyHigh,
+      threshold: undefined,
     };
-    const above: Pick<TelemetryAlertRule, "filterType"> = {
+    const above: Pick<TelemetryAlertRule, "filterType" | "threshold"> = {
       filterType: FilterType.GreaterThan,
+      threshold: undefined,
     };
 
     test("an unusual rule moved to new or regressed exceptions starts on any", () => {

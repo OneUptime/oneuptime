@@ -1009,13 +1009,14 @@ describe("project-scoped permission resolution and access refresh", () => {
       TeamMemberService,
       "findBy",
     ).mockResolvedValue([member]);
-    const refreshGlobal: jest.SpyInstance = jest
-      .spyOn(AccessTokenService, "refreshUserGlobalAccessPermission")
-      .mockResolvedValue({
-        globalPermissions: [],
-        projectIds: [],
-        _type: "UserGlobalAccessPermission",
-      });
+    const refreshGlobal: jest.SpyInstance = getJestSpyOn(
+      AccessTokenService,
+      "refreshUserGlobalAccessPermission",
+    ).mockResolvedValue({
+      globalPermissions: [],
+      projectIds: [],
+      _type: "UserGlobalAccessPermission",
+    });
     const refreshTenant: jest.SpyInstance = getJestSpyOn(
       AccessTokenService,
       "refreshUserTenantAccessPermission",

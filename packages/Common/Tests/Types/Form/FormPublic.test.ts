@@ -1322,7 +1322,9 @@ describe("conditional field visibility on public submissions", () => {
     });
 
     expect(result.isValid).toBe(true);
-    expect(result.answers).toEqual({ env: "dev" });
+    if (result.isValid) {
+      expect(result.answers).toEqual({ env: "dev" });
+    }
   });
 
   test("enforces required check when conditional field is visible", () => {
@@ -1331,7 +1333,9 @@ describe("conditional field visibility on public submissions", () => {
       data: { answers: { env: "prod" } },
     });
     expect(missing.isValid).toBe(false);
-    expect(missing.errors).toEqual(["Customer impact is required."]);
+    if (!missing.isValid) {
+      expect(missing.errors).toEqual(["Customer impact is required."]);
+    }
 
     const provided: FormSubmissionValidationResult = validateFormSubmission({
       fields: conditionalFields,
@@ -1340,10 +1344,12 @@ describe("conditional field visibility on public submissions", () => {
       },
     });
     expect(provided.isValid).toBe(true);
-    expect(provided.answers).toEqual({
-      env: "prod",
-      customerImpact: "Checkout slow",
-    });
+    if (provided.isValid) {
+      expect(provided.answers).toEqual({
+        env: "prod",
+        customerImpact: "Checkout slow",
+      });
+    }
   });
 });
 

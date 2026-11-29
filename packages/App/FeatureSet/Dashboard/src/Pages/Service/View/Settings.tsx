@@ -50,7 +50,7 @@ const ServiceSettings: FunctionComponent<
             column: "telemetryServiceName",
             title: "Service Name (service.name)",
             description:
-              "What OpenTelemetry service.name reports. Leave blank for services without telemetry. Changing this re-keys the service, so telemetry that still reports the old name creates a new service.",
+              "Matches OpenTelemetry service.name. Leave blank without telemetry. Changing this makes telemetry with the old name create a new service.",
             placeholder: "checkout-api",
             required: false,
           },

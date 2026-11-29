@@ -28,12 +28,8 @@ function makeNode(
   const data: NodeDataProp = {
     id: componentId,
     metadataId: componentId,
-    title: componentId,
-    description: "",
     componentType,
     nodeType: NodeType.Node,
-    inPorts: [],
-    outPorts: [],
     arguments: {},
     returnValues: {},
     error: "",
@@ -71,50 +67,57 @@ describe("buildNodeExecutionOverlays", () => {
     ];
 
     const trace: WorkflowStepTrace = {
-      version: 1,
       isDryRun: true,
       steps: [
         {
           componentId: "manual-1",
           metadataId: "manual",
           title: "Manual",
-          order: 1,
           status: WorkflowStepStatus.Success,
           startedAt: "2026-05-01T00:00:00.000Z",
-          endedAt: "2026-05-01T00:00:00.005Z",
+          completedAt: "2026-05-01T00:00:00.005Z",
           durationInMs: 5,
+          argumentValues: {},
+          returnValues: {},
+          executedPort: null,
         },
         {
           componentId: "transform-1",
           metadataId: "transform-data",
           title: "Transform Data",
-          order: 2,
           status: WorkflowStepStatus.Success,
           startedAt: "2026-05-01T00:00:00.005Z",
-          endedAt: "2026-05-01T00:00:00.017Z",
+          completedAt: "2026-05-01T00:00:00.017Z",
           durationInMs: 12,
+          argumentValues: {},
+          returnValues: {},
+          executedPort: null,
         },
         {
           componentId: "slack-1",
           metadataId: "slack-send-message-to-channel",
           title: "Slack",
-          order: 3,
           status: WorkflowStepStatus.Success,
           isDryRunSimulated: true,
           startedAt: "2026-05-01T00:00:00.017Z",
-          endedAt: "2026-05-01T00:00:00.019Z",
+          completedAt: "2026-05-01T00:00:00.019Z",
           durationInMs: 2,
+          argumentValues: {},
+          returnValues: {},
+          executedPort: null,
         },
         {
           componentId: "api-1",
           metadataId: "api-post",
           title: "API Post",
-          order: 4,
           status: WorkflowStepStatus.Error,
           errorMessage: "HTTP 500",
           startedAt: "2026-05-01T00:00:00.019Z",
-          endedAt: "2026-05-01T00:00:00.119Z",
+          completedAt: "2026-05-01T00:00:00.119Z",
           durationInMs: 100,
+          argumentValues: {},
+          returnValues: {},
+          executedPort: null,
         },
       ],
     };
@@ -137,18 +140,19 @@ describe("buildNodeExecutionOverlays", () => {
       makeNode("n2", "transform-1"),
     ];
     const trace: WorkflowStepTrace = {
-      version: 1,
       singleStepComponentId: "transform-1",
       steps: [
         {
           componentId: "transform-1",
           metadataId: "transform-data",
           title: "Transform Data",
-          order: 1,
           status: WorkflowStepStatus.Success,
           startedAt: "2026-05-01T00:00:00.000Z",
-          endedAt: "2026-05-01T00:00:00.008Z",
+          completedAt: "2026-05-01T00:00:00.008Z",
           durationInMs: 8,
+          argumentValues: {},
+          returnValues: {},
+          executedPort: null,
         },
       ],
     };
@@ -195,7 +199,7 @@ describe("autoLayoutWorkflowNodes", () => {
 
 describe("JsonBodyEditor", () => {
   test("opens in raw JSON mode by default and toggles cleanly to Key-Value Builder for flat objects", () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: ReturnType<typeof jest.fn> = jest.fn();
 
     render(
       <JsonBodyEditor

@@ -1136,11 +1136,21 @@ describe("the Status Pages Overview: the password, the badge, the feed and archi
     const feed: string = readSource(RSS_FEED);
 
     for (const server of RSS_FEED_SERVERS) {
+      const source: string = readSource(server);
+      /*
+       * Both servers delegate item construction and XML rendering to
+       * StatusPageRssFeed: the standalone server via StatusPageRssFeed.build
+       * and the combined App frontend in-process via StatusPageRssFeed.buildItems
+       * + StatusPageRssFeed.render (no HTTP self-loopback).
+       */
+      const writesTheFeed: boolean =
+        source.includes("await StatusPageRssFeed.build({") ||
+        (source.includes("StatusPageRssFeed.buildItems({") &&
+          source.includes("StatusPageRssFeed.render({"));
+
       expect({
         server: server,
-        writesTheFeed: readSource(server).includes(
-          "await StatusPageRssFeed.build({",
-        ),
+        writesTheFeed: writesTheFeed,
       }).toEqual({ server: server, writesTheFeed: true });
     }
 

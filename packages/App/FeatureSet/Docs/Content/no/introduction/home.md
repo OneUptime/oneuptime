@@ -66,7 +66,7 @@ Hvert steg krysser seg selv av når tingen virker, ikke når en post finnes, og 
 | --- | --- | --- |
 | **Importer fra verktøyet du bruker nå** | En import fra et annet verktøy er fullført. | **Importer fra et annet verktøy** |
 | **Opprett din første monitor** | Den første sjekken kommer inn. | Det veiledede oppsettet **Vite når nettstedet eller API-et mitt er nede**, eller listen **Monitorer** for den som ikke kan opprette monitorer. |
-| **Koble til en server eller en klynge** | De første målingene kommer inn. | **Verter** |
+| **Koble til en server eller en klynge** | De første målingene kommer inn. | Det veiledede oppsettet **Koble til servere, Kubernetes eller sky** |
 | **Send de første loggene, målingene eller sporene dine** | Prosjektets første logger, målinger, spor, unntak eller profiler kommer inn. | Det veiledede oppsettet **Send logger, målinger og spor, og få deretter varsler** |
 | **Sett opp en vaktpolicy** | Et testvarsel blir kvittert, et varsel når noen, eller en vaktregel eller en monitor kjører en policy som kan nå noen. | Det veiledede oppsettet **Varsle rett person når noe går ned** |
 | **Publiser en statusside** | En statusside viser en monitor. | Det veiledede oppsettet **Publiser en statusside**, eller listen **Statussider** for den som ikke kan opprette statussider. |

@@ -30,7 +30,9 @@ import ProjectProductsStore, {
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 import ObjectID from "../../../Types/ObjectID";
 import ProductKey from "../../../Types/Product/ProductKey";
+import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
 import { ProductUsage } from "../../../Types/Product/ProductUsage";
+import { ServerProductOffReason } from "../../../Types/Product/ServerProductOffReason";
 import ProjectUtil from "../../../UI/Utils/Project";
 
 /*
@@ -42,11 +44,13 @@ import ProjectUtil from "../../../UI/Utils/Project";
 const PROJECT_ID: string = "11670000-0000-4000-8000-000000000001";
 
 let mockProductsState: ProjectProductsState = {
-  isLoading: false,
+  isFresh: true,
+  error: null,
   answer: {
+    ...getEmptyProjectProductsAnswer(),
     offOnServer: {},
     usage: {},
-    hidden: {},
+    hidden: [],
   },
 };
 
@@ -60,11 +64,13 @@ function renderConnectHub(): void {
 
 beforeEach(() => {
   mockProductsState = {
-    isLoading: false,
+    isFresh: true,
+    error: null,
     answer: {
+      ...getEmptyProjectProductsAnswer(),
       offOnServer: {},
       usage: {},
-      hidden: {},
+      hidden: [],
     },
   };
 
@@ -210,14 +216,16 @@ describe("ConnectHubCatalog", () => {
 describe("ConnectHubView", () => {
   test("renders heading, categories, guided setup & in-use pills, and Fleet bridge", () => {
     mockProductsState = {
-      isLoading: false,
+      isFresh: true,
+      error: null,
       answer: {
+        ...getEmptyProjectProductsAnswer(),
         offOnServer: {},
         usage: {
           [ProductKey.Hosts]: ProductUsage.InUse,
           [ProductKey.Kubernetes]: ProductUsage.InUse,
         },
-        hidden: {},
+        hidden: [],
       },
     };
 
@@ -278,13 +286,15 @@ describe("ConnectHubView", () => {
 
   test("hides Fleet bridge when Inventory is off on the server", () => {
     mockProductsState = {
-      isLoading: false,
+      isFresh: true,
+      error: null,
       answer: {
+        ...getEmptyProjectProductsAnswer(),
         offOnServer: {
-          [ProductKey.Inventory]: true,
+          [ProductKey.Inventory]: ServerProductOffReason.SwitchedOff,
         },
         usage: {},
-        hidden: {},
+        hidden: [],
       },
     };
 

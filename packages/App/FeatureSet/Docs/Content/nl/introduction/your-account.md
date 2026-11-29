@@ -24,6 +24,7 @@ Klik op uw foto rechtsboven in het dashboard.
 | Item | Wat het doet |
 | --- | --- |
 | **Gebruikersprofiel** | Opent **Gebruikersprofiel**: uw naam, e-mailadres, tijdzone, taal, foto en de beveiliging van uw aanmelding. |
+| **Mijn meldingen & piketdienst** | Opent **Gebruikersinstellingen** voor het huidige project: hoe OneUptime u bereikt en wanneer u wordt opgeroepen. |
 | **Admin-dashboard** | Opent het Admin Dashboard. Alleen hoofdbeheerders van een zelf-gehoste installatie zien dit. |
 | **Thema** | Stelt het thema van het dashboard in: **Licht**, **Donker** of **Systeem**, dat licht of donker is zoals uw apparaat is ingesteld. |
 | **Afmelden** | Meldt u af, meteen op elke OneUptime-server. Waar uw beheerder het heeft ingesteld, meldt het u ook af bij uw identiteitsprovider. |

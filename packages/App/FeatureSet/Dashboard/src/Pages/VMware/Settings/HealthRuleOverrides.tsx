@@ -18,6 +18,7 @@ import {
 import { VMwareHealthRuleKey } from "Common/Types/VMware/VMwareHealthRules";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { LABEL_WITH_COLON } from "Common/UI/Utils/LabelWithColon";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -39,6 +40,15 @@ import React, {
  * dialog (VMwareHealthRuleOverrideModal); Delete gives the part back to the
  * broader rules.
  */
+
+const SCOPE_WITH_NAME: Readonly<Record<VMwareHealthRuleScope, string>> = {
+  [VMwareHealthRuleScope.VCenter]: translationKey("Whole vCenter {{name}}"),
+  [VMwareHealthRuleScope.Cluster]: translationKey("Cluster {{name}}"),
+  [VMwareHealthRuleScope.Host]: translationKey("ESXi Host {{name}}"),
+  [VMwareHealthRuleScope.VirtualMachine]: translationKey(
+    "Virtual Machine {{name}}",
+  ),
+};
 
 export const VMWARE_HEALTH_RULE_OVERRIDES_TABLE_ID: string =
   "vmware-health-rule-overrides";
@@ -184,14 +194,15 @@ const VMwareHealthRuleOverridesCard: FunctionComponent<ComponentProps> = (
                   data-testid="vmware-health-rule-override-applies-to"
                 >
                   <span className="text-sm font-medium text-gray-900">
-                    {tx(VMWARE_HEALTH_RULE_SCOPE_WORDS[scope])}
                     {item.resourceName ? (
-                      <>
-                        {" "}
-                        <bdi>{item.resourceName}</bdi>
-                      </>
+                      <TranslatedSentence
+                        template={SCOPE_WITH_NAME[scope]}
+                        slots={{
+                          name: <bdi>{item.resourceName}</bdi>,
+                        }}
+                      />
                     ) : (
-                      <></>
+                      tx(VMWARE_HEALTH_RULE_SCOPE_WORDS[scope])
                     )}
                   </span>
                   <span className="text-xs text-gray-500">

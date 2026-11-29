@@ -27,6 +27,7 @@ import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
 import AggregationType from "../../../Types/BaseDatabase/AggregationType";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { JSONObject, ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
   MinifiedStackFrame,
@@ -134,10 +135,14 @@ describe("AddTelemetryToDashboardModal (#11684)", () => {
     createdDashboard._id = NEW_DASHBOARD_ID;
     createdDashboard.name = "Checkout Logs Board";
 
-    const createSpy: jest.SpiedFunction<typeof ModelAPI.create> = jest
+    const createSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(ModelAPI, "create")
       .mockResolvedValue(
-        new HTTPResponse<Dashboard>(200, createdDashboard, {}),
+        new HTTPResponse<Dashboard>(
+          200,
+          createdDashboard as unknown as JSONObject,
+          {},
+        ),
       );
     jest.spyOn(ModelAPI, "getList").mockResolvedValue({
       data: [],
@@ -145,12 +150,12 @@ describe("AddTelemetryToDashboardModal (#11684)", () => {
       skip: 0,
       limit: 10,
     });
-    const toastSpy: jest.SpiedFunction<typeof Toast.success> = jest
+    const toastSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Toast, "success")
       .mockImplementation(() => {
         return "toast-id";
       });
-    const onClose: jest.Mock<() => void> = jest.fn<() => void>();
+    const onClose: ReturnType<typeof jest.fn> = jest.fn();
 
     render(
       <MemoryRouter>
@@ -198,10 +203,10 @@ describe("AddTelemetryToDashboardModal (#11684)", () => {
     existingWithConfig._id = DASHBOARD_ID;
     existingWithConfig.name = "SRE Overview";
     existingWithConfig.dashboardViewConfig = {
-      _type: "DashboardViewConfig",
+      _type: ObjectType.DashboardViewConfig,
       components: [
         {
-          _type: "DashboardTextComponent",
+          _type: ObjectType.DashboardComponent,
           componentType: DashboardComponentType.Text,
           componentId: new ObjectID("90000000-0000-4000-8000-000000000001"),
           topInDashboardUnits: 0,
@@ -214,6 +219,7 @@ describe("AddTelemetryToDashboardModal (#11684)", () => {
             text: "Existing note",
             isBold: false,
             isItalic: false,
+            isUnderline: false,
             isMarkdown: false,
           },
         },
@@ -228,15 +234,19 @@ describe("AddTelemetryToDashboardModal (#11684)", () => {
       limit: 10,
     });
     jest.spyOn(ModelAPI, "getItem").mockResolvedValue(existingWithConfig);
-    const updateSpy: jest.SpiedFunction<typeof ModelAPI.updateById> = jest
+    const updateSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(ModelAPI, "updateById")
       .mockResolvedValue(
-        new HTTPResponse<Dashboard>(200, existingWithConfig, {}),
+        new HTTPResponse<Dashboard>(
+          200,
+          existingWithConfig as unknown as JSONObject,
+          {},
+        ),
       );
     jest.spyOn(Toast, "success").mockImplementation(() => {
       return "toast-id";
     });
-    const onClose: jest.Mock<() => void> = jest.fn<() => void>();
+    const onClose: ReturnType<typeof jest.fn> = jest.fn();
 
     render(
       <MemoryRouter>
@@ -259,7 +269,7 @@ describe("AddTelemetryToDashboardModal (#11684)", () => {
 
     const updateArgs: {
       data: { dashboardViewConfig: { components: Array<unknown> } };
-    } = updateSpy.mock.calls[0]![0] as {
+    } = updateSpy.mock.calls[0]![0] as unknown as {
       data: { dashboardViewConfig: { components: Array<unknown> } };
     };
     expect(updateArgs.data.dashboardViewConfig.components).toHaveLength(2);
@@ -391,26 +401,24 @@ describe("TraceSignals non-exemplar metrics, spike markers, and infra links (#11
           };
           if (aggregateBy.aggregationType === AggregationType.P95) {
             return {
-              data: [
-                { timestamp: traceStart.toISOString(), value: 185_000_000 },
-              ],
+              data: [{ timestamp: traceStart, value: 185_000_000 }],
             };
           }
           if (aggregateBy.query?.statusCode !== undefined) {
             return {
-              data: [{ timestamp: traceStart.toISOString(), value: 12 }],
+              data: [{ timestamp: traceStart, value: 12 }],
             };
           }
           if (aggregateBy.query?.name === "k8s.pod.cpu.utilization") {
             return {
-              data: [{ timestamp: traceStart.toISOString(), value: 0.74 }],
+              data: [{ timestamp: traceStart, value: 0.74 }],
             };
           }
           if (aggregateBy.query?.name === "k8s.pod.memory.usage") {
             return {
               data: [
                 {
-                  timestamp: traceStart.toISOString(),
+                  timestamp: traceStart,
                   value: 512 * 1024 * 1024,
                 },
               ],
@@ -418,16 +426,16 @@ describe("TraceSignals non-exemplar metrics, spike markers, and infra links (#11
           }
           if (aggregateBy.query?.name === "system.cpu.utilization") {
             return {
-              data: [{ timestamp: traceStart.toISOString(), value: 0.61 }],
+              data: [{ timestamp: traceStart, value: 0.61 }],
             };
           }
           if (aggregateBy.query?.name === "system.memory.utilization") {
             return {
-              data: [{ timestamp: traceStart.toISOString(), value: 0.82 }],
+              data: [{ timestamp: traceStart, value: 0.82 }],
             };
           }
           return {
-            data: [{ timestamp: traceStart.toISOString(), value: 400 }],
+            data: [{ timestamp: traceStart, value: 400 }],
           };
         },
       );
@@ -531,8 +539,9 @@ describe("TelemetryPrivacyRulesHub (#11684)", () => {
     goTo(
       `/dashboard/${PROJECT_ID}/settings/telemetry-privacy-rules?tab=traces`,
     );
-    const setQuerySpy: jest.SpiedFunction<typeof Navigation.setQueryString> =
-      jest.spyOn(Navigation, "setQueryString").mockImplementation(() => {});
+    const setQuerySpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Navigation, "setQueryString")
+      .mockImplementation(() => {});
 
     render(
       <MemoryRouter>
@@ -542,6 +551,8 @@ describe("TelemetryPrivacyRulesHub (#11684)", () => {
               `/dashboard/${PROJECT_ID}/settings/telemetry-privacy-rules`,
             )
           }
+          currentProject={null}
+          hasPaymentMethod={false}
         />
       </MemoryRouter>,
     );

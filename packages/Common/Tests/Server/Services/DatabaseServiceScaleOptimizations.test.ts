@@ -43,19 +43,19 @@ describe("DatabaseService read-replica routing (useReadReplica)", () => {
     rawResult?: Array<Record<string, unknown>>;
     throwOnQuery?: Error;
   }): {
-    primaryRepo: Record<string, jest.Mock>;
-    slaveRepo: Record<string, jest.Mock>;
-    createQueryRunner: jest.Mock;
-    release: jest.Mock;
+    primaryRepo: Record<string, ReturnType<typeof jest.fn>>;
+    slaveRepo: Record<string, ReturnType<typeof jest.fn>>;
+    createQueryRunner: ReturnType<typeof jest.fn>;
+    release: ReturnType<typeof jest.fn>;
   } {
     const createQueryBuilderMock: (
       rawResult: Array<Record<string, unknown>>,
       countResult: number,
-    ) => Record<string, jest.Mock> = (
+    ) => Record<string, ReturnType<typeof jest.fn>> = (
       rawResult: Array<Record<string, unknown>>,
       countResult: number,
-    ): Record<string, jest.Mock> => {
-      const qb: Record<string, jest.Mock> = {
+    ): Record<string, ReturnType<typeof jest.fn>> => {
+      const qb: Record<string, ReturnType<typeof jest.fn>> = {
         select: jest.fn().mockReturnThis(),
         addSelect: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
@@ -83,7 +83,7 @@ describe("DatabaseService read-replica routing (useReadReplica)", () => {
       return qb;
     };
 
-    const primaryRepo: Record<string, jest.Mock> = {
+    const primaryRepo: Record<string, ReturnType<typeof jest.fn>> = {
       find: jest.fn(async () => {
         return options.findResult ?? [];
       }),
@@ -100,10 +100,10 @@ describe("DatabaseService read-replica routing (useReadReplica)", () => {
         findRelationWithPropertyPath: () => {
           return undefined;
         },
-      } as unknown as jest.Mock,
+      } as unknown as ReturnType<typeof jest.fn>,
     };
 
-    const slaveRepo: Record<string, jest.Mock> = {
+    const slaveRepo: Record<string, ReturnType<typeof jest.fn>> = {
       find: jest.fn(async () => {
         if (options.throwOnQuery) {
           throw options.throwOnQuery;
@@ -126,10 +126,10 @@ describe("DatabaseService read-replica routing (useReadReplica)", () => {
         findRelationWithPropertyPath: () => {
           return undefined;
         },
-      } as unknown as jest.Mock,
+      } as unknown as ReturnType<typeof jest.fn>,
     };
 
-    const release: jest.Mock = jest.fn(async () => {
+    const release: ReturnType<typeof jest.fn> = jest.fn(async () => {
       return undefined;
     });
 
@@ -142,7 +142,7 @@ describe("DatabaseService read-replica routing (useReadReplica)", () => {
       release: release,
     } as unknown as QueryRunner;
 
-    const createQueryRunner: jest.Mock = jest.fn(() => {
+    const createQueryRunner: ReturnType<typeof jest.fn> = jest.fn(() => {
       return queryRunner;
     });
 
@@ -415,7 +415,7 @@ describe("DatabaseService.hardDeleteBy unordered batch lookup & retention purges
     const service: DatabaseService<WhatsAppLog> =
       new DatabaseService<WhatsAppLog>(WhatsAppLog);
 
-    const findMock: jest.Mock = jest.fn(async () => {
+    const findMock: ReturnType<typeof jest.fn> = jest.fn(async () => {
       return [];
     });
 
@@ -446,7 +446,7 @@ describe("DatabaseService.hardDeleteBy unordered batch lookup & retention purges
     const service: DatabaseService<WhatsAppLog> =
       new DatabaseService<WhatsAppLog>(WhatsAppLog);
 
-    const findMock: jest.Mock = jest.fn(async () => {
+    const findMock: ReturnType<typeof jest.fn> = jest.fn(async () => {
       return [];
     });
 
