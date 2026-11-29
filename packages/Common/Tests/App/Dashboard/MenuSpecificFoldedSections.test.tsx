@@ -554,18 +554,18 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
     );
   }
 
-  test("on the cluster's overview, AI, Scaling and Observability are folded", async () => {
+  test("on the cluster's overview, Basic and Workloads stay open while secondary sections fold", async () => {
     await renderClusterMenuAt(PageMap.KUBERNETES_CLUSTER_VIEW);
 
     expect(sectionStates()).toEqual([
       { title: "Basic", expanded: true },
       { title: "AI", expanded: false },
-      { title: "Telemetry", expanded: true },
+      { title: "Telemetry", expanded: false },
       { title: "Workloads", expanded: true },
-      { title: "Infrastructure", expanded: true },
+      { title: "Infrastructure", expanded: false },
       { title: "Scaling", expanded: false },
       { title: "Observability", expanded: false },
-      { title: "Activity", expanded: true },
+      { title: "Activity", expanded: false },
       { title: "Developer", expanded: false },
       { title: "Advanced", expanded: false },
     ]);
@@ -612,10 +612,10 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
    * cluster starts (issue #5179): open from the overview on, right after
    * Logs, not folded into Observability.
    */
-  test("Events is in sight under Telemetry, right after Logs", async () => {
+  test("Events sits under Telemetry, right after Logs, and opens Telemetry on visit", async () => {
     await renderClusterMenuAt(PageMap.KUBERNETES_CLUSTER_VIEW);
 
-    expect(isExpanded("Telemetry")).toBe(true);
+    expect(isExpanded("Telemetry")).toBe(false);
     expect(hrefsIn("Telemetry")).toEqual([
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_METRICS),
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_TRACES),
@@ -623,6 +623,11 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_EVENTS),
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_PROFILES),
     ]);
+
+    cleanup();
+    await renderClusterMenuAt(PageMap.KUBERNETES_CLUSTER_VIEW_EVENTS);
+    expect(isExpanded("Telemetry")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Events"]);
   });
 });
 

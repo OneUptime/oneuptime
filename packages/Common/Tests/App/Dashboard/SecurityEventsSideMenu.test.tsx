@@ -354,7 +354,7 @@ describe("Security Events side menu", () => {
     expect(new Set(drawings).size).toBe(drawings.length);
   });
 
-  test("on the overview, folds Detections, AI, Workspace, Connections and Settings and keeps the everyday sections open", async () => {
+  test("on the overview, folds Detections, Playbooks, AI, Workspace, Connections and Settings and keeps the everyday sections open", async () => {
     await renderSecurityMenu();
 
     expect(
@@ -366,7 +366,7 @@ describe("Security Events side menu", () => {
       ["Security Cases", true],
       ["Events", true],
       ["Detections", false],
-      ["Playbooks", true],
+      ["Playbooks", false],
       ["AI", false],
       ["Workspace", false],
       ["Connections", false],
@@ -377,6 +377,7 @@ describe("Security Events side menu", () => {
       "opacity-0",
       "invisible",
     );
+    expect(sectionBody("Playbooks")).toHaveClass("invisible");
     expect(sectionBody("AI")).toHaveClass("invisible");
     expect(sectionBody("Workspace")).toHaveClass("invisible");
     expect(sectionBody("Connections")).toHaveClass("invisible");

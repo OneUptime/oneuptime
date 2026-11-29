@@ -651,7 +651,7 @@ describe("a service a cloud may not run", () => {
 
   test("the section itself only for a cloud that runs one of them", () => {
     const section: number = sideMenu.indexOf(
-      '<SideMenuSection title="Orchestration">',
+      '<SideMenuSection title="Orchestration"',
     );
     expect(sideMenu.substring(section - 30, section)).toContain(
       "runsHeat || runsMagnum ? (",
