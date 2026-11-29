@@ -21,6 +21,7 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  ebpf.enabled: true
 tests:
   - it: asks the pinned OBI for application_span_otel
     templates:

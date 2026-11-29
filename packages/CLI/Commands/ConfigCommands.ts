@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import * as ConfigManager from "../Core/ConfigManager";
+import { handleError } from "../Core/ErrorHandler";
 import { CLIContext, OutputFormat } from "../Types/CLITypes";
 import {
   createJsonOption,
@@ -9,38 +10,143 @@ import {
   printSuccess,
   printError,
   printInfo,
+  printWarning,
   resolveOutputFormat,
 } from "../Core/OutputFormatter";
-import { maskApiKey } from "./UtilityCommands";
+import { maskApiKey, readKeyProject } from "./UtilityCommands";
+import {
+  isInteractiveTerminal,
+  promptSecret,
+  promptText,
+  readStdinTrimmed,
+} from "../Utils/InteractivePrompt";
+import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import Table from "cli-table3";
 import chalk from "chalk";
+
+export const DEFAULT_INSTANCE_URL: string = "https://oneuptime.com";
+const HTTP_URL_SCHEME: RegExp = /^https?:\/\//i;
 
 export function registerConfigCommands(program: Command): void {
   // Login command
   const loginCmd: Command = program
     .command("login")
     .description("Authenticate with a OneUptime instance")
-    .argument("<api-key>", "API key for authentication")
     .argument(
-      "<instance-url>",
+      "[api-key]",
+      "API key for authentication (omit to prompt securely or use --api-key-stdin)",
+    )
+    .argument(
+      "[instance-url]",
       "OneUptime instance URL (e.g. https://oneuptime.com)",
     )
     .option("--context-name <name>", "Name for this context", "default")
+    .option("--api-key-stdin", "Read the API key from standard input")
+    .option(
+      "--skip-verify",
+      "Save credentials without validating them against the server",
+    )
     .addOption(createOutputOption())
     .addOption(createJsonOption())
     .action(
-      (
-        apiKey: string,
-        instanceUrl: string,
-        options: { contextName: string },
+      async (
+        apiKeyArg: string | undefined,
+        instanceUrlArg: string | undefined,
+        options: {
+          contextName: string;
+          apiKeyStdin?: boolean;
+          skipVerify?: boolean;
+        },
         cmd: Command,
       ) => {
         try {
+          const globals: Record<string, unknown> = cmd.optsWithGlobals();
+          const globalUrl: string | undefined =
+            typeof globals["url"] === "string" ? globals["url"] : undefined;
+          const globalApiKey: string | undefined =
+            typeof globals["apiKey"] === "string"
+              ? globals["apiKey"]
+              : undefined;
+
+          let resolvedUrl: string = (
+            instanceUrlArg ||
+            globalUrl ||
+            process.env["ONEUPTIME_URL"] ||
+            ""
+          ).trim();
+
+          if (!resolvedUrl && isInteractiveTerminal()) {
+            resolvedUrl = (
+              await promptText("OneUptime instance URL", DEFAULT_INSTANCE_URL)
+            ).trim();
+          }
+
+          if (!resolvedUrl) {
+            throw new Error(
+              "Instance URL is required. Pass --url <url>, set ONEUPTIME_URL, or run `oneuptime login` interactively.",
+            );
+          }
+
+          const normalizedUrl: string = resolvedUrl.replace(/\/+$/, "");
+
+          if (!HTTP_URL_SCHEME.test(normalizedUrl)) {
+            throw new Error(
+              `Invalid instance URL "${resolvedUrl}". Include http:// or https:// (for example, https://oneuptime.com).`,
+            );
+          }
+
+          // Validate URL syntax before attempting a network request or saving.
+          URL.fromString(normalizedUrl);
+
+          let resolvedApiKey: string = "";
+          let passedKeyInArgv: boolean = false;
+
+          if (options.apiKeyStdin) {
+            resolvedApiKey = await readStdinTrimmed();
+          } else if (apiKeyArg) {
+            resolvedApiKey = apiKeyArg.trim();
+            passedKeyInArgv = true;
+          } else if (globalApiKey) {
+            resolvedApiKey = globalApiKey.trim();
+            passedKeyInArgv = true;
+          } else if (process.env["ONEUPTIME_API_KEY"]) {
+            resolvedApiKey = process.env["ONEUPTIME_API_KEY"].trim();
+          } else if (isInteractiveTerminal()) {
+            resolvedApiKey = (await promptSecret("API key")).trim();
+          }
+
+          if (!resolvedApiKey) {
+            throw new Error(
+              "API key is required. Run `oneuptime login` interactively, pass --api-key-stdin, or set ONEUPTIME_API_KEY.",
+            );
+          }
+
+          if (
+            passedKeyInArgv &&
+            !isJsonOutputRequested(cmd) &&
+            process.stderr.isTTY
+          ) {
+            printWarning(
+              "Passing an API key as a command argument can expose it in shell history or process listings. Prefer interactive `oneuptime login`, `--api-key-stdin`, or ONEUPTIME_API_KEY.",
+            );
+          }
+
+          let verified: boolean = false;
+          let project: { _id: string; name: string } | null = null;
+
+          if (!options.skipVerify) {
+            project = await readKeyProject({
+              apiUrl: normalizedUrl,
+              apiKey: resolvedApiKey,
+            });
+            verified = true;
+          }
+
           const context: CLIContext = {
             name: options.contextName,
-            apiUrl: instanceUrl.replace(/\/+$/, ""),
-            apiKey: apiKey,
+            apiUrl: normalizedUrl,
+            apiKey: resolvedApiKey,
           };
 
           ConfigManager.addContext(context);
@@ -50,7 +156,13 @@ export function registerConfigCommands(program: Command): void {
             // eslint-disable-next-line no-console
             console.log(
               formatOutput(
-                { name: context.name, apiUrl: context.apiUrl, isCurrent: true },
+                {
+                  name: context.name,
+                  apiUrl: context.apiUrl,
+                  isCurrent: true,
+                  verified,
+                  ...(project ? { project } : {}),
+                },
                 resolveOutputFormat(cmd),
               ),
             );
@@ -61,10 +173,7 @@ export function registerConfigCommands(program: Command): void {
             `Logged in successfully. Context "${context.name}" is now active.`,
           );
         } catch (error) {
-          printError(
-            `Login failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-          process.exit(1);
+          handleError(error);
         }
       },
     );

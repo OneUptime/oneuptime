@@ -47,17 +47,19 @@ Every command takes `-o` and `--json`, so the tables below leave them out. A com
 
 ### `oneuptime login`
 
-Saves an API key and an address as a context, and makes it the current one. See [Log in](/docs/cli/authentication#log-in).
+Verifies and saves an API key and an address as a context, and makes it the current one. See [Log in](/docs/cli/authentication#log-in).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument or option | Required | What it is | Default |
 | --- | --- | --- | --- |
-| `<api-key>` | Yes | An API key of your project | |
-| `<instance-url>` | Yes | Your OneUptime's address, such as `https://oneuptime.com` | |
+| `[api-key]` | No | An API key of your project (prompted if omitted) | |
+| `[instance-url]` | No | Your OneUptime's address, such as `https://oneuptime.com` | |
 | `--context-name <name>` | No | The name to save the context under | `default` |
+| `--api-key-stdin` | No | Read the API key from standard input | |
+| `--skip-verify` | No | Save credentials without validating them against OneUptime | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Deletes a record at once, without asking.
+Deletes a record. Asks to confirm in a terminal, and requires `--force` or `-y` in non-interactive mode.
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Argument or option | Required | What it is |
 | --- | --- | --- |
 | `<id>` | Yes | The record's ID |
-| `--force` | No | Accepted and changes nothing: `delete` never asks to confirm |
+| `--force` | No | Skip confirmation (required in non-interactive mode) |
+| `-y, --yes` | No | Skip confirmation (alias for `--force`) |
 | `--workflows-run-as <value>` | No | Custom roles only: what the workflows that run as the role run as once it is deleted, `Default` or `CustomRole`. A role that workflows run as is deleted only with it |
 | `--workflows-run-as-custom-role-id <id>` | No | Custom roles only: with `--workflows-run-as CustomRole`, the other custom role they run as |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 Lists every kind of record the CLI has a command for: its command, singular and plural names, type and API path, and the total. JSON gives each one's `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` and `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Option | Required | What it is | Default |
 | --- | --- | --- | --- |
 | `--type <type>` | No | `database` for records, `analytics` for telemetry | Both |
+| `--search <term>` | No | Filters resources by command name, singular or plural name, or API path | |
+
+### `oneuptime doctor`
+
+Checks CLI credentials, server reachability, CLI and server version alignment, authentication, and `/api/admin/health/doctor` when using an admin key.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Queries and tails application logs with operator-friendly filters for service, severity, time window and text search.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Option | Required | What it is | Default |
+| --- | --- | --- | --- |
+| `--service <name>` | No | Filter by service name or UUID | |
+| `--severity <level>` | No | Filter by severity: `Trace`, `Debug`, `Information`, `Warning`, `Error` or `Fatal` | |
+| `--since <duration>` | No | Relative duration such as `15m`, `1h`, `24h`, `7d`, or an ISO timestamp | `1h` |
+| `--search <text>` | No | Filter log bodies matching this text | |
+| `--limit <n>` | No | Maximum number of log entries per query | `50` |
+| `-f, --follow` | No | Keep polling for new logs until interrupted | |
+| `--interval <seconds>` | No | Poll interval in seconds when `--follow` is enabled | `2` |
+
+### `oneuptime completion`
+
+Generates a shell completion script for `bash`, `zsh` or `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Argument | Required | What it is |
+| --- | --- | --- |
+| `<shell>` | Yes | Target shell: `bash`, `zsh` or `fish` |
 
 ### `oneuptime version`
 

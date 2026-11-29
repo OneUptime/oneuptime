@@ -531,6 +531,8 @@ describe("the CLI docs hold the real program", () => {
 
   describe("what the commands print, as the pages quote it", () => {
     let printed: Array<string>;
+    const originalStdinTTY: boolean | undefined = process.stdin.isTTY;
+    const originalStderrTTY: boolean | undefined = process.stderr.isTTY;
 
     beforeEach(() => {
       if (fs.existsSync(CONFIG_FILE)) {
@@ -541,6 +543,16 @@ describe("the CLI docs hold the real program", () => {
       process.env["NO_COLOR"] = "1";
       delete process.env["ONEUPTIME_API_KEY"];
       delete process.env["ONEUPTIME_URL"];
+      Object.defineProperty(process.stdin, "isTTY", {
+        value: false,
+        writable: true,
+        configurable: true,
+      });
+      Object.defineProperty(process.stderr, "isTTY", {
+        value: false,
+        writable: true,
+        configurable: true,
+      });
       mockExecuteApiRequest.mockReset();
       jest
         .spyOn(console, "log")
@@ -558,6 +570,16 @@ describe("the CLI docs hold the real program", () => {
     });
 
     afterEach(() => {
+      Object.defineProperty(process.stdin, "isTTY", {
+        value: originalStdinTTY,
+        writable: true,
+        configurable: true,
+      });
+      Object.defineProperty(process.stderr, "isTTY", {
+        value: originalStderrTTY,
+        writable: true,
+        configurable: true,
+      });
       jest.restoreAllMocks();
       delete process.env["NO_COLOR"];
       delete process.env["ONEUPTIME_API_KEY"];
@@ -585,6 +607,7 @@ describe("the CLI docs hold the real program", () => {
         "--context-name",
         "staging",
       ]);
+      mockExecuteApiRequest.mockClear();
     }
 
     it("logs in as the pages say, under the default name unless one is given", async () => {
@@ -775,8 +798,8 @@ describe("the CLI docs hold the real program", () => {
           ],
           {},
         ],
-        [["monitor", "delete", EXAMPLE_ID, "-o", "table"], {}],
-        [["monitor", "delete", EXAMPLE_ID, "-o", "json"], {}],
+        [["monitor", "delete", EXAMPLE_ID, "--force", "-o", "table"], {}],
+        [["monitor", "delete", EXAMPLE_ID, "--force", "-o", "json"], {}],
       ] as Array<[Array<string>, unknown]>) {
         mockExecuteApiRequest.mockResolvedValueOnce(answer);
         printedFor.push([args, answer, await run(args)]);
@@ -816,12 +839,20 @@ describe("the CLI docs hold the real program", () => {
       );
     });
 
-    it("deletes without asking, whether or not --force is given", async () => {
+    it("refuses non-interactive delete without --force or --yes, and deletes when either is given", async () => {
       await loginToBoth();
 
+      const refused: Array<string> = await run([
+        "monitor",
+        "delete",
+        EXAMPLE_ID,
+      ]);
+      expect(refused.join("\n")).toContain("without --force (or --yes)");
+      expect(mockExecuteApiRequest).not.toHaveBeenCalled();
+
       for (const args of [
-        ["monitor", "delete", EXAMPLE_ID],
         ["monitor", "delete", EXAMPLE_ID, "--force"],
+        ["monitor", "delete", EXAMPLE_ID, "-y"],
       ]) {
         mockExecuteApiRequest.mockResolvedValueOnce({});
         expect(await run(args)).toEqual([
@@ -831,7 +862,7 @@ describe("the CLI docs hold the real program", () => {
 
       expect(mockExecuteApiRequest).toHaveBeenCalledTimes(2);
       expect(docsPage("resource-operations")).toContain(
-        "The CLI does not ask you to confirm, and there is no undo. It accepts `--force`, for scripts written with it, and `--force` changes nothing.",
+        "There is no undo. In a terminal, `delete` asks you to confirm before removing the record. In a non-interactive script or pipe, it refuses unless `--force` or `-y` (`--yes`) is given.",
       );
     });
 

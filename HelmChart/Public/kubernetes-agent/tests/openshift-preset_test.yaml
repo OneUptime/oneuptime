@@ -39,6 +39,8 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  ebpf.enabled: true
+  aiAgent.enabled: true
 tests:
   # --- The SCCs ---------------------------------------------------------------
   - it: creates no SCC on the standard preset

@@ -199,6 +199,7 @@ tests:
   - it: still runs eBPF on the standard preset, with its ConfigMap, Service and ports
     set:
       preset: standard
+      ebpf.enabled: true
     asserts:
       - template: templates/daemonset-ebpf.yaml
         hasDocuments:
@@ -230,6 +231,8 @@ tests:
           pattern: "(?m)^    traces:$"
 
   - it: still runs eBPF with no preset set
+    set:
+      ebpf.enabled: true
     asserts:
       - template: templates/daemonset-ebpf.yaml
         hasDocuments:
@@ -240,6 +243,7 @@ tests:
 
   - it: still runs the profiler on the standard preset when turned on
     set:
+      ebpf.enabled: true
       profiling.enabled: true
     asserts:
       - template: templates/daemonset-profiling.yaml

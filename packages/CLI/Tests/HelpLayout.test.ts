@@ -180,19 +180,28 @@ describe("--help laid out for a terminal", () => {
     expect(ours).toBe(incident.helpInformation());
   });
 
-  it("lists the root's commands at the column, a long one on a line of its own", () => {
-    const commands: Array<string> = sectionLines(
-      helpAt(buildProgram(), 100),
-      "Commands:",
-    );
-    const login: number = commands.indexOf(
-      "  login [options] <api-key> <instance-url>",
-    );
+  it("groups the root's commands by domain instead of dumping 450+ flat lines", () => {
+    const rootHelp: string = helpAt(buildProgram(), 100);
+    const lines: Array<string> = rootHelp.split("\n");
 
-    expect(commands.length).toBeGreaterThan(450);
-    expect(login).toBeGreaterThan(-1);
-    expect(commands[login + 1]?.search(NOT_SPACE)).toBe(DESCRIPTION_COLUMN);
-    expect(commands).toContain(
+    expect(lines.length).toBeLessThan(120);
+    expect(rootHelp).toContain("Core & Auth:");
+    expect(rootHelp).toContain("Incidents & On-Call:");
+    expect(rootHelp).toContain("Observability:");
+    expect(rootHelp).toContain("Infrastructure & Integrations:");
+    expect(rootHelp).toContain("Admin & Organization:");
+    expect(rootHelp).toContain("All Resources:");
+    expect(rootHelp).toContain("oneuptime resources --search <term>");
+    expect(rootHelp).toContain("doctor");
+    expect(rootHelp).toContain("logs");
+    expect(rootHelp).toContain("completion");
+
+    const loginIndex: number = lines.indexOf(
+      "  login [options] [api-key] [instance-url]",
+    );
+    expect(loginIndex).toBeGreaterThan(-1);
+    expect(lines[loginIndex + 1]?.search(NOT_SPACE)).toBe(DESCRIPTION_COLUMN);
+    expect(lines).toContain(
       `  ${"incident".padEnd(HELP_TERM_COLUMN_LIMIT + 2)}Manage Incidents (database)`,
     );
   });
