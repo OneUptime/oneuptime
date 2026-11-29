@@ -297,6 +297,22 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
       onDirtyChangeRef.current?.(nextDirty);
     };
 
+    /*
+     * When the form unmounts while its host modal stays open (for example when
+     * BasicFormModal swaps the form out for a loading skeleton or ModelFormModal
+     * replaces it with a load error), its unsaved edits are gone; clear dirty
+     * state so the host modal does not prompt to discard changes from an
+     * unmounted form.
+     */
+    useEffect(() => {
+      return () => {
+        if (isDirtyRef.current) {
+          isDirtyRef.current = false;
+          onDirtyChangeRef.current?.(false);
+        }
+      };
+    }, []);
+
     const noteReaderActed: () => void = (): void => {
       hasReaderActed.current = true;
     };

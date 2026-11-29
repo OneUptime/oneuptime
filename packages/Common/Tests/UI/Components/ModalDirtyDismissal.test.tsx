@@ -294,6 +294,55 @@ describe("BasicFormModal dirty-state dismissal guard", () => {
     fireEvent.click(screen.getByTestId("modal-discard-confirm-button"));
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it("clears dirty state when isLoading unmounts and remounts BasicForm", () => {
+    const onClose: MockFunction = getJestMockFunction();
+
+    const modalProps: React.ComponentProps<
+      typeof BasicFormModal<SimpleFormValues>
+    > = {
+      title: "Require Password",
+      onClose: onClose,
+      onSubmit: getJestMockFunction(),
+      formProps: {
+        id: "dirty-loading-reset-form",
+        fields: [
+          {
+            field: { title: true },
+            title: "Title",
+            fieldType: FormFieldSchemaType.Text,
+            required: true,
+            dataTestId: "title-input",
+          },
+        ],
+      },
+    };
+
+    const { rerender } = render(
+      <BasicFormModal<SimpleFormValues> {...modalProps} isLoading={false} />,
+    );
+
+    fireEvent.change(screen.getByTestId("title-input"), {
+      target: { value: "Draft" },
+    });
+
+    // Toggling isLoading unmounts BasicForm and discards its local edits.
+    rerender(
+      <BasicFormModal<SimpleFormValues> {...modalProps} isLoading={true} />,
+    );
+    rerender(
+      <BasicFormModal<SimpleFormValues>
+        {...modalProps}
+        isLoading={false}
+        error="Permission denied"
+      />,
+    );
+
+    // The remounted form is clean again, so Cancel closes immediately.
+    fireEvent.click(screen.getByTestId("modal-footer-close-button"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("modal-discard-confirm-bar")).toBeNull();
+  });
 });
 
 describe("ModelFormModal dirty-state dismissal guard", () => {
