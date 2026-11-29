@@ -13,6 +13,7 @@ import startCodeFixPolling from "./Jobs/PollCodeFixWork";
 import Register from "./Services/RegisterRunner";
 import KubectlExecutor from "./Services/KubectlExecutor";
 import RunnerIdentity from "./Utils/RunnerIdentity";
+import RunnerReadiness from "./Utils/RunnerReadiness";
 import WorkspaceManager from "./Utils/WorkspaceManager";
 import GitCredentials from "./Utils/GitCredentials";
 import RunnerCapabilities, {
@@ -92,7 +93,9 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       usesEncryptionSecret: false,
       statusOptions: {
         liveCheck: async () => {},
-        readyCheck: async () => {},
+        readyCheck: async (): Promise<void> => {
+          RunnerReadiness.checkReady();
+        },
       },
     });
 
@@ -130,6 +133,7 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * temporarily unreachable server must never kill the container.
      */
     await Register.registerRunner();
+    RunnerReadiness.markRegistered(RunnerIdentity.getRunnerId().toString());
 
     /*
      * Registration is what tells a project-scoped Runner which capabilities
@@ -203,6 +207,7 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       "Runner.disconnect",
       ShutdownPriority.Workers,
       async (): Promise<void> => {
+        RunnerReadiness.markDisconnecting();
         await signOff(heartbeat);
       },
     );
