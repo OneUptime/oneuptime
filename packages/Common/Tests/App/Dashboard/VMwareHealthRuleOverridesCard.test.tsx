@@ -8,6 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import React, { ReactElement } from "react";
 import VMwareHealthRuleOverridesCard, {
   VMWARE_HEALTH_RULE_OVERRIDES_TABLE_ID,
@@ -17,6 +18,7 @@ import VMwareVCenter from "../../../Models/DatabaseModels/VMwareVCenter";
 import ObjectID from "../../../Types/ObjectID";
 import { VMwareHealthRuleScope } from "../../../Types/VMware/VMwareHealthRuleOverrides";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { MEANING_KEYS, getWordOfMeaningKey } from "../../../Types/MeaningKeys";
 
 /*
  * VMware > Settings > Health Rules > Overrides (#11469): each vCenter,
@@ -170,6 +172,13 @@ describe("the Overrides card", () => {
     expect(props.query).toEqual({ projectId: PROJECT_ID });
     expect(props.isCreateable).toBe(true);
     expect(props.createVerb).toBe("Add");
+    /*
+     * Named by a key of its own: the bare "Override" is an on-call cover
+     * ("Vertretung" in German), which its delete dialog would say.
+     */
+    expect(props.singularName).toBe("Override (health rule)");
+    expect(MEANING_KEYS).toContain(props.singularName);
+    expect(getWordOfMeaningKey(props.singularName)).toBe("Override");
     expect(props.isDeleteable).toBe(true);
     // An override is changed in its own dialog, never in the table's form.
     expect(props.isEditable).toBe(false);
@@ -284,7 +293,7 @@ describe("the Overrides card", () => {
 
 describe("adding, editing and deleting", () => {
   test("Add Override opens the dialog for a new one; saving reads everything again", () => {
-    const onChanged: jest.Mock = jest.fn();
+    const onChanged: Mock<() => void> = jest.fn();
     render(
       <VMwareHealthRuleOverridesCard
         onChanged={onChanged as unknown as () => void}
@@ -309,7 +318,7 @@ describe("adding, editing and deleting", () => {
   });
 
   test("Edit opens the dialog on that override; closing it changes nothing", () => {
-    const onChanged: jest.Mock = jest.fn();
+    const onChanged: Mock<() => void> = jest.fn();
     render(
       <VMwareHealthRuleOverridesCard
         onChanged={onChanged as unknown as () => void}
@@ -319,7 +328,7 @@ describe("adding, editing and deleting", () => {
       scope: VMwareHealthRuleScope.Host,
       rules: { hostCpuWarningPercent: 99 },
     });
-    const done: jest.Mock = jest.fn();
+    const done: Mock<() => void> = jest.fn();
     act(() => {
       getTable().actionButtons[0]!.onClick(item, done as unknown as () => void);
     });
@@ -334,7 +343,7 @@ describe("adding, editing and deleting", () => {
   });
 
   test("deleting one gives the part back to the broader rules, and says so to the page", () => {
-    const onChanged: jest.Mock = jest.fn();
+    const onChanged: Mock<() => void> = jest.fn();
     render(
       <VMwareHealthRuleOverridesCard
         onChanged={onChanged as unknown as () => void}

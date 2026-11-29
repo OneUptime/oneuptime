@@ -27,6 +27,7 @@ import {
 } from "../../../../Utils/Inventory/InventoryItemPlacement";
 import { getTableColumns } from "../../../../Types/Database/TableColumn";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * What Inventory's Cluster, Host and Datacenter chips offer (#11470): one
@@ -122,16 +123,15 @@ describe("InventoryItemService.getPlacementOptions", () => {
 
   function spyAggregate(
     rows: Array<AggregateRow>,
-  ): jest.SpiedFunction<typeof InventoryItemService.aggregateBy> {
+  ): SpyInstance<typeof InventoryItemService.aggregateBy> {
     return jest
       .spyOn(InventoryItemService, "aggregateBy")
       .mockResolvedValue(rows);
   }
 
   test("reads the list's items of the project, as the caller, with a place at the level", async () => {
-    const aggregate: jest.SpiedFunction<
-      typeof InventoryItemService.aggregateBy
-    > = spyAggregate([{ place: "cluster-alpha", itemCount: "10552" }]);
+    const aggregate: SpyInstance<typeof InventoryItemService.aggregateBy> =
+      spyAggregate([{ place: "cluster-alpha", itemCount: "10552" }]);
 
     expect(
       await InventoryItemService.getPlacementOptions({
@@ -165,9 +165,8 @@ describe("InventoryItemService.getPlacementOptions", () => {
   });
 
   test("what is typed narrows the places, on the level's own column", async () => {
-    const aggregate: jest.SpiedFunction<
-      typeof InventoryItemService.aggregateBy
-    > = spyAggregate([]);
+    const aggregate: SpyInstance<typeof InventoryItemService.aggregateBy> =
+      spyAggregate([]);
     await InventoryItemService.getPlacementOptions({
       projectId,
       level: InventoryPlacementLevel.Host,

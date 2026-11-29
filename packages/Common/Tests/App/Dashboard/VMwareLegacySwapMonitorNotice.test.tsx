@@ -14,6 +14,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import React from "react";
 import VMwareLegacySwapMonitorNotice, {
   VMWARE_LEGACY_SWAP_CONFIRM_BUTTON,
@@ -117,15 +118,21 @@ function monitor(
   return row;
 }
 
-let getItemSpy: jest.SpiedFunction<typeof ModelAPI.getItem>;
-let updateSpy: jest.SpiedFunction<typeof ModelAPI.updateById>;
-let toastSpy: jest.SpiedFunction<typeof Toast.success>;
+let getItemSpy: SpyInstance<typeof ModelAPI.getItem>;
+let updateSpy: SpyInstance<typeof ModelAPI.updateById>;
+let toastSpy: SpyInstance<typeof Toast.success>;
 
 beforeEach(() => {
   getItemSpy = jest
     .spyOn(ModelAPI, "getItem")
-    .mockResolvedValue(monitor(legacySteps()) as never);
-  updateSpy = jest.spyOn(ModelAPI, "updateById").mockResolvedValue({} as never);
+    .mockResolvedValue(
+      monitor(legacySteps()) as never,
+    ) as unknown as SpyInstance<typeof ModelAPI.getItem>;
+  updateSpy = jest
+    .spyOn(ModelAPI, "updateById")
+    .mockResolvedValue({} as never) as unknown as SpyInstance<
+    typeof ModelAPI.updateById
+  >;
   toastSpy = jest.spyOn(Toast, "success").mockImplementation(() => {
     return undefined as never;
   });
@@ -162,7 +169,7 @@ describe("a monitor made from the version before #11468", () => {
   });
 
   test("the update is asked first, and changes only what it reads", async () => {
-    const onUpdated: jest.Mock = jest.fn();
+    const onUpdated: Mock<() => void> = jest.fn();
     render(
       <VMwareLegacySwapMonitorNotice
         monitorId={MONITOR_ID}

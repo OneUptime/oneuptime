@@ -109,7 +109,11 @@ const VMwareHealthRuleOverridesCard: FunctionComponent<ComponentProps> = (
         id={VMWARE_HEALTH_RULE_OVERRIDES_TABLE_ID}
         userPreferencesKey={VMWARE_HEALTH_RULE_OVERRIDES_TABLE_ID}
         name="VMware Health Rule Overrides"
-        singularName="Override"
+        /*
+         * Its own key: the bare "Override" is an on-call cover ("Vertretung"),
+         * which a delete dialog here would name it.
+         */
+        singularName="Override (health rule)"
         pluralName="Overrides"
         isDeleteable={true}
         isEditable={false}

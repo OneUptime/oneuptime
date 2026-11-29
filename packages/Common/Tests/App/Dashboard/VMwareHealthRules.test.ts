@@ -355,6 +355,7 @@ describe("reading swapped memory back: a warning above its rate (default 1 MiB/s
         swapOutBytesPerSecond: MIB,
         swapInBytesPerSecond: 5 * MIB,
         isKnownIdle: false,
+        source: VMwareSwapRateSource.VSphere,
       },
       rules: rules(),
     });

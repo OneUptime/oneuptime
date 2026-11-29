@@ -16,6 +16,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import React from "react";
 import {
   chooseDropdownOption,
@@ -32,6 +33,7 @@ import VMwareHealthRuleOverride from "../../../Models/DatabaseModels/VMwareHealt
 import VMwareResource from "../../../Models/DatabaseModels/VMwareResource";
 import VMwareVCenter from "../../../Models/DatabaseModels/VMwareVCenter";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
+import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Search from "../../../Types/BaseDatabase/Search";
 import { VMwareResourceKind } from "../../../Types/Monitor/MonitorStepVMwareMonitor";
 import ObjectID from "../../../Types/ObjectID";
@@ -88,9 +90,9 @@ interface ListCall {
 }
 
 let listCalls: Array<ListCall> = [];
-let createSpy: jest.SpiedFunction<typeof ModelAPI.create>;
-let updateSpy: jest.SpiedFunction<typeof ModelAPI.updateById>;
-let toastSpy: jest.SpiedFunction<typeof Toast.success>;
+let createSpy: SpyInstance<typeof ModelAPI.create>;
+let updateSpy: SpyInstance<typeof ModelAPI.updateById>;
+let toastSpy: SpyInstance<typeof Toast.success>;
 
 function vcenter(id: string, name: string): VMwareVCenter {
   const row: VMwareVCenter = new VMwareVCenter();
@@ -129,7 +131,9 @@ const PARTS: Array<VMwareResource> = [
   }),
 ];
 
-function listResult<T>(data: Array<T>): ListResult<T> {
+function listResult<T extends DatabaseBaseModel>(
+  data: Array<T>,
+): ListResult<T> {
   return {
     data,
     count: data.length,
@@ -158,8 +162,16 @@ beforeEach(() => {
       }),
     );
   }) as never);
-  createSpy = jest.spyOn(ModelAPI, "create").mockResolvedValue({} as never);
-  updateSpy = jest.spyOn(ModelAPI, "updateById").mockResolvedValue({} as never);
+  createSpy = jest
+    .spyOn(ModelAPI, "create")
+    .mockResolvedValue({} as never) as unknown as SpyInstance<
+    typeof ModelAPI.create
+  >;
+  updateSpy = jest
+    .spyOn(ModelAPI, "updateById")
+    .mockResolvedValue({} as never) as unknown as SpyInstance<
+    typeof ModelAPI.updateById
+  >;
   toastSpy = jest.spyOn(Toast, "success").mockImplementation(() => {
     return undefined as never;
   });
@@ -176,9 +188,9 @@ function renderModal(
     override?: VMwareHealthRuleOverride;
     book?: VMwareHealthRuleBook;
   } = {},
-): { onSaved: jest.Mock; onClose: jest.Mock } {
-  const onSaved: jest.Mock = jest.fn();
-  const onClose: jest.Mock = jest.fn();
+): { onSaved: Mock<() => void>; onClose: Mock<() => void> } {
+  const onSaved: Mock<() => void> = jest.fn();
+  const onClose: Mock<() => void> = jest.fn();
   render(
     <VMwareHealthRuleOverrideModal
       override={props.override}

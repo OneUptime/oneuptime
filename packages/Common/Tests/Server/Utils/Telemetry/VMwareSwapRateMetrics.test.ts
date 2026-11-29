@@ -29,6 +29,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * The swap rates OneUptime writes from a vCenter's reports (#11468), so
@@ -295,7 +296,7 @@ describe("the catalog", () => {
   });
 
   describe("registering it", () => {
-    let indexed: jest.SpiedFunction<
+    let indexed: SpyInstance<
       typeof TelemetryUtil.indexMetricNameServiceNameMap
     >;
 

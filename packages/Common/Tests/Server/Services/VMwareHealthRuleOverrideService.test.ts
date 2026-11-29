@@ -30,6 +30,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * What an override of the VMware health rules may be (#11469), as the
@@ -94,9 +95,9 @@ function part(data: Partial<VMwareResource>): VMwareResource {
   return row;
 }
 
-let vcenterRead: jest.SpiedFunction<typeof VMwareVCenterService.findOneBy>;
-let partRead: jest.SpiedFunction<typeof VMwareResourceService.findOneBy>;
-let takenRead: jest.SpiedFunction<typeof service.findOneBy>;
+let vcenterRead: SpyInstance<typeof VMwareVCenterService.findOneBy>;
+let partRead: SpyInstance<typeof VMwareResourceService.findOneBy>;
+let takenRead: SpyInstance<typeof service.findOneBy>;
 
 beforeEach(() => {
   vcenterRead = jest
@@ -490,7 +491,7 @@ describe("changing an override's rules", () => {
   });
 
   test("an update that does not touch the rules reads nothing", async () => {
-    const spy: jest.SpiedFunction<() => Promise<unknown>> = jest.spyOn(
+    const spy: SpyInstance<() => Promise<unknown>> = jest.spyOn(
       service as unknown as {
         findRowsAndHoldUpdateToThem: () => Promise<unknown>;
       },
