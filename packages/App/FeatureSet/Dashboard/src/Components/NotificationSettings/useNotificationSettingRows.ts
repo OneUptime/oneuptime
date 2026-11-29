@@ -569,27 +569,26 @@ const useNotificationSettingRows: (data: {
           }),
         );
 
-      results.forEach(
-        (result: PromiseSettledResult<void>, idx: number): void => {
-          if (result.status === "fulfilled") {
-            return;
-          }
+      for (let idx: number = 0; idx < results.length; idx++) {
+        const result: PromiseSettledResult<void> | undefined = results[idx];
+        if (!result || result.status === "fulfilled") {
+          continue;
+        }
 
-          failure = failure || result.reason;
-          const failedItem: PendingEventWrite = batch[idx]!;
+        failure = failure || result.reason;
+        const failedItem: PendingEventWrite = batch[idx]!;
 
-          // Roll back only the failed event's changed columns.
-          updateRow(
-            failedItem.eventType,
-            (row: UserNotificationSetting): void => {
-              for (const channel of failedItem.changedColumns) {
-                (row as unknown as Record<string, boolean>)[channel] =
-                  failedItem.previous[channel];
-              }
-            },
-          );
-        },
-      );
+        // Roll back only the failed event's changed columns.
+        updateRow(
+          failedItem.eventType,
+          (row: UserNotificationSetting): void => {
+            for (const channel of failedItem.changedColumns) {
+              (row as unknown as Record<string, boolean>)[channel] =
+                failedItem.previous[channel];
+            }
+          },
+        );
+      }
     }
 
     if (failure) {

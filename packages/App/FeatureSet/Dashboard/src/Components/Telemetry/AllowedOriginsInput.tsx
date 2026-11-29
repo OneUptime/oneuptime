@@ -157,10 +157,9 @@ const AllowedOriginsInput: FunctionComponent<ComponentProps> = (
                   icon={IconProp.Trash}
                   buttonStyle={ButtonStyleType.ICON}
                   buttonSize={ButtonSize.ExtraSmall}
-                  ariaLabel={translator.translateTemplate(
-                    "Remove {{origin}}",
-                    { origin },
-                  )}
+                  ariaLabel={translator.translateTemplate("Remove {{origin}}", {
+                    origin,
+                  })}
                   dataTestId={`remove-allowed-origin-${index}`}
                   onClick={() => {
                     removeOriginAt(index);

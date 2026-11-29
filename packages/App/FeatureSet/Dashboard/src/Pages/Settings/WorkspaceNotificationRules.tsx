@@ -113,95 +113,94 @@ const WorkspaceNotificationRulesPage: FunctionComponent<
     null,
   );
 
-  const loadRules: () => Promise<void> = useCallback(async (): Promise<void> => {
-    if (!projectId) {
-      setIsLoading(false);
-      return;
-    }
+  const loadRules: () => Promise<void> =
+    useCallback(async (): Promise<void> => {
+      if (!projectId) {
+        setIsLoading(false);
+        return;
+      }
 
-    setIsLoading(true);
-    setError("");
+      setIsLoading(true);
+      setError("");
 
-    try {
-      const result: ListResult<WorkspaceNotificationRule> =
-        await ModelAPI.getList<WorkspaceNotificationRule>({
-          modelType: WorkspaceNotificationRule,
-          query: {
-            projectId: projectId,
-          },
-          select: {
-            _id: true,
-            name: true,
-            description: true,
-            workspaceType: true,
-            eventType: true,
-            notificationRule: true,
-          },
-          sort: {
-            name: SortOrder.Ascending,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-        });
+      try {
+        const result: ListResult<WorkspaceNotificationRule> =
+          await ModelAPI.getList<WorkspaceNotificationRule>({
+            modelType: WorkspaceNotificationRule,
+            query: {
+              projectId: projectId,
+            },
+            select: {
+              _id: true,
+              name: true,
+              description: true,
+              workspaceType: true,
+              eventType: true,
+              notificationRule: true,
+            },
+            sort: {
+              name: SortOrder.Ascending,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+          });
 
-      setRules(result.data || []);
-    } catch (err) {
-      setError(API.getFriendlyMessage(err));
-    } finally {
-      setIsLoading(false);
-    }
-  }, [projectId?.toString()]);
+        setRules(result.data || []);
+      } catch (err) {
+        setError(API.getFriendlyMessage(err));
+      } finally {
+        setIsLoading(false);
+      }
+    }, [projectId?.toString()]);
 
   useEffect(() => {
     void loadRules();
   }, [loadRules]);
 
-  const workspaceOptions: Array<DropdownOption> = useMemo((): Array<
-    DropdownOption
-  > => {
-    return ALL_WORKSPACES.map((workspaceType: WorkspaceType): DropdownOption => {
-      return {
-        value: workspaceType,
-        label: getWorkspaceTypeDisplayName(workspaceType),
-      };
-    });
-  }, []);
+  const workspaceOptions: Array<DropdownOption> =
+    useMemo((): Array<DropdownOption> => {
+      return ALL_WORKSPACES.map(
+        (workspaceType: WorkspaceType): DropdownOption => {
+          return {
+            value: workspaceType,
+            label: getWorkspaceTypeDisplayName(workspaceType),
+          };
+        },
+      );
+    }, []);
 
-  const productOptions: Array<DropdownOption> = useMemo((): Array<
-    DropdownOption
-  > => {
-    return WORKSPACE_RULE_PRODUCTS.map(
-      (product: WorkspaceRuleProductDefinition): DropdownOption => {
-        return {
-          value: product.productKey,
-          label: product.label,
-        };
-      },
-    );
-  }, []);
+  const productOptions: Array<DropdownOption> =
+    useMemo((): Array<DropdownOption> => {
+      return WORKSPACE_RULE_PRODUCTS.map(
+        (product: WorkspaceRuleProductDefinition): DropdownOption => {
+          return {
+            value: product.productKey,
+            label: product.label,
+          };
+        },
+      );
+    }, []);
 
-  const eventTypeOptions: Array<DropdownOption> = useMemo((): Array<
-    DropdownOption
-  > => {
-    return Object.values(NotificationRuleEventType).map(
-      (eventType: NotificationRuleEventType): DropdownOption => {
-        return {
-          value: eventType,
-          label: EVENT_TYPE_DISPLAY_LABELS[eventType] || eventType,
-        };
-      },
-    );
-  }, []);
+  const eventTypeOptions: Array<DropdownOption> =
+    useMemo((): Array<DropdownOption> => {
+      return Object.values(NotificationRuleEventType).map(
+        (eventType: NotificationRuleEventType): DropdownOption => {
+          return {
+            value: eventType,
+            label: EVENT_TYPE_DISPLAY_LABELS[eventType] || eventType,
+          };
+        },
+      );
+    }, []);
 
-  const filteredRules: Array<WorkspaceNotificationRule> = useMemo((): Array<
-    WorkspaceNotificationRule
-  > => {
-    return filterWorkspaceNotificationRules(rules, {
-      search: search,
-      workspaceType: selectedWorkspace,
-      productKey: selectedProduct,
-    });
-  }, [rules, search, selectedWorkspace, selectedProduct]);
+  const filteredRules: Array<WorkspaceNotificationRule> =
+    useMemo((): Array<WorkspaceNotificationRule> => {
+      return filterWorkspaceNotificationRules(rules, {
+        search: search,
+        workspaceType: selectedWorkspace,
+        productKey: selectedProduct,
+      });
+    }, [rules, search, selectedWorkspace, selectedProduct]);
 
   const hasActiveFilters: boolean = Boolean(
     search.trim() || selectedWorkspace || selectedProduct,
@@ -209,9 +208,7 @@ const WorkspaceNotificationRulesPage: FunctionComponent<
 
   const openEditorForSelection: () => void = (): void => {
     const defaultWorkspace: WorkspaceType =
-      selectedWorkspace ||
-      offeredWorkspaces?.[0] ||
-      WorkspaceType.Slack;
+      selectedWorkspace || offeredWorkspaces?.[0] || WorkspaceType.Slack;
     const defaultProduct: WorkspaceRuleProductDefinition =
       WORKSPACE_RULE_PRODUCTS.find(
         (product: WorkspaceRuleProductDefinition): boolean => {
@@ -398,9 +395,7 @@ const WorkspaceNotificationRulesPage: FunctionComponent<
                   value: DropdownValue | Array<DropdownValue> | null,
                 ) => {
                   setSelectedWorkspace(
-                    typeof value === "string"
-                      ? (value as WorkspaceType)
-                      : null,
+                    typeof value === "string" ? (value as WorkspaceType) : null,
                   );
                 }}
               />

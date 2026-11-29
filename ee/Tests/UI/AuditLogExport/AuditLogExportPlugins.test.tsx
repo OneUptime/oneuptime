@@ -152,8 +152,7 @@ describe("the Admin Dashboard plugin", () => {
       "/admin/settings/audit-log-export",
     );
     expect(
-      apiKey.compareDocumentPosition(entry) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      apiKey.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 

@@ -133,95 +133,35 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
     return [...pageCommands, ...actionCommands];
   }, [enterpriseSettingsPages, t]);
 
-  const searchProviders: Array<PaletteSearchProvider> = useMemo((): Array<PaletteSearchProvider> => {
-    return [
-      {
-        id: "admin-users",
-        title: t("navbar.users", "Users"),
-        search: async (
-          searchText: string,
-        ): Promise<Array<PaletteSearchResult>> => {
-          const trimmed: string = searchText.trim();
-          if (!trimmed) {
-            return [];
-          }
+  const searchProviders: Array<PaletteSearchProvider> =
+    useMemo((): Array<PaletteSearchProvider> => {
+      return [
+        {
+          id: "admin-users",
+          title: t("navbar.users", "Users"),
+          search: async (
+            searchText: string,
+          ): Promise<Array<PaletteSearchResult>> => {
+            const trimmed: string = searchText.trim();
+            if (!trimmed) {
+              return [];
+            }
 
-          const queryField: "email" | "name" = trimmed.includes("@")
-            ? "email"
-            : "name";
+            const queryField: "email" | "name" = trimmed.includes("@")
+              ? "email"
+              : "name";
 
-          const result: ListResult<User> = await AdminModelAPI.getList<User>({
-            modelType: User,
-            query: {
-              [queryField]: new Search(trimmed),
-            },
-            limit: SEARCH_RESULT_LIMIT,
-            skip: 0,
-            select: {
-              _id: true,
-              name: true,
-              email: true,
-            },
-            sort: {
-              createdAt: SortOrder.Descending,
-            },
-            requestOptions: {
-              isMultiTenantRequest: true,
-            },
-          });
-
-          return (result.data || [])
-            .filter((user: User): boolean => {
-              return Boolean(user.id);
-            })
-            .map((user: User): PaletteSearchResult => {
-              const displayName: string =
-                user.name?.toString() || user.email?.toString() || "User";
-              const emailText: string | undefined = user.email?.toString();
-
-              return {
-                id: `user-${user.id!.toString()}`,
-                title: displayName,
-                description:
-                  emailText && emailText !== displayName
-                    ? emailText
-                    : undefined,
-                icon: IconProp.User,
-                iconColor: "blue",
-                onSelect: (): void => {
-                  Navigation.navigate(
-                    RouteUtil.populateRouteParams(
-                      RouteMap[PageMap.USER_VIEW] as Route,
-                      { modelId: user.id! },
-                    ),
-                  );
-                },
-              };
-            });
-        },
-      },
-      {
-        id: "admin-projects",
-        title: t("navbar.projects", "Projects"),
-        search: async (
-          searchText: string,
-        ): Promise<Array<PaletteSearchResult>> => {
-          const trimmed: string = searchText.trim();
-          if (!trimmed) {
-            return [];
-          }
-
-          const result: ListResult<Project> =
-            await AdminModelAPI.getList<Project>({
-              modelType: Project,
+            const result: ListResult<User> = await AdminModelAPI.getList<User>({
+              modelType: User,
               query: {
-                name: new Search(trimmed),
+                [queryField]: new Search(trimmed),
               },
               limit: SEARCH_RESULT_LIMIT,
               skip: 0,
               select: {
                 _id: true,
                 name: true,
+                email: true,
               },
               sort: {
                 createdAt: SortOrder.Descending,
@@ -231,30 +171,91 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
               },
             });
 
-          return (result.data || [])
-            .filter((project: Project): boolean => {
-              return Boolean(project.id);
-            })
-            .map((project: Project): PaletteSearchResult => {
-              return {
-                id: `project-${project.id!.toString()}`,
-                title: project.name?.toString() || "Project",
-                icon: IconProp.Folder,
-                iconColor: "blue",
-                onSelect: (): void => {
-                  Navigation.navigate(
-                    RouteUtil.populateRouteParams(
-                      RouteMap[PageMap.PROJECT_VIEW] as Route,
-                      { modelId: project.id! },
-                    ),
-                  );
-                },
-              };
-            });
+            return (result.data || [])
+              .filter((user: User): boolean => {
+                return Boolean(user.id);
+              })
+              .map((user: User): PaletteSearchResult => {
+                const displayName: string =
+                  user.name?.toString() || user.email?.toString() || "User";
+                const emailText: string | undefined = user.email?.toString();
+
+                return {
+                  id: `user-${user.id!.toString()}`,
+                  title: displayName,
+                  description:
+                    emailText && emailText !== displayName
+                      ? emailText
+                      : undefined,
+                  icon: IconProp.User,
+                  iconColor: "blue",
+                  onSelect: (): void => {
+                    Navigation.navigate(
+                      RouteUtil.populateRouteParams(
+                        RouteMap[PageMap.USER_VIEW] as Route,
+                        { modelId: user.id! },
+                      ),
+                    );
+                  },
+                };
+              });
+          },
         },
-      },
-    ];
-  }, [t]);
+        {
+          id: "admin-projects",
+          title: t("navbar.projects", "Projects"),
+          search: async (
+            searchText: string,
+          ): Promise<Array<PaletteSearchResult>> => {
+            const trimmed: string = searchText.trim();
+            if (!trimmed) {
+              return [];
+            }
+
+            const result: ListResult<Project> =
+              await AdminModelAPI.getList<Project>({
+                modelType: Project,
+                query: {
+                  name: new Search(trimmed),
+                },
+                limit: SEARCH_RESULT_LIMIT,
+                skip: 0,
+                select: {
+                  _id: true,
+                  name: true,
+                },
+                sort: {
+                  createdAt: SortOrder.Descending,
+                },
+                requestOptions: {
+                  isMultiTenantRequest: true,
+                },
+              });
+
+            return (result.data || [])
+              .filter((project: Project): boolean => {
+                return Boolean(project.id);
+              })
+              .map((project: Project): PaletteSearchResult => {
+                return {
+                  id: `project-${project.id!.toString()}`,
+                  title: project.name?.toString() || "Project",
+                  icon: IconProp.Folder,
+                  iconColor: "blue",
+                  onSelect: (): void => {
+                    Navigation.navigate(
+                      RouteUtil.populateRouteParams(
+                        RouteMap[PageMap.PROJECT_VIEW] as Route,
+                        { modelId: project.id! },
+                      ),
+                    );
+                  },
+                };
+              });
+          },
+        },
+      ];
+    }, [t]);
 
   return (
     <CommandPalette

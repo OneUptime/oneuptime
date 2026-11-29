@@ -657,7 +657,11 @@ describe("Billing page: choosing the payment method autopay charges", () => {
     });
 
     it("opens automatically when the address names #business-details-billing-address", async () => {
-      window.history.replaceState(null, "", "#business-details-billing-address");
+      window.history.replaceState(
+        null,
+        "",
+        "#business-details-billing-address",
+      );
       renderBilling();
       await screen.findByTestId("payment-methods-table");
 

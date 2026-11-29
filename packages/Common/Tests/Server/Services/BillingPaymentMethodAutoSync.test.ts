@@ -118,9 +118,13 @@ describe("BillingPaymentMethodService automatic Stripe subscription autopay pin 
     getJestSpyOn(BillingService, "getPaymentMethods").mockResolvedValue([
       DEFAULT_CARD,
     ]);
-    syncSubscriptionsSpy.mockRejectedValueOnce(new Error("Stripe rate limited"));
+    syncSubscriptionsSpy.mockRejectedValueOnce(
+      new Error("Stripe rate limited"),
+    );
 
-    const result = (await findPaymentMethods()) as {
+    const result: {
+      carryForward: Array<PaymentMethod>;
+    } = (await findPaymentMethods()) as {
       carryForward: Array<PaymentMethod>;
     };
 

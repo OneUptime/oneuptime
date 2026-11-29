@@ -1,10 +1,24 @@
 import "@testing-library/jest-dom";
-import { afterEach, beforeEach, describe, expect, jest, test } from "@jest/globals";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
 import {
   WORKSPACE_RULE_PRODUCTS,
+  WorkspaceRuleProductDefinition,
   filterWorkspaceNotificationRules,
   getContextualProductRuleRoute,
   getProductForEventType,
@@ -12,6 +26,7 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceNotificationRulesHubHelper";
 import WorkspaceNotificationRulesPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/WorkspaceNotificationRules";
 import WorkspaceNotificationRule from "../../../Models/DatabaseModels/WorkspaceNotificationRule";
+import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
@@ -22,7 +37,10 @@ import ProjectUtil from "../../../UI/Utils/Project";
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceNotificationRulesTable",
   () => {
-    const MockTable = (props: {
+    const MockTable: React.FunctionComponent<{
+      workspaceType: WorkspaceType;
+      eventType: NotificationRuleEventType;
+    }> = (props: {
       workspaceType: WorkspaceType;
       eventType: NotificationRuleEventType;
     }): React.ReactElement => {
@@ -71,7 +89,11 @@ function makeRule(data: {
 
 describe("WorkspaceNotificationRulesHub helper", () => {
   test("covers all 7 products across Slack, Microsoft Teams, and Mattermost", () => {
-    expect(WORKSPACE_RULE_PRODUCTS.map((p) => p.productKey)).toEqual([
+    expect(
+      WORKSPACE_RULE_PRODUCTS.map((p: WorkspaceRuleProductDefinition) => {
+        return p.productKey;
+      }),
+    ).toEqual([
       "incidents",
       "alerts",
       "monitors",
@@ -89,7 +111,7 @@ describe("WorkspaceNotificationRulesHub helper", () => {
         WorkspaceType.MicrosoftTeams,
         WorkspaceType.Mattermost,
       ]) {
-        const route = getContextualProductRuleRoute({
+        const route: Route | null = getContextualProductRuleRoute({
           eventType: product.defaultEventType,
           workspaceType,
         });
@@ -105,7 +127,7 @@ describe("WorkspaceNotificationRulesHub helper", () => {
   });
 
   test("summarizes channel targets and filters by channel name, workspace, and product", () => {
-    const slackIncident = makeRule({
+    const slackIncident: WorkspaceNotificationRule = makeRule({
       id: "14000000-0000-4000-8000-000000000010",
       name: "Critical Incidents",
       workspaceType: WorkspaceType.Slack,
@@ -114,7 +136,7 @@ describe("WorkspaceNotificationRulesHub helper", () => {
       shouldCreateNewChannel: true,
     });
 
-    const teamsSlo = makeRule({
+    const teamsSlo: WorkspaceNotificationRule = makeRule({
       id: "14000000-0000-4000-8000-000000000011",
       name: "Checkout SLO Burn",
       workspaceType: WorkspaceType.MicrosoftTeams,
@@ -140,7 +162,9 @@ describe("WorkspaceNotificationRulesHub helper", () => {
         search: "#ops-alerts",
         workspaceType: null,
         productKey: null,
-      }).map((r) => r.name),
+      }).map((r: WorkspaceNotificationRule) => {
+        return r.name;
+      }),
     ).toEqual(["Critical Incidents"]);
 
     expect(
@@ -148,7 +172,9 @@ describe("WorkspaceNotificationRulesHub helper", () => {
         search: "",
         workspaceType: WorkspaceType.MicrosoftTeams,
         productKey: "slos",
-      }).map((r) => r.name),
+      }).map((r: WorkspaceNotificationRule) => {
+        return r.name;
+      }),
     ).toEqual(["Checkout SLO Burn"]);
   });
 });
@@ -166,7 +192,7 @@ describe("WorkspaceNotificationRules unified hub page", () => {
   });
 
   test("lists rules across products, filters by channel name, and switches to inline editing", async () => {
-    const slackRule = makeRule({
+    const slackRule: WorkspaceNotificationRule = makeRule({
       id: "14000000-0000-4000-8000-000000000020",
       name: "Post Sev-1 to Ops",
       workspaceType: WorkspaceType.Slack,
@@ -174,7 +200,7 @@ describe("WorkspaceNotificationRules unified hub page", () => {
       existingChannelNames: "ops-alerts",
     });
 
-    const mattermostRule = makeRule({
+    const mattermostRule: WorkspaceNotificationRule = makeRule({
       id: "14000000-0000-4000-8000-000000000021",
       name: "Monitor Down Alert",
       workspaceType: WorkspaceType.Mattermost,
@@ -200,7 +226,7 @@ describe("WorkspaceNotificationRules unified hub page", () => {
       expect(screen.getByText("Monitor Down Alert")).toBeInTheDocument();
     });
 
-    const searchInput = screen.getByPlaceholderText(
+    const searchInput: HTMLElement = screen.getByPlaceholderText(
       "Search by name or channel (e.g. ops-alerts)",
     );
     fireEvent.change(searchInput, { target: { value: "#ops-alerts" } });
@@ -209,7 +235,9 @@ describe("WorkspaceNotificationRules unified hub page", () => {
     expect(screen.queryByText("Monitor Down Alert")).not.toBeInTheDocument();
 
     // Clicking Edit opens the inline WorkspaceNotificationRulesTable for that workspace + event type.
-    const editButton = screen.getByRole("button", { name: "Edit" });
+    const editButton: HTMLElement = screen.getByRole("button", {
+      name: "Edit",
+    });
     fireEvent.click(editButton);
 
     await waitFor(() => {

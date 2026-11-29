@@ -1,5 +1,12 @@
 import "@testing-library/jest-dom";
-import { afterEach, beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 import {
   cleanup,
   fireEvent,
@@ -16,6 +23,7 @@ import {
   CRITICAL_ONLY_EVENTS,
   EventChannelPlan,
   NOTIFICATION_PRESETS,
+  NotificationPresetDefinition,
   buildNotificationPresetPlan,
   detectActiveNotificationPreset,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationSettings/NotificationPresets";
@@ -285,18 +293,18 @@ describe("Notification Presets logic and card", () => {
   });
 
   test("builds distinct channel plans for all 4 presets and detects the active preset accurately", () => {
-    expect(NOTIFICATION_PRESETS.map((p) => p.id)).toEqual([
-      "action-needed",
-      "standard",
-      "email-only",
-      "mute-non-critical",
-    ]);
+    expect(
+      NOTIFICATION_PRESETS.map((p: NotificationPresetDefinition) => {
+        return p.id;
+      }),
+    ).toEqual(["action-needed", "standard", "email-only", "mute-non-critical"]);
 
     for (const preset of NOTIFICATION_PRESETS) {
-      const plan = buildNotificationPresetPlan({
-        presetId: preset.id,
-        eventTypes: SAMPLE_EVENTS,
-      });
+      const plan: Map<NotificationSettingEventType, EventChannelPlan> =
+        buildNotificationPresetPlan({
+          presetId: preset.id,
+          eventTypes: SAMPLE_EVENTS,
+        });
 
       expect(
         detectActiveNotificationPreset({
@@ -307,10 +315,11 @@ describe("Notification Presets logic and card", () => {
     }
 
     // Verify semantics of Action needed only vs Mute non-critical vs Email only.
-    const actionPlan = buildNotificationPresetPlan({
-      presetId: "action-needed",
-      eventTypes: SAMPLE_EVENTS,
-    });
+    const actionPlan: Map<NotificationSettingEventType, EventChannelPlan> =
+      buildNotificationPresetPlan({
+        presetId: "action-needed",
+        eventTypes: SAMPLE_EVENTS,
+      });
     expect(
       actionPlan.get(
         NotificationSettingEventType.SEND_INCIDENT_CREATED_OWNER_NOTIFICATION,
@@ -327,10 +336,11 @@ describe("Notification Presets logic and card", () => {
       )?.alertByEmail,
     ).toBe(false);
 
-    const mutePlan = buildNotificationPresetPlan({
-      presetId: "mute-non-critical",
-      eventTypes: SAMPLE_EVENTS,
-    });
+    const mutePlan: Map<NotificationSettingEventType, EventChannelPlan> =
+      buildNotificationPresetPlan({
+        presetId: "mute-non-critical",
+        eventTypes: SAMPLE_EVENTS,
+      });
     expect(
       ACTION_NEEDED_EVENTS.has(
         NotificationSettingEventType.SEND_EXCEPTION_ASSIGNED_NOTIFICATION,
@@ -349,14 +359,20 @@ describe("Notification Presets logic and card", () => {
   });
 
   test("NotificationPresetsCard applies a preset in 1 click via applyBatch", async () => {
-    const applyBatch = jest
+    const applyBatch: jest.Mock<
+      (
+        plan: ReadonlyMap<NotificationSettingEventType, EventChannelPlan>,
+      ) => Promise<number>
+    > = jest
       .fn<
         (
           plan: ReadonlyMap<NotificationSettingEventType, EventChannelPlan>,
         ) => Promise<number>
       >()
       .mockResolvedValue(3);
-    const toastSpy = jest.spyOn(Toast, "success").mockImplementation(() => {});
+    const toastSpy: jest.SpiedFunction<typeof Toast.success> = jest
+      .spyOn(Toast, "success")
+      .mockImplementation(() => {});
 
     render(
       <NotificationPresetsCard
@@ -372,7 +388,10 @@ describe("Notification Presets logic and card", () => {
       expect(applyBatch).toHaveBeenCalledTimes(1);
     });
 
-    const submittedPlan = applyBatch.mock.calls[0]![0];
+    const submittedPlan: ReadonlyMap<
+      NotificationSettingEventType,
+      EventChannelPlan
+    > = applyBatch.mock.calls[0]![0];
     expect(
       submittedPlan.get(
         NotificationSettingEventType.SEND_INCIDENT_NOTE_POSTED_OWNER_NOTIFICATION,
@@ -404,8 +423,8 @@ describe("Avatar menu User Settings link & unified Notification Methods", () => 
   });
 
   test("Avatar menu exposes My Notifications & On-Call directly and triggers onClickUserSettings", () => {
-    const onClickUserProfile = jest.fn();
-    const onClickUserSettings = jest.fn();
+    const onClickUserProfile: jest.Mock = jest.fn();
+    const onClickUserSettings: jest.Mock = jest.fn();
 
     render(
       <MemoryRouter>
@@ -419,7 +438,9 @@ describe("Avatar menu User Settings link & unified Notification Methods", () => 
     // Open avatar dropdown
     fireEvent.click(screen.getByRole("button"));
 
-    const userSettingsItem = screen.getByText("userProfile.userSettings");
+    const userSettingsItem: HTMLElement = screen.getByText(
+      "userProfile.userSettings",
+    );
     expect(userSettingsItem).toBeInTheDocument();
 
     fireEvent.click(userSettingsItem);

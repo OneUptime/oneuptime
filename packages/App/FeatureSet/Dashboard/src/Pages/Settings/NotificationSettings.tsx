@@ -286,9 +286,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 {translator.translateText("Server SMS & Calls")}
               </span>
               <Pill
-                text={
-                  serverVars.canSendSmsOrCall ? "Active" : "Not configured"
-                }
+                text={serverVars.canSendSmsOrCall ? "Active" : "Not configured"}
                 tone={
                   serverVars.canSendSmsOrCall
                     ? PillTone.Success

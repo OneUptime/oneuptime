@@ -12,9 +12,7 @@ import AuditLogExportSideMenuItem from "./AuditLogExportSideMenuItem";
  * Placed under the Server section via SettingsServerSideMenuItems. Merged with
  * the other Enterprise settings pages in ../EnterpriseSettings.
  */
-type AuditLogExportPluginKeys =
-  | "SettingsPages"
-  | "SettingsServerSideMenuItems";
+type AuditLogExportPluginKeys = "SettingsPages" | "SettingsServerSideMenuItems";
 
 const AuditLogExportPlugins: Pick<
   AdminDashboardEnterprisePlugins,

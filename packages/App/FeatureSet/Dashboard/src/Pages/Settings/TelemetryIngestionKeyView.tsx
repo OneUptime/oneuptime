@@ -236,12 +236,13 @@ const TelemetryIngestionKeyView: FunctionComponent<PageComponentProps> = (
   const [loadedKeyType, setLoadedKeyType] =
     React.useState<TelemetryIngestionKeyType | null>(null);
 
-  const editFormConfig: IngestionKeyEditFormConfig = useMemo((): IngestionKeyEditFormConfig => {
-    return getIngestionKeyEditFormConfig({
-      keyType: loadedKeyType,
-      translator: translator,
-    });
-  }, [loadedKeyType, translator]);
+  const editFormConfig: IngestionKeyEditFormConfig =
+    useMemo((): IngestionKeyEditFormConfig => {
+      return getIngestionKeyEditFormConfig({
+        keyType: loadedKeyType,
+        translator: translator,
+      });
+    }, [loadedKeyType, translator]);
 
   return (
     <Fragment>

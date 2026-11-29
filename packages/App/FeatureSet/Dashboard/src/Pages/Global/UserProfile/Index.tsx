@@ -364,7 +364,9 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
               onClick={() => {
                 Navigation.navigate(
                   RouteUtil.populateRouteParams(
-                    RouteMap[PageMap.USER_SETTINGS_NOTIFICATION_METHODS] as Route,
+                    RouteMap[
+                      PageMap.USER_SETTINGS_NOTIFICATION_METHODS
+                    ] as Route,
                   ),
                 );
               }}
@@ -390,7 +392,9 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
               onClick={() => {
                 Navigation.navigate(
                   RouteUtil.populateRouteParams(
-                    RouteMap[PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS] as Route,
+                    RouteMap[
+                      PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS
+                    ] as Route,
                   ),
                 );
               }}

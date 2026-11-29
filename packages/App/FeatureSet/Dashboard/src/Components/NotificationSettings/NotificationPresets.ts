@@ -4,6 +4,7 @@ import {
   RowsByEvent,
   isChannelOn,
 } from "./useNotificationSettingRows";
+import UserNotificationSetting from "Common/Models/DatabaseModels/UserNotificationSetting";
 import IconProp from "Common/Types/Icon/IconProp";
 import NotificationSettingEventType from "Common/Types/NotificationSetting/NotificationSettingEventType";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -188,7 +189,8 @@ export function detectActiveNotificationPreset(data: {
         continue;
       }
 
-      const row = data.rowsByEvent.get(eventType);
+      const row: UserNotificationSetting | undefined =
+        data.rowsByEvent.get(eventType);
 
       for (const channel of NOTIFICATION_SETTING_CHANNEL_COLUMNS) {
         if (isChannelOn(row, channel) !== expected[channel]) {

@@ -1460,7 +1460,8 @@ const Settings: FunctionComponent<ComponentProps> = (
                   },
                   title: "Country",
                   stepId: "billing-address",
-                  description: "Required by Stripe. Select your billing country.",
+                  description:
+                    "Required by Stripe. Select your billing country.",
                   required: false,
                   placeholder: "Select Country",
                   fieldType: FormFieldSchemaType.Dropdown,

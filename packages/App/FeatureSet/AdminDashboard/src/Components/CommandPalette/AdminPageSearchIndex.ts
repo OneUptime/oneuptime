@@ -267,7 +267,12 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     breadcrumb: ["Settings", "Basic"],
     icon: IconProp.Squares,
     iconColor: "slate",
-    keywords: ["enable products", "hide products", "server products", "modules"],
+    keywords: [
+      "enable products",
+      "hide products",
+      "server products",
+      "modules",
+    ],
   },
   {
     id: "admin-settings-help-and-support",
