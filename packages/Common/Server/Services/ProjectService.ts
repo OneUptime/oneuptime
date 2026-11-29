@@ -18,6 +18,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import logger, { LogAttributes } from "../Utils/Logger";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
@@ -1551,22 +1552,26 @@ export class ProjectService extends ProjectReferencesService<Model> {
     // check if the user has the project with the same name. If yes, reject.
 
     let existingProjectWithSameNameCount: number = 0;
+
+    // The caller's own projects with the name, as the check reads them.
+    const ownProjectWithSameName: Query<Model> = {
+      _id: QueryHelper.any(
+        data.props.userGlobalAccessPermission?.projectIds.map(
+          (item: ObjectID) => {
+            return item.toString();
+          },
+        ) || [],
+      ),
+      name: QueryHelper.findWithSameText(data.data.name!),
+    };
+
     if (
       data.props.userGlobalAccessPermission &&
       data.props.userGlobalAccessPermission?.projectIds.length > 0
     ) {
       existingProjectWithSameNameCount = (
         await this.countBy({
-          query: {
-            _id: QueryHelper.any(
-              data.props.userGlobalAccessPermission?.projectIds.map(
-                (item: ObjectID) => {
-                  return item.toString();
-                },
-              ) || [],
-            ),
-            name: QueryHelper.findWithSameText(data.data.name!),
-          },
+          query: ownProjectWithSameName,
           props: {
             isRoot: true,
           },
@@ -1574,10 +1579,19 @@ export class ProjectService extends ProjectReferencesService<Model> {
       ).toNumber();
     }
 
-    // With the code a program tells a taken name by (#10065).
+    /*
+     * With the code a program tells a taken name by (#10065), and the
+     * project that has it, by its id, where the caller may read it
+     * (NameTakenBy, #11397).
+     */
     if (existingProjectWithSameNameCount > 0) {
       throw new NameTakenException(
         "You already have a project with the same name. Choose another name.",
+        await NameTakenBy.find({
+          service: this,
+          query: ownProjectWithSameName,
+          props: data.props,
+        }),
       );
     }
 
