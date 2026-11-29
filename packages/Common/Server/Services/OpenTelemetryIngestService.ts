@@ -88,6 +88,15 @@ export interface ScalarEntityKeys {
   containerEntityKey: string;
 }
 
+const EMPTY_SCALAR_ENTITY_KEYS: Readonly<ScalarEntityKeys> = Object.freeze({
+  serviceEntityKey: "",
+  hostEntityKey: "",
+  k8sPodEntityKey: "",
+  k8sNodeEntityKey: "",
+  k8sClusterEntityKey: "",
+  containerEntityKey: "",
+});
+
 export function emptyScalarEntityKeys(): ScalarEntityKeys {
   return {
     serviceEntityKey: "",
@@ -108,7 +117,9 @@ export function emptyScalarEntityKeys(): ScalarEntityKeys {
 export function getScalarEntityKeyColumns(
   metadata: TelemetryServiceMetadata | null | undefined,
 ): ScalarEntityKeys {
-  return metadata?.scalarEntityKeys ?? emptyScalarEntityKeys();
+  return (
+    metadata?.scalarEntityKeys ?? (EMPTY_SCALAR_ENTITY_KEYS as ScalarEntityKeys)
+  );
 }
 
 export interface TelemetryServiceMetadata {
