@@ -4275,6 +4275,13 @@ ${handwritten}
         storage.push(
           `    original${fieldName}Value := data.${fieldName}.ValueString()`,
         );
+        /*
+         * Read only where the create's answer is mapped back and leaves the
+         * field out. A field the server never answers with (write-only, as
+         * the test fixture's file is) is never mapped back, and Go refuses
+         * a variable declared and not used: the provider did not build.
+         */
+        storage.push(`    _ = original${fieldName}Value`);
         storage.push(``);
       }
     }
