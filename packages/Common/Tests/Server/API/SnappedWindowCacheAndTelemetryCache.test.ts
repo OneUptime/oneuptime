@@ -113,28 +113,30 @@ async function runRoute(
   req: ExpressRequest,
 ): Promise<unknown> {
   const res: ExpressResponse = {} as ExpressResponse;
-  let thrown: unknown;
 
   for (let i: number = 1; i < route.handlers.length; i++) {
     const handler: RouterFunction = route.handlers[i]!;
-    let nextCalled: boolean = false;
+    const step: { nextCalled: boolean; thrown: unknown } = {
+      nextCalled: false,
+      thrown: undefined,
+    };
 
     const next: NextFunction = (err?: unknown): void => {
       if (err !== undefined) {
-        thrown = err;
+        step.thrown = err;
         return;
       }
-      nextCalled = true;
+      step.nextCalled = true;
     };
 
     await handler(req, res, next);
 
-    if (thrown !== undefined) {
-      return thrown;
+    if (step.thrown !== undefined) {
+      return step.thrown;
     }
 
     const isLast: boolean = i === route.handlers.length - 1;
-    if (!isLast && !nextCalled) {
+    if (!isLast && !step.nextCalled) {
       return undefined;
     }
   }
@@ -142,10 +144,7 @@ async function runRoute(
   return undefined;
 }
 
-function buildRequest(
-  projectId: ObjectID,
-  body: JSONObject,
-): ExpressRequest {
+function buildRequest(projectId: ObjectID, body: JSONObject): ExpressRequest {
   const userPermissions: Array<UserPermission> = [
     Permission.ProjectMember,
     Permission.TelemetryViewer,
@@ -428,9 +427,7 @@ describe("TelemetryAPI snapped-window Redis + SingleFlight caching", () => {
     jest
       .spyOn(TelemetryReadAccess, "getScope")
       .mockResolvedValue(TelemetryReadScopeUtil.getUnrestrictedScope());
-    jest
-      .spyOn(TelemetryReadAccess, "getServiceFilter")
-      .mockResolvedValue({});
+    jest.spyOn(TelemetryReadAccess, "getServiceFilter").mockResolvedValue({});
   });
 
   afterEach(() => {

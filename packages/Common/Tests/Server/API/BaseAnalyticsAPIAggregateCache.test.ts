@@ -985,8 +985,10 @@ describe("BaseAnalyticsAPI aggregate cache authorization", () => {
     expect(cacheWrite).toHaveBeenCalledTimes(1);
     expect(cacheWrite.mock.calls[0]![3]).toEqual({ expiresInSeconds: 15 });
 
-    // A 7-day rolling window uses 5-minute snapping and 60s TTL, and concurrent
-    // cache misses coalesce onto a single aggregateBy call via SingleFlight.
+    /*
+     * A 7-day rolling window uses 5-minute snapping and 60s TTL, and concurrent
+     * cache misses coalesce onto a single aggregateBy call via SingleFlight.
+     */
     let releaseAggregate!: () => void;
     const gate: Promise<void> = new Promise<void>((resolve: () => void) => {
       releaseAggregate = resolve;

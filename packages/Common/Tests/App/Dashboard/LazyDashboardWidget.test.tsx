@@ -331,8 +331,10 @@ describe("a widget the board loads the first time it draws one", () => {
         "Below the fold",
       );
 
-      // A second off-screen instance of the already-loaded widget still stays skeleton
-      // until its own container enters the viewport (preventing eager ClickHouse queries).
+      /*
+       * A second off-screen instance of the already-loaded widget still stays skeleton
+       * until its own container enters the viewport (preventing eager ClickHouse queries).
+       */
       cleanup();
       render(<LazyWidget title="Second off-screen widget" />);
 

@@ -1,7 +1,8 @@
 import ClickhouseDatabase from "../Infrastructure/ClickhouseDatabase";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import { ResponseJSON, ResultSet } from "@clickhouse/client";
-import AnalyticsDatabaseService, { OnFind } from "./AnalyticsDatabaseService";
+import AnalyticsDatabaseService from "./AnalyticsDatabaseService";
+import { OnFind } from "../Types/AnalyticsDatabase/Hooks";
 import { MutableMetricService as MutableMetricServiceClass } from "./MutableMetricService";
 import Metric from "../../Models/AnalyticsModels/Metric";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -375,8 +376,10 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         const items: Array<Metric> = await super.findBy(findBy);
 
         try {
-          const serialized: Array<JSONObject> =
-            AnalyticsBaseModel.toJSONArray<Metric>(items, Metric);
+          const serialized: Array<JSONObject> = AnalyticsBaseModel.toJSONArray(
+            items,
+            Metric,
+          );
           await GlobalCache.setJSON(
             cacheNamespace,
             cacheKey,
@@ -1772,7 +1775,10 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         return `__attr_grp_${index}`;
       },
     );
-    const groupTerms: Array<string> = [...data.groupByKeys, ...attrGroupAliases];
+    const groupTerms: Array<string> = [
+      ...data.groupByKeys,
+      ...attrGroupAliases,
+    ];
     const groupListSql: string = groupTerms.join(", ");
     const tieBreakerOrderSql: string = groupTerms
       .map((term: string): string => {
@@ -2687,9 +2693,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         scalarGroupByTerms.push(`__attr_grp_${index}`);
       });
       if (scalarGroupByTerms.length > 0) {
-        statement
-          .append(SQL` GROUP BY `)
-          .append(scalarGroupByTerms.join(", "));
+        statement.append(SQL` GROUP BY `).append(scalarGroupByTerms.join(", "));
       } else {
         /*
          * Group-less Total: suppress the single phantom row an empty window
@@ -3774,7 +3778,8 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         const singleValue: string | null =
           typeof attrValue === "string"
             ? attrValue
-            : attrValue instanceof EqualTo && typeof attrValue.value === "string"
+            : attrValue instanceof EqualTo &&
+                typeof attrValue.value === "string"
               ? attrValue.value
               : null;
         if (

@@ -1,7 +1,6 @@
 import Log from "../../../Models/AnalyticsModels/Log";
 import Span from "../../../Models/AnalyticsModels/Span";
 import { ExceptionAggregationService } from "../../../Server/Services/ExceptionAggregationService";
-import { LogAggregationService } from "../../../Server/Services/LogAggregationService";
 import LogService from "../../../Server/Services/LogService";
 import { MetricAggregationService } from "../../../Server/Services/MetricAggregationService";
 import { ProfileAggregationService } from "../../../Server/Services/ProfileAggregationService";
@@ -56,9 +55,11 @@ afterEach(() => {
 describe("Trace and Log projection definitions and count routing", () => {
   test("Span model defines proj_hist_by_minute_v2 with isEntrySpan and hasException", () => {
     const span: Span = new Span();
-    const proj = span.projections.find((p) => {
-      return p.name === "proj_hist_by_minute_v2";
-    });
+    const proj: Span["projections"][number] | undefined = span.projections.find(
+      (p: Span["projections"][number]): boolean => {
+        return p.name === "proj_hist_by_minute_v2";
+      },
+    );
 
     expect(proj).toBeDefined();
     expect(proj!.query).toContain("isEntrySpan");
@@ -67,9 +68,11 @@ describe("Trace and Log projection definitions and count routing", () => {
 
   test("Log model defines proj_severity_histogram_v2 with primaryEntityId", () => {
     const log: Log = new Log();
-    const proj = log.projections.find((p) => {
-      return p.name === "proj_severity_histogram_v2";
-    });
+    const proj: Log["projections"][number] | undefined = log.projections.find(
+      (p: Log["projections"][number]): boolean => {
+        return p.name === "proj_severity_histogram_v2";
+      },
+    );
 
     expect(proj).toBeDefined();
     expect(proj!.query).toContain("primaryEntityId");
@@ -224,7 +227,9 @@ describe("Skip-index predicates, timeseries caps, MV facets, approximate uniq, a
       groupBy: ["name"],
     });
 
-    expect(normalize(tsStmt.query)).toContain("ORDER BY bucket ASC LIMIT 50000");
+    expect(normalize(tsStmt.query)).toContain(
+      "ORDER BY bucket ASC LIMIT 50000",
+    );
   });
 
   test("MetricAggregationService routes simple name facets to MetricItemAggMV1m and prepends has(attributeKeys) on attribute facets", () => {

@@ -52,7 +52,11 @@ export default class SnappedWindowCache {
   }
 
   public static snapTimestampMs(timeMs: number, bucketMs: number): number {
-    if (!Number.isFinite(timeMs) || !Number.isFinite(bucketMs) || bucketMs <= 0) {
+    if (
+      !Number.isFinite(timeMs) ||
+      !Number.isFinite(bucketMs) ||
+      bucketMs <= 0
+    ) {
       return timeMs;
     }
 
@@ -183,7 +187,9 @@ export default class SnappedWindowCache {
     if (typeof value === "object") {
       const maybeToJson: unknown = (value as { toJSON?: unknown }).toJSON;
       if (typeof maybeToJson === "function") {
-        const jsonValue: unknown = (value as { toJSON: () => unknown }).toJSON();
+        const jsonValue: unknown = (
+          value as { toJSON: () => unknown }
+        ).toJSON();
         if (jsonValue !== value) {
           return SnappedWindowCache.canonicalize(jsonValue, bucketMs);
         }

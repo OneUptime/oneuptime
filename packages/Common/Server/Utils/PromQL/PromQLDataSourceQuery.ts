@@ -1,4 +1,5 @@
 import Metric from "../../../Models/AnalyticsModels/Metric";
+import AggregatedModel from "../../../Types/BaseDatabase/AggregatedModel";
 import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { DataSourceResultKind } from "../../../Types/DataSource/DataSourceQueryConfig";
@@ -173,21 +174,23 @@ const revivePromQLAnswerDates: (
     resultKind: DataSourceResultKind.TimeSeries,
     result: {
       ...answer.result,
-      data: (answer.result.data || []).map((row) => {
-        const ts: unknown = row["timestamp"];
-        if (typeof ts === "string") {
-          return {
-            ...row,
-            timestamp: new Date(ts),
-          };
-        }
-        return row;
-      }),
+      data: (answer.result.data || []).map(
+        (row: AggregatedModel): AggregatedModel => {
+          const ts: unknown = row["timestamp"];
+          if (typeof ts === "string") {
+            return {
+              ...row,
+              timestamp: new Date(ts),
+            };
+          }
+          return row;
+        },
+      ),
     },
   };
 };
 
-const buildPromQLCacheKey: (data: {
+interface PromQLCacheKeyInput {
   projectId: ObjectID;
   serviceFilter: TelemetryServiceFilter;
   query: string;
@@ -197,7 +200,11 @@ const buildPromQLCacheKey: (data: {
   stepInSeconds: number;
   seriesLabels: JSONObject | undefined;
   bucketMs: number;
-}) => string = (data): string => {
+}
+
+const buildPromQLCacheKey: (data: PromQLCacheKeyInput) => string = (
+  data: PromQLCacheKeyInput,
+): string => {
   const serviceIds: Array<string> = (data.serviceFilter.serviceIds || [])
     .map((id: ObjectID): string => {
       return id.toString();

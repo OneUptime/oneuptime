@@ -584,7 +584,12 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
       "primaryEntityId",
     ];
     if (aggregateBy.aggregationType === AggregationType.Count) {
-      eligibleKeys.push("statusCode", "isRootSpan", "isEntrySpan", "hasException");
+      eligibleKeys.push(
+        "statusCode",
+        "isRootSpan",
+        "isEntrySpan",
+        "hasException",
+      );
     }
 
     // Bail out on any filter the projections cannot evaluate.

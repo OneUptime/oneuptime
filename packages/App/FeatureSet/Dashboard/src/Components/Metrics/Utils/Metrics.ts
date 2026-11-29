@@ -137,8 +137,10 @@ interface HasExemplarsCacheEntry {
   expiresAt: number;
 }
 
-const inFlightExemplarFetches: Map<string, Promise<Array<ExemplarPoint>>> =
-  new Map();
+const inFlightExemplarFetches: Map<
+  string,
+  Promise<Array<ExemplarPoint>>
+> = new Map();
 const exemplarResultCache: Map<string, ExemplarCacheEntry> = new Map();
 const hasExemplarsCache: Map<string, HasExemplarsCacheEntry> = new Map();
 const inFlightHasExemplars: Map<
@@ -789,8 +791,10 @@ export default class MetricUtil {
      * instead of 25-100 parallel HTTP requests.
      */
     const uniqueNames: Array<string> = Array.from(new Set(data.metricNames));
-    const namesByAggregation: Map<MetricsAggregationType, Array<string>> =
-      new Map();
+    const namesByAggregation: Map<
+      MetricsAggregationType,
+      Array<string>
+    > = new Map();
 
     for (const name of uniqueNames) {
       const aggType: MetricsAggregationType = data.getAggregationType
@@ -892,7 +896,9 @@ export default class MetricUtil {
               }
               for (const row of batchedResult.data || []) {
                 const rowName: string =
-                  typeof row["name"] === "string" ? (row["name"] as string) : "";
+                  typeof row["name"] === "string"
+                    ? (row["name"] as string)
+                    : "";
                 const targetRows: Array<AggregatedModel> | undefined =
                   rowsByName.get(rowName);
                 if (targetRows) {

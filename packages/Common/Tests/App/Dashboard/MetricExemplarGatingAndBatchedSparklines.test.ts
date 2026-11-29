@@ -6,6 +6,18 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import MetricUtil, {
+  ExemplarPoint,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/Utils/Metrics";
+import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
+import { MetricService } from "../../../Server/Services/MetricService";
+import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
+import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
+import InBetween from "../../../Types/BaseDatabase/InBetween";
+import Includes from "../../../Types/BaseDatabase/Includes";
+import { JSONObject } from "../../../Types/JSON";
+import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
+import ObjectID from "../../../Types/ObjectID";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const aggregateMock: MockFunction = getJestMockFunction();
@@ -61,17 +73,6 @@ jest.mock("../../../UI/Utils/Project", () => {
     },
   };
 });
-
-import MetricUtil from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/Utils/Metrics";
-import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
-import { MetricService } from "../../../Server/Services/MetricService";
-import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
-import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
-import InBetween from "../../../Types/BaseDatabase/InBetween";
-import Includes from "../../../Types/BaseDatabase/Includes";
-import { JSONObject } from "../../../Types/JSON";
-import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
-import ObjectID from "../../../Types/ObjectID";
 
 const START: Date = new Date("2026-10-15T10:00:00.000Z");
 const END: Date = new Date("2026-10-15T11:00:00.000Z");
@@ -148,12 +149,16 @@ describe("MetricUtil.fetchSparklineAggregates batching", () => {
       aggregateMock.mock.calls.map((c: Array<unknown>) => {
         return c[0] as { aggregateBy: Record<string, unknown> };
       });
-    const sumCall = calls.find((c) => {
-      return c.aggregateBy["aggregationType"] === MetricsAggregationType.Sum;
-    })!;
-    const avgCall = calls.find((c) => {
-      return c.aggregateBy["aggregationType"] === MetricsAggregationType.Avg;
-    })!;
+    const sumCall: { aggregateBy: Record<string, unknown> } = calls.find(
+      (c: { aggregateBy: Record<string, unknown> }): boolean => {
+        return c.aggregateBy["aggregationType"] === MetricsAggregationType.Sum;
+      },
+    )!;
+    const avgCall: { aggregateBy: Record<string, unknown> } = calls.find(
+      (c: { aggregateBy: Record<string, unknown> }): boolean => {
+        return c.aggregateBy["aggregationType"] === MetricsAggregationType.Avg;
+      },
+    )!;
 
     expect(
       (sumCall.aggregateBy["query"] as Record<string, unknown>)["name"],
@@ -173,14 +178,14 @@ describe("Exemplar negative caching and batched availability check", () => {
       return { data: [], count: 0, skip: 0, limit: 50 };
     });
 
-    const first = await MetricUtil.fetchExemplars({
+    const first: Array<ExemplarPoint> = await MetricUtil.fetchExemplars({
       metricName: "cpu.usage",
       startAndEndDate: new InBetween<Date>(
         new Date("2026-10-15T10:00:05.000Z"),
         new Date("2026-10-15T11:00:05.000Z"),
       ),
     });
-    const second = await MetricUtil.fetchExemplars({
+    const second: Array<ExemplarPoint> = await MetricUtil.fetchExemplars({
       metricName: "cpu.usage",
       startAndEndDate: new InBetween<Date>(
         new Date("2026-10-15T10:00:35.000Z"),
@@ -205,17 +210,19 @@ describe("Exemplar negative caching and batched availability check", () => {
       };
     });
 
-    const first = await MetricUtil.checkMetricsHaveExemplars({
-      metricNames: ["http.server.duration", "system.cpu.utilization"],
-      startAndEndDate: new InBetween<Date>(START, END),
-    });
-    const second = await MetricUtil.checkMetricsHaveExemplars({
-      metricNames: ["system.cpu.utilization"],
-      startAndEndDate: new InBetween<Date>(
-        new Date(START.getTime() + 30_000),
-        new Date(END.getTime() + 30_000),
-      ),
-    });
+    const first: Record<string, boolean> | null =
+      await MetricUtil.checkMetricsHaveExemplars({
+        metricNames: ["http.server.duration", "system.cpu.utilization"],
+        startAndEndDate: new InBetween<Date>(START, END),
+      });
+    const second: Record<string, boolean> | null =
+      await MetricUtil.checkMetricsHaveExemplars({
+        metricNames: ["system.cpu.utilization"],
+        startAndEndDate: new InBetween<Date>(
+          new Date(START.getTime() + 30_000),
+          new Date(END.getTime() + 30_000),
+        ),
+      });
 
     expect(first).toEqual({
       "http.server.duration": true,
@@ -243,7 +250,12 @@ describe("Exemplar negative caching and batched availability check", () => {
     const service: MetricService = new MetricService();
     const captured: Array<Statement> = [];
     jest
-      .spyOn(service as unknown as { executeQuery: (s: Statement) => Promise<unknown> }, "executeQuery")
+      .spyOn(
+        service as unknown as {
+          executeQuery: (s: Statement) => Promise<unknown>;
+        },
+        "executeQuery",
+      )
       .mockImplementation(async (statement: Statement) => {
         captured.push(statement);
         return {
@@ -254,18 +266,20 @@ describe("Exemplar negative caching and batched availability check", () => {
       });
 
     const projectId: ObjectID = ObjectID.generate();
-    const first = await service.checkMetricsHaveExemplars({
-      projectId,
-      metricNames: ["http.server.duration", "system.cpu.utilization"],
-      startTime: START,
-      endTime: END,
-    });
-    const second = await service.checkMetricsHaveExemplars({
-      projectId,
-      metricNames: ["http.server.duration", "system.cpu.utilization"],
-      startTime: new Date(START.getTime() + 60_000),
-      endTime: new Date(END.getTime() + 60_000),
-    });
+    const first: Record<string, boolean> =
+      await service.checkMetricsHaveExemplars({
+        projectId,
+        metricNames: ["http.server.duration", "system.cpu.utilization"],
+        startTime: START,
+        endTime: END,
+      });
+    const second: Record<string, boolean> =
+      await service.checkMetricsHaveExemplars({
+        projectId,
+        metricNames: ["http.server.duration", "system.cpu.utilization"],
+        startTime: new Date(START.getTime() + 60_000),
+        endTime: new Date(END.getTime() + 60_000),
+      });
 
     expect(captured).toHaveLength(1);
     expect(captured[0]!.query).toContain("SELECT DISTINCT name FROM");

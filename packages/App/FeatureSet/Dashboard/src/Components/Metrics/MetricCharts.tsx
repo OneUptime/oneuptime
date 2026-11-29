@@ -2029,7 +2029,11 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
          */
         const queryResult: AggregatedResult | undefined =
           props.metricResults[index];
-        if (!queryResult || !queryResult.data || queryResult.data.length === 0) {
+        if (
+          !queryResult ||
+          !queryResult.data ||
+          queryResult.data.length === 0
+        ) {
           return;
         }
         const key: string = getExemplarStateKey(queryConfig);
@@ -2104,39 +2108,45 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       return;
     }
 
+    const fetchSingleTarget: (target: ExemplarTarget) => void = (
+      target: ExemplarTarget,
+    ): void => {
+      const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
+      MetricUtil.fetchExemplars({
+        metricName: target.metricName,
+        startAndEndDate,
+        attributes: target.attributes,
+        serviceIds: target.serviceIds,
+      })
+        .then((exemplars: Array<ExemplarPoint>) => {
+          if (cancelled) {
+            return;
+          }
+          if (exemplars.length === 0) {
+            emptyExemplarCooldownRef.current.set(
+              cooldownKey,
+              Date.now() + 5 * 60_000,
+            );
+          }
+          setExemplarsByQueryKey(
+            (prev: Record<string, Array<ExemplarPoint>>) => {
+              return {
+                ...prev,
+                [target.key]: exemplars,
+              };
+            },
+          );
+        })
+        .catch(() => {
+          // Best-effort: don't break charts if exemplar fetch fails
+        });
+    };
+
     const fetchForTargets: (targets: Array<ExemplarTarget>) => void = (
       targets: Array<ExemplarTarget>,
     ): void => {
       for (const target of targets) {
-        const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
-        MetricUtil.fetchExemplars({
-          metricName: target.metricName,
-          startAndEndDate,
-          attributes: target.attributes,
-          serviceIds: target.serviceIds,
-        })
-          .then((exemplars: Array<ExemplarPoint>) => {
-            if (cancelled) {
-              return;
-            }
-            if (exemplars.length === 0) {
-              emptyExemplarCooldownRef.current.set(
-                cooldownKey,
-                Date.now() + 5 * 60_000,
-              );
-            }
-            setExemplarsByQueryKey(
-              (prev: Record<string, Array<ExemplarPoint>>) => {
-                return {
-                  ...prev,
-                  [target.key]: exemplars,
-                };
-              },
-            );
-          })
-          .catch(() => {
-            // Best-effort: don't break charts if exemplar fetch fails
-          });
+        fetchSingleTarget(target);
       }
     };
 
