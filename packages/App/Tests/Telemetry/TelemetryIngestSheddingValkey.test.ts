@@ -29,8 +29,12 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
     "Common/Server/Infrastructure/Queue",
   ) as QueueModule;
 
-  actual.QueueName["Telemetry"] =
-    `TelemetryIngestSheddingTest-${process.pid}-${Date.now()}`;
+  const suffix: string = `${process.pid}-${Date.now()}`;
+  actual.QueueName["Telemetry"] = `TelemetryIngestSheddingTest-${suffix}`;
+  actual.QueueName["MonitorIngest"] =
+    `TelemetryIngestSheddingMonitorTest-${suffix}`;
+  actual.QueueName["SessionReplay"] =
+    `TelemetryIngestSheddingReplayTest-${suffix}`;
 
   return {
     __esModule: true,
@@ -84,6 +88,8 @@ const FLOODING: ObjectID = ObjectID.generate();
 const QUIET: ObjectID = ObjectID.generate();
 
 let queue: BullQueue;
+let monitorQueue: BullQueue;
+let sessionReplayQueue: BullQueue;
 
 const request: (
   projectId: ObjectID,
@@ -110,8 +116,18 @@ jest.setTimeout(60_000);
 beforeAll(async () => {
   await Redis.connect();
   queue = Queue.getQueue(QueueName.Telemetry);
-  await queue.waitUntilReady();
-  await queue.obliterate({ force: true });
+  monitorQueue = Queue.getQueue(QueueName.MonitorIngest);
+  sessionReplayQueue = Queue.getQueue(QueueName.SessionReplay);
+  await Promise.all([
+    queue.waitUntilReady(),
+    monitorQueue.waitUntilReady(),
+    sessionReplayQueue.waitUntilReady(),
+  ]);
+  await Promise.all([
+    queue.obliterate({ force: true }),
+    monitorQueue.obliterate({ force: true }),
+    sessionReplayQueue.obliterate({ force: true }),
+  ]);
 
   TelemetryIngestShedding.reset({
     projectQueueLimit: 50,
@@ -144,18 +160,21 @@ beforeAll(async () => {
 afterAll(async () => {
   TelemetryIngestShedding.reset();
 
-  if (queue) {
-    await queue.obliterate({ force: true });
-    await queue.close();
+  for (const q of [queue, monitorQueue, sessionReplayQueue]) {
+    if (q) {
+      await q.obliterate({ force: true });
+      await q.close();
+    }
   }
 
   await Redis.disconnect();
 });
 
 describe("a flooding project on a real queue", () => {
-  test("every bulk batch waits in the prioritized set the sampler reads, monitoring work outside it", async () => {
-    expect(await queue.getPrioritizedCount()).toBe(140);
-    expect(await queue.getWaitingCount()).toBe(1);
+  test("every bulk batch waits in the Telemetry FIFO wait list and monitoring work waits in MonitorIngest", async () => {
+    expect(await queue.getWaitingCount()).toBe(140);
+    expect(await queue.getPrioritizedCount()).toBe(0);
+    expect(await monitorQueue.getWaitingCount()).toBe(1);
   });
 
   test("its metrics are refused, retryably, from what the queue holds; its logs and the quiet project are taken", async () => {
@@ -203,12 +222,12 @@ describe("a flooding project on a real queue", () => {
     ).rejects.toBeInstanceOf(TelemetryIngestShedError);
 
     expect(storeBody).not.toHaveBeenCalled();
-    expect(await queue.getPrioritizedCount()).toBe(140);
+    expect(await queue.getWaitingCount()).toBe(140);
 
     // The quiet project's next batch is queued as before.
     await TelemetryQueueService.addLogIngestJob(
       request(QUIET, ProductType.Logs),
     );
-    expect(await queue.getPrioritizedCount()).toBe(141);
+    expect(await queue.getWaitingCount()).toBe(141);
   });
 });

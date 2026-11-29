@@ -21,6 +21,7 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
     },
     QueueName: {
       Telemetry: "Telemetry",
+      MonitorIngest: "MonitorIngest",
     },
   };
 });
@@ -61,7 +62,7 @@ const enqueued: EnqueuedFunction = (): {
   const [queueName, jobId, jobName, jobData, options] = addJobMock.mock
     .calls[0] as [string, string, string, TelemetryIngestJobData, JSONObject];
 
-  expect(queueName).toBe("Telemetry");
+  expect(queueName).toBe("MonitorIngest");
   expect(jobName).toBe("ProcessTelemetry");
   expect(options["skipExistenceCheck"]).toBe(true);
 

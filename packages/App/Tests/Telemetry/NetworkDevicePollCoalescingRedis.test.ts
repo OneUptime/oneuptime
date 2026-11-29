@@ -26,7 +26,7 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
     "Common/Server/Infrastructure/Queue",
   ) as QueueModule;
 
-  actual.QueueName["Telemetry"] =
+  actual.QueueName["MonitorIngest"] =
     `NetworkDevicePollCoalescingTest-${process.pid}-${Date.now()}`;
 
   return {
@@ -190,7 +190,7 @@ function startWorker(): BullWorker {
   QueueWorker.startProcessingJobs();
 
   const worker: BullWorker = QueueWorker.getWorker(
-    QueueName.Telemetry,
+    QueueName.MonitorIngest,
     async (job: QueueJob): Promise<void> => {
       const data: TelemetryIngestJobData = job.data as TelemetryIngestJobData;
 
@@ -238,7 +238,7 @@ jest.setTimeout(120_000);
 
 beforeAll(async () => {
   await Redis.connect();
-  queue = Queue.getQueue(QueueName.Telemetry);
+  queue = Queue.getQueue(QueueName.MonitorIngest);
   await queue.waitUntilReady();
 });
 

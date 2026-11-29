@@ -37,6 +37,7 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
     },
     QueueName: {
       Telemetry: "Telemetry",
+      MonitorIngest: "MonitorIngest",
     },
   };
 });
@@ -93,6 +94,19 @@ const KINDS: Array<QueuedKind> = [
         probeId: PROBE_ID,
         probeMonitorResponse: { isOnline: true },
         jobType: "probe-response",
+        receivedAt: receivedAt,
+      });
+    },
+    payloadOf: (job: TelemetryIngestJobData): JSONObject => {
+      return job.probeIngest as unknown as JSONObject;
+    },
+  },
+  {
+    name: "a probe's batched check results",
+    add: (receivedAt: Date | undefined): Promise<void> => {
+      return TelemetryQueueService.addProbeIngestBatchJob({
+        probeId: PROBE_ID,
+        probeMonitorResponses: [{ isOnline: true }],
         receivedAt: receivedAt,
       });
     },
