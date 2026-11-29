@@ -14,11 +14,13 @@
  * never indexable, whatever the call returns.
  */
 
+import StatusPageAPI from "Common/Server/API/StatusPageAPI";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { ExpressRequest } from "Common/Server/Utils/Express";
 import { PublicPageNotFound } from "Common/Server/Utils/PublicPageNotFound";
 import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
 import API from "Common/Utils/API";
 import { getStatusPageData as getFrontendStatusPageData } from "../../FeatureSet/Frontend/Utils/StatusPage";
 import { getStatusPageData as getStandaloneStatusPageData } from "../../FeatureSet/StatusPage/src/Server/Utils/StatusPage";
@@ -99,6 +101,27 @@ function mockSeoApi(
 ): SpiedApiGet {
   const get: SpiedApiGet = spyOnApiGet();
   get.mockResolvedValue(response);
+
+  jest
+    .spyOn(StatusPageAPI, "getSeoByIdOrDomain")
+    .mockImplementation(async () => {
+      if (response instanceof HTTPErrorResponse) {
+        if (response.statusCode === 404) {
+          return { status: "not_found" as const };
+        }
+        return { status: "error" as const } as never;
+      }
+
+      const idRaw: string = String(response.data?.["_id"] || "");
+      return {
+        status: "ok" as const,
+        data: response.data || {},
+        statusPageId: ObjectID.isValidUUID(idRaw)
+          ? new ObjectID(idRaw)
+          : ObjectID.getZeroObjectID(),
+      };
+    });
+
   return get;
 }
 
@@ -207,10 +230,18 @@ describe.each(IMPLEMENTATIONS)(
           description: "How Acme is doing.",
         });
 
-        expect(get.mock.calls).toHaveLength(1);
-        expect(String(get.mock.calls[0]![0]!.url)).toContain(
-          `/seo/${STATUS_PAGE_ID}`,
-        );
+        if (getStatusPageData === getFrontendStatusPageData) {
+          // Combined App container resolves SEO directly in-process (zero HTTP loopback).
+          expect(get.mock.calls).toHaveLength(0);
+          expect(StatusPageAPI.getSeoByIdOrDomain).toHaveBeenCalledWith(
+            STATUS_PAGE_ID,
+          );
+        } else {
+          expect(get.mock.calls).toHaveLength(1);
+          expect(String(get.mock.calls[0]![0]!.url)).toContain(
+            `/seo/${STATUS_PAGE_ID}`,
+          );
+        }
       });
 
       it("is not indexable even when the owner left the toggle on", async () => {
@@ -286,6 +317,9 @@ describe.each(IMPLEMENTATIONS)(
 
       it("returns nothing when the API throws outright", async () => {
         spyOnApiGet().mockRejectedValue(new Error("ECONNREFUSED"));
+        jest
+          .spyOn(StatusPageAPI, "getSeoByIdOrDomain")
+          .mockRejectedValue(new Error("ECONNREFUSED"));
 
         /*
          * getStatusPageData swallows throws and returns null, so the caller
