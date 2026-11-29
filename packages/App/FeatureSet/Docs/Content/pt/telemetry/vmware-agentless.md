@@ -29,8 +29,9 @@ A cada poucos minutos a sonda entra no vCenter com a conta que você salvou, lê
 | O que ele precisa alcançar | O vCenter pela porta TCP 443, a partir da sonda | O vCenter pela porta TCP 443, a partir do agente |
 | Maior vCenter | Cerca de 48 MiB de métricas por coleta | Sem limite |
 | Syslog do ESXi e o agente de IA | Não incluídos | Incluídos |
+| Se uma VM tem swap em andamento | As taxas de swap do próprio vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Calculado a partir de como a memória em swap dela muda entre dois relatórios |
 
-Ambos enviam os mesmos dados. Você pode trocar um vCenter de um para o outro a qualquer momento na página **Configurações** dele.
+Ambos enviam os mesmos dados, e uma sonda acrescenta as taxas de swap do próprio vSphere, que o coletor do agente não consegue ler: veja [Memória em swap não é swap em andamento](/docs/telemetry/vmware#swapped-memory-is-not-swapping). Você pode trocar um vCenter de um para o outro a qualquer momento na página **Configurações** dele.
 
 ## Antes de começar
 

@@ -4,7 +4,7 @@ Ein VMware-Monitor beobachtet ein vCenter - seine Rechenzentren, Cluster, ESXi-H
 
 :::cards
 - [Den Monitor erstellen](#einen-vmware-monitor-erstellen): Sechs Schritte im Dashboard.
-- [Vorlagen](#fertige-warnungsvorlagen): Fünfundzwanzig fertige Warnungen, ein Vorfall pro Host, VM oder Datenspeicher.
+- [Vorlagen](#fertige-warnungsvorlagen): Sechsundzwanzig fertige Warnungen, ein Vorfall pro Host, VM oder Datenspeicher.
 - [Identitätsattribute](#identitätsattribute): Wie Sie gezielt einen Host, eine VM oder einen Datenspeicher auswählen.
 - [Metriken](#erfasste-metriken): Jede `vcenter.*`-Serie, auf die der Monitor warnen kann.
 :::
@@ -106,7 +106,7 @@ In Monitorfiltern und Gruppierungsschlüsseln beginnen Ressourcenattribute mit `
 
 ## Fertige Warnungsvorlagen
 
-OneUptime liefert 25 Vorlagen für häufige VMware-Probleme, und die Liste unter **Worüber benachrichtigt wird** bietet alle an. Jede baut einen vollständigen Monitor: die Metrikabfrage, ihre Attributfilter, eine Gruppierung nach dem eigenen Identitätsattribut des Objekts, ein Kriterium, das auslöst, und eines, das sich erholt. Schwellenwerte sind Ausgangspunkte, die Sie bearbeiten können.
+OneUptime liefert 26 Vorlagen für häufige VMware-Probleme, und die Liste unter **Worüber benachrichtigt wird** bietet alle an. Jede baut einen vollständigen Monitor: die Metrikabfrage, ihre Attributfilter, eine Gruppierung nach dem eigenen Identitätsattribut des Objekts, ein Kriterium, das auslöst, und eines, das sich erholt. Schwellenwerte sind Ausgangspunkte, die Sie bearbeiten können.
 
 Vorlagen lesen die letzten 5 Minuten, sofern die Tabelle nichts anderes sagt. Ein Kriterium löst nur aus, wenn die Bedingung für jede Minute seines Fensters gilt, und ein Schwellenwertkriterium erholt sich erst 10 % jenseits seines Schwellenwerts, sodass ein Wert, der um die Linie pendelt, nicht flattert.
 
@@ -123,7 +123,8 @@ Vorlagen lesen die letzten 5 Minuten, sofern die Tabelle nichts anderes sagt. Ei
 | VM CPU Ready Contention | Virtuelle Maschine | Warnung | `vcenter.vm.cpu.readiness`, Avg pro VM | Über 10 %: Die VM war bereit zu laufen, aber der Host hatte keinen physischen Kern für sie. Im Gast unsichtbar | Bei 9 % oder darunter |
 | VM Memory Saturation | Virtuelle Maschine | Warnung | `vcenter.vm.memory.utilization`, Avg pro VM | Über 90 % ihres Arbeitsspeichers: Der Gast beginnt gleich auszulagern | Bei 81 % oder darunter |
 | VM Memory Ballooning | Virtuelle Maschine | Warnung | `vcenter.vm.memory.ballooned`, Max pro VM | Über 0: Dem Host fehlt Arbeitsspeicher, und er holt ihn von diesem Gast zurück | Bei 0 |
-| VM Memory Swapping | Virtuelle Maschine | Kritisch | `vcenter.vm.memory.swapped`, Max pro VM | Über 0: Ein Teil des Arbeitsspeichers der VM liegt in der Swap-Datei des Hosts, gerade ausgelagert oder von früherem Speicherdruck übrig, denn ESXi behält ihn dort, bis die VM darauf zugreift. Die Übersicht des vCenters unterscheidet beides: siehe [Ausgelagerter Arbeitsspeicher ist keine laufende Auslagerung](/docs/telemetry/vmware#ausgelagerter-arbeitsspeicher-ist-keine-laufende-auslagerung) | Bei 0 |
+| VM Memory Swapping | Virtuelle Maschine | Kritisch | `oneuptime.vmware.vm.memory.swap_out.rate`, Max pro VM | Über 0: Der Host lagert den Arbeitsspeicher der VM gerade auf die Festplatte aus. Arbeitsspeicher, der von früherem Speicherdruck in der Swap-Datei übrig ist, löst sie nicht aus: siehe [Ausgelagerter Arbeitsspeicher ist keine laufende Auslagerung](/docs/telemetry/vmware#ausgelagerter-arbeitsspeicher-ist-keine-laufende-auslagerung) | Bei 0 oder sobald die VM nicht mehr meldet |
+| VM Swapped Memory High | Virtuelle Maschine | Warnung | `vcenter.vm.memory.swapped`, Max pro VM | Über 1024 MiB: Mehr als 1 GiB des Arbeitsspeichers der VM liegt in der Swap-Datei des Hosts. Keine laufende Auslagerung, aber ein Gast, der so viel zurückliest, stockt, während er das tut | Bei 1024 MiB oder darunter |
 | VM Disk Latency High | Virtuelle Maschine | Warnung | `vcenter.vm.disk.latency.max`, Max pro VM | Über 50 ms: Anwendungen im Gast laufen bei E/A in Zeitüberschreitungen | Bei 45 ms oder darunter |
 | VM Disk Usage High | Virtuelle Maschine | Warnung | `vcenter.vm.disk.utilization`, Avg pro VM | Über 90 % ihres bereitgestellten Speichers belegt: Eine Thin-Provisioned-VM steht kurz davor, ihre volle Größe zu beanspruchen | Bei 81 % oder darunter |
 | Datastore Capacity Warning | Datenspeicher | Warnung | `vcenter.datastore.disk.utilization`, Avg pro `resource.vcenter.datastore.name` | Über 80 %: eine frühe Warnung, da Thin-Disks und Snapshots den Rest schnell verbrauchen | Bei 72 % oder darunter |
@@ -136,7 +137,7 @@ Vorlagen lesen die letzten 5 Minuten, sofern die Tabelle nichts anderes sagt. Ei
 | Datacenter Clusters Unhealthy | Rechenzentrum | Kritisch | `vcenter.datacenter.cluster.count` gefiltert auf `status = red`, Max pro Rechenzentrum | Über 0: Ein Cluster hat einen kritischen Alarm, etwa zu wenige HA-Failover-Ressourcen, eine fehlgeschlagene HA-Wahl oder eine kritische vSAN-Integritätsprüfung | Bei 0 |
 | vSAN Latency High | vSAN | Warnung | `vcenter.cluster.vsan.latency.avg`, Avg pro Cluster, **letzte 15 Minuten** | Über 20 000 µs (20 ms): Der Speicher wird für jede VM auf dem vSAN-Datenspeicher langsamer. Auf Clustern ohne vSAN still | Bei 18 000 µs oder darunter |
 | vSAN Congestion | vSAN | Warnung | `vcenter.cluster.vsan.congestions`, Max pro Cluster, **letzte 15 Minuten** | Über 0: Eine Datenträgergruppe kommt nicht hinterher, und vSAN bremst die E/A ihrer Clients | Bei 0 |
-| Resource Pool Memory Swapped | Cluster | Warnung | `vcenter.resource_pool.memory.swapped`, Max pro `resource.vcenter.resource_pool.inventory_path` | Über 0: Die VMs des Pools beziehen Arbeitsspeicher aus dem Host-Swap, meist weil das Speicherlimit oder die Anteile des Pools zu niedrig sind | Bei 0 |
+| Resource Pool Memory Swapping | Cluster | Warnung | `oneuptime.vmware.resource_pool.memory.swap_out.rate`, Max pro `resource.vcenter.resource_pool.inventory_path` | Über 0: Die Hosts lagern Arbeitsspeicher der VMs des Pools gerade auf die Festplatte aus, meist weil das Speicherlimit oder die Anteile des Pools zu niedrig sind | Bei 0 oder sobald der Pool nicht mehr meldet |
 
 **Schweregrad** ist die Bezeichnung, die die Auswahl zeigt. Der Vorfall und die Warnung, die eine Vorlage erstellt, beginnen beim schwersten Vorfall- und Warnungsschweregrad Ihres Projekts; ändern Sie sie im Kriterium.
 
@@ -146,11 +147,16 @@ Vorlagen lesen die letzten 5 Minuten, sofern die Tabelle nichts anderes sagt. Ei
 - **Host Not Responding verwendet Max und löst bei 0 aus:** Ein laufender ESXi-Host nutzt immer Arbeitsspeicher, also ist eine Erfassung, die genutzten Arbeitsspeicher meldet, ein Host, der antwortet, und nur ein Zeitfenster, in dem keine das tat, löst sie aus.
 - **Jede Vorlage gruppiert nach dem eigenen Identitätsattribut des Objekts**, sodass pro betroffenem Objekt ein Vorfall ausgelöst wird, der das Objekt nennt. Die Ausnahme ist **vCenter Stopped Reporting**, die das gesamte vCenter überwacht: Bleiben die Daten aus, haben die anderen Vorlagen nichts zu vergleichen und behalten ihren letzten Status, daher ist es diese Vorlage, die Ihnen das meldet.
 - **Datacenter-Zählvorlagen erholen sich, wenn ihre Serie verschwunden ist:** Der Receiver erfasst eine Anzahl nur für Zustände, die existieren. Wird der letzte rote Host grün, bleibt also keine Serie übrig, und ihre Erholungskriterien zählen eine fehlende Serie als 0. Hat kein Datacenter mehr eine Serie, erholen sie sich nur, wenn `vcenter.datacenter.cpu.limit` im selben Fenster eingetroffen ist, sodass ein vCenter, das nicht mehr berichtet, nichts schließt.
-- **Schwellenwerte sind an ihre Einheit gebunden** (`%`, `ms`, `us`), sodass sie ihre Bedeutung behalten, egal welche Einheit ein Diagramm zeigt.
+- **Schwellenwerte sind an ihre Einheit gebunden** (`%`, `ms`, `us`, `MiBy`), sodass sie ihre Bedeutung behalten, egal welche Einheit ein Diagramm zeigt.
+- **Die Auslagerungsvorlagen lesen die Auslagerungsrate**, `oneuptime.vmware.vm.memory.swap_out.rate` und `oneuptime.vmware.resource_pool.memory.swap_out.rate`: OneUptime schreibt sie aus jeder Meldung, die eigene Rate von vSphere, wo eine Sonde das vCenter erfasst, und sonst die aus dem ausgelagerten Arbeitsspeicher errechnete Rate. Ihr Attribut `source` gibt an, welche davon (`vsphere` oder `derived`).
+
+### Monitore, die vor der Auslagerungsrate erstellt wurden
+
+VM Memory Swapping und Resource Pool Memory Swapped lösten früher bei jedem ausgelagerten Arbeitsspeicher aus (`vcenter.vm.memory.swapped` oder `vcenter.resource_pool.memory.swapped` über 0), sodass sie noch wochenlang alarmierten, nachdem der Speicherdruck vorbei war. Ein Monitor, der aus einer der beiden erstellt wurde, wird nicht automatisch geändert. Seine Seiten **Übersicht** und **Kriterien** zeigen, wobei er auslöst, und bieten **Auf „Auslagerung jetzt“ aktualisieren** an: Damit liest er stattdessen die Auslagerungsrate und behält seine Schwellenwerte, Vorfälle, Warnungen und wer benachrichtigt wird. **Empfehlungen** zählt ihn als die Vorlage, sodass die Vorlage nicht doppelt angeboten wird.
 
 ## Erfasste Metriken
 
-Die Metriken unten sind der Katalog, den das Monitorformular anbietet. Die Einheiten sind die des Receivers: `MHz`, `%`, `MiBy` (Mebibyte), `By` (Byte), `KiBy`, `ms`, `us` (Mikrosekunden), `{KiBy/s}`, `By/s` und Zählwerte. Eine als _standardmäßig aus_ markierte Metrik wird erst gesammelt, wenn Sie sie in der `otel-collector-config.yaml` des Agenten einschalten; die mitgelieferte Konfiguration schaltet `vcenter.host.memory.capacity` bereits ein.
+Die Metriken unten sind der Katalog, den das Monitorformular anbietet: die `vcenter.*`-Serien des Receivers und die Auslagerungsraten, die OneUptime als `oneuptime.vmware.*` schreibt. Die Einheiten sind die des Receivers: `MHz`, `%`, `MiBy` (Mebibyte), `By` (Byte), `KiBy`, `ms`, `us` (Mikrosekunden), `{KiBy/s}`, `By/s` und Zählwerte. Eine als _standardmäßig aus_ markierte Metrik wird erst gesammelt, wenn Sie sie in der `otel-collector-config.yaml` des Agenten einschalten; die mitgelieferte Konfiguration schaltet `vcenter.host.memory.capacity` bereits ein.
 
 ### Rechenzentrum
 
@@ -198,6 +204,8 @@ Die Metriken unten sind der Katalog, den das Monitorformular anbietet. Die Einhe
 | `vcenter.host.network.packet.rate`       | `{packets/s}` | Pro Sekunde gesendete oder empfangene Pakete an jeder physischen NIC, nach `direction` und `object`                                                              |
 | `vcenter.host.network.throughput`        | `{KiBy/s}`    | Vom Host gesendete oder empfangene Kilobyte pro Sekunde, nach `direction` und `object`                                                                           |
 | `vcenter.host.network.usage`             | `{KiBy/s}`    | Kombinierte Sende- und Empfangsrate über die NICs des Hosts, pro `object`                                                                                         |
+| `vcenter.host.memory.swap_in.rate`       | `By/s`        | Wie schnell der Host ausgelagerten Arbeitsspeicher aus seinen Swap-Dateien zurückliest, aus `mem.swapinRate` von vSphere, gemittelt seit der vorherigen Erfassung. Nur von einer Sonde gesendet: Der Receiver des Agents liest sie nicht |
+| `vcenter.host.memory.swap_out.rate`      | `By/s`        | Wie schnell der Host Arbeitsspeicher in seine Swap-Dateien auslagert, aus `mem.swapoutRate` von vSphere, gemittelt seit der vorherigen Erfassung. Nur von einer Sonde gesendet |
 
 ### Virtuelle Maschine
 
@@ -214,7 +222,7 @@ Die Metriken unten sind der Katalog, den das Monitorformular anbietet. Die Einhe
 | `vcenter.vm.disk.utilization`              | `%`           | Prozentsatz (0–100) des bereitgestellten Speichers der VM, der auf dem Datenspeicher belegt ist — eine Thin-Provisioned-VM nahe 100 % steht kurz davor, ihre volle Größe zu beanspruchen |
 | `vcenter.vm.memory.ballooned`              | `MiBy`        | Gastspeicher, den der Balloon-Treiber (VMware Tools) von der VM zurückgeholt hat. Über 0 bedeutet, dass dem ESXi-Host Arbeitsspeicher fehlt                                    |
 | `vcenter.vm.memory.granted`                | `MiBy`        | Maschinenspeicher, den der Host der VM gewährt hat. _Standardmäßig aus_ — aktivieren Sie `vcenter.vm.memory.granted`                                                          |
-| `vcenter.vm.memory.swapped`                | `MiBy`        | Arbeitsspeicher, den die VM aus der Swap-Datei des Hosts erhält — das letzte Mittel nach Ballooning und Komprimierung. ESXi behält eine ausgelagerte Seite, bis die VM darauf zugreift, daher kann ein Wert über 0 von früherem Speicherdruck übrig sein |
+| `vcenter.vm.memory.swapped`                | `MiBy`        | Arbeitsspeicher, den die VM aus der Swap-Datei des Hosts erhält — das letzte Mittel nach Ballooning und Komprimierung. ESXi behält eine ausgelagerte Seite, bis die VM darauf zugreift, daher kann ein Wert über 0 von früherem Speicherdruck übrig sein; `oneuptime.vmware.vm.memory.swap_out.rate` zeigt, ob der Host gerade auslagert |
 | `vcenter.vm.memory.swapped_ssd`            | `KiBy`        | Arbeitsspeicher der VM, der in den Flash-Swap-Cache des Hosts ausgelagert wurde — weniger schmerzhaft als die Swap-Datei, aber dennoch Speicherdruck                           |
 | `vcenter.vm.memory.usage`                  | `MiBy`        | Arbeitsspeicher, den der Gast der VM aktiv nutzt. Wird für eingeschaltete und ausgeschaltete VMs gleichermaßen gesendet (0, wenn aus)                                           |
 | `vcenter.vm.memory.utilization`            | `%`           | Speicherauslastung der VM als Prozentsatz (0–100) ihres konfigurierten Arbeitsspeichers                                                                                        |
@@ -224,6 +232,8 @@ Die Metriken unten sind der Katalog, den das Monitorformular anbietet. Die Einhe
 | `vcenter.vm.network.packet.rate`           | `{packets/s}` | Pro Sekunde von jeder vNIC gesendete oder empfangene Pakete, nach `direction` und `object`                                                                                    |
 | `vcenter.vm.network.throughput`            | `By/s`        | Über das Netzwerk der VM gesendete oder empfangene Byte pro Sekunde, nach `direction` und `object`                                                                            |
 | `vcenter.vm.network.usage`                 | `{KiBy/s}`    | Kombinierte Sende- und Empfangsrate der VM, pro `object`                                                                                                                       |
+| `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s`        | Wie schnell der Host den Arbeitsspeicher der VM gerade auf die Festplatte auslagert: `mem.swapoutRate` von vSphere, wo eine Sonde das vCenter erfasst, sonst errechnet aus dem Wachstum von `vcenter.vm.memory.swapped` zwischen zwei Meldungen. Von OneUptime geschrieben, mit einem Attribut `source` (`vsphere` oder `derived`) |
+| `oneuptime.vmware.vm.memory.swap_in.rate`  | `By/s`        | Wie schnell die VM ihren ausgelagerten Arbeitsspeicher zurückliest: `mem.swapinRate` von vSphere, sonst errechnet aus dem Schrumpfen ihres ausgelagerten Arbeitsspeichers. Von OneUptime geschrieben, mit einem Attribut `source` |
 
 ### Datenspeicher
 
@@ -243,6 +253,8 @@ Die Metriken unten sind der Katalog, den das Monitorformular anbietet. Die Einhe
 | `vcenter.resource_pool.memory.shares`    | `{shares}` | Am Pool konfigurierte Speicheranteile                                                                                                                                    |
 | `vcenter.resource_pool.memory.swapped`   | `MiBy`     | Arbeitsspeicher, den die VMs des Pools aus dem Swap-Bereich der ESXi-Hosts erhalten — ein Wert über 0 bedeutet, dass mindestens eine VM im Pool Arbeitsspeicher im Host-Swap hat, jetzt oder von früher |
 | `vcenter.resource_pool.memory.usage`     | `MiBy`     | Vom Pool genutzter Arbeitsspeicher, aufgefächert nach `type` (`guest` / `host` / `overhead`) bei neueren Collector-Builds; ältere Builds senden eine einzige Serie ohne Typ. Filtern Sie `type = guest` |
+| `oneuptime.vmware.resource_pool.memory.swap_out.rate` | `By/s` | Wie schnell die Hosts Arbeitsspeicher der VMs des Pools gerade auf die Festplatte auslagern, errechnet aus dem Wachstum von `vcenter.resource_pool.memory.swapped` zwischen zwei Meldungen: vSphere hat keine Auslagerungsrate für einen Ressourcenpool. Von OneUptime geschrieben |
+| `oneuptime.vmware.resource_pool.memory.swap_in.rate`  | `By/s` | Wie schnell die VMs des Pools ausgelagerten Arbeitsspeicher zurücklesen, errechnet aus dem Schrumpfen des ausgelagerten Arbeitsspeichers des Pools. Von OneUptime geschrieben |
 
 ### vSAN
 
@@ -288,7 +300,7 @@ Einige Kriterien als Ausgangspunkt:
 - **Ein Datenspeicher läuft voll:** `vcenter.datastore.disk.utilization`, Durchschnitt, gruppiert nach `resource.vcenter.datastore.name`, **Größer als** `80`.
 - **Ein Cluster hat einen Host verloren:** `vcenter.cluster.host.count` gefiltert auf `effective = false`, Maximum, gruppiert nach `resource.vcenter.cluster.name`, **Größer als** `0`.
 - **Weniger VMs laufen als erwartet:** `vcenter.cluster.vm.count` gefiltert auf `power_state = on` und `resource.vcenter.cluster.name = Production`, Summe, **Kleiner als** die Anzahl, die Sie erwarten.
-- **Eine VM hat viel Arbeitsspeicher im Host-Swap:** `vcenter.vm.memory.swapped`, Maximum, gruppiert nach `resource.vcenter.vm.name`, **Größer als** `1024`. Ein paar MiB können dort noch lange liegen, nachdem der Speicherdruck vorbei ist, daher verhindert ein Schwellenwert über 0, dass von früher übriger Arbeitsspeicher die Kriterien auslöst.
+- **Eine VM hat viel Arbeitsspeicher im Host-Swap:** `vcenter.vm.memory.swapped`, Maximum, gruppiert nach `resource.vcenter.vm.name`, **Größer als** `1024`, wie es die Vorlage **VM Swapped Memory High** tut. Ein paar MiB können dort noch lange liegen, nachdem der Speicherdruck vorbei ist, daher verhindert ein Schwellenwert über 0, dass von früher übriger Arbeitsspeicher die Kriterien auslöst.
 
 ### Standardkriterien
 

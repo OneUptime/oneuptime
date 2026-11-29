@@ -238,6 +238,8 @@ Les métriques de comptage et de capacité se déclinent selon des **attributs d
 
 Les unités sont les unités OTLP propres au récepteur, que OneUptime met à l'échelle pour l'affichage : `MHz` pour l'utilisation et la capacité CPU, `%` pour l'utilisation et le CPU ready, `MiBy` pour la mémoire des hôtes, des VM et des pools de ressources, `By` pour la mémoire des clusters et des datacenters et pour tout l'espace disque, `ms` pour la latence disque des hôtes et des VM, et `us` (microsecondes) pour la latence vSAN. Dans les critères de moniteur, les attributs d'identité prennent un préfixe `resource.` (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), tandis que les attributs de point de données restent nus (`disk_state`, `power_state`, `status`).
 
+OneUptime écrit aussi les débits de swap selon lesquels il évalue chaque VM et chaque pool de ressources, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` et `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, à partir de ce qu'envoie le récepteur : voir [Mémoire en swap ne veut pas dire swap en cours](#swapped-memory-is-not-swapping).
+
 `vcenter.host.memory.capacity` est désactivée par défaut en amont ; la configuration fournie l'active, car OneUptime divise par elle pour l'utilisation mémoire des hôtes. Un commentaire dans `otel-collector-config.yaml` liste les autres métriques facultatives (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`) : activez n'importe laquelle de la même manière.
 
 ### État d'alimentation des VM
@@ -272,20 +274,22 @@ vCenter ne remonte l'utilisation du CPU et de la mémoire d'un hôte que tant qu
 
 `vcenter.vm.memory.swapped` indique quelle part de la mémoire d'une VM se trouve dans le fichier de swap de son hôte. ESXi laisse une page en swap à cet endroit jusqu'à ce que la VM y accède à nouveau, si bien qu'une VM peut garder quelques MiB en swap pendant des semaines après la fin de la pression mémoire qui les y a mis. La mémoire restée d'avant n'est pas un problème en soi : l'hôte qui met de la mémoire en swap en ce moment, si.
 
-Ni le récepteur `vcenter` de l'agent ni une sonde n'envoient de débit de swap : OneUptime le déduit donc de la façon dont la mémoire en swap d'une VM change entre deux rapports. La page d'une VM indique dans quel sens elle évolue, sous **Swap en cours**. Avec les règles par défaut :
+Lorsqu'une sonde collecte le vCenter, elle lit les débits de swap propres à vSphere, `mem.swapoutRate` et `mem.swapinRate`, en moyenne depuis la collecte précédente : ils captent aussi la mémoire mise en swap puis relue entre deux rapports. Le récepteur `vcenter` de l'agent n'envoie pas de débit de swap : pour un vCenter que collecte l'agent, OneUptime déduit donc le débit de la façon dont la mémoire en swap d'une VM change entre deux rapports. La page d'une VM indique dans quel sens sa mémoire évolue, sous **Swap en cours**, et d'où vient le débit : **Mesuré par vSphere** ou **Calculé à partir des deux derniers rapports**. Avec les règles par défaut :
 
 | Mémoire en swap d'une VM | Ce que dit Attention requise |
 | --- | --- |
-| Elle augmente : l'hôte la met en swap en ce moment | Critique |
-| Elle diminue plus vite que 1 MiB/s : la VM relit de la mémoire en swap | Demande un coup d'œil |
+| L'hôte la met en swap en ce moment | Critique |
+| La VM relit de la mémoire en swap plus vite que 1 MiB/s | Demande un coup d'œil |
 | Elle reste stable, à plus de 1 GiB | Demande un coup d'œil, comme mise en swap plus tôt |
 | Elle reste stable, à 1 GiB ou moins | Rien |
 
-Un débit demande deux rapports espacés de moins de 15 minutes : le premier rapport d'une VM, ou un rapport après une interruption, dit donc seulement combien de mémoire est en swap. Un pool de ressources ne demande un coup d'œil que tant que sa mémoire est mise en swap.
+Un débit calculé demande deux rapports espacés de moins de 15 minutes : le premier rapport d'une VM, ou un rapport après une interruption, dit donc seulement combien de mémoire est en swap. Un pool de ressources ne demande un coup d'œil que tant que sa mémoire est mise en swap ; vSphere n'a pas de débit de swap propre pour un pool, son débit est donc toujours calculé.
+
+OneUptime écrit le débit selon lequel il évalue sous forme de métriques propres, `oneuptime.vmware.vm.memory.swap_out.rate` et `oneuptime.vmware.resource_pool.memory.swap_out.rate` (et leurs équivalents `swap_in`), qu'une sonde ou l'agent collecte le vCenter. Les [modèles d'alerte](/docs/monitor/vmware-monitor#modèles-dalerte-prédéfinis) **VM Memory Swapping** et **Resource Pool Memory Swapping** les lisent.
 
 ### Règles de santé
 
-Chaque seuil ci-dessus est une règle que votre projet peut modifier : ouvrez **Produits → Infrastructure → VMware**, puis **Paramètres → Règles de santé**. Les règles s'appliquent à chaque vCenter du projet : **Attention requise**, la page de chaque objet, la colonne Statut et les barres des listes, et la Topologie. Les tuiles de la Vue d'ensemble qui font la moyenne sur les hôtes ou les VM gardent leurs propres seuils. Laissez un seuil vide pour désactiver sa règle. Ce qui n'a pas de seuil est toujours affiché : un hôte que vCenter ne joint plus, un cluster sans la mémoire pour perdre un hôte, et les alarmes que vCenter compte.
+Chaque seuil ci-dessus est une règle que votre projet peut modifier : ouvrez **Produits → Infrastructure → VMware**, puis **Paramètres → Règles de santé**. Les règles s'appliquent à chaque vCenter du projet, sauf s'il a des [règles qui lui sont propres](#rules-for-one-vcenter-cluster-host-or-vm) : **Attention requise**, la page de chaque objet, la colonne Statut et les barres des listes, et la Topologie. Les tuiles de la Vue d'ensemble qui font la moyenne sur les hôtes ou les VM gardent leurs propres seuils. Laissez un seuil vide pour désactiver sa règle. Ce qui n'a pas de seuil est toujours affiché : un hôte que vCenter ne joint plus, un cluster sans la mémoire pour perdre un hôte, et les alarmes que vCenter compte.
 
 | Carte | Règle | Par défaut |
 | --- | --- | --- |
@@ -297,7 +301,15 @@ Chaque seuil ci-dessus est une règle que votre projet peut modifier : ouvrez **
 | **Ballooning et CPU Ready des VM** | Mémoire récupérée par ballooning, CPU ready | Un avertissement au-delà de 0 MiB (le moindre ballooning), au-delà de 10 % |
 | **Swap des pools de ressources** | Swap sortant en cours | Un avertissement au-delà de 0 KiB/s : le moindre swap sortant |
 
-Les valeurs par défaut sont les seuils auxquels les [modèles d'alerte](/docs/monitor/vmware-monitor#modèles-dalerte-prédéfinis) se déclenchent, sauf pour le swap : le modèle VM Memory Swapping se déclenche dès qu'il y a de la mémoire en swap. Modifier une règle change ce que les pages marquent, pas vos moniteurs, qui gardent leurs propres critères.
+Les valeurs par défaut sont les seuils auxquels les [modèles d'alerte](/docs/monitor/vmware-monitor#modèles-dalerte-prédéfinis) se déclenchent : VM Memory Swapping se déclenche tant que l'hôte met la mémoire d'une VM en swap, et VM Swapped Memory High dès que plus de 1 GiB reste dans le fichier de swap. Modifier une règle change ce que les pages marquent, pas vos moniteurs, qui gardent leurs propres critères.
+
+**Durée minimale.** Chaque carte peut attendre avant de marquer un objet : ouvrez **Plus de champs** sur la carte et renseignez **Durée minimale (minutes)**. Un objet n'est alors marqué qu'une fois que chaque rapport de cette durée a dépassé le seuil, si bien qu'un hôte chargé pendant un seul rapport n'est pas signalé comme un hôte chargé en permanence. Avec 0, la valeur par défaut, seul le dernier rapport compte ; l'attente la plus longue est de 30 minutes. **Attention requise** indique, pour une règle avec durée minimale, depuis quand sa condition est remplie.
+
+#### Règles pour un vCenter, un cluster, un hôte ou une VM
+
+Sous **Remplacements**, en bas de la même page, **Ajouter un remplacement** donne à un vCenter, un cluster, un hôte ESXi ou une VM des règles qui lui sont propres : un vCenter de labo qui ne doit jamais alerter personne, ou un cluster d'hôtes de traitement par lots censé tourner à pleine charge. Choisissez où elles s'appliquent, puis les règles qu'elles modifient ; chaque règle indique ce qu'elle remplace. Les règles qu'un remplacement ne contient pas restent telles quelles.
+
+Règle par règle, le remplacement le plus spécifique l'emporte : celui d'une VM sur celui de son hôte, celui d'un hôte sur celui de son cluster, celui d'un cluster sur celui de son vCenter, et celui d'un vCenter sur les règles du projet. Les règles d'un cluster évaluent aussi ses hôtes, leurs VM et ses pools de ressources, et les règles d'un hôte évaluent ses VM ; un datastore suit celles de son vCenter. Chaque ligne de **Remplacements** indique à quoi elle s'applique, dans quel vCenter, et ce qu'elle modifie. Supprimez-en une pour rendre l'objet aux règles plus générales.
 
 ### Hôtes ESXi
 
@@ -320,7 +332,7 @@ Les six alertes d'hôte (un hôte qui ne répond pas, saturation du CPU et de la
 
 Les machines virtuelles éteintes et les modèles sont listés aussi. vCenter ne remonte les compteurs CPU que pour les VM allumées : leurs colonnes CPU affichent donc N/A plutôt qu'un zéro trompeur.
 
-La page d'une VM dit ce qu'elle fait (**En cours d'exécution**, **Hors tension**, **Modèle**, ou **Déconnecté** tant que vCenter ne joint pas son hôte) et où elle tourne, son hôte et son cluster à un pas. Sa **Vue d'ensemble** comporte **Attention requise** pour la VM, son CPU, son CPU ready, sa mémoire et son disque, les incidents et alertes ouverts sur elle, celles des sept alertes de VM qui sont activées, et ses détails, avec la quantité de sa mémoire qui est en swap et si l'hôte la déplace en ce moment (**Swap en cours**). **Métriques** contient ses graphiques.
+La page d'une VM dit ce qu'elle fait (**En cours d'exécution**, **Hors tension**, **Modèle**, ou **Déconnecté** tant que vCenter ne joint pas son hôte) et où elle tourne, son hôte et son cluster à un pas. Sa **Vue d'ensemble** comporte **Attention requise** pour la VM, son CPU, son CPU ready, sa mémoire et son disque, les incidents et alertes ouverts sur elle, celles des huit alertes de VM qui sont activées, et ses détails, avec la quantité de sa mémoire qui est en swap et si l'hôte la déplace en ce moment (**Swap en cours**). **Métriques** contient ses graphiques.
 
 ### Datastores
 

@@ -238,6 +238,8 @@ Tel- en capaciteitsmetrics waaieren uit over **datapuntattributen**, en precies 
 
 De eenheden zijn de eigen OTLP-eenheden van de receiver, die OneUptime voor weergave schaalt: `MHz` voor CPU-gebruik en -capaciteit, `%` voor benutting en CPU-ready, `MiBy` voor het geheugen van hosts, VM's en resourcepools, `By` voor het geheugen van clusters en datacenters en alle schijfruimte, `ms` voor de schijflatentie van hosts en VM's, en `us` (microseconden) voor de vSAN-latentie. In monitorcriteria krijgen de identiteitsattributen een prefix `resource.` (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), terwijl datapuntattributen kaal blijven (`disk_state`, `power_state`, `status`).
 
+OneUptime schrijft ook de swapsnelheden waarop het elke VM en elke resourcepool beoordeelt, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` en `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, op basis van wat de receiver stuurt: zie [Geswapt geheugen betekent niet dat er geswapt wordt](#swapped-memory-is-not-swapping).
+
 `vcenter.host.memory.capacity` staat upstream standaard uit; de meegeleverde configuratie zet hem aan, omdat OneUptime erdoor deelt voor de geheugenbenutting van hosts. Een opmerking in `otel-collector-config.yaml` noemt de andere optionele metrics (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): zet er een van aan op dezelfde manier.
 
 ### Aan/uit-status van VM's
@@ -272,20 +274,22 @@ vCenter meldt het CPU- en geheugengebruik van een host alleen zolang de host ver
 
 `vcenter.vm.memory.swapped` is hoeveel van het geheugen van een VM in het swapbestand van zijn host staat. ESXi laat een geswapte pagina daar staan tot de VM die weer aanspreekt, dus een VM kan een paar MiB nog weken geswapt houden nadat de geheugendruk die ze daar zette, voorbij is. Geheugen dat van eerder over is, is op zich geen probleem: een host die nu geheugen uitswapt, wel.
 
-Noch de receiver `vcenter` van de agent noch een sonde stuurt een swapsnelheid, dus berekent OneUptime die uit hoe het geswapte geheugen van een VM tussen twee meldingen verandert. De pagina van een VM zegt onder **Swapping nu** welke kant het op gaat. Met de standaardregels:
+Waar een sonde het vCenter verzamelt, leest die de eigen swapsnelheden van vSphere, `mem.swapoutRate` en `mem.swapinRate`, gemiddeld sinds de vorige verzameling: die vangen ook geheugen op dat tussen twee meldingen is uitgeswapt en teruggelezen. De receiver `vcenter` van de agent stuurt geen swapsnelheid, dus voor een vCenter dat de agent verzamelt, berekent OneUptime de snelheid uit hoe het geswapte geheugen van een VM tussen twee meldingen verandert. De pagina van een VM zegt onder **Swapping nu** welke kant het geheugen op gaat, en waar de snelheid vandaan komt: **Gemeten door vSphere** of **Berekend uit de laatste twee rapporten**. Met de standaardregels:
 
 | Geswapt geheugen van een VM | Wat Vraagt aandacht zegt |
 | --- | --- |
-| Groeit: de host swapt het nu uit | Kritiek |
-| Krimpt sneller dan 1 MiB/s: de VM leest geswapt geheugen terug | Heeft een blik nodig |
+| De host swapt het nu uit | Kritiek |
+| De VM leest geswapt geheugen sneller dan 1 MiB/s terug | Heeft een blik nodig |
 | Blijft gelijk, meer dan 1 GiB | Heeft een blik nodig, als eerder geswapt |
 | Blijft gelijk, 1 GiB of minder | Niets |
 
-Een snelheid heeft twee meldingen nodig die minder dan 15 minuten uit elkaar liggen, dus de eerste melding van een VM, of een na een onderbreking, zegt alleen hoeveel er geswapt is. Een resourcepool heeft alleen een blik nodig zolang zijn geheugen wordt uitgeswapt.
+Een berekende snelheid heeft twee meldingen nodig die minder dan 15 minuten uit elkaar liggen, dus de eerste melding van een VM, of een na een onderbreking, zegt alleen hoeveel er geswapt is. Een resourcepool heeft alleen een blik nodig zolang zijn geheugen wordt uitgeswapt; vSphere heeft geen eigen swapsnelheid voor een pool, dus zijn snelheid wordt altijd berekend.
+
+OneUptime schrijft de snelheid waarop het beoordeelt als eigen metrieken, `oneuptime.vmware.vm.memory.swap_out.rate` en `oneuptime.vmware.resource_pool.memory.swap_out.rate` (en hun `swap_in`-tegenhangers), of nu een sonde of de agent het vCenter verzamelt. De [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) **VM Memory Swapping** en **Resource Pool Memory Swapping** lezen ze.
 
 ### Gezondheidsregels
 
-Elke drempel hierboven is een regel die je project kan wijzigen: open **Producten → Infrastructuur → VMware**, en daarna **Instellingen → Gezondheidsregels**. De regels gelden voor elk vCenter van het project: **Vraagt aandacht**, de pagina van elk object, de kolom Status en de balken van de lijsten, en de Topologie. De tegels van het Overzicht die over hosts of VM's middelen, houden hun eigen drempels. Laat een drempel leeg om zijn regel uit te zetten. Wat geen drempel heeft, wordt altijd getoond: een host die vCenter niet bereikt, een cluster zonder het geheugen om een host te verliezen, en de alarmen die vCenter telt.
+Elke drempel hierboven is een regel die je project kan wijzigen: open **Producten → Infrastructuur → VMware**, en daarna **Instellingen → Gezondheidsregels**. De regels gelden voor elk vCenter van het project, tenzij het [eigen regels](#rules-for-one-vcenter-cluster-host-or-vm) heeft: **Vraagt aandacht**, de pagina van elk object, de kolom Status en de balken van de lijsten, en de Topologie. De tegels van het Overzicht die over hosts of VM's middelen, houden hun eigen drempels. Laat een drempel leeg om zijn regel uit te zetten. Wat geen drempel heeft, wordt altijd getoond: een host die vCenter niet bereikt, een cluster zonder het geheugen om een host te verliezen, en de alarmen die vCenter telt.
 
 | Kaart | Regel | Standaard |
 | --- | --- | --- |
@@ -297,7 +301,15 @@ Elke drempel hierboven is een regel die je project kan wijzigen: open **Producte
 | **Ballooning en CPU Ready van VM's** | Door ballooning teruggenomen geheugen, CPU ready | Een waarschuwing boven 0 MiB (elke ballooning), boven 10 % |
 | **Swapping van resourcepools** | Nu uitswappen | Een waarschuwing boven 0 KiB/s: elk uitswappen |
 
-De standaardwaarden zijn de drempels waarbij de [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) afgaan, behalve bij swapping: de template VM Memory Swapping gaat af bij elk geswapt geheugen. Een regel wijzigen verandert wat de pagina's markeren, niet je monitors, die hun eigen criteria houden.
+De standaardwaarden zijn de drempels waarbij de [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) afgaan: VM Memory Swapping gaat af zolang de host het geheugen van een VM uitswapt, en VM Swapped Memory High bij meer dan 1 GiB dat in het swapbestand is achtergebleven. Een regel wijzigen verandert wat de pagina's markeren, niet je monitors, die hun eigen criteria houden.
+
+**Minimale duur.** Elke kaart kan wachten voordat ze een object markeert: open **Meer velden** op de kaart en stel **Minimale duur (minuten)** in. Een object wordt dan pas gemarkeerd als elke melding over die tijd boven de drempel lag, zodat een host die één melding lang druk is, niet wordt aangemerkt als een host die de hele tijd druk is. Bij 0, de standaardwaarde, telt alleen de laatste melding; de langste wachttijd is 30 minuten. **Vraagt aandacht** zegt bij een regel met een minimale duur sinds wanneer de voorwaarde geldt.
+
+#### Regels voor één vCenter, cluster, host of VM
+
+Onder **Overschrijvingen**, onderaan dezelfde pagina, geeft **Overschrijving toevoegen** één vCenter, cluster, ESXi-host of VM eigen regels: een lab-vCenter dat nooit iemand mag oproepen, of een cluster van batchhosts dat bedoeld is om zwaar belast te draaien. Kies waar ze gelden en daarna de regels die ze wijzigen; elke regel zegt wat hij vervangt. Regels die een overschrijving niet bevat, blijven zoals ze zijn.
+
+Regel voor regel wint de meest specifieke overschrijving: die van een VM boven die van zijn host, die van een host boven die van zijn cluster, die van een cluster boven die van zijn vCenter, en die van een vCenter boven de regels van het project. De regels van een cluster beoordelen ook zijn hosts, hun VM's en zijn resourcepools, en de regels van een host beoordelen zijn VM's; een datastore volgt die van zijn vCenter. Elke rij van **Overschrijvingen** zegt waarvoor ze geldt, in welk vCenter, en wat ze wijzigt. Verwijder er een om het object terug te geven aan de algemenere regels.
 
 ### ESXi-hosts
 
@@ -320,7 +332,7 @@ De zes hostwaarschuwingen (een host die niet reageert, CPU- en geheugenverzadigi
 
 Uitgeschakelde virtuele machines en sjablonen staan er ook bij. vCenter meldt CPU-counters alleen voor ingeschakelde VM's, dus hun CPU-kolommen tonen N/A in plaats van een misleidende nul.
 
-De pagina van een VM zegt wat die doet (**Actief**, **Uitgeschakeld**, **Sjabloon**, of **Verbinding verbroken** zolang vCenter zijn host niet bereikt) en waar die draait, met zijn host en cluster op één stap. Het **Overzicht** heeft **Vraagt aandacht** voor de VM, zijn CPU, CPU ready, geheugen en schijf, de open incidenten en waarschuwingen van de VM, welke van de zeven VM-waarschuwingen aan staan, en zijn details, met hoeveel van zijn geheugen geswapt is en of de host het nu verplaatst (**Swapping nu**). **Metrieken** heeft zijn grafieken.
+De pagina van een VM zegt wat die doet (**Actief**, **Uitgeschakeld**, **Sjabloon**, of **Verbinding verbroken** zolang vCenter zijn host niet bereikt) en waar die draait, met zijn host en cluster op één stap. Het **Overzicht** heeft **Vraagt aandacht** voor de VM, zijn CPU, CPU ready, geheugen en schijf, de open incidenten en waarschuwingen van de VM, welke van de acht VM-waarschuwingen aan staan, en zijn details, met hoeveel van zijn geheugen geswapt is en of de host het nu verplaatst (**Swapping nu**). **Metrieken** heeft zijn grafieken.
 
 ### Datastores
 
