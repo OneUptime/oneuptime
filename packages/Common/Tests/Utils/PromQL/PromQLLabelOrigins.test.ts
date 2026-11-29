@@ -25,9 +25,7 @@ import { describe, expect, test } from "@jest/globals";
  */
 
 // A row's labels with their origins, recorded.
-function recorded(
-  ...rows: Array<Record<string, unknown>>
-): PromQLLabelOrigins {
+function recorded(...rows: Array<Record<string, unknown>>): PromQLLabelOrigins {
   const origins: PromQLLabelOrigins = new PromQLLabelOrigins();
 
   for (const row of rows) {
@@ -182,8 +180,9 @@ describe("a series' labels and the attributes each came from", () => {
   test.each(INHERITED_PROPERTY_NAMES)(
     "an attribute named %s is a label with an origin of its own",
     (name: string) => {
-      const row: PromQLLabelsWithOrigins =
-        attributesToPromQLLabelsWithOrigins({ [name]: "v" });
+      const row: PromQLLabelsWithOrigins = attributesToPromQLLabelsWithOrigins({
+        [name]: "v",
+      });
 
       expect(Object.keys(row.origins)).toEqual([name]);
       expect(Object.prototype.hasOwnProperty.call(row.origins, name)).toBe(
@@ -263,9 +262,7 @@ describe("a series read back to its attributes", () => {
     });
 
     // And stays so, whatever is read after.
-    origins.record(
-      attributesToPromQLLabelsWithOrigins({ "tenant.id": "t-3" }),
-    );
+    origins.record(attributesToPromQLLabelsWithOrigins({ "tenant.id": "t-3" }));
     expect(origins.originOf("tenant_id", "t-3")).toBeNull();
   });
 
@@ -409,9 +406,9 @@ describe("a series read back to its attributes", () => {
       }).attributesOf(labels);
 
       expect(Object.keys(read.attributes)).toEqual([name]);
-      expect(
-        Object.prototype.hasOwnProperty.call(read.attributes, name),
-      ).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(read.attributes, name)).toBe(
+        true,
+      );
       expect(read.notCarried).toEqual([]);
     },
   );

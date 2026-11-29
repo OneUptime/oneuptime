@@ -275,12 +275,14 @@ export const withPromQLLabelAttributes: (data: {
   breakdown: Array<MetricSeriesResult>;
   labelOrigins: PromQLLabelOrigins;
 }): Array<MetricSeriesResult> => {
-  return data.breakdown.map((series: MetricSeriesResult): MetricSeriesResult => {
-    return {
-      ...series,
-      labelAttributes: data.labelOrigins.attributesOf(series.labels),
-    };
-  });
+  return data.breakdown.map(
+    (series: MetricSeriesResult): MetricSeriesResult => {
+      return {
+        ...series,
+        labelAttributes: data.labelOrigins.attributesOf(series.labels),
+      };
+    },
+  );
 };
 
 export const monitorPromQLMetric: (

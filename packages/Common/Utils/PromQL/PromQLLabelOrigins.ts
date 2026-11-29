@@ -47,10 +47,11 @@ export const PROMQL_METRIC_ONLY_LABELS: ReadonlySet<string> = new Set<string>([
   "quantile",
 ]);
 
-// A label value two different origins made: no one origin is its.
-const AMBIGUOUS: "ambiguous" = "ambiguous";
-
-type RecordedOrigin = PromQLLabelOrigin | typeof AMBIGUOUS;
+/*
+ * The attributes that made a label's value, or null once two different
+ * origins made it: no one origin is its.
+ */
+type RecordedOrigin = PromQLLabelOrigin | null;
 
 const isSameOrigin: (a: PromQLLabelOrigin, b: PromQLLabelOrigin) => boolean = (
   a: PromQLLabelOrigin,
@@ -70,7 +71,7 @@ const isSameOrigin: (a: PromQLLabelOrigin, b: PromQLLabelOrigin) => boolean = (
 };
 
 export default class PromQLLabelOrigins {
-  // Label -> value -> the attributes that made it, or AMBIGUOUS.
+  // Label -> value -> the attributes that made it, or null (above).
   private readonly origins: Map<string, Map<string, RecordedOrigin>> =
     new Map();
 
@@ -99,17 +100,19 @@ export default class PromQLLabelOrigins {
 
       if (seen === undefined) {
         byValue.set(value, origin);
-      } else if (seen !== AMBIGUOUS && !isSameOrigin(seen, origin)) {
-        byValue.set(value, AMBIGUOUS);
+      } else if (seen !== null && !isSameOrigin(seen, origin)) {
+        byValue.set(value, null);
       }
     }
   }
 
   // The attributes one label's value came from, or null when no one origin is its.
   public originOf(label: string, value: string): PromQLLabelOrigin | null {
-    const seen: RecordedOrigin | undefined = this.origins.get(label)?.get(value);
+    const seen: RecordedOrigin | undefined = this.origins
+      .get(label)
+      ?.get(value);
 
-    return seen === undefined || seen === AMBIGUOUS ? null : seen;
+    return seen === undefined ? null : seen;
   }
 
   /*

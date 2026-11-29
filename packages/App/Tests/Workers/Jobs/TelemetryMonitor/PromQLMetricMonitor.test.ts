@@ -657,7 +657,10 @@ describe("a check's read of the project's metrics", () => {
       };
 
       expect(
-        withPromQLLabelAttributes({ breakdown: [series], labelOrigins: origins }),
+        withPromQLLabelAttributes({
+          breakdown: [series],
+          labelOrigins: origins,
+        }),
       ).toEqual([
         {
           ...series,
@@ -1179,35 +1182,39 @@ describe("one incident per series, opened and resolved series by series", () => 
     const askedToLink: Array<JSONObject> = [];
     jest
       .spyOn(SeriesResourceLinker, "resolveManySeries")
-      .mockImplementation(async (input: { seriesLabels: ReadonlyArray<JSONObject> }) => {
-        const resolutions: Map<JSONObject, SeriesResolvedResourceIds> =
-          new Map();
+      .mockImplementation(
+        async (input: { seriesLabels: ReadonlyArray<JSONObject> }) => {
+          const resolutions: Map<JSONObject, SeriesResolvedResourceIds> =
+            new Map();
 
-        for (const labels of input.seriesLabels) {
-          askedToLink.push(labels);
-          const resolved: SeriesResolvedResourceIds = (
-            SeriesResourceLinker as unknown as {
-              emptyResolution: () => SeriesResolvedResourceIds;
+          for (const labels of input.seriesLabels) {
+            askedToLink.push(labels);
+            const resolved: SeriesResolvedResourceIds = (
+              SeriesResourceLinker as unknown as {
+                emptyResolution: () => SeriesResolvedResourceIds;
+              }
+            ).emptyResolution();
+
+            if (
+              SeriesResourceLabels.extractResourceRefs(
+                labels,
+              ).hostNames.includes("web-01")
+            ) {
+              resolved.hostIds = [HOST_ID];
             }
-          ).emptyResolution();
 
-          if (
-            SeriesResourceLabels.extractResourceRefs(labels).hostNames.includes(
-              "web-01",
-            )
-          ) {
-            resolved.hostIds = [HOST_ID];
+            resolutions.set(labels, resolved);
           }
 
-          resolutions.set(labels, resolved);
-        }
-
-        return resolutions;
-      });
+          return resolutions;
+        },
+      );
 
     const statusRootCauses: Array<string> = [];
-    const createStatus: jest.Mock = MonitorStatusTimelineService.create as unknown as jest.Mock;
-    const recordStatus: (createBy: unknown) => unknown = createStatus.getMockImplementation()!;
+    const createStatus: jest.Mock =
+      MonitorStatusTimelineService.create as unknown as jest.Mock;
+    const recordStatus: (createBy: unknown) => unknown =
+      createStatus.getMockImplementation()!;
     createStatus.mockImplementation((createBy: unknown) => {
       statusRootCauses.push(
         String((createBy as { data: { rootCause?: string } }).data.rootCause),

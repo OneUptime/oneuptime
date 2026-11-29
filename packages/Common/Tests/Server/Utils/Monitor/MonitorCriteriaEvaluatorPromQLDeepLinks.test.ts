@@ -175,7 +175,8 @@ function responseOf(
   return {
     projectId: ObjectID.generate(),
     monitorId: ObjectID.generate(),
-    metricViewConfig: MonitorStepMetricMonitorUtil.getPromQLViewConfig(EXPRESSION),
+    metricViewConfig:
+      MonitorStepMetricMonitorUtil.getPromQLViewConfig(EXPRESSION),
     metricResult: [{ data: [] }],
     seriesBreakdown: series.map(
       (item: { labels: JSONObject; labelAttributes?: unknown }) => {
@@ -245,9 +246,7 @@ describe("a PromQL series' Open logs", () => {
       ]),
     });
 
-    expect(logs.url.startsWith(`${DashboardClientUrl.toString()}/`)).toBe(
-      true,
-    );
+    expect(logs.url.startsWith(`${DashboardClientUrl.toString()}/`)).toBe(true);
     expect(logsFiltersOf(logs)).toEqual([
       ["attributes.name", ["Spooler"]],
       ["attributes.resource.host.name", ["web-01"]],
@@ -319,7 +318,11 @@ describe("a PromQL series' Open logs", () => {
     });
 
     expect(logsFiltersOf(logs)).toEqual([["primaryEntityId", [SERVICE_ID]]]);
-    expect(logs.dropped).toEqual(["name", "resource_host_name", "startup_mode"]);
+    expect(logs.dropped).toEqual([
+      "name",
+      "resource_host_name",
+      "startup_mode",
+    ]);
     expect(logs.scopedBy).toEqual({});
   });
 
@@ -356,7 +359,11 @@ describe("a PromQL series' Open logs", () => {
 
     expect(paramsOf(logs).get("filters")).toBeNull();
     expect(paramsOf(traces).get("search")).toBeNull();
-    expect(logs.dropped).toEqual(["name", "resource_host_name", "startup_mode"]);
+    expect(logs.dropped).toEqual([
+      "name",
+      "resource_host_name",
+      "startup_mode",
+    ]);
   });
 
   test("an attribute that is not text, or empty, is not a filter", () => {
@@ -512,7 +519,9 @@ describe("what a link says after it", () => {
       hint({
         scopedBy: { "resource.host.name": "web-01", name: "Spooler" },
       }),
-    ).toBe(" _(scoped by `resource.host.name` = `web-01`, `name` = `Spooler`)_");
+    ).toBe(
+      " _(scoped by `resource.host.name` = `web-01`, `name` = `Spooler`)_",
+    );
   });
 
   test("and what it leaves out, each once", () => {
@@ -699,7 +708,8 @@ describe("a PromQL check, evaluated", () => {
     });
   }
 
-  const LINK: RegExp = /\[Open (logs|traces) in dashboard\]\(([^)\s]+)\)([^\n]*)/g;
+  const LINK: RegExp =
+    /\[Open (logs|traces) in dashboard\]\(([^)\s]+)\)([^\n]*)/g;
 
   function linksIn(
     rootCause: string,
@@ -780,9 +790,11 @@ describe("a PromQL check, evaluated", () => {
 
     expect(match!.labels).toEqual(SPOOLER_LABELS);
     expect(match!.attributes).toEqual(SPOOLER_ATTRIBUTES.attributes);
-    expect(SeriesResourceLabels.extractResourceRefs(
-      SeriesResourceLabels.identityOf(match!)!,
-    ).hostNames).toEqual(["web-01"]);
+    expect(
+      SeriesResourceLabels.extractResourceRefs(
+        SeriesResourceLabels.identityOf(match!)!,
+      ).hostNames,
+    ).toEqual(["web-01"]);
     // By its labels, as before, it named no host.
     expect(
       SeriesResourceLabels.extractResourceRefs(match!.labels).hostNames,

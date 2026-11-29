@@ -4844,7 +4844,9 @@ ${incomingRequestGrouping.rootCauseNote}
    * named otherwise: "(scoped by `resource.host.name` = `web-01`; not
    * applied: `le`)".
    */
-  private static formatScopeHint(link: TelemetryExplorerDeepLink): MarkdownText {
+  private static formatScopeHint(
+    link: TelemetryExplorerDeepLink,
+  ): MarkdownText {
     if (!link.scopedBy) {
       return MonitorCriteriaEvaluator.formatScopeDroppedHint(link.dropped);
     }

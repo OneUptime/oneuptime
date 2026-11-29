@@ -221,8 +221,7 @@ async function read(expression: string): Promise<Read> {
   expect(result.resultType).toBe(PromQLResultType.Matrix);
 
   return {
-    series:
-      result.resultType === PromQLResultType.Matrix ? result.series : [],
+    series: result.resultType === PromQLResultType.Matrix ? result.series : [],
     origins,
   };
 }
@@ -246,33 +245,31 @@ async function readBack(
 
 describe("a series the expression selects", () => {
   test("a Windows service on its host: its service's name, its host's, as stored", async () => {
-    expect(await readBack('windows_service_status{name="Spooler"} != 4')).toEqual(
-      [
-        {
-          labels: {
+    expect(
+      await readBack('windows_service_status{name="Spooler"} != 4'),
+    ).toEqual([
+      {
+        labels: {
+          name: "Spooler",
+          resource_host_name: "web-01",
+          resource_os_type: "windows",
+          startup_mode: "auto",
+        },
+        read: {
+          attributes: {
             name: "Spooler",
-            resource_host_name: "web-01",
-            resource_os_type: "windows",
+            "resource.host.name": "web-01",
+            "resource.os.type": "windows",
             startup_mode: "auto",
           },
-          read: {
-            attributes: {
-              name: "Spooler",
-              "resource.host.name": "web-01",
-              "resource.os.type": "windows",
-              startup_mode: "auto",
-            },
-            notCarried: [],
-          },
+          notCarried: [],
         },
-      ],
-    );
+      },
+    ]);
   });
 
   test("a service's: job and instance are its resource's service", async () => {
-    const [series] = await readBack(
-      'rate(orders_total{tenant_id="t-1"}[5m])',
-    );
+    const [series] = await readBack('rate(orders_total{tenant_id="t-1"}[5m])');
 
     expect(series!.read.attributes).toEqual({
       "resource.host.name": "app-01",
@@ -291,9 +288,11 @@ describe("a dotted key and an underscored one, one label", () => {
       await readBack("sum by (tenant_id) (rate(orders_total[5m]))");
 
     expect(
-      series.map((item: { labels: JSONObject; read: SeriesLabelAttributes }) => {
-        return [item.labels, item.read];
-      }),
+      series.map(
+        (item: { labels: JSONObject; read: SeriesLabelAttributes }) => {
+          return [item.labels, item.read];
+        },
+      ),
     ).toEqual([
       [
         { tenant_id: "t-1" },
@@ -307,9 +306,7 @@ describe("a dotted key and an underscored one, one label", () => {
   });
 
   test("a remote-written series' job and instance are its own attributes", async () => {
-    const [series] = await readBack(
-      'orders_total{tenant_id="t-2"} > 0',
-    );
+    const [series] = await readBack('orders_total{tenant_id="t-2"} > 0');
 
     expect(series!.read.attributes).toEqual({
       instance: "10.0.0.7:9100",
@@ -366,9 +363,11 @@ describe("labels only a metric has", () => {
       await readBack('rpc_duration_seconds{rpc_method="Charge"} > 0');
 
     expect(
-      series.map((item: { labels: JSONObject; read: SeriesLabelAttributes }) => {
-        return [item.labels["quantile"], item.read.notCarried];
-      }),
+      series.map(
+        (item: { labels: JSONObject; read: SeriesLabelAttributes }) => {
+          return [item.labels["quantile"], item.read.notCarried];
+        },
+      ),
     ).toEqual([
       ["0.5", ["quantile"]],
       ["0.99", ["quantile"]],
@@ -424,7 +423,11 @@ describe("what is recorded", () => {
     const rows: Array<PromQLMetricRow> = [
       { name: "orders", attributes: { "tenant.id": "t-9" }, value: 1 },
       // Kept out by the matcher below: had it counted, t-9 would be ambiguous.
-      { name: "orders", attributes: { tenant_id: "t-9", shard: "b" }, value: 1 },
+      {
+        name: "orders",
+        attributes: { tenant_id: "t-9", shard: "b" },
+        value: 1,
+      },
     ].map(
       (data: {
         name: string;

@@ -70,7 +70,8 @@ const RESERVED_LABELS: ReadonlySet<string> = new Set<string>([
 ]);
 
 // The resource attributes `job` and `instance` are made from.
-export const PROMQL_JOB_SERVICE_NAME_ATTRIBUTE: string = "resource.service.name";
+export const PROMQL_JOB_SERVICE_NAME_ATTRIBUTE: string =
+  "resource.service.name";
 export const PROMQL_JOB_SERVICE_NAMESPACE_ATTRIBUTE: string =
   "resource.service.namespace";
 export const PROMQL_INSTANCE_ATTRIBUTE: string = "resource.service.instance.id";
@@ -172,8 +173,7 @@ const buildPromQLLabels: (
 
     if (origins) {
       const origin: PromQLLabelOrigin =
-        (existing.length > 0 ? readOwnValue(origins, label) : undefined) ||
-        [];
+        (existing.length > 0 ? readOwnValue(origins, label) : undefined) || [];
       origin.push({ key, value });
       writeOwnValue(origins, label, origin);
     }

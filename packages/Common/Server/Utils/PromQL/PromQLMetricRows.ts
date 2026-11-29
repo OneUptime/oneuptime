@@ -307,23 +307,26 @@ export const promQLSeriesFromRows: (data: {
                 ) || isKept;
             }
           } else if (pointType === "Summary") {
-            row.summaryQuantiles.forEach(
-              (quantile: number, index: number): void => {
-                const value: number | undefined = row.summaryValues[index];
+            for (
+              let index: number = 0;
+              index < row.summaryQuantiles.length;
+              index++
+            ) {
+              const quantile: number = row.summaryQuantiles[index]!;
+              const value: number | undefined = row.summaryValues[index];
 
-                if (value !== undefined) {
-                  isKept =
-                    push(
-                      request.seriesName,
-                      baseLabels,
-                      { quantile: formatPromQLValue(quantile) },
-                      row.timestampMs,
-                      value,
-                      false,
-                    ) || isKept;
-                }
-              },
-            );
+              if (value !== undefined) {
+                isKept =
+                  push(
+                    request.seriesName,
+                    baseLabels,
+                    { quantile: formatPromQLValue(quantile) },
+                    row.timestampMs,
+                    value,
+                    false,
+                  ) || isKept;
+              }
+            }
           }
           break;
         }
@@ -335,8 +338,12 @@ export const promQLSeriesFromRows: (data: {
           // OpenTelemetry counts per bucket; Prometheus counts up to `le`.
           let cumulative: number = 0;
 
-          row.bucketCounts.forEach((count: number, index: number): void => {
-            cumulative += count;
+          for (
+            let index: number = 0;
+            index < row.bucketCounts.length;
+            index++
+          ) {
+            cumulative += row.bucketCounts[index]!;
             const bound: number | undefined = row.explicitBounds[index];
             const le: string =
               bound === undefined || index >= row.explicitBounds.length
@@ -352,7 +359,7 @@ export const promQLSeriesFromRows: (data: {
                 cumulative,
                 delta,
               ) || isKept;
-          });
+          }
 
           // A histogram whose counts stop short of +Inf still has its total.
           if (row.bucketCounts.length <= row.explicitBounds.length) {

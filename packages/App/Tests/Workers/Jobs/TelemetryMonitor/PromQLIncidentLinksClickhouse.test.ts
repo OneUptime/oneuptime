@@ -236,9 +236,7 @@ function halfHourOf(
 
   for (let minute: number = 30; minute >= 0; minute--) {
     const elapsed: number = 30 - minute;
-    rows.push(
-      metricRow({ ...point, at: minutesAgo(minute), ...at(elapsed) }),
-    );
+    rows.push(metricRow({ ...point, at: minutesAgo(minute), ...at(elapsed) }));
   }
 
   return rows;
@@ -761,8 +759,10 @@ async function check(expression: string): Promise<Check> {
       } as unknown as MonitorEvaluationSummary,
     });
 
-  expect({ met: result.criteriaMetId, rootCause: Boolean(result.rootCause) })
-    .toEqual({ met: "breached", rootCause: true });
+  expect({
+    met: result.criteriaMetId,
+    rootCause: Boolean(result.rootCause),
+  }).toEqual({ met: "breached", rootCause: true });
 
   const series: Array<SeriesLinks> = (result.perSeriesMatches || []).map(
     (match: PerSeriesCriteriaMatch): SeriesLinks => {
@@ -928,287 +928,294 @@ const services: Array<AnalyticsDatabaseService<AnalyticsBaseModel>> = [
   SpanService as unknown as AnalyticsDatabaseService<AnalyticsBaseModel>,
 ];
 
-integration("A PromQL monitor's Open logs and Open traces, against ClickHouse", () => {
-  let client: ClickhouseClient;
-  let original: Array<Record<string, unknown>> = [];
+integration(
+  "A PromQL monitor's Open logs and Open traces, against ClickHouse",
+  () => {
+    let client: ClickhouseClient;
+    let original: Array<Record<string, unknown>> = [];
 
-  beforeAll(async (): Promise<void> => {
-    const url: URL = new URL(endpoint!);
+    beforeAll(async (): Promise<void> => {
+      const url: URL = new URL(endpoint!);
 
-    if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
-      throw new Error(
-        "TEST_CLICKHOUSE_URL must point at a local, disposable ClickHouse server.",
+      if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+        throw new Error(
+          "TEST_CLICKHOUSE_URL must point at a local, disposable ClickHouse server.",
+        );
+      }
+
+      const options: ClickHouseClientConfigOptions = {
+        url: `${url.protocol}//${url.host}`,
+        username: decodeURIComponent(url.username) || "default",
+        password: decodeURIComponent(url.password),
+        database: database,
+        request_timeout: 60000,
+      };
+
+      // connect() creates the database.
+      const clickhouse: ClickhouseDatabase = new ClickhouseDatabase(options);
+      client = await clickhouse.connect(options);
+
+      await createTable(
+        client,
+        clickhouse,
+        Metric as unknown as { new (): AnalyticsBaseModel },
       );
-    }
+      await createTable(client, clickhouse, Log);
+      await createTable(
+        client,
+        clickhouse,
+        Span as unknown as { new (): AnalyticsBaseModel },
+      );
 
-    const options: ClickHouseClientConfigOptions = {
-      url: `${url.protocol}//${url.host}`,
-      username: decodeURIComponent(url.username) || "default",
-      password: decodeURIComponent(url.password),
-      database: database,
-      request_timeout: 60000,
-    };
+      await client.insert({
+        table: `${database}.${new Metric().tableName}`,
+        values: fixtureMetrics(),
+        format: "JSONEachRow",
+      });
+      await client.insert({
+        table: `${database}.${new Log().tableName}`,
+        values: LOGS.map(logRow),
+        format: "JSONEachRow",
+      });
+      await client.insert({
+        table: `${database}.${new Span().tableName}`,
+        values: SPANS.map(spanRow),
+        format: "JSONEachRow",
+      });
 
-    // connect() creates the database.
-    const clickhouse: ClickhouseDatabase = new ClickhouseDatabase(options);
-    client = await clickhouse.connect(options);
+      original = services.map(
+        (
+          service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+        ): Record<string, unknown> => {
+          const kept: Record<string, unknown> = {
+            database: service.database,
+            databaseClient: service.databaseClient,
+            ingestDatabase: service.ingestDatabase,
+            ingestDatabaseClient: service.ingestDatabaseClient,
+          };
 
-    await createTable(
-      client,
-      clickhouse,
-      Metric as unknown as { new (): AnalyticsBaseModel },
-    );
-    await createTable(client, clickhouse, Log);
-    await createTable(
-      client,
-      clickhouse,
-      Span as unknown as { new (): AnalyticsBaseModel },
-    );
+          service.database = clickhouse;
+          service.databaseClient = client;
+          service.ingestDatabase = clickhouse;
+          service.ingestDatabaseClient = client;
 
-    await client.insert({
-      table: `${database}.${new Metric().tableName}`,
-      values: fixtureMetrics(),
-      format: "JSONEachRow",
-    });
-    await client.insert({
-      table: `${database}.${new Log().tableName}`,
-      values: LOGS.map(logRow),
-      format: "JSONEachRow",
-    });
-    await client.insert({
-      table: `${database}.${new Span().tableName}`,
-      values: SPANS.map(spanRow),
-      format: "JSONEachRow",
-    });
+          return kept;
+        },
+      );
 
-    original = services.map(
-      (
-        service: AnalyticsDatabaseService<AnalyticsBaseModel>,
-      ): Record<string, unknown> => {
-        const kept: Record<string, unknown> = {
-          database: service.database,
-          databaseClient: service.databaseClient,
-          ingestDatabase: service.ingestDatabase,
-          ingestDatabaseClient: service.ingestDatabaseClient,
-        };
+      (MetricTypeService.findBy as unknown as jest.Mock).mockResolvedValue(
+        METRIC_CATALOG as never,
+      );
 
-        service.database = clickhouse;
-        service.databaseClient = client;
-        service.ingestDatabase = clickhouse;
-        service.ingestDatabaseClient = client;
+      // The explorers' modules read the page's address when they load.
+      const globals: Record<string, unknown> = globalThis as unknown as Record<
+        string,
+        unknown
+      >;
 
-        return kept;
-      },
-    );
+      globals["window"] = {
+        location: { pathname: "/", search: "", hash: "" },
+        history: { state: null, replaceState: (): void => {} },
+      };
 
-    (MetricTypeService.findBy as unknown as jest.Mock).mockResolvedValue(
-      METRIC_CATALOG as never,
-    );
+      LogsPivot = await import(
+        "../../../../FeatureSet/Dashboard/src/Utils/LogsCrossSignalPivot"
+      );
+      TracesSearch = await import(
+        "../../../../FeatureSet/Dashboard/src/Components/Traces/TracesSearchCompile"
+      );
 
-    // The explorers' modules read the page's address when they load.
-    const globals: Record<string, unknown> = globalThis as unknown as Record<
-      string,
-      unknown
-    >;
-
-    globals["window"] = {
-      location: { pathname: "/", search: "", hash: "" },
-      history: { state: null, replaceState: (): void => {} },
-    };
-
-    LogsPivot = await import(
-      "../../../../FeatureSet/Dashboard/src/Utils/LogsCrossSignalPivot"
-    );
-    TracesSearch = await import(
-      "../../../../FeatureSet/Dashboard/src/Components/Traces/TracesSearchCompile"
-    );
-
-    delete globals["window"];
-  });
-
-  afterAll(async (): Promise<void> => {
-    services.forEach(
-      (
-        service: AnalyticsDatabaseService<AnalyticsBaseModel>,
-        index: number,
-      ): void => {
-        const kept: Record<string, unknown> | undefined = original[index];
-
-        if (kept) {
-          Object.assign(service, kept);
-        }
-      },
-    );
-
-    if (client) {
-      await client.command({ query: `DROP DATABASE IF EXISTS ${database}` });
-      await client.close();
-    }
-  });
-
-  test("a resource's attributes and a metric's own: the slow route's logs and spans on its host", async () => {
-    const { series, rootCause } = await check(
-      "histogram_quantile(0.99, sum by (le, http_route, resource_host_name) (rate(http_server_request_duration_seconds_bucket[5m]))) > 1",
-    );
-
-    expect(series.map((item: SeriesLinks) => item.labels)).toEqual([
-      { http_route: "/api/orders", resource_host_name: "web-01" },
-    ]);
-
-    const [slow] = series;
-
-    expect(await logsOpened(paramsOf(slow!.logs.url))).toEqual([
-      "orders-on-web-01",
-    ]);
-    expect(await spansOpened(paramsOf(slow!.traces.url))).toEqual({
-      fixtures: ["orders-on-web-01"],
-      notAttributes: { fieldFilters: {}, freeText: "" },
-    });
-    expect(slow!.logs.scopedBy).toEqual({
-      "http.route": "/api/orders",
-      "resource.host.name": "web-01",
+      delete globals["window"];
     });
 
-    // As main wrote them, both found nothing.
-    expect(await logsOpened(slow!.mainLogs)).toEqual([]);
-    expect((await spansOpened(slow!.mainTraces)).fixtures).toEqual([]);
+    afterAll(async (): Promise<void> => {
+      services.forEach(
+        (
+          service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+          index: number,
+        ): void => {
+          const kept: Record<string, unknown> | undefined = original[index];
 
-    // And the root cause says what they are scoped by.
-    expect(rootCause).toContain(
-      "_(scoped by `http.route` = `/api/orders`, `resource.host.name` = `web-01`)_",
-    );
-  });
+          if (kept) {
+            Object.assign(service, kept);
+          }
+        },
+      );
 
-  test("a histogram bucket's le, only a metric's, is left out, and said to be", async () => {
-    const { series } = await check(
-      'http_server_request_duration_seconds_bucket{resource_host_name="web-01", le="2.5"} > 0',
-    );
-
-    expect(series).toHaveLength(1);
-
-    const [bucket] = series;
-
-    expect(await logsOpened(paramsOf(bucket!.logs.url))).toEqual([
-      "orders-on-web-01",
-    ]);
-    expect((await spansOpened(paramsOf(bucket!.traces.url))).fixtures).toEqual(
-      ["orders-on-web-01"],
-    );
-    expect(bucket!.labels["le"]).toBe("2.5");
-    expect(bucket!.logs.dropped).toEqual(["le"]);
-    expect(bucket!.logs.scopedBy).toEqual({
-      "http.request.method": "POST",
-      "http.response.status_code": "500",
-      "http.route": "/api/orders",
-      "resource.host.name": "web-01",
-      "resource.service.name": "checkout",
+      if (client) {
+        await client.command({ query: `DROP DATABASE IF EXISTS ${database}` });
+        await client.close();
+      }
     });
 
-    expect(await logsOpened(bucket!.mainLogs)).toEqual([]);
-    expect((await spansOpened(bucket!.mainTraces)).fixtures).toEqual([]);
-  });
+    test("a resource's attributes and a metric's own: the slow route's logs and spans on its host", async () => {
+      const { series, rootCause } = await check(
+        "histogram_quantile(0.99, sum by (le, http_route, resource_host_name) (rate(http_server_request_duration_seconds_bucket[5m]))) > 1",
+      );
 
-  test("a summary's quantile is left out; the method and its service are kept", async () => {
-    const { series } = await check(
-      'rpc_server_duration_seconds{quantile="0.99"} > 0.5',
-    );
+      expect(
+        series.map((item: SeriesLinks) => {
+          return item.labels;
+        }),
+      ).toEqual([{ http_route: "/api/orders", resource_host_name: "web-01" }]);
 
-    expect(series).toHaveLength(1);
+      const [slow] = series;
 
-    const [charge] = series;
+      expect(await logsOpened(paramsOf(slow!.logs.url))).toEqual([
+        "orders-on-web-01",
+      ]);
+      expect(await spansOpened(paramsOf(slow!.traces.url))).toEqual({
+        fixtures: ["orders-on-web-01"],
+        notAttributes: { fieldFilters: {}, freeText: "" },
+      });
+      expect(slow!.logs.scopedBy).toEqual({
+        "http.route": "/api/orders",
+        "resource.host.name": "web-01",
+      });
 
-    expect(await logsOpened(paramsOf(charge!.logs.url))).toEqual(["charge"]);
-    expect((await spansOpened(paramsOf(charge!.traces.url))).fixtures).toEqual(
-      ["charge"],
-    );
-    expect(charge!.logs.dropped).toEqual(["quantile"]);
-    expect(charge!.logs.scopedBy).toEqual({
-      "resource.service.name": "payments",
-      "resource.host.name": "web-01",
-      "rpc.method": "Charge",
+      // As main wrote them, both found nothing.
+      expect(await logsOpened(slow!.mainLogs)).toEqual([]);
+      expect((await spansOpened(slow!.mainTraces)).fixtures).toEqual([]);
+
+      // And the root cause says what they are scoped by.
+      expect(rootCause).toContain(
+        "_(scoped by `http.route` = `/api/orders`, `resource.host.name` = `web-01`)_",
+      );
     });
 
-    expect(await logsOpened(charge!.mainLogs)).toEqual([]);
-    expect((await spansOpened(charge!.mainTraces)).fixtures).toEqual([]);
-  });
+    test("a histogram bucket's le, only a metric's, is left out, and said to be", async () => {
+      const { series } = await check(
+        'http_server_request_duration_seconds_bucket{resource_host_name="web-01", le="2.5"} > 0',
+      );
 
-  test("a dotted key and an underscored one: each tenant's logs and spans by its own key, job by its own", async () => {
-    const { series } = await check(
-      "sum by (tenant_id, job) (rate(orders_total[5m])) > 0",
-    );
+      expect(series).toHaveLength(1);
 
-    const byTenant: Dictionary<SeriesLinks> = {};
+      const [bucket] = series;
 
-    for (const item of series) {
-      byTenant[String(item.labels["tenant_id"])] = item;
-    }
+      expect(await logsOpened(paramsOf(bucket!.logs.url))).toEqual([
+        "orders-on-web-01",
+      ]);
+      expect(
+        (await spansOpened(paramsOf(bucket!.traces.url))).fixtures,
+      ).toEqual(["orders-on-web-01"]);
+      expect(bucket!.labels["le"]).toBe("2.5");
+      expect(bucket!.logs.dropped).toEqual(["le"]);
+      expect(bucket!.logs.scopedBy).toEqual({
+        "http.request.method": "POST",
+        "http.response.status_code": "500",
+        "http.route": "/api/orders",
+        "resource.host.name": "web-01",
+        "resource.service.name": "checkout",
+      });
 
-    expect(Object.keys(byTenant).sort()).toEqual(["t-1", "t-2"]);
-
-    expect(await logsOpened(paramsOf(byTenant["t-1"]!.logs.url))).toEqual([
-      "t-1-by-sdk",
-    ]);
-    expect(
-      (await spansOpened(paramsOf(byTenant["t-1"]!.traces.url))).fixtures,
-    ).toEqual(["t-1-by-sdk"]);
-    // The SDK's: tenant.id, and job made from its resource's service.
-    expect(byTenant["t-1"]!.logs.scopedBy).toEqual({
-      "resource.service.name": "checkout",
-      "tenant.id": "t-1",
+      expect(await logsOpened(bucket!.mainLogs)).toEqual([]);
+      expect((await spansOpened(bucket!.mainTraces)).fixtures).toEqual([]);
     });
 
-    expect(await logsOpened(paramsOf(byTenant["t-2"]!.logs.url))).toEqual([
-      "t-2-by-promtail",
-    ]);
-    expect(
-      (await spansOpened(paramsOf(byTenant["t-2"]!.traces.url))).fixtures,
-    ).toEqual(["t-2-by-legacy"]);
-    // The Prometheus sender's: tenant_id, and its own job.
-    expect(byTenant["t-2"]!.logs.scopedBy).toEqual({
-      job: "legacy",
-      tenant_id: "t-2",
+    test("a summary's quantile is left out; the method and its service are kept", async () => {
+      const { series } = await check(
+        'rpc_server_duration_seconds{quantile="0.99"} > 0.5',
+      );
+
+      expect(series).toHaveLength(1);
+
+      const [charge] = series;
+
+      expect(await logsOpened(paramsOf(charge!.logs.url))).toEqual(["charge"]);
+      expect(
+        (await spansOpened(paramsOf(charge!.traces.url))).fixtures,
+      ).toEqual(["charge"]);
+      expect(charge!.logs.dropped).toEqual(["quantile"]);
+      expect(charge!.logs.scopedBy).toEqual({
+        "resource.service.name": "payments",
+        "resource.host.name": "web-01",
+        "rpc.method": "Charge",
+      });
+
+      expect(await logsOpened(charge!.mainLogs)).toEqual([]);
+      expect((await spansOpened(charge!.mainTraces)).fixtures).toEqual([]);
     });
 
-    /*
-     * As main wrote them: the SDK's series asked for tenant_id and job, and
-     * found another sender's line; the Prometheus sender's keys were its
-     * labels already, and still are what it is scoped by.
-     */
-    expect(await logsOpened(byTenant["t-1"]!.mainLogs)).toEqual([
-      "t-1-keyed-as-promtail",
-    ]);
-    expect(
-      (await spansOpened(byTenant["t-1"]!.mainTraces)).fixtures,
-    ).toEqual([]);
-    expect(await logsOpened(byTenant["t-2"]!.mainLogs)).toEqual([
-      "t-2-by-promtail",
-    ]);
-  });
+    test("a dotted key and an underscored one: each tenant's logs and spans by its own key, job by its own", async () => {
+      const { series } = await check(
+        "sum by (tenant_id, job) (rate(orders_total[5m])) > 0",
+      );
 
-  test("a name label is the attribute called name, never the span's name", async () => {
-    const { series } = await check(
-      'max by (name, resource_host_name) (windows_service_status{name="Spooler"}) != 4',
-    );
+      const byTenant: Dictionary<SeriesLinks> = {};
 
-    expect(series.map((item: SeriesLinks) => item.labels)).toEqual([
-      { name: "Spooler", resource_host_name: "web-01" },
-    ]);
+      for (const item of series) {
+        byTenant[String(item.labels["tenant_id"])] = item;
+      }
 
-    const [spooler] = series;
+      expect(Object.keys(byTenant).sort()).toEqual(["t-1", "t-2"]);
 
-    expect(await logsOpened(paramsOf(spooler!.logs.url))).toEqual([
-      "spooler-on-web-01",
-    ]);
-    // Not the span named Spooler: the one that has the attribute.
-    expect(await spansOpened(paramsOf(spooler!.traces.url))).toEqual({
-      fixtures: ["spooler-restart-on-web-01"],
-      notAttributes: { fieldFilters: {}, freeText: "" },
+      expect(await logsOpened(paramsOf(byTenant["t-1"]!.logs.url))).toEqual([
+        "t-1-by-sdk",
+      ]);
+      expect(
+        (await spansOpened(paramsOf(byTenant["t-1"]!.traces.url))).fixtures,
+      ).toEqual(["t-1-by-sdk"]);
+      // The SDK's: tenant.id, and job made from its resource's service.
+      expect(byTenant["t-1"]!.logs.scopedBy).toEqual({
+        "resource.service.name": "checkout",
+        "tenant.id": "t-1",
+      });
+
+      expect(await logsOpened(paramsOf(byTenant["t-2"]!.logs.url))).toEqual([
+        "t-2-by-promtail",
+      ]);
+      expect(
+        (await spansOpened(paramsOf(byTenant["t-2"]!.traces.url))).fixtures,
+      ).toEqual(["t-2-by-legacy"]);
+      // The Prometheus sender's: tenant_id, and its own job.
+      expect(byTenant["t-2"]!.logs.scopedBy).toEqual({
+        job: "legacy",
+        tenant_id: "t-2",
+      });
+
+      /*
+       * As main wrote them: the SDK's series asked for tenant_id and job, and
+       * found another sender's line; the Prometheus sender's keys were its
+       * labels already, and still are what it is scoped by.
+       */
+      expect(await logsOpened(byTenant["t-1"]!.mainLogs)).toEqual([
+        "t-1-keyed-as-promtail",
+      ]);
+      expect((await spansOpened(byTenant["t-1"]!.mainTraces)).fixtures).toEqual(
+        [],
+      );
+      expect(await logsOpened(byTenant["t-2"]!.mainLogs)).toEqual([
+        "t-2-by-promtail",
+      ]);
     });
 
-    expect(await logsOpened(spooler!.mainLogs)).toEqual([]);
-    expect((await spansOpened(spooler!.mainTraces)).fixtures).toEqual([]);
-  });
-});
+    test("a name label is the attribute called name, never the span's name", async () => {
+      const { series } = await check(
+        'max by (name, resource_host_name) (windows_service_status{name="Spooler"}) != 4',
+      );
+
+      expect(
+        series.map((item: SeriesLinks) => {
+          return item.labels;
+        }),
+      ).toEqual([{ name: "Spooler", resource_host_name: "web-01" }]);
+
+      const [spooler] = series;
+
+      expect(await logsOpened(paramsOf(spooler!.logs.url))).toEqual([
+        "spooler-on-web-01",
+      ]);
+      // Not the span named Spooler: the one that has the attribute.
+      expect(await spansOpened(paramsOf(spooler!.traces.url))).toEqual({
+        fixtures: ["spooler-restart-on-web-01"],
+        notAttributes: { fieldFilters: {}, freeText: "" },
+      });
+
+      expect(await logsOpened(spooler!.mainLogs)).toEqual([]);
+      expect((await spansOpened(spooler!.mainTraces)).fixtures).toEqual([]);
+    });
+  },
+);
 
 /*
  * The App Test workflow provides the server. Without one this suite reads
