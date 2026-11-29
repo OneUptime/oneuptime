@@ -56,7 +56,8 @@ jest.mock("../../../UI/Components/BulkUpdate/BulkLabelActions", () => {
 
 import VideoCallConnectionsTable from "../../../../App/FeatureSet/Dashboard/src/Components/VideoCall/VideoCallConnectionsTable";
 import DbtTestTable from "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/DbtTestTable";
-import TelemetryServiceTable from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryService/TelemetryServiceTable";
+import ServiceElement from "../../../../App/FeatureSet/Dashboard/src/Components/Service/ServiceElement";
+import { drawsItsOwnLines } from "../../../UI/Components/Table/ColumnLineText";
 import { OnCallRuleNameCell } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallRule/WorkingHoursSummary";
 import VideoCallConnection from "../../../Models/DatabaseModels/VideoCallConnection";
 import DataCheck from "../../../Models/DatabaseModels/DataCheck";
@@ -260,9 +261,19 @@ describe.each([
   });
 
   test("a service: its colour stays at the line's start, its English name is cut at its own end", () => {
-    const column: Column<NamedRow> = nameColumnOf(
-      columnsOf(<TelemetryServiceTable />),
-    );
+    const column: Column<NamedRow> = {
+      title: "Name",
+      type: FieldType.Element,
+      getLineText: drawsItsOwnLines,
+      getElement: (row: NamedRow): React.ReactElement => {
+        return (
+          <ServiceElement
+            service={row as unknown as Service}
+            serviceNameClassName="min-w-0 truncate"
+          />
+        );
+      },
+    };
 
     const service: Service = new Service();
     service._id = SERVICE_ID;

@@ -749,8 +749,26 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "Basic",
         title: "Recommendations",
       },
+      {
+        page: PageMap.SERVICE_VIEW_MONITORS,
+        section: "Basic",
+        title: "Monitors",
+        keywords: ["monitors", "checks", "uptime"],
+      },
+      {
+        page: PageMap.SERVICE_VIEW_DEPENDENCIES,
+        section: "Basic",
+        title: "Dependencies",
+        keywords: ["service map", "upstream", "downstream", "topology"],
+      },
       { page: PageMap.SERVICE_VIEW_SLOS, section: "Basic", title: "SLOs" },
       { page: PageMap.SERVICE_VIEW_OWNERS, section: "Basic", title: "Owners" },
+      {
+        page: PageMap.SERVICE_VIEW_CUSTOM_FIELDS,
+        section: "Basic",
+        title: "Custom Fields",
+        keywords: ["metadata", "fields"],
+      },
       { page: PageMap.SERVICE_VIEW_FEED, section: "Basic", title: "Feed" },
       { page: PageMap.SERVICE_VIEW_LOGS, section: "Telemetry", title: "Logs" },
       {

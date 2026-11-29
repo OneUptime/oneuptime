@@ -17,6 +17,24 @@ export function getServiceBreadcrumbs(path: string): Array<Link> | undefined {
       "View Service",
       "Recommendations",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_MONITORS, [
+      "Project",
+      "Services",
+      "View Service",
+      "Monitors",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_DEPENDENCIES, [
+      "Project",
+      "Services",
+      "View Service",
+      "Dependencies",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_CUSTOM_FIELDS, [
+      "Project",
+      "Services",
+      "View Service",
+      "Custom Fields",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_OWNERS, [
       "Project",
       "Services",
@@ -126,6 +144,12 @@ export function getServiceBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Label Rules",
       "View Rule",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS, [
+      "Project",
+      "Services",
+      "Settings",
+      "Custom Fields",
     ]),
     /*
      * Pages that had no trail. Every page this product routes has one:

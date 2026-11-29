@@ -79,8 +79,6 @@ const BULK_WITHOUT_DELETE: Record<string, string> = {
     "Most data stores are discovered - from a cloud account, a database or a service's telemetry - and come back on the next discovery while they exist there: one is deleted from its own Delete page, which says so, and one that is gone is archived on its own.",
   "Dashboard/src/Pages/Cloud/Accounts/View/Resources.tsx":
     "An account's resources come back on its connection's next listing: they are labelled and owned in bulk here, and archived or deleted from All Resources, which says why archiving is better.",
-  "Dashboard/src/Components/TelemetryService/TelemetryServiceTable.tsx":
-    "No page uses it; the Services list is Pages/Service/Services.tsx.",
   "Dashboard/src/Components/Postmortem/PostmortemsTable.tsx":
     "Each row of Incidents > Postmortems is an incident: a Delete there would delete the incident, not its postmortem. Incidents are deleted from the incidents list; a postmortem nobody needs is moved to Not Needed.",
   /*
@@ -530,6 +528,7 @@ describe("a list of another resource's members", () => {
     ).toEqual([
       "Dashboard/src/Pages/Monitor/Settings/MonitorTemplatesView.tsx",
       "Dashboard/src/Pages/MonitorGroup/View/Monitors.tsx",
+      "Dashboard/src/Pages/Service/View/Monitors.tsx",
     ]);
   });
 
