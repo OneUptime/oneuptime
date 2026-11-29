@@ -45,9 +45,15 @@ import {
   getXcpNgTrustHint,
   isXcpNgConnectionTestSettled,
   isXcpNgPoolInSummary,
+  shouldOpenEditConnectionFromLink,
   validateXcpNgAddress,
   validateXcpNgTrustedCertificate,
 } from "../../FeatureSet/Dashboard/src/Components/XcpNg/XcpNgConnectionView";
+import {
+  XCP_NG_EDIT_CONNECTION_QUERY_NAME,
+  XCP_NG_EDIT_CONNECTION_QUERY_VALUE,
+  isEditConnectionAsked,
+} from "Common/Types/XcpNg/XcpNgEditConnectionLink";
 
 /*
  * What the Dashboard says about an XCP-ng connection a probe reads
@@ -680,5 +686,46 @@ describe("how a pool is read", () => {
       isXcpNgPoolInSummary(summary(), "00000000-0000-4000-8000-000000000000"),
     ).toBe(false);
     expect(isXcpNgPoolInSummary(undefined, POOL_ID)).toBe(false);
+  });
+});
+
+/*
+ * #11316: an API token's expiry notice links to the connection's page with
+ * ?edit=connection, and Edit Connection opens once the connection is read,
+ * for one who may edit it, so the new token is typed in at once.
+ */
+describe("the link that opens Edit Connection", () => {
+  test("is ?edit=connection, as the server writes it", () => {
+    expect(
+      `?${XCP_NG_EDIT_CONNECTION_QUERY_NAME}=${XCP_NG_EDIT_CONNECTION_QUERY_VALUE}`,
+    ).toBe("?edit=connection");
+    expect(isEditConnectionAsked("connection")).toBe(true);
+    // As a person or a mail client might hand it back.
+    expect(isEditConnectionAsked(" Connection ")).toBe(true);
+    expect(isEditConnectionAsked("CONNECTION")).toBe(true);
+  });
+
+  test("opens it for one who may edit the connection", () => {
+    expect(
+      shouldOpenEditConnectionFromLink({
+        queryValue: "connection",
+        canEdit: true,
+      }),
+    ).toBe(true);
+  });
+
+  test("opens nothing for one who may not, or for any other query", () => {
+    expect(
+      shouldOpenEditConnectionFromLink({
+        queryValue: "connection",
+        canEdit: false,
+      }),
+    ).toBe(false);
+
+    for (const queryValue of [null, undefined, "", "1", "true", "test"]) {
+      expect(
+        shouldOpenEditConnectionFromLink({ queryValue, canEdit: true }),
+      ).toBe(false);
+    }
   });
 });

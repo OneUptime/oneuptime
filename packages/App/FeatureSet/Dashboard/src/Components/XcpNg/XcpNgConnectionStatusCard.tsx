@@ -5,6 +5,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import XcpNgConnectionType from "Common/Types/XcpNg/XcpNgConnectionType";
+import { XCP_NG_EDIT_CONNECTION_QUERY_NAME } from "Common/Types/XcpNg/XcpNgEditConnectionLink";
 import { XcpNgCollectionSummary } from "Common/Types/XcpNg/XcpNgProbeCollection";
 import XcpNgXapiAccountKind from "Common/Types/XcpNg/XcpNgXapiAccount";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -23,6 +24,7 @@ import StatusBadge, {
 import { BILLING_ENABLED } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -31,6 +33,7 @@ import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import ProbeUtil from "../../Utils/Probe";
@@ -55,6 +58,7 @@ import {
   getXcpNgNextCollection,
   getXcpNgProductLine,
   getXcpNgTrustHint,
+  shouldOpenEditConnectionFromLink,
 } from "./XcpNgConnectionView";
 import XcpNgNoticeList from "./XcpNgNoticeList";
 
@@ -205,6 +209,33 @@ const XcpNgConnectionStatusCard: FunctionComponent<ComponentProps> = (
       clearInterval(timer);
     };
   }, [view?.isPending]);
+
+  /*
+   * An API token's expiry notice links here with ?edit=connection
+   * (#11316): Edit Connection opens once the connection is read, for one
+   * who may edit it, and only once.
+   */
+  const hasOpenedEditFromLink: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
+  useEffect(() => {
+    if (
+      !connection ||
+      hasOpenedEditFromLink.current ||
+      !shouldOpenEditConnectionFromLink({
+        queryValue: Navigation.getQueryStringByName(
+          XCP_NG_EDIT_CONNECTION_QUERY_NAME,
+        ),
+        canEdit: PermissionGate.check(new XcpNgConnection(), ModelAction.Update)
+          .isAllowed,
+      })
+    ) {
+      return;
+    }
+
+    hasOpenedEditFromLink.current = true;
+    setIsEditing(true);
+  }, [connection]);
 
   if (isLoading) {
     return <DetailListSkeleton />;

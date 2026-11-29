@@ -605,13 +605,23 @@ describe("an API token about to expire, on a pool's feed", () => {
     expect(line.moreInformation.toString()).toContain("xo-cli create-token");
   });
 
-  test("says one day, not one days", () => {
+  test("a day left or less is its last day: within a day, never in 1 day", () => {
+    const lastDay: string = getApiTokenExpiryFeedLine({
+      connectionName: "XO",
+      expiresAt: new Date("2026-11-19T07:00:00.000Z"),
+      now: NOW,
+    }).feedInfo.toString();
+
+    expect(lastDay).toContain("expires within a day, on 2026-11-19.");
+    expect(lastDay).not.toContain("in 1 day");
+
+    // An hour more than a day is two days, by whole days left.
     expect(
       getApiTokenExpiryFeedLine({
         connectionName: "XO",
-        expiresAt: new Date("2026-11-19T07:00:00.000Z"),
+        expiresAt: new Date("2026-11-19T08:00:00.000Z"),
         now: NOW,
       }).feedInfo.toString(),
-    ).toContain("in 1 day.");
+    ).toContain("expires on 2026-11-19, in 2 days.");
   });
 });
