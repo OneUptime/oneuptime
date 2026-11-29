@@ -181,7 +181,8 @@ export const getShownTimezone: (timezone: string | undefined) => string = (
  * the layer's summary read it. It showed the day the window was saved
  * with, which a window dated on another day - written through the API, or
  * stored before its schedule's zone changed - is not on call on. A time
- * that is no date and time shows the day saved.
+ * that is no date and time shows the day saved. Read by the reader the
+ * engine and working hours read a window by (WeeklyWindowDays, #11522).
  */
 export const getShownDay: (data: {
   time: unknown;
@@ -192,9 +193,10 @@ export const getShownDay: (data: {
   savedDay: DayOfWeek;
   timezone: string;
 }): DayOfWeek => {
-  const time: Date | null = RestrictionTimes.readMoment(data.time);
-
-  return time ? WeeklyWindowDays.getDayOf(time, data.timezone) : data.savedDay;
+  return (
+    WeeklyWindowDays.readTimeOnClock(data.time, data.timezone)?.day ||
+    data.savedDay
+  );
 };
 
 /*

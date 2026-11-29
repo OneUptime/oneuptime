@@ -5,6 +5,10 @@ import RestrictionTimes, {
   RestrictionType,
   WeeklyResctriction,
 } from "./RestrictionTimes";
+import WeeklyWindowDays, {
+  WindowOnClock,
+  WindowTimeOnClock,
+} from "./WeeklyWindowDays";
 import moment from "moment-timezone";
 
 /*
@@ -14,9 +18,19 @@ import moment from "moment-timezone";
  * a P3 raised at 2am pages somebody at 9am instead of waking them. The hours
  * are a schedule layer's restriction times (RestrictionTimes) - one window
  * every day, or windows from one day and time of the week to another - read
- * on the clock of the rule's time zone, the way a schedule layer reads its
- * own: each time's hour and minute, and a weekly window's weekday, as that
- * zone sees them.
+ * on the clock of the rule's time zone by the reader a schedule layer's are
+ * read by (WeeklyWindowDays.readWindowOnClock): each time's hour and minute,
+ * and a weekly window's weekday, as that zone sees them. A monitor
+ * criteria's active hours are read here too.
+ *
+ * A weekly window is on the days it names (#11522): every write holds its
+ * times to them in its zone (WeeklyWindowDays.checkWrittenWindows - the
+ * rule's in OnCallRuleWhenToPageCheck, the criteria's in
+ * MonitorStepsActiveHoursDays), and upgrading OneUptime moved the windows
+ * stored on other days onto them where that is clearly what was meant
+ * (MoveWorkingAndActiveHoursOntoTheirDays). So the day a time falls on,
+ * which is read here, is the day the window names - but for a window a time
+ * zone could explain, left as it pages and marked to be checked.
  *
  * Two questions are answered here, for any moment: is it inside the hours,
  * and when do they next begin. Both are asked of the zone's clock, never by
@@ -612,15 +626,18 @@ export default class WorkingHours {
       return null;
     }
 
-    const zoned: moment.Moment | null = this.toZoned(time, timezone!.trim());
+    const onClock: WindowTimeOnClock | null = WeeklyWindowDays.readTimeOnClock(
+      time,
+      timezone!.trim(),
+    );
 
-    if (!zoned) {
+    if (!onClock) {
       return null;
     }
 
     return {
-      day: this.getWeekdayIndex(zoned),
-      clock: toClock(zoned.hour() * 60 + zoned.minute()),
+      day: onClock.dayIndex,
+      clock: toClock(onClock.minuteOfDay),
     };
   }
 
@@ -645,6 +662,12 @@ export default class WorkingHours {
    * "Monday to Friday, 09:00 to 17:00" in the other. For a rule whose time
    * zone changes after its hours were set: the stored times are moments, and
    * read on the new zone's clock they would say other hours.
+   *
+   * Moved as a schedule's windows are when its zone changes
+   * (WeeklyWindowDays.moveWindowsToTimezone, #11522), so the form, the
+   * server and the schedules move a window to the same moment: a time the
+   * new zone's clock skips that week is taken a week or two away, keeping
+   * its day and its time of day. A window's days are kept as written.
    */
   public static moveToTimezone(data: {
     hours: RestrictionTimes | JSONObject | null | undefined;
@@ -661,53 +684,11 @@ export default class WorkingHours {
       return hours;
     }
 
-    const fromTimezone: string = data.fromTimezone!.trim();
-    const toTimezone: string = data.toTimezone!.trim();
-
-    const move: (time: Date | string | JSONObject) => Date = (
-      time: Date | string | JSONObject,
-    ): Date => {
-      const zoned: moment.Moment | null = this.toZoned(time, fromTimezone);
-
-      if (!zoned) {
-        return OneUptimeDate.fromString(time);
-      }
-
-      return moment
-        .tz(
-          {
-            year: zoned.year(),
-            month: zoned.month(),
-            date: zoned.date(),
-            hour: zoned.hour(),
-            minute: zoned.minute(),
-            second: zoned.second(),
-            millisecond: 0,
-          },
-          toTimezone,
-        )
-        .toDate();
-    };
-
-    const moved: RestrictionTimes = new RestrictionTimes();
-    moved.restrictionType = hours.restrictionType;
-    moved.dayRestrictionTimes = hours.dayRestrictionTimes
-      ? {
-          startTime: move(hours.dayRestrictionTimes.startTime),
-          endTime: move(hours.dayRestrictionTimes.endTime),
-        }
-      : null;
-    moved.weeklyRestrictionTimes = (hours.weeklyRestrictionTimes || []).map(
-      (window: WeeklyResctriction): WeeklyResctriction => {
-        return {
-          ...window,
-          startTime: move(window.startTime),
-          endTime: move(window.endTime),
-        };
-      },
+    return WeeklyWindowDays.moveWindowsToTimezone(
+      hours,
+      data.fromTimezone!.trim(),
+      data.toTimezone!.trim(),
     );
-
-    return moved;
   }
 
   /*
@@ -775,38 +756,38 @@ export default class WorkingHours {
 
   /*
    * One weekly window on the zone's clock, from its start time to its end
-   * time - each read with its own weekday, the way a schedule layer reads
-   * them. A window that ends earlier in the week than it starts - Friday
-   * 20:00 to Monday 08:00 - runs over the weekend. Null for one that ends
-   * when it starts.
+   * time - each read with the day it falls on, by the reader a schedule
+   * layer's windows are read by too (WeeklyWindowDays.readWindowOnClock,
+   * #11522). Every write holds those days to the days the window names. A
+   * window that ends earlier in the week than it starts - Friday 20:00 to
+   * Monday 08:00 - runs over the weekend. Null for one that ends when it
+   * starts.
    */
   private static getWeeklyWindow(
     window: WeeklyResctriction,
     timezone: string,
   ): WorkingHoursWindow | null {
-    if (!window) {
-      return null;
-    }
-
-    const start: number | null = this.getMinuteOfWeek(
-      window.startTime,
+    const onClock: WindowOnClock | null = WeeklyWindowDays.readWindowOnClock(
+      window,
       timezone,
     );
-    const end: number | null = this.getMinuteOfWeek(window.endTime, timezone);
 
-    if (start === null || end === null) {
+    if (!onClock) {
       return null;
     }
 
     const lengthInMinutes: number =
-      (end - start + MINUTES_IN_A_WEEK) % MINUTES_IN_A_WEEK;
+      (onClock.end.minuteOfWeek -
+        onClock.start.minuteOfWeek +
+        MINUTES_IN_A_WEEK) %
+      MINUTES_IN_A_WEEK;
 
     if (lengthInMinutes === 0) {
       return null;
     }
 
     return {
-      startMinuteOfWeek: start,
+      startMinuteOfWeek: onClock.start.minuteOfWeek,
       lengthInMinutes: lengthInMinutes,
     };
   }
@@ -816,54 +797,12 @@ export default class WorkingHours {
     time: Date | string | JSONObject | null | undefined,
     timezone: string,
   ): number | null {
-    const zoned: moment.Moment | null = this.toZoned(time, timezone);
-
-    if (!zoned) {
-      return null;
-    }
-
-    return zoned.hour() * 60 + zoned.minute();
-  }
-
-  // The weekday and time of day of a stored time, in minutes from Monday 00:00.
-  private static getMinuteOfWeek(
-    time: Date | string | JSONObject | null | undefined,
-    timezone: string,
-  ): number | null {
-    const zoned: moment.Moment | null = this.toZoned(time, timezone);
-
-    if (!zoned) {
-      return null;
-    }
-
-    return (
-      this.getWeekdayIndex(zoned) * MINUTES_IN_A_DAY +
-      zoned.hour() * 60 +
-      zoned.minute()
+    const onClock: WindowTimeOnClock | null = WeeklyWindowDays.readTimeOnClock(
+      time,
+      timezone,
     );
-  }
 
-  private static toZoned(
-    time: Date | string | JSONObject | null | undefined,
-    timezone: string,
-  ): moment.Moment | null {
-    if (!time) {
-      return null;
-    }
-
-    let date: Date;
-
-    try {
-      date = OneUptimeDate.fromString(time as Date | string | JSONObject);
-    } catch {
-      return null;
-    }
-
-    if (!(date instanceof Date) || isNaN(date.getTime())) {
-      return null;
-    }
-
-    return moment.tz(date, timezone);
+    return onClock ? onClock.minuteOfDay : null;
   }
 
   // Monday is 0, Sunday is 6.
