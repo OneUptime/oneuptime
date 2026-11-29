@@ -27,10 +27,12 @@ const {
   MINIMUM_FREE_DISK_TO_RUN_BYTES,
   http2SettingOf,
   http2Findings,
+  sslConfigFindings,
   reminder,
   configFindings,
   containersOf,
   logLinesOf,
+  coreSslLogLinesOf,
   serviceFindings,
   recentErrorsOf,
   publicUrlOf,
@@ -77,12 +79,18 @@ const settingsOf = (lines) => {
   return readSettings(lines.join("\n"));
 };
 
+const VALID_ACME_KEY = Buffer.from(
+  "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtest\n-----END PRIVATE KEY-----\n",
+).toString("base64");
+
 // A config.env as `npm start` leaves it: every secret its own.
 const healthyConfig = (overrides) => {
   const lines = [
     "HOST=oneuptime.example.com",
     "HTTP_PROTOCOL=https",
     "PROVISION_SSL=true",
+    `LETS_ENCRYPT_ACCOUNT_KEY=${VALID_ACME_KEY}`,
+    "LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@mycompany.io",
     `ONEUPTIME_SECRET=${SECRET}`,
     `ENCRYPTION_SECRET=${"b".repeat(64)}`,
     `DATABASE_PASSWORD=${"c".repeat(64)}`,
@@ -2170,6 +2178,51 @@ describe("npm run doctor", () => {
     );
     expect(result.output).not.toContain("Server started");
     expect(result.output.split("\n").pop()).toContain("#troubleshooting");
+  });
+
+  test("CoreSSL log capture preserves multi-line errors logged immediately after a CoreSSL line", () => {
+    const output = [
+      "app-1  | Server started",
+      "app-1  | CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for oneuptime.example.com.",
+      "app-1  | ServerException: No lets encrypt account key found in environment variables.",
+      "app-1  |     at GreenlockUtil.orderCertWithLockHeld (Greenlock.ts:911)",
+      "app-1  | Unrelated later log line",
+    ].join("\n");
+
+    const lines = coreSslLogLinesOf(output, 2000);
+    expect(lines).toEqual([
+      "CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for oneuptime.example.com.",
+      "ServerException: No lets encrypt account key found in environment variables.",
+      "    at GreenlockUtil.orderCertWithLockHeld (Greenlock.ts:911)",
+    ]);
+    expect(lines.join("\n")).not.toContain("Server started");
+    expect(lines.join("\n")).not.toContain("Unrelated later log line");
+  });
+
+  test("sslConfigFindings flags blank/invalid LETS_ENCRYPT_ACCOUNT_KEY as fix and blank/example email as warn", () => {
+    const missing = sslConfigFindings(
+      settingsOf([
+        "PROVISION_SSL=true",
+        "LETS_ENCRYPT_ACCOUNT_KEY=",
+        "LETS_ENCRYPT_NOTIFICATION_EMAIL=notifications@example.com",
+      ]),
+    );
+
+    expect(missing).toHaveLength(2);
+    expect(missing[0].level).toBe("fix");
+    expect(missing[0].message).toContain("LETS_ENCRYPT_ACCOUNT_KEY");
+    expect(missing[1].level).toBe("warn");
+    expect(missing[1].message).toContain("LETS_ENCRYPT_NOTIFICATION_EMAIL");
+
+    expect(
+      sslConfigFindings(
+        settingsOf([
+          "PROVISION_SSL=true",
+          `LETS_ENCRYPT_ACCOUNT_KEY=${VALID_ACME_KEY}`,
+          "LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@mycompany.io",
+        ]),
+      ),
+    ).toEqual([]);
   });
 
   test("warnings alone exit 0", async () => {
