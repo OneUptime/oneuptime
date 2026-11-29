@@ -250,6 +250,7 @@ beforeEach(() => {
     }) as never);
 
   jest.spyOn(UserService, "getTimezoneForUser").mockResolvedValue(null);
+  jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue(null);
   // The policy's schedules: none, so Mattermost's moments read in UTC.
   jest
     .spyOn(OnCallDutyPolicyEscalationRuleScheduleService, "findBy")

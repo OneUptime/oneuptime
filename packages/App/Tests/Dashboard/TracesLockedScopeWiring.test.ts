@@ -172,9 +172,12 @@ describe("TracesViewer imports the locked-scope helpers", () => {
 
   test("the renderer-free display module takes its describers from the pure utility and never loads the route map", () => {
     /*
-     * TracesEntityDisplay.test.ts runs in plain Node. RouteMap pulls
-     * Common/UI/Config, which throws "window is not defined" before a single
-     * test runs; the describers are pure and may be imported.
+     * TracesEntityDisplay is renderer-free: RouteMap reads a page's
+     * settings (Common/UI/Config, through ProjectUtil), which
+     * TracesEntityDisplay.test.ts replaces with a module that throws as it
+     * loads; the describers are pure and may be imported. (The config loads
+     * in Node since #11575; before, its own "window is not defined" kept
+     * that suite from loading.)
      */
     expect(TRACES_ENTITY_DISPLAY).not.toContain("RouteMap");
     expect(TRACES_ENTITY_DISPLAY).toContain(

@@ -166,6 +166,10 @@ export const SECURITY_CASE_RESPONSE_TEST_IDS: {
   pullRequests: string;
   pullRequest: string;
   unlinkPullRequest: string;
+  // A block step's address that came through a proxy nothing vouches for (#11498).
+  unvouched: string;
+  unvouchedHowTo: string;
+  unvouchedLink: string;
 } = {
   card: "security-case-response-plan",
   progress: "security-case-response-progress",
@@ -204,6 +208,9 @@ export const SECURITY_CASE_RESPONSE_TEST_IDS: {
   pullRequests: "security-case-response-step-pull-requests",
   pullRequest: "security-case-response-step-pull-request",
   unlinkPullRequest: "security-case-response-step-unlink-pull-request",
+  unvouched: "security-case-response-step-unvouched",
+  unvouchedHowTo: "security-case-response-step-unvouched-how-to",
+  unvouchedLink: "security-case-response-step-unvouched-link",
 };
 
 /*

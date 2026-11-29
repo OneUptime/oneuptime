@@ -721,6 +721,9 @@ const PROJECT_SERVICE: string = readCommonSource(
 const MONITOR_SERVICE: string = readCommonSource(
   "Server/Services/MonitorService.ts",
 );
+const MONITOR_CRITERIA_REPLACED: string = readCommonSource(
+  "Server/Utils/Monitor/MonitorCriteriaReplaced.ts",
+);
 const MONITOR_STATUS_SERVICE: string = readCommonSource(
   "Server/Services/MonitorStatusService.ts",
 );
@@ -1668,8 +1671,15 @@ describe("when a criteria's incidents and alerts open and close", () => {
     expect(MONITOR_SERVICE).toContain(
       "if (criteriaChange && updatedItemIds.length > 0) {\n      await this.resolveWhatTheWriteTookOff({",
     );
+    /*
+     * And so does one that keeps the criteria but takes the incident out of
+     * it (#11540): what it opened is resolved by the same write.
+     */
+    expect(MONITOR_CRITERIA_REPLACED).toContain(
+      "MonitorAutoResolveTemplates.ofTemplatesRemoved({",
+    );
     expect(criteriaPage).toContain(
-      "Deleting an incident's criteria, or syncing a template that no longer has it, resolves the incident when it was set to resolve on its own. One left open by a criteria deleted earlier, or set to be resolved by hand, you resolve yourself.",
+      "Deleting an incident's criteria, or syncing a template that no longer has it, resolves the incident when it was set to resolve on its own, and so does taking the incident out of a criteria you keep, through the API, Terraform or a template's sync. One left open by such a change in an earlier version of OneUptime, or set to be resolved by hand, you resolve yourself.",
     );
     expect(criteriaPage).toContain(
       "An open incident or alert whose criteria you deleted is resolved as you save, when it was set to resolve on its own",

@@ -277,6 +277,7 @@ beforeEach(() => {
     .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyLinkInDashboard")
     .mockResolvedValue(URL.fromString("https://oneuptime.example/policy"));
   jest.spyOn(UserService, "getTimezoneForUser").mockResolvedValue(null);
+  jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue(null);
   jest
     .spyOn(UserService, "getUserMarkdownString")
     .mockImplementation(

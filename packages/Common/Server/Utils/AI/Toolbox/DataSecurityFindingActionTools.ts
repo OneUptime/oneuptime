@@ -60,10 +60,11 @@ import DataSecuritySettingService from "../../../Services/DataSecuritySettingSer
 import DataStoreFindingService from "../../../Services/DataStoreFindingService";
 import QueryPermission from "../../../Types/Database/Permissions/QueryPermission";
 import CrudRouteWrites from "../../Database/CrudRouteWrites";
-import DataSecurityButtons, {
+import DataSecurityButtons from "../../DataSecurity/DataSecurityButtons";
+import {
   DATA_SECURITY_APPLY_TO_SIMILAR_PERMISSIONS,
   DATA_SECURITY_SCRUB_PERMISSIONS,
-} from "../../DataSecurity/DataSecurityButtons";
+} from "../../DataSecurity/DataSecurityButtonPermissions";
 import {
   DATA_SECURITY_PAGE_PATHS,
   getDataSecurityPageTarget,

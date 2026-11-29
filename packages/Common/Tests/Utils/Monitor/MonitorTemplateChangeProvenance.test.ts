@@ -89,7 +89,12 @@ describe("what a change of a monitor's template keeps", () => {
     ).toEqual({});
   });
 
-  it("lets the alert policy go when a person moves the monitor", () => {
+  /*
+   * The policy it lets go of is kept on it (#11541): the engine knows the
+   * monitor as the policy's by it, whatever template the monitor was
+   * created from - a policy pointed at another template names that one.
+   */
+  it("lets the alert policy go when a person moves the monitor, and keeps which policy it was", () => {
     const patch: TemplateChangeProvenancePatch =
       MonitorTemplateChangeProvenance.getPatch({
         stored: {
@@ -101,24 +106,55 @@ describe("what a change of a monitor's template keeps", () => {
         isOneUptimesOwnWrite: false,
       });
 
-    expect(patch).toEqual({ networkAlertPolicyId: null });
+    expect(patch).toEqual({
+      networkAlertPolicyId: null,
+      releasedFromNetworkAlertPolicyId: POLICY,
+    });
   });
 
-  it("lets the alert policy go when a person unlinks the monitor", () => {
+  it("lets the alert policy go when a person unlinks the monitor, and keeps which policy it was", () => {
     const patch: TemplateChangeProvenancePatch =
       MonitorTemplateChangeProvenance.getPatch({
         stored: {
           monitorTemplateId: WAREHOUSE_TEMPLATE,
-          networkAlertPolicyId: POLICY,
+          networkAlertPolicyId: POLICY.toString(),
         },
         writtenMonitorTemplateId: undefined,
         isOneUptimesOwnWrite: false,
       });
 
     expect(patch.networkAlertPolicyId).toBeNull();
+    expect(patch.releasedFromNetworkAlertPolicyId).toBeInstanceOf(ObjectID);
+    expect(patch.releasedFromNetworkAlertPolicyId?.toString()).toBe(
+      POLICY.toString(),
+    );
     expect(patch.createdFromMonitorTemplateId?.toString()).toBe(
       WAREHOUSE_TEMPLATE.toString(),
     );
+  });
+
+  it("keeps no policy for a monitor no policy owned, and none on a move that leaves it on its template", () => {
+    expect(
+      MonitorTemplateChangeProvenance.getPatch({
+        stored: {
+          monitorTemplateId: WAREHOUSE_TEMPLATE,
+          createdFromMonitorTemplateId: WAREHOUSE_TEMPLATE,
+        },
+        writtenMonitorTemplateId: BETTER_TEMPLATE,
+        isOneUptimesOwnWrite: false,
+      }),
+    ).toEqual({});
+    expect(
+      MonitorTemplateChangeProvenance.getPatch({
+        stored: {
+          monitorTemplateId: WAREHOUSE_TEMPLATE,
+          createdFromMonitorTemplateId: WAREHOUSE_TEMPLATE,
+          networkAlertPolicyId: POLICY,
+        },
+        writtenMonitorTemplateId: WAREHOUSE_TEMPLATE,
+        isOneUptimesOwnWrite: false,
+      }),
+    ).toEqual({});
   });
 
   /*
@@ -242,5 +278,33 @@ describe("telling templates and patches apart", () => {
       ),
     ).toBe(false);
     expect(MonitorTemplateChangeProvenance.areEqual({}, {})).toBe(true);
+
+    // Monitors let go of different policies keep different things (#11541).
+    expect(
+      MonitorTemplateChangeProvenance.areEqual(
+        {
+          networkAlertPolicyId: null,
+          releasedFromNetworkAlertPolicyId: POLICY,
+        },
+        {
+          networkAlertPolicyId: null,
+          releasedFromNetworkAlertPolicyId: new ObjectID(
+            POLICY.toString().toUpperCase(),
+          ),
+        },
+      ),
+    ).toBe(true);
+    expect(
+      MonitorTemplateChangeProvenance.areEqual(
+        {
+          networkAlertPolicyId: null,
+          releasedFromNetworkAlertPolicyId: POLICY,
+        },
+        {
+          networkAlertPolicyId: null,
+          releasedFromNetworkAlertPolicyId: FIRST_TEMPLATE,
+        },
+      ),
+    ).toBe(false);
   });
 });

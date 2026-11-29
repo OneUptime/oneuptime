@@ -646,6 +646,7 @@ const handleGlobalOidcCallback: HandleGlobalOidcCallbackFunction = async (
         isBlocked: true,
         profilePictureId: true,
         timezone: true,
+        clockFormat: true,
       },
       props: { isRoot: true },
     });

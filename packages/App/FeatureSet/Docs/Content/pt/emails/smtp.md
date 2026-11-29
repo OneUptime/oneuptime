@@ -278,20 +278,20 @@ Depois use **Enviar e-mail de teste** para verificar.
 
 ### Outros problemas
 
-:::details "Cannot send email. Please check your SMTP config."
-**Enviar e-mail de teste** mostra isto quando um servidor em que se faz login com nome de usuário e senha, ou sem login, não aceita o e-mail. Confira o **Nome do host**, a **Porta**, o **Nome de usuário** e a **Senha**. Se o seu servidor não oferece TLS, ou o certificado dele não é válido para o nome do host, desligue **Exigir TLS** em **Mais campos** e tente de novo. A resposta do próprio servidor fica guardada com o teste: abra a aba **E-mail** de **Configurações do projeto > Notificações > Logs de notificação** e selecione **Ver mensagem de status** na linha dele.
+:::details "The SMTP server did not take the test email."
+**Enviar e-mail de teste** mostra isto quando um servidor em que se faz login com nome de usuário e senha, ou sem login, não aceita o e-mail. Confira o **Nome do host**, a **Porta**, o **Nome de usuário** e a **Senha**. Se o seu servidor não oferece TLS, ou o certificado dele não é válido para o nome do host, desligue **Exigir TLS** em **Mais campos** e tente de novo. A resposta do próprio servidor fica em **Detalhes**, abaixo da mensagem.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-O login com OAuth falhou, e a mensagem termina com o erro devolvido pelo seu provedor. Confira o **OAuth Client ID**, o **OAuth Client Secret**, a **URL do token OAuth** e o **Escopo OAuth**, se o aplicativo tem as permissões acima e se o consentimento do administrador foi concedido. Se o seu locatário do Microsoft 365 tem o SMTP AUTH desligado, defina **Transporte** como `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+O login com OAuth falhou, e o erro devolvido pelo seu provedor fica em **Detalhes**, abaixo da mensagem. Confira o **OAuth Client ID**, o **OAuth Client Secret**, a **URL do token OAuth** e o **Escopo OAuth**, se o aplicativo tem as permissões acima e se o consentimento do administrador foi concedido. Se o seu locatário do Microsoft 365 tem o SMTP AUTH desligado, defina **Transporte** como `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-Uma configuração cujo **Transporte** é `Microsoft Graph` mostra isto quando o Graph não aceita o e-mail, seguido do erro da própria Microsoft. Confira se o aplicativo tem a permissão de aplicativo **Mail.Send** com o consentimento do administrador concedido, se o **Escopo OAuth** é `https://graph.microsoft.com/.default` e se o **E-mail de origem** é uma caixa de correio licenciada no seu locatário.
+:::details "Microsoft Graph did not take the test email."
+Uma configuração cujo **Transporte** é `Microsoft Graph` mostra isto quando o Graph não aceita o e-mail, com o erro da própria Microsoft em **Detalhes**. Confira se o aplicativo tem a permissão de aplicativo **Mail.Send** com o consentimento do administrador concedido, se o **Escopo OAuth** é `https://graph.microsoft.com/.default` e se o **E-mail de origem** é uma caixa de correio licenciada no seu locatário.
 :::
 
 :::details "SMTP server host … could not be reached"
-O OneUptime se recusou a conectar ao servidor de e-mail do projeto. No OneUptime Cloud, um nome de host que não resolve, ou que resolve para um endereço privado, de loopback ou link-local, é recusado com esta mensagem, que nunca diz qual foi o caso: use o nome de host público do servidor de e-mail. Numa instalação auto-hospedada, e para um servidor de e-mail informado pelo endereço IP, a mensagem diz o motivo. **Enviar e-mail de teste** só a mostra numa configuração OAuth; nas outras, encontre-a com **Ver mensagem de status** na aba **E-mail** dos logs de notificação.
+O OneUptime se recusou a conectar ao servidor de e-mail do projeto. No OneUptime Cloud, um nome de host que não resolve, ou que resolve para um endereço privado, de loopback ou link-local, é recusado com esta mensagem, que nunca diz qual foi o caso: use o nome de host público do servidor de e-mail. Numa instalação auto-hospedada, e para um servidor de e-mail informado pelo endereço IP, a mensagem diz o motivo. **Enviar e-mail de teste** a mostra em **Detalhes**, abaixo da mensagem.
 :::
 
 :::details O e-mail de teste não chega

@@ -27,6 +27,7 @@ import NotFoundException from "../../Types/Exception/NotFoundException";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import UserMiddleware from "../Middleware/UserAuthorization";
+import Select from "../Types/Database/Select";
 import CloudBudgetService, {
   Service as CloudBudgetServiceType,
 } from "../Services/CloudBudgetService";
@@ -70,6 +71,32 @@ import CommonAPI from "./CommonAPI";
  * costs, on the budget's cost basis (or the one asked for, else the
  * project's).
  */
+/*
+ * What a budget's spend is worked out from, read as its caller: its scope,
+ * amount, period and basis, and nothing else. It was read with the
+ * evaluator's whole select (CloudBudgetEvaluator.BUDGET_SELECT), whose
+ * alerts' state OneUptime keeps to itself - nobody but a master admin may
+ * read CloudBudget.alertState - and whose on-call policies, people and
+ * teams are read through relations only by those who may read them. The
+ * server refuses a whole read that selects a column its reader may not
+ * read: a budget's page could show its spend to no reader of the budget.
+ */
+export const CLOUD_BUDGET_SPEND_SELECT: Select<CloudBudget> = {
+  _id: true,
+  projectId: true,
+  scope: true,
+  cloudAccountId: true,
+  cloudCostGroupId: true,
+  filterRules: true,
+  monthlyAmount: true,
+  currency: true,
+  costBasis: true,
+  period: true,
+  fiscalYearStartMonth: true,
+  planSplit: true,
+  monthlyPlan: true,
+};
+
 export default class CloudBudgetAPI extends BaseAPI<
   CloudBudget,
   CloudBudgetServiceType
@@ -130,7 +157,7 @@ export default class CloudBudgetAPI extends BaseAPI<
 
     const budget: CloudBudget | null = await CloudBudgetService.findOneBy({
       query: { _id: new ObjectID(budgetId), projectId },
-      select: CloudBudgetEvaluator.BUDGET_SELECT,
+      select: CLOUD_BUDGET_SPEND_SELECT,
       props,
     });
 

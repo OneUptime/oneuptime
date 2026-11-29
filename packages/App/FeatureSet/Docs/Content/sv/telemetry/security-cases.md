@@ -171,6 +171,7 @@ En offentlig adress som ärendet gäller har ett eget steg i **Responsplan**. S�
 
 - En blockering går genom playbook-motorn, som en playbooks blockering gör: den sparas på ärendets sida **Playbooks**, på dess **Tidslinje** och i granskningsloggen. Den väntar på någon annans godkännande, om du inte är Säkerhetsadministratör, Projektadministratör eller Projektägare.
 - Den avvisas, med orsaken, för en adress som ärendets begäranden bara uppgav, för en av dina egna eller en skyddad adress, och för en som en blockering redan täcker.
+- En adress som kom genom en privat proxy som du inte har listat kan vara en som klienten skrev själv: steget säger vilken proxy den kom genom, varför OneUptime inte litar på den proxyn och hur du listar den under **Betrodda proxyservrar**, innan du blockerar den. Inget blockerar en sådan adress automatiskt (se [Proxyservrar som arbetar på TCP-nivå](/docs/telemetry/security-events#proxyservrar-som-arbetar-på-tcp-nivå)).
 - Så snart ett mål håller blockeringen är steget utfört och visar var, sedan när, av vem och till när, med **Häv**. Så länge inget mål håller den säger steget det och är inte utfört.
 - Så länge inget tillämpar din blocklista visar steget hur du ansluter Cloudflare, AWS WAF eller en brandvägg, och **Så blockerar du den** visar adressen i Cloudflare-instrumentpanelen, AWS CLI, nginx och nftables.
 - När ett ärende stängs som **Falsk positiv** eller **Ofarlig positiv** erbjuds det att häva de blockeringar det har gjort, förbockade och med namn på var och en.

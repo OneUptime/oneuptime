@@ -1234,8 +1234,14 @@ import { SwapMonitorProbeClaimIndexForClaimOrder1809187821386 } from "./18091878
 import { AddShownImages1809187821478 } from "./1809187821478-AddShownImages";
 import { BackfillShownImages1809187821479 } from "./1809187821479-BackfillShownImages";
 import { AddMonitorTemplateChangePolicyAndRule1809187821500 } from "./1809187821500-AddMonitorTemplateChangePolicyAndRule";
+import { AddDataStoreFindingIsFoundByContext1809187821502 } from "./1809187821502-AddDataStoreFindingIsFoundByContext";
 import { AddFormFollowUps1809188000000 } from "./1809188000000-AddFormFollowUps";
 import { AddMonitorStatusTimelinePausedBy1809188011433 } from "./1809188011433-AddMonitorStatusTimelinePausedBy";
+import { AddUserClockFormat1809188021304 } from "./1809188021304-AddUserClockFormat";
+import { AddMonitorReleasedFromNetworkAlertPolicy1809188021541 } from "./1809188021541-AddMonitorReleasedFromNetworkAlertPolicy";
+import { AddVMwareSwapRateSource1809188031468 } from "./1809188031468-AddVMwareSwapRateSource";
+import { AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469 } from "./1809188031469-AddVMwareHealthRuleOverridesAndEvaluationPeriods";
+import { AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499 } from "./1809188111499-AddProjectSecurityPrivateAddressesNoticeDismissedAt";
 
 export default [
   InitialMigration,
@@ -2474,6 +2480,12 @@ export default [
   AddShownImages1809187821478,
   BackfillShownImages1809187821479,
   AddMonitorTemplateChangePolicyAndRule1809187821500,
+  AddDataStoreFindingIsFoundByContext1809187821502,
   AddFormFollowUps1809188000000,
   AddMonitorStatusTimelinePausedBy1809188011433,
+  AddUserClockFormat1809188021304,
+  AddMonitorReleasedFromNetworkAlertPolicy1809188021541,
+  AddVMwareSwapRateSource1809188031468,
+  AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469,
+  AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499,
 ];

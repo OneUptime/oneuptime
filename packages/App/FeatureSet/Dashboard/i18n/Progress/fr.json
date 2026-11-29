@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 68681,
+    "keys": 68802,
     "untranslated": 4742
   },
   "sameAsEnglish": [
@@ -800,6 +800,7 @@
     "type",
     "vApp {{name}}",
     "vCenter",
+    "vCenter {{name}}",
     "vCenters",
     "vSphere Client",
     "vertical pod autoscaler",

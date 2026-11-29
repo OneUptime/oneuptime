@@ -18,6 +18,8 @@ import {
   UNCOUNTED_NO_VALUE,
 } from "../../FeatureSet/Dashboard/src/Components/SecurityEvents/Retrohunt/RetrohuntCopy";
 import * as UncountedCopy from "../../FeatureSet/Dashboard/src/Components/SecurityEvents/Uncounted/DetectionRuleUncountedCopy";
+import * as UnvouchedCopy from "../../FeatureSet/Dashboard/src/Components/SecurityEvents/UnvouchedProxyCopy";
+import * as NoticeCopy from "../../FeatureSet/Dashboard/src/Components/SecurityOverview/SecurityPrivateAddressesNoticeCopy";
 
 /*
  * THE WORDS FOR WHERE A REQUEST CAME FROM (#10416) AND WHAT A RULE COULD
@@ -34,8 +36,12 @@ import * as UncountedCopy from "../../FeatureSet/Dashboard/src/Components/Securi
  * log line says which proxies a client came through, and why each is
  * trusted (#11046). Run on Past Events says
  * how many matching events a rule that counts per value could not count,
- * and a rule's row on Detection Rules says it for the last day (#10547). A
- * German, Japanese or Arabic reader meets none of it in English.
+ * and a rule's row on Detection Rules says it for the last day (#10547).
+ * A case's Response Plan says, beside the block of an address a proxy
+ * nothing vouches for forwarded, through which proxy, why and how to trust
+ * it (#11498), and Security Events' Overview tells a project that still
+ * trusts every private address what that risks (#11499). A German,
+ * Japanese or Arabic reader meets none of it in English.
  */
 
 function sentencesOf(module: Record<string, unknown>): Array<string> {
@@ -76,6 +82,8 @@ const SENTENCES: ReadonlyArray<string> = [
   ...Object.values(ClaimedCopy.FORWARDED_BY_REASONS),
   ...sentencesOf(ProxiesCopy),
   ...sentencesOf(UncountedCopy),
+  ...sentencesOf(UnvouchedCopy),
+  ...sentencesOf(NoticeCopy),
 ];
 
 // Every key: each sentence, and each plural's general form and its "one".
@@ -101,10 +109,17 @@ describe("the words for where a request came from, and what a rule could not cou
     /*
      * A range too broad (#11049), Google's front ends (#11047), Log Format
      * (#11048), and Private Addresses with what is never trusted, even
-     * listed, and the warnings under the list (#11388, #11389).
+     * listed, and the warnings under the list (#11388, #11389); an AWS load
+     * balancer's private addresses unread (#11492), an Application Gateway
+     * with a TCP or TLS listener (#11494) and a Network Load Balancer's own
+     * addresses unread (#11495).
      */
-    expect(sentencesOf(ProxiesCopy)).toHaveLength(55);
+    expect(sentencesOf(ProxiesCopy)).toHaveLength(58);
     expect(sentencesOf(UncountedCopy)).toHaveLength(3);
+    // Each reason a proxy is not vouched for, and how to trust it (#11498).
+    expect(sentencesOf(UnvouchedCopy)).toHaveLength(7);
+    // The notice: its title, what it risks, its two buttons and a failed dismissal (#11499).
+    expect(sentencesOf(NoticeCopy)).toHaveLength(5);
 
     const english: Record<string, string> = readDashboardLocale("en");
 

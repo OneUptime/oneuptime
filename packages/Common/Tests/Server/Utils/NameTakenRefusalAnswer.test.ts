@@ -33,6 +33,7 @@ import NameTakenException, {
   NAME_TAKEN_BY_ARCHIVED_REFUSAL_CODE,
   NAME_TAKEN_REFUSAL_CODE,
   REFUSAL_CODE_FIELD,
+  TAKEN_BY_ID_FIELD,
 } from "../../../Types/Exception/NameTakenException";
 import NotFoundException from "../../../Types/Exception/NotFoundException";
 import ValueTakenException, {
@@ -114,6 +115,20 @@ const NAME_TAKEN_DETAILS: JSONObject = {
 
 const TAKEN_BY_ARCHIVED_DETAILS: JSONObject = {
   [REFUSAL_CODE_FIELD]: NAME_TAKEN_BY_ARCHIVED_REFUSAL_CODE,
+};
+
+/*
+ * A kind's own check names the record that has the name, by its id, to a
+ * member who may read it (#11397): every read here answers the record.
+ */
+const NAMED_HOLDER_DETAILS: JSONObject = {
+  ...NAME_TAKEN_DETAILS,
+  [TAKEN_BY_ID_FIELD]: CLASHING_RECORD_ID.toString(),
+};
+
+const NAMED_ARCHIVED_HOLDER_DETAILS: JSONObject = {
+  ...TAKEN_BY_ARCHIVED_DETAILS,
+  [TAKEN_BY_ID_FIELD]: CLASHING_RECORD_ID.toString(),
 };
 
 interface UniqueCheckHooks {
@@ -444,10 +459,45 @@ describe("every kind's refusal of a taken name carries the code", () => {
       expectNameTaken(
         await thrownBy(createWith(service, makeModel(), " primary ")),
         sentence,
+        NAMED_HOLDER_DETAILS,
       );
-      expectNameTaken(await thrownBy(renameWith(service, "primary")), sentence);
+      expectNameTaken(
+        await thrownBy(renameWith(service, "primary")),
+        sentence,
+        NAMED_HOLDER_DETAILS,
+      );
     },
   );
+
+  test("to a member who may not read the record that has the name, it says only that the name is taken", async () => {
+    getJestSpyOn(TeamService, "findOneBy").mockImplementation(
+      (async (findOneBy: {
+        props: Record<string, unknown>;
+      }): Promise<BaseModel> => {
+        // Found as OneUptime; the member's own read of it is refused.
+        if (!findOneBy.props["isRoot"]) {
+          throw new Error("Not allowed to read this team.");
+        }
+
+        return record(new Team(), { id: CLASHING_RECORD_ID, name: "Primary" });
+      }) as never,
+    );
+    getJestSpyOn(TeamService, "findRowsAndHoldUpdateToThem").mockResolvedValue([
+      record(new Team(), { id: RECORD_ID, name: "Secondary" }),
+    ]);
+
+    const sentence: string =
+      "There is already a team called primary in this project. Pick another name.";
+
+    expectNameTaken(
+      await thrownBy(createWith(TeamService, new Team(), "primary")),
+      sentence,
+    );
+    expectNameTaken(
+      await thrownBy(renameWith(TeamService, "primary")),
+      sentence,
+    );
+  });
 
   test("an archived on-call policy's name, which says where to unarchive it, with the archived code", async () => {
     const findOneBy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
@@ -466,7 +516,7 @@ describe("every kind's refusal of a taken name carries the code", () => {
         createWith(OnCallDutyPolicyService, new OnCallDutyPolicy(), "Primary"),
       ),
       "There is already an archived on-call policy called Primary in this project. Unarchive it from On-Call > Advanced > Archived Policies, or pick another name.",
-      TAKEN_BY_ARCHIVED_DETAILS,
+      NAMED_ARCHIVED_HOLDER_DETAILS,
     );
 
     // Whether the other record is archived is read with it.
@@ -490,6 +540,7 @@ describe("every kind's refusal of a taken name carries the code", () => {
         createWith(OnCallDutyPolicyService, new OnCallDutyPolicy(), "Primary"),
       ),
       "There is already an on-call policy called Primary in this project. Pick another name.",
+      NAMED_HOLDER_DETAILS,
     );
   });
 
@@ -520,7 +571,7 @@ describe("every kind's refusal of a taken name carries the code", () => {
             ),
           ),
         ),
-      ).toEqual(NAME_TAKEN_DETAILS);
+      ).toEqual(NAMED_HOLDER_DETAILS);
 
       const select: Record<string, unknown> = (
         findOneBy.mock.calls[0]![0] as { select: Record<string, unknown> }
@@ -547,6 +598,7 @@ describe("every kind's refusal of a taken name carries the code", () => {
     expectNameTaken(
       await thrownBy(renameWith(LabelService, "production")),
       "There is already a label called production in this project. Pick another name.",
+      NAMED_HOLDER_DETAILS,
     );
 
     findOneBy.mockResolvedValue(
@@ -563,7 +615,7 @@ describe("every kind's refusal of a taken name carries the code", () => {
         definition: ARCHIVABLE_VALUES[ArchivableValueType.Label],
         name: "Production",
       }),
-      TAKEN_BY_ARCHIVED_DETAILS,
+      NAMED_ARCHIVED_HOLDER_DETAILS,
     );
   });
 
@@ -616,7 +668,7 @@ describe("every kind's refusal of a taken name carries the code", () => {
         definition: ARCHIVABLE_VALUES[ArchivableValueType.Label],
         name: "Production",
       }),
-      TAKEN_BY_ARCHIVED_DETAILS,
+      NAMED_ARCHIVED_HOLDER_DETAILS,
     );
   });
 });

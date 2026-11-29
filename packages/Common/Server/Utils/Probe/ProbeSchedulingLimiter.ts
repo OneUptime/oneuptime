@@ -20,10 +20,12 @@ import ProbeSchedulingLane, {
 import ProbeSchedulingMetricsInstance, {
   ProbeSchedulingLaneState,
   ProbeSchedulingMetrics,
+  ProbeSchedulingRefusalEpisodeSnapshot,
 } from "./ProbeSchedulingMetrics";
 import {
   ProbeSchedulingOutcome,
   ProbeSchedulingRefusalAlarm,
+  RefusalAlarmEpisode,
   RefusalAlarmNotice,
   RefusalAlarmNoticeKind,
   getRefusalAlarmText,
@@ -87,7 +89,10 @@ import {
  * work, whatever the reason - raises an alarm, an error line every few
  * minutes (ProbeSchedulingRefusalAlarm, ProbeAlarmLog): on 27 November 2026
  * every replica had lost its slots for twelve hours, and the warning was
- * all that said so, on servers that log errors only.
+ * all that said so, on servers that log errors only. The alarm's episode
+ * also goes into this replica's view in Valkey (ProbeSchedulingMetrics), so
+ * a probe's page, the master admins' Outage Notifications and OneUptime
+ * Health say so too (Types/Probe/ProbeWorkRefusals, #11322, #11323).
  */
 
 export const PROBE_SCHEDULING_BUSY_MESSAGE: string =
@@ -252,6 +257,25 @@ export class ProbeSchedulingLimiter {
         return this.laneState(lane);
       },
     );
+    this.metrics.observeRefusals(
+      (): Array<ProbeSchedulingRefusalEpisodeSnapshot> => {
+        return this.getRefusalEpisodes().map(
+          (
+            episode: RefusalAlarmEpisode,
+          ): ProbeSchedulingRefusalEpisodeSnapshot => {
+            return {
+              lane: episode.lane,
+              since: episode.since.getTime(),
+              lastRefusingAt: episode.lastRefusingAt.getTime(),
+              isRefusingNow: episode.isRefusingNow,
+              asked: episode.asked,
+              refused: episode.refused,
+              probes: episode.probes,
+            };
+          },
+        );
+      },
+    );
   }
 
   private lane(lane: ProbeSchedulingLane | undefined): KeyedConcurrencyLimiter {
@@ -328,14 +352,14 @@ export class ProbeSchedulingLimiter {
       );
 
       this.metrics.recordSlotWait(lane, Date.now() - startedAt);
-      this.noteOutcome(lane, ProbeSchedulingOutcome.Granted);
+      this.noteOutcome(lane, ProbeSchedulingOutcome.Granted, probeKey);
 
       return release;
     } catch (error) {
       if (error instanceof ProbeSchedulingBusyError) {
         this.metrics.recordRefusal(lane, error.reason);
         this.noteBusy(lane);
-        this.noteOutcome(lane, ProbeSchedulingOutcome.Refused);
+        this.noteOutcome(lane, ProbeSchedulingOutcome.Refused, probeKey);
       }
       throw error;
     }
@@ -419,14 +443,24 @@ export class ProbeSchedulingLimiter {
   private noteOutcome(
     lane: ProbeSchedulingLane,
     outcome: ProbeSchedulingOutcome,
+    probeKey: string,
   ): void {
     try {
-      for (const notice of this.refusalAlarm.record(lane, outcome)) {
+      for (const notice of this.refusalAlarm.record(lane, outcome, probeKey)) {
         this.sayRefusalAlarm(notice);
       }
     } catch {
       // Nothing to say it with.
     }
+  }
+
+  /*
+   * Each lane's refusal episode now (ProbeSchedulingRefusalAlarm): what this
+   * replica's view in Valkey says of it, for a probe's page, the master
+   * admins' Outage Notifications and OneUptime Health (#11322, #11323).
+   */
+  public getRefusalEpisodes(): Array<RefusalAlarmEpisode> {
+    return this.refusalAlarm.getEpisodes();
   }
 
   private sayRefusalAlarm(notice: RefusalAlarmNotice): void {

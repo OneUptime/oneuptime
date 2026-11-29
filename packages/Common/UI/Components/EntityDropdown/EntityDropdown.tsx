@@ -40,9 +40,10 @@ import {
   withSearchIn,
 } from "./EntityDropdownQuery";
 import { getEntityDropdownEmptyListText } from "./EntityDropdownEmptyList";
+import { ENTITY_DROPDOWN_NOT_FOUND_LABEL } from "./EntityDropdownNotFound";
 import useLabelSearch, { LabelSearch } from "./LabelSearch";
 import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
-import { ARCHIVED_COLUMN } from "../../../Utils/ArchivableValues";
+import ArchiveSwitchSelect from "../../Utils/ArchiveSwitchSelect";
 import ArchivedTag from "../ArchivedTag/ArchivedTag";
 import {
   SharedNameMark,
@@ -207,6 +208,12 @@ export interface EntityDropdownProps {
    * card draws it, and removable like any pick. Unset, such a value shows
    * its id, as before: a form whose values the database keeps whole has
    * none.
+   *
+   * A value held by a record's id that is no id at all - a filter restored
+   * from a hand-edited link - is never looked up: it names no record, and
+   * the server refuses a read that holds one whole (#11272). It reads as
+   * one no longer there, in these words, or the shared ones where they are
+   * unset (ENTITY_DROPDOWN_NOT_FOUND_LABEL, "No longer available").
    */
   notFoundLabel?: string | undefined;
   /*
@@ -518,10 +525,13 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     : ArchivedValuePicker.getPickerQuery(modelType, props.query);
   /*
    * The archive switch of a record that is no value (marksArchivedRecords):
-   * every read selects it, so an archived one is marked wherever it shows.
+   * every read selects it, so an archived one is marked wherever it shows -
+   * for a reader who may read it (ArchiveSwitchSelect). The server refuses
+   * a whole read that selects a column its reader may not read, and then
+   * the search would offer nothing (#11561).
    */
   const recordArchiveSelect: Record<string, true> = props.marksArchivedRecords
-    ? { [ARCHIVED_COLUMN]: true }
+    ? ArchiveSwitchSelect.getSelect(modelType)
     : {};
   /*
    * What a search reads to mark an archived value it offers: a list's filter
@@ -596,6 +606,22 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
   const notFoundKeysRef: React.MutableRefObject<Set<string>> = useRef<
     Set<string>
   >(new Set());
+
+  /*
+   * A VALUE HELD BY A RECORD'S ID THAT IS NO ID AT ALL (#11272): a list's
+   * filter restored from a hand-edited link, a setting saved before its
+   * column held ids. It names no record, so it is never looked up: the
+   * server refuses a read that holds one whole, and every value read with
+   * it kept its raw id instead of its name. It reads as one no longer
+   * there (notFoundLabel), from the first paint, and stays until the
+   * reader takes it out. A value of another column (an inventory item's
+   * entityKey, a metric's name) and a static option are any text, and are
+   * held as they are.
+   */
+  const isHeldById: boolean = Boolean(modelType) && valueField === "_id";
+  const namesNoRecord: (key: string) => boolean = (key: string): boolean => {
+    return isHeldById && !ObjectID.isValidUUID(key);
+  };
 
   /*
    * Seed the cache *during render* rather than in a useEffect. A pure-effect
@@ -1138,9 +1164,10 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     if (!modelType) {
       return;
     }
+    // A value that is no id is never asked for: it names no record.
     const missing: Array<string> = selectedKeys.filter(
       (key: string): boolean => {
-        return !optionsCacheRef.current.has(key);
+        return !optionsCacheRef.current.has(key) && !namesNoRecord(key);
       },
     );
     if (missing.length === 0) {
@@ -1616,6 +1643,19 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
         return cached;
       }
       /*
+       * A value that is no id names no record, on every picker held by id:
+       * in the page's words where it has some, else the shared ones - never
+       * as written, and never looked up (namesNoRecord).
+       */
+      if (namesNoRecord(key)) {
+        return {
+          value: key,
+          label: props.notFoundLabel || ENTITY_DROPDOWN_NOT_FOUND_LABEL,
+          isUserContent: false,
+          isNotFound: true,
+        };
+      }
+      /*
        * A value no record answers to any more says so, where the page asks
        * (notFoundLabel), in words to look up - never as a name as written.
        */
@@ -1635,7 +1675,13 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
      * graph honest — when the parent hands us new options, this memo
      * recomputes against the freshly-seeded cache.
      */
-  }, [selectedKeys, initialFlat, inboundOptions, props.notFoundLabel]);
+  }, [
+    selectedKeys,
+    initialFlat,
+    inboundOptions,
+    props.notFoundLabel,
+    isHeldById,
+  ]);
 
   /*
    * Records that share a name (#10064), among every one the dropdown

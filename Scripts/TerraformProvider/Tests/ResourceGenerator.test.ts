@@ -217,6 +217,25 @@ describe("select and response mapping", () => {
     );
     expect(readBody).not.toContain('dataMap["secretToken"]');
   });
+
+  /*
+   * A binary field's value is kept from the plan, for a create whose answer
+   * leaves it out. The fixture's file is write-only, so no answer maps it
+   * back and nothing read the kept value: Go refused the variable, declared
+   * and not used, and a provider built from the fixture did not compile.
+   */
+  test("a binary field never read back still builds: its kept value is marked used", () => {
+    const createBody: string = fileGo.substring(
+      fileGo.indexOf("func (r *FileResource) Create"),
+      fileGo.indexOf("func (r *FileResource) Read"),
+    );
+
+    expect(createBody).toContain(
+      "originalFileValue := data.File.ValueString()",
+    );
+    expect(createBody).toContain("_ = originalFileValue");
+    expect(createBody).not.toContain('dataMap["file"]');
+  });
 });
 
 describe("update", () => {

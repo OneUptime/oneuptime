@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 68681,
+    "keys": 68802,
     "untranslated": 2757
   },
   "sameAsEnglish": [
@@ -939,6 +939,7 @@
     "vCPUs",
     "vCPUs/Threads",
     "vCenter",
+    "vCenter {{name}}",
     "vSphere Client",
     "warn",
     "web-.*",

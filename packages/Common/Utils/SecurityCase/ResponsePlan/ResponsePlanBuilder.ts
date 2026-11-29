@@ -99,6 +99,7 @@ import {
   ResponseStepCompletion,
   ResponseTask,
   ResponseText,
+  ResponseUnvouchedForwarding,
 } from "./ResponsePlanTypes";
 import {
   OneStepRunRead,
@@ -773,6 +774,7 @@ interface StepToAdd {
   action?: ResponseAction | undefined;
   addressBlock?: ResponseAddressBlock | undefined;
   address?: string | undefined;
+  unvouchedForwarding?: ResponseUnvouchedForwarding | undefined;
   isBlockHelpShown?: boolean | undefined;
   // The case says it is done: it is assigned, contained, a playbook ran.
   isDoneByCase?: boolean | undefined;
@@ -1163,6 +1165,9 @@ export function buildResponsePlan(input: ResponsePlanInput): ResponsePlan {
       copyValue: step.copyValue,
       ...(step.addressBlock ? { addressBlock: step.addressBlock } : {}),
       ...(step.address ? { address: step.address } : {}),
+      ...(step.unvouchedForwarding
+        ? { unvouchedForwarding: step.unvouchedForwarding }
+        : {}),
       ...(step.isBlockHelpShown ? { isBlockHelpShown: true } : {}),
       /*
        * A closed case is done with: nothing more to press. Nor is a step the
@@ -1353,19 +1358,42 @@ export function buildResponsePlan(input: ResponsePlanInput): ResponsePlan {
     C2_ATTACK_IDS,
   );
 
+  /*
+   * The case's addresses its requests named as a client that came through
+   * a proxy nothing vouches for (#11498), as its matches say them: the
+   * client may have written one, and its block step says so.
+   */
+  const unvouchedByAddress: Map<string, ResponseUnvouchedForwarding> =
+    new Map();
+
+  for (const unvouched of input.matches?.unvouchedAddresses || []) {
+    const address: string | null = canonicalAddress(unvouched.address);
+
+    if (address && !unvouchedByAddress.has(address)) {
+      unvouchedByAddress.set(address, {
+        proxy: unvouched.proxy,
+        reason: unvouched.reason,
+      });
+    }
+  }
+
   for (const entity of containEntities) {
     switch (entity.type) {
       case SecurityEntityType.IpAddress: {
         const isPublic: boolean =
           getSecurityAddressScope(entity.value) === SecurityAddressScope.Public;
+        const canonical: string | null = canonicalAddress(entity.value);
+        const unvouchedForwarding: ResponseUnvouchedForwarding | undefined =
+          canonical ? unvouchedByAddress.get(canonical) : undefined;
 
         if (isPublic && input.addressBlocking) {
-          add(
-            getBlockAddressStep({
+          add({
+            ...getBlockAddressStep({
               value: entity.value,
               blocking: input.addressBlocking,
             }),
-          );
+            unvouchedForwarding,
+          });
         } else {
           add({
             key: getResponseStepKey(
@@ -1383,6 +1411,8 @@ export function buildResponsePlan(input: ResponsePlanInput): ResponsePlan {
             },
             isOutsideOneUptime: true,
             copyValue: entity.value,
+            // A block by hand is a block all the same.
+            ...(isPublic ? { unvouchedForwarding } : {}),
           });
         }
 

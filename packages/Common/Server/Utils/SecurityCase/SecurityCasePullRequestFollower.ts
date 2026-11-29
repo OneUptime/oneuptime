@@ -19,7 +19,7 @@ import {
   FIX_PRODUCTION_THRESHOLDS,
   describeDeploy,
 } from "../AI/CodeFix/FixProductionVerdict";
-import { CODE_HOST_REPOSITORY_SELECT } from "../CodeRepository/CodeHost/CodeHostAccess";
+import { CODE_HOST_REPOSITORY_SELECT } from "../CodeRepository/CodeHost/CodeHostRepositorySelect";
 import LinkedPullRequestFollower, {
   LinkedPullRequestKind,
   PullRequestFollowed,

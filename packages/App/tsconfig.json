@@ -135,6 +135,16 @@
     "skipLibCheck": true /* Skip type checking all .d.ts files. */,
     "resolveJsonModule": true
   },
+  /*
+   * Everything below, but what "exclude" leaves out - and the Admin
+   * Dashboard's standalone server, Serve.ts: it gates the page with the
+   * server's master admin check, so it is checked here, where the server
+   * is, and not in the Admin Dashboard's own program, which would otherwise
+   * take in most of the server for it (#11572). ("files" is listed despite
+   * "exclude"; with it, "include" must say what was the default.)
+   */
+  "include": ["**/*"],
+  "files": ["FeatureSet/AdminDashboard/Serve.ts"],
   "exclude": [
     "FeatureSet/Accounts",
     "FeatureSet/Dashboard",

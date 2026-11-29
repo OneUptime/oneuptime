@@ -17,10 +17,13 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate from "../../../UI/Utils/PermissionGate";
 import { getJestSpyOn } from "../../Spy";
 import ProjectUtil from "../../../UI/Utils/Project";
 import {
+  TELEMETRY_ROW_SERVICE_SELECT,
   TelemetryServicesOnPage,
+  getTelemetryRowServiceSelect,
   useTelemetryServicesOnPage,
 } from "../../../UI/Utils/TelemetryServicesOnPage";
 
@@ -34,6 +37,7 @@ import {
 
 const PROJECT_ID: string = "9e1b6b0e-0000-4000-8000-000000000001";
 const LATE_ID: string = "a1000000-0000-4000-8000-0000000000aa";
+const ARCHIVED_ID: string = "a1000000-0000-4000-8000-0000000000bb";
 const RUM_ID: string = "22222222-0000-4000-8000-000000000001";
 
 let server: CappedListServer;
@@ -64,6 +68,7 @@ beforeEach(() => {
   );
   server.add(Service, [
     { _id: LATE_ID, name: "wbkiosk-payments", serviceColor: "#22c55e" },
+    { _id: ARCHIVED_ID, name: "wbkiosk-legacy", isArchived: true },
   ]);
   server.install();
 });
@@ -177,5 +182,139 @@ describe("useTelemetryServicesOnPage", () => {
 
     expect(server.callsFor(Service)).toHaveLength(0);
     expect(hook.result.current.getService(PROJECT_ID)?.name).toBeTruthy();
+  });
+});
+
+/*
+ * A SERVICE'S ARCHIVE SWITCH, ASKED FOR ONLY BY A READER WHO MAY READ IT
+ * (#11561). The server refuses a whole read that selects a column its
+ * reader may not read (SelectPermission): asked of every reader, the
+ * switch would leave one who may not read it with none of the page's
+ * services named. The stand-in server below refuses such a read as the
+ * server does; Tests/Server/API/TelemetryServicePickerSearchPostgres reads
+ * through the real one.
+ */
+describe("useTelemetryServicesOnPage - the archive switch", () => {
+  // Whether this test's reader may read a service's archive switch.
+  let mayReadSwitch: boolean = true;
+
+  beforeEach(() => {
+    mayReadSwitch = true;
+
+    jest.spyOn(PermissionGate, "canReadColumn").mockImplementation(((
+      model: unknown,
+      column: string,
+    ): boolean => {
+      return !(model instanceof Service && column === "isArchived")
+        ? true
+        : mayReadSwitch;
+    }) as never);
+
+    // As the server answers: a read naming a column its reader may not read is refused whole.
+    jest.spyOn(ModelAPI, "getList").mockImplementation((async (
+      options: Parameters<typeof ModelAPI.getList>[0],
+    ) => {
+      if (
+        !mayReadSwitch &&
+        Object.keys(options.select || {}).includes("isArchived")
+      ) {
+        throw new Error("You may not read isArchived of these services.");
+      }
+
+      return server.list(options as never);
+    }) as never);
+  });
+
+  test("what every reader is asked for never names the switch: a name and a colour", () => {
+    expect(TELEMETRY_ROW_SERVICE_SELECT).toEqual({
+      name: true,
+      serviceColor: true,
+    });
+  });
+
+  test("a reader who may read the switch is asked for it, and an archived service is marked", async () => {
+    expect(getTelemetryRowServiceSelect()).toEqual({
+      name: true,
+      serviceColor: true,
+      isArchived: true,
+    });
+
+    const hook: RenderHookResult<TelemetryServicesOnPage, unknown> =
+      renderServices();
+
+    await act(async () => {
+      await hook.result.current.readServicesOf([LATE_ID, ARCHIVED_ID]);
+    });
+
+    expect(hook.result.current.getService(ARCHIVED_ID)?.name).toBe(
+      "wbkiosk-legacy",
+    );
+    expect(hook.result.current.getService(ARCHIVED_ID)?.isArchived).toBe(true);
+    // Read by its id (RecordsById), with what a row draws.
+    expect(server.callsFor(Service)[0]!.select).toEqual({
+      _id: true,
+      name: true,
+      serviceColor: true,
+      isArchived: true,
+    });
+  });
+
+  test("a reader who may not read the switch is never asked for it: every service on the page is still named, unmarked", async () => {
+    mayReadSwitch = false;
+
+    expect(getTelemetryRowServiceSelect()).toEqual({
+      name: true,
+      serviceColor: true,
+    });
+
+    const hook: RenderHookResult<TelemetryServicesOnPage, unknown> =
+      renderServices();
+
+    await act(async () => {
+      await hook.result.current.readServicesOf([LATE_ID, ARCHIVED_ID]);
+    });
+
+    expect(hook.result.current.error).toBe("");
+    expect(hook.result.current.getService(LATE_ID)?.name).toBe(
+      "wbkiosk-payments",
+    );
+    expect(hook.result.current.getService(ARCHIVED_ID)?.name).toBe(
+      "wbkiosk-legacy",
+    );
+    expect(hook.result.current.isAnswered(ARCHIVED_ID)).toBe(true);
+
+    const reads: Array<CappedListCall> = server.callsFor(Service);
+
+    expect(reads).toHaveLength(1);
+    expect(reads[0]!.select["isArchived"]).toBeUndefined();
+    expect(reads[0]!.select).toEqual({
+      _id: true,
+      name: true,
+      serviceColor: true,
+    });
+  });
+
+  test("whether to ask is decided as each read goes out: a permission snapshot that lands later is read by the next page's read", async () => {
+    mayReadSwitch = false;
+
+    const hook: RenderHookResult<TelemetryServicesOnPage, unknown> =
+      renderServices();
+
+    await act(async () => {
+      await hook.result.current.readServicesOf([LATE_ID]);
+    });
+
+    mayReadSwitch = true;
+
+    await act(async () => {
+      await hook.result.current.readServicesOf([ARCHIVED_ID]);
+    });
+
+    const reads: Array<CappedListCall> = server.callsFor(Service);
+
+    expect(reads).toHaveLength(2);
+    expect(reads[0]!.select["isArchived"]).toBeUndefined();
+    expect(reads[1]!.select["isArchived"]).toBe(true);
+    expect(hook.result.current.getService(ARCHIVED_ID)?.isArchived).toBe(true);
   });
 });

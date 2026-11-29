@@ -572,6 +572,8 @@ describePostgres("latest-metric mirror writes against Postgres", () => {
             cpuReadinessPercent: 1,
             memoryBalloonedBytes: 10,
             memorySwappedBytes: 20,
+            memorySwapOutBytesPerSecond: null,
+            memorySwapInBytesPerSecond: null,
             hostCount: 1,
             effectiveHostCount: 1,
             poweredOnHostCount: 1,
