@@ -28,6 +28,8 @@ Ogni minuto la sonda legge ogni connessione e invia a OneUptime ciò che ha lett
 
 Ogni pool si registra con il suo UUID alla prima lettura, come i pool dell'agent, e compare in **XCP-ng → Tutti i pool**.
 
+Quando una lettura non riesce, i suoi pool non ricevono nuovi dati finché una lettura non riesce di nuovo. Come fa l'agent XCP-ng quando una sua lettura non riesce, la sonda contrassegna come obsoleta la serie `xcp_pool_connected` di ogni pool alla lettura non riuscita, così la serie finisce lì, e la lettura successiva che riesce invia di nuovo tutte le serie.
+
 ## Quale modo di connettersi scegliere
 
 | | Xen Orchestra, da una sonda | La XAPI di un pool, da una sonda | L'agent XCP-ng |
@@ -95,8 +97,10 @@ Se nessuna sonda arriva per la connessione per 20 minuti, perché è offline o t
 
 Un pool registrato dall'agent XCP-ng viene preso in carico dalla prima connessione che lo legge: la sua cronologia prosegue come una sola linea, e il feed del pool indica che l'agent può essere arrestato.
 
-> [!WARNING]
-> Arresta l'agent XCP-ng appena una sonda legge i suoi pool. Finché sono in esecuzione entrambi, ogni metrica arriva due volte.
+Da quel momento, OneUptime scarta le metriche che l'agent invia ancora per quel pool, così nessuna arriva due volte, e il feed del pool indica una volta al giorno quante ne ha scartate e quale agent le ha inviate. Ciò che l'agent invia per i pool che nessuna sonda legge viene conservato.
+
+> [!TIP]
+> Arresta l'agent XCP-ng appena una sonda legge tutti i pool che l'agent invia: i feed dei pool smettono allora di segnalarlo.
 
 Per tornare indietro, apri la pagina **Impostazioni** del pool. La sua scheda **Raccolta dati** offre **Usa l'agent XCP-ng** per un pool letto da una sonda, e **Raccogli con una sonda** per un pool inviato dall'agent. Un pool riportato all'agent resta all'agent, qualunque cosa legga la connessione.
 
@@ -123,7 +127,9 @@ Un token API è facoltativo: le metriche arrivano tramite il segreto del plugin,
 
 - **Legge soltanto.** Un token il cui utente è amministratore, o il cui ruolo può modificare qualcosa, non supera il test e compare come problema nella pagina della connessione. OneUptime conserva solo token in sola lettura.
 - **Legge ciò che serve a OneUptime.** Xen Orchestra risponde con un elenco vuoto a un elenco che un utente non può leggere, quindi il token deve leggere allarmi, messaggi e log dei backup. Il ruolo predefinito **Read only** li legge tutti e tre.
-- **Quando scade.** Xen Orchestra dimentica un token nel momento in cui scade. Due settimane prima, la pagina della connessione e il feed di ogni pool che legge lo segnalano. Crea un nuovo token per lo stesso utente e inseriscilo in **Modifica connessione**.
+- **Quando scade.** Xen Orchestra dimentica un token nel momento in cui scade. Due settimane prima, e di nuovo nel suo ultimo giorno, la pagina della connessione e il feed di ogni pool che legge lo segnalano, e i proprietari di quei pool ricevono un avviso; quando quei pool non hanno proprietari, lo ricevono i Proprietari del progetto. Crea un nuovo token per lo stesso utente e inseriscilo in **Modifica connessione**, che si apre dal link dell'avviso, e gli avvisi si fermano.
+
+Ognuno sceglie come saperlo con **Token API XCP-ng in scadenza**, in **Impostazioni utente → Impostazioni notifiche**: all'inizio via email.
 
 ## Allarmi, HA e backup
 

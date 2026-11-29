@@ -84,8 +84,8 @@ Et lagret passord sendes bare noensinne til adressen, gjennom sonden og til sert
 
 Åpne siden **Innstillinger** for vCenter-en. Kortet **Datainnsamling** tilbyr **Samle inn med en sonde** for en vCenter som agenten sender, og **Bruk VMware-agenten** for en som en sonde samler inn. Bytte til agenten glemmer det lagrede passordet.
 
-> [!WARNING]
-> Stopp VMware-agenten så snart sondens første innsamling lykkes. Mens begge kjører, kommer hver måling to ganger.
+> [!TIP]
+> Stopp VMware-agenten så snart sondens første innsamling lykkes. Fra da av utelater OneUptime målingene agenten fortsatt sender for vCenter-en, så ingen kommer to ganger, og feeden til vCenter-en sier fra om det én gang om dagen så lenge de fortsetter å komme.
 
 ## Referanse
 

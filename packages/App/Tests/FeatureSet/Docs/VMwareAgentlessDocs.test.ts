@@ -428,4 +428,13 @@ describe("the docs page on VMware without an agent", () => {
       }
     }
   });
+
+  it("says the agent's data for a vCenter a probe collects is left out from then on (#11317)", () => {
+    const english: string = readPage("en");
+
+    expect(english).toContain(
+      "Stop the VMware Agent once the first probe collection succeeds. From then on, OneUptime leaves out the metrics the agent still sends for the vCenter, so none arrives twice, and the vCenter's feed says so once a day while they keep coming.",
+    );
+    expect(english).not.toContain("every metric arrives twice");
+  });
 });

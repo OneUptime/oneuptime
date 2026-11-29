@@ -84,8 +84,8 @@ A saved password is only ever sent to the address, through the probe and to the 
 
 Open the vCenter's **Settings** page. Its **Data Collection** card offers **Collect With a Probe** for a vCenter the agent sends, and **Use the VMware Agent** for one a probe collects. Switching to the agent forgets the saved password.
 
-> [!WARNING]
-> Stop the VMware Agent once the first probe collection succeeds. While both run, every metric arrives twice.
+> [!TIP]
+> Stop the VMware Agent once the first probe collection succeeds. From then on, OneUptime leaves out the metrics the agent still sends for the vCenter, so none arrives twice, and the vCenter's feed says so once a day while they keep coming.
 
 ## Reference
 

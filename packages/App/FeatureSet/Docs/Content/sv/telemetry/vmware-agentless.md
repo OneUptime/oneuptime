@@ -84,8 +84,8 @@ Ett sparat lösenord skickas bara någonsin till den adress, genom den sond och 
 
 Öppna vCenterns sida **Inställningar**. Dess kort **Datainsamling** erbjuder **Samla in med en sond** för en vCenter som agenten skickar, och **Använd VMware-agenten** för en som en sond samlar in. Byte till agenten glömmer det sparade lösenordet.
 
-> [!WARNING]
-> Stoppa VMware-agenten så snart sondens första insamling lyckas. Medan båda körs kommer varje mätvärde två gånger.
+> [!TIP]
+> Stoppa VMware-agenten så snart sondens första insamling lyckas. Från och med då utelämnar OneUptime de mätvärden som agenten fortfarande skickar för vCentern, så att inget kommer två gånger, och vCenterns flöde säger det en gång om dagen så länge de fortsätter att komma.
 
 ## Referens
 

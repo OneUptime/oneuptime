@@ -84,8 +84,8 @@ Una contraseña guardada solo se envía a la dirección, a través de la sonda y
 
 Abra la página **Ajustes** del vCenter. Su tarjeta **Recopilación de datos** ofrece **Recopilar con una sonda** para un vCenter que envía el agente, y **Usar el agente de VMware** para uno que recopila una sonda. Al cambiar al agente se olvida la contraseña guardada.
 
-> [!WARNING]
-> Detenga el agente de VMware en cuanto la primera recopilación de la sonda tenga éxito. Mientras ambos se ejecuten, cada métrica llegará dos veces.
+> [!TIP]
+> Detenga el agente de VMware en cuanto la primera recopilación de la sonda tenga éxito. A partir de entonces, OneUptime omite las métricas que el agente sigue enviando para el vCenter, así que ninguna llega dos veces, y el feed del vCenter lo indica una vez al día mientras sigan llegando.
 
 ## Referencia
 
