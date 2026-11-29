@@ -79,7 +79,7 @@ A store's name, its cloud ID, its tags, the evidence a cloud answered and an att
 
 ### What is kept
 
-Each call's row in **Project Settings → AI → AI Logs** says which feature called which model, its tokens and its cost. It never keeps what was sent or answered: Project Members and Viewers read the AI Logs, and Data Security's records are for its owners and the Security roles. OneUptime's own telemetry never records what the analysis, the field suggestions or the verdicts on findings sent either, even where the server's operator records what other AI calls send. The analysis itself is kept on its issue, for whoever may read the issue, and a line that rests on something a reader may not read is hidden from them.
+Each call's row in **Project Settings → AI → AI Activity** says which feature called which model, its tokens and its cost. It never keeps what was sent or answered: Project Members and Viewers read the AI Logs, and Data Security's records are for its owners and the Security roles. OneUptime's own telemetry never records what the analysis, the field suggestions or the verdicts on findings sent either, even where the server's operator records what other AI calls send. The analysis itself is kept on its issue, for whoever may read the issue, and a line that rests on something a reader may not read is hidden from them.
 
 When a call fails, the analysis and the field suggestions keep no word of the provider's error, which can quote what was sent. The coding agent behind Fix with AI and Fix the cause, and Ask AI's chat, still keep a failed call's provider error in its row. So does the coding agent behind Fix leaks in the code.
 

@@ -273,6 +273,7 @@ const DOMAIN_TOOLSET_RULES: Record<
     ]),
     tools: new Set([
       "set_up_website_monitoring",
+      "set_up_monitor",
       "set_up_service_monitor",
       "who_is_told",
       "oneuptime_move_in_list",
@@ -323,7 +324,7 @@ const DOMAIN_TOOLSET_RULES: Record<
   },
   slos: {
     tables: new Set(["ServiceLevelObjective", "Service", "Monitor", "Label"]),
-    tools: new Set(),
+    tools: new Set(["set_up_slo"]),
   },
   workflows: {
     tables: new Set(["Workflow", "Runbook", "Label"]),
@@ -418,8 +419,11 @@ const DOMAIN_TOOLSET_RULES: Record<
     tables: new Set(["Team", "OnCallDutyPolicy", "Monitor", "StatusPage"]),
     tools: new Set([
       "get_setup_health",
+      "apply_setup_health_fix",
       "set_up_website_monitoring",
+      "set_up_monitor",
       "set_up_service_monitor",
+      "set_up_slo",
       "set_up_paging",
       "add_to_on_call_policy",
       "invite_people",

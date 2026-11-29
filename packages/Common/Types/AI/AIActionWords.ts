@@ -278,6 +278,13 @@ export const AI_ACTION_TITLES: {
   invitePeopleUnnamed: string;
   setUpServiceMonitor: string;
   setUpServiceMonitorUnnamed: string;
+  setUpMonitor: string;
+  setUpMonitorUnnamed: string;
+  setUpSlo: string;
+  setUpSloUnnamed: string;
+  turnOnNotificationChannel: string;
+  createOnCallRuleForPolicy: string;
+  applySetupHealthFixUnnamed: string;
   callMcpTool: string;
 } = {
   createIncident: translationKey("Create incident: {{title}}"),
@@ -381,6 +388,18 @@ export const AI_ACTION_TITLES: {
   setUpServiceMonitorUnnamed: translationKey(
     "Create a recommended monitor for a service",
   ),
+  // Additional monitors (SSL, Port, Ping, Metric, Log), SLOs and Setup Health fixes (#11669).
+  setUpMonitor: translationKey("Set up {{kind}} monitor {{monitor}}"),
+  setUpMonitorUnnamed: translationKey("Set up a monitor"),
+  setUpSlo: translationKey("Create SLO {{name}}"),
+  setUpSloUnnamed: translationKey("Create an SLO"),
+  turnOnNotificationChannel: translationKey(
+    "Turn on {{channel}} notifications for this project",
+  ),
+  createOnCallRuleForPolicy: translationKey(
+    "Create on-call rule for policy {{policy}}",
+  ),
+  applySetupHealthFixUnnamed: translationKey("Apply a Setup Health fix"),
   /*
    * A tool of one of the project's external MCP servers that may change
    * something (#10879), by the tool's name and the server's, as the
@@ -456,6 +475,21 @@ export const AI_ACTION_LINES: {
   invitedPagedOnceTheyJoin: string;
   invitedEarlierPagedOnceTheyJoin: string;
   serviceMonitorOpensAlerts: string;
+  sslMonitorChecks: string;
+  portMonitorChecks: string;
+  pingMonitorChecks: string;
+  metricMonitorChecks: string;
+  logMonitorChecks: string;
+  sloTargetAndWindow: string;
+  sloMeasuresMonitors: string;
+  sloMeasuresServices: string;
+  sloLatencyThreshold: string;
+  channelTurnedOnForProject: string;
+  channelMayUseBalance: string;
+  createsCatchAllIncidentRule: string;
+  createsCatchAllAlertRule: string;
+  createsMonitorIncidentRule: string;
+  createsMonitorAlertRule: string;
   mcpCallSendsOutside: string;
   mcpToolDoesNotSay: string;
   mcpToolMarkLapsed: string;
@@ -653,6 +687,46 @@ export const AI_ACTION_LINES: {
    */
   serviceMonitorOpensAlerts: translationKey(
     "It reads the data {{service}} sends and opens an alert for your team: alerts never appear on a status page.",
+  ),
+  /*
+   * set_up_monitor, set_up_slo and apply_setup_health_fix (#11669).
+   */
+  sslMonitorChecks: translationKey(
+    "Checks the SSL certificate on {{target}} and warns {{days}} days before expiry.",
+  ),
+  portMonitorChecks: translationKey("Checks TCP port {{port}} on {{target}}."),
+  pingMonitorChecks: translationKey("Pings {{target}} to verify reachability."),
+  metricMonitorChecks: translationKey(
+    "Watches metric {{metric}} and alerts when it crosses the threshold.",
+  ),
+  logMonitorChecks: translationKey(
+    "Watches matching logs and alerts when new entries arrive.",
+  ),
+  sloTargetAndWindow: translationKey(
+    "Target: {{target}} over a rolling {{days}}-day window.",
+  ),
+  sloMeasuresMonitors: translationKey("Measures uptime of {{monitors}}."),
+  sloMeasuresServices: translationKey("Measures requests for {{services}}."),
+  sloLatencyThreshold: translationKey(
+    "Requests within {{ms}} ms count as good.",
+  ),
+  channelTurnedOnForProject: translationKey(
+    "Turns on {{channel}} notifications for every responder in this project.",
+  ),
+  channelMayUseBalance: translationKey(
+    "Messages sent on this channel may use your project's notification balance.",
+  ),
+  createsCatchAllIncidentRule: translationKey(
+    "Creates an incident on-call rule that pages {{policy}} for every new incident.",
+  ),
+  createsCatchAllAlertRule: translationKey(
+    "Creates an alert on-call rule that pages {{policy}} for every new alert.",
+  ),
+  createsMonitorIncidentRule: translationKey(
+    "Creates an incident on-call rule that pages {{policy}} for {{monitors}}.",
+  ),
+  createsMonitorAlertRule: translationKey(
+    "Creates an alert on-call rule that pages {{policy}} for {{monitors}}.",
   ),
   /*
    * call_mcp_tool_with_approval (#10879): where the arguments on the card
@@ -1122,6 +1196,8 @@ export const AI_ACTION_CARD_KINDS: {
   statusPage: string;
   howToReachMe: string;
   invitation: string;
+  slo: string;
+  setupHealthFix: string;
 } = {
   incident: translationKey("Incident"),
   alert: translationKey("Alert"),
@@ -1135,6 +1211,9 @@ export const AI_ACTION_CARD_KINDS: {
   howToReachMe: translationKey("How to Reach Me"),
   // People invited to the project (#7242).
   invitation: translationKey("Invitation"),
+  // SLOs and Setup Health fixes (#11669).
+  slo: translationKey("SLO"),
+  setupHealthFix: translationKey("Setup Health"),
 };
 
 // The line under a card's heading: what happened to the record.
@@ -1171,6 +1250,9 @@ export const AI_ACTION_CARD_LINES: {
   invitedToTeam: string;
   invitedToTeamWithoutEmail: string;
   opensAlertsForTeam: string;
+  sloCreated: string;
+  channelEnabled: string;
+  onCallRuleCreated: string;
 } = {
   // The severity a new record took, or the one it was changed to.
   severity: translationKey("Severity: {{severity}}"),
@@ -1256,6 +1338,11 @@ export const AI_ACTION_CARD_LINES: {
     "Invited to the {{team}} team, no email sent",
   ),
   opensAlertsForTeam: translationKey("Opens alerts for your team"),
+  sloCreated: translationKey("Target {{target}} over {{days}} days"),
+  channelEnabled: translationKey(
+    "{{channel}} notifications turned on for this project",
+  ),
+  onCallRuleCreated: translationKey("Pages {{policy}} for matching events"),
 };
 
 /*

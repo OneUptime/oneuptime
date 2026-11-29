@@ -72,6 +72,8 @@ export interface SideMenuItemProps {
   badgeLabel?: string | undefined;
   icon?: IconProp;
   className?: string;
+  groupLabel?: string | undefined;
+  subtitle?: string | undefined;
   subItemLink?: Link | undefined;
   subItemIcon?: IconProp;
   // For CountModelSideMenuItem support
@@ -746,6 +748,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                       badgeLabel={item.badgeLabel}
                       icon={item.icon}
                       className={item.className}
+                      groupLabel={item.groupLabel}
+                      subtitle={item.subtitle}
                       subItemLink={item.subItemLink}
                       subItemIcon={item.subItemIcon}
                     />
@@ -792,6 +796,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
               badgeLabel={item.badgeLabel}
               icon={item.icon}
               className={item.className}
+              groupLabel={item.groupLabel}
+              subtitle={item.subtitle}
               subItemLink={item.subItemLink}
               subItemIcon={item.subItemIcon}
             />,

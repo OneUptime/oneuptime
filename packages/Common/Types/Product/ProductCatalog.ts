@@ -31,7 +31,7 @@ export const PRODUCT_TITLES: Readonly<Record<ProductKey, string>> = {
   [ProductKey.Traces]: "Traces",
   [ProductKey.Profiles]: "Profiles",
   [ProductKey.Exceptions]: "Exceptions",
-  [ProductKey.Llm]: "AI / LLM",
+  [ProductKey.Llm]: "LLM Observability",
   [ProductKey.DataObservability]: "Data Observability",
   [ProductKey.Topology]: "Topology",
   [ProductKey.SecurityEvents]: "Security Events",

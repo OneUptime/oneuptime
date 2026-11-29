@@ -30,30 +30,34 @@ export default class UnknownWorkerJob {
     return Boolean(job.repeatJobKey || job.opts?.repeat);
   }
 
-  public static async handle(job: QueueJob, token?: string): Promise<void> {
+  public static async handle(
+    job: QueueJob,
+    token?: string,
+    queueName: QueueName = QueueName.Worker,
+  ): Promise<void> {
     if (UnknownWorkerJob.isScheduledRun(job)) {
-      await UnknownWorkerJob.skipScheduledRun(job);
+      await UnknownWorkerJob.skipScheduledRun(job, queueName);
       return;
     }
 
     await UnknownQueueJob.handBack({
       job,
       token,
-      queueName: QueueName.Worker,
+      queueName,
       what: `a job named "${job.name}"`,
     });
   }
 
-  private static async skipScheduledRun(job: QueueJob): Promise<void> {
+  private static async skipScheduledRun(
+    job: QueueJob,
+    queueName: QueueName = QueueName.Worker,
+  ): Promise<void> {
     const thisRelease: string = UnknownQueueJob.describeThisRelease();
 
     let retirement: { claimedBy: string | null; removedCount: number };
 
     try {
-      retirement = await Queue.retireUnclaimedSchedule(
-        QueueName.Worker,
-        job.name,
-      );
+      retirement = await Queue.retireUnclaimedSchedule(queueName, job.name);
     } catch (err) {
       /*
        * Without an answer the schedule may still be someone's: skip this run
@@ -68,7 +72,7 @@ export default class UnknownWorkerJob {
 
     if (retirement.claimedBy !== null) {
       UnknownQueueJob.warn(
-        `${QueueName.Worker}:${job.name}`,
+        `${queueName}:${job.name}`,
         `Skipped a run of "${job.name}": this worker runs ${thisRelease}, which has no job by that name, ` +
           `and a server running ${UnknownQueueJob.describeRelease(retirement.claimedBy)} schedules it. ` +
           `Run the same release of OneUptime on every server (app and worker). Until then, runs that reach a worker of that release run, ` +

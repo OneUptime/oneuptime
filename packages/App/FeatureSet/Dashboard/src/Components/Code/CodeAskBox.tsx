@@ -53,6 +53,8 @@ export interface ComponentProps {
   isLarge?: boolean | undefined;
   // What connects GitHub from the box, where a repository is not connected.
   connectGitHub?: CodeConnectGitHubFix | undefined;
+  // Optional prefilled prompt (e.g. handed off from Ask AI on an incident/trace).
+  initialPrompt?: string | undefined;
   dataTestId?: string | undefined;
 }
 
@@ -190,7 +192,28 @@ const CodeAskBox: FunctionComponent<ComponentProps> = (
   const [unreadId, setUnreadId] = useState<string | null>(null);
   const [prefill, setPrefill] = useState<
     { text: string; token: number } | undefined
-  >(undefined);
+  >(() => {
+    return props.initialPrompt
+      ? { text: props.initialPrompt, token: 1 }
+      : undefined;
+  });
+
+  useEffect(() => {
+    if (!props.initialPrompt) {
+      return;
+    }
+
+    setPrefill((previous: { text: string; token: number } | undefined) => {
+      if (previous?.text === props.initialPrompt) {
+        return previous;
+      }
+
+      return {
+        text: props.initialPrompt as string,
+        token: (previous?.token || 0) + 1,
+      };
+    });
+  }, [props.initialPrompt]);
 
   // What each repository picked answered, so picking it again asks nothing.
   const accessByRepository: React.MutableRefObject<

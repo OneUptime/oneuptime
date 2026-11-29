@@ -195,7 +195,7 @@ const PodmanHostSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.PODMAN_HOST_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },

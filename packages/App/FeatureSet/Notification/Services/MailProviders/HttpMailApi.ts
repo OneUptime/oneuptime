@@ -99,15 +99,41 @@ export class MailApiSendException
 // The most a provider's error text adds to a message, so a page of HTML stays a line.
 export const MAX_PROVIDER_DETAIL_LENGTH: number = 500;
 
+const DEFAULT_MAX_IN_FLIGHT_PER_CONFIG: number = 10;
+
+const parseMaxInFlightPerConfig: () => number = (): number => {
+  const raw: string | undefined =
+    process.env["MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG"];
+
+  if (raw) {
+    const parsed: number = parseInt(raw, 10);
+
+    if (Number.isInteger(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+
+  return DEFAULT_MAX_IN_FLIGHT_PER_CONFIG;
+};
+
 export default class HttpMailApi {
   // One request's time, when the caller gives no deadline.
   public static readonly REQUEST_TIMEOUT_MS: number = 60000;
 
-  // Requests of one config in flight at once (withSendSlot).
-  public static readonly MAX_IN_FLIGHT_PER_CONFIG: number = 5;
+  /*
+   * Requests of one config in flight at once (withSendSlot). Configurable via
+   * MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG for high-throughput SES/SendGrid/
+   * Postmark accounts (#11749).
+   */
+  public static readonly MAX_IN_FLIGHT_PER_CONFIG: number =
+    parseMaxInFlightPerConfig();
 
   // In-flight requests by slot key (getSlotKey), per process.
   private static readonly inFlight: Map<string, number> = new Map();
+
+  // Event-driven FIFO waiter queues per slot key (replaces 50ms sleep polling).
+  private static readonly slotWaiters: Map<string, Array<() => void>> =
+    new Map();
 
   // Tries in all: the first and three retries.
   public static readonly MAX_ATTEMPTS: number = 4;
@@ -139,34 +165,55 @@ export default class HttpMailApi {
 
   /*
    * Run `send` once a slot of the config's gate is free, and free it when
-   * the send is done, however it ends. The check and the increment happen
-   * with no await between them, so two sends cannot both take the last
-   * slot.
+   * the send is done, however it ends. Uses a FIFO async semaphore queue so
+   * waiting sends wake immediately on release with zero polling delay.
    */
   public static async withSendSlot<T>(
     slotKey: string,
     send: () => Promise<T>,
     maxInFlight: number = HttpMailApi.MAX_IN_FLIGHT_PER_CONFIG,
   ): Promise<T> {
-    while ((HttpMailApi.inFlight.get(slotKey) || 0) >= maxInFlight) {
-      await HttpMailApi.sleep(50);
-    }
+    const current: number = HttpMailApi.inFlight.get(slotKey) || 0;
 
-    HttpMailApi.inFlight.set(
-      slotKey,
-      (HttpMailApi.inFlight.get(slotKey) || 0) + 1,
-    );
+    if (current < maxInFlight) {
+      HttpMailApi.inFlight.set(slotKey, current + 1);
+    } else {
+      await new Promise<void>((resolve: () => void) => {
+        let queue: Array<() => void> | undefined =
+          HttpMailApi.slotWaiters.get(slotKey);
+
+        if (!queue) {
+          queue = [];
+          HttpMailApi.slotWaiters.set(slotKey, queue);
+        }
+
+        queue.push(resolve);
+      });
+    }
 
     try {
       return await send();
     } finally {
-      const next: number = (HttpMailApi.inFlight.get(slotKey) || 1) - 1;
+      const queue: Array<() => void> | undefined =
+        HttpMailApi.slotWaiters.get(slotKey);
+      const nextWaiter: (() => void) | undefined = queue?.shift();
 
-      // A config with nothing in flight keeps no entry.
-      if (next <= 0) {
-        HttpMailApi.inFlight.delete(slotKey);
+      if (queue && queue.length === 0) {
+        HttpMailApi.slotWaiters.delete(slotKey);
+      }
+
+      if (nextWaiter) {
+        // Hand the slot directly to the next queued waiter; inFlight stays unchanged.
+        nextWaiter();
       } else {
-        HttpMailApi.inFlight.set(slotKey, next);
+        const next: number = (HttpMailApi.inFlight.get(slotKey) || 1) - 1;
+
+        // A config with nothing in flight keeps no entry.
+        if (next <= 0) {
+          HttpMailApi.inFlight.delete(slotKey);
+        } else {
+          HttpMailApi.inFlight.set(slotKey, next);
+        }
       }
     }
   }

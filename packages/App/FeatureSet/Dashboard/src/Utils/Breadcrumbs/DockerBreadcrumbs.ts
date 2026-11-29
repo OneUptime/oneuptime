@@ -45,7 +45,7 @@ export function getDockerBreadcrumbs(path: string): Array<Link> | undefined {
       "Docker",
       "View Host",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.DOCKER_HOST_VIEW_AI_AGENT, [
       "Project",

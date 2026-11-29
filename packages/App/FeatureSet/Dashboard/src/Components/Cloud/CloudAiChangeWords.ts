@@ -22,7 +22,7 @@ import { CloudAiChange } from "./CloudChangesScope";
 export const CLOUD_AI_CHANGE_BY: string = translationKey("OneUptime AI");
 
 // Where the fix and every command of it are listed.
-export const CLOUD_AI_CHANGE_LOGS: string = translationKey("AI Logs");
+export const CLOUD_AI_CHANGE_LOGS: string = translationKey("AI Activity");
 
 // The fix's approver, and a fix that ran without one.
 export const CLOUD_AI_CHANGE_APPROVED_BY: string = translationKey(

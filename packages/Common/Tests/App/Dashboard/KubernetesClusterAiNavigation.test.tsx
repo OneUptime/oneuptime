@@ -162,7 +162,7 @@ describe("the cluster side menu's AI section", () => {
     ).toHaveLength(1);
   });
 
-  test("holds Insights, Logs and Agent, in that order, linking to their pages", async () => {
+  test("holds Insights, Activity and Agent, in that order, linking to their pages", async () => {
     await renderClusterMenu();
 
     expect(linksIn("AI")).toEqual([
@@ -171,7 +171,7 @@ describe("the cluster side menu's AI section", () => {
         href: `/dashboard/${PROJECT_ID}/kubernetes/${CLUSTER_ID.toString()}/ai/insights`,
       },
       {
-        title: "Logs",
+        title: "Activity",
         href: `/dashboard/${PROJECT_ID}/kubernetes/${CLUSTER_ID.toString()}/ai/logs`,
       },
       {
@@ -182,25 +182,27 @@ describe("the cluster side menu's AI section", () => {
     expect(iconCountIn("AI")).toBe(3);
   });
 
-  test("AI's Logs and Telemetry's Logs are two pages, each in its own section", async () => {
+  test("AI's Activity and Telemetry's Logs are distinct pages, each in its own section", async () => {
     await renderClusterMenu();
 
-    const aiLogs: MenuLink = linksIn("AI").find((link: MenuLink): boolean => {
-      return link.title === "Logs";
-    })!;
+    const aiActivity: MenuLink = linksIn("AI").find(
+      (link: MenuLink): boolean => {
+        return link.title === "Activity";
+      },
+    )!;
     const telemetryLogs: MenuLink = linksIn("Telemetry").find(
       (link: MenuLink): boolean => {
         return link.title === "Logs";
       },
     )!;
 
-    expect(aiLogs.href).toBe(
+    expect(aiActivity.href).toBe(
       clusterRoute(PageMap.KUBERNETES_CLUSTER_VIEW_AI_LOGS),
     );
     expect(telemetryLogs.href).toBe(
       clusterRoute(PageMap.KUBERNETES_CLUSTER_VIEW_LOGS),
     );
-    expect(aiLogs.href).not.toBe(telemetryLogs.href);
+    expect(aiActivity.href).not.toBe(telemetryLogs.href);
   });
 
   test("Basic no longer holds an AI item, and its charts are Resource Usage", async () => {
@@ -392,7 +394,7 @@ describe("the AI breadcrumbs", () => {
     });
   }
 
-  test('say the "Insights", "Logs" and "AI agent" pages live under AI', () => {
+  test('say the "Insights", "Activity" and "AI agent" pages live under AI', () => {
     expect(crumbTitles(PageMap.KUBERNETES_CLUSTER_VIEW_AI_INSIGHTS)).toEqual([
       "Project",
       "Kubernetes",
@@ -405,7 +407,7 @@ describe("the AI breadcrumbs", () => {
       "Kubernetes",
       "View Cluster",
       "AI",
-      "Logs",
+      "Activity",
     ]);
     expect(crumbTitles(PageMap.KUBERNETES_CLUSTER_VIEW_AI_AGENT)).toEqual([
       "Project",

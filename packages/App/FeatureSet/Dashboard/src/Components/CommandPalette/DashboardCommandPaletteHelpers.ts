@@ -449,6 +449,7 @@ export function buildPageSearchCommandDescriptors(
         // Where it is in English, as the Dashboard draws it: searched, not shown.
         const breadcrumbKeywords: Array<string> = [
           englishOfIndexName(area.title),
+          ...(area.formerTitles || []),
         ];
 
         if (sectionTitle) {
@@ -495,7 +496,10 @@ export function buildPageSearchCommandDescriptors(
           descriptors.push({
             id: pageCommandId,
             title,
-            titleAliases: englishUnlessShown(title, page.title),
+            titleAliases: [
+              ...englishUnlessShown(title, page.title),
+              ...(page.formerTitles || []),
+            ],
             titleKey: page.title,
             keywords: page.keywords || [],
             breadcrumb,

@@ -4,8 +4,11 @@ import logger from "Common/Server/Utils/Logger";
 import IoTFleetService from "Common/Server/Services/IoTFleetService";
 import IoTDeviceService from "Common/Server/Services/IoTDeviceService";
 import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * ------------------------------------------------------------------
@@ -46,12 +49,8 @@ import ObjectID from "Common/Types/ObjectID";
 RunCron(
   "IoT:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
-      /*
-       * Step 1: flip stale fleets to disconnected so step 2 skips
-       * them.
-       */
       try {
         await IoTFleetService.markDisconnectedFleets();
       } catch (err) {
@@ -60,57 +59,78 @@ RunCron(
         );
       }
 
-      /*
-       * Step 2: prune stale inventory rows for fleets that are still
-       * believed to be connected.
-       */
-      const connectedFleets: Array<IoTFleet> = await IoTFleetService.findBy({
-        query: {
-          otelCollectorStatus: "connected",
-        },
-        select: {
-          _id: true,
-          lastSeenAt: true,
-        },
-        skip: 0,
-        limit: LIMIT_MAX,
-        props: { isRoot: true },
-      });
-
-      if (connectedFleets.length === 0) {
-        return;
-      }
-
       let totalDeleted: number = 0;
       let totalMarkedOffline: number = 0;
-      for (const fleet of connectedFleets) {
-        if (!fleet._id) {
-          continue;
+      let totalFleets: number = 0;
+      let afterId: string | null = null;
+
+      while (!deadline.hasPassed()) {
+        const connectedFleets: Array<IoTFleet> = await IoTFleetService.findBy({
+          query: {
+            otelCollectorStatus: "connected",
+            ...(afterId
+              ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+              : {}),
+          },
+          select: {
+            _id: true,
+            lastSeenAt: true,
+          },
+          sort: {
+            _id: SortOrder.Ascending,
+          },
+          skip: 0,
+          limit: LIMIT_MAX,
+          props: { isRoot: true },
+        });
+
+        if (connectedFleets.length === 0) {
+          break;
         }
 
-        // Anchor the cutoff to this fleet's lastSeenAt (see header).
-        const cutoff: Date = IoTDeviceService.getStaleThresholdDate(
-          fleet.lastSeenAt || undefined,
-        );
+        totalFleets += connectedFleets.length;
 
-        try {
-          const result: { deleted: number; markedOffline: number } =
-            await IoTDeviceService.deleteStaleForFleet({
-              iotFleetId: new ObjectID(fleet._id.toString()),
-              olderThan: cutoff,
-            });
-          totalDeleted += result.deleted;
-          totalMarkedOffline += result.markedOffline;
-        } catch (err) {
-          logger.error(
-            `IoT:CleanupStaleResources: stale inventory cleanup failed for fleet ${fleet._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+        for (const fleet of connectedFleets) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          if (!fleet._id) {
+            continue;
+          }
+
+          const cutoff: Date = IoTDeviceService.getStaleThresholdDate(
+            fleet.lastSeenAt || undefined,
           );
+
+          try {
+            const result: { deleted: number; markedOffline: number } =
+              await IoTDeviceService.deleteStaleForFleet({
+                iotFleetId: new ObjectID(fleet._id.toString()),
+                olderThan: cutoff,
+              });
+            totalDeleted += result.deleted;
+            totalMarkedOffline += result.markedOffline;
+          } catch (err) {
+            logger.error(
+              `IoT:CleanupStaleResources: stale inventory cleanup failed for fleet ${fleet._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
+
+        const lastId: string | undefined =
+          connectedFleets[connectedFleets.length - 1]?._id?.toString();
+
+        if (connectedFleets.length < LIMIT_MAX || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
       }
 
       if (totalDeleted > 0 || totalMarkedOffline > 0) {
         logger.debug(
-          `IoT:CleanupStaleResources: pruned ${totalDeleted} unregistered and marked ${totalMarkedOffline} registered IoTDevice row(s) offline across ${connectedFleets.length} fleet(s)`,
+          `IoT:CleanupStaleResources: pruned ${totalDeleted} unregistered and marked ${totalMarkedOffline} registered IoTDevice row(s) offline across ${totalFleets} fleet(s)`,
         );
       }
     } catch (err) {

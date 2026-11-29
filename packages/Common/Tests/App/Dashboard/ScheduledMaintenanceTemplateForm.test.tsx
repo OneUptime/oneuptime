@@ -416,14 +416,112 @@ describe("Create Scheduled Maintenance Template", () => {
     ]);
   });
 
-  test("asks for the event's title but not its description, as the event itself does", async () => {
+  test("asks for the template name, leaves template description optional, and asks for the event's title but not its description", async () => {
     renderTemplateForm();
     await screen.findByRole("navigation", { name: "Progress" });
-    await fillTemplateInfo();
+    await waitFor(() => {
+      expect(labelText("Template Name")).not.toBe("");
+    });
+
+    expect(labelText("Template Name")).not.toContain("(Optional)");
+    expect(labelText("Template Description")).toContain("(Optional)");
+
+    // Leaving Template Description empty still advances to Maintenance Details.
+    await act(async () => {
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 0);
+      });
+    });
+    fireEvent.change(labelledControl("Template Name"), {
+      target: { value: "Weekly database patching" },
+    });
+    await act(async () => {});
     await goToNextStep("Maintenance Details");
 
     expect(labelText("Title")).not.toContain("(Optional)");
     expect(labelText("Description")).toContain("(Optional)");
+  });
+
+  test("offers all 16 other affected resource types matching ScheduledMaintenance Create", () => {
+    const fields: Array<{
+      field?: Record<string, unknown>;
+      title?: string;
+      getCustomElement?: (
+        values: Record<string, unknown>,
+        props: Record<string, unknown>,
+      ) => React.ReactElement;
+    }> = getTemplateFormFields({ isViewPage: false }) as unknown as Array<{
+      field?: Record<string, unknown>;
+      title?: string;
+      getCustomElement?: (
+        values: Record<string, unknown>,
+        props: Record<string, unknown>,
+      ) => React.ReactElement;
+    }>;
+
+    const otherResourcesField:
+      | {
+          getCustomElement?: (
+            values: Record<string, unknown>,
+            props: Record<string, unknown>,
+          ) => React.ReactElement;
+        }
+      | undefined = fields.find((candidate: { title?: string }): boolean => {
+      return candidate.title === "Other Affected Resources";
+    });
+
+    expect(otherResourcesField).toBeDefined();
+    const pickerElement: React.ReactElement = otherResourcesField!
+      .getCustomElement!({}, {});
+    const resourceTypes: Array<string> = (
+      pickerElement.props as { resourceTypes?: Array<string> }
+    ).resourceTypes!;
+
+    expect(resourceTypes).toEqual([
+      "Host",
+      "KubernetesCluster",
+      "DockerHost",
+      "PodmanHost",
+      "ProxmoxCluster",
+      "OpenStackCloud",
+      "VMwareVCenter",
+      "XcpNgPool",
+      "CephCluster",
+      "StorageArray",
+      "DockerSwarmCluster",
+      "IoTFleet",
+      "DatabaseServer",
+      "CloudResource",
+      "NetworkSite",
+      "Service",
+    ]);
+
+    const registeredKeys: Array<string> = fields.flatMap(
+      (candidate: { field?: Record<string, unknown> }): Array<string> => {
+        return Object.keys(candidate.field || {});
+      },
+    );
+
+    for (const column of [
+      "hosts",
+      "kubernetesClusters",
+      "dockerHosts",
+      "podmanHosts",
+      "proxmoxClusters",
+      "openStackClouds",
+      "vmwareVCenters",
+      "xcpNgPools",
+      "cephClusters",
+      "storageArrays",
+      "dockerSwarmClusters",
+      "iotFleets",
+      "databaseServers",
+      "cloudResources",
+      "networkSites",
+      "services",
+    ]) {
+      expect(registeredKeys).toContain(column);
+    }
   });
 
   test("every step after Event is optional: Next walks them without asking, and Create Template is on the last", async () => {

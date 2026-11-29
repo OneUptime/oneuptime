@@ -1,6 +1,8 @@
 import AIConversation from "Common/Models/DatabaseModels/AIConversation";
+import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Link from "Common/UI/Components/Link/Link";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import { movePageDock, usePageDock } from "Common/UI/Utils/PageDock";
 import { usePageInert } from "Common/UI/Utils/PageInert";
@@ -20,6 +22,10 @@ import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import EventName from "../../Utils/EventName";
 import AIChatUnavailableView from "./AIChatUnavailableView";
+import {
+  ASK_AI_CODE_HANDOFF_LABEL,
+  buildCodeHandoffRoute,
+} from "./AskAiCodeHandoff";
 import AskAiConversation from "./AskAiConversation";
 import AskAiDocsResults from "./AskAiDocsResults";
 import AskAiHistory from "./AskAiHistory";
@@ -424,17 +430,38 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
         ? activeConversation.title
         : (translator.translateText("Ask AI") as string);
 
+  const codeHandoffRoute: Route | null =
+    chat.pageContext && chat.isPageContextAttached
+      ? buildCodeHandoffRoute(chat.pageContext, translator)
+      : null;
+
   const contextChip: ReactElement | undefined = chat.pageContext ? (
-    <PageContextChip
-      context={chat.pageContext}
-      isAttached={chat.isPageContextAttached}
-      onAttach={() => {
-        chat.setIsPageContextAttached(true);
-      }}
-      onDetach={() => {
-        chat.setIsPageContextAttached(false);
-      }}
-    />
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <PageContextChip
+        context={chat.pageContext}
+        isAttached={chat.isPageContextAttached}
+        onAttach={() => {
+          chat.setIsPageContextAttached(true);
+        }}
+        onDetach={() => {
+          chat.setIsPageContextAttached(false);
+        }}
+      />
+      {codeHandoffRoute ? (
+        <Link
+          to={codeHandoffRoute}
+          data-testid="ask-ai-code-handoff"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-2 py-1 text-xs font-medium text-violet-700 transition-colors hover:bg-violet-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+        >
+          <Icon icon={IconProp.Code} className="h-3.5 w-3.5 flex-shrink-0" />
+          <span className="truncate">
+            {translator.translateText(ASK_AI_CODE_HANDOFF_LABEL)}
+          </span>
+        </Link>
+      ) : (
+        <></>
+      )}
+    </div>
   ) : undefined;
 
   const controls: ReactElement = (

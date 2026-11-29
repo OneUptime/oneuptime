@@ -487,6 +487,10 @@ export const friendlyToolNames: { [key: string]: string } = {
   set_how_to_reach_me: translationKey("Setting how pages reach you"),
   invite_people: translationKey("Inviting people to this project"),
   set_up_service_monitor: translationKey("Creating a recommended monitor"),
+  // Expanded monitor setup, SLOs and Setup Health fixes (#11669).
+  set_up_monitor: translationKey("Setting up a monitor"),
+  set_up_slo: translationKey("Creating an SLO"),
+  apply_setup_health_fix: translationKey("Applying a Setup Health fix"),
   // The rest of a long output a command printed.
   read_tool_output: translationKey("Reading the rest of an output"),
   run_kubectl: translationKey("Running kubectl on the cluster"),

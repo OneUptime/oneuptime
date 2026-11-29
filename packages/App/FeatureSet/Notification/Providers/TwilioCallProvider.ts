@@ -36,9 +36,19 @@ export default class TwilioCallProvider implements ICallProvider {
 
   public constructor(config: TwilioConfig) {
     this.config = config;
-    // Through the outbound proxy, as every request of the server (#10721).
-    this.client = new Twilio.Twilio(config.accountSid, config.authToken, {
-      httpClient: TwilioHttpClient.create(),
+    // Through the outbound proxy, as every request of the server (#10721), pooled per credential pair.
+    this.client = TwilioHttpClient.getOrCreateClient({
+      accountSid: config.accountSid,
+      authToken: config.authToken,
+      isMocked:
+        typeof (Twilio as unknown as { mock?: unknown }).mock === "object" ||
+        typeof (Twilio.Twilio as unknown as { mock?: unknown }).mock ===
+          "object",
+      createClient: (): Twilio.Twilio => {
+        return new Twilio.Twilio(config.accountSid, config.authToken, {
+          httpClient: TwilioHttpClient.create(),
+        });
+      },
     });
   }
 

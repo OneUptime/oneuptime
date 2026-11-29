@@ -1,5 +1,6 @@
 import AlertSeverity from "../../Models/DatabaseModels/AlertSeverity";
 import MonitorStatus from "../../Models/DatabaseModels/MonitorStatus";
+import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
 import Model from "../../Models/DatabaseModels/ServiceLevelObjective";
 import ServiceLevelObjectiveBurnRateRule from "../../Models/DatabaseModels/ServiceLevelObjectiveBurnRateRule";
 import ServiceLevelObjectiveErrorBudgetPolicyTier from "../../Models/DatabaseModels/ServiceLevelObjectiveErrorBudgetPolicyTier";
@@ -36,11 +37,15 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
 import UpdateBy from "../Types/Database/UpdateBy";
-import { resolveReferenceId } from "../Utils/Database/ProjectScopedReferenceValidator";
+import ProjectScopedReferenceValidator, {
+  resolveReferenceId,
+  resolveReferenceIds,
+} from "../Utils/Database/ProjectScopedReferenceValidator";
 import logger, { LogAttributes } from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ProjectReferencesService from "./ProjectReferencesService";
 import MonitorStatusService from "./MonitorStatusService";
+import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import ProjectService from "./ProjectService";
 import ServiceLevelObjectiveBurnRateRuleService from "./ServiceLevelObjectiveBurnRateRuleService";
 import ServiceLevelObjectiveErrorBudgetPolicyTierService from "./ServiceLevelObjectiveErrorBudgetPolicyTierService";
@@ -282,9 +287,35 @@ export class Service extends ProjectReferencesService<Model> {
       createBy.data.downtimeMonitorStatuses = nonOperationalStatuses;
     }
 
+    /*
+     * Optional on-call policies picked during SLO creation (#11676): checked
+     * against this project before saving the SLO, then attached to the
+     * auto-seeded paging burn rate rules (Fast burn and Slow burn) in
+     * onCreateSuccess.
+     */
+    const onCallDutyPolicyIds: Array<ObjectID | string> = resolveReferenceIds(
+      createBy.miscDataProps?.["onCallDutyPolicies"],
+    );
+
+    if (onCallDutyPolicyIds.length > 0) {
+      await ProjectScopedReferenceValidator.validateReferencesBelongToProject({
+        projectId: createBy.props.tenantId || createBy.data.projectId,
+        subject: "service level objective",
+        references: onCallDutyPolicyIds.map((id: ObjectID | string) => {
+          return {
+            id: id,
+            modelName: "On-Call Policy",
+            service: OnCallDutyPolicyService,
+          };
+        }),
+      });
+    }
+
     return {
       createBy,
-      carryForward: null,
+      carryForward: {
+        onCallDutyPolicyIds: onCallDutyPolicyIds,
+      },
     };
   }
 
@@ -325,6 +356,17 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
+    const onCallDutyPolicyIds: Array<ObjectID | string> =
+      (
+        onCreate.carryForward as
+          | { onCallDutyPolicyIds?: Array<ObjectID | string> }
+          | null
+          | undefined
+      )?.onCallDutyPolicyIds ||
+      resolveReferenceIds(
+        onCreate.createBy.miscDataProps?.["onCallDutyPolicies"],
+      );
+
     // Seed the three recommended multi-window burn rate rules. Non-fatal.
     let seededBurnRateRules: Array<ServiceLevelObjectiveBurnRateRule> = [];
 
@@ -339,10 +381,13 @@ export class Service extends ProjectReferencesService<Model> {
         ? await SloFeedUtil.runWhileSeedingDefaultBurnRateRules({
             sloId: createdItem.id,
             seed: (): Promise<Array<ServiceLevelObjectiveBurnRateRule>> => {
-              return this.seedDefaultBurnRateRules(createdItem);
+              return this.seedDefaultBurnRateRules(
+                createdItem,
+                onCallDutyPolicyIds,
+              );
             },
           })
-        : await this.seedDefaultBurnRateRules(createdItem);
+        : await this.seedDefaultBurnRateRules(createdItem, onCallDutyPolicyIds);
     } catch (err) {
       logger.error(
         `Error seeding default burn rate rules for SLO ${createdItem.id?.toString()}: ${err}`,
@@ -1280,6 +1325,7 @@ export class Service extends ProjectReferencesService<Model> {
    */
   private async seedDefaultBurnRateRules(
     createdItem: Model,
+    onCallDutyPolicyIds: Array<ObjectID | string> = [],
   ): Promise<Array<ServiceLevelObjectiveBurnRateRule>> {
     // The rules actually written, for the SLO's "created" feed item.
     const seededRules: Array<ServiceLevelObjectiveBurnRateRule> = [];
@@ -1313,10 +1359,11 @@ export class Service extends ProjectReferencesService<Model> {
 
     for (const defaultRule of defaultRules) {
       try {
-        const severity: AlertSeverity | null =
-          defaultRule.alertSeverity === SloRecommendedAlertSeverity.LeastSevere
-            ? severities.leastSevere
-            : severities.mostSevere;
+        const isTicketRule: boolean =
+          defaultRule.alertSeverity === SloRecommendedAlertSeverity.LeastSevere;
+        const severity: AlertSeverity | null = isTicketRule
+          ? severities.leastSevere
+          : severities.mostSevere;
 
         const rule: ServiceLevelObjectiveBurnRateRule =
           ServiceLevelObjectiveBurnRateRuleService.buildRecommendedRule({
@@ -1325,6 +1372,20 @@ export class Service extends ProjectReferencesService<Model> {
             recommended: defaultRule,
             alertSeverityId: severity?.id || undefined,
           });
+
+        /*
+         * Attach the creator's chosen on-call policies to the paging rules
+         * (Fast burn and Slow burn); Slow leak stays a working-hours ticket.
+         */
+        if (!isTicketRule && onCallDutyPolicyIds.length > 0) {
+          rule.onCallDutyPolicies = onCallDutyPolicyIds.map(
+            (id: ObjectID | string): OnCallDutyPolicy => {
+              const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
+              policy._id = id.toString();
+              return policy;
+            },
+          );
+        }
 
         await ServiceLevelObjectiveBurnRateRuleService.create({
           data: rule,

@@ -88,7 +88,7 @@ Als Nächstes, grob nach Nutzen sortiert:
 
 ## Wo alles liegt
 
-Sobald eine Statusseite geöffnet ist, ist ihr eigenes Seitenmenü links in acht Abschnitte gegliedert. Nutzen Sie es als Karte für den Rest dieses Dokumentationsbereichs.
+Sobald eine Statusseite geöffnet ist, ist ihr eigenes Seitenmenü links in sieben Abschnitte gegliedert. Nutzen Sie es als Karte für den Rest dieses Dokumentationsbereichs.
 
 | Abschnitt | Was er enthält |
 | --- | --- |
@@ -96,10 +96,9 @@ Sobald eine Statusseite geöffnet ist, ist ihr eigenes Seitenmenü links in acht
 | **Ressourcen** | Ein einziger Bildschirm **Ressourcen** – links die Gruppen, rechts die Monitore der gewählten Gruppe. |
 | **Regeln** | **Monitor-Regeln** – Regeln, die jeden passenden Monitor der Seite hinzufügen, jetzt und später. |
 | **Abonnenten** | **Abonnenten** (eine Seite mit einem Tab für jeden Kanal: E-Mail, SMS, Slack, Microsoft Teams und Webhook), **Abonnenten-Einstellungen**, **Benachrichtigungsprotokolle** – was an Abonnenten gesendet wurde. |
-| **Branding** | **Branding** (Logo, Titel, Favicon, Links, Fußzeile, Farben und Sprachen, auf einer Seite), **Benutzerdefinierte Domains**, **HTML, CSS und JavaScript**. |
-| **Sicherheit** | **Zugriff** (wer die Seite sehen darf), **Private Benutzer**, **Single Sign-On** (je ein Tab für SAML und OIDC), **SCIM**. |
+| **Branding** | **Darstellung** (Logo, Titel, Favicon, Links, Fußzeile, Farben, Sprachen sowie benutzerdefiniertes HTML, CSS und JavaScript mit Live-Vorschau), **Benutzerdefinierte Domains**. |
 | **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI**, **KI-Assistenten** – die Seite als Code. |
-| **Erweitert** | **MCP**, **Eingebetteter Status**, **Berichte**, **Benutzerdefinierte Felder**, **Einstellungen**, **Audit-Protokolle**, **Statusseite löschen**. |
+| **Erweitert** | **Zugriff & Sicherheit** (wer die Seite sehen darf, private Benutzer, Single Sign-On für SAML und OIDC sowie SCIM), **Freigabe & Berichte** (E-Mail-Berichte, eingebettetes Status-Badge und MCP), **Benutzerdefinierte Felder**, **Einstellungen**, **Audit-Protokolle**, **Statusseite löschen**. |
 
 Nur **Übersicht** und **Ressourcen**, also das, was die Seite zeigt, sind anfangs geöffnet. Jeder andere Abschnitt ist anfangs eingeklappt, wie die selten genutzten Abschnitte jedes Menüs in OneUptime: Klicken Sie auf den Titel eines Abschnitts, um seine Seiten einzublenden. Ein Abschnitt öffnet sich von selbst, sobald Sie auf einer seiner Seiten sind, etwa auf **Einstellungen** oder **Abonnenten**.
 

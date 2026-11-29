@@ -642,25 +642,23 @@ describe("other resource pages that fold a section of their own", () => {
       { title: "Rules", expanded: false },
       { title: "Subscribers", expanded: false },
       { title: "Branding", expanded: false },
-      { title: "Security", expanded: false },
       { title: "Developer", expanded: false },
       { title: "Advanced", expanded: false },
     ]);
   });
 
   /*
-   * MCP had an "AI" section of its own, for that one entry; it leads
-   * Advanced now (#9216).
+   * Access & Security and Sharing & Reports lead Advanced on a status page.
    */
-  test("a status page's MCP page opens Advanced, where it sits first", async () => {
-    goTo(viewRoute(PageMap.STATUS_PAGE_VIEW_MCP));
+  test("a status page's Access & Security page opens Advanced, where it sits first", async () => {
+    goTo(viewRoute(PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS));
     await renderMenu(<StatusPageSideMenu modelId={new ObjectID(MODEL_ID)} />);
 
     expect(isExpanded("Advanced")).toBe(true);
-    expect(activeLinkTitles()).toEqual(["MCP"]);
+    expect(activeLinkTitles()).toEqual(["Access & Security"]);
     expect(linksIn("Advanced")[0]).toEqual({
-      title: "MCP",
-      href: viewRoute(PageMap.STATUS_PAGE_VIEW_MCP),
+      title: "Access & Security",
+      href: viewRoute(PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS),
     });
     expect(isExpanded("Branding")).toBe(false);
   });

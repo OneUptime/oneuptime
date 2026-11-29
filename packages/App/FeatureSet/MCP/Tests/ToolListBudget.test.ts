@@ -145,9 +145,13 @@ import ModelType from "../Types/ModelType";
  * ~351,228 bytes. At the same time, the default `/mcp` endpoint now serves the
  * curated `core` profile (<= 60 tools, <= 50,000 bytes, tested below), so IDE
  * clients like VS Code and Cursor stay well below their tool-count and token
- * limits out of the box.
+ * limits out of the box. 357,000 on 2026-11-29 (#11669): Ask AI's three new
+ * conversational setup actions joined MCP (set_up_monitor, set_up_slo, and
+ * apply_setup_health_fix), trimmed by 746 bytes so no description restates
+ * its enum, taking the full ?toolsets=all catalog to 355,369 bytes while the
+ * default `core` profile stays well below 50,000 bytes.
  */
-const MAX_TOOLS_LIST_BYTES: number = 355_000;
+const MAX_TOOLS_LIST_BYTES: number = 357_000;
 
 // The budget for the default curated `core` profile served at `/mcp`.
 const MAX_CORE_TOOLS_LIST_BYTES: number = 50_000;

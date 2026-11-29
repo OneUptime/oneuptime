@@ -103,7 +103,7 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Alerts",
       "View Alert",
-      "AI Logs",
+      "AI Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERT_VIEW_SETTINGS, [
       "Project",
@@ -228,7 +228,7 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Alerts",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_AI, [
       "Project",

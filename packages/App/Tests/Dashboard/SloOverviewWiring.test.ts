@@ -130,6 +130,7 @@ describe("SLO overview page composition", () => {
       "SloBudgetBurnDownCard",
       "SloFeed",
       "SloActiveBurnEventsCard",
+      "SloPagingChainCard",
       "SloBurnRateRulesSummaryCard",
       "SloOverviewGettingStartedCard",
       "CardModelDetail",
@@ -181,6 +182,7 @@ describe("SLO overview page composition", () => {
       "<SloFeed",
       "<CardModelDetail",
       "<SloActiveBurnEventsCard",
+      "<SloPagingChainCard",
       "<SloBurnRateRulesSummaryCard",
     ];
 
@@ -262,6 +264,7 @@ describe("SLO overview data flow", () => {
         "SloKpiStrip",
         "SloOverviewGettingStartedCard",
         "SloOverviewHero",
+        "SloPagingChainCard",
         "SloPolicyTier",
         "useSloHistorySeries",
         "useSloOverviewData",
