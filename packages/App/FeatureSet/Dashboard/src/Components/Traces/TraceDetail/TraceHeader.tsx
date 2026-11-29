@@ -46,6 +46,8 @@ export interface ComponentProps {
   isRefreshing: boolean;
   onRefresh: () => void;
   shareUrl: string;
+  onAddToDashboard?: (() => void) | undefined;
+  onDeclareIncident?: (() => void) | undefined;
   /*
    * "Fix performance with AI" with what it found (TracePerformanceSuggestion)
    * - only on a trace worth fixing; nothing otherwise.
@@ -272,6 +274,26 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
          * fixing, beside what it found.
          */}
         <div className="grid flex-none grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+          {props.onAddToDashboard && (
+            <Button
+              title="Add to Dashboard"
+              icon={IconProp.ChartPie}
+              buttonStyle={ButtonStyleType.NORMAL}
+              buttonSize={ButtonSize.Small}
+              dataTestId="trace-add-to-dashboard"
+              onClick={props.onAddToDashboard}
+            />
+          )}
+          {props.onDeclareIncident && (
+            <Button
+              title="Declare Incident"
+              icon={IconProp.Alert}
+              buttonStyle={ButtonStyleType.DANGER_OUTLINE}
+              buttonSize={ButtonSize.Small}
+              dataTestId="trace-declare-incident"
+              onClick={props.onDeclareIncident}
+            />
+          )}
           <CopyTextButton
             textToBeCopied={props.shareUrl}
             size="md"
