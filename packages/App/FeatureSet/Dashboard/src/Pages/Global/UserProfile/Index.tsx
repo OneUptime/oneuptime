@@ -350,57 +350,58 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
        * cross-link them here so nobody hunts through Account vs Project menus.
        */}
       {ProjectUtil.getCurrentProjectId() ? (
-        <Card
-          title="My Notifications & On-Call"
-          description="Notification methods, on-call paging rules, and event alerts are configured per project."
-          dataTestId="user-profile-project-notifications-card"
-        >
-          <div className="flex flex-wrap gap-2">
-            <Button
-              title="Notification Methods"
-              icon={IconProp.Bell}
-              buttonStyle={ButtonStyleType.OUTLINE}
-              buttonSize={ButtonSize.Small}
-              onClick={() => {
-                Navigation.navigate(
-                  RouteUtil.populateRouteParams(
-                    RouteMap[
-                      PageMap.USER_SETTINGS_NOTIFICATION_METHODS
-                    ] as Route,
-                  ),
-                );
-              }}
-            />
-            <Button
-              title="How to Reach Me"
-              icon={IconProp.BellRinging}
-              buttonStyle={ButtonStyleType.OUTLINE}
-              buttonSize={ButtonSize.Small}
-              onClick={() => {
-                Navigation.navigate(
-                  RouteUtil.populateRouteParams(
-                    RouteMap[PageMap.USER_SETTINGS_ON_CALL_RULES] as Route,
-                  ),
-                );
-              }}
-            />
-            <Button
-              title="Notification Settings"
-              icon={IconProp.Settings}
-              buttonStyle={ButtonStyleType.OUTLINE}
-              buttonSize={ButtonSize.Small}
-              onClick={() => {
-                Navigation.navigate(
-                  RouteUtil.populateRouteParams(
-                    RouteMap[
-                      PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS
-                    ] as Route,
-                  ),
-                );
-              }}
-            />
-          </div>
-        </Card>
+        <div data-testid="user-profile-project-notifications-card">
+          <Card
+            title="My Notifications & On-Call"
+            description="Notification methods, on-call paging rules, and event alerts are configured per project."
+          >
+            <div className="flex flex-wrap gap-2">
+              <Button
+                title="Notification Methods"
+                icon={IconProp.Bell}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                onClick={() => {
+                  Navigation.navigate(
+                    RouteUtil.populateRouteParams(
+                      RouteMap[
+                        PageMap.USER_SETTINGS_NOTIFICATION_METHODS
+                      ] as Route,
+                    ),
+                  );
+                }}
+              />
+              <Button
+                title="How to Reach Me"
+                icon={IconProp.BellRinging}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                onClick={() => {
+                  Navigation.navigate(
+                    RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.USER_SETTINGS_ON_CALL_RULES] as Route,
+                    ),
+                  );
+                }}
+              />
+              <Button
+                title="Notification Settings"
+                icon={IconProp.Settings}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                onClick={() => {
+                  Navigation.navigate(
+                    RouteUtil.populateRouteParams(
+                      RouteMap[
+                        PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS
+                      ] as Route,
+                    ),
+                  );
+                }}
+              />
+            </div>
+          </Card>
+        </div>
       ) : (
         <></>
       )}

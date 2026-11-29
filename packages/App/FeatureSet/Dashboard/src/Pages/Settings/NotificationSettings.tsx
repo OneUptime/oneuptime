@@ -263,40 +263,43 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
       <ProjectNotificationChannelsCard />
 
       {!BILLING_ENABLED && serverVars ? (
-        <Card
-          title="Server Notification Defaults"
-          description="This project inherits your server's default SMTP and Call/SMS providers. Add custom overrides under More settings only if this project needs its own."
-          dataTestId="inherited-server-notification-providers"
-        >
-          <div className="divide-y divide-gray-100">
-            <div className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
-              <span className="text-sm font-medium text-gray-900">
-                {translator.translateText("Server Email (SMTP)")}
-              </span>
-              <Pill
-                text={serverVars.canSendEmail ? "Active" : "Not configured"}
-                tone={
-                  serverVars.canSendEmail ? PillTone.Success : PillTone.Paused
-                }
-                isDotHidden={true}
-              />
+        <div data-testid="inherited-server-notification-providers">
+          <Card
+            title="Server Notification Defaults"
+            description="This project inherits your server's default SMTP and Call/SMS providers. Add custom overrides under More settings only if this project needs its own."
+          >
+            <div className="divide-y divide-gray-100">
+              <div className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                <span className="text-sm font-medium text-gray-900">
+                  {translator.translateText("Server Email (SMTP)")}
+                </span>
+                <Pill
+                  text={serverVars.canSendEmail ? "Active" : "Not configured"}
+                  tone={
+                    serverVars.canSendEmail ? PillTone.Success : PillTone.Paused
+                  }
+                  isDotHidden={true}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                <span className="text-sm font-medium text-gray-900">
+                  {translator.translateText("Server SMS & Calls")}
+                </span>
+                <Pill
+                  text={
+                    serverVars.canSendSmsOrCall ? "Active" : "Not configured"
+                  }
+                  tone={
+                    serverVars.canSendSmsOrCall
+                      ? PillTone.Success
+                      : PillTone.Paused
+                  }
+                  isDotHidden={true}
+                />
+              </div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
-              <span className="text-sm font-medium text-gray-900">
-                {translator.translateText("Server SMS & Calls")}
-              </span>
-              <Pill
-                text={serverVars.canSendSmsOrCall ? "Active" : "Not configured"}
-                tone={
-                  serverVars.canSendSmsOrCall
-                    ? PillTone.Success
-                    : PillTone.Paused
-                }
-                isDotHidden={true}
-              />
-            </div>
-          </div>
-        </Card>
+          </Card>
+        </div>
       ) : (
         <></>
       )}

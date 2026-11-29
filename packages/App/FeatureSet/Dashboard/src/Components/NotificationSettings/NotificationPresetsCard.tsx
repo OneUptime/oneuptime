@@ -61,7 +61,8 @@ const NotificationPresetsCard: FunctionComponent<ComponentProps> = (
         });
 
       const changedCount: number = await props.applyBatch(plan);
-      const presetTitle: string = translator.translateText(preset.title);
+      const presetTitle: string =
+        translator.translateText(preset.title) || preset.title;
 
       if (changedCount === 0) {
         Toast.success(
@@ -85,73 +86,76 @@ const NotificationPresetsCard: FunctionComponent<ComponentProps> = (
   };
 
   return (
-    <Card
-      title="Quick Presets"
-      description="Apply a preset across every notification event in one click, then fine-tune any row below."
-      dataTestId="notification-presets-card"
-    >
-      <div className="space-y-3">
-        {error ? <ErrorMessage message={error} /> : <></>}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {NOTIFICATION_PRESETS.map((preset: NotificationPresetDefinition) => {
-            const isActive: boolean = activePresetId === preset.id;
-            const isApplying: boolean = applyingPresetId === preset.id;
+    <div data-testid="notification-presets-card">
+      <Card
+        title="Quick Presets"
+        description="Apply a preset across every notification event in one click, then fine-tune any row below."
+      >
+        <div className="space-y-3">
+          {error ? <ErrorMessage message={error} /> : <></>}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {NOTIFICATION_PRESETS.map(
+              (preset: NotificationPresetDefinition) => {
+                const isActive: boolean = activePresetId === preset.id;
+                const isApplying: boolean = applyingPresetId === preset.id;
 
-            return (
-              <div
-                key={preset.id}
-                data-testid={`notification-preset-${preset.id}`}
-                className={`flex flex-col justify-between rounded-lg border p-3.5 ${
-                  isActive
-                    ? "border-indigo-300 bg-indigo-50/40"
-                    : "border-gray-200 bg-white"
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <Icon
-                        icon={preset.icon}
-                        className="h-4 w-4 shrink-0 text-gray-500"
-                      />
-                      <span className="text-sm font-medium text-gray-900">
-                        {translator.translateText(preset.title)}
-                      </span>
+                return (
+                  <div
+                    key={preset.id}
+                    data-testid={`notification-preset-${preset.id}`}
+                    className={`flex flex-col justify-between rounded-lg border p-3.5 ${
+                      isActive
+                        ? "border-indigo-300 bg-indigo-50/40"
+                        : "border-gray-200 bg-white"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Icon
+                            icon={preset.icon}
+                            className="h-4 w-4 shrink-0 text-gray-500"
+                          />
+                          <span className="text-sm font-medium text-gray-900">
+                            {translator.translateText(preset.title)}
+                          </span>
+                        </div>
+                        {isActive ? (
+                          <Pill
+                            text="Active"
+                            tone={PillTone.Success}
+                            isDotHidden={true}
+                          />
+                        ) : (
+                          <></>
+                        )}
+                      </div>
+                      <p className="mt-1.5 text-xs text-gray-500">
+                        {translator.translateText(preset.description)}
+                      </p>
                     </div>
-                    {isActive ? (
-                      <Pill
-                        text="Active"
-                        tone={PillTone.Success}
-                        isDotHidden={true}
-                      />
-                    ) : (
-                      <></>
-                    )}
-                  </div>
-                  <p className="mt-1.5 text-xs text-gray-500">
-                    {translator.translateText(preset.description)}
-                  </p>
-                </div>
 
-                <div className="mt-3">
-                  <Button
-                    title={isActive ? "Active" : "Apply"}
-                    buttonStyle={ButtonStyleType.OUTLINE}
-                    buttonSize={ButtonSize.Small}
-                    isLoading={isApplying}
-                    disabled={isActive || Boolean(applyingPresetId)}
-                    dataTestId={`apply-notification-preset-${preset.id}`}
-                    onClick={() => {
-                      void handleApplyPreset(preset);
-                    }}
-                  />
-                </div>
-              </div>
-            );
-          })}
+                    <div className="mt-3">
+                      <Button
+                        title={isActive ? "Active" : "Apply"}
+                        buttonStyle={ButtonStyleType.OUTLINE}
+                        buttonSize={ButtonSize.Small}
+                        isLoading={isApplying}
+                        disabled={isActive || Boolean(applyingPresetId)}
+                        dataTestId={`apply-notification-preset-${preset.id}`}
+                        onClick={() => {
+                          void handleApplyPreset(preset);
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              },
+            )}
+          </div>
         </div>
-      </div>
-    </Card>
+      </Card>
+    </div>
   );
 };
 

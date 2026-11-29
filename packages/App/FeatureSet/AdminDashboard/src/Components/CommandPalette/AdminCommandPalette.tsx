@@ -103,7 +103,7 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
         iconColor: "amber",
         keywords: ["appearance", "theme", "light mode"],
         onSelect: (): void => {
-          ThemeUtil.setThemePreference(ThemePreference.Light);
+          ThemeUtil.setPreference(ThemePreference.Light);
         },
       },
       {
@@ -114,7 +114,7 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
         iconColor: "indigo",
         keywords: ["appearance", "theme", "dark mode"],
         onSelect: (): void => {
-          ThemeUtil.setThemePreference(ThemePreference.Dark);
+          ThemeUtil.setPreference(ThemePreference.Dark);
         },
       },
       {

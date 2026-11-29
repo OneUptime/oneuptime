@@ -84,29 +84,34 @@ const LlmPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
     <Fragment>
       <>
         {globalLlmCount !== null && globalLlmCount > 0 ? (
-          <Card
-            title="Server AI Default"
-            description={
-              projectLlmCount === 0
-                ? "AI features already work using this server's global LLM providers. Add a provider below only if you want this project to use its own model or API key."
-                : "Your project providers below take priority. This server's global LLM providers remain available as a fallback."
-            }
-            dataTestId="inherited-global-llm-status"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <Pill text="Active" tone={PillTone.Success} isDotHidden={true} />
-              <span className="text-sm text-gray-600">
-                {translator.translatePlural(
-                  {
-                    one: "{{count}} global LLM provider available from this server.",
-                    other:
-                      "{{count}} global LLM providers available from this server.",
-                  },
-                  globalLlmCount,
-                )}
-              </span>
-            </div>
-          </Card>
+          <div data-testid="inherited-global-llm-status">
+            <Card
+              title="Server AI Default"
+              description={
+                projectLlmCount === 0
+                  ? "AI features already work using this server's global LLM providers. Add a provider below only if you want this project to use its own model or API key."
+                  : "Your project providers below take priority. This server's global LLM providers remain available as a fallback."
+              }
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <Pill
+                  text="Active"
+                  tone={PillTone.Success}
+                  isDotHidden={true}
+                />
+                <span className="text-sm text-gray-600">
+                  {translator.translatePlural(
+                    {
+                      one: "{{count}} global LLM provider available from this server.",
+                      other:
+                        "{{count}} global LLM providers available from this server.",
+                    },
+                    globalLlmCount,
+                  )}
+                </span>
+              </div>
+            </Card>
+          </div>
         ) : (
           <></>
         )}
