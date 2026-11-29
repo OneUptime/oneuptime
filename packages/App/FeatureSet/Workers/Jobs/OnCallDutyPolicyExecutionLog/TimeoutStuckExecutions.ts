@@ -1,3 +1,4 @@
+import ObjectID from "Common/Types/ObjectID";
 import RunCron from "../../Utils/Cron";
 import OneUptimeDate from "Common/Types/Date";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -77,7 +78,7 @@ RunCron(
             status: OnCallDutyPolicyStatus.Started,
             createdAt: QueryHelper.lessThan(fiveMinsAgo),
             ...(startedAfterId
-              ? { _id: QueryHelper.greaterThan(startedAfterId) }
+              ? { _id: QueryHelper.greaterThan(new ObjectID(startedAfterId)) }
               : {}),
           },
           select: {
@@ -158,7 +159,7 @@ RunCron(
             status: OnCallDutyPolicyStatus.Scheduled,
             createdAt: QueryHelper.lessThan(fiveMinsAgo),
             ...(scheduledAfterId
-              ? { _id: QueryHelper.greaterThan(scheduledAfterId) }
+              ? { _id: QueryHelper.greaterThan(new ObjectID(scheduledAfterId)) }
               : {}),
           },
           select: {

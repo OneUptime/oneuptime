@@ -52,7 +52,9 @@ RunCron(
           await OpenStackCloudService.findBy({
             query: {
               otelCollectorStatus: "connected",
-              ...(afterId ? { _id: QueryHelper.greaterThan(afterId) } : {}),
+              ...(afterId
+                ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+                : {}),
             },
             select: {
               _id: true,

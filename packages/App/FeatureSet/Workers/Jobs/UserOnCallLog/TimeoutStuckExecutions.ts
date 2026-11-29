@@ -1,3 +1,4 @@
+import ObjectID from "Common/Types/ObjectID";
 import RunCron from "../../Utils/Cron";
 import OneUptimeDate from "Common/Types/Date";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -90,7 +91,7 @@ export const handOverStuckUserOnCallLogs: (
           ]),
           createdAt: QueryHelper.inBetween(handOverSince, startTimedOutBefore),
           ...(stuckAfterId
-            ? { _id: QueryHelper.greaterThan(stuckAfterId) }
+            ? { _id: QueryHelper.greaterThan(new ObjectID(stuckAfterId)) }
             : {}),
         },
         select: {
@@ -167,7 +168,7 @@ export const handOverStuckUserOnCallLogs: (
           status: UserNotificationExecutionStatus.Started,
           createdAt: QueryHelper.lessThan(handOverSince),
           ...(timedOutAfterId
-            ? { _id: QueryHelper.greaterThan(timedOutAfterId) }
+            ? { _id: QueryHelper.greaterThan(new ObjectID(timedOutAfterId)) }
             : {}),
         },
         select: {

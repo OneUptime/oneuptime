@@ -1719,7 +1719,7 @@ export default abstract class Realtime {
    * socket self-rooms and ProjectUsage rooms (which already deliver locally).
    */
   public static parseRoomScope(room: string): string | null {
-    const tenantId: string = this.getTenantIdOfRoom(room);
+    const tenantId: string | null = this.getTenantIdOfRoom(room);
     if (!tenantId) {
       return null;
     }

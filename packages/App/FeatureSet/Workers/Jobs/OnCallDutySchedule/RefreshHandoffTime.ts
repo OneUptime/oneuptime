@@ -1,3 +1,4 @@
+import ObjectID from "Common/Types/ObjectID";
 import RunCron from "../../Utils/Cron";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import logger from "Common/Server/Utils/Logger";
@@ -61,7 +62,9 @@ RunCron(
           await OnCallDutyPolicyScheduleService.findAllBy({
             query: {
               ...baseQuery,
-              ...(afterId ? { _id: QueryHelper.greaterThan(afterId) } : {}),
+              ...(afterId
+                ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+                : {}),
             },
             select: {
               _id: true,

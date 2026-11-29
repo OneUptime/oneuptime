@@ -1,3 +1,4 @@
+import ObjectID from "Common/Types/ObjectID";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import RunCron from "App/FeatureSet/Workers/Utils/Cron";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -101,7 +102,9 @@ RunCron(
 
     while (!deadline.hasPassed()) {
       const projects: Array<Project> = await ProjectService.findAllBy({
-        query: afterId ? { _id: QueryHelper.greaterThan(afterId) } : {},
+        query: afterId
+          ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+          : {},
         select: {
           _id: true,
         },

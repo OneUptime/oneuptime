@@ -331,7 +331,8 @@ export default class RunRunbook {
     await RunbookExecutionService.updateColumnsByIdWithoutHooks({
       id: new ObjectID(executionId),
       data: {
-        stepExecutions: stepExecutions as unknown as JSONArray,
+        // Cast avoids TS2589 recursive JSONArray instantiation depth inside updateColumnsByIdWithoutHooks.
+        stepExecutions: stepExecutions as unknown as any,
         status,
       },
     });

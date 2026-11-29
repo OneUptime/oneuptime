@@ -118,7 +118,9 @@ async function pruneUnseenAppsAndRevisions(
       await CloudResourceService.findBy({
         query: {
           cloudResourceKind: CloudResourceKind.Environment,
-          ...(afterId ? { _id: QueryHelper.greaterThan(afterId) } : {}),
+          ...(afterId
+            ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+            : {}),
         },
         select: { _id: true, lastSeenAt: true },
         sort: { _id: SortOrder.Ascending },
@@ -276,7 +278,9 @@ RunCron(
               // Only environments have instances.
               cloudResourceKind: CloudResourceKind.Environment,
               otelCollectorStatus: "connected",
-              ...(afterId ? { _id: QueryHelper.greaterThan(afterId) } : {}),
+              ...(afterId
+                ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+                : {}),
             },
             select: {
               _id: true,

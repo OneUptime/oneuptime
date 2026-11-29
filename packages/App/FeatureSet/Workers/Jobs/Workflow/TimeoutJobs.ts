@@ -1,3 +1,4 @@
+import ObjectID from "Common/Types/ObjectID";
 import RunCron from "../../Utils/Cron";
 import OneUptimeDate from "Common/Types/Date";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -24,7 +25,7 @@ RunCron(
             createdAt: QueryHelper.lessThan(OneUptimeDate.getSomeMinutesAgo(5)),
             workflowStatus: WorkflowStatus.Scheduled,
             ...(stalledAfterId
-              ? { _id: QueryHelper.greaterThan(stalledAfterId) }
+              ? { _id: QueryHelper.greaterThan(new ObjectID(stalledAfterId)) }
               : {}),
           },
           select: {
@@ -91,7 +92,7 @@ RunCron(
             workflowStatus: WorkflowStatus.Waiting,
             resumeAt: QueryHelper.lessThan(OneUptimeDate.getSomeMinutesAgo(10)),
             ...(waitingAfterId
-              ? { _id: QueryHelper.greaterThan(waitingAfterId) }
+              ? { _id: QueryHelper.greaterThan(new ObjectID(waitingAfterId)) }
               : {}),
           },
           select: {

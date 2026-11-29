@@ -1,3 +1,4 @@
+import ObjectID from "Common/Types/ObjectID";
 import RunCron from "../../Utils/Cron";
 import OneUptimeDate from "Common/Types/Date";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -56,7 +57,9 @@ RunCron(
             query: {
               ...inProgressQuery,
               endsAt: QueryHelper.lessThan(now),
-              ...(afterId ? { _id: QueryHelper.greaterThan(afterId) } : {}),
+              ...(afterId
+                ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+                : {}),
             },
             props: {
               isRoot: true,
