@@ -105,9 +105,13 @@ const namesLineage: (lang: string, line: string) => boolean = (
   return line.toLowerCase().includes(stem);
 };
 
-// AIToolbox's list of tools: from its opening to the bracket that closes it.
+/*
+ * AIToolbox's list of tools: from its opening to the bracket that closes it.
+ * It is built on first use since #11612 (buildTools), no longer as the
+ * module loads.
+ */
 const TOOL_LIST_START: string =
-  "private static readonly tools: Array<ObservabilityTool> = [";
+  "function buildTools(): Array<ObservabilityTool> {";
 
 const toolListOf: (source: string) => string = (source: string): string => {
   const start: number = source.indexOf(TOOL_LIST_START);
