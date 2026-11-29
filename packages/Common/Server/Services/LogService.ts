@@ -124,18 +124,21 @@ export class LogService extends AnalyticsDatabaseService<Log> {
   /*
    * The prefilter as a ClickHouse condition on the body, its words bound as
    * parameters: a line holds one of `anyOf`, or matches one of the groups.
-   * Every word is sent hex encoded (Statement's sendAsHex): ClickHouse writes
-   * a failed query down, and the scan reads the logs it is written in -
-   * where its own words, all together, would pass this very filter
-   * (issue #6419). Each list of words is one parameter, however many words
-   * it holds: a parameter a word took the read past the 1,000 fields
-   * ClickHouse 26.7 takes in a request, and it read nothing (issue #10520).
+   * Every word is kept out of the query's plan (Statement's keepOutOfPlan):
+   * sent hex encoded and decoded only as the query runs. ClickHouse writes
+   * a failed query down, and its planner prints the condition it moves to
+   * PREWHERE or caches, constants and all, at Trace or Debug; the scan
+   * reads the logs those lines are written in - where its own words, all
+   * together, would pass this very filter (issues #6419 and #10571). Each
+   * list of words is one parameter, however many words it holds: a
+   * parameter a word took the read past the 1,000 fields ClickHouse 26.7
+   * takes in a request, and it read nothing (issue #10520).
    */
   public static buildSecurityLogPrefilter(): Statement {
     const statement: Statement = SQL`(multiSearchAnyCaseInsensitive(body, ${{
       type: TableColumnType.ArrayText,
       value: [...SECURITY_LOG_PREFILTER.anyOf],
-      sendAsHex: true,
+      keepOutOfPlan: true,
     }})`;
 
     for (const group of SECURITY_LOG_PREFILTER.groups) {
@@ -143,7 +146,7 @@ export class LogService extends AnalyticsDatabaseService<Log> {
         SQL` OR (positionCaseInsensitive(body, ${{
           type: TableColumnType.Text,
           value: group.requires,
-          sendAsHex: true,
+          keepOutOfPlan: true,
         }}) > 0`,
       );
 
@@ -153,7 +156,7 @@ export class LogService extends AnalyticsDatabaseService<Log> {
           SQL` AND multiSearchAnyCaseInsensitive(body, ${{
             type: TableColumnType.ArrayText,
             value: [...group.requiresAnyOf],
-            sendAsHex: true,
+            keepOutOfPlan: true,
           }})`,
         );
       }
@@ -162,7 +165,7 @@ export class LogService extends AnalyticsDatabaseService<Log> {
         SQL` AND multiSearchAnyCaseInsensitive(body, ${{
           type: TableColumnType.ArrayText,
           value: [...group.anyOf],
-          sendAsHex: true,
+          keepOutOfPlan: true,
         }})`,
       );
 
@@ -171,7 +174,7 @@ export class LogService extends AnalyticsDatabaseService<Log> {
           SQL` AND (NOT multiSearchAnyCaseInsensitive(body, ${{
             type: TableColumnType.ArrayText,
             value: [...group.noneOf],
-            sendAsHex: true,
+            keepOutOfPlan: true,
           }})`,
         );
 
@@ -180,7 +183,7 @@ export class LogService extends AnalyticsDatabaseService<Log> {
             SQL` OR multiSearchAnyCaseInsensitive(body, ${{
               type: TableColumnType.ArrayText,
               value: [...group.unlessAnyOf],
-              sendAsHex: true,
+              keepOutOfPlan: true,
             }})`,
           );
         }

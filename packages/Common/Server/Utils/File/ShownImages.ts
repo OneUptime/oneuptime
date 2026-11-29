@@ -31,7 +31,9 @@ import ObjectID from "../../../Types/ObjectID";
  *     recorded against it: images of the record's own project only, not
  *     deleted. One statement per write, and none for a write that names no
  *     image, which is most of them. Records written before were read in
- *     once (BackfillShownImages1809187821479);
+ *     once (BackfillShownImages1809187821479), and those a server of the
+ *     release before saved while the upgrade rolled out are read again a
+ *     day later (ShownImagesMissedDuringUpgrade, #11554);
  *   - a row is never taken back: an image edited out, or a record deleted,
  *     leaves its row, which opens nothing - the record is read again, as the
  *     person asking, every time it is asked (ShownImageAccess).

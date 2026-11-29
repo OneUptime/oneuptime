@@ -42,7 +42,7 @@ import {
 import { getEntityDropdownEmptyListText } from "./EntityDropdownEmptyList";
 import useLabelSearch, { LabelSearch } from "./LabelSearch";
 import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
-import { ARCHIVED_COLUMN } from "../../../Utils/ArchivableValues";
+import ArchiveSwitchSelect from "../../Utils/ArchiveSwitchSelect";
 import ArchivedTag from "../ArchivedTag/ArchivedTag";
 import {
   SharedNameMark,
@@ -518,10 +518,13 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     : ArchivedValuePicker.getPickerQuery(modelType, props.query);
   /*
    * The archive switch of a record that is no value (marksArchivedRecords):
-   * every read selects it, so an archived one is marked wherever it shows.
+   * every read selects it, so an archived one is marked wherever it shows -
+   * for a reader who may read it (ArchiveSwitchSelect). The server refuses
+   * a whole read that selects a column its reader may not read, and then
+   * the search would offer nothing (#11561).
    */
   const recordArchiveSelect: Record<string, true> = props.marksArchivedRecords
-    ? { [ARCHIVED_COLUMN]: true }
+    ? ArchiveSwitchSelect.getSelect(modelType)
     : {};
   /*
    * What a search reads to mark an archived value it offers: a list's filter

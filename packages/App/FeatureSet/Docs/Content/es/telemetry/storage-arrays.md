@@ -34,15 +34,18 @@ Un clúster **Dell PowerScale** se lee de otra manera: el agente consulta cada u
 
 ```mermaid title="De la cabina a OneUptime"
 flowchart TB
-    collector["Colector"] -->|"FlashArray,<br/>Purity//FA 6.7+"| array["La cabina,<br/>puerto 443"]
+    collector["Colector"] -->|"FlashArray,<br/>Purity//FA<br/>6.7+"| array["La cabina,<br/>puerto 443"]
     collector -->|"FlashArray anterior,<br/>FlashBlade"| exporter["Exportador<br/>de Pure"]
     exporter -->|"Token de API"| array
     collector -->|"ONTAP"| harvest["NetApp<br/>Harvest"]
     harvest -->|"usuario de solo lectura,<br/>API REST"| cluster["El clúster,<br/>puerto 443"]
+    array ~~~ nodes
+    collector -->|"SNMP"| nodes["PowerScale:<br/>cada nodo,<br/>UDP 161"]
     collector -->|"OTLP"| oneuptime["OneUptime"]
-    collector -->|"PowerStore"| dell["Dell's<br/>exporter"]
-    dell -->|"user and password"| array
-    array -->|"syslog, port 5514"| syslog["Syslog collector"]
+    cluster ~~~ dell
+    collector -->|"PowerStore"| dell["Exportador<br/>de Dell"]
+    dell -->|"usuario y<br/>contraseña,<br/>API REST"| powerstore["El clúster<br/>PowerStore,<br/>puerto 443"]
+    powerstore -->|"syslog,<br/>puerto 5514"| syslog["Recolector<br/>syslog"]
     syslog -->|"OTLP"| oneuptime
 ```
 

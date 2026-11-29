@@ -23,6 +23,25 @@ jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
+/*
+ * Whether this test's reader may read a resource's archive switch: the
+ * facet asks PermissionGate (#11561), whose import chain reads `window`. A
+ * member who reads the resources reads their switch too (its read
+ * permissions are the tables'); one test takes it away.
+ */
+let mockMayReadArchiveSwitch: boolean = true;
+
+jest.mock("Common/UI/Utils/PermissionGate", () => {
+  return {
+    __esModule: true,
+    default: {
+      canReadColumn: (_model: unknown, column: string): boolean => {
+        return column !== "isArchived" || mockMayReadArchiveSwitch;
+      },
+    },
+  };
+});
+
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import buildAffectedResourcesFacet, {
   NO_RESOURCE_ID,
@@ -96,6 +115,7 @@ function ids(count: number): Array<string> {
 }
 
 beforeEach(() => {
+  mockMayReadArchiveSwitch = true;
   getListMock.mockReset();
   getListMock.mockResolvedValue({ data: [], count: 0, skip: 0, limit: 0 });
 });
@@ -453,6 +473,55 @@ describe("the chip's search", () => {
         }),
     ).toEqual([
       ["old-web", true],
+      ["web", false],
+    ]);
+  });
+
+  test("a reader who may not read the archive switch is never asked for it: every resource is still offered, unmarked (#11561)", async () => {
+    mockMayReadArchiveSwitch = false;
+    getListMock.mockImplementation(
+      async (args: { modelType: { name: string }; select: JSONObject }) => {
+        // As the server answers that reader: a read naming the switch is refused whole.
+        if (Object.keys(args.select || {}).includes("isArchived")) {
+          throw new Error("You may not read isArchived of these resources.");
+        }
+
+        if (args.modelType.name === "Host") {
+          return {
+            data: [
+              { id: new ObjectID(RESOURCE_ID), name: "old-web" },
+              { id: new ObjectID(OTHER_ID), name: "web" },
+            ],
+            count: 2,
+            skip: 0,
+            limit: 0,
+          };
+        }
+        return { data: [], count: 0, skip: 0, limit: 0 };
+      },
+    );
+
+    const options: Array<FilterChipDropdownOption> = await alertFacet()
+      .loadOptions!(PROJECT_ID, "web");
+
+    expect(getListMock.mock.calls.length).toBeGreaterThan(0);
+
+    for (const call of getListMock.mock.calls) {
+      expect(
+        (call[0] as { select: JSONObject }).select["isArchived"],
+      ).toBeUndefined();
+    }
+
+    expect(
+      options
+        .filter((option: FilterChipDropdownOption): boolean => {
+          return option.group === "Hosts";
+        })
+        .map((option: FilterChipDropdownOption) => {
+          return [option.label, Boolean(option.isArchived)];
+        }),
+    ).toEqual([
+      ["old-web", false],
       ["web", false],
     ]);
   });

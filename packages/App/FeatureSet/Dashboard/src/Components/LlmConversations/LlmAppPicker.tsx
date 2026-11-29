@@ -13,6 +13,7 @@ import {
 } from "Common/UI/Components/EntityDropdown/HeldValueOptions";
 import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
 import { SERVICE_COLOR_FIELD } from "../Telemetry/TelemetryServiceScope";
+import ArchiveSwitchSelect from "Common/UI/Utils/ArchiveSwitchSelect";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -40,15 +41,28 @@ import React, {
  */
 
 /*
- * What the held app is read with: its name, its colour (the dot a picked
- * one draws too) and whether it is archived.
+ * What the held app is read with, by every reader of the project's apps:
+ * its name and its colour (the dot a picked one draws too).
  */
 export const LLM_APP_HELD_SELECT: Select<BaseModel> = {
   _id: true,
   name: true,
   serviceColor: true,
-  isArchived: true,
 } as Select<BaseModel>;
+
+/*
+ * The above, and whether it is archived for a reader who may read that
+ * (ArchiveSwitchSelect): the server refuses a whole read that selects a
+ * column its reader may not read, and the held app would go unnamed
+ * (#11561). Decided as the read goes out.
+ */
+export const getLlmAppHeldSelect: () => Select<BaseModel> =
+  (): Select<BaseModel> => {
+    return {
+      ...LLM_APP_HELD_SELECT,
+      ...ArchiveSwitchSelect.getSelect(Service),
+    } as Select<BaseModel>;
+  };
 
 export interface ComponentProps {
   // The app the list is narrowed to; "" for every app.
@@ -65,7 +79,7 @@ const LlmAppPicker: FunctionComponent<ComponentProps> = (
   const held: HeldValueOptions = useHeldValueOptions({
     modelType: Service,
     ids: props.serviceId ? [props.serviceId] : [],
-    select: LLM_APP_HELD_SELECT,
+    select: getLlmAppHeldSelect(),
     colorField: SERVICE_COLOR_FIELD,
     notFoundLabel: ENTITY_DROPDOWN_NOT_FOUND_LABEL,
   });
