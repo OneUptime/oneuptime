@@ -83,9 +83,8 @@ const useVisibilityAwareInterval: (
   intervalMs: number | null,
   options?: UseVisibilityAwareIntervalOptions,
 ): void => {
-  const callbackRef: MutableRefObject<() => void | Promise<void>> = useRef<
-    () => void | Promise<void>
-  >(callback);
+  const callbackRef: MutableRefObject<() => void | Promise<void>> =
+    useRef<() => void | Promise<void>>(callback);
   callbackRef.current = callback;
 
   const randomRef: MutableRefObject<() => number> = useRef<() => number>(

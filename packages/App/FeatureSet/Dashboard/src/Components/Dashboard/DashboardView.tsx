@@ -218,8 +218,10 @@ type SaveDashboardViewConfigFunction = (
  * LIMIT_PER_PROJECT catalog is lazy-loaded only when entering Edit mode and
  * reused across edits within the same project for the session.
  */
-const fullMetricTypeCatalogByProject: Map<string, Array<MetricType>> =
-  new Map();
+const fullMetricTypeCatalogByProject: Map<
+  string,
+  Array<MetricType>
+> = new Map();
 
 export function clearDashboardMetricTypeCatalogCache(): void {
   fullMetricTypeCatalogByProject.clear();

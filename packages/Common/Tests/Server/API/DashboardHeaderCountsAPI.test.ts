@@ -1,10 +1,4 @@
-import {
-  beforeEach,
-  describe,
-  expect,
-  jest,
-  test,
-} from "@jest/globals";
+import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import { computeDashboardHeaderCounts } from "../../../Server/API/DashboardHeaderCountsAPI";
 import IncidentService from "../../../Server/Services/IncidentService";
 import AlertService from "../../../Server/Services/AlertService";
@@ -70,7 +64,11 @@ function makeUserProps(options?: {
   };
 }
 
-function makeStatus(id: ObjectID, order: number, isClosed: boolean): SecurityCaseStatus {
+function makeStatus(
+  id: ObjectID,
+  order: number,
+  isClosed: boolean,
+): SecurityCaseStatus {
   const status: SecurityCaseStatus = new SecurityCaseStatus();
   status.id = id;
   status.order = order;
@@ -198,8 +196,8 @@ describe("DashboardHeaderCountsAPI (computeDashboardHeaderCounts)", () => {
       teamMemberCountSpy,
     ]) {
       expect(spy).toHaveBeenCalledTimes(1);
-      const callArg: { props: DatabaseCommonInteractionProps } =
-        spy.mock.calls[0]![0] as { props: DatabaseCommonInteractionProps };
+      const callArg: { props: DatabaseCommonInteractionProps } = spy.mock
+        .calls[0]![0] as { props: DatabaseCommonInteractionProps };
       expect(callArg.props.isRoot).toBe(false);
       expect(callArg.props.isMultiTenantRequest).toBe(true);
       expect(callArg.props.tenantId).toBeUndefined();
@@ -216,8 +214,8 @@ describe("DashboardHeaderCountsAPI (computeDashboardHeaderCounts)", () => {
       aiInsightCountSpy,
     ]) {
       expect(spy).toHaveBeenCalledTimes(1);
-      const callArg: { props: DatabaseCommonInteractionProps } =
-        spy.mock.calls[0]![0] as { props: DatabaseCommonInteractionProps };
+      const callArg: { props: DatabaseCommonInteractionProps } = spy.mock
+        .calls[0]![0] as { props: DatabaseCommonInteractionProps };
       expect(callArg.props.isRoot).toBe(false);
       expect(callArg.props.isMultiTenantRequest).toBeUndefined();
       expect(callArg.props.tenantId?.toString()).toBe(PROJECT_ID.toString());

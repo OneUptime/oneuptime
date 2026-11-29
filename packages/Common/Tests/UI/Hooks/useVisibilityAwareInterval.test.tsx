@@ -13,6 +13,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { Mock } from "jest-mock";
 
 interface ProbeProps {
   callback: () => void | Promise<void>;
@@ -79,10 +80,10 @@ describe("computeJitteredDelayMs", () => {
   });
 
   test("returns exact interval when jitterRatio is 0", () => {
-    const rng: jest.Mock = jest.fn(() => {
+    const rng: Mock<() => number> = jest.fn(() => {
       return 0.99;
     });
-    expect(computeJitteredDelayMs(30000, 0, rng as () => number)).toBe(30000);
+    expect(computeJitteredDelayMs(30000, 0, rng)).toBe(30000);
     expect(rng).not.toHaveBeenCalled();
   });
 
@@ -116,7 +117,7 @@ describe("useVisibilityAwareInterval", () => {
   });
 
   test("does not schedule timers when intervalMs is null or enabled is false", () => {
-    const cb: jest.Mock = jest.fn();
+    const cb: Mock<() => void | Promise<void>> = jest.fn();
 
     const view: ReturnType<typeof render> = render(
       <IntervalProbe callback={cb} intervalMs={null} />,
@@ -134,7 +135,7 @@ describe("useVisibilityAwareInterval", () => {
   });
 
   test("applies jitter bounds via chained timeouts", () => {
-    const cb: jest.Mock = jest.fn();
+    const cb: Mock<() => void | Promise<void>> = jest.fn();
     const values: Array<number> = [0, 1, 0.5]; // 9000ms, 11000ms, 10000ms
     let idx: number = 0;
 
@@ -171,7 +172,7 @@ describe("useVisibilityAwareInterval", () => {
   });
 
   test("pauses while document is hidden and fires one catch-up tick on becoming visible after interval elapses", () => {
-    const cb: jest.Mock = jest.fn();
+    const cb: Mock<() => void | Promise<void>> = jest.fn();
 
     render(<IntervalProbe callback={cb} intervalMs={10000} jitterRatio={0} />);
 
@@ -198,7 +199,7 @@ describe("useVisibilityAwareInterval", () => {
   });
 
   test("resumes with remaining time without immediate catch-up when hidden briefly", () => {
-    const cb: jest.Mock = jest.fn();
+    const cb: Mock<() => void | Promise<void>> = jest.fn();
 
     render(<IntervalProbe callback={cb} intervalMs={10000} jitterRatio={0} />);
 
@@ -219,7 +220,7 @@ describe("useVisibilityAwareInterval", () => {
 
   test("skips overlapping ticks while an async callback Promise is still in-flight", async () => {
     let resolvePending: (() => void) | null = null;
-    const cb: jest.Mock = jest.fn(() => {
+    const cb: Mock<() => Promise<void>> = jest.fn(() => {
       return new Promise<void>((resolve: () => void) => {
         resolvePending = resolve;
       });
@@ -248,7 +249,7 @@ describe("useVisibilityAwareInterval", () => {
 
   test("clears in-flight guard even when an async callback rejects", async () => {
     let rejectPending: ((err: Error) => void) | null = null;
-    const cb: jest.Mock = jest.fn(() => {
+    const cb: Mock<() => Promise<void>> = jest.fn(() => {
       return new Promise<void>(
         (_resolve: () => void, reject: (err: Error) => void) => {
           rejectPending = reject;
@@ -271,8 +272,8 @@ describe("useVisibilityAwareInterval", () => {
   });
 
   test("always calls the latest callback without resetting the timer on re-render", () => {
-    const first: jest.Mock = jest.fn();
-    const second: jest.Mock = jest.fn();
+    const first: Mock<() => void> = jest.fn();
+    const second: Mock<() => void> = jest.fn();
 
     const view: ReturnType<typeof render> = render(
       <IntervalProbe callback={first} intervalMs={10000} jitterRatio={0} />,
@@ -290,7 +291,7 @@ describe("useVisibilityAwareInterval", () => {
   });
 
   test("supports immediate mode and delays immediate tick until visible if mounted hidden", () => {
-    const cb: jest.Mock = jest.fn();
+    const cb: Mock<() => void | Promise<void>> = jest.fn();
     setDocumentVisibility("hidden");
 
     render(
@@ -311,7 +312,7 @@ describe("useVisibilityAwareInterval", () => {
   });
 
   test("cleans up timers and visibilitychange listener on unmount", () => {
-    const cb: jest.Mock = jest.fn();
+    const cb: Mock<() => void | Promise<void>> = jest.fn();
     const removeSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
       document,
       "removeEventListener",

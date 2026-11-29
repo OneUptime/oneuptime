@@ -125,7 +125,10 @@ describe("a public dashboard's first load", () => {
    */
   test("defers the Monitor List widget's overdue rule and family until a Monitor List widget renders", () => {
     expect(
-      inputsUnder(built!.firstLoad, "Utils/Monitor/MonitorFirstCheckOverdue.ts"),
+      inputsUnder(
+        built!.firstLoad,
+        "Utils/Monitor/MonitorFirstCheckOverdue.ts",
+      ),
     ).toEqual([]);
     expect(
       inputsUnder(
@@ -236,7 +239,10 @@ describe("a public dashboard's first load", () => {
     ["the Table widget", "DashboardTableComponent.tsx"],
     ["the Gauge widget", "DashboardGaugeComponent.tsx"],
     ["the Monitor List widget", "DashboardMonitorListComponent.tsx"],
-    ["the Kubernetes Pod List widget", "DashboardKubernetesPodListComponent.tsx"],
+    [
+      "the Kubernetes Pod List widget",
+      "DashboardKubernetesPodListComponent.tsx",
+    ],
     ["the Ceph Pool List widget", "DashboardCephPoolListComponent.tsx"],
     [
       "the Storage Array Volume List widget",

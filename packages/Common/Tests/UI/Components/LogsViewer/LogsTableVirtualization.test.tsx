@@ -1,12 +1,12 @@
 import "@testing-library/jest-dom";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import {
-  afterEach,
-  describe,
-  expect,
-  jest,
-  test,
-} from "@jest/globals";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import React from "react";
 import Log from "../../../../Models/AnalyticsModels/Log";
 import LogsTable, {
@@ -219,8 +219,10 @@ describe("LogsTable virtualization and memoized rows (#11751)", () => {
     const initialLog0Reads: number = bodyAccessCounts["log-0"]!;
     const initialLog1Reads: number = bodyAccessCounts["log-1"]!;
 
-    // Simulate a live-tail refresh prepending a brand-new log while existing Log instances stay unchanged,
-    // even with a fresh inline onRowClick and fresh selectedColumns array literal!
+    /*
+     * Simulate a live-tail refresh prepending a brand-new log while existing Log instances stay unchanged,
+     * even with a fresh inline onRowClick and fresh selectedColumns array literal!
+     */
     const freshLog: Log = makeLogs(1)[0]!;
     (freshLog as unknown as { id: string }).id = "log-new";
     freshLog.body = "Newest live-tail entry";
