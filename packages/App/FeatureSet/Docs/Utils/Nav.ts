@@ -266,6 +266,10 @@ const DocsNav: NavGroup[] = [
         url: "/docs/monitor/incoming-request-monitor",
       },
       {
+        title: "Cron Job Monitor",
+        url: "/docs/monitor/cron-job-monitor",
+      },
+      {
         title: "Incoming Email Monitor",
         url: "/docs/monitor/incoming-email-monitor",
       },

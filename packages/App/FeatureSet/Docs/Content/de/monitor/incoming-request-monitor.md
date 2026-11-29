@@ -42,6 +42,8 @@ Verwenden Sie ihn, um:
 - Warnungen von Prometheus Alertmanager, Grafana und anderen Alarmsystemen zu empfangen
 - Heartbeat-Signale von jedem HTTP-fähigen System zu verfolgen
 
+Für einen Job, der nach Zeitplan läuft, verwenden Sie den [Cron-Job-Überwachung](/docs/monitor/cron-job-monitor): Er kennt den Zeitplan sowie Dauer und Ergebnis jedes Laufs.
+
 ## Einen Monitor für eingehende Anfragen erstellen
 
 :::steps
