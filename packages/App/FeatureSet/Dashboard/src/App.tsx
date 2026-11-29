@@ -494,9 +494,8 @@ const App: () => JSX.Element = () => {
 
     const currentRoute: Route = Navigation.getCurrentRoute();
 
-    const hiddenProducts: Array<ProductKey> = parseProjectProductSettings(
-      project.productSettings,
-    ).hidden;
+    const hiddenProducts: Array<ProductKey> =
+      parseProjectProductSettings(project.productSettings)?.hidden || [];
 
     const decision: ProjectSelectionNavigationDecision =
       getProjectSelectionNavigationDecision({

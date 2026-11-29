@@ -398,14 +398,14 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
                 (hubGroup: MenuHub): ReactElement => {
                   const hubTitle: string = getHubTitle(
                     hubGroup.hub,
-                    (text: string) => {
-                      return translator.translateText(text);
+                    (text: string): string => {
+                      return translator.translateText(text) || text;
                     },
                   );
                   const hubDescription: string | undefined = getHubDescription(
                     hubGroup.hub,
-                    (text: string) => {
-                      return translator.translateText(text);
+                    (text: string): string => {
+                      return translator.translateText(text) || text;
                     },
                   );
 
