@@ -68,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<A_UNIQUE_NAME_FOR_THIS_CLUSTER>
 ```
 
@@ -111,7 +111,7 @@ On OpenShift, the default security context constraint (SCC), `restricted-v2`, re
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod
 ```
 @tab GKE Autopilot
@@ -119,7 +119,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-gke-autopilot \
   --set preset=gke-autopilot
 ```
@@ -128,7 +128,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-eks-fargate \
   --set preset=eks-fargate
 ```
@@ -137,7 +137,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-openshift \
   --set preset=openshift
 ```
@@ -154,7 +154,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -166,7 +166,7 @@ Or keep them in a values file:
 ```yaml title="values.yaml"
 oneuptime:
   url: https://oneuptime.com
-  apiKey: <YOUR_API_KEY>
+  ingestionKey: <YOUR_INGESTION_KEY>
   labels:
     team: payments
     env: production
@@ -372,7 +372,7 @@ Profiling needs **Linux 5.10** or later, and a privileged pod with the node's pr
 | Option | Default | What it does |
 | --- | --- | --- |
 | `oneuptime.url` | (required) | Your OneUptime URL. |
-| `oneuptime.apiKey` | (required) | The ingestion key, from **Project Settings → Telemetry & APM → Ingestion Keys**. Sent as the `x-oneuptime-token` header; a project API key does not work. |
+| `oneuptime.ingestionKey` | (required) | The ingestion key, from **Project Settings → Telemetry & APM → Ingestion Keys**. Sent as the `x-oneuptime-token` header; a project API key does not work. Legacy alias: `oneuptime.apiKey` (deprecated, still supported). |
 | `clusterName` | (required) | The cluster's name, unique in the project. Every record carries it as `k8s.cluster.name`. |
 | `preset` | (empty: `standard`) | `standard`, `gke-autopilot`, `eks-fargate`, `openshift` or `openshift-restricted`. See [Pick a preset](#pick-a-preset). |
 | `oneuptime.labels` | `{}` | Labels for every record from this agent. See [Tag the cluster with labels](#tag-the-cluster-with-labels). |
