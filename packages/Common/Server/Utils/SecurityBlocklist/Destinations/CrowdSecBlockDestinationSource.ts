@@ -8,12 +8,12 @@ import {
   ConnectorTransport,
   SecurityConnectorSettings,
 } from "../../SecurityEvent/Connectors/Types";
-import CrowdSecLapiClient from "../../SecurityEvent/Response/CrowdSecLapiClient";
 import SecurityBlockDestination from "../SecurityBlockDestination";
 import { SecurityBlockDestinationSource } from "../SecurityBlockDestinations";
 import { LIMIT_PER_PROJECT } from "../../../../Types/Database/LimitMax";
 import ObjectID from "../../../../Types/ObjectID";
 import { SecurityBlockDestinationProvider } from "../../../../Types/SecurityBlocklist/SecurityBlockEnforcement";
+import { canCrowdSecChallenge } from "../../../../Types/SecurityEvent/CrowdSec/CrowdSecConnectionSettings";
 import { isBlockingTurnedOn } from "../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import SecurityEventConnectorProvider from "../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
 import CrowdSecBlockDestination from "./CrowdSecBlockDestination";
@@ -21,10 +21,12 @@ import CrowdSecBlockDestination from "./CrowdSecBlockDestination";
 /*
  * WHERE A PROJECT'S BLOCKLIST IS ENFORCED IN CROWDSEC (#11158): one
  * destination per CrowdSec connection whose "Block addresses with
- * CrowdSec" is on and that holds its Local API's URL, machine and
- * password. A connection with it off is never written to: the switch is
- * the opt-in, with the permission it takes, and a connection made to
- * receive alerts only never signs in to anything.
+ * CrowdSec" is on and that holds its Local API's URL and a machine - its
+ * ID and password, or its client certificate and key (#11517). A
+ * connection with it off is never written to: the switch is the opt-in,
+ * with the permission it takes, and a connection made to receive alerts
+ * only never signs in to anything. Its "Challenge with a captcha" says
+ * whether a challenge is a captcha there (#11516).
  *
  * A destination is named "CrowdSec", and by its connection's name too when
  * the project blocks through more than one CrowdSec - a staging and a
@@ -91,12 +93,10 @@ export const CrowdSecBlockDestinationSource: SecurityBlockDestinationSource = {
             connections.length > 1 && connectionName
               ? `${CROWDSEC_DESTINATION_PRODUCT} (${connectionName})`
               : CROWDSEC_DESTINATION_PRODUCT,
-          client: new CrowdSecLapiClient({
-            lapiUrl: lapi.lapiUrl,
-            machineId: lapi.machineId,
-            password: lapi.password,
-            transport,
-          }),
+          // Its machine, by its password or its client certificate, LAPI's certificate checked (#11517).
+          client: CrowdSecConnector.buildClientFor(lapi, transport),
+          // A challenge is a captcha once its bouncers can show one (#11516).
+          canChallenge: canCrowdSecChallenge(connection.config),
         }),
       );
     }

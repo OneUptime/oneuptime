@@ -63,9 +63,11 @@ import {
 } from "./DataSecurityPills";
 import {
   ANYONE_COULD_READ,
+  HELD_FOR_ANOTHER_SAID_BY_SOMEONE,
   OPEN_DAYS,
   OPEN_HOURS,
   OUTSIDE_ACCOUNTS,
+  OWN_DATA_SAID_BY_SOMEONE,
   PEOPLE_SAID_IN,
   SECRET_REMOVED,
   SECRET_STILL_THERE,
@@ -754,6 +756,17 @@ export const ComplianceFactLine: FunctionComponent<{
               return describePlaces(fact.places, sentence);
             }),
           })}
+        </span>
+      );
+    // Whose data it is, as a person said on the Was It a Breach? card (#11513).
+    case ComplianceFactKind.DataHeldFor:
+      return (
+        <span className={ROW_CLASS_NAME}>
+          {text(
+            fact.forAnother
+              ? HELD_FOR_ANOTHER_SAID_BY_SOMEONE
+              : OWN_DATA_SAID_BY_SOMEONE,
+          )}
         </span>
       );
     case ComplianceFactKind.BreachObligation: {

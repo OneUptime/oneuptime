@@ -56,6 +56,19 @@ export enum ResponseActionKind {
    * expiry and the case's timeline hold as for any block.
    */
   BlockIndicator = "BlockIndicator",
+  /*
+   * Lifts CrowdSec's ban of one of the project's own addresses (#11519),
+   * through the CrowdSec connection that sent its alert, where that
+   * connection may change CrowdSec (Block addresses with CrowdSec).
+   */
+  LiftCrowdSecBan = "LiftCrowdSecBan",
+}
+
+// What a LiftCrowdSecBan action lifts, and through which connection.
+export interface ResponseCrowdSecBan {
+  connectionId: string;
+  // The address or range, as blocks write it.
+  value: string;
 }
 
 // What a BlockIndicator action blocks, and how.
@@ -81,6 +94,8 @@ export interface ResponseAction {
   link?: ResponseLink | undefined;
   // What a BlockIndicator action blocks.
   block?: ResponseBlockRequest | undefined;
+  // What a LiftCrowdSecBan action lifts (#11519).
+  crowdSecBan?: ResponseCrowdSecBan | undefined;
 }
 
 /*

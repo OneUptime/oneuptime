@@ -30,6 +30,12 @@ export interface SecurityBlockHolder {
   blocks: Array<SecurityBlockIndicatorType>;
   // Whether it can also quarantine the copies of a file it blocks.
   quarantinesFiles: boolean;
+  /*
+   * The connection it is enforced through, when there is one: which
+   * CrowdSec connection may change CrowdSec, so a case can lift CrowdSec's
+   * ban of the project's own address through it (#11519).
+   */
+  connectionId?: string | undefined;
 }
 
 // A value of each kind, for asking a destination whether it holds that kind at all.

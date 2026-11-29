@@ -6,20 +6,32 @@ import {
 } from "../../../../Types/SecurityBlocklist/SecurityBlock";
 import { SecurityBlockDestinationProvider } from "../../../../Types/SecurityBlocklist/SecurityBlockEnforcement";
 import {
+  SecurityBlockReason,
+  fillSecurityBlockReason,
+} from "../../../../Types/SecurityBlocklist/SecurityBlockReason";
+import {
+  crowdSecAllowlistReason,
+  crowdSecCannotChallengeReason,
+  crowdSecNetworksOnlyReason,
+} from "../../../../Types/SecurityBlocklist/CrowdSecBlocking";
+import {
   CROWDSEC_DECISION_BAN,
+  CROWDSEC_DECISION_CAPTCHA,
   CROWDSEC_ENDS_WHEN_LIFTED,
   CROWDSEC_META_BLOCK,
   CROWDSEC_META_CONNECTION,
   CROWDSEC_META_ENDS,
   CrowdSecScope,
+  fromCrowdSecAsValue,
+  toCrowdSecAsValue,
 } from "../../../../Types/SecurityEvent/CrowdSec/CrowdSecDecisions";
 import NetworkAddressBlockUtil, {
   NetworkAddressBlock,
 } from "../../../../Utils/NetworkTraffic/NetworkAddressBlock";
 import CrowdSecLapiClient, {
   CrowdSecAllowlist,
-  CrowdSecBan,
-  CrowdSecBanBatchResult,
+  CrowdSecDecisionBatchResult,
+  CrowdSecDecisionRequest,
   CrowdSecHeldDecision,
 } from "../../SecurityEvent/Response/CrowdSecLapiClient";
 import SecurityBlockDestination, {
@@ -36,28 +48,41 @@ import SecurityBlockDestination, {
  * connection whose "Block addresses with CrowdSec" is on. Every call goes
  * through the connection's own LAPI client, signed in as the machine it
  * holds (CrowdSecLapiClient); CrowdSec's remediation components - its
- * firewall, nginx, Traefik and other bouncers - then enforce each ban
+ * firewall, nginx, Traefik and other bouncers - then enforce each decision
  * wherever they run, as they enforce CrowdSec's own.
  *
- * Each block of an address or a range is one ban decision, written as
- * `cscli decisions add` writes one (CrowdSecDecisions): CrowdSec holds it
- * as a manual decision, so it is never sent to CrowdSec's Central API
- * unless its owner shares manual decisions. CrowdSec bans; it does not
- * challenge for OneUptime (only some of its remediation components can, and
- * a firewall one would let the address through), so a challenge is not
- * applied here, and a policy's challenge that falls back to a block is
- * handed here as a block (canChallenge left out). A domain, a URL, a file
- * or an AS is no decision OneUptime makes in CrowdSec.
+ * Each block is one decision, written as `cscli decisions add` writes one
+ * (CrowdSecDecisions): CrowdSec holds it as a manual decision, so it is
+ * never sent to CrowdSec's Central API unless its owner shares manual
+ * decisions.
  *
- * How long a ban lasts:
+ *   - an address or a range is a decision of scope Ip or Range;
+ *   - a whole network by its AS (#11520) - Challenge This Network's, or a
+ *     Security Admin's block of an ASN - is a decision of scope AS, its
+ *     value the number alone. Only a bouncer that reads AS decisions
+ *     enforces it (the Cloudflare Worker bouncer); the block's Enforced At
+ *     says so (CrowdSecBlocking);
+ *   - a block is a ban; a challenge (#11516) - Challenge This Network, a
+ *     case's Challenge Instead, an automatic response policy's challenge -
+ *     is a captcha, once the connection says its bouncers can show one
+ *     (Challenge with a captcha: canChallenge). Until then a challenge is
+ *     not applied here, saying how to change that, and a policy's
+ *     challenge, which falls back to a block, is handed here as a block
+ *     and banned (getSecurityBlockActionAt). A firewall bouncer cannot show
+ *     a captcha and lets the address through, so the switch is off unless
+ *     someone turns it on.
+ *
+ * A domain, a URL or a file is no decision OneUptime makes in CrowdSec.
+ *
+ * How long a decision lasts:
  *
  *   - a block with an end is a decision until exactly that end: CrowdSec
  *     lifts it then by itself, whether or not OneUptime can reach it;
  *   - a block until it is lifted is a decision of a week, which OneUptime
- *     renews once three days or less are left: a ban OneUptime no longer
- *     keeps - the connection removed, its blocking turned off - ends
- *     within a week rather than in years, and a pass that cannot reach
- *     LAPI for days changes nothing meanwhile;
+ *     renews once three days or less are left: a decision OneUptime no
+ *     longer keeps - the connection removed, its blocking turned off -
+ *     ends within a week rather than in years, and a pass that cannot
+ *     reach LAPI for days changes nothing meanwhile;
  *   - a block renewed, shortened or made permanent is a new decision with
  *     the new end, and the old one ended after it (moveEnds()): never a
  *     moment unbanned.
@@ -65,12 +90,14 @@ import SecurityBlockDestination, {
  * CrowdSec's own allowlists are its owner's word on what it must never
  * ban, and `cscli decisions add` checks them; LAPI does not for a decision
  * a machine sends. So the destination reads them each pass (prepare())
- * and holds no ban of an address or range one of them holds, saying which
- * - and a ban it holds already is taken away once an allowlist holds it.
- * What the project trusts itself - its proxies, load balancers, edges -
- * is refused before any destination is asked (SecurityProtectedAddresses).
+ * and holds no decision on an address or range one of them holds, saying
+ * which - and a decision it holds already is taken away once an allowlist
+ * holds it. An allowlist holds addresses and ranges only: a network by its
+ * AS is never on one. What the project trusts itself - its proxies, load
+ * balancers, edges - is refused before any destination is asked
+ * (SecurityProtectedAddresses).
  *
- * OneUptime's own, and only them: a ban is filed under the scenario
+ * OneUptime's own, and only them: a decision is filed under the scenario
  * oneuptime/blocklist, and its alert's meta names the connection that made
  * it; readBack() returns no other - so the reconciler never ends a
  * person's decision, CrowdSec's own, or another project's on the same LAPI.
@@ -78,17 +105,19 @@ import SecurityBlockDestination, {
 
 const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
 
-// How long a ban of a block that stays until it is lifted lasts at a time.
+// How long a decision of a block that stays until it is lifted lasts at a time.
 export const CROWDSEC_UNTIL_LIFTED_IN_MS: number = 7 * DAY_IN_MS;
 
 // When it is renewed: once this little of it is left.
 export const CROWDSEC_RENEW_WHEN_LEFT_IN_MS: number = 3 * DAY_IN_MS;
 
 // Why CrowdSec holds none of a kind of block, in words the block shows.
-export const CROWDSEC_CANNOT_CHALLENGE: string =
-  "OneUptime bans in CrowdSec, and does not challenge through it";
-export const CROWDSEC_ADDRESSES_ONLY: string =
-  "OneUptime bans addresses and ranges in CrowdSec, nothing else";
+export const CROWDSEC_CANNOT_CHALLENGE: string = fillSecurityBlockReason(
+  crowdSecCannotChallengeReason(),
+);
+export const CROWDSEC_NETWORKS_ONLY: string = fillSecurityBlockReason(
+  crowdSecNetworksOnlyReason(),
+);
 
 // A ban's lists: each allowlist's blocks, read once a pass.
 interface ReadAllowlist {
@@ -100,7 +129,60 @@ export function getCrowdSecAllowlistReason(data: {
   value: string;
   allowlist: string;
 }): string {
-  return `CrowdSec's allowlist ${data.allowlist || "(unnamed)"} holds ${data.value}`;
+  return fillSecurityBlockReason(crowdSecAllowlistReason(data));
+}
+
+function notSupported(reason: SecurityBlockReason): SecurityBlockSupport {
+  return {
+    isSupported: false,
+    reason: fillSecurityBlockReason(reason),
+    reasonSentence: reason,
+  };
+}
+
+/*
+ * A decision's scope and value as a block writes its value: an address, a
+ * range, or an AS ("64500" reads back as "AS64500"); null for one this
+ * destination never makes.
+ */
+export function readCrowdSecDecisionValue(decision: {
+  scope: string;
+  value: string;
+}): string | null {
+  const scope: string = (decision.scope || "").toLowerCase();
+
+  if (scope === CrowdSecScope.As.toLowerCase()) {
+    return fromCrowdSecAsValue(decision.value);
+  }
+
+  if (
+    scope === CrowdSecScope.Ip.toLowerCase() ||
+    scope === CrowdSecScope.Range.toLowerCase()
+  ) {
+    return getSecurityBlockValueKey(decision.value);
+  }
+
+  return null;
+}
+
+/*
+ * What a decision of OneUptime's does, as a block's action: a ban is a
+ * block, a captcha a challenge. Anything else under OneUptime's scenario
+ * was changed at CrowdSec: held as what it is, so no block wants it, the
+ * reconciler ends it, and makes the block's decision again as it was.
+ */
+export function readCrowdSecDecisionAction(type: string): SecurityBlockAction {
+  const read: string = (type || "").toLowerCase();
+
+  if (read === CROWDSEC_DECISION_BAN) {
+    return SecurityBlockAction.Block;
+  }
+
+  if (read === CROWDSEC_DECISION_CAPTCHA) {
+    return SecurityBlockAction.Challenge;
+  }
+
+  return type as SecurityBlockAction;
 }
 
 export default class CrowdSecBlockDestination
@@ -111,6 +193,11 @@ export default class CrowdSecBlockDestination
     SecurityBlockDestinationProvider.CrowdSec;
   public readonly name: string;
   public readonly connectionId: ObjectID;
+  /*
+   * Whether its bouncers can show a captcha, as the connection's Challenge
+   * with a captcha says (#11516): a challenge is then a captcha decision.
+   */
+  public readonly canChallenge: boolean;
 
   private readonly client: CrowdSecLapiClient;
   private readonly now: () => Date;
@@ -120,6 +207,7 @@ export default class CrowdSecBlockDestination
     connectionId: ObjectID;
     name: string;
     client: CrowdSecLapiClient;
+    canChallenge?: boolean | undefined;
     // For a test: the clock a pass runs by.
     now?: (() => Date) | undefined;
   }) {
@@ -127,6 +215,7 @@ export default class CrowdSecBlockDestination
     this.key = `CrowdSec:${data.connectionId.toString()}`;
     this.name = data.name;
     this.client = data.client;
+    this.canChallenge = data.canChallenge === true;
     this.now =
       data.now ||
       ((): Date => {
@@ -163,15 +252,30 @@ export default class CrowdSecBlockDestination
     action: SecurityBlockAction;
     value: string;
   }): SecurityBlockSupport {
+    const isNetwork: boolean =
+      entry.indicatorType === SecurityBlockIndicatorType.Asn;
+
     if (
+      !isNetwork &&
       entry.indicatorType !== SecurityBlockIndicatorType.IpAddress &&
       entry.indicatorType !== SecurityBlockIndicatorType.IpRange
     ) {
-      return { isSupported: false, reason: CROWDSEC_ADDRESSES_ONLY };
+      return notSupported(crowdSecNetworksOnlyReason());
     }
 
-    if (entry.action !== SecurityBlockAction.Block) {
-      return { isSupported: false, reason: CROWDSEC_CANNOT_CHALLENGE };
+    if (entry.action === SecurityBlockAction.Challenge) {
+      if (!this.canChallenge) {
+        return notSupported(crowdSecCannotChallengeReason());
+      }
+    } else if (entry.action !== SecurityBlockAction.Block) {
+      return notSupported(crowdSecNetworksOnlyReason());
+    }
+
+    if (isNetwork) {
+      // An AS is never on an allowlist, which holds addresses and ranges.
+      return toCrowdSecAsValue(entry.value)
+        ? { isSupported: true }
+        : notSupported(crowdSecNetworksOnlyReason());
     }
 
     const block: NetworkAddressBlock | null = NetworkAddressBlockUtil.parse(
@@ -179,7 +283,7 @@ export default class CrowdSecBlockDestination
     );
 
     if (!block) {
-      return { isSupported: false, reason: CROWDSEC_ADDRESSES_ONLY };
+      return notSupported(crowdSecNetworksOnlyReason());
     }
 
     for (const allowlist of this.allowlists) {
@@ -188,13 +292,12 @@ export default class CrowdSecBlockDestination
           return NetworkAddressBlockUtil.overlaps(allowed, block);
         })
       ) {
-        return {
-          isSupported: false,
-          reason: getCrowdSecAllowlistReason({
+        return notSupported(
+          crowdSecAllowlistReason({
             value: entry.value,
             allowlist: allowlist.name,
           }),
-        };
+        );
       }
     }
 
@@ -208,47 +311,49 @@ export default class CrowdSecBlockDestination
 
   public async readBack(): Promise<Array<SecurityBlockHeldItem>> {
     const now: Date = this.now();
-    const held: Array<CrowdSecHeldDecision> = await this.client.listOwnBans(
-      this.connectionId.toString(),
-      now,
-    );
+    const held: Array<CrowdSecHeldDecision> =
+      await this.client.listOwnDecisions(this.connectionId.toString(), now);
+    const items: Array<SecurityBlockHeldItem> = [];
 
-    return held.map((decision: CrowdSecHeldDecision): SecurityBlockHeldItem => {
-      return {
-        value: getSecurityBlockValueKey(decision.value),
+    for (const decision of held) {
+      const value: string | null = readCrowdSecDecisionValue(decision);
+
+      items.push({
         /*
-         * A ban is a block. Anything else under OneUptime's scenario was
-         * changed at CrowdSec: held as what it is, so no block wants it,
-         * the reconciler ends it, and bans the address again as it was.
+         * A scope this destination never makes is kept as LAPI wrote it:
+         * no block wants it, so the reconciler ends it.
          */
-        action: (decision.type.toLowerCase() === CROWDSEC_DECISION_BAN
-          ? SecurityBlockAction.Block
-          : decision.type) as SecurityBlockAction,
+        value: value || decision.value,
+        action: readCrowdSecDecisionAction(decision.type),
         providerRef: decision.id,
         expiresAt: this.heldEnd(decision, now),
-      };
-    });
+      });
+    }
+
+    return items;
   }
 
   public async apply(
     entries: Array<SecurityBlockEntry>,
   ): Promise<Array<SecurityBlockWriteResult>> {
     const now: Date = this.now();
-    const bans: Array<CrowdSecBan> = entries.map(
-      (entry: SecurityBlockEntry): CrowdSecBan => {
-        return this.toBan(entry, now);
+    const decisions: Array<CrowdSecDecisionRequest> = entries.map(
+      (entry: SecurityBlockEntry): CrowdSecDecisionRequest => {
+        return this.toDecision(entry, now);
       },
     );
-    const batches: Array<CrowdSecBanBatchResult> = await this.client.addBans(
-      bans,
-      now,
-    );
+    const batches: Array<CrowdSecDecisionBatchResult> =
+      await this.client.addDecisions(decisions, now);
 
     const results: Array<SecurityBlockWriteResult> = [];
     let index: number = 0;
 
     for (const batch of batches) {
-      for (let position: number = 0; position < batch.bans.length; position++) {
+      for (
+        let position: number = 0;
+        position < batch.decisions.length;
+        position++
+      ) {
         const entry: SecurityBlockEntry = entries[index++]!;
 
         results.push({
@@ -289,9 +394,9 @@ export default class CrowdSecBlockDestination
   }
 
   /*
-   * A ban whose end is no longer its block's: the new decision first, then
-   * the old one ended - so the address is never unbanned between the two,
-   * and a new one LAPI refused leaves the old one in force.
+   * A decision whose end is no longer its block's: the new decision first,
+   * then the old one ended - so the address is never unbanned between the
+   * two, and a new one LAPI refused leaves the old one in force.
    */
   public async moveEnds(
     moves: Array<SecurityBlockEndMove>,
@@ -318,11 +423,11 @@ export default class CrowdSecBlockDestination
   }
 
   /*
-   * When a ban ends, as the reconciler is to read it. A ban of a block with
-   * an end ends when LAPI says. A ban of a block until lifted reads as
-   * never ending, as its block does - until three days or less are left of
-   * it: then its real end, which is not its block's, so the reconciler
-   * renews it (moveEnds()).
+   * When a decision ends, as the reconciler is to read it. A decision of a
+   * block with an end ends when LAPI says. A decision of a block until
+   * lifted reads as never ending, as its block does - until three days or
+   * less are left of it: then its real end, which is not its block's, so
+   * the reconciler renews it (moveEnds()).
    */
   private heldEnd(decision: CrowdSecHeldDecision, now: Date): Date | null {
     const ends: string = (decision.meta.get(CROWDSEC_META_ENDS) || [])[0] || "";
@@ -342,17 +447,29 @@ export default class CrowdSecBlockDestination
     return null;
   }
 
-  private toBan(entry: SecurityBlockEntry, now: Date): CrowdSecBan {
+  private toDecision(
+    entry: SecurityBlockEntry,
+    now: Date,
+  ): CrowdSecDecisionRequest {
     const lasts: number = entry.expiresAt
       ? entry.expiresAt.getTime() - now.getTime()
       : CROWDSEC_UNTIL_LIFTED_IN_MS;
+    const isNetwork: boolean =
+      entry.indicatorType === SecurityBlockIndicatorType.Asn;
 
     return {
-      scope:
-        entry.indicatorType === SecurityBlockIndicatorType.IpRange
+      scope: isNetwork
+        ? CrowdSecScope.As
+        : entry.indicatorType === SecurityBlockIndicatorType.IpRange
           ? CrowdSecScope.Range
           : CrowdSecScope.Ip,
-      value: entry.value,
+      value: isNetwork
+        ? toCrowdSecAsValue(entry.value) || entry.value
+        : entry.value,
+      type:
+        entry.action === SecurityBlockAction.Challenge
+          ? CROWDSEC_DECISION_CAPTCHA
+          : CROWDSEC_DECISION_BAN,
       durationInSeconds: Math.max(1, Math.ceil(lasts / 1000)),
       message: entry.comment,
       meta: [

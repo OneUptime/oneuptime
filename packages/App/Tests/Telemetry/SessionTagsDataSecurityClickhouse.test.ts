@@ -97,12 +97,13 @@ import SessionReplayScrubService, {
  *     sessions it was seen in, the value masked;
  *   - no statement the scan or the read sends, and nothing ClickHouse
  *     logged of them, holds a planted value: every value stays data;
- *   - each finding is scrubbable: the rule Scrub It plans for it (the
- *     planner's narrowest, as a session replay's is never proven - and a
+ *   - each finding is scrubbable: the rule Scrub It plans for it where no
+ *     session is left to prove one on (the planner's narrowest - and a
  *     secret's tag whole, which a pattern no record proved could miss)
  *     counts it as scrubbed, and run through the very code ingest runs
  *     over a new session's tags, it leaves nothing the scan finds there
- *     again.
+ *     again. Since #11534 the rule is proven on the sessions a finding was
+ *     seen in (SessionReplayScrubProofClickhouse.test.ts).
  *
  * Opt in against a disposable local server, credentials in the URL:
  *
@@ -523,8 +524,8 @@ integration("a RUM session's tags, in a real ClickHouse (#11458)", () => {
       });
 
       /*
-       * A session replay's rule is never proven: Scrub It makes the
-       * planner's narrowest, and for a secret the tag whole.
+       * With no session left to prove it on, Scrub It makes the planner's
+       * narrowest, and for a secret the tag whole.
        */
       const finding: ScrubPlanFinding = {
         dataTypeId,
