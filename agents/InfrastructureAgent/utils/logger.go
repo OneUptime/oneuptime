@@ -12,24 +12,110 @@ import (
 	"sync"
 )
 
+// DefaultMaxLogFileBytes caps the active log file at 10 MiB before rotating to
+// a single <path>.1 backup so long-lived agents cannot fill the host disk.
+const DefaultMaxLogFileBytes int64 = 10 * 1024 * 1024
+
+// rotatingFileWriter appends to path and rotates to path+".1" once the active
+// file would exceed maxBytes.
+type rotatingFileWriter struct {
+	mu       sync.Mutex
+	path     string
+	maxBytes int64
+	file     *os.File
+	size     int64
+}
+
+func newRotatingFileWriter(path string, maxBytes int64) (*rotatingFileWriter, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		return nil, err
+	}
+	var currentSize int64
+	if info, statErr := f.Stat(); statErr == nil {
+		currentSize = info.Size()
+	}
+	return &rotatingFileWriter{
+		path:     path,
+		maxBytes: maxBytes,
+		file:     f,
+		size:     currentSize,
+	}, nil
+}
+
+func (w *rotatingFileWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.maxBytes > 0 && w.size > 0 && w.size+int64(len(p)) > w.maxBytes {
+		if err := w.rotateLocked(); err != nil {
+			return 0, err
+		}
+	}
+
+	n, err := w.file.Write(p)
+	w.size += int64(n)
+	return n, err
+}
+
+func (w *rotatingFileWriter) rotateLocked() error {
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
+	}
+
+	backupPath := w.path + ".1"
+	_ = os.Remove(backupPath)
+	if err := os.Rename(w.path, backupPath); err != nil {
+		// If rename fails (for example on Windows when another process reads
+		// the log), truncate the active file so disk usage stays bounded.
+		f, openErr := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0666)
+		if openErr != nil {
+			return openErr
+		}
+		w.file = f
+		w.size = 0
+		return nil
+	}
+
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		return err
+	}
+	w.file = f
+	w.size = 0
+	return nil
+}
+
+func (w *rotatingFileWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	return err
+}
+
 // logsToStdout is set when the log file could not be opened and the log is
 // written to the terminal instead.
 var logsToStdout bool
 
 func SetDefaultLogger() {
 	logPath := GetLogPath()
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-
+	var logSink io.Writer
+	rotating, err := newRotatingFileWriter(logPath, DefaultMaxLogFileBytes)
 	if err != nil {
 		slog.Default().Error("Failed to open log file", "error", err)
 		// If we can't open the log file, we'll log to the console instead
-		logFile = os.Stdout
+		logSink = os.Stdout
 		logsToStdout = true
+	} else {
+		logSink = rotating
 	}
 
-	//defer logFile.Close()
-
-	logger := slog.New(slog.NewTextHandler(logFile, nil))
+	logger := slog.New(slog.NewTextHandler(logSink, nil))
 	slog.SetDefault(logger)
 }
 

@@ -245,6 +245,7 @@ type fakeProcess struct {
 	nameErr    error
 	cmdline    string
 	cmdlineErr error
+	rssBytes   uint64
 }
 
 func (p fakeProcess) PID() int32                      { return p.pid }
@@ -261,7 +262,11 @@ func (p fakeProcess) Times() (*cpu.TimesStat, error) {
 }
 
 func (p fakeProcess) MemoryInfo() (*process.MemoryInfoStat, error) {
-	return &process.MemoryInfoStat{RSS: 1024}, nil
+	rss := p.rssBytes
+	if rss == 0 {
+		rss = 1024
+	}
+	return &process.MemoryInfoStat{RSS: rss}, nil
 }
 
 // accessDenied is what Windows answers when the agent asks for the command
@@ -345,5 +350,38 @@ func TestGetServerProcessesReportsNoListWhenTheProcessesCannotBeRead(t *testing.
 				t.Errorf("the report %s has a process list although no process was read", body)
 			}
 		})
+	}
+}
+
+func TestGetServerProcessesTruncatesCmdlineAndCapsTopN(t *testing.T) {
+	resetProcessCPUReadings()
+	previousCap := maxReportedProcesses
+	maxReportedProcesses = 2
+	t.Cleanup(func() {
+		maxReportedProcesses = previousCap
+	})
+
+	longCmd := strings.Repeat("a", MaxProcessCmdlineBytes+200)
+	// Multi-byte UTF-8 rune spanning byte 512 must not produce invalid UTF-8.
+	utf8Cmd := strings.Repeat("b", MaxProcessCmdlineBytes-1) + "é"
+
+	listingProcesses(t, []runningProcess{
+		fakeProcess{pid: 10, name: "small", cmdline: "small", rssBytes: 100},
+		fakeProcess{pid: 20, name: "huge-java", cmdline: longCmd, rssBytes: 9000},
+		fakeProcess{pid: 30, name: "utf8-proc", cmdline: utf8Cmd, rssBytes: 5000},
+	}, nil)
+
+	procs := GetServerProcesses()
+	if len(procs) != 2 {
+		t.Fatalf("got %d processes, want top 2", len(procs))
+	}
+	if procs[0].Pid != 20 || procs[1].Pid != 30 {
+		t.Fatalf("expected PIDs [20, 30] sorted by RSS desc, got [%d, %d]", procs[0].Pid, procs[1].Pid)
+	}
+	if len(procs[0].Command) != MaxProcessCmdlineBytes {
+		t.Errorf("long cmdline len = %d, want %d", len(procs[0].Command), MaxProcessCmdlineBytes)
+	}
+	if len(procs[1].Command) != MaxProcessCmdlineBytes-1 {
+		t.Errorf("utf8 cmdline len = %d, want %d (trimmed before split rune)", len(procs[1].Command), MaxProcessCmdlineBytes-1)
 	}
 }
