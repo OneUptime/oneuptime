@@ -1,4 +1,6 @@
 import { AddAIInvestigationDecision1793700000000 } from "./1793700000000-AddAIInvestigationDecision";
+import { AddScaleCompositeAndPartialIndexes1809188131747 } from "./1809188131747-AddScaleCompositeAndPartialIndexes";
+import { AddShortRetentionLogBrinIndexes1809188131748 } from "./1809188131748-AddShortRetentionLogBrinIndexes";
 import { RemoveMonitorDescriptionLengthLimit1793800000000 } from "./1793800000000-RemoveMonitorDescriptionLengthLimit";
 import { AddEnterpriseEditionFirstSeenAt1793900000000 } from "./1793900000000-AddEnterpriseEditionFirstSeenAt";
 import { AddSloLabelAndOwnerRules1794100000000 } from "./1794100000000-AddSloLabelAndOwnerRules";
@@ -2490,4 +2492,6 @@ export default [
   AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469,
   AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499,
   AddIncomingCallPolicyGreetingLanguage1809188121549,
+  AddScaleCompositeAndPartialIndexes1809188131747,
+  AddShortRetentionLogBrinIndexes1809188131748,
 ];

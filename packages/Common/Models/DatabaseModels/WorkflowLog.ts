@@ -15,6 +15,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
@@ -66,6 +67,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription: "Logs of the workflows executed",
 })
 @Index(["workflowStatus", "createdAt"]) // Worker sweep for scheduled/timed-out runs
+@Index(["projectId", "createdAt"]) // Per-project workflow logs list, newest first (#11747)
+/*
+ * BRIN("createdAt") for cross-project retention purges (OlderRowsPurge, #11747).
+ * Built online by 1809188131748-AddShortRetentionLogBrinIndexes; TypeORM cannot
+ * express USING BRIN, so UNSYNCHRONIZED_INDEX keeps the schema builder from
+ * dropping it.
+ */
+@Index("IDX_WORKFLOWLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
 export default class WorkflowLog extends BaseModel {
   @ColumnAccessControl({
     create: [],

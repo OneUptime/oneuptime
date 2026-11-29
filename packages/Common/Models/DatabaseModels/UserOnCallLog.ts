@@ -24,6 +24,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
@@ -62,6 +63,8 @@ import Alert from "./Alert";
 @Entity({
   name: "UserOnCallLog",
 })
+// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
+@Index("IDX_USERONCALLLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
 @TableMetadata({
   tableName: "UserOnCallLog",
   singularName: "User Notification Log",

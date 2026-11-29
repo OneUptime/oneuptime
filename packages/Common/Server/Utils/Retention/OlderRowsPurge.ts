@@ -123,6 +123,7 @@ export default class OlderRowsPurge {
         },
         limit: OLDER_ROWS_PURGE_BATCH_SIZE,
         skip: 0,
+        unordered: true,
       }),
     );
   }

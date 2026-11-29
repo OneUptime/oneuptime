@@ -169,13 +169,21 @@ export default class SchemaMigrationRunner {
      */
     extra["max"] = 1;
 
-    return {
+    const migrationOptions: Record<string, unknown> = {
       ...options,
       entities: [],
       migrationsRun: false,
       synchronize: false,
       extra,
-    } as DataSourceOptions;
+    };
+
+    /*
+     * Schema migrations always target the primary: never open an unused
+     * read-replica pool on the migration connection.
+     */
+    delete migrationOptions["replication"];
+
+    return migrationOptions as unknown as DataSourceOptions;
   }
 
   /*
