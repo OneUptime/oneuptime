@@ -1,6 +1,7 @@
 import ClickhouseDatabase from "../Infrastructure/ClickhouseDatabase";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import { ResponseJSON, ResultSet } from "@clickhouse/client";
-import AnalyticsDatabaseService from "./AnalyticsDatabaseService";
+import AnalyticsDatabaseService, { OnFind } from "./AnalyticsDatabaseService";
 import { MutableMetricService as MutableMetricServiceClass } from "./MutableMetricService";
 import Metric from "../../Models/AnalyticsModels/Metric";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -8,6 +9,7 @@ import AggregateBy, {
   AggregateUtil,
 } from "../Types/AnalyticsDatabase/AggregateBy";
 import DeleteBy from "../Types/AnalyticsDatabase/DeleteBy";
+import FindBy from "../Types/AnalyticsDatabase/FindBy";
 import Query from "../Types/AnalyticsDatabase/Query";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import {
@@ -43,7 +45,13 @@ import {
   keyForService,
 } from "../../Utils/Telemetry/EntityKey";
 import { keyForContainer } from "../Utils/Telemetry/TelemetryEntity";
-import TelemetryReadScopeUtil from "../Utils/Telemetry/TelemetryReadScope";
+import TelemetryReadScopeUtil, {
+  TelemetryServiceFilter,
+} from "../Utils/Telemetry/TelemetryReadScope";
+import SnappedWindowCache, {
+  SnappedWindowBucket,
+} from "../Utils/Telemetry/SnappedWindowCache";
+import SingleFlight from "../Utils/SingleFlight";
 import TelemetryRowRetention from "../Utils/Telemetry/TelemetryRowRetention";
 import { getEntityBudget } from "../Utils/Telemetry/EntityRegistry";
 import { EntityScopeQueryValue } from "../Utils/AnalyticsDatabase/StatementGenerator";
@@ -253,6 +261,317 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       row: metric,
       pillar: "metrics",
     });
+  }
+
+  private isExemplarListQuery(query: Query<Metric> | undefined): boolean {
+    if (!query || typeof query !== "object") {
+      return false;
+    }
+
+    const traceIdFilter: unknown = (
+      query as unknown as Record<string, unknown>
+    )["traceId"];
+
+    return (
+      traceIdFilter instanceof NotEqual &&
+      (traceIdFilter.value === "" ||
+        traceIdFilter.value === null ||
+        traceIdFilter.value === undefined)
+    );
+  }
+
+  protected override async onBeforeFind(
+    findBy: FindBy<Metric>,
+  ): Promise<OnFind<Metric>> {
+    if (this.isExemplarListQuery(findBy.query)) {
+      return {
+        findBy: {
+          ...findBy,
+          query: this.withRawEntityKeyPrune(findBy.query),
+        },
+        carryForward: null,
+      };
+    }
+
+    return { findBy, carryForward: null };
+  }
+
+  /*
+   * Exemplar list reads (`traceId != ''`) scan raw `MetricItemV3` across the
+   * full chart window for the 95%+ of metrics that never emit exemplars.
+   * Cache permission-scoped exemplar reads in Redis with snapped window keys
+   * and SingleFlight coalescing — using a 5-minute negative TTL when zero
+   * exemplars are found so repeated chart mounts / auto-refresh ticks stop
+   * re-scanning raw rows.
+   */
+  public override async findBy(findBy: FindBy<Metric>): Promise<Array<Metric>> {
+    if (
+      !this.isExemplarListQuery(findBy.query) ||
+      !findBy.props?.tenantId ||
+      findBy.props.ignoreHooks
+    ) {
+      return await super.findBy(findBy);
+    }
+
+    const permitted: CheckReadPermissionType<Metric> =
+      await ModelPermission.checkReadPermission(
+        this.modelType,
+        { ...(findBy.query || {}) },
+        findBy.select || {},
+        findBy.props,
+      );
+
+    const timeFilter: unknown = (
+      findBy.query as unknown as Record<string, unknown>
+    )["time"];
+    const startDate: Date | undefined =
+      timeFilter instanceof InBetween && timeFilter.startValue instanceof Date
+        ? timeFilter.startValue
+        : undefined;
+    const endDate: Date | undefined =
+      timeFilter instanceof InBetween && timeFilter.endValue instanceof Date
+        ? timeFilter.endValue
+        : undefined;
+
+    const bucket: SnappedWindowBucket = SnappedWindowCache.getBucketForWindow(
+      startDate,
+      endDate,
+    );
+    const tenantId: string = findBy.props.tenantId.toString();
+    const cacheNamespace: string = "metric-exemplars";
+    const cacheKey: string = `${tenantId}:${SnappedWindowCache.hashKey(
+      SnappedWindowCache.stableSerialize(
+        {
+          scopedQuery: permitted.query,
+          rawQuery: findBy.query,
+          select: findBy.select || {},
+          sort: findBy.sort || {},
+          limit: findBy.limit,
+          skip: findBy.skip,
+        },
+        bucket.bucketMs,
+      ),
+    )}`;
+
+    try {
+      const cached: JSONObject | null = await GlobalCache.getJSONObject(
+        cacheNamespace,
+        cacheKey,
+      );
+      if (cached && Array.isArray(cached["items"])) {
+        return AnalyticsBaseModel.fromJSONArray<Metric>(
+          cached["items"] as Array<JSONObject>,
+          Metric,
+        );
+      }
+    } catch (err) {
+      logger.debug("metric-exemplars cache read failed");
+      logger.debug(err);
+    }
+
+    return await SingleFlight.run<Array<Metric>>(
+      `${cacheNamespace}:${cacheKey}`,
+      async (): Promise<Array<Metric>> => {
+        const items: Array<Metric> = await super.findBy(findBy);
+
+        try {
+          const serialized: Array<JSONObject> =
+            AnalyticsBaseModel.toJSONArray<Metric>(items, Metric);
+          await GlobalCache.setJSON(
+            cacheNamespace,
+            cacheKey,
+            { items: serialized as unknown as JSONObject },
+            {
+              // 5-minute negative cache for zero-exemplar metrics; snapped TTL otherwise.
+              expiresInSeconds: items.length === 0 ? 300 : bucket.ttlSeconds,
+            },
+          );
+        } catch (err) {
+          logger.debug("metric-exemplars cache write failed");
+          logger.debug(err);
+        }
+
+        return items;
+      },
+    );
+  }
+
+  /**
+   * Batched, cached check reporting which metric names in `metricNames` have
+   * at least one exemplar row (`traceId != ''`) in the requested window.
+   *
+   * Used by `MetricCharts` before firing per-chart `fetchExemplars` reads so
+   * the 95%+ of metrics without exemplars never trigger raw `MetricItemV3`
+   * scans on chart mount or auto-refresh.
+   */
+  public async checkMetricsHaveExemplars(data: {
+    projectId: ObjectID;
+    metricNames: Array<string>;
+    startTime: Date;
+    endTime: Date;
+    serviceFilter?: TelemetryServiceFilter | undefined;
+  }): Promise<Record<string, boolean>> {
+    const uniqueNames: Array<string> = Array.from(
+      new Set(
+        data.metricNames
+          .map((name: string): string => {
+            return typeof name === "string" ? name.trim() : "";
+          })
+          .filter((name: string): boolean => {
+            return name.length > 0;
+          }),
+      ),
+    ).slice(0, 200);
+
+    const result: Record<string, boolean> = {};
+    if (uniqueNames.length === 0) {
+      return result;
+    }
+
+    const projectIdStr: string = data.projectId.toString();
+    const serviceScopeKey: string = SnappedWindowCache.hashKey(
+      SnappedWindowCache.stableSerialize({
+        serviceIds: (data.serviceFilter?.serviceIds || [])
+          .map((id: ObjectID): string => {
+            return id.toString();
+          })
+          .sort(),
+        excludedServiceIds: (data.serviceFilter?.excludedServiceIds || [])
+          .map((id: ObjectID): string => {
+            return id.toString();
+          })
+          .sort(),
+      }),
+    );
+    const cacheNamespace: string = "metric-has-exemplars";
+    const snappedBucketMs: number = 5 * 60 * 1000;
+    const windowKey: string = `${SnappedWindowCache.snapDateToIso(
+      data.startTime,
+      snappedBucketMs,
+    )}|${SnappedWindowCache.snapDateToIso(data.endTime, snappedBucketMs)}`;
+
+    const uncachedNames: Array<string> = [];
+    for (const metricName of uniqueNames) {
+      const entryKey: string = `${projectIdStr}:${SnappedWindowCache.hashKey(
+        `${projectIdStr}|${serviceScopeKey}|${windowKey}|${metricName}`,
+      )}`;
+      try {
+        const cached: JSONObject | null = await GlobalCache.getJSONObject(
+          cacheNamespace,
+          entryKey,
+        );
+        if (cached && typeof cached["hasExemplars"] === "boolean") {
+          result[metricName] = cached["hasExemplars"] as boolean;
+          continue;
+        }
+      } catch (err) {
+        logger.debug("metric-has-exemplars cache read failed");
+        logger.debug(err);
+      }
+      uncachedNames.push(metricName);
+    }
+
+    if (uncachedNames.length === 0) {
+      return result;
+    }
+
+    const flightKey: string = `${cacheNamespace}:${projectIdStr}:${serviceScopeKey}:${windowKey}:${SnappedWindowCache.hashKey(
+      uncachedNames.slice().sort().join("\n"),
+    )}`;
+
+    const foundSet: Set<string> = await SingleFlight.run<Set<string>>(
+      flightKey,
+      async (): Promise<Set<string>> => {
+        if (!this.database) {
+          this.useDefaultDatabase();
+        }
+        const databaseName: string =
+          this.database.getDatasourceOptions().database!;
+
+        const statement: Statement = SQL`SELECT DISTINCT name FROM `;
+        statement.append(`${databaseName}.${this.model.tableName}`);
+        statement.append(
+          SQL` WHERE projectId = ${{
+            value: projectIdStr,
+            type: TableColumnType.ObjectID,
+          }} AND name IN (${{
+            value: new Includes(uncachedNames),
+            type: TableColumnType.Text,
+          }}) AND time >= ${{
+            value: data.startTime,
+            type: TableColumnType.Date,
+          }} AND time <= ${{
+            value: data.endTime,
+            type: TableColumnType.Date,
+          }} AND retentionDate >= now() AND traceId != ''`,
+        );
+
+        if (data.serviceFilter) {
+          TelemetryReadScopeUtil.appendServiceFilter(
+            statement,
+            data.serviceFilter,
+          );
+        }
+
+        statement.append(
+          SQL` LIMIT ${{
+            value: uncachedNames.length,
+            type: TableColumnType.Number,
+          }}`,
+        );
+        statement.append(
+          getQuerySettings({
+            maxExecutionTimeInSeconds: 5,
+            timeoutOverflowMode: "break",
+            additionalSettings: {
+              optimize_move_to_prewhere: 1,
+              max_threads: 2,
+            },
+          }),
+        );
+
+        const startedAt: number = Date.now();
+        const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+        const elapsedMs: number = Date.now() - startedAt;
+        const responseJSON: ResponseJSON<JSONObject> =
+          await dbResult.json<JSONObject>();
+
+        const found: Set<string> = new Set<string>();
+        for (const row of responseJSON.data || []) {
+          if (typeof row["name"] === "string" && row["name"]) {
+            found.add(row["name"]);
+          }
+        }
+
+        // If query approached the 5s break cap, keep negative cache shorter (60s) vs 5m.
+        const negativeTtlSeconds: number = elapsedMs >= 4000 ? 60 : 300;
+        for (const metricName of uncachedNames) {
+          const hasAny: boolean = found.has(metricName);
+          const entryKey: string = `${projectIdStr}:${SnappedWindowCache.hashKey(
+            `${projectIdStr}|${serviceScopeKey}|${windowKey}|${metricName}`,
+          )}`;
+          try {
+            await GlobalCache.setJSON(
+              cacheNamespace,
+              entryKey,
+              { hasExemplars: hasAny },
+              { expiresInSeconds: hasAny ? 300 : negativeTtlSeconds },
+            );
+          } catch (err) {
+            logger.debug("metric-has-exemplars cache write failed");
+            logger.debug(err);
+          }
+        }
+
+        return found;
+      },
+    );
+
+    for (const metricName of uncachedNames) {
+      result[metricName] = foundSet.has(metricName);
+    }
+
+    return result;
   }
 
   public override async aggregateBy(

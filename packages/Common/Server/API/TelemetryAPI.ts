@@ -12,6 +12,10 @@ import logger from "../Utils/Logger";
 import BadDataException from "../../Types/Exception/BadDataException";
 import Timezone from "../../Types/Timezone";
 import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
+import SnappedWindowCache, {
+  SnappedWindowBucket,
+} from "../Utils/Telemetry/SnappedWindowCache";
+import MetricService from "../Services/MetricService";
 import CommonAPI from "./CommonAPI";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import TelemetryType from "../../Types/Telemetry/TelemetryType";
@@ -3603,6 +3607,81 @@ router.post(
       return Response.sendJsonObjectResponse(req, res, {
         facets: facets as unknown as JSONObject,
         timedOutFacets: timedOutFacets.toArray(),
+      });
+    } catch (err: unknown) {
+      next(err);
+    }
+  },
+);
+
+// --- Metric Exemplar Availability Endpoint ---
+
+router.post(
+  "/telemetry/metrics/has-exemplars",
+  ...requireMetricReadAccess,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const databaseProps: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      if (!databaseProps?.tenantId) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException("Invalid Project ID"),
+        );
+      }
+
+      const body: JSONObject = req.body as JSONObject;
+      const rawMetricNames: unknown = body["metricNames"];
+      const metricNames: Array<string> = Array.isArray(rawMetricNames)
+        ? rawMetricNames.filter((name: unknown): name is string => {
+            return typeof name === "string" && name.trim().length > 0;
+          })
+        : [];
+
+      const startTime: Date = body["startTime"]
+        ? OneUptimeDate.fromString(body["startTime"] as string)
+        : OneUptimeDate.addRemoveHours(OneUptimeDate.getCurrentDate(), -1);
+
+      const endTime: Date = body["endTime"]
+        ? OneUptimeDate.fromString(body["endTime"] as string)
+        : OneUptimeDate.getCurrentDate();
+
+      const serviceIds: Array<ObjectID> | undefined = Array.isArray(
+        body["serviceIds"],
+      )
+        ? (body["serviceIds"] as Array<string>).map((id: string) => {
+            return new ObjectID(id);
+          })
+        : undefined;
+
+      const scope: TelemetryReadScope = await TelemetryReadAccess.getScope(
+        Metric,
+        databaseProps,
+      );
+      const serviceFilter: TelemetryServiceFilter =
+        TelemetryReadScopeUtil.toServiceFilter(
+          scope,
+          serviceIds,
+          readExcludedServiceIds(body),
+        );
+
+      const hasExemplars: Record<string, boolean> =
+        await MetricService.checkMetricsHaveExemplars({
+          projectId: databaseProps.tenantId,
+          metricNames,
+          startTime,
+          endTime,
+          serviceFilter,
+        });
+
+      return Response.sendJsonObjectResponse(req, res, {
+        hasExemplars: hasExemplars as unknown as JSONObject,
       });
     } catch (err: unknown) {
       next(err);
