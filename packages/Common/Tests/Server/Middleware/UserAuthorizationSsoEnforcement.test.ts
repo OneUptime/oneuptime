@@ -6,7 +6,7 @@ import EnterpriseEdition from "../../../Server/Enterprise/EnterpriseEdition";
 import { ExpressRequest } from "../../../Server/Utils/Express";
 import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import Dictionary from "../../../Types/Dictionary";
-import BadDataException from "../../../Types/Exception/BadDataException";
+import ProjectGoneException from "../../../Types/Exception/ProjectGoneException";
 import SsoAuthorizationException from "../../../Types/Exception/SsoAuthorizationException";
 import TenantNotFoundException from "../../../Types/Exception/TenantNotFoundException";
 import ObjectID from "../../../Types/ObjectID";
@@ -308,7 +308,7 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
 
       test("an unknown project is refused as TenantNotFound", async () => {
         projectRequireSso.mockRejectedValue(
-          new BadDataException("Project not found"),
+          new ProjectGoneException(projectId.toString()),
         );
 
         await expect(resolveSingle()).rejects.toThrow(
@@ -355,7 +355,7 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
         projectRequireSso.mockImplementation(
           async (id: ObjectID): Promise<boolean> => {
             if (id.toString() === projectId.toString()) {
-              throw new BadDataException("Project not found");
+              throw new ProjectGoneException(id.toString());
             }
             return false;
           },

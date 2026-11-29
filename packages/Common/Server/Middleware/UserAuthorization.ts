@@ -26,6 +26,7 @@ import Exception from "../../Types/Exception/Exception";
 import ExceptionMessages from "../../Types/Exception/ExceptionMessages";
 import NotAuthenticatedException from "../../Types/Exception/NotAuthenticatedException";
 import ProjectBlockedException from "../../Types/Exception/ProjectBlockedException";
+import ProjectGoneException from "../../Types/Exception/ProjectGoneException";
 import SsoAuthorizationException from "../../Types/Exception/SsoAuthorizationException";
 import TenantNotFoundException from "../../Types/Exception/TenantNotFoundException";
 import HashedString from "../../Types/HashedString";
@@ -1456,9 +1457,11 @@ export default class UserMiddleware {
    * Whether reading a project's sign-in rules failed because the project
    * does not exist (ProjectService.getRequireSsoForLogin): an answer about
    * the project, where any other failure is a read that did not happen.
+   * Told by the refusal's type, never its words (#11704): the lookup's
+   * English was reworded once, and every such request was refused.
    */
   private static isUnknownProject(err: unknown): boolean {
-    return err instanceof Error && err.message === "Project not found";
+    return err instanceof ProjectGoneException;
   }
 
   /*
