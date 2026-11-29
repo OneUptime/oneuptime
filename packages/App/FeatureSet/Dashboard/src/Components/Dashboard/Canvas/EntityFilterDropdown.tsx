@@ -12,6 +12,7 @@ import EntityDropdown, {
   EntityDropdownValue,
 } from "Common/UI/Components/EntityDropdown/EntityDropdown";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import RecordsById from "Common/UI/Utils/RecordsById";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
 import {
   getSharedNameFacts,
@@ -23,6 +24,7 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import ObjectID from "Common/Types/ObjectID";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Query from "Common/Types/BaseDatabase/Query";
+import Select from "Common/Types/BaseDatabase/Select";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
@@ -737,15 +739,14 @@ const SearchedEntityFilterDropdown: FunctionComponent<
       setSavedOptions(null);
 
       /*
-       * Only well-formed ids are looked up: a saved value that is not one
-       * would make the server refuse the whole lookup and cost the real
-       * selections their names too.
+       * Read by their ids (RecordsById), within the project: a saved value
+       * that is no id is left out, as the picker leaves it out of its own
+       * read (EntityDropdown, #11272). With none to read, nothing is asked,
+       * and the picker draws at once.
        */
-      const ids: Array<string> = getSelectedIds(props.value).filter(
-        (id: string): boolean => {
-          return ObjectID.isValidUUID(id);
-        },
-      );
+      const ids: Array<string> = RecordsById.getValuesToRead({
+        ids: getSelectedIds(props.value),
+      });
 
       if (ids.length === 0) {
         setSavedOptions(new Map<string, DropdownOption>());
@@ -764,29 +765,20 @@ const SearchedEntityFilterDropdown: FunctionComponent<
           def.modelType,
         );
 
-        const result: ListResult<BaseModel> = await ModelAPI.getList<BaseModel>(
-          {
-            modelType: def.modelType,
-            query: {
-              ...(projectId ? { projectId: projectId } : {}),
-              _id: new Includes(
-                ids.map((id: string): ObjectID => {
-                  return new ObjectID(id);
-                }),
-              ),
-            } as Query<BaseModel>,
-            limit: ids.length,
-            skip: 0,
-            select: {
-              ...(def.unpickableSelect || {}),
-              ...getOptionSelect(colorColumnName),
-              ...getSharedNameSelect(def.modelType),
-            } as Record<string, true>,
-            sort: {},
-          },
-        );
+        const records: Array<BaseModel> = await RecordsById.read<BaseModel>({
+          modelType: def.modelType,
+          ids: ids,
+          query: (projectId
+            ? { projectId: projectId }
+            : {}) as unknown as Query<BaseModel>,
+          select: {
+            ...(def.unpickableSelect || {}),
+            ...getOptionSelect(colorColumnName),
+            ...getSharedNameSelect(def.modelType),
+          } as Select<BaseModel>,
+        });
 
-        for (const item of result.data) {
+        for (const item of records) {
           const listed: DropdownOption = toDropdownOption(
             item,
             colorColumnName,
@@ -831,24 +823,13 @@ const SearchedEntityFilterDropdown: FunctionComponent<
   }
 
   /*
-   * What the widget holds, each named where its name was read. A saved
-   * value that is not an id names no record: it reads as one no longer
-   * there, for the reader to take out, and is never looked up. EntityDropdown
-   * reads a value it holds no name for by its id, and the server refuses a
-   * read that holds a malformed one whole - costing the values read with it
-   * their names, as the read above would.
+   * What the widget holds, each named where its name was read. One the
+   * read left unnamed is named by the picker: a saved value that is no id
+   * reads as one no longer there (notFoundLabel below) and is never looked
+   * up (EntityDropdown, #11272).
    */
   const held: Array<DropdownOption | string> = getSelectedIds(props.value).map(
     (id: string): DropdownOption | string => {
-      if (!ObjectID.isValidUUID(id)) {
-        return {
-          value: id,
-          label: ENTITY_FILTER_NOT_FOUND_LABEL,
-          isUserContent: false,
-          isNotFound: true,
-        };
-      }
-
       return savedOptions.get(id.toLowerCase()) || id;
     },
   );
