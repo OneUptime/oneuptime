@@ -96,15 +96,6 @@ jest.mock("Common/Server/Utils/VM/VMRunner", () => {
   return { __esModule: true, default: {} };
 });
 
-/*
- * The dashboard's config reads a browser's injected env first; under Node
- * there is no `window`, and it reads the process's.
- */
-jest.mock("Common/UI/Config", () => {
-  (globalThis as { window?: unknown }).window = undefined;
-  return jest.requireActual("Common/UI/Config");
-});
-
 // The dashboard's API client, answered by the real MetricService.
 let mockAnswer: ((request: unknown) => Promise<unknown>) | null = null;
 const mockRequests: Array<JSONObject> = [];

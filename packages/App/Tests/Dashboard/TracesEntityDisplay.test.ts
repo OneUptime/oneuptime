@@ -9,7 +9,20 @@
  * the display rules one by one AND the invariant that matters most: a chip's
  * facetKey / value — what the query, the URL and saved views are built
  * from — never change. Only displayKey / displayValue do.
+ *
+ * TracesEntityDisplay stays renderer-free (TracesLockedScopeWiring holds it
+ * to the pure describers, never the route map). Here a page's settings,
+ * Common/UI/Config - what RouteMap and ProjectUtil read - are a module that
+ * throws as it loads, so a change that drags either into it fails this
+ * suite at load. (The config loads in Node since #11575; before, its own
+ * "window is not defined" was the tripwire.)
  */
+jest.mock("Common/UI/Config", () => {
+  throw new Error(
+    "TracesEntityDisplay must stay renderer-free, and it loaded Common/UI/Config.",
+  );
+});
+
 jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
