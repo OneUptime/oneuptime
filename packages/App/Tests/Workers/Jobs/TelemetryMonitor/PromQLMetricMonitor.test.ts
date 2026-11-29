@@ -35,6 +35,10 @@ import MonitorMaintenanceSuppression from "Common/Server/Utils/Monitor/MonitorMa
 import MonitorMetricUtil from "Common/Server/Utils/Monitor/MonitorMetricUtil";
 import MonitorResourceContextUtil from "Common/Server/Utils/Monitor/MonitorResourceContext";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
+import SeriesResourceLabels from "Common/Server/Utils/Monitor/SeriesResourceLabels";
+import SeriesResourceLinker, {
+  SeriesResolvedResourceIds,
+} from "Common/Server/Utils/Monitor/SeriesResourceLinker";
 import MonitorSummaryCapture from "Common/Server/Utils/Monitor/MonitorSummaryCapture";
 import OwnerRuleAssignment from "Common/Server/Utils/Rules/OwnerRuleAssignment";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
@@ -59,6 +63,7 @@ import MonitorStepMetricMonitor, {
 } from "Common/Types/Monitor/MonitorStepMetricMonitor";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import RollingTime from "Common/Types/RollingTime/RollingTime";
 import { PROMQL_METRIC_NAME_LABEL } from "Common/Utils/PromQL/PromQLAst";
@@ -118,12 +123,15 @@ jest.mock("Common/Server/Services/MetricTypeService", () => {
 
 import MetricService from "Common/Server/Services/MetricService";
 import MetricTypeService from "Common/Server/Services/MetricTypeService";
+import PromQLLabelOrigins from "Common/Utils/PromQL/PromQLLabelOrigins";
+import PromQLMetricSeriesSource from "Common/Server/Utils/PromQL/PromQLMetricSeriesSource";
 import {
   PROMQL_MONITOR_MAX_EVALUATIONS,
   getPromQLMonitorEvaluationTimes,
   limitPromQLMonitorSeries,
   monitorPromQLMetric,
   toPromQLSeriesBreakdown,
+  withPromQLLabelAttributes,
 } from "../../../../FeatureSet/Workers/Jobs/TelemetryMonitor/PromQLMetricMonitor";
 
 const executeQuery: jest.Mock =
@@ -452,6 +460,211 @@ describe("a check's read of the project's metrics", () => {
       }),
     ).rejects.toThrow("The PromQL expression does not parse");
     expect(executeQuery).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Each series a check judges, read back to the attributes its labels
+   * came from (#10559): its incident's links read its logs and spans by
+   * them. The worker's own source, over the rows ClickHouse answers.
+   */
+  describe("the attributes each series' labels came from", () => {
+    const stored: (data: {
+      attributes: Record<string, unknown>;
+      value: number;
+    }) => Record<string, unknown> = (data: {
+      attributes: Record<string, unknown>;
+      value: number;
+    }): Record<string, unknown> => {
+      return {
+        name: "windows.service.status",
+        metricPointType: "Gauge",
+        aggregationTemporality: "",
+        attributes: data.attributes,
+        timestampMs: String(START_MS - 30_000),
+        value: data.value,
+      };
+    };
+
+    const answer: (rows: Array<Record<string, unknown>>) => void = (
+      rows: Array<Record<string, unknown>>,
+    ): void => {
+      metricTypeFindBy.mockResolvedValue([
+        { name: "windows.service.status", unit: "", isMonotonic: false },
+      ] as never);
+      executeQuery.mockImplementation(async () => {
+        return {
+          json: async (): Promise<{ data: Array<unknown> }> => {
+            return { data: rows };
+          },
+        };
+      });
+    };
+
+    test("a Windows service on its host: its labels are the attributes it was stored with", async () => {
+      answer([
+        stored({
+          attributes: {
+            name: "Spooler",
+            startup_mode: "auto",
+            "resource.host.name": "web-01",
+          },
+          value: 1,
+        }),
+        stored({
+          attributes: {
+            name: "Spooler",
+            startup_mode: "auto",
+            "resource.host.name": "web-02",
+          },
+          value: 4,
+        }),
+      ]);
+
+      const response: MetricMonitorResponse = await monitorPromQLMetric({
+        metricMonitor: promQLMonitor(
+          'windows_service_status{name="Spooler"} != 4',
+        ),
+        monitorId: MONITOR_ID,
+        // Its own: the metric catalog is kept a minute per project.
+        projectId: ObjectID.generate(),
+        evaluateUntil: new Date(START_MS),
+      });
+
+      expect(
+        response.seriesBreakdown!.map((series: MetricSeriesResult) => {
+          return [series.labels, series.labelAttributes];
+        }),
+      ).toEqual([
+        [
+          {
+            name: "Spooler",
+            resource_host_name: "web-01",
+            startup_mode: "auto",
+          },
+          {
+            attributes: {
+              name: "Spooler",
+              "resource.host.name": "web-01",
+              startup_mode: "auto",
+            },
+            notCarried: [],
+          },
+        ],
+      ]);
+    });
+
+    test("job is the resource's service; a label the expression made is left out", async () => {
+      answer([
+        stored({
+          attributes: {
+            "resource.service.name": "checkout",
+            "resource.host.name": "app-01",
+          },
+          value: 1,
+        }),
+      ]);
+
+      const response: MetricMonitorResponse = await monitorPromQLMetric({
+        metricMonitor: promQLMonitor(
+          'label_replace(sum by (job, resource_host_name) (windows_service_status), "team", "payments", "", "")',
+        ),
+        monitorId: MONITOR_ID,
+        // Its own: the metric catalog is kept a minute per project.
+        projectId: ObjectID.generate(),
+        evaluateUntil: new Date(START_MS),
+      });
+
+      expect(response.seriesBreakdown![0]!.labels).toEqual({
+        job: "checkout",
+        resource_host_name: "app-01",
+        team: "payments",
+      });
+      expect(response.seriesBreakdown![0]!.labelAttributes).toEqual({
+        attributes: {
+          "resource.service.name": "checkout",
+          "resource.host.name": "app-01",
+        },
+        notCarried: ["team"],
+      });
+    });
+
+    test("one value a dotted key and an underscored key both made is no one key's", async () => {
+      answer([
+        stored({ attributes: { "tenant.id": "t-1", shard: "a" }, value: 1 }),
+        stored({ attributes: { tenant_id: "t-1", shard: "b" }, value: 1 }),
+        stored({ attributes: { tenant_id: "t-2", shard: "b" }, value: 1 }),
+      ]);
+
+      const response: MetricMonitorResponse = await monitorPromQLMetric({
+        metricMonitor: promQLMonitor(
+          "sum by (tenant_id) (windows_service_status)",
+        ),
+        monitorId: MONITOR_ID,
+        // Its own: the metric catalog is kept a minute per project.
+        projectId: ObjectID.generate(),
+        evaluateUntil: new Date(START_MS),
+      });
+
+      expect(
+        response.seriesBreakdown!.map((series: MetricSeriesResult) => {
+          return [series.labels, series.labelAttributes];
+        }),
+      ).toEqual([
+        [{ tenant_id: "t-1" }, { attributes: {}, notCarried: ["tenant_id"] }],
+        [
+          { tenant_id: "t-2" },
+          { attributes: { tenant_id: "t-2" }, notCarried: [] },
+        ],
+      ]);
+    });
+
+    test("a source handed in, which records nothing, reads no label back", async () => {
+      const source: HeldSeries = new HeldSeries();
+      source.series = [
+        gauge(
+          {
+            [PROMQL_METRIC_NAME_LABEL]: "queue_depth",
+            resource_host_name: "web-01",
+          },
+          () => {
+            return 150;
+          },
+        ),
+      ];
+
+      const response: MetricMonitorResponse = await monitorPromQLMetric({
+        metricMonitor: promQLMonitor("queue_depth > 100"),
+        monitorId: MONITOR_ID,
+        // Its own: the metric catalog is kept a minute per project.
+        projectId: ObjectID.generate(),
+        evaluateUntil: new Date(START_MS),
+        source,
+      });
+
+      expect(response.seriesBreakdown![0]!.labelAttributes).toEqual({
+        attributes: {},
+        notCarried: ["resource_host_name"],
+      });
+    });
+
+    test("each series keeps all else it had", () => {
+      const origins: PromQLLabelOrigins = new PromQLLabelOrigins();
+      const series: MetricSeriesResult = {
+        fingerprint: "fp-1",
+        labels: { job: "api" },
+        aggregatedResults: [{ data: [] }],
+        arrivals: [null],
+      };
+
+      expect(
+        withPromQLLabelAttributes({ breakdown: [series], labelOrigins: origins }),
+      ).toEqual([
+        {
+          ...series,
+          labelAttributes: { attributes: {}, notCarried: ["job"] },
+        },
+      ]);
+    });
   });
 });
 
@@ -938,4 +1151,149 @@ describe("one incident per series, opened and resolved series by series", () => 
     expect(run.opened).toHaveLength(PROMQL_MONITOR_MAX_SERIES);
     expect(run.resolved).toHaveLength(0);
   }, 120000);
+
+  /*
+   * #10559: a series' incident is linked to the host and the service it is
+   * about by the attributes its labels came from - by its labels, a PromQL
+   * series named none: `resource_host_name` is no key a host is known by -
+   * and the status change it sets carries links to the series' logs and
+   * spans scoped by those attributes.
+   */
+  test("a series' incident is linked to its host, and its links scoped, by the attributes its labels came from", async () => {
+    const HOST_ID: string = "77777777-7777-4777-8777-777777777777";
+    const run: Run = buildRun({
+      query: 'windows_service_status{name="Spooler"} != 4',
+      filter: {
+        checkOn: CheckOn.MetricValue,
+        filterType: FilterType.LessThan,
+        value: 4,
+        metricMonitorOptions: {
+          metricAlias: PROMQL_METRIC_ALIAS,
+          metricAggregationType: EvaluateOverTimeType.AnyValue,
+        },
+      },
+    });
+    useRun(run);
+
+    // What each record was asked to be linked by, and the host it names.
+    const askedToLink: Array<JSONObject> = [];
+    jest
+      .spyOn(SeriesResourceLinker, "resolveManySeries")
+      .mockImplementation(async (input: { seriesLabels: ReadonlyArray<JSONObject> }) => {
+        const resolutions: Map<JSONObject, SeriesResolvedResourceIds> =
+          new Map();
+
+        for (const labels of input.seriesLabels) {
+          askedToLink.push(labels);
+          const resolved: SeriesResolvedResourceIds = (
+            SeriesResourceLinker as unknown as {
+              emptyResolution: () => SeriesResolvedResourceIds;
+            }
+          ).emptyResolution();
+
+          if (
+            SeriesResourceLabels.extractResourceRefs(labels).hostNames.includes(
+              "web-01",
+            )
+          ) {
+            resolved.hostIds = [HOST_ID];
+          }
+
+          resolutions.set(labels, resolved);
+        }
+
+        return resolutions;
+      });
+
+    const statusRootCauses: Array<string> = [];
+    const createStatus: jest.Mock = MonitorStatusTimelineService.create as unknown as jest.Mock;
+    const recordStatus: (createBy: unknown) => unknown = createStatus.getMockImplementation()!;
+    createStatus.mockImplementation((createBy: unknown) => {
+      statusRootCauses.push(
+        String((createBy as { data: { rootCause?: string } }).data.rootCause),
+      );
+      return recordStatus(createBy);
+    });
+
+    /*
+     * The worker's own source over the rows ClickHouse would answer, and
+     * what it records: the catalog is handed in, as a minute's cache of it
+     * outlives the clock these checks are made on.
+     */
+    const labelOrigins: PromQLLabelOrigins = new PromQLLabelOrigins();
+    const source: PromQLMetricSeriesSource = new PromQLMetricSeriesSource({
+      projectId: PROJECT_ID,
+      serviceFilter: {},
+      labelOrigins,
+      listStoredNames: async () => {
+        return [{ name: "windows.service.status" }];
+      },
+      readRows: async (): Promise<Array<JSONObject>> => {
+        return [
+          {
+            name: "windows.service.status",
+            metricPointType: "Gauge",
+            aggregationTemporality: "",
+            attributes: {
+              name: "Spooler",
+              startup_mode: "auto",
+              "resource.host.name": "web-01",
+            },
+            timestampMs: String(START_MS + 30_000),
+            value: 1,
+          },
+        ];
+      },
+    });
+
+    jest.setSystemTime(new Date(START_MS + MINUTE_MS));
+
+    await MonitorResourceUtil.monitorResource(
+      await monitorPromQLMetric({
+        metricMonitor: run.step.data!.metricMonitor!,
+        monitorId: MONITOR_ID,
+        projectId: PROJECT_ID,
+        source,
+        labelOrigins,
+      }),
+    );
+
+    expect(run.opened).toHaveLength(1);
+    // Named by its labels, as before.
+    expect(run.opened[0]!.seriesLabels).toEqual({
+      name: "Spooler",
+      resource_host_name: "web-01",
+      startup_mode: "auto",
+    });
+    // Linked by the attributes they came from.
+    expect(askedToLink).toContainEqual({
+      name: "Spooler",
+      "resource.host.name": "web-01",
+      startup_mode: "auto",
+    });
+    expect(
+      (run.opened[0]!.hosts || []).map((host: { id?: ObjectID | null }) => {
+        return host.id?.toString();
+      }),
+    ).toEqual([HOST_ID]);
+    expect(
+      (run.openedAlerts[0]!.hosts || []).map(
+        (host: { id?: ObjectID | null }) => {
+          return host.id?.toString();
+        },
+      ),
+    ).toEqual([HOST_ID]);
+
+    // The status it set: its logs and traces, the host's, by its stored key.
+    const rootCause: string = statusRootCauses.find((text: string) => {
+      return text.includes("Open logs in dashboard");
+    })!;
+    expect(rootCause).toContain(
+      encodeURIComponent('["attributes.resource.host.name",["web-01"]]'),
+    );
+    expect(rootCause).not.toContain("resource_host_name%22");
+    expect(rootCause).toContain(
+      "_(scoped by `name` = `Spooler`, `resource.host.name` = `web-01`, `startup_mode` = `auto`)_",
+    );
+  });
 });
