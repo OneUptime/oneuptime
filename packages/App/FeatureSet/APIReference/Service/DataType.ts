@@ -119,7 +119,7 @@ export default class ServiceHandler {
 
     pageData["lessThanOrNullCode"] = await LocalCache.getOrSetString(
       "data-type",
-      "less-than-or-equal",
+      "less-than-or-null",
       async () => {
         return await LocalFile.read(
           `${CodeExamplesPath}/DataTypes/LessThanOrNull.md`,
@@ -129,10 +129,10 @@ export default class ServiceHandler {
 
     pageData["greaterThanOrNullCode"] = await LocalCache.getOrSetString(
       "data-type",
-      "less-than-or-equal",
+      "greater-than-or-null",
       async () => {
         return await LocalFile.read(
-          `${CodeExamplesPath}/DataTypes/LessThanOrNull.md`,
+          `${CodeExamplesPath}/DataTypes/GreaterThanOrNull.md`,
         );
       },
     );

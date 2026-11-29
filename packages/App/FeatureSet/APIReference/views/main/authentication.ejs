@@ -35,7 +35,11 @@
       </h2>
       <p class="text-ink-muted leading-relaxed mb-6"><%- t('pages.authentication.authWithApiKeyBody') %></p>
 
-      <%- include('../partials/code', {title: t('pages.authentication.exampleApiRequest'), requestUrl: "" , requestType: "" , code: "curl --header \"ApiKey: {secret-api-key}\" https://oneuptime.com/api/\<path\>" }) -%>
+      <%
+         const authHostUrl = (pageData && pageData.hostUrl) ? String(pageData.hostUrl).replace(/\/+$/, '') : 'https://oneuptime.com';
+         const authCurlExample = 'curl -X POST "' + authHostUrl + '/api/monitor/get-list?skip=0&limit=10" \\\n  -H "Content-Type: application/json" \\\n  -H "ApiKey: YOUR_API_KEY" \\\n  -d \'{\n  "select": {\n    "name": true,\n    "monitorType": true\n  }\n}\'';
+      %>
+      <%- include('../partials/code', {title: t('pages.authentication.exampleApiRequest'), requestUrl: "/api/monitor/get-list?skip=0&limit=10" , requestType: "POST" , code: authCurlExample }) -%>
 
       <div class="mt-6 rounded-xl border border-warn/30 bg-warn-soft p-4">
          <div class="flex gap-3">

@@ -1,4 +1,3 @@
 {
-"\_id": "3599ee69-43a7-42d7",
-// ... other object fields.
+    "_id": "3599ee69-43a7-42d7-9b14-2c8d3f6a1e04"
 }
