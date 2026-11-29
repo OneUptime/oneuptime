@@ -44,6 +44,8 @@ import Button, {
 import Card from "Common/UI/Components/Card/Card";
 import { FeedClock, getFeedClock } from "Common/UI/Components/Feed/FeedTime";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProductEvents from "Common/UI/Utils/ProductEvents";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -333,9 +335,14 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
           )}
         </span>
         {isComplete ? (
-          <span className="mt-0.5 inline-flex flex-shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
-            <Icon icon={IconProp.CheckCircle} className="h-3.5 w-3.5 flex-none" />
-            {translator.translateText(WELCOME_CHECKLIST_COPY.done)}
+          <span className="mt-0.5 flex-shrink-0">
+            <Pill
+              text={WELCOME_CHECKLIST_COPY.done}
+              tone={PillTone.Success}
+              size={PillSize.Small}
+              icon={IconProp.CheckCircle}
+              isDotHidden={true}
+            />
           </span>
         ) : clickable ? (
           /*

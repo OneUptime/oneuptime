@@ -76,24 +76,22 @@ const GuidedSetupSummaryCard: FunctionComponent<ComponentProps> = (
       </div>
       <div className="px-5 py-5 sm:px-6">
         <dl className="divide-y divide-gray-100">
-          {props.rows.map(
-            (row: GuidedSetupSummaryDetailRow): ReactElement => {
-              return (
-                <div
-                  key={row.key}
-                  className="py-3 first:pt-0 last:pb-0 sm:grid sm:grid-cols-4 sm:gap-4"
-                  data-testid={row.dataTestId}
-                >
-                  <dt className="text-sm font-medium text-gray-600">
-                    {row.label}
-                  </dt>
-                  <dd className="mt-1 text-sm text-gray-900 sm:col-span-3 sm:mt-0">
-                    {row.value}
-                  </dd>
-                </div>
-              );
-            },
-          )}
+          {props.rows.map((row: GuidedSetupSummaryDetailRow): ReactElement => {
+            return (
+              <div
+                key={row.key}
+                className="py-3 first:pt-0 last:pb-0 sm:grid sm:grid-cols-4 sm:gap-4"
+                data-testid={row.dataTestId}
+              >
+                <dt className="text-sm font-medium text-gray-600">
+                  {row.label}
+                </dt>
+                <dd className="mt-1 text-sm text-gray-900 sm:col-span-3 sm:mt-0">
+                  {row.value}
+                </dd>
+              </div>
+            );
+          })}
         </dl>
         {props.extraSection ? (
           <div className="mt-5 border-t border-gray-100 pt-5">
@@ -154,8 +152,10 @@ const GuidedSetupSummaryCard: FunctionComponent<ComponentProps> = (
                         className={NEXT_LINK_CARD_CLASS_NAME}
                         dataTestId={link.dataTestId}
                       >
-                        {link.label}
-                        {trailingIcon}
+                        <>
+                          {link.label}
+                          {trailingIcon}
+                        </>
                       </AppLink>
                     </li>
                   );

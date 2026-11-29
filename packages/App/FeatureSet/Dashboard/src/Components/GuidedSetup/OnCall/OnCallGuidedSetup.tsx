@@ -3077,16 +3077,14 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
     BILLING_ENABLED && ProjectUtil.getCurrentPlan() === PlanType.Free;
 
   const summaryDetailRows: Array<GuidedSetupSummaryDetailRow> = [
-    ...summaryRows.map(
-      (row: OnCallSummaryRow): GuidedSetupSummaryDetailRow => {
-        return {
-          key: row.key,
-          label: row.label,
-          value: row.text,
-          dataTestId: `on-call-setup-summary-${row.key}`,
-        };
-      },
-    ),
+    ...summaryRows.map((row: OnCallSummaryRow): GuidedSetupSummaryDetailRow => {
+      return {
+        key: row.key,
+        label: row.label,
+        value: row.text,
+        dataTestId: `on-call-setup-summary-${row.key}`,
+      };
+    }),
     ...(policyBreaks.length > 0
       ? [
           {
@@ -3136,10 +3134,7 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
             key: "open-policy",
             label:
               translator.translateText(ON_CALL_SETUP_COPY.openPolicy) || "",
-            to: routeOf(
-              PageMap.ON_CALL_DUTY_POLICY_VIEW_ESCALATION,
-              policy.id,
-            ),
+            to: routeOf(PageMap.ON_CALL_DUTY_POLICY_VIEW_ESCALATION, policy.id),
             dataTestId: "on-call-setup-open-policy",
           },
         ]

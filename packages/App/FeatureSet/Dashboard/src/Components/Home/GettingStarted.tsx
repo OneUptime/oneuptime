@@ -17,6 +17,7 @@ import {
   WELCOME_MINUTES_COPY,
   WELCOME_MORE_COPY,
   WELCOME_PLAN_PAGE,
+  WelcomeGoalEntry,
   WelcomeStepEntry,
   getPagedByPhoneRoute,
   getWelcomeGoalEntry,
@@ -910,10 +911,7 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
   }
 
   const goalsRow: ReactElement = answer.canChooseGoals ? (
-    <div
-      data-testid="welcome-checklist-goals"
-      className="space-y-2.5"
-    >
+    <div data-testid="welcome-checklist-goals" className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         {goals.length > 0 ? (
           <span className="text-xs font-semibold text-gray-700">
@@ -940,7 +938,7 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
       {goals.length > 0 ? (
         <div className="flex min-w-0 flex-wrap gap-2">
           {goals.map((goal: ProjectGoal): ReactElement => {
-            const goalEntry = getWelcomeGoalEntry(goal);
+            const goalEntry: WelcomeGoalEntry = getWelcomeGoalEntry(goal);
 
             return (
               <span

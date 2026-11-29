@@ -9,6 +9,8 @@ import {
   WelcomeChecklistStepState,
 } from "Common/Types/WelcomeChecklist/WelcomeChecklist";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, ReactNode } from "react";
@@ -212,10 +214,13 @@ const WelcomePlanStep: FunctionComponent<ComponentProps> = (
         </span>
         <span className="flex flex-none items-center">
           {isDone ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
-              <Icon icon={IconProp.CheckCircle} className="h-3.5 w-3.5 flex-none" />
-              {translator.translateText(WELCOME_CHECKLIST_COPY.done)}
-            </span>
+            <Pill
+              text={WELCOME_CHECKLIST_COPY.done}
+              tone={PillTone.Success}
+              size={PillSize.Small}
+              icon={IconProp.CheckCircle}
+              isDotHidden={true}
+            />
           ) : isHeldBack ? (
             <span
               data-testid={`getting-started-task-${state.step}-needs-plan`}

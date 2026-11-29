@@ -1109,7 +1109,9 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
    * typed as one long word wraps inside the step.
    */
   const isCheckDown: boolean = Boolean(checkSentence?.isDown);
-  const isCheckUp: boolean = Boolean(check?.answered && !isCheckDown);
+  const isCheckUp: boolean = Boolean(
+    check && check.answers.length > 0 && !isCheckDown,
+  );
 
   const checkContent: ReactElement = monitor ? (
     <div className="space-y-4">
