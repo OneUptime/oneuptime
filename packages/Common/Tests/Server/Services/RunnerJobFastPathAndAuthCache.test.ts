@@ -170,7 +170,7 @@ describe("RunnerJobService Redis fast-path hints & Pub/Sub wakeups", () => {
   test("claimNextJob caches idle hint in Redis and skips Postgres on subsequent idle polls until a new job arrives", async () => {
     const agentId: ObjectID = ObjectID.generate();
     const projectId: ObjectID = ObjectID.generate();
-    const query: jest.Mock = jest.fn(async () => {
+    const query: ReturnType<typeof jest.fn> = jest.fn(async () => {
       return [[], 0];
     });
     jest
@@ -203,11 +203,13 @@ describe("RunnerJobService Redis fast-path hints & Pub/Sub wakeups", () => {
 
   test("claimNextGlobalJob skips Postgres transaction and advisory lock while idle hint is active", async () => {
     const agentId: ObjectID = ObjectID.generate();
-    const managerQuery: jest.Mock = jest.fn(async () => {
+    const managerQuery: ReturnType<typeof jest.fn> = jest.fn(async () => {
       return [[], 0];
     });
-    const transaction: jest.Mock = jest.fn(
-      async (cb: (m: { query: jest.Mock }) => Promise<unknown>) => {
+    const transaction: ReturnType<typeof jest.fn> = jest.fn(
+      async (
+        cb: (m: { query: ReturnType<typeof jest.fn> }) => Promise<unknown>,
+      ) => {
         return await cb({ query: managerQuery });
       },
     );
@@ -225,7 +227,9 @@ describe("RunnerJobService Redis fast-path hints & Pub/Sub wakeups", () => {
     // Concurrent enqueue during a Postgres query prevents stamping a stale idle hint.
     await RunnerJobServiceClass.notifyPendingJobHint({ kind: "global" });
     transaction.mockImplementationOnce(
-      async (cb: (m: { query: jest.Mock }) => Promise<unknown>) => {
+      async (
+        cb: (m: { query: ReturnType<typeof jest.fn> }) => Promise<unknown>,
+      ) => {
         await RunnerJobServiceClass.notifyPendingJobHint({ kind: "global" });
         return await cb({ query: managerQuery });
       },
@@ -305,7 +309,7 @@ describe("Short-TTL Redis credential caches", () => {
     dbRunner.canRunRunbooks = true;
     dbRunner.canRunAiCommands = false;
 
-    const findSpy: jest.SpyInstance = jest
+    const findSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(RunnerService, "findOneByPresentedKey")
       .mockResolvedValue(dbRunner);
 
@@ -370,7 +374,7 @@ describe("Short-TTL Redis credential caches", () => {
       return row;
     };
 
-    const findSpy: jest.SpyInstance = jest
+    const findSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(KubernetesAiAgentService, "findOneBy")
       .mockImplementation(async () => {
         return makeRow();

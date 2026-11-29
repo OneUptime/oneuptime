@@ -6,9 +6,8 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import MetricUtil, {
-  ExemplarPoint,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/Utils/Metrics";
+import MetricUtil from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/Utils/Metrics";
+import ExemplarPoint from "../../../UI/Components/Charts/Types/ExemplarPoint";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import { MetricService } from "../../../Server/Services/MetricService";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";

@@ -97,6 +97,19 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+### Автономный быстрый старт (без клонирования и без Node.js)
+
+Если на хосте уже установлен Docker с плагином Compose v2 и вы хотите запустить OneUptime без клонирования репозитория и без установки Node.js, скачайте автономный файл `compose.quickstart.yml` и запустите его напрямую:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/OneUptime/oneuptime/release/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+При первом запуске `init-secrets` создаёт случайные 256-битные секреты в постоянных томах Docker, поэтому перезапуски автоматически используют их повторно, а конфигурация ClickHouse встроена прямо в файл Compose. Чтобы задать собственный `HOST`, HTTPS, порты или свои секреты, поместите стандартный файл `.env` рядом с `compose.quickstart.yml` и снова выполните `docker compose -f compose.quickstart.yml up -d`.
+
+### Полная установка из репозитория
+
 :::steps
 ### Клонируйте ветку release
 
@@ -442,7 +455,10 @@ services:
 Укажите собственный частный адрес сервера вместо `10.0.0.5`, никогда не публичный, и сначала задайте PostgreSQL собственный пароль (см. [Смените пароль базы данных](#смените-пароль-базы-данных)). Затем выполните `npm start`, и PostgreSQL будет отвечать и на порту 5401 этого адреса.
 :::
 
-ClickHouse хранит телеметрию в томе Docker `oneuptime_clickhouse`, и никакой скрипт его не копирует. Если эту телеметрию нужно сохранить, сделайте резервную копию тома инструментом для ClickHouse, например [clickhouse-backup](https://github.com/Altinity/clickhouse-backup), или скопируйте том, пока OneUptime остановлен.
+ClickHouse хранит телеметрию в томе Docker `oneuptime_clickhouse`. Чтобы создавать резервные копии ClickHouse вместе с PostgreSQL:
+
+- **Небольшие инсталляции**: передайте `--with-clickhouse` (`npm run backup -- --with-clickhouse` или задайте `BACKUP_CLICKHOUSE=true` в `config.env`), чтобы экспортировать каждую таблицу ClickHouse в `Backups/clickhouse-<day>/`.
+- **Большие объёмы телеметрии (встроенный `BACKUP DATABASE`)**: укажите в `CLICKHOUSE_BACKUP_DESTINATION` в `config.env` назначение резервной копии ClickHouse, например `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` или `Disk('backups', 'clickhouse-{DAY}')`, и выполните `npm run backup -- --clickhouse-native-backup` (или задайте `CLICKHOUSE_NATIVE_BACKUP=true`). ClickHouse записывает данные напрямую в объектное хранилище или на резервный диск без передачи строк через stdout; подстановки `{DAY}` и `{TIMESTAMP}` раскрываются автоматически.
 
 Чтобы восстановить PostgreSQL, оставьте PostgreSQL запущенным, задайте `DATABASE_RESTORE_*` в `config.env` (пустой `DATABASE_RESTORE_PASSWORD` использует `DATABASE_PASSWORD`), и укажите в `DATABASE_RESTORE_FILENAME` нужную копию, например `db-31.backup`. Затем выполните `npm run restore` (или `bash restore.sh`). Целевая база данных должна уже существовать; в работающей установке она есть.
 
@@ -500,6 +516,36 @@ MQTT_INGEST_ENABLED=false
 Значит, этот профиль работает на сервере с 4 ядрами процессора и 6 ГБ памяти, с запасом для системы, Docker и обновления. nginx в `ingress` запускает по одному worker на ядро, поэтому на сервере с большим числом ядер он использует больше: около 510 МиБ на 32 ядрах.
 
 Один зонд с настройками по умолчанию проверяет до 50 мониторов одновременно: 5 worker (`GLOBAL_PROBE_1_MONITORING_WORKERS`) по 10 мониторов (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Он просит ещё, как только у него есть место, поэтому не ограничен 50 мониторами в минуту: при измерении с 252 мониторами веб-сайтов, API и портов, которые проверяются каждую минуту, он проверял каждый из них каждую минуту. Зонд версии 15.0.0 спрашивал только раз в минуту и потому проверял не больше 50 мониторов в минуту: чтобы 100 мониторов проверялись каждую минуту, при измерении выше в `config.env` было задано `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20`. Зонд, который отстаёт, сообщает об этом в разделе Состояние OneUptime панели администратора: увеличьте любую из двух настроек в `config.env`, чтобы он проверял больше одновременно.
+
+## Профили малого объёма RAM и масштабирования
+
+Вместе с `docker-compose.yml` поставляются два оверлей-файла Compose, позволяющие настроить OneUptime под ограниченные хосты или многоядерные серверы без правки базового файла.
+
+### Оверлей для малого объёма RAM (серверы 4–8 ГБ)
+
+Подключите `docker-compose.low-ram.yml`, чтобы ограничить память контейнеров, настроить PostgreSQL (`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), ограничить Valkey (`VALKEY_MAX_MEMORY=256mb`) и кэши засечек ClickHouse (`64 MiB` / `32 MiB`), отключить приём телеметрии и пропустить `global-runner`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### Оверлей масштабирования и дополнительные профили (серверы 16+ ГБ)
+
+Подключите `docker-compose.scale.yml`, чтобы увеличить лимиты памяти для PostgreSQL, ClickHouse и Valkey и при необходимости выделить отдельные уровни `worker`, `telemetry-writer` и `pgbouncer` через профили Docker Compose:
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| Профиль | Что добавляет | Соответствующие настройки в `config.env` |
+| --- | --- | --- |
+| `worker` | Выделенные обработчики очередей BullMQ (`WORKER_REPLICAS`, по умолчанию `2`). | Задайте `DISABLE_QUEUE_WORKERS=true`, чтобы `app` обслуживал только API/UI/приём данных. |
+| `telemetry-writer` | Уровень пакетной записи в ClickHouse фиксированного размера (`TELEMETRY_WRITER_REPLICAS`, по умолчанию `2`). | Задайте `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
+| `pgbouncer` | Транзакционный пулер соединений PgBouncer на внутреннем порту `6432`. | Задайте `DATABASE_HOST=pgbouncer` и `DATABASE_PORT=6432`. |
+
+Лимиты хранилищ данных также можно точно настроить напрямую в `config.env` с помощью `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` и `VALKEY_MAX_MEMORY`.
 
 ## Обновление OneUptime
 

@@ -1242,9 +1242,10 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           },
           {
             page: PageMap.INFRASTRUCTURE_GUIDED_SETUP,
-            title: "Infrastructure Guided Setup",
+            title: "Connect your servers, Kubernetes or cloud",
             icon: IconProp.RocketLaunch,
             keywords: [
+              "infrastructure guided setup",
               "infrastructure setup",
               "connect server",
               "connect host",

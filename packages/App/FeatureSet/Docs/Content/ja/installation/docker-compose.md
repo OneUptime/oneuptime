@@ -97,6 +97,19 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+### スタンドアロン・クイックスタート（クローン不要・Node.js 不要）
+
+Compose v2 プラグイン付きの Docker がすでに入っていて、リポジトリをクローンしたりホストに Node.js をインストールしたりせずに OneUptime を起動したい場合は、単独の `compose.quickstart.yml` ファイルをダウンロードして直接起動できます。
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/OneUptime/oneuptime/release/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+初回起動時に `init-secrets` がランダムな 256 ビットのシークレットを永続的な Docker ボリュームへ生成するため、再起動後も自動的に再利用されます。ClickHouse の設定も Compose ファイル内に直接組み込まれています。独自の `HOST`、HTTPS、ポート、またはシークレットを設定するには、`compose.quickstart.yml` と同じディレクトリに標準の `.env` ファイルを置き、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。
+
+### リポジトリ全体からのインストール
+
 :::steps
 ### release ブランチをクローンする
 
@@ -442,7 +455,10 @@ services:
 `10.0.0.5` の代わりにサーバー自身のプライベートアドレスを指定し、パブリックなアドレスは決して使わないでください。また、先に PostgreSQL に専用のパスワードを設定してください ([データベースのパスワードを変更する](#データベースのパスワードを変更する) を参照)。そのあと `npm start` を実行すると、PostgreSQL はそのアドレスのポート 5401 でも応答します。
 :::
 
-ClickHouse はテレメトリを Docker ボリューム `oneuptime_clickhouse` に保存しており、これをバックアップするスクリプトはありません。そのテレメトリを残す必要がある場合は、[clickhouse-backup](https://github.com/Altinity/clickhouse-backup) などの ClickHouse ツールでボリュームをバックアップするか、OneUptime を停止してからコピーしてください。
+ClickHouse はテレメトリを Docker ボリューム `oneuptime_clickhouse` に保存しています。PostgreSQL とあわせて ClickHouse もバックアップするには次のようにします。
+
+- **小規模インスタンス**: `--with-clickhouse` を渡して（`npm run backup -- --with-clickhouse`、または `config.env` に `BACKUP_CLICKHOUSE=true` を設定）、各 ClickHouse テーブルを `Backups/clickhouse-<day>/` へエクスポートします。
+- **大規模テレメトリ（ネイティブ `BACKUP DATABASE`）**: `config.env` の `CLICKHOUSE_BACKUP_DESTINATION` に `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` や `Disk('backups', 'clickhouse-{DAY}')` などの ClickHouse バックアップ先を設定し、`npm run backup -- --clickhouse-native-backup` を実行します（または `CLICKHOUSE_NATIVE_BACKUP=true` を設定します）。ClickHouse は stdout 経由で行を流さずにオブジェクトストレージやバックアップディスクへ直接書き込み、`{DAY}` と `{TIMESTAMP}` のプレースホルダーを自動的に展開します。
 
 PostgreSQL を復元するには、PostgreSQL を起動したまま `config.env` で `DATABASE_RESTORE_*` を設定し（`DATABASE_RESTORE_PASSWORD` を空のままにすると `DATABASE_PASSWORD` が使われます）、`DATABASE_RESTORE_FILENAME` に復元するバックアップ（例: `db-31.backup`）を設定します。続いて `npm run restore`（または `bash restore.sh`）を実行します。復元先のデータベースはすでに存在している必要があります。稼働中のインストールであれば存在します。
 
@@ -500,6 +516,36 @@ MQTT_INGEST_ENABLED=false
 したがって、このプロファイルは CPU 4 コアとメモリ 6 GB のサーバーで動き、システム、Docker、アップデートのための余裕も残ります。`ingress` の nginx はコアごとに 1 つの worker を起動するため、コア数の多いサーバーではより多く使います。32 コアでは約 510 MiB でした。
 
 1 つのプローブは、既定の設定では一度に最大 50 件のモニターをチェックします。worker 5 つ (`GLOBAL_PROBE_1_MONITORING_WORKERS`) がそれぞれ 10 件ずつ (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`) です。空きができるとすぐに次を求めるので、1 分あたり 50 件に限られません。毎分チェックするウェブサイト、API、ポートのモニター 252 件で計測したところ、そのすべてを毎分チェックしました。リリース 15.0.0 のプローブは 1 分に 1 回しか求めなかったため、1 分あたり最大 50 件しかチェックしませんでした。そのため上の計測では、100 件のモニターを毎分チェックするよう、`config.env` に `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` を設定しました。遅れているプローブは、管理者ダッシュボードの OneUptime のヘルスに表示されます。`config.env` でどちらかの設定を引き上げると、一度により多くチェックします。
+
+## 低 RAM およびスケール向けプロファイル
+
+基本ファイルを編集せずに、リソースの限られたホストやマルチコアサーバーへ OneUptime を合わせるため、2 つの Compose オーバーレイファイルが `docker-compose.yml` に同梱されています。
+
+### 低 RAM オーバーレイ（4–8 GB サーバー）
+
+`docker-compose.low-ram.yml` を重ねると、コンテナメモリの上限設定、PostgreSQL の調整（`shared_buffers=128MB`、`effective_cache_size=384MB`、`max_connections=100`）、Valkey（`VALKEY_MAX_MEMORY=256mb`）と ClickHouse のマークキャッシュ（`64 MiB` / `32 MiB`）の上限設定、テレメトリ取り込みの無効化、および `global-runner` の省略が行われます。
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### スケールオーバーレイと任意プロファイル（16+ GB サーバー）
+
+`docker-compose.scale.yml` を重ねると、PostgreSQL・ClickHouse・Valkey のメモリ上限が引き上げられ、必要に応じて Docker Compose プロファイルで専用の `worker`、`telemetry-writer`、`pgbouncer` 層を分離できます。
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| プロファイル | 追加されるもの | 対応する `config.env` 設定 |
+| --- | --- | --- |
+| `worker` | 専用の BullMQ キューワーカー（`WORKER_REPLICAS`、既定値 `2`）。 | `app` が API・UI・取り込みのみを担当するよう `DISABLE_QUEUE_WORKERS=true` を設定します。 |
+| `telemetry-writer` | 固定サイズの ClickHouse ファンイン書き込み層（`TELEMETRY_WRITER_REPLICAS`、既定値 `2`）。 | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` を設定します。 |
+| `pgbouncer` | 内部ポート `6432` の PgBouncer トランザクション接続プーラー。 | `DATABASE_HOST=pgbouncer` と `DATABASE_PORT=6432` を設定します。 |
+
+`POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` および `VALKEY_MAX_MEMORY` を使って、`config.env` からデータストアの上限を直接微調整することもできます。
 
 ## OneUptime をアップデートする
 

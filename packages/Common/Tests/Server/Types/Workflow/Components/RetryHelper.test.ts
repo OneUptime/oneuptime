@@ -3,9 +3,10 @@ import {
   isRetryableHttpStatus,
   readStepRetrySettings,
 } from "../../../../../Server/Types/Workflow/Components/RetryHelper";
-import { RunOptions } from "../../../../../Server/Types/Workflow/Components/ComponentCode";
+import { RunOptions } from "../../../../../Server/Types/Workflow/ComponentCode";
 import HTTPErrorResponse from "../../../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../../../Types/API/HTTPResponse";
+import Exception from "../../../../../Types/Exception/Exception";
 import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
 import {
@@ -29,9 +30,10 @@ function makeOptions(overrides: Partial<RunOptions> = {}): {
     workflowLogId: new ObjectID("11111111-1111-4111-8111-111111111111"),
     workflowId: new ObjectID("22222222-2222-4222-8222-222222222222"),
     projectId: new ObjectID("33333333-3333-4333-8333-333333333333"),
-    onError: (err: Error): Error => {
+    onError: (err: Exception): Exception => {
       return err;
     },
+    executeWorkflow: async (): Promise<void> => {},
     ...overrides,
   };
 
@@ -142,7 +144,7 @@ describe("executeWithStepRetry", () => {
 
   test("does not retry non-retryable 400 errors", async () => {
     const { options } = makeOptions();
-    const sleep: jest.Mock = jest.fn();
+    const sleep: ReturnType<typeof jest.fn> = jest.fn();
     let calls: number = 0;
 
     const badRequest: HTTPErrorResponse = new HTTPErrorResponse(400, {}, {});

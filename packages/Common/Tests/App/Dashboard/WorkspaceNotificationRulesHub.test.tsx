@@ -83,7 +83,7 @@ function makeRule(data: {
     shouldCreateNewChannel: Boolean(data.shouldCreateNewChannel),
     shouldPostToExistingChat: Boolean(data.existingChatIds?.length),
     existingChatIds: data.existingChatIds || [],
-  } as unknown as WorkspaceNotificationRule["notificationRule"];
+  } as unknown as NonNullable<WorkspaceNotificationRule["notificationRule"]>;
   return rule;
 }
 
@@ -217,7 +217,11 @@ describe("WorkspaceNotificationRules unified hub page", () => {
 
     render(
       <MemoryRouter>
-        <WorkspaceNotificationRulesPage pageRoute={{} as never} />
+        <WorkspaceNotificationRulesPage
+          pageRoute={{} as never}
+          currentProject={null}
+          hasPaymentMethod={false}
+        />
       </MemoryRouter>,
     );
 

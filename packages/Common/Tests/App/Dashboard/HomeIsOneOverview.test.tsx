@@ -268,14 +268,22 @@ describe("Home's frame", () => {
   });
 
   /*
-   * Setup Health (#6812) is the one page under Home besides the overview: a
-   * page of its own about the whole project, opened from Needs attention -
-   * not a copy of a product's list - with no side menu either.
+   * Setup Health (#6812) and Connect (#11670) are the pages under Pages/Home
+   * besides the overview: project-wide pages opened from Home — not copies of
+   * a product's list — with no side menu either.
    */
-  test("Home's pages are the overview and its frame, Setup Health, and no side menu", () => {
+  test("Home's pages are the overview and its frame, Setup Health, Connect, and no side menu", () => {
     expect(
       fs.readdirSync(path.join(DASHBOARD_SRC, "Pages", "Home")).sort(),
-    ).toEqual(["Home.tsx", "Layout.tsx", "SetupHealth.tsx"]);
+    ).toEqual(["Connect.tsx", "Home.tsx", "Layout.tsx", "SetupHealth.tsx"]);
+
+    const connect: string = fs.readFileSync(
+      path.join(DASHBOARD_SRC, "Pages", "Home", "Connect.tsx"),
+      "utf8",
+    );
+
+    expect(connect).not.toMatch(/sideMenu\s*=/);
+    expect(connect).not.toMatch(/SideMenu/);
 
     const setupHealth: string = fs.readFileSync(
       path.join(DASHBOARD_SRC, "Pages", "Home", "SetupHealth.tsx"),
@@ -468,7 +476,7 @@ describe("what Home counts opens in its own product", () => {
     "slos-needing-attention": PageMap.SLOS,
   };
 
-  const TILE_OF_GROUP: Record<AttentionGroupKey, string> = {
+  const TILE_OF_GROUP: Partial<Record<AttentionGroupKey, string>> = {
     [AttentionGroupKey.Incidents]: "active-incidents",
     [AttentionGroupKey.Alerts]: "active-alerts",
     [AttentionGroupKey.Monitors]: "not-operational-monitors",

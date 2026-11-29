@@ -97,6 +97,19 @@ Op een nieuwe Ubuntu-, Debian- of op RHEL gebaseerde server kan één commando d
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+### Zelfstandige snelstart (geen clone, geen Node.js)
+
+Als u Docker met de Compose v2-plugin al hebt en OneUptime wilt starten zonder de repository te klonen of Node.js op de host te installeren, downloadt u het zelfstandige bestand `compose.quickstart.yml` en start u het direct:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/OneUptime/oneuptime/release/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+Bij de eerste start genereert `init-secrets` willekeurige 256-bits geheimen in blijvende Docker-volumes zodat herstarts ze automatisch hergebruiken, en de ClickHouse-configuratie is rechtstreeks in het Compose-bestand opgenomen. Plaats om een eigen `HOST`, HTTPS, poorten of eigen geheimen in te stellen een standaard `.env`-bestand naast `compose.quickstart.yml` en voer opnieuw `docker compose -f compose.quickstart.yml up -d` uit.
+
+### Volledige installatie vanuit de repository
+
 :::steps
 ### Kloon de release-branch
 
@@ -442,7 +455,10 @@ services:
 Zet het eigen privéadres van de server in plaats van `10.0.0.5`, nooit een openbaar adres, en geef PostgreSQL eerst een eigen wachtwoord (zie [Wijzig het databasewachtwoord](#wijzig-het-databasewachtwoord)). Voer daarna `npm start` uit, en PostgreSQL antwoordt ook op poort 5401 van dat adres.
 :::
 
-ClickHouse bewaart uw telemetrie in het Docker-volume `oneuptime_clickhouse`, en geen enkel script maakt daar een back-up van. Moet u die telemetrie bewaren, maak dan een back-up van het volume met een ClickHouse-tool zoals [clickhouse-backup](https://github.com/Altinity/clickhouse-backup), of kopieer het terwijl OneUptime is gestopt.
+ClickHouse bewaart uw telemetrie in het Docker-volume `oneuptime_clickhouse`. Zo maakt u samen met PostgreSQL een back-up van ClickHouse:
+
+- **Kleine installaties**: geef `--with-clickhouse` mee (`npm run backup -- --with-clickhouse`, of zet `BACKUP_CLICKHOUSE=true` in `config.env`) om elke ClickHouse-tabel naar `Backups/clickhouse-<day>/` te exporteren.
+- **Grote telemetrievolumes (native `BACKUP DATABASE`)**: stel `CLICKHOUSE_BACKUP_DESTINATION` in `config.env` in op een ClickHouse-back-updoel zoals `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` of `Disk('backups', 'clickhouse-{DAY}')`, en voer `npm run backup -- --clickhouse-native-backup` uit (of zet `CLICKHOUSE_NATIVE_BACKUP=true`). ClickHouse schrijft rechtstreeks naar objectopslag of de back-upschijf zonder rijen via stdout te streamen; de plaatshouders `{DAY}` en `{TIMESTAMP}` worden automatisch ingevuld.
 
 Om PostgreSQL te herstellen, laat u PostgreSQL draaien, stelt u `DATABASE_RESTORE_*` in `config.env` in (een lege `DATABASE_RESTORE_PASSWORD` hergebruikt `DATABASE_PASSWORD`) en zet u `DATABASE_RESTORE_FILENAME` op de te herstellen back-up, zoals `db-31.backup`. Voer daarna `npm run restore` (of `bash restore.sh`) uit. De doeldatabase moet al bestaan; bij een draaiende installatie is dat zo.
 
@@ -500,6 +516,36 @@ Na die 30 minuten namen de gegevens van PostgreSQL 163 MiB in beslag en die van 
 Dit profiel draait dus op een server met 4 CPU-cores en 6 GB geheugen, met ruimte voor het systeem, Docker en een update. nginx in `ingress` start één worker per core, dus op een server met meer cores gebruikt het meer: ongeveer 510 MiB bij 32 cores.
 
 Eén sonde controleert met de standaardinstellingen tot 50 monitors tegelijk: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) van elk 10 monitors (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Ze vraagt om meer zodra er ruimte is, en is zo niet beperkt tot 50 monitors per minuut: gemeten met 252 website-, API- en poortmonitors die elke minuut controleren, controleerde ze elk daarvan elke minuut. De sonde van release 15.0.0 vroeg maar één keer per minuut, en controleerde dus hoogstens 50 monitors per minuut: om de 100 monitors elke minuut te laten controleren, zette de meting hierboven `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` in `config.env`. Een sonde die achterloopt, meldt dat in OneUptime-gezondheid in het Admin-dashboard: verhoog een van beide instellingen in `config.env` zodat ze meer tegelijk controleert.
+
+## Profielen voor weinig RAM en opschaling
+
+Naast `docker-compose.yml` worden twee Compose-overlaybestanden meegeleverd om OneUptime op beperkte hosts of multicore-servers af te stemmen zonder het basisbestand te bewerken.
+
+### Overlay voor weinig RAM (servers met 4–8 GB)
+
+Laag `docker-compose.low-ram.yml` eroverheen om containergeheugen te begrenzen, PostgreSQL af te stemmen (`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), Valkey (`VALKEY_MAX_MEMORY=256mb`) en ClickHouse-markcaches (`64 MiB` / `32 MiB`) te begrenzen, telemetrie-inname uit te schakelen en `global-runner` over te slaan:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### Schaal-overlay en optionele profielen (servers met 16+ GB)
+
+Laag `docker-compose.scale.yml` eroverheen om geheugenlimieten voor PostgreSQL, ClickHouse en Valkey te verhogen en optioneel aparte lagen voor `worker`, `telemetry-writer` en `pgbouncer` te isoleren met Docker Compose-profielen:
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| Profiel | Wat het toevoegt | Bijbehorende instellingen in `config.env` |
+| --- | --- | --- |
+| `worker` | Toegewijde BullMQ-wachtrijworkers (`WORKER_REPLICAS`, standaard `2`). | Stel `DISABLE_QUEUE_WORKERS=true` in zodat `app` alleen API/UI/inname afhandelt. |
+| `telemetry-writer` | ClickHouse fan-in-schrijflaag met vaste grootte (`TELEMETRY_WRITER_REPLICAS`, standaard `2`). | Stel `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` in. |
+| `pgbouncer` | PgBouncer-transactieconnectionpooler op interne poort `6432`. | Stel `DATABASE_HOST=pgbouncer` en `DATABASE_PORT=6432` in. |
+
+U kunt datastorelimieten ook rechtstreeks in `config.env` fijn afstellen via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` en `VALKEY_MAX_MEMORY`.
 
 ## OneUptime bijwerken
 

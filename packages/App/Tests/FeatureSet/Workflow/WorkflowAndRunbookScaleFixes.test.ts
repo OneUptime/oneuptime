@@ -59,19 +59,19 @@ const PROJECT_ID: ObjectID = new ObjectID(
 
 interface FakeRedisStore {
   values: Map<string, string>;
-  get: jest.Mock;
-  set: jest.Mock;
-  eval: jest.Mock;
+  get: ReturnType<typeof jest.fn>;
+  set: ReturnType<typeof jest.fn>;
+  eval: ReturnType<typeof jest.fn>;
 }
 
 function createFakeRedisStore(): FakeRedisStore {
   const values: Map<string, string> = new Map<string, string>();
-  const get: jest.Mock = jest.fn(
+  const get: ReturnType<typeof jest.fn> = jest.fn(
     async (key: string): Promise<string | null> => {
       return values.has(key) ? values.get(key)! : null;
     },
   );
-  const set: jest.Mock = jest.fn(
+  const set: ReturnType<typeof jest.fn> = jest.fn(
     async (
       key: string,
       val: string,
@@ -86,7 +86,7 @@ function createFakeRedisStore(): FakeRedisStore {
       return "OK";
     },
   );
-  const evalFn: jest.Mock = jest.fn(
+  const evalFn: ReturnType<typeof jest.fn> = jest.fn(
     async (_script: string, _numKeys: number, key: string): Promise<number> => {
       if (!values.has(key)) {
         return -1;
@@ -114,9 +114,9 @@ describe("Workflow & Runbook scale fixes (#11749)", () => {
 
   describe("QueueWorkflow Redis rolling quota counter and skipExistenceCheck", () => {
     function setupWorkflowEnqueueMocks(initialPostgresCount: number): {
-      countBySpy: jest.SpyInstance;
-      addJobSpy: jest.SpyInstance;
-      createLogSpy: jest.SpyInstance;
+      countBySpy: ReturnType<typeof jest.spyOn>;
+      addJobSpy: ReturnType<typeof jest.spyOn>;
+      createLogSpy: ReturnType<typeof jest.spyOn>;
     } {
       const workflow: Workflow = new Workflow();
       workflow._id = WORKFLOW_ID.toString();
@@ -136,18 +136,18 @@ describe("Workflow & Runbook scale fixes (#11749)", () => {
         .spyOn(WorkflowVariableService, "findBy")
         .mockResolvedValue([] as never);
 
-      const countBySpy: jest.SpyInstance = jest
+      const countBySpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(WorkflowLogService, "countBy")
         .mockResolvedValue(new PositiveNumber(initialPostgresCount) as never);
 
-      const createLogSpy: jest.SpyInstance = jest
+      const createLogSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(WorkflowLogService, "create")
         .mockImplementation(async (args: { data: WorkflowLog }) => {
           args.data._id = ObjectID.generate().toString();
           return args.data as never;
         });
 
-      const addJobSpy: jest.SpyInstance = jest
+      const addJobSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(Queue, "addJob")
         .mockResolvedValue({} as never);
 
@@ -224,7 +224,7 @@ describe("Workflow & Runbook scale fixes (#11749)", () => {
     });
 
     test("addResumeJobToQueue passes skipExistenceCheck: true", async () => {
-      const addJobSpy: jest.SpyInstance = jest
+      const addJobSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(Queue, "addJob")
         .mockResolvedValue({} as never);
 
@@ -294,7 +294,7 @@ describe("Workflow & Runbook scale fixes (#11749)", () => {
         .spyOn(WorkflowService, "findOneById")
         .mockResolvedValue(workflow as never);
 
-      const updateSpy: jest.SpyInstance = jest
+      const updateSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
         .mockResolvedValue(undefined as never);
 
@@ -363,7 +363,7 @@ describe("Workflow & Runbook scale fixes (#11749)", () => {
         order: 0,
         type: RunbookStepType.JavaScript,
         title: `Step ${id}`,
-        config: { code: "return 'ok';" } as RunbookStep["config"],
+        config: { code: "return 'ok';" } as unknown as RunbookStep["config"],
       };
     }
 
@@ -398,11 +398,11 @@ describe("Workflow & Runbook scale fixes (#11749)", () => {
         .spyOn(RunbookExecutionService, "findOneById")
         .mockResolvedValue(execution);
 
-      const hookFreeSpy: jest.SpyInstance = jest
+      const hookFreeSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(RunbookExecutionService, "updateColumnsByIdWithoutHooks")
         .mockResolvedValue(undefined as never);
 
-      const fullUpdateSpy: jest.SpyInstance = jest
+      const fullUpdateSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(RunbookExecutionService, "updateOneById")
         .mockResolvedValue(1 as never);
 
@@ -439,11 +439,11 @@ describe("Workflow & Runbook scale fixes (#11749)", () => {
         .spyOn(RunbookExecutionService, "findOneById")
         .mockResolvedValue(execution);
 
-      const hookFreeSpy: jest.SpyInstance = jest
+      const hookFreeSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(RunbookExecutionService, "updateColumnsByIdWithoutHooks")
         .mockResolvedValue(undefined as never);
 
-      const fullUpdateSpy: jest.SpyInstance = jest
+      const fullUpdateSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(RunbookExecutionService, "updateOneById")
         .mockResolvedValue(1 as never);
 

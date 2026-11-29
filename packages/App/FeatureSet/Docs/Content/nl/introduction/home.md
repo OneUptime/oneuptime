@@ -66,7 +66,7 @@ Elke stap vinkt zichzelf af zodra het werkt, niet zodra er een record bestaat, e
 | --- | --- | --- |
 | **Importeer uit je huidige tool** | Een import uit een andere tool is afgerond. | **Importeren uit een andere tool** |
 | **Maak je eerste monitor** | De eerste controle komt binnen. | De begeleide installatie **Weten wanneer mijn website of API plat ligt**, of de lijst **Monitoren** voor wie geen monitors mag maken. |
-| **Verbind een server of cluster** | De eerste metrics komen binnen. | **Hosts** |
+| **Verbind een server of cluster** | De eerste metrics komen binnen. | De begeleide installatie **Verbind je servers, Kubernetes of cloud** |
 | **Stuur je eerste logs, metrics of traces** | De eerste logs, metrics, traces, uitzonderingen of profielen van het project komen binnen. | De begeleide installatie **Logboeken, metrieken en traces versturen en daarna waarschuwingen ontvangen** |
 | **Stel een bereikbaarheidsbeleid in** | Een testoproep wordt bevestigd, een oproep bereikt iemand, of een bereikbaarheidsregel of een monitor voert een beleid uit dat iemand kan bereiken. | De begeleide installatie **De juiste persoon oproepen als er iets kapotgaat** |
 | **Publiceer een statuspagina** | Een statuspagina toont een monitor. | De begeleide installatie **Publiceer een statuspagina**, of de lijst **Statuspagina's** voor wie geen statuspagina's mag maken. |

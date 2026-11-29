@@ -40,7 +40,7 @@ describe("Canonical Service navigation from Inventory (#11677)", () => {
     serviceRow._id = INVENTORY_ID;
     serviceRow.entityType = EntityType.Service;
     serviceRow.resourceType = "Service";
-    serviceRow.resourceId = SERVICE_ID;
+    serviceRow.resourceId = new ObjectID(SERVICE_ID);
     serviceRow.displayName = "Checkout API";
 
     const route: Route = await resolveInventoryRowViewRoute(serviceRow);
@@ -55,7 +55,7 @@ describe("Canonical Service navigation from Inventory (#11677)", () => {
     hostRow._id = INVENTORY_ID;
     hostRow.entityType = EntityType.Host;
     hostRow.resourceType = "Host";
-    hostRow.resourceId = SERVICE_ID;
+    hostRow.resourceId = new ObjectID(SERVICE_ID);
 
     const route: Route = await resolveInventoryRowViewRoute(hostRow);
 
@@ -88,7 +88,7 @@ describe("Canonical Service navigation from Inventory (#11677)", () => {
     const matchedService: Service = new Service();
     matchedService._id = SERVICE_ID;
 
-    const getListSpy: jest.SpyInstance = jest
+    const getListSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(ModelAPI, "getList")
       .mockResolvedValueOnce({
         data: [matchedService],

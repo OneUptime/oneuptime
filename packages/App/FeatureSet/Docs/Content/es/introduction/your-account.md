@@ -24,6 +24,7 @@ Haz clic en tu foto, arriba a la derecha del panel.
 | Elemento | Qué hace |
 | --- | --- |
 | **Perfil de usuario** | Abre **Perfil de usuario**: tu nombre, tu correo, tu zona horaria, tu idioma, tu foto y la seguridad de tu inicio de sesión. |
+| **Mis notificaciones y guardias** | Abre **Ajustes de usuario** para el proyecto actual: cómo te contacta OneUptime y cuándo te avisa de guardia. |
 | **Panel de administración** | Abre el Admin Dashboard. Solo lo ven los administradores principales de una instalación autoalojada. |
 | **Tema** | Define el tema del panel: **Claro**, **Oscuro** o **Sistema**, que es claro u oscuro según cómo esté configurado tu dispositivo. |
 | **Cerrar sesión** | Cierra tu sesión, al instante en cada servidor de OneUptime. Donde tu administrador lo ha configurado, también cierra tu sesión en tu proveedor de identidad. |

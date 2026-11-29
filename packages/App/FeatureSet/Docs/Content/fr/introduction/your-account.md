@@ -24,6 +24,7 @@ Cliquez sur votre photo en haut à droite du tableau de bord.
 | Élément | Ce qu'il fait |
 | --- | --- |
 | **Profil utilisateur** | Ouvre **Profil utilisateur** : votre nom, votre adresse e-mail, votre fuseau horaire, votre langue, votre photo et la sécurité de votre connexion. |
+| **Mes notifications et astreintes** | Ouvre **Paramètres utilisateur** pour le projet en cours : comment OneUptime vous joint et quand il vous alerte. |
 | **Tableau de bord admin** | Ouvre l'Admin Dashboard. Seuls les administrateurs principaux d'une installation auto-hébergée le voient. |
 | **Thème** | Règle le thème du tableau de bord : **Clair**, **Sombre** ou **Système**, qui est clair ou sombre selon le réglage de votre appareil. |
 | **Se déconnecter** | Vous déconnecte, aussitôt sur chaque serveur OneUptime. Là où votre administrateur l'a prévu, vous déconnecte aussi de votre fournisseur d'identité. |

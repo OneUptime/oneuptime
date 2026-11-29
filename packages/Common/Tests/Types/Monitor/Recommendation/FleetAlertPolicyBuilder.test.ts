@@ -31,7 +31,8 @@ import {
   buildAbsentEntitySeries,
   getEntityAbsenceGroupByKey,
 } from "../../../../Server/Utils/Monitor/HostAbsenceSeries";
-import { MetricSeriesResult } from "../../../../Types/Monitor/MetricMonitor/MetricMonitorResponse";
+import Dictionary from "../../../../Types/Dictionary";
+import MetricSeriesResult from "../../../../Types/Monitor/MetricMonitor/MetricSeriesResult";
 
 const BASE_ARGS: Omit<
   MonitorRecommendationArgs,
@@ -143,7 +144,7 @@ describe("FleetAlertPolicyBuilder", () => {
       ).toBe(true);
 
       const recommendations: Array<MonitorRecommendation> =
-        MonitorRecommendationCatalog.getAllRecommendations(
+        MonitorRecommendationCatalog.getAllPossibleRecommendations(
           entry.resourceType,
         ).filter((rec: MonitorRecommendation): boolean => {
           return rec.monitorType === entry.monitorType;
@@ -317,9 +318,11 @@ describe("FleetAlertPolicyBuilder", () => {
     const stoppedQuery: MetricQueryConfigData | undefined =
       stoppedStep.data?.metricMonitor?.metricViewConfig?.queryConfigs?.[0];
     expect(
-      stoppedQuery?.metricQueryData?.filterData?.attributes?.[
-        DATABASE_SERVER_ID_SCOPE_ATTRIBUTE
-      ],
+      (
+        stoppedQuery?.metricQueryData?.filterData?.attributes as
+          | Dictionary<unknown>
+          | undefined
+      )?.[DATABASE_SERVER_ID_SCOPE_ATTRIBUTE],
     ).toBeUndefined();
     // Absence rule groups strictly by database server id so absent synthesis works cleanly.
     expect(stoppedQuery?.metricQueryData?.groupByAttributeKeys).toEqual([
@@ -335,9 +338,11 @@ describe("FleetAlertPolicyBuilder", () => {
     const connQuery: MetricQueryConfigData | undefined =
       connStep.data?.metricMonitor?.metricViewConfig?.queryConfigs?.[0];
     expect(
-      connQuery?.metricQueryData?.filterData?.attributes?.[
-        DATABASE_SERVER_ID_SCOPE_ATTRIBUTE
-      ],
+      (
+        connQuery?.metricQueryData?.filterData?.attributes as
+          | Dictionary<unknown>
+          | undefined
+      )?.[DATABASE_SERVER_ID_SCOPE_ATTRIBUTE],
     ).toBeUndefined();
     expect(connQuery?.metricQueryData?.groupByAttributeKeys).toEqual(
       expect.arrayContaining([
@@ -363,9 +368,11 @@ describe("FleetAlertPolicyBuilder", () => {
       awsStep.data?.metricMonitor?.metricViewConfig?.queryConfigs?.[0];
     expect(awsQuery?.eventScope).toBeUndefined();
     expect(
-      awsQuery?.metricQueryData?.filterData?.attributes?.[
-        AWS_CLOUDWATCH_NAMESPACE_ATTRIBUTE
-      ],
+      (
+        awsQuery?.metricQueryData?.filterData?.attributes as
+          | Dictionary<unknown>
+          | undefined
+      )?.[AWS_CLOUDWATCH_NAMESPACE_ATTRIBUTE],
     ).toBe("AWS/EC2");
     expect(awsQuery?.metricQueryData?.groupByAttributeKeys).toContain(
       "Dimensions.InstanceId",
@@ -401,10 +408,12 @@ describe("FleetAlertPolicyBuilder", () => {
       args: BASE_ARGS,
     });
     expect(
-      gcpStep.data?.metricMonitor?.metricViewConfig?.queryConfigs?.[0]
-        ?.metricQueryData?.filterData?.attributes?.[
-        GCP_RESOURCE_TYPE_ATTRIBUTE
-      ],
+      (
+        gcpStep.data?.metricMonitor?.metricViewConfig?.queryConfigs?.[0]
+          ?.metricQueryData?.filterData?.attributes as
+          | Dictionary<unknown>
+          | undefined
+      )?.[GCP_RESOURCE_TYPE_ATTRIBUTE],
     ).toBeDefined();
   });
 

@@ -325,7 +325,7 @@ describe("SnappedWindowCache", () => {
     const gate: Promise<void> = new Promise<void>((resolve: () => void) => {
       release = resolve;
     });
-    const work: jest.Mock<() => Promise<JSONObject>> = jest.fn(
+    const work: ReturnType<typeof jest.fn<() => Promise<JSONObject>>> = jest.fn(
       async (): Promise<JSONObject> => {
         await gate;
         return { ok: true };
@@ -363,11 +363,10 @@ describe("SnappedWindowCache", () => {
     expect(work).toHaveBeenCalledTimes(1);
 
     // When shouldCache returns false, result is returned but NOT written to Redis.
-    const uncachedWork: jest.Mock<() => Promise<JSONObject>> = jest.fn(
-      async (): Promise<JSONObject> => {
+    const uncachedWork: ReturnType<typeof jest.fn<() => Promise<JSONObject>>> =
+      jest.fn(async (): Promise<JSONObject> => {
         return { timedOutFacets: ["service"] };
-      },
-    );
+      });
     const uncachedResult: JSONObject = await SnappedWindowCache.getOrCompute({
       namespace: "test-ns",
       key: "partial-key",
@@ -438,7 +437,7 @@ describe("TelemetryAPI snapped-window Redis + SingleFlight caching", () => {
     const getHistogramSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(LogAggregationService, "getHistogram")
       .mockResolvedValue([
-        { time: "2026-06-15T11:00:00.000Z", severityText: "ERROR", count: 7 },
+        { time: "2026-06-15T11:00:00.000Z", severity: "ERROR", count: 7 },
       ]);
 
     const route: RecordedRoute = findRoute("/telemetry/logs/histogram");
@@ -547,10 +546,9 @@ describe("TelemetryAPI snapped-window Redis + SingleFlight caching", () => {
   });
 
   test("POST /telemetry/traces/facets, /exceptions/histogram, /exceptions/facets, and /metrics/facets all reuse snapped cache slots", async () => {
-    jest.spyOn(ResourceFacetPlanner, "listResourceFacets").mockResolvedValue({
-      byFacet: {},
-      hasAny: false,
-    });
+    jest
+      .spyOn(ResourceFacetPlanner, "listResourceFacets")
+      .mockResolvedValue({});
     const traceSampleSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(TraceAggregationService, "getFacetValuesFromSample")
       .mockResolvedValue({ kind: [{ value: "SPAN_KIND_SERVER", count: 3 }] });

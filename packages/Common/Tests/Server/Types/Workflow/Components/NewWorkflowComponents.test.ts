@@ -6,7 +6,7 @@ import TransformDataComponent from "../../../../../Server/Types/Workflow/Compone
 import {
   RunOptions,
   RunReturnType,
-} from "../../../../../Server/Types/Workflow/Components/ComponentCode";
+} from "../../../../../Server/Types/Workflow/ComponentCode";
 import WorkspaceProjectAuthTokenService from "../../../../../Server/Services/WorkspaceProjectAuthTokenService";
 import RunbookStarter, {
   RunbookStartRefusal,
@@ -15,6 +15,7 @@ import MicrosoftTeamsUtil from "../../../../../Server/Utils/Workspace/MicrosoftT
 import SlackUtil from "../../../../../Server/Utils/Workspace/Slack/Slack";
 import WorkspaceProjectAuthToken from "../../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import HTTPResponse from "../../../../../Types/API/HTTPResponse";
+import Exception from "../../../../../Types/Exception/Exception";
 import ObjectID from "../../../../../Types/ObjectID";
 import RunbookTriggerType from "../../../../../Types/Runbook/RunbookTriggerType";
 import { ForEachOperation } from "../../../../../Types/Workflow/Components/ForEach";
@@ -48,9 +49,10 @@ function makeOptions(): RunOptions {
     workflowLogId: WORKFLOW_LOG_ID,
     workflowId: WORKFLOW_ID,
     projectId: PROJECT_ID,
-    onError: (err: Error): Error => {
+    onError: (err: Exception): Exception => {
       return err;
     },
+    executeWorkflow: async (): Promise<void> => {},
   };
 }
 
@@ -267,7 +269,7 @@ describe("RunRunbook workflow component", () => {
   const component: RunRunbookComponent = new RunRunbookComponent();
 
   test("starts a runbook with RunbookTriggerType.Workflow, inputs, and incident linkage", async () => {
-    const startSpy: jest.SpyInstance = jest
+    const startSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(RunbookStarter, "start")
       .mockResolvedValue({
         isStarted: true,
@@ -327,7 +329,7 @@ describe("Connected workspace messaging in Slack & Microsoft Teams workflow comp
     jest
       .spyOn(WorkspaceProjectAuthTokenService, "getProjectAuth")
       .mockResolvedValue(auth);
-    const sendSpy: jest.SpyInstance = jest
+    const sendSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(SlackUtil, "sendMessage")
       .mockResolvedValue({
         threads: [{ threadId: "1700000000.000100", channelId: "C01234567" }],
@@ -353,7 +355,7 @@ describe("Connected workspace messaging in Slack & Microsoft Teams workflow comp
   });
 
   test("Slack keeps incoming webhook URL path working when no connected channel is given", async () => {
-    const webhookSpy: jest.SpyInstance = jest
+    const webhookSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(SlackUtil, "sendMessageToChannelViaIncomingWebhook")
       .mockResolvedValue(new HTTPResponse(200, {}, {}));
 
@@ -393,7 +395,7 @@ describe("Connected workspace messaging in Slack & Microsoft Teams workflow comp
     jest
       .spyOn(WorkspaceProjectAuthTokenService, "getProjectAuth")
       .mockResolvedValue(auth);
-    const sendSpy: jest.SpyInstance = jest
+    const sendSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(MicrosoftTeamsUtil, "sendMessage")
       .mockResolvedValue({
         threads: [{ threadId: "msg-1", channelId: "19:abc@thread.tacv2" }],

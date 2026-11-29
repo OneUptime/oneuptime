@@ -24,6 +24,7 @@ Fai clic sulla tua foto in alto a destra nella dashboard.
 | Voce | Cosa fa |
 | --- | --- |
 | **Profilo utente** | Apre **Profilo utente**: il tuo nome, la tua e-mail, il fuso orario, la lingua, la foto e la sicurezza dell'accesso. |
+| **Le mie notifiche e reperibilità** | Apre **Impostazioni utente** per il progetto corrente: come OneUptime ti raggiunge e quando ti chiama in reperibilità. |
 | **Pannello amministratore** | Apre l'Admin Dashboard. La vedono solo gli amministratori principali di un'installazione self-hosted. |
 | **Tema** | Imposta il tema della dashboard: **Chiaro**, **Scuro** o **Sistema**, che è chiaro o scuro in base all'impostazione del tuo dispositivo. |
 | **Esci** | Ti disconnette, subito su ogni server OneUptime. Dove il tuo amministratore l'ha configurato, ti disconnette anche dal tuo provider di identità. |

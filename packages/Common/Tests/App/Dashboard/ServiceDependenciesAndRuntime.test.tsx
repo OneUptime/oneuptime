@@ -71,7 +71,7 @@ describe("Service Dependencies tab & Runtime cross-links (#11677)", () => {
     const upstreamInv: InventoryItem = new InventoryItem();
     upstreamInv._id = UPSTREAM_INV_ID;
     upstreamInv.resourceType = "Service";
-    upstreamInv.resourceId = UPSTREAM_SERVICE_ID;
+    upstreamInv.resourceId = new ObjectID(UPSTREAM_SERVICE_ID);
 
     let invListCall: number = 0;
     jest.spyOn(ModelAPI, "getList").mockImplementation((): Promise<never> => {

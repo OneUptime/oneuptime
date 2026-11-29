@@ -68,11 +68,13 @@ const USER_ID: ObjectID = new ObjectID("22222222-2222-4222-8222-222222222222");
 function callerCtx(permissions: Array<Permission>): ToolContext {
   return {
     projectId: PROJECT_ID,
-    props: customDomainCaller({
-      permissions,
-      projectId: PROJECT_ID,
+    props: {
+      ...customDomainCaller({
+        permissions,
+        projectId: PROJECT_ID,
+      }),
       userId: USER_ID,
-    }),
+    },
   };
 }
 

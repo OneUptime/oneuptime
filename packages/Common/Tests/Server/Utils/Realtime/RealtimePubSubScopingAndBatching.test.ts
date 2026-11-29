@@ -125,7 +125,7 @@ interface MockSocket {
   id: string;
   rooms: Set<string>;
   client: {
-    writeToEngine: jest.Mock;
+    writeToEngine: ReturnType<typeof jest.fn>;
     encoder: { encode: (packet: unknown) => Array<unknown> };
   };
 }
@@ -273,7 +273,7 @@ describe("Realtime Pub/Sub scoping, active-room short-circuit, and batched broad
     expect(await ingressAdapter.serverCount()).toBe(1);
 
     // Ingress pod's global heartbeat is NOT delivered to worker.
-    const receiveSpy: jest.SpyInstance = jest.spyOn(
+    const receiveSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
       workerAdapter as unknown as { receive: () => void },
       "receive",
     );

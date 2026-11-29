@@ -178,12 +178,14 @@ describe("Skip-index predicates, timeseries caps, MV facets, approximate uniq, a
       projectId,
       startTime,
       endTime,
+      facetKeys: [],
       entryOnly: true,
     });
     await TraceAggregationService.getEntrySpanCounts({
       projectId,
       startTime,
       endTime,
+      facetKeys: [],
     });
 
     expect(captured).toHaveLength(2);
@@ -289,7 +291,7 @@ describe("Skip-index predicates, timeseries caps, MV facets, approximate uniq, a
       projectId,
       startTime,
       endTime,
-      groupBy: "service",
+      breakdownBy: "service",
       limit: 10,
     });
 
@@ -306,7 +308,7 @@ describe("Skip-index predicates, timeseries caps, MV facets, approximate uniq, a
 
     await RumProductAnalyticsReadService.getSummary({
       projectId,
-      applicationId: ObjectID.generate(),
+      rumApplicationId: ObjectID.generate(),
       startTime,
       endTime,
       now: endTime,

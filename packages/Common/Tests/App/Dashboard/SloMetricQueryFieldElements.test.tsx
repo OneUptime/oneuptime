@@ -160,7 +160,7 @@ describe("SloMetricNamePicker gauge filtering", () => {
 
 describe("SloMetricGoodAtOrUnderField bucket boundaries", () => {
   test("shows observed histogram bucket boundaries and fills the value on click", async () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: ReturnType<typeof jest.fn> = jest.fn();
 
     render(
       <SloMetricGoodAtOrUnderField
@@ -187,7 +187,7 @@ describe("SloMetricGoodAtOrUnderField bucket boundaries", () => {
 
 describe("SLO attribute-key filter suggestions", () => {
   test("shows observed metric attribute suggestions and appends @key: on click", async () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: ReturnType<typeof jest.fn> = jest.fn();
     const values: FormValues<ServiceLevelObjective> = {
       metricQueryConfig: {
         metricName: "http_requests_total",
@@ -196,11 +196,15 @@ describe("SLO attribute-key filter suggestions", () => {
       },
     } as unknown as FormValues<ServiceLevelObjective>;
 
-    render(
-      drawSloMetricPart(SloMetricQueryPart.GoodFilter, values, {
+    const goodFilterElement: React.ReactElement | undefined = drawSloMetricPart(
+      SloMetricQueryPart.GoodFilter,
+      values,
+      {
         onChange: onChange,
-      }),
+      },
     );
+    expect(goodFilterElement).toBeDefined();
+    render(goodFilterElement!);
 
     const suggestions: HTMLElement = await screen.findByTestId(
       SLO_METRIC_ATTRIBUTE_SUGGESTIONS_TEST_ID,
@@ -218,16 +222,17 @@ describe("SLO attribute-key filter suggestions", () => {
   });
 
   test("renders span attribute suggestions under Request Filter and appends on click", () => {
-    const setValue: jest.Mock = jest.fn();
+    const setValue: ReturnType<typeof jest.fn> = jest.fn();
     const values: FormValues<ServiceLevelObjective> = {
       requestFilter: "",
     } as unknown as FormValues<ServiceLevelObjective>;
 
-    render(
+    const requestFilterFooter: React.ReactElement | undefined =
       drawSloRequestFilterFooter(values, {
         setValue: setValue,
-      }),
-    );
+      });
+    expect(requestFilterFooter).toBeDefined();
+    render(requestFilterFooter!);
 
     const suggestions: HTMLElement = screen.getByTestId(
       SLO_REQUEST_ATTRIBUTE_SUGGESTIONS_TEST_ID,

@@ -284,8 +284,7 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
 
   const handleDeclareIncident: () => void = (): void => {
     const kindLabel: string =
-      translator.translateText(PROFILE_KIND_LABELS[props.kind.category]) ||
-      props.kind.selection;
+      PROFILE_KIND_LABELS[props.kind.category] || props.kind.selection;
     const summaryLines: Array<string> = [
       `**Function:** \`${props.functionName}\``,
       `**Profile type:** ${kindLabel}`,

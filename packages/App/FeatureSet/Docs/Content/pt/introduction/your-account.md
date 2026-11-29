@@ -24,6 +24,7 @@ Clique na sua foto, no canto superior direito do painel.
 | Item | O que faz |
 | --- | --- |
 | **Perfil do usuário** | Abre **Perfil do usuário**: seu nome, seu e-mail, seu fuso horário, seu idioma, sua foto e a segurança do seu login. |
+| **Minhas notificações e plantão** | Abre **Configurações do usuário** para o projeto atual: como o OneUptime entra em contato com você e quando aciona seu plantão. |
 | **Painel do administrador** | Abre o Admin Dashboard. Só os administradores principais de uma instalação auto-hospedada o veem. |
 | **Tema** | Define o tema do painel: **Claro**, **Escuro** ou **Sistema**, que é claro ou escuro conforme a configuração do seu dispositivo. |
 | **Sair** | Encerra sua sessão, na hora, em todos os servidores do OneUptime. Onde o seu administrador configurou, encerra também a sua sessão no provedor de identidade. |

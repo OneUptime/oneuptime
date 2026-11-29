@@ -52,9 +52,7 @@ describe("Expo push notification batching and SafeWebhookRequest agent pooling (
       });
 
     const chunkSizes: Array<number> = [];
-    const sendSpy: jest.SpiedFunction<
-      typeof Expo.prototype.sendPushNotificationsAsync
-    > = jest
+    const sendSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Expo.prototype, "sendPushNotificationsAsync")
       .mockImplementation(
         async (

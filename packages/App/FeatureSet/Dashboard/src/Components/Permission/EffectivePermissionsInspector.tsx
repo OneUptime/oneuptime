@@ -31,7 +31,8 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -164,26 +165,38 @@ const EffectivePermissionsInspector: FunctionComponent<
       <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-gray-600">
         {props.mode === "user" ? (
           <span>
-            {tx("via team")}{" "}
-            <Link
-              to={teamRoute}
-              className="font-medium text-indigo-700 hover:underline"
-            >
-              {source.teamName}
-            </Link>
+            <TranslatedSentence
+              template={translationKey("via team {{team}}")}
+              slots={{
+                team: (
+                  <Link
+                    to={teamRoute}
+                    className="font-medium text-indigo-700 hover:underline"
+                  >
+                    {source.teamName}
+                  </Link>
+                ),
+              }}
+            />
           </span>
         ) : (
           <></>
         )}
         {source.customRoleId && roleRoute ? (
           <span>
-            {tx("via custom role")}{" "}
-            <Link
-              to={roleRoute}
-              className="font-medium text-indigo-700 hover:underline"
-            >
-              {source.customRoleName || tx("Custom Role")}
-            </Link>
+            <TranslatedSentence
+              template={translationKey("via custom role {{role}}")}
+              slots={{
+                role: (
+                  <Link
+                    to={roleRoute}
+                    className="font-medium text-indigo-700 hover:underline"
+                  >
+                    {source.customRoleName || tx("Custom Role")}
+                  </Link>
+                ),
+              }}
+            />
           </span>
         ) : props.mode === "team" ? (
           <span>{tx("Direct permission")}</span>
@@ -467,12 +480,14 @@ const EffectivePermissionsInspector: FunctionComponent<
                               return (
                                 <div
                                   key={block.id}
-                                  className="text-xs font-medium text-red-700"
+                                  className="inline-flex flex-wrap items-center gap-1.5 text-xs font-medium text-red-700"
                                 >
-                                  {translator.translateTemplate(
-                                    "Blocked by team {{team}}",
-                                    { team: block.teamName },
-                                  )}{" "}
+                                  <span>
+                                    {translator.translateTemplate(
+                                      "Blocked by team {{team}}",
+                                      { team: block.teamName },
+                                    )}
+                                  </span>
                                   {renderScopeAndLabels(
                                     block.scope,
                                     block.labels,
@@ -525,13 +540,21 @@ const EffectivePermissionsInspector: FunctionComponent<
                           {tx(block.title)}
                         </div>
                         <div className="text-xs text-red-700">
-                          {tx("Blocked by team")}{" "}
-                          <Link
-                            to={teamRoute}
-                            className="font-semibold underline"
-                          >
-                            {block.teamName}
-                          </Link>
+                          <TranslatedSentence
+                            template={translationKey(
+                              "Blocked by team {{team}}",
+                            )}
+                            slots={{
+                              team: (
+                                <Link
+                                  to={teamRoute}
+                                  className="font-semibold underline"
+                                >
+                                  {block.teamName}
+                                </Link>
+                              ),
+                            }}
+                          />
                         </div>
                       </div>
                     </div>

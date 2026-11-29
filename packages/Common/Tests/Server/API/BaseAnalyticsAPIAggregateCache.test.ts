@@ -994,9 +994,7 @@ describe("BaseAnalyticsAPI aggregate cache authorization", () => {
       releaseAggregate = resolve;
     });
     (
-      monitorLogService.aggregateBy as unknown as jest.Mock<
-        () => Promise<JSONObject>
-      >
+      monitorLogService.aggregateBy as unknown as ReturnType<typeof jest.fn>
     ).mockImplementationOnce(async (): Promise<JSONObject> => {
       await gate;
       return LIVE_BODY;

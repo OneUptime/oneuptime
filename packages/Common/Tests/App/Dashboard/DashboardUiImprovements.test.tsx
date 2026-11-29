@@ -135,7 +135,7 @@ afterEach(() => {
 
 describe("DashboardToolbar direct Edit button and contrast", () => {
   test("offers a direct Edit button in view mode for editors on populated dashboards and uses accessible description contrast", () => {
-    const onEditClick: jest.Mock = jest.fn();
+    const onEditClick: ReturnType<typeof jest.fn> = jest.fn();
 
     render(
       <DashboardToolbar

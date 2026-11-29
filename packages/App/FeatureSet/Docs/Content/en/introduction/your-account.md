@@ -24,6 +24,7 @@ Click your picture at the top right of the dashboard.
 | Item | What it does |
 | --- | --- |
 | **User Profile** | Opens **User Profile**: your name, email, time zone, language, picture and sign-in security. |
+| **My Notifications & On-Call** | Opens **User Settings** for the current project: how OneUptime reaches you and when it pages you. |
 | **Admin Dashboard** | Opens the Admin Dashboard. Only master admins of a self-hosted installation see it. |
 | **Theme** | Sets the dashboard's theme: **Light**, **Dark** or **System**, which is light or dark as your device is set. |
 | **Sign Out** | Signs you out, at once on every OneUptime server. Where your administrator has set it up, it signs you out of your identity provider too. |

@@ -9,6 +9,7 @@ import {
 } from "@jest/globals";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React, { ReactElement } from "react";
+import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
 import Navigation from "../../../UI/Utils/Navigation";
 import EventRulesHub from "../../../../App/FeatureSet/Dashboard/src/Components/Rules/EventRulesHub";
@@ -283,8 +284,14 @@ describe("EventRulesHub (#11674)", () => {
 });
 
 describe("Consolidated tabbed settings preserve legacy deep links (#11674)", () => {
-  const baseProps: { pageRoute: Route } = {
+  const baseProps: {
+    pageRoute: Route;
+    currentProject: Project | null;
+    hasPaymentMethod: boolean;
+  } = {
     pageRoute: new Route("/dashboard/p/incidents/settings/lifecycle"),
+    currentProject: null,
+    hasPaymentMethod: false,
   };
 
   test.each([

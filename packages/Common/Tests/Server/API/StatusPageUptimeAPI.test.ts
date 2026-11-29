@@ -239,7 +239,7 @@ function mockPage(): void {
 
   jest
     .spyOn(StatusPageAPI.prototype, "checkHasReadAccess")
-    .mockResolvedValue(undefined);
+    .mockResolvedValue({ isOpenToEveryone: true });
 
   jest
     .spyOn(StatusPageAPI.prototype, "getStatusPageResourcesAndTimelines")

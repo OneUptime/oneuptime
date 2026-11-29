@@ -163,7 +163,7 @@ afterEach(() => {
 
 describe("Profiles Explorer upgrades (#11684)", () => {
   test("offers shared TelemetryTimeRangePicker, live function/file filter, Traces/Logs cross-signal pivots, and standardized action bar", async () => {
-    const navigateSpy: jest.SpiedFunction<typeof Navigation.navigate> = jest
+    const navigateSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation(() => {});
 

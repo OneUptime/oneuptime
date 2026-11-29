@@ -37,7 +37,7 @@ jest.mock(
   },
 );
 
-const ENGLISH: Translator = createTranslator({});
+const ENGLISH: Translator = createTranslator(undefined, "en");
 const ONLINE_ID: ObjectID = new ObjectID(
   "10000000-0000-4000-8000-000000000001",
 );
@@ -105,7 +105,6 @@ describe("Extended TelemetryAlertRule support across infrastructure, Profiles, S
         monitorType,
         monitorStep: step,
         rule: updatedRule,
-        defaultMonitorStatusId: ONLINE_ID,
       });
 
       expect(
@@ -139,7 +138,6 @@ describe("Extended TelemetryAlertRule support across infrastructure, Profiles, S
     const written: MonitorStep = TelemetryAlertRuleUtil.write({
       monitorType: MonitorType.Host,
       monitorStep: step,
-      defaultMonitorStatusId: ONLINE_ID,
       rule: {
         ...read.rule!,
         filterType: FilterType.IsEmpty,
@@ -222,7 +220,6 @@ describe("Extended TelemetryAlertRule support across infrastructure, Profiles, S
       const updated: MonitorStep = TelemetryAlertRuleUtil.write({
         monitorType,
         monitorStep: step,
-        defaultMonitorStatusId: ONLINE_ID,
         rule: {
           ...read.rule!,
           measure,
@@ -244,8 +241,14 @@ describe("Extended TelemetryAlertRule support across infrastructure, Profiles, S
           <TelemetryRuleEditor
             monitorType={monitorType}
             monitorStep={updated}
-            monitorName="Production"
             defaultMonitorStatusId={ONLINE_ID}
+            seeds={{
+              monitorName: "Production",
+              operationalStatusId: ONLINE_ID,
+              offlineStatusId: OFFLINE_ID,
+              incidentSeverityId: SEVERITY_ID,
+              alertSeverityId: SEVERITY_ID,
+            }}
             monitorStatusDropdownOptions={[
               { label: "Operational", value: ONLINE_ID.toString() },
               { label: "Offline", value: OFFLINE_ID.toString() },
@@ -256,11 +259,8 @@ describe("Extended TelemetryAlertRule support across infrastructure, Profiles, S
             alertSeverityDropdownOptions={[
               { label: "Warning", value: SEVERITY_ID.toString() },
             ]}
-            onCallPolicyDropdownOptions={[]}
-            incidentRoleDropdownOptions={[]}
             userDropdownOptions={[]}
-            labelDropdownOptions={[]}
-            teamDropdownOptions={[]}
+            seriesAttributeKeys={[]}
             onChange={() => {}}
             customCriteria={<div data-testid="custom-criteria-fallback" />}
           />
@@ -287,18 +287,22 @@ describe("Extended TelemetryAlertRule support across infrastructure, Profiles, S
         <TelemetryRuleEditor
           monitorType={MonitorType.Docker}
           monitorStep={step}
-          monitorName="Docker Node"
+          defaultMonitorStatusId={ONLINE_ID}
+          seeds={{
+            monitorName: "Docker Node",
+            operationalStatusId: ONLINE_ID,
+            offlineStatusId: OFFLINE_ID,
+            incidentSeverityId: SEVERITY_ID,
+            alertSeverityId: SEVERITY_ID,
+          }}
           monitorStatusDropdownOptions={[
             { label: "Operational", value: ONLINE_ID.toString() },
             { label: "Offline", value: OFFLINE_ID.toString() },
           ]}
           incidentSeverityDropdownOptions={[]}
           alertSeverityDropdownOptions={[]}
-          onCallPolicyDropdownOptions={[]}
-          incidentRoleDropdownOptions={[]}
           userDropdownOptions={[]}
-          labelDropdownOptions={[]}
-          teamDropdownOptions={[]}
+          seriesAttributeKeys={[]}
           onChange={() => {}}
           customCriteria={<div data-testid="custom-criteria-fallback" />}
         />
@@ -341,11 +345,7 @@ describe("MonitorCriteriaInstance flattened 2-part flow and standardized Alert R
             ]}
             incidentSeverityDropdownOptions={[]}
             alertSeverityDropdownOptions={[]}
-            onCallPolicyDropdownOptions={[]}
-            incidentRoleDropdownOptions={[]}
             userDropdownOptions={[]}
-            labelDropdownOptions={[]}
-            teamDropdownOptions={[]}
             value={criteria.data!.monitorCriteriaInstanceArray[0]!}
           />
         </MemoryRouter>,

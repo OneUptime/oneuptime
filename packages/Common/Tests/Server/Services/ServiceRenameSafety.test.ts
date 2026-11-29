@@ -25,9 +25,9 @@ type TestableService = ServiceDatabaseService & {
 
 describe("ServiceService telemetryServiceName rename safety (#11677)", () => {
   let service: TestableService;
-  let findOneBySpy: jest.SpyInstance;
-  let findRowsSpy: jest.SpyInstance;
-  let checkMatchColumnSpy: jest.SpyInstance;
+  let findOneBySpy: ReturnType<typeof jest.spyOn>;
+  let findRowsSpy: ReturnType<typeof jest.spyOn>;
+  let checkMatchColumnSpy: ReturnType<typeof jest.spyOn>;
 
   beforeEach(() => {
     service = new ServiceDatabaseService() as TestableService;
@@ -54,7 +54,6 @@ describe("ServiceService telemetryServiceName rename safety (#11677)", () => {
     legacyRow._id = serviceId.toString();
     legacyRow.projectId = projectId;
     legacyRow.name = "checkout-api";
-    legacyRow.telemetryServiceName = undefined;
 
     findRowsSpy.mockResolvedValue([legacyRow]);
 
@@ -62,6 +61,8 @@ describe("ServiceService telemetryServiceName rename safety (#11677)", () => {
       query: { _id: serviceId },
       data: { name: "Checkout Service" },
       props: { tenantId: projectId },
+      limit: 1,
+      skip: 0,
     };
 
     await service.onBeforeUpdateUniqueCheck(updateBy);
@@ -77,7 +78,6 @@ describe("ServiceService telemetryServiceName rename safety (#11677)", () => {
     legacyRow._id = serviceId.toString();
     legacyRow.projectId = projectId;
     legacyRow.name = "checkout-api";
-    legacyRow.telemetryServiceName = undefined;
 
     findRowsSpy.mockResolvedValue([legacyRow]);
 
@@ -85,6 +85,8 @@ describe("ServiceService telemetryServiceName rename safety (#11677)", () => {
       query: { _id: serviceId },
       data: { name: "Checkout Service", telemetryServiceName: "" },
       props: { tenantId: projectId },
+      limit: 1,
+      skip: 0,
     };
 
     await service.onBeforeUpdateUniqueCheck(updateBy);
@@ -108,6 +110,8 @@ describe("ServiceService telemetryServiceName rename safety (#11677)", () => {
       query: { _id: serviceId },
       data: { name: "Checkout Platform API" },
       props: { tenantId: projectId },
+      limit: 1,
+      skip: 0,
     };
 
     await service.onBeforeUpdateUniqueCheck(updateBy);
@@ -138,6 +142,8 @@ describe("ServiceService telemetryServiceName rename safety (#11677)", () => {
       query: { _id: serviceId },
       data: { telemetryServiceName: "checkout-api" },
       props: { tenantId: projectId },
+      limit: 1,
+      skip: 0,
     };
 
     await expect(

@@ -1,9 +1,10 @@
-import AIChatPageContextType from "Common/Types/AI/AIChatPageContext";
+import AIChatPageContextType, {
+  AIChatPageContext,
+} from "Common/Types/AI/AIChatPageContext";
 import Route from "Common/Types/API/Route";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import { DashboardPageContext } from "./PageContext";
 
 /*
  * BRIDGE ASK AI -> CODE (#11669):
@@ -74,7 +75,7 @@ const CODE_HANDOFF_PROMPT_TEMPLATES: Readonly<
 };
 
 export function isCodeHandoffContext(
-  context: DashboardPageContext | null | undefined,
+  context: AIChatPageContext | null | undefined,
 ): boolean {
   if (!context || !context.entityId) {
     return false;
@@ -84,7 +85,7 @@ export function isCodeHandoffContext(
 }
 
 export function buildCodeHandoffPrompt(
-  context: DashboardPageContext,
+  context: AIChatPageContext,
   translator: Translator,
 ): string | null {
   if (!isCodeHandoffContext(context) || !context.entityId) {
@@ -120,7 +121,7 @@ export function buildCodeHandoffPrompt(
 }
 
 export function buildCodeHandoffRoute(
-  context: DashboardPageContext,
+  context: AIChatPageContext,
   translator: Translator,
 ): Route | null {
   const prompt: string | null = buildCodeHandoffPrompt(context, translator);

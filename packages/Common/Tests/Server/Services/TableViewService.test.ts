@@ -261,6 +261,8 @@ describe("TableViewService visibility and ownership enforcement", () => {
         query: { _id: new ObjectID("v-1") },
         data: { name: "Renamed" },
         props: aliceProps,
+        limit: 1,
+        skip: 0,
       }),
     ).resolves.toBeDefined();
 
@@ -268,8 +270,10 @@ describe("TableViewService visibility and ownership enforcement", () => {
     await expect(
       internalService.onBeforeUpdate({
         query: { _id: new ObjectID("v-1") },
-        data: { facets: { [TABLE_VIEW_SHARED_KEY]: true } },
+        data: { facets: { [TABLE_VIEW_SHARED_KEY]: true } as never },
         props: aliceProps,
+        limit: 1,
+        skip: 0,
       }),
     ).rejects.toThrow(NotAuthorizedException);
 
@@ -280,6 +284,8 @@ describe("TableViewService visibility and ownership enforcement", () => {
         query: { _id: new ObjectID("v-2") },
         data: { name: "Hijacked" },
         props: aliceProps,
+        limit: 1,
+        skip: 0,
       }),
     ).rejects.toThrow(NotAuthorizedException);
 
@@ -290,6 +296,8 @@ describe("TableViewService visibility and ownership enforcement", () => {
         query: { _id: new ObjectID("v-3") },
         data: { name: "Hijacked Shared" },
         props: aliceProps,
+        limit: 1,
+        skip: 0,
       }),
     ).rejects.toThrow(NotAuthorizedException);
 
@@ -300,6 +308,8 @@ describe("TableViewService visibility and ownership enforcement", () => {
         query: { _id: new ObjectID("v-3") },
         data: { name: "Updated Shared" },
         props: adminProps,
+        limit: 1,
+        skip: 0,
       }),
     ).resolves.toBeDefined();
 
@@ -341,6 +351,8 @@ describe("TableViewService visibility and ownership enforcement", () => {
       internalService.onBeforeDelete({
         query: { _id: new ObjectID("v-1") },
         props: aliceProps,
+        limit: 1,
+        skip: 0,
       }),
     ).resolves.toBeDefined();
 
@@ -350,6 +362,8 @@ describe("TableViewService visibility and ownership enforcement", () => {
       internalService.onBeforeDelete({
         query: { _id: new ObjectID("v-2") },
         props: aliceProps,
+        limit: 1,
+        skip: 0,
       }),
     ).rejects.toThrow(NotAuthorizedException);
 
@@ -359,6 +373,8 @@ describe("TableViewService visibility and ownership enforcement", () => {
       internalService.onBeforeDelete({
         query: { _id: new ObjectID("v-3") },
         props: aliceProps,
+        limit: 1,
+        skip: 0,
       }),
     ).rejects.toThrow(NotAuthorizedException);
 
@@ -368,6 +384,8 @@ describe("TableViewService visibility and ownership enforcement", () => {
       internalService.onBeforeDelete({
         query: { _id: new ObjectID("v-3") },
         props: adminProps,
+        limit: 1,
+        skip: 0,
       }),
     ).resolves.toBeDefined();
 

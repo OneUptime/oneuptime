@@ -271,7 +271,8 @@ const SAMPLE_EVENTS: ReadonlyArray<NotificationSettingEventType> = [
 function rowsFromPlan(
   plan: Map<NotificationSettingEventType, EventChannelPlan>,
 ): RowsByEvent {
-  const rows: RowsByEvent = new Map();
+  const rows: Map<NotificationSettingEventType, UserNotificationSetting> =
+    new Map();
   for (const [eventType, channels] of plan.entries()) {
     const row: UserNotificationSetting = new UserNotificationSetting();
     row.eventType = eventType;
@@ -359,10 +360,12 @@ describe("Notification Presets logic and card", () => {
   });
 
   test("NotificationPresetsCard applies a preset in 1 click via applyBatch", async () => {
-    const applyBatch: jest.Mock<
-      (
-        plan: ReadonlyMap<NotificationSettingEventType, EventChannelPlan>,
-      ) => Promise<number>
+    const applyBatch: ReturnType<
+      typeof jest.fn<
+        (
+          plan: ReadonlyMap<NotificationSettingEventType, EventChannelPlan>,
+        ) => Promise<number>
+      >
     > = jest
       .fn<
         (
@@ -370,9 +373,11 @@ describe("Notification Presets logic and card", () => {
         ) => Promise<number>
       >()
       .mockResolvedValue(3);
-    const toastSpy: jest.SpiedFunction<typeof Toast.success> = jest
+    const toastSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Toast, "success")
-      .mockImplementation(() => {});
+      .mockImplementation(() => {
+        return "";
+      });
 
     render(
       <NotificationPresetsCard
@@ -423,8 +428,8 @@ describe("Avatar menu User Settings link & unified Notification Methods", () => 
   });
 
   test("Avatar menu exposes My Notifications & On-Call directly and triggers onClickUserSettings", () => {
-    const onClickUserProfile: jest.Mock = jest.fn();
-    const onClickUserSettings: jest.Mock = jest.fn();
+    const onClickUserProfile: ReturnType<typeof jest.fn> = jest.fn();
+    const onClickUserSettings: ReturnType<typeof jest.fn> = jest.fn();
 
     render(
       <MemoryRouter>

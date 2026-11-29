@@ -346,8 +346,8 @@ export default class IngestClient {
       const rawBytes: Buffer = Buffer.from(serialized, "utf8");
       const shouldGzip: boolean =
         options.gzip === true && rawBytes.length > GZIP_MIN_PAYLOAD_BYTES;
-      const wireBody: string | Buffer = shouldGzip
-        ? await gzipAsync(rawBytes)
+      const wireBody: string | Uint8Array<ArrayBuffer> = shouldGzip
+        ? new Uint8Array(await gzipAsync(rawBytes))
         : serialized;
 
       const response: Response = await fetch(url, {

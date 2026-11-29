@@ -20,7 +20,6 @@ import {
   ExceptionSource,
 } from "../../../../Types/Telemetry/ExceptionSource";
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
-import { TelemetryUsageByServiceRow } from "../../../../Server/Services/AnalyticsDatabaseService";
 import {
   afterEach,
   beforeEach,
@@ -29,6 +28,10 @@ import {
   jest,
   test,
 } from "@jest/globals";
+
+type TelemetryUsageByServiceRow = Awaited<
+  ReturnType<LogService["groupTelemetryUsageByService"]>
+>[number];
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -186,7 +189,7 @@ describe("TelemetryUsageIngestTracker and AnalyticsDatabaseService fast path (#1
 
     // groupTelemetryUsageByService must answer from Redis without touching ClickHouse!
     const logService: LogService = new LogService();
-    const executeQuery: jest.Mock = jest.fn(async () => {
+    const executeQuery: ReturnType<typeof jest.fn> = jest.fn(async () => {
       throw new Error("ClickHouse must not be queried when Redis tracker hits");
     });
     logService.executeQuery = executeQuery as never;

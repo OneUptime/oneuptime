@@ -42,6 +42,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 const WORKFLOW_ID: ObjectID = new ObjectID(
   "8a000000-0000-4000-8000-000000000001",
@@ -66,19 +67,12 @@ function makeGraphNode(params: {
   args: JSONObject;
   inPorts?: Array<{ id: string; title: string; description: string }>;
   outPorts?: Array<{ id: string; title: string; description: string }>;
-}): Record<string, unknown> {
+}): JSONObject {
   const data: NodeDataProp = {
     id: params.stepId,
     metadataId: params.metadataId,
-    title: params.title,
-    description: "",
     componentType: params.componentType,
     nodeType: NodeType.Node,
-    inPorts: params.inPorts || [{ id: "in", title: "In", description: "In" }],
-    outPorts: params.outPorts || [
-      { id: "success", title: "Success", description: "Success" },
-      { id: "error", title: "Error", description: "Error" },
-    ],
     arguments: params.args,
     returnValues: {},
     error: "",
@@ -104,7 +98,7 @@ function makeGraphNode(params: {
     id: params.reactFlowId,
     type: "node",
     position: { x: 0, y: 0 },
-    data,
+    data: data as unknown as JSONObject,
   };
 }
 
@@ -152,10 +146,9 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-function lastLogUpdate(): Record<string, unknown> {
+function lastLogUpdate(): JSONObject {
   const call: unknown = updateLog.mock.calls[updateLog.mock.calls.length - 1];
-  return ((call as Array<unknown>)[0] as { data: Record<string, unknown> })
-    .data;
+  return ((call as Array<unknown>)[0] as { data: JSONObject }).data;
 }
 
 describe("Dry-run workflow simulation", () => {
@@ -169,10 +162,12 @@ describe("Dry-run workflow simulation", () => {
       .spyOn(WorkflowVariableService as never, "findBy")
       .mockResolvedValue([wfVar] as never);
 
-    const slackWebhookSpy: jest.SpyInstance = jest
+    const slackWebhookSpy: SpyInstance<
+      typeof SlackUtil.sendMessageToChannelViaIncomingWebhook
+    > = jest
       .spyOn(SlackUtil, "sendMessageToChannelViaIncomingWebhook")
       .mockResolvedValue({} as never);
-    const slackConnectedSpy: jest.SpyInstance = jest
+    const slackConnectedSpy: SpyInstance<typeof SlackUtil.sendMessage> = jest
       .spyOn(SlackUtil, "sendMessage")
       .mockResolvedValue({} as never);
 
@@ -244,7 +239,7 @@ describe("Dry-run workflow simulation", () => {
     expect(slackWebhookSpy).not.toHaveBeenCalled();
     expect(slackConnectedSpy).not.toHaveBeenCalled();
 
-    const saved: Record<string, unknown> = lastLogUpdate();
+    const saved: JSONObject = lastLogUpdate();
     expect(saved["workflowStatus"]).toBe(WorkflowStatus.Success);
     expect(String(saved["logs"] || "")).toContain("Dry run");
     expect(String(saved["logs"] || "")).toContain(
@@ -321,7 +316,7 @@ describe("Strict unresolved variable handling", () => {
       failOnUnresolvedReferences: true,
     });
 
-    const saved: Record<string, unknown> = lastLogUpdate();
+    const saved: JSONObject = lastLogUpdate();
     expect(saved["workflowStatus"]).toBe(WorkflowStatus.Error);
     expect(String(saved["logs"] || "")).toContain("local.variables.missingVar");
   });
@@ -377,7 +372,7 @@ describe("Pinned upstream step outputs for single-step testing", () => {
       },
     });
 
-    const saved: Record<string, unknown> = lastLogUpdate();
+    const saved: JSONObject = lastLogUpdate();
     expect(saved["workflowStatus"]).toBe(WorkflowStatus.Success);
     const trace: WorkflowStepTrace | null = parseTrace(saved["stepTrace"]);
     expect(trace?.steps).toHaveLength(1);
@@ -474,7 +469,7 @@ describe("Shared Runbook global variable cross-lookup in Workflows", () => {
       timeout: 5_000,
     });
 
-    const saved: Record<string, unknown> = lastLogUpdate();
+    const saved: JSONObject = lastLogUpdate();
     expect(saved["workflowStatus"]).toBe(WorkflowStatus.Success);
     const logsText: string = String(saved["logs"] || "");
     expect(logsText).not.toContain("super-secret-runbook-token-999");
