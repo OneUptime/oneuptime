@@ -72,7 +72,7 @@ import { createHash } from "crypto";
  *     system.query_log or system.text_log, while the same query sent as
  *     written does. Not even in the lines ClickHouse prints at Trace and
  *     Debug about the plan it makes - the PREWHERE optimizer's of 24.8, the
- *     query condition cache's of 25.8 and 26.3 - which printed the words
+ *     query condition cache's of 25.8 to 26.7 - which printed the words
  *     its hex folded into until #10571: every text the read decodes is
  *     looked for, a group's "audit.k8s.io/" as much as "${jndi:";
  *   - the plan itself (EXPLAIN) holds none of them, while the same read

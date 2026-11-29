@@ -55,7 +55,7 @@ import { logLine } from "../../../Utils/SecurityEvent/LogParsers/LogParserFixtur
  *   - no scan word is in the echo, the query or the URL as written;
  *   - nor in the condition as ClickHouse's planner prints it, constants
  *     folded, at Trace or Debug (issue #10571: 24.8 as it moves it to
- *     PREWHERE, 25.8 and 26.3 in the query condition cache's line);
+ *     PREWHERE, 25.8 to 26.7 in the query condition cache's line);
  *   - no parser makes an event of any of those lines;
  *   - the values the query computes are still the words.
  *

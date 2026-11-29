@@ -21,7 +21,7 @@ import { Statement } from "../../Server/Utils/AnalyticsDatabase/Statement";
  *
  * echoStatementAsPlanned: the query as ClickHouse's planner prints its
  * conditions (issue #10571) - the PREWHERE lines of 24.8, the query
- * condition cache's line of 25.8 and 26.3, EXPLAIN - where every constant
+ * condition cache's line of 25.8 to 26.7, EXPLAIN - where every constant
  * is folded: hex encoded text it can fold is written as the text it
  * decodes to, and text kept out of the plan as its hex.
  * clickHousePlanLogLines: that echo in the lines that print it.

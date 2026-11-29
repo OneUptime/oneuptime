@@ -86,11 +86,12 @@ export type StatementParameter = {
  * of a constant are folded into the text they decode to, and the planner
  * prints a condition with its constants in it - ClickHouse 24.8 at Trace
  * as it moves one to PREWHERE ("Condition ... moved to PREWHERE", "PREWHERE
- * condition was split into ... steps"), 25.8 and 26.3 at Debug in the
- * query condition cache's line, every version in EXPLAIN. So a scan's
- * words reached system.text_log and the server's log after all (issue
- * #10571). A parameter marked keepOutOfPlan is decoded from a value
- * ClickHouse never folds:
+ * condition was split into ... steps"), 25.8 to 26.7 at Debug in the
+ * query condition cache's line (26.7 skips the cache only for a top-K
+ * read), every version in EXPLAIN. So a scan's words reached
+ * system.text_log and the server's log after all (issue #10571). A
+ * parameter marked keepOutOfPlan is decoded from a value ClickHouse never
+ * folds:
  *
  *   {p0:String}          is sent as   unhex(identity({p0:String}))
  *   {p1:Array(String)}   is sent as   CAST(unhex(identity({p1:String})), 'Array(String)')
@@ -102,7 +103,7 @@ export type StatementParameter = {
  * analyzer. IN cannot - it builds its set while the query is planned, and
  * refuses it - and no skip index prunes by it, so neither is ever sent so.
  * The log scan's read plans about 5 ms longer for it, and reads the same
- * rows and bytes (measured on ClickHouse 24.8 and 26.7).
+ * rows and bytes (measured on ClickHouse 24.8, 25.8, 26.3 and 26.7).
  */
 type RenderedParameter =
   | { kind: "qualified"; column: QualifiedColumn }

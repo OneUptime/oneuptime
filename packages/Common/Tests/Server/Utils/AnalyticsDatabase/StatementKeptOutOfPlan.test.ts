@@ -28,7 +28,7 @@ import {
  * ClickHouse writes down, but ClickHouse folds unhex of a constant into
  * the text it decodes to while it plans the query, and prints the planned
  * condition, constants and all: 24.8 at Trace as it moves it to PREWHERE,
- * 25.8 and 26.3 at Debug in the query condition cache's line. A parameter
+ * 25.8 to 26.7 at Debug in the query condition cache's line. A parameter
  * marked keepOutOfPlan is decoded from identity() of its hex, which is
  * never folded:
  *
