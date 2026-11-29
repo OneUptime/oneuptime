@@ -3116,8 +3116,7 @@ describe("a project that still trusts every private address as a proxy", () => {
     );
 
     expect(
-      card().compareDocumentPosition(notice) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      card().compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(card().contains(notice)).toBe(false);
   });

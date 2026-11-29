@@ -354,15 +354,15 @@ describe("the addresses a case's events name through a proxy nothing vouches for
       forwarded(FORWARDED, PUBLIC_PROXY),
     ]);
 
-    expect(
-      readCaseUnvouchedAddresses({ matches, proxies: proxies() }),
-    ).toEqual([
-      {
-        address: FORWARDED,
-        proxy: PRIVATE_PROXY,
-        reason: UnvouchedProxyReason.PrivateUnlisted,
-      },
-    ]);
+    expect(readCaseUnvouchedAddresses({ matches, proxies: proxies() })).toEqual(
+      [
+        {
+          address: FORWARDED,
+          proxy: PRIVATE_PROXY,
+          reason: UnvouchedProxyReason.PrivateUnlisted,
+        },
+      ],
+    );
   });
 
   test("at most as many as an answer names, in the order the events name them - the same addresses a playbook waits on", () => {
@@ -387,9 +387,9 @@ describe("the addresses a case's events name through a proxy nothing vouches for
     const read: Array<SecurityCaseUnvouchedAddressJson> =
       readCaseUnvouchedAddresses({ matches, proxies: proxies() });
 
-    expect(getCaseUnvouchedAddresses({ matches, proxies: proxies() }).size).toBe(
-      125,
-    );
+    expect(
+      getCaseUnvouchedAddresses({ matches, proxies: proxies() }).size,
+    ).toBe(125);
 
     expect(read).toHaveLength(SECURITY_CASE_MATCHES_MAX_UNVOUCHED_ADDRESSES);
     expect(
@@ -425,8 +425,16 @@ describe("the Dashboard's reading of them from the answer", () => {
             reason: "private-unlisted",
           },
           { address: FORWARDED, proxy: "", reason: "unnamed" },
-          { address: SECOND_FORWARDED, proxy: "52.1.2.3:443", reason: "not-trusted" },
-          { address: "203.0.113.9", proxy: "[fd20::1]:80", reason: "passes-on" },
+          {
+            address: SECOND_FORWARDED,
+            proxy: "52.1.2.3:443",
+            reason: "not-trusted",
+          },
+          {
+            address: "203.0.113.9",
+            proxy: "[fd20::1]:80",
+            reason: "passes-on",
+          },
         ],
       }).unvouchedAddresses,
     ).toEqual([
@@ -460,7 +468,11 @@ describe("the Dashboard's reading of them from the answer", () => {
           { address: FORWARDED, proxy: PRIVATE_PROXY },
           "203.0.113.70",
           null,
-          { address: FORWARDED, proxy: PRIVATE_PROXY, reason: "private-unlisted" },
+          {
+            address: FORWARDED,
+            proxy: PRIVATE_PROXY,
+            reason: "private-unlisted",
+          },
           { address: FORWARDED, proxy: PUBLIC_PROXY, reason: "not-trusted" },
         ],
       }).unvouchedAddresses,

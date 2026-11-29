@@ -205,7 +205,9 @@ describe("a Response Plan's block of an address a proxy nothing vouches for forw
       filled(UNVOUCHED_PROXY_TARGET, { proxy: PROXY }),
     );
     expect(howTo()).toHaveTextContent(
-      filled(UNVOUCHED_PROXY_LIST_IT, { trustedProxies: TRUSTED_PROXIES_TITLE }),
+      filled(UNVOUCHED_PROXY_LIST_IT, {
+        trustedProxies: TRUSTED_PROXIES_TITLE,
+      }),
     );
     expect(link()).toHaveTextContent(TRUSTED_PROXIES_TITLE);
     expect(link()!.closest("a")).toHaveAttribute(
@@ -305,7 +307,9 @@ describe("a Response Plan's block of an address a proxy nothing vouches for forw
       filled(UNVOUCHED_PROXY_NOT_TRUSTED, { proxy: "52.1.2.3" }),
     );
     expect(howTo()).toHaveTextContent(
-      filled(UNVOUCHED_PROXY_LIST_IT, { trustedProxies: TRUSTED_PROXIES_TITLE }),
+      filled(UNVOUCHED_PROXY_LIST_IT, {
+        trustedProxies: TRUSTED_PROXIES_TITLE,
+      }),
     );
   });
 
@@ -448,7 +452,9 @@ describe("Security Events' Overview: a project that still trusts every private a
     fireEvent.click(review);
 
     // Connections, its More settings fold open at Trusted Automatically, where the switch is.
-    expect(navigatedTo).toEqual([connectionsAt(TRUSTED_AUTOMATICALLY_CARD_KEY)]);
+    expect(navigatedTo).toEqual([
+      connectionsAt(TRUSTED_AUTOMATICALLY_CARD_KEY),
+    ]);
   });
 
   test("Dismiss puts it away for the whole project: saved on the project, gone at once, and not said again", async () => {
@@ -575,10 +581,26 @@ describe("Security Events' Overview: a project that still trusts every private a
     ]);
 
     for (const [data, isShown] of [
-      [{ trustsPrivateAddresses: true, dismissedAt: null, mayChange: true }, true],
-      [{ trustsPrivateAddresses: true, dismissedAt: null, mayChange: false }, false],
-      [{ trustsPrivateAddresses: false, dismissedAt: null, mayChange: true }, false],
-      [{ trustsPrivateAddresses: undefined, dismissedAt: null, mayChange: true }, false],
+      [
+        { trustsPrivateAddresses: true, dismissedAt: null, mayChange: true },
+        true,
+      ],
+      [
+        { trustsPrivateAddresses: true, dismissedAt: null, mayChange: false },
+        false,
+      ],
+      [
+        { trustsPrivateAddresses: false, dismissedAt: null, mayChange: true },
+        false,
+      ],
+      [
+        {
+          trustsPrivateAddresses: undefined,
+          dismissedAt: null,
+          mayChange: true,
+        },
+        false,
+      ],
       [
         {
           trustsPrivateAddresses: true,
@@ -587,7 +609,9 @@ describe("Security Events' Overview: a project that still trusts every private a
         },
         false,
       ],
-    ] as Array<[Parameters<typeof isPrivateAddressesNoticeShown>[0], boolean]>) {
+    ] as Array<
+      [Parameters<typeof isPrivateAddressesNoticeShown>[0], boolean]
+    >) {
       expect({ data, isShown: isPrivateAddressesNoticeShown(data) }).toEqual({
         data,
         isShown,
