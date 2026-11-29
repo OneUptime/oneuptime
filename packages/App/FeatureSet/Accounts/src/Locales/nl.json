@@ -795,5 +795,7 @@
     "note": "Opmerking",
     "tip": "Tip",
     "warning": "Waarschuwing"
-  }
+  },
+  "Show password": "Wachtwoord tonen",
+  "Hide password": "Wachtwoord verbergen"
 }

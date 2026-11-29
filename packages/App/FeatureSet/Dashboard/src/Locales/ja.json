@@ -68978,5 +68978,6 @@
   "and {{count}} more devices": "ほか {{count}} 台のデバイス",
   "and {{count}} more devices_one": "ほか {{count}} 台のデバイス",
   "Show all connections": "すべての接続を表示",
-  "Showing {{name}}, the connection a security case links to.": "セキュリティケースのリンク先の接続 {{name}} を表示しています。"
+  "Showing {{name}}, the connection a security case links to.": "セキュリティケースのリンク先の接続 {{name}} を表示しています。",
+  "Create your first project": "最初のプロジェクトを作成"
 }

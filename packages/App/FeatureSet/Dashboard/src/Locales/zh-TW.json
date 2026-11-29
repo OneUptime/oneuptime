@@ -68978,5 +68978,6 @@
   "and {{count}} more devices": "以及另外 {{count}} 台裝置",
   "and {{count}} more devices_one": "以及另外 {{count}} 台裝置",
   "Show all connections": "顯示所有連線",
-  "Showing {{name}}, the connection a security case links to.": "正在顯示 {{name}}，即安全案例所連結的連線。"
+  "Showing {{name}}, the connection a security case links to.": "正在顯示 {{name}}，即安全案例所連結的連線。",
+  "Create your first project": "建立你的第一個專案"
 }

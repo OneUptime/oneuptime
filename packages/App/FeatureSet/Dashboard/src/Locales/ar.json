@@ -68978,5 +68978,6 @@
   "and {{count}} more devices": "و{{count}} من الأجهزة الأخرى",
   "and {{count}} more devices_one": "و{{count}} جهاز آخر",
   "Show all connections": "إظهار كل الاتصالات",
-  "Showing {{name}}, the connection a security case links to.": "يُعرض الاتصال {{name}}، الذي تشير إليه حالة أمنية."
+  "Showing {{name}}, the connection a security case links to.": "يُعرض الاتصال {{name}}، الذي تشير إليه حالة أمنية.",
+  "Create your first project": "أنشئ مشروعك الأول"
 }

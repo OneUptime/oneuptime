@@ -795,5 +795,7 @@
     "note": "Remarque",
     "tip": "Astuce",
     "warning": "Avertissement"
-  }
+  },
+  "Show password": "Afficher le mot de passe",
+  "Hide password": "Masquer le mot de passe"
 }

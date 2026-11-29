@@ -68978,5 +68978,6 @@
   "and {{count}} more devices": "und {{count}} weitere Geräte",
   "and {{count}} more devices_one": "und {{count}} weiteres Gerät",
   "Show all connections": "Alle Verbindungen anzeigen",
-  "Showing {{name}}, the connection a security case links to.": "Angezeigt wird {{name}}, die Verbindung, auf die ein Sicherheitsfall verlinkt."
+  "Showing {{name}}, the connection a security case links to.": "Angezeigt wird {{name}}, die Verbindung, auf die ein Sicherheitsfall verlinkt.",
+  "Create your first project": "Erstes Projekt erstellen"
 }

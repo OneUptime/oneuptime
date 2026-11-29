@@ -68978,5 +68978,6 @@
   "and {{count}} more devices": "и ещё устройств: {{count}}",
   "and {{count}} more devices_one": "и ещё {{count}} устройство",
   "Show all connections": "Показать все подключения",
-  "Showing {{name}}, the connection a security case links to.": "Показано подключение {{name}}, на которое ссылается кейс безопасности."
+  "Showing {{name}}, the connection a security case links to.": "Показано подключение {{name}}, на которое ссылается кейс безопасности.",
+  "Create your first project": "Создайте свой первый проект"
 }

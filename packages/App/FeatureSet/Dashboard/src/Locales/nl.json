@@ -68978,5 +68978,6 @@
   "and {{count}} more devices": "en nog {{count}} apparaten",
   "and {{count}} more devices_one": "en nog {{count}} apparaat",
   "Show all connections": "Alle verbindingen tonen",
-  "Showing {{name}}, the connection a security case links to.": "{{name}} wordt getoond, de verbinding waarnaar een beveiligingszaak linkt."
+  "Showing {{name}}, the connection a security case links to.": "{{name}} wordt getoond, de verbinding waarnaar een beveiligingszaak linkt.",
+  "Create your first project": "Maak je eerste project aan"
 }

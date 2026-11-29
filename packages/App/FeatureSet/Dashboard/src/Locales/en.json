@@ -68978,5 +68978,6 @@
   "and {{count}} more devices": "and {{count}} more devices",
   "and {{count}} more devices_one": "and {{count}} more device",
   "Show all connections": "Show all connections",
-  "Showing {{name}}, the connection a security case links to.": "Showing {{name}}, the connection a security case links to."
+  "Showing {{name}}, the connection a security case links to.": "Showing {{name}}, the connection a security case links to.",
+  "Create your first project": "Create your first project"
 }

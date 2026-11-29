@@ -1467,6 +1467,7 @@ const FormField: <T extends GenericObject>(
                     : undefined)
                 }
                 isOwnCredential={props.field.isOwnCredential}
+                showPasswordToggle={props.field.showPasswordToggle}
                 /*
                  * A phone number: a phone offers its dial pad, and the field
                  * reads left to right on every page (Input).

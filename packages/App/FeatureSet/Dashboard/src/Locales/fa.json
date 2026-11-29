@@ -68978,5 +68978,6 @@
   "and {{count}} more devices": "و {{count}} دستگاه دیگر",
   "and {{count}} more devices_one": "و {{count}} دستگاه دیگر",
   "Show all connections": "نمایش همهٔ اتصال‌ها",
-  "Showing {{name}}, the connection a security case links to.": "در حال نمایش {{name}}، اتصالی که یک پرونده امنیتی به آن پیوند می‌دهد."
+  "Showing {{name}}, the connection a security case links to.": "در حال نمایش {{name}}، اتصالی که یک پرونده امنیتی به آن پیوند می‌دهد.",
+  "Create your first project": "نخستین پروژه خود را بسازید"
 }
