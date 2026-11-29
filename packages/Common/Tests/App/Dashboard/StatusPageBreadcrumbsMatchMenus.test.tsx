@@ -162,18 +162,20 @@ describe("a status page's menu and its breadcrumbs", () => {
 
     const links: Array<MenuLink> = menuLinks();
 
-    // The menu is really read: its sections, past Subscribers and Branding.
-    expect(links.length).toBeGreaterThan(20);
+    // Consolidated status page menu: Overview, Resources, Rules, Subscribers, Branding, Advanced.
+    expect(links.length).toBeGreaterThanOrEqual(14);
     expect(mismatches(links)).toEqual([]);
   });
 
   test.each([
+    [PageMap.STATUS_PAGE_VIEW_BRANDING, "Appearance"],
     [PageMap.STATUS_PAGE_VIEW_DOMAINS, "Custom Domains"],
     [PageMap.STATUS_PAGE_VIEW_SETTINGS, "Settings"],
-    [PageMap.STATUS_PAGE_VIEW_CUSTOM_HTML_CSS, "HTML, CSS & JavaScript"],
-    [PageMap.STATUS_PAGE_VIEW_EMBEDDED, "Embedded Status"],
-    [PageMap.STATUS_PAGE_VIEW_REPORTS, "Reports"],
-    [PageMap.STATUS_PAGE_VIEW_SCIM, "SCIM"],
+    [PageMap.STATUS_PAGE_VIEW_CUSTOM_HTML_CSS, "Appearance"],
+    [PageMap.STATUS_PAGE_VIEW_EMBEDDED, "Sharing & Reports"],
+    [PageMap.STATUS_PAGE_VIEW_REPORTS, "Sharing & Reports"],
+    [PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS, "Access & Security"],
+    [PageMap.STATUS_PAGE_VIEW_SCIM, "Access & Security"],
     [PageMap.STATUS_PAGE_VIEW_AUDIT_LOGS, "Audit Logs"],
     // One page with a tab per channel since #9125.
     [PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS, "Subscribers"],

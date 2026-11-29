@@ -271,43 +271,35 @@ describe("one place for the choice", () => {
 });
 
 describe("the status page menu, breadcrumbs and links", () => {
-  test("Security opens on Access, at the old address", () => {
+  test("Advanced opens on Access & Security, at the old address", () => {
     const menu: string = readSource(
       dashboardFile("Pages", "StatusPages", "View", "SideMenu.tsx"),
     );
 
-    const security: string = menu.slice(
-      menu.indexOf('<SideMenuSection title="Security">'),
-      // The AI section held MCP alone; MCP is in Advanced now (#9216).
-      menu.indexOf("getDeveloperSideMenuSection({"),
+    const advanced: string = menu.slice(
+      menu.indexOf('<SideMenuSection title="Advanced">'),
     );
 
     const titles: Array<string> = Array.from(
-      security.matchAll(/title: "([^"]+)"/g),
+      advanced.matchAll(/title: "([^"]+)"/g),
     ).map((match: RegExpMatchArray): string => {
       return match[1]!;
     });
 
-    // SAML and OIDC are one Single Sign-On page, a tab each (#9130).
-    expect(titles).toEqual([
-      "Access",
-      "Private Users",
-      "Single Sign-On",
-      "SCIM",
-    ]);
-    expect(security).toMatch(
-      /title: "Access", to: RouteUtil\.populateRouteParams\( RouteMap\[ PageMap\.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS \] as Route,/,
+    expect(titles[0]).toBe("Access & Security");
+    expect(advanced).toMatch(
+      /title: "Access & Security", to: RouteUtil\.populateRouteParams\( RouteMap\[ PageMap\.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS \] as Route,/,
     );
     expect(menu).not.toContain("Authentication Settings");
   });
 
-  test("the breadcrumbs say Access", () => {
+  test("the breadcrumbs say Access & Security", () => {
     const breadcrumbs: string = readSource(
       dashboardFile("Utils", "Breadcrumbs", "StatusPagesBreadcrumbs.ts"),
     );
 
     expect(breadcrumbs).toContain(
-      'PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS, ["Project", "Status Pages", "View Status Page", "Access"],',
+      'PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS, ["Project", "Status Pages", "View Status Page", "Access & Security"],',
     );
     expect(breadcrumbs).not.toContain("Authentication Settings");
   });

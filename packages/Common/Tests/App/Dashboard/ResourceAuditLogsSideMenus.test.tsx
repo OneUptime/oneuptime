@@ -178,15 +178,19 @@ const RESOURCE_CASES: Array<ResourceAuditMenuCase> = [
       "Rules",
       "Subscribers",
       "Branding",
-      "Security",
       "Developer",
       "Advanced",
     ],
-    // No AI section since #9216: MCP leads Advanced.
+    // Consolidated Access & Security and Sharing & Reports lead Advanced.
     auditSectionLinks: [
-      { title: "MCP", page: PageMap.STATUS_PAGE_VIEW_MCP },
-      { title: "Embedded Status", page: PageMap.STATUS_PAGE_VIEW_EMBEDDED },
-      { title: "Reports", page: PageMap.STATUS_PAGE_VIEW_REPORTS },
+      {
+        title: "Access & Security",
+        page: PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
+      },
+      {
+        title: "Sharing & Reports",
+        page: PageMap.STATUS_PAGE_VIEW_REPORTS,
+      },
       {
         title: "Custom Fields",
         page: PageMap.STATUS_PAGE_VIEW_CUSTOM_FIELDS,

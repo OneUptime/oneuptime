@@ -14,27 +14,27 @@ import StatusPagesView from "../Pages/StatusPages/View/Index";
 import StatusPagesViewDelete from "../Pages/StatusPages/View/Delete";
 import StatusPagesViewBranding from "../Pages/StatusPages/View/Branding";
 import StatusPagesViewSubscribers from "../Pages/StatusPages/View/Subscribers";
-import StatusPagesViewEmbedded from "../Pages/StatusPages/View/EmbeddedStatus";
 import StatusPagesViewDomains from "../Pages/StatusPages/View/Domains";
 import StatusPagesViewResources from "../Pages/StatusPages/View/Resources";
 import StatusPagesViewAnnouncement from "../Pages/StatusPages/View/Announcements";
 import StatusPagesArchived from "../Pages/StatusPages/Archived";
-import StatusPagesViewCustomHtmlCss from "../Pages/StatusPages/View/CustomHtmlCss";
 import StatusPagesViewGroups from "../Pages/StatusPages/View/Groups";
 import StatusPagesViewMonitorRules from "../Pages/StatusPages/View/MonitorRules";
 import StatusPageViewSubscriberSettings from "../Pages/StatusPages/View/SubscriberSettings";
 import StatusPageViewCustomFields from "../Pages/StatusPages/View/CustomFields";
-import StatusPageViewSingleSignOn from "../Pages/StatusPages/View/SingleSignOn";
-import StatusPageViewSCIM from "../Pages/StatusPages/View/SCIM";
-import StatusPageViewPrivateUser from "../Pages/StatusPages/View/PrivateUser";
 import StatusPageViewOwners from "../Pages/StatusPages/View/Owners";
-import StatusPageViewAuthenticationSettings from "../Pages/StatusPages/View/AuthenticationSettings";
-
-import StatusPageViewReports from "../Pages/StatusPages/View/Reports";
+import StatusPageViewAccessAndSecurity from "../Pages/StatusPages/View/AccessAndSecurity";
+import StatusPageViewSharingAndReports from "../Pages/StatusPages/View/SharingAndReports";
+import {
+  STATUS_PAGE_ACCESS_SECURITY_TAB_QUERY_PARAM,
+  STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM,
+  STATUS_PAGE_SHARING_REPORTS_TAB_QUERY_PARAM,
+  StatusPageAccessSecurityTab,
+  StatusPageAppearanceTab,
+  StatusPageSharingReportsTab,
+} from "../Components/StatusPage/StatusPageViewTabs";
 
 import StatusPageViewSettings from "../Pages/StatusPages/View/StatusPageSettings";
-
-import StatusPageViewMcp from "../Pages/StatusPages/View/Mcp";
 
 import StatusPageAnnouncements from "../Pages/StatusPages/Announcements";
 
@@ -505,11 +505,25 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
             PageMap.STATUS_PAGE_VIEW_CUSTOM_HTML_CSS,
           )}
           element={
-            <StatusPagesViewCustomHtmlCss
-              {...props}
-              pageRoute={
-                RouteMap[PageMap.STATUS_PAGE_VIEW_CUSTOM_HTML_CSS] as Route
-              }
+            <MovedPageRedirect
+              pageMap={PageMap.STATUS_PAGE_VIEW_BRANDING}
+              searchParams={{
+                [STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM]:
+                  StatusPageAppearanceTab.CustomCode,
+              }}
+            />
+          }
+        />
+
+        <PageRoute
+          path="custom-html-css"
+          element={
+            <MovedPageRedirect
+              pageMap={PageMap.STATUS_PAGE_VIEW_BRANDING}
+              searchParams={{
+                [STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM]:
+                  StatusPageAppearanceTab.CustomCode,
+              }}
             />
           }
         />
@@ -517,7 +531,13 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={MOVED_STATUS_PAGE_ADVANCED_OPTIONS_PATH}
           element={
-            <MovedPageRedirect pageMap={PageMap.STATUS_PAGE_VIEW_EMBEDDED} />
+            <MovedPageRedirect
+              pageMap={PageMap.STATUS_PAGE_VIEW_REPORTS}
+              searchParams={{
+                [STATUS_PAGE_SHARING_REPORTS_TAB_QUERY_PARAM]:
+                  StatusPageSharingReportsTab.Embedded,
+              }}
+            />
           }
         />
 
@@ -548,17 +568,20 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.STATUS_PAGE_VIEW_SSO)}
           element={
-            <StatusPageViewSingleSignOn
-              {...props}
-              pageRoute={RouteMap[PageMap.STATUS_PAGE_VIEW_SSO] as Route}
+            <MovedPageRedirect
+              pageMap={PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS}
+              searchParams={{
+                [STATUS_PAGE_ACCESS_SECURITY_TAB_QUERY_PARAM]:
+                  StatusPageAccessSecurityTab.SingleSignOn,
+              }}
             />
           }
         />
 
         {/*
          * OIDC providers had a page of their own beside SSO's until #9130:
-         * its address forwards to the Single Sign-On page's OIDC tab, so a
-         * bookmark or a link in a wiki still arrives.
+         * its address forwards to Access & Security's Single Sign-On tab on
+         * the OIDC protocol, so a bookmark or a link in a wiki still arrives.
          */}
         {Object.keys(MOVED_SINGLE_SIGN_ON_PATHS).map(
           (movedPath: string): ReactElement => {
@@ -573,10 +596,12 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
                 path={movedPath}
                 element={
                   <MovedPageRedirect
-                    pageMap={PageMap.STATUS_PAGE_VIEW_SSO}
-                    searchParams={getStatusPageSingleSignOnProtocolQuery(
-                      protocol,
-                    )}
+                    pageMap={PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS}
+                    searchParams={{
+                      [STATUS_PAGE_ACCESS_SECURITY_TAB_QUERY_PARAM]:
+                        StatusPageAccessSecurityTab.SingleSignOn,
+                      ...getStatusPageSingleSignOnProtocolQuery(protocol),
+                    }}
                   />
                 }
               />
@@ -587,9 +612,21 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.STATUS_PAGE_VIEW_SCIM)}
           element={
-            <StatusPageViewSCIM
-              {...props}
-              pageRoute={RouteMap[PageMap.STATUS_PAGE_VIEW_SCIM] as Route}
+            <MovedPageRedirect
+              pageMap={PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS}
+              searchParams={{
+                [STATUS_PAGE_ACCESS_SECURITY_TAB_QUERY_PARAM]:
+                  StatusPageAccessSecurityTab.Scim,
+              }}
+            />
+          }
+        />
+
+        <PageRoute
+          path="access"
+          element={
+            <MovedPageRedirect
+              pageMap={PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS}
             />
           }
         />
@@ -640,7 +677,7 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
             PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
           )}
           element={
-            <StatusPageViewAuthenticationSettings
+            <StatusPageViewAccessAndSecurity
               {...props}
               pageRoute={
                 RouteMap[
@@ -654,7 +691,7 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.STATUS_PAGE_VIEW_REPORTS)}
           element={
-            <StatusPageViewReports
+            <StatusPageViewSharingAndReports
               {...props}
               pageRoute={RouteMap[PageMap.STATUS_PAGE_VIEW_REPORTS] as Route}
             />
@@ -674,9 +711,12 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.STATUS_PAGE_VIEW_MCP)}
           element={
-            <StatusPageViewMcp
-              {...props}
-              pageRoute={RouteMap[PageMap.STATUS_PAGE_VIEW_MCP] as Route}
+            <MovedPageRedirect
+              pageMap={PageMap.STATUS_PAGE_VIEW_REPORTS}
+              searchParams={{
+                [STATUS_PAGE_SHARING_REPORTS_TAB_QUERY_PARAM]:
+                  StatusPageSharingReportsTab.Mcp,
+              }}
             />
           }
         />
@@ -686,11 +726,12 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
             PageMap.STATUS_PAGE_VIEW_PRIVATE_USERS,
           )}
           element={
-            <StatusPageViewPrivateUser
-              {...props}
-              pageRoute={
-                RouteMap[PageMap.STATUS_PAGE_VIEW_PRIVATE_USERS] as Route
-              }
+            <MovedPageRedirect
+              pageMap={PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS}
+              searchParams={{
+                [STATUS_PAGE_ACCESS_SECURITY_TAB_QUERY_PARAM]:
+                  StatusPageAccessSecurityTab.PrivateUsers,
+              }}
             />
           }
         />
@@ -698,9 +739,12 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.STATUS_PAGE_VIEW_EMBEDDED)}
           element={
-            <StatusPagesViewEmbedded
-              {...props}
-              pageRoute={RouteMap[PageMap.STATUS_PAGE_VIEW_EMBEDDED] as Route}
+            <MovedPageRedirect
+              pageMap={PageMap.STATUS_PAGE_VIEW_REPORTS}
+              searchParams={{
+                [STATUS_PAGE_SHARING_REPORTS_TAB_QUERY_PARAM]:
+                  StatusPageSharingReportsTab.Embedded,
+              }}
             />
           }
         />
