@@ -1,5 +1,6 @@
 import DatabaseService from "../../Services/DatabaseService";
 import TeamMemberService from "../../Services/TeamMemberService";
+import WorkflowService from "../../Services/WorkflowService";
 import ProjectScopedReferenceValidator from "../Database/ProjectScopedReferenceValidator";
 import logger, { LogAttributes } from "../Logger";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -461,7 +462,9 @@ export class FormTargetHelpers {
       }
 
       const service: DatabaseService<DatabaseBaseModel> | null =
-        data.getService(reference.model);
+        reference.model === FormTargetSettingReferenceModel.Workflow
+          ? WorkflowService
+          : data.getService(reference.model);
 
       if (!service) {
         throw new BadDataException(

@@ -736,6 +736,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
                                     >
                                       <QuestionCard
                                         field={field}
+                                        allFields={fields}
                                         index={index}
                                         count={fields.length}
                                         targetType={targetType}

@@ -212,14 +212,28 @@ const FormMappingCard: FunctionComponent<ComponentProps> = (
     setUnsavedValues(values);
 
     try {
+      const existingSettings: FormTargetSettings = readFormTargetSettings({
+        targetType: props.targetType,
+        value: props.targetSettings,
+      });
+      const packed: FormTargetSettings = packFormSettingsValues({
+        targetType: props.targetType,
+        values: values,
+      });
+
       await ModelAPI.updateById<Form>({
         modelType: Form,
         id: props.formId,
         data: {
-          targetSettings: packFormSettingsValues({
-            targetType: props.targetType,
-            values: values,
-          }),
+          targetSettings: {
+            ...packed,
+            ...(existingSettings.webhookUrl
+              ? { webhookUrl: existingSettings.webhookUrl }
+              : {}),
+            ...(existingSettings.triggerWorkflowId
+              ? { triggerWorkflowId: existingSettings.triggerWorkflowId }
+              : {}),
+          },
         },
       });
 

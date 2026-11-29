@@ -22,6 +22,8 @@ import {
   FORM_SUBMITTER_FIELD_DEFINITIONS,
   FormField,
   FormFieldSource,
+  FormFieldVisibilityCondition,
+  FormFieldVisibilityOperator,
 } from "Common/Types/Form/FormField";
 import {
   FormCustomFieldDefinition,
@@ -53,7 +55,7 @@ import Input from "Common/UI/Components/Input/Input";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import useTranslateValue from "Common/UI/Utils/Translation";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useId } from "react";
 import { DraggableProvidedDragHandleProps } from "react-beautiful-dnd";
@@ -73,6 +75,8 @@ import { DraggableProvidedDragHandleProps } from "react-beautiful-dnd";
 
 export interface ComponentProps {
   field: FormField;
+  // All questions on the form, used to pick the controlling question for visibleWhen.
+  allFields?: Array<FormField> | undefined;
   index: number;
   count: number;
   targetType: FormTargetType;
@@ -97,6 +101,28 @@ const ISSUE_TEXT: Record<FormFieldIssue, string> = {
   [FormFieldIssue.NoOptions]: FormsCopy.issueNoOptions,
   [FormFieldIssue.NoLabel]: FormsCopy.issueNoLabel,
 };
+
+const VISIBILITY_OPERATOR_LABELS: Record<FormFieldVisibilityOperator, string> =
+  {
+    [FormFieldVisibilityOperator.Equals]: translationKey("Equals"),
+    [FormFieldVisibilityOperator.NotEquals]: translationKey("Does not equal"),
+    [FormFieldVisibilityOperator.IsNotEmpty]: translationKey("Is answered"),
+    [FormFieldVisibilityOperator.IsEmpty]: translationKey("Is empty"),
+  };
+
+const CONDITIONAL_VISIBILITY_TITLE: string = translationKey(
+  "Conditional visibility",
+);
+const CONDITIONAL_VISIBILITY_DESCRIPTION: string = translationKey(
+  "Show this question only when another question matches a condition.",
+);
+const CONDITIONAL_BADGE_TEXT: string = translationKey("Conditional");
+const CONTROLLING_QUESTION_LABEL: string = translationKey("When question");
+const CONDITION_OPERATOR_LABEL: string = translationKey("Condition");
+const CONDITION_VALUE_LABEL: string = translationKey("Expected answer");
+const CONDITION_VALUE_PLACEHOLDER: string = translationKey(
+  "Enter expected value",
+);
 
 // Move up and Move down; the first question's Move up looks locked.
 const getIconButtonClassName: (isLocked: boolean) => string = (
@@ -470,6 +496,194 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
           }}
         />
 
+        {!isLocked && !field.isHidden && (props.allFields || []).length > 1 ? (
+          (() => {
+            const candidateControllers: Array<FormField> = (
+              props.allFields || []
+            ).filter((candidate: FormField): boolean => {
+              return candidate.id !== field.id && !candidate.isHidden;
+            });
+
+            if (candidateControllers.length === 0) {
+              return <></>;
+            }
+
+            const condition: FormFieldVisibilityCondition | undefined =
+              field.visibleWhen;
+            const controllingOptions: Array<DropdownOption> =
+              candidateControllers.map(
+                (candidate: FormField): DropdownOption => {
+                  return {
+                    value: candidate.id,
+                    label:
+                      candidate.label.trim() || tx(FormsCopy.newQuestionLabel),
+                    isUserContent: true,
+                  };
+                },
+              );
+            const operatorOptions: Array<DropdownOption> = (
+              Object.keys(
+                VISIBILITY_OPERATOR_LABELS,
+              ) as Array<FormFieldVisibilityOperator>
+            ).map((op: FormFieldVisibilityOperator): DropdownOption => {
+              return {
+                value: op,
+                label: tx(VISIBILITY_OPERATOR_LABELS[op]),
+              };
+            });
+            const needsValue: boolean =
+              condition?.operator === FormFieldVisibilityOperator.Equals ||
+              condition?.operator === FormFieldVisibilityOperator.NotEquals;
+
+            return (
+              <div className="space-y-3 rounded-md border border-gray-200 bg-gray-50/70 p-3">
+                <Toggle
+                  title={CONDITIONAL_VISIBILITY_TITLE}
+                  description={CONDITIONAL_VISIBILITY_DESCRIPTION}
+                  value={Boolean(condition)}
+                  dataTestId={`form-question-conditional-${field.id}`}
+                  onChange={(enabled: boolean) => {
+                    if (!enabled) {
+                      props.onChange({ visibleWhen: undefined });
+                      return;
+                    }
+
+                    props.onChange({
+                      visibleWhen: {
+                        fieldId: candidateControllers[0]!.id,
+                        operator: FormFieldVisibilityOperator.Equals,
+                        value: "",
+                      },
+                    });
+                  }}
+                />
+
+                {condition ? (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        className="block text-xs font-medium text-gray-700"
+                        id={`${editorId}-visible-when-field`}
+                      >
+                        {tx(CONTROLLING_QUESTION_LABEL)}
+                      </label>
+                      <div className="mt-1">
+                        <Dropdown
+                          isClearable={false}
+                          ariaLabelledby={`${editorId}-visible-when-field`}
+                          dataTestId={`form-question-conditional-field-${field.id}`}
+                          options={controllingOptions}
+                          value={controllingOptions.find(
+                            (opt: DropdownOption): boolean => {
+                              return opt.value === condition.fieldId;
+                            },
+                          )}
+                          onChange={(
+                            selected:
+                              | DropdownValue
+                              | Array<DropdownValue>
+                              | null,
+                          ): void => {
+                            if (typeof selected === "string") {
+                              props.onChange({
+                                visibleWhen: {
+                                  ...condition,
+                                  fieldId: selected,
+                                },
+                              });
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        className="block text-xs font-medium text-gray-700"
+                        id={`${editorId}-visible-when-operator`}
+                      >
+                        {tx(CONDITION_OPERATOR_LABEL)}
+                      </label>
+                      <div className="mt-1">
+                        <Dropdown
+                          isClearable={false}
+                          ariaLabelledby={`${editorId}-visible-when-operator`}
+                          dataTestId={`form-question-conditional-operator-${field.id}`}
+                          options={operatorOptions}
+                          value={operatorOptions.find(
+                            (opt: DropdownOption): boolean => {
+                              return opt.value === condition.operator;
+                            },
+                          )}
+                          onChange={(
+                            selected:
+                              | DropdownValue
+                              | Array<DropdownValue>
+                              | null,
+                          ): void => {
+                            if (typeof selected === "string") {
+                              const nextOp: FormFieldVisibilityOperator =
+                                selected as FormFieldVisibilityOperator;
+                              props.onChange({
+                                visibleWhen: {
+                                  fieldId: condition.fieldId,
+                                  operator: nextOp,
+                                  ...(nextOp ===
+                                    FormFieldVisibilityOperator.Equals ||
+                                  nextOp ===
+                                    FormFieldVisibilityOperator.NotEquals
+                                    ? { value: condition.value || "" }
+                                    : {}),
+                                },
+                              });
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {needsValue ? (
+                      <div className="sm:col-span-2">
+                        <label
+                          className="block text-xs font-medium text-gray-700"
+                          htmlFor={`${editorId}-visible-when-value`}
+                        >
+                          {tx(CONDITION_VALUE_LABEL)}
+                        </label>
+                        <div className="mt-1">
+                          <Input
+                            id={`${editorId}-visible-when-value`}
+                            value={condition.value || ""}
+                            placeholder={tx(CONDITION_VALUE_PLACEHOLDER)}
+                            dataTestId={`form-question-conditional-value-${field.id}`}
+                            onChange={(val: string) => {
+                              props.onChange({
+                                visibleWhen: {
+                                  ...condition,
+                                  value: val.slice(
+                                    0,
+                                    FORM_FIELD_LABEL_MAX_LENGTH,
+                                  ),
+                                },
+                              });
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <></>
+                    )}
+                  </div>
+                ) : (
+                  <></>
+                )}
+              </div>
+            );
+          })()
+        ) : (
+          <></>
+        )}
+
         {renderLinkNote()}
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
@@ -581,6 +795,17 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
                   text="Hidden"
                   tone={PillTone.Warning}
                   icon={IconProp.EyeSlash}
+                />
+              ) : (
+                <></>
+              )}
+              {field.visibleWhen ? (
+                <Pill
+                  dataTestId={`form-question-conditional-badge-${field.id}`}
+                  text={tx(CONDITIONAL_BADGE_TEXT)}
+                  isUserContent={true}
+                  tone={PillTone.Info}
+                  icon={IconProp.Condition}
                 />
               ) : (
                 <></>

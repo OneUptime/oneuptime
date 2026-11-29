@@ -1232,6 +1232,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
         "request form",
         "report form",
         "incident form",
+        "alert form",
         "maintenance request",
         "change request",
         "questionnaire",
@@ -1239,7 +1240,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       ],
       description: t(
         "navbar.items.formsDescription",
-        "Forms anyone can fill in that create incidents or maintenance events.",
+        "Forms anyone can fill in that create incidents, alerts, or maintenance events.",
       ),
       isDescriptionTranslated: true,
       route: RouteUtil.populateRouteParams(RouteMap[PageMap.FORMS] as Route),
