@@ -563,7 +563,7 @@ describe("docker-compose.yml: PowerStore's syslog collector", () => {
      */
     expect(service.environment).toEqual([
       "ONEUPTIME_URL=${ONEUPTIME_URL}",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+      "ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
       "STORAGE_ARRAY_NAME=${STORAGE_ARRAY_NAME}",
       "STORAGE_SYSTEM=${STORAGE_SYSTEM:-dell.powerstore}",
     ]);

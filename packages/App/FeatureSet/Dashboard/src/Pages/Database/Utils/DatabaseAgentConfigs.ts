@@ -525,7 +525,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -800,7 +800,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -979,7 +979,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -1191,7 +1191,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -1386,7 +1386,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -1566,7 +1566,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -1718,7 +1718,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -1838,7 +1838,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:

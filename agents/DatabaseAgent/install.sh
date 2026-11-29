@@ -312,7 +312,7 @@ ENV_FILE="$INSTALL_DIR/.env"
 # What this script installed (see download_agent_file).
 AGENT_FILES_RECORD="$INSTALL_DIR/.agent-files.sha256"
 
-ENV_NAMES="ONEUPTIME_URL ONEUPTIME_TELEMETRY_INGESTION_KEY DATABASE_SYSTEM \
+ENV_NAMES="ONEUPTIME_URL ONEUPTIME_INGESTION_KEY DATABASE_SYSTEM \
 DATABASE_ENDPOINT DATABASE_ENDPOINT_HOST DATABASE_ENDPOINT_PORT \
 DATABASE_ORACLE_SERVICE DATABASE_SERVER_ADDRESS DATABASE_SERVER_PORT \
 DATABASE_USERNAME DATABASE_PASSWORD DATABASE_TLS_INSECURE \
@@ -333,6 +333,12 @@ ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL"
 # existing configuration: every value already in .env is reused unless the
 # same variable is exported in the shell, and nothing is prompted for again.
 # Edit .env directly, export the variable, or delete the file to change one.
+# Accept canonical ONEUPTIME_INGESTION_KEY, falling back to legacy ONEUPTIME_TELEMETRY_INGESTION_KEY.
+# Merge shell-provided values before reading .env so an exported override of either name wins over .env.
+if [ -z "$ONEUPTIME_INGESTION_KEY" ] && [ -n "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
+    ONEUPTIME_INGESTION_KEY="$ONEUPTIME_TELEMETRY_INGESTION_KEY"
+fi
+
 if [ -f "$ENV_FILE" ]; then
     echo "Found an existing configuration in $ENV_FILE — reusing it."
     echo "(Exported variables override it; edit or delete the file to change a value.)"
@@ -348,6 +354,9 @@ if [ -f "$ENV_FILE" ]; then
             esac
         fi
     done
+    if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+        ONEUPTIME_INGESTION_KEY="$(dotenv_get ONEUPTIME_TELEMETRY_INGESTION_KEY "$ENV_FILE")"
+    fi
     # An optional value that was deliberately left empty stays empty on a
     # re-run instead of being asked for again.
     REUSING_ENV_FILE="true"
@@ -360,8 +369,8 @@ if [ -z "$ONEUPTIME_URL" ]; then
 fi
 ONEUPTIME_URL="${ONEUPTIME_URL%/}"
 
-if [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
-    prompt_required ONEUPTIME_TELEMETRY_INGESTION_KEY "OneUptime Telemetry Ingestion Key: "
+if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+    prompt_required ONEUPTIME_INGESTION_KEY "OneUptime Ingestion Key: "
 fi
 
 SUPPORTED_ENGINES="postgresql, mysql, mariadb, redis, valkey, keydb, dragonfly, mongodb, sqlserver, oracle, elasticsearch, opensearch, memcached"
@@ -826,7 +835,7 @@ chmod 600 "$ENV_FILE"
 cat > "$ENV_FILE" <<ENVEOF
 $COLLECTOR_ESCAPE_MARKER
 ONEUPTIME_URL=$(compose_env_quote "$ONEUPTIME_URL")
-ONEUPTIME_TELEMETRY_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_TELEMETRY_INGESTION_KEY")
+ONEUPTIME_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_INGESTION_KEY")
 DATABASE_SYSTEM=$DATABASE_SYSTEM
 DATABASE_ENDPOINT=$(compose_env_quote "$DATABASE_ENDPOINT")
 DATABASE_ENDPOINT_HOST=$(compose_env_quote "$DATABASE_ENDPOINT_HOST")

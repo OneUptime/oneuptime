@@ -154,7 +154,7 @@ Create a `.env` file next to them (`chmod 600 .env` — it holds a password):
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_TELEMETRY_INGESTION_KEY=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -188,7 +188,7 @@ To run the agent inside Kubernetes (a Deployment next to the database, with `DAT
 | Variable | Required | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Yes | Your OneUptime instance URL |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Ingestion key (_Project Settings → Telemetry & APM → Ingestion Keys_) |
+| `ONEUPTIME_INGESTION_KEY` | Yes | Ingestion key (_Project Settings → Telemetry & APM → Ingestion Keys_) (legacy alias `ONEUPTIME_TELEMETRY_INGESTION_KEY` is also accepted) |
 | `DATABASE_SYSTEM` | Yes | The engine, stamped as `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` or `memcached`. install.sh accepts the usual spellings (`postgres`, `mssql`, `oracle`, …) and downloads the matching `configs/<receiver>.yaml` |
 | `DATABASE_ENDPOINT` | Yes | `host:port` the agent connects to. May be `host.docker.internal:<port>` when the agent runs on the database machine. For Elasticsearch / OpenSearch a URL, `http://host:9200` or `https://host:9200` for TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | `DATABASE_ENDPOINT`'s host on its own, for the SQL Server receiver (install.sh writes it) |

@@ -8,7 +8,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment: &collector-environment
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_SERVICE_TOKEN=${ONEUPTIME_SERVICE_TOKEN}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}
       - DOCKER_HOST_NAME=${DOCKER_HOST_NAME:-docker-host}
       # Empty: the collector negotiates the Docker Engine API version with the
       # daemon, which works from Engine 20.10 on. Set it only to pin a version
@@ -73,7 +73,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_SERVICE_TOKEN=${ONEUPTIME_SERVICE_TOKEN}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=${DOCKER_HOST_NAME:-docker-host}
       # "true" lets OneUptime AI apply fixes; anything else keeps it read-only.

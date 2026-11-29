@@ -178,7 +178,7 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
     #   - "5514:5514/udp"
     environment:
       - ONEUPTIME_URL=\${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=\${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=\${ONEUPTIME_INGESTION_KEY:-\${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       # The name this vCenter registers under in OneUptime (stamped on
       # every metric as the vmware.vcenter.name resource attribute). Keep
       # it stable — changing it registers a brand-new vCenter.
@@ -231,7 +231,7 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
     #   - ./vcenter-ca.pem:/etc/oneuptime/vcenter-ca.pem:ro
     environment:
       - ONEUPTIME_URL=\${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=\${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=\${ONEUPTIME_INGESTION_KEY:-\${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=vmware
       # Must match the collector's, so the agent serves the same vCenter.
       - VMWARE_VCENTER_NAME=\${VMWARE_VCENTER_NAME:-vmware-vcenter}
@@ -412,7 +412,8 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+      x-oneuptime-ingestion-key: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
 
 service:
   pipelines:

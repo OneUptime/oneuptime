@@ -41,7 +41,7 @@ services:
           create_host_path: false
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       # Xen Orchestra's scheme (https; http only in a lab: the secret then
       # crosses the network in clear) and host[:port], no scheme. install.sh
       # derives both from XO_URL.
@@ -108,7 +108,7 @@ services:
           create_host_path: false
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=xcp-ng
       # The XAPI UUID of the pool this agent serves (on the pool's Settings in
       # OneUptime). Empty: the one pool the read token can see. A Xen

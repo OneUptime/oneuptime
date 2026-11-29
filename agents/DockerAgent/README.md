@@ -20,7 +20,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="https://oneuptime.com" \
-  -e ONEUPTIME_SERVICE_TOKEN="your-service-token" \
+  -e ONEUPTIME_INGESTION_KEY="your-ingestion-key" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -49,7 +49,7 @@ Create a `.env` file next to it:
 
 ```bash
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-service-token
+ONEUPTIME_INGESTION_KEY=your-ingestion-key
 DOCKER_HOST_NAME=my-docker-host
 ```
 
@@ -64,7 +64,7 @@ docker compose up -d
 | Variable                           | Required | Description                                                                                                                                                              |
 | ---------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `ONEUPTIME_URL`                    | Yes      | Your OneUptime instance URL                                                                                                                                              |
-| `ONEUPTIME_SERVICE_TOKEN`          | Yes      | Telemetry ingestion service token (Settings → API Keys)                                                                                                                  |
+| `ONEUPTIME_INGESTION_KEY`          | Yes      | Telemetry ingestion key (_Project Settings → Telemetry & APM → Ingestion Keys_). Legacy alias `ONEUPTIME_SERVICE_TOKEN` is also accepted.                                |
 | `DOCKER_HOST_NAME`                 | No       | Friendly name for this host (default: `docker-host`)                                                                                                                     |
 | `DOCKER_API_VERSION`               | No       | Docker Engine API version the agent speaks. Empty by default: the agent negotiates it with the daemon, so Docker Engine 20.10 and later all work. Set it only to pin one |
 | `ONEUPTIME_LOG_OPERATOR_1` to `_5` | No       | Collector (stanza) operators of your own, one each as JSON, for a log format the agent does not read; see Log formats of your own below. Unset: none.                    |
@@ -157,7 +157,7 @@ Then restart Docker and recreate (not just restart) the affected containers — 
 
 ## AI agent
 
-`install.sh` and `docker-compose.yml` also run the **OneUptime AI agent** for this host: a second container, `oneuptime-docker-ai-agent` (image `oneuptime/resource-ai-agent`), that runs the `docker` commands OneUptime AI asks for while it investigates an incident or alert here. It shares the collector's settings (`ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN`, `DOCKER_HOST_NAME`), so it serves exactly the host the collector reports, and it appears on the host's **AI → AI agent** page in OneUptime.
+`install.sh` and `docker-compose.yml` also run the **OneUptime AI agent** for this host: a second container, `oneuptime-docker-ai-agent` (image `oneuptime/resource-ai-agent`), that runs the `docker` commands OneUptime AI asks for while it investigates an incident or alert here. It shares the collector's settings (`ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `DOCKER_HOST_NAME`), so it serves exactly the host the collector reports, and it appears on the host's **AI → AI agent** page in OneUptime.
 
 - **Read-only by default.** It runs commands such as `docker ps`, `docker logs --tail 200 NAME`, `docker inspect` and `docker stats --no-stream`, never `exec`, `run`, `rm`, `prune` or docker's global flags (`-H`, `--context`). Environment values in `docker inspect` output are masked before anything leaves the host.
 - **Fixes are opt-in.** Set `ONEUPTIME_AI_ALLOW_WRITES=true` (in `.env`, or re-run `install.sh` with it) to let it restart, start, stop, pause, kill or change the limits of a named container. `ONEUPTIME_AI_FIXES` beside it says whether each fix needs approval (`ask-for-approval`, `automatic` or `bypass-approval`), and the host's AI agent page in OneUptime shows it, read-only. `ONEUPTIME_AI_WRITE_TARGETS` (comma-separated globs such as `web-*,api-*`) limits which containers; `ONEUPTIME_AI_PROTECTED_TARGETS` adds containers it must never change. It never changes itself or the collector.
@@ -174,7 +174,7 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="https://oneuptime.com" \
-  -e ONEUPTIME_SERVICE_TOKEN="your-service-token" \
+  -e ONEUPTIME_INGESTION_KEY="your-ingestion-key" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/resource-ai-agent:release

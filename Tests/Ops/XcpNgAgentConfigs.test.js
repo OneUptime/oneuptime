@@ -374,7 +374,7 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
     // the ingestion key (a UUID, read by a string field of the exporter).
     expect(wholeValues.sort()).toEqual(
       [
-        "config.exporters.otlp_http.headers.x-oneuptime-token: ONEUPTIME_TELEMETRY_INGESTION_KEY",
+        "config.exporters.otlp_http.headers.x-oneuptime-token: ONEUPTIME_INGESTION_KEY",
         "config.receivers.prometheus.config.scrape_configs[0].scheme: XO_SCHEME",
         "config.receivers.prometheus.config.scrape_configs[0].tls_config.server_name: XO_TLS_SERVER_NAME",
       ].sort(),
@@ -436,7 +436,7 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
       otlp_http: {
         endpoint: "${env:ONEUPTIME_URL}/otlp",
         headers: {
-          "x-oneuptime-token": "${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+          "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
         },
       },
     });
@@ -461,7 +461,7 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
       return line.split("=")[0];
     });
     expect(referenced).toEqual([
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "ONEUPTIME_URL",
       "XO_ADDRESS",
       "XO_NAME",
@@ -525,7 +525,7 @@ describe("agents/XcpNgAgent/docker-compose.yml", () => {
   test("passes exactly what the config reads, with defaults for the optional ones", () => {
     expect(compose().services[SERVICE].environment).toEqual([
       "ONEUPTIME_URL=${ONEUPTIME_URL}",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+      "ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
       "XO_SCHEME=${XO_SCHEME:-https}",
       "XO_ADDRESS=${XO_ADDRESS}",
       "XO_OPENMETRICS_SECRET=${XO_OPENMETRICS_SECRET}",
@@ -599,7 +599,7 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
   test("passes the agent's type, the pool, its two tokens and what AI may do, all from .env", () => {
     expect(service().environment).toEqual([
       "ONEUPTIME_URL=${ONEUPTIME_URL}",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+      "ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
       "ONEUPTIME_AI_AGENT_RESOURCE_TYPE=xcp-ng",
       "XCP_NG_POOL_ID=${XCP_NG_POOL_ID:-}",
       "ONEUPTIME_AI_AGENT_RESOURCE_NAME=${ONEUPTIME_AI_AGENT_RESOURCE_NAME:-}",
@@ -651,7 +651,10 @@ describe("agents/XcpNgAgent/install.sh, statically", () => {
     const names = envNames(script);
     expect([...names].sort()).toEqual(
       [
-        ...composeVariables(),
+        // ONEUPTIME_TELEMETRY_INGESTION_KEY is a legacy fallback alias read by docker-compose.yml (#11671).
+        ...composeVariables().filter((name) => {
+          return name !== "ONEUPTIME_TELEMETRY_INGESTION_KEY";
+        }),
         "XO_URL",
         "XO_TLS_FINGERPRINT",
         "XO_CA_FILE",

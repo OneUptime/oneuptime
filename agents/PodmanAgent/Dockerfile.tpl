@@ -6,8 +6,7 @@
 #
 # Users only need to supply a few environment variables:
 #   - ONEUPTIME_URL               (e.g. https://oneuptime.com)
-#   - ONEUPTIME_SERVICE_TOKEN     (telemetry ingestion token)
-#   - ONEUPTIME_PROJECT_ID        (OneUptime project ID)
+#   - ONEUPTIME_INGESTION_KEY     (telemetry ingestion key; legacy alias: ONEUPTIME_SERVICE_TOKEN)
 #   - PODMAN_HOST_NAME (optional) (friendly host name, defaults to podman-host)
 #
 
@@ -26,8 +25,8 @@ LABEL org.opencontainers.image.vendor="OneUptime"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 
 # Bake the pre-tuned collector config into the image. The config uses
-# env-var substitution (${ONEUPTIME_URL}, ${ONEUPTIME_SERVICE_TOKEN},
-# ${ONEUPTIME_PROJECT_ID}) which the collector resolves at startup.
+# env-var substitution (${ONEUPTIME_URL}, ${ONEUPTIME_INGESTION_KEY}, or legacy
+# ${ONEUPTIME_SERVICE_TOKEN}) which the collector resolves at startup.
 COPY ./agents/PodmanAgent/otel-collector-config.yaml /etc/otelcol-contrib/config.yaml
 
 # Default friendly host name — users can override at runtime with
