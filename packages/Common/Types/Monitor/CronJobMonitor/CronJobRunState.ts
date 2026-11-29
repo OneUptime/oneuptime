@@ -74,6 +74,22 @@ export class CronJobRunStateUtil {
   }): CronJobRunState {
     const previous: CronJobRunState =
       data.state || CronJobRunStateUtil.getEmpty();
+
+    /*
+     * A ping no later than the last one heard says nothing new: it is the
+     * same ping tried again (its evaluation could not get the monitor's
+     * lock), or one that arrived out of order (incoming request coalescing
+     * turned off). Applied, it would end a run already ended - losing its
+     * duration - or restart a run already finished. The state is returned
+     * as it was, the same object, so a caller can tell nothing changed.
+     */
+    const lastHeardAt: Date | null =
+      CronJobRunStateUtil.getLastHeardAt(previous);
+
+    if (lastHeardAt && data.receivedAt.getTime() <= lastHeardAt.getTime()) {
+      return previous;
+    }
+
     const receivedAt: string = data.receivedAt.toISOString();
 
     if (data.event === CronJobPingEvent.Start) {
