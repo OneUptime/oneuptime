@@ -16,8 +16,9 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  cost.enabled: auto
 tests:
-  - it: says cost is on by default, how it is priced, and how to turn it off
+  - it: says cost is on with auto, how it is priced, and how to turn it off
     asserts:
       - matchRegexRaw:
           pattern: "\\nKubernetes cost: on, as it is by default\\.\\nThe bundled OpenCost prices your nodes and volumes: at your cloud's public\\nlist prices on AWS, Azure and Google Cloud, and at OpenCost's default rates\\nanywhere else \\(set your own with cost\\.opencost\\.customPricing\\)\\. It runs as\\nthree small pods: OpenCost, the Prometheus it needs, and the cost agent\\.\\n"

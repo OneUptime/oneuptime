@@ -304,6 +304,9 @@ included), and expose --overrides. It still allows changing an image (set
 image) as a riskier change a human approves unless the cluster bypasses
 approvals or its allowlist names the command. RBAC only decides where writes
 may land.
+{{- if $aiAgent.missingWriteNamespaces }}
+WARNING: skipped remediation RoleBindings for namespaces that do not exist yet: {{ join ", " $aiAgent.missingWriteNamespaces }}. Create those namespaces and run `helm upgrade` to bind write access there.
+{{- end }}
 {{- if $aiAgent.writeNamespaces }}
 Write access is bound only in: {{ join ", " $aiAgent.writeNamespaces }} ({{ $aiAgent.namespacesKey }}).
 Each listed namespace must already exist: the chart creates a RoleBinding in
