@@ -22,13 +22,14 @@ import { decodedQueryParams } from "../../Helpers/StatementEcho";
  * span-scoped read binds the span ids it is given instead.
  */
 const TRACE_SPANS_PREDICATE: RegExp =
-  /AND spanId GLOBAL IN \(SELECT spanId FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND traceId = \{p\d+:String\}\)/;
+  /AND spanId GLOBAL IN \(SELECT spanId FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND traceId = \{p\d+:String\} AND startTime >= \{p\d+:DateTime\} AND startTime <= \{p\d+:DateTime\} AND retentionDate >= now\(\)\)/;
 const SPAN_LIST_PREDICATE: RegExp =
   /AND spanId IN \(\{p\d+:Array\(String\)\}\)/;
 
 /*
  * What the trace-wide predicate binds, in order: the span table, then the
- * project and the trace its subquery is scoped to.
+ * project and the trace its subquery is scoped to (followed by the bounded
+ * time window parameters).
  */
 const traceSpansFilterValues: (statement: Statement) => Array<unknown> = (
   statement: Statement,
@@ -38,11 +39,11 @@ const traceSpansFilterValues: (statement: Statement) => Array<unknown> = (
   );
   expect(predicate).not.toBeNull();
 
-  return Array.from(predicate![0].matchAll(/\{(p\d+):[^}]+\}/g)).map(
-    (placeholder: RegExpMatchArray) => {
+  return Array.from(predicate![0].matchAll(/\{(p\d+):[^}]+\}/g))
+    .slice(0, 3)
+    .map((placeholder: RegExpMatchArray) => {
       return decodedQueryParams(statement)[placeholder[1]!];
-    },
-  );
+    });
 };
 
 /*
@@ -798,5 +799,28 @@ describe("ProfileAggregationService.getTracePresence", () => {
     expect(Object.values(decodedQueryParams(captured[0]!))).toContain(
       evilTraceId,
     );
+  });
+
+  test("enforces explicit trace time bounds (±5m slack) on both ProfileSample and SpanItemV3 subquery", async () => {
+    const captured: Array<Statement> = stubAndCaptureStatements([
+      { sampleCount: 4 },
+    ]);
+
+    await ProfileAggregationService.getTracePresence({
+      projectId,
+      traceId: "trace-bounded",
+      startTime: new Date("2026-09-10T10:00:00.000Z"),
+      endTime: new Date("2026-09-10T10:02:00.000Z"),
+    });
+
+    const statement: Statement = captured[0]!;
+    expect(statement.query).toMatch(/AND time >= \{p\d+:DateTime\}/);
+    expect(statement.query).toMatch(/AND time <= \{p\d+:DateTime\}/);
+    expect(statement.query).toMatch(TRACE_SPANS_PREDICATE);
+    expect(statement.query).toContain("max_block_size = 8192");
+    expect(statement.query).toContain("max_bytes_to_read =");
+    const values: Array<unknown> = Object.values(decodedQueryParams(statement));
+    expect(values).toContain("2026-09-10 09:55:00");
+    expect(values).toContain("2026-09-10 10:07:00");
   });
 });

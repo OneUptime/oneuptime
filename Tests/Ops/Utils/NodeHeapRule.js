@@ -124,11 +124,15 @@ function parseReport(result, what) {
 }
 
 // The environment a script runs in: this one's, with NODE_OPTIONS as asked.
-function environment(nodeOptions) {
+function environment(nodeOptions, extraEnv) {
   const env = { ...process.env };
   delete env.NODE_OPTIONS;
+  delete env.NODE_MAX_HEAP_MB;
   if (nodeOptions !== undefined) {
     env.NODE_OPTIONS = nodeOptions;
+  }
+  if (extraEnv) {
+    Object.assign(env, extraEnv);
   }
   return env;
 }
@@ -138,7 +142,10 @@ function environment(nodeOptions) {
  * arguments: ["sh"], ["busybox", "sh"]), against one case's cgroup files,
  * and returns what node reports.
  */
-function runScript(script, { shell = ["sh"], cgroups, nodeOptions } = {}) {
+function runScript(
+  script,
+  { shell = ["sh"], cgroups, nodeOptions, extraEnv } = {},
+) {
   const [command, ...args] = shell;
   const directory = writeCgroups(cgroups);
   try {
@@ -148,7 +155,7 @@ function runScript(script, { shell = ["sh"], cgroups, nodeOptions } = {}) {
         [...args, "-c", localized(reporting(script), directory)],
         {
           encoding: "utf8",
-          env: environment(nodeOptions),
+          env: environment(nodeOptions, extraEnv),
           timeout: 60000,
         },
       ),

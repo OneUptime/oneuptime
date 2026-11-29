@@ -1,5 +1,6 @@
 import React, { ReactElement } from "react";
 import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   ResourceGuideProps,
@@ -16,6 +17,7 @@ import { PODMAN_EXAMPLE_HOST_NAME } from "../../Pages/Podman/Utils/Documentation
  */
 const PODMAN_HOST_ONBOARDING: ResourceOnboarding = {
   modelType: PodmanHost,
+  resourceType: MonitorRecommendationResourceType.Podman,
   addTitle: translationKey("Add Podman Host"),
   addDescription: translationKey(
     "Run the OneUptime Podman agent on the host. The host shows up here as soon as the agent connects.",

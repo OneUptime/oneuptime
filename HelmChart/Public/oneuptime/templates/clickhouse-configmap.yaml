@@ -13,7 +13,7 @@ metadata:
 data:
   config.xml: |
     <?xml version="1.0"?>
-{{ .Values.clickhouse.configuration | indent 4 }}
+{{ include "oneuptime.clickhouse.configuration" . | indent 4 }}
   # Profile-level drop-in mounted into users.d (see clickhouse-statefulset.yaml). Batches
   # the background Distributed-insert sender so it keeps up with telemetry volume;
   # otherwise system.distribution_queue backs up and dashboards lag hours behind. Lives in
@@ -35,4 +35,9 @@ data:
             </default>
         </profiles>
     </clickhouse>
+{{- if (.Values.clickhouse.tieredStorage).enabled }}
+  tiered-storage.xml: |
+    <?xml version="1.0"?>
+{{ include "oneuptime.clickhouse.tieredStorageXml" (dict "Storage" .Values.clickhouse.tieredStorage "ValuePrefix" "clickhouse.tieredStorage") | trim | indent 4 }}
+{{- end }}
 {{- end }}

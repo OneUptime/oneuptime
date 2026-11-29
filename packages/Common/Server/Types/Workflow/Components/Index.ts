@@ -23,6 +23,7 @@ import IfElse from "./Conditions/IfElse";
 import Switch from "./Conditions/Switch";
 import DiscordSendMessageToChannel from "./Discord/SendMessageToChannel";
 import Email from "./Email";
+import ForEach from "./ForEach/ForEach";
 import RecordFromAnotherTool, {
   ALERT_RECORD_MODEL,
   INCIDENT_RECORD_MODEL,
@@ -53,10 +54,12 @@ import MattermostSendMessageToChannel from "./Mattermost/SendMessageToChannel";
 import ManualTrigger from "./Manual";
 import MicrosoftTeamsSendMessageToChannel from "./MicrosoftTeams/SendMessageToChannel";
 import Page from "./OnCall/Page";
+import RunRunbook from "./Runbook/RunRunbook";
 import Schedule from "./Schedule";
 import SlackSendMessageToChannel from "./Slack/SendMessageToChannel";
 import Sleep from "./Sleep";
 import TelegramSendMessageToChat from "./Telegram/SendMessageToChat";
+import TransformData from "./Transform/TransformData";
 import WebhookTrigger from "./Webhook";
 import ExecuteWorkflow from "./Workflow";
 import ZabbixUpdateProblem from "./Zabbix/UpdateProblem";
@@ -105,7 +108,10 @@ const Components: Dictionary<ComponentCode> = {
   [ComponentID.SendEmail]: new Email(),
   [ComponentID.IfElse]: new IfElse(),
   [ComponentID.Switch]: new Switch(),
+  [ComponentID.TransformData]: new TransformData(),
+  [ComponentID.ForEach]: new ForEach(),
   [ComponentID.WorkflowRun]: new ExecuteWorkflow(),
+  [ComponentID.RunbookRun]: new RunRunbook(),
   [ComponentID.ZabbixUpdateProblem]: new ZabbixUpdateProblem(),
   [ComponentID.Sleep]: new Sleep(),
   // Reads the record as the workflow: only the record types a workflow reads.

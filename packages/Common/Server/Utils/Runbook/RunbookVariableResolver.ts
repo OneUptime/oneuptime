@@ -1,10 +1,13 @@
 import RunbookVariableService from "../../Services/RunbookVariableService";
+import WorkflowVariableService from "../../Services/WorkflowVariableService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import RunbookVariable from "../../../Models/DatabaseModels/RunbookVariable";
 import Runner from "../../../Models/DatabaseModels/Runner";
+import WorkflowVariable from "../../../Models/DatabaseModels/WorkflowVariable";
 import { toStoredBoolean } from "../../../Types/Database/BooleanColumnValue";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
+import { isOAuth2WorkflowVariable } from "../../../Types/Workflow/WorkflowVariableOAuth";
 import {
   RunbookVariableProblem,
   RunbookVariableProblemReason,
@@ -164,6 +167,73 @@ export default class RunbookVariableResolver {
     await loadScope(RunbookVariableScope.Global, globalNames);
     await loadScope(RunbookVariableScope.Local, localNames);
 
+    /*
+     * Shared project global variables across Workflows and Runbooks: for any
+     * global variable not defined in RunbookVariable, fall back to a
+     * project-global WorkflowVariable of the same name. Plain values are
+     * readable anywhere; secrets are readable by server-side HTTP steps and
+     * the project's own runners, while global Runners stay restricted unless
+     * explicitly configured in Runbook Variables.
+     */
+    const sharedWorkflowGlobals: Map<string, WorkflowVariable> = new Map<
+      string,
+      WorkflowVariable
+    >();
+    const missingGlobalNames: Array<string> = globalNames.filter(
+      (name: string): boolean => {
+        return !found.has(
+          getRunbookVariableReferenceKey({
+            scope: RunbookVariableScope.Global,
+            name,
+          }),
+        );
+      },
+    );
+
+    if (missingGlobalNames.length > 0) {
+      try {
+        const workflowRows: Array<WorkflowVariable> =
+          await WorkflowVariableService.findBy({
+            query: {
+              projectId: data.projectId,
+              workflowId: QueryHelper.isNull(),
+              name: QueryHelper.any(missingGlobalNames),
+            },
+            select: {
+              _id: true,
+              name: true,
+              isSecret: true,
+              variableType: true,
+              ...(data.includeValues
+                ? { content: true, oauthAccessToken: true }
+                : {}),
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            props: {
+              isRoot: true,
+            },
+          });
+
+        for (const workflowRow of workflowRows || []) {
+          if (
+            workflowRow.name &&
+            missingGlobalNames.includes(workflowRow.name)
+          ) {
+            sharedWorkflowGlobals.set(
+              getRunbookVariableReferenceKey({
+                scope: RunbookVariableScope.Global,
+                name: workflowRow.name,
+              }),
+              workflowRow,
+            );
+          }
+        }
+      } catch {
+        // Ignore fallback lookup errors when WorkflowVariable store is unavailable.
+      }
+    }
+
     for (const reference of data.references) {
       if (reference.scope === RunbookVariableScope.Local && !data.runbookId) {
         continue;
@@ -173,10 +243,53 @@ export default class RunbookVariableResolver {
       const row: RunbookVariable | undefined = found.get(key);
 
       if (!row) {
-        resolution.problems.push({
-          reference,
-          reason: RunbookVariableProblemReason.Missing,
-        });
+        const workflowRow: WorkflowVariable | undefined =
+          reference.scope === RunbookVariableScope.Global
+            ? sharedWorkflowGlobals.get(key)
+            : undefined;
+
+        if (!workflowRow) {
+          resolution.problems.push({
+            reference,
+            reason: RunbookVariableProblemReason.Missing,
+          });
+          continue;
+        }
+
+        const isSecret: boolean =
+          toStoredBoolean(workflowRow.isSecret) === true ||
+          isOAuth2WorkflowVariable(workflowRow);
+
+        if (isSecret && data.access.kind === "global-runner") {
+          resolution.problems.push({
+            reference,
+            reason: RunbookVariableProblemReason.NotForGlobalRunners,
+          });
+          continue;
+        }
+
+        const value: string = data.includeValues
+          ? String(
+              (isOAuth2WorkflowVariable(workflowRow)
+                ? workflowRow.oauthAccessToken
+                : workflowRow.content) ?? "",
+            )
+          : "";
+
+        if (data.includeValues && isSecret && !value) {
+          resolution.problems.push({
+            reference,
+            reason: RunbookVariableProblemReason.NoValue,
+          });
+          continue;
+        }
+
+        resolution.variables.set(key, { reference, isSecret, value });
+
+        if (isSecret && value) {
+          resolution.secretValues.push(value);
+        }
+
         continue;
       }
 

@@ -1,5 +1,6 @@
 import React, { ReactElement } from "react";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   ResourceGuideProps,
@@ -16,6 +17,7 @@ import { DOCKER_EXAMPLE_HOST_NAME } from "../../Pages/Docker/Utils/Documentation
  */
 const DOCKER_HOST_ONBOARDING: ResourceOnboarding = {
   modelType: DockerHost,
+  resourceType: MonitorRecommendationResourceType.Docker,
   addTitle: translationKey("Add Docker Host"),
   addDescription: translationKey(
     "Run the OneUptime Docker agent on the host. The host shows up here as soon as the agent connects.",

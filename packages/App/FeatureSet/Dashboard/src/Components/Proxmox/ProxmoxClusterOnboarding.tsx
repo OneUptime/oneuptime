@@ -1,5 +1,6 @@
 import React, { ReactElement } from "react";
 import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   ResourceGuideProps,
@@ -16,6 +17,7 @@ import { PROXMOX_EXAMPLE_CLUSTER_NAME } from "../../Pages/Proxmox/Utils/Document
  */
 const PROXMOX_CLUSTER_ONBOARDING: ResourceOnboarding = {
   modelType: ProxmoxCluster,
+  resourceType: MonitorRecommendationResourceType.Proxmox,
   addTitle: translationKey("Add Proxmox Cluster"),
   addDescription: translationKey(
     "Connect the cluster with the OneUptime agent or Proxmox VE's native push. It shows up here as soon as its first data arrives.",

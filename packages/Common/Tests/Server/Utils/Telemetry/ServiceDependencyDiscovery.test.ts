@@ -131,10 +131,20 @@ describe("trace-linked dependency SQL", () => {
     );
   });
 
-  test("reduces the parent side to the spans the entries point at", () => {
+  test("reduces the parent side to the spans the entries point at using multi-shard GLOBAL IN / GLOBAL INNER JOIN", () => {
     expect(sql).toContain(
-      "AND (traceId, spanId) IN ( SELECT traceId, parentSpanId FROM (",
+      "AND (traceId, spanId) GLOBAL IN ( SELECT traceId, parentSpanId FROM (",
     );
+    expect(sql).toContain("GLOBAL INNER JOIN");
+    expect(sql).not.toMatch(/\)\s+IN\s+\(\s*SELECT/);
+    expect(sql).not.toMatch(/(?<!GLOBAL )INNER JOIN/);
+  });
+
+  test("filters retentionDate >= now() and bounds scan memory", () => {
+    expect(sql).toContain("AND retentionDate >= now()");
+    expect(sql).toContain("max_block_size = 8192");
+    expect(sql).toContain("preferred_block_size_bytes = 1048576");
+    expect(sql).toContain("max_threads = 4");
   });
 
   test("looks back on the parent side so boundary edges survive", () => {
@@ -171,11 +181,14 @@ describe("client span dependency SQL", () => {
     expect(sql).toContain("kind IN ('SPAN_KIND_CLIENT', 'SPAN_KIND_PRODUCER')");
   });
 
-  test("excludes spans that have any client or server child", () => {
-    expect(sql).toContain("AND (traceId, spanId) NOT IN (");
+  test("excludes spans that have any client or server child using multi-shard GLOBAL NOT IN", () => {
+    expect(sql).toContain("AND (traceId, spanId) GLOBAL NOT IN (");
+    expect(sql).not.toMatch(/\)\s+NOT IN\s+\(\s*SELECT/);
     expect(sql).toContain(
       "kind IN ('SPAN_KIND_SERVER', 'SPAN_KIND_CONSUMER', 'SPAN_KIND_CLIENT', 'SPAN_KIND_PRODUCER')",
     );
+    expect(sql).toContain("AND retentionDate >= now()");
+    expect(sql).toContain("max_block_size = 8192");
   });
 
   test("accepts both current and legacy semconv attribute names", () => {
@@ -234,6 +247,8 @@ describe("service graph metric SQL", () => {
       `sumIf(increase, metricName = '${SERVICE_GRAPH_REQUEST_FAILED_METRIC}') AS failedCount`,
     );
     expect(sql).toContain("LIMIT 50");
+    expect(sql).toContain("AND retentionDate >= now()");
+    expect(sql).toContain("max_block_size = 8192");
   });
 });
 
@@ -1910,7 +1925,7 @@ describe("client span dependencies — a client's own socket", () => {
       expect(sql).toContain(
         `AND kind IN ('SPAN_KIND_CLIENT', 'SPAN_KIND_PRODUCER') AND NOT ${collapse(
           clientSocketPortSql("serverPort"),
-        )} AND (traceId, spanId) NOT IN (`,
+        )} AND (traceId, spanId) GLOBAL NOT IN (`,
       );
       // The port is still never part of a node's identity.
       expect(sql).toContain(

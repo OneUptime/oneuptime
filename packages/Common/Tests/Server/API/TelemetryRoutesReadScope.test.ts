@@ -338,7 +338,15 @@ async function callRoute(data: {
   } as unknown as ExpressRequest;
 
   const res: ExpressResponse = {
+    headersSent: false,
+    writableEnded: false,
     setHeader: (): void => {
+      // no-op
+    },
+    write: (): boolean => {
+      return true;
+    },
+    end: (): void => {
       // no-op
     },
     send: (): void => {
@@ -654,9 +662,9 @@ const ROUTE_CASES: Array<RouteCase> = [
   aggregationCase(
     "/telemetry/logs/export",
     LogAggregationService,
-    "getExportLogs",
+    "streamExportLogs",
     {},
-    [],
+    { columns: [], rowCount: 0 },
     true,
   ),
   aggregationCase(

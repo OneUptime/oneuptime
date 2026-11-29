@@ -6,6 +6,7 @@ import AIComponents from "./Components/AI";
 import ConditionComponents from "./Components/Condition";
 import DiscordComponents from "./Components/Discord";
 import EmailComponents from "./Components/Email";
+import ForEachComponents from "./Components/ForEach";
 import FromAnotherToolComponents, {
   FROM_OTHER_TOOLS_COMPONENT_CATEGORY,
 } from "./Components/FromAnotherTool";
@@ -21,6 +22,7 @@ import LogComponents from "./Components/Log";
 import ManualComponents from "./Components/Manual";
 import MarkdownFilesComponents from "./Components/MarkdownFiles";
 import RecordAttachmentsComponents from "./Components/RecordAttachments";
+import RunbookComponents from "./Components/Runbook";
 import MattermostComponents from "./Components/Mattermost";
 import MicrosoftTeamsComponents from "./Components/MicrosoftTeams";
 import OpenStackComponents, {
@@ -34,6 +36,7 @@ import SlackComponents from "./Components/Slack";
 import SleepComponents from "./Components/Sleep";
 import SwitchComponents from "./Components/Switch";
 import TelegramComponents from "./Components/Telegram";
+import TransformComponents from "./Components/Transform";
 import WebhookComponents from "./Components/Webhook";
 import WorkflowComponents from "./Components/Workflow";
 import ZabbixComponents, {
@@ -65,6 +68,9 @@ const components: Array<ComponentMetadata> = [
   ...HuntressComponents,
   ...ZabbixComponents,
   ...WorkflowComponents,
+  ...RunbookComponents,
+  ...TransformComponents,
+  ...ForEachComponents,
   ...ManualComponents,
   ...MicrosoftTeamsComponents,
   ...SleepComponents,

@@ -110,6 +110,17 @@ const ROWS_WITH_KEY_LIMIT: number = 10000;
 const ROWS_READ_BUDGET: number = 1000000;
 
 /*
+ * Shared row-scan budget for suggestion / key-discovery reads. ClickHouse
+ * stops reading after ROWS_READ_BUDGET rows and returns the keys / values
+ * discovered so far as a complete document (read_overflow_mode = 'break'),
+ * while the wall-clock time limit always stops with 'throw'.
+ */
+const ROWS_READ_BUDGET_SETTINGS: Record<string, number | string> = {
+  max_rows_to_read: ROWS_READ_BUDGET,
+  read_overflow_mode: "break",
+};
+
+/*
  * The window a lookup reads. The explorers send the time range on screen, so
  * the values offered are those of the rows the reader is looking at - the
  * pods of last Tuesday's incident, not today's. Its edges are widened to
@@ -282,33 +293,47 @@ export class TelemetryAttributeService {
       return cachedEntry.attributes;
     }
 
-    let attributes: Array<string> = [];
+    /*
+     * Coalesce concurrent cold / stale cache misses for the same key list
+     * (e.g. multiple dashboard tabs loading at once) into a single bounded
+     * ClickHouse scan.
+     */
+    const attributes: Array<string> = await SingleFlight.run(
+      `telemetry-attributes:${cacheKey}`,
+      async (): Promise<Array<string>> => {
+        let fetched: Array<string> = [];
 
-    try {
-      attributes = await TelemetryAttributeService.fetchAttributesFromDatabase({
-        projectId: data.projectId,
-        source,
-        metricName: data.metricName,
-        serviceFilter: data.serviceFilter,
-      });
-    } catch (error) {
-      if (cachedEntry) {
-        return cachedEntry.attributes;
-      }
+        try {
+          fetched = await TelemetryAttributeService.fetchAttributesFromDatabase(
+            {
+              projectId: data.projectId,
+              source,
+              metricName: data.metricName,
+              serviceFilter: data.serviceFilter,
+            },
+          );
+        } catch (error) {
+          if (cachedEntry) {
+            return cachedEntry.attributes;
+          }
 
-      throw error;
-    }
+          throw error;
+        }
 
-    await TelemetryAttributeService.storeAttributesInCache(
-      cacheKey,
-      attributes,
+        await TelemetryAttributeService.storeAttributesInCache(
+          cacheKey,
+          fetched,
+        );
+
+        if (fetched.length === 0 && cachedEntry) {
+          return cachedEntry.attributes;
+        }
+
+        return fetched;
+      },
     );
 
-    if (attributes.length === 0 && cachedEntry) {
-      return cachedEntry.attributes;
-    }
-
-    return attributes;
+    return [...attributes];
   }
 
   private static getCacheKey(
@@ -458,16 +483,19 @@ export class TelemetryAttributeService {
 
   /*
    * The key list runs to the explorers' time limit and stops with 'throw'
-   * (INTERACTIVE_READ_TIME_LIMIT). It used to say 'break', which reads a
-   * stopped aggregation as an empty answer it never was (see
-   * ClickhouseReadResult); a stop now fails the read, and fetchAttributes
-   * answers with the last list it had, if it has one.
+   * (INTERACTIVE_READ_TIME_LIMIT), bounds scan memory (4 threads, 8192-row
+   * blocks), and caps rows scanned via ROWS_READ_BUDGET_SETTINGS so a busy
+   * project cannot trigger an unbounded 24h full-table key scan.
    */
-  private static keyListSettings(): string {
+  private static keyListSettings(withRowsBudget: boolean): string {
     return getQuerySettings({
       maxExecutionTimeInSeconds:
         INTERACTIVE_READ_TIME_LIMIT.maxExecutionTimeInSeconds,
       timeoutOverflowMode: INTERACTIVE_READ_TIME_LIMIT.timeoutOverflowMode,
+      boundScanMemory: true,
+      additionalSettings: withRowsBudget
+        ? ROWS_READ_BUDGET_SETTINGS
+        : undefined,
     });
   }
 
@@ -553,7 +581,7 @@ export class TelemetryAttributeService {
       data.serviceFilter || {},
     );
 
-    statement.append(TelemetryAttributeService.keyListSettings());
+    statement.append(TelemetryAttributeService.keyListSettings(true));
 
     return statement;
   }
@@ -825,10 +853,7 @@ export class TelemetryAttributeService {
       timeoutOverflowMode: SUGGESTION_READ_TIME_LIMIT.timeoutOverflowMode,
       boundScanMemory: true,
       additionalSettings: withRowsBudget
-        ? {
-            max_rows_to_read: ROWS_READ_BUDGET,
-            read_overflow_mode: "break",
-          }
+        ? ROWS_READ_BUDGET_SETTINGS
         : undefined,
     });
   }
@@ -1131,7 +1156,7 @@ export class TelemetryAttributeService {
         }}
         AND NOT empty(${attributeKeysColumn})`);
 
-    statement.append(TelemetryAttributeService.keyListSettings());
+    statement.append(TelemetryAttributeService.keyListSettings(false));
 
     return statement;
   }

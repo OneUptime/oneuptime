@@ -694,10 +694,10 @@ export const lintWorkflowGraph: LintWorkflowGraphFunction = (graph: {
           if (expression.innerRaw !== expression.inner) {
             addNodeIssue({
               rule: WorkflowLintRule.ReferenceHasWhitespace,
-              severity: WorkflowLintSeverity.Error,
+              severity: WorkflowLintSeverity.Warning,
               argumentId: argument.id,
               message: translateTemplate(
-                '"{{argument}}" contains {{expression}}, which has a space inside the braces. Spaces are not trimmed here, so this resolves to nothing — write it as {{fixed}}.',
+                '"{{argument}}" contains {{expression}}, which has extra spaces inside the braces. Write it as {{fixed}} for consistency.',
                 {
                   argument: translatableTerm(argument.name),
                   expression: expression.raw,
@@ -705,7 +705,6 @@ export const lintWorkflowGraph: LintWorkflowGraphFunction = (graph: {
                 },
               ),
             });
-            continue;
           }
 
           const parsed: ParsedReferencePath = parseReferencePath(

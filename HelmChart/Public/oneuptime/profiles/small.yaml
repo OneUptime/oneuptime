@@ -46,6 +46,7 @@ home:
       memory: 512Mi
 
 worker:
+  enabled: true
   replicaCount: 1
   resources:
     requests:
@@ -56,6 +57,7 @@ worker:
       memory: 1536Mi
 
 telemetryWriter:
+  enabled: true
   replicaCount: 1
   resources:
     requests:
@@ -115,6 +117,9 @@ clickhouse:
       memory: 4Gi
 
 valkey:
+  # 512mb <= 60% of 1Gi so headroom covers fragmentation and AOF forks.
+  # No CPU limit: Valkey executes commands on one thread and CPU throttling
+  # stalls PING/queue operations.
   maxmemory: 512mb
   master:
     resources:
@@ -122,5 +127,4 @@ valkey:
         cpu: 100m
         memory: 256Mi
       limits:
-        cpu: 500m
-        memory: 768Mi
+        memory: 1Gi

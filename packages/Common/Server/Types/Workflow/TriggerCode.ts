@@ -47,6 +47,23 @@ export interface ExecuteWorkflowType {
    * that (WorkflowTestRunStartersGuard).
    */
   startedByUserId?: ObjectID | undefined;
+  /**
+   * When true, the runner evaluates triggers, conditions, branches, and
+   * template expressions while skipping external side effects (HTTP calls,
+   * messages, pages, DB writes, child workflows/runbooks) and recording what
+   * would have executed in step outputs.
+   */
+  isDryRun?: boolean | undefined;
+  /**
+   * Optional pinned upstream step outputs for testing a single step with
+   * realistic values from earlier steps. Keyed by componentId -> returnValues.
+   */
+  pinnedStepOutputs?: JSONObject | undefined;
+  /**
+   * Strict mode: when true, unresolved {{...}} template expressions fail the
+   * step instead of continuing with literal braces.
+   */
+  failOnUnresolvedReferences?: boolean | undefined;
 }
 
 export interface InitProps {

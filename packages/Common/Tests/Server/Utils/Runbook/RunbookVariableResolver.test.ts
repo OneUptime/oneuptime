@@ -3,7 +3,9 @@ import RunbookVariableResolver, {
   RunbookVariableResolution,
 } from "../../../../Server/Utils/Runbook/RunbookVariableResolver";
 import RunbookVariableService from "../../../../Server/Services/RunbookVariableService";
+import WorkflowVariableService from "../../../../Server/Services/WorkflowVariableService";
 import RunbookVariable from "../../../../Models/DatabaseModels/RunbookVariable";
+import WorkflowVariable from "../../../../Models/DatabaseModels/WorkflowVariable";
 import Runner from "../../../../Models/DatabaseModels/Runner";
 import ObjectID from "../../../../Types/ObjectID";
 import {
@@ -315,5 +317,76 @@ describe("fill", () => {
     ).toBe(
       "psql -h 10.0.4.21 db-key-material {{global.variables.OTHER}} {{ .Values.x }}",
     );
+  });
+});
+
+describe("shared project global workflow variable fallback", () => {
+  test("resolves missing global variables from WorkflowVariable and honors access rules for secrets", async () => {
+    const wfPlain: WorkflowVariable = Object.assign(new WorkflowVariable(), {
+      name: "SHARED_ENDPOINT",
+      content: "https://internal.example.com",
+      isSecret: false,
+    });
+    const wfSecret: WorkflowVariable = Object.assign(new WorkflowVariable(), {
+      name: "SHARED_API_TOKEN",
+      content: "wf-secret-token",
+      isSecret: true,
+    });
+
+    jest
+      .spyOn(WorkflowVariableService, "findBy")
+      .mockResolvedValue([wfPlain, wfSecret]);
+
+    const onProjectRunner: RunbookVariableResolution = await resolve({
+      references: [global("SHARED_ENDPOINT"), global("SHARED_API_TOKEN")],
+      access: PROJECT_RUNNER,
+    });
+
+    expect(onProjectRunner.problems).toEqual([]);
+    expect(onProjectRunner.variables.get("global:SHARED_ENDPOINT")?.value).toBe(
+      "https://internal.example.com",
+    );
+    expect(
+      onProjectRunner.variables.get("global:SHARED_API_TOKEN")?.value,
+    ).toBe("wf-secret-token");
+    expect(
+      onProjectRunner.variables.get("global:SHARED_API_TOKEN")?.isSecret,
+    ).toBe(true);
+
+    const onGlobalRunner: RunbookVariableResolution = await resolve({
+      references: [global("SHARED_ENDPOINT"), global("SHARED_API_TOKEN")],
+      access: { kind: "global-runner" },
+    });
+
+    expect(onGlobalRunner.variables.get("global:SHARED_ENDPOINT")?.value).toBe(
+      "https://internal.example.com",
+    );
+    expect(onGlobalRunner.variables.has("global:SHARED_API_TOKEN")).toBe(false);
+    expect(onGlobalRunner.problems).toEqual([
+      {
+        reference: global("SHARED_API_TOKEN"),
+        reason: RunbookVariableProblemReason.NotForGlobalRunners,
+      },
+    ]);
+  });
+
+  test("prefers RunbookVariable when both tables define the same global name", async () => {
+    const wfShadow: WorkflowVariable = Object.assign(new WorkflowVariable(), {
+      name: "DB_HOST",
+      content: "shadow-host",
+      isSecret: false,
+    });
+
+    const wfFind: jest.SpyInstance = jest
+      .spyOn(WorkflowVariableService, "findBy")
+      .mockResolvedValue([wfShadow]);
+
+    const resolution: RunbookVariableResolution = await resolve({
+      references: [global("DB_HOST")],
+      access: PROJECT_RUNNER,
+    });
+
+    expect(resolution.variables.get("global:DB_HOST")?.value).toBe("10.0.4.21");
+    expect(wfFind).not.toHaveBeenCalled();
   });
 });
