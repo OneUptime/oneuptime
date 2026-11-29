@@ -2005,6 +2005,96 @@ export default class TelemetryQueueService {
     }
   }
 
+  /**
+   * Bulk-enqueue telemetry monitor evaluation jobs in a single BullMQ
+   * `addBulk` pipeline per chunk instead of one Redis round-trip per monitor
+   * (#11746).
+   */
+  public static async addTelemetryMonitorEvaluationJobsBulk(
+    items: Array<{
+      monitorId: ObjectID;
+      projectId?: ObjectID | undefined;
+      dueAt?: Date | undefined;
+    }>,
+  ): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+
+    const queueName: QueueName = getQueueNameForTelemetryType(
+      TelemetryType.TelemetryMonitorEvaluation,
+    );
+    const queue: ReturnType<typeof Queue.getQueue> = Queue.getQueue(queueName);
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const unixNano: number = OneUptimeDate.getCurrentDateAsUnixNano();
+    const bulkChunkSize: number = 500;
+
+    type BulkJob = Parameters<typeof queue.addBulk>[0][number];
+
+    for (let start: number = 0; start < items.length; start += bulkChunkSize) {
+      const chunk: Array<{
+        monitorId: ObjectID;
+        projectId?: ObjectID | undefined;
+        dueAt?: Date | undefined;
+      }> = items.slice(start, start + bulkChunkSize);
+
+      const bulkJobs: Array<BulkJob> = chunk.map(
+        (item: {
+          monitorId: ObjectID;
+          projectId?: ObjectID | undefined;
+          dueAt?: Date | undefined;
+        }): BulkJob => {
+          const monitorId: string = item.monitorId.toString();
+          const projectId: string | undefined = item.projectId?.toString();
+          const telemetryMonitorEvaluation: TelemetryMonitorEvaluationJobData =
+            {
+              monitorId,
+              queuedAt: now,
+            };
+
+          if (item.dueAt) {
+            telemetryMonitorEvaluation.dueAt = item.dueAt;
+          }
+
+          const jobData: TelemetryIngestJobData = {
+            type: TelemetryType.TelemetryMonitorEvaluation,
+            ingestionTimestamp: now,
+            telemetryMonitorEvaluation,
+          };
+
+          if (projectId) {
+            telemetryMonitorEvaluation.projectId = projectId;
+            jobData.projectId = projectId;
+          }
+
+          const rawJobId: string = `telemetry-monitor-evaluation-${monitorId}-${unixNano}-${ObjectID.generate().toString()}`;
+          const sanitizedJobId: string = rawJobId.replace(/:/g, "-");
+          const sanitizedDedupId: string =
+            `telemetry-monitor-evaluation-${monitorId}`.replace(/:/g, "-");
+
+          return {
+            name: "ProcessTelemetry",
+            data: jobData as unknown as JSONObject,
+            opts: {
+              jobId: sanitizedJobId,
+              attempts: 3,
+              backoff: {
+                type: "exponential",
+                delay: 5000,
+              },
+              deduplication: {
+                id: sanitizedDedupId,
+                keepLastIfActive: true,
+              },
+            },
+          };
+        },
+      );
+
+      await queue.addBulk(bulkJobs);
+    }
+  }
+
   public static async addKubernetesCostIngestJob(data: {
     projectId: ObjectID;
     costPayload: JSONObject;

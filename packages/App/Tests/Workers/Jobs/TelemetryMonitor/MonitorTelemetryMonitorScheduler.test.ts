@@ -1013,7 +1013,7 @@ describe("TelemetryMonitor scheduler (enqueueDueTelemetryMonitorEvaluationJobs)"
     ]);
   });
 
-  test("reads every page before it queues anything, then stamps each step before it queues the step's jobs", async () => {
+  test("stream-stamps and queues each due page as it is read instead of buffering all pages", async () => {
     const events: Array<string> = [];
 
     serveMonitors(manyMonitors(TELEMETRY_SCHEDULE_PAGE_SIZE + 1));
@@ -1042,9 +1042,9 @@ describe("TelemetryMonitor scheduler (enqueueDueTelemetryMonitorEvaluationJobs)"
 
     expect(events).toEqual([
       "read",
-      "read",
       "stamp",
       "queue",
+      "read",
       "stamp",
       "queue",
     ]);
