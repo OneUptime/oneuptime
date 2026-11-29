@@ -4707,5 +4707,7 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

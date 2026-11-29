@@ -4707,5 +4707,7 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Ihre Berechtigung ist auf {{items}} mit der Beschriftung {{labels}} beschränkt, und auch dieser Eintrag ({{otherItem}}) trägt keine dieser Beschriftungen.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Ihre Berechtigung ist auf {{items}} mit bestimmten Beschriftungen beschränkt, und auch dieser Eintrag ({{otherItem}}) trägt keine dieser Beschriftungen.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Ihre Berechtigung ist auf {{items}} mit der Beschriftung {{labels}} beschränkt, und die {{items}}, zu denen dies gehört, tragen keine dieser Beschriftungen.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Ihre Berechtigung ist auf {{items}} mit bestimmten Beschriftungen beschränkt, und die {{items}}, zu denen dies gehört, tragen keine dieser Beschriftungen."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Ihre Berechtigung ist auf {{items}} mit bestimmten Beschriftungen beschränkt, und die {{items}}, zu denen dies gehört, tragen keine dieser Beschriftungen.",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

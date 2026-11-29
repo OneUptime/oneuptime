@@ -4707,5 +4707,7 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Uw recht is beperkt tot {{items}} met het label {{labels}}, en ook dit item ({{otherItem}}) heeft geen van die labels.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Uw recht is beperkt tot {{items}} met bepaalde labels, en ook dit item ({{otherItem}}) heeft geen van die labels.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Uw recht is beperkt tot {{items}} met het label {{labels}}, en geen van de {{items}} waarop dit staat, heeft een van die labels.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Uw recht is beperkt tot {{items}} met bepaalde labels, en geen van de {{items}} waarop dit staat, heeft een van die labels."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Uw recht is beperkt tot {{items}} met bepaalde labels, en geen van de {{items}} waarop dit staat, heeft een van die labels.",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

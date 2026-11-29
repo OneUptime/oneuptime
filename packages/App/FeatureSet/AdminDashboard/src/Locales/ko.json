@@ -4707,5 +4707,7 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "권한이 {{labels}} 레이블이 붙은 {{items}}(으)로 제한되어 있으며, 이 {{otherItem}}에도 그 레이블이 하나도 붙어 있지 않습니다.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "권한이 특정 레이블이 붙은 {{items}}(으)로 제한되어 있으며, 이 {{otherItem}}에도 그 레이블이 하나도 붙어 있지 않습니다.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "권한이 {{labels}} 레이블이 붙은 {{items}}(으)로 제한되어 있으며, 이 항목이 속한 {{items}} 중 어느 것에도 그 레이블이 붙어 있지 않습니다.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "권한이 특정 레이블이 붙은 {{items}}(으)로 제한되어 있으며, 이 항목이 속한 {{items}} 중 어느 것에도 그 레이블이 붙어 있지 않습니다."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "권한이 특정 레이블이 붙은 {{items}}(으)로 제한되어 있으며, 이 항목이 속한 {{items}} 중 어느 것에도 그 레이블이 붙어 있지 않습니다.",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

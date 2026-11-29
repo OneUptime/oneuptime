@@ -4707,5 +4707,7 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "مجوز شما فقط به آن دسته از {{items}} می‌رسد که برچسب {{labels}} دارند، و این مورد ({{otherItem}}) هم هیچ‌یک از این برچسب‌ها را ندارد.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "مجوز شما فقط به آن دسته از {{items}} می‌رسد که برچسب‌های مشخصی دارند، و این مورد ({{otherItem}}) هم هیچ‌یک از این برچسب‌ها را ندارد.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "مجوز شما فقط به آن دسته از {{items}} می‌رسد که برچسب {{labels}} دارند، و هیچ‌یک از {{items}} مربوط به این مورد چنین برچسبی ندارد.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "مجوز شما فقط به آن دسته از {{items}} می‌رسد که برچسب‌های مشخصی دارند، و هیچ‌یک از {{items}} مربوط به این مورد چنین برچسبی ندارد."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "مجوز شما فقط به آن دسته از {{items}} می‌رسد که برچسب‌های مشخصی دارند، و هیچ‌یک از {{items}} مربوط به این مورد چنین برچسبی ندارد.",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

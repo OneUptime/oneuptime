@@ -4707,5 +4707,7 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Tu permiso está limitado a {{items}} con la etiqueta {{labels}}, y este elemento ({{otherItem}}) tampoco lleva ninguna de esas etiquetas.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Tu permiso está limitado a {{items}} con ciertas etiquetas, y este elemento ({{otherItem}}) tampoco lleva ninguna de esas etiquetas.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Tu permiso está limitado a {{items}} con la etiqueta {{labels}}, y esto solo está en {{items}} que no llevan ninguna de esas etiquetas.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Tu permiso está limitado a {{items}} con ciertas etiquetas, y esto solo está en {{items}} que no llevan ninguna de esas etiquetas."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Tu permiso está limitado a {{items}} con ciertas etiquetas, y esto solo está en {{items}} que no llevan ninguna de esas etiquetas.",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

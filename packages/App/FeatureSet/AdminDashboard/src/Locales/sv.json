@@ -4707,5 +4707,7 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Din behörighet är begränsad till {{items}} med etiketten {{labels}}, och det här objektet ({{otherItem}}) har inte heller någon av dessa etiketter.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Din behörighet är begränsad till {{items}} med vissa etiketter, och det här objektet ({{otherItem}}) har inte heller någon av dessa etiketter.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Din behörighet är begränsad till {{items}} med etiketten {{labels}}, och ingen av de {{items}} som detta hör till har någon av dessa etiketter.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Din behörighet är begränsad till {{items}} med vissa etiketter, och ingen av de {{items}} som detta hör till har någon av dessa etiketter."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Din behörighet är begränsad till {{items}} med vissa etiketter, och ingen av de {{items}} som detta hör till har någon av dessa etiketter.",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

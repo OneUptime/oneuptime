@@ -4707,5 +4707,7 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Ваши права распространяются только на {{items}} с меткой {{labels}}, и у этого элемента ({{otherItem}}) тоже нет ни одной из этих меток.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Ваши права распространяются только на {{items}} с определёнными метками, и у этого элемента ({{otherItem}}) тоже нет ни одной из этих меток.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Ваши права распространяются только на {{items}} с меткой {{labels}}, а это относится только к элементам ({{items}}), у которых нет ни одной из этих меток.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Ваши права распространяются только на {{items}} с определёнными метками, а это относится только к элементам ({{items}}), у которых нет ни одной из этих меток."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Ваши права распространяются только на {{items}} с определёнными метками, а это относится только к элементам ({{items}}), у которых нет ни одной из этих меток.",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

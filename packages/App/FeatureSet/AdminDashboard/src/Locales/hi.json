@@ -4707,5 +4707,7 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "आपकी अनुमति केवल उन {{items}} तक सीमित है जिन पर {{labels}} लेबल है, और इस {{otherItem}} पर भी इनमें से कोई लेबल नहीं है।",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "आपकी अनुमति केवल उन {{items}} तक सीमित है जिन पर कुछ खास लेबल हैं, और इस {{otherItem}} पर भी इनमें से कोई लेबल नहीं है।",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "आपकी अनुमति केवल उन {{items}} तक सीमित है जिन पर {{labels}} लेबल है, और यह जिन {{items}} पर है, उनमें से किसी पर भी इनमें से कोई लेबल नहीं है।",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "आपकी अनुमति केवल उन {{items}} तक सीमित है जिन पर कुछ खास लेबल हैं, और यह जिन {{items}} पर है, उनमें से किसी पर भी इनमें से कोई लेबल नहीं है।"
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "आपकी अनुमति केवल उन {{items}} तक सीमित है जिन पर कुछ खास लेबल हैं, और यह जिन {{items}} पर है, उनमें से किसी पर भी इनमें से कोई लेबल नहीं है।",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

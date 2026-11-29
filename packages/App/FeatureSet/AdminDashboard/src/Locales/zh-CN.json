@@ -4707,5 +4707,7 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "您的权限仅限于带有标签 {{labels}} 的{{items}}，而此{{otherItem}}也不带有其中任何一个标签。",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "您的权限仅限于带有特定标签的{{items}}，而此{{otherItem}}也不带有其中任何一个标签。",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "您的权限仅限于带有标签 {{labels}} 的{{items}}，而此项所属的{{items}}均不带有其中任何一个标签。",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "您的权限仅限于带有特定标签的{{items}}，而此项所属的{{items}}均不带有其中任何一个标签。"
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "您的权限仅限于带有特定标签的{{items}}，而此项所属的{{items}}均不带有其中任何一个标签。",
+  "{{label}}: {{identifier}}": "{{label}}：{{identifier}}",
+  "{{label}}:": "{{label}}："
 }
