@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "espacios de nombres y cargas de trabajo",
   "navbar": {
     "home": "Inicio",
+    "hubs": {
+      "cloudDescription": "Cuentas en la nube, plataformas de aplicaciones administradas y funciones sin servidor.",
+      "cloudTitle": "Nube",
+      "containersAndClustersDescription": "Kubernetes, Docker, Docker Swarm y Podman.",
+      "containersAndClustersTitle": "Contenedores y clústeres",
+      "hostsAndNetworkDescription": "Servidores, dispositivos de red y flotas de IoT.",
+      "hostsAndNetworkTitle": "Hosts y red",
+      "storageDescription": "Clústeres de Ceph y matrices de almacenamiento empresariales.",
+      "storageTitle": "Almacenamiento",
+      "virtualizationDescription": "Proxmox, OpenStack, VMware y XCP-ng.",
+      "virtualizationTitle": "Virtualización y nube privada"
+    },
     "userSettings": "Ajustes de usuario",
     "categories": {
       "essentials": "Esenciales",
       "observability": "Observabilidad",
       "security": "Seguridad",
-      "ai": "IA",
-      "code": "Código",
+      "ai": "IA y código",
       "resources": "Recursos",
       "infrastructure": "Infraestructura",
       "analyticsAutomation": "Paneles y automatización",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "Eventos de seguridad",
       "sentinelInsightsDescription": "Hallazgos proactivos de la vigilancia de telemetría de OneUptime AI — nuevas excepciones, picos, regresiones de latencia y desviaciones de métricas.",
       "sentinelInsightsTitle": "Hallazgos de IA",
-      "securityEventsDescription": "Señales SIEM correlacionadas con tus datos de observabilidad.",
+      "securityEventsDescription": "Detecta amenazas en tus eventos de seguridad, gestiónalas como casos y automatiza tu respuesta.",
       "metricsTitle": "Métricas",
       "metricsDescription": "Monitorea y visualiza las métricas del sistema en tus servicios.",
       "tracesTitle": "Trazas",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "Nube",
       "cloudDescription": "Conecta tus cuentas de AWS, Azure y Google Cloud y monitorea cada recurso que contienen.",
       "rumTitle": "Monitoreo de usuarios reales",
-      "rumDescription": "Monitorea aplicaciones de navegador y móviles con OpenTelemetry RUM.",
+      "rumDescription": "Monitoreo de usuarios reales, análisis de producto y reproducción de sesiones para tus aplicaciones web y móviles.",
       "dashboardsTitle": "Paneles",
       "dataObservabilityDescription": "Sepa cuándo una tabla deja de actualizarse, se reduce o cambia de estructura, y qué tablas de sus bases de datos van con retraso.",
       "dataObservabilityTitle": "Observabilidad de datos",
@@ -70121,5 +70132,9 @@
   "Turns on {{channel}} notifications for every responder in this project.": "Activa las notificaciones de {{channel}} para todos los responsables en este proyecto.",
   "Watches matching logs and alerts when new entries arrive.": "Vigila los registros coincidentes y alerta cuando llegan nuevas entradas.",
   "Watches metric {{metric}} and alerts when it crosses the threshold.": "Vigila la métrica {{metric}} y alerta cuando supera el umbral.",
-  "{{channel}} notifications turned on for this project": "Notificaciones de {{channel}} activadas para este proyecto"
+  "{{channel}} notifications turned on for this project": "Notificaciones de {{channel}} activadas para este proyecto",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "Obtén hallazgos proactivos de IA, conecta tus repositorios y deja que la IA modifique tu código y abra pull requests.",
+  "Product Analytics & funnels": "Análisis de producto y embudos",
+  "Real User Monitoring, Product Analytics & Session Replay": "Monitoreo de usuarios reales, análisis de producto y reproducción de sesiones",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "Monitoreo de usuarios reales, análisis de producto y reproducción de sesiones en un solo SDK. Rastrea cargas de página, Core Web Vitals, embudos, retención, flujos de usuario y reproducciones vinculadas a trazas de backend."
 }

@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "Namespaces und Workloads",
   "navbar": {
     "home": "Startseite",
+    "hubs": {
+      "cloudDescription": "Cloud-Konten, verwaltete App-Plattformen und Serverless-Funktionen.",
+      "cloudTitle": "Cloud",
+      "containersAndClustersDescription": "Kubernetes, Docker, Docker Swarm und Podman.",
+      "containersAndClustersTitle": "Container & Cluster",
+      "hostsAndNetworkDescription": "Server, Netzwerkgeräte und IoT-Flotten.",
+      "hostsAndNetworkTitle": "Hosts & Netzwerk",
+      "storageDescription": "Ceph-Cluster und Enterprise-Speicherarrays.",
+      "storageTitle": "Speicher",
+      "virtualizationDescription": "Proxmox, OpenStack, VMware und XCP-ng.",
+      "virtualizationTitle": "Virtualisierung & Private Cloud"
+    },
     "userSettings": "Benutzereinstellungen",
     "categories": {
       "essentials": "Grundlagen",
       "observability": "Observability",
       "security": "Sicherheit",
-      "ai": "KI",
-      "code": "Code",
+      "ai": "KI & Code",
       "resources": "Ressourcen",
       "infrastructure": "Infrastruktur",
       "analyticsAutomation": "Dashboards & Automatisierung",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "Sicherheitsereignisse",
       "sentinelInsightsDescription": "Proaktive Erkenntnisse aus der Telemetrieüberwachung von OneUptime AI — neue Ausnahmen, Spitzen, Latenzregressionen und Metrikdrift.",
       "sentinelInsightsTitle": "KI-Einblicke",
-      "securityEventsDescription": "SIEM-Signale, korreliert mit Ihren Observability-Daten.",
+      "securityEventsDescription": "Erkennen Sie Bedrohungen in Ihren Sicherheitsereignissen, bearbeiten Sie sie als Fälle und automatisieren Sie Ihre Reaktion.",
       "metricsTitle": "Metriken",
       "metricsDescription": "Systemmetriken über Ihre Dienste hinweg überwachen und visualisieren.",
       "tracesTitle": "Traces",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "Cloud",
       "cloudDescription": "Verbinden Sie Ihre AWS-, Azure- und Google-Cloud-Konten und überwachen Sie jede Ressource darin.",
       "rumTitle": "Real User Monitoring",
-      "rumDescription": "Überwachen Sie Browser- und mobile Anwendungen mit OpenTelemetry RUM.",
+      "rumDescription": "Real User Monitoring, Produktanalyse und Session Replay für Ihre Web- und Mobil-Apps.",
       "dashboardsTitle": "Dashboards",
       "dataObservabilityDescription": "Erfahren Sie, wann eine Tabelle veraltet, schrumpft oder ihre Struktur ändert – und welche Tabellen Ihrer Datenbanken verspätet sind.",
       "dataObservabilityTitle": "Data Observability",
@@ -70121,5 +70132,9 @@
   "Turns on {{channel}} notifications for every responder in this project.": "Aktiviert {{channel}}-Benachrichtigungen für alle Bereitschaftsmitglieder in diesem Projekt.",
   "Watches matching logs and alerts when new entries arrive.": "Überwacht passende Protokolle und alarmiert bei neuen Einträgen.",
   "Watches metric {{metric}} and alerts when it crosses the threshold.": "Überwacht Metrik {{metric}} und alarmiert bei Schwellenwertüberschreitung.",
-  "{{channel}} notifications turned on for this project": "{{channel}}-Benachrichtigungen für dieses Projekt aktiviert"
+  "{{channel}} notifications turned on for this project": "{{channel}}-Benachrichtigungen für dieses Projekt aktiviert",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "Erhalten Sie proaktive KI-Befunde, verbinden Sie Ihre Repositories und lassen Sie die KI Ihren Code ändern und Pull Requests öffnen.",
+  "Product Analytics & funnels": "Produktanalyse & Funnels",
+  "Real User Monitoring, Product Analytics & Session Replay": "Real User Monitoring, Produktanalyse & Session Replay",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "Real User Monitoring, Produktanalyse und Session Replay in einem SDK. Verfolgen Sie Seitenladezeiten, Core Web Vitals, Funnels, Kundenbindung, Nutzerflüsse und Session Replays verknüpft mit Backend-Traces."
 }

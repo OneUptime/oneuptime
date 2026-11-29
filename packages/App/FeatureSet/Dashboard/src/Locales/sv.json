@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "namnrymder och arbetsbelastningar",
   "navbar": {
     "home": "Hem",
+    "hubs": {
+      "cloudDescription": "Molnkonton, hanterade app-plattformar och serverlösa funktioner.",
+      "cloudTitle": "Moln",
+      "containersAndClustersDescription": "Kubernetes, Docker, Docker Swarm och Podman.",
+      "containersAndClustersTitle": "Containrar och kluster",
+      "hostsAndNetworkDescription": "Servrar, nätverksenheter och IoT-flottor.",
+      "hostsAndNetworkTitle": "Värdar och nätverk",
+      "storageDescription": "Ceph-kluster och företagslagringsmatriser.",
+      "storageTitle": "Lagring",
+      "virtualizationDescription": "Proxmox, OpenStack, VMware och XCP-ng.",
+      "virtualizationTitle": "Virtualisering och privat moln"
+    },
     "userSettings": "Användarinställningar",
     "categories": {
       "essentials": "Grundläggande",
       "observability": "Observerbarhet",
       "security": "Säkerhet",
-      "ai": "AI",
-      "code": "Kod",
+      "ai": "AI och kod",
       "resources": "Resurser",
       "infrastructure": "Infrastruktur",
       "analyticsAutomation": "Instrumentpaneler och automatisering",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "Säkerhetshändelser",
       "sentinelInsightsDescription": "Proaktiva fynd från OneUptime AI:s bevakning av telemetrin — nya undantag, toppar, försämrad latens och mätvärdesdrift.",
       "sentinelInsightsTitle": "AI-insikter",
-      "securityEventsDescription": "SIEM-signaler sammankopplade med dina observerbarhetsdata.",
+      "securityEventsDescription": "Upptäck hot i dina säkerhetshändelser, hantera dem som ärenden och automatisera ditt svar.",
       "metricsTitle": "Mätvärden",
       "metricsDescription": "Övervaka och visualisera systemmått över dina tjänster.",
       "tracesTitle": "Spår",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "Moln",
       "cloudDescription": "Anslut dina AWS-, Azure- och Google Cloud-konton och övervaka varje resurs i dem.",
       "rumTitle": "Övervakning av verkliga användare",
-      "rumDescription": "Övervaka webbläsar- och mobilapplikationer med OpenTelemetry RUM.",
+      "rumDescription": "Real User Monitoring, produktanalys och sessionsuppspelning för dina webb- och mobilappar.",
       "dashboardsTitle": "Instrumentpaneler",
       "dataObservabilityDescription": "Få veta när en tabell slutar uppdateras, krymper eller ändrar struktur, och vilka tabeller i dina databaser som är sena.",
       "dataObservabilityTitle": "Dataobserverbarhet",
@@ -70121,5 +70132,9 @@
   "Turns on {{channel}} notifications for every responder in this project.": "Aktiverar {{channel}}-aviseringar för alla jouransvariga i detta projekt.",
   "Watches matching logs and alerts when new entries arrive.": "Bevakar matchande loggar och larmar när nya poster anländer.",
   "Watches metric {{metric}} and alerts when it crosses the threshold.": "Bevakar mätvärdet {{metric}} och larmar när tröskelvärdet överskrids.",
-  "{{channel}} notifications turned on for this project": "{{channel}}-aviseringar aktiverade för detta projekt"
+  "{{channel}} notifications turned on for this project": "{{channel}}-aviseringar aktiverade för detta projekt",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "Få proaktiva AI-fynd, anslut dina arkiv och låt AI ändra din kod och öppna pull requests.",
+  "Product Analytics & funnels": "Produktanalys och trattar",
+  "Real User Monitoring, Product Analytics & Session Replay": "Real User Monitoring, produktanalys och sessionsuppspelning",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "Real User Monitoring, produktanalys och sessionsuppspelning i en enda SDK. Följ sidladdningar, Core Web Vitals, trattar, kvarhållning, användarflöden och sessionsuppspelningar kopplade till backend-spår."
 }

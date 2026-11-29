@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "네임스페이스 및 워크로드",
   "navbar": {
     "home": "홈",
+    "hubs": {
+      "cloudDescription": "클라우드 계정, 관리형 앱 플랫폼 및 서버리스 함수.",
+      "cloudTitle": "클라우드",
+      "containersAndClustersDescription": "Kubernetes, Docker, Docker Swarm 및 Podman.",
+      "containersAndClustersTitle": "컨테이너 및 클러스터",
+      "hostsAndNetworkDescription": "서버, 네트워크 장치 및 IoT 플릿.",
+      "hostsAndNetworkTitle": "호스트 및 네트워크",
+      "storageDescription": "Ceph 클러스터 및 엔터프라이즈 스토리지 어레이.",
+      "storageTitle": "스토리지",
+      "virtualizationDescription": "Proxmox, OpenStack, VMware 및 XCP-ng.",
+      "virtualizationTitle": "가상화 및 프라이빗 클라우드"
+    },
     "userSettings": "사용자 설정",
     "categories": {
       "essentials": "필수",
       "observability": "관측 가능성",
       "security": "보안",
-      "ai": "AI",
-      "code": "코드",
+      "ai": "AI 및 코드",
       "resources": "리소스",
       "infrastructure": "인프라",
       "analyticsAutomation": "대시보드 및 자동화",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "보안 이벤트",
       "sentinelInsightsDescription": "OneUptime AI가 텔레메트리를 지켜보며 미리 찾아낸 발견 사항 — 새 예외, 급증, 지연 시간 저하, 메트릭 드리프트.",
       "sentinelInsightsTitle": "AI 인사이트",
-      "securityEventsDescription": "관측성 데이터와 연관된 SIEM 신호입니다.",
+      "securityEventsDescription": "보안 이벤트에서 위협을 탐지하고 케이스로 처리하며 대응을 자동화합니다.",
       "metricsTitle": "메트릭",
       "metricsDescription": "서비스 전반의 시스템 메트릭을 모니터링하고 시각화하세요.",
       "tracesTitle": "트레이스",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "클라우드",
       "cloudDescription": "AWS, Azure, Google Cloud 계정을 연결하고 그 안의 모든 리소스를 모니터링합니다.",
       "rumTitle": "실제 사용자 모니터링",
-      "rumDescription": "OpenTelemetry RUM으로 브라우저 및 모바일 애플리케이션을 모니터링합니다.",
+      "rumDescription": "웹 및 모바일 앱을 위한 실제 사용자 모니터링, 제품 분석 및 세션 리플레이.",
       "dashboardsTitle": "대시보드",
       "dataObservabilityDescription": "테이블이 더 이상 갱신되지 않거나 줄어들거나 구조가 바뀌면 바로 알 수 있고, 데이터베이스에서 어떤 테이블이 늦어지고 있는지 확인할 수 있습니다.",
       "dataObservabilityTitle": "데이터 관측 가능성",
@@ -70121,5 +70132,9 @@
   "Turns on {{channel}} notifications for every responder in this project.": "이 프로젝트의 모든 대응자에 대해 {{channel}} 알림을 켭니다.",
   "Watches matching logs and alerts when new entries arrive.": "일치하는 로그를 감시하고 새 항목이 도착하면 알림을 보냅니다.",
   "Watches metric {{metric}} and alerts when it crosses the threshold.": "메트릭 {{metric}}을(를) 감시하고 임계값을 넘으면 알림을 보냅니다.",
-  "{{channel}} notifications turned on for this project": "이 프로젝트에서 {{channel}} 알림이 켜졌습니다"
+  "{{channel}} notifications turned on for this project": "이 프로젝트에서 {{channel}} 알림이 켜졌습니다",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "선제적인 AI 발견 사항을 받고 저장소를 연결하여 AI가 코드를 변경하고 풀 리퀘스트를 열도록 하세요.",
+  "Product Analytics & funnels": "제품 분석 및 퍼널",
+  "Real User Monitoring, Product Analytics & Session Replay": "실제 사용자 모니터링, 제품 분석 및 세션 리플레이",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "하나의 SDK로 실제 사용자 모니터링, 제품 분석, 세션 리플레이를 제공합니다. 페이지 로드, Core Web Vitals, 퍼널, 리텐션, 사용자 흐름 및 백엔드 트레이스에 연결된 세션 리플레이를 추적하세요."
 }

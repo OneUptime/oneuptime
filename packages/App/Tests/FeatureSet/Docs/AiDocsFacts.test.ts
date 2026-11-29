@@ -243,26 +243,22 @@ describe("Ask AI", () => {
   });
 
   /*
-   * Products → AI → Ask AI, and a conversation's own address, open the panel
-   * beside the page the person was on (Pages/AICopilot passes the browser
-   * back to it), not a second, full-page design.
+   * A saved /ai/chat conversation address opens the Ask AI panel beside the
+   * page the person was on (Pages/AICopilot passes the browser back to it),
+   * not a second full-page design, while Ask AI itself opens from the header
+   * and command palette rather than as a Products menu redirect stub.
    */
-  it("opens from the products menu beside the page you were on, a conversation at an address of its own", () => {
-    const items: string = dashboardSource("Utils/NavigationItems.tsx");
+  it("opens from a saved conversation address beside the page you were on", () => {
     const routes: string = flat(dashboardSource("Utils/RouteMap.ts"));
     const address: string = dashboardSource("Pages/AICopilot/AICopilot.tsx");
 
-    expect(flat(items)).toContain(
-      'title: t("navbar.items.aiChatTitle", "Ask AI")',
-    );
-    expect(items).toContain('t("navbar.categories.ai", "AI")');
     expect(routes).toContain(
       "[PageMap.AI_COPILOT_CONVERSATION]: new Route( `/dashboard/${RouteParams.ProjectID}/ai/chat/${RouteParams.ModelID}`, )",
     );
     expect(address).toContain("openAskAi({");
     expect(address).toContain("Navigation.goBack();");
-    expect(rowStartingWith(open, "The products menu")[1]).toContain(
-      `Open ${bold("Products → AI → Ask AI")}. Ask AI opens beside the page you were on. Each conversation has its own address`,
+    expect(rowStartingWith(open, "A conversation link")[1]).toContain(
+      "Open a saved conversation address (`/ai/chat`). Ask AI opens beside the page you were on. Each conversation has its own address",
     );
   });
 
@@ -761,7 +757,7 @@ describe("Code", () => {
     const page: string = flat(englishPage(CODE_PAGE));
 
     expect(items).toContain('title: t("navbar.items.codeTitle", "Code")');
-    expect(items).toContain("category: codeCategory,");
+    expect(items).toContain("category: aiCategory,");
     expect(items).not.toContain("navbar.items.aiAgentsTitle");
     expect(repositoryMenu).toContain('title: "Tasks"');
     expect(repositoryMenu).toContain('title: "Settings"');

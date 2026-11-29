@@ -7,13 +7,17 @@ import IconProp from "../../../Types/Icon/IconProp";
 import { MAX_PINNED_PRODUCTS } from "../../../Types/Product/ProductPins";
 import {
   CategoryFolds,
+  categoryHasHubs,
   DEFAULT_HIDDEN_PRODUCTS_TITLE,
   getCategoryHeading,
+  getHubTitle,
   getItemTitle,
   getMenuItemsWithHidden,
   groupItemsByCategory,
+  groupItemsByHub,
   isMoreMenuItemActive,
   MenuCategory,
+  MenuHub,
   MenuWordLookup,
   useCategoryFolds,
 } from "./NavBarMenuCatalog";
@@ -116,10 +120,12 @@ const slug: (title: string) => string = (title: string): string => {
 const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const hiddenTitle: string =
+    props.hiddenTitle || DEFAULT_HIDDEN_PRODUCTS_TITLE;
   const menuItems: Array<MoreMenuItem> = getMenuItemsWithHidden({
     items: props.moreMenuItems,
     hiddenItems: props.hiddenItems,
-    hiddenTitle: props.hiddenTitle || DEFAULT_HIDDEN_PRODUCTS_TITLE,
+    hiddenTitle: hiddenTitle,
   });
   const folds: CategoryFolds = useCategoryFolds(
     menuItems,
@@ -410,13 +416,43 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
                 {isOpen && (
                   /*
                    * A category's products are indented under its row, on a
-                   * guide line, so they do not read as more categories.
+                   * guide line, so they do not read as more categories. When
+                   * a non-hidden category carries hub metadata, group its
+                   * products under their hub headings.
                    */
                   <div
                     id={bodyId}
                     className="ml-5 mt-1 space-y-1 border-l border-gray-100 pl-1"
                   >
-                    {category.items.map(productRow)}
+                    {category.title !== hiddenTitle &&
+                    categoryHasHubs(category.items) ? (
+                      <>
+                        {groupItemsByHub(category.items).map(
+                          (hubGroup: MenuHub): ReactElement => {
+                            return (
+                              <div
+                                key={hubGroup.hub.id}
+                                data-testid="navbar-mobile-hub-group"
+                                data-hub-id={hubGroup.hub.id}
+                                className="pt-1.5 first:pt-0"
+                              >
+                                <p className="px-3 pb-0.5 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                                  {getHubTitle(hubGroup.hub, lookUp)}
+                                </p>
+                                {hubGroup.items.map(productRow)}
+                              </div>
+                            );
+                          },
+                        )}
+                        {category.items
+                          .filter((item: MoreMenuItem): boolean => {
+                            return !item.hub;
+                          })
+                          .map(productRow)}
+                      </>
+                    ) : (
+                      category.items.map(productRow)
+                    )}
                   </div>
                 )}
               </div>

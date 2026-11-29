@@ -261,13 +261,12 @@ const FINDABLE: Record<string, Findable> = {
     },
   },
   /*
-   * The products menu's entry for the Ask AI panel said Chat until #7474.
-   * The panel is no page: Search's Ask AI action opens it, as the products
-   * menu's entry does, and both are found by the old name.
+   * Ask AI used to say Chat (#7474) and now opens from the header, Cmd/Ctrl+I
+   * and Search's Ask AI action (not a Products menu redirect stub); Search's
+   * Ask AI action still finds it by the old name.
    */
   Chat: {
     action: { id: "action-ask-ai", keyword: "chat" },
-    product: { titleKey: "navbar.items.aiChatTitle", keyword: "chat" },
     glossaryMentions: "Chat",
     docs: { query: "ai chat", opens: "/docs/en/ai/ask-ai" },
   },

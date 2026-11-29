@@ -547,12 +547,12 @@ describe("the products menu", () => {
     expect(trailOf(items.rightElement)?.[1]).toBe(items.rightElement.title);
   });
 
-  test("Ask AI, which opens its panel over the page, is the panel's name and the header's button's", () => {
-    const askAi: MoreMenuItem = items.moreMenuItems.find(
+  test("Ask AI lives in the header and opens its panel over the page, rather than as a Products menu redirect stub", () => {
+    const askAi: MoreMenuItem | undefined = items.moreMenuItems.find(
       (item: MoreMenuItem): boolean => {
         return item.key === ProductKey.AIChat;
       },
-    )!;
+    );
     const panel: string = fs.readFileSync(
       path.join(
         __dirname,
@@ -565,14 +565,12 @@ describe("the products menu", () => {
       "utf8",
     );
 
-    expect(askAi.title).toBe("Ask AI");
-    expect(askAi.title).toBe(ASK_AI_BUTTON_LABEL);
+    expect(askAi).toBeUndefined();
+    expect(ASK_AI_BUTTON_LABEL).toBe("Ask AI");
     expect(panel).toContain('translator.translateText("Ask AI")');
     // Its address opens the panel, and draws no page of its own.
     expect(forwarder).toContain("openAskAi(");
     expect(forwarder).not.toMatch(/<Page[\s>]/);
-    // The word it used to say still finds it.
-    expect(askAi.keywords).toContain("chat");
   });
 
   test("a product listed as titled by its pages is a product of the menu", () => {

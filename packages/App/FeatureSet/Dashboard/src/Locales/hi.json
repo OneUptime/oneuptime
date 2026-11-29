@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "नेमस्पेस और वर्कलोड",
   "navbar": {
     "home": "मुख्य पृष्ठ",
+    "hubs": {
+      "cloudDescription": "क्लाउड खाते, प्रबंधित ऐप प्लेटफ़ॉर्म और सर्वरलेस फ़ंक्शन।",
+      "cloudTitle": "क्लाउड",
+      "containersAndClustersDescription": "Kubernetes, Docker, Docker Swarm और Podman।",
+      "containersAndClustersTitle": "कंटेनर और क्लस्टर",
+      "hostsAndNetworkDescription": "सर्वर, नेटवर्क डिवाइस और IoT फ़्लीट।",
+      "hostsAndNetworkTitle": "होस्ट और नेटवर्क",
+      "storageDescription": "Ceph क्लस्टर और एंटरप्राइज़ स्टोरेज ऐरे।",
+      "storageTitle": "स्टोरेज",
+      "virtualizationDescription": "Proxmox, OpenStack, VMware और XCP-ng।",
+      "virtualizationTitle": "वर्चुअलाइज़ेशन और प्राइवेट क्लाउड"
+    },
     "userSettings": "उपयोगकर्ता सेटिंग्स",
     "categories": {
       "essentials": "मूल बातें",
       "observability": "अवलोकनीयता",
       "security": "सुरक्षा",
-      "ai": "AI",
-      "code": "कोड",
+      "ai": "AI और कोड",
       "resources": "संसाधन",
       "infrastructure": "बुनियादी ढांचा",
       "analyticsAutomation": "डैशबोर्ड और ऑटोमेशन",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "सुरक्षा इवेंट",
       "sentinelInsightsDescription": "OneUptime AI की टेलीमेट्री निगरानी से पहले ही मिले निष्कर्ष — नए एक्सेप्शन, स्पाइक, बढ़ती लेटेंसी और मेट्रिक में बहाव।",
       "sentinelInsightsTitle": "एआई इनसाइट्स",
-      "securityEventsDescription": "आपके ऑब्ज़र्वेबिलिटी डेटा से जोड़े गए SIEM सिग्नल।",
+      "securityEventsDescription": "अपनी सुरक्षा घटनाओं में खतरों का पता लगाएं, उन्हें मामलों के रूप में हल करें और अपनी प्रतिक्रिया स्वचालित करें।",
       "metricsTitle": "मेट्रिक्स",
       "metricsDescription": "अपनी सेवाओं में सिस्टम मेट्रिक्स की निगरानी और विज़ुअलाइज़ करें।",
       "tracesTitle": "ट्रेस",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "क्लाउड",
       "cloudDescription": "अपने AWS, Azure और Google Cloud खाते जोड़ें और उनके हर संसाधन की निगरानी करें।",
       "rumTitle": "वास्तविक उपयोगकर्ता मॉनिटरिंग",
-      "rumDescription": "OpenTelemetry RUM के साथ ब्राउज़र और मोबाइल एप्लिकेशन की निगरानी करें।",
+      "rumDescription": "आपके वेब और मोबाइल ऐप्स के लिए रियल यूज़र मॉनिटरिंग, प्रोडक्ट एनालिटिक्स और सेशन रीप्ले।",
       "dashboardsTitle": "डैशबोर्ड",
       "dataObservabilityDescription": "जानें कि कब कोई टेबल अपडेट होना बंद हो जाती है, छोटी हो जाती है या उसकी संरचना बदल जाती है — और आपके डेटाबेस की कौन-सी टेबल देर से चल रही हैं।",
       "dataObservabilityTitle": "डेटा अवलोकनीयता",
@@ -70121,5 +70132,9 @@
   "Turns on {{channel}} notifications for every responder in this project.": "इस प्रोजेक्ट के प्रत्येक उत्तरदाता के लिए {{channel}} नोटिफिकेशन चालू करता है।",
   "Watches matching logs and alerts when new entries arrive.": "मेल खाने वाले लॉग की निगरानी करता है और नई प्रविष्टियाँ आने पर अलर्ट करता है।",
   "Watches metric {{metric}} and alerts when it crosses the threshold.": "मेट्रिक {{metric}} की निगरानी करता है और सीमा पार करने पर अलर्ट करता है।",
-  "{{channel}} notifications turned on for this project": "इस प्रोजेक्ट के लिए {{channel}} नोटिफिकेशन चालू हो गए"
+  "{{channel}} notifications turned on for this project": "इस प्रोजेक्ट के लिए {{channel}} नोटिफिकेशन चालू हो गए",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "सक्रिय AI निष्कर्ष प्राप्त करें, अपने रिपॉजिटरी जोड़ें, और AI को अपना कोड बदलने व पुल रिक्वेस्ट खोलने दें।",
+  "Product Analytics & funnels": "प्रोडक्ट एनालिटिक्स और फ़नल",
+  "Real User Monitoring, Product Analytics & Session Replay": "रियल यूज़र मॉनिटरिंग, प्रोडक्ट एनालिटिक्स और सेशन रीप्ले",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "एक ही SDK में रियल यूज़र मॉनिटरिंग, प्रोडक्ट एनालिटिक्स और सेशन रीप्ले। बैकएंड ट्रेस से जुड़े पेज लोड, Core Web Vitals, फ़नल, रिटेंशन, यूज़र फ़्लो और सेशन रीप्ले ट्रैक करें।"
 }

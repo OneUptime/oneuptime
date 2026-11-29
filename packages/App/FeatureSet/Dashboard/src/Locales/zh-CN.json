@@ -63801,13 +63801,24 @@
   "namespaces and workloads": "命名空间和工作负载",
   "navbar": {
     "home": "首页",
+    "hubs": {
+      "cloudDescription": "云账户、托管应用平台和无服务器函数。",
+      "cloudTitle": "云",
+      "containersAndClustersDescription": "Kubernetes、Docker、Docker Swarm 和 Podman。",
+      "containersAndClustersTitle": "容器与集群",
+      "hostsAndNetworkDescription": "服务器、网络设备和物联网设备群。",
+      "hostsAndNetworkTitle": "主机与网络",
+      "storageDescription": "Ceph 集群和企业级存储阵列。",
+      "storageTitle": "存储",
+      "virtualizationDescription": "Proxmox、OpenStack、VMware 和 XCP-ng。",
+      "virtualizationTitle": "虚拟化与私有云"
+    },
     "userSettings": "用户设置",
     "categories": {
       "essentials": "基础",
       "observability": "可观测性",
       "security": "安全",
-      "ai": "AI",
-      "code": "代码",
+      "ai": "AI 与代码",
       "resources": "资源",
       "infrastructure": "基础设施",
       "analyticsAutomation": "仪表板与自动化",
@@ -63838,7 +63849,7 @@
       "securityEventsTitle": "安全事件",
       "sentinelInsightsDescription": "OneUptime AI 监视遥测数据时主动发现的问题 — 新异常、峰值、延迟变差和指标漂移。",
       "sentinelInsightsTitle": "AI 洞察",
-      "securityEventsDescription": "与可观测性数据关联的 SIEM 信号。",
+      "securityEventsDescription": "在安全事件中检测威胁、将其作为案例处理，并自动化你的响应。",
       "metricsTitle": "指标",
       "metricsDescription": "监控和可视化跨服务的系统指标。",
       "tracesTitle": "追踪",
@@ -63886,7 +63897,7 @@
       "cloudTitle": "云",
       "cloudDescription": "连接你的 AWS、Azure 和 Google Cloud 账户，并监控其中的每个资源。",
       "rumTitle": "真实用户监控",
-      "rumDescription": "使用 OpenTelemetry RUM 监控浏览器和移动应用。",
+      "rumDescription": "面向 Web 和移动应用的真实用户监控、产品分析和会话回放。",
       "dashboardsTitle": "仪表板",
       "dataObservabilityDescription": "当表停止更新、行数减少或结构变化时及时知晓，并了解数据库中哪些表已经延迟。",
       "dataObservabilityTitle": "数据可观测性",
@@ -70121,5 +70132,9 @@
   "Turns on {{channel}} notifications for every responder in this project.": "为此项目中的每位响应人员开启 {{channel}} 通知。",
   "Watches matching logs and alerts when new entries arrive.": "监控匹配的日志并在新条目到达时告警。",
   "Watches metric {{metric}} and alerts when it crosses the threshold.": "监控指标 {{metric}} 并在超过阈值时告警。",
-  "{{channel}} notifications turned on for this project": "已为此项目开启 {{channel}} 通知"
+  "{{channel}} notifications turned on for this project": "已为此项目开启 {{channel}} 通知",
+  "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.": "获取主动的 AI 洞察，连接你的代码仓库，并让 AI 修改代码和提交拉取请求。",
+  "Product Analytics & funnels": "产品分析与漏斗",
+  "Real User Monitoring, Product Analytics & Session Replay": "真实用户监控、产品分析与会话回放",
+  "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.": "一个 SDK 集成真实用户监控、产品分析和会话回放。跟踪页面加载、Core Web Vitals、漏斗、留存、用户路径以及关联后端链路追踪的会话回放。"
 }
