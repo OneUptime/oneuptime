@@ -31,7 +31,9 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  *
  * Only a server of this release records new rows: a record that a server
  * of the release before writes while this one rolls out shows a new image
- * only to its uploader until the record is saved again.
+ * only to its uploader, until the ShownImages:RecordMissedDuringUpgrade job
+ * reads it again a day later (Server/Utils/File/
+ * ShownImagesMissedDuringUpgrade, #11554), with this file's list of tables.
  *
  * down() removes every row: the table goes with AddShownImages1809187821478.
  */
