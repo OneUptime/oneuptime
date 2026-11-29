@@ -1472,7 +1472,7 @@ export class Service extends ProjectReferencesService<Model> {
             )} is left out from now on.`
           : mdText`🔌 Data collection changed. A probe now reads it through ${FeedMarkdown.code(
               connectionName,
-            )}, with nothing to install. Stop the XCP-ng Agent if it still runs for this pool, or every metric arrives twice.`;
+            )}, with nothing to install. Stop the XCP-ng Agent if it still runs for this pool: OneUptime leaves out what the agent sends for it from now on, and says so here once a day while it does.`;
 
       await XcpNgPoolFeedService.createXcpNgPoolFeedItem({
         xcpNgPoolId: change.xcpNgPoolId,

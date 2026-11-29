@@ -45,6 +45,7 @@ import MetricCatalog from "../Utils/MetricCatalog";
 import MetricsQueueService from "./Queue/MetricsQueueService";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import { DiscoveredResourceKinds } from "Common/Server/Utils/Telemetry/DiscoveredResourceIdCache";
+import { ProbeReadAgentDataBatch } from "Common/Server/Utils/Telemetry/ProbeReadAgentData";
 import { ResourceHeartbeatResult } from "Common/Server/Utils/Telemetry/ResourceHeartbeat";
 import OtelIngestBaseService, {
   DatabaseServerResourceResolution,
@@ -1354,6 +1355,14 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         );
       }
 
+      /*
+       * What the shipped agent still sends for an XCP-ng pool or a vCenter
+       * a probe reads (#11317), tallied as it is left out, and noted once
+       * the batch is done.
+       */
+      const probeReadAgentData: ProbeReadAgentDataBatch =
+        new ProbeReadAgentDataBatch(projectId);
+
       for (const resourceMetric of resourceMetrics) {
         try {
           if (eventLoopBudget.isSpent()) {
@@ -1363,6 +1372,19 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
             ((resourceMetric["resource"] as JSONObject)?.[
               "attributes"
             ] as JSONArray) || [];
+
+          /*
+           * The agent's data for a pool or a vCenter a probe reads: left
+           * out whole - no row, no heartbeat, no label, nothing folded into
+           * the inventory - counted, and said on its feed once a day
+           * (ProbeReadAgentData). One source per pool, so a forgotten agent
+           * never doubles a series.
+           */
+          if (
+            await probeReadAgentData.leavesOut(resourceMetric as JSONObject)
+          ) {
+            continue;
+          }
 
           /*
            * Canonicalise cloud.platform on the wire shape before the
@@ -2725,6 +2747,9 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
           );
         }
       }
+
+      // What the agent's data left out was, counted and said (never throws).
+      await probeReadAgentData.flush();
 
       // The batch's attribution, counted in one round trip (#6355, #6386).
       await attribution?.settle();

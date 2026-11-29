@@ -68740,5 +68740,6 @@
   "24-hour ({{time}})": "24 timer ({{time}})",
   "Automatic (from your browser)": "Automatisk (fra nettleseren din)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Dashbordet og det OneUptime sender deg, bruker dette formatet i alle nettlesere. Automatisk følger nettleseren din, og meldinger bruker da 12 timer.",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Navnet og e-postadressen din slik teamet ditt ser dem, og tidssonen, tidsformatet og språket OneUptime bruker med deg."
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Navnet og e-postadressen din slik teamet ditt ser dem, og tidssonen, tidsformatet og språket OneUptime bruker med deg.",
+  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on."
 }
