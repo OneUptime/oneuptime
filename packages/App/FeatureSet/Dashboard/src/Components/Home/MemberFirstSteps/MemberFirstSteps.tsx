@@ -254,13 +254,20 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
     const content: ReactElement = (
       <>
         <span
-          className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg ${
-            isComplete ? "bg-emerald-100" : tile.iconBackgroundClassName
+          aria-hidden="true"
+          className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl ${
+            isComplete
+              ? "bg-emerald-50 ring-1 ring-inset ring-emerald-200"
+              : tile.isNext
+                ? "bg-white ring-1 ring-inset ring-indigo-200 shadow-sm"
+                : tile.iconBackgroundClassName
           }`}
         >
           <Icon
             icon={isComplete ? IconProp.Check : tile.icon}
-            className={`h-5 w-5 ${isComplete ? "text-emerald-600" : "text-white"}`}
+            className={`h-5 w-5 ${
+              isComplete ? "text-emerald-600" : tile.iconColorClassName
+            }`}
           />
         </span>
         <span className="block min-w-0 flex-1">
@@ -275,7 +282,7 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
           ) : (
             <>
               <span
-                className={`flex flex-wrap items-center gap-2 text-sm font-medium ${
+                className={`flex flex-wrap items-center gap-2 text-sm font-semibold ${
                   isComplete ? "text-gray-500" : "text-gray-900"
                 }`}
               >
@@ -288,7 +295,7 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
                 {tile.isNext ? (
                   <span
                     data-testid="member-first-steps-next"
-                    className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-semibold text-indigo-700"
+                    className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-700"
                   >
                     {translator.translateText(WELCOME_CHECKLIST_COPY.nextBadge)}
                   </span>
@@ -298,7 +305,7 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
               </span>
               {tile.description ? (
                 <span
-                  className="mt-1 block text-sm text-gray-500"
+                  className="mt-1 block text-sm leading-5 text-gray-600"
                   data-testid={`member-first-steps-${tile.step}-description`}
                 >
                   {translator.translateTemplate(
@@ -311,7 +318,7 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
               )}
               {tile.countLine ? (
                 <span
-                  className="mt-1 block text-xs font-medium text-indigo-700"
+                  className="mt-1.5 block text-xs font-medium text-indigo-700"
                   data-testid={`member-first-steps-${tile.step}-count`}
                 >
                   {translator.translatePlural(
@@ -326,7 +333,8 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
           )}
         </span>
         {isComplete ? (
-          <span className="mt-0.5 flex-shrink-0 text-xs font-medium text-emerald-600">
+          <span className="mt-0.5 inline-flex flex-shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
+            <Icon icon={IconProp.CheckCircle} className="h-3.5 w-3.5 flex-none" />
             {translator.translateText(WELCOME_CHECKLIST_COPY.done)}
           </span>
         ) : clickable ? (
@@ -359,7 +367,7 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
           key={tile.step}
           data-testid={`member-first-steps-${tile.step}`}
           data-done={isComplete ? "true" : "false"}
-          className={`group flex items-start gap-4 rounded-lg border border-gray-200 p-4 ${
+          className={`group flex items-start gap-4 rounded-xl border border-gray-200 p-4 text-start ${
             isComplete ? "bg-gray-50" : "bg-white"
           }`}
         >
@@ -381,10 +389,10 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
         aria-expanded={
           tile.step === MemberStep.MobileApp ? isMobileAppOpen : undefined
         }
-        className={`group flex w-full items-start gap-4 rounded-lg border bg-white p-4 text-left transition hover:border-indigo-300 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+        className={`group flex w-full items-start gap-4 rounded-xl border p-4 text-start transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
           tile.isNext
-            ? "border-indigo-300 ring-1 ring-indigo-200"
-            : "border-gray-200"
+            ? "border-indigo-200 bg-indigo-50/60 shadow-sm hover:border-indigo-300"
+            : "border-gray-200 bg-white hover:border-indigo-300 hover:bg-gray-50 hover:shadow-sm"
         }`}
       >
         {content}
@@ -457,7 +465,7 @@ const MemberFirstSteps: FunctionComponent<ComponentProps> = (
   if (props.answer.isHiddenForMe) {
     return (
       <div className={props.className} data-testid="member-first-steps-hidden">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-500">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-600 shadow-sm">
           <span>
             {translator.translateText(MEMBER_FIRST_STEPS_COPY.hiddenLine)}
           </span>
