@@ -135,6 +135,17 @@ interface PooledTransporter {
    * idle clock are per-server questions and ask through this.
    */
   connectionKey: string;
+  /*
+   * For OAuth transporters pooled by (poolKey, tokenHash), record the base
+   * poolKey so a rotated access token immediately evicts & closes the stale
+   * transporter for that same config.
+   */
+  oauthPoolKey?: string | undefined;
+}
+
+interface ValidatedHostCacheEntry {
+  addresses: Array<ResolvedAddress>;
+  expiresAt: number;
 }
 
 /*
@@ -144,7 +155,13 @@ interface PooledTransporter {
 export class TransporterPool {
   private static pools: Map<string, PooledTransporter> = new Map();
   private static semaphore: Map<string, number> = new Map();
+  private static semaphoreWaiters: Map<string, Array<() => void>> = new Map();
+  private static validatedHostCache: Map<string, ValidatedHostCacheEntry> =
+    new Map();
   private static readonly MAX_CONCURRENT_CONNECTIONS = 100;
+  private static readonly DEFAULT_MAX_POOLS: number = 500;
+  private static readonly DNS_VALIDATION_CACHE_TTL_MS: number = 60 * 1000;
+  private static readonly MAX_DNS_CACHE_ENTRIES: number = 1000;
 
   /*
    * A pooled transporter that nothing has used for this long is closed and
@@ -154,6 +171,97 @@ export class TransporterPool {
    * the life of the process.
    */
   private static readonly IDLE_TTL_MS: number = 10 * 60 * 1000;
+
+  private static getMaxPools(): number {
+    const raw: string | undefined = process.env["SMTP_MAX_TRANSPORTER_POOLS"];
+
+    if (raw) {
+      const parsed: number = Number.parseInt(raw, 10);
+
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+
+    return this.DEFAULT_MAX_POOLS;
+  }
+
+  public static getPoolSize(): number {
+    return this.pools.size;
+  }
+
+  private static touchPoolEntry(key: string, pooled: PooledTransporter): void {
+    pooled.lastUsedAt = Date.now();
+    // Re-insert so Map iteration order stays strict LRU (oldest first).
+    this.pools.delete(key);
+    this.pools.set(key, pooled);
+  }
+
+  private static evictLruIfFull(): void {
+    const maxPools: number = this.getMaxPools();
+
+    if (this.pools.size < maxPools) {
+      return;
+    }
+
+    for (const [key, pooled] of this.pools) {
+      if (this.pools.size < maxPools) {
+        break;
+      }
+
+      if ((this.semaphore.get(pooled.connectionKey) || 0) > 0) {
+        continue;
+      }
+
+      this.pools.delete(key);
+      pooled.transporter.close();
+    }
+  }
+
+  private static getCachedValidatedAddresses(
+    hostname: string,
+  ): Array<ResolvedAddress> | null {
+    const key: string = hostname.trim().toLowerCase();
+    const cached: ValidatedHostCacheEntry | undefined =
+      this.validatedHostCache.get(key);
+
+    if (!cached) {
+      return null;
+    }
+
+    if (Date.now() >= cached.expiresAt) {
+      this.validatedHostCache.delete(key);
+      return null;
+    }
+
+    return cached.addresses;
+  }
+
+  private static setCachedValidatedAddresses(
+    hostname: string,
+    addresses: Array<ResolvedAddress>,
+  ): void {
+    const key: string = hostname.trim().toLowerCase();
+
+    if (
+      !this.validatedHostCache.has(key) &&
+      this.validatedHostCache.size >= this.MAX_DNS_CACHE_ENTRIES
+    ) {
+      const oldestKey: string | undefined = this.validatedHostCache
+        .keys()
+        .next().value;
+
+      if (oldestKey !== undefined) {
+        this.validatedHostCache.delete(oldestKey);
+      }
+    }
+
+    this.validatedHostCache.delete(key);
+    this.validatedHostCache.set(key, {
+      addresses: addresses,
+      expiresAt: Date.now() + this.DNS_VALIDATION_CACHE_TTL_MS,
+    });
+  }
 
   private static resolveConnectionSettings(emailServer: EmailServer): {
     portNumber: number;
@@ -415,51 +523,184 @@ export class TransporterPool {
     emailServer: EmailServer,
     options: { timeout?: number | undefined },
   ): Promise<Transporter<SMTPSentMessageInfo>> {
+    this.evictIdleTransporters();
+
+    const poolKey: string = this.getPoolKey(emailServer, options);
+
+    /*
+     * For OAuth, pool transporters keyed by (poolKey, sha256(accessToken)) so
+     * concurrent/sequential sends during a token's lifetime reuse the
+     * transporter instead of leaking unclosed nodemailer instances per email,
+     * while a rotated token immediately closes and replaces the prior entry.
+     */
+    if (emailServer.authType === SMTPAuthenticationType.OAuth) {
+      return await this.getOrCreateOAuthTransporter(
+        emailServer,
+        options,
+        poolKey,
+      );
+    }
+
+    let pooled: PooledTransporter | undefined = this.pools.get(poolKey);
+
+    if (pooled) {
+      /*
+       * Reusing an existing pooled transporter: skip redundant per-email DNS
+       * lookups within the DNS validation TTL window (60s). Every NEW TCP
+       * socket opened by nodemailer still calls validateMailServerHost directly
+       * inside getSocket (uncached), preserving full DNS-rebinding protection.
+       */
+      if (emailServer.id && emailServer.host) {
+        const cachedAddresses: Array<ResolvedAddress> | null =
+          this.getCachedValidatedAddresses(emailServer.host.hostname);
+
+        if (!cachedAddresses) {
+          const freshAddresses: Array<ResolvedAddress> | null =
+            await this.assertMailServerHostIsAllowed(emailServer);
+
+          if (freshAddresses) {
+            this.setCachedValidatedAddresses(
+              emailServer.host.hostname,
+              freshAddresses,
+            );
+          }
+        }
+      }
+
+      this.touchPoolEntry(poolKey, pooled);
+
+      return pooled.transporter;
+    }
+
     const validatedAddresses: Array<ResolvedAddress> | null =
       await this.assertMailServerHostIsAllowed(emailServer);
 
-    this.evictIdleTransporters();
-
-    /*
-     * For OAuth, we need to create a new transporter each time to get fresh tokens
-     * The access token has a limited lifetime and needs to be refreshed
-     */
-    if (emailServer.authType === SMTPAuthenticationType.OAuth) {
-      return await this.createOAuthTransporter(
-        emailServer,
-        options,
+    if (validatedAddresses && emailServer.host) {
+      this.setCachedValidatedAddresses(
+        emailServer.host.hostname,
         validatedAddresses,
       );
     }
 
-    const key: string = this.getPoolKey(emailServer, options);
+    this.evictLruIfFull();
 
-    let pooled: PooledTransporter | undefined = this.pools.get(key);
-
-    /*
-     * A pool hit ignores the addresses just validated. That is safe because
-     * the hit only hands back sockets already open to an address that was
-     * validated when it was dialed, and the transporter's getSocket validates
-     * again before any new one (see createPinnedSocketProvider). The check
-     * above still refuses the send outright once the host resolves somewhere
-     * it may not go.
-     */
-    if (!pooled) {
-      pooled = {
-        transporter: this.createTransporter(
-          emailServer,
-          options,
-          validatedAddresses,
-        ),
-        lastUsedAt: Date.now(),
-        connectionKey: this.getConnectionKey(emailServer),
-      };
-      this.pools.set(key, pooled);
-    }
-
-    pooled.lastUsedAt = Date.now();
+    pooled = {
+      transporter: this.createTransporter(
+        emailServer,
+        options,
+        validatedAddresses,
+      ),
+      lastUsedAt: Date.now(),
+      connectionKey: this.getConnectionKey(emailServer),
+    };
+    this.pools.set(poolKey, pooled);
 
     return pooled.transporter;
+  }
+
+  private static async getOrCreateOAuthTransporter(
+    emailServer: EmailServer,
+    options: { timeout?: number | undefined },
+    poolKey: string,
+  ): Promise<Transporter<SMTPSentMessageInfo>> {
+    if (
+      !emailServer.clientId ||
+      !emailServer.clientSecret ||
+      !emailServer.tokenUrl ||
+      !emailServer.scope
+    ) {
+      // Fields the tenant left blank in SMTP settings, not a defect.
+      throw new BadDataException(
+        "OAuth configuration is incomplete. Please provide Client ID, Client Secret, Token URL, and Scope.",
+      ).asUserError();
+    }
+
+    if (!emailServer.username) {
+      // Field the tenant left blank in SMTP settings, not a defect.
+      throw new BadDataException(
+        "Username (email address) is required for OAuth authentication.",
+      ).asUserError();
+    }
+
+    const accessToken: string = await SMTPOAuthService.getAccessToken({
+      configId: emailServer.id ? emailServer.id.toString() : undefined,
+      clientId: emailServer.clientId,
+      clientSecret: emailServer.clientSecret,
+      tokenUrl: emailServer.tokenUrl,
+      scope: emailServer.scope,
+      username: emailServer.username, // Required for JWT Bearer (user to impersonate)
+      providerType:
+        emailServer.oauthProviderType || OAuthProviderType.ClientCredentials,
+    });
+
+    const oauthCacheKey: string = createHash("sha256")
+      .update(JSON.stringify([poolKey, accessToken]))
+      .digest("hex");
+
+    const existing: PooledTransporter | undefined =
+      this.pools.get(oauthCacheKey);
+
+    if (existing) {
+      if (emailServer.id && emailServer.host) {
+        const cachedAddresses: Array<ResolvedAddress> | null =
+          this.getCachedValidatedAddresses(emailServer.host.hostname);
+
+        if (!cachedAddresses) {
+          const freshAddresses: Array<ResolvedAddress> | null =
+            await this.assertMailServerHostIsAllowed(emailServer);
+
+          if (freshAddresses) {
+            this.setCachedValidatedAddresses(
+              emailServer.host.hostname,
+              freshAddresses,
+            );
+          }
+        }
+      }
+
+      this.touchPoolEntry(oauthCacheKey, existing);
+      return existing.transporter;
+    }
+
+    const validatedAddresses: Array<ResolvedAddress> | null =
+      await this.assertMailServerHostIsAllowed(emailServer);
+
+    if (validatedAddresses && emailServer.host) {
+      this.setCachedValidatedAddresses(
+        emailServer.host.hostname,
+        validatedAddresses,
+      );
+    }
+
+    // Close any superseded OAuth transporter for this same config before creating the new one.
+    for (const [entryKey, entry] of this.pools) {
+      if (
+        entry.oauthPoolKey === poolKey &&
+        (this.semaphore.get(entry.connectionKey) || 0) === 0
+      ) {
+        this.pools.delete(entryKey);
+        entry.transporter.close();
+      }
+    }
+
+    this.evictLruIfFull();
+
+    const transporter: Transporter<SMTPSentMessageInfo> =
+      this.createOAuthTransporterWithToken(
+        emailServer,
+        options,
+        validatedAddresses,
+        accessToken,
+      );
+
+    this.pools.set(oauthCacheKey, {
+      transporter: transporter,
+      lastUsedAt: Date.now(),
+      connectionKey: this.getConnectionKey(emailServer),
+      oauthPoolKey: poolKey,
+    });
+
+    return transporter;
   }
 
   /*
@@ -489,11 +730,12 @@ export class TransporterPool {
     };
   }
 
-  private static async createOAuthTransporter(
+  private static createOAuthTransporterWithToken(
     emailServer: EmailServer,
     options: { timeout?: number | undefined },
     validatedAddresses: Array<ResolvedAddress> | null,
-  ): Promise<Transporter<SMTPSentMessageInfo>> {
+    accessToken: string,
+  ): Transporter<SMTPSentMessageInfo> {
     const { portNumber, wantsSecureConnection, secureConnection, requireTLS } =
       this.resolveConnectionSettings(emailServer);
 
@@ -504,40 +746,6 @@ export class TransporterPool {
         rejectUnauthorized: false,
       };
     }
-
-    if (
-      !emailServer.clientId ||
-      !emailServer.clientSecret ||
-      !emailServer.tokenUrl ||
-      !emailServer.scope
-    ) {
-      // Fields the tenant left blank in SMTP settings, not a defect.
-      throw new BadDataException(
-        "OAuth configuration is incomplete. Please provide Client ID, Client Secret, Token URL, and Scope.",
-      ).asUserError();
-    }
-
-    if (!emailServer.username) {
-      // Field the tenant left blank in SMTP settings, not a defect.
-      throw new BadDataException(
-        "Username (email address) is required for OAuth authentication.",
-      ).asUserError();
-    }
-
-    /*
-     * Get the access token using the generic OAuth service
-     * Provider type determines which grant flow to use (Client Credentials vs JWT Bearer)
-     */
-    const accessToken: string = await SMTPOAuthService.getAccessToken({
-      configId: emailServer.id ? emailServer.id.toString() : undefined,
-      clientId: emailServer.clientId,
-      clientSecret: emailServer.clientSecret,
-      tokenUrl: emailServer.tokenUrl,
-      scope: emailServer.scope,
-      username: emailServer.username, // Required for JWT Bearer (user to impersonate)
-      providerType:
-        emailServer.oauthProviderType || OAuthProviderType.ClientCredentials,
-    });
 
     logger.debug("Creating OAuth transporter for SMTP");
     logger.debug(`OAuth token obtained for user: ${emailServer.username}`);
@@ -618,18 +826,39 @@ export class TransporterPool {
     emailServer: EmailServer,
   ): Promise<void> {
     const key: string = this.getConnectionKey(emailServer);
+    const active: number = this.semaphore.get(key) || 0;
 
-    while ((this.semaphore.get(key) || 0) >= this.MAX_CONCURRENT_CONNECTIONS) {
-      await new Promise<void>((resolve: () => void) => {
-        setTimeout(resolve, 100);
-      });
+    if (active < this.MAX_CONCURRENT_CONNECTIONS) {
+      this.semaphore.set(key, active + 1);
+      return;
     }
 
-    this.semaphore.set(key, (this.semaphore.get(key) || 0) + 1);
+    // Event-driven FIFO queue: wakes immediately on releaseConnection with zero 100ms polling.
+    await new Promise<void>((resolve: () => void) => {
+      const queue: Array<() => void> = this.semaphoreWaiters.get(key) || [];
+      queue.push(resolve);
+      this.semaphoreWaiters.set(key, queue);
+    });
   }
 
   public static releaseConnection(emailServer: EmailServer): void {
     const key: string = this.getConnectionKey(emailServer);
+    const queue: Array<() => void> | undefined = this.semaphoreWaiters.get(key);
+
+    if (queue && queue.length > 0) {
+      const nextWaiter: (() => void) | undefined = queue.shift();
+
+      if (queue.length === 0) {
+        this.semaphoreWaiters.delete(key);
+      }
+
+      if (nextWaiter) {
+        // Transfer the active semaphore slot directly to the next queued waiter.
+        nextWaiter();
+        return;
+      }
+    }
+
     const next: number = Math.max(0, (this.semaphore.get(key) || 0) - 1);
 
     /*
@@ -670,6 +899,8 @@ export class TransporterPool {
     await Promise.all(closePromises);
     this.pools.clear();
     this.semaphore.clear();
+    this.semaphoreWaiters.clear();
+    this.validatedHostCache.clear();
   }
 }
 

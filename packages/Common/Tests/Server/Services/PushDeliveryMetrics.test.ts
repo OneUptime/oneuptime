@@ -300,9 +300,11 @@ describe("a push to a phone", () => {
     expoSend.mockImplementation((async (
       messages: Array<{ to: string }>,
     ): Promise<unknown> => {
-      return messages[0]!.to === PHONE_TOKEN
-        ? [{ status: "ok", id: "receipt-1" }]
-        : [{ status: "error", message: "Rate exceeded." }];
+      return messages.map((msg: { to: string }) => {
+        return msg.to === PHONE_TOKEN
+          ? { status: "ok", id: "receipt-1" }
+          : { status: "error", message: "Rate exceeded." };
+      });
     }) as never);
 
     // One device reached: the push as a whole went out, and does not throw.

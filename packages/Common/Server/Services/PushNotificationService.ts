@@ -820,54 +820,68 @@ export default class PushNotificationService {
      * Each device's send. A push Expo accepted settles with its ticket's
      * receipt id, read later to learn whether it was delivered.
      */
-    const promises: Promise<ExpoPushAccepted | undefined | void>[] = [];
+    let results: Array<
+      PromiseSettledResult<ExpoPushAccepted | undefined | void>
+    >;
 
-    for (const device of request.devices) {
-      if (request.deviceType === PushDeviceType.Web) {
-        promises.push(
-          this.measureDeviceSend(
-            {
-              provider: NotificationDeliveryProvider.WebPush,
-              options: options,
-            },
-            (): Promise<void> => {
-              return this.sendWebPushNotification(
-                device.token,
-                request.message,
-                options,
-              );
-            },
-          ),
-        );
-      } else if (isExpoPushDeviceType(request.deviceType)) {
-        const deviceType: PushDeviceType = request.deviceType;
+    if (
+      isExpoPushDeviceType(request.deviceType) &&
+      PushNotificationService.hasExpoAccessToken()
+    ) {
+      results = await this.sendExpoPushBatch(
+        request.devices,
+        request.message,
+        request.deviceType,
+        options,
+      );
+    } else {
+      const promises: Promise<ExpoPushAccepted | undefined | void>[] = [];
 
-        // The same devices UserPushService marks when Expo says a token is gone.
-        promises.push(
-          this.measureDeviceSend(
-            {
-              // Without an Expo access token, pushes go through the relay.
-              provider: PushNotificationService.hasExpoAccessToken()
-                ? NotificationDeliveryProvider.Expo
-                : NotificationDeliveryProvider.PushRelay,
-              options: options,
-            },
-            (): Promise<ExpoPushAccepted | undefined> => {
-              return this.sendExpoPushNotification(
-                device.token,
-                request.message,
-                deviceType,
-                options,
-              );
-            },
-          ),
-        );
-      } else {
-        logger.error(`Unsupported device type: ${request.deviceType}`);
+      for (const device of request.devices) {
+        if (request.deviceType === PushDeviceType.Web) {
+          promises.push(
+            this.measureDeviceSend(
+              {
+                provider: NotificationDeliveryProvider.WebPush,
+                options: options,
+              },
+              (): Promise<void> => {
+                return this.sendWebPushNotification(
+                  device.token,
+                  request.message,
+                  options,
+                );
+              },
+            ),
+          );
+        } else if (isExpoPushDeviceType(request.deviceType)) {
+          const deviceType: PushDeviceType = request.deviceType;
+
+          // The same devices UserPushService marks when Expo says a token is gone.
+          promises.push(
+            this.measureDeviceSend(
+              {
+                // Without an Expo access token, pushes go through the relay.
+                provider: NotificationDeliveryProvider.PushRelay,
+                options: options,
+              },
+              (): Promise<ExpoPushAccepted | undefined> => {
+                return this.sendExpoPushNotification(
+                  device.token,
+                  request.message,
+                  deviceType,
+                  options,
+                );
+              },
+            ),
+          );
+        } else {
+          logger.error(`Unsupported device type: ${request.deviceType}`);
+        }
       }
-    }
 
-    const results: Array<any> = await Promise.allSettled(promises);
+      results = await Promise.allSettled(promises);
+    }
 
     let successCount: number = 0;
     let errorCount: number = 0;
@@ -1619,6 +1633,280 @@ export default class PushNotificationService {
     };
   }
 
+  private static buildExpoDataPayload(message: PushNotificationMessage): {
+    [key: string]: string;
+  } {
+    const dataPayload: { [key: string]: string } = {};
+
+    if (message.data) {
+      for (const key of Object.keys(message.data)) {
+        dataPayload[key] = String(message.data[key]);
+      }
+    }
+
+    if (message.url || message.clickAction) {
+      dataPayload["url"] = message.url || message.clickAction || "";
+    }
+
+    return dataPayload;
+  }
+
+  private static async processExpoTicket(data: {
+    ticket: ExpoPushTicket | undefined;
+    expoPushToken: string;
+    deviceType: PushDeviceType;
+  }): Promise<ExpoPushAccepted | undefined> {
+    const { ticket, expoPushToken, deviceType } = data;
+
+    if (ticket && ticket.status === "error") {
+      const errorTicket: ExpoPushErrorTicket = ticket;
+      const expoMessage: string = PushNotificationService.withoutPushToken(
+        errorTicket.message || "",
+        expoPushToken,
+      );
+
+      logger.error(
+        `Expo push notification error for ${deviceType} device: ${expoMessage}`,
+      );
+
+      /*
+       * The token is gone. It used to be logged and nothing more: the
+       * device stayed verified, every later page went to the dead token
+       * and failed at Expo, and the device list, readiness and the on-call
+       * timeline all kept treating the phone as reachable.
+       */
+      if (PushNotificationService.isExpoDeviceNotRegisteredTicket(ticket)) {
+        await PushNotificationService.stopSendingToGoneExpoPushToken(
+          expoPushToken,
+        );
+
+        throw new PushSendFailure(
+          PushNotificationService.EXPO_PUSH_TOKEN_GONE_MESSAGE,
+          PushFailureOwner.Device,
+        );
+      }
+
+      const code: unknown = errorTicket.details?.error;
+
+      throw new PushSendFailure(
+        `Expo push notification failed: ${expoMessage}`,
+        PushNotificationService.getExpoRefusalOwner(
+          typeof code === "string" ? code : undefined,
+        ),
+      );
+    }
+
+    logger.info(
+      `Expo push notification sent successfully to ${deviceType} device`,
+    );
+
+    // Accepted: whether it reached the phone is in its receipt.
+    if (
+      ticket?.status === "ok" &&
+      PushNotificationService.isExpoPushReceiptId(ticket.id)
+    ) {
+      return {
+        receiptId: ticket.id,
+        via: "expo",
+        sentAt: Date.now(),
+      };
+    }
+
+    return undefined;
+  }
+
+  private static toExpoTransportFailure(
+    error: unknown,
+    deviceType: PushDeviceType,
+  ): PushSendFailure {
+    const errMessage: string =
+      error instanceof Error ? error.message : String(error);
+
+    logger.error(
+      `Failed to send Expo push notification to ${deviceType} device: ${errMessage}`,
+    );
+
+    if (error instanceof PushSendFailure) {
+      return error;
+    }
+
+    /*
+     * Expo could not be reached, or refused this server's access token:
+     * the server's - or, asked to slow down, a throttle. A tunnel the
+     * outbound proxy refused is said as its refusal, never naming it.
+     */
+    return new PushSendFailure(
+      ProxyTunnelRefusal.describe(error) ||
+        errMessage ||
+        "Failed to send Expo push notification",
+      (error as { statusCode?: unknown } | null)?.statusCode === 429
+        ? PushFailureOwner.Throttled
+        : PushFailureOwner.Server,
+    );
+  }
+
+  /*
+   * Batches direct Expo push sends with expoClient.chunkPushNotifications
+   * (up to 100 tokens per HTTP call instead of 1 HTTP call per device),
+   * while preserving per-device metrics, ticket-to-device index mapping,
+   * DeviceNotRegistered cleanup, and receipt recording.
+   */
+  private static async sendExpoPushBatch(
+    devices: Array<{ token: string; name?: string }>,
+    message: PushNotificationMessage,
+    deviceType: PushDeviceType,
+    options: PushNotificationOptions,
+  ): Promise<Array<PromiseSettledResult<ExpoPushAccepted | undefined>>> {
+    const dataPayload: { [key: string]: string } =
+      this.buildExpoDataPayload(message);
+    const delivery: ExpoDeliveryOptions = this.getExpoDeliveryOptions(
+      message,
+      deviceType,
+    );
+
+    const validEntries: Array<{
+      deviceIndex: number;
+      token: string;
+      expoMessage: ExpoPushMessage;
+    }> = [];
+    const invalidIndexes: Set<number> = new Set();
+
+    for (let i: number = 0; i < devices.length; i++) {
+      const token: string = devices[i]!.token;
+
+      if (!Expo.isExpoPushToken(token)) {
+        invalidIndexes.add(i);
+        continue;
+      }
+
+      validEntries.push({
+        deviceIndex: i,
+        token: token,
+        expoMessage: {
+          to: token,
+          title: message.title,
+          body: message.body,
+          data: dataPayload,
+          sound: delivery.sound,
+          priority: delivery.priority,
+          channelId: delivery.channelId,
+          ...(delivery.interruptionLevel
+            ? { interruptionLevel: delivery.interruptionLevel }
+            : {}),
+          ...(delivery.categoryId ? { categoryId: delivery.categoryId } : {}),
+        },
+      });
+    }
+
+    // Map each valid deviceIndex to its chunk Promise and position within that chunk.
+    const deviceChunkLookup: Map<
+      number,
+      {
+        token: string;
+        chunkPromise: Promise<
+          { tickets: Array<ExpoPushTicket> } | { error: unknown }
+        >;
+        offsetInChunk: number;
+      }
+    > = new Map();
+
+    if (validEntries.length > 0) {
+      const messages: Array<ExpoPushMessage> = validEntries.map(
+        (entry: { expoMessage: ExpoPushMessage }): ExpoPushMessage => {
+          return entry.expoMessage;
+        },
+      );
+      const chunks: Array<Array<ExpoPushMessage>> =
+        this.expoClient.chunkPushNotifications(messages);
+
+      let cursor: number = 0;
+
+      for (const chunk of chunks) {
+        const chunkPromise: Promise<
+          { tickets: Array<ExpoPushTicket> } | { error: unknown }
+        > = this.expoClient.sendPushNotificationsAsync(chunk).then(
+          (tickets: Array<ExpoPushTicket>) => {
+            return { tickets: tickets };
+          },
+          (error: unknown) => {
+            return { error: error };
+          },
+        );
+
+        for (let offset: number = 0; offset < chunk.length; offset++) {
+          const entry:
+            | {
+                deviceIndex: number;
+                token: string;
+                expoMessage: ExpoPushMessage;
+              }
+            | undefined = validEntries[cursor++];
+
+          if (entry) {
+            deviceChunkLookup.set(entry.deviceIndex, {
+              token: entry.token,
+              chunkPromise: chunkPromise,
+              offsetInChunk: offset,
+            });
+          }
+        }
+      }
+    }
+
+    const perDevicePromises: Array<Promise<ExpoPushAccepted | undefined>> = [];
+
+    for (let i: number = 0; i < devices.length; i++) {
+      const deviceIndex: number = i;
+
+      perDevicePromises.push(
+        this.measureDeviceSend(
+          {
+            provider: NotificationDeliveryProvider.Expo,
+            options: options,
+          },
+          async (): Promise<ExpoPushAccepted | undefined> => {
+            if (invalidIndexes.has(deviceIndex)) {
+              throw new PushSendFailure(
+                `Invalid Expo push token for ${deviceType} device.`,
+                PushFailureOwner.Device,
+              );
+            }
+
+            const slot:
+              | {
+                  token: string;
+                  chunkPromise: Promise<
+                    { tickets: Array<ExpoPushTicket> } | { error: unknown }
+                  >;
+                  offsetInChunk: number;
+                }
+              | undefined = deviceChunkLookup.get(deviceIndex);
+
+            if (!slot) {
+              return undefined;
+            }
+
+            const outcome:
+              | { tickets: Array<ExpoPushTicket> }
+              | { error: unknown } = await slot.chunkPromise;
+
+            if ("error" in outcome) {
+              throw this.toExpoTransportFailure(outcome.error, deviceType);
+            }
+
+            return await this.processExpoTicket({
+              ticket: outcome.tickets[slot.offsetInChunk],
+              expoPushToken: slot.token,
+              deviceType: deviceType,
+            });
+          },
+        ),
+      );
+    }
+
+    return await Promise.allSettled(perDevicePromises);
+  }
+
   /*
    * Sends one push through Expo, directly or through the push relay. A push
    * Expo accepted comes back with its ticket's receipt id - undefined when
@@ -1638,15 +1926,8 @@ export default class PushNotificationService {
       );
     }
 
-    const dataPayload: { [key: string]: string } = {};
-    if (message.data) {
-      for (const key of Object.keys(message.data)) {
-        dataPayload[key] = String(message.data[key]);
-      }
-    }
-    if (message.url || message.clickAction) {
-      dataPayload["url"] = message.url || message.clickAction || "";
-    }
+    const dataPayload: { [key: string]: string } =
+      this.buildExpoDataPayload(message);
 
     const delivery: ExpoDeliveryOptions = this.getExpoDeliveryOptions(
       message,
@@ -1683,85 +1964,13 @@ export default class PushNotificationService {
       const tickets: ExpoPushTicket[] =
         await this.expoClient.sendPushNotificationsAsync([expoPushMessage]);
 
-      const ticket: ExpoPushTicket | undefined = tickets[0];
-
-      if (ticket && ticket.status === "error") {
-        const errorTicket: ExpoPushErrorTicket = ticket;
-        const expoMessage: string = PushNotificationService.withoutPushToken(
-          errorTicket.message || "",
-          expoPushToken,
-        );
-
-        logger.error(
-          `Expo push notification error for ${deviceType} device: ${expoMessage}`,
-        );
-
-        /*
-         * The token is gone. It used to be logged and nothing more: the
-         * device stayed verified, every later page went to the dead token
-         * and failed at Expo, and the device list, readiness and the on-call
-         * timeline all kept treating the phone as reachable.
-         */
-        if (PushNotificationService.isExpoDeviceNotRegisteredTicket(ticket)) {
-          await PushNotificationService.stopSendingToGoneExpoPushToken(
-            expoPushToken,
-          );
-
-          throw new PushSendFailure(
-            PushNotificationService.EXPO_PUSH_TOKEN_GONE_MESSAGE,
-            PushFailureOwner.Device,
-          );
-        }
-
-        const code: unknown = errorTicket.details?.error;
-
-        throw new PushSendFailure(
-          `Expo push notification failed: ${expoMessage}`,
-          PushNotificationService.getExpoRefusalOwner(
-            typeof code === "string" ? code : undefined,
-          ),
-        );
-      }
-
-      logger.info(
-        `Expo push notification sent successfully to ${deviceType} device`,
-      );
-
-      // Accepted: whether it reached the phone is in its receipt.
-      if (
-        ticket?.status === "ok" &&
-        PushNotificationService.isExpoPushReceiptId(ticket.id)
-      ) {
-        return {
-          receiptId: ticket.id,
-          via: "expo",
-          sentAt: Date.now(),
-        };
-      }
-
-      return undefined;
+      return await this.processExpoTicket({
+        ticket: tickets[0],
+        expoPushToken: expoPushToken,
+        deviceType: deviceType,
+      });
     } catch (error: any) {
-      logger.error(
-        `Failed to send Expo push notification to ${deviceType} device: ${error.message}`,
-      );
-
-      if (error instanceof PushSendFailure) {
-        throw error;
-      }
-
-      /*
-       * Expo could not be reached, or refused this server's access token:
-       * the server's - or, asked to slow down, a throttle. A tunnel the
-       * outbound proxy refused is said as its refusal, never naming it.
-       */
-      throw new PushSendFailure(
-        ProxyTunnelRefusal.describe(error) ||
-          error?.message ||
-          "Failed to send Expo push notification",
-        (error as { statusCode?: unknown } | null)?.statusCode === 429
-          ? PushFailureOwner.Throttled
-          : PushFailureOwner.Server,
-      );
+      throw this.toExpoTransportFailure(error, deviceType);
     }
   }
 
