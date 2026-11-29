@@ -125,9 +125,10 @@ describe("Incident notes docs: who sees an image in a note", () => {
     );
   });
 
-  it("says a private note's image is shown only to the project's members", () => {
+  // Only to those who may read a record that shows it, since #11478.
+  it("says a private note's image is shown only to the project's members who may read a record that shows it", () => {
     expect(section("Attachments on notes")).toContain(
-      "an image is shown only to the members of the project, signed in the way the project requires",
+      "an image is shown only to the members of the project who may read the note, or another record that shows the image, signed in the way the project requires",
     );
   });
 
