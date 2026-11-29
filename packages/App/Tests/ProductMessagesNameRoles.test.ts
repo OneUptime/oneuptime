@@ -94,6 +94,10 @@ const NOT_THE_ROLES: ReadonlyArray<KeptEnglish> = [
     text: "owners and owner rules",
     why: "the owners and owner rules OneUptime AI proposes for Data Security's stores, in its tool's description, not the Project Owner role",
   },
+  {
+    text: "and Owners and Admin, whose permissions can't be changed",
+    why: "the two teams every project comes with, named Owners and Admin (BuiltInTeam), which a custom role's Teams list leaves out, not the roles",
+  },
 ];
 
 /*
@@ -217,6 +221,31 @@ describe("the product's English names the built-in roles it means", () => {
     expect(
       generalWordsIn(
         '"Slack lets only workspace owners and admins change user groups in your workspace."',
+      ),
+    ).toEqual([]);
+    /*
+     * The second word capitalised too (#11568): the Erasure Requests help
+     * said "Project Owners and Admins", and "Admins" is no role.
+     */
+    expect(
+      generalWordsIn(
+        '"Project Owners and Admins, Security Admins and anyone with Create Security Erasure Request can file one."',
+      ),
+    ).toEqual(["Owners and Admins"]);
+    expect(
+      generalWordsIn(
+        '"Reading security cases takes a Security role, or Project Owner or Admin."',
+      ),
+    ).toEqual(["Owner or Admin"]);
+    expect(
+      generalWordsIn(
+        '"Project Owners, Project Admins, Security Admins and anyone with Create Security Erasure Request can file one."',
+      ),
+    ).toEqual([]);
+    // The teams every project comes with, named Owners and Admin.
+    expect(
+      generalWordsIn(
+        '"Not listed: the teams that have this role already, and Owners and Admin, whose permissions can\'t be changed."',
       ),
     ).toEqual([]);
   });

@@ -69,10 +69,10 @@ const LANGUAGES: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
 const ENGLISH: string = readPage("en", WHICH_ONE);
 const PATH_SEPARATOR: string = " → ";
 
-// Each set: its question, and the Glossary term of each row, in order.
+// Each set: its question, and the Glossary term of each row (or null when the row points directly to a feature doc without its own Glossary entry), in order.
 interface ComparedSet {
   heading: string;
-  rows: Array<GlossaryTerm>;
+  rows: Array<GlossaryTerm | null>;
 }
 
 const SETS: ReadonlyArray<ComparedSet> = [
@@ -119,6 +119,47 @@ const SETS: ReadonlyArray<ComparedSet> = [
       GlossaryTerm.Dashboard,
       GlossaryTerm.PublicDashboard,
       GlossaryTerm.StatusPage,
+    ],
+  },
+  {
+    heading: "## Server / VM monitor or Hosts?",
+    rows: [GlossaryTerm.InfrastructureAgent, GlossaryTerm.Host],
+  },
+  {
+    heading: "## Website, API, Synthetic or Real User Monitoring?",
+    rows: [null, null, null, GlossaryTerm.RealUserMonitoring],
+  },
+  {
+    heading: "## Drop filter, scrub rule, log pipeline or Scrub It?",
+    rows: [null, null, null, null],
+  },
+  {
+    heading: "## Which AI feature should I use?",
+    rows: [
+      GlossaryTerm.AskAI,
+      GlossaryTerm.OneUptimeAI,
+      null,
+      GlossaryTerm.Code,
+      null,
+      GlossaryTerm.AILLM,
+    ],
+  },
+  {
+    heading: "## Cloud, App Platforms or Serverless?",
+    rows: [
+      GlossaryTerm.Cloud,
+      GlossaryTerm.AppPlatforms,
+      GlossaryTerm.Serverless,
+    ],
+  },
+  {
+    heading: "## Which database product should I use?",
+    rows: [
+      GlossaryTerm.Databases,
+      null,
+      null,
+      GlossaryTerm.DataObservability,
+      GlossaryTerm.DataSecurity,
     ],
   },
 ];
@@ -191,7 +232,7 @@ describe("Which One Do I Use?, in English", () => {
     ).toContain(`/docs/${WHICH_ONE}`);
   });
 
-  it("compares five sets, each under the question it answers, then ends on next steps", () => {
+  it("compares eleven sets, each under the question it answers, then ends on next steps", () => {
     expect(sectionHeadings(ENGLISH)).toEqual([
       ...SETS.map((set: ComparedSet): string => {
         return set.heading;
@@ -250,12 +291,7 @@ describe("Which One Do I Use?, in English", () => {
         const links: Array<{ text: string; target: string }> = linksOf(
           row[0] as string,
         );
-        const id: GlossaryTerm = set.rows[index] as GlossaryTerm;
-        const glossaryTargets: Array<string> = linksOf(
-          glossaryTerm(id).names,
-        ).map((link: { target: string }): string => {
-          return link.target;
-        });
+        const id: GlossaryTerm | null = set.rows[index] ?? null;
 
         // The cell is the link, and nothing else.
         expect({
@@ -264,11 +300,25 @@ describe("Which One Do I Use?, in English", () => {
             links.length === 1 &&
             row[0] === `[${links[0]?.text}](${links[0]?.target})`,
         }).toEqual({ cell: row[0], one: true });
-        expect({
-          cell: row[0],
-          term: id,
-          glossary: glossaryTargets.includes(links[0]?.target as string),
-        }).toEqual({ cell: row[0], term: id, glossary: true });
+
+        if (id !== null) {
+          const glossaryTargets: Array<string> = linksOf(
+            glossaryTerm(id).names,
+          ).map((link: { target: string }): string => {
+            return link.target;
+          });
+
+          expect({
+            cell: row[0],
+            term: id,
+            glossary: glossaryTargets.includes(links[0]?.target as string),
+          }).toEqual({ cell: row[0], term: id, glossary: true });
+        } else {
+          expect({
+            cell: row[0],
+            exists: hasPage("en", linkedPage(links[0]?.target as string)),
+          }).toEqual({ cell: row[0], exists: true });
+        }
       });
     }
   });

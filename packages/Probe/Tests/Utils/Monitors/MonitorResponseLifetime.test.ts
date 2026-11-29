@@ -92,6 +92,8 @@ beforeEach(() => {
       },
     );
   fetchSpy = jest.spyOn(API, "fetch").mockResolvedValue({ data: {} } as never);
+  // Enable debug level so MonitorUtil exercises its step-logging path here.
+  jest.spyOn(logger, "isLevelEnabled").mockReturnValue(true);
   debugSpy = jest.spyOn(logger, "debug").mockImplementation(() => {});
   jest.spyOn(logger, "error").mockImplementation(() => {});
 });

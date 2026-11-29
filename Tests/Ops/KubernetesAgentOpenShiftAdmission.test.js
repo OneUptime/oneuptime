@@ -237,6 +237,7 @@ const EVERY_OPTION = {
     opencost: { customPricing: { enabled: true } },
   },
   ebpf: { enabled: true },
+  aiAgent: { enabled: true },
   profiling: { enabled: true },
   hostMetrics: { enabled: true },
   auditLogs: { enabled: true },

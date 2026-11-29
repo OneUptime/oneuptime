@@ -389,7 +389,7 @@ const runCheck = (podName, execOutput, extraLines) => {
       'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
       ...(extraLines || []),
     ].join("\n");
-    const result = spawnSync("bash", ["-c", script], {
+    const result = spawnSync("bash", ["--norc", "-c", script], {
       cwd: directory,
       encoding: "utf8",
       env: { PATH: process.env.PATH, HOME: directory },

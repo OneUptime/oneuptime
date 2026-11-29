@@ -2,6 +2,11 @@ import { ResponseJSON } from "@clickhouse/client";
 import DataConfidence from "../../../../Types/DataSecurity/DataConfidence";
 import { getBuiltInDataType } from "../../../../Types/DataSecurity/DataTypeCatalog";
 import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
+import {
+  getScrubTarget,
+  ScrubbedField,
+  ScrubTarget,
+} from "../../../../Types/DataSecurity/TelemetryScrubTarget";
 import { FindingSampleRecord } from "../../../../Types/DataSecurity/FindingSampleRecord";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject, JSONValue } from "../../../../Types/JSON";
@@ -99,9 +104,12 @@ import {
  * ingest runs it on a span's exception event
  * (TraceScrubEngine.scrubExceptionContent); a metric rule is run on the
  * finding's data points through the one engine ingest runs metric rules
- * with (Telemetry/MetricPipelineEngine). Session replays are not proven, so
- * their rules never are - Scrub It still makes them, and OneUptime AI only
- * proposes them.
+ * with (Telemetry/MetricPipelineEngine). A RUM application's records are
+ * proven too (#11534): a session's tags, read from the sessions the finding
+ * was seen in and run through the log engine as session replay ingest runs
+ * them (SessionReplayScrubService.scrubTags), and its browser logs and
+ * spans, each read under the application. A session's user, traits and
+ * the recorder's attributes are not: no rule of ingest reaches them.
  *
  * A finding the names-and-addresses model made is proven as any other, with
  * the model (#10926): it is handed the values at the place before and after
@@ -115,13 +123,47 @@ import {
  * model is the scanner's own, inside OneUptime.
  */
 
-// The records of each store kind this proves log and trace rules on: the records such a rule scrubs.
+/*
+ * The records of each store kind this proves log and trace rules on: the
+ * records such a rule scrubs. And a RUM application's (#11534): its
+ * sessions' tags, which session replay ingest scrubs with log rules as a
+ * log's attributes, and its browser logs and spans - each read under the
+ * application, not a service.
+ */
 const PROVABLE_SOURCES: ReadonlySet<TelemetrySampleSource> = new Set([
   TelemetrySampleSource.Logs,
   TelemetrySampleSource.Traces,
   TelemetrySampleSource.AiConversations,
   TelemetrySampleSource.Exceptions,
+  TelemetrySampleSource.RumSessions,
+  TelemetrySampleSource.RumLogs,
+  TelemetrySampleSource.RumSpans,
 ]);
+
+// The records whose part a rule scrubs as a log's: a log's body and attributes, a session's tags.
+function isScrubbedAsLog(source: TelemetrySampleSource): boolean {
+  return (
+    source === TelemetrySampleSource.Logs ||
+    source === TelemetrySampleSource.RumLogs
+  );
+}
+
+/*
+ * Whether a plan's records are ones a rule is proven on: any provable
+ * source's, but of a session only its tags - its user, traits and the
+ * recorder's attributes no rule of ingest reaches.
+ */
+function isProvablePlan(plan: OccurrencePlan): boolean {
+  if (!PROVABLE_SOURCES.has(plan.source)) {
+    return false;
+  }
+
+  if (plan.source === TelemetrySampleSource.RumSessions) {
+    return plan.read.kind === "pairs" && plan.read.column === "tags";
+  }
+
+  return true;
+}
 
 // What a proof is asked about: one finding's place, and the records to read it in.
 export interface ScrubProofFinding {
@@ -264,6 +306,8 @@ function rowKey(row: JSONObject): string {
     row["readLogId"] || "",
     row["readTraceId"] || "",
     row["readSpanId"] || "",
+    // Two sessions can start in the same millisecond (#11534).
+    row["readSessionId"] || "",
   ]);
 }
 
@@ -286,18 +330,32 @@ function eventAttributesOf(event: ReadEvent): JSONObject {
 function toEngineRecord(data: {
   row: JSONObject;
   source: TelemetrySampleSource;
+  // Who the record was sent under: its service, or its RUM application.
   serviceId: string;
 }): JSONObject {
   const record: JSONObject = { primaryEntityId: data.serviceId };
   const attributes: JSONObject = {};
 
-  for (const [key, value] of readPairs(data.row["readAttributes"])) {
+  /*
+   * A session's tags, as session replay ingest hands them to the log
+   * engine: the attributes of a record under its application
+   * (SessionReplayScrubService.scrubTags, #11534).
+   */
+  for (const [key, value] of readPairs(
+    data.source === TelemetrySampleSource.RumSessions
+      ? data.row["readTags"]
+      : data.row["readAttributes"],
+  )) {
     attributes[key] = value;
   }
 
   record["attributes"] = attributes;
 
-  if (data.source === TelemetrySampleSource.Logs) {
+  if (data.source === TelemetrySampleSource.RumSessions) {
+    return record;
+  }
+
+  if (isScrubbedAsLog(data.source)) {
     if (typeof data.row["readBody"] === "string") {
       record["body"] = data.row["readBody"];
     }
@@ -331,8 +389,7 @@ function toReadRow(data: {
   const read: JSONObject = { ...data.row };
   const attributes: JSONObject =
     (data.record["attributes"] as JSONObject) || {};
-
-  read["readAttributes"] = Object.keys(attributes).map(
+  const pairs: Array<Array<string>> = Object.keys(attributes).map(
     (key: string): Array<string> => {
       const value: unknown = attributes[key];
 
@@ -340,7 +397,15 @@ function toReadRow(data: {
     },
   );
 
-  if (data.source === TelemetrySampleSource.Logs) {
+  // A session's tags go back where the scan reads them (#11534).
+  if (data.source === TelemetrySampleSource.RumSessions) {
+    read["readTags"] = pairs;
+    return read;
+  }
+
+  read["readAttributes"] = pairs;
+
+  if (isScrubbedAsLog(data.source)) {
     if (typeof data.record["body"] === "string") {
       read["readBody"] = data.record["body"];
     }
@@ -823,6 +888,12 @@ export async function proveScrubRule(data: {
   model?: ModelRereads | null | undefined;
   // Stands in for the process's model in a test.
   getRecognizer?: (() => Promise<RecognizerAvailability>) | undefined;
+  /*
+   * Who the finding's records were sent under, when that is not the rule's
+   * service: a RUM application's, whose session replay rule is every
+   * service's, since a session is no service's (#11534).
+   */
+  ownerId?: string | undefined;
 }): Promise<ScrubProofOutcome> {
   const now: Date = data.now || OneUptimeDate.getCurrentDate();
   const proof: ScrubRuleProof = emptyProof({
@@ -834,8 +905,10 @@ export async function proveScrubRule(data: {
     data.finding.kind,
     data.finding.location,
   );
+  const ownerId: string = data.ownerId || data.rule.serviceId;
 
-  if (!plan || !PROVABLE_SOURCES.has(plan.source)) {
+  // Records read under no one would be anyone's: nothing to prove on.
+  if (!plan || !isProvablePlan(plan) || !ownerId) {
     return failed(proof, ScrubProofFailure.NotProvable);
   }
 
@@ -854,34 +927,119 @@ export async function proveScrubRule(data: {
     return failed(proof, ScrubProofFailure.RuleScrubsNothing);
   }
 
+  // The attribute at the place, whose value the table keeps as text alone.
+  const target: ScrubTarget | null = getScrubTarget(
+    data.finding.kind,
+    data.finding.location,
+  );
+  const placeKey: string | undefined =
+    target?.field === ScrubbedField.Attributes ? target.key : undefined;
+
   return await countAtPlace({
     projectId: data.projectId,
     finding: data.finding,
     options: data.options,
     plan,
-    serviceId: data.rule.serviceId,
+    // The records are read under who sent them: the service, or the application.
+    serviceId: ownerId,
     proof,
     now,
     readRows: data.readRows || readRowsWithRunner,
     model: data.model,
     getRecognizer: data.getRecognizer,
     scrubRow: (row: JSONObject): JSONObject => {
-      return toReadRow({
+      const record: JSONObject = toEngineRecord({
         row,
-        record: scrubCopy({
-          record: toEngineRecord({
-            row,
-            source: plan.source,
-            serviceId: data.rule.serviceId,
-          }),
+        source: plan.source,
+        serviceId: ownerId,
+      });
+      const scrub: (of: JSONObject) => JSONObject = (
+        of: JSONObject,
+      ): JSONObject => {
+        return scrubCopy({
+          record: of,
           compiled,
           signal: data.rule.signal,
           source: plan.source,
-        }),
+        });
+      };
+
+      return toReadRow({
+        row,
+        record: withNumbersSentAsNumbers({ record, placeKey, scrub }),
         source: plan.source,
       });
     },
   });
+}
+
+// What JSON writes a finite number as: a sign, digits with no leading zero, a fraction, an exponent.
+const JSON_NUMBER_TEXT: RegExp =
+  /^-?(?:0|[1-9][0-9]{0,40})(?:\.[0-9]{1,40})?(?:[eE][+-]?[0-9]{1,3})?$/;
+
+/*
+ * The number a stored text may have been sent as (#11565): one JSON writes
+ * as exactly that text - 4539148803436467, but not 02012345678, which no
+ * number is written as - or null.
+ */
+export function readAsSentNumber(value: unknown): number | null {
+  if (typeof value !== "string" || !JSON_NUMBER_TEXT.test(value)) {
+    return null;
+  }
+
+  const asNumber: number = Number(value);
+
+  return Number.isFinite(asNumber) && String(asNumber) === value
+    ? asNumber
+    : null;
+}
+
+/*
+ * A record as a rule leaves it, its value at the place read both ways it
+ * may have arrived (#11565). The attributes column keeps text alone, so a
+ * number ingest scrubbed as the number it was sent as is read back as its
+ * digits - and a rule that hides those digits as text, but keeps the
+ * number, kept the data at ingest. So where the value at the place is the
+ * text of a number, the rule is run on it as that number too, and where it
+ * keeps the number, the value is read as kept: such a rule is no proof for
+ * the place. A rule that hides both, or a value no number is written as,
+ * reads as the rule leaves the text.
+ */
+function withNumbersSentAsNumbers(data: {
+  record: JSONObject;
+  placeKey: string | undefined;
+  scrub: (record: JSONObject) => JSONObject;
+}): JSONObject {
+  const left: JSONObject = data.scrub(data.record);
+  const attributes: JSONObject =
+    (data.record["attributes"] as JSONObject) || {};
+  const sent: number | null =
+    data.placeKey === undefined
+      ? null
+      : readAsSentNumber(attributes[data.placeKey]);
+
+  if (sent === null || data.placeKey === undefined) {
+    return left;
+  }
+
+  const leftOfNumber: JSONObject = data.scrub({
+    ...data.record,
+    attributes: { ...attributes, [data.placeKey]: sent },
+  });
+
+  if (
+    ((leftOfNumber["attributes"] as JSONObject) || {})[data.placeKey] !== sent
+  ) {
+    return left;
+  }
+
+  return {
+    ...left,
+    attributes: {
+      ...((left["attributes"] as JSONObject) || {}),
+      [data.placeKey]: attributes[data.placeKey]!,
+    },
+  };
 }
 
 /*
@@ -1012,7 +1170,7 @@ export async function readScrubPlaceValues(data: {
     data.finding.location,
   );
 
-  if (!plan || !PROVABLE_SOURCES.has(plan.source)) {
+  if (!plan || !isProvablePlan(plan)) {
     return null;
   }
 

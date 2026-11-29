@@ -624,6 +624,37 @@ function installFakeProc(data: {
     ];
   }) as typeof fs.readdirSync);
 
+  const realReadFileAsync: typeof fs.promises.readFile = fs.promises.readFile;
+  const realReaddirAsync: typeof fs.promises.readdir = fs.promises.readdir;
+  jest.spyOn(fs.promises, "readdir").mockImplementation((async (
+    directory: fs.PathLike,
+    options?: unknown,
+  ): Promise<unknown> => {
+    const pathText: string = String(directory);
+    const match: RegExpMatchArray | null = pathText.match(
+      /^\/proc\/(\d+)\/task$/,
+    );
+    if (!match) {
+      if (pathText.startsWith("/proc/")) {
+        throw enoent(pathText);
+      }
+      return await realReaddirAsync(
+        directory,
+        options as Parameters<typeof fs.promises.readdir>[1],
+      );
+    }
+    const fakeProcess: FakeProcProcess | undefined = lookup(Number(match[1]));
+    if (!fakeProcess) {
+      throw enoent(pathText);
+    }
+    return [
+      String(fakeProcess.pid),
+      ...(fakeProcess.otherThreads || []).map((thread: FakeProcThread) => {
+        return String(thread.tid);
+      }),
+    ];
+  }) as typeof fs.promises.readdir);
+
   const fakeProc: FakeProc = {
     processes,
     helperCalls: [],
@@ -701,22 +732,36 @@ function installFakeProc(data: {
   );
 
   jest.spyOn(fs.promises, "readFile").mockImplementation((async (
-    filePath: fs.PathLike,
-  ): Promise<string> => {
+    filePath: fs.PathLike | fs.promises.FileHandle,
+    options?: unknown,
+  ): Promise<string | Buffer> => {
     const pathText: string = String(filePath);
-    fakeProc.smapsRollupReads.push(pathText);
+    if (!pathText.startsWith("/proc/")) {
+      return await realReadFileAsync(
+        filePath,
+        options as Parameters<typeof fs.promises.readFile>[1],
+      );
+    }
     const match: RegExpMatchArray | null = pathText.match(
       /^\/proc\/(\d+)\/smaps_rollup$/,
     );
-    const fakeProcess: FakeProcProcess | undefined = match
-      ? processes.get(Number(match[1]))
-      : undefined;
-    if (!fakeProcess || fakeProcess.proportionalKb === null) {
-      throw Object.assign(new Error(`EACCES: '${pathText}'`), {
-        code: "EACCES",
-      });
+    if (match) {
+      fakeProc.smapsRollupReads.push(pathText);
+      const fakeProcess: FakeProcProcess | undefined = processes.get(
+        Number(match[1]),
+      );
+      if (!fakeProcess || fakeProcess.proportionalKb === null) {
+        throw Object.assign(new Error(`EACCES: '${pathText}'`), {
+          code: "EACCES",
+        });
+      }
+      return `00400000-7fff00000000 ---p 00000000 00:00 0 [rollup]\nRss: ${fakeProcess.residentKb} kB\nPss: ${fakeProcess.proportionalKb} kB\nPss_Anon: 0 kB\n`;
     }
-    return `00400000-7fff00000000 ---p 00000000 00:00 0 [rollup]\nRss: ${fakeProcess.residentKb} kB\nPss: ${fakeProcess.proportionalKb} kB\nPss_Anon: 0 kB\n`;
+    const contents: string | null = fakeProcFile(pathText);
+    if (contents === null) {
+      throw enoent(pathText);
+    }
+    return contents;
   }) as unknown as typeof fs.promises.readFile);
 
   /*

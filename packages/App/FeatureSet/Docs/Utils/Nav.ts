@@ -1333,7 +1333,7 @@ const DocsNav: NavGroup[] = [
         url: "/docs/runbooks/variables",
       },
       {
-        title: "Runbook Agents",
+        title: "Runners",
         url: "/docs/runbooks/agents",
       },
       {

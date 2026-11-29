@@ -732,6 +732,84 @@ class RedactorTest {
         }
     }
 
+    /*
+     * #11342: a card in a URL an app logs. A query string writes a space as
+     * "+" or %20, so a card typed in its groups and sent in a URL left the
+     * device with its groups joined so. Inside an escaped URL its "+"s are
+     * escaped once more (%2B) and it starts right after an escaped "=".
+     * Every case is OneUptime's copy's too (AndroidAgentRedactor.test.ts).
+     */
+    @Test
+    fun `a card number in a URL is taken out with a plus or an escaped space between its groups`() {
+        assertEquals(
+            "GET https://api.example.com/pay?card=[card number] 200",
+            Redactor.redact("GET https://api.example.com/pay?card=4111+1111+1111+1111 200"),
+        )
+        assertEquals("GET /pay?card=[card number]&step=2", Redactor.redact("GET /pay?card=4111%201111%201111%201111&step=2"))
+        assertEquals("POST /pay card=[card number]", Redactor.redact("POST /pay card=5500+0000+0000+0004"))
+        assertEquals("amex=[card number]", Redactor.redact("amex=3782+822463+10005"))
+        assertEquals("card=[card number];", Redactor.redact("card=4111+1111%201111-1111;"))
+    }
+
+    @Test
+    fun `a card number inside an escaped URL is taken out, its groups joined by an escaped plus, right after an escaped equals sign`() {
+        assertEquals(
+            "GET /login?next=%2Fpay%3Fcard%3D[card number]&x=1",
+            Redactor.redact("GET /login?next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111&x=1"),
+        )
+        assertEquals("next=%2Fpay%3Fcard%3D[card number]", Redactor.redact("next=%2Fpay%3Fcard%3D4111%2b1111%2b1111%2b1111"))
+        // Right after an escaped quote, as JSON in a URL writes one.
+        assertEquals("q=%7B%22card%22%3A%22[card number]%22%7D", Redactor.redact("q=%7B%22card%22%3A%224111111111111111%22%7D"))
+    }
+
+    @Test
+    fun `a card number in another script's digits in a URL is taken out too`() {
+        assertEquals("card=[card number]", Redactor.redact("card=٤١١١+١١١١+١١١١+١١١١"))
+    }
+
+    @Test
+    fun `a number in a URL that is no card is kept`() {
+        listOf(
+            // Fails the Luhn check.
+            "card=4111+1111+1111+1112",
+            // A timestamp and a count: a millisecond timestamp's first digit is no card network's.
+            "at=1795076857467%20123",
+            // Two separators between two groups are none.
+            "card=4111++1111++1111++1111",
+            "card=4111%20%201111%20%201111%20%201111",
+            // An escape of another character between its groups is no separator.
+            "card=4111%2C1111%2C1111%2C1111",
+            // Too short, and inside a word.
+            "id=4111+1111+1111",
+            "x4111+1111+1111+1111y",
+        ).forEach { text -> assertEquals(text, Redactor.redact(text)) }
+    }
+
+    @Test
+    fun `an escape's hex digits are never read as a card's, and a number glued to one is read after it`() {
+        // Fourteen digits after %22, the first a 1 no card has, whose 22 and the 14 pass the Luhn check together.
+        var glued = ""
+        for (check in 0..9) {
+            val digits = "1" + "4250429702964".substring(0, 12) + check
+            if (Redactor.passesLuhn("22$digits")) {
+                glued = digits
+            }
+        }
+        assertEquals(14, glued.length)
+        val text = "q=%7B%22n%22%3A%22$glued%22%7D"
+        assertEquals(text, Redactor.redact(text))
+    }
+
+    @Test
+    fun `a long run of pluses and escapes between digits costs time in proportion to its length`() {
+        val started: Long = System.nanoTime()
+        for (unit in listOf("4+", "4%20", "4%2B", "%2B4", "+%20", "4%2")) {
+            val text: String = unit.repeat((Redactor.MAX_LENGTH + unit.length - 1) / unit.length)
+            Redactor.redact(text)
+        }
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
+    }
+
     private companion object {
         const val JWT: String = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
 

@@ -90,9 +90,17 @@ export default class CallerPermission {
   ): boolean {
     const project: ObjectID | null | undefined = projectId || carrier.tenantId;
 
-    return Boolean(
-      project && carrier.userTenantAccessPermission?.[project.toString()],
-    );
+    const permission: UserTenantAccessPermission | undefined = project
+      ? carrier.userTenantAccessPermission?.[project.toString()]
+      : undefined;
+
+    /*
+     * The set a request across projects gives a project whose SSO
+     * requirement the session has not met is the placeholder that keeps the
+     * project in their list, so they can be sent to sign in with SSO - not
+     * membership (#11653).
+     */
+    return Boolean(permission) && permission?.isSsoSignInAwaited !== true;
   }
 
   // What the caller holds in the project, by the one rule.
@@ -100,10 +108,23 @@ export default class CallerPermission {
     carrier: PermissionCarrier,
     projectId?: ObjectID | null | undefined,
   ): HeldPermissions {
+    const project: ObjectID | null | undefined = projectId || carrier.tenantId;
+
+    /*
+     * A project whose SSO requirement the session has not met is weighed
+     * with its own set alone, as the CRUD path weighs it
+     * (DatabaseCommonInteractionPropsUtil.getUserPermissions, #11653).
+     */
+    const isSsoSignInAwaited: boolean =
+      Boolean(project) &&
+      carrier.userTenantAccessPermission?.[project!.toString()]
+        ?.isSsoSignInAwaited === true;
+
     return HeldPermissionsUtil.fromRows({
       rows: CallerPermission.getRows(carrier, projectId),
-      globalPermissions:
-        carrier.userGlobalAccessPermission?.globalPermissions || [],
+      globalPermissions: isSsoSignInAwaited
+        ? []
+        : carrier.userGlobalAccessPermission?.globalPermissions || [],
     });
   }
 

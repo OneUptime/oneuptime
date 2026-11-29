@@ -1895,10 +1895,37 @@ const UTILITY_MARK: RegExp = /[-:\d]/;
 const UTILITY_CLASS: RegExp =
   /^(?:[a-z0-9-]+:)*!?-?(?:flex|grid|block|inline|hidden|relative|absolute|fixed|sticky|static|items|justify|content|self|place|gap|space|divide|p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|w|h|size|min|max|text|font|bg|border|rounded|shadow|ring|outline|opacity|z|top|left|right|bottom|inset|overflow|truncate|whitespace|break|cursor|select|pointer|transition|duration|ease|delay|animate|transform|translate|scale|rotate|sr|leading|tracking|underline|uppercase|lowercase|capitalize|italic|align|order|col|row|fill|stroke|object|aspect|container|list|decoration|grow|shrink|basis|line|from|via|to|backdrop|blur|dark|group|peer)(?:-[a-z0-9./[\]%#()]+)*$/;
 
+// One placeholder, read without the state a global pattern keeps.
+const HAS_PLACEHOLDER: RegExp = /\{\{[^{}]*\}\}/;
+
+// A mark a language may write its own way: anything but a space or a digit.
+const JOINING_MARK: RegExp = /[^\s\p{N}]/u;
+
+/*
+ * A template with no words of its own that joins its values with marks:
+ * "{{label}}, {{maintenance}}", "{{label}}: {{identifier}}", "{{title}}
+ * ({{unit}})". A language writes those marks its own way - Arabic and
+ * Persian join with "،", Chinese with "，" and writes "：", French spaces
+ * its colon - so the template is a key, which a language words like any
+ * other. Left out, it was English's marks in every language: the
+ * Dashboard's uptime bars joined a day's name and its maintenance with
+ * ", " in Arabic, Persian and Chinese (#11556). A template that is only
+ * its values and spaces ("{{first}} {{second}}") has nothing to word.
+ */
+const isJoiningTemplate: (text: string) => boolean = (
+  text: string,
+): boolean => {
+  return (
+    HAS_PLACEHOLDER.test(text) &&
+    JOINING_MARK.test(text.replace(PLACEHOLDER, ""))
+  );
+};
+
 /*
  * Whether a string is something a person reads rather than an identifier,
  * a class list, a path or a document. Explicit translation keys ("call",
- * "plural") are trusted further: they only need a letter.
+ * "plural") are trusted further: they only need a letter, or to join
+ * their values with marks (isJoiningTemplate).
  */
 export const isTranslatableText: (
   text: string,
@@ -1906,8 +1933,12 @@ export const isTranslatableText: (
 ) => boolean = (text: string, kind: ExtractedKind): boolean => {
   const trimmed: string = text.trim();
 
-  if (!trimmed || !LETTER.test(trimmed.replace(PLACEHOLDER, ""))) {
+  if (!trimmed) {
     return false;
+  }
+
+  if (!LETTER.test(trimmed.replace(PLACEHOLDER, ""))) {
+    return (kind === "call" || kind === "plural") && isJoiningTemplate(trimmed);
   }
 
   // An array-index key would be moved to the front of the JSON object.

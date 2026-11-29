@@ -8,6 +8,12 @@ OneUptime 中有些東西看起來很相似。本頁把每組相似的東西並�
 - [監測器群組、服務還是標籤？](#監測器群組服務還是標籤): 如何將你監控的內容分組。
 - [探測器、代理程式、收集器還是 Runner？](#探測器代理程式收集器還是-runner): 要安裝什麼，以及每一個使用哪種金鑰。
 - [儀表板、公開儀表板還是狀態頁面？](#儀表板公開儀表板還是狀態頁面): 要分享什麼，以及分享給誰。
+- [伺服器 / 虛擬機監控還是主機？](#伺服器-虛擬機監控還是主機): 監控一台機器的兩種方式。
+- [網站、API、合成監控還是真實使用者監控？](#網站api合成監控還是真實使用者監控): 如何監控使用者存取的入口。
+- [丟棄過濾器、遮蔽規則、日誌管線還是 Scrub It？](#丟棄過濾器遮蔽規則日誌管線還是-scrub-it): 在哪裡過濾、遮蔽或重塑遙測資料。
+- [我應該使用哪個 AI 功能？](#我應該使用哪個-ai-功能): 並列比較 OneUptime 的全部 AI 能力。
+- [Cloud、App Platforms 還是 Serverless？](#cloudapp-platforms-還是-serverless): 應該開啟哪個雲端檢視。
+- [我應該使用哪個資料庫產品？](#我應該使用哪個資料庫產品): 可觀測性、健康檢查、SQL 斷言、資料品質與安全。
 :::
 
 ## 事件、警示還是其他類型的問題？
@@ -80,6 +86,84 @@ OneUptime 的大部分功能都不需要安裝任何東西：只有在需要連�
 | [狀態頁面](/docs/status-pages/index) | 你的客戶，可以公開，也可以只對你允許的私人使用者開放。 | 客戶想知道你的服務是否正常運作，並希望收到有關事件和維護的通知。 |
 
 狀態頁面用事件和你為監測器取的名稱來溝通；儀表板則顯示它們背後的數字。
+
+## 伺服器 / 虛擬機監控還是主機？
+
+兩者都會追蹤機器的 CPU、記憶體、磁碟與程序。根據你需要帶條件的簡單可用性監控，或是完整的主機遙測來選擇。
+
+| 選擇 | 它提供什麼 | 適用情境 |
+| --- | --- | --- |
+| [伺服器 / 虛擬機監控](/docs/monitor/server-monitor) | 由基礎設施代理回報的監控器，透過條件在 CPU、記憶體、磁碟或程序異常時觸發告警或事件。 | 你需要針對單台伺服器或虛擬機的門檻告警與可用性追蹤。 |
+| [主機](/docs/telemetry/hosts) | 由 OpenTelemetry Collector 回報的完整主機遙測，包含指標、日誌、程序以及與服務和追蹤的關聯。 | 你需要將整個機群的基礎設施可觀測性與日誌、指標和追蹤串聯起來。 |
+
+伺服器 / 虛擬機監控使用監控器的密鑰；主機使用擷取金鑰。
+
+## 網站、API、合成監控還是真實使用者監控？
+
+前三種依排程從探針執行檢查。第四種量測真實瀏覽器與行動應用程式的實際體驗。
+
+| 選擇 | 檢查方式 | 適用情境 |
+| --- | --- | --- |
+| [網站監控](/docs/monitor/website-monitor) | 從探針載入 URL，檢查 HTTP 狀態碼、回應時間、標頭與頁面文字。 | 你需要為網頁或商店提供快速的可用性檢查。 |
+| [API 監控](/docs/monitor/api-monitor) | 以自訂方法、標頭和本文發送 HTTP 請求，並驗證 JSON 欄位、狀態碼與延遲。 | 你需要驗證 REST、GraphQL 或 Webhook 端點。 |
+| [合成監控](/docs/monitor/synthetic-monitor) | 在真實的無頭瀏覽器中執行 Playwright 腳本，涵蓋登入與結帳等多步驟流程。 | 你需要測試互動式使用者流程、JavaScript 渲染或畫面截圖。 |
+| [真實使用者監控](/docs/rum/index) | 從真實訪客工作階段收集頁面載入、Core Web Vitals、網路呼叫與前端錯誤。 | 你想看見真實使用者在不同裝置與地區下的實際體驗。 |
+
+即使沒有流量也能靠探針偵測中斷，而真實使用者監控則能呈現線上使用者的實際體驗。
+
+## 丟棄過濾器、遮蔽規則、日誌管線還是 Scrub It？
+
+這四項都控制遙測資料的儲存內容。依據你要丟棄資料、遮蔽欄位、轉換日誌或執行自動 PII 防護來選擇。
+
+| 工具 | 作用 | 適用情境 |
+| --- | --- | --- |
+| [丟棄過濾器](/docs/telemetry/drop-filters-and-scrub-rules) | 在擷取階段於儲存和計費之前直接丟棄符合條件的日誌、指標或追蹤。 | 吵雜的健康檢查或除錯遙測正在浪費儲存空間與預算。 |
+| [遮蔽規則](/docs/telemetry/drop-filters-and-scrub-rules) | 在擷取時對日誌、追蹤或指標中的敏感欄位進行遮蔽或雜湊處理。 | 你明確知道抵達時要隱藏哪些鍵名或模式，例如權杖或電子郵件。 |
+| [日誌管線](/docs/telemetry/log-pipelines) | 透過有序處理器解析、豐富、重新命名並重新對應日誌屬性。 | 原始日誌行需要結構化欄位、嚴重性對應或標準化。 |
+| [Scrub It](/docs/data-security/telemetry) | 資料安全提供的自動 PII 與機密偵測能力，涵蓋遙測串流並提供原則控制與發現紀錄。 | 你需要對所有遙測進行持續的敏感資料探索與合規遮蔽。 |
+
+丟棄過濾器與遮蔽規則在儲存前的擷取階段執行；日誌管線則用來重塑保留下來的資料。
+
+## 我應該使用哪個 AI 功能？
+
+OneUptime 提供六項針對不同任務的 AI 能力：提問查詢、事件調查、維運執行、修復程式碼、連接外部代理以及觀測你自己的大型語言模型。
+
+| 功能 | 作用 | 適用情境 |
+| --- | --- | --- |
+| [Ask AI](/docs/ai/ask-ai) | 針對專案的日誌、指標、追蹤、事件與監控器進行互動對話，並附上引用來源。 | 你想快速提問並查詢即時維運資料。 |
+| [OneUptime AI](/docs/ai/ai-sre) | 自動跨遙測資料調查新事件與告警，並將發現發布到時間軸。 | 你希望每次觸發告警時都自動進行根本原因分析。 |
+| [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | 使用你的操作手冊與 Runner 自動診斷並修復基礎設施問題的自主代理。 | 你希望在主機與叢集上執行引導式或自動化的維運修復。 |
+| [Code](/docs/ai/ai-agent) | 連接程式碼儲存庫，從例外或事件診斷錯誤並建立 Pull Request。 | 你希望 AI 將錯誤追溯到原始碼行並草擬修復程式。 |
+| [MCP Server](/docs/ai/mcp-server) | 透過 Model Context Protocol 向 Claude、Cursor、VS Code 等外部 AI 用戶端開放 OneUptime 工具。 | 你想讓自己的程式設計或維運助理讀取並操作 OneUptime。 |
+| [AI / LLM Observability](/docs/telemetry/ai-llm-observability) | 透過 OpenTelemetry 監控你自己的 AI 應用程式：模型延遲、Token 用量、成本、提示詞與錯誤。 | 你正在開發 LLM 功能，想觀測其效能與花費。 |
+
+前五項協助你操作 OneUptime；AI / LLM Observability 則用來監控你自己打造的 AI 應用程式。
+
+## Cloud、App Platforms 還是 Serverless？
+
+三者都從雲端供應商拉取遙測與資產清冊。依據工作負載執行的抽象層級來選擇。
+
+| 檢視 | 追蹤內容 | 適用情境 |
+| --- | --- | --- |
+| [Cloud](/docs/telemetry/cloud-accounts) | 雲端帳號（AWS、GCP、Azure）、基礎設施資源、IAM 態勢與雲端費用。 | 你需要帳號層級的全面可視性，涵蓋虛擬機、儲存桶、網路與帳單。 |
+| [App Platforms](/docs/telemetry/cloud-environments) | Vercel、Render、Fly.io、Heroku、Railway 等託管部署平台。 | 你的應用程式部署在 PaaS 上，建置、部署與日誌都在平台中。 |
+| [Serverless](/docs/telemetry/serverless-functions) | AWS Lambda、Cloud Functions、Azure Functions 等函式即服務工作負載。 | 你需要按函式追蹤呼叫次數、冷啟動、執行時間與錯誤。 |
+
+只要連接一次雲端帳號，OneUptime 就會同時填入 Cloud 與 Serverless 檢視。
+
+## 我應該使用哪個資料庫產品？
+
+資料庫出現在 OneUptime 的五個地方，因為遙測、可用性檢查、查詢斷言、資料品質與安全各自回答不同的問題。
+
+| 產品 | 檢查內容 | 適用情境 |
+| --- | --- | --- |
+| [Databases](/docs/telemetry/databases) | 透過 OpenTelemetry 蒐集資料庫遙測：查詢延遲、慢查詢、連線數、鎖定與吞吐量。 | 你需要針對 PostgreSQL、MySQL、MongoDB 或 Redis 的深度效能觀測。 |
+| [資料庫健康監控](/docs/monitor/database-health-monitor) | 依排程偵測連線能力、複寫延遲、連線池飽和度與引擎健康狀態。 | 你想在資料庫無法連線或不健康時收到告警。 |
+| [SQL 監控](/docs/monitor/sql-monitor) | 依排程執行自訂 SQL 查詢，並依條件檢查回傳的資料列或數值。 | 你想直接從查詢結果驗證商業或維運規則。 |
+| [Data Observability](/docs/data-observability/index) | 追蹤資料倉儲與管線中的資料表新鮮度、資料量、結構描述異動與異常。 | 資料團隊需要知道分析資料表何時過期或靜默中斷。 |
+| [Data Security](/docs/data-security/index) | 探索敏感資料、監控高風險存取行為並在資料存放區套用合規原則。 | 安全團隊需要找出暴露的 PII 並稽核資料庫存取。 |
+
+看效能用 Databases，看可用性用資料庫健康監控，看資料倉儲新鮮度用 Data Observability。
 
 ## 後續步驟
 

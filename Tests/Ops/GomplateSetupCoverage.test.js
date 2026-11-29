@@ -1139,7 +1139,7 @@ describe("configure.sh's setup_gomplate", () => {
   });
 
   function which(tool) {
-    const result = spawnSync("bash", ["-c", `command -v ${tool}`], {
+    const result = spawnSync("bash", ["--norc", "-c", `command -v ${tool}`], {
       encoding: "utf8",
     });
     return result.stdout.trim();
@@ -1270,7 +1270,11 @@ describe("the setup-gomplate action pins the gomplate configure.sh pins", () => 
 
     const result = spawnSync(
       "bash",
-      ["-c", `set -euo pipefail\n${readsVersion}\nprintf '%s' "$version"`],
+      [
+        "--norc",
+        "-c",
+        `set -euo pipefail\n${readsVersion}\nprintf '%s' "$version"`,
+      ],
       { cwd: REPO_ROOT, encoding: "utf8" },
     );
 

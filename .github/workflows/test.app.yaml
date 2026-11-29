@@ -168,7 +168,11 @@ jobs:
   # condition to PREWHERE, and 25.8 and 26.3 at Debug in the query condition
   # cache's line. SecurityScanQueriesClickhouse holds every scan read to
   # writing none of them down, so it runs against each of those too, the
-  # stock image logging at Trace. Nightly and by hand, not on every pull
+  # stock image logging at Trace. So does PersonalValuesClickhouse (#11622,
+  # #11623): the reads of a person's values - an address beside its token,
+  # a case's values, observables, a metric named after a user, a project's
+  # own pattern, a watchlist - and 24.8 is where its older analyzer spells
+  # what other versions keep hex. Nightly and by hand, not on every pull
   # request: the organization runs twenty jobs at once, and pull requests
   # queue for them.
   clickhouse-versions:
@@ -207,7 +211,7 @@ jobs:
         with:
           working-directory: packages/App
       # One server at a time, each version's failures reported apart.
-      - name: The security scans' reads against each version
+      - name: The security scans' reads, and the reads of a person's values, against each version
         working-directory: packages/App
         run: |
           cp ../../config.example.env ../../config.env
@@ -221,7 +225,7 @@ jobs:
             echo "::group::ClickHouse $(wget -qO- "http://default:test@localhost:$port/?query=SELECT%20version()")"
             TEST_CLICKHOUSE_URL="http://default:test@localhost:$port" \
               NODE_OPTIONS=--max-old-space-size=4096 \
-              node node_modules/.bin/jest Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts --forceExit \
+              node node_modules/.bin/jest Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts Tests/Telemetry/PersonalValuesClickhouse.test.ts --runInBand --forceExit \
               || failed="$failed $port"
             echo "::endgroup::"
           done

@@ -67,6 +67,16 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
    * anything to show.
    */
   emptyMessage?: string | undefined;
+  /*
+   * Forwarded to Detail: optional wrapper around each rendered field value
+   * (used by CardModelDetail's opt-in inline scalar edit).
+   */
+  renderFieldValue?:
+    | ((
+        field: DetailField<TBaseModel>,
+        renderedValue: ReactElement,
+      ) => ReactElement)
+    | undefined;
 }
 
 const ModelDetail: <TBaseModel extends BaseModel>(
@@ -497,6 +507,7 @@ const ModelDetail: <TBaseModel extends BaseModel>(
       emptyMessage={props.emptyMessage}
       recordActivity={recordActivity}
       recordHistoryRoute={recordHistoryRoute}
+      renderFieldValue={props.renderFieldValue}
     />
   );
 };

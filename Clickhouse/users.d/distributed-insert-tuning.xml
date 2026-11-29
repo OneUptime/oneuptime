@@ -25,6 +25,16 @@
             <!-- Write to the local replica directly (ClickHouse's own default) rather
                  than going out over the TCP pool to localhost. -->
             <prefer_localhost_replica>1</prefer_localhost_replica>
+            <!-- Keep async-insert batches up to 100 MiB buffered for up to 1s so
+                 ClickHouse writes ~1 fat part per second per table rather than
+                 exploding part counts under high ingest concurrency. -->
+            <async_insert_max_data_size>104857600</async_insert_max_data_size>
+            <async_insert_busy_timeout_ms>1000</async_insert_busy_timeout_ms>
+            <!-- Spill large GROUP BY / ORDER BY queries to temporary disk once
+                 they exceed 2 GiB instead of failing with MEMORY_LIMIT_EXCEEDED
+                 or triggering OOM kills. -->
+            <max_bytes_before_external_group_by>2147483648</max_bytes_before_external_group_by>
+            <max_bytes_before_external_sort>2147483648</max_bytes_before_external_sort>
         </default>
     </profiles>
 </clickhouse>

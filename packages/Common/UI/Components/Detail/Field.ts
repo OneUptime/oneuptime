@@ -62,6 +62,12 @@ export interface FieldBase<T> {
    * App/Tests/RecordIdLineGuard.test.ts.
    */
   showIdAsField?: boolean | undefined;
+  /*
+   * Opt in or out of inline click-to-edit when CardModelDetail enables
+   * enableInlineEdit. True forces inline edit even on fields with a custom
+   * getElement renderer; false keeps the field read-only in the detail grid.
+   */
+  inlineEdit?: boolean | undefined;
 }
 
 export default interface Field<T> extends FieldBase<T> {

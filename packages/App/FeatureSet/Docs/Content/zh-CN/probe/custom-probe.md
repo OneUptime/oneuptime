@@ -128,7 +128,7 @@ spec:
 :::
 
 > [!TIP]
-> 需要检查私有地址（如 `http://10.0.0.5/health`）的探测器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允许之前，探测器会拒绝私有地址：参见 [私有网络访问](/docs/self-hosted/private-network-access)。
+> 需要检查私有地址（如 `http://10.0.0.5/health`）的探测器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允许之前，探测器会拒绝私有地址：参见 [私有网络访问](/docs/self-hosted/private-network-access)。 如果不需要在宿主机端口被动接收 Syslog 或流数据，请设置 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 和 `PROBE_NETFLOW_RECEIVER_ENABLED=false`（或使用服务器提供的 `/install/probe` 脚本，它默认关闭这两个监听器）。
 
 ## 更新探测器
 

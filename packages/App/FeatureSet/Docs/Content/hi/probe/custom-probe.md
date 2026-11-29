@@ -128,7 +128,7 @@ spec:
 :::
 
 > [!TIP]
-> जिस प्रोब को निजी पतों की जाँच करनी है, जैसे `http://10.0.0.5/health`, उसे `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` चाहिए। जब तक आप अनुमति नहीं देते, प्रोब निजी पतों को अस्वीकार करते हैं: [निजी नेटवर्क पहुँच](/docs/self-hosted/private-network-access) देखें।
+> जिस प्रोब को निजी पतों की जाँच करनी है, जैसे `http://10.0.0.5/health`, उसे `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` चाहिए। जब तक आप अनुमति नहीं देते, प्रोब निजी पतों को अस्वीकार करते हैं: [निजी नेटवर्क पहुँच](/docs/self-hosted/private-network-access) देखें। यदि आपको होस्ट पोर्ट पर पैसिव Syslog या फ़्लो कलेक्शन नहीं चाहिए, तो `PROBE_SYSLOG_RECEIVER_ENABLED=false` और `PROBE_NETFLOW_RECEIVER_ENABLED=false` सेट करें (या अपने सर्वर की `/install/probe` स्क्रिप्ट उपयोग करें, जो उन्हें डिफ़ॉल्ट रूप से बंद रखती है)।
 
 ## प्रोब अपडेट करें
 

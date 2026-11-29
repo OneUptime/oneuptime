@@ -237,7 +237,7 @@ const MonitorCriteria: FunctionComponent<
 
     return (
       <CardModelDetail
-        name="Monitoring Criteria"
+        name="Criteria"
         editButtonText="Edit Criteria"
         cardProps={{
           title: "Criteria",

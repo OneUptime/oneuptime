@@ -144,6 +144,64 @@ describe("APIKeyAccessPermission.getMasterApiTenantAccessPermission", () => {
     expect(permissionValues(perm.permissions)).toContain(
       Permission.CurrentUser,
     );
+    // And what every key reads the project's settings through (#11653).
+    expect(permissionValues(perm.permissions)).toContain(
+      Permission.ProjectApiKey,
+    );
+  });
+});
+
+/*
+ * PROJECT API KEY (#11653). The project's settings were read by every caller
+ * through the SSO marker, which a session that has not signed in with the
+ * SSO its project requires holds too. Their lists name Project User and
+ * Project API Key instead, so every key holds it, whatever it was given, and
+ * reads them as before: SSO does not apply to a key.
+ */
+describe("APIKeyAccessPermission.withApiKeyDefaults", () => {
+  it("is the rows every set starts with, Project API Key, then the key's own rows, in that order", () => {
+    const own: UserPermission = {
+      permission: Permission.MonitorViewer,
+      labelIds: [],
+      isBlockPermission: false,
+      _type: "UserPermission",
+    };
+
+    const perm: UserTenantAccessPermission =
+      APIKeyAccessPermission.withApiKeyDefaults(projectId, [own]);
+
+    expect(perm.projectId.toString()).toBe(projectId.toString());
+    expect(permissionValues(perm.permissions)).toEqual([
+      Permission.CurrentUser,
+      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.MonitorViewer,
+    ]);
+    // Granted on no team's behalf, unscoped, and never a block.
+    expect(perm.permissions[2]).toEqual({
+      permission: Permission.ProjectApiKey,
+      labelIds: [],
+      isBlockPermission: false,
+      _type: "UserPermission",
+    });
+    // Not membership: a key is no member, and reads no member furniture.
+    expect(permissionValues(perm.permissions)).not.toContain(
+      Permission.ProjectUser,
+    );
+  });
+
+  it("leaves the key's own rows as they are: a block stays a block", () => {
+    const blocked: UserPermission = {
+      permission: Permission.ProjectApiKey,
+      labelIds: [],
+      isBlockPermission: true,
+      _type: "UserPermission",
+    };
+
+    const perm: UserTenantAccessPermission =
+      APIKeyAccessPermission.withApiKeyDefaults(projectId, [blocked]);
+
+    expect(perm.permissions[perm.permissions.length - 1]).toBe(blocked);
   });
 });
 
@@ -210,6 +268,12 @@ describe("APIKeyAccessPermission.getApiTenantAccessPermission", () => {
     expect(permissionValues(perm.permissions)).toContain(
       Permission.CurrentUser,
     );
+    // A key given nothing still reads the project's settings, as before #11653.
+    expect(permissionValues(perm.permissions)).toEqual([
+      Permission.CurrentUser,
+      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+    ]);
   });
 
   it("maps each stored permission row onto the tenant permission", async () => {

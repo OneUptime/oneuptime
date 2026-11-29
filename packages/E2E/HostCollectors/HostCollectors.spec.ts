@@ -10,6 +10,7 @@ import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 import { NO_BREAK_SPACE } from "../SuiteHelpers/NoBreakSpaces";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Adding a host in one command, and the collectors OneUptime manages on
@@ -658,12 +659,10 @@ test("Collector Configs says how a host gets its config, who each config is for 
     await expect(item).toContainText(description);
   }
   // Read left to right on a laptop, a chevron between each two.
-  const firstStep: { x: number; y: number } = (await order
-    .getByTestId("host-collector-config-order-step-1")
-    .boundingBox())!;
-  const lastStep: { x: number; y: number } = (await order
-    .getByTestId("host-collector-config-order-step-3")
-    .boundingBox())!;
+  const [firstStep, lastStep] = (await boxesInOneFrame([
+    order.getByTestId("host-collector-config-order-step-1"),
+    order.getByTestId("host-collector-config-order-step-3"),
+  ])) as [FrameBox, FrameBox];
   expect(lastStep.x).toBeGreaterThan(firstStep.x);
   expect(Math.abs(lastStep.y - firstStep.y)).toBeLessThanOrEqual(1);
   await expect(
@@ -1521,12 +1520,10 @@ test("on a phone the pages fit", async ({ page }: { page: Page }) => {
   await open(page, CONFIGS);
   // How a host gets its config: the steps one under another, no chevrons.
   const order: Locator = page.getByTestId("host-collector-config-order");
-  const firstStep: { x: number; y: number; height: number } = (await order
-    .getByTestId("host-collector-config-order-step-1")
-    .boundingBox())!;
-  const secondStep: { x: number; y: number } = (await order
-    .getByTestId("host-collector-config-order-step-2")
-    .boundingBox())!;
+  const [firstStep, secondStep] = (await boxesInOneFrame([
+    order.getByTestId("host-collector-config-order-step-1"),
+    order.getByTestId("host-collector-config-order-step-2"),
+  ])) as [FrameBox, FrameBox];
   expect(secondStep.y).toBeGreaterThanOrEqual(
     firstStep.y + firstStep.height - 1,
   );
@@ -1539,12 +1536,10 @@ test("on a phone the pages fit", async ({ page }: { page: Page }) => {
   const linuxDefault: Locator = page.getByTestId(
     "host-collector-default-row-linux",
   );
-  const nameBox: { y: number; height: number } = (await linuxDefault
-    .getByText("OneUptime default for Linux", { exact: true })
-    .boundingBox())!;
-  const viewBox: { y: number } = (await page
-    .getByTestId("host-collector-default-linux")
-    .boundingBox())!;
+  const [nameBox, viewBox] = (await boxesInOneFrame([
+    linuxDefault.getByText("OneUptime default for Linux", { exact: true }),
+    page.getByTestId("host-collector-default-linux"),
+  ])) as [FrameBox, FrameBox];
   expect(viewBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height - 1);
   await expectNoSidewaysScroll(page, { tolerance: 1 });
   await screenshot(page, "collector-configs-phone");
@@ -1577,10 +1572,10 @@ test("on a phone the pages fit", async ({ page }: { page: Page }) => {
     { exact: false },
   );
   const link: Locator = connected.getByRole("link", { name: "View host" });
-  const sentenceBox: { x: number; y: number; width: number; height: number } =
-    (await sentence.boundingBox())!;
-  const linkBox: { x: number; y: number; width: number; height: number } =
-    (await link.boundingBox())!;
+  const [sentenceBox, linkBox] = (await boxesInOneFrame([sentence, link])) as [
+    FrameBox,
+    FrameBox,
+  ];
   expect(sentenceBox.width).toBeGreaterThan(200);
   expect(linkBox.y).toBeGreaterThanOrEqual(
     sentenceBox.y + sentenceBox.height - 1,

@@ -4703,5 +4703,22 @@
   "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "Rien n'est à changer sur la sonde : les réplicas App ne lui confient pas son travail (voir Distribution du travail aux sondes ci-dessus), et elle rattrape son retard dès qu'ils le font.",
   "Rename": "Renommer",
   "Rename {{itemName}}": "Renommer : {{itemName}}",
-  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Les sélecteurs n'affichent chaque élément de type {{kind}} que par son nom. Donnez à celui-ci un nom qu'aucun autre élément de type {{kind}} de ce projet ne porte."
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Les sélecteurs n'affichent chaque élément de type {{kind}} que par son nom. Donnez à celui-ci un nom qu'aucun autre élément de type {{kind}} de ce projet ne porte.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Votre autorisation est limitée aux {{items}} portant l'étiquette {{labels}}, et cet élément ({{otherItem}}) ne porte aucune de ces étiquettes non plus.",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Votre autorisation est limitée aux {{items}} portant certaines étiquettes, et cet élément ({{otherItem}}) ne porte aucune de ces étiquettes non plus.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Votre autorisation est limitée aux {{items}} portant l'étiquette {{labels}}, et ceci n'est rattaché qu'à des {{items}} ne portant aucune de ces étiquettes.",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Votre autorisation est limitée aux {{items}} portant certaines étiquettes, et ceci n'est rattaché qu'à des {{items}} ne portant aucune de ces étiquettes.",
+  "Personal Views": "Vues personnelles",
+  "Project Views": "Vues du projet",
+  "Update Current View": "Mettre à jour la vue actuelle",
+  "Share with project": "Partager avec le projet",
+  "Everyone in this project can see and use this view.": "Toutes les personnes de ce projet peuvent voir et utiliser cette vue.",
+  "Duplicate": "Dupliquer",
+  "Duplicate {{itemName}}": "Dupliquer : {{itemName}}",
+  "Remove this filter": "Retirer ce filtre",
+  "Remove {{filter}} filter": "Retirer le filtre {{filter}}",
+  "Filter: {{count}} applied": "Filtre : {{count}} appliqués",
+  "Filter: {{count}} applied_one": "Filtre : {{count}} appliqué",
+  "Discard unsaved changes?": "Annuler les modifications non enregistrées ?",
+  "Keep Editing": "Continuer la modification"
 }

@@ -8,6 +8,7 @@ import {
 import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * HANDING AN INCIDENT'S ROLES ON (#10191, #10195), on the real incident and
@@ -301,10 +302,10 @@ test.describe("the header's commander hands the role on (#10195)", () => {
       .toBe("1");
 
     // Right under the name.
-    const control: { x: number; y: number; width: number; height: number } =
-      (await name.boundingBox())!;
-    const popup: { x: number; y: number; width: number; height: number } =
-      (await list.boundingBox())!;
+    const [control, popup] = (await boxesInOneFrame([name, list])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(popup.y, "under the name").toBeGreaterThanOrEqual(
       control.y + control.height - 0.5,
     );

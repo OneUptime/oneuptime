@@ -28,6 +28,7 @@ import SecurityBlockService from "../../../Server/Services/SecurityBlockService"
 import SecurityBlockCloudWafService from "../../../Server/Services/SecurityBlockCloudWafService";
 import SecurityWatchlistService from "../../../Server/Services/SecurityWatchlistService";
 import ThreatIntelFeedService from "../../../Server/Services/ThreatIntelFeedService";
+import ColumnRefusalMessage from "../../../Server/Types/Database/Permissions/ColumnRefusalMessage";
 import QueryPermission from "../../../Server/Types/Database/Permissions/QueryPermission";
 import Select from "../../../Server/Types/Database/Select";
 import CloudAccount from "../../../Models/DatabaseModels/CloudAccount";
@@ -329,6 +330,12 @@ interface Joiner {
   filterColumn: string;
   // Who may read the record itself, as a refusal names them.
   whoMay: string;
+  /*
+   * Why a reader who may read none of the joined records - one that reads
+   * them only through a record it may not read - is refused, said instead
+   * of who may read the record (#10472).
+   */
+  whyNoneFor?: Map<Reader, string> | undefined;
 }
 
 const SECURITY_RECORD_READERS: string =
@@ -374,9 +381,22 @@ const READS_BLOCKS_AND_CASES: Reader = customRole(
   "a custom role that reads blocks and cases",
   [Permission.ReadSecurityBlock, Permission.ReadSecurityCase],
 );
+/*
+ * A playbook run is read through its security case: a role that reads
+ * runs and no case reads none of them (#10472), through a block as on the
+ * run's own page.
+ */
 const READS_BLOCKS_AND_RUNS: Reader = customRole(
   "a custom role that reads blocks and playbook runs",
   [Permission.ReadSecurityBlock, Permission.ReadSecurityPlaybookRun],
+);
+const READS_BLOCKS_RUNS_AND_CASES: Reader = customRole(
+  "a custom role that reads blocks, playbook runs and the cases they are run on",
+  [
+    Permission.ReadSecurityBlock,
+    Permission.ReadSecurityPlaybookRun,
+    Permission.ReadSecurityCase,
+  ],
 );
 // A blocklist reader given the project's cloud resources too: reads a WAF's connection (#10344).
 const READS_BLOCKS_AND_CLOUD: Reader = customRole(
@@ -600,11 +620,34 @@ const JOINERS: Array<Joiner> = [
       value: "198.51.100.9",
       securityPlaybookRunId: RUN["_id"],
     },
-    readers: [OWNER, ADMIN, ...SECURITY_TIERS, READS_BLOCKS],
-    readsRelated: [OWNER, ADMIN, ...SECURITY_TIERS, READS_BLOCKS_AND_RUNS],
+    readers: [
+      OWNER,
+      ADMIN,
+      ...SECURITY_TIERS,
+      READS_BLOCKS,
+      READS_BLOCKS_AND_RUNS,
+    ],
+    readsRelated: [
+      OWNER,
+      ADMIN,
+      ...SECURITY_TIERS,
+      READS_BLOCKS_RUNS_AND_CASES,
+    ],
     labels: [],
     filterColumn: "playbookName",
     whoMay: `You need one of these permissions: ${SECURITY_RECORD_READERS}, Read Security Playbook Run.`,
+    whyNoneFor: new Map<Reader, string>([
+      [
+        READS_BLOCKS_AND_RUNS,
+        // As the rule writes it.
+        ColumnRefusalMessage.getNoneReadSentence(new SecurityPlaybookRun(), {
+          readThrough: {
+            model: new SecurityCase(),
+            permissions: new SecurityCase().getReadPermissions(),
+          },
+        }),
+      ],
+    ]),
   },
   {
     // The connection a cloud's resource is read through, for App Platforms' levels too (#10289).
@@ -694,6 +737,11 @@ function labelsOf(model: BaseModel): Array<string> {
       );
     })
     .sort();
+}
+
+// What a refusal of `reader` says of who may read the joined record.
+function whoMayOf(joiner: Joiner, reader: Reader): string {
+  return joiner.whyNoneFor?.get(reader) || joiner.whoMay;
 }
 
 function narrowReadersOf(joiner: Joiner): Array<Reader> {
@@ -1083,7 +1131,7 @@ describe("after: through each relation, the rest of the record is read only by w
       if (!readsRelated) {
         expect({ status: sent.status, refusal: refusalOf(sent) }).toEqual({
           status: REFUSED,
-          refusal: `You do not have permissions to read ${held[0]} of ${joiner.relatedModel.singularName} through ${joiner.relation} on ${new (joiner.service.modelType as { new (): BaseModel })().singularName}. ${joiner.whoMay}`,
+          refusal: `You do not have permissions to read ${held[0]} of ${joiner.relatedModel.singularName} through ${joiner.relation} on ${new (joiner.service.modelType as { new (): BaseModel })().singularName}. ${whoMayOf(joiner, reader)}`,
         });
         // Refused before the table is read.
         expect(table.repository.find).not.toHaveBeenCalled();
@@ -1135,7 +1183,7 @@ describe("after: through each relation, the rest of the record is read only by w
       expect(refusalOf(sent)).toContain(
         `You do not have permissions to read ${column} of ${joiner.relatedModel.singularName} through ${joiner.relation}`,
       );
-      expect(refusalOf(sent)).toContain(joiner.whoMay);
+      expect(refusalOf(sent)).toContain(whoMayOf(joiner, reader));
       expect(table.repository.find).not.toHaveBeenCalled();
     },
   );

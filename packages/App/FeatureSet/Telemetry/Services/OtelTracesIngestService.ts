@@ -1,6 +1,7 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import { TelemetryBatch } from "Common/Server/Utils/PatternWorkScope";
 import {
+  ScalarEntityKeys,
   TelemetryServiceMetadata,
   getScalarEntityKeyColumns,
 } from "Common/Server/Services/OpenTelemetryIngestService";
@@ -447,6 +448,7 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
       let totalSpansProcessed: number = 0;
 
       const projectId: ObjectID = (req as TelemetryRequest).projectId;
+      const projectIdString: string = projectId.toString();
 
       /*
        * CLIENT spans that call a database get that server's endpoint key on
@@ -498,31 +500,26 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
       }
 
       /*
-       * The addresses this batch's IP Address Hash rules hide, kept for
-       * Security Events' address vault when Security Events reads the
-       * project's traces (#10395): null - and nothing kept - otherwise.
-       * Written once, after the batch's spans are stored, never awaited:
-       * a span is stored with its token whatever the vault does.
+       * The addresses and users this batch's Hash rules hide, kept for
+       * Security Events' vaults when Security Events reads the project's
+       * traces (#10395, #10632): null - and nothing kept - otherwise.
+       * Both vault initializers are independent, so start them in parallel.
        */
-      const addressVault: SecurityAddressVaultBatch | null =
-        await SecurityAddressVaultWriter.startBatch({
+      const [addressVault, userVault]: [
+        SecurityAddressVaultBatch | null,
+        SecurityUserVaultBatch | null,
+      ] = await Promise.all([
+        SecurityAddressVaultWriter.startBatch({
           projectId: projectId,
           signal: "trace",
           scrubRules: scrubRules,
-        });
-
-      /*
-       * The users this batch's Hash rules hide where Security Events reads a
-       * user, kept for its user vault when Security Events reads the
-       * project's traces (#10632): null - and nothing kept - otherwise. Written
-       * after the batch's traces, never awaited, as the address vault is.
-       */
-      const userVault: SecurityUserVaultBatch | null =
-        await SecurityUserVaultWriter.startBatch({
+        }),
+        SecurityUserVaultWriter.startBatch({
           projectId: projectId,
           signal: "trace",
           scrubRules: scrubRules,
-        });
+        }),
+      ]);
 
       /*
        * The event loop is handed back by the time the work took, not every
@@ -595,39 +592,44 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
           ]);
 
           /*
-           * Generic Host auto-discovery from resource attributes.
-           * Traces don't carry infra metrics; we gate on resource
-           * signals (os.type / container.runtime) so app-only traces
-           * don't flood the Hosts list. K8s telemetry routes to the
-           * KubernetesCluster id instead.
+           * Generic Host auto-discovery and the independent serverless,
+           * cloud-resource, and RUM auto-discoveries run concurrently to
+           * avoid serializing four separate cache/DB round-trips per resource.
            */
-          const hostId: ObjectID | null = await this.autoDiscoverHost({
-            projectId,
-            attributes: resourceAttributes_raw,
-            hasInfraSignal: false,
-            dockerHostId,
-            podmanHostId,
-            kubernetesClusterId,
-          });
-
-          const serverlessFunctionId: ObjectID | null =
-            await this.autoDiscoverServerless({
+          const [
+            hostId,
+            serverlessFunctionId,
+            cloudResourceId,
+            rumApplicationId,
+          ]: [
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+          ] = await Promise.all([
+            this.autoDiscoverHost({
               projectId,
               attributes: resourceAttributes_raw,
-            });
-
-          const cloudResourceId: ObjectID | null =
-            await this.autoDiscoverCloudResource({
+              hasInfraSignal: false,
+              dockerHostId,
+              podmanHostId,
+              kubernetesClusterId,
+            }),
+            this.autoDiscoverServerless({
+              projectId,
+              attributes: resourceAttributes_raw,
+            }),
+            this.autoDiscoverCloudResource({
               projectId,
               attributes: resourceAttributes_raw,
               signal: CloudAppTelemetrySignal.Traces,
-            });
-
-          const rumApplicationId: ObjectID | null = await this.autoDiscoverRum({
-            projectId,
-            attributes: resourceAttributes_raw,
-            signal: RumTelemetrySignal.Traces,
-          });
+            }),
+            this.autoDiscoverRum({
+              projectId,
+              attributes: resourceAttributes_raw,
+              signal: RumTelemetrySignal.Traces,
+            }),
+          ]);
 
           const serviceMetadata: TelemetryServiceMetadata =
             await this.resolveTelemetryResource({
@@ -663,6 +665,13 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
           ) {
             continue;
           }
+
+          const primaryEntityId: ObjectID = serviceMetadata.primaryEntityId!;
+          const primaryEntityIdString: string = primaryEntityId.toString();
+          const resourceEntityKeys: Array<string> =
+            serviceMetadata.entityKeys || [];
+          const resourceScalarEntityKeys: ScalarEntityKeys =
+            getScalarEntityKeyColumns(serviceMetadata);
 
           const stampHostName: string | null =
             OtelIngestBaseService.getStringAttribute(
@@ -790,9 +799,6 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
                     }),
                     prefixedScopeAttributes,
                   );
-
-                  const primaryEntityId: ObjectID =
-                    serviceDictionary[serviceName]!.primaryEntityId!;
 
                   const spanId: string = this.convertBase64ToHexSafe(
                     span["spanId"] as string | undefined,
@@ -1045,10 +1051,34 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
                     { statusCode: statusCode, events: spanEvents },
                   );
 
-                  const spanEvaluationRow: JSONObject =
-                    this.buildSpanEvaluationRow({
-                      projectId: projectId,
-                      primaryEntityId: primaryEntityId,
+                  /*
+                   * Fast path when the project has no trace drop filters:
+                   * construct the final span row in ONE object literal in
+                   * exact byte-for-byte column order instead of building a
+                   * 43-field evaluationRow and spread-copying all 43 fields
+                   * into a second object. When drop filters exist, keep the
+                   * two-phase path so dropped spans never pay for _id /
+                   * createdAt / retentionDate.
+                   */
+                  let spanRow: JSONObject;
+                  if (dropFilters.length === 0) {
+                    const ingestionStamp: IngestionStamp = getIngestionStamp();
+                    const retentionDays: number =
+                      resolveTelemetryRetentionInDays({
+                        pillar: "traces",
+                        bucketKey: statusCode,
+                        serviceConfig: serviceMetadata.serviceRetentionConfig,
+                        serviceRetentionInDays:
+                          serviceMetadata.serviceRetentionInDays,
+                        projectConfig: serviceMetadata.projectRetentionConfig,
+                        projectRetentionInDays:
+                          serviceMetadata.projectRetentionInDays,
+                      });
+                    spanRow = this.buildSpanRow({
+                      projectIdString: projectIdString,
+                      primaryEntityIdString: primaryEntityIdString,
+                      entityKeys: resourceEntityKeys,
+                      scalarEntityKeys: resourceScalarEntityKeys,
                       attributes: spanAttributes,
                       attributeKeys: attributeKeys,
                       traceId: traceId,
@@ -1068,36 +1098,59 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
                       hasException: hasException,
                       isRootSpan: !parentSpanId || parentSpanId === "",
                       llmFields: llmFields,
-                      serviceMetadata: serviceDictionary[serviceName]!,
+                      serviceMetadata: serviceMetadata,
+                      stamps: {
+                        id: ObjectID.generateTimeOrdered().toString(),
+                        createdAt: ingestionStamp.db,
+                        retentionDate: getRetentionDateDb(
+                          ingestionStamp,
+                          retentionDays,
+                        ),
+                      },
+                    });
+                  } else {
+                    const spanEvaluationRow: JSONObject = this.buildSpanRow({
+                      projectIdString: projectIdString,
+                      primaryEntityIdString: primaryEntityIdString,
+                      entityKeys: resourceEntityKeys,
+                      scalarEntityKeys: resourceScalarEntityKeys,
+                      attributes: spanAttributes,
+                      attributeKeys: attributeKeys,
+                      traceId: traceId,
+                      spanId: spanId,
+                      sessionTraceState: sessionTraceState,
+                      parentSpanId: parentSpanId,
+                      traceState: traceState,
+                      statusCode: statusCode,
+                      statusMessage: statusMessage,
+                      name: obiSpan.name,
+                      kind: obiSpan.kind,
+                      startTime: startTime,
+                      endTime: endTime,
+                      durationUnixNano: durationUnixNano,
+                      events: spanEvents,
+                      links: spanLinks,
+                      hasException: hasException,
+                      isRootSpan: !parentSpanId || parentSpanId === "",
+                      llmFields: llmFields,
+                      serviceMetadata: serviceMetadata,
                     });
 
-                  /*
-                   * Apply trace pipeline: drop filter -> scrub -> pipeline.
-                   * Order matches logs: a dropped span never reaches scrub/pipeline.
-                   *
-                   * The drop filter evaluates the span row BEFORE the three
-                   * ingest-generated fields (_id, createdAt, retentionDate)
-                   * are stamped on — finalizeSpanRow below adds them only
-                   * for spans that survive, so a dropped span never pays for
-                   * _id generation or retention resolution. Every field a
-                   * filter can meaningfully target (names, ids, attributes,
-                   * timings, status, ...) is present at evaluation time.
-                   */
-                  if (
-                    dropFilters.length > 0 &&
-                    TraceDropFilterService.shouldDropSpan(
-                      spanEvaluationRow,
-                      dropFilters,
-                    )
-                  ) {
-                    continue;
-                  }
+                    if (
+                      TraceDropFilterService.shouldDropSpan(
+                        spanEvaluationRow,
+                        dropFilters,
+                      )
+                    ) {
+                      continue;
+                    }
 
-                  let spanRow: JSONObject = this.finalizeSpanRow({
-                    evaluationRow: spanEvaluationRow,
-                    statusCode: statusCode,
-                    serviceMetadata: serviceDictionary[serviceName]!,
-                  });
+                    spanRow = this.finalizeSpanRow({
+                      evaluationRow: spanEvaluationRow,
+                      statusCode: statusCode,
+                      serviceMetadata: serviceMetadata,
+                    });
+                  }
 
                   if (scrubRules.length > 0) {
                     spanRow = TraceScrubRuleService.scrubSpan(
@@ -1755,16 +1808,18 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
   }
 
   /*
-   * The drop-filter-visible slice of a span row: every column of the full
-   * row EXCEPT the three ingest-generated stamps (_id, createdAt,
-   * retentionDate), in the full row's exact field order. The drop filter
-   * runs against this object; finalizeSpanRow prepends/appends the three
-   * stamps only for spans that survive it, so a dropped span never pays for
-   * ObjectID generation, the ingestion stamp or retention resolution.
+   * Build a span row in exact byte-for-byte ClickHouse column order. When
+   * `stamps` is provided (the no-drop-filter fast path), `_id`, `createdAt`,
+   * and `retentionDate` are included directly in a single object literal,
+   * avoiding a 43-field intermediate evaluation row and object spread. When
+   * `stamps` is omitted, only the drop-filter-visible slice is built so
+   * dropped spans never pay for ObjectID generation or retention resolution.
    */
-  private static buildSpanEvaluationRow(data: {
-    projectId: ObjectID;
-    primaryEntityId: ObjectID;
+  private static buildSpanRow(data: {
+    projectIdString: string;
+    primaryEntityIdString: string;
+    entityKeys: Array<string>;
+    scalarEntityKeys: ScalarEntityKeys;
     attributes: Dictionary<AttributeType | Array<AttributeType>>;
     attributeKeys: Array<string>;
     traceId: string;
@@ -1785,45 +1840,94 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
     isRootSpan: boolean;
     llmFields: LlmSpanFields;
     serviceMetadata: TelemetryServiceMetadata;
+    stamps?:
+      | {
+          id: string;
+          createdAt: string;
+          retentionDate: string;
+        }
+      | undefined;
   }): JSONObject {
+    const startTimeDb: string = OneUptimeDate.toClickhouseDateTime(
+      data.startTime.date,
+    );
+    const endTimeDb: string = OneUptimeDate.toClickhouseDateTime(
+      data.endTime.date,
+    );
+    const sessionId: string =
+      data.sessionTraceState !== null
+        ? data.sessionTraceState.sessionId
+        : readSessionIdFromAttributes(data.attributes);
+    const entrySpan: boolean = isEntrySpan({
+      isRootSpan: data.isRootSpan,
+      kind: data.kind,
+    });
+
+    if (data.stamps) {
+      return {
+        _id: data.stamps.id,
+        createdAt: data.stamps.createdAt,
+        projectId: data.projectIdString,
+        primaryEntityId: data.primaryEntityIdString,
+        primaryEntityType: data.serviceMetadata.primaryEntityType,
+        entityKeys: data.entityKeys,
+        ...data.scalarEntityKeys,
+        startTime: startTimeDb,
+        endTime: endTimeDb,
+        startTimeUnixNano: data.startTime.nano,
+        endTimeUnixNano: data.endTime.nano,
+        durationUnixNano: data.durationUnixNano,
+        traceId: data.traceId,
+        spanId: data.spanId,
+        sessionId: sessionId,
+        parentSpanId: data.parentSpanId,
+        traceState: data.traceState || "",
+        attributes: data.attributes,
+        attributeKeys: data.attributeKeys,
+        statusCode: Number(data.statusCode),
+        statusMessage: data.statusMessage || "",
+        name: data.name,
+        kind: data.kind,
+        events: data.events,
+        links: data.links,
+        hasException: data.hasException,
+        isRootSpan: data.isRootSpan,
+        isEntrySpan: entrySpan,
+        isLlmSpan: data.llmFields.isLlmSpan,
+        llmSystem: data.llmFields.llmSystem,
+        llmOperation: data.llmFields.llmOperation,
+        llmRequestModel: data.llmFields.llmRequestModel,
+        llmResponseModel: data.llmFields.llmResponseModel,
+        llmAgentName: data.llmFields.llmAgentName,
+        llmToolName: data.llmFields.llmToolName,
+        llmInputTokens: data.llmFields.llmInputTokens,
+        llmOutputTokens: data.llmFields.llmOutputTokens,
+        llmTotalTokens: data.llmFields.llmTotalTokens,
+        llmCost: data.llmFields.llmCost,
+        llmConversationId: data.llmFields.llmConversationId,
+        llmUserId: data.llmFields.llmUserId,
+        llmUserEmail: data.llmFields.llmUserEmail,
+        llmTeam: data.llmFields.llmTeam,
+        llmCallKind: data.llmFields.llmCallKind,
+        llmIssues: data.llmFields.llmIssues,
+        retentionDate: data.stamps.retentionDate,
+      };
+    }
+
     return {
-      projectId: data.projectId.toString(),
-      primaryEntityId: data.primaryEntityId.toString(),
+      projectId: data.projectIdString,
+      primaryEntityId: data.primaryEntityIdString,
       primaryEntityType: data.serviceMetadata.primaryEntityType,
-      entityKeys: data.serviceMetadata.entityKeys || [],
-      ...getScalarEntityKeyColumns(data.serviceMetadata),
-      startTime: OneUptimeDate.toClickhouseDateTime(data.startTime.date),
-      endTime: OneUptimeDate.toClickhouseDateTime(data.endTime.date),
+      entityKeys: data.entityKeys,
+      ...data.scalarEntityKeys,
+      startTime: startTimeDb,
+      endTime: endTimeDb,
       startTimeUnixNano: data.startTime.nano,
       endTimeUnixNano: data.endTime.nano,
       durationUnixNano: data.durationUnixNano,
       traceId: data.traceId,
       spanId: data.spanId,
-      /*
-       * '' when this span carries no browser session; never null.
-       *
-       * The recorder's trace-state member outranks any `session.id`
-       * attribute. The member is namespaced to OneUptime, and the parser
-       * accepts only the 32-hex shape the recorder mints. A bare
-       * `session.id` is also the conversation key of LLM instrumentations
-       * (see LlmConventions), so on a span that carries both, the
-       * attribute is the one less likely to name the replay session.
-       *
-       * There is no erasure-tombstone check here. An erased session's tab
-       * can keep stamping backend spans until its session ends, but the
-       * tombstone lookup needs Redis and throws when Redis is down, and a
-       * span batch must not fail for that.
-       *
-       * Without the member, the FALLBACK is the `session.id` attribute, or
-       * the resource's: a span from the page's own browser OpenTelemetry,
-       * or from a backend that sets the id itself
-       * (Common/Utils/Telemetry/CorrelationIdAttributes, shared with the
-       * logs ingest and the scrub rules, which keep it).
-       */
-      sessionId:
-        data.sessionTraceState !== null
-          ? data.sessionTraceState.sessionId
-          : readSessionIdFromAttributes(data.attributes),
+      sessionId: sessionId,
       parentSpanId: data.parentSpanId,
       traceState: data.traceState || "",
       attributes: data.attributes,
@@ -1836,16 +1940,7 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
       links: data.links,
       hasException: data.hasException,
       isRootSpan: data.isRootSpan,
-      /*
-       * Where work enters a service: the root, or a SERVER / CONSUMER span
-       * (Utils/Telemetry/EntrySpan). The traces explorer lists these by
-       * default. Worked out again after the pipelines, which can change
-       * the kind.
-       */
-      isEntrySpan: isEntrySpan({
-        isRootSpan: data.isRootSpan,
-        kind: data.kind,
-      }),
+      isEntrySpan: entrySpan,
       isLlmSpan: data.llmFields.isLlmSpan,
       llmSystem: data.llmFields.llmSystem,
       llmOperation: data.llmFields.llmOperation,
@@ -1858,17 +1953,9 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
       llmTotalTokens: data.llmFields.llmTotalTokens,
       llmCost: data.llmFields.llmCost,
       llmConversationId: data.llmFields.llmConversationId,
-      /*
-       * Employee identity. Written here as plain string columns, which means
-       * they are subject to TraceScrubRuleService's identity-column pass —
-       * scrubbing runs downstream of this row builder, so a project's
-       * email-redaction rule reaches llmUserEmail as well as the attribute it
-       * was derived from.
-       */
       llmUserId: data.llmFields.llmUserId,
       llmUserEmail: data.llmFields.llmUserEmail,
       llmTeam: data.llmFields.llmTeam,
-      // What the call did and what went wrong with its answer.
       llmCallKind: data.llmFields.llmCallKind,
       llmIssues: data.llmFields.llmIssues,
     };

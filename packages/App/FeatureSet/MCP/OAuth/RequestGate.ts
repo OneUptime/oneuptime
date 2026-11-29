@@ -33,6 +33,7 @@ import AccessTokenAuthenticator, {
   AccessTokenAuthentication,
 } from "./AccessTokenAuthenticator";
 import BearerChallengeBuilder, { BearerChallenge } from "./BearerChallenge";
+import { isDocsTool } from "../Tools/DocsTools";
 import { isHelperTool } from "../Tools/HelperTools";
 import { isPublicStatusPageTool } from "../Tools/PublicStatusPageTools";
 import { isReadOnlyWorkflowTool, isWorkflowTool } from "../Tools/WorkflowTools";
@@ -230,7 +231,11 @@ export default class RequestGate {
     toolName: string,
     tools: Array<McpToolInfo>,
   ): McpToolAccess {
-    if (isHelperTool(toolName) || isPublicStatusPageTool(toolName)) {
+    if (
+      isHelperTool(toolName) ||
+      isPublicStatusPageTool(toolName) ||
+      isDocsTool(toolName)
+    ) {
       return McpToolAccess.Public;
     }
 

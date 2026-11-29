@@ -1,12 +1,25 @@
 import { Tab, TabsVariant } from "../../../UI/Components/Tabs/Tab";
-import Tabs from "../../../UI/Components/Tabs/Tabs";
+import Tabs, {
+  resetClaimedTabUrlParams,
+  toTabUrlSlug,
+} from "../../../UI/Components/Tabs/Tabs";
 import "@testing-library/jest-dom";
-import { fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import React from "react";
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import getJestMockFunction, { MockFunction } from "../../../Tests/MockType";
+
+beforeEach(() => {
+  resetClaimedTabUrlParams();
+  window.history.replaceState(null, "", "/");
+});
+
+afterEach(() => {
+  resetClaimedTabUrlParams();
+  window.history.replaceState(null, "", "/");
+});
 
 describe("Tabs", () => {
   const activeClass: string = "bg-gray-100 text-gray-700";
@@ -454,6 +467,185 @@ describe("Tabs, to a screen reader and a keyboard", () => {
     );
     expect(getByRole("tab", { name: "Episode Rules" })).toHaveClass(
       "border-transparent",
+    );
+  });
+});
+
+describe("Tabs URL query param syncing (#11678)", () => {
+  const sections: Array<Tab> = [
+    { name: "Overview", children: <div>Overview content</div> },
+    { name: "Alert Rules", children: <div>Alert Rules content</div> },
+    { name: "Audit Log", children: <div>Audit Log content</div> },
+  ];
+
+  test("toTabUrlSlug turns readable tab titles into clean URL slugs", () => {
+    expect(toTabUrlSlug("Alert Rules")).toBe("alert-rules");
+    expect(toTabUrlSlug("  On-Call & Escalation! ")).toBe("on-call-escalation");
+  });
+
+  test("clicking a non-default tab writes ?tab=<slug> via replaceState, and clicking the first tab clears it", () => {
+    const onTabChange: MockFunction = getJestMockFunction();
+
+    const { getByRole, getByText } = render(
+      <Tabs label="Monitor" tabs={sections} onTabChange={onTabChange} />,
+    );
+
+    expect(window.location.search).toBe("");
+
+    fireEvent.click(getByRole("tab", { name: "Alert Rules" }));
+    expect(window.location.search).toBe("?tab=alert-rules");
+    expect(getByText("Alert Rules content")).toBeInTheDocument();
+
+    fireEvent.click(getByRole("tab", { name: "Overview" }));
+    expect(window.location.search).toBe("");
+    expect(getByText("Overview content")).toBeInTheDocument();
+  });
+
+  test("restores the active tab from ?tab=<slug> on first render and ignores unknown values", () => {
+    window.history.replaceState(null, "", "/monitors?filter=up&tab=audit-log");
+
+    const { getByRole, getByText, unmount } = render(
+      <Tabs
+        label="Monitor"
+        tabs={sections}
+        onTabChange={getJestMockFunction()}
+      />,
+    );
+
+    expect(getByRole("tab", { name: "Audit Log" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(getByText("Audit Log content")).toBeInTheDocument();
+
+    // Preserves other query params when switching tabs.
+    fireEvent.click(getByRole("tab", { name: "Alert Rules" }));
+    expect(window.location.search).toBe("?filter=up&tab=alert-rules");
+    unmount();
+
+    // Unknown slug falls back cleanly to the first tab.
+    window.history.replaceState(null, "", "/monitors?tab=does-not-exist");
+    const second: ReturnType<typeof render> = render(
+      <Tabs
+        label="Monitor"
+        tabs={sections}
+        onTabChange={getJestMockFunction()}
+      />,
+    );
+    expect(second.getByRole("tab", { name: "Overview" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
+  test("supports custom urlParamKey and opt-out with urlParamKey={false}", () => {
+    window.history.replaceState(null, "", "/?section=alert-rules");
+
+    const { getByRole, unmount } = render(
+      <Tabs
+        label="Monitor"
+        tabs={sections}
+        urlParamKey="section"
+        onTabChange={getJestMockFunction()}
+      />,
+    );
+
+    expect(getByRole("tab", { name: "Alert Rules" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    fireEvent.click(getByRole("tab", { name: "Audit Log" }));
+    expect(window.location.search).toBe("?section=audit-log");
+    unmount();
+
+    window.history.replaceState(null, "", "/");
+    const optedOut: ReturnType<typeof render> = render(
+      <Tabs
+        label="Modal tabs"
+        tabs={sections}
+        urlParamKey={false}
+        onTabChange={getJestMockFunction()}
+      />,
+    );
+    fireEvent.click(optedOut.getByRole("tab", { name: "Audit Log" }));
+    expect(window.location.search).toBe("");
+  });
+
+  test("pages passing initialTabName manage their own URL param unless urlParamKey is passed", () => {
+    window.history.replaceState(null, "", "/?tab=audit-log");
+
+    const { getByRole } = render(
+      <Tabs
+        label="Rules"
+        tabs={sections}
+        initialTabName="Alert Rules"
+        onTabChange={getJestMockFunction()}
+      />,
+    );
+
+    expect(getByRole("tab", { name: "Alert Rules" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    fireEvent.click(getByRole("tab", { name: "Overview" }));
+    // Did not overwrite ?tab owned by caller.
+    expect(window.location.search).toBe("?tab=audit-log");
+  });
+
+  test("two simultaneously mounted Tabs do not collide on the default ?tab param", () => {
+    const { getAllByRole } = render(
+      <div>
+        <Tabs
+          label="Primary"
+          tabs={sections}
+          onTabChange={getJestMockFunction()}
+        />
+        <Tabs
+          label="Secondary"
+          tabs={sections}
+          onTabChange={getJestMockFunction()}
+        />
+      </div>,
+    );
+
+    const alertRuleTabs: Array<HTMLElement> = getAllByRole("tab", {
+      name: "Alert Rules",
+    });
+    const auditLogTabs: Array<HTMLElement> = getAllByRole("tab", {
+      name: "Audit Log",
+    });
+
+    // Primary owns ?tab.
+    fireEvent.click(alertRuleTabs[0]!);
+    expect(window.location.search).toBe("?tab=alert-rules");
+
+    // Secondary does not clobber Primary's ?tab.
+    fireEvent.click(auditLogTabs[1]!);
+    expect(window.location.search).toBe("?tab=alert-rules");
+  });
+
+  test("updates active tab on browser popstate navigation", () => {
+    const { getByRole } = render(
+      <Tabs
+        label="Monitor"
+        tabs={sections}
+        onTabChange={getJestMockFunction()}
+      />,
+    );
+
+    expect(getByRole("tab", { name: "Overview" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    act(() => {
+      window.history.replaceState(null, "", "/?tab=audit-log");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+
+    expect(getByRole("tab", { name: "Audit Log" })).toHaveAttribute(
+      "aria-selected",
+      "true",
     );
   });
 });

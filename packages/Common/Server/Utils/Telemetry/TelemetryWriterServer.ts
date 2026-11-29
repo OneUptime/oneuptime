@@ -132,9 +132,11 @@ export function parseWriterInsertRequest(
   }
 
   /*
-   * The worker-side writer sends a token on EVERY payload (per-job captured
-   * or per-batch minted). Requiring it here keeps writer-side retries and
-   * ambiguous-network-failure retries duplicate-free by construction.
+   * The worker-side writer sends a token on EVERY payload: the one it
+   * minted for its group (or the halves it split an oversized group into).
+   * It labels the group, which this pod inserts on its own under it; no
+   * async insert hands it to ClickHouse (#11536), so a retry of a payload
+   * that landed may land again.
    */
   const dedupToken: unknown = json["dedupToken"];
   if (typeof dedupToken !== "string" || dedupToken.trim() === "") {

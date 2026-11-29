@@ -245,12 +245,16 @@ served_at_least() {
   [ "$(served_count)" -ge "$1" ]
 }
 
+# What the stand-in's and the collector's logs hold, word for word. An empty
+# text fails the run (#11526): grep finds the empty string in any log.
 fake_says() {
-  fake_log | grep -qF "$1"
+  [ -n "$1" ] || fail "fake_says: the text to look for is empty, which any log holds"
+  fake_log | grep -qF -- "$1"
 }
 
 collector_says() {
-  collector_log | grep -qF "$1"
+  [ -n "$1" ] || fail "collector_says: the text to look for is empty, which any log holds"
+  collector_log | grep -qF -- "$1"
 }
 
 sink_lines() {

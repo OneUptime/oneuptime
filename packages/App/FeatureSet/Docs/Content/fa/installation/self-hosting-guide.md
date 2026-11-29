@@ -73,6 +73,7 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 از پیش یک پراکسی معکوس دارید، مانند Caddy، Nginx یا یک متعادل‌کننده بار؟ `PROVISION_SSL=false` را نگه دارید، `HTTP_PROTOCOL=https` و `TRUSTED_PROXY_HOPS=2` را بگذارید، و [استفاده از پراکسی معکوس خودتان](/docs/installation/docker-compose#استفاده-از-پراکسی-معکوس-خودتان) را ببینید.

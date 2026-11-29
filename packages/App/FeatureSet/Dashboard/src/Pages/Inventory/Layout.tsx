@@ -1,3 +1,4 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import PageMap from "../../Utils/PageMap";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import { getInventoryBreadcrumbs } from "../../Utils/Breadcrumbs";
@@ -40,19 +41,25 @@ const InventoryLayout: FunctionComponent<LayoutPageComponentProps> = (
     return content;
   }
 
+  if (isTopology) {
+    return (
+      <Page
+        title="Topology"
+        titleGlossaryTerm={GlossaryTerm.Topology}
+        titleRight={<ProductAboutButton product={ProductKey.Topology} />}
+        description="Understand how your services, infrastructure, and network connect."
+        sideMenu={<SideMenu />}
+        breadcrumbLinks={getInventoryBreadcrumbs(path)}
+      >
+        {content}
+      </Page>
+    );
+  }
+
   return (
     <Page
-      title={isTopology ? "Topology" : "Inventory"}
-      titleRight={
-        <ProductAboutButton
-          product={isTopology ? ProductKey.Topology : ProductKey.Inventory}
-        />
-      }
-      description={
-        isTopology
-          ? "Understand how your services, infrastructure, and network connect."
-          : undefined
-      }
+      title="Inventory"
+      titleRight={<ProductAboutButton product={ProductKey.Inventory} />}
       sideMenu={<SideMenu />}
       breadcrumbLinks={getInventoryBreadcrumbs(path)}
     >

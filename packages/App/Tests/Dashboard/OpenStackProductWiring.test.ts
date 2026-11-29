@@ -780,7 +780,7 @@ describe("the navbar link exists and is not commented out", () => {
     const start: number = navBar.indexOf('t("navbar.items.openstackTitle"');
     const entry: string = navBar.slice(start, start + 700);
 
-    expect(entry).toContain("icon: IconProp.Cloud");
+    expect(entry).toContain("icon: IconProp.ServerStack");
     expect(entry).not.toContain('"pve"');
     expect(entry).not.toContain('"lxc"');
     expect(entry).not.toContain("nodes and guests");
@@ -867,7 +867,7 @@ describe("the neutral icon, until the trademark check (#5751)", () => {
   });
 
   test("the showcase draws the same icon", () => {
-    expect(OPENSTACK_CLOUD_SHOWCASE.icon).toBe("Cloud");
+    expect(OPENSTACK_CLOUD_SHOWCASE.icon).toBe("ServerStack");
   });
 });
 

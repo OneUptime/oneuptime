@@ -1,3 +1,5 @@
+import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import { NoneReadReason } from "../../../../Types/Database/RelationReadersUtil";
 import Permission, {
   PermissionHelper,
   PermissionProps,
@@ -40,9 +42,9 @@ export const NO_PERMISSION_ALLOWS: Record<ColumnOperation, string> = {
 };
 
 /*
- * Grants OneUptime gives by itself - to any signed-in request, to a member
- * who has not signed in through the project's SSO yet - which nobody is
- * given, so a refusal does not name them. They have no title.
+ * Grants OneUptime gives by itself - to any signed-in request, to every
+ * caller of a project (the SSO marker), to every API key of a project -
+ * which nobody is given, so a refusal does not name them.
  */
 // The same, of several columns one write is refused for.
 export const NO_PERMISSION_ALLOWS_ANY_OF: Record<"create" | "update", string> =
@@ -56,6 +58,8 @@ export const NO_PERMISSION_ALLOWS_ANY_OF: Record<"create" | "update", string> =
 export const UNNAMED_GRANTS: ReadonlyArray<Permission> = [
   Permission.AuthenticatedRequest,
   Permission.UnAuthorizedSsoUser,
+  // Every API key holds it by itself (APIKeyAccessPermission); nobody is given it.
+  Permission.ProjectApiKey,
 ];
 
 export default class ColumnRefusalMessage {
@@ -133,8 +137,10 @@ export default class ColumnRefusalMessage {
     relatedModelName: string;
     relationColumn: string;
     permissions: Array<Permission>;
+    // Why the reader reads none of the related records (getNoneReadSentence), said instead.
+    why?: string | undefined;
   }): string {
-    return `You do not have permissions to sort on - ${data.column} of ${data.relatedModelName} through ${data.relationColumn}. ${ColumnRefusalMessage.getWhoMay("sort", data.permissions)}`;
+    return `You do not have permissions to sort on - ${data.column} of ${data.relatedModelName} through ${data.relationColumn}. ${data.why || ColumnRefusalMessage.getWhoMay("sort", data.permissions)}`;
   }
 
   /*
@@ -154,8 +160,56 @@ export default class ColumnRefusalMessage {
     relationColumn: string;
     modelName: string;
     permissions: Array<Permission>;
+    // Why the reader reads none of the related records (getNoneReadSentence), said instead.
+    why?: string | undefined;
   }): string {
-    return `You do not have permissions to read ${data.column} of ${data.relatedModelName} through ${data.relationColumn} on ${data.modelName}. ${ColumnRefusalMessage.getWhoMay("select", data.permissions)}`;
+    return `You do not have permissions to read ${data.column} of ${data.relatedModelName} through ${data.relationColumn} on ${data.modelName}. ${data.why || ColumnRefusalMessage.getWhoMay("select", data.permissions)}`;
+  }
+
+  /*
+   * A column of a related record a sort orders a list by through a
+   * relation - `{ dataStore: { riskScore: "DESC" } }` - that the caller reads
+   * on some of the related records only (RelatedRecordReach, #10472), when a
+   * record of the list names one outside them.
+   */
+  public static getRelationSortOutsideReachRefusal(data: {
+    column: string;
+    relatedModelName: string;
+    relatedModelPluralName: string;
+    relationColumn: string;
+  }): string {
+    return `You do not have permissions to sort on - ${data.column} of ${data.relatedModelName} through ${data.relationColumn}. Your access lets you read it only on some ${data.relatedModelPluralName}, and some of these records name one outside them: where they fall in the order would say what it holds.`;
+  }
+
+  /*
+   * The same through more than one relation -
+   * `{ dataStore: { cloudAccount: { accountId: "ASC" } } }` - which nothing
+   * can check against the records it orders.
+   */
+  public static getDeepRelationSortOutsideReachRefusal(data: {
+    column: string;
+    relatedModelName: string;
+    relatedModelPluralName: string;
+    relationPath: string;
+  }): string {
+    return `You do not have permissions to sort on - ${data.column} of ${data.relatedModelName} through ${data.relationPath}. Your access lets you read it only on some ${data.relatedModelPluralName}, and an order through more than one relation cannot be held to them.`;
+  }
+
+  /*
+   * A column of a related record a select reads through a relation that the
+   * caller reads on some of the related records only (RelatedRecordReach,
+   * #10472), in a read that cannot leave it out of the others - anything
+   * but a service's own read, which leaves it out per record. Worded as
+   * getRelationSelectRefusal is, for the same reason.
+   */
+  public static getRelationSelectOutsideReachRefusal(data: {
+    column: string;
+    relatedModelName: string;
+    relatedModelPluralName: string;
+    relationColumn: string;
+    modelName: string;
+  }): string {
+    return `You do not have permissions to read ${data.column} of ${data.relatedModelName} through ${data.relationColumn} on ${data.modelName} here. Your access lets you read it only on some ${data.relatedModelPluralName}, and this read cannot leave it out of the others.`;
   }
 
   /*
@@ -167,8 +221,43 @@ export default class ColumnRefusalMessage {
     relatedModelName: string;
     relationColumn: string;
     permissions: Array<Permission>;
+    // Why the reader reads none of the related records (getNoneReadSentence), said instead.
+    why?: string | undefined;
   }): string {
-    return `You do not have permissions to query on - ${data.column} of ${data.relatedModelName} through ${data.relationColumn}. ${ColumnRefusalMessage.getWhoMay("query", data.permissions)}`;
+    return `You do not have permissions to query on - ${data.column} of ${data.relatedModelName} through ${data.relationColumn}. ${data.why || ColumnRefusalMessage.getWhoMay("query", data.permissions)}`;
+  }
+
+  /*
+   * Why a reader reads none of a related model's records, for a refusal of
+   * one of its columns through a relation (RelationReadersUtil
+   * .getWhyNoneIsRead, #10472): said instead of who may read the column,
+   * since the reader may hold that already. Worded as the server refuses
+   * the model's own read for the same reason (TablePermission,
+   * BasePermission.isHeldToParentRead).
+   */
+  public static getNoneReadSentence(
+    model: BaseModel,
+    reason: NoneReadReason,
+  ): string {
+    if (reason.blockedPermission) {
+      const title: string =
+        PermissionHelper.getPermissionTitles([reason.blockedPermission])[0] ||
+        reason.blockedPermission;
+
+      return `${title} is in your team's permission block list.`;
+    }
+
+    const parent: BaseModel | undefined = reason.readThrough?.model;
+    const name: string = model.singularName || model.tableName || "record";
+    const article: string = ["a", "e", "i", "o", "u"].includes(
+      name.charAt(0).toLowerCase(),
+    )
+      ? "An"
+      : "A";
+
+    return `${article} ${name} is read through its ${parent?.singularName || "parent"}, and you need one of these permissions to read ${parent?.pluralName || "it"}: ${PermissionHelper.getPermissionTitles(
+      reason.readThrough?.permissions || [],
+    ).join(", ")}.`;
   }
 
   /*

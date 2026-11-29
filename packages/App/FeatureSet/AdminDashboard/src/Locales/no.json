@@ -4703,5 +4703,22 @@
   "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "Ingenting på sonden må endres: App-replikaene gir den ikke arbeidet sitt (se Arbeidsfordeling til sonder ovenfor), og den tar igjen etterslepet så snart de gjør det igjen.",
   "Rename": "Gi nytt navn",
   "Rename {{itemName}}": "Gi {{itemName}} nytt navn",
-  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "I velgere vises hver post av typen {{kind}} bare med navnet sitt. Gi denne posten et navn som ingen annen post av typen {{kind}} i dette prosjektet har."
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "I velgere vises hver post av typen {{kind}} bare med navnet sitt. Gi denne posten et navn som ingen annen post av typen {{kind}} i dette prosjektet har.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Tillatelsen din er begrenset til {{items}} med etiketten {{labels}}, og dette elementet ({{otherItem}}) har heller ingen av disse etikettene.",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Tillatelsen din er begrenset til {{items}} med bestemte etiketter, og dette elementet ({{otherItem}}) har heller ingen av disse etikettene.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Tillatelsen din er begrenset til {{items}} med etiketten {{labels}}, og ingen av de {{items}} som dette hører til, har noen av disse etikettene.",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Tillatelsen din er begrenset til {{items}} med bestemte etiketter, og ingen av de {{items}} som dette hører til, har noen av disse etikettene.",
+  "Personal Views": "Personlige visninger",
+  "Project Views": "Prosjektvisninger",
+  "Update Current View": "Oppdater gjeldende visning",
+  "Share with project": "Del med prosjektet",
+  "Everyone in this project can see and use this view.": "Alle i dette prosjektet kan se og bruke denne visningen.",
+  "Duplicate": "Dupliser",
+  "Duplicate {{itemName}}": "Dupliser {{itemName}}",
+  "Remove this filter": "Fjern dette filteret",
+  "Remove {{filter}} filter": "Fjern filteret for {{filter}}",
+  "Filter: {{count}} applied": "Filter: {{count}} brukt",
+  "Filter: {{count}} applied_one": "Filter: {{count}} brukt",
+  "Discard unsaved changes?": "Forkaste ulagrede endringer?",
+  "Keep Editing": "Fortsett å redigere"
 }

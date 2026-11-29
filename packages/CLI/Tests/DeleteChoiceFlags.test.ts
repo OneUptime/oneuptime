@@ -91,7 +91,7 @@ function sent(): ApiRequestOptions {
 }
 
 async function deleteRole(...flags: Array<string>): Promise<CliRun> {
-  return runCli(["custom-role", "delete", ROLE_ID, ...flags]);
+  return runCli(["custom-role", "delete", ROLE_ID, "--force", ...flags]);
 }
 
 describe("oneuptime custom-role delete", () => {
@@ -115,6 +115,7 @@ describe("oneuptime custom-role delete", () => {
     test("say what the workflows run as instead, named for what the API takes", () => {
       expect(flagsOf(deleteCommandOf(program, "custom-role"))).toEqual([
         "--force",
+        "-y, --yes",
         "--workflows-run-as <value>",
         "--workflows-run-as-custom-role-id <id>",
         "-o, --output <format>",
@@ -163,7 +164,7 @@ describe("oneuptime custom-role delete", () => {
           flags: flagsOf(deleteCommandOf(program, resource.name)),
         }).toEqual({
           resource: resource.name,
-          flags: ["--force", "-o, --output <format>", "--json"],
+          flags: ["--force", "-y, --yes", "-o, --output <format>", "--json"],
         });
       }
     });
@@ -262,6 +263,7 @@ describe("oneuptime custom-role delete", () => {
       await runCli([
         "custom-role",
         "delete",
+        "--force",
         `--workflows-run-as=CustomRole`,
         `--workflows-run-as-custom-role-id=${OTHER_ROLE_ID}`,
         ROLE_ID,
@@ -286,7 +288,7 @@ describe("oneuptime custom-role delete", () => {
     });
 
     test("another resource's delete sends nothing besides the record", async () => {
-      await runCli(["team", "delete", OTHER_ROLE_ID]);
+      await runCli(["team", "delete", OTHER_ROLE_ID, "--force"]);
 
       expect(sent()).toEqual(
         expect.objectContaining({
@@ -469,7 +471,12 @@ describe("oneuptime custom-role delete", () => {
         new Error(`API error (400): ${REFUSAL}`),
       );
 
-      const run: CliRun = await runCli(["team", "delete", OTHER_ROLE_ID]);
+      const run: CliRun = await runCli([
+        "team",
+        "delete",
+        OTHER_ROLE_ID,
+        "--force",
+      ]);
 
       expect(run.exitCode).toBe(1);
       expect(run.errors.join("\n")).not.toContain("--workflows-run-as");

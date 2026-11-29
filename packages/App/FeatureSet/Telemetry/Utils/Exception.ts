@@ -26,6 +26,7 @@ import TelemetryExceptionSplitHeal, {
 } from "Common/Server/Utils/Telemetry/TelemetryExceptionSplitHeal";
 import { JSONObject } from "Common/Types/JSON";
 import { writeOwnValue } from "Common/Utils/LookupTable";
+import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import HeldExceptionOccurrences, {
   HELD_OCCURRENCE_RETRY_MS,
 } from "./HeldExceptionOccurrences";
@@ -160,7 +161,18 @@ function knownGroupOf(group: KnownGroup): KnownGroup {
  */
 const EXISTING_GROUP_CACHE_TTL_MS: number = 10 * 60 * 1000;
 export const EXISTING_GROUP_CACHE_MAX_ENTRIES: number = 100000;
-const existingGroupCache: Map<string, KnownGroup & { at: number }> = new Map();
+const existingGroupCache: OldestKeyMap<string, KnownGroup & { at: number }> =
+  new OldestKeyMap();
+
+function evictOldestGroupCacheEntries(count: number): void {
+  for (let i: number = 0; i < count; i++) {
+    const oldestKey: string | undefined = existingGroupCache.oldestKey();
+    if (oldestKey === undefined) {
+      break;
+    }
+    existingGroupCache.delete(oldestKey);
+  }
+}
 
 /*
  * The moves to a private fingerprint that were refused (the fingerprint
@@ -210,7 +222,9 @@ function rememberGroup(cacheKey: string, group: KnownGroup, at: number): void {
     existingGroupCache.size >= EXISTING_GROUP_CACHE_MAX_ENTRIES &&
     !existingGroupCache.has(cacheKey)
   ) {
-    existingGroupCache.clear();
+    evictOldestGroupCacheEntries(
+      Math.max(1, Math.floor(EXISTING_GROUP_CACHE_MAX_ENTRIES * 0.1)),
+    );
   }
 
   existingGroupCache.set(cacheKey, { ...group, at: at });
@@ -1074,7 +1088,16 @@ export default class ExceptionUtil {
         existingGroupCache.size + fingerprints.size >
         EXISTING_GROUP_CACHE_MAX_ENTRIES
       ) {
-        existingGroupCache.clear();
+        const overflow: number =
+          existingGroupCache.size +
+          fingerprints.size -
+          EXISTING_GROUP_CACHE_MAX_ENTRIES;
+        evictOldestGroupCacheEntries(
+          Math.max(
+            overflow,
+            Math.floor(EXISTING_GROUP_CACHE_MAX_ENTRIES * 0.1),
+          ),
+        );
       }
 
       for (const fingerprint of fingerprints) {

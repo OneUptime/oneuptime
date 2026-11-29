@@ -6,6 +6,7 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { NO_BREAK_SPACE } from "../SuiteHelpers/NoBreakSpaces";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 import { dropdownControlOf } from "../SuiteHelpers/Dropdowns";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A Docker Swarm cluster's pages on a phone, in a browser, against the
@@ -221,8 +222,10 @@ async function expectRowsStacked(page: Page): Promise<void> {
     expect(await isCut(name)).toBe(false);
 
     // The value and its sparkline on a line of their own, under the name.
-    const nameBox: Box = await boxOf(name);
-    const valueBox: Box = await boxOf(value);
+    const [nameBox, valueBox] = (await boxesInOneFrame([name, value])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(valueBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height);
 
     // Inside the row.
@@ -296,8 +299,10 @@ test.describe("the Swarm's Metrics tab, every metric's name in full", () => {
       await expect(name).toHaveText(METRIC_NAMES[index]!);
       expect(await isCut(name)).toBe(false);
 
-      const nameBox: Box = await boxOf(name);
-      const valueBox: Box = await boxOf(value);
+      const [nameBox, valueBox] = (await boxesInOneFrame([name, value])) as [
+        FrameBox,
+        FrameBox,
+      ];
 
       // Side by side: the value starts right of the name, on its line.
       expect(valueBox.x).toBeGreaterThan(nameBox.x + nameBox.width);
@@ -820,12 +825,10 @@ test.describe("the Overview's pills", () => {
     }
 
     // The connection pill first, then what it says about the health.
-    const connection: Box = await boxOf(
+    const [connection, health] = (await boxesInOneFrame([
       identity.getByText("Disconnected", { exact: true }),
-    );
-    const health: Box = await boxOf(
       identity.getByText("Health Unknown", { exact: true }),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(connection.x).toBeLessThan(health.x);
   });
 
@@ -892,8 +895,10 @@ test.describe("the Overview's name on a phone", () => {
         .getByText("The production swarm in Frankfurt.");
       expect(await isCut(description)).toBe(false);
 
-      const nameBox: Box = await boxOf(name);
-      const refreshBox: Box = await boxOf(refresh);
+      const [nameBox, refreshBox] = (await boxesInOneFrame([
+        name,
+        refresh,
+      ])) as [FrameBox, FrameBox];
       expect(refreshBox.y).toBeGreaterThan(nameBox.y + nameBox.height);
       await expectNoSidewaysScroll(page);
     }
@@ -911,8 +916,10 @@ test.describe("the Overview's name on a phone", () => {
     await openOverview(page);
 
     const { name, refresh } = await heroParts(page);
-    const nameBox: Box = await boxOf(name);
-    const refreshBox: Box = await boxOf(refresh);
+    const [nameBox, refreshBox] = (await boxesInOneFrame([name, refresh])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(refreshBox.x).toBeGreaterThan(nameBox.x + nameBox.width);
     expect(refreshBox.y).toBeLessThan(nameBox.y + nameBox.height);
@@ -1100,13 +1107,11 @@ test.describe("the Metrics tab: names break after their dots, sparklines line up
 
       for (let index: number = 0; index < METRIC_NAMES.length; index++) {
         const row: Locator = rows.nth(index);
-        const name: Box = await boxOf(row.getByTestId("metric-row-name"));
-        const sparkline: Box = await boxOf(
+        const [name, sparkline, value] = (await boxesInOneFrame([
+          row.getByTestId("metric-row-name"),
           row.getByTestId("metric-row-sparkline"),
-        );
-        const value: Box = await boxOf(
           row.getByTestId("metric-row-value-text"),
-        );
+        ])) as [FrameBox, FrameBox, FrameBox];
 
         // The sparkline first, where the name starts; the value after it.
         expect(Math.abs(sparkline.x - name.x)).toBeLessThanOrEqual(1);
@@ -1179,10 +1184,10 @@ test.describe("the Metrics tab: names break after their dots, sparklines line up
 
     for (let index: number = 0; index < METRIC_NAMES.length; index++) {
       const row: Locator = rows.nth(index);
-      const sparkline: Box = await boxOf(
+      const [sparkline, value] = (await boxesInOneFrame([
         row.getByTestId("metric-row-sparkline"),
-      );
-      const value: Box = await boxOf(row.getByTestId("metric-row-value-text"));
+        row.getByTestId("metric-row-value-text"),
+      ])) as [FrameBox, FrameBox];
 
       expect(value.x + value.width).toBeLessThanOrEqual(sparkline.x + 0.5);
       sparklineLefts.push(Math.round(sparkline.x));
@@ -1267,9 +1272,11 @@ test.describe("the Overview hero's description", () => {
       "The production swarm in Frankfurt:",
     );
 
-    const nameBox: Box = await boxOf(name);
-    const controlsBox: Box = await boxOf(controls);
-    const descriptionBox: Box = await boxOf(description);
+    const [nameBox, controlsBox, descriptionBox] = (await boxesInOneFrame([
+      name,
+      controls,
+      description,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // Beside the name, on its line - not pushed under it by the description.
     expect(controlsBox.x).toBeGreaterThan(nameBox.x + nameBox.width);
@@ -1302,9 +1309,11 @@ test.describe("the Overview hero's description", () => {
       await openOverview(page, "description=long");
 
       const { topRow, name, description, controls } = await heroParts(page);
-      const rowBox: Box = await boxOf(topRow);
-      const controlsBox: Box = await boxOf(controls);
-      const descriptionBox: Box = await boxOf(description);
+      const [rowBox, controlsBox, descriptionBox] = (await boxesInOneFrame([
+        topRow,
+        controls,
+        description,
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       expect(controlsBox.y).toBeGreaterThanOrEqual(
         descriptionBox.y + descriptionBox.height,
@@ -1367,15 +1376,13 @@ test.describe("the Overview hero's description", () => {
     await openOverview(page, "dir=rtl");
 
     const { topRow, controls, description } = await heroParts(page);
-    const rowBox: Box = await boxOf(topRow);
-    const refresh: Box = await boxOf(
+    const [rowBox, refresh, select] = (await boxesInOneFrame([
+      topRow,
       controls.getByRole("button", { name: "Refresh" }),
-    );
-    const select: Box = await boxOf(
       dropdownControlOf(
         controls.getByRole("combobox", { name: "Auto-refresh" }),
       ),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // The row's end is its left: the controls run to it, as they run right.
     expect(Math.min(refresh.x, select.x) - rowBox.x).toBeLessThanOrEqual(1);

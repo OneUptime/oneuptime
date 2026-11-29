@@ -4703,5 +4703,22 @@
   "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "Менять в зонде ничего не нужно: App-реплики не передают ему его работу (см. «Раздача работы зондам» выше), и он наверстает отставание, как только они начнут.",
   "Rename": "Переименовать",
   "Rename {{itemName}}": "Переименовать: {{itemName}}",
-  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "В полях выбора каждый объект типа «{{kind}}» виден только по названию. Дайте этому объекту название, которого нет ни у одного другого объекта типа «{{kind}}» в этом проекте."
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "В полях выбора каждый объект типа «{{kind}}» виден только по названию. Дайте этому объекту название, которого нет ни у одного другого объекта типа «{{kind}}» в этом проекте.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Ваши права распространяются только на {{items}} с меткой {{labels}}, и у этого элемента ({{otherItem}}) тоже нет ни одной из этих меток.",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Ваши права распространяются только на {{items}} с определёнными метками, и у этого элемента ({{otherItem}}) тоже нет ни одной из этих меток.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Ваши права распространяются только на {{items}} с меткой {{labels}}, а это относится только к элементам ({{items}}), у которых нет ни одной из этих меток.",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Ваши права распространяются только на {{items}} с определёнными метками, а это относится только к элементам ({{items}}), у которых нет ни одной из этих меток.",
+  "Personal Views": "Личные представления",
+  "Project Views": "Представления проекта",
+  "Update Current View": "Обновить текущее представление",
+  "Share with project": "Поделиться с проектом",
+  "Everyone in this project can see and use this view.": "Все участники этого проекта могут просматривать и использовать это представление.",
+  "Duplicate": "Дублировать",
+  "Duplicate {{itemName}}": "Дублировать: {{itemName}}",
+  "Remove this filter": "Удалить этот фильтр",
+  "Remove {{filter}} filter": "Убрать фильтр «{{filter}}»",
+  "Filter: {{count}} applied": "Фильтр: применено {{count}}",
+  "Filter: {{count}} applied_one": "Фильтр: применено {{count}}",
+  "Discard unsaved changes?": "Отменить несохранённые изменения?",
+  "Keep Editing": "Продолжить редактирование"
 }

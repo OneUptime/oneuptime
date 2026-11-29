@@ -14,6 +14,10 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Service from "../DatabaseModels/Service";
 import ServiceType from "../../Types/Telemetry/ServiceType";
+import {
+  MONITOR_STEP_ID_COLUMN,
+  MONITOR_STEP_ID_COLUMN_DEFAULT_EXPRESSION,
+} from "../../Types/Monitor/MonitorStepIdColumn";
 
 export enum AggregationTemporality {
   Delta = "Delta",
@@ -524,6 +528,32 @@ export default class Metric extends AnalyticsBaseModel {
         ],
         update: [],
       },
+    });
+
+    /*
+     * The step of the monitor a check's row came from (#11581): what an
+     * over-time window of one step filters by (MetricService
+     * .readMonitorWindowRows), read here rather than from the attributes map,
+     * the widest column, which such a window then never reads. No writer names
+     * it. Its DEFAULT fills it from the row's own attributes - on an insert
+     * that leaves it out, on a NULL a create sends for the "" below, and for
+     * every row of a part stored before the column was added, until a merge
+     * writes it out - so it reads what attributes['monitorStepId'] reads: the
+     * step, or "" for a row that names none. AddMonitorStepIdToMetricTable
+     * adds it, DEFAULT included, to an existing table.
+     */
+    const monitorStepIdColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
+      key: MONITOR_STEP_ID_COLUMN,
+      codec: { codec: "ZSTD", level: 1 },
+      title: "Monitor Step ID",
+      description:
+        "The step of the monitor whose check wrote this row, as its attributes name it ('' when they name none). Filled from attributes['monitorStepId'] as the row is stored.",
+      required: true,
+      // A create sends "" as NULL, which takes the DEFAULT expression.
+      defaultValue: "",
+      defaultExpression: MONITOR_STEP_ID_COLUMN_DEFAULT_EXPRESSION,
+      type: TableColumnType.Text,
+      accessControl: attributesColumn.accessControl,
     });
 
     const isMonotonicColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
@@ -1192,6 +1222,7 @@ export default class Metric extends AnalyticsBaseModel {
         startTimeUnixNanoColumn,
         attributesColumn,
         attributeKeysColumn,
+        monitorStepIdColumn,
         entityKeysColumn,
         ...scalarEntityKeyColumns,
         isMonotonicColumn,

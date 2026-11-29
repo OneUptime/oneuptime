@@ -36,8 +36,10 @@ import {
   CompiledScrubRule,
   isNamedKeysRule,
   isSensitiveKeysRule,
+  readsNumbersOfNamed,
   ScrubEngineRule,
 } from "./CompiledScrubRule";
+import { findSensitiveKeyNumbers } from "../../../../Utils/Telemetry/ScrubSensitiveKeyNumbers";
 import { countScrubbedValues, ScrubValueTally } from "./ScrubValueTally";
 
 /*
@@ -373,6 +375,8 @@ export default class TraceScrubEngine {
         (text: string): string => {
           return ScrubJsonKeysUtil.hideUnderSensitiveKeys(text, rule);
         },
+        // A number Data Security finds sensitive data in, too (#11565).
+        findSensitiveKeyNumbers,
       );
 
       return;
@@ -424,7 +428,10 @@ export default class TraceScrubEngine {
      * A number: a Named Attributes rule hides the whole value of what it
      * names, a number too; a pattern rule reads one only under a key that
      * changes what it finds - 536221234 sent as a number under
-     * `customer.ssn` (#11383).
+     * `customer.ssn` (#11383) - or where its type's detectors find a value
+     * in the number's digits alone, a card number under `payment.ref`
+     * (#11565); and a Custom Regex rule that names an attribute reads a
+     * number there as its text (readsNumbersOfNamed).
      */
     const scrubNumberOf: ScrubNumberOf = (
       key: string,
@@ -440,7 +447,7 @@ export default class TraceScrubEngine {
         value,
       );
 
-      return regex === compiled.regex
+      return regex === compiled.regex && !readsNumbersOfNamed(compiled)
         ? null
         : (text: string): string => {
             return this.scrubString(

@@ -4,6 +4,7 @@ import useTranslateValue from "../../Utils/Translation";
 import { withProductText } from "../../Utils/ProductText";
 import Icon, { ThickProp } from "../Icon/Icon";
 import Link from "../Link/Link";
+import Tooltip from "../Tooltip/Tooltip";
 import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
 import React, { FunctionComponent, ReactElement, ReactNode } from "react";
@@ -86,41 +87,56 @@ const NavBarItem: FunctionComponent<ComponentProps> = (
     }
   }
 
+  const linkElement: ReactElement = (
+    <Link
+      id={props.id}
+      className={classNames}
+      isCurrentPage={isActive}
+      to={props.route ? props.route : null}
+      onMouseOver={props.onMouseOver}
+      onClick={props.onClick}
+      onMouseLeave={props.onMouseLeave}
+      title={props.tooltip}
+      isTitleTranslated={props.isTooltipTranslated}
+      dataTestId={props.dataTestId}
+    >
+      {props.icon ? (
+        /*
+         * 6px from its label, as the product button beside it keeps, at
+         * the label's side in either direction (mr- is the end of the
+         * line, TailwindReadingDirection.js): letters that fill their
+         * box, as Persian ones do, touched a narrower gap.
+         */
+        <Icon
+          icon={props.icon}
+          className={props.iconClassName || "mr-1.5 h-4 w-4"}
+          thick={ThickProp.Thick}
+        />
+      ) : (
+        <></>
+      )}
+      <span className={withProductText(props.labelClassName)}>
+        {translatedTitle}
+      </span>
+      {props.trailing}
+      {props.children ? <div className="arrow-down"></div> : <></>}
+    </Link>
+  );
+
   return (
     <>
-      <Link
-        id={props.id}
-        className={classNames}
-        isCurrentPage={isActive}
-        to={props.route ? props.route : null}
-        onMouseOver={props.onMouseOver}
-        onClick={props.onClick}
-        onMouseLeave={props.onMouseLeave}
-        title={props.tooltip}
-        isTitleTranslated={props.isTooltipTranslated}
-        dataTestId={props.dataTestId}
-      >
-        {props.icon ? (
-          /*
-           * 6px from its label, as the product button beside it keeps, at
-           * the label's side in either direction (mr- is the end of the
-           * line, TailwindReadingDirection.js): letters that fill their
-           * box, as Persian ones do, touched a narrower gap.
-           */
-          <Icon
-            icon={props.icon}
-            className={props.iconClassName || "mr-1.5 h-4 w-4"}
-            thick={ThickProp.Thick}
-          />
-        ) : (
-          <></>
-        )}
-        <span className={withProductText(props.labelClassName)}>
-          {translatedTitle}
-        </span>
-        {props.trailing}
-        {props.children ? <div className="arrow-down"></div> : <></>}
-      </Link>
+      {props.tooltip ? (
+        <Tooltip
+          text={props.tooltip}
+          isTextTranslated={props.isTooltipTranslated}
+          isTriggerAlreadyDescribed={true}
+          placement="bottom"
+        >
+          <span className="inline-flex">{linkElement}</span>
+        </Tooltip>
+      ) : (
+        linkElement
+      )}
       {props.children}
     </>
   );

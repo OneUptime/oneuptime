@@ -25,7 +25,7 @@ import NotNull from "../../../Types/BaseDatabase/NotNull";
 import Search from "../../../Types/BaseDatabase/Search";
 import StartsWith from "../../../Types/BaseDatabase/StartsWith";
 import ObjectID from "../../../Types/ObjectID";
-import Text from "../../../Types/Text";
+import nextQueryParameterName from "./QueryParameterName";
 import { JSONObject, JSONValue } from "../../../Types/JSON";
 
 /*
@@ -598,7 +598,7 @@ const buildJSONColumnQuery: BuildJSONColumnQueryFunction = (data: {
   const generateParameterName: ParameterNameGeneratorFunction =
     data.generateParameterName ||
     ((): string => {
-      return Text.generateRandomText(10);
+      return nextQueryParameterName();
     });
 
   let value: JSONObject = {};

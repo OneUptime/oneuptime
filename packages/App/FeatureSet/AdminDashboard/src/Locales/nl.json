@@ -4703,5 +4703,22 @@
   "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "Aan de sonde hoeft niets te veranderen: de App-replica's geven hem zijn werk niet (zie Werkverdeling aan sondes hierboven), en hij haalt zijn achterstand in zodra ze dat weer doen.",
   "Rename": "Hernoemen",
   "Rename {{itemName}}": "{{itemName}} hernoemen",
-  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Keuzelijsten tonen elk item van het type {{kind}} alleen aan de hand van zijn naam. Geef dit item een naam die geen ander item van het type {{kind}} in dit project heeft."
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Keuzelijsten tonen elk item van het type {{kind}} alleen aan de hand van zijn naam. Geef dit item een naam die geen ander item van het type {{kind}} in dit project heeft.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Uw recht is beperkt tot {{items}} met het label {{labels}}, en ook dit item ({{otherItem}}) heeft geen van die labels.",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Uw recht is beperkt tot {{items}} met bepaalde labels, en ook dit item ({{otherItem}}) heeft geen van die labels.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Uw recht is beperkt tot {{items}} met het label {{labels}}, en geen van de {{items}} waarop dit staat, heeft een van die labels.",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Uw recht is beperkt tot {{items}} met bepaalde labels, en geen van de {{items}} waarop dit staat, heeft een van die labels.",
+  "Personal Views": "Persoonlijke weergaven",
+  "Project Views": "Projectweergaven",
+  "Update Current View": "Huidige weergave bijwerken",
+  "Share with project": "Delen met project",
+  "Everyone in this project can see and use this view.": "Iedereen in dit project kan deze weergave bekijken en gebruiken.",
+  "Duplicate": "Dupliceren",
+  "Duplicate {{itemName}}": "{{itemName}} dupliceren",
+  "Remove this filter": "Dit filter verwijderen",
+  "Remove {{filter}} filter": "Filter {{filter}} verwijderen",
+  "Filter: {{count}} applied": "Filter: {{count}} toegepast",
+  "Filter: {{count}} applied_one": "Filter: {{count}} toegepast",
+  "Discard unsaved changes?": "Niet-opgeslagen wijzigingen verwerpen?",
+  "Keep Editing": "Doorgaan met bewerken"
 }

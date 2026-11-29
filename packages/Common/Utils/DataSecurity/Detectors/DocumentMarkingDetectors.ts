@@ -1,5 +1,5 @@
 import DataConfidence from "../../../Types/DataSecurity/DataConfidence";
-import { containsAny, DataTypeDetector } from "../Detector";
+import { containsAny, DataTypeDetector, withEveryReading } from "../Detector";
 
 /*
  * DOCUMENTS THAT SAY WHAT THEY ARE.
@@ -49,10 +49,15 @@ const internalDetector: DataTypeDetector = {
   specificity: 2,
 };
 
+/*
+ * Each marking read however it is written (withEveryReading, #11340): as a
+ * URL's query string writes its words, label=Strictly+Confidential, with
+ * its escapes read, Internal%20Use%20Only, and typed in fullwidth letters.
+ */
 export const DOCUMENT_MARKING_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   privilegedDetector,
   confidentialDetector,
   internalDetector,
-];
+].map(withEveryReading);
 
 export default DOCUMENT_MARKING_DETECTORS;

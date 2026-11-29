@@ -1,11 +1,13 @@
 # CrowdSec
 
-Receba os alertas do [CrowdSec](https://www.crowdsec.net/) nos eventos de segurança do OneUptime à medida que o CrowdSec os gera, e bloqueie com o CrowdSec os endereços da lista de bloqueio do seu projeto. O próprio plugin de notificação do CrowdSec envia cada alerta para uma conexão do CrowdSec, que abre casos a partir das detecções do CrowdSec. Depois que você ativa o bloqueio, o OneUptime bane cada endereço que você bloqueia pela Local API do CrowdSec, e cada bouncer que a lê bloqueia o endereço.
+Receba os alertas do [CrowdSec](https://www.crowdsec.net/) nos eventos de segurança do OneUptime à medida que o CrowdSec os gera, e bloqueie com o CrowdSec os endereços da lista de bloqueio do seu projeto. O próprio plugin de notificação do CrowdSec envia cada alerta para uma conexão do CrowdSec, que abre casos a partir das detecções do CrowdSec. Depois que você ativa o bloqueio, o OneUptime bane cada endereço e cada rede que você bloqueia pela Local API do CrowdSec, desafia com um captcha onde os seus bouncers conseguem mostrar um, e cada bouncer que lê a Local API aplica isso. Quando o próprio CrowdSec bane um dos seus próprios endereços, o OneUptime avisa na hora.
 
 :::cards
 - [Configurar a conexão](#configurar-a-conexão): Uma conexão, e a notificação que envia para ela os alertas do CrowdSec.
 - [O que é recebido](#o-que-é-recebido): Como cada alerta do CrowdSec vira um evento de segurança.
-- [Bloquear endereços com o CrowdSec](#bloquear-endereços-com-o-crowdsec): Bana no CrowdSec os endereços da sua lista de bloqueio.
+- [Bloquear endereços com o CrowdSec](#bloquear-endereços-com-o-crowdsec): Bana no CrowdSec os endereços e as redes da sua lista de bloqueio, ou desafie-os com um captcha.
+- [A sua própria CA e as máquinas com um certificado](#uma-local-api-atrás-da-sua-própria-ca): Alcance uma Local API assinada pela sua própria CA, e faça login com um certificado TLS.
+- [Quando o CrowdSec bane o seu próprio endereço](#quando-o-crowdsec-bane-um-dos-seus-próprios-endereços): O caso que ele abre, e a correção.
 - [Ler as listas de bloqueio do CrowdSec](#ler-as-listas-de-bloqueio-do-crowdsec): As listas que o CrowdSec Console serve, como um feed de inteligência de ameaças.
 - [Solução de problemas](#solução-de-problemas): O que cada erro significa e o que mudar.
 :::
@@ -26,7 +28,7 @@ A Local API do CrowdSec entrega cada alerta que um perfil envia para uma notific
 - No OneUptime, a função Proprietário do projeto, Administrador do projeto ou Administrador de segurança. As funções Membro de segurança e Visualizador de segurança veem as conexões, mas não podem alterá-las.
 - CrowdSec 1.5 ou posterior, com a Local API dele e o plugin de notificação `http` que vem com ele. Esta página foi escrita com base no CrowdSec v1.8.2.
 - HTTPS de saída do host que executa a Local API do CrowdSec para o seu OneUptime.
-- Para também bloquear endereços: uma Local API que o OneUptime consiga alcançar, e uma máquina para o OneUptime (veja [Bloquear endereços com o CrowdSec](#bloquear-endereços-com-o-crowdsec)).
+- Para também bloquear endereços: uma Local API que o OneUptime consiga alcançar, e uma máquina para o OneUptime, com uma senha ou um certificado do cliente TLS (veja [Bloquear endereços com o CrowdSec](#bloquear-endereços-com-o-crowdsec)).
 
 ## Configurar a conexão
 
@@ -60,7 +62,7 @@ headers:
   x-oneuptime-token: YOUR_INGESTION_TOKEN
 ```
 
-### Enviar para ela os alertas dos seus perfis
+### Enviar os alertas dos seus perfis para esta notificação
 
 Em `/etc/crowdsec/profiles.yaml`, adicione `oneuptime` às `notifications` de cada perfil cujos alertas o OneUptime deve receber e depois recarregue o CrowdSec:
 
@@ -85,9 +87,13 @@ sudo cscli notifications test oneuptime
 | Configuração | O que informar |
 | --- | --- |
 | **URL da Local API** | Somente para bloquear endereços: onde o OneUptime acessa a Local API do CrowdSec, como `https://crowdsec.example.com:8080`. Use `https` sempre que a conexão atravessar uma rede. |
-| **ID da máquina** | Somente para bloquear endereços: a máquina com que o OneUptime faz login, adicionada no host do CrowdSec com `sudo cscli machines add oneuptime --auto -f -`. |
-| **Bloquear endereços com o CrowdSec** | Desativada em uma conexão nova. Ativada, bane no CrowdSec os endereços e intervalos da sua lista de bloqueio, e precisa das outras três configurações (veja [Bloquear endereços com o CrowdSec](#bloquear-endereços-com-o-crowdsec)). |
-| **Senha da máquina** | Somente para bloquear endereços: a senha que o `cscli` mostrou para a máquina. Ela é criptografada, nunca devolvida pela API e nunca mais mostrada. Substitua-a com **Atualizar credenciais** na conexão. |
+| **ID da máquina** | Somente para bloquear endereços: a máquina com que o OneUptime faz login com uma senha, adicionada no host do CrowdSec com `sudo cscli machines add oneuptime --auto -f -`. Uma máquina que faz login com um certificado não precisa de um. |
+| **Bloquear endereços com o CrowdSec** | Desativada em uma conexão nova. Ativada, bane no CrowdSec os endereços, intervalos e redes da sua lista de bloqueio, e precisa da URL da Local API e de uma máquina (veja [Bloquear endereços com o CrowdSec](#bloquear-endereços-com-o-crowdsec)). |
+| **Desafio com captcha** | Desativado em uma conexão nova. Ativado, um desafio é uma decisão de captcha no CrowdSec. Ative-o só quando os seus bouncers conseguirem mostrar um captcha: um bouncer de firewall não consegue, e deixa o endereço passar (veja [Desafio com captcha](#desafio-com-captcha)). |
+| **Senha da máquina** | Somente para bloquear endereços: a senha que o `cscli` mostrou para a máquina. Deixe-a vazia para uma máquina que faz login com um certificado. Ela é criptografada, nunca devolvida pela API e nunca mais mostrada. Substitua-a com **Atualizar credenciais** na conexão. |
+| **Certificado da CA** | Em **Mais campos**, opcional: o certificado da sua própria CA, em PEM, quando ela assinou o certificado da Local API. O OneUptime então verifica o certificado da Local API com ele (veja [Uma Local API atrás da sua própria CA](#uma-local-api-atrás-da-sua-própria-ca)). |
+| **Certificado do cliente** | Em **Mais campos**, opcional: para uma máquina que faz login com um certificado TLS em vez de uma senha, o certificado dela em PEM. |
+| **Chave do cliente** | Em **Mais campos**, com o certificado do cliente: a chave privada dele em PEM, sem frase secreta. Criptografada como a senha. |
 
 A etapa **Alertas** também tem uma **Descrição** opcional, e **Habilitado**, que começa ativado. Uma conexão que não está habilitada guarda como eventos os alertas que recebe, e não abre nenhum caso a partir deles.
 
@@ -122,7 +128,7 @@ Com **Abrir casos a partir de** em **Alta e acima**, os exploits do CrowdSec abr
 
 ## Bloquear endereços com o CrowdSec
 
-Ative **Bloquear endereços com o CrowdSec** em uma conexão, e os endereços e intervalos da [lista de bloqueio](/docs/telemetry/security-cases#lista-de-bloqueio) do seu projeto são banidos no CrowdSec. Cada bouncer que lê a Local API dele, como os bouncers de firewall, nginx e Traefik, os bloqueia onde roda, como bloqueia os banimentos do próprio CrowdSec. Os bloqueios passam pelas mesmas aprovações, os mesmos limites da resposta automática e o mesmo **Revogar** que qualquer outro lugar onde a sua lista de bloqueio é aplicada.
+Ative **Bloquear endereços com o CrowdSec** em uma conexão, e os endereços, intervalos e redes da [lista de bloqueio](/docs/telemetry/security-cases#lista-de-bloqueio) do seu projeto são banidos no CrowdSec. Cada bouncer que lê a Local API dele, como os bouncers de firewall, nginx e Traefik, bloqueia um endereço ou um intervalo onde roda, como bloqueia os banimentos do próprio CrowdSec. Os bloqueios passam pelas mesmas aprovações, os mesmos limites da resposta automática e o mesmo **Revogar** que qualquer outro lugar onde a sua lista de bloqueio é aplicada.
 
 A chave fica desativada em uma conexão nova. Para ativá-la:
 
@@ -133,7 +139,7 @@ A chave fica desativada em uma conexão nova. Para ativá-la:
    ```
 
 2. Deixe o OneUptime alcançar a Local API, que escuta em `127.0.0.1:8080` salvo indicação em contrário: defina `api.server.listen_uri` no `config.yaml` do CrowdSec, sirva-a por TLS ou atrás de um proxy `https`, e libere os endereços do OneUptime no seu firewall.
-3. Edite a conexão, preencha **URL da Local API** e **ID da máquina**, coloque a senha em **Senha da máquina**, ative **Bloquear endereços com o CrowdSec** e salve. **Testar conexão** então verifica se a máquina faz login e lê os banimentos do OneUptime, sem alterar nada.
+3. Edite a conexão, preencha **URL da Local API** e **ID da máquina**, coloque a senha em **Senha da máquina**, ative **Bloquear endereços com o CrowdSec** e salve. Uma máquina que faz login com um certificado TLS informa em vez disso o seu **Certificado do cliente** e a sua **Chave do cliente** (veja [Fazer login com um certificado TLS](#fazer-login-com-um-certificado-tls)). **Testar conexão** então verifica se a máquina faz login e lê os banimentos do OneUptime, sem alterar nada.
 
 Como um banimento é criado, e como ele termina:
 
@@ -141,10 +147,77 @@ Como um banimento é criado, e como ele termina:
 - Um bloqueio com fim é um banimento até exatamente esse fim, e o CrowdSec o revoga sozinho nesse momento, consiga o OneUptime alcançá-lo ou não. Um bloqueio até ser revogado é um banimento de 7 dias, renovado quando restam 3 dias ou menos, então um banimento que o OneUptime não mantém mais termina em até uma semana.
 - **Revogar** remove o banimento na próxima passagem, em até um minuto. Um banimento removido no CrowdSec, pelo `cscli decisions delete` ou por um flush, é criado de novo na próxima passagem enquanto o bloqueio durar.
 - Um endereço ou um intervalo em uma das listas de permissão do CrowdSec nunca é banido: o bloqueio o mostra como não aplicado ali, nomeando a lista de permissão, e um banimento já criado é removido assim que uma lista de permissão contém o endereço.
-- Os endereços do seu próprio projeto, como os seus **Proxies confiáveis**, balanceadores de carga e redes de borda, nunca são bloqueados em lugar nenhum, inclusive no CrowdSec.
-- O CrowdSec só bane: um desafio não é aplicado ali, e um domínio, uma URL ou um arquivo não é enviado a ele.
+- Os endereços do seu próprio projeto, como os seus **Proxies confiáveis**, balanceadores de carga e redes de borda, nunca são bloqueados em lugar nenhum, inclusive no CrowdSec. Quando o próprio CrowdSec bane um deles, o OneUptime avisa (veja [Quando o CrowdSec bane um dos seus próprios endereços](#quando-o-crowdsec-bane-um-dos-seus-próprios-endereços)).
+- Um domínio, uma URL ou um arquivo não é enviado ao CrowdSec.
 
-Quando a Local API não pode ser alcançada, nada muda no CrowdSec: os banimentos que ele mantém ficam, e terminam quando terminam. **Aplicado por** na **Lista de bloqueio** diz quando o CrowdSec manteve cada bloqueio pela última vez, e o OneUptime tenta de novo depois de 1 minuto e depois espera o dobro a cada vez, até 30 minutos. Um bloqueio novo espera até poder ser criado.
+Quando a Local API não pode ser alcançada, nada muda no CrowdSec: os banimentos que ele mantém ficam, e terminam quando terminam. **Aplicado por** na **Lista de bloqueio** diz quando o CrowdSec manteve cada bloqueio pela última vez, e como o mantém, e o OneUptime tenta de novo depois de 1 minuto e depois espera o dobro a cada vez, até 30 minutos. Um bloqueio novo espera até poder ser criado.
+
+### Desafio com captcha
+
+Um desafio - **Desafiar esta rede** em Campanhas, **Desafio em vez disso** em um caso, uma política de resposta automática que desafia - é uma decisão `captcha` no CrowdSec assim que você ativa **Desafio com captcha** na conexão. Ela é criada, lida de volta, renovada e revogada como um banimento. Só alguns bouncers mostram um captcha:
+
+| Bouncer | O que ele faz com uma decisão `captcha` |
+| --- | --- |
+| nginx, OpenResty | Mostra um captcha assim que tem as chaves de um provedor de captcha (`CAPTCHA_PROVIDER`, `SITE_KEY`, `SECRET_KEY`). Até lá, faz o que o seu `FALLBACK_REMEDIATION` diz: banir, a menos que você o tenha mudado. |
+| Traefik | Mostra um captcha assim que o seu provedor de captcha está definido (`captchaProvider`, `captchaSiteKey`, `captchaSecretKey`), e bane o endereço até lá. |
+| Cloudflare Worker | Mostra o Cloudflare Turnstile, em cada zona cujas `actions` incluem `captcha`. |
+| Firewall | Nada: só aplica banimentos (`supported_decisions_types: [ban]`), e deixa o endereço passar. |
+
+Com a chave desativada, um desafio não é aplicado no CrowdSec, e o **Aplicado por** dele diz como mudar isso. O desafio de uma política de resposta automática, que recorre a um bloqueio onde um desafio não pode ser mantido, é ali um banimento em vez disso.
+
+### Redes pelo AS
+
+Uma rede inteira pelo seu AS, como **Desafiar esta rede** em Campanhas a desafia, é uma decisão de escopo `AS` no CrowdSec, cujo valor é só o número (`64500` para `AS64500`): um captcha assim que **Desafio com captcha** está ativado, e um banimento para um bloqueio da rede. Ela é lida de volta, renovada e revogada como a decisão de um endereço. Só um bouncer que pede à Local API as decisões de AS a aplica, como o bouncer do Cloudflare Worker, que compara o AS de cada requisição. Os bouncers de firewall, nginx, OpenResty e Traefik só leem endereços e intervalos, e o **Aplicado por** do bloqueio diz isso.
+
+## Uma Local API atrás da sua própria CA
+
+Quando a Local API serve um certificado assinado pela sua própria CA (`api.server.tls.cert_file` no `config.yaml` do CrowdSec), cole o certificado dessa CA em **Certificado da CA**, em **Mais campos** na etapa **Credenciais**, com uma **URL da Local API** que comece com `https`. O OneUptime então verifica o certificado da Local API só com essa CA, ainda verificando o nome e as datas dele, e nunca pula a verificação. Sem ele, o certificado da Local API é verificado com as CAs em que o OneUptime confia para cada requisição.
+
+### Fazer login com um certificado TLS
+
+Uma máquina pode fazer login com um certificado do cliente TLS em vez de uma senha, o mTLS do CrowdSec. Nenhum comando `cscli` a adiciona: a Local API cria a máquina na primeira vez que ela faz login, já validada, como `<the certificate's CN>@<OneUptime's address>`, quando:
+
+- `api.server.tls.ca_cert_path` no `config.yaml` nomeia a CA que assinou o certificado;
+- a OU do certificado é uma das que `api.server.tls.agents_allowed_ou` lista: `agent-ou`, a menos que você a tenha mudado.
+
+Por exemplo, com o certificado e a chave da sua CA:
+
+```bash
+printf 'extendedKeyUsage=clientAuth\n' > client.ext
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout oneuptime.key -out oneuptime.csr -subj "/OU=agent-ou/CN=oneuptime"
+openssl x509 -req -in oneuptime.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile client.ext -out oneuptime.crt
+```
+
+Cole `oneuptime.crt` em **Certificado do cliente** e `oneuptime.key` em **Chave do cliente**, deixe **ID da máquina** e **Senha da máquina** vazios, e salve. O OneUptime guarda os dois como guarda uma senha: criptografados, nunca devolvidos pela API. Uma chave protegida por uma frase secreta é recusada: salve-a sem a frase, com `openssl pkey -in oneuptime.key -out oneuptime-plain.key`. **Testar conexão** nomeia a máquina com que a Local API o conectou.
+
+## Quando o CrowdSec bane um dos seus próprios endereços
+
+O OneUptime nunca bloqueia um endereço que o seu projeto considera como seu - os seus **Proxies confiáveis**, balanceadores de carga, redes de borda, sondas e os endereços que os registros dele nomeiam -, nem no CrowdSec nem em lugar nenhum. Mas o CrowdSec toma as próprias decisões: um cenário que dispara com o tráfego que o seu próprio proxy encaminha pode banir o endereço do proxy, e cada bouncer então corta todos que estão atrás dele.
+
+Quando um alerta que o CrowdSec envia contém uma decisão sobre um desses endereços - dele, de uma pessoa ou de uma lista -, o OneUptime avisa na hora:
+
+- o evento de segurança do alerta começa por isso, como em `CrowdSec banned your own address 203.0.113.10.`, e diz o que é o endereço; os atributos `oneuptime.crowdsec.own_address` dele o nomeiam;
+- um caso próprio é aberto, High, seja qual for o **Abrir casos a partir de** da conexão, e um banimento posterior do endereço entra nele enquanto estiver aberto. Uma conexão que não está habilitada não abre nenhum;
+- os seus administradores de segurança, ou os seus proprietários do projeto quando não há nenhum, recebem por e-mail um link para o caso.
+
+Um endereço privado só conta onde um dos seus registros o nomeia, como um intervalo de proxies confiáveis: o próprio `crowdsecurity/whitelists` do CrowdSec deixa os intervalos privados de fora por padrão. O que protege um endereço só é nomeado onde todos que leem o caso podem vê-lo, então o nome de um host ou de um recurso de nuvem fica de fora.
+
+O **Plano de resposta** do caso tem a correção:
+
+1. **Revogar o banimento do CrowdSec** encerra, pela conexão, cada decisão em vigor sobre o endereço, seja quem for que a criou: um clique enquanto **Bloquear endereços com o CrowdSec** está ativada, para proprietários do projeto, administradores do projeto e administradores de segurança. Caso contrário, a etapa dá o comando a executar no host do CrowdSec:
+
+   ```bash
+   sudo cscli decisions delete --ip 203.0.113.10
+   ```
+
+2. Adicione o endereço a uma lista de permissão no host do CrowdSec (CrowdSec 1.6.8 ou posterior), para que ele nunca mais seja banido. Adicioná-lo também revoga na hora as decisões do CrowdSec sobre ele:
+
+   ```bash
+   sudo cscli allowlists create oneuptime-own-addresses -d "Your own addresses, from OneUptime"
+   sudo cscli allowlists add oneuptime-own-addresses 203.0.113.10 -d "Your own address, from OneUptime"
+   ```
+
+Se o endereço é de um proxy, o CrowdSec o baniu porque leu as requisições do proxy como sendo do próprio proxy: faça o servidor web atrás do proxy registrar o endereço do cliente de cada requisição (o `X-Forwarded-For` dela), para que o CrowdSec julgue o cliente.
 
 ## Ler as listas de bloqueio do CrowdSec
 
@@ -162,11 +235,11 @@ As listas são do CrowdSec: você pode usá-las nas suas próprias ferramentas, 
 
 | Verificação | O que ela verifica |
 | --- | --- |
-| **Configuração** | As configurações estão todas vazias ou todas preenchidas, e bem formadas. Nada é contatado quando isso falha. |
-| **Reach CrowdSec's Local API** | `GET /health` responde. Sem uma Local API definida, a verificação diz que a conexão só recebe alertas, e as três seguintes não rodam. |
-| **Sign in to the Local API** | `POST /v1/watchers/login` aceita a máquina e a senha dela. |
+| **Configuração** | As configurações estão todas vazias, ou nomeiam uma Local API e uma máquina - o ID e a senha dela, ou o certificado do cliente e a chave dela - e estão bem formadas: cada certificado em PEM, a chave do cliente a do próprio certificado, e usadas por `https`. Nada é contatado quando isso falha. |
+| **Reach CrowdSec's Local API** | `GET /health` responde, e por `https` o certificado dela é válido: assinado pelo seu **Certificado da CA** quando você informou um. Sem uma Local API definida, a verificação diz que a conexão só recebe alertas, e as três seguintes não rodam. |
+| **Sign in to the Local API** | `POST /v1/watchers/login` aceita a máquina e a senha dela, ou o certificado do cliente dela, e nomeia a máquina com que fez login. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` responde, e quantos endereços e intervalos elas contêm. Uma Local API anterior à 1.6.8, que não tem nenhuma, passa. |
-| **Block with CrowdSec** | Só com **Bloquear endereços com o CrowdSec** ativada: a máquina consegue ler de volta os banimentos do OneUptime, e quantos estão em vigor. A verificação não altera nada. |
+| **Block with CrowdSec** | Só com **Bloquear endereços com o CrowdSec** ativada: a máquina consegue ler de volta as decisões do OneUptime, e quantas estão em vigor. A verificação não altera nada. |
 | **Background workers**, **Security event storage** | O lado do próprio OneUptime: um processo pega os jobs da fila Worker, que salvam o que o CrowdSec envia, e o armazenamento de eventos de segurança responde. |
 | **Alerts received** | Para uma conexão salva: quando chegou o último alerta. Nenhum ainda é um aviso, que explica como enviar um alerta de teste. |
 
@@ -189,10 +262,18 @@ A **Integridade** da conexão mostra **Aguardando alertas** até o primeiro aler
 
 :::details Testar conexão falha em Sign in to the Local API
 `CrowdSec Local API login failed (HTTP 401)` termina com o que fazer: verifique o ID da máquina e a senha com `sudo cscli machines list`, valide uma máquina ainda não validada com `sudo cscli machines validate oneuptime`, ou adicione uma máquina que faça login com senha. Salve uma senha nova com **Atualizar credenciais**.
+
+Com um certificado do cliente, a falha diz o que a Local API esperava: uma OU que `api.server.tls.agents_allowed_ou` lista, um certificado assinado pela CA em `api.server.tls.ca_cert_path`, ou nenhuma máquina que faça login com uma senha com o mesmo nome. Crie o certificado de novo como em [Fazer login com um certificado TLS](#fazer-login-com-um-certificado-tls), ou altere o `config.yaml` da Local API.
+:::
+
+:::details Um certificado é recusado
+`The Local API's certificate is signed by a CA OneUptime does not trust`: cole em **Certificado da CA** o certificado da CA que assinou `api.server.tls.cert_file`. Quando a conexão já tem um, ele não é o dessa CA: cole o certo. Um certificado que expirou, ainda não é válido ou não é para o nome na **URL da Local API** é informado como tal: renove-o, verifique os dois relógios, ou alcance a Local API por um nome que o certificado dela lista. O OneUptime nunca pula a verificação.
+
+`The Local API refused the client certificate`: assine-o com a CA em `api.server.tls.ca_cert_path`, ou crie um novo quando ele tiver expirado ou for revogado. Uma chave protegida por uma frase secreta, ou que não é a do certificado, é recusada antes de qualquer contato.
 :::
 
 :::details Um bloqueio não é aplicado no CrowdSec
-Passe o mouse sobre o **Aplicado por** dele: ele nomeia uma lista de permissão que contém o endereço, um desafio que o CrowdSec não aplica, ou o erro da Local API. Enquanto a Local API não pode ser alcançada, o OneUptime continua tentando, e os banimentos que o CrowdSec já mantém continuam em vigor.
+Passe o mouse sobre o **Aplicado por** dele: ele nomeia uma lista de permissão que contém o endereço, um desafio que o CrowdSec não aplica enquanto **Desafio com captcha** está desativado, ou o erro da Local API. Um bloqueio que o CrowdSec mantém diz como ele o mantém, e quais bouncers não o aplicam: um captcha não é mostrado pelo bouncer de firewall, e uma rede pelo seu AS só é aplicada por um bouncer que lê decisões de AS. Enquanto a Local API não pode ser alcançada, o OneUptime continua tentando, e os banimentos que o CrowdSec já mantém continuam em vigor.
 :::
 
 :::details O CrowdSec envia os alertas, mas nenhum é salvo

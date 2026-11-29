@@ -10,6 +10,11 @@ import {
   TransientInsertError,
 } from "./TelemetryFanInWriter";
 import { type ClickHouseSettings } from "@clickhouse/client";
+import zlib from "zlib";
+import { promisify } from "util";
+
+const gzipAsync: (input: Buffer) => Promise<Buffer> = promisify(zlib.gzip);
+const TELEMETRY_WRITER_GZIP_THRESHOLD_BYTES: number = 4096;
 
 /*
  * Worker-side client for the telemetry-writer tier.
@@ -24,10 +29,12 @@ import { type ClickHouseSettings } from "@clickhouse/client";
  * ClickHouse pools.)
  *
  * Failure classification maps onto the fan-in writer's retry semantics:
- * every payload carries a dedup token that is byte-identical across
- * retries, so any AMBIGUOUS outcome (network error, timeout, writer pod
- * dying mid-request) is safe to classify transient — a retry of a payload
- * that actually landed is dropped server-side by ClickHouse. Only a
+ * every payload carries a token that is byte-identical across retries, and
+ * any AMBIGUOUS outcome (network error, timeout, writer pod dying
+ * mid-request) is classified transient and retried. The token labels the
+ * group; ClickHouse never sees it on the writer tier's async insert
+ * (#11536), so a retry of a payload that actually landed stores it again,
+ * the trade every signal accepts rather than losing the rows. Only a
  * definitive verdict from the writer (2xx success, 4xx/500 permanent
  * failure) is treated as final.
  */
@@ -76,6 +83,13 @@ export function getTelemetryWriterMaxBodyBytes(): number {
   return !isNaN(parsed) && parsed > 0 ? parsed : 30_000_000;
 }
 
+export function isTelemetryWriterCompressionEnabled(): boolean {
+  return (
+    (process.env["TELEMETRY_WRITER_COMPRESS"] || "").trim().toLowerCase() ===
+    "true"
+  );
+}
+
 export interface WriterPostResult {
   statusCode: number;
   errorMessage?: string | undefined;
@@ -87,19 +101,44 @@ export type WriterPostFn = (args: {
   timeoutMs: number;
 }) => Promise<WriterPostResult>;
 
-const defaultPost: WriterPostFn = async (args: {
+const defaultPostWithBuffer: (args: {
   url: string;
   body: JSONObject;
+  serializedBuffer?: Buffer | undefined;
+  timeoutMs: number;
+}) => Promise<WriterPostResult> = async (args: {
+  url: string;
+  body: JSONObject;
+  serializedBuffer?: Buffer | undefined;
   timeoutMs: number;
 }): Promise<WriterPostResult> => {
   let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
   try {
+    /*
+     * Reuse the UTF-8 JSON buffer already serialized during byte-cap
+     * checking instead of letting axios re-run JSON.stringify() on up to
+     * 30 MB of telemetry rows a second time.
+     */
+    const jsonBuffer: Buffer =
+      args.serializedBuffer ?? Buffer.from(JSON.stringify(args.body), "utf8");
+    const headers: Record<string, string> = {
+      ...ClusterKeyAuthorization.getClusterKeyHeaders(),
+      "Content-Type": "application/json",
+    };
+
+    let dataToSend: Buffer = jsonBuffer;
+    if (
+      isTelemetryWriterCompressionEnabled() &&
+      jsonBuffer.byteLength >= TELEMETRY_WRITER_GZIP_THRESHOLD_BYTES
+    ) {
+      dataToSend = await gzipAsync(jsonBuffer);
+      headers["Content-Encoding"] = "gzip";
+    }
+
     response = await API.post<JSONObject>({
       url: URL.fromString(args.url),
-      data: args.body,
-      headers: {
-        ...ClusterKeyAuthorization.getClusterKeyHeaders(),
-      },
+      data: dataToSend,
+      headers: headers,
       options: {
         timeout: args.timeoutMs,
         skipAuthRefresh: true,
@@ -147,8 +186,6 @@ function isDefinitiveStatus(statusCode: number): boolean {
 export function createTelemetryWriterTransport(
   postFn?: WriterPostFn,
 ): FanInInsertTransport {
-  const post: WriterPostFn = postFn ?? defaultPost;
-
   const postGroup: (
     tableName: string,
     rows: Array<JSONObject>,
@@ -156,6 +193,7 @@ export function createTelemetryWriterTransport(
     clickhouseSettings: ClickHouseSettings | undefined,
     baseUrl: string,
     maxBodyBytes: number,
+    submissionRowCounts: Array<number> | undefined,
   ) => Promise<void> = async (
     tableName: string,
     rows: Array<JSONObject>,
@@ -163,6 +201,7 @@ export function createTelemetryWriterTransport(
     clickhouseSettings: ClickHouseSettings | undefined,
     baseUrl: string,
     maxBodyBytes: number,
+    submissionRowCounts: Array<number> | undefined,
   ): Promise<void> => {
     const body: JSONObject = {
       tableName: tableName,
@@ -177,44 +216,77 @@ export function createTelemetryWriterTransport(
      * Byte-aware splitting: the writer route sits behind a 50 MB JSON
      * parser, and a 413 is (correctly) classified permanent — so an
      * oversized group would be dropped after retries, a failure mode the
-     * direct ClickHouse path never had. Halve deterministically instead:
-     * a BullMQ retry re-produces byte-identical rows, hence the identical
-     * split and identical derived tokens ("<token>#0"/"<token>#1"), so
-     * idempotence is preserved (async-insert dedup is a content hash per
-     * insert body, and the distinct suffixes keep tokens collision-free
-     * for any future sync-insert mode). Halves post sequentially — this
-     * all happens under one fan-in insert slot, and splitting must not
-     * multiply the pod's concurrent load.
+     * direct ClickHouse path never had. Halve deterministically instead,
+     * under derived tokens ("<token>#0"/"<token>#1") that keep the halves'
+     * labels apart. The halves are posted - and so stored - one after the
+     * other: if the second fails after the first was stored, a retry of
+     * the group stores the first again (no token reaches ClickHouse on an
+     * async insert, #11536). So the group is halved between its
+     * submissions (getGroupSplit): each job's rows go in one post, stored
+     * together or not at all - a Kubernetes cost job's retry skips the
+     * windows it finds stored, and would skip one stored only in part
+     * (#11545). Halves post sequentially — this all happens under one
+     * fan-in insert slot, and splitting must not multiply the pod's
+     * concurrent load.
      */
+    let serializedBuffer: Buffer | undefined = undefined;
     if (rows.length > 1) {
-      const bodyBytes: number = Buffer.byteLength(JSON.stringify(body), "utf8");
+      /*
+       * The default post sends the buffer serialized here for the size
+       * check, rather than serializing the rows a second time; an injected
+       * post (tests) takes the body as it is.
+       */
+      let bodyBytes: number;
+      if (postFn) {
+        bodyBytes = Buffer.byteLength(JSON.stringify(body), "utf8");
+      } else {
+        serializedBuffer = Buffer.from(JSON.stringify(body), "utf8");
+        bodyBytes = serializedBuffer.byteLength;
+      }
+
       if (bodyBytes > maxBodyBytes) {
-        const mid: number = Math.floor(rows.length / 2);
+        serializedBuffer = undefined;
+        const split: GroupSplit = getGroupSplit({
+          rowCount: rows.length,
+          submissionRowCounts: submissionRowCounts,
+        });
         await postGroup(
           tableName,
-          rows.slice(0, mid),
+          rows.slice(0, split.index),
           `${dedupToken}#0`,
           clickhouseSettings,
           baseUrl,
           maxBodyBytes,
+          split.firstRowCounts,
         );
         await postGroup(
           tableName,
-          rows.slice(mid),
+          rows.slice(split.index),
           `${dedupToken}#1`,
           clickhouseSettings,
           baseUrl,
           maxBodyBytes,
+          split.secondRowCounts,
         );
         return;
       }
     }
 
-    const result: WriterPostResult = await post({
-      url: `${baseUrl}${TELEMETRY_WRITER_INSERT_ROUTE}`,
-      body: body,
-      timeoutMs: getTelemetryWriterRequestTimeoutMs(),
-    });
+    const requestUrl: string = `${baseUrl}${TELEMETRY_WRITER_INSERT_ROUTE}`;
+    const timeoutMs: number = getTelemetryWriterRequestTimeoutMs();
+
+    const result: WriterPostResult = postFn
+      ? await postFn({
+          url: requestUrl,
+          body: body,
+          timeoutMs: timeoutMs,
+        })
+      : await defaultPostWithBuffer({
+          url: requestUrl,
+          body: body,
+          serializedBuffer: serializedBuffer,
+          timeoutMs: timeoutMs,
+        });
 
     if (result.statusCode >= 200 && result.statusCode < 300) {
       return;
@@ -238,6 +310,7 @@ export function createTelemetryWriterTransport(
     options: {
       dedupToken: string;
       clickhouseSettings: ClickHouseSettings | undefined;
+      submissionRowCounts?: Array<number> | undefined;
     },
   ): Promise<void> => {
     const baseUrl: string | null = getTelemetryWriterUrl();
@@ -259,6 +332,77 @@ export function createTelemetryWriterTransport(
       options.clickhouseSettings,
       baseUrl,
       getTelemetryWriterMaxBodyBytes(),
+      options.submissionRowCounts,
     );
+  };
+}
+
+// Where a group too big to post whole is halved, and each half's submissions.
+export interface GroupSplit {
+  index: number;
+  firstRowCounts: Array<number> | undefined;
+  secondRowCounts: Array<number> | undefined;
+}
+
+/*
+ * At the end of the submission nearest the group's middle, so no
+ * submission - no job's rows - is split between two posts. A group of one
+ * submission is halved by rows, as every group was before; so is one whose
+ * counts do not add up to its rows, which are then not trusted.
+ */
+export function getGroupSplit(data: {
+  rowCount: number;
+  submissionRowCounts: Array<number> | undefined;
+}): GroupSplit {
+  const middle: number = Math.floor(data.rowCount / 2);
+  const counts: Array<number> | undefined = data.submissionRowCounts;
+  const total: number = (counts || []).reduce(
+    (sum: number, count: number): number => {
+      return sum + count;
+    },
+    0,
+  );
+
+  if (
+    !counts ||
+    counts.length < 2 ||
+    total !== data.rowCount ||
+    counts.some((count: number): boolean => {
+      return !Number.isInteger(count) || count < 1;
+    })
+  ) {
+    return {
+      index: middle,
+      firstRowCounts: undefined,
+      secondRowCounts: undefined,
+    };
+  }
+
+  let boundary: number = 0;
+  let bestIndex: number = 0;
+  let bestSubmissions: number = 0;
+
+  // The boundaries between submissions: after the first, ..., before the last.
+  for (
+    let submission: number = 0;
+    submission < counts.length - 1;
+    submission++
+  ) {
+    boundary += counts[submission]!;
+
+    if (
+      bestIndex === 0 ||
+      Math.abs(boundary - data.rowCount / 2) <
+        Math.abs(bestIndex - data.rowCount / 2)
+    ) {
+      bestIndex = boundary;
+      bestSubmissions = submission + 1;
+    }
+  }
+
+  return {
+    index: bestIndex,
+    firstRowCounts: counts.slice(0, bestSubmissions),
+    secondRowCounts: counts.slice(bestSubmissions),
   };
 }
