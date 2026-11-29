@@ -251,10 +251,7 @@ export default class IncomingRequestReceivedAtStore {
           continue;
         }
         const latestInMs: number = Number(tuple[1]);
-        if (
-          Number.isFinite(latestInMs) &&
-          latestInMs > entry.receivedAtInMs
-        ) {
+        if (Number.isFinite(latestInMs) && latestInMs > entry.receivedAtInMs) {
           fallback[entry.index] = new Date(latestInMs);
         }
       }

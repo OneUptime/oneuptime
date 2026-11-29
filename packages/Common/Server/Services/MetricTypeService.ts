@@ -20,7 +20,7 @@ import QueryUtil from "../Types/Database/QueryUtil";
 import ReadPermission from "../Types/Database/Permissions/ReadPermission";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
-import AggregationTemporality from "../../Types/Metrics/AggregationTemporality";
+import { AggregationTemporality } from "../../Models/AnalyticsModels/Metric";
 import CacheGenerations from "../Infrastructure/CacheGenerations";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
@@ -116,7 +116,10 @@ export class Service extends ProjectReferencesService<Model> {
     const queryProjectId: unknown = (
       onUpdate.updateBy.query as Record<string, unknown> | undefined
     )?.["projectId"];
-    if (queryProjectId instanceof ObjectID || typeof queryProjectId === "string") {
+    if (
+      queryProjectId instanceof ObjectID ||
+      typeof queryProjectId === "string"
+    ) {
       projectIds.push(queryProjectId);
     }
     if (projectIds.length > 0) {
@@ -137,7 +140,10 @@ export class Service extends ProjectReferencesService<Model> {
     const queryProjectId: unknown = (
       onDelete.deleteBy.query as Record<string, unknown> | undefined
     )?.["projectId"];
-    if (queryProjectId instanceof ObjectID || typeof queryProjectId === "string") {
+    if (
+      queryProjectId instanceof ObjectID ||
+      typeof queryProjectId === "string"
+    ) {
       projectIds.push(queryProjectId);
     }
     if (projectIds.length > 0) {
@@ -268,7 +274,9 @@ export class Service extends ProjectReferencesService<Model> {
           }
         });
       } catch (err) {
-        logger.debug("MetricType catalog Redis read failed; falling back to DB");
+        logger.debug(
+          "MetricType catalog Redis read failed; falling back to DB",
+        );
         logger.debug(err);
         dbMissNames.push(...l1MissNames);
       }

@@ -251,7 +251,10 @@ export default class MonitorHeartbeatState {
     }
 
     const fenceValue: string = this.toFenceValue(undefined);
-    const expiresInSeconds: number = Math.max(1, Math.floor(input.everySeconds));
+    const expiresInSeconds: number = Math.max(
+      1,
+      Math.floor(input.everySeconds),
+    );
     const entries: Array<{ key: string; value: string }> = [];
     const seen: Set<string> = new Set<string>();
 

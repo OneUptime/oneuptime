@@ -190,7 +190,8 @@ const checkHeartbeatPage: (
       monitor.incomingMonitorRequestAsReceived || undefined;
     return {
       secretKey: monitor.incomingRequestSecretKey,
-      receivedAt: latestRequest?.incomingRequestReceivedAt || monitor.createdAt!,
+      receivedAt:
+        latestRequest?.incomingRequestReceivedAt || monitor.createdAt!,
     };
   });
 
@@ -243,10 +244,7 @@ const checkHeartbeatPage: (
     await MonitorHeartbeatState.canSkipEvaluationBatch({
       kind: HeartbeatKind.IncomingRequest,
       evaluations: candidates.map(
-        (candidate: {
-          monitor: Monitor;
-          request: IncomingMonitorRequest;
-        }) => {
+        (candidate: { monitor: Monitor; request: IncomingMonitorRequest }) => {
           return {
             kind: HeartbeatKind.IncomingRequest,
             monitorId: candidate.monitor.id!,

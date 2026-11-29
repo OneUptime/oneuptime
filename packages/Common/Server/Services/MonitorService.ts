@@ -3,7 +3,7 @@ import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
 import { buildNotificationSms } from "../../Utils/Sms/NotificationSms";
 import DatabaseConfig from "../DatabaseConfig";
 import { InboundEmailDomain, IsBillingEnabled } from "../EnvironmentConfig";
-import { UpdateResult } from "typeorm";
+import { Repository, UpdateResult } from "typeorm";
 import { QueryDeepPartialEntity } from "typeorm/query-builder/QueryPartialEntity";
 import PartialEntity from "../../Types/Database/PartialEntity";
 import { ActiveMonitoringMeteredPlan } from "../Types/Billing/MeteredPlan/AllMeteredPlans";
@@ -5153,7 +5153,7 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
     | ((sql: string, params?: Array<unknown>) => Promise<unknown>)
     | null {
     try {
-      const repo: ReturnType<this["getRepository"]> = this.getRepository();
+      const repo: Repository<Model> = this.getRepository();
       if (repo?.manager && typeof repo.manager.query === "function") {
         return repo.manager.query.bind(repo.manager);
       }
@@ -5347,7 +5347,7 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
 
           if (
             Boolean(row.hasEnabled) &&
-            !Boolean(row.skipGlobalDisconnected) &&
+            !row.skipGlobalDisconnected &&
             Boolean(row.oldAllDisconnected) !== Boolean(row.newAllDisconnected)
           ) {
             changes.isAllProbesDisconnectedFromThisMonitor = Boolean(

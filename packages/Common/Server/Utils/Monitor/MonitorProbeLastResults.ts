@@ -156,12 +156,12 @@ export default class MonitorProbeLastResults {
       isTimeout: r["isTimeout"] ?? null,
       responseCode: r["responseCode"] ?? null,
       failureCause: r["failureCause"] ?? null,
-      sslOnline: ssl ? (ssl["isOnline"] ?? null) : null,
-      sslSelfSigned: ssl ? (ssl["isSelfSigned"] ?? null) : null,
-      sslExpiresAt: ssl ? (ssl["expiresAt"] ?? null) : null,
-      dnsOnline: dns ? (dns["isOnline"] ?? null) : null,
-      dnsFailure: dns ? (dns["failureCause"] ?? null) : null,
-      customCodeError: customCode ? (customCode["scriptError"] ?? null) : null,
+      sslOnline: ssl ? ssl["isOnline"] ?? null : null,
+      sslSelfSigned: ssl ? ssl["isSelfSigned"] ?? null : null,
+      sslExpiresAt: ssl ? ssl["expiresAt"] ?? null : null,
+      dnsOnline: dns ? dns["isOnline"] ?? null : null,
+      dnsFailure: dns ? dns["failureCause"] ?? null : null,
+      customCodeError: customCode ? customCode["scriptError"] ?? null : null,
       syntheticSummary: syntheticSummary ?? null,
     };
 

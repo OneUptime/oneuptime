@@ -218,10 +218,7 @@ const checkOnlineStatusPage: (
     monitor: Monitor;
     request: IncomingEmailMonitorRequest;
   }> = candidates.filter(
-    (candidate: {
-      monitor: Monitor;
-      request: IncomingEmailMonitorRequest;
-    }) => {
+    (candidate: { monitor: Monitor; request: IncomingEmailMonitorRequest }) => {
       if (skippableIds.has(candidate.monitor.id!.toString().toLowerCase())) {
         logger.debug(
           `Incoming email monitor ${candidate.monitor.id?.toString()}: its latest email was evaluated and no heartbeat window has passed since. Skipping.`,

@@ -131,7 +131,7 @@ export default class MonitorProbeVerdictStore {
       criteria &&
       typeof (criteria as { toJSON?: unknown }).toJSON === "function"
         ? (criteria as { toJSON: () => unknown }).toJSON()
-        : (criteria ?? null);
+        : criteria ?? null;
 
     const hash: string = createHash("sha256")
       .update(JSON.stringify(serialized))

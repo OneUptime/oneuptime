@@ -29,7 +29,6 @@ import { aggregateSamplesInMemory } from "./MonitorWindowAggregateTestHelper";
 import { Statement } from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
 import logger from "../../../../../Server/Utils/Logger";
 import Monitor from "../../../../../Models/DatabaseModels/Monitor";
-import Metric from "../../../../../Models/AnalyticsModels/Metric";
 import OneUptimeDate from "../../../../../Types/Date";
 import FilterCondition from "../../../../../Types/Filter/FilterCondition";
 import { JSONObject } from "../../../../../Types/JSON";

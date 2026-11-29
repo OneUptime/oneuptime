@@ -25,22 +25,6 @@ function toDateOrNow(value: unknown): Date {
   return OneUptimeDate.getCurrentDate();
 }
 
-function toOptionalDate(value: unknown): Date | undefined {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
-  if (value instanceof Date && !isNaN(value.getTime())) {
-    return value;
-  }
-  if (typeof value === "string" || typeof value === "number") {
-    const parsed: Date = new Date(value);
-    if (!isNaN(parsed.getTime())) {
-      return parsed;
-    }
-  }
-  return undefined;
-}
-
 /**
  * Processes a sweep-dispatched monitor evaluation job off
  * `QueueName.MonitorIngest`, enabling horizontal fan-out across all worker
@@ -99,7 +83,7 @@ export async function processMonitorSweepEvaluationFromQueue(
         incomingRequestReceivedAt: toDateOrNow(
           payload["incomingRequestReceivedAt"],
         ),
-        checkedAt: toOptionalDate(payload["checkedAt"]),
+        checkedAt: toDateOrNow(payload["checkedAt"]),
       };
 
       await MonitorResourceUtil.monitorResource(incomingRequest);
@@ -113,7 +97,7 @@ export async function processMonitorSweepEvaluationFromQueue(
         projectId: projectId,
         onlyCheckForIncomingEmailReceivedAt: true,
         emailReceivedAt: toDateOrNow(payload["emailReceivedAt"]),
-        checkedAt: toOptionalDate(payload["checkedAt"]),
+        checkedAt: toDateOrNow(payload["checkedAt"]),
         emailFrom: String(payload["emailFrom"] || ""),
         emailTo: String(payload["emailTo"] || ""),
         emailSubject: String(payload["emailSubject"] || ""),

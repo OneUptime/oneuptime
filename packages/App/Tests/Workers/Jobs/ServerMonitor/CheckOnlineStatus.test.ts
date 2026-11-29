@@ -452,7 +452,10 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
       .spyOn(MonitorHeartbeatState, "getLatestArrivals")
       .mockResolvedValue(
         new Map<string, Date>([
-          [MONITOR_A_ID.toString().toLowerCase(), new Date(NOW.getTime() - 30_000)],
+          [
+            MONITOR_A_ID.toString().toLowerCase(),
+            new Date(NOW.getTime() - 30_000),
+          ],
         ]),
       );
 

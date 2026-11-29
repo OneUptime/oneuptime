@@ -16,27 +16,42 @@
 
 export type PlatformResourceBreakdownLoaderFn = () => Promise<void>;
 
+type BreakdownTarget = Record<string, unknown>;
+
 export default class LazyPlatformResourceBreakdownLoader {
   private static readonly loaders: WeakMap<
-    object,
+    BreakdownTarget,
     PlatformResourceBreakdownLoaderFn
-  > = new WeakMap<object, PlatformResourceBreakdownLoaderFn>();
+  > = new WeakMap<BreakdownTarget, PlatformResourceBreakdownLoaderFn>();
 
-  private static readonly inFlight: WeakMap<object, Promise<void>> =
-    new WeakMap<object, Promise<void>>();
+  private static readonly inFlight: WeakMap<BreakdownTarget, Promise<void>> =
+    new WeakMap<BreakdownTarget, Promise<void>>();
+
+  private static asTarget(target: unknown): BreakdownTarget | undefined {
+    if (!target || typeof target !== "object") {
+      return undefined;
+    }
+
+    return target as BreakdownTarget;
+  }
 
   public static register(
-    target: object,
+    target: unknown,
     loader: PlatformResourceBreakdownLoaderFn,
   ): void {
-    this.loaders.set(target, loader);
-    this.inFlight.delete(target);
+    const key: BreakdownTarget | undefined = this.asTarget(target);
+
+    if (!key) {
+      return;
+    }
+
+    this.loaders.set(key, loader);
+    this.inFlight.delete(key);
   }
 
   public static hasPendingLoader(target: unknown): boolean {
-    return Boolean(
-      target && typeof target === "object" && this.loaders.has(target),
-    );
+    const key: BreakdownTarget | undefined = this.asTarget(target);
+    return Boolean(key && this.loaders.has(key));
   }
 
   /*
@@ -46,11 +61,13 @@ export default class LazyPlatformResourceBreakdownLoader {
    * scan failure from aborting monitor evaluation).
    */
   public static async ensureLoaded(target: unknown): Promise<void> {
-    if (!target || typeof target !== "object") {
+    const key: BreakdownTarget | undefined = this.asTarget(target);
+
+    if (!key) {
       return;
     }
 
-    const existing: Promise<void> | undefined = this.inFlight.get(target);
+    const existing: Promise<void> | undefined = this.inFlight.get(key);
 
     if (existing) {
       await existing;
@@ -58,7 +75,7 @@ export default class LazyPlatformResourceBreakdownLoader {
     }
 
     const loader: PlatformResourceBreakdownLoaderFn | undefined =
-      this.loaders.get(target);
+      this.loaders.get(key);
 
     if (!loader) {
       return;
@@ -68,11 +85,11 @@ export default class LazyPlatformResourceBreakdownLoader {
       try {
         await loader();
       } finally {
-        this.loaders.delete(target);
+        this.loaders.delete(key);
       }
     })();
 
-    this.inFlight.set(target, promise);
+    this.inFlight.set(key, promise);
     await promise;
   }
 }

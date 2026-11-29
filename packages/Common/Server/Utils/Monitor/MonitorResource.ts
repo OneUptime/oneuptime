@@ -4789,7 +4789,10 @@ export default class MonitorResourceUtil {
           probeResponse.monitoredAt,
         ).getTime();
 
-        if (Number.isFinite(responseMs) && responseMs > cachedVerdict.checkedAt) {
+        if (
+          Number.isFinite(responseMs) &&
+          responseMs > cachedVerdict.checkedAt
+        ) {
           cachedVerdict = undefined;
         }
       }

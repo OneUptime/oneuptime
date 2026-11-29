@@ -2313,6 +2313,7 @@ const monitorTelemetryMonitor: MonitorTelemetryMonitorFunction = async (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }): Promise<TelemetryMonitorResponse> => {
   const { monitorStep, monitorType, monitorId, projectId, evaluateUntil } =
     data;
