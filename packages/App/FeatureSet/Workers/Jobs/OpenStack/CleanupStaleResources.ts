@@ -4,8 +4,11 @@ import logger from "Common/Server/Utils/Logger";
 import OpenStackCloudService from "Common/Server/Services/OpenStackCloudService";
 import OpenStackResourceService from "Common/Server/Services/OpenStackResourceService";
 import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * ------------------------------------------------------------------
@@ -30,7 +33,7 @@ import ObjectID from "Common/Types/ObjectID";
 RunCron(
   "OpenStack:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
       try {
         await OpenStackCloudService.markDisconnectedClouds();
@@ -40,41 +43,69 @@ RunCron(
         );
       }
 
-      const connectedClouds: Array<OpenStackCloud> =
-        await OpenStackCloudService.findBy({
-          query: {
-            otelCollectorStatus: "connected",
-          },
-          select: {
-            _id: true,
-            projectId: true,
-          },
-          skip: 0,
-          limit: LIMIT_MAX,
-          props: { isRoot: true },
-        });
-
       let totalDeleted: number = 0;
-      for (const cloud of connectedClouds) {
-        if (!cloud._id || !cloud.projectId) {
-          continue;
+      let totalClouds: number = 0;
+      let afterId: string | null = null;
+
+      while (!deadline.hasPassed()) {
+        const connectedClouds: Array<OpenStackCloud> =
+          await OpenStackCloudService.findBy({
+            query: {
+              otelCollectorStatus: "connected",
+              ...(afterId ? { _id: QueryHelper.greaterThan(afterId) } : {}),
+            },
+            select: {
+              _id: true,
+              projectId: true,
+            },
+            sort: {
+              _id: SortOrder.Ascending,
+            },
+            skip: 0,
+            limit: LIMIT_MAX,
+            props: { isRoot: true },
+          });
+
+        if (connectedClouds.length === 0) {
+          break;
         }
 
-        try {
-          totalDeleted += await OpenStackResourceService.deleteStaleForCloud({
-            projectId: cloud.projectId,
-            openStackCloudId: new ObjectID(cloud._id.toString()),
-          });
-        } catch (err) {
-          logger.error(
-            `OpenStack:CleanupStaleResources: stale inventory delete failed for cloud ${cloud._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+        totalClouds += connectedClouds.length;
+
+        for (const cloud of connectedClouds) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          if (!cloud._id || !cloud.projectId) {
+            continue;
+          }
+
+          try {
+            totalDeleted += await OpenStackResourceService.deleteStaleForCloud({
+              projectId: cloud.projectId,
+              openStackCloudId: new ObjectID(cloud._id.toString()),
+            });
+          } catch (err) {
+            logger.error(
+              `OpenStack:CleanupStaleResources: stale inventory delete failed for cloud ${cloud._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
+
+        const lastId: string | undefined =
+          connectedClouds[connectedClouds.length - 1]?._id?.toString();
+
+        if (connectedClouds.length < LIMIT_MAX || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
       }
 
       if (totalDeleted > 0) {
         logger.debug(
-          `OpenStack:CleanupStaleResources: removed ${totalDeleted} OpenStackResource row(s) across ${connectedClouds.length} cloud(s).`,
+          `OpenStack:CleanupStaleResources: removed ${totalDeleted} OpenStackResource row(s) across ${totalClouds} cloud(s).`,
         );
       }
     } catch (err) {

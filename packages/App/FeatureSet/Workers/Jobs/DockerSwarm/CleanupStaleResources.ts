@@ -4,8 +4,11 @@ import logger from "Common/Server/Utils/Logger";
 import DockerSwarmClusterService from "Common/Server/Services/DockerSwarmClusterService";
 import DockerSwarmResourceService from "Common/Server/Services/DockerSwarmResourceService";
 import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * ------------------------------------------------------------------
@@ -44,12 +47,8 @@ import ObjectID from "Common/Types/ObjectID";
 RunCron(
   "DockerSwarm:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
-      /*
-       * Step 1: flip stale clusters to disconnected so step 2 skips
-       * them.
-       */
       try {
         await DockerSwarmClusterService.markDisconnectedClusters();
       } catch (err) {
@@ -58,55 +57,74 @@ RunCron(
         );
       }
 
-      /*
-       * Step 2: prune stale inventory rows for clusters that are
-       * still believed to be connected.
-       */
-      const connectedClusters: Array<DockerSwarmCluster> =
-        await DockerSwarmClusterService.findBy({
-          query: {
-            otelCollectorStatus: "connected",
-          },
-          select: {
-            _id: true,
-            lastSeenAt: true,
-          },
-          skip: 0,
-          limit: LIMIT_MAX,
-          props: { isRoot: true },
-        });
-
-      if (connectedClusters.length === 0) {
-        return;
-      }
-
       let totalDeleted: number = 0;
-      for (const cluster of connectedClusters) {
-        if (!cluster._id) {
-          continue;
+      let totalClusters: number = 0;
+      let afterId: string | null = null;
+
+      while (!deadline.hasPassed()) {
+        const connectedClusters: Array<DockerSwarmCluster> =
+          await DockerSwarmClusterService.findBy({
+            query: {
+              otelCollectorStatus: "connected",
+              ...(afterId ? { _id: QueryHelper.greaterThan(afterId) } : {}),
+            },
+            select: {
+              _id: true,
+              lastSeenAt: true,
+            },
+            sort: {
+              _id: SortOrder.Ascending,
+            },
+            skip: 0,
+            limit: LIMIT_MAX,
+            props: { isRoot: true },
+          });
+
+        if (connectedClusters.length === 0) {
+          break;
         }
 
-        // Anchor the cutoff to this cluster's lastSeenAt (see header).
-        const cutoff: Date = DockerSwarmResourceService.getStaleThresholdDate(
-          cluster.lastSeenAt || undefined,
-        );
+        totalClusters += connectedClusters.length;
 
-        try {
-          totalDeleted +=
-            await DockerSwarmResourceService.deleteStaleForCluster({
-              dockerSwarmClusterId: new ObjectID(cluster._id.toString()),
-              olderThan: cutoff,
-            });
-        } catch (err) {
-          logger.error(
-            `DockerSwarm:CleanupStaleResources: stale inventory delete failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+        for (const cluster of connectedClusters) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          if (!cluster._id) {
+            continue;
+          }
+
+          const cutoff: Date = DockerSwarmResourceService.getStaleThresholdDate(
+            cluster.lastSeenAt || undefined,
           );
+
+          try {
+            totalDeleted +=
+              await DockerSwarmResourceService.deleteStaleForCluster({
+                dockerSwarmClusterId: new ObjectID(cluster._id.toString()),
+                olderThan: cutoff,
+              });
+          } catch (err) {
+            logger.error(
+              `DockerSwarm:CleanupStaleResources: stale inventory delete failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
+
+        const lastId: string | undefined =
+          connectedClusters[connectedClusters.length - 1]?._id?.toString();
+
+        if (connectedClusters.length < LIMIT_MAX || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
       }
 
       if (totalDeleted > 0) {
         logger.debug(
-          `DockerSwarm:CleanupStaleResources: pruned ${totalDeleted} stale DockerSwarmResource row(s) across ${connectedClusters.length} cluster(s)`,
+          `DockerSwarm:CleanupStaleResources: pruned ${totalDeleted} stale DockerSwarmResource row(s) across ${totalClusters} cluster(s)`,
         );
       }
     } catch (err) {

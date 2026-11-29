@@ -1,13 +1,17 @@
 import RunCron from "../../Utils/Cron";
 import OneUptimeDate from "Common/Types/Date";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import ScheduledMaintenanceService from "Common/Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "Common/Server/Services/ScheduledMaintenanceStateService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Query from "Common/Server/Types/Database/Query";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import ScheduledMaintenanceStartUtil from "Common/Utils/ScheduledMaintenanceStart";
+
+const BATCH_SIZE: number = 500;
 
 /*
  * Ends every event in progress whose end time has passed: moves it into its
@@ -29,90 +33,115 @@ import ScheduledMaintenanceStartUtil from "Common/Utils/ScheduledMaintenanceStar
 RunCron(
   "ScheduledMaintenance:ChangeStateToEnded",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     const inProgressQueries: Array<Query<ScheduledMaintenance>> =
       await ScheduledMaintenanceStateService.getInProgressEventQueriesOfEveryProject();
 
     const now: Date = OneUptimeDate.getCurrentDate();
 
-    // Every event in progress past its end, of every project, once each.
-    const events: Array<ScheduledMaintenance> = [];
     const eventIdsRead: Set<string> = new Set<string>();
-
-    for (const inProgressQuery of inProgressQueries) {
-      const overdueEvents: Array<ScheduledMaintenance> =
-        await ScheduledMaintenanceService.findAllBy({
-          query: {
-            ...inProgressQuery,
-            endsAt: QueryHelper.lessThan(now),
-          },
-          props: {
-            isRoot: true,
-          },
-          select: {
-            _id: true,
-            projectId: true,
-            shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded: true,
-          },
-        });
-
-      for (const event of overdueEvents) {
-        const eventId: string = event.id?.toString() || "";
-
-        if (!eventId || eventIdsRead.has(eventId)) {
-          continue;
-        }
-
-        eventIdsRead.add(eventId);
-        events.push(event);
-      }
-    }
-
-    // change their state to Ended.
-
     const endedStateByProjectId: Map<string, ScheduledMaintenanceState | null> =
       new Map<string, ScheduledMaintenanceState | null>();
 
-    for (const event of events) {
-      const projectKey: string = event.projectId?.toString() || "";
-
-      if (!endedStateByProjectId.has(projectKey)) {
-        endedStateByProjectId.set(
-          projectKey,
-          ScheduledMaintenanceStartUtil.getEndedState({
-            states:
-              await ScheduledMaintenanceStateService.getAllScheduledMaintenanceStates(
-                {
-                  projectId: event.projectId!,
-                  props: {
-                    isRoot: true,
-                  },
-                },
-              ),
-          }),
-        );
+    for (const inProgressQuery of inProgressQueries) {
+      if (deadline.hasPassed()) {
+        break;
       }
 
-      const scheduledMaintenanceState: ScheduledMaintenanceState | null =
-        endedStateByProjectId.get(projectKey) || null;
+      let afterId: string | null = null;
 
-      if (!scheduledMaintenanceState || !scheduledMaintenanceState.id) {
-        continue;
+      while (!deadline.hasPassed()) {
+        const overdueEvents: Array<ScheduledMaintenance> =
+          await ScheduledMaintenanceService.findAllBy({
+            query: {
+              ...inProgressQuery,
+              endsAt: QueryHelper.lessThan(now),
+              ...(afterId ? { _id: QueryHelper.greaterThan(afterId) } : {}),
+            },
+            props: {
+              isRoot: true,
+            },
+            select: {
+              _id: true,
+              projectId: true,
+              shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded:
+                true,
+            },
+            sort: {
+              _id: SortOrder.Ascending,
+            },
+            limit: BATCH_SIZE,
+            skip: 0,
+          });
+
+        if (overdueEvents.length === 0) {
+          break;
+        }
+
+        for (const event of overdueEvents) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          const eventId: string = event.id?.toString() || "";
+
+          if (!eventId || eventIdsRead.has(eventId)) {
+            continue;
+          }
+
+          eventIdsRead.add(eventId);
+
+          const projectKey: string = event.projectId?.toString() || "";
+
+          if (!endedStateByProjectId.has(projectKey)) {
+            endedStateByProjectId.set(
+              projectKey,
+              ScheduledMaintenanceStartUtil.getEndedState({
+                states:
+                  await ScheduledMaintenanceStateService.getAllScheduledMaintenanceStates(
+                    {
+                      projectId: event.projectId!,
+                      props: {
+                        isRoot: true,
+                      },
+                    },
+                  ),
+              }),
+            );
+          }
+
+          const scheduledMaintenanceState: ScheduledMaintenanceState | null =
+            endedStateByProjectId.get(projectKey) || null;
+
+          if (!scheduledMaintenanceState || !scheduledMaintenanceState.id) {
+            continue;
+          }
+
+          await ScheduledMaintenanceService.changeScheduledMaintenanceState({
+            projectId: event.projectId!,
+            scheduledMaintenanceId: event.id!,
+            scheduledMaintenanceStateId: scheduledMaintenanceState.id,
+            shouldNotifyStatusPageSubscribers: Boolean(
+              event.shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded,
+            ),
+            isSubscribersNotified: false,
+            notifyOwners: true,
+            props: {
+              isRoot: true,
+            },
+          });
+        }
+
+        const lastId: string | undefined =
+          overdueEvents[overdueEvents.length - 1]?.id?.toString() ||
+          overdueEvents[overdueEvents.length - 1]?._id?.toString();
+
+        if (overdueEvents.length < BATCH_SIZE || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
       }
-
-      await ScheduledMaintenanceService.changeScheduledMaintenanceState({
-        projectId: event.projectId!,
-        scheduledMaintenanceId: event.id!,
-        scheduledMaintenanceStateId: scheduledMaintenanceState.id,
-        shouldNotifyStatusPageSubscribers: Boolean(
-          event.shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded,
-        ),
-        isSubscribersNotified: false,
-        notifyOwners: true,
-        props: {
-          isRoot: true,
-        },
-      });
     }
   },
 );

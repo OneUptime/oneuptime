@@ -1,10 +1,12 @@
 import RunCron from "../../Utils/Cron";
 import OneUptimeDate from "Common/Types/Date";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OnCallDutyPolicyStatus from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import { IsDevelopment } from "Common/Server/EnvironmentConfig";
 import OnCallDutyPolicyExecutionLogService from "Common/Server/Services/OnCallDutyPolicyExecutionLogService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import OnCallDutyPolicyExecutionLog from "Common/Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import {
@@ -21,6 +23,8 @@ import {
   ON_CALL_POLICY_RUN_NEVER_STARTED_MESSAGE,
   ON_CALL_POLICY_RUN_TIMED_OUT_MESSAGE,
 } from "Common/Types/OnCallDutyPolicy/OnCallRunStart";
+
+const BATCH_SIZE: number = 500;
 
 /*
  * What a run that cannot be handed over ends with, as it always did: kept
@@ -43,116 +47,171 @@ RunCron(
     schedule: IsDevelopment ? EVERY_MINUTE : EVERY_MINUTE,
     runOnStartup: false,
   },
-  async () => {
-    // get all pending on-call executions and execute them all at once.
+  async (deadline: JobDeadline = JobDeadline.none()) => {
+    // get all pending on-call executions in bounded keyset pages.
     const fiveMinsAgo: Date = OneUptimeDate.getSomeMinutesAgo(5);
+
+    let pagesAgainInFlight: Map<string, OnCallPageAgainClaim> | null = null;
+    const getPagesAgainInFlight: () => Promise<
+      Map<string, OnCallPageAgainClaim>
+    > = async (): Promise<Map<string, OnCallPageAgainClaim>> => {
+      if (!pagesAgainInFlight) {
+        pagesAgainInFlight = await OnCallPageAgainClaimsInFlight.readAll();
+      }
+      return pagesAgainInFlight;
+    };
 
     /*
      * A log sits in "Started" only for the brief moment between creation and the
      * first rule beginning to execute. If it is still "Started" after 5 minutes
      * it is genuinely stuck.
      *
-     * We deliberately DO NOT time out "Executing" logs on wall-clock alone. An
-     * Executing log is a live, in-progress escalation: ExecutePendingExecutions
-     * advances it every minute and marks it Completed once the alert/incident is
-     * acknowledged/resolved or all escalation rules and repeats are exhausted.
-     * A policy with several rules and repeat cycles can legitimately stay
-     * Executing for many hours; the previous 3-hour cutoff force-errored these
-     * healthy escalations and silently dropped every remaining rule/repeat,
-     * meaning later responders were never paged for an unacknowledged incident.
+     * We deliberately DO NOT time out "Executing" logs on wall-clock alone.
      */
-    const startedExecutions: Array<OnCallDutyPolicyExecutionLog> =
-      await OnCallDutyPolicyExecutionLogService.findAllBy({
-        query: {
-          status: OnCallDutyPolicyStatus.Started,
-          createdAt: QueryHelper.lessThan(fiveMinsAgo),
-        },
-        select: {
-          _id: true,
-          createdAt: true,
-          // Whether it is a policy's run or a direct page, for what it is told.
-          onCallDutyPolicyId: true,
-          pagingStartsAt: true,
-          // Whether it is a test page, which is not handed over.
-          userNotificationEventType: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
+    let startedAfterId: string | null = null;
 
-    /*
-     * A run that waited to page (OnCallDutyPolicyRunWait) - held until
-     * working hours, for hours or days - was created long before it starts:
-     * it is started from Waiting, and its pagingStartsAt is the moment it
-     * was. It is stuck only five minutes after that, not at once. A Waiting
-     * run itself is not read here at all: it is not stuck, it waits.
-     */
-    const stuckExecutions: Array<OnCallDutyPolicyExecutionLog> =
-      startedExecutions.filter(
-        (executionLog: OnCallDutyPolicyExecutionLog): boolean => {
-          return isStartedLongerThan(executionLog, fiveMinsAgo);
-        },
-      );
+    while (!deadline.hasPassed()) {
+      const startedExecutions: Array<OnCallDutyPolicyExecutionLog> =
+        await OnCallDutyPolicyExecutionLogService.findAllBy({
+          query: {
+            status: OnCallDutyPolicyStatus.Started,
+            createdAt: QueryHelper.lessThan(fiveMinsAgo),
+            ...(startedAfterId
+              ? { _id: QueryHelper.greaterThan(startedAfterId) }
+              : {}),
+          },
+          select: {
+            _id: true,
+            createdAt: true,
+            // Whether it is a policy's run or a direct page, for what it is told.
+            onCallDutyPolicyId: true,
+            pagingStartsAt: true,
+            // Whether it is a test page, which is not handed over.
+            userNotificationEventType: true,
+          },
+          sort: {
+            _id: SortOrder.Ascending,
+          },
+          limit: BATCH_SIZE,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
 
-    /*
-     * A log is created in "Scheduled" and advanced to "Started" inside the
-     * create-success hook. If the worker crashes (or a create-hook await throws)
-     * after the row is committed but before the status flips, the log stays
-     * "Scheduled" forever: ExecutePendingExecutions only processes "Executing"
-     * and the reaper above only covers "Started", so the escalation would never
-     * run and no error would ever surface (audit F14). Once a healthy log
-     * leaves Scheduled within seconds it drops out of this set, so the
-     * 5-minute cutoff only ever catches genuinely stuck rows.
-     */
-    const scheduledStuckExecutions: Array<OnCallDutyPolicyExecutionLog> =
-      await OnCallDutyPolicyExecutionLogService.findAllBy({
-        query: {
-          status: OnCallDutyPolicyStatus.Scheduled,
-          createdAt: QueryHelper.lessThan(fiveMinsAgo),
-        },
-        select: {
-          _id: true,
-          createdAt: true,
-          onCallDutyPolicyId: true,
-          userNotificationEventType: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
+      if (startedExecutions.length === 0) {
+        break;
+      }
 
-    /*
-     * The pages again in flight (issues #8549, #8590): a page again whose
-     * process stopped once its run was written, with the workers then down
-     * past five minutes, can be read here before the page-again tick
-     * settles it. Read only when a run is stuck.
-     */
-    const pagesAgainInFlight: Map<string, OnCallPageAgainClaim> =
-      stuckExecutions.length + scheduledStuckExecutions.length > 0
-        ? await OnCallPageAgainClaimsInFlight.readAll()
-        : new Map();
+      /*
+       * A run that waited to page (OnCallDutyPolicyRunWait) is stuck only five
+       * minutes after its pagingStartsAt, not at once.
+       */
+      const stuckExecutions: Array<OnCallDutyPolicyExecutionLog> =
+        startedExecutions.filter(
+          (executionLog: OnCallDutyPolicyExecutionLog): boolean => {
+            return isStartedLongerThan(executionLog, fiveMinsAgo);
+          },
+        );
 
-    for (const executionLog of stuckExecutions) {
-      await settleStuckRun({
-        run: executionLog,
-        status: OnCallDutyPolicyStatus.Started,
-        statusMessage: isOnCallDirectPage(executionLog)
-          ? ON_CALL_DIRECT_PAGE_TIMED_OUT_MESSAGE
-          : ON_CALL_POLICY_RUN_TIMED_OUT_MESSAGE,
-        pagesAgainInFlight: pagesAgainInFlight,
-      });
+      if (stuckExecutions.length > 0) {
+        const claims: Map<string, OnCallPageAgainClaim> =
+          await getPagesAgainInFlight();
+
+        for (const executionLog of stuckExecutions) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          await settleStuckRun({
+            run: executionLog,
+            status: OnCallDutyPolicyStatus.Started,
+            statusMessage: isOnCallDirectPage(executionLog)
+              ? ON_CALL_DIRECT_PAGE_TIMED_OUT_MESSAGE
+              : ON_CALL_POLICY_RUN_TIMED_OUT_MESSAGE,
+            pagesAgainInFlight: claims,
+          });
+        }
+      }
+
+      const lastId: string | undefined =
+        startedExecutions[startedExecutions.length - 1]?.id?.toString() ||
+        startedExecutions[startedExecutions.length - 1]?._id?.toString();
+
+      if (startedExecutions.length < BATCH_SIZE || !lastId) {
+        break;
+      }
+
+      startedAfterId = lastId;
     }
 
-    for (const executionLog of scheduledStuckExecutions) {
-      await settleStuckRun({
-        run: executionLog,
-        status: OnCallDutyPolicyStatus.Scheduled,
-        statusMessage: isOnCallDirectPage(executionLog)
-          ? ON_CALL_DIRECT_PAGE_NEVER_STARTED_MESSAGE
-          : ON_CALL_POLICY_RUN_NEVER_STARTED_MESSAGE,
-        pagesAgainInFlight: pagesAgainInFlight,
-      });
+    /*
+     * A log stuck in "Scheduled" past 5 minutes failed during its create hook
+     * before flipping to Started (audit F14).
+     */
+    let scheduledAfterId: string | null = null;
+
+    while (!deadline.hasPassed()) {
+      const scheduledStuckExecutions: Array<OnCallDutyPolicyExecutionLog> =
+        await OnCallDutyPolicyExecutionLogService.findAllBy({
+          query: {
+            status: OnCallDutyPolicyStatus.Scheduled,
+            createdAt: QueryHelper.lessThan(fiveMinsAgo),
+            ...(scheduledAfterId
+              ? { _id: QueryHelper.greaterThan(scheduledAfterId) }
+              : {}),
+          },
+          select: {
+            _id: true,
+            createdAt: true,
+            onCallDutyPolicyId: true,
+            userNotificationEventType: true,
+          },
+          sort: {
+            _id: SortOrder.Ascending,
+          },
+          limit: BATCH_SIZE,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+      if (scheduledStuckExecutions.length === 0) {
+        break;
+      }
+
+      const claims: Map<string, OnCallPageAgainClaim> =
+        await getPagesAgainInFlight();
+
+      for (const executionLog of scheduledStuckExecutions) {
+        if (deadline.hasPassed()) {
+          break;
+        }
+
+        await settleStuckRun({
+          run: executionLog,
+          status: OnCallDutyPolicyStatus.Scheduled,
+          statusMessage: isOnCallDirectPage(executionLog)
+            ? ON_CALL_DIRECT_PAGE_NEVER_STARTED_MESSAGE
+            : ON_CALL_POLICY_RUN_NEVER_STARTED_MESSAGE,
+          pagesAgainInFlight: claims,
+        });
+      }
+
+      const lastId: string | undefined =
+        scheduledStuckExecutions[
+          scheduledStuckExecutions.length - 1
+        ]?.id?.toString() ||
+        scheduledStuckExecutions[
+          scheduledStuckExecutions.length - 1
+        ]?._id?.toString();
+
+      if (scheduledStuckExecutions.length < BATCH_SIZE || !lastId) {
+        break;
+      }
+
+      scheduledAfterId = lastId;
     }
   },
 );
