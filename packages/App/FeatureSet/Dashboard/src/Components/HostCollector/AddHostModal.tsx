@@ -1,6 +1,8 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Host from "Common/Models/DatabaseModels/Host";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
+import FleetBaselineAlertsPanel from "../Recommendations/FleetBaselineAlertsPanel";
 import AddHostGuide from "./AddHostGuide";
 
 /*
@@ -27,6 +29,9 @@ const AddHostModal: FunctionComponent<ComponentProps> = (
     >
       <div data-testid="add-host-modal">
         <AddHostGuide isBare={true} onHostConnected={props.onHostConnected} />
+        <FleetBaselineAlertsPanel
+          resourceType={MonitorRecommendationResourceType.Host}
+        />
       </div>
     </Modal>
   );

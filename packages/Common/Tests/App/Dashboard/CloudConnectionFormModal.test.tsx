@@ -133,6 +133,7 @@ beforeEach(() => {
   );
   createSpy = getJestSpyOn(ModelAPI, "create").mockResolvedValue({});
   updateSpy = getJestSpyOn(ModelAPI, "updateById").mockResolvedValue({});
+  getJestSpyOn(ModelAPI, "getList").mockResolvedValue({ data: [], count: 0 });
   postSpy = getJestSpyOn(API, "post").mockResolvedValue({
     data: {
       provider: "azure",

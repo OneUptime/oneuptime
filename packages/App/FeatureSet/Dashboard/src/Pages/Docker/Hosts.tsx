@@ -35,6 +35,8 @@ import {
 } from "../../Components/Infrastructure/FirstRecordWatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import AddResourceModal from "../../Components/ResourceOnboarding/AddResourceModal";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import DOCKER_HOST_ONBOARDING from "../../Components/Docker/DockerHostOnboarding";
 import ResourceShowcaseCard from "../../Components/ResourceShowcase/ResourceShowcaseCard";
 import DOCKER_HOST_SHOWCASE from "../../Components/Docker/DockerHostShowcase";
@@ -128,6 +130,14 @@ const DockerHosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
    */
   return (
     <Fragment>
+      {(firstRecordWatch.count ?? 0) > 0 ? (
+        <FleetBaselineAlertsBanner
+          resourceType={MonitorRecommendationResourceType.Docker}
+          refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
+        />
+      ) : (
+        <></>
+      )}
       <ModelTable<DockerHost>
         modelType={DockerHost}
         // Archive in each row's ⋯ menu, as in Bulk Actions.

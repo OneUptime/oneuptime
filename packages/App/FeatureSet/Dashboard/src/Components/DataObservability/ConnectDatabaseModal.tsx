@@ -16,6 +16,7 @@ import {
   DataObservabilitySourceSuggestion,
 } from "Common/Types/DataObservability/DataObservabilityApiTypes";
 import { JSONObject } from "Common/Types/JSON";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
@@ -31,6 +32,8 @@ import React, {
   useRef,
   useState,
 } from "react";
+import FleetBaselineAlertsPanel from "../Recommendations/FleetBaselineAlertsPanel";
+import { enableMissingFleetBaselineAlerts } from "../Recommendations/FleetBaselineAlertsUtil";
 
 export interface ComponentProps {
   onClose: () => void;
@@ -67,6 +70,26 @@ const KIND_OPTIONS: Array<DropdownOption> = [
   { value: DataStoreKind.MongoDb, label: "MongoDB" },
   { value: DataStoreKind.Dataverse, label: "Microsoft Dataverse" },
 ];
+
+const DATA_STORE_KIND_TO_DATABASE_ENGINE: Partial<
+  Record<DataStoreKind, string>
+> = {
+  [DataStoreKind.PostgreSql]: "postgresql",
+  [DataStoreKind.MySql]: "mysql",
+  [DataStoreKind.SqlServer]: "microsoft.sql_server",
+  [DataStoreKind.Oracle]: "oracle.db",
+  [DataStoreKind.MongoDb]: "mongodb",
+};
+
+function getDatabaseEngineForStoreKind(
+  kind: DataStoreKind | string | undefined,
+): string | undefined {
+  if (!kind) {
+    return undefined;
+  }
+
+  return DATA_STORE_KIND_TO_DATABASE_ENGINE[kind as DataStoreKind];
+}
 
 /*
  * The way in a form starts from: the Database Agent that already monitors a
@@ -109,6 +132,11 @@ const ConnectDatabaseModal: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const [error, setError] = useState<string>("");
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [enableBaselineAlerts, setEnableBaselineAlerts] =
+    useState<boolean>(true);
+  const [baselineOnCallPolicyIds, setBaselineOnCallPolicyIds] = useState<
+    Array<ObjectID>
+  >([]);
   const isSavingRef: React.MutableRefObject<boolean> = useRef<boolean>(false);
   const choices: DatabaseConnectionChoices = useDatabaseConnectionChoices();
   const startingCollector: DataObservabilityCollector = getStartingCollector(
@@ -156,6 +184,41 @@ const ConnectDatabaseModal: FunctionComponent<ComponentProps> = (
             required: true,
             stepId: DATABASE_STEP_ID,
           },
+          {
+            field: { baselineAlerts: true },
+            title: "",
+            stepId: DATABASE_STEP_ID,
+            fieldType: FormFieldSchemaType.CustomComponent,
+            required: false,
+            hideOptionalLabel: true,
+            getCustomElement: (
+              values: FormValues<JSONObject>,
+            ): ReactElement => {
+              const engine: string | undefined = getDatabaseEngineForStoreKind(
+                values["kind"] as DataStoreKind | string | undefined,
+              );
+
+              if (!engine) {
+                return <></>;
+              }
+
+              return (
+                <FleetBaselineAlertsPanel
+                  resourceType={
+                    MonitorRecommendationResourceType.DatabaseServer
+                  }
+                  resourceContext={{
+                    databaseEngine: engine,
+                    databaseEngineMetricsReported: true,
+                  }}
+                  isEnabled={enableBaselineAlerts}
+                  onEnabledChange={setEnableBaselineAlerts}
+                  onCallPolicyIds={baselineOnCallPolicyIds}
+                  onOnCallPolicyIdsChange={setBaselineOnCallPolicyIds}
+                />
+              );
+            },
+          },
           ...getDatabaseConnectionFields({
             stepId: CONNECTION_STEP_ID,
             probeOptions: choices.probeOptions,
@@ -190,6 +253,25 @@ const ConnectDatabaseModal: FunctionComponent<ComponentProps> = (
                 ? {}
                 : connection),
             });
+
+          const engine: string | undefined = getDatabaseEngineForStoreKind(
+            values["kind"] as DataStoreKind | string | undefined,
+          );
+          if (enableBaselineAlerts && engine) {
+            try {
+              await enableMissingFleetBaselineAlerts({
+                resourceType: MonitorRecommendationResourceType.DatabaseServer,
+                context: {
+                  databaseEngine: engine,
+                  databaseEngineMetricsReported: true,
+                },
+                onCallPolicyIds: baselineOnCallPolicyIds,
+                translator,
+              });
+            } catch {
+              // Best-effort: never block connecting the database if baseline alert creation fails.
+            }
+          }
 
           props.onConnected(new ObjectID(result.dataStoreId));
         } catch (err) {

@@ -8,7 +8,15 @@ import CloudResourceOwnerTeam from "Common/Models/DatabaseModels/CloudResourceOw
 import CloudResourceOwnerUser from "Common/Models/DatabaseModels/CloudResourceOwnerUser";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
 import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners";
-import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import React, {
+  Fragment,
+  FunctionComponent,
+  ReactElement,
+  useState,
+} from "react";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import FleetAlertPolicyBuilder from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
 import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelActions";
@@ -86,6 +94,9 @@ const CloudMonitoredResources: FunctionComponent<
       query: { cloudResourceKind: CloudResourceKind.Resource },
     },
   );
+  const [detectedProvider, setDetectedProvider] = useState<string | undefined>(
+    undefined,
+  );
 
   const { archiveBulkActions, archiveRowActions } =
     useBulkArchiveActions<CloudResource>({
@@ -144,6 +155,15 @@ const CloudMonitoredResources: FunctionComponent<
 
   return (
     <Fragment>
+      {(firstRecordWatch.count ?? 0) > 0 && detectedProvider ? (
+        <FleetBaselineAlertsBanner
+          resourceType={MonitorRecommendationResourceType.CloudResource}
+          resourceContext={{ cloudProvider: detectedProvider }}
+          refreshToken={firstRecordWatch.refreshToken}
+        />
+      ) : (
+        <></>
+      )}
       <ModelTable<CloudResource>
         modelType={CloudResource}
         // Archive in each row's ⋯ menu, as in Bulk Actions.
@@ -168,6 +188,21 @@ const CloudMonitoredResources: FunctionComponent<
         })}
         onFetchSuccess={(data: Array<CloudResource>) => {
           onResourcesFetched(data);
+          const supportedProvider: string | undefined = data.find(
+            (row: CloudResource): boolean => {
+              return Boolean(
+                row.cloudProvider &&
+                  FleetAlertPolicyBuilder.getBaselineRecommendations({
+                    resourceType:
+                      MonitorRecommendationResourceType.CloudResource,
+                    context: { cloudProvider: row.cloudProvider as string },
+                  }).length > 0,
+              );
+            },
+          )?.cloudProvider as string | undefined;
+          if (supportedProvider && supportedProvider !== detectedProvider) {
+            setDetectedProvider(supportedProvider);
+          }
         }}
         isDeleteable={true}
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}

@@ -6025,10 +6025,21 @@ ${incomingRequestGrouping.rootCauseNote}
       return null;
     }
 
+    const seriesLabelsForCluster: JSONObject | undefined =
+      MonitorCriteriaEvaluator.getMetricCriteriaContext(
+        input.criteriaInstance,
+      )?.seriesLabels;
+    const seriesClusterName: string = String(
+      seriesLabelsForCluster?.["resource.k8s.cluster.name"] ||
+        seriesLabelsForCluster?.["k8s.cluster.name"] ||
+        "",
+    ).trim();
+
     const clusterName: string =
       breakdown?.clusterName ||
       input.monitorStep.data?.kubernetesMonitor?.clusterIdentifier ||
-      "Unknown";
+      seriesClusterName ||
+      "All clusters";
 
     /*
      * The metric the analysis below reasons about: the criteria's own
@@ -6404,8 +6415,19 @@ ${incomingRequestGrouping.rootCauseNote}
     let hostDetails: Array<MarkdownText> | null = null;
 
     if (dockerMonitor) {
+      const seriesLabels: JSONObject | undefined =
+        MonitorCriteriaEvaluator.getMetricCriteriaContext(
+          input.criteriaInstance,
+        )?.seriesLabels;
+      const seriesHost: string = String(
+        seriesLabels?.["oneuptime.docker.host.name"] ||
+          seriesLabels?.["resource.host.name"] ||
+          seriesLabels?.["host.name"] ||
+          "",
+      ).trim();
+
       hostDetails = [
-        mdText`- Host: ${dockerMonitor.hostIdentifier || "Unknown"}`,
+        mdText`- Host: ${dockerMonitor.hostIdentifier || seriesHost || "All Docker hosts"}`,
       ];
 
       if (dockerMonitor.containerFilters?.containerName) {
@@ -6440,11 +6462,23 @@ ${incomingRequestGrouping.rootCauseNote}
     // Host context
     const hostMonitor: MonitorStepHostMonitor | undefined =
       input.monitorStep.data?.hostMonitor;
+    const seriesLabels: JSONObject | undefined =
+      MonitorCriteriaEvaluator.getMetricCriteriaContext(
+        input.criteriaInstance,
+      )?.seriesLabels;
+    const seriesHost: string = String(
+      seriesLabels?.["resource.host.name"] ||
+        seriesLabels?.["host.name"] ||
+        seriesLabels?.["oneuptime.host.name"] ||
+        "",
+    ).trim();
 
     return MonitorCriteriaEvaluator.buildTelemetryResourceRootCauseContext({
       heading: "Host Details",
       identityLines: hostMonitor
-        ? [mdText`- Host: ${hostMonitor.hostIdentifier || "Unknown"}`]
+        ? [
+            mdText`- Host: ${hostMonitor.hostIdentifier || seriesHost || "All hosts"}`,
+          ]
         : null,
       monitor: input.monitor,
       monitorStep: input.monitorStep,
@@ -6466,8 +6500,19 @@ ${incomingRequestGrouping.rootCauseNote}
     let hostDetails: Array<MarkdownText> | null = null;
 
     if (podmanMonitor) {
+      const seriesLabels: JSONObject | undefined =
+        MonitorCriteriaEvaluator.getMetricCriteriaContext(
+          input.criteriaInstance,
+        )?.seriesLabels;
+      const seriesHost: string = String(
+        seriesLabels?.["oneuptime.podman.host.name"] ||
+          seriesLabels?.["resource.host.name"] ||
+          seriesLabels?.["host.name"] ||
+          "",
+      ).trim();
+
       hostDetails = [
-        mdText`- Host: ${podmanMonitor.hostIdentifier || "Unknown"}`,
+        mdText`- Host: ${podmanMonitor.hostIdentifier || seriesHost || "All Podman hosts"}`,
       ];
 
       if (podmanMonitor.containerFilters?.containerName) {
