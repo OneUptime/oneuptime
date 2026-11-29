@@ -68724,5 +68724,7 @@
   "Postal Code": "Postnummer",
   "Scrub coordinates": "Masker koordinater",
   "Scrub postal codes": "Masker postnumre",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Britiske og kanadiske postnumre og amerikanske ZIP-koder ved siden av et ord som zip eller under en nøkkel som address.zip."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Britiske og kanadiske postnumre og amerikanske ZIP-koder ved siden av et ord som zip eller under en nøkkel som address.zip.",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "I velgere vises hver post av typen {{kind}} bare med navnet sitt. Gi denne posten et navn som ingen annen post av typen {{kind}} i dette prosjektet har.",
+  "Rename {{itemName}}": "Gi {{itemName}} nytt navn"
 }

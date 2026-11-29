@@ -68724,5 +68724,7 @@
   "Postal Code": "Código postal",
   "Scrub coordinates": "Depurar coordenadas",
   "Scrub postal codes": "Depurar códigos postales",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Códigos postales del Reino Unido y Canadá, y códigos ZIP de EE. UU. junto a una palabra como zip o bajo una clave como address.zip."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Códigos postales del Reino Unido y Canadá, y códigos ZIP de EE. UU. junto a una palabra como zip o bajo una clave como address.zip.",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Los selectores muestran cada elemento de tipo {{kind}} solo por su nombre. Dale a este elemento un nombre que no tenga ningún otro elemento de tipo {{kind}} de este proyecto.",
+  "Rename {{itemName}}": "Renombrar {{itemName}}"
 }

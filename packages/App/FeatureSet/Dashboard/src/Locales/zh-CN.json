@@ -68724,5 +68724,7 @@
   "Postal Code": "邮政编码",
   "Scrub coordinates": "清理坐标",
   "Scrub postal codes": "清理邮政编码",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英国和加拿大的邮政编码，以及 zip 等词旁边或 address.zip 等键下的美国 ZIP 码。"
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英国和加拿大的邮政编码，以及 zip 等词旁边或 address.zip 等键下的美国 ZIP 码。",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "选择器仅按名称显示每个 {{kind}}。请为它取一个与此项目中其他 {{kind}} 都不同的名称。",
+  "Rename {{itemName}}": "重命名 {{itemName}}"
 }

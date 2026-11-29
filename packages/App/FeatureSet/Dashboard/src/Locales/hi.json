@@ -68724,5 +68724,7 @@
   "Postal Code": "पोस्टल कोड",
   "Scrub coordinates": "निर्देशांक स्क्रब करें",
   "Scrub postal codes": "पोस्टल कोड स्क्रब करें",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "यूके और कनाडा के पोस्टकोड, और zip जैसे शब्द के पास या address.zip जैसी कुंजी के नीचे अमेरिकी ZIP कोड।"
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "यूके और कनाडा के पोस्टकोड, और zip जैसे शब्द के पास या address.zip जैसी कुंजी के नीचे अमेरिकी ZIP कोड।",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "चयनकर्ता हर रिकॉर्ड ({{kind}}) को सिर्फ़ उसके नाम से दिखाते हैं। इस रिकॉर्ड को ऐसा नाम दें जो इस प्रोजेक्ट में किसी दूसरे रिकॉर्ड ({{kind}}) का न हो।",
+  "Rename {{itemName}}": "{{itemName}} का नाम बदलें"
 }

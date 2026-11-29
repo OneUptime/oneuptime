@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "Loopt {{count}} uur achter",
   "Behind by {{count}} hours_one": "Loopt {{count}} uur achter",
   "Behind by {{count}} days": "Loopt {{count}} dagen achter",
-  "Behind by {{count}} days_one": "Loopt {{count}} dag achter"
+  "Behind by {{count}} days_one": "Loopt {{count}} dag achter",
+  "Rename": "Hernoemen",
+  "Rename {{itemName}}": "{{itemName}} hernoemen",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Keuzelijsten tonen elk item van het type {{kind}} alleen aan de hand van zijn naam. Geef dit item een naam die geen ander item van het type {{kind}} in dit project heeft."
 }

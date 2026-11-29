@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "متأخر بمقدار {{count}} س",
   "Behind by {{count}} hours_one": "متأخر بمقدار {{count}} ساعة",
   "Behind by {{count}} days": "متأخر بمقدار {{count}} ي",
-  "Behind by {{count}} days_one": "متأخر بمقدار {{count}} يوم"
+  "Behind by {{count}} days_one": "متأخر بمقدار {{count}} يوم",
+  "Rename": "إعادة التسمية",
+  "Rename {{itemName}}": "إعادة تسمية {{itemName}}",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "تعرض أدوات الاختيار كل سجل ({{kind}}) باسمه فقط. امنح هذا السجل اسمًا لا يحمله أي سجل آخر ({{kind}}) في هذا المشروع."
 }

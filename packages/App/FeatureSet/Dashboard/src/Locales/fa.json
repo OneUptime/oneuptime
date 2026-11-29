@@ -68724,5 +68724,7 @@
   "Postal Code": "کد پستی",
   "Scrub coordinates": "پالایش مختصات",
   "Scrub postal codes": "پالایش کدهای پستی",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "کدهای پستی بریتانیا و کانادا، و کدهای ZIP آمریکا کنار واژه‌ای مانند zip یا زیر کلیدی مانند address.zip."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "کدهای پستی بریتانیا و کانادا، و کدهای ZIP آمریکا کنار واژه‌ای مانند zip یا زیر کلیدی مانند address.zip.",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "انتخابگرها هر {{kind}} را فقط با نامش نشان می‌دهند. به این مورد نامی بدهید که هیچ {{kind}} دیگری در این پروژه نداشته باشد.",
+  "Rename {{itemName}}": "تغییر نام {{itemName}}"
 }

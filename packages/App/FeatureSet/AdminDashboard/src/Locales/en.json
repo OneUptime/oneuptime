@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "Behind by {{count}} hours",
   "Behind by {{count}} hours_one": "Behind by {{count}} hour",
   "Behind by {{count}} days": "Behind by {{count}} days",
-  "Behind by {{count}} days_one": "Behind by {{count}} day"
+  "Behind by {{count}} days_one": "Behind by {{count}} day",
+  "Rename": "Rename",
+  "Rename {{itemName}}": "Rename {{itemName}}",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has."
 }

@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "落後 {{count}} 小時",
   "Behind by {{count}} hours_one": "落後 {{count}} 小時",
   "Behind by {{count}} days": "落後 {{count}} 天",
-  "Behind by {{count}} days_one": "落後 {{count}} 天"
+  "Behind by {{count}} days_one": "落後 {{count}} 天",
+  "Rename": "重新命名",
+  "Rename {{itemName}}": "重新命名 {{itemName}}",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "選擇器只會以名稱顯示每個 {{kind}}。請為它取一個與此專案中其他 {{kind}} 都不同的名稱。"
 }

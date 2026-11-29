@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "{{count}} 時間遅れ",
   "Behind by {{count}} hours_one": "{{count}} 時間遅れ",
   "Behind by {{count}} days": "{{count}} 日遅れ",
-  "Behind by {{count}} days_one": "{{count}} 日遅れ"
+  "Behind by {{count}} days_one": "{{count}} 日遅れ",
+  "Rename": "名前を変更",
+  "Rename {{itemName}}": "{{itemName}} の名前を変更",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "選択欄では各 {{kind}} が名前だけで表示されます。このプロジェクトの他のどの {{kind}} とも重ならない名前を付けてください。"
 }

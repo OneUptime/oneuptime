@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "{{count}} Stunden im Rückstand",
   "Behind by {{count}} hours_one": "{{count}} Stunde im Rückstand",
   "Behind by {{count}} days": "{{count}} Tage im Rückstand",
-  "Behind by {{count}} days_one": "{{count}} Tag im Rückstand"
+  "Behind by {{count}} days_one": "{{count}} Tag im Rückstand",
+  "Rename": "Umbenennen",
+  "Rename {{itemName}}": "{{itemName}} umbenennen",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Auswahllisten zeigen jeden Datensatz vom Typ {{kind}} nur mit seinem Namen an. Geben Sie diesem Datensatz einen Namen, den kein anderer Datensatz vom Typ {{kind}} in diesem Projekt hat."
 }

@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "{{count}}시간 지연",
   "Behind by {{count}} hours_one": "{{count}}시간 지연",
   "Behind by {{count}} days": "{{count}}일 지연",
-  "Behind by {{count}} days_one": "{{count}}일 지연"
+  "Behind by {{count}} days_one": "{{count}}일 지연",
+  "Rename": "이름 바꾸기",
+  "Rename {{itemName}}": "{{itemName}} 이름 바꾸기",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "선택기에는 각 항목({{kind}})이 이름으로만 표시됩니다. 이 항목에는 이 프로젝트의 다른 어떤 항목({{kind}})도 쓰지 않는 이름을 붙이세요."
 }

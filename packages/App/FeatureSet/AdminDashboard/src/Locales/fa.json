@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "{{count}} ساعت عقب",
   "Behind by {{count}} hours_one": "{{count}} ساعت عقب",
   "Behind by {{count}} days": "{{count}} روز عقب",
-  "Behind by {{count}} days_one": "{{count}} روز عقب"
+  "Behind by {{count}} days_one": "{{count}} روز عقب",
+  "Rename": "تغییر نام",
+  "Rename {{itemName}}": "تغییر نام {{itemName}}",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "انتخابگرها هر {{kind}} را فقط با نامش نشان می‌دهند. به این مورد نامی بدهید که هیچ {{kind}} دیگری در این پروژه نداشته باشد."
 }

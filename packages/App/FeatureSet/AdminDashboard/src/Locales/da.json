@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "{{count}} timer bagud",
   "Behind by {{count}} hours_one": "{{count}} time bagud",
   "Behind by {{count}} days": "{{count}} dage bagud",
-  "Behind by {{count}} days_one": "{{count}} dag bagud"
+  "Behind by {{count}} days_one": "{{count}} dag bagud",
+  "Rename": "Omdøb",
+  "Rename {{itemName}}": "Omdøb {{itemName}}",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "I vælgere vises hver post af typen {{kind}} kun med sit navn. Giv denne post et navn, som ingen anden post af typen {{kind}} i dette projekt har."
 }

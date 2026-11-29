@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "{{count}} घंटे पीछे",
   "Behind by {{count}} hours_one": "{{count}} घंटा पीछे",
   "Behind by {{count}} days": "{{count}} दिन पीछे",
-  "Behind by {{count}} days_one": "{{count}} दिन पीछे"
+  "Behind by {{count}} days_one": "{{count}} दिन पीछे",
+  "Rename": "नाम बदलें",
+  "Rename {{itemName}}": "{{itemName}} का नाम बदलें",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "चयनकर्ता हर रिकॉर्ड ({{kind}}) को सिर्फ़ उसके नाम से दिखाते हैं। इस रिकॉर्ड को ऐसा नाम दें जो इस प्रोजेक्ट में किसी दूसरे रिकॉर्ड ({{kind}}) का न हो।"
 }

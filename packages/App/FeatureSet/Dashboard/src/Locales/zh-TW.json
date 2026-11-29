@@ -68724,5 +68724,7 @@
   "Postal Code": "郵遞區號",
   "Scrub coordinates": "清除座標",
   "Scrub postal codes": "清除郵遞區號",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英國與加拿大的郵遞區號，以及 zip 等字詞旁或 address.zip 等鍵下的美國 ZIP 碼。"
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英國與加拿大的郵遞區號，以及 zip 等字詞旁或 address.zip 等鍵下的美國 ZIP 碼。",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "選擇器只會以名稱顯示每個 {{kind}}。請為它取一個與此專案中其他 {{kind}} 都不同的名稱。",
+  "Rename {{itemName}}": "重新命名 {{itemName}}"
 }

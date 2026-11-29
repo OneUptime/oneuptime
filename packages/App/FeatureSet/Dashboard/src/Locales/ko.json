@@ -68724,5 +68724,7 @@
   "Postal Code": "우편번호",
   "Scrub coordinates": "좌표 스크럽",
   "Scrub postal codes": "우편번호 스크럽",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "영국과 캐나다의 우편번호, 그리고 zip 같은 단어 옆이나 address.zip 같은 키 아래에 있는 미국 ZIP 코드."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "영국과 캐나다의 우편번호, 그리고 zip 같은 단어 옆이나 address.zip 같은 키 아래에 있는 미국 ZIP 코드.",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "선택기에는 각 항목({{kind}})이 이름으로만 표시됩니다. 이 항목에는 이 프로젝트의 다른 어떤 항목({{kind}})도 쓰지 않는 이름을 붙이세요.",
+  "Rename {{itemName}}": "{{itemName}} 이름 바꾸기"
 }

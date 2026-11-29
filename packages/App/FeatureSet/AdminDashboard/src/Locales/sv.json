@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "Ligger {{count}} timmar efter",
   "Behind by {{count}} hours_one": "Ligger {{count}} timme efter",
   "Behind by {{count}} days": "Ligger {{count}} dagar efter",
-  "Behind by {{count}} days_one": "Ligger {{count}} dag efter"
+  "Behind by {{count}} days_one": "Ligger {{count}} dag efter",
+  "Rename": "Byt namn",
+  "Rename {{itemName}}": "Byt namn på {{itemName}}",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "I väljare visas varje post av typen {{kind}} bara med sitt namn. Ge den här posten ett namn som ingen annan post av typen {{kind}} i det här projektet har."
 }

@@ -68724,5 +68724,7 @@
   "Postal Code": "Postnummer",
   "Scrub coordinates": "Rensa koordinater",
   "Scrub postal codes": "Rensa postnummer",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Brittiska och kanadensiska postnummer, och amerikanska ZIP-koder bredvid ett ord som zip eller under en nyckel som address.zip."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Brittiska och kanadensiska postnummer, och amerikanska ZIP-koder bredvid ett ord som zip eller under en nyckel som address.zip.",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "I väljare visas varje post av typen {{kind}} bara med sitt namn. Ge den här posten ett namn som ingen annan post av typen {{kind}} i det här projektet har.",
+  "Rename {{itemName}}": "Byt namn på {{itemName}}"
 }

@@ -68724,5 +68724,7 @@
   "Postal Code": "郵便番号",
   "Scrub coordinates": "座標をスクラブ",
   "Scrub postal codes": "郵便番号をスクラブ",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英国とカナダの郵便番号、および zip などの語の近くや address.zip などのキーの下にある米国の ZIP コード。"
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英国とカナダの郵便番号、および zip などの語の近くや address.zip などのキーの下にある米国の ZIP コード。",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "選択欄では各 {{kind}} が名前だけで表示されます。このプロジェクトの他のどの {{kind}} とも重ならない名前を付けてください。",
+  "Rename {{itemName}}": "{{itemName}} の名前を変更"
 }

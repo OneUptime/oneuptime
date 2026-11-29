@@ -68724,5 +68724,7 @@
   "Postal Code": "الرمز البريدي",
   "Scrub coordinates": "تنقية الإحداثيات",
   "Scrub postal codes": "تنقية الرموز البريدية",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "الرموز البريدية في المملكة المتحدة وكندا، ورموز ZIP الأمريكية بجوار كلمة مثل zip أو تحت مفتاح مثل address.zip."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "الرموز البريدية في المملكة المتحدة وكندا، ورموز ZIP الأمريكية بجوار كلمة مثل zip أو تحت مفتاح مثل address.zip.",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "تعرض أدوات الاختيار كل سجل ({{kind}}) باسمه فقط. امنح هذا السجل اسمًا لا يحمله أي سجل آخر ({{kind}}) في هذا المشروع.",
+  "Rename {{itemName}}": "إعادة تسمية {{itemName}}"
 }

@@ -68724,5 +68724,7 @@
   "Postal Code": "Postleitzahl",
   "Scrub coordinates": "Koordinaten bereinigen",
   "Scrub postal codes": "Postleitzahlen bereinigen",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Britische und kanadische Postleitzahlen sowie US-ZIP-Codes neben einem Wort wie zip oder unter einem Schlüssel wie address.zip."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Britische und kanadische Postleitzahlen sowie US-ZIP-Codes neben einem Wort wie zip oder unter einem Schlüssel wie address.zip.",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Auswahllisten zeigen jeden Datensatz vom Typ {{kind}} nur mit seinem Namen an. Geben Sie diesem Datensatz einen Namen, den kein anderer Datensatz vom Typ {{kind}} in diesem Projekt hat.",
+  "Rename {{itemName}}": "{{itemName}} umbenennen"
 }

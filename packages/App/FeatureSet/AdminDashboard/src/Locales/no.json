@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "{{count}} timer på etterskudd",
   "Behind by {{count}} hours_one": "{{count}} time på etterskudd",
   "Behind by {{count}} days": "{{count}} dager på etterskudd",
-  "Behind by {{count}} days_one": "{{count}} dag på etterskudd"
+  "Behind by {{count}} days_one": "{{count}} dag på etterskudd",
+  "Rename": "Gi nytt navn",
+  "Rename {{itemName}}": "Gi {{itemName}} nytt navn",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "I velgere vises hver post av typen {{kind}} bare med navnet sitt. Gi denne posten et navn som ingen annen post av typen {{kind}} i dette prosjektet har."
 }

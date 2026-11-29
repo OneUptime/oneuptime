@@ -4680,5 +4680,8 @@
   "Behind by {{count}} hours": "Com {{count}} horas de atraso",
   "Behind by {{count}} hours_one": "Com {{count}} hora de atraso",
   "Behind by {{count}} days": "Com {{count}} dias de atraso",
-  "Behind by {{count}} days_one": "Com {{count}} dia de atraso"
+  "Behind by {{count}} days_one": "Com {{count}} dia de atraso",
+  "Rename": "Renomear",
+  "Rename {{itemName}}": "Renomear: {{itemName}}",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Os seletores mostram cada item do tipo {{kind}} apenas pelo nome. Dê a este item um nome que nenhum outro item do tipo {{kind}} deste projeto tenha."
 }
