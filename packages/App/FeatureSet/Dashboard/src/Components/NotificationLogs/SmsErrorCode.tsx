@@ -7,9 +7,10 @@ import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
-import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import { TWILIO_ERROR_CODE_LINK_TITLE } from "./SmsErrorCodeWords";
 
 /*
  * AN SMS LOG'S ERROR CODE, SAYING WHAT IT MEANS (#11417).
@@ -28,11 +29,6 @@ export const SMS_ERROR_CODE_TEST_ID: string = "sms-log-error-code";
 export const SMS_ERROR_CODE_LINK_TEST_ID: string = "sms-log-error-code-link";
 export const SMS_ERROR_CODE_MEANING_TEST_ID: string =
   "sms-log-error-code-meaning";
-
-// The link's name for a screen reader, and its hover tip.
-export const TWILIO_ERROR_CODE_LINK_TITLE: string = translationKey(
-  "Twilio's page for error {{code}}, in a new tab",
-);
 
 export interface ComponentProps {
   code: string | null | undefined;
