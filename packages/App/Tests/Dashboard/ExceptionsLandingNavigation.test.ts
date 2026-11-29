@@ -84,6 +84,7 @@ describe("Exceptions landing navigation", () => {
     ["/dashboard/project-id/exceptions/resolved", "exceptions"],
     ["/dashboard/project-id/exceptions/archived", "exceptions"],
     ["/dashboard/project-id/exceptions/documentation", "setup"],
+    ["/dashboard/project-id/exceptions/settings/source-maps", "settings"],
     ["/dashboard/project-id/exceptions/ai/insights", "ai"],
     ["/dashboard/project-id/exceptions/ai/insights/finding-id", "ai"],
     ["/dashboard/project-id/exceptions/ai/logs", "ai"],
@@ -106,6 +107,7 @@ describe("Exceptions landing navigation", () => {
       { key: "exceptions", label: "Exceptions" },
       { key: "overview", label: INSIGHTS_TAB },
       { key: "ai", label: "AI" },
+      { key: "settings", label: "Settings" },
       { key: "setup", label: "Setup Guide" },
     ]);
     expect(withMeaningKeyAsItsWord(INSIGHTS_TAB)).toBe("Insights");

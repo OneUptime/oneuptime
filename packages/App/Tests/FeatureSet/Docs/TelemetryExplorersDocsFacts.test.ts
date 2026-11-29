@@ -2529,6 +2529,7 @@ describe("Exception Tracking (telemetry/exceptions)", () => {
       "Exceptions",
       "Insights",
       "AI",
+      "Settings",
       "Setup Guide",
     ]);
     expect(badge).toContain("isResolved: false,");
