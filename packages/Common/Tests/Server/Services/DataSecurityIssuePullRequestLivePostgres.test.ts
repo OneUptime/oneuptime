@@ -48,6 +48,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 import { DataSource } from "typeorm";
 
 /*
@@ -81,7 +82,7 @@ import { DataSource } from "typeorm";
  *
  * CI runs it in .github/workflows/postgres-schema-drift.yaml.
  */
-const describePostgres: typeof describe =
+const describePostgres: typeof describe.skip =
   process.env["RUN_POSTGRES_DATA_SECURITY_LINK_LIVE_TESTS"] === "true"
     ? describe
     : describe.skip;
@@ -532,9 +533,9 @@ describePostgres(
         mergedAt: MERGED_AT,
       };
       // Its check starts at once and finds nothing yet.
-      const watch: jest.SpiedFunction<
-        typeof StoreConfigurationFixWatch.verify
-      > = jest.spyOn(StoreConfigurationFixWatch, "verify").mockResolvedValue();
+      const watch: SpyInstance<typeof StoreConfigurationFixWatch.verify> = jest
+        .spyOn(StoreConfigurationFixWatch, "verify")
+        .mockResolvedValue();
 
       await LinkedPullRequestFollower.followOne({
         kind: DATA_SECURITY_ISSUE_PULL_REQUESTS,

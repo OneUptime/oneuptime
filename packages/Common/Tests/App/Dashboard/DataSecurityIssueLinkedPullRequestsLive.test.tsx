@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -294,7 +295,7 @@ describe("the card keeps itself current (#11290)", () => {
   });
 
   test("a colleague links a pull request: it shows at once, with who linked it, and the issue is not read again", async () => {
-    const onChanged: jest.Mock = jest.fn();
+    const onChanged: Mock<() => void> = jest.fn<() => void>();
 
     await drawCard(onChanged);
 
@@ -316,7 +317,7 @@ describe("the card keeps itself current (#11290)", () => {
   });
 
   test("its merge shows at once, and the page reads the issue again", async () => {
-    const onChanged: jest.Mock = jest.fn();
+    const onChanged: Mock<() => void> = jest.fn<() => void>();
     onServer = [link(LINK_ID, { createdByUser: maya() })];
 
     await drawCard(onChanged);
@@ -338,7 +339,7 @@ describe("the card keeps itself current (#11290)", () => {
   });
 
   test("its deploy and production's verdict show at once, and the page reads the issue again each time", async () => {
-    const onChanged: jest.Mock = jest.fn();
+    const onChanged: Mock<() => void> = jest.fn<() => void>();
     onServer = [merged()];
 
     await drawCard(onChanged);
@@ -394,7 +395,7 @@ describe("the card keeps itself current (#11290)", () => {
   });
 
   test("a colleague takes a link off: it goes at once, and the issue is not read again", async () => {
-    const onChanged: jest.Mock = jest.fn();
+    const onChanged: Mock<() => void> = jest.fn<() => void>();
     onServer = [link(LINK_ID), link(SECOND_LINK_ID)];
 
     await drawCard(onChanged);
@@ -412,7 +413,7 @@ describe("the card keeps itself current (#11290)", () => {
   });
 
   test("a change of another issue's link is not read for; a link made elsewhere is read for, and changes nothing here", async () => {
-    const onChanged: jest.Mock = jest.fn();
+    const onChanged: Mock<() => void> = jest.fn<() => void>();
     onServer = [link(LINK_ID)];
 
     await drawCard(onChanged);
@@ -489,7 +490,7 @@ describe("the card keeps itself current (#11290)", () => {
   });
 
   test("an older read that answers after a newer one is let go", async () => {
-    const onChanged: jest.Mock = jest.fn();
+    const onChanged: Mock<() => void> = jest.fn<() => void>();
     onServer = [link(LINK_ID)];
 
     await drawCard(onChanged);
@@ -529,7 +530,7 @@ describe("the card keeps itself current (#11290)", () => {
   });
 
   test("the page reading the issue again reads the links again, and never tells the page back", async () => {
-    const onChanged: jest.Mock = jest.fn();
+    const onChanged: Mock<() => void> = jest.fn<() => void>();
     onServer = [link(LINK_ID)];
 
     const drawn: ReturnType<typeof render> = await drawCard(onChanged);

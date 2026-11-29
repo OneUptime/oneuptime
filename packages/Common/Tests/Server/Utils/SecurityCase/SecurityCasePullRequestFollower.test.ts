@@ -474,7 +474,9 @@ describe("every link still to follow", () => {
  */
 describe("the case's Response Plan hears each change as it happens (#11290)", () => {
   let order: Array<string>;
-  let announced: SpyInstance;
+  let announced: SpyInstance<
+    typeof SecurityCasePullRequestService.onTriggerRealtime
+  >;
 
   beforeEach(() => {
     order = [];
@@ -598,9 +600,11 @@ describe("the case's Response Plan hears each change as it happens (#11290)", ()
   });
 
   test("a link with no project is never announced", async () => {
-    await SECURITY_CASE_PULL_REQUESTS.announce(
-      linkRow({ projectId: undefined }),
-    );
+    const noProject: SecurityCasePullRequest = linkRow();
+
+    delete (noProject as { projectId?: ObjectID }).projectId;
+
+    await SECURITY_CASE_PULL_REQUESTS.announce(noProject);
 
     expect(announced).not.toHaveBeenCalled();
   });
