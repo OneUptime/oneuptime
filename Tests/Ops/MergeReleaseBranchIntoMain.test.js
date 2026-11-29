@@ -110,7 +110,7 @@ function makeWorld() {
 
   // main, and `release` as the last release left it.
   commit("feat: the product", {
-    "VERSION": "1.2.2\n",
+    VERSION: "1.2.2\n",
     "app.txt": "the app\n",
     "shared.txt": "one\ntwo\nthree\n",
   });
@@ -257,7 +257,11 @@ describe("once GitHub has deleted the merged branch (step 7)", () => {
     world.fix({ "fix.txt": "a first fix\n" });
     // The person's clone saw the branch before its last fix.
     const runner = world.clone();
-    const stale = world.git(runner, "rev-parse", `refs/remotes/origin/${BRANCH}`);
+    const stale = world.git(
+      runner,
+      "rev-parse",
+      `refs/remotes/origin/${BRANCH}`,
+    );
     const head = world.fix({ "fix.txt": "the last fix\n" });
     world.mergePullRequest(42);
     expect(stale).not.toBe(head);
@@ -356,7 +360,14 @@ describe("once GitHub has deleted the merged branch (step 7)", () => {
     // Squashed onto release under GitHub's merge subject: one parent, so no
     // head of the branch is in it.
     world.git(world.maintainer, "fetch", "-q", "origin");
-    world.git(world.maintainer, "checkout", "-q", "-B", "release", "origin/release");
+    world.git(
+      world.maintainer,
+      "checkout",
+      "-q",
+      "-B",
+      "release",
+      "origin/release",
+    );
     world.git(world.maintainer, "merge", "-q", "--squash", `origin/${BRANCH}`);
     world.git(
       world.maintainer,
@@ -425,7 +436,9 @@ describe("while the branch is on origin (step 5)", () => {
     world.mergePullRequest(42);
     world.git(world.maintainer, "checkout", "-q", "-B", BRANCH, first);
     world.git(world.maintainer, "push", "-q", "origin", BRANCH);
-    const second = world.fix({ "fix.txt": "a fix not merged into release yet\n" });
+    const second = world.fix({
+      "fix.txt": "a fix not merged into release yet\n",
+    });
     const runner = world.clone();
 
     const result = world.script(runner);
@@ -485,10 +498,10 @@ describe("what it is given", () => {
     for (const args of [[], [""]]) {
       const result = world.script(runner, args);
       expect(result.status).toBe(2);
+      expect(result.stderr).toContain("usage: ");
       expect(result.stderr).toContain(
-        "usage: ",
+        "<release branch, e.g. release-14.0.106>",
       );
-      expect(result.stderr).toContain("<release branch, e.g. release-14.0.106>");
     }
   });
 
@@ -497,7 +510,13 @@ describe("what it is given", () => {
     world.cut();
     world.fix({ "fix.txt": "a fix\n" });
     const runner = world.clone();
-    world.git(runner, "remote", "add", "gone", path.join(world.root, "no-such-repository.git"));
+    world.git(
+      runner,
+      "remote",
+      "add",
+      "gone",
+      path.join(world.root, "no-such-repository.git"),
+    );
     const main = world.main();
 
     const result = world.script(runner, [BRANCH], { REMOTE: "gone" });
@@ -514,11 +533,16 @@ describe("what it is given", () => {
 });
 
 describe("RELEASING.md", () => {
-  const releasing = fs.readFileSync(path.join(REPO_ROOT, "RELEASING.md"), "utf8");
+  const releasing = fs.readFileSync(
+    path.join(REPO_ROOT, "RELEASING.md"),
+    "utf8",
+  );
   // Its words, as one line: Markdown wraps them anywhere.
   const step7 = releasing
     .slice(
-      releasing.indexOf("### 7. Merge the release branch into `main` right away"),
+      releasing.indexOf(
+        "### 7. Merge the release branch into `main` right away",
+      ),
       releasing.indexOf("### 8. "),
     )
     .replace(/\s+/g, " ");
@@ -527,9 +551,11 @@ describe("RELEASING.md", () => {
     expect(step7).toContain(
       "bash Scripts/Release/MergeReleaseBranchIntoMain.sh release-14.0.106",
     );
-    expect(step7).toContain("GitHub deletes the branch when its pull request merges");
     expect(step7).toContain(
-      "the second parent of `release`'s merge commit, \"Merge pull request #<n> from OneUptime/release-14.0.106\"",
+      "GitHub deletes the branch when its pull request merges",
+    );
+    expect(step7).toContain(
+      'the second parent of `release`\'s merge commit, "Merge pull request #<n> from OneUptime/release-14.0.106"',
     );
   });
 });

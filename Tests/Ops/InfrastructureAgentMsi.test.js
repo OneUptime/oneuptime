@@ -125,9 +125,7 @@ describe(`${WXS}: upgrades`, () => {
   test("build-msi.sh gives each MSI codes made from the package it built", () => {
     const build = read(BUILD);
 
-    expect(build).toContain(
-      'NIL_UUID="00000000-0000-0000-0000-000000000000"',
-    );
+    expect(build).toContain('NIL_UUID="00000000-0000-0000-0000-000000000000"');
     expect(build).toContain('-D "ProductCode=$NIL_UUID"');
     expect(build).toContain('-D "PackageCode=$NIL_UUID"');
     expect(build).toContain(
@@ -136,7 +134,9 @@ describe(`${WXS}: upgrades`, () => {
     expect(build).toContain(
       "UPDATE \\`Property\\` SET \\`Value\\` = '{$PRODUCT_CODE}' WHERE \\`Property\\` = 'ProductCode'",
     );
-    expect(build).toContain('summary_table "$BUILD_DIR/codes.idt" "9\t{$PACKAGE_CODE}"');
+    expect(build).toContain(
+      'summary_table "$BUILD_DIR/codes.idt" "9\t{$PACKAGE_CODE}"',
+    );
   });
 
   test("installs per machine, as an agent that runs as a service must", () => {
