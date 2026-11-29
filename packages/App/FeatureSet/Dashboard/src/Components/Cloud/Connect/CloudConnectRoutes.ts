@@ -8,7 +8,9 @@ import Route from "Common/Types/API/Route";
  *   ?cloud=aws (azure, gcp)    that cloud's form, to connect an account
  *   ?connection=<id>           that connection's form, to edit it - what a
  *                              security case's step links to, to turn
- *                              Security case checks on (#11039)
+ *                              Security case checks on (#11039) - or, for
+ *                              a reader who may only see connections, the
+ *                              list on that one connection, named (#11553)
  */
 
 export const CLOUD_CONNECT_CLOUD_QUERY_PARAM: string = "cloud";

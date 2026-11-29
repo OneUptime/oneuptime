@@ -526,4 +526,44 @@ describe("where a moment is written", () => {
       }),
     ).toBe("since Nov 27, 2026 at 19:55 IST");
   });
+
+  /*
+   * A message to one person writes the moment on the clock they chose
+   * (#11595); one that names none - a timeline entry, a report for
+   * everyone, a reader on Automatic - keeps the 24-hour clock it always
+   * had.
+   */
+  test("on the clock the writer names: 12-hour, or 24-hour as before", () => {
+    const twelve: WrittenMoment = writeMomentInTimezone({
+      time: MOMENT,
+      timezone: "Asia/Kolkata",
+      use12HourFormat: true,
+    });
+    const twentyFour: WrittenMoment = writeMomentInTimezone({
+      time: MOMENT,
+      timezone: "Asia/Kolkata",
+      use12HourFormat: false,
+    });
+    const named: WrittenMoment = writeMomentInTimezone({
+      time: MOMENT,
+      timezone: "Asia/Kolkata",
+    });
+
+    expect(twelve.date).toBe("Nov 27, 2026");
+    expect(twelve.time).toBe("7:55 PM IST");
+    expect(twelve.whole).toContain("7:55 PM");
+    expect(twelve.whole).not.toContain("19:55");
+    expect(twentyFour.time).toBe("19:55 IST");
+    expect(twentyFour.whole).toContain("19:55");
+    expect(twentyFour.whole).not.toMatch(/\b(AM|PM)\b/);
+    // Named none: 24-hour, as every reader read it before one could choose.
+    expect(named).toEqual(twentyFour);
+    expect(
+      wordMoment({
+        role: MomentRole.Since,
+        moment: twelve,
+        translator: ENGLISH,
+      }),
+    ).toBe("since Nov 27, 2026 at 7:55 PM IST");
+  });
 });

@@ -1049,6 +1049,8 @@ describe("AWS CloudTrail's IAM role calls (#11038)", () => {
       {
         "requestParameters.roleName": "Deploy",
         "requestParameters.policyDocument": BACKDOOR_TRUST,
+        eventID: "3b1e5c2d-6f0a-4b8e-9c7d-EXAMPLE30a11",
+        awsRegion: "us-east-1",
       },
       {
         kind: AccountChangeKind.Trust,
@@ -1057,6 +1059,13 @@ describe("AWS CloudTrail's IAM role calls (#11038)", () => {
         objectId: "",
         objectName: "",
         policyDocuments: [BACKDOOR_TRUST],
+        // The event that set it, to read it whole by if it was cut short (#11551).
+        policyDocumentEvents: [
+          {
+            eventId: "3b1e5c2d-6f0a-4b8e-9c7d-EXAMPLE30a11",
+            region: "us-east-1",
+          },
+        ],
       },
     ],
     [
@@ -1082,6 +1091,8 @@ describe("AWS CloudTrail's IAM role calls (#11038)", () => {
         "requestParameters.policyName": "escalate",
         "requestParameters.policyDocument":
           '{"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"*","Resource":"*"}}',
+        eventID: "8e4a6c13-2d5f-4f70-b9e2-EXAMPLE30a13",
+        awsRegion: "us-east-1",
       },
       {
         kind: AccountChangeKind.Policy,
@@ -1092,6 +1103,12 @@ describe("AWS CloudTrail's IAM role calls (#11038)", () => {
         // The document it set, to hold the policy now to (#11377).
         policyDocuments: [
           '{"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"*","Resource":"*"}}',
+        ],
+        policyDocumentEvents: [
+          {
+            eventId: "8e4a6c13-2d5f-4f70-b9e2-EXAMPLE30a13",
+            region: "us-east-1",
+          },
         ],
       },
     ],
@@ -1307,5 +1324,199 @@ describe("AWS CloudTrail's IAM role calls (#11038)", () => {
         }),
       )?.policyDocuments,
     ).toEqual([]);
+  });
+});
+
+// A whole policy, short enough that a case keeps all of it.
+const BACKDOOR_TRUST_FOR_EVENTS: string = JSON.stringify({
+  Version: "2012-10-17",
+  Statement: [
+    {
+      Effect: "Allow",
+      Principal: { AWS: "arn:aws:iam::444455556666:root" },
+      Action: "sts:AssumeRole",
+    },
+  ],
+});
+
+/*
+ * A policy document longer than the 1,000 characters OneUptime keeps of a
+ * CloudTrail event is read whole again from the account's event history
+ * (#11551), by the event that set it: each document keeps it.
+ */
+describe("each policy document keeps the CloudTrail event that set it (#11551)", () => {
+  // A document a case keeps cut short: the first 1,000 characters of a longer one.
+  const longPolicy: (sid: string) => string = (sid: string): string => {
+    return JSON.stringify(
+      {
+        Version: "2012-10-17",
+        Statement: [
+          ...Array.from({ length: 12 }, (_: unknown, index: number) => {
+            return {
+              Sid: `Artifacts${index}`,
+              Effect: "Allow",
+              Action: ["s3:PutObject", "s3:GetObject"],
+              Resource: `arn:aws:s3:::deploy-artifacts-${index}/*`,
+            };
+          }),
+          { Sid: sid, Effect: "Allow", Action: "*", Resource: "*" },
+        ],
+      },
+      null,
+      4,
+    );
+  };
+  const write: (data: {
+    policy: string;
+    time: string;
+    eventId: string;
+    uid?: string | undefined;
+  }) => SecurityCaseEventSnapshot = (data: {
+    policy: string;
+    time: string;
+    eventId: string;
+    uid?: string | undefined;
+  }): SecurityCaseEventSnapshot => {
+    return {
+      ...cloudTrail("PutRolePolicy", {
+        "requestParameters.roleName": "Deploy",
+        "requestParameters.policyName": "ci-deploy",
+        // As OneUptime keeps it: its first 1,000 characters.
+        "requestParameters.policyDocument": data.policy.slice(0, 1000),
+        recipientAccountId: "123456789012",
+        eventID: data.eventId,
+        awsRegion: "us-east-1",
+      }),
+      time: data.time,
+      eventUid: data.uid || `cloudtrail:${data.eventId}`,
+    };
+  };
+
+  test("AWS's own recorded calls each keep their event's id and the Region it is recorded in", () => {
+    for (const record of [
+      PUT_ROLE_POLICY_RECORD,
+      UPDATE_ASSUME_ROLE_POLICY_RECORD,
+    ]) {
+      const changes: Array<AccountChange> = getAttackAccountChanges({
+        matches: null,
+        keptEvents: [readRecordedEvent(record)],
+      });
+
+      expect(changes).toHaveLength(1);
+      expect(changes[0]!.policyDocumentEvents).toEqual([
+        { eventId: record["eventID"], region: "us-east-1" },
+      ]);
+    }
+  });
+
+  test("an event that names its id only as OneUptime's parser writes it keeps that id", () => {
+    const event: SecurityCaseEventSnapshot = {
+      ...cloudTrail("UpdateAssumeRolePolicy", {
+        "requestParameters.roleName": "Deploy",
+        "requestParameters.policyDocument": BACKDOOR_TRUST_FOR_EVENTS,
+      }),
+      eventUid: "cloudtrail:5d2f7a91-0b3c-4e6d-8a1f-EXAMPLE30a12",
+    };
+
+    expect(readAccountChange(event)?.policyDocumentEvents).toEqual([
+      { eventId: "5d2f7a91-0b3c-4e6d-8a1f-EXAMPLE30a12", region: "" },
+    ]);
+  });
+
+  test("a change with no document keeps no event", () => {
+    const made: AccountChange | null = readAccountChange(
+      cloudTrail("AttachRolePolicy", {
+        "requestParameters.roleName": "Deploy",
+        "requestParameters.policyArn":
+          "arn:aws:iam::aws:policy/AdministratorAccess",
+        eventID: "5d2f7a91-0b3c-4e6d-8a1f-EXAMPLE30a12",
+      }),
+    );
+
+    expect(made?.policyDocuments).toEqual([]);
+    expect(made).not.toHaveProperty("policyDocumentEvents");
+  });
+
+  test("two writes alike in their first 1,000 characters stay two: kept as one, the earlier would be lost", () => {
+    const first: string = longPolicy("First");
+    const second: string = longPolicy("Second");
+
+    // The case keeps the same 1,000 characters of each.
+    expect(first.slice(0, 1000)).toBe(second.slice(0, 1000));
+
+    const changes: Array<AccountChange> = getAttackAccountChanges({
+      matches: null,
+      keptEvents: [
+        write({
+          policy: second,
+          time: "2026-11-17T19:31:00.000Z",
+          eventId: "b2b2b2b2-0000-4000-8000-EXAMPLE00002",
+        }),
+        write({
+          policy: first,
+          time: "2026-11-17T19:30:00.000Z",
+          eventId: "a1a1a1a1-0000-4000-8000-EXAMPLE00001",
+        }),
+      ],
+    });
+
+    expect(changes).toHaveLength(1);
+    expect(changes[0]!.policyDocuments).toEqual([
+      first.slice(0, 1000),
+      second.slice(0, 1000),
+    ]);
+    // Oldest first, each with its own event.
+    expect(changes[0]!.policyDocumentEvents).toEqual([
+      { eventId: "a1a1a1a1-0000-4000-8000-EXAMPLE00001", region: "us-east-1" },
+      { eventId: "b2b2b2b2-0000-4000-8000-EXAMPLE00002", region: "us-east-1" },
+    ]);
+  });
+
+  test("one write read twice - a detection's, and kept on the case - is one", () => {
+    const policy: string = longPolicy("Only");
+    const once: SecurityCaseEventSnapshot = write({
+      policy,
+      time: "2026-11-17T19:30:00.000Z",
+      eventId: "a1a1a1a1-0000-4000-8000-EXAMPLE00001",
+    });
+    const changes: Array<AccountChange> = getAttackAccountChanges({
+      matches: {
+        detections: [
+          {
+            events: [once],
+          },
+        ],
+      } as unknown as SecurityCaseMatchesJson,
+      keptEvents: [once],
+    });
+
+    expect(changes).toHaveLength(1);
+    expect(changes[0]!.policyDocuments).toEqual([policy.slice(0, 1000)]);
+    expect(changes[0]!.policyDocumentEvents).toEqual([
+      { eventId: "a1a1a1a1-0000-4000-8000-EXAMPLE00001", region: "us-east-1" },
+    ]);
+  });
+
+  test("a whole document written twice is one write, where it was set last, with that write's event", () => {
+    const changes: Array<AccountChange> = getAttackAccountChanges({
+      matches: null,
+      keptEvents: [
+        write({
+          policy: BACKDOOR_TRUST_FOR_EVENTS,
+          time: "2026-11-17T19:30:00.000Z",
+          eventId: "a1a1a1a1-0000-4000-8000-EXAMPLE00001",
+        }),
+        write({
+          policy: BACKDOOR_TRUST_FOR_EVENTS,
+          time: "2026-11-17T19:32:00.000Z",
+          eventId: "c3c3c3c3-0000-4000-8000-EXAMPLE00003",
+        }),
+      ],
+    });
+
+    expect(changes[0]!.policyDocuments).toEqual([BACKDOOR_TRUST_FOR_EVENTS]);
+    expect(changes[0]!.policyDocumentEvents).toEqual([
+      { eventId: "c3c3c3c3-0000-4000-8000-EXAMPLE00003", region: "us-east-1" },
+    ]);
   });
 });

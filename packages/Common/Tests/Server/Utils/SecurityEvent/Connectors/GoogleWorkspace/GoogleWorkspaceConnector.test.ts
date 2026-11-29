@@ -6,7 +6,11 @@ import GoogleWorkspaceConnector, {
   GOOGLE_WORKSPACE_LATE_SWEEP_PAGES,
   GOOGLE_WORKSPACE_PAGE_BUDGETS,
 } from "../../../../../../Server/Utils/SecurityEvent/Connectors/GoogleWorkspace/GoogleWorkspaceConnector";
-import { GOOGLE_WORKSPACE_PAGE_SIZE } from "../../../../../../Server/Utils/SecurityEvent/Connectors/GoogleWorkspace/GoogleWorkspaceClient";
+import {
+  GOOGLE_WORKSPACE_PAGE_SIZE,
+  GOOGLE_WORKSPACE_REPORTS_SCOPE,
+} from "../../../../../../Server/Utils/SecurityEvent/Connectors/GoogleWorkspace/GoogleWorkspaceClient";
+import { GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE } from "../../../../../../Server/Utils/SecurityEvent/Response/GoogleWorkspaceResponseClient";
 import SecurityEventConnectorRegistry from "../../../../../../Server/Utils/SecurityEvent/Connectors/SecurityEventConnectorRegistry";
 import {
   ConnectorFetchOptions,
@@ -267,6 +271,7 @@ describe("GoogleWorkspaceConnector - testConnection", () => {
     expect(statuses(result.checks)).toEqual([
       ["authentication", "pass"],
       ["read-audit-logs", "pass"],
+      ["read-groups", "pass"],
       ["detections-available", "pass"],
     ]);
     expect(check(result.checks, "authentication").message).toBe(
@@ -301,6 +306,7 @@ describe("GoogleWorkspaceConnector - testConnection", () => {
       ["authentication", "fail"],
       ["read-audit-logs", "skip"],
       ["read-drive", "skip"],
+      ["read-groups", "skip"],
       ["detections-available", "skip"],
     ]);
     expect(check(result.checks, "authentication").remediation).toContain(
@@ -388,6 +394,7 @@ describe("GoogleWorkspaceConnector - testConnection", () => {
       ["authentication", "pass"],
       ["read-audit-logs", "pass"],
       ["read-drive", "pass"],
+      ["read-groups", "pass"],
       ["detections-available", "warn"],
     ]);
 
@@ -437,6 +444,136 @@ describe("GoogleWorkspaceConnector - testConnection", () => {
 
     expect(check(result.checks, "authentication").status).toBe("fail");
     expect(api.requests).toHaveLength(0);
+  });
+});
+
+/*
+ * #11552: the scope a security case reads a group back with. Its step
+ * "Undo what changed on the account" asks whether an account an attack
+ * added to a group is still in it, with a read-only scope of its own; a
+ * delegation without it left the step naming the change for a person to
+ * confirm, and nothing said whether a scope added in the Google Admin
+ * console took until the step's next check. Test connection asks Google
+ * for a token of that scope alone, and warns - never fails - without it:
+ * polling works without it. Google answers as its token endpoint does
+ * (GOOGLE_UNAUTHORIZED_CLIENT).
+ */
+describe("GoogleWorkspaceConnector - Read groups for security cases (#11552)", () => {
+  test("a delegation without the group member scope warns, naming the scope to add and where, and every other check passes", async () => {
+    const { connector } = connectorFor({
+      delegatedScopes: [GOOGLE_WORKSPACE_REPORTS_SCOPE],
+    });
+    const result: ConnectorTestResult = await connector.testConnection(
+      settings(),
+      { requestTimeoutInMs: 15000 },
+    );
+    const groups: SecurityConnectorCheck = check(result.checks, "read-groups");
+
+    expect(statuses(result.checks)).toEqual([
+      ["authentication", "pass"],
+      ["read-audit-logs", "pass"],
+      ["read-groups", "warn"],
+      ["detections-available", "warn"],
+    ]);
+    expect(groups.name).toBe("Read groups for security cases");
+    expect(groups.message).toBe(
+      `The domain-wide delegation does not have the scope ${GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE}, so a security case cannot check that an account an attack added to a group was taken out of it: it names the change for you to confirm. Polling works without it.`,
+    );
+    expect(groups.remediation).toBe(
+      `In the Google Admin console, open Security > Access and data control > API controls > Manage domain-wide delegation, edit the service account's client ID (client_id in the key), and add ${GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE} beside the scopes it has. Google can take a few minutes to apply it.`,
+    );
+  });
+
+  test("with the scope delegated it passes, saying what it lets a case check", async () => {
+    const { connector } = connectorFor({
+      delegatedScopes: [
+        GOOGLE_WORKSPACE_REPORTS_SCOPE,
+        GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE,
+      ],
+    });
+    const result: ConnectorTestResult = await connector.testConnection(
+      settings(),
+      { requestTimeoutInMs: 15000 },
+    );
+    const groups: SecurityConnectorCheck = check(result.checks, "read-groups");
+
+    expect(groups.status).toBe("pass");
+    expect(groups.message).toBe(
+      `Google let the service account read a group's members as ${FAKE_ADMIN_EMAIL}: a security case can check that an account an attack added to a group was taken out of it.`,
+    );
+    expect(groups.remediation).toBeUndefined();
+  });
+
+  test("asks for a token of that scope alone, as the administrator, and reads no group", async () => {
+    const { api, connector } = connectorFor({});
+
+    await connector.testConnection(settings(), { requestTimeoutInMs: 15000 });
+
+    const asked: Array<[string, string]> = api.assertions.map(
+      (claims: JSONObject): [string, string] => {
+        return [String(claims["scope"]), String(claims["sub"])];
+      },
+    );
+
+    expect(asked).toContainEqual([
+      GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE,
+      FAKE_ADMIN_EMAIL,
+    ]);
+    expect(
+      api.requests.some((request: { url: string }): boolean => {
+        return request.url.includes("/admin/directory/");
+      }),
+    ).toBe(false);
+  });
+
+  test("checked even when the audit logs cannot be read: the scope is the delegation's, not the Reports privilege's", async () => {
+    const { connector } = connectorFor({
+      failures: { login: FORBIDDEN },
+      delegatedScopes: [GOOGLE_WORKSPACE_REPORTS_SCOPE],
+    });
+    const result: ConnectorTestResult = await connector.testConnection(
+      settings(),
+      { requestTimeoutInMs: 15000 },
+    );
+
+    expect(check(result.checks, "read-audit-logs").status).toBe("fail");
+    expect(check(result.checks, "read-groups").status).toBe("warn");
+    expect(check(result.checks, "detections-available").status).toBe("skip");
+  });
+
+  test("Google failing on its side is a warning too, never a failure, with what to do", async () => {
+    const { connector } = connectorFor({
+      scopeFailures: {
+        [GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE]: {
+          statusCode: 503,
+          body: { error: "temporarily_unavailable" },
+        },
+      },
+    });
+    const result: ConnectorTestResult = await connector.testConnection(
+      settings(),
+      { requestTimeoutInMs: 15000 },
+    );
+    const groups: SecurityConnectorCheck = check(result.checks, "read-groups");
+
+    expect(groups.status).toBe("warn");
+    expect(groups.message).toContain(
+      `Google did not say whether the domain-wide delegation has the scope ${GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE}`,
+    );
+    expect(groups.remediation).toContain("Google failed on its side");
+    expect(check(result.checks, "authentication").status).toBe("pass");
+  });
+
+  test("a queued test checks it too: one token, no counting", async () => {
+    const { connector } = connectorFor({
+      delegatedScopes: [GOOGLE_WORKSPACE_REPORTS_SCOPE],
+    });
+    const result: ConnectorTestResult = await connector.testConnection(
+      settings(),
+      { requestTimeoutInMs: 15000, skipAvailability: true },
+    );
+
+    expect(check(result.checks, "read-groups").status).toBe("warn");
   });
 });
 

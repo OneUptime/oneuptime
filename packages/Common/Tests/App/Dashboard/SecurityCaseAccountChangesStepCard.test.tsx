@@ -630,7 +630,12 @@ describe("the lines that say what to grant link to where it is granted (#11039)"
     ).toHaveLength(0);
   });
 
-  test("a reader who may see connections but not change them: Cloud > Connect, where Edit says what it takes", async () => {
+  /*
+   * #11553: they got Cloud > Connect, with nothing to say which of its
+   * connections the line meant. The line that names one opens the list on
+   * it; the one that names none, the page to connect an account.
+   */
+  test("a reader who may see connections but not change them: View Connection, to the list on the one the line means", async () => {
     readAs([Permission.ProjectMember]);
     stepChecks = [
       check(SecurityCaseStepCheckState.LooksDone, LOOKS_DONE_WITH_LINKS),
@@ -639,8 +644,12 @@ describe("the lines that say what to grant link to where it is granted (#11039)"
     const step: HTMLElement = await drawn();
 
     expect(factLinks(step)).toEqual([
+      ["View Connection", `${CONNECT_PAGE}?connection=${CONNECTION_ID}`],
       ["Open Cloud Connections", CONNECT_PAGE],
-      ["Open Cloud Connections", CONNECT_PAGE],
+    ]);
+    expect(lines(step)[2]).toEqual([
+      StepCheckFactMark.HowToCheck,
+      "To read IAM back in the account 123456789012, edit its AWS connection under Cloud → Connect, turn on Security case checks, and run the command it shows. View Connection",
     ]);
   });
 
@@ -889,7 +898,7 @@ describe("the Google Workspace line links to its connection under Security Event
     ]);
   });
 
-  test("a reader who may see connections but not change them - a Security Member: the page, where Edit says what it takes", async () => {
+  test("a reader who may see connections but not change them - a Security Member: View Connection, to the list on the Google Workspace connection (#11553)", async () => {
     stepChecks = [
       check(SecurityCaseStepCheckState.CannotTell, WITH_GOOGLE_LINK),
     ];
@@ -897,8 +906,15 @@ describe("the Google Workspace line links to its connection under Security Event
     const step: HTMLElement = await drawn();
 
     expect(factLinks(step)).toEqual([
+      [
+        "View Connection",
+        `${SECURITY_CONNECTIONS_PAGE}?connection=${GOOGLE_CONNECTION_ID}`,
+      ],
       ["Open Security Event Connections", SECURITY_CONNECTIONS_PAGE],
-      ["Open Security Event Connections", SECURITY_CONNECTIONS_PAGE],
+    ]);
+    expect(lines(step)[1]).toEqual([
+      StepCheckFactMark.HowToCheck,
+      `${GOOGLE_LINE} View Connection`,
     ]);
   });
 

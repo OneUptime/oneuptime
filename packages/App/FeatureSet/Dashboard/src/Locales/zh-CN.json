@@ -68976,5 +68976,7 @@
   "Devices: {{devices}}": "设备：{{devices}}",
   "Devices: {{devices}}_one": "设备：{{devices}}",
   "and {{count}} more devices": "另有 {{count}} 台设备",
-  "and {{count}} more devices_one": "另有 {{count}} 台设备"
+  "and {{count}} more devices_one": "另有 {{count}} 台设备",
+  "Show all connections": "显示所有连接",
+  "Showing {{name}}, the connection a security case links to.": "正在显示 {{name}}，即安全案例所链接的连接。"
 }

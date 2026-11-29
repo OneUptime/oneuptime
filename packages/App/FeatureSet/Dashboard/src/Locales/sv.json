@@ -68976,5 +68976,7 @@
   "Devices: {{devices}}": "Enheter: {{devices}}",
   "Devices: {{devices}}_one": "Enhet: {{devices}}",
   "and {{count}} more devices": "och {{count}} enheter till",
-  "and {{count}} more devices_one": "och {{count}} enhet till"
+  "and {{count}} more devices_one": "och {{count}} enhet till",
+  "Show all connections": "Visa alla anslutningar",
+  "Showing {{name}}, the connection a security case links to.": "Visar {{name}}, anslutningen som ett säkerhetsärende länkar till."
 }

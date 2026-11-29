@@ -68976,5 +68976,7 @@
   "Devices: {{devices}}": "Dispositivos: {{devices}}",
   "Devices: {{devices}}_one": "Dispositivo: {{devices}}",
   "and {{count}} more devices": "e mais {{count}} dispositivos",
-  "and {{count}} more devices_one": "e mais {{count}} dispositivo"
+  "and {{count}} more devices_one": "e mais {{count}} dispositivo",
+  "Show all connections": "Mostrar todas as conexões",
+  "Showing {{name}}, the connection a security case links to.": "Mostrando {{name}}, a conexão para a qual um caso de segurança aponta."
 }
