@@ -1028,7 +1028,6 @@ integration("The security scans' queries against ClickHouse", () => {
       statement.append(") ORDER BY eventUid");
 
       expect(wordsIn(statement.query)).toEqual([]);
-      expect(statement.query).toContain("unhex(identity({p");
 
       const queryId: string = `scan-10571-rule-${process.pid}-${Date.now()}-${String(settings["enable_analyzer"])}`;
       const uids: Array<string> = (
@@ -1042,6 +1041,7 @@ integration("The security scans' queries against ClickHouse", () => {
 
       // Nor does ClickHouse write a word of the rule down (#10571).
       await expectNothingOfItWrittenDown(statement, [queryId]);
+      expect(statement.query).toContain("unhex(identity({p");
     });
 
     test("a scan query that fails leaves no scan word in what ClickHouse writes down", async () => {
@@ -1084,9 +1084,9 @@ integration("The security scans' queries against ClickHouse", () => {
       const statement: Statement = await captureLogScanRead();
       const plan: string = await explainActionsOf(statement, settings);
 
-      expect(plan).toContain("identity(");
       expect(decodedTextsIn(plan, statement)).toEqual([]);
       expect(wordsIn(plan)).toEqual([]);
+      expect(plan).toContain("identity(");
 
       /*
        * The control. The newer analyzer names a folded constant by its
@@ -1150,7 +1150,6 @@ integration("The security scans' queries against ClickHouse", () => {
       const statement: Statement = traceScanRead();
 
       expect(statement.query).toContain(`FROM ${database}.`);
-      expect(statement.query).toContain("CAST(unhex(identity({p");
       expect(wordsIn(statement.query)).toEqual([]);
 
       const spanIds: Array<string> = (await rowsOf(statement, settings))
@@ -1164,6 +1163,7 @@ integration("The security scans' queries against ClickHouse", () => {
       );
       expect(spanIds).not.toContain(SPAN_ORDINARY);
       expect(spanIds).not.toContain(SPAN_CLIENT_ATTACK_URL);
+      expect(statement.query).toContain("CAST(unhex(identity({p");
     });
 
     test("the trace scan's read, failed and run twice, leaves no word of it in what ClickHouse writes down, nor in its plan", async () => {
