@@ -5142,6 +5142,247 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
   }
 
   /*
+   * Chunk size for keyset-paginated set-based refreshProbeStatus batches
+   * (#11746). Keeps each UPDATE "Monitor" statement bounded while paginating
+   * cleanly past LIMIT_PER_PROJECT (10,000) to 1M+ monitors attached to a
+   * probe.
+   */
+  public static readonly REFRESH_PROBE_STATUS_BATCH_SIZE: number = 5000;
+
+  private getRawQueryRunner():
+    | ((sql: string, params?: Array<unknown>) => Promise<unknown>)
+    | null {
+    try {
+      const repo: ReturnType<this["getRepository"]> = this.getRepository();
+      if (repo?.manager && typeof repo.manager.query === "function") {
+        return repo.manager.query.bind(repo.manager);
+      }
+    } catch {
+      // Database not connected (e.g., unit tests stubbing MonitorProbeService.findBy).
+    }
+
+    return null;
+  }
+
+  /*
+   * Set-based SQL implementation of refreshProbeStatus (#11746):
+   *   1. Keyset-paginates ALL distinct monitorIds attached to `probeId` from
+   *      "MonitorProbe" in chunks of REFRESH_PROBE_STATUS_BATCH_SIZE (5,000),
+   *      eliminating the old LIMIT_PER_PROJECT (10,000) truncation bug.
+   *   2. For each chunk, executes ONE set-based UPDATE "Monitor" statement
+   *      re-deriving `isNoProbeEnabledOnThisMonitor` and
+   *      `isAllProbesDisconnectedFromThisMonitor` via EXISTS subqueries and
+   *      RETURNING only the rows whose boolean actually changed.
+   *   3. Invalidates MonitorEvaluationConfigCache for changed monitors.
+   *
+   * Matches syncMonitorProbeFlags semantics 1:1 (including probeable monitor
+   * types, quiet clear of isAllProbesDisconnectedFromThisMonitor when no
+   * enabled probes remain, and IsBillingEnabled ignoring global probes).
+   */
+  private async syncProbeMonitorsSetBased(data: {
+    probeId: ObjectID;
+    queryRunner: (sql: string, params?: Array<unknown>) => Promise<unknown>;
+  }): Promise<{
+    hasAnyMonitor: boolean;
+    monitorIdsUsingProbe: Set<string>;
+    allChanges: Array<MonitorProbeFlagChanges>;
+  }> {
+    const probableMonitorTypes: Array<string> = Object.values(
+      MonitorType,
+    ).filter((monitorType: MonitorType): boolean => {
+      return MonitorTypeHelper.isProbableMonitor(monitorType);
+    });
+
+    const monitorIdsUsingProbe: Set<string> = new Set<string>();
+    const allChanges: Array<MonitorProbeFlagChanges> = [];
+    let hasAnyMonitor: boolean = false;
+    let cursorMonitorId: string | null = null;
+    const batchSize: number = Service.REFRESH_PROBE_STATUS_BATCH_SIZE;
+
+    for (;;) {
+      const attachedRows: Array<{
+        monitorId: string;
+        isEnabled: boolean;
+      }> = (await data.queryRunner(
+        `SELECT mp."monitorId" AS "monitorId",
+                bool_or(COALESCE(mp."isEnabled", false)) AS "isEnabled"
+         FROM "MonitorProbe" mp
+         WHERE mp."probeId" = $1::uuid
+           AND mp."deletedAt" IS NULL
+           AND mp."monitorId" IS NOT NULL
+           AND ($2::uuid IS NULL OR mp."monitorId" > $2::uuid)
+         GROUP BY mp."monitorId"
+         ORDER BY mp."monitorId" ASC
+         LIMIT $3`,
+        [data.probeId.toString(), cursorMonitorId, batchSize],
+      )) as Array<{ monitorId: string; isEnabled: boolean }>;
+
+      if (!attachedRows || attachedRows.length === 0) {
+        break;
+      }
+
+      hasAnyMonitor = true;
+
+      const batchMonitorIds: Array<string> = [];
+      for (const row of attachedRows) {
+        if (!row.monitorId) {
+          continue;
+        }
+        batchMonitorIds.push(row.monitorId);
+        if (row.isEnabled) {
+          monitorIdsUsingProbe.add(row.monitorId);
+        }
+      }
+
+      cursorMonitorId = attachedRows[attachedRows.length - 1]!.monitorId;
+
+      if (batchMonitorIds.length > 0 && probableMonitorTypes.length > 0) {
+        const updatedRows: Array<{
+          monitorId: string;
+          oldNoProbe: boolean;
+          newNoProbe: boolean;
+          oldAllDisconnected: boolean;
+          newAllDisconnected: boolean;
+          hasEnabled: boolean;
+          skipGlobalDisconnected: boolean;
+        }> = (await data.queryRunner(
+          `WITH target AS (
+             SELECT m."_id" AS "monitorId",
+                    COALESCE(m."isNoProbeEnabledOnThisMonitor", false) AS "oldNoProbe",
+                    COALESCE(m."isAllProbesDisconnectedFromThisMonitor", false) AS "oldAllDisconnected",
+                    EXISTS (
+                      SELECT 1
+                      FROM "MonitorProbe" mp
+                      WHERE mp."monitorId" = m."_id"
+                        AND mp."deletedAt" IS NULL
+                        AND mp."isEnabled" = true
+                    ) AS "hasEnabled",
+                    EXISTS (
+                      SELECT 1
+                      FROM "MonitorProbe" mp
+                      INNER JOIN "Probe" p
+                        ON p."_id" = mp."probeId"
+                       AND p."deletedAt" IS NULL
+                      WHERE mp."monitorId" = m."_id"
+                        AND mp."deletedAt" IS NULL
+                        AND mp."isEnabled" = true
+                        AND p."isGlobalProbe" = true
+                    ) AS "hasGlobalEnabled",
+                    EXISTS (
+                      SELECT 1
+                      FROM "MonitorProbe" mp
+                      LEFT JOIN "Probe" p
+                        ON p."_id" = mp."probeId"
+                       AND p."deletedAt" IS NULL
+                      WHERE mp."monitorId" = m."_id"
+                        AND mp."deletedAt" IS NULL
+                        AND mp."isEnabled" = true
+                        AND COALESCE(p."connectionStatus", '') <> $4
+                    ) AS "hasNonDisconnectedEnabled"
+             FROM "Monitor" m
+             WHERE m."_id" = ANY($1::uuid[])
+               AND m."deletedAt" IS NULL
+               AND m."monitorType" = ANY($2::text[])
+           ),
+           calc AS (
+             SELECT "monitorId",
+                    "oldNoProbe",
+                    NOT "hasEnabled" AS "newNoProbe",
+                    "oldAllDisconnected",
+                    "hasEnabled",
+                    ($3::boolean AND "hasGlobalEnabled") AS "skipGlobalDisconnected",
+                    CASE
+                      WHEN NOT "hasEnabled" THEN false
+                      WHEN $3::boolean AND "hasGlobalEnabled" THEN "oldAllDisconnected"
+                      ELSE NOT "hasNonDisconnectedEnabled"
+                    END AS "newAllDisconnected"
+             FROM target
+           )
+           UPDATE "Monitor" AS m
+           SET "isNoProbeEnabledOnThisMonitor" = calc."newNoProbe",
+               "isAllProbesDisconnectedFromThisMonitor" = calc."newAllDisconnected",
+               "updatedAt" = CURRENT_TIMESTAMP
+           FROM calc
+           WHERE m."_id" = calc."monitorId"
+             AND (
+               calc."oldNoProbe" IS DISTINCT FROM calc."newNoProbe"
+               OR calc."oldAllDisconnected" IS DISTINCT FROM calc."newAllDisconnected"
+             )
+           RETURNING m."_id" AS "monitorId",
+                     calc."oldNoProbe" AS "oldNoProbe",
+                     calc."newNoProbe" AS "newNoProbe",
+                     calc."oldAllDisconnected" AS "oldAllDisconnected",
+                     calc."newAllDisconnected" AS "newAllDisconnected",
+                     calc."hasEnabled" AS "hasEnabled",
+                     calc."skipGlobalDisconnected" AS "skipGlobalDisconnected"`,
+          [
+            batchMonitorIds,
+            probableMonitorTypes,
+            Boolean(IsBillingEnabled),
+            ProbeConnectionStatus.Disconnected,
+          ],
+        )) as Array<{
+          monitorId: string;
+          oldNoProbe: boolean;
+          newNoProbe: boolean;
+          oldAllDisconnected: boolean;
+          newAllDisconnected: boolean;
+          hasEnabled: boolean;
+          skipGlobalDisconnected: boolean;
+        }>;
+
+        const changedMonitorIds: Array<ObjectID> = [];
+
+        for (const row of updatedRows || []) {
+          const monitorId: ObjectID = new ObjectID(row.monitorId);
+          changedMonitorIds.push(monitorId);
+
+          const changes: MonitorProbeFlagChanges = {
+            monitorId: monitorId,
+          };
+
+          if (Boolean(row.oldNoProbe) !== Boolean(row.newNoProbe)) {
+            changes.isNoProbeEnabledOnThisMonitor = Boolean(row.newNoProbe);
+          }
+
+          if (
+            Boolean(row.hasEnabled) &&
+            !Boolean(row.skipGlobalDisconnected) &&
+            Boolean(row.oldAllDisconnected) !== Boolean(row.newAllDisconnected)
+          ) {
+            changes.isAllProbesDisconnectedFromThisMonitor = Boolean(
+              row.newAllDisconnected,
+            );
+          }
+
+          if (
+            changes.isNoProbeEnabledOnThisMonitor !== undefined ||
+            changes.isAllProbesDisconnectedFromThisMonitor !== undefined
+          ) {
+            allChanges.push(changes);
+          }
+        }
+
+        if (changedMonitorIds.length > 0) {
+          await MonitorEvaluationConfigCache.invalidateMonitors(
+            changedMonitorIds,
+          );
+        }
+      }
+
+      if (attachedRows.length < batchSize) {
+        break;
+      }
+    }
+
+    return {
+      hasAnyMonitor: hasAnyMonitor,
+      monitorIdsUsingProbe: monitorIdsUsingProbe,
+      allChanges: allChanges,
+    };
+  }
+
+  /*
    * A probe connected or disconnected: re-derive the flags of every monitor
    * it checks, then announce the monitors it took down (or brought back) in
    * ONE message per person per project, instead of one message per monitor.
@@ -5155,115 +5396,139 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
    */
   @CaptureSpan()
   public async refreshProbeStatus(probeId: ObjectID): Promise<void> {
-    // get all the monitors for this probe.
+    const queryRunner:
+      | ((sql: string, params?: Array<unknown>) => Promise<unknown>)
+      | null = this.getRawQueryRunner();
 
-    const monitorProbes: Array<MonitorProbe> = await MonitorProbeService.findBy(
-      {
-        query: {
-          probeId: probeId,
-        },
+    let monitorIdsUsingProbe: Set<string>;
+    let allChanges: Array<MonitorProbeFlagChanges>;
+    let probe: Probe | null = null;
+
+    if (queryRunner) {
+      const setBasedResult: {
+        hasAnyMonitor: boolean;
+        monitorIdsUsingProbe: Set<string>;
+        allChanges: Array<MonitorProbeFlagChanges>;
+      } = await this.syncProbeMonitorsSetBased({
+        probeId: probeId,
+        queryRunner: queryRunner,
+      });
+
+      if (!setBasedResult.hasAnyMonitor) {
+        return;
+      }
+
+      monitorIdsUsingProbe = setBasedResult.monitorIdsUsingProbe;
+      allChanges = setBasedResult.allChanges;
+
+      if (allChanges.length === 0) {
+        return;
+      }
+
+      probe = await ProbeService.findOneById({
+        id: probeId,
         select: {
           _id: true,
-          monitorId: true,
-          isEnabled: true,
+          name: true,
+          connectionStatus: true,
         },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
         props: {
           isRoot: true,
         },
-      },
-    );
+      });
+    } else {
+      // Fallback when DB repository is unavailable (unit tests stubbing MonitorProbeService.findBy).
+      const monitorProbes: Array<MonitorProbe> =
+        await MonitorProbeService.findBy({
+          query: {
+            probeId: probeId,
+          },
+          select: {
+            _id: true,
+            monitorId: true,
+            isEnabled: true,
+          },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: {
+            isRoot: true,
+          },
+        });
 
-    if (monitorProbes.length === 0) {
-      return;
-    }
-
-    const probe: Probe | null = await ProbeService.findOneById({
-      id: probeId,
-      select: {
-        _id: true,
-        name: true,
-        connectionStatus: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    /*
-     * Each monitor appears at most once for a given probeId (composite
-     * unique on MonitorProbe); dedupe anyway so a monitor can never be
-     * listed, or announced, twice.
-     */
-    const monitorIds: Array<ObjectID> = [];
-    const seenMonitorIds: Set<string> = new Set();
-
-    /*
-     * Monitors that actually use this probe. A monitor whose row for it is
-     * disabled is still synced (its flag may be stale), but whatever moved
-     * its flag, it was not this probe.
-     */
-    const monitorIdsUsingProbe: Set<string> = new Set();
-
-    for (const monitorProbe of monitorProbes) {
-      if (!monitorProbe.monitorId) {
-        continue;
+      if (monitorProbes.length === 0) {
+        return;
       }
 
-      const key: string = monitorProbe.monitorId.toString();
+      probe = await ProbeService.findOneById({
+        id: probeId,
+        select: {
+          _id: true,
+          name: true,
+          connectionStatus: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
 
-      if (monitorProbe.isEnabled) {
-        monitorIdsUsingProbe.add(key);
+      const monitorIds: Array<ObjectID> = [];
+      const seenMonitorIds: Set<string> = new Set();
+      monitorIdsUsingProbe = new Set();
+
+      for (const monitorProbe of monitorProbes) {
+        if (!monitorProbe.monitorId) {
+          continue;
+        }
+
+        const key: string = monitorProbe.monitorId.toString();
+
+        if (monitorProbe.isEnabled) {
+          monitorIdsUsingProbe.add(key);
+        }
+
+        if (seenMonitorIds.has(key)) {
+          continue;
+        }
+
+        seenMonitorIds.add(key);
+        monitorIds.push(monitorProbe.monitorId);
       }
 
-      if (seenMonitorIds.has(key)) {
-        continue;
-      }
+      allChanges = [];
 
-      seenMonitorIds.add(key);
-      monitorIds.push(monitorProbe.monitorId);
-    }
-
-    /*
-     * Concurrent syncs operate on disjoint monitors and are safe in
-     * parallel, but run in bounded batches (see PROBE_FAN_OUT_CONCURRENCY).
-     * One monitor failing is logged and does not stop the others.
-     */
-    const allChanges: Array<MonitorProbeFlagChanges> = [];
-
-    for (
-      let i: number = 0;
-      i < monitorIds.length;
-      i += PROBE_FAN_OUT_CONCURRENCY
-    ) {
-      const batch: Array<ObjectID> = monitorIds.slice(
-        i,
-        i + PROBE_FAN_OUT_CONCURRENCY,
-      );
-
-      const batchChanges: Array<MonitorProbeFlagChanges | null> =
-        await Promise.all(
-          batch.map(
-            async (
-              monitorId: ObjectID,
-            ): Promise<MonitorProbeFlagChanges | null> => {
-              try {
-                return await this.syncMonitorProbeFlags(monitorId);
-              } catch (err) {
-                logger.error(
-                  `Error refreshing probe flags of monitor ${monitorId.toString()} after probe ${probeId.toString()} changed status`,
-                );
-                logger.error(err);
-                return null;
-              }
-            },
-          ),
+      for (
+        let i: number = 0;
+        i < monitorIds.length;
+        i += PROBE_FAN_OUT_CONCURRENCY
+      ) {
+        const batch: Array<ObjectID> = monitorIds.slice(
+          i,
+          i + PROBE_FAN_OUT_CONCURRENCY,
         );
 
-      for (const changes of batchChanges) {
-        if (changes) {
-          allChanges.push(changes);
+        const batchChanges: Array<MonitorProbeFlagChanges | null> =
+          await Promise.all(
+            batch.map(
+              async (
+                monitorId: ObjectID,
+              ): Promise<MonitorProbeFlagChanges | null> => {
+                try {
+                  return await this.syncMonitorProbeFlags(monitorId);
+                } catch (err) {
+                  logger.error(
+                    `Error refreshing probe flags of monitor ${monitorId.toString()} after probe ${probeId.toString()} changed status`,
+                  );
+                  logger.error(err);
+                  return null;
+                }
+              },
+            ),
+          );
+
+        for (const changes of batchChanges) {
+          if (changes) {
+            allChanges.push(changes);
+          }
         }
       }
     }
