@@ -39,7 +39,7 @@ import {
   getTelemetryEntityDisplay,
   getTelemetryEntityTypeLabel,
   withTelemetryEntityChipMarks,
-} from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+} from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import TelemetryServiceUtil from "Common/UI/Utils/TelemetryService";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {

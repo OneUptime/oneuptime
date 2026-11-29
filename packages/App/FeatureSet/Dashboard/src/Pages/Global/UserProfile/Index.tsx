@@ -25,6 +25,11 @@ import {
   USER_LANGUAGE_OPTIONS,
 } from "../../../Components/UserLanguage/UserLanguageOptions";
 import { followUserLanguage } from "../../../Utils/DashboardLanguageSwitch";
+import {
+  getUserClockOptions,
+  getUserClockText,
+  USER_CLOCK_COPY,
+} from "../../../Components/UserClock/UserClockOptions";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { isDashboardRecordingConfigured } from "../../../Utils/DashboardRecording/DashboardRecordingConfig";
@@ -117,7 +122,7 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
         cardProps={{
           title: "Basic Info",
           description:
-            "Your name and email as your team sees them, and the time zone and language OneUptime uses with you.",
+            "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.",
         }}
         name="User Profile > Basic Info"
         refresher={basicInfoRefresher}
@@ -125,6 +130,12 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
           if (user.timezone) {
             UserUtil.setSavedUserTimezone(user.timezone);
           }
+
+          /*
+           * Every time on the page, and on every page after it, is written
+           * on the clock they chose at once; cleared, on the browser's.
+           */
+          UserUtil.setSavedUserClock(user.clockFormat || null);
 
           /*
            * The language they picked is the Dashboard's at once, as it is on
@@ -172,6 +183,17 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
               "Select your timezone. This will be used for all date and time related notifications sent out to you.",
             required: false,
             title: "Timezone",
+          },
+          {
+            field: {
+              clockFormat: true,
+            },
+            fieldType: FormFieldSchemaType.Dropdown,
+            dropdownOptions: getUserClockOptions(translator),
+            placeholder: USER_CLOCK_COPY.automatic,
+            description: USER_CLOCK_COPY.description,
+            required: false,
+            title: USER_CLOCK_COPY.title,
           },
           {
             field: {
@@ -246,6 +268,32 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 }
 
                 return <TimezoneElement timezone={user.timezone} />;
+              },
+            },
+            {
+              field: {
+                clockFormat: true,
+              },
+              title: USER_CLOCK_COPY.title,
+              fieldType: FieldType.Element,
+              getElement: (user: User) => {
+                // Automatic reads as quiet text, as an unset language does.
+                if (!user.clockFormat) {
+                  return (
+                    <p
+                      className="text-gray-500"
+                      data-testid="user-profile-time-format-automatic"
+                    >
+                      {translator.translateText(USER_CLOCK_COPY.automatic)}
+                    </p>
+                  );
+                }
+
+                return (
+                  <p data-testid="user-profile-time-format">
+                    {getUserClockText(translator, user)}
+                  </p>
+                );
               },
             },
             {

@@ -278,20 +278,20 @@ Kontrollera den sedan med **Skicka test-e-post**.
 
 ### Andra problem
 
-:::details "Cannot send email. Please check your SMTP config."
-**Skicka test-e-post** säger detta när en server som man loggar in på med användarnamn och lösenord, eller inte loggar in på alls, inte tar emot e-postmeddelandet. Kontrollera **Värdnamn**, **Port**, **Användarnamn** och **Lösenord**. Om din server inte erbjuder TLS, eller om dess certifikat inte är giltigt för dess värdnamn, stänger du av **Kräv TLS** under **Fler fält** och försöker igen. Serverns eget svar sparas tillsammans med testet: öppna fliken **E-post** under **Projektinställningar > Aviseringar > Aviseringsloggar** och välj **Visa statusmeddelande** på dess rad.
+:::details "The SMTP server did not take the test email."
+**Skicka test-e-post** säger detta när en server som man loggar in på med användarnamn och lösenord, eller inte loggar in på alls, inte tar emot e-postmeddelandet. Kontrollera **Värdnamn**, **Port**, **Användarnamn** och **Lösenord**. Om din server inte erbjuder TLS, eller om dess certifikat inte är giltigt för dess värdnamn, stänger du av **Kräv TLS** under **Fler fält** och försöker igen. Serverns eget svar finns under **Detaljer**, under meddelandet.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-Inloggningen med OAuth misslyckades, och meddelandet slutar med felet som din leverantör returnerade. Kontrollera **OAuth Client ID**, **OAuth Client Secret**, **OAuth-token-URL** och **OAuth-omfattning**, att programmet har behörigheterna ovan och att administratörsmedgivande har getts. Om din Microsoft 365-klientorganisation har SMTP AUTH avstängt sätter du i stället **Transport** till `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+Inloggningen med OAuth misslyckades, och felet som din leverantör returnerade finns under **Detaljer**, under meddelandet. Kontrollera **OAuth Client ID**, **OAuth Client Secret**, **OAuth-token-URL** och **OAuth-omfattning**, att programmet har behörigheterna ovan och att administratörsmedgivande har getts. Om din Microsoft 365-klientorganisation har SMTP AUTH avstängt sätter du i stället **Transport** till `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-En konfiguration vars **Transport** är `Microsoft Graph` säger detta när Graph inte tar emot e-postmeddelandet, följt av Microsofts eget fel. Kontrollera att appen har programbehörigheten **Mail.Send** med administratörsmedgivande givet, att **OAuth-omfattning** är `https://graph.microsoft.com/.default` och att **E-post från** är en licensierad brevlåda i din klientorganisation.
+:::details "Microsoft Graph did not take the test email."
+En konfiguration vars **Transport** är `Microsoft Graph` säger detta när Graph inte tar emot e-postmeddelandet, med Microsofts eget fel under **Detaljer**. Kontrollera att appen har programbehörigheten **Mail.Send** med administratörsmedgivande givet, att **OAuth-omfattning** är `https://graph.microsoft.com/.default` och att **E-post från** är en licensierad brevlåda i din klientorganisation.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime vägrade ansluta till projektets e-postserver. På OneUptime Cloud avvisas ett värdnamn som inte kan slås upp, eller som slås upp till en privat adress, loopback- eller link-local-adress, med det här meddelandet, som aldrig säger vilket av fallen det är: använd e-postserverns offentliga värdnamn. I en egenvärdad installation, och för en e-postserver som anges som IP-adress, säger meddelandet i stället varför. **Skicka test-e-post** visar det bara för en OAuth-konfiguration; för de andra hittar du det under **Visa statusmeddelande** på fliken **E-post** i aviseringsloggarna.
+OneUptime vägrade ansluta till projektets e-postserver. På OneUptime Cloud avvisas ett värdnamn som inte kan slås upp, eller som slås upp till en privat adress, loopback- eller link-local-adress, med det här meddelandet, som aldrig säger vilket av fallen det är: använd e-postserverns offentliga värdnamn. I en egenvärdad installation, och för en e-postserver som anges som IP-adress, säger meddelandet i stället varför. **Skicka test-e-post** visar det under **Detaljer**, under dess meddelande.
 :::
 
 :::details Test-e-postmeddelandet kommer inte fram

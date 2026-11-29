@@ -22,6 +22,10 @@ import {
 } from "./DocsContentSupport";
 import { stripHtmlTags } from "./DocsHtmlText";
 import {
+  strayMarkerExcerpts,
+  strayMarkersInHtml,
+} from "./DocsTranslationChecks";
+import {
   SCREEN_SCHEME,
   screenFile,
   screenNameOf,
@@ -202,6 +206,7 @@ export type DocsRuleId =
   | "screenAlt"
   | "noRelativeLinks"
   | "rendered"
+  | "emphasisClosed"
   | "placeholderLinks"
   | "uniqueHeadings"
   | "codeLanguage"
@@ -1060,6 +1065,40 @@ export const DOCS_CONTENT_RULES: Array<DocsContentRule> = [
               page: page,
               lang: lang,
               detail: `shows ${what} to the reader`,
+            });
+          }
+        }
+      }
+
+      return failures;
+    },
+  },
+  {
+    /*
+     * A bold or italic span the renderer did not close shows its markers
+     * to the reader: "**상태 페이지 구독자:**에" draws as it is written,
+     * since a "**" after punctuation closes only before a space or more
+     * punctuation (#11153). Each failure quotes the text around the
+     * markers, which a writer finds in the page's source.
+     */
+    id: "emphasisClosed",
+    title:
+      "draw every bold and italic span it opens, leaving no ** or _ on the page",
+    scope: "every-language",
+    suite: "content",
+    check: async (
+      docs: DocsReader,
+      lang: string,
+    ): Promise<Array<DocsRuleFailure>> => {
+      const failures: Array<DocsRuleFailure> = [];
+
+      for (const page of docs.pages(lang)) {
+        for (const line of strayMarkersInHtml(await docs.render(lang, page))) {
+          for (const excerpt of strayMarkerExcerpts(line)) {
+            failures.push({
+              page: page,
+              lang: lang,
+              detail: `shows a span's markers to the reader: "${decodeHtmlEntities(excerpt)}"`,
             });
           }
         }

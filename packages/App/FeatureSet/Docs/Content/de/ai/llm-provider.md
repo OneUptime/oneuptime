@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Verwenden Sie nach dem Speichern **Testen** beim Anbieter, um die Verbindung, den Modellnamen und die Basis-URL zu prüfen.
 
+**Reasoning-Modelle.** Ein Reasoning-Modell wie DeepSeek-R1, QwQ oder ein Qwen3-Thinking-Modell denkt nach, bevor es antwortet. OneUptime lässt das Nachdenken aus allen Antworten, Zusammenfassungen, Postmortems und Titeln heraus, ob Ihr Server es getrennt sendet (vLLM oder SGLang, gestartet mit einem `--reasoning-parser`, die API von DeepSeek, Ollama) oder es im Text lässt: in `<think>`-Tags oder vor einem `</think>`, das den Block schließt, den die Chat-Vorlage des Modells geöffnet hat. Das Nachdenken wird nie als Antwort angezeigt oder gespeichert. Die KI-Protokolle behalten nur die Antwort, und die Tokens des Nachdenkens zählen weiterhin zu den Tokens und Kosten des Aufrufs. Ein Modell, das Ihr Anbieter nur gestreamt bereitstellt, etwa QwQ in Alibaba Cloud Model Studio, braucht `{"stream": true}` im Feld **Zusätzliche Parameter**: OneUptime liest die gestreamte Antwort als Ganzes.
+
 ### Selbst gehostetes vLLM auf Kubernetes (Helm)
 
 Wenn Sie OneUptime mit dem Helm-Chart selbst hosten, können Sie [vLLM](https://docs.vllm.ai), einen OpenAI-kompatiblen Inferenzserver, in Ihrem Cluster betreiben und lokale Modelle auf Ihren eigenen GPUs bereitstellen. Keine Daten verlassen Ihre Infrastruktur.
@@ -300,6 +302,10 @@ Prüfen Sie die Schreibweise des Modellnamens. Laden Sie bei Ollama das Modell z
 :::details Das Kontextfenster ist zu klein
 - **"…the request is larger than the model's context window"**: Die Anfrage passte nicht in das Kontextfenster des Modells, meist weil eine KI-Untersuchung viele Belege gesammelt hat. Erhöhen Sie `num_ctx` im Feld **Zusätzliche Parameter** des Anbieters oder `OLLAMA_CONTEXT_LENGTH` auf dem Ollama-Server; siehe [Ollama (selbst gehostet)](#ollama-selbst-gehostet)
 - **"no user query found in messages"**: Dasselbe Problem, wie Qwen es meldet. OneUptime sendet die Frage immer; Ollama hat sie verworfen, damit der Rest der Anfrage hineinpasst
+:::
+
+:::details Das Modell hat ohne Antwort aufgehört
+**"The model stopped without an answer: its reply was only its reasoning."** Ein Reasoning-Modell hat nach seinem Nachdenken aufgehört, bevor es eine Antwort geschrieben oder ein Tool aufgerufen hat, daher gab es keine Antwort zum Anzeigen. Versuchen Sie es erneut, oder wählen Sie ein anderes Modell für den Anbieter.
 :::
 
 Kommen Sie nicht weiter? Suchen Sie Ihren Fehler in den [GitHub-Issues von OneUptime](https://github.com/OneUptime/oneuptime/issues), oder wenden Sie sich an den Support, wenn Ihr Tarif ihn umfasst.

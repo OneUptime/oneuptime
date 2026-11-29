@@ -481,8 +481,8 @@ L'en-tête `ApiKey` est vide, n'est pas une clé, ou nomme une clé qui a expir�
 Sur OneUptime Cloud, les clés API ne fonctionnent que tant que le projet est sur l'offre **Growth** ou supérieure. Les clés sont conservées, et refonctionnent telles quelles dès que le projet revient sur l'offre : voir [Clés API et SCIM sous leur offre](#clés-api-et-scim-sous-leur-offre).
 :::
 
-:::details Chaque requête répond 422 You do not have permissions
-La clé API n'a aucune autorisation pour ce type d'enregistrement. Une clé créée avec **Choisir les autorisations plus tard** ne peut rien faire tant qu'elle n'en a pas reçu : ouvrez-la dans **Paramètres du projet → Avancé → Clés API**, puis cliquez sur **Ajouter un rôle** ou **Ajouter une permission**. Le message nomme les autorisations qui laisseraient passer la requête.
+:::details Chaque requête répond 422 You do not have permission
+La clé API n'a aucune autorisation pour ce type d'enregistrement. Une clé créée avec **Choisir les autorisations plus tard** ne peut rien faire tant qu'elle n'en a pas reçu : ouvrez-la dans **Paramètres du projet → Avancé → Clés API**, puis cliquez sur **Ajouter un rôle** ou **Ajouter une permission**. Le message nomme les autorisations qui laisseraient passer la requête, et qui peut en accorder une.
 :::
 
 :::details Un enregistrement que je vois dans le tableau de bord répond 404

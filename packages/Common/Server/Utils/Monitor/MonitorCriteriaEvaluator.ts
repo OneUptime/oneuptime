@@ -180,7 +180,9 @@ import MetricMonitorResponse, {
   DockerSwarmAffectedResource,
   DockerSwarmResourceBreakdown,
 } from "../../../Types/Monitor/MetricMonitor/MetricMonitorResponse";
-import MetricSeriesResult from "../../../Types/Monitor/MetricMonitor/MetricSeriesResult";
+import MetricSeriesResult, {
+  SeriesLabelAttributes,
+} from "../../../Types/Monitor/MetricMonitor/MetricSeriesResult";
 import MetricCriteriaContext, {
   MetricBreachingSample,
   MetricComponent,
@@ -234,7 +236,11 @@ import PlatformResourceIdentity, {
 } from "../../../Utils/Monitor/PlatformResourceIdentity";
 import MetricAliasData from "../../../Types/Metrics/MetricAliasData";
 import MetricFormulaEvaluator from "../../../Utils/Metrics/MetricFormulaEvaluator";
-import { readOwnValue, writeOwnValue } from "../../../Utils/LookupTable";
+import {
+  copyOwnValues,
+  readOwnValue,
+  writeOwnValue,
+} from "../../../Utils/LookupTable";
 
 import FeedMarkdown, {
   MarkdownText,
@@ -250,6 +256,12 @@ import TelemetryJudgedWindow from "../../../Utils/Monitor/TelemetryJudgedWindow"
 export interface TelemetryExplorerDeepLink {
   url: string;
   dropped: Array<string>;
+  /*
+   * The attributes the link filters by, when it says them: a PromQL
+   * series' links filter by the attributes its labels came from, which are
+   * named otherwise than the labels the series is shown by (#10559).
+   */
+  scopedBy?: Dictionary<string> | undefined;
 }
 
 /**
@@ -2574,6 +2586,21 @@ ${incomingRequestGrouping.rootCauseNote}
       return [];
     }
 
+    // What the worker says each PromQL series' labels came from (#10559).
+    const labelAttributesByFingerprint: Map<string, unknown> = new Map<
+      string,
+      unknown
+    >();
+
+    for (const series of seriesBreakdown) {
+      if (series?.fingerprint && series.labelAttributes) {
+        labelAttributesByFingerprint.set(
+          series.fingerprint,
+          series.labelAttributes,
+        );
+      }
+    }
+
     const filterCondition: FilterCondition =
       input.criteriaInstance.data?.filterCondition || FilterCondition.All;
 
@@ -2686,10 +2713,23 @@ ${incomingRequestGrouping.rootCauseNote}
         },
       );
 
+      /*
+       * A PromQL series is named by its labels, which spell its attributes
+       * the way PromQL does; what it is about - its host, its service - is
+       * read from the attributes they came from (#10559).
+       */
+      const labelAttributes: SeriesLabelAttributes | null =
+        MonitorCriteriaEvaluator.readSeriesLabelAttributes(
+          labelAttributesByFingerprint.get(fingerprint),
+        );
+
       matches.push({
         criteriaMetId: criteriaId,
         fingerprint,
         labels: entry.labels,
+        ...(labelAttributes
+          ? { attributes: labelAttributes.attributes as JSONObject }
+          : {}),
         rootCause: FeedMarkdown.join(rootCauseLines, "\n").toString(),
         metricContext: matched[0]?.context,
         metricContexts: matched.map((r: MetricSeriesEvaluationResult) => {
@@ -3849,8 +3889,8 @@ ${incomingRequestGrouping.rootCauseNote}
 
     if (logsLink) {
       sections.push(
-        mdText`\n\n[Open logs in dashboard](${logsLink.url})${MonitorCriteriaEvaluator.formatScopeDroppedHint(
-          logsLink.dropped,
+        mdText`\n\n[Open logs in dashboard](${logsLink.url})${MonitorCriteriaEvaluator.formatScopeHint(
+          logsLink,
         )}`,
       );
     }
@@ -3865,8 +3905,8 @@ ${incomingRequestGrouping.rootCauseNote}
 
     if (tracesLink) {
       sections.push(
-        mdText`\n\n[Open traces in dashboard](${tracesLink.url})${MonitorCriteriaEvaluator.formatScopeDroppedHint(
-          tracesLink.dropped,
+        mdText`\n\n[Open traces in dashboard](${tracesLink.url})${MonitorCriteriaEvaluator.formatScopeHint(
+          tracesLink,
         )}`,
       );
     }
@@ -4496,18 +4536,117 @@ ${incomingRequestGrouping.rootCauseNote}
   }
 
   /*
+   * A Metrics monitor written in PromQL: the breaching series' labels read
+   * back to the attributes they came from (#10559). Its labels are PromQL's
+   * names for them - `resource_host_name` for the resource's
+   * `resource.host.name`, `job` made from its service - and a link that
+   * asked logs and spans for the labels found none. The worker says, for
+   * each series it judged, which attributes its labels came from
+   * (MetricSeriesResult.labelAttributes, PromQLLabelOrigins); a label it
+   * read back to no one attribute - one the expression made, `le`,
+   * `quantile`, the metric's name - is left out, and so is every label of a
+   * series it did not say that for. Null for any other step.
+   */
+  private static getPromQLSeriesScope(input: {
+    ctx: MetricCriteriaContext;
+    monitorStep?: MonitorStep | undefined;
+    metricResponse?: MetricMonitorResponse | null | undefined;
+  }): SeriesLabelAttributes | null {
+    if (
+      !MonitorStepMetricMonitorUtil.isPromQL(
+        input.monitorStep?.data?.metricMonitor,
+      )
+    ) {
+      return null;
+    }
+
+    const fingerprint: string | undefined = input.ctx.seriesFingerprint;
+
+    const series: MetricSeriesResult | undefined = fingerprint
+      ? (input.metricResponse?.seriesBreakdown || []).find(
+          (candidate: MetricSeriesResult): boolean => {
+            return candidate?.fingerprint === fingerprint;
+          },
+        )
+      : undefined;
+
+    const known: SeriesLabelAttributes | null =
+      MonitorCriteriaEvaluator.readSeriesLabelAttributes(
+        series?.labelAttributes,
+      );
+
+    if (known) {
+      return known;
+    }
+
+    // Not read back: no label of the series is an attribute's key.
+    return {
+      attributes: {},
+      notCarried: Object.keys(input.ctx.seriesLabels || {})
+        .filter((label: string): boolean => {
+          const value: unknown = readOwnValue(input.ctx.seriesLabels, label);
+          return value !== null && value !== undefined && value !== "";
+        })
+        .sort(),
+    };
+  }
+
+  // A series' label attributes as the worker writes them, or null for anything else.
+  private static readSeriesLabelAttributes(
+    value: unknown,
+  ): SeriesLabelAttributes | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return null;
+    }
+
+    const attributes: unknown = (value as SeriesLabelAttributes).attributes;
+    const notCarried: unknown = (value as SeriesLabelAttributes).notCarried;
+
+    if (
+      !attributes ||
+      typeof attributes !== "object" ||
+      Array.isArray(attributes) ||
+      !Array.isArray(notCarried)
+    ) {
+      return null;
+    }
+
+    const read: Dictionary<string> = {};
+
+    for (const key of Object.keys(attributes)) {
+      const attributeValue: unknown = readOwnValue(
+        attributes as Dictionary<unknown>,
+        key,
+      );
+
+      if (typeof attributeValue === "string" && attributeValue.length > 0) {
+        writeOwnValue(read, key, attributeValue);
+      }
+    }
+
+    return {
+      attributes: read,
+      notCarried: notCarried.filter((label: unknown): label is string => {
+        return typeof label === "string" && label.length > 0;
+      }),
+    };
+  }
+
+  /*
    * The slice of telemetry a metric breach describes, in cross-signal
    * terms: the breach window, the criteria's metric attribute filters
    * (overlaid with the per-series labels when per-series alerting
    * identified a specific series), and the monitor step's telemetry
    * service scope when one is configured. A resource monitor's is its
    * resource instead (resourceScope): a host metric's own attributes - a
-   * service's `name`, a CPU's `state` - are on no log line or span.
+   * service's `name`, a CPU's `state` - are on no log line or span. A
+   * PromQL series' is the attributes its labels came from (promQLScope).
    */
   private static buildMetricBreachTelemetryScope(input: {
     ctx: MetricCriteriaContext;
     monitorStep?: MonitorStep | undefined;
     resourceScope?: ResourceSignalScope | null | undefined;
+    promQLScope?: SeriesLabelAttributes | null | undefined;
   }): TelemetryCrossSignalScope {
     const breachWindow: { startTime: Date; endTime: Date } =
       MonitorCriteriaEvaluator.getMetricBreachExplorerWindow(input.ctx);
@@ -4516,7 +4655,9 @@ ${incomingRequestGrouping.rootCauseNote}
 
     const attributeSources: Array<JSONObject> = input.resourceScope
       ? [input.resourceScope.attributes]
-      : [input.ctx.filterAttributes || {}, input.ctx.seriesLabels || {}];
+      : input.promQLScope
+        ? [input.promQLScope.attributes]
+        : [input.ctx.filterAttributes || {}, input.ctx.seriesLabels || {}];
 
     for (const source of attributeSources) {
       for (const key of Object.keys(source)) {
@@ -4565,11 +4706,15 @@ ${incomingRequestGrouping.rootCauseNote}
         signal: ResourceSignal.Logs,
       });
 
+    const promQLScope: SeriesLabelAttributes | null =
+      MonitorCriteriaEvaluator.getPromQLSeriesScope(input);
+
     const scope: TelemetryCrossSignalScope =
       MonitorCriteriaEvaluator.buildMetricBreachTelemetryScope({
         ctx: input.ctx,
         monitorStep: input.monitorStep,
         resourceScope: resourceScope,
+        promQLScope: promQLScope,
       });
 
     /*
@@ -4588,8 +4733,18 @@ ${incomingRequestGrouping.rootCauseNote}
 
     return {
       url: `${DashboardClientUrl.toString()}/${projectId}/logs?${params.toString()}`,
-      // And the container or device the logs cannot be narrowed to.
-      dropped: [...queryParams.dropped, ...(resourceScope?.notCarried || [])],
+      /*
+       * And the container or device the logs cannot be narrowed to, or the
+       * PromQL series' labels no attribute is behind.
+       */
+      dropped: [
+        ...queryParams.dropped,
+        ...(resourceScope?.notCarried || []),
+        ...(promQLScope?.notCarried || []),
+      ],
+      ...(promQLScope
+        ? { scopedBy: copyOwnValues<string>(scope.attributes) }
+        : {}),
     };
   }
 
@@ -4611,13 +4766,22 @@ ${incomingRequestGrouping.rootCauseNote}
         signal: ResourceSignal.Traces,
       });
 
+    const promQLScope: SeriesLabelAttributes | null =
+      MonitorCriteriaEvaluator.getPromQLSeriesScope(input);
+
     const scope: TelemetryCrossSignalScope =
       MonitorCriteriaEvaluator.buildMetricBreachTelemetryScope({
         ctx: input.ctx,
         monitorStep: input.monitorStep,
         resourceScope: resourceScope,
+        promQLScope: promQLScope,
       });
 
+    /*
+     * Each attribute an `@key:value` token: the traces search reads one as
+     * the attribute, so a series' `name` attribute never filters the span's
+     * own name, which is `name:` with no `@`.
+     */
     const queryParams: CrossSignalQueryParams =
       toTracesExplorerQueryParams(scope);
 
@@ -4629,8 +4793,18 @@ ${incomingRequestGrouping.rootCauseNote}
 
     return {
       url: `${DashboardClientUrl.toString()}/${projectId}/traces?${params.toString()}`,
-      // And the container or device the spans cannot be narrowed to.
-      dropped: [...queryParams.dropped, ...(resourceScope?.notCarried || [])],
+      /*
+       * And the container or device the spans cannot be narrowed to, or the
+       * PromQL series' labels no attribute is behind.
+       */
+      dropped: [
+        ...queryParams.dropped,
+        ...(resourceScope?.notCarried || []),
+        ...(promQLScope?.notCarried || []),
+      ],
+      ...(promQLScope
+        ? { scopedBy: copyOwnValues<string>(scope.attributes) }
+        : {}),
     };
   }
 
@@ -4661,6 +4835,47 @@ ${incomingRequestGrouping.rootCauseNote}
     }
 
     return mdText` _(scope partially carried — not applied: ${FeedMarkdown.join(dropped, ", ")})_`;
+  }
+
+  /*
+   * What a link says after it: what it could not carry, and - for a link
+   * that says what it filters by, a PromQL series' (#10559) - the
+   * attributes it filters by too, since the series is shown by labels
+   * named otherwise: "(scoped by `resource.host.name` = `web-01`; not
+   * applied: `le`)".
+   */
+  private static formatScopeHint(
+    link: TelemetryExplorerDeepLink,
+  ): MarkdownText {
+    if (!link.scopedBy) {
+      return MonitorCriteriaEvaluator.formatScopeDroppedHint(link.dropped);
+    }
+
+    const scopedBy: Dictionary<string> = link.scopedBy;
+
+    const filters: Array<MarkdownText> = Object.keys(scopedBy).map(
+      (key: string): MarkdownText => {
+        return mdText`${RootCauseList.code(key)} = ${RootCauseList.code(readOwnValue(scopedBy, key))}`;
+      },
+    );
+
+    const dropped: Array<MarkdownText> = Array.from(
+      new Set<string>(link.dropped),
+    ).map((name: string): MarkdownText => {
+      return RootCauseList.code(name);
+    });
+
+    if (filters.length === 0) {
+      return dropped.length === 0
+        ? FeedMarkdown.empty()
+        : mdText` _(scope partially carried — not applied: ${FeedMarkdown.join(dropped, ", ")})_`;
+    }
+
+    const scoped: MarkdownText = mdText`scoped by ${FeedMarkdown.join(filters, ", ")}`;
+
+    return dropped.length === 0
+      ? mdText` _(${scoped})_`
+      : mdText` _(${scoped}; not applied: ${FeedMarkdown.join(dropped, ", ")})_`;
   }
 
   /**

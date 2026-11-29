@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Bruk etter lagring leverandørens **Test** for å sjekke tilkoblingen, modellnavnet og basis-URL-en.
 
+**Resonnerende modeller.** En resonnerende modell, som DeepSeek-R1, QwQ eller en Qwen3-tenkemodell, tenker før den svarer. OneUptime holder tenkingen utenfor hvert svar, sammendrag, postmortem og hver tittel, enten serveren din sender den for seg (vLLM eller SGLang startet med en `--reasoning-parser`, DeepSeeks API, Ollama) eller lar den stå i teksten: i `<think>`-tagger, eller før en `</think>` som lukker blokken modellens chatmal åpnet. Tenkingen vises eller lagres aldri som svaret. AI-logger beholder bare svaret, og tenkingens tokens teller fortsatt med i kallets tokens og kostnad. En modell som leverandøren din bare leverer strømmet, som QwQ på Alibaba Cloud Model Studio, trenger `{"stream": true}` i **Ekstra parametere**: OneUptime leser det strømmede svaret i sin helhet.
+
 ### Selvhostet vLLM på Kubernetes (Helm)
 
 Hvis du selvhoster OneUptime med Helm-chartet, kan du kjøre [vLLM](https://docs.vllm.ai), en OpenAI-kompatibel inferensserver, i klyngen din og levere lokale modeller på dine egne GPU-er. Ingen data forlater infrastrukturen din.
@@ -300,6 +302,10 @@ Sjekk stavemåten på modellnavnet. For Ollama henter du først modellen med `ol
 :::details Kontekstvinduet er for lite
 - **"…the request is larger than the model's context window"**: forespørselen fikk ikke plass i modellens kontekstvindu, som regel fordi en AI-undersøkelse har samlet mye bevis. Øk `num_ctx` i leverandørens **Ekstra parametere**, eller `OLLAMA_CONTEXT_LENGTH` på Ollama-serveren; se [Ollama (selvhostet)](#ollama-selvhostet)
 - **"no user query found in messages"**: det samme problemet, slik Qwen rapporterer det. OneUptime sender alltid spørsmålet; Ollama kastet det for at resten av forespørselen skulle få plass
+:::
+
+:::details Modellen stoppet uten et svar
+**"The model stopped without an answer: its reply was only its reasoning."** En resonnerende modell stoppet etter tenkingen, før den skrev et svar eller kalte et verktøy, så det var ikke noe svar å vise. Prøv igjen, eller velg en annen modell for leverandøren.
 :::
 
 Står du fortsatt fast? Søk etter feilen din i [OneUptimes GitHub-issues](https://github.com/OneUptime/oneuptime/issues), eller kontakt support hvis planen din inkluderer det.

@@ -217,6 +217,8 @@ export default class MissedCallNotification {
     isOwner: boolean;
     // The recipient's, for the call time. Undefined shows the usual zones.
     timezone?: Timezone | undefined;
+    // The recipient's 12- or 24-hour clock (Types/UserClock), for the same.
+    clockFormat?: string | null | undefined;
   }): MissedCallNotificationContent {
     const call: MissedCall = data.call;
     const callerLabel: string = MissedCallNotification.getCallerLabel(call);
@@ -245,6 +247,7 @@ export default class MissedCallNotification {
         ? OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
             date: call.startedAt,
             timezones: data.timezone ? [data.timezone] : [],
+            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(data),
           })
         : "",
       hasAttempts: attemptsShown.length > 0 ? "true" : "false",

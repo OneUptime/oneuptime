@@ -278,20 +278,20 @@ Controleer de configuratie daarna met **Test-e-mail verzenden**.
 
 ### Andere problemen
 
-:::details "Cannot send email. Please check your SMTP config."
-**Test-e-mail verzenden** meldt dit wanneer een server waarbij u zich met gebruikersnaam en wachtwoord of helemaal niet aanmeldt, de e-mail niet aanneemt. Controleer **Hostnaam**, **Poort**, **Gebruikersnaam** en **Wachtwoord**. Als uw server geen TLS aanbiedt, of als zijn certificaat niet geldig is voor zijn hostnaam, zet u **TLS vereisen** uit onder **Meer velden** en probeert u het opnieuw. Het eigen antwoord van de server wordt bij de test bewaard: open het tabblad **E-mail** van **Projectinstellingen > Meldingen > Meldingslogboeken** en kies **Statusbericht bekijken** in de rij van de test.
+:::details "The SMTP server did not take the test email."
+**Test-e-mail verzenden** meldt dit wanneer een server waarbij u zich met gebruikersnaam en wachtwoord of helemaal niet aanmeldt, de e-mail niet aanneemt. Controleer **Hostnaam**, **Poort**, **Gebruikersnaam** en **Wachtwoord**. Als uw server geen TLS aanbiedt, of als zijn certificaat niet geldig is voor zijn hostnaam, zet u **TLS vereisen** uit onder **Meer velden** en probeert u het opnieuw. Het eigen antwoord van de server staat onder **Details**, onder de melding.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-Het aanmelden met OAuth is mislukt, en de melding eindigt met de fout die uw provider teruggaf. Controleer **OAuth Client ID**, **OAuth Client Secret**, **OAuth-token-URL** en **OAuth-scope**, of de applicatie de machtigingen hierboven heeft en of beheerderstoestemming is verleend. Als SMTP AUTH in uw Microsoft 365-tenant is uitgeschakeld, zet u **Transport** in plaats daarvan op `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+Het aanmelden met OAuth is mislukt, en de fout die uw provider teruggaf staat onder **Details**, onder de melding. Controleer **OAuth Client ID**, **OAuth Client Secret**, **OAuth-token-URL** en **OAuth-scope**, of de applicatie de machtigingen hierboven heeft en of beheerderstoestemming is verleend. Als SMTP AUTH in uw Microsoft 365-tenant is uitgeschakeld, zet u **Transport** in plaats daarvan op `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-Een configuratie waarvan het **Transport** `Microsoft Graph` is, meldt dit wanneer Graph de e-mail niet aanneemt, gevolgd door de eigen fout van Microsoft. Controleer of de app de toepassingsmachtiging **Mail.Send** heeft met verleende beheerderstoestemming, of **OAuth-scope** `https://graph.microsoft.com/.default` is en of **E-mail van** een mailbox met licentie in uw tenant is.
+:::details "Microsoft Graph did not take the test email."
+Een configuratie waarvan het **Transport** `Microsoft Graph` is, meldt dit wanneer Graph de e-mail niet aanneemt, met de eigen fout van Microsoft onder **Details**. Controleer of de app de toepassingsmachtiging **Mail.Send** heeft met verleende beheerderstoestemming, of **OAuth-scope** `https://graph.microsoft.com/.default` is en of **E-mail van** een mailbox met licentie in uw tenant is.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime weigerde verbinding te maken met de mailserver van het project. Op OneUptime Cloud wordt een hostnaam die niet kan worden opgezocht, of die naar een privé-, loopback- of link-local-adres verwijst, geweigerd met deze melding, die nooit zegt welk geval het is: gebruik de openbare hostnaam van de mailserver. Bij een zelf gehoste installatie, en bij een mailserver die als IP-adres is opgegeven, zegt de melding in plaats daarvan waarom. **Test-e-mail verzenden** toont haar alleen bij een OAuth-configuratie; bij de andere vindt u haar via **Statusbericht bekijken** op het tabblad **E-mail** van de meldingslogboeken.
+OneUptime weigerde verbinding te maken met de mailserver van het project. Op OneUptime Cloud wordt een hostnaam die niet kan worden opgezocht, of die naar een privé-, loopback- of link-local-adres verwijst, geweigerd met deze melding, die nooit zegt welk geval het is: gebruik de openbare hostnaam van de mailserver. Bij een zelf gehoste installatie, en bij een mailserver die als IP-adres is opgegeven, zegt de melding in plaats daarvan waarom. **Test-e-mail verzenden** toont haar onder **Details**, onder haar melding.
 :::
 
 :::details De testmail komt niet aan
