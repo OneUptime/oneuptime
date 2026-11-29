@@ -4212,7 +4212,11 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         archived: PageMap.VMWARE_ARCHIVED,
         more: [
           {
-            // Where every vCenter's Needs attention turns amber and red (#11157).
+            /*
+             * Where every vCenter's Needs attention turns amber and red
+             * (#11157), how long a reading must hold first, and the rules of
+             * their own one vCenter, cluster, host or VM has (#11469).
+             */
             page: PageMap.VMWARE_SETTINGS_HEALTH_RULES,
             title: "Health Rules",
             icon: IconProp.Heart,
@@ -4223,6 +4227,10 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "memory swapping",
               "cpu ready",
               "ballooning",
+              "health rule overrides",
+              "cluster thresholds",
+              "host thresholds",
+              "evaluation period",
             ],
             settings: [
               "Busy ESXi Hosts",
@@ -4230,6 +4238,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "VM Swapping",
               "VM Ballooning and CPU Ready",
               "Resource Pool Swapping",
+              "Overrides",
             ],
           },
         ],

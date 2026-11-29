@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import MonitorCriteriaInstance from "Common/Types/Monitor/MonitorCriteriaInstance";
 import { CriteriaFilter } from "Common/Types/Monitor/CriteriaFilter";
 import MetricMonitorResponse from "Common/Types/Monitor/MetricMonitor/MetricMonitorResponse";
+import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import DataToProcess from "Common/Server/Utils/Monitor/DataToProcess";
 import {
   VMwareAlertTemplate,
@@ -210,13 +211,9 @@ describe("VM Memory Swapping, as shipped since #11468", () => {
     ).getMonitorStep(templateArgs);
     const queries: Array<string> = MonitorStep.getMetricsViewConfig(
       step,
-    )!.queryConfigs.map(
-      (config: {
-        metricQueryData: { filterData: { metricName?: string } };
-      }) => {
-        return config.metricQueryData.filterData.metricName || "";
-      },
-    );
+    )!.queryConfigs.map((config: MetricQueryConfigData): string => {
+      return String(config.metricQueryData.filterData.metricName || "");
+    });
     expect(queries).toEqual([VMwareSwapRateMetric.VirtualMachineSwapOut]);
   });
 });

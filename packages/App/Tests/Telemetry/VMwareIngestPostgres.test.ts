@@ -865,8 +865,7 @@ describePostgres(
 
     // The rows the flush wrote as OneUptime's swap rate metrics.
     function swapRateRows(): Array<JSONObject> {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const submit: jest.SpiedFunction<any> = jest.spyOn(
+      const submit: { mock: { calls: Array<Array<unknown>> } } = jest.spyOn(
         OtelMetricsIngestService as unknown as Record<string, () => unknown>,
         "submitMetricsBuffer",
       );
