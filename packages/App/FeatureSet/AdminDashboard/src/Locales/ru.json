@@ -4718,5 +4718,7 @@
   "Remove this filter": "Удалить этот фильтр",
   "Remove {{filter}} filter": "Убрать фильтр «{{filter}}»",
   "Filter: {{count}} applied": "Фильтр: применено {{count}}",
-  "Filter: {{count}} applied_one": "Фильтр: применено {{count}}"
+  "Filter: {{count}} applied_one": "Фильтр: применено {{count}}",
+  "Discard unsaved changes?": "Отменить несохранённые изменения?",
+  "Keep Editing": "Продолжить редактирование"
 }

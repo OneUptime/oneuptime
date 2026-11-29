@@ -4718,5 +4718,7 @@
   "Remove this filter": "Rimuovi questo filtro",
   "Remove {{filter}} filter": "Rimuovi il filtro {{filter}}",
   "Filter: {{count}} applied": "Filtro: {{count}} applicati",
-  "Filter: {{count}} applied_one": "Filtro: {{count}} applicato"
+  "Filter: {{count}} applied_one": "Filtro: {{count}} applicato",
+  "Discard unsaved changes?": "Annullare le modifiche non salvate?",
+  "Keep Editing": "Continua a modificare"
 }
