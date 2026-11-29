@@ -226,10 +226,11 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
 
 /**
  * Actually executes backup.sh or restore.sh in a throwaway directory, with
- * `sudo` and `git` stubbed onto PATH. `sudo docker run …` is the only line that
- * reaches a database, so a stub that records its arguments tells us whether the
- * dump or the restore was really attempted — no Docker, no Postgres and no root
- * required. The `git` stub records its arguments the same way.
+ * `docker`, `sudo` and `git` stubbed onto PATH. `docker run …` is the only
+ * line that reaches a database, so a stub that records its arguments and
+ * PGPASSWORD tells us whether the dump or the restore was really attempted —
+ * no Docker, no Postgres and no root required. The `sudo` stub proves neither
+ * script invokes sudo, and the `git` stub proves neither touches git.
  *
  * The scripts read config.env through Scripts/Install/WithConfig.sh, so the
  * copy has it too, where the repository keeps it. `config` replaces the
@@ -240,9 +241,10 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
  * records its arguments; STUB_NODE_EXIT in `env` sets its exit code, and
  * `withoutNode` runs the script on a server without Node.js. STUB_DUMP in
  * `env` makes the dump fail ("fail") or come out empty ("empty").
+ * STUB_RESTORE="fail" makes pg_restore fail with exit code 2.
  *
  * @param {string} scriptPath
- * @param {{input?: string, env?: object, config?: Array<string>, withoutNode?: boolean}} [options]
+ * @param {{input?: string, env?: object, config?: Array<string>, args?: Array<string>, withoutNode?: boolean, skipDumpFixture?: boolean, createDumpAt?: string}} [options]
  */
 function runScript(scriptPath, options) {
   const settings = options || {};
@@ -262,23 +264,32 @@ function runScript(scriptPath, options) {
       path.join(directory, "config.env"),
       (
         settings.config || [
+          "DATABASE_PASSWORD=notarealpassword",
           "DATABASE_BACKUP_USERNAME=postgres",
-          "DATABASE_BACKUP_PASSWORD=notarealpassword",
+          "DATABASE_BACKUP_PASSWORD=",
           "DATABASE_BACKUP_HOST=localhost",
           "DATABASE_BACKUP_PORT=5432",
           "DATABASE_BACKUP_NAME=oneuptimedb",
-          "DATABASE_BACKUP_DIRECTORY=/Backups",
+          "DATABASE_BACKUP_DIRECTORY=./Backups",
           "DATABASE_RESTORE_USERNAME=postgres",
-          "DATABASE_RESTORE_PASSWORD=notarealpassword",
+          "DATABASE_RESTORE_PASSWORD=",
           "DATABASE_RESTORE_HOST=localhost",
           "DATABASE_RESTORE_PORT=5432",
           "DATABASE_RESTORE_NAME=oneuptimedb",
-          "DATABASE_RESTORE_DIRECTORY=/Backups",
+          "DATABASE_RESTORE_DIRECTORY=./Backups",
           "DATABASE_RESTORE_FILENAME=db-31.backup",
           "",
         ]
       ).join("\n"),
     );
+
+    if (script === "restore.sh" && !settings.skipDumpFixture) {
+      const dumpTarget =
+        settings.createDumpAt ||
+        path.join(directory, "Backups", "db-31.backup");
+      fs.mkdirSync(path.dirname(dumpTarget), { recursive: true });
+      fs.writeFileSync(dumpTarget, "PGDMP");
+    }
 
     const binDirectory = path.join(directory, "bin");
     fs.mkdirSync(binDirectory);
@@ -290,9 +301,10 @@ function runScript(scriptPath, options) {
       const log = path.join(directory, `${command}.log`);
       // Each argument on its own, NUL-ended, to tell one argument from two.
       const argumentsLog = path.join(directory, `${command}.arguments`);
+      const pgPasswordLog = path.join(directory, `${command}.pgpassword`);
       fs.writeFileSync(
         path.join(binDirectory, command),
-        `#!/bin/bash\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nprintf '%s\\0' "$@" >> ${JSON.stringify(argumentsLog)}\n${then || ""}\n`,
+        `#!/bin/bash\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nprintf '%s\\0' "$@" >> ${JSON.stringify(argumentsLog)}\nprintf '%s' "\${PGPASSWORD:-}" > ${JSON.stringify(pgPasswordLog)}\n${then || ""}\n`,
         { mode: 0o755 },
       );
       return {
@@ -304,24 +316,44 @@ function runScript(scriptPath, options) {
             ? fs.readFileSync(argumentsLog, "utf8").split("\0").slice(0, -1)
             : [];
         },
+        pgPassword: () => {
+          return fs.existsSync(pgPasswordLog)
+            ? fs.readFileSync(pgPasswordLog, "utf8")
+            : "";
+        },
       };
     };
 
     /*
-     * `sudo docker run ... pg_dump --file=...` writes the dump into the
+     * `docker run ... pg_dump --file=...` writes the dump into the
      * mounted folder, as the container would, unless STUB_DUMP says it
      * fails ("fail") or writes nothing ("empty").
+     * `docker run ... pg_restore ...` exits 2 when STUB_RESTORE="fail".
+     * `docker compose exec ... clickhouse-client ...` answers SHOW TABLES /
+     * SHOW CREATE TABLE / SELECT for ClickHouse backup/restore tests.
      */
-    const sudoLog = stub(
-      "sudo",
+    const dockerLog = stub(
+      "docker",
       [
-        'volume=""; file=""',
+        'if [ "$1" = "compose" ]; then',
+        '  case "$*" in',
+        '    *"SHOW TABLES"*) printf "LogItem\\n" ;;',
+        '    *"SHOW CREATE TABLE"*) printf "CREATE TABLE LogItem (id String) ENGINE = MergeTree ORDER BY id\\n" ;;',
+        '    *"FORMAT Native"*) printf "NATIVE_DATA" ;;',
+        "  esac",
+        "  exit 0",
+        "fi",
+        'volume=""; file=""; is_restore=0',
         'for argument in "$@"; do',
         '  case "$argument" in',
         '    --volume=*) volume="${argument#--volume=}"; volume="${volume%%:/var/lib/postgresql/data}" ;;',
         '    --file=*) file="${argument#--file=}" ;;',
+        "    */pg_restore|pg_restore) is_restore=1 ;;",
         "  esac",
         "done",
+        'if [ "$is_restore" -eq 1 ] && [ "${STUB_RESTORE:-ok}" = "fail" ]; then',
+        "  exit 2",
+        "fi",
         'if [ -n "$file" ] && [ -n "$volume" ]; then',
         '  case "${STUB_DUMP:-write}" in',
         "    fail) exit 1 ;;",
@@ -331,6 +363,7 @@ function runScript(scriptPath, options) {
         "fi",
       ].join("\n"),
     );
+    const sudoLog = stub("sudo", "exit 99");
     const gitLog = stub("git");
     // The report to the server (#7026), which exits STUB_NODE_EXIT.
     const nodeLog = stub("node", 'exit "${STUB_NODE_EXIT:-0}"');
@@ -354,7 +387,7 @@ function runScript(scriptPath, options) {
       pathValue = binDirectory;
     }
 
-    const result = spawnSync("bash", [script], {
+    const result = spawnSync("bash", [script, ...(settings.args || [])], {
       cwd: directory,
       encoding: "utf8",
       input: settings.input === undefined ? "" : settings.input,
@@ -369,9 +402,12 @@ function runScript(scriptPath, options) {
     return {
       status: result.status,
       stdout: result.stdout || "",
+      stderr: result.stderr || "",
       directory: directory,
-      databaseCommand: sudoLog.log(),
-      databaseArguments: sudoLog.arguments(),
+      databaseCommand: dockerLog.log(),
+      databaseArguments: dockerLog.arguments(),
+      pgPassword: dockerLog.pgPassword(),
+      sudoCommand: sudoLog.log(),
       gitCommand: gitLog.log(),
       nodeArguments: nodeLog.arguments(),
     };
@@ -474,15 +510,19 @@ describe("backup.sh and restore.sh read config.env's values as written", () => {
     "DATABASE_BACKUP_DIRECTORY=/Backups",
   ];
 
-  test("a password with a space and a * reaches pg_dump as one argument, nothing expanded", () => {
+  test("a password with a space and a * reaches pg_dump via PGPASSWORD env without appearing in argv", () => {
     const run = runScript(BACKUP_PATH, {
       config: [...BACKUP_SETTINGS, "DATABASE_BACKUP_PORT=5432", ""],
     });
 
     expect(run.status).toBe(0);
+    expect(run.pgPassword).toBe("two words*");
+    expect(run.databaseArguments).toContain("-e");
+    expect(run.databaseArguments).toContain("PGPASSWORD");
     expect(run.databaseArguments).toContain(
-      "--dbname=postgresql://postgres:two words*@localhost:5432/oneuptimedb",
+      "--dbname=postgresql://postgres@localhost:5432/oneuptimedb",
     );
+    expect(run.databaseCommand).not.toContain("two words*");
   });
 
   test("a backup folder with a space in it is one volume argument", () => {
@@ -492,7 +532,7 @@ describe("backup.sh and restore.sh read config.env's values as written", () => {
         "DATABASE_BACKUP_PASSWORD=notarealpassword",
         "DATABASE_BACKUP_HOST=localhost",
         "DATABASE_BACKUP_NAME=oneuptimedb",
-        "DATABASE_BACKUP_DIRECTORY=/My Backups",
+        "DATABASE_BACKUP_DIRECTORY=./My Backups",
         "",
       ],
     });
@@ -691,5 +731,182 @@ describe("backup.sh tells OneUptime how it went", () => {
     });
 
     expect(reportLine).not.toMatch(/SECRET|PASSWORD|clusterkey/i);
+  });
+});
+
+describe("backup.sh and restore.sh P0 self-hosting fixes (#11687)", () => {
+  test("pins postgres:15 (matching docker-compose.base.yml) and never invokes sudo", () => {
+    expect(backupCode).toContain("postgres:15");
+    expect(backupCode).not.toContain("postgres:latest");
+    expect(backupCode).not.toMatch(/\bsudo\b/);
+
+    expect(restoreCode).toContain("postgres:15");
+    expect(restoreCode).not.toContain("postgres:latest");
+    expect(restoreCode).not.toMatch(/\bsudo\b/);
+
+    const backupRun = runScript(BACKUP_PATH);
+    expect(backupRun.status).toBe(0);
+    expect(backupRun.sudoCommand).toBe("");
+
+    const restoreRun = runScript(RESTORE_PATH, { input: "y\n" });
+    expect(restoreRun.status).toBe(0);
+    expect(restoreRun.sudoCommand).toBe("");
+  });
+
+  test("stock config.example.env resolves DATABASE_BACKUP_PASSWORD and DATABASE_RESTORE_PASSWORD to DATABASE_PASSWORD", () => {
+    const stockLines = read(CONFIG_EXAMPLE_PATH)
+      .split("\n")
+      .map((line) => {
+        return line.startsWith("DATABASE_PASSWORD=")
+          ? "DATABASE_PASSWORD=stock-generated-secret"
+          : line;
+      });
+
+    const backupRun = runScript(BACKUP_PATH, { config: stockLines });
+    expect(backupRun.status).toBe(0);
+    expect(backupRun.pgPassword).toBe("stock-generated-secret");
+
+    const restoreRun = runScript(RESTORE_PATH, {
+      input: "y\n",
+      config: stockLines,
+    });
+    expect(restoreRun.status).toBe(0);
+    expect(restoreRun.pgPassword).toBe("stock-generated-secret");
+  });
+
+  test("regression: literal ${DATABASE_PASSWORD} in older config.env falls back to DATABASE_PASSWORD", () => {
+    const legacyConfig = [
+      "DATABASE_PASSWORD=real-db-secret",
+      "DATABASE_BACKUP_USERNAME=postgres",
+      "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
+      "DATABASE_BACKUP_HOST=localhost",
+      "DATABASE_BACKUP_PORT=5400",
+      "DATABASE_BACKUP_NAME=oneuptimedb",
+      "DATABASE_BACKUP_DIRECTORY=/Backups",
+      "DATABASE_RESTORE_USERNAME=postgres",
+      "DATABASE_RESTORE_PASSWORD=${DATABASE_PASSWORD}",
+      "DATABASE_RESTORE_HOST=host.docker.internal",
+      "DATABASE_RESTORE_PORT=5400",
+      "DATABASE_RESTORE_NAME=oneuptimedb",
+      "DATABASE_RESTORE_DIRECTORY=/Backups",
+      "DATABASE_RESTORE_FILENAME=db-31.backup",
+      "",
+    ];
+
+    const backupRun = runScript(BACKUP_PATH, { config: legacyConfig });
+    expect(backupRun.status).toBe(0);
+    expect(backupRun.pgPassword).toBe("real-db-secret");
+
+    const restoreRun = runScript(RESTORE_PATH, {
+      input: "y\n",
+      config: legacyConfig,
+    });
+    expect(restoreRun.status).toBe(0);
+    expect(restoreRun.pgPassword).toBe("real-db-secret");
+  });
+
+  test("absolute DATABASE_BACKUP_DIRECTORY and DATABASE_RESTORE_DIRECTORY are used as-is (not prefixed with pwd)", () => {
+    const absDir = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-abs-bkp-"));
+
+    try {
+      const backupRun = runScript(BACKUP_PATH, {
+        config: [
+          "DATABASE_PASSWORD=secret",
+          "DATABASE_BACKUP_USERNAME=postgres",
+          "DATABASE_BACKUP_PASSWORD=",
+          "DATABASE_BACKUP_HOST=localhost",
+          "DATABASE_BACKUP_PORT=5400",
+          "DATABASE_BACKUP_NAME=oneuptimedb",
+          `DATABASE_BACKUP_DIRECTORY=${absDir}`,
+          "",
+        ],
+      });
+
+      expect(backupRun.status).toBe(0);
+      expect(backupRun.databaseArguments).toContain(
+        `--volume=${absDir}:/var/lib/postgresql/data`,
+      );
+
+      const dumpPath = path.join(absDir, "db-31.backup");
+      fs.writeFileSync(dumpPath, "PGDMP");
+
+      const restoreRun = runScript(RESTORE_PATH, {
+        input: "y\n",
+        skipDumpFixture: true,
+        config: [
+          "DATABASE_PASSWORD=secret",
+          "DATABASE_RESTORE_USERNAME=postgres",
+          "DATABASE_RESTORE_PASSWORD=",
+          "DATABASE_RESTORE_HOST=host.docker.internal",
+          "DATABASE_RESTORE_PORT=5400",
+          "DATABASE_RESTORE_NAME=oneuptimedb",
+          `DATABASE_RESTORE_DIRECTORY=${absDir}`,
+          "DATABASE_RESTORE_FILENAME=db-31.backup",
+          "",
+        ],
+      });
+
+      expect(restoreRun.status).toBe(0);
+      expect(restoreRun.databaseArguments).toContain(
+        `--volume=${absDir}:/var/lib/postgresql/data`,
+      );
+    } finally {
+      fs.rmSync(absDir, { recursive: true, force: true });
+    }
+  });
+
+  test("restore.sh fails non-zero and NEVER prints 'Restore Completed' when pg_restore fails", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_RESTORE: "fail" },
+    });
+
+    expect(run.status).toBe(2);
+    expect(run.stdout).not.toContain("Restore Completed");
+    expect(run.stderr).toContain("Restore failed: pg_restore exited with 2");
+  });
+
+  test("restore.sh fails non-zero and NEVER prints 'Restore Completed' when the dump file is missing", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.databaseCommand).toBe("");
+    expect(run.stdout).not.toContain("Restore Completed");
+    expect(run.stderr).toContain("backup file not found");
+  });
+
+  test("restore.sh header comment accurately states PostgreSQL must be running (not stopped)", () => {
+    expect(restoreSource).not.toContain(
+      "all database containers should be stopped",
+    );
+    expect(restoreSource).toContain("PostgreSQL MUST be running");
+  });
+
+  test("root package.json defines npm run restore", () => {
+    const pkg = JSON.parse(read(path.join(REPO_ROOT, "package.json")));
+    expect(pkg.scripts.restore).toBe("bash ./restore.sh");
+  });
+
+  test("both backup.sh and restore.sh remind the operator about ENCRYPTION_SECRET", () => {
+    const backupRun = runScript(BACKUP_PATH);
+    expect(backupRun.status).toBe(0);
+    expect(backupRun.stdout).toContain("ENCRYPTION_SECRET");
+
+    const restoreRun = runScript(RESTORE_PATH, { input: "y\n" });
+    expect(restoreRun.status).toBe(0);
+    expect(restoreRun.stdout).toContain("ENCRYPTION_SECRET");
+  });
+
+  test("backup.sh --with-clickhouse exports ClickHouse tables alongside PostgreSQL", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--with-clickhouse"],
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("ClickHouse backup completed successfully:");
+    expect(run.databaseCommand).toContain("clickhouse-client");
   });
 });

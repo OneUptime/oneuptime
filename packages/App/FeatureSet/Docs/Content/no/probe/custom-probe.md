@@ -128,7 +128,7 @@ Monitorer som sonder ikke sjekker (Manuell, Innkommende forespørsel, Innkommend
 :::
 
 > [!TIP]
-> En sonde som skal sjekke private adresser, som `http://10.0.0.5/health`, trenger `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonder avviser private adresser til du tillater dem: se [Tilgang til privat nettverk](/docs/self-hosted/private-network-access).
+> En sonde som skal sjekke private adresser, som `http://10.0.0.5/health`, trenger `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonder avviser private adresser til du tillater dem: se [Tilgang til privat nettverk](/docs/self-hosted/private-network-access). Hvis du ikke trenger passiv Syslog- eller flytinnsamling på vertsporter, sett `PROBE_SYSLOG_RECEIVER_ENABLED=false` og `PROBE_NETFLOW_RECEIVER_ENABLED=false` (eller bruk serverens `/install/probe`-skript, som slår dem av som standard).
 
 ## Oppdater en sonde
 

@@ -429,7 +429,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   # ClamAV, for the malware scanning of the files people send OneUptime. Off
   # unless config.env asks for it: COMPOSE_PROFILES=clamav starts it, and
@@ -448,7 +449,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   clickhouse:
     # Pinned to 26.7 to match the Helm/production ClickHouse (which tracks the
@@ -509,7 +511,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   postgres:
     image: postgres:15
@@ -537,7 +540,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   test-server:
     networks:
@@ -551,7 +555,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   app:
     networks:
@@ -586,6 +591,10 @@ services:
       # Network device polling throughput — see config.example.env for docs.
       # Empty falls back to the code default.
       NETWORK_DEVICE_POLL_FETCH_LIMIT: ${NETWORK_DEVICE_POLL_FETCH_LIMIT:-}
+      # Whether this deployment offers session replay by default — see
+      # config.example.env. Self-hosted config.example.env ships false so a
+      # single-node ClickHouse is not filled unexpectedly before sizing storage.
+      SESSION_REPLAY_ENABLED_BY_DEFAULT: ${SESSION_REPLAY_ENABLED_BY_DEFAULT:-}
       # The project's daily session replay upload limit — see
       # config.example.env. This container enforces it and also measures the
       # storage budget metrics against it, so the two always agree. Empty
@@ -615,7 +624,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   home:
     networks:
@@ -627,7 +637,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   probe-1:
     restart: always
@@ -706,7 +717,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   probe-2:
     restart: always
@@ -767,7 +779,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   # The bundled global Runner (Common/Types/Runner/BundledGlobalRunner.ts): it
   # runs the runbook JavaScript steps, each in a sandbox of its own that
@@ -804,7 +817,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   fluentd:
     networks:
@@ -813,7 +827,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   fluent-bit:
     networks:
@@ -822,7 +837,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   e2e:
     restart: "no"
@@ -854,7 +870,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   ingress:
     restart: always
@@ -908,7 +925,8 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
 volumes:
   postgres:

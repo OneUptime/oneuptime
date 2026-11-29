@@ -269,9 +269,11 @@ COPY ./agents/XcpNgAgent /usr/src/agents/XcpNgAgent
 COPY ./HelmChart/Public/kubernetes-agent/troubleshoot.sh /usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh
 # The air-gapped image bundle script, served at /install/air-gapped.
 COPY ./HelmChart/AirGap/install.sh /usr/src/HelmChart/AirGap/install.sh
-# The CLI's installer, served at /install/cli: it installs the npm package of
-# this release's version.
+# The CLI, Probe, and Runner installers, served at /install/cli, /install/probe,
+# and /install/runner.
 COPY ./packages/CLI/Install /usr/src/packages/CLI/Install
+COPY ./packages/Probe/Install /usr/src/packages/Probe/Install
+COPY ./packages/Runner/Install /usr/src/packages/Runner/Install
 
 # ---------------------------------------------------------------------------
 # enterprise-build: community-build plus ee/.
