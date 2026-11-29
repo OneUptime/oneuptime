@@ -146,6 +146,11 @@ export interface ComponentProps {
    * schedule's, on its card. The reader's when left out, as the lists.
    */
   timezone?: string | undefined;
+  /*
+   * Optional element drawn above the form fields (for example, the Scope
+   * selector when creating an override from a schedule's Overrides tab).
+   */
+  beforeFormElement?: ReactElement | undefined;
 }
 
 const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
@@ -348,6 +353,7 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
       title={title}
       isTitleTranslated={true}
       name="On-Call Policy > User Overrides"
+      beforeFormElement={props.beforeFormElement}
       modelType={OnCallDutyPolicyUserOverride}
       modelIdToEdit={editTarget ? new ObjectID(editTarget.id) : undefined}
       initialValues={

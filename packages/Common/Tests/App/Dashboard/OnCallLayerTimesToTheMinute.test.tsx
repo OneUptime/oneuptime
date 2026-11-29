@@ -15,11 +15,14 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
-import LayerConfigForm from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm";
+import LayerConfigForm, {
+  LayerConfigValidationErrors,
+  validateLayerConfig,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm";
+import { getGlobalTranslator } from "../../../UI/Utils/TranslateTemplate";
 import LayerDateTimeFieldElement from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerDateTimeFieldElement";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
@@ -149,8 +152,8 @@ async function renderLayerForm(
     startsAt: SAVED_START,
     handOffTime: SAVED_HAND_OFF,
   },
-): Promise<void> {
-  // Loaded the way ModelAPI.getItem does, from the JSON the API returns.
+  onLayerChange: MockFunction = getJestMockFunction(),
+): Promise<OnCallDutyPolicyScheduleLayer> {
   const response: JSONObject = JSON.parse(
     JSON.stringify(
       JSONFunctions.serialize({
@@ -164,44 +167,36 @@ async function renderLayerForm(
     ),
   );
 
-  loadedLayer = BaseModel.fromJSONObject(
+  const layer: OnCallDutyPolicyScheduleLayer = BaseModel.fromJSONObject(
     JSONFunctions.deserialize(response),
     OnCallDutyPolicyScheduleLayer,
-  );
-
-  const layer: OnCallDutyPolicyScheduleLayer =
-    new OnCallDutyPolicyScheduleLayer();
-  layer.id = LAYER_ID;
+  ) as OnCallDutyPolicyScheduleLayer;
 
   await act(async (): Promise<void> => {
     render(
       <LayerConfigForm
         layer={layer}
         timezone={SCHEDULE_TIMEZONE}
-        onLayerChange={getJestMockFunction()}
+        onLayerChange={onLayerChange}
       />,
     );
   });
 
-  await screen.findByRole("button", { name: "Save Layer" });
+  await screen.findByText("Layer name");
+  return layer;
+}
+
+async function openMoreFields(): Promise<void> {
+  const fold: HTMLElement = await screen.findByRole("button", {
+    name: "More fields",
+  });
+  await act(async (): Promise<void> => {
+    fireEvent.click(fold);
+  });
 }
 
 function timeField(name: string): HTMLInputElement {
   return screen.getByLabelText<HTMLInputElement>(name);
-}
-
-async function save(): Promise<void> {
-  await act(async (): Promise<void> => {
-    fireEvent.click(screen.getByRole("button", { name: "Save Layer" }));
-  });
-}
-
-async function savedLayer(): Promise<OnCallDutyPolicyScheduleLayer> {
-  await waitFor(() => {
-    expect(savedRequests).toHaveLength(1);
-  });
-
-  return savedRequests[0]!.model as OnCallDutyPolicyScheduleLayer;
 }
 
 beforeEach(() => {
@@ -223,93 +218,91 @@ describe("a layer's times in its edit form", () => {
     expect(new Date(2026, 8, 1, 9, 0, 0).getTimezoneOffset()).toBe(-330);
   });
 
-  test("a layer saved with seconds reads to the minute, in the schedule's zone", async () => {
+  test("Effective from saved with seconds reads to the minute, in the schedule's zone", async () => {
     await renderLayerForm();
+    await openMoreFields();
 
-    expect(timeField("Rotation starts at").value).toBe("2026-09-01T08:00");
-    expect(timeField("First hand-off time").value).toBe("2026-09-02T08:00");
+    expect(
+      screen.getByTestId<HTMLInputElement>("layer-effective-from").value,
+    ).toBe("2026-09-01T08:00");
   });
 
-  test("neither field asks for seconds", async () => {
+  test("Effective from does not ask for seconds", async () => {
     await renderLayerForm();
+    await openMoreFields();
 
-    for (const name of ["Rotation starts at", "First hand-off time"]) {
-      expect(timeField(name)).toHaveAttribute("type", "datetime-local");
-      expect(timeField(name)).not.toHaveAttribute("step");
-    }
-  });
-
-  test("saved without touching them, both keep the times they were saved with, seconds and all", async () => {
-    await renderLayerForm();
-
-    await save();
-
-    const written: OnCallDutyPolicyScheduleLayer = await savedLayer();
-
-    expect(wallClockInSchedule(written.startsAt)).toBe("2026-09-01 08:00:17");
-    expect(wallClockInSchedule(written.handOffTime)).toBe(
-      "2026-09-02 08:00:17",
+    const field: HTMLInputElement = screen.getByTestId<HTMLInputElement>(
+      "layer-effective-from",
     );
+    expect(field).toHaveAttribute("type", "datetime-local");
+    expect(field).not.toHaveAttribute("step");
   });
 
-  test("a time picked is saved on the minute in the schedule's zone; the other keeps its own", async () => {
-    await renderLayerForm();
+  test("untouched layer keeps the exact times it was saved with, seconds and all", async () => {
+    const onLayerChange: MockFunction = getJestMockFunction();
+    const layer: OnCallDutyPolicyScheduleLayer = await renderLayerForm(
+      undefined,
+      onLayerChange,
+    );
 
-    // The browser hands back the wall clock picked, to the minute.
-    fireEvent.change(timeField("Rotation starts at"), {
+    expect(onLayerChange).not.toHaveBeenCalled();
+    expect(wallClockInSchedule(layer.startsAt)).toBe("2026-09-01 08:00:17");
+    expect(wallClockInSchedule(layer.handOffTime)).toBe("2026-09-02 08:00:17");
+  });
+
+  test("picking Effective from saves on the minute in the schedule's zone and keeps handoff >= startsAt", async () => {
+    const onLayerChange: MockFunction = getJestMockFunction();
+    await renderLayerForm(undefined, onLayerChange);
+    await openMoreFields();
+
+    fireEvent.change(screen.getByTestId("layer-effective-from"), {
       target: { value: "2026-09-01T09:30" },
     });
 
-    expect(timeField("Rotation starts at").value).toBe("2026-09-01T09:30");
-
-    await save();
-
-    const written: OnCallDutyPolicyScheduleLayer = await savedLayer();
-
-    expect(wallClockInSchedule(written.startsAt)).toBe("2026-09-01 09:30:00");
-    expect(wallClockInSchedule(written.handOffTime)).toBe(
+    expect(onLayerChange).toHaveBeenCalledTimes(1);
+    const updated: OnCallDutyPolicyScheduleLayer = onLayerChange.mock
+      .calls[0]![0] as OnCallDutyPolicyScheduleLayer;
+    expect(wallClockInSchedule(updated.startsAt)).toBe("2026-09-01 09:30:00");
+    expect(wallClockInSchedule(updated.handOffTime)).toBe(
       "2026-09-02 08:00:17",
     );
   });
 
-  test("a hand-off picked at the minute a start saved with seconds reads is let through", async () => {
-    await renderLayerForm();
+  test("moving Effective from after saved handoff automatically advances handoff >= startsAt", async () => {
+    const onLayerChange: MockFunction = getJestMockFunction();
+    await renderLayerForm(undefined, onLayerChange);
+    await openMoreFields();
 
-    // Both now read 08:00 on the same day.
-    fireEvent.change(timeField("First hand-off time"), {
-      target: { value: "2026-09-01T08:00" },
+    // Move Effective from to 2026-09-05 10:00 — after the saved 2026-09-02 08:00 handoff.
+    fireEvent.change(screen.getByTestId("layer-effective-from"), {
+      target: { value: "2026-09-05T10:00" },
     });
 
-    await save();
-
-    const written: OnCallDutyPolicyScheduleLayer = await savedLayer();
-
-    expect(
-      screen.queryByText(
-        "The first hand-off time must be at or after the rotation start.",
-      ),
-    ).not.toBeInTheDocument();
-    expect(wallClockInSchedule(written.startsAt)).toBe("2026-09-01 08:00:17");
-    expect(wallClockInSchedule(written.handOffTime)).toBe(
-      "2026-09-01 08:00:00",
+    expect(onLayerChange).toHaveBeenCalledTimes(1);
+    const updated: OnCallDutyPolicyScheduleLayer = onLayerChange.mock
+      .calls[0]![0] as OnCallDutyPolicyScheduleLayer;
+    expect(updated.handOffTime!.getTime()).toBeGreaterThanOrEqual(
+      updated.startsAt!.getTime(),
     );
+    expect(
+      validateLayerConfig(updated, getGlobalTranslator()).handOffTime,
+    ).toBeUndefined();
   });
 
-  test("a hand-off a minute before the start is still refused", async () => {
-    await renderLayerForm();
+  test("validateLayerConfig still refuses a hand-off a minute before the start", () => {
+    const invalid: OnCallDutyPolicyScheduleLayer =
+      new OnCallDutyPolicyScheduleLayer();
+    invalid.name = "Primary";
+    invalid.startsAt = inSchedule("2026-09-01 08:00:17");
+    invalid.handOffTime = inSchedule("2026-09-01 07:59:00");
 
-    fireEvent.change(timeField("First hand-off time"), {
-      target: { value: "2026-09-01T07:59" },
-    });
-
-    await save();
-
-    expect(
-      await screen.findByText(
-        "The first hand-off time must be at or after the rotation start.",
-      ),
-    ).toBeInTheDocument();
-    expect(savedRequests).toHaveLength(0);
+    const errors: LayerConfigValidationErrors = validateLayerConfig(
+      invalid,
+      getGlobalTranslator(),
+    );
+    expect(errors.handOffTime).toBe(
+      "The first hand-off time must be at or after the rotation start.",
+    );
   });
 });
 

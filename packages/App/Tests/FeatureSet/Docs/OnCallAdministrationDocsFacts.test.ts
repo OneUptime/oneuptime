@@ -896,7 +896,7 @@ describe("a policy's pages", () => {
       "Pages/OnCallDuty/OnCallDutyPolicy/Index.tsx",
     );
     const order: Array<number> = [
-      overview.indexOf('title: "On-Call Policy Details"'),
+      overview.indexOf('data-testid="on-call-policy-hero"'),
       overview.indexOf("<OnCallPolicySummary"),
       overview.indexOf("<ResponderReadinessCard"),
       overview.indexOf("<OnCallDutyPolicyFeedElement"),
