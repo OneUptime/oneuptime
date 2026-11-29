@@ -6,6 +6,7 @@ import {
   useProjectProductsKeptUpToDate,
 } from "./Utils/ProjectProducts/UseProjectProducts";
 import ProductKey from "Common/Types/Product/ProductKey";
+import { parseProjectProductSettings } from "Common/Types/Product/ProjectProducts";
 import DashboardCommandPalette from "./Components/CommandPalette/DashboardCommandPalette";
 import DashboardKeyboardShortcuts from "./Components/KeyboardShortcuts/DashboardKeyboardShortcuts";
 import HowOneUptimeWorksDialog from "./Components/Home/HowOneUptimeWorksDialog";
@@ -493,11 +494,16 @@ const App: () => JSX.Element = () => {
 
     const currentRoute: Route = Navigation.getCurrentRoute();
 
+    const hiddenProducts: Array<ProductKey> = parseProjectProductSettings(
+      project.productSettings,
+    ).hidden;
+
     const decision: ProjectSelectionNavigationDecision =
       getProjectSelectionNavigationDecision({
         currentRoute: currentRoute.toString(),
         selectedProjectId: project._id?.toString(),
         previousProjectId: previousProjectId,
+        disabledProducts: hiddenProducts,
       });
 
     if (decision.shouldNavigate) {
