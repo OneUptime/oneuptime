@@ -28,6 +28,9 @@ export interface WorkflowRunJob {
    */
   isTestRun?: boolean | undefined;
   testRunStartedBy?: string | undefined;
+  isDryRun?: boolean | undefined;
+  pinnedStepOutputs?: JSONObject | undefined;
+  failOnUnresolvedReferences?: boolean | undefined;
 }
 
 export type BuildWorkflowRunJobDataFunction = (
@@ -54,6 +57,18 @@ export const buildWorkflowRunJobData: BuildWorkflowRunJobDataFunction = (
     data["testRunStartedBy"] = job.testRunStartedBy || null;
   }
 
+  if (job.isDryRun) {
+    data["isDryRun"] = true;
+  }
+
+  if (job.pinnedStepOutputs && Object.keys(job.pinnedStepOutputs).length > 0) {
+    data["pinnedStepOutputs"] = job.pinnedStepOutputs;
+  }
+
+  if (job.failOnUnresolvedReferences) {
+    data["failOnUnresolvedReferences"] = true;
+  }
+
   return data;
 };
 
@@ -67,6 +82,7 @@ export const getRunPropsFromJobData: GetRunPropsFromJobDataFunction = (
   timeout: number,
 ): RunProps => {
   const testRunStartedBy: unknown = data["testRunStartedBy"];
+  const pinnedStepOutputs: unknown = data["pinnedStepOutputs"];
 
   return {
     workflowId: new ObjectID(data["workflowId"] as string),
@@ -85,5 +101,14 @@ export const getRunPropsFromJobData: GetRunPropsFromJobDataFunction = (
       typeof testRunStartedBy === "string" && testRunStartedBy
         ? testRunStartedBy
         : undefined,
+    ...(data["isDryRun"] === true ? { isDryRun: true } : {}),
+    ...(pinnedStepOutputs &&
+    typeof pinnedStepOutputs === "object" &&
+    !Array.isArray(pinnedStepOutputs)
+      ? { pinnedStepOutputs: pinnedStepOutputs as JSONObject }
+      : {}),
+    ...(data["failOnUnresolvedReferences"] === true
+      ? { failOnUnresolvedReferences: true }
+      : {}),
   };
 };

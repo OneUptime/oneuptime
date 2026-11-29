@@ -209,6 +209,10 @@ export default class ManualAPI {
         values: (req.body?.data as JSONObject) || {},
       });
 
+      const isDryRun: boolean = req.body?.isDryRun === true;
+      const failOnUnresolvedReferences: boolean =
+        req.body?.failOnUnresolvedReferences === true;
+
       /*
        * The run is recorded as this person's. That is also what lets it go
        * ahead while the workflow is turned off, as a test run: off pauses
@@ -221,6 +225,10 @@ export default class ManualAPI {
         workflowId: workflowId,
         returnValues: runValues,
         startedByUserId: databaseProps.userId,
+        ...(isDryRun ? { isDryRun: true } : {}),
+        ...(failOnUnresolvedReferences
+          ? { failOnUnresolvedReferences: true }
+          : {}),
       });
 
       return Response.sendJsonObjectResponse(req, res, {

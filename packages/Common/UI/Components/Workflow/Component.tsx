@@ -1,13 +1,18 @@
 import Icon, { ThickProp } from "../Icon/Icon";
+import Pill, { PillSize } from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import ProviderLogoImage from "../ProviderLogo/ProviderLogoImage";
 import Tooltip from "../Tooltip/Tooltip";
 import { summarizeCondition } from "./Condition/ConditionModel";
 import {
   WorkflowLintTone,
+  WorkflowNodeExecutionOverlay,
+  WorkflowNodeExecutionStatus,
   WorkflowNodeIssuePresentation,
   WorkflowNodeRenderData,
   getWorkflowNodeIssuePresentation,
 } from "./GraphLintSummary";
+import { formatStepDuration } from "./StepTraceViewer";
 import { describeReference } from "./ValuePicker/ReferenceDescription";
 import { summarizePageStep } from "./OnCall/PageStepSummary";
 import { OutputLayout, getOutputLayout } from "./PortLayout";
@@ -520,6 +525,35 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     !props.data.isPreview && issues.badgeTone !== WorkflowLintTone.Clean;
 
   const stepSummary: string | null = getStepSummary(props.data);
+  const executionOverlay: WorkflowNodeExecutionOverlay | undefined = !props.data
+    .isPreview
+    ? props.data.executionOverlay
+    : undefined;
+
+  const executionPillTone: PillTone | undefined = executionOverlay
+    ? executionOverlay.status === WorkflowNodeExecutionStatus.Failed
+      ? PillTone.Danger
+      : executionOverlay.status === WorkflowNodeExecutionStatus.Simulated
+        ? PillTone.Info
+        : executionOverlay.status === WorkflowNodeExecutionStatus.Passed
+          ? PillTone.Success
+          : PillTone.Neutral
+    : undefined;
+
+  const executionStatusLabel: string = executionOverlay
+    ? executionOverlay.status === WorkflowNodeExecutionStatus.Failed
+      ? translationKey("Failed")
+      : executionOverlay.status === WorkflowNodeExecutionStatus.Simulated
+        ? translationKey("Simulated")
+        : executionOverlay.status === WorkflowNodeExecutionStatus.Passed
+          ? translationKey("Passed")
+          : translationKey("Skipped")
+    : "";
+
+  const executionDurationText: string =
+    executionOverlay && typeof executionOverlay.durationInMs === "number"
+      ? formatStepDuration(executionOverlay.durationInMs, translator)
+      : "";
 
   /*
    * The step's name and what it does in the reader's language, where the
@@ -849,6 +883,31 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
               </span>
             </div>
           </Tooltip>
+        )}
+
+        {/* Canvas Execution Overlay: pass / simulated / failed / skipped badge & duration */}
+        {executionOverlay && executionPillTone && (
+          <div
+            className="mt-2 flex flex-wrap items-center gap-1.5"
+            data-testid="workflow-node-execution-overlay"
+            data-execution-status={executionOverlay.status}
+          >
+            <Pill
+              tone={executionPillTone}
+              text={executionStatusLabel}
+              size={PillSize.Small}
+              tooltip={executionOverlay.errorMessage}
+              isTooltipUserContent={Boolean(executionOverlay.errorMessage)}
+            />
+            {executionDurationText && (
+              <span
+                className="text-xs tabular-nums text-gray-500"
+                data-testid="workflow-node-execution-duration"
+              >
+                {executionDurationText}
+              </span>
+            )}
+          </div>
         )}
       </div>
 

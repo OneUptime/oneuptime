@@ -504,6 +504,9 @@ export default class QueueWorkflow {
         runOnlyComponentId: executeWorkflow.runOnlyComponentId,
         isTestRun: isTestRun,
         testRunStartedBy: testRunStartedBy,
+        isDryRun: executeWorkflow.isDryRun,
+        pinnedStepOutputs: executeWorkflow.pinnedStepOutputs,
+        failOnUnresolvedReferences: executeWorkflow.failOnUnresolvedReferences,
       }),
       {
         scheduleAt: resolvedScheduleAt,

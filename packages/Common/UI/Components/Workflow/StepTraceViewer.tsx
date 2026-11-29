@@ -21,7 +21,7 @@
 
 import DirectionArrow from "../DirectionArrow/DirectionArrow";
 import Icon from "../Icon/Icon";
-import Pill from "../Pill/Pill";
+import Pill, { PillSize } from "../Pill/Pill";
 import { PillTone } from "../Pill/PillTone";
 import BreakableCode from "./BreakableCode";
 import {
@@ -627,6 +627,13 @@ const StepItem: FunctionComponent<StepItemProps> = (
             </span>
           </span>
           <span className="flex shrink-0 items-center gap-2">
+            {step.isDryRunSimulated && (
+              <Pill
+                tone={PillTone.Info}
+                text={translationKey("Simulated")}
+                size={PillSize.Small}
+              />
+            )}
             <StatusBadge isFailed={isFailed} />
             <span className="text-xs tabular-nums text-gray-500">
               {formatStepDuration(durationInMs, translator)}
@@ -847,6 +854,28 @@ const StepTraceViewer: FunctionComponent<ComponentProps> = (
 
   return (
     <div className="space-y-3" data-testid="workflow-run-steps">
+      {props.trace.isDryRun && (
+        <div
+          className="flex items-start gap-2 rounded-md border border-indigo-100 bg-indigo-50 px-3 py-2"
+          data-testid="workflow-run-dry-run-note"
+        >
+          <Icon
+            icon={IconProp.Info}
+            className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500"
+          />
+          <div className="min-w-0 text-sm">
+            <p className="font-medium text-indigo-800">
+              {translator.translateText("Dry run (simulated)")}
+            </p>
+            <p className="mt-0.5 text-indigo-700">
+              {translator.translateText(
+                "Triggers, conditions, branches and templates were evaluated. External requests, messages and record writes were skipped.",
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
       {singleStepRun && (
         <div
           className="flex items-start gap-2 rounded-md border border-blue-100 bg-blue-50 px-3 py-2"

@@ -16,6 +16,7 @@ import ComponentMetadata, {
   Port,
   ReturnValue,
 } from "Common/Types/Workflow/Component";
+import ComponentID from "Common/Types/Workflow/ComponentID";
 import {
   TemplateExpression,
   TemplateExpressionKind,
@@ -479,6 +480,81 @@ export default class RunWorkflow {
    * before it is not. A resumed run is a new RunWorkflow, so it fetches again.
    */
   private runStartedAt: Date = new Date();
+  private isDryRun: boolean = false;
+  private failOnUnresolvedReferences: boolean = false;
+
+  /**
+   * Pure / side-effect-free components that execute for real during a Dry-Run
+   * so triggers, branches, conditions, loops, transforms, and template
+   * resolution can be verified end-to-end without touching external systems or
+   * mutating database records.
+   */
+  public static isDryRunSideEffectComponent(node: NodeDataProp): boolean {
+    if (node.componentType === ComponentType.Trigger) {
+      return false;
+    }
+
+    const metadataId: string = node.metadata?.id || node.metadataId || "";
+
+    const safeNonMutatingIds: ReadonlySet<string> = new Set<string>([
+      ComponentID.IfElse,
+      ComponentID.Switch,
+      ComponentID.Log,
+      ComponentID.JsonToText,
+      ComponentID.TextToJson,
+      ComponentID.MergeJson,
+      "transform-data",
+      "for-each",
+    ]);
+
+    if (safeNonMutatingIds.has(metadataId)) {
+      return false;
+    }
+
+    // Read-only database queries do not mutate state and let branches inspect records.
+    if (metadataId.endsWith("-find-one") || metadataId.endsWith("-find-many")) {
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Simulates a side-effect component during a Dry-Run: logs what would have
+   * executed, returns a structured simulated payload, and takes the component's
+   * normal success/out port so downstream steps can continue to be evaluated.
+   */
+  public simulateDryRunComponent(
+    args: JSONObject,
+    node: NodeDataProp,
+  ): RunReturnType {
+    const title: string = node.metadata?.title || node.metadataId;
+    const summary: string = `[Dry run] Would execute ${title} (${node.id})`;
+    this.log(`${summary} — skipped external side effect in dry-run mode.`);
+
+    const outPorts: Array<Port> = node.metadata?.outPorts || [];
+    const executePort: Port | undefined =
+      outPorts.find((p: Port) => {
+        return p.id === "success" || p.id === "out";
+      }) ||
+      outPorts.find((p: Port) => {
+        return p.id !== "error";
+      });
+
+    const returnValues: JSONObject = {
+      dryRun: true,
+      simulatedMessage: summary,
+      resolvedArguments: redactSensitiveComponentValuesForLogs(
+        args,
+        node.metadata?.arguments || [],
+      ),
+    };
+
+    return {
+      returnValues,
+      executePort,
+    };
+  }
 
   private getRemainingExecutionTimeInMs(): number {
     return getRemainingWorkflowTimeInMs(this.workflowDeadlineAtInMs);
@@ -597,6 +673,19 @@ export default class RunWorkflow {
       this.workflowLogId = runProps.workflowLogId;
       this.callChain = runProps.callChain || [];
       this.runStartedAt = new Date();
+      this.isDryRun = runProps.isDryRun === true;
+      this.failOnUnresolvedReferences =
+        runProps.failOnUnresolvedReferences === true;
+
+      if (this.isDryRun) {
+        this.stepTrace = {
+          ...this.stepTrace,
+          isDryRun: true,
+        };
+        this.log(
+          "Dry run (simulated): evaluating triggers, conditions, branches, and templates without executing external side effects.",
+        );
+      }
 
       /*
        * A test run - a person ran the workflow from its Builder while it was
@@ -972,6 +1061,39 @@ export default class RunWorkflow {
         }
       } else {
         fifoStackOfComponentsPendingExecution = [executeComponentId];
+
+        /*
+         * Pinned upstream step outputs: lets a builder test a single step
+         * (e.g. step #4) using realistic return values captured from an
+         * earlier run (e.g. step #3) or supplied directly as sample JSON.
+         */
+        if (
+          runProps.pinnedStepOutputs &&
+          typeof runProps.pinnedStepOutputs === "object"
+        ) {
+          const pinnedIds: Array<string> = [];
+
+          for (const [pinnedComponentId, pinnedValues] of Object.entries(
+            runProps.pinnedStepOutputs,
+          )) {
+            if (
+              pinnedValues &&
+              typeof pinnedValues === "object" &&
+              !Array.isArray(pinnedValues)
+            ) {
+              storageMap.local.components[pinnedComponentId] = {
+                returnValues: pinnedValues as JSONObject,
+              };
+              pinnedIds.push(pinnedComponentId);
+            }
+          }
+
+          if (pinnedIds.length > 0) {
+            this.log(
+              `Using pinned upstream outputs for steps: ${pinnedIds.join(", ")}.`,
+            );
+          }
+        }
       }
 
       const setDidErrorOut: VoidFunction = () => {
@@ -1108,13 +1230,14 @@ export default class RunWorkflow {
 
         const stepStartedAt: Date = OneUptimeDate.getCurrentDate();
         let result: RunReturnType;
+        const isSimulatedDryRunStep: boolean =
+          this.isDryRun &&
+          RunWorkflow.isDryRunSideEffectComponent(stackItem.node);
 
         try {
-          result = await this.runComponent(
-            args,
-            stackItem.node,
-            setDidErrorOut,
-          );
+          result = isSimulatedDryRunStep
+            ? this.simulateDryRunComponent(args, stackItem.node)
+            : await this.runComponent(args, stackItem.node, setDidErrorOut);
         } catch (stepError: unknown) {
           /*
            * Record the step that broke before letting the failure travel on.
@@ -1152,6 +1275,7 @@ export default class RunWorkflow {
           errorMessage: didWorkflowErrorOut
             ? "The component reported an error."
             : undefined,
+          isDryRunSimulated: isSimulatedDryRunStep,
         });
 
         /*
@@ -1473,6 +1597,7 @@ export default class RunWorkflow {
     startedAt: Date;
     variables: Array<WorkflowVariable>;
     errorMessage?: string | undefined;
+    isDryRunSimulated?: boolean | undefined;
   }): void {
     const completedAt: Date = OneUptimeDate.getCurrentDate();
     // The variables' secrets, and what earlier steps marked sensitive (#11476).
@@ -1538,6 +1663,7 @@ export default class RunWorkflow {
         : undefined,
       argumentNames: this.getFieldNames(params.node.metadata?.arguments),
       returnValueNames: this.getFieldNames(params.node.metadata?.returnValues),
+      ...(params.isDryRunSimulated ? { isDryRunSimulated: true } : {}),
     };
 
     if (params.port?.id) {
@@ -1750,26 +1876,32 @@ export default class RunWorkflow {
     const whatToDo: Array<string> = distinct.flatMap((raw: string) => {
       const reading: RecordFieldReading | null = this.readFieldOfRecord(
         params.storageMap,
-        raw.slice(2, -2),
+        raw.slice(2, -2).trim(),
       );
 
       return reading ? [whatToDoAboutRecordField(reading)] : [];
     });
 
+    const warningMessage: string = `${distinct.join(", ")} in "${
+      params.argument.name
+    }" did not resolve to anything and was left as literal text. ${
+      whatToDo.length > 0
+        ? Array.from(new Set(whatToDo)).join(" ")
+        : "Check the step id and the return value name."
+    }`;
+
     this.logStepWarning(
       {
-        message: `${distinct.join(", ")} in "${
-          params.argument.name
-        }" did not resolve to anything and was left as literal text. ${
-          whatToDo.length > 0
-            ? Array.from(new Set(whatToDo)).join(" ")
-            : "Check the step id and the return value name."
-        }`,
+        message: warningMessage,
         argumentId: params.argument.id,
         unresolvedReferences: distinct,
       },
       "Warning: ",
     );
+
+    if (this.failOnUnresolvedReferences) {
+      throw new BadDataException(warningMessage);
+    }
   }
 
   /*
