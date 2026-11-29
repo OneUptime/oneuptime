@@ -41,8 +41,10 @@ import UpdateScopePermission from "../Types/Database/Permissions/UpdateScopePerm
 import OwnedScopePermission from "../Types/Database/Permissions/OwnedScopePermission";
 import AccessControlPermission, {
   ColumnKeptToLabels,
-  RelatedColumnsKeptToLabels,
 } from "../Types/Database/Permissions/AccessControlPermission";
+import RelatedRecordReach, {
+  RelatedColumnsKept,
+} from "../Types/Database/Permissions/RelatedRecordReach";
 import SortValidator from "../Types/Database/Permissions/SortValidator";
 import RuleOwningTeams from "../Utils/Rules/RuleOwningTeams";
 import RuleSetCache from "../Utils/Rules/RuleSetCache";
@@ -308,8 +310,8 @@ const RULE_CRITERIA_RELATION_OPERATORS: ReadonlySet<RuleCriteriaOperator> =
  */
 interface KeptColumnsOfRead {
   byProject: Map<string, Array<ColumnKeptToLabels>>;
-  related: Array<RelatedColumnsKeptToLabels>;
-  relatedByProject: Map<string, Array<RelatedColumnsKeptToLabels>>;
+  related: Array<RelatedColumnsKept>;
+  relatedByProject: Map<string, Array<RelatedColumnsKept>>;
 }
 
 // An update or a delete whose rows keepRowsCallerMayWrite reads.
@@ -11771,9 +11773,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   /*
    * The ids, in lower case, of the records of `relatedModelType` - a model a
    * read's relation reaches - that `query` finds, read as OneUptime: for a
-   * read that asks only which of the related records it read a grant's
-   * condition keeps (AccessControlPermission
-   * .withholdRelatedColumnsKeptToLabels, #11438).
+   * read that asks only which of the related records it read a reach's
+   * condition keeps (RelatedRecordReach.withholdRelatedColumnsKept, #11438,
+   * #10472).
    */
   private async findRelatedIdsAsOneUptime(
     relatedModelType: { new (): BaseModel },
@@ -11984,20 +11986,21 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     /*
      * And the columns of related records it selects through a relation that
      * are held to their own read there, for a caller who reads them on some
-     * labels only (#11438): left out of the related records their grant
-     * does not reach. They narrow nothing - a relation's select never did -
+     * of those records only - by the related records' labels, owners and
+     * blocks (#11438, #10472): left out of the related records their reach
+     * does not keep. They narrow nothing - a relation's select never did -
      * and were read on every related record.
      */
-    const relatedColumnsKeptToLabels: Array<RelatedColumnsKeptToLabels> =
-      AccessControlPermission.getRelatedColumnsKeptToLabels(
+    const relatedColumnsKept: Array<RelatedColumnsKept> =
+      RelatedRecordReach.getRelatedColumnsKept(
         this.modelType,
         onBeforeFind.select,
         onBeforeFind.props,
       );
-    const relatedColumnsKeptToLabelsByProject: Map<
+    const relatedColumnsKeptByProject: Map<
       string,
-      Array<RelatedColumnsKeptToLabels>
-    > = AccessControlPermission.getRelatedColumnsKeptToLabelsByProject(
+      Array<RelatedColumnsKept>
+    > = RelatedRecordReach.getRelatedColumnsKeptByProject(
       this.modelType,
       onBeforeFind.select,
       onBeforeFind.props,
@@ -12030,6 +12033,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       askedSort,
       {
         columnsWithheldPerRecord: columnsWithheldPerRecord,
+        relatedColumnsWithheldPerRecord: true,
       },
     );
 
@@ -12059,8 +12063,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       columnsKeptToLabels: columnsKeptToLabels,
       keptElsewhere: {
         byProject: columnsKeptToLabelsByProject,
-        related: relatedColumnsKeptToLabels,
-        relatedByProject: relatedColumnsKeptToLabelsByProject,
+        related: relatedColumnsKept,
+        relatedByProject: relatedColumnsKeptByProject,
       },
     };
   }
@@ -12261,6 +12265,21 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       });
 
       /*
+       * And by a related record's column the caller reads on some of the
+       * related records only - by their labels, owners and blocks - only
+       * where no row this read matches names one outside them (#10472). See
+       * RelatedRecordReach.checkRelationSortOfRows.
+       */
+      await RelatedRecordReach.checkRelationSortOfRows({
+        modelType: this.modelType,
+        sort: onBeforeFind.sort,
+        where: onBeforeFind.query,
+        props: narrowed.asker,
+        repository: this.getRepository(),
+        withDeleted: withDeleted || false,
+      });
+
+      /*
        * repository.find, with a page of a joined read taken in one query
        * where one query gives the same page (PagedFind). An order through a
        * relation by a person's name, picture or two-factor flag reads each
@@ -12345,26 +12364,22 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       /*
        * The columns of related records read through a relation that are
        * held to their own read there, left out of the related records the
-       * caller's grant to read them does not reach (#11438,
-       * AccessControlPermission.getRelatedColumnsKeptToLabels).
+       * caller's read of them does not reach - by their labels, owners and
+       * blocks (#11438, #10472, RelatedRecordReach.getRelatedColumnsKept).
        */
-      decryptedItems =
-        await AccessControlPermission.withholdRelatedColumnsKeptToLabels({
-          modelType: this.modelType,
-          rows: decryptedItems,
-          kept: narrowed.keptElsewhere.related,
-          keptByProject: narrowed.keptElsewhere.relatedByProject,
-          props: onBeforeFind.props,
-          findRelatedIds: async (
-            relatedModelType: { new (): BaseModel },
-            query: Query<BaseModel>,
-          ): Promise<Array<string>> => {
-            return await this.findRelatedIdsAsOneUptime(
-              relatedModelType,
-              query,
-            );
-          },
-        });
+      decryptedItems = await RelatedRecordReach.withholdRelatedColumnsKept({
+        modelType: this.modelType,
+        rows: decryptedItems,
+        kept: narrowed.keptElsewhere.related,
+        keptByProject: narrowed.keptElsewhere.relatedByProject,
+        props: onBeforeFind.props,
+        findRelatedIds: async (
+          relatedModelType: { new (): BaseModel },
+          query: Query<BaseModel>,
+        ): Promise<Array<string>> => {
+          return await this.findRelatedIdsAsOneUptime(relatedModelType, query);
+        },
+      });
 
       /*
        * A record's files only for someone who may see them; anyone else

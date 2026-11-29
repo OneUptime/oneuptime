@@ -558,7 +558,7 @@ Check **Open a Case on Match** on the rule's **On Match** step. A detection abou
 :::
 
 :::details Nobody was told about a case
-Look at the case's **Timeline**, which says who was notified. A **New security case** notification goes to the people whose chosen priority the case reaches, so a Medium case notifies nobody who kept the default, **High and above**. Check that the people who should hear can see security cases (a Security role, or Project Owner or Admin), and that the notification is on for them under **User Settings → Notification Settings → Security**.
+Look at the case's **Timeline**, which says who was notified. A **New security case** notification goes to the people whose chosen priority the case reaches, so a Medium case notifies nobody who kept the default, **High and above**. Check that the people who should hear can see security cases (a Security role, or Project Owner or Project Admin), and that the notification is on for them under **User Settings → Notification Settings → Security**.
 :::
 
 :::details A case shows no due time

@@ -313,6 +313,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Block always wins.",
     "Owned",
     "Acting on the whole project takes a permission that reaches it.",
+    // A detail of one resource read on another, by the first's reach (#10472).
+    "A detail of one resource shown on another follows the first resource's permissions.",
     // What the Dashboard locks, and why (#11435, #11436).
     "The Dashboard locks what your permission does not reach, and says why.",
     "Notification.",

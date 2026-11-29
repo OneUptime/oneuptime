@@ -188,6 +188,24 @@ describe("translation calls", () => {
       textsOf(scan(`const a = t("{{count}}"); const b = tx("—");`)),
     ).toEqual([]);
   });
+
+  /*
+   * #11556: a template that joins its values with marks is a key, which a
+   * language words with its own marks ("{{label}}، {{maintenance}}").
+   * Values and spaces only have nothing to word.
+   */
+  test("a translation key that joins its values with marks is a key", () => {
+    expect(
+      textsOf(
+        scan(`
+          const a = translationKey("{{label}}, {{maintenance}}");
+          const b = translator.translateTemplate("{{label}}: {{value}}", values);
+          const c = t("{{first}} {{second}}");
+          const d = { title: "{{title}} ({{unit}})" };
+        `),
+      ),
+    ).toEqual(["{{label}}, {{maintenance}}", "{{label}}: {{value}}"]);
+  });
 });
 
 describe("nested keys read with t()", () => {
@@ -1423,6 +1441,16 @@ describe("isTranslatableText", () => {
     expect(isTranslatableText("# Heading\n\nText", "call")).toBe(true);
     expect(isTranslatableText("{{count}}", "call")).toBe(false);
     expect(isTranslatableText("42", "plural")).toBe(false);
+  });
+
+  test("an explicit translation key with no letters is trusted when it joins its values with marks", () => {
+    expect(isTranslatableText("{{label}}, {{maintenance}}", "call")).toBe(true);
+    expect(isTranslatableText("{{percent}}%", "call")).toBe(true);
+    expect(isTranslatableText("{{count}} {{noun}}", "call")).toBe(false);
+    expect(isTranslatableText("{{count}} 2", "call")).toBe(false);
+    expect(isTranslatableText("{{label}}, {{maintenance}}", "prop")).toBe(
+      false,
+    );
   });
 });
 

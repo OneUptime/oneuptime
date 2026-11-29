@@ -17,6 +17,19 @@ type RelationReadMetadata = Pick<
 >;
 
 /*
+ * Why a reader may read none of a model's records, whatever they carry
+ * (RelationReadersUtil.getWhyNoneIsRead): a block with no labels on one of
+ * the table's read permissions, or a record the model is read through that
+ * the reader may not read at all.
+ */
+export interface NoneReadReason {
+  blockedPermission?: Permission | undefined;
+  readThrough?:
+    | { model: BaseModel; permissions: Array<Permission> }
+    | undefined;
+}
+
+/*
  * WHO MAY READ A COLUMN THROUGH A RELATION: the one rule, for the server's
  * checks of a select, a filter and an order through a relation
  * (QueryPermission, SortValidator), for the dashboard's reads
@@ -70,6 +83,11 @@ export default class RelationReadersUtil {
     held: HeldPermissions;
     notCounted?: ReadonlyArray<Permission> | undefined;
   }): boolean {
+    // A record the reader may read none of is read through no relation (#10472).
+    if (RelationReadersUtil.getWhyNoneIsRead(data.relatedModel, data.held)) {
+      return false;
+    }
+
     const counted: (permissions: Array<Permission>) => Array<Permission> = (
       permissions: Array<Permission>,
     ): Array<Permission> => {
@@ -103,6 +121,96 @@ export default class RelationReadersUtil {
         columnPermissions: columnPermissions,
       }),
     });
+  }
+
+  /*
+   * WHY `held` READS NONE OF A MODEL'S RECORDS, whatever labels or owners
+   * they have, beyond not holding its read at all - or null (#10472):
+   *
+   *   - a block with no labels takes one of the table's read permissions
+   *     away: the table's own read is refused, as the server refuses it
+   *     (TablePermission.checkTableLevelBlockPermissions);
+   *   - the model is read through another record (@CanAccessIfCanReadOn - a
+   *     playbook run through its security case) whose read `held` takes
+   *     away by such a block, or holds none of - nor its operational
+   *     resource wildcard - where the model's shipped readers read that
+   *     record too (isParentReadOptional false): a permission on the rows
+   *     alone reaches none of them (BasePermission.isHeldToParentRead).
+   *
+   * A column of such a record is read by nobody through a relation, as by
+   * nobody on the record: canReadRelatedColumn says no, and a select, a
+   * filter or an order of it through a relation is refused, saying why.
+   */
+  public static getWhyNoneIsRead(
+    model: BaseModel,
+    held: HeldPermissions,
+  ): NoneReadReason | null {
+    const blocked: Permission | undefined = (
+      model.getReadPermissions() || []
+    ).find((permission: Permission): boolean => {
+      return HeldPermissionsUtil.isBlockedFromAny(held, [permission]);
+    });
+
+    if (blocked) {
+      return { blockedPermission: blocked };
+    }
+
+    const parentColumn: string | null = model.canAccessIfCanReadOn;
+
+    /*
+     * A reader who holds none of the model's own read permissions reads none
+     * of its records for that reason, which the column's own check says
+     * (canReadRelatedColumn): what they need is the model's read.
+     */
+    if (
+      !parentColumn ||
+      !HeldPermissionsUtil.isGrantedAny(
+        held,
+        model.getReadPermissions() || [],
+        {
+          wildcard: HeldPermissionsUtil.getModelWildcard({
+            isOperationalResource: model.isOperationalResource,
+            operation: "read",
+          }),
+        },
+      )
+    ) {
+      return null;
+    }
+
+    const parentModelType: unknown =
+      model.getTableColumnMetadata(parentColumn)?.modelType;
+
+    if (typeof parentModelType !== "function") {
+      return null;
+    }
+
+    const parent: BaseModel = new (parentModelType as { new (): BaseModel })();
+    const parentRead: Array<Permission> = parent.getReadPermissions() || [];
+
+    const parentBlocked: Permission | undefined = parentRead.find(
+      (permission: Permission): boolean => {
+        return HeldPermissionsUtil.isBlockedFromAny(held, [permission]);
+      },
+    );
+
+    if (parentBlocked) {
+      return { blockedPermission: parentBlocked };
+    }
+
+    if (
+      model.isParentReadOptional ||
+      HeldPermissionsUtil.isGrantedAny(held, parentRead, {
+        wildcard: HeldPermissionsUtil.getModelWildcard({
+          isOperationalResource: parent.isOperationalResource,
+          operation: "read",
+        }),
+      })
+    ) {
+      return null;
+    }
+
+    return { readThrough: { model: parent, permissions: parentRead } };
   }
 
   /*
