@@ -1,8 +1,17 @@
 import RunCron from "../../Utils/Cron";
-import runMonitorSweep from "../../Utils/MonitorSweep";
+import runMonitorSweep, {
+  MONITOR_SWEEP_CONCURRENCY,
+  shouldDispatchSweepToQueue,
+} from "../../Utils/MonitorSweep";
+import { forEachWithConcurrency } from "../../Utils/BatchedWork";
+import TelemetryQueueService, {
+  MonitorSweepEvaluationJobData,
+} from "../../../Telemetry/Services/Queue/TelemetryQueueService";
 import { CheckOn } from "Common/Types/Monitor/CriteriaFilter";
 import IncomingMonitorRequest from "Common/Types/Monitor/IncomingMonitor/IncomingMonitorRequest";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
 import { EVERY_THIRTY_SECONDS } from "Common/Utils/CronTime";
 import MonitorService from "Common/Server/Services/MonitorService";
 import logger from "Common/Server/Utils/Logger";
@@ -65,9 +74,268 @@ RunCron(
         currentMonitorStatusId: true,
       },
       processMonitor: checkHeartBeat,
+      onPage: checkHeartbeatPage,
     });
   },
 );
+
+const checkHeartbeatPage: (
+  monitors: Array<Monitor>,
+  context: { isAcquired: () => boolean },
+) => Promise<void> = async (
+  monitors: Array<Monitor>,
+  context: { isAcquired: () => boolean },
+): Promise<void> => {
+  const monitorsWithSteps: Array<Monitor> = monitors.filter(
+    (monitor: Monitor): boolean => {
+      if (!monitor.monitorSteps || !monitor.id) {
+        logger.debug("Monitor has no steps. Skipping...");
+        return false;
+      }
+      return true;
+    },
+  );
+
+  if (monitorsWithSteps.length === 0 || !context.isAcquired()) {
+    return;
+  }
+
+  /*
+   * Pipelined write-fence check across the whole page (1 Redis MGET instead
+   * of N GETs, #11746).
+   */
+  const writesDue: Set<string> = await MonitorHeartbeatState.getWritesDueBatch({
+    monitorIds: monitorsWithSteps.map((monitor: Monitor): ObjectID => {
+      return monitor.id!;
+    }),
+    write: HeartbeatWrite.IncomingRequestCheck,
+  });
+
+  const failedStampMonitorIds: Set<string> = new Set<string>();
+  const stampedMonitorIds: Array<ObjectID> = [];
+  const monitorsToStamp: Array<Monitor> = monitorsWithSteps.filter(
+    (monitor: Monitor): boolean => {
+      return writesDue.has(monitor.id!.toString().toLowerCase());
+    },
+  );
+
+  if (monitorsToStamp.length > 0 && context.isAcquired()) {
+    await forEachWithConcurrency<Monitor>({
+      items: monitorsToStamp,
+      concurrency: MONITOR_SWEEP_CONCURRENCY,
+      work: async (monitor: Monitor): Promise<void> => {
+        if (!context.isAcquired()) {
+          return;
+        }
+        await MonitorService.updateColumnsByIdWithoutHooks({
+          id: monitor.id!,
+          data: {
+            incomingRequestMonitorHeartbeatCheckedAt:
+              OneUptimeDate.getCurrentDate(),
+          },
+        });
+        stampedMonitorIds.push(monitor.id!);
+      },
+      onError: (monitor: Monitor, error: unknown): void => {
+        failedStampMonitorIds.add(monitor.id!.toString().toLowerCase());
+        logMonitorEvaluationError({
+          error: error,
+          message: `Error while processing incoming request monitor: ${monitor.id?.toString()}`,
+          attributes: { projectId: monitor.projectId?.toString() },
+        });
+      },
+    });
+
+    if (stampedMonitorIds.length > 0) {
+      await MonitorHeartbeatState.markWrittenBatch({
+        monitorIds: stampedMonitorIds,
+        write: HeartbeatWrite.IncomingRequestCheck,
+        everySeconds: MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS,
+      });
+    }
+  }
+
+  if (!context.isAcquired()) {
+    return;
+  }
+
+  const eligibleMonitors: Array<Monitor> = monitorsWithSteps.filter(
+    (monitor: Monitor): boolean => {
+      if (failedStampMonitorIds.has(monitor.id!.toString().toLowerCase())) {
+        return false;
+      }
+
+      const processRequest: boolean = shouldProcessRequest(monitor);
+      logger.debug(
+        `Monitor: ${monitor.id} should process request: ${processRequest}`,
+      );
+      return processRequest;
+    },
+  );
+
+  if (eligibleMonitors.length === 0) {
+    return;
+  }
+
+  /*
+   * Pipelined arrival tracking across the page (1 Redis pipeline instead of N
+   * EVAL round trips, #11746). Falls back to per-monitor `track` when mocked
+   * without `trackBatch` in unit tests.
+   */
+  const trackInputs: Array<{
+    secretKey: ObjectID | undefined;
+    receivedAt: Date;
+  }> = eligibleMonitors.map((monitor: Monitor) => {
+    const latestRequest: IncomingMonitorRequest | undefined =
+      monitor.incomingMonitorRequestAsReceived || undefined;
+    return {
+      secretKey: monitor.incomingRequestSecretKey,
+      receivedAt: latestRequest?.incomingRequestReceivedAt || monitor.createdAt!,
+    };
+  });
+
+  const latestReceivedAts: Array<Date> =
+    typeof IncomingRequestReceivedAtStore.trackBatch === "function"
+      ? await IncomingRequestReceivedAtStore.trackBatch(trackInputs)
+      : await Promise.all(
+          trackInputs.map(
+            (input: {
+              secretKey: ObjectID | undefined;
+              receivedAt: Date;
+            }): Promise<Date> => {
+              return IncomingRequestReceivedAtStore.track(input);
+            },
+          ),
+        );
+
+  const checkedAt: Date = OneUptimeDate.getCurrentDate();
+  const candidates: Array<{
+    monitor: Monitor;
+    request: IncomingMonitorRequest;
+  }> = eligibleMonitors.map((monitor: Monitor, index: number) => {
+    const latestRequest: IncomingMonitorRequest | undefined =
+      monitor.incomingMonitorRequestAsReceived || undefined;
+    const latestReceivedAt: Date = latestReceivedAts[index]!;
+
+    const incomingRequest: IncomingMonitorRequest = {
+      ...(latestRequest || {}),
+      incomingRequestReceivedAt:
+        IncomingRequestReceivedAtStore.getReceivedAtAsOf(
+          latestReceivedAt,
+          checkedAt,
+        ),
+      onlyCheckForIncomingRequestReceivedAt: true,
+      monitorId: monitor.id!,
+      projectId: monitor.projectId!,
+      checkedAt: checkedAt,
+    };
+
+    return {
+      monitor: monitor,
+      request: incomingRequest,
+    };
+  });
+
+  /*
+   * Pipelined skip check across the page (1 Redis MGET instead of N GETs, #11746).
+   */
+  const skippableIds: Set<string> =
+    await MonitorHeartbeatState.canSkipEvaluationBatch({
+      kind: HeartbeatKind.IncomingRequest,
+      evaluations: candidates.map(
+        (candidate: {
+          monitor: Monitor;
+          request: IncomingMonitorRequest;
+        }) => {
+          return {
+            kind: HeartbeatKind.IncomingRequest,
+            monitorId: candidate.monitor.id!,
+            receivedAt: candidate.request.incomingRequestReceivedAt,
+            monitorSteps: candidate.monitor.monitorSteps,
+            monitorStatusId: candidate.monitor.currentMonitorStatusId,
+            now: checkedAt,
+          };
+        },
+      ),
+    });
+
+  const dueCandidates: Array<{
+    monitor: Monitor;
+    request: IncomingMonitorRequest;
+  }> = candidates.filter(
+    (candidate: { monitor: Monitor; request: IncomingMonitorRequest }) => {
+      if (skippableIds.has(candidate.monitor.id!.toString().toLowerCase())) {
+        logger.debug(
+          `Incoming request monitor ${candidate.monitor.id?.toString()}: its latest request was evaluated and no heartbeat window has passed since. Skipping.`,
+        );
+        return false;
+      }
+      return true;
+    },
+  );
+
+  if (dueCandidates.length === 0 || !context.isAcquired()) {
+    return;
+  }
+
+  if (shouldDispatchSweepToQueue()) {
+    try {
+      const bulkJobs: Array<MonitorSweepEvaluationJobData> = dueCandidates.map(
+        (candidate: {
+          monitor: Monitor;
+          request: IncomingMonitorRequest;
+        }): MonitorSweepEvaluationJobData => {
+          return {
+            kind: "incoming-request",
+            monitorId: candidate.monitor.id!.toString(),
+            projectId: candidate.monitor.projectId!.toString(),
+            payload: candidate.request as unknown as JSONObject,
+          };
+        },
+      );
+      await TelemetryQueueService.addMonitorSweepEvaluationJobsBulk(bulkJobs);
+      return;
+    } catch (error) {
+      logger.error(
+        `IncomingRequestMonitor:CheckHeartbeat failed to bulk-enqueue ${dueCandidates.length} monitor evaluations; falling back to inline evaluation.`,
+      );
+      logger.error(error);
+    }
+  }
+
+  await forEachWithConcurrency<{
+    monitor: Monitor;
+    request: IncomingMonitorRequest;
+  }>({
+    items: dueCandidates,
+    concurrency: MONITOR_SWEEP_CONCURRENCY,
+    work: async (candidate: {
+      monitor: Monitor;
+      request: IncomingMonitorRequest;
+    }): Promise<void> => {
+      if (!context.isAcquired()) {
+        return;
+      }
+      logger.debug(
+        `Processing incoming request monitor: ${candidate.monitor.id?.toString()}`,
+      );
+      await MonitorResourceUtil.monitorResource(candidate.request);
+      logger.debug(
+        `Processed incoming request monitor: ${candidate.monitor.id?.toString()}`,
+      );
+    },
+    onError: (
+      candidate: { monitor: Monitor; request: IncomingMonitorRequest },
+      error: unknown,
+    ): void => {
+      logMonitorEvaluationError({
+        error: error,
+        message: `Error while processing incoming request monitor: ${candidate.monitor.id?.toString()}`,
+        attributes: { projectId: candidate.monitor.projectId?.toString() },
+      });
+    },
+  });
+};
 
 const checkHeartBeat: (monitor: Monitor) => Promise<void> = async (
   monitor: Monitor,

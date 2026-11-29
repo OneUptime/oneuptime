@@ -83,7 +83,9 @@ export type ProbeIngestJobType =
   // A device's newest poll, from NetworkDevicePollLatestStore.
   | "network-device-poll"
   // A sender's waiting traps, from SnmpTrapPendingStore.
-  | "snmp-trap-batch";
+  | "snmp-trap-batch"
+  // A sweep-dispatched monitor evaluation fanned out onto QueueName.MonitorIngest (#11746).
+  | "monitor-sweep-evaluation";
 
 /*
  * Every kind of probe ingest this release processes. A kind a newer release
@@ -101,6 +103,7 @@ const PROBE_INGEST_JOB_TYPES: Record<ProbeIngestJobType, true> = {
   "network-device-walk": true,
   "network-device-poll": true,
   "snmp-trap-batch": true,
+  "monitor-sweep-evaluation": true,
 };
 
 export function isKnownProbeIngestJobType(
@@ -326,6 +329,22 @@ export interface ProbeIngestJobData {
         sourceIpAddress: string;
       }
     | undefined;
+  /*
+   * For monitor-sweep-evaluation: a heartbeat / server / probe-status sweep
+   * check fanned out via QueueName.MonitorIngest (#11746).
+   */
+  monitorSweepEvaluation?: MonitorSweepEvaluationJobData | undefined;
+}
+
+export interface MonitorSweepEvaluationJobData {
+  kind:
+    | "incoming-request"
+    | "incoming-email"
+    | "server-monitor"
+    | "probe-status";
+  monitorId: string;
+  projectId: string;
+  payload?: JSONObject | undefined;
 }
 
 export interface ServerMonitorIngestJobData {
@@ -2071,6 +2090,78 @@ export default class TelemetryQueueService {
           const sanitizedJobId: string = rawJobId.replace(/:/g, "-");
           const sanitizedDedupId: string =
             `telemetry-monitor-evaluation-${monitorId}`.replace(/:/g, "-");
+
+          return {
+            name: "ProcessTelemetry",
+            data: jobData as unknown as JSONObject,
+            opts: {
+              jobId: sanitizedJobId,
+              attempts: 3,
+              backoff: {
+                type: "exponential",
+                delay: 5000,
+              },
+              deduplication: {
+                id: sanitizedDedupId,
+                keepLastIfActive: true,
+              },
+            },
+          };
+        },
+      );
+
+      await queue.addBulk(bulkJobs);
+    }
+  }
+
+  /**
+   * Bulk-enqueue monitor sweep evaluations onto `QueueName.MonitorIngest` in
+   * a single BullMQ `addBulk` pipeline per chunk so heartbeat, server-monitor,
+   * and probe-status sweeps fan out across all worker pods instead of running
+   * inline on one pod at concurrency 10 (#11746).
+   */
+  public static async addMonitorSweepEvaluationJobsBulk(
+    items: Array<MonitorSweepEvaluationJobData>,
+  ): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+
+    const queueName: QueueName = getQueueNameForTelemetryType(
+      TelemetryType.ProbeIngest,
+    );
+    const queue: ReturnType<typeof Queue.getQueue> = Queue.getQueue(queueName);
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const unixNano: number = OneUptimeDate.getCurrentDateAsUnixNano();
+    const bulkChunkSize: number = 500;
+
+    type BulkJob = Parameters<typeof queue.addBulk>[0][number];
+
+    for (let start: number = 0; start < items.length; start += bulkChunkSize) {
+      const chunk: Array<MonitorSweepEvaluationJobData> = items.slice(
+        start,
+        start + bulkChunkSize,
+      );
+
+      const bulkJobs: Array<BulkJob> = chunk.map(
+        (item: MonitorSweepEvaluationJobData): BulkJob => {
+          const probeIngest: ProbeIngestJobData = {
+            jobType: "monitor-sweep-evaluation",
+            ingestionTimestamp: now,
+            monitorSweepEvaluation: item,
+          };
+
+          const jobData: TelemetryIngestJobData = {
+            type: TelemetryType.ProbeIngest,
+            projectId: item.projectId,
+            ingestionTimestamp: now,
+            probeIngest: probeIngest,
+          };
+
+          const rawJobId: string = `monitor-sweep-${item.kind}-${item.monitorId}-${unixNano}-${ObjectID.generate().toString()}`;
+          const sanitizedJobId: string = rawJobId.replace(/:/g, "-");
+          const sanitizedDedupId: string =
+            `monitor-sweep-${item.kind}-${item.monitorId}`.replace(/:/g, "-");
 
           return {
             name: "ProcessTelemetry",
