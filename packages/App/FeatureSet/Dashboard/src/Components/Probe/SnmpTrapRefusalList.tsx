@@ -52,9 +52,10 @@ export interface ComponentProps {
 }
 
 /*
- * The devices one refusal came from: "Devices: core-sw-01, core-sw-02, edge-fw
- * and 2 more devices", each name as written and linked to its device's page,
- * the first SNMP_TRAP_REFUSAL_DEVICES_NAMED by name and the rest counted.
+ * The devices one refusal came from: "Devices: core-sw-01, core-sw-02,
+ * edge-fw, and 2 more devices", each name as written and linked to its
+ * device's page, the first SNMP_TRAP_REFUSAL_DEVICES_NAMED by name and the
+ * rest counted, the items set apart the reader's way (IsolatedTextList).
  */
 const RefusalDevices: FunctionComponent<{
   devices: Array<SnmpTrapRefusalDevice>;
