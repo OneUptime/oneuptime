@@ -1454,15 +1454,16 @@ test.describe("Costs", () => {
       "Tags",
       "Cost groups",
     ]);
+    // It names every choice above, cost groups too (#11570), and no account.
     await expect(
       page.getByText(
-        "What cost the most: by service, Region or resource, by App Platforms environment or app, or by tag.",
+        "What cost the most: by service, Region or resource, by App Platforms environment or app, by tag, or by cost group.",
         { exact: true },
       ),
     ).toBeVisible();
     await expect(
       page.getByText(
-        "What cost the most: by service, Region, account or resource, by App Platforms environment or app, or by tag.",
+        "What cost the most: by service, Region, account or resource, by App Platforms environment or app, by tag, or by cost group.",
         { exact: true },
       ),
     ).toHaveCount(0);
