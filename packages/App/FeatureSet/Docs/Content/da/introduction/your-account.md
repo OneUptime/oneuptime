@@ -24,6 +24,7 @@ Klik på dit billede øverst til højre i dashboardet.
 | Punkt | Hvad det gør |
 | --- | --- |
 | **Brugerprofil** | Åbner **Brugerprofil**: dit navn, din e-mail, din tidszone, dit sprog, dit billede og sikkerheden ved dit login. |
+| **Mine notifikationer og vagtplan** | Åbner **Brugerindstillinger** for det aktuelle projekt: hvordan OneUptime kontakter dig, og hvornår du bliver alarmeret. |
 | **Admin-dashboard** | Åbner Admin Dashboard. Kun hovedadministratorer på en selvhostet installation ser det. |
 | **Tema** | Vælger dashboardets tema: **Lyst**, **Mørkt** eller **System**, som er lyst eller mørkt, alt efter hvordan din enhed er indstillet. |
 | **Log ud** | Logger dig ud, med det samme på alle OneUptime-servere. Hvor din administrator har sat det op, logger den dig også ud af din identitetsudbyder. |

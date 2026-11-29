@@ -4063,7 +4063,13 @@ describe("Your Account", () => {
       },
     );
 
-    expect(keys).toEqual(["label", "profile", "adminDashboard", "signOut"]);
+    expect(keys).toEqual([
+      "label",
+      "profile",
+      "userSettings",
+      "adminDashboard",
+      "signOut",
+    ]);
 
     /*
      * The theme is one row between Admin Dashboard and Sign Out, which draws
@@ -4107,6 +4113,7 @@ describe("Your Account", () => {
       }),
     ).toEqual([
       english.userProfile["profile"] as string,
+      english.userProfile["userSettings"] as string,
       english.userProfile["adminDashboard"] as string,
       "Theme",
       english.userProfile["signOut"] as string,
@@ -4115,15 +4122,15 @@ describe("Your Account", () => {
     expect(menu).toContain(
       'User.isMasterAdmin() ? ( <IconDropdownItem title={t("userProfile.adminDashboard")}',
     );
-    expect((rows[1] as Array<string>)[1]).toContain(
+    expect((rows[2] as Array<string>)[1]).toContain(
       "Only master admins of a self-hosted installation see it.",
     );
-    expect(boldSpans((rows[2] as Array<string>)[1] as string)).toEqual([
+    expect(boldSpans((rows[3] as Array<string>)[1] as string)).toEqual([
       "Light",
       "Dark",
       "System",
     ]);
-    expect((rows[2] as Array<string>)[1]).toContain(
+    expect((rows[3] as Array<string>)[1]).toContain(
       "which is light or dark as your device is set",
     );
   });
