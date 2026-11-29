@@ -231,7 +231,7 @@ function makeWorld() {
           return [name, evaluateExpressions(String(value), CONTEXT)];
         }),
       );
-      const result = spawnSync("bash", ["-e", "-c", script], {
+      const result = spawnSync("bash", ["--norc", "-e", "-c", script], {
         cwd: workspace,
         encoding: "utf8",
         env: { ...env, ...jobEnv },
