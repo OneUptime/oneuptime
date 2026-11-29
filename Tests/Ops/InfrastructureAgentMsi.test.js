@@ -13,6 +13,12 @@
  * program while the agent's service runs it, so the installer stops the
  * service before its files go and starts it again after.
  *
+ * The ProductCode and PackageCode are build-msi.sh's, UUIDs of the package it
+ * built (#11504): a second build of the same commit is the same MSI, and any
+ * other build has other codes. wixl made both up for every build (Id='*').
+ * InfrastructureAgentReproducibleBuild.test.js builds the MSIs and checks the
+ * codes and the bytes.
+ *
  * What the installer does is only seen on Windows: the "Infrastructure Agent
  * MSI Test" workflow builds two versions and installs, upgrades, downgrades
  * and uninstalls them there (windows/test-msi-upgrade.ps1). This suite holds
@@ -21,8 +27,9 @@
  *
  *   - the UpgradeCode, the component's Guid and the install directory are the
  *     ones installed agents have, and never change;
- *   - a new ProductCode each build, a per-machine install, and a major upgrade
- *     that also replaces a build of the same version and refuses a downgrade;
+ *   - a ProductCode of each build's own, a per-machine install, and a major
+ *     upgrade that also replaces a build of the same version and refuses a
+ *     downgrade;
  *   - the service: stopped by every install and uninstall, started after an
  *     install or upgrade, deleted by an uninstall that is not part of an
  *     upgrade, with failures ignored where there may be no service;
@@ -100,11 +107,36 @@ const sequence = Object.fromEntries(
 );
 
 describe(`${WXS}: upgrades`, () => {
-  test("keeps the UpgradeCode installed agents have, and takes a new ProductCode each build", () => {
+  test("keeps the UpgradeCode installed agents have, and takes the ProductCode and PackageCode build-msi.sh gives each build", () => {
     expect(product.attributes.UpgradeCode).toBe(UPGRADE_CODE);
-    expect(product.attributes.Id).toBe("*");
-    expect(only(product, "Package").attributes.Id).toBe("*");
+    // Not '*', with which wixl made both up for every build, so no build of
+    // the same commit was the same MSI (#11504).
+    expect(product.attributes.Id).toBe("$(var.ProductCode)");
+    expect(only(product, "Package").attributes.Id).toBe("$(var.PackageCode)");
     expect(product.attributes.Version).toBe("$(var.Version)");
+  });
+
+  /*
+   * The nil UUID for each at first, then UUIDs of the package as built
+   * with it: so another program, version, commit or wixl is another
+   * ProductCode, and every build still upgrades another, as it did when
+   * wixl made the codes up.
+   */
+  test("build-msi.sh gives each MSI codes made from the package it built", () => {
+    const build = read(BUILD);
+
+    expect(build).toContain(
+      'NIL_UUID="00000000-0000-0000-0000-000000000000"',
+    );
+    expect(build).toContain('-D "ProductCode=$NIL_UUID"');
+    expect(build).toContain('-D "PackageCode=$NIL_UUID"');
+    expect(build).toContain(
+      '"https://oneuptime.com/infrastructure-agent/msi/" + kind + "/sha256/" + digest',
+    );
+    expect(build).toContain(
+      "UPDATE \\`Property\\` SET \\`Value\\` = '{$PRODUCT_CODE}' WHERE \\`Property\\` = 'ProductCode'",
+    );
+    expect(build).toContain('summary_table "$BUILD_DIR/codes.idt" "9\t{$PACKAGE_CODE}"');
   });
 
   test("installs per machine, as an agent that runs as a service must", () => {
@@ -275,7 +307,10 @@ describe(`${BUILD}`, () => {
     expect(build).toContain('wixl -a "${WIXL_ARCHES[$i]}"');
     expect(build).toContain('-D "Arch=$ARCH"');
     expect(build).toContain('-D "Version=$APP_VERSION"');
-    expect(build).toContain('-D "Binary=$BINARY"');
+    // The program GoReleaser built, copied with the commit's time, which the
+    // MSI's cabinet keeps (#11504).
+    expect(build).toContain('cp "$BINARY" "$PROGRAM"');
+    expect(build).toContain('-D "Binary=$PROGRAM"');
   });
 });
 
