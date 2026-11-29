@@ -39,6 +39,10 @@ import RecommendationType from "Common/Types/Recommendation/RecommendationType";
 import MonitorRecommendationCatalog, {
   MonitorRecommendationResourceTypeDefinition,
 } from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+import FleetAlertPolicyBuilder, {
+  FleetScopeDefinition,
+  MonitorRecommendationScope,
+} from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
 import { MonitorRecommendationSeverityOption } from "Common/Types/Monitor/Recommendation/MonitorRecommendationSeverityMapper";
 import MonitorRecommendationCoverageApi from "./MonitorRecommendationCoverageApi";
 import {
@@ -194,6 +198,12 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
   const [coveredMonitorIds, setCoveredMonitorIds] = useState<
     Map<string, ObjectID>
   >(new Map<string, ObjectID>());
+  const [fleetCoveredMonitorIds, setFleetCoveredMonitorIds] = useState<
+    Map<string, ObjectID>
+  >(new Map<string, ObjectID>());
+  const [scope, setScope] = useState<MonitorRecommendationScope>(
+    MonitorRecommendationScope.SingleResource,
+  );
   const [dismissals, setDismissals] = useState<Array<RecommendationDismissal>>(
     [],
   );
@@ -266,6 +276,13 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
 
   const definition: MonitorRecommendationResourceTypeDefinition | undefined =
     MonitorRecommendationCatalog.getResourceTypeDefinition(props.resourceType);
+
+  const supportsFleetScope: boolean =
+    FleetAlertPolicyBuilder.supportsFleetScope(props.resourceType);
+  const fleetScopeDefinition: FleetScopeDefinition | undefined =
+    FleetAlertPolicyBuilder.getFleetScopeDefinition(props.resourceType);
+  const isFleetScope: boolean =
+    supportsFleetScope && scope === MonitorRecommendationScope.Fleet;
 
   const recommendations: Array<MonitorRecommendation> =
     MonitorRecommendationCatalog.getRecommendations(
@@ -353,14 +370,33 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
      * metric, trace and exception monitors. The page read the first 10,000
      * monitors of each type, so a monitor past them never covered anything.
      */
-    setCoveredMonitorIds(
-      await MonitorRecommendationCoverageApi.getCoveredRecommendationMonitorIds(
-        {
-          recommendations: recommendations,
-          args: buildArgs(defaults),
-        },
-      ),
-    );
+    const [singleCoverage, fleetCoverage]: [
+      Map<string, ObjectID>,
+      Map<string, ObjectID>,
+    ] = await Promise.all([
+      MonitorRecommendationCoverageApi.getCoveredRecommendationMonitorIds({
+        recommendations: recommendations,
+        args: buildArgs(defaults),
+      }),
+      supportsFleetScope
+        ? MonitorRecommendationCoverageApi.getFleetCoveredRecommendationMonitorIds(
+            {
+              recommendations: recommendations,
+              args: {
+                onlineMonitorStatusId: defaults.onlineMonitorStatusId,
+                offlineMonitorStatusId: defaults.offlineMonitorStatusId,
+                defaultIncidentSeverityId: defaults.defaultIncidentSeverityId,
+                defaultAlertSeverityId: defaults.defaultAlertSeverityId,
+              },
+            },
+          ).catch((): Map<string, ObjectID> => {
+            return new Map<string, ObjectID>();
+          })
+        : Promise.resolve(new Map<string, ObjectID>()),
+    ]);
+
+    setCoveredMonitorIds(singleCoverage);
+    setFleetCoveredMonitorIds(fleetCoverage);
   };
 
   type LoadDismissalsFunction = () => Promise<void>;
@@ -433,16 +469,32 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     setActionError("");
     setCreateProgress(null);
 
-    const plan: Array<MonitorRecommendationCreatePlanItem> =
-      MonitorRecommendationCreateUtil.buildCreatePlan({
-        recommendations: recommendations,
-        selectedRecommendationIds: creatableRecommendationIds,
-        args: buildArgs(projectDefaults),
-        resourceDisplayName: props.resourceDisplayName,
-        defaultMonitorStatusId: projectDefaults.defaultMonitorStatusId,
-        notificationSettings: notificationSettings,
-        linkMonitor: props.linkCreatedMonitor,
-      });
+    const plan: Array<MonitorRecommendationCreatePlanItem> = isFleetScope
+      ? FleetAlertPolicyBuilder.buildFleetCreatePlan({
+          recommendations: recommendations,
+          selectedRecommendationIds: creatableRecommendationIds,
+          args: {
+            onlineMonitorStatusId: projectDefaults.onlineMonitorStatusId,
+            offlineMonitorStatusId: projectDefaults.offlineMonitorStatusId,
+            defaultIncidentSeverityId:
+              projectDefaults.defaultIncidentSeverityId,
+            defaultAlertSeverityId: projectDefaults.defaultAlertSeverityId,
+          },
+          defaultMonitorStatusId: projectDefaults.defaultMonitorStatusId,
+          notificationSettings: notificationSettings,
+          coveredRecommendationIds: new Set<string>(
+            fleetCoveredMonitorIds.keys(),
+          ),
+        })
+      : MonitorRecommendationCreateUtil.buildCreatePlan({
+          recommendations: recommendations,
+          selectedRecommendationIds: creatableRecommendationIds,
+          args: buildArgs(projectDefaults),
+          resourceDisplayName: props.resourceDisplayName,
+          defaultMonitorStatusId: projectDefaults.defaultMonitorStatusId,
+          notificationSettings: notificationSettings,
+          linkMonitor: props.linkCreatedMonitor,
+        });
 
     /*
      * The side over already disables its submit until this is ticked. Repeated
@@ -747,10 +799,30 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     );
   }
 
+  const effectiveCoveredMonitorIds: Map<string, ObjectID> = (() => {
+    if (isFleetScope) {
+      return fleetCoveredMonitorIds;
+    }
+
+    if (fleetCoveredMonitorIds.size === 0) {
+      return coveredMonitorIds;
+    }
+
+    const merged: Map<string, ObjectID> = new Map<string, ObjectID>(
+      coveredMonitorIds,
+    );
+    for (const [recommendationId, monitorId] of fleetCoveredMonitorIds) {
+      if (!merged.has(recommendationId)) {
+        merged.set(recommendationId, monitorId);
+      }
+    }
+    return merged;
+  })();
+
   const viewModels: Array<RecommendationViewModel> =
     RecommendationFilterUtil.buildViewModels({
       recommendations: recommendations,
-      coveredMonitorIds: coveredMonitorIds,
+      coveredMonitorIds: effectiveCoveredMonitorIds,
       dismissals: dismissals,
     });
 
@@ -974,6 +1046,80 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
             <></>
           )}
 
+          {supportsFleetScope && counts.total > 0 ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5"
+              data-testid="recommendations-scope-switcher"
+            >
+              <div
+                role="radiogroup"
+                aria-label={translator.translateText("Alert scope")}
+                className="inline-flex rounded-md bg-gray-200 p-0.5"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!isFleetScope}
+                  disabled={isCreating}
+                  data-testid="recommendations-scope-single"
+                  onClick={() => {
+                    if (scope !== MonitorRecommendationScope.SingleResource) {
+                      setScope(MonitorRecommendationScope.SingleResource);
+                      setSelectedRecommendationIds(new Set<string>());
+                    }
+                  }}
+                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    !isFleetScope
+                      ? "bg-white text-gray-900 shadow-sm"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  {translator.translateTemplate("This {{resourceName}} only", {
+                    resourceName: resourceName,
+                  })}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isFleetScope}
+                  disabled={isCreating}
+                  data-testid="recommendations-scope-fleet"
+                  onClick={() => {
+                    if (scope !== MonitorRecommendationScope.Fleet) {
+                      setScope(MonitorRecommendationScope.Fleet);
+                      setSelectedRecommendationIds(new Set<string>());
+                    }
+                  }}
+                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    isFleetScope
+                      ? "bg-white text-gray-900 shadow-sm"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  {translator.translateTemplate("Fleet-wide ({{fleetLabel}})", {
+                    fleetLabel: fleetScopeDefinition
+                      ? translator.translateText(
+                          fleetScopeDefinition.fleetLabel,
+                        ) || fleetScopeDefinition.fleetLabel
+                      : translator.translateText("All Resources") ||
+                        "All Resources",
+                  })}
+                </button>
+              </div>
+              <span className="text-xs text-gray-600">
+                {isFleetScope
+                  ? translator.translateText(
+                      "Creates one fleet-wide monitor per alert covering all matching resources, including new ones automatically.",
+                    )
+                  : translator.translateText(
+                      "Switch to Fleet-wide to cover every resource of this type with one monitor per alert.",
+                    )}
+              </span>
+            </div>
+          ) : (
+            <></>
+          )}
+
           {/*
            * Tiles, search and filters only once there is something to count
            * and narrow: four zeros and a search box above "No
@@ -1104,7 +1250,37 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
               return viewModel.recommendation;
             },
           )}
-          resourceLabel={definition.resourceLabel}
+          resourceLabel={
+            isFleetScope && fleetScopeDefinition
+              ? fleetScopeDefinition.fleetLabel
+              : definition.resourceLabel
+          }
+          description={
+            isFleetScope
+              ? translator.translateTemplate(
+                  "Creates one fleet-wide monitor per alert for {{fleetLabel}}. Each rule alerts per resource and automatically covers newly connected ones.",
+                  {
+                    fleetLabel: fleetScopeDefinition
+                      ? translator.translateText(
+                          fleetScopeDefinition.fleetLabel,
+                        ) || fleetScopeDefinition.fleetLabel
+                      : translator.translateText("All Resources") ||
+                        "All Resources",
+                  },
+                )
+              : undefined
+          }
+          monitorNames={
+            isFleetScope
+              ? selectedRecommendations.map(
+                  (viewModel: RecommendationViewModel): string => {
+                    return FleetAlertPolicyBuilder.getFleetMonitorName({
+                      recommendation: viewModel.recommendation,
+                    });
+                  },
+                )
+              : undefined
+          }
           hasOnCallPolicies={hasOnCallPolicies}
           incidentSeverityOptions={incidentSeverityOptions}
           alertSeverityOptions={alertSeverityOptions}

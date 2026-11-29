@@ -221,12 +221,29 @@ describe("telemetry reads stopped at the query time limit", () => {
       headers: { "user-agent": "jest-agent" },
     } as unknown as ExpressRequest;
 
+    const writtenChunks: Array<string> = [];
     const res: ExpressResponse = {
+      headersSent: false,
+      writableEnded: false,
       setHeader: (): void => {
         // no-op
       },
       status: (): ExpressResponse => {
         return res;
+      },
+      write: (chunk: unknown): boolean => {
+        outcome.sent = true;
+        writtenChunks.push(String(chunk));
+        outcome.sentBody = writtenChunks.join("");
+        return true;
+      },
+      end: (chunk?: unknown): void => {
+        outcome.sent = true;
+        if (chunk !== undefined) {
+          writtenChunks.push(String(chunk));
+          outcome.sentBody = writtenChunks.join("");
+        }
+        (res as unknown as { writableEnded: boolean }).writableEnded = true;
       },
       send: (sent: unknown): void => {
         outcome.sent = true;
@@ -294,7 +311,7 @@ describe("telemetry reads stopped at the query time limit", () => {
       "getAnalyticsTimeseries",
       { chartType: "timeseries" },
     ],
-    ["/telemetry/logs/export", LogAggregationService, "getExportLogs", {}],
+    ["/telemetry/logs/export", LogAggregationService, "streamExportLogs", {}],
     [
       "/telemetry/logs/error-patterns",
       LogAggregationService,
@@ -360,9 +377,9 @@ describe("telemetry reads stopped at the query time limit", () => {
         },
       );
 
-      const exportRead: Spy = spyOn(LogAggregationService, "getExportLogs");
-      exportRead.mockImplementation(async (): Promise<Array<JSONObject>> => {
-        return [];
+      const exportRead: Spy = spyOn(LogAggregationService, "streamExportLogs");
+      exportRead.mockImplementation(async (): Promise<unknown> => {
+        return { columns: [], rowCount: 0 };
       });
 
       const attributes: JSONObject = {
@@ -394,10 +411,16 @@ describe("telemetry reads stopped at the query time limit", () => {
     });
 
     test("a search with none of them exports as before", async () => {
-      const exportRead: Spy = spyOn(LogAggregationService, "getExportLogs");
-      exportRead.mockImplementation(async (): Promise<Array<JSONObject>> => {
-        return [{ body: "a" }];
-      });
+      const exportRead: Spy = spyOn(LogAggregationService, "streamExportLogs");
+      exportRead.mockImplementation(
+        async (
+          _request: unknown,
+          onRow: (row: JSONObject) => void,
+        ): Promise<unknown> => {
+          onRow({ body: "a" });
+          return { columns: ["body"], rowCount: 1 };
+        },
+      );
 
       const outcome: RouteOutcome = await callRoute("/telemetry/logs/export", {
         format: "json",

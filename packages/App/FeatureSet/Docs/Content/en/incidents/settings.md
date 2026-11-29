@@ -15,19 +15,9 @@ Open **Incidents** from the **Products** menu in the top bar, then expand **Sett
 
 | Page                     | What you do there                                                                            |
 | ------------------------ | -------------------------------------------------------------------------------------------- |
-| **Incident State**       | Add, rename, recolor and reorder the states an incident moves through, and choose whether incidents declared by hand start acknowledged. Off by default. |
-| **Incident Severity**    | Add, rename, recolor and reorder severity levels.                                            |
-| **Incident Templates**   | Pre-fill a whole incident — title, description, resources, on-call policies, owners, labels. |
-| **Note Templates**       | Reusable text for public and private notes.                                                  |
-| **Public Note Approval** | Have public notes approved before they are published, and choose who approves them. |
-| **Subscriber Notifications** | Choose whether **Notify Status Page Subscribers** starts ticked when someone declares an incident. On by default. |
-| **Postmortem Templates** | Reusable postmortem structures.                                                              |
-| **Postmortem Statuses** | The statuses a postmortem moves through, from Not Started to Completed. |
-| **Custom Fields**        | Define extra fields that appear on every incident.                                           |
-| **Incident Roles**       | Define the roles you assign responders to, such as Incident Commander.                       |
-| **Measurements**         | Time how long things take, like time to acknowledge or time to resolve, on every incident.    |
-| **Linked Alerts**        | Choose whether the alerts linked to an incident are acknowledged and resolved along with it. Both are on for new projects. |
-| **Episode Membership**   | Choose whether an incident can be in only one episode. Off by default. |
+| **States & Severities** | Add, rename, recolor and reorder incident states and severities, and choose whether manually declared incidents start acknowledged. |
+| **Templates & Notes** | Manage incident templates, note templates, public note approval, subscriber notification defaults, and postmortem templates and statuses. |
+| **Fields & Workflow** | Configure custom fields, incident roles, measurements, linked alert behavior, and episode membership rules. |
 | **Numbering**            | The text in front of incident and episode numbers, such as `INC-` in `INC-42`, and the number the next one gets. |
 | **Data Retention**       | How long resolved incidents are kept before they are deleted. All are kept until you choose a length. |
 

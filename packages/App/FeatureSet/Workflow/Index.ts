@@ -7,8 +7,13 @@ import RunRecordsAPI from "./API/RunRecords";
 import StepSamplesAPI from "./API/StepSamples";
 import WorkflowAPI from "./API/Workflow";
 import RunWorkflow from "./Services/RunWorkflow";
+import QueueWorkflow from "./Services/QueueWorkflow";
 import { getRunPropsFromJobData } from "./Utils/WorkflowRunJob";
+import Workflow from "Common/Models/DatabaseModels/Workflow";
+import WorkflowService from "Common/Server/Services/WorkflowService";
+import FormWorkflowTrigger from "Common/Server/Utils/Form/FormWorkflowTrigger";
 import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
 import { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import FeatureSet from "Common/Server/Types/FeatureSet";
@@ -53,6 +58,42 @@ const WorkflowFeatureSet: FeatureSet = {
       componentCodeAPI.init();
 
       app.use(`/${APP_NAME}`, componentCodeAPI.router);
+
+      /*
+       * Allows Forms (FormService.submitPublicForm) to trigger a project
+       * workflow when a form submission completes.
+       */
+      FormWorkflowTrigger.registerTrigger(
+        async (data: {
+          projectId: ObjectID;
+          workflowId: ObjectID;
+          payload: JSONObject;
+        }): Promise<void> => {
+          const workflow: Workflow | null = await WorkflowService.findOneBy({
+            query: {
+              _id: data.workflowId,
+              projectId: data.projectId,
+              isEnabled: true,
+              isArchived: false,
+            },
+            select: {
+              _id: true,
+            },
+            props: {
+              isRoot: true,
+            },
+          });
+
+          if (!workflow) {
+            return;
+          }
+
+          await QueueWorkflow.addWorkflowToQueue({
+            workflowId: data.workflowId,
+            returnValues: data.payload,
+          });
+        },
+      );
 
       /*
        * The address Huntress connections had, before Huntress became a

@@ -35,6 +35,7 @@ enum RunbookTriggerType {
   Schedule = "Schedule",
   Webhook = "Webhook",
   SecurityPlaybook = "SecurityPlaybook",
+  Workflow = "Workflow",
 }
 
 export const RUNBOOK_TRIGGER_TYPES: ReadonlyArray<RunbookTriggerType> = [
@@ -45,6 +46,7 @@ export const RUNBOOK_TRIGGER_TYPES: ReadonlyArray<RunbookTriggerType> = [
   RunbookTriggerType.Schedule,
   RunbookTriggerType.Webhook,
   RunbookTriggerType.SecurityPlaybook,
+  RunbookTriggerType.Workflow,
 ];
 
 // The triggers that start a run with nobody watching: no person clicked.

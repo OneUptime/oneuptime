@@ -480,26 +480,33 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     expect(page.view).not.toContain("getLastTimelineDateForState");
   });
 
-  test("the left column leads with what happened, then the AI investigation", () => {
-    const order: Array<number> = [
+  test("organizes cards into three tabs: Overview & Timeline, Telemetry & AI, and Resources & Runbooks", () => {
+    const overviewOrder: Array<number> = [
+      'name: "Overview & Timeline"',
       '<div className="min-w-0 xl:col-span-2">',
       `<EventWhatHappenedCard<${page.model}>`,
+      page.feedElement,
+      '<div className="min-w-0 xl:col-span-1">',
+      'name="Affected Resources"',
+      page.affectedResourcesElement,
+      'name: "Telemetry & AI"',
       "<InvestigationPanel",
       // The logs, traces or exceptions card (a metrics one comes just before).
       "<TelemetrySnapshotPanel",
       "<MonitorSummarySnapshotCard",
-      page.affectedResourcesElement,
+      'name: "Resources & Runbooks"',
       "<EntityRunbooks",
-      page.feedElement,
     ].map((needle: string) => {
       return indexOfOrFail(page.view, needle);
     });
 
     expect(
-      [...order].sort((a: number, b: number) => {
+      [...overviewOrder].sort((a: number, b: number) => {
         return a - b;
       }),
-    ).toEqual(order);
+    ).toEqual(overviewOrder);
+    expect(page.view).toContain("keepPanelsMounted={true}");
+    expect(page.view).toContain("hideCard={true}");
   });
 
   /*

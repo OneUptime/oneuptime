@@ -7,7 +7,10 @@ import {
   HowOneUptimeWorksOpenedFrom,
   openHowOneUptimeWorks,
 } from "./HowOneUptimeWorksDialog";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { useDashboardNavigationItems } from "../../Utils/NavigationItems";
+import Route from "Common/Types/API/Route";
 import {
   getItemPlacement,
   getListedItems,
@@ -210,18 +213,30 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
          * Welcome checklist shows it only until it is done or dismissed.
          */
         rightElement={
-          <button
-            type="button"
-            className={PRODUCT_ABOUT_BUTTON_CLASS_NAME}
-            aria-haspopup="dialog"
-            data-testid={HOME_HOW_ONEUPTIME_WORKS_TEST_ID}
-            onClick={() => {
-              openHowOneUptimeWorks(HowOneUptimeWorksOpenedFrom.Home);
-            }}
-          >
-            <Icon icon={IconProp.Map} className="h-4 w-4 flex-shrink-0" />
-            <span>{translator.translateText(HOW_IT_WORKS_TITLE)}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <AppLink
+              to={RouteUtil.populateRouteParams(
+                RouteMap[PageMap.HOME_CONNECT] as Route,
+              )}
+              className={PRODUCT_ABOUT_BUTTON_CLASS_NAME}
+              dataTestId="home-connect-data-sources"
+            >
+              <Icon icon={IconProp.Link} className="h-4 w-4 flex-shrink-0" />
+              <span>{translator.translateText("Connect Data Sources")}</span>
+            </AppLink>
+            <button
+              type="button"
+              className={PRODUCT_ABOUT_BUTTON_CLASS_NAME}
+              aria-haspopup="dialog"
+              data-testid={HOME_HOW_ONEUPTIME_WORKS_TEST_ID}
+              onClick={() => {
+                openHowOneUptimeWorks(HowOneUptimeWorksOpenedFrom.Home);
+              }}
+            >
+              <Icon icon={IconProp.Map} className="h-4 w-4 flex-shrink-0" />
+              <span>{translator.translateText(HOW_IT_WORKS_TITLE)}</span>
+            </button>
+          </div>
         }
       >
         {/*

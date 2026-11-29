@@ -336,7 +336,10 @@ describe("LogAggregationService sessionIds filter", () => {
       sessionIds: ["sess-1"],
     });
 
-    expect(captured.length).toBe(2);
+    // Empty rows expand through all 3 progressive windows (±15m, ±2h, ±24h) per side.
+    expect(captured.length).toBe(
+      LogAggregationService.LOG_CONTEXT_WINDOW_MINUTES.length * 2,
+    );
     for (const statement of captured) {
       // The predicate must land in the WHERE clause, before the ORDER BY.
       expect(statement.query).toMatch(
@@ -357,14 +360,152 @@ describe("LogAggregationService sessionIds filter", () => {
       count: 5,
     });
 
-    expect(captured.length).toBe(2);
+    expect(captured.length).toBe(
+      LogAggregationService.LOG_CONTEXT_WINDOW_MINUTES.length * 2,
+    );
     for (const statement of captured) {
       expect(statement.query).not.toContain("sessionId");
-      // The LIMIT restructure must keep the ordering clauses intact.
+      // Sorts strictly on sort-key `time` with optimize_read_in_order = 1 and query guardrails.
       expect(statement.query).toMatch(
-        /ORDER BY time (DESC|ASC), timeUnixNano (DESC|ASC)[\s\S]*LIMIT \{p\d+:Int32\}/,
+        /ORDER BY time (DESC|ASC) LIMIT \{p\d+:Int32\}/,
       );
+      expect(statement.query).toContain("optimize_read_in_order = 1");
+      expect(statement.query).toContain("max_execution_time = 45");
+      expect(statement.query).toContain("max_block_size = 8192");
     }
+  });
+
+  test("getLogContext stops after the initial ±15m window when enough rows are found", async () => {
+    const fiveRows: Array<JSONObject> = Array.from(
+      { length: 5 },
+      (_: unknown, index: number): JSONObject => {
+        return { _id: `row-${index}`, body: `line ${index}` };
+      },
+    );
+    const captured: Array<Statement> = stubAndCaptureStatements(fiveRows);
+
+    const anchor: Date = new Date("2026-03-05T12:00:00.000Z");
+    const result: { before: Array<JSONObject>; after: Array<JSONObject> } =
+      await LogAggregationService.getLogContext({
+        projectId,
+        primaryEntityId: ObjectID.generate(),
+        time: anchor,
+        logId: "log-anchor",
+        count: 5,
+      });
+
+    // Exactly 1 before query + 1 after query — no wider windows scanned.
+    expect(captured.length).toBe(2);
+    expect(result.before).toHaveLength(5);
+    expect(result.after).toHaveLength(5);
+    // Before rows are reversed back into chronological order.
+    expect(result.before[0]!["_id"]).toBe("row-4");
+    expect(result.before[4]!["_id"]).toBe("row-0");
+
+    const beforeStmt: Statement = captured.find((stmt: Statement) => {
+      return stmt.query.includes("ORDER BY time DESC");
+    })!;
+    const afterStmt: Statement = captured.find((stmt: Statement) => {
+      return stmt.query.includes("ORDER BY time ASC");
+    })!;
+
+    expect(beforeStmt).toBeDefined();
+    expect(afterStmt).toBeDefined();
+    expect(Object.values(beforeStmt.query_params)).toContain(
+      OneUptimeDate.toClickhouseDateTime64(
+        OneUptimeDate.addRemoveMinutes(anchor, -15),
+      ),
+    );
+    expect(Object.values(beforeStmt.query_params)).toContain(
+      OneUptimeDate.toClickhouseDateTime64(anchor),
+    );
+    expect(Object.values(afterStmt.query_params)).toContain(
+      OneUptimeDate.toClickhouseDateTime64(anchor),
+    );
+    expect(Object.values(afterStmt.query_params)).toContain(
+      OneUptimeDate.toClickhouseDateTime64(
+        OneUptimeDate.addRemoveMinutes(anchor, 15),
+      ),
+    );
+  });
+
+  test("getLogContext expands progressively across disjoint ±15m -> ±2h -> ±24h bands", async () => {
+    const captured: Array<Statement> = [];
+    jest
+      .spyOn(LogDatabaseService, "executeQuery")
+      .mockImplementation((statement: Statement | string): Promise<Results> => {
+        const stmt: Statement = statement as Statement;
+        captured.push(stmt);
+        const isBefore: boolean = stmt.query.includes("ORDER BY time DESC");
+        /*
+         * Return 2 rows on first before window, 3 on second before window (stop before 24h);
+         * return 5 rows on first after window (stop immediately).
+         */
+        let rows: Array<JSONObject> = [];
+        if (!isBefore) {
+          rows = [
+            { _id: "a1" },
+            { _id: "a2" },
+            { _id: "a3" },
+            { _id: "a4" },
+            { _id: "a5" },
+          ];
+        } else {
+          const beforeCallCount: number = captured.filter((s: Statement) => {
+            return s.query.includes("ORDER BY time DESC");
+          }).length;
+          rows =
+            beforeCallCount === 1
+              ? [{ _id: "b-15m-newest" }, { _id: "b-15m-older" }]
+              : [{ _id: "b-2h-1" }, { _id: "b-2h-2" }, { _id: "b-2h-3" }];
+        }
+        return Promise.resolve({
+          json: () => {
+            return Promise.resolve({ data: rows });
+          },
+        } as unknown as Results);
+      });
+
+    const anchor: Date = new Date("2026-03-05T12:00:00.000Z");
+    const result: { before: Array<JSONObject>; after: Array<JSONObject> } =
+      await LogAggregationService.getLogContext({
+        projectId,
+        primaryEntityId: ObjectID.generate(),
+        time: anchor,
+        logId: "log-anchor",
+        count: 5,
+      });
+
+    const beforeCalls: Array<Statement> = captured.filter((s: Statement) => {
+      return s.query.includes("ORDER BY time DESC");
+    });
+    const afterCalls: Array<Statement> = captured.filter((s: Statement) => {
+      return s.query.includes("ORDER BY time ASC");
+    });
+
+    // Before needed 2 windows (15m + 2h, never hitting 24h); after stopped after 15m.
+    expect(beforeCalls).toHaveLength(2);
+    expect(afterCalls).toHaveLength(1);
+    // Second before window asks for remaining 3 rows in [anchor - 2h, anchor - 15m).
+    expect(beforeCalls[1]!.query).toContain("AND time >=");
+    expect(beforeCalls[1]!.query).toContain("AND time < ");
+    expect(Object.values(beforeCalls[1]!.query_params)).toContain(3);
+    expect(Object.values(beforeCalls[1]!.query_params)).toContain(
+      OneUptimeDate.toClickhouseDateTime64(
+        OneUptimeDate.addRemoveMinutes(anchor, -120),
+      ),
+    );
+    expect(Object.values(beforeCalls[1]!.query_params)).toContain(
+      OneUptimeDate.toClickhouseDateTime64(
+        OneUptimeDate.addRemoveMinutes(anchor, -15),
+      ),
+    );
+    // Before rows are ordered chronologically oldest -> newest.
+    expect(
+      result.before.map((r: JSONObject) => {
+        return r["_id"];
+      }),
+    ).toEqual(["b-2h-3", "b-2h-2", "b-2h-1", "b-15m-older", "b-15m-newest"]);
   });
 });
 

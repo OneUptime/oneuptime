@@ -28,7 +28,9 @@ import React, {
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import API from "Common/UI/Utils/API/API";
+import Toast from "Common/UI/Utils/Toast";
 import Exception from "Common/Types/Exception/Exception";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
@@ -116,6 +118,17 @@ export interface ComponentProps {
    * on screen while it reads.
    */
   refreshToken?: number | undefined;
+  /*
+   * Optional quick-note callback offered as an "Add note" action in the
+   * 1-click Acknowledge confirmation toast.
+   */
+  onPostUpdate?: (() => void) | undefined;
+  /*
+   * Optional override for clicking "View progress" / "View full report" in
+   * the AI investigation notice (e.g., to switch to the Telemetry & AI tab
+   * before scrolling to the panel).
+   */
+  onViewAIInvestigation?: (() => void) | undefined;
 }
 
 /*
@@ -152,6 +165,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(PRIVATE_RECORD_STATE_TIMELINE);
   const [showModal, setShowModal] = useState<boolean>(false);
+  const [isAcknowledging, setIsAcknowledging] = useState<boolean>(false);
 
   const notifySubscribersByDefault: boolean =
     props.notifyStatusPageSubscribersByDefault ?? true;
@@ -490,6 +504,94 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     durationPrefix = translationKey("Lasted");
   }
 
+  /*
+   * Instant 1-click Acknowledge (#11674): at 3am, acknowledging an incident
+   * stops on-call paging immediately without a blocking modal. Resolve and
+   * other states keep the modal for resolution notes, root cause, and
+   * subscriber updates.
+   */
+  const acknowledgeImmediately: (
+    targetState: IncidentState,
+  ) => Promise<void> = async (targetState: IncidentState): Promise<void> => {
+    if (isAcknowledging || !targetState.id) {
+      return;
+    }
+
+    const projectId: ObjectID | undefined | null =
+      ProjectUtil.getCurrentProject()?.id;
+
+    if (!projectId) {
+      Toast.error(
+        (translator.translateText(
+          "Could not acknowledge incident",
+        ) as string) || "Could not acknowledge incident",
+        {
+          description: (
+            <ErrorLine
+              message={API.getFriendlyMessage(
+                new BadDataException("ProjectId not found."),
+              )}
+            />
+          ),
+        },
+      );
+      return;
+    }
+
+    setIsAcknowledging(true);
+
+    try {
+      const timeline: IncidentStateTimeline = new IncidentStateTimeline();
+      timeline.projectId = projectId;
+      timeline.incidentId = props.incidentId;
+      timeline.incidentStateId = targetState.id;
+      timeline.shouldStatusPageSubscribersBeNotified = props.isPrivate
+        ? false
+        : notifySubscribersByDefault;
+
+      await ModelAPI.create<IncidentStateTimeline>({
+        model: timeline,
+        modelType: IncidentStateTimeline,
+      });
+
+      try {
+        await fetchIncidentStateTimelines();
+      } catch (err: unknown) {
+        setError(API.getFriendlyMessage(err as Exception));
+      }
+
+      props.onActionComplete();
+
+      Toast.success(
+        (translator.translateText("Incident acknowledged") as string) ||
+          "Incident acknowledged",
+        props.onPostUpdate
+          ? {
+              action: {
+                title:
+                  (translator.translateText("Add note") as string) ||
+                  "Add note",
+                onClick: props.onPostUpdate,
+              },
+            }
+          : undefined,
+      );
+    } catch (err: unknown) {
+      Toast.error(
+        (translator.translateText(
+          "Could not acknowledge incident",
+        ) as string) || "Could not acknowledge incident",
+        {
+          description: (
+            <ErrorLine message={API.getFriendlyMessage(err as Exception)} />
+          ),
+        },
+      );
+    } finally {
+      setIsAcknowledging(false);
+    }
+  };
+
   const openModalForState: (stateId: string) => void = (
     stateId: string,
   ): void => {
@@ -498,6 +600,16 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         return state.id?.toString() === stateId;
       },
     );
+
+    if (
+      incidentState &&
+      ackState?.id &&
+      incidentState.id?.toString() === ackState.id.toString() &&
+      !isAcknowledgedStateId(currentStateId)
+    ) {
+      void acknowledgeImmediately(incidentState);
+      return;
+    }
 
     setSelectedIncidentState(incidentState);
     setShowModal(true);
@@ -625,6 +737,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         actions={actions}
         onActionClick={openModalForState}
         onStateSelect={openModalForState}
+        isDisabled={isAcknowledging}
         secondaryActions={props.secondaryActions}
         facts={props.facts}
         headerNoticeTone="ai"
@@ -637,7 +750,9 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
               status={props.aiInvestigationStatus!}
               summary={props.aiInvestigationSummary}
               verdict={props.aiInvestigationVerdict}
-              onViewProgress={scrollToAIInvestigationPanel}
+              onViewProgress={
+                props.onViewAIInvestigation || scrollToAIInvestigationPanel
+              }
             />
           ) : undefined
         }

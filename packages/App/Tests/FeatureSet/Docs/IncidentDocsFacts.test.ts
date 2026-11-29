@@ -602,7 +602,28 @@ describe("every menu path the incident pages give is in that menu", () => {
     expect(paths().length).toBeGreaterThan(40);
   });
 
-  it("resolves each one to a section and its page", () => {
+  it("resolves each one to a section and its page (or consolidated Settings tab)", () => {
+    const consolidatedIncidentSettingsTabs: Array<string> = [
+      "Pages/Incidents/Settings/IncidentLifecycleSettings.tsx",
+      "Pages/Incidents/Settings/IncidentTemplatesAndNotesSettings.tsx",
+      "Pages/Incidents/Settings/IncidentFieldsAndWorkflowSettings.tsx",
+    ].flatMap((file: string): Array<string> => {
+      return Array.from(readSource(file).matchAll(/name:\s*"([^"]+)"/g)).map(
+        (match: RegExpMatchArray): string => {
+          return match[1] as string;
+        },
+      );
+    });
+    const consolidatedAlertSettingsTabs: Array<string> = [
+      "Pages/Alerts/Settings/AlertLifecycleSettings.tsx",
+      "Pages/Alerts/Settings/AlertTemplatesAndFieldsSettings.tsx",
+    ].flatMap((file: string): Array<string> => {
+      return Array.from(readSource(file).matchAll(/name:\s*"([^"]+)"/g)).map(
+        (match: RegExpMatchArray): string => {
+          return match[1] as string;
+        },
+      );
+    });
     const unresolved: Array<string> = [];
 
     for (const found of paths()) {
@@ -616,7 +637,14 @@ describe("every menu path the incident pages give is in that menu", () => {
         },
       );
       const resolves: boolean = asSection
-        ? rest.length === 1 || asSection.items.includes(rest[1] as string)
+        ? rest.length === 1 ||
+          asSection.items.includes(rest[1] as string) ||
+          (found.segments[0] === "Incidents" &&
+            asSection.title === "Settings" &&
+            consolidatedIncidentSettingsTabs.includes(rest[1] as string)) ||
+          (found.segments[0] === "Alerts" &&
+            asSection.title === "Settings" &&
+            consolidatedAlertSettingsTabs.includes(rest[1] as string))
         : rest.length === 1 &&
           sections.some((candidate: MenuSection): boolean => {
             return candidate.items.includes(rest[0] as string);
@@ -751,9 +779,11 @@ describe("Create from Template with no templates", () => {
   it("opens the No Incident Templates dialog, which says where templates are made", () => {
     expect(table).toContain('title="No Incident Templates"');
     expect(table).toContain(
-      "Create them in Incidents → Settings → Incident Templates.",
+      "Create them in Incidents → Settings → Templates & Notes.",
     );
-    expect(table).toContain("RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES]");
+    expect(table).toContain(
+      "RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]",
+    );
   });
 
   it("has a Create Template button that goes to that page", () => {

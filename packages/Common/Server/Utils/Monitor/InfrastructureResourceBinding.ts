@@ -1,4 +1,6 @@
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import LIMIT_MAX from "../../../Types/Database/LimitMax";
+import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
@@ -55,6 +57,7 @@ interface ResourceKey {
 
 // The part of a DatabaseService this reads.
 interface ResourceService {
+  findBy: (data: unknown) => Promise<Array<BaseModel>>;
   findOneBy: (data: unknown) => Promise<BaseModel | null>;
   findOneById: (data: unknown) => Promise<BaseModel | null>;
 }
@@ -676,5 +679,75 @@ export default class InfrastructureResourceBinding {
     };
 
     return copy;
+  }
+
+  /*
+   * Non-archived resources of `monitorType` in the project that reported
+   * within `seenWithinMinutes`, returned as the identifier values their
+   * metrics carry (canonicalized for host names). Backs fleet-wide
+   * "stopped reporting" absence synthesis across every infrastructure monitor
+   * type (#11672). Never throws: a failed read returns an empty list.
+   */
+  @CaptureSpan()
+  public static async getExpectedFleetEntityIdentifiers(data: {
+    projectId: ObjectID;
+    monitorType: MonitorType;
+    seenWithinMinutes: number;
+  }): Promise<Array<string>> {
+    const key: ResourceKey | undefined = this.getResourceKey(data.monitorType);
+
+    if (!key) {
+      return [];
+    }
+
+    try {
+      const service: ResourceService = await key.loadService();
+      const cutoff: Date = OneUptimeDate.addRemoveMinutes(
+        OneUptimeDate.getCurrentDate(),
+        -Math.abs(data.seenWithinMinutes),
+      );
+
+      const rows: Array<BaseModel> = await service.findBy({
+        query: {
+          projectId: data.projectId,
+          lastSeenAt: QueryHelper.greaterThanEqualTo(cutoff),
+        },
+        select: {
+          [key.matchColumn]: true,
+          isArchived: true,
+        },
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      const identifiers: Array<string> = [];
+
+      for (const row of rows) {
+        const isArchived: unknown = (row as unknown as Record<string, unknown>)[
+          "isArchived"
+        ];
+        if (isArchived) {
+          continue;
+        }
+
+        const raw: string = this.readMatch(key, row);
+        const normalized: string = this.normalize(key, raw);
+        if (normalized) {
+          identifiers.push(normalized);
+        }
+      }
+
+      return identifiers;
+    } catch (err) {
+      logger.warn(
+        `InfrastructureResourceBinding: could not read expected fleet entities for ${data.monitorType}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
   }
 }

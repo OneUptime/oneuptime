@@ -111,9 +111,14 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- end }}
-      {{- with (default $.Values.extraVolumes $.Values.migrate.extraVolumes) }}
+      {{- $migrateEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "migrate" "Configured" .Values.migrate.resources) | fromYaml }}
+      {{- $migrateExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" .Values.extraVolumes "Service" .Values.migrate.extraVolumes) }}
+      {{- $migrateExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" .Values.extraVolumeMounts "Service" .Values.migrate.extraVolumeMounts) }}
+      {{- $migrateExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" .Values.extraEnv "Service" .Values.migrate.extraEnv) }}
+      {{- $migrateSecurityContext := .Values.migrate.containerSecurityContext | default .Values.containerSecurityContext }}
+      {{- if $migrateExtraVolumes }}
       volumes:
-        {{- toYaml . | nindent 8 }}
+        {{- $migrateExtraVolumes | nindent 8 }}
       {{- end }}
       initContainers:
         # Wait for Postgres to accept TCP connections before migrating. As a
@@ -124,6 +129,14 @@ spec:
         - name: wait-for-postgres
           image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if $migrateSecurityContext }}
+          securityContext:
+            {{- toYaml $migrateSecurityContext | nindent 12 }}
+          {{- end }}
+          {{- with ((.Values.migrate.waitForPostgres).resources) }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           command:
             - bash
             - -c
@@ -144,28 +157,29 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           workingDir: /usr/src/app
           command: ["npm", "run", "migrate"]
-          {{- if .Values.containerSecurityContext }}
+          {{- if $migrateSecurityContext }}
           securityContext:
-            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+            {{- toYaml $migrateSecurityContext | nindent 12 }}
           {{- end }}
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- /* DirectPostgres bypasses pgbouncer so migrations talk straight to the backend. RUN_DATABASE_MIGRATIONS_ON_BOOT is intentionally NOT set here, so it defaults true and this Job runs migrations. */ -}}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DirectPostgres" true "DatabaseMaxOpenConnections" $.Values.deployment.databaseMaxOpenConnections) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DirectPostgres" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values))) | nindent 12 }}
             {{- /* Explicit nil check (not `with`): 0 is a meaningful ClickHouse value (enqueue and return immediately) and must render. */ -}}
             {{- if not (kindIs "invalid" .Values.migrate.clickhouseDistributedDdlTaskTimeoutSeconds) }}
             - name: CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS
               value: {{ .Values.migrate.clickhouseDistributedDdlTaskTimeoutSeconds | squote }}
             {{- end }}
-            {{- with (default $.Values.extraEnv $.Values.migrate.extraEnv) }}
-            {{- toYaml . | nindent 12 }}
+            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "Resources" $migrateEffResources) | nindent 12 }}
+            {{- if $migrateExtraEnv }}
+            {{- $migrateExtraEnv | nindent 12 }}
             {{- end }}
-          {{- with (default $.Values.extraVolumeMounts $.Values.migrate.extraVolumeMounts) }}
+          {{- if $migrateExtraVolumeMounts }}
           volumeMounts:
-            {{- toYaml . | nindent 12 }}
+            {{- $migrateExtraVolumeMounts | nindent 12 }}
           {{- end }}
-          {{- with .Values.migrate.resources }}
+          {{- if $migrateEffResources }}
           resources:
-            {{- toYaml . | nindent 12 }}
+            {{- toYaml $migrateEffResources | nindent 12 }}
           {{- end }}
 {{- end }}

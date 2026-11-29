@@ -25,8 +25,9 @@ data:
     pidfile /var/run/valkey.pid
     loglevel notice
     databases 16
-{{- if and $valkey.ioThreads (gt (int $valkey.ioThreads) 1) }}
-    io-threads {{ int $valkey.ioThreads }}
+{{- $ioThreads := include "oneuptime.valkey.ioThreads" . }}
+{{- if and $ioThreads (gt (int $ioThreads) 1) }}
+    io-threads {{ int $ioThreads }}
     io-threads-do-reads yes
 {{- end }}
 

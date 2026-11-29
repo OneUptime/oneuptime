@@ -1,5 +1,6 @@
 import { RunOptions } from "../../ComponentCode";
 import { getOtherSystemSaidNothing } from "../OtherSystemSaidNothing";
+import { executeWithStepRetry } from "../RetryHelper";
 import HTTPErrorResponse from "../../../../../Types/API/HTTPErrorResponse";
 import HTTPMethod from "../../../../../Types/API/HTTPMethod";
 import HTTPResponse from "../../../../../Types/API/HTTPResponse";
@@ -69,6 +70,7 @@ export interface SanitizedApiArgs {
    * ApiCertificates, #10440).
    */
   certificates: HttpStepCertificateSettings;
+  options?: RunOptions | undefined;
 }
 
 export class ApiComponentUtils {
@@ -89,16 +91,31 @@ export class ApiComponentUtils {
   }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> {
     const args: JSONObject = data.sanitized.args;
 
-    return await SafeWebhookRequest.send<JSONObject>(data.sanitized.target, {
-      method: data.method,
-      data:
-        data.withBody === false
-          ? undefined
-          : (args["request-body"] as JSONObject | undefined) || undefined,
-      headers: args["request-headers"] as Dictionary<string> | undefined,
-      maxContentLength: API_COMPONENT_MAX_RESPONSE_BYTES,
-      // This request's alone: never the proxy's connection, nor another's.
-      tls: ApiComponentUtils.getTlsOptions(data.sanitized.certificates),
+    const sendOnce: () => Promise<
+      HTTPResponse<JSONObject> | HTTPErrorResponse
+    > = async (): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+      return await SafeWebhookRequest.send<JSONObject>(data.sanitized.target, {
+        method: data.method,
+        data:
+          data.withBody === false
+            ? undefined
+            : (args["request-body"] as JSONObject | undefined) || undefined,
+        headers: args["request-headers"] as Dictionary<string> | undefined,
+        maxContentLength: API_COMPONENT_MAX_RESPONSE_BYTES,
+        // This request's alone: never the proxy's connection, nor another's.
+        tls: ApiComponentUtils.getTlsOptions(data.sanitized.certificates),
+      });
+    };
+
+    if (!data.sanitized.options) {
+      return await sendOnce();
+    }
+
+    return await executeWithStepRetry({
+      args: args,
+      options: data.sanitized.options,
+      operationName: `HTTP ${data.method} request`,
+      execute: sendOnce,
     });
   }
 
@@ -335,6 +352,6 @@ export class ApiComponentUtils {
       }
     }
 
-    return { args, successPort, errorPort, target, certificates };
+    return { args, successPort, errorPort, target, certificates, options };
   }
 }

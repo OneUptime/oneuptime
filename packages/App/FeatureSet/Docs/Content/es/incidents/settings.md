@@ -15,19 +15,9 @@ Abre **Incidentes** desde el menú **Productos** de la barra superior y desplieg
 
 | Página                             | Qué haces allí                                                                                     |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------- |
-| **Estado del incidente**           | Añadir, renombrar, recolorear y reordenar los estados por los que pasa un incidente, y elegir si los incidentes declarados a mano empiezan reconocidos. Desactivado por defecto. |
-| **Gravedad del incidente**         | Añadir, renombrar, recolorear y reordenar los niveles de gravedad.                                 |
-| **Plantillas de incidente**        | Rellenar de antemano un incidente entero: título, descripción, recursos, políticas de guardia, propietarios, etiquetas. |
-| **Plantillas de notas**            | Texto reutilizable para notas públicas y privadas.                                                 |
-| **Aprobación de notas públicas** | Haz que las notas públicas se aprueben antes de publicarse y elige quién las aprueba. |
-| **Notificaciones a suscriptores** | Elegir si **Notificar a suscriptores de la página de estado** empieza marcada cuando alguien declara un incidente. Activado por defecto. |
-| **Plantillas de post mortem**      | Estructuras de post mortem reutilizables.                                                          |
-| **Estados de post mortem** | Los estados por los que pasa un post mortem, de No iniciado a Completado. |
-| **Campos personalizados**          | Definir campos adicionales que aparecen en cada incidente.                                         |
-| **Roles de incidente**             | Definir los roles a los que asignas a los respondedores, como Comandante de incidente.             |
-| **Mediciones**                     | Medir cuánto tardan las cosas, como el tiempo hasta el reconocimiento o hasta la resolución, en cada incidente. |
-| **Alertas vinculadas**             | Elegir si las alertas vinculadas a un incidente se reconocen y se resuelven con él. Ambas opciones están activadas en los proyectos nuevos. |
-| **Pertenencia a episodios**        | Elegir si un incidente solo puede estar en un episodio. Desactivado por defecto. |
+| **Estados y gravedades** | Añade, renombra, cambia el color y reordena los estados y gravedades de incidente, y elige si los incidentes declarados manualmente empiezan reconocidos. |
+| **Plantillas y notas** | Administra plantillas de incidente, plantillas de notas, aprobación de notas públicas, notificaciones a suscriptores y plantillas y estados de postmortem. |
+| **Campos y flujo de trabajo** | Configura campos personalizados, roles de incidente, mediciones, comportamiento de alertas vinculadas y pertenencia a episodios. |
 | **Numeración**                     | El texto delante de los números de incidente y de episodio, como `INC-` en `INC-42`, y el número que recibe el siguiente. |
 | **Retención de datos**             | Cuánto tiempo se conservan los incidentes resueltos antes de eliminarse. Todos se conservan hasta que eliges una duración. |
 

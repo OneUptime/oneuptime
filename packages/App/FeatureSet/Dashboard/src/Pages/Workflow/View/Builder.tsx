@@ -85,6 +85,8 @@ import {
   workflowHasTrigger,
 } from "Common/UI/Components/Workflow/WorkflowAddButton";
 import Workflow from "Common/UI/Components/Workflow/Workflow";
+import { RunStepOptions } from "Common/UI/Components/Workflow/ComponentSettingsModal";
+import { WorkflowRunOptions } from "Common/UI/Components/Workflow/RunModal";
 import {
   getWebhookSecretKeySelect,
   resetWebhookSecretKey,
@@ -229,6 +231,8 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const [showIssuesModal, setShowIssuesModal] = useState<boolean>(false);
 
   const [showRunLogModal, setShowRunLogModal] = useState<boolean>(false);
+  const [showExecutionOverlay, setShowExecutionOverlay] =
+    useState<boolean>(true);
 
   /*
    * The step the builder picked out of the issues list. The canvas owns the
@@ -485,6 +489,7 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   const startWatchingRun: StartWatchingRunFunction = (): void => {
     runWatch.startWatchingRun();
+    setShowExecutionOverlay(true);
 
     /*
      * The run is the thing the user just asked for, so show it rather than
@@ -812,11 +817,13 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
    */
   const hasTrigger: boolean = workflowHasTrigger(nodes);
 
-  type SendRunFunction = (component: NodeDataProp) => Promise<void>;
-
   // Run just this step. Rejects with the API's error when it is refused.
-  const sendStepRun: SendRunFunction = async (
+  const sendStepRun: (
     component: NodeDataProp,
+    options?: RunStepOptions | undefined,
+  ) => Promise<void> = async (
+    component: NodeDataProp,
+    options?: RunStepOptions | undefined,
   ): Promise<void> => {
     await runWatch.captureRunBeforeTrigger();
 
@@ -827,6 +834,13 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
         ),
         data: {
           componentId: component.id,
+          ...(options?.isDryRun ? { isDryRun: true } : {}),
+          ...(options?.failOnUnresolvedReferences
+            ? { failOnUnresolvedReferences: true }
+            : {}),
+          ...(options?.pinnedStepOutputs
+            ? { pinnedStepOutputs: options.pinnedStepOutputs }
+            : {}),
         },
         headers: ModelAPI.getCommonHeaders(),
       },
@@ -840,8 +854,12 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
   };
 
   // Run Workflow, with the trigger's values from the run panel.
-  const sendWorkflowRun: SendRunFunction = async (
+  const sendWorkflowRun: (
     component: NodeDataProp,
+    options?: WorkflowRunOptions | undefined,
+  ) => Promise<void> = async (
+    component: NodeDataProp,
+    options?: WorkflowRunOptions | undefined,
   ): Promise<void> => {
     await runWatch.captureRunBeforeTrigger();
 
@@ -852,6 +870,10 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
         ),
         data: {
           data: component.arguments,
+          ...(options?.isDryRun ? { isDryRun: true } : {}),
+          ...(options?.failOnUnresolvedReferences
+            ? { failOnUnresolvedReferences: true }
+            : {}),
         },
         /*
          * /workflow/manual/run is a custom route, so it gets no tenant header
@@ -983,6 +1005,20 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 setShowIssuesModal(true);
               }}
             />
+            {runWatch.stepTrace.steps.length > 0 && (
+              <Button
+                title={
+                  showExecutionOverlay ? "Hide Run Overlay" : "Show Run Overlay"
+                }
+                icon={showExecutionOverlay ? IconProp.EyeSlash : IconProp.Eye}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                className="whitespace-nowrap"
+                dataTestId="workflow-execution-overlay-toggle"
+                onClick={() => {
+                  setShowExecutionOverlay(!showExecutionOverlay);
+                }}
+              />
+            )}
           </div>
 
           <div
@@ -1180,14 +1216,23 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
             }}
             runStepDisabledReason={stepRunLockedReason}
             runDisabledReason={runLockedReason}
-            onRunStep={async (component: NodeDataProp) => {
+            executionOverlayTrace={
+              showExecutionOverlay ? runWatch.stepTrace : null
+            }
+            onRunStep={async (
+              component: NodeDataProp,
+              options?: RunStepOptions | undefined,
+            ) => {
               await startRun(async (): Promise<void> => {
-                await sendStepRun(component);
+                await sendStepRun(component, options);
               });
             }}
-            onRun={async (component: NodeDataProp) => {
+            onRun={async (
+              component: NodeDataProp,
+              options?: WorkflowRunOptions | undefined,
+            ) => {
               await startRun(async (): Promise<void> => {
-                await sendWorkflowRun(component);
+                await sendWorkflowRun(component, options);
               });
             }}
             onRunAgain={sendRunAgainFromBuilder}

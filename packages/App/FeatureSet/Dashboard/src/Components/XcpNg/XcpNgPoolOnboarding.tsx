@@ -1,5 +1,6 @@
 import React, { ReactElement } from "react";
 import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   ResourceGuideProps,
@@ -17,6 +18,7 @@ import PageMap from "../../Utils/PageMap";
  */
 const XCP_NG_POOL_ONBOARDING: ResourceOnboarding = {
   modelType: XcpNgPool,
+  resourceType: MonitorRecommendationResourceType.XcpNg,
   addTitle: translationKey("Add XCP-ng Pool"),
   addDescription: translationKey(
     "Turn on Xen Orchestra's OpenMetrics plugin and run the OneUptime XCP-ng Agent next to it. Every pool that Xen Orchestra manages shows up here as soon as its first data arrives.",

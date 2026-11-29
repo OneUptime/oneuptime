@@ -307,7 +307,7 @@ export default class VMUtil {
        */
       const rawValue: JSONValue | undefined =
         firstMatch && firstMatch.text === valueToReplaceInPlaceCopy.trim()
-          ? VMUtil.findValue([storageMap], firstMatch.inner, emptyValues)
+          ? VMUtil.findValue([storageMap], firstMatch.inner.trim(), emptyValues)
           : undefined;
 
       if (rawValue !== undefined) {
@@ -358,7 +358,7 @@ export default class VMUtil {
               (placeholder: TemplatePlaceholder): string => {
                 const value: JSONValue = VMUtil.findValue(
                   [storageMap],
-                  placeholder.inner,
+                  placeholder.inner.trim(),
                   emptyValues,
                 );
 

@@ -163,6 +163,16 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Data Retention",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_LIFECYCLE, [
+      "Project",
+      "Alerts",
+      "Settings",
+      "States & Severities",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS,
+      ["Project", "Alerts", "Settings", "Templates & Fields"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_STATE, [
       "Project",
       "Alerts",
@@ -228,6 +238,12 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
     ]),
 
     // Alert Rules
+    ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_ALL_RULES, [
+      "Project",
+      "Alerts",
+      "Rules",
+      "All Rules",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_GROUPING_RULES, [
       "Project",
       "Alerts",

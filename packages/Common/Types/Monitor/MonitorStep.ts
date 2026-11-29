@@ -22,6 +22,7 @@ import MonitorStepLlmMonitor, {
   MonitorStepLlmMonitorUtil,
 } from "./MonitorStepLlmMonitor";
 import MonitorType, { MonitorTypeHelper } from "./MonitorType";
+import { isFleetScopedInfrastructureStepData } from "./FleetMonitorScope";
 import BrowserType from "./SyntheticMonitors//BrowserType";
 import ScreenSizeType from "./SyntheticMonitors/ScreenSizeType";
 import { FindOperator } from "typeorm";
@@ -1295,12 +1296,17 @@ export default class MonitorStep extends DatabaseProperty {
       }
     }
 
+    const isFleetScoped: boolean = isFleetScopedInfrastructureStepData(
+      value.data as unknown as Record<string, unknown>,
+      monitorType,
+    );
+
     if (monitorType === MonitorType.Kubernetes) {
       if (!value.data.kubernetesMonitor) {
         return "Kubernetes monitor configuration is required";
       }
 
-      if (!value.data.kubernetesMonitor.clusterIdentifier) {
+      if (!value.data.kubernetesMonitor.clusterIdentifier && !isFleetScoped) {
         return "Kubernetes cluster is required";
       }
     }
@@ -1310,7 +1316,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Docker monitor configuration is required";
       }
 
-      if (!value.data.dockerMonitor.hostIdentifier) {
+      if (!value.data.dockerMonitor.hostIdentifier && !isFleetScoped) {
         return "Docker host is required";
       }
     }
@@ -1320,7 +1326,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Host monitor configuration is required";
       }
 
-      if (!value.data.hostMonitor.hostIdentifier) {
+      if (!value.data.hostMonitor.hostIdentifier && !isFleetScoped) {
         return "Host is required";
       }
     }
@@ -1330,7 +1336,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Podman monitor configuration is required";
       }
 
-      if (!value.data.podmanMonitor.hostIdentifier) {
+      if (!value.data.podmanMonitor.hostIdentifier && !isFleetScoped) {
         return "Podman host is required";
       }
     }
@@ -1340,7 +1346,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Proxmox monitor configuration is required";
       }
 
-      if (!value.data.proxmoxMonitor.clusterIdentifier) {
+      if (!value.data.proxmoxMonitor.clusterIdentifier && !isFleetScoped) {
         return "Proxmox cluster is required";
       }
     }
@@ -1350,7 +1356,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "OpenStack monitor configuration is required";
       }
 
-      if (!value.data.openstackMonitor.cloudIdentifier) {
+      if (!value.data.openstackMonitor.cloudIdentifier && !isFleetScoped) {
         return "OpenStack cloud is required";
       }
     }
@@ -1360,7 +1366,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "VMware monitor configuration is required";
       }
 
-      if (!value.data.vmwareMonitor.vcenterIdentifier) {
+      if (!value.data.vmwareMonitor.vcenterIdentifier && !isFleetScoped) {
         return "vCenter is required";
       }
     }
@@ -1370,7 +1376,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "XCP-ng monitor configuration is required";
       }
 
-      if (!value.data.xcpNgMonitor.poolIdentifier) {
+      if (!value.data.xcpNgMonitor.poolIdentifier && !isFleetScoped) {
         return "XCP-ng pool is required";
       }
     }
@@ -1380,7 +1386,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Docker Swarm monitor configuration is required";
       }
 
-      if (!value.data.dockerSwarmMonitor.clusterIdentifier) {
+      if (!value.data.dockerSwarmMonitor.clusterIdentifier && !isFleetScoped) {
         return "Docker Swarm cluster is required";
       }
     }
@@ -1390,7 +1396,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Ceph monitor configuration is required";
       }
 
-      if (!value.data.cephMonitor.clusterIdentifier) {
+      if (!value.data.cephMonitor.clusterIdentifier && !isFleetScoped) {
         return "Ceph cluster is required";
       }
     }
@@ -1400,7 +1406,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Storage array monitor configuration is required";
       }
 
-      if (!value.data.storageArrayMonitor.arrayIdentifier) {
+      if (!value.data.storageArrayMonitor.arrayIdentifier && !isFleetScoped) {
         return "Storage array is required";
       }
     }
@@ -1410,7 +1416,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "IoT monitor configuration is required";
       }
 
-      if (!value.data.iotMonitor.fleetIdentifier) {
+      if (!value.data.iotMonitor.fleetIdentifier && !isFleetScoped) {
         return "IoT fleet is required";
       }
     }

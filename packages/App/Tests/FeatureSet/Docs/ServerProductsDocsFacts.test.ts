@@ -172,6 +172,7 @@ const RUNBOOK_TRIGGER_WORDS: Record<RunbookTriggerType, string> = {
   [RunbookTriggerType.Schedule]: "schedule",
   [RunbookTriggerType.Webhook]: "webhook",
   [RunbookTriggerType.SecurityPlaybook]: "a security playbook",
+  [RunbookTriggerType.Workflow]: "a workflow",
 };
 
 // "a, b and c" / "a, b or c".

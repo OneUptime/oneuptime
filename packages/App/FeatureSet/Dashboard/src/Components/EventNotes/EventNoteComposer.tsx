@@ -95,6 +95,12 @@ export type EventNoteComposerPresentation =
       type: "dialog";
       title: string;
       onClose: () => void;
+      /*
+       * Optional control drawn at the top of the dialog above the composer
+       * (e.g. Public Status Update / Private Note switcher in the 3am hero
+       * Post Update action).
+       */
+      headerElement?: ReactElement | undefined;
     };
 
 export interface ComponentProps<TNote extends BaseModel> {
@@ -775,8 +781,12 @@ function EventNoteComposer<TNote extends BaseModel>(
     return getNoteComposer();
   };
 
-  const getDialog: (title: string) => ReactElement = (
+  const getDialog: (
     title: string,
+    headerElement?: ReactElement | undefined,
+  ) => ReactElement = (
+    title: string,
+    headerElement?: ReactElement | undefined,
   ): ReactElement => {
     const canPost: boolean = createGate.isAllowed && !privateEventReason;
 
@@ -798,6 +808,7 @@ function EventNoteComposer<TNote extends BaseModel>(
         disableSubmitButton={isNoteBlank(draft.note)}
       >
         <div ref={dialogBodyRef} data-testid="note-composer-dialog">
+          {headerElement}
           {canPost
             ? getNoteComposer()
             : privateEventReason
@@ -817,7 +828,7 @@ function EventNoteComposer<TNote extends BaseModel>(
   return (
     <>
       {presentation.type === "dialog"
-        ? getDialog(presentation.title)
+        ? getDialog(presentation.title, presentation.headerElement)
         : getComposer()}
 
       {isDiscardConfirmOpen && (

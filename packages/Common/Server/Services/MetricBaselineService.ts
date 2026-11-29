@@ -11,7 +11,10 @@ import {
   getRollupAggregationExpression,
   isDistributionPointType,
 } from "../Utils/AnalyticsDatabase/DistributionAggregation";
-import { getQuerySettings } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
+import {
+  getQuerySettings,
+  INTERACTIVE_READ_TIME_LIMIT,
+} from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import logger, { LogAttributes } from "../Utils/Logger";
 import MetricHourBaseline, {
@@ -397,6 +400,10 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         ${primaryEntityIdClause}
         AND hourOfWeek = ${MetricHourBaseline.toStoredHour(hour)}
         ${this.getEarlierDaysClause({ judgedDay, windowDays })}
+      ${getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      })}
     `;
 
     const [resultSet, dayRows]: [
@@ -499,6 +506,10 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         AND name = '${metricNameStr}'
         ${primaryEntityIdClause}
         AND day >= today() - INTERVAL ${MetricBaselineService.MAX_WINDOW_DAYS} DAY
+      ${getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      })}
     `;
 
     const resultSet: {
@@ -580,6 +591,11 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         GROUP BY name, primaryEntityId
         ORDER BY sampleCount DESC
         LIMIT ${limit}
+        ${getQuerySettings({
+          ...INTERACTIVE_READ_TIME_LIMIT,
+          tier: "interactive",
+          boundScanMemory: true,
+        })}
       `;
 
       const resultSet: {
@@ -705,6 +721,10 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         AND hourOfWeek IN (${this.getStoredHours(Array.from(hoursInBand))})
         ${this.getEarlierDaysClause({ judgedDay, windowDays })}
       GROUP BY hourOfWeek
+      ${getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      })}
     `;
 
     const [resultSet, dayRows]: [
@@ -933,6 +953,10 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         AND time >= toDateTime('${from}')
         AND time < toDateTime('${from}') + INTERVAL 1 HOUR
       LIMIT 1
+      ${getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      })}
     `;
 
     const resultSet: {
@@ -1353,6 +1377,8 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         maxExecutionTimeInSeconds:
           MetricBaselineService.DATA_POINT_READ_MAX_EXECUTION_SECONDS,
         timeoutOverflowMode: "throw",
+        tier: "interactive",
+        boundScanMemory: true,
       })}
     `);
 
@@ -1464,6 +1490,10 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         AND hourOfWeek IN (${this.getStoredHours(data.hoursOfWeek)})
         AND day >= toDate('${data.judgedDay}') - INTERVAL ${data.windowDays} DAY
       GROUP BY rowDay, hourOfWeek
+      ${getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      })}
     `;
 
     const resultSet: {

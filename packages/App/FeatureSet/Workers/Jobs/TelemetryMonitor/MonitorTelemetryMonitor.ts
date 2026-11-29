@@ -9,11 +9,20 @@ import OpenStackMachinesSeen from "Common/Server/Utils/OpenStack/OpenStackMachin
 import HostService from "Common/Server/Services/HostService";
 import {
   HOST_ABSENCE_EXPECTED_WINDOW_MINUTES,
+  buildAbsentEntitySeries,
   buildAbsentHostSeries,
+  getEntityAbsenceGroupByKey,
   getHostAbsenceGroupByKey,
   monitorStepOptsIntoNoDataDetection,
   queriesScopeHostSubset,
 } from "Common/Server/Utils/Monitor/HostAbsenceSeries";
+import {
+  INFRA_FLEET_STEP_META,
+  InfraFleetStepMeta,
+} from "Common/Types/Monitor/FleetMonitorScope";
+import { DATABASE_SERVER_ID_SCOPE_ATTRIBUTE } from "Common/Types/Monitor/DatabaseAlertTemplates";
+import DatabaseServerService from "Common/Server/Services/DatabaseServerService";
+import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
 import {
   buildAbsentIoTDeviceSeries,
   getIoTDeviceAbsenceGroupByKey,
@@ -1761,6 +1770,203 @@ const injectExpectedAbsentHostSeries: (input: {
 };
 
 /*
+ * Fleet-wide analogue of injectExpectedAbsentHostSeries for every other
+ * infrastructure monitor type (Kubernetes, Docker, Podman, Docker Swarm,
+ * Proxmox, VMware, XCP-ng, OpenStack, Ceph, Storage Array): seeds synthetic
+ * "no data" series for active resources missing from the current window so
+ * a single fleet-scoped "Stopped Reporting" monitor catches any individual
+ * cluster / host / vCenter / pool going silent (#11672).
+ */
+const injectExpectedAbsentFleetEntitySeries: (input: {
+  monitorStep: MonitorStep;
+  monitorType: MonitorType;
+  seriesBreakdown: Array<MetricSeriesResult> | undefined;
+  groupByAttributeKeys: Array<string>;
+  queryConfigs: Array<MetricQueryConfigData>;
+  formulaConfigs: Array<MetricFormulaConfigData>;
+  projectId: ObjectID;
+}) => Promise<Array<MetricSeriesResult> | undefined> = async (input: {
+  monitorStep: MonitorStep;
+  monitorType: MonitorType;
+  seriesBreakdown: Array<MetricSeriesResult> | undefined;
+  groupByAttributeKeys: Array<string>;
+  queryConfigs: Array<MetricQueryConfigData>;
+  formulaConfigs: Array<MetricFormulaConfigData>;
+  projectId: ObjectID;
+}): Promise<Array<MetricSeriesResult> | undefined> => {
+  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+    input.seriesBreakdown;
+
+  if (!seriesBreakdown || seriesBreakdown.length === 0) {
+    return seriesBreakdown;
+  }
+
+  const meta: InfraFleetStepMeta | undefined =
+    INFRA_FLEET_STEP_META[input.monitorType];
+  if (!meta) {
+    return seriesBreakdown;
+  }
+
+  const entityKey: string | null = getEntityAbsenceGroupByKey(
+    input.groupByAttributeKeys,
+    meta.acceptedFleetGroupByKeys,
+  );
+  if (!entityKey) {
+    return seriesBreakdown;
+  }
+
+  if (!monitorStepOptsIntoNoDataDetection(input.monitorStep)) {
+    return seriesBreakdown;
+  }
+
+  if (queriesScopeHostSubset(input.queryConfigs)) {
+    return seriesBreakdown;
+  }
+
+  const expectedEntityIdentifiers: Array<string> =
+    await InfrastructureResourceBinding.getExpectedFleetEntityIdentifiers({
+      projectId: input.projectId,
+      monitorType: input.monitorType,
+      seenWithinMinutes: HOST_ABSENCE_EXPECTED_WINDOW_MINUTES,
+    });
+
+  if (expectedEntityIdentifiers.length === 0) {
+    return seriesBreakdown;
+  }
+
+  const isCanonicalHostName: boolean = Boolean(
+    InfrastructureResourceBinding.getResourceKey(input.monitorType)
+      ?.isCanonicalHostName,
+  );
+
+  const absentSeries: Array<MetricSeriesResult> = buildAbsentEntitySeries({
+    presentSeries: seriesBreakdown,
+    expectedEntityIdentifiers,
+    entityKey,
+    slotCount: input.queryConfigs.length + input.formulaConfigs.length,
+    canonicalize: isCanonicalHostName,
+  });
+
+  if (absentSeries.length === 0) {
+    return seriesBreakdown;
+  }
+
+  logger.debug(
+    `Seeded ${absentSeries.length} absent-${input.monitorType} no-data series (expected ${expectedEntityIdentifiers.length}, present ${seriesBreakdown.length})`,
+    {
+      service: "workers",
+      projectId: input.projectId.toString(),
+    },
+  );
+
+  return [...seriesBreakdown, ...absentSeries];
+};
+
+/*
+ * Database fleet analogue: seeds synthetic "no data" series for DatabaseServer
+ * rows whose collector metrics stopped arriving when a Metrics monitor groups
+ * solely by `oneuptime.database.server.id` and opts into no-data detection.
+ */
+const injectExpectedAbsentDatabaseSeries: (input: {
+  monitorStep: MonitorStep;
+  seriesBreakdown: Array<MetricSeriesResult> | undefined;
+  groupByAttributeKeys: Array<string>;
+  queryConfigs: Array<MetricQueryConfigData>;
+  formulaConfigs: Array<MetricFormulaConfigData>;
+  projectId: ObjectID;
+}) => Promise<Array<MetricSeriesResult> | undefined> = async (input: {
+  monitorStep: MonitorStep;
+  seriesBreakdown: Array<MetricSeriesResult> | undefined;
+  groupByAttributeKeys: Array<string>;
+  queryConfigs: Array<MetricQueryConfigData>;
+  formulaConfigs: Array<MetricFormulaConfigData>;
+  projectId: ObjectID;
+}): Promise<Array<MetricSeriesResult> | undefined> => {
+  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+    input.seriesBreakdown;
+
+  if (!seriesBreakdown || seriesBreakdown.length === 0) {
+    return seriesBreakdown;
+  }
+
+  const entityKey: string | null = getEntityAbsenceGroupByKey(
+    input.groupByAttributeKeys,
+    [
+      DATABASE_SERVER_ID_SCOPE_ATTRIBUTE,
+      `resource.${DATABASE_SERVER_ID_SCOPE_ATTRIBUTE}`,
+    ],
+  );
+  if (!entityKey) {
+    return seriesBreakdown;
+  }
+
+  if (!monitorStepOptsIntoNoDataDetection(input.monitorStep)) {
+    return seriesBreakdown;
+  }
+
+  if (queriesScopeHostSubset(input.queryConfigs)) {
+    return seriesBreakdown;
+  }
+
+  let expectedDatabaseIds: Array<string> = [];
+  try {
+    const cutoff: Date = OneUptimeDate.addRemoveMinutes(
+      OneUptimeDate.getCurrentDate(),
+      -HOST_ABSENCE_EXPECTED_WINDOW_MINUTES,
+    );
+    const databases: Array<DatabaseServer> = await DatabaseServerService.findBy(
+      {
+        query: {
+          projectId: input.projectId,
+          collectorLastSeenAt: DatabaseQueryHelper.greaterThanEqualTo(cutoff),
+        },
+        select: {
+          _id: true,
+          isArchived: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      },
+    );
+    expectedDatabaseIds = databases
+      .filter((db: DatabaseServer): boolean => {
+        return !db.isArchived && Boolean(db._id);
+      })
+      .map((db: DatabaseServer): string => {
+        return db._id!.toString();
+      });
+  } catch (err) {
+    logger.warn(
+      `Failed to read expected databases for absence detection: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    return seriesBreakdown;
+  }
+
+  if (expectedDatabaseIds.length === 0) {
+    return seriesBreakdown;
+  }
+
+  const absentSeries: Array<MetricSeriesResult> = buildAbsentEntitySeries({
+    presentSeries: seriesBreakdown,
+    expectedEntityIdentifiers: expectedDatabaseIds,
+    entityKey,
+    slotCount: input.queryConfigs.length + input.formulaConfigs.length,
+    canonicalize: false,
+  });
+
+  if (absentSeries.length === 0) {
+    return seriesBreakdown;
+  }
+
+  return [...seriesBreakdown, ...absentSeries];
+};
+
+/*
  * IoT analogue of injectExpectedAbsentHostSeries: seed synthetic
  * "no data" series for REGISTERED devices (IoTDeviceCredential rows,
  * the explicit expected-list) that are silent in the current window,
@@ -2738,6 +2944,15 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
     projectId: data.projectId,
   });
 
+  seriesBreakdown = await injectExpectedAbsentDatabaseSeries({
+    monitorStep: data.monitorStep,
+    seriesBreakdown,
+    groupByAttributeKeys,
+    queryConfigs: metricMonitorConfig.metricViewConfig.queryConfigs,
+    formulaConfigs: metricMonitorConfig.metricViewConfig.formulaConfigs || [],
+    projectId: data.projectId,
+  });
+
   /*
    * The criteria evaluator uses this as a fallback when the user didn't
    * pick an explicit `legendUnit` — without it, a metric whose native
@@ -3087,6 +3302,7 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
           clusterIdentifier: kubernetesMonitorConfig.clusterIdentifier,
           namespace: kubernetesMonitorConfig.resourceFilters?.namespace,
           startAndEndDate: startAndEndDate,
+          isFleetWide: !kubernetesMonitorConfig.clusterIdentifier,
         });
       }
 
@@ -3205,7 +3421,7 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
@@ -3218,6 +3434,19 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!kubernetesMonitorConfig.clusterIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.Kubernetes,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs:
+        kubernetesMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -3392,7 +3621,7 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
@@ -3405,6 +3634,18 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!dockerMonitorConfig.hostIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.Docker,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs: dockerMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -3773,7 +4014,7 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
@@ -3786,6 +4027,18 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!podmanMonitorConfig.hostIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.Podman,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs: podmanMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -4024,7 +4277,7 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
@@ -4037,6 +4290,19 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!proxmoxMonitorConfig.clusterIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.Proxmox,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs:
+        proxmoxMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -4266,7 +4532,7 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
         })
       : undefined;
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     allSeries && openstackMonitorConfig.onlyWhereSeen
       ? await OpenStackMachinesSeen.keepMachinesSeenWith({
           projectId: data.projectId,
@@ -4275,6 +4541,19 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
           series: allSeries,
         })
       : allSeries;
+
+  if (!openstackMonitorConfig.cloudIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.OpenStack,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: openstackMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs:
+        openstackMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -4484,7 +4763,7 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
@@ -4497,6 +4776,18 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!vmwareMonitorConfig.vcenterIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.VMware,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs: vmwareMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -4721,7 +5012,7 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: queryConfigs,
@@ -4733,6 +5024,18 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!poolIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.XcpNg,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: queryConfigs,
+      formulaConfigs: formulaConfigs,
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -5289,7 +5592,7 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
@@ -5302,6 +5605,19 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!dockerSwarmMonitorConfig.clusterIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.DockerSwarm,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs:
+        dockerSwarmMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -5521,7 +5837,7 @@ export const monitorCeph: MonitorCephFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
@@ -5534,6 +5850,18 @@ export const monitorCeph: MonitorCephFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!cephMonitorConfig.clusterIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.Ceph,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs: cephMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -5757,7 +6085,7 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
@@ -5770,6 +6098,19 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!storageArrayMonitorConfig.arrayIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.StorageArray,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs:
+        storageArrayMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,

@@ -20,6 +20,7 @@ import React, { ReactElement } from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const getListMock: MockFunction = getJestMockFunction();
+const createMock: MockFunction = getJestMockFunction();
 const modelFormModalMock: MockFunction = getJestMockFunction();
 const fetchNoteTemplateVariablesMock: MockFunction = getJestMockFunction();
 
@@ -46,6 +47,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     default: {
       getList: (...args: Array<unknown>) => {
         return getListMock(...args);
+      },
+      create: (...args: Array<unknown>) => {
+        return createMock(...args);
       },
     },
   };
@@ -350,13 +354,6 @@ interface OpenCase {
 
 const OPEN_CASES: Array<OpenCase> = [
   {
-    label: "Acknowledge",
-    open: clickAcknowledge,
-    expectedTitle: "Acknowledge Incident",
-    expectedStateId: ACKNOWLEDGED_STATE_ID,
-    resolves: false,
-  },
-  {
     label: "Resolve",
     open: clickResolve,
     expectedTitle: "Resolve Incident",
@@ -410,9 +407,54 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   getListMock.mockReset();
+  createMock.mockReset();
   modelFormModalMock.mockReset();
   fetchNoteTemplateVariablesMock.mockReset();
   jest.restoreAllMocks();
+});
+
+describe("ChangeIncidentState 1-click Acknowledge", () => {
+  test("executes immediately without a modal and preserves quiet notify default", async () => {
+    createMock.mockResolvedValue({ data: {} } as never);
+    respondWith();
+    renderHeader(false);
+    await waitForHeader();
+
+    clickAcknowledge();
+
+    await waitFor(() => {
+      expect(createMock).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("state-change-modal")).toBeNull();
+
+    const request: { model: IncidentStateTimeline } = createMock.mock
+      .calls[0]![0] as { model: IncidentStateTimeline };
+
+    expect(request.model.incidentId?.toString()).toBe(INCIDENT_ID);
+    expect(request.model.incidentStateId?.toString()).toBe(
+      ACKNOWLEDGED_STATE_ID,
+    );
+    expect(request.model.shouldStatusPageSubscribersBeNotified).toBe(false);
+  });
+
+  test("executes immediately without a modal and notifies when default is true", async () => {
+    createMock.mockResolvedValue({ data: {} } as never);
+    respondWith();
+    renderHeader(true);
+    await waitForHeader();
+
+    clickAcknowledge();
+
+    await waitFor(() => {
+      expect(createMock).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("state-change-modal")).toBeNull();
+
+    const request: { model: IncidentStateTimeline } = createMock.mock
+      .calls[0]![0] as { model: IncidentStateTimeline };
+
+    expect(request.model.shouldStatusPageSubscribersBeNotified).toBe(true);
+  });
 });
 
 describe.each(OPEN_CASES)(
@@ -746,7 +788,7 @@ describe("ChangeIncidentState: the default follows the page", () => {
       />,
     );
 
-    clickAcknowledge();
+    clickResolve();
 
     await waitFor(() => {
       expect(lastModalProps().initialValues).toEqual({
@@ -896,7 +938,7 @@ describe("ChangeIncidentState on a private incident", () => {
     renderPrivateHeader(false, true);
     await waitForHeader();
 
-    clickAcknowledge();
+    clickResolve();
 
     const model: IncidentStateTimeline = new IncidentStateTimeline();
     model.shouldStatusPageSubscribersBeNotified = true;
@@ -932,7 +974,7 @@ describe("ChangeIncidentState on a private incident", () => {
       });
     });
 
-    expect(props.title).toBe("Acknowledge Incident");
+    expect(props.title).toBe("Resolve Incident");
   });
 
   test("an incident that is not private keeps its public note and the notify box", async () => {
@@ -940,7 +982,7 @@ describe("ChangeIncidentState on a private incident", () => {
     renderPrivateHeader(false, true);
     await waitForHeader();
 
-    clickAcknowledge();
+    chooseInvestigatingFromMoreActions();
 
     const props: StateChangeModalProps = lastModalProps();
 
@@ -970,7 +1012,7 @@ describe("ChangeIncidentState on a private incident", () => {
       />,
     );
 
-    clickAcknowledge();
+    clickResolve();
 
     await waitFor(() => {
       expect(fieldKeys(lastModalProps())).toContain("privateNote");

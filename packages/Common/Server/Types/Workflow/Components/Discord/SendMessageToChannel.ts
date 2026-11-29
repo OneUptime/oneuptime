@@ -1,5 +1,6 @@
 import ComponentCode, { RunOptions, RunReturnType } from "../../ComponentCode";
 import { getChatMessageNotSent } from "../OtherSystemSaidNothing";
+import { executeWithStepRetry } from "../RetryHelper";
 import IncomingWebhookUtils, {
   DISCORD_WEBHOOK_DOMAINS,
 } from "../IncomingWebhookUtils";
@@ -78,24 +79,33 @@ export default class SendMessageToChannel extends ComponentCode {
 
     try {
       // https://discord.com/developers/docs/resources/webhook#execute-webhook
-      apiResult = await API.post({
-        url: args["webhook-url"] as URL,
-        data: {
-          /*
-           * Discord refuses a message of more than 2,000 characters, and
-           * the step fails: a longer one is cut to fit, with a note.
-           */
-          content: fitTextToLength(
-            args["text"]?.toString() || "",
-            MAX_DISCORD_MESSAGE_LENGTH,
-          ),
-        },
-        /*
-         * The host is pinned above; following a redirect would hand the
-         * destination back to whoever controls that host.
-         */
-        options: {
-          doNotFollowRedirects: true,
+      apiResult = await executeWithStepRetry({
+        args,
+        options,
+        operationName: "Discord webhook request",
+        execute: async (): Promise<
+          HTTPResponse<JSONObject> | HTTPErrorResponse
+        > => {
+          return await API.post({
+            url: args["webhook-url"] as URL,
+            data: {
+              /*
+               * Discord refuses a message of more than 2,000 characters, and
+               * the step fails: a longer one is cut to fit, with a note.
+               */
+              content: fitTextToLength(
+                args["text"]?.toString() || "",
+                MAX_DISCORD_MESSAGE_LENGTH,
+              ),
+            },
+            /*
+             * The host is pinned above; following a redirect would hand the
+             * destination back to whoever controls that host.
+             */
+            options: {
+              doNotFollowRedirects: true,
+            },
+          });
         },
       });
 

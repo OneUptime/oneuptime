@@ -1204,7 +1204,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.INCIDENT_EPISODE_VIEW_REMEDIATION,
         section: "Investigation",
-        title: "Remediation Notes",
+        title: "Remediation",
+        formerTitles: ["Remediation Notes"],
       },
       {
         page: PageMap.INCIDENT_EPISODE_VIEW_POSTMORTEM,
@@ -1288,7 +1289,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.ALERT_EPISODE_VIEW_REMEDIATION,
         section: "Investigation",
-        title: "Remediation Notes",
+        title: "Remediation",
+        formerTitles: ["Remediation Notes"],
       },
       {
         page: PageMap.ALERT_EPISODE_VIEW_INTERNAL_NOTE,
@@ -4178,28 +4180,32 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "Form",
         title: "On Submit",
       },
-      { page: PageMap.FORM_VIEW_SHARE, section: "Form", title: "Share" },
+      {
+        page: PageMap.FORM_VIEW_SUBMISSIONS,
+        section: "Form",
+        title: "Submissions",
+      },
+      {
+        page: PageMap.FORM_VIEW_SHARE,
+        section: "Public Link",
+        title: "Share",
+      },
       {
         page: PageMap.FORM_VIEW_CUSTOM_DOMAINS,
-        section: "Form",
+        section: "Public Link",
         title: "Custom Domains",
       },
       {
         page: PageMap.FORM_VIEW_PRIVATE_USERS,
-        section: "Form",
+        section: "Public Link",
         title: "Private Users",
         keywords: ["sign in", "invite"],
       },
       {
         page: PageMap.FORM_VIEW_SINGLE_SIGN_ON,
-        section: "Form",
+        section: "Public Link",
         title: "Single Sign-On",
         keywords: ["sso", "saml", "oidc"],
-      },
-      {
-        page: PageMap.FORM_VIEW_SUBMISSIONS,
-        section: "Form",
-        title: "Submissions",
       },
       {
         page: PageMap.FORM_VIEW_DUPLICATE,

@@ -104,8 +104,9 @@ that nothing can replace them, and keep a copy outside the cluster.
   [Probe and Runner identity keys](configuration.md#probe-and-runner-identity-keys).
 - [ ] **Keep your values in Git?** Keep the keys in Secrets you manage instead
   of in the file: `externalSecrets`, `probes.<name>.existingSecret`,
-  `globalRunner.existingSecret`, `clickhouse.auth.existingSecret`,
-  `valkey.auth.existingSecret`, and for web push `vapid.existingSecret.name`.
+  `globalRunner.existingSecret`, `postgresql.auth.existingSecret`,
+  `clickhouse.auth.existingSecret`, `valkey.auth.existingSecret`,
+  `letsEncrypt.existingSecret`, and for web push `vapid.existingSecret.name`.
   See [Application secrets](configuration.md#application-secrets) and
   [Web push notifications](configuration.md#web-push-notifications).
 
@@ -123,20 +124,16 @@ So that an upgrade happens only when you choose it:
     tag: <version>
   ```
 
-- [ ] **Pin PostgreSQL to the major version it runs now.** Its default tag is
-  `latest`, and a new major version of PostgreSQL cannot start on the old
-  one's data. Find the version with
-  `kubectl exec my-oneuptime-postgresql-0 -- postgres --version`, then pin it:
-
-  ```yaml
-  postgresql:
-    image:
-      tag: "<major version>" # such as "17"
-  ```
-
-  With the CloudNativePG operator, pin `postgresOperator.cnpg.imageName`
-  instead. ClickHouse and Valkey need nothing: the chart pins their versions
-  itself (`clickhouse.image.tag`, `valkey.image.tag`).
+- [ ] **Verify your pinned database versions.** The chart pins PostgreSQL
+  (`postgresql.image.tag`), ClickHouse (`clickhouse.image.tag`), and Valkey
+  (`valkey.image.tag`) to explicit versions so a restart never performs an
+  unplanned major database upgrade. If you run a different PostgreSQL major
+  version on an existing volume, find it with
+  `kubectl exec my-oneuptime-postgresql-0 -- postgres --version` and pin
+  `postgresql.image.tag` to match. With the CloudNativePG operator, pin
+  `postgresOperator.cnpg.imageName` instead. ClickHouse and Valkey need nothing:
+  the chart pins their versions itself (`clickhouse.image.tag`,
+  `valkey.image.tag`).
 
 ### Back up your data
 
@@ -176,7 +173,10 @@ So that an upgrade happens only when you choose it:
 
 The chart runs one copy of each service and each database. Draining a node or
 upgrading the cluster stops a service until its pod starts again elsewhere, and
-a database that fails stops OneUptime until the database is back.
+a database that fails stops OneUptime until the database is back. To apply
+recommended HA replicas, Pod Disruption Budgets, PgBouncer, and resource sizing
+in one flag, set `scale: medium` (or `large` / `petabyte` for high-throughput
+clusters); any setting below still overrides it individually.
 
 - [ ] **Run two or more copies of `nginx` and `app`** (and `worker`, if you
   turned it on), **and turn on Pod Disruption Budgets**, so a node drain or a

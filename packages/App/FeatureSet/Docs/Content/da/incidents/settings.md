@@ -15,19 +15,9 @@ Konfigurationen af hændelser ligger under **Hændelser**, ikke under **Projekti
 
 | Side                         | Hvad du gør der                                                                              |
 | ---------------------------- | -------------------------------------------------------------------------------------------- |
-| **Hændelsesstatus**          | Tilføje, omdøbe, give nye farver og ændre rækkefølgen på de tilstande, en hændelse går igennem, og vælge, om hændelser erklæret i hånden starter som bekræftede. Slået fra som standard. |
-| **Hændelsesalvor**           | Tilføje, omdøbe, give nye farver og ændre rækkefølgen på alvorsgraderne.                     |
-| **Hændelsesskabeloner**      | Udfylde en hel hændelse på forhånd — titel, beskrivelse, ressourcer, vagtpolitikker, ejere, etiketter. |
-| **Noteskabeloner**           | Genbrugelig tekst til offentlige og private noter.                                           |
-| **Godkendelse af offentlige noter** | Lad offentlige noter blive godkendt, før de offentliggøres, og vælg, hvem der godkender dem. |
-| **Notifikationer til abonnenter** | Vælge, om **Underret statussideabonnenter** starter markeret, når nogen erklærer en hændelse. Slået til som standard. |
-| **Postmortem-skabeloner**    | Genbrugelige strukturer til postmortems.                                                     |
-| **Postmortem-statusser** | De statusser, en postmortem bevæger sig igennem, fra Ikke startet til Fuldført. |
-| **Brugerdefinerede felter**  | Definere ekstra felter, der vises på hver hændelse.                                          |
-| **Hændelsesroller**          | Definere de roller, du tildeler dem, der reagerer, som Hændelsesleder.                       |
-| **Målinger**                 | Måle, hvor lang tid tingene tager, som tiden til bekræftelse eller løsning, på hver hændelse. |
-| **Tilknyttede advarsler**    | Vælge, om de advarsler, der er knyttet til en hændelse, bekræftes og løses sammen med den. Begge er slået til i nye projekter. |
-| **Medlemskab af episoder**   | Vælge, om en hændelse kun kan være i én episode. Slået fra som standard. |
+| **Tilstande og alvorlighed** | Tilføj, omdøb, omfarv og omarranger hændelsestilstande og alvorligheder, og vælg om manuelt erklærede hændelser starter anerkendt. |
+| **Skabeloner og noter** | Administrer hændelsesskabeloner, noteskabeloner, godkendelse af offentlige noter, abonnentnotifikationer samt postmortem-skabeloner og -statusser. |
+| **Felter og arbejdsgang** | Konfigurer brugerdefinerede felter, hændelsesroller, målinger, adfærd for tilknyttede advarsler og episodemedlemskab. |
 | **Nummerering**              | Teksten foran hændelses- og episodenumre, som `INC-` i `INC-42`, og det nummer, den næste får. |
 | **Dataopbevaring**           | Hvor længe løste hændelser bevares, før de slettes. Alle bevares, indtil du vælger en periode. |
 

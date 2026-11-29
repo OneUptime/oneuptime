@@ -19,6 +19,8 @@ import {
 import { CloudConnectionTestResult } from "Common/Types/CloudConnection/CloudConnectionTest";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
+import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import Field, {
@@ -41,12 +43,15 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
+  Fragment,
   FunctionComponent,
   MutableRefObject,
   ReactElement,
   useRef,
   useState,
 } from "react";
+import FleetBaselineAlertsPanel from "../../Recommendations/FleetBaselineAlertsPanel";
+import { enableMissingFleetBaselineAlerts } from "../../Recommendations/FleetBaselineAlertsUtil";
 import { runCloudConnectionTest } from "./CloudConnectApi";
 import {
   ACCESS_STEP_ID,
@@ -167,6 +172,12 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
   const [error, setError] = useState<string | undefined>(undefined);
   // The step on screen: the test runs by itself when it is the Test step.
   const [stepId, setStepId] = useState<string | undefined>(undefined);
+  // Pre-checked opt-out baseline alerts for new cloud connections (#11672).
+  const [enableBaselineAlerts, setEnableBaselineAlerts] =
+    useState<boolean>(true);
+  const [baselineOnCallPolicyIds, setBaselineOnCallPolicyIds] = useState<
+    Array<ObjectID>
+  >([]);
 
   // The test reads the form as it is when the button is pressed.
   const latestValues: MutableRefObject<JSONObject> = useRef<JSONObject>({});
@@ -672,45 +683,59 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
         });
 
       return (
-        <CloudConnectionTestPanel
-          definition={definition}
-          readIntervalInMinutes={getCloudConnectionReadIntervalInMinutes(
-            definition,
-            readFormText(
-              (values as JSONObject)[
-                configFieldName(READ_INTERVAL_FIELD_KEY)
-              ] as JSONValue | undefined,
-            ),
+        <Fragment>
+          <CloudConnectionTestPanel
+            definition={definition}
+            readIntervalInMinutes={getCloudConnectionReadIntervalInMinutes(
+              definition,
+              readFormText(
+                (values as JSONObject)[
+                  configFieldName(READ_INTERVAL_FIELD_KEY)
+                ] as JSONValue | undefined,
+              ),
+            )}
+            disabledReason={
+              missing.length > 0
+                ? translator.translateTemplate("Fill in {{fields}} to test.", {
+                    fields: composedValue((inSentence: Translator): string => {
+                      return formatList(
+                        missing.map((field: CloudConnectionField): string => {
+                          return (
+                            inSentence.translateText(field.title) || field.title
+                          );
+                        }),
+                        inSentence,
+                      );
+                    }),
+                  })
+                : undefined
+            }
+            autoStart={stepId === TEST_STEP_ID}
+            isEditing={isEditing}
+            runTest={(): Promise<CloudConnectionTestResult> => {
+              return runCloudConnectionTest(
+                cloudConnectionTestBody({
+                  definition,
+                  values: latestValues.current,
+                  connection: props.connection,
+                  fallbackMethod: defaultMethod,
+                }),
+              );
+            }}
+          />
+          {!isEditing && stepId === TEST_STEP_ID ? (
+            <FleetBaselineAlertsPanel
+              resourceType={MonitorRecommendationResourceType.CloudResource}
+              resourceContext={{ cloudProvider: definition.provider }}
+              isEnabled={enableBaselineAlerts}
+              onEnabledChange={setEnableBaselineAlerts}
+              onCallPolicyIds={baselineOnCallPolicyIds}
+              onOnCallPolicyIdsChange={setBaselineOnCallPolicyIds}
+            />
+          ) : (
+            <></>
           )}
-          disabledReason={
-            missing.length > 0
-              ? translator.translateTemplate("Fill in {{fields}} to test.", {
-                  fields: composedValue((inSentence: Translator): string => {
-                    return formatList(
-                      missing.map((field: CloudConnectionField): string => {
-                        return (
-                          inSentence.translateText(field.title) || field.title
-                        );
-                      }),
-                      inSentence,
-                    );
-                  }),
-                })
-              : undefined
-          }
-          autoStart={stepId === TEST_STEP_ID}
-          isEditing={isEditing}
-          runTest={(): Promise<CloudConnectionTestResult> => {
-            return runCloudConnectionTest(
-              cloudConnectionTestBody({
-                definition,
-                values: latestValues.current,
-                connection: props.connection,
-                fallbackMethod: defaultMethod,
-              }),
-            );
-          }}
-        />
+        </Fragment>
       );
     },
   });
@@ -804,6 +829,19 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
               model,
               modelType: CloudConnection,
             });
+
+            if (enableBaselineAlerts) {
+              try {
+                await enableMissingFleetBaselineAlerts({
+                  resourceType: MonitorRecommendationResourceType.CloudResource,
+                  context: { cloudProvider: definition.provider },
+                  onCallPolicyIds: baselineOnCallPolicyIds,
+                  translator,
+                });
+              } catch {
+                // Best-effort: never fail saving the cloud connection if baseline alerts cannot be created yet.
+              }
+            }
           }
 
           setIsLoading(false);
