@@ -11,6 +11,9 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import WhatsAppStatus from "Common/Types/WhatsAppStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
+import NotificationLogKind from "Common/Types/Notification/NotificationLogKind";
+import { readPageNotificationLogStatus } from "Common/Types/Notification/NotificationLogStatus";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import { rowMatchesWhere } from "Common/Tests/Server/TestingUtils/InMemoryRepository";
 import {
   afterEach,
@@ -1310,7 +1313,8 @@ describe("the on-call page Meta could not deliver (issue #6683)", () => {
     expect(writeLog).toHaveBeenCalledTimes(1);
   });
 
-  test.each(["delivered", "read", "sent", "queued", "warning", "deleted"])(
+  // A delivered or a read message says so on its page too (#11525): see below.
+  test.each(["sent", "queued", "warning", "deleted"])(
     "'%s' changes no page",
     async (metaStatus: string) => {
       await webhook(statuses(status(metaStatus)));
@@ -1322,10 +1326,15 @@ describe("the on-call page Meta could not deliver (issue #6683)", () => {
 
   test("failed after delivered - a stale status - changes no page", async () => {
     await webhook(statuses(status("delivered")));
+
+    const writesOfTheDelivery: number = timeline.writes.length;
+
     await webhook(statuses(status("failed", UNDELIVERABLE)));
 
     expect(storedStatus()).toBe(WhatsAppStatus.Delivered);
-    expect(findTimeline).not.toHaveBeenCalled();
+    // The delivery is what the page says, and the late failure writes nothing.
+    expect(timeline.writes).toHaveLength(writesOfTheDelivery);
+    expect(timeline.get(TIMELINE_ID)!.status).toBe(UserNotificationStatus.Sent);
   });
 
   test("a message that was not a page touches no timeline", async () => {
@@ -1348,6 +1357,121 @@ describe("the on-call page Meta could not deliver (issue #6683)", () => {
     expect(logger.error).toHaveBeenCalledTimes(1);
     expect(sendEmptySuccess).not.toHaveBeenCalled();
     expect(sendStatusCalls).toEqual([503]);
+  });
+});
+
+/*
+ * #11525: a message Meta delivered, or its person read, says so on its
+ * page's notification, as a failure does, so the person's On-Call Logs draw
+ * it Delivered or Read, as its log does.
+ */
+describe("the on-call page Meta delivered, or its person read", () => {
+  const DELIVERED_PAGE_MESSAGE: string = `Delivery status: Delivered. Message ID: ${MESSAGE_ID}.`;
+  const READ_PAGE_MESSAGE: string = `Delivery status: Read. Message ID: ${MESSAGE_ID}.`;
+
+  test.each([
+    ["delivered", DELIVERED_PAGE_MESSAGE, WhatsAppStatus.Delivered],
+    ["read", READ_PAGE_MESSAGE, WhatsAppStatus.Read],
+  ])(
+    "'%s': Sent, with Meta's report in place of the message's id, read so by the On-Call Logs",
+    async (metaStatus: string, line: string, logStatus: WhatsAppStatus) => {
+      await webhook(statuses(status(metaStatus)));
+
+      expect(timeline.writes).toEqual([
+        {
+          id: TIMELINE_ID.toString(),
+          data: {
+            status: UserNotificationStatus.Sent,
+            statusMessage: line,
+          },
+        },
+      ]);
+      expect(
+        readPageNotificationLogStatus({
+          channel: OnCallPageChannel.WhatsApp,
+          status: timeline.get(TIMELINE_ID)!.status,
+          statusMessage: timeline.get(TIMELINE_ID)!.statusMessage,
+        }),
+      ).toEqual({ kind: NotificationLogKind.WhatsApp, status: logStatus });
+    },
+  );
+
+  test("delivered, then read: the page ends saying it was read", async () => {
+    await webhook(statuses(status("delivered")));
+    await webhook(statuses(status("read")));
+
+    expect(storedStatus()).toBe(WhatsAppStatus.Read);
+    expect(timeline.writes).toHaveLength(2);
+    expect(timeline.get(TIMELINE_ID)!.statusMessage).toBe(READ_PAGE_MESSAGE);
+  });
+
+  test("out of order - read, then delivered: the late 'delivered' leaves the page saying it was read", async () => {
+    await webhook(statuses(status("read")));
+    await webhook(statuses(status("delivered")));
+
+    expect(storedStatus()).toBe(WhatsAppStatus.Read);
+    expect(timeline.writes).toHaveLength(1);
+    expect(timeline.get(TIMELINE_ID)!.statusMessage).toBe(READ_PAGE_MESSAGE);
+  });
+
+  test("a page still going out (Sending) is told too, and is Sent", async () => {
+    timeline.get(TIMELINE_ID)!.status = UserNotificationStatus.Sending;
+
+    await webhook(statuses(status("delivered")));
+
+    expect(timeline.get(TIMELINE_ID)).toMatchObject({
+      status: UserNotificationStatus.Sent,
+      statusMessage: DELIVERED_PAGE_MESSAGE,
+    });
+  });
+
+  test.each([
+    UserNotificationStatus.Acknowledged,
+    UserNotificationStatus.Skipped,
+    UserNotificationStatus.PassedOn,
+    UserNotificationStatus.Error,
+  ])(
+    "a page that is %s is never written over",
+    async (pageStatus: UserNotificationStatus) => {
+      timeline.get(TIMELINE_ID)!.status = pageStatus;
+
+      await webhook(statuses(status("read")));
+
+      expect(storedStatus()).toBe(WhatsAppStatus.Read);
+      expect(updateTimeline).not.toHaveBeenCalled();
+      expect(timeline.get(TIMELINE_ID)!.status).toBe(pageStatus);
+    },
+  );
+
+  test("Meta's webhook sent again after the page could not be told: the repeat tells it, and the message is not counted again", async () => {
+    updateTimeline.mockRejectedValueOnce(
+      new Error("connection reset") as never,
+    );
+
+    await webhook(statuses(status("delivered")));
+
+    expect(sendStatusCalls).toEqual([503]);
+    expect(timeline.get(TIMELINE_ID)!.statusMessage).not.toBe(
+      DELIVERED_PAGE_MESSAGE,
+    );
+
+    // The log says delivered already: the repeat is stale to it, not to the page.
+    await webhook(statuses(status("delivered")));
+
+    expect(storedStatus()).toBe(WhatsAppStatus.Delivered);
+    expect(timeline.get(TIMELINE_ID)!.statusMessage).toBe(
+      DELIVERED_PAGE_MESSAGE,
+    );
+    expect(onlyDelivery()["outcome"]).toBe("delivered");
+    expect(writeLog).toHaveBeenCalledTimes(1);
+  });
+
+  test("a message that was not a page touches no timeline", async () => {
+    delete stored.get(MESSAGE_ID)!.userOnCallLogTimelineId;
+
+    await webhook(statuses(status("delivered")));
+
+    expect(findTimeline).not.toHaveBeenCalled();
   });
 });
 

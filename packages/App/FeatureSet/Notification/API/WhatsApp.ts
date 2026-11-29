@@ -365,6 +365,41 @@ const correctFailedPage: (data: {
 };
 
 /*
+ * The statuses Meta reports that a page's notification is told of too, as a
+ * failure is (#11525): the message reached the phone, and the person opened
+ * it. A person's On-Call Logs then draw it Delivered or Read, as its log
+ * does (NotificationLogStatus's readPageNotificationLogStatus).
+ */
+export const WHATSAPP_STATUSES_REPORTED_ON_THE_PAGE: ReadonlyArray<WhatsAppStatus> =
+  [WhatsAppStatus.Delivered, WhatsAppStatus.Read];
+
+/*
+ * A page Meta delivered, or its person read, says so on the person's on-call
+ * timeline: Sent, with Meta's report in place of the message's id alone -
+ * only while the page still says Sent or Sending (OnCallNotificationStatus),
+ * so an acknowledgement or a skip is never written over, and a send that
+ * writes its result after this (Sending only) leaves the report in place.
+ */
+const reportDeliveryOnPage: (data: {
+  userOnCallLogTimelineId: ObjectID;
+  messageId: string;
+  status: WhatsAppStatus;
+}) => Promise<void> = async (data: {
+  userOnCallLogTimelineId: ObjectID;
+  messageId: string;
+  status: WhatsAppStatus;
+}): Promise<void> => {
+  await recordProviderReport({
+    userOnCallLogTimelineId: data.userOnCallLogTimelineId,
+    status: UserNotificationStatus.Sent,
+    statusMessage: getProviderDeliveryStatusMessage({
+      status: data.status,
+      messageId: data.messageId,
+    }),
+  });
+};
+
+/*
  * The log of the message Meta's id names. The log gets the id with the
  * send's result, once Meta answered the send (WhatsAppService).
  */
@@ -533,6 +568,22 @@ export const updateWhatsAppLogStatus: (
         });
       }
 
+      /*
+       * The same for a delivery or a read the log holds already: the page
+       * is told of it now, if the webhook that wrote the log stopped first.
+       */
+      if (
+        WHATSAPP_STATUSES_REPORTED_ON_THE_PAGE.includes(derivedStatus) &&
+        whatsAppLog.status === derivedStatus &&
+        whatsAppLog.userOnCallLogTimelineId
+      ) {
+        await reportDeliveryOnPage({
+          userOnCallLogTimelineId: whatsAppLog.userOnCallLogTimelineId,
+          messageId: messageId,
+          status: derivedStatus,
+        });
+      }
+
       logger.debug(
         `[Meta WhatsApp Webhook] Kept the status of the WhatsApp log for message id ${messageId}: ${derivedStatus} came after ${whatsAppLog.status}.`,
         {} as any,
@@ -604,6 +655,18 @@ export const updateWhatsAppLogStatus: (
       userOnCallLogTimelineId: whatsAppLog.userOnCallLogTimelineId,
       messageId: messageId,
       statusPayload: statusPayload,
+    });
+  }
+
+  // Delivered, or read: the page says so, as its log does (#11525).
+  if (
+    WHATSAPP_STATUSES_REPORTED_ON_THE_PAGE.includes(derivedStatus) &&
+    whatsAppLog.userOnCallLogTimelineId
+  ) {
+    await reportDeliveryOnPage({
+      userOnCallLogTimelineId: whatsAppLog.userOnCallLogTimelineId,
+      messageId: messageId,
+      status: derivedStatus,
     });
   }
 
