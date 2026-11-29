@@ -59,6 +59,19 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           },
           icon: IconProp.Label,
         },
+        /*
+         * Unified Connect / Data Sources hub (#11670): one entry point to
+         * connect any infrastructure, telemetry, cloud, or chat integration.
+         */
+        {
+          link: {
+            title: "Connect Data Sources",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_CONNECT] as Route,
+            ),
+          },
+          icon: IconProp.Link,
+        },
       ],
     },
     {

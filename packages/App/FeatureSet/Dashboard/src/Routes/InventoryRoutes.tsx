@@ -26,6 +26,7 @@ import InventoryItemScheduledMaintenance from "../Pages/Inventory/View/Scheduled
 import InventoryItemCustomFields from "../Pages/Inventory/View/CustomFields";
 import InventoryItemAuditLogs from "../Pages/Inventory/View/AuditLogs";
 import InventoryArchived from "../Pages/Inventory/Archived";
+import InventoryFleet from "../Pages/Inventory/Fleet";
 import InventoryManagedDevices from "../Pages/Inventory/ManagedDevices";
 import ManagedDeviceConnectionRecommendations from "../Pages/Inventory/ManagedDeviceConnectionRecommendations";
 import InventoryCustomFields from "../Pages/Inventory/Settings/CustomFields";
@@ -67,6 +68,15 @@ const InventoryRoutes: FunctionComponent<ComponentProps> = (
             <InventoryItems
               {...props}
               pageRoute={RouteMap[PageMap.INVENTORY_ITEMS] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={InventoryRoutePath[PageMap.INVENTORY_FLEET] || ""}
+          element={
+            <InventoryFleet
+              {...props}
+              pageRoute={RouteMap[PageMap.INVENTORY_FLEET] as Route}
             />
           }
         />

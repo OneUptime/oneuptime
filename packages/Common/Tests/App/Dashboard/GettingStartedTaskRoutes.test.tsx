@@ -415,17 +415,18 @@ describe("Send your first logs, metrics or traces", () => {
   });
 });
 
+describe("Connect your servers, clusters or cloud", () => {
+  // The Infrastructure guided setup (#11670): pick what to connect, install or connect, verify data.
+  test("opens the infrastructure guided setup, which carries nothing", async () => {
+    await renderGettingStarted();
+    click(WelcomeStep.Infrastructure);
+
+    expect(navigatedTo()).toBe(routeOf(PageMap.INFRASTRUCTURE_GUIDED_SETUP));
+    expect(window.sessionStorage.getItem(STEP_IN_PROGRESS_KEY)).toBeNull();
+  });
+});
+
 describe("every other step opens today's page for its job", () => {
-  test.each([[WelcomeStep.Infrastructure, PageMap.HOSTS]])(
-    "%s opens %s",
-    async (key: WelcomeStep, pageMap: PageMap) => {
-      await renderGettingStarted();
-      click(key);
-
-      expect(navigatedTo()).toBe(routeOf(pageMap));
-    },
-  );
-
   test("importing opens the importer, saying it was opened from the checklist", async () => {
     await renderGettingStarted();
     click(WelcomeStep.Import);

@@ -80,6 +80,12 @@ const SettingsDangerZone: React.LazyExoticComponent<
   return import("../Pages/Settings/DangerZone");
 });
 
+const SettingsConnect: React.LazyExoticComponent<
+  typeof import("../Pages/Settings/Connect").default
+> = lazy(() => {
+  return import("../Pages/Settings/Connect");
+});
+
 /*
  * Lazy: an import is run once or twice in a project's life, so its page
  * and its components load only when it is opened.
@@ -537,6 +543,16 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             <SettingsProducts
               {...props}
               pageRoute={RouteMap[PageMap.SETTINGS_PRODUCTS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SETTINGS_CONNECT)}
+          element={
+            <SettingsConnect
+              {...props}
+              pageRoute={RouteMap[PageMap.SETTINGS_CONNECT] as Route}
             />
           }
         />
