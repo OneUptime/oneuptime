@@ -67,6 +67,7 @@ import {
   getWorkflowTestRunLogLine,
 } from "Common/Types/Workflow/WorkflowEnabled";
 import ProjectService from "Common/Server/Services/ProjectService";
+import RunbookVariableService from "Common/Server/Services/RunbookVariableService";
 import WorkflowLogService from "Common/Server/Services/WorkflowLogService";
 import WorkflowService from "Common/Server/Services/WorkflowService";
 import WorkflowVariableService from "Common/Server/Services/WorkflowVariableService";
@@ -103,9 +104,11 @@ import QueueWorkflow from "./QueueWorkflow";
 import { RunProps } from "Common/Server/Types/Workflow/Workflow";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
 import VMAPI from "Common/Server/Utils/VM/VMAPI";
+import RunbookVariable from "Common/Models/DatabaseModels/RunbookVariable";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import WorkflowLog from "Common/Models/DatabaseModels/WorkflowLog";
 import WorkflowVariable from "Common/Models/DatabaseModels/WorkflowVariable";
+import { toStoredBoolean } from "Common/Types/Database/BooleanColumnValue";
 import {
   WORKFLOW_LOG_REDACTED_VALUE,
   getSecretValuesForRedaction,
@@ -2554,9 +2557,74 @@ export default class RunWorkflow {
         getWorkflowVariableValue(variable);
     }
 
+    /*
+     * Shared project global variables across Workflows and Runbooks: any
+     * project-global RunbookVariable whose name is not already defined in
+     * WorkflowVariable is also exposed under {{global.variables.NAME}}, and
+     * secret values are included in the returned variables list so secret
+     * redaction always scrubs them from workflow logs and traces.
+     */
+    const sharedRunbookVariables: Array<WorkflowVariable> = [];
+
+    try {
+      const globalRunbookVariables: Array<RunbookVariable> =
+        await RunbookVariableService.findBy({
+          query: {
+            runbookId: QueryHelper.isNull(),
+            projectId: projectId,
+          },
+          select: {
+            _id: true,
+            name: true,
+            isSecret: true,
+            value: true,
+            secretValue: true,
+          },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: {
+            isRoot: true,
+          },
+        });
+
+      for (const runbookVariable of globalRunbookVariables || []) {
+        const variableName: string = runbookVariable.name || "";
+
+        if (
+          !variableName ||
+          Object.prototype.hasOwnProperty.call(
+            newStorageMap.global.variables,
+            variableName,
+          )
+        ) {
+          continue;
+        }
+
+        const isSecret: boolean =
+          toStoredBoolean(runbookVariable.isSecret) === true;
+        const resolvedValue: string = isSecret
+          ? runbookVariable.secretValue || ""
+          : runbookVariable.value || "";
+
+        newStorageMap.global.variables[variableName] = resolvedValue;
+
+        const syntheticVariable: WorkflowVariable = new WorkflowVariable();
+        syntheticVariable.name = variableName;
+        syntheticVariable.isSecret = isSecret;
+        syntheticVariable.content = resolvedValue;
+        sharedRunbookVariables.push(syntheticVariable);
+      }
+    } catch {
+      // Do not block workflow execution if shared RunbookVariable lookup is unavailable.
+    }
+
     return {
       storageMap: newStorageMap,
-      variables: [...localVariables, ...globalVariables],
+      variables: [
+        ...localVariables,
+        ...globalVariables,
+        ...sharedRunbookVariables,
+      ],
     };
   }
 
