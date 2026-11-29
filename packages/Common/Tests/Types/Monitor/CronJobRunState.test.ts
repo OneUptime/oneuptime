@@ -163,6 +163,62 @@ describe("CronJobRunState", () => {
 
       expect(state.lastResult).toBe(CronJobRunResult.Fail);
     });
+
+    describe("a ping no later than the last one heard", () => {
+      const finished: CronJobRunState = CronJobRunStateUtil.applyPing({
+        state: {
+          lastStartedAt: "2026-01-01T03:00:00.000Z",
+          isRunning: true,
+        },
+        event: CronJobPingEvent.Success,
+        receivedAt: at("2026-01-01T03:02:00Z"),
+      });
+
+      test("the same success tried again keeps the run's duration", () => {
+        const retried: CronJobRunState = CronJobRunStateUtil.applyPing({
+          state: finished,
+          event: CronJobPingEvent.Success,
+          receivedAt: at("2026-01-01T03:02:00Z"),
+        });
+
+        expect(finished.lastDurationInSeconds).toBe(120);
+        expect(retried).toBe(finished);
+      });
+
+      test("a start that arrives after its run finished is ignored", () => {
+        const lateStart: CronJobRunState = CronJobRunStateUtil.applyPing({
+          state: finished,
+          event: CronJobPingEvent.Start,
+          receivedAt: at("2026-01-01T03:00:00Z"),
+        });
+
+        expect(lateStart).toBe(finished);
+        expect(lateStart.isRunning).toBe(false);
+      });
+
+      test("an older fail does not overwrite a newer success", () => {
+        expect(
+          CronJobRunStateUtil.applyPing({
+            state: finished,
+            event: CronJobPingEvent.Fail,
+            receivedAt: at("2026-01-01T03:01:00Z"),
+            exitCode: 1,
+          }),
+        ).toBe(finished);
+      });
+
+      test("a later ping still applies", () => {
+        const next: CronJobRunState = CronJobRunStateUtil.applyPing({
+          state: finished,
+          event: CronJobPingEvent.Start,
+          receivedAt: at("2026-01-01T04:00:00Z"),
+        });
+
+        expect(next).not.toBe(finished);
+        expect(next.isRunning).toBe(true);
+        expect(next.lastStartedAt).toBe("2026-01-01T04:00:00.000Z");
+      });
+    });
   });
 
   test("getLastHeardAt is the later of start and finish", () => {
