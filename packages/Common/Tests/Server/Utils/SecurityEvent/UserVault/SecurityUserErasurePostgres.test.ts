@@ -9,6 +9,26 @@ import SecurityUserErasureRequestService, {
 } from "../../../../../Server/Services/SecurityUserErasureRequestService";
 import AlertService from "../../../../../Server/Services/AlertService";
 import AlertStateService from "../../../../../Server/Services/AlertStateService";
+import AlertFeedService from "../../../../../Server/Services/AlertFeedService";
+import IncidentFeedService from "../../../../../Server/Services/IncidentFeedService";
+import IncidentService from "../../../../../Server/Services/IncidentService";
+import IncidentSlaService from "../../../../../Server/Services/IncidentSlaService";
+import { AlertFeedEventType } from "../../../../../Models/DatabaseModels/AlertFeed";
+import { IncidentFeedEventType } from "../../../../../Models/DatabaseModels/IncidentFeed";
+import { SecurityCaseFeedEventType } from "../../../../../Models/DatabaseModels/SecurityCaseFeed";
+import SecurityCasePriority from "../../../../../Models/DatabaseModels/SecurityCasePriority";
+import SecurityCaseDefaultValues from "../../../../../Server/Utils/SecurityCase/SecurityCaseDefaultValues";
+import SecurityCaseValues from "../../../../../Server/Utils/SecurityCase/SecurityCaseValues";
+import {
+  ALERT_SEVERITY_CHANGE_MARKER,
+  erasedCasePriorityMarkdown,
+  erasedSeverityMarkdown,
+} from "../../../../../Server/Utils/SecurityEvent/UserVault/SecurityUserErasureRederive";
+import SecurityCasePriorities, {
+  DEFAULT_SECURITY_CASE_PRIORITIES,
+  DefaultSecurityCasePriority,
+} from "../../../../../Utils/SecurityCase/SecurityCasePriorities";
+import { mdText } from "../../../../../Utils/Markdown/FeedMarkdown";
 import DetectionRule from "../../../../../Models/DatabaseModels/DetectionRule";
 import DetectionFingerprint, {
   DetectionFingerprintKind,
@@ -139,6 +159,15 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
     // The feed items that announced them, which copy their description (#11230).
     "AlertFeed",
     "IncidentFeed",
+    /*
+     * What a match's priority and severity are worked out again with
+     * (#11535): a case's feed (who changed its priority), the feed that
+     * opened the match, and the project's severities.
+     */
+    "SecurityCaseFeed",
+    "ThreatIntelFeed",
+    "AlertSeverity",
+    "IncidentSeverity",
   ];
 
   beforeAll(async () => {
@@ -245,6 +274,20 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
       { named: ALICE, hashed: aliceToken },
       { named: ALICE_IN_AUTH0, hashed: `auth0|${aliceToken}` },
     ];
+
+    // The project's case priorities, as it is given them: what a case's priority is worked out with (#11535).
+    jest.spyOn(SecurityCaseValues, "getForProject").mockResolvedValue({
+      priorities: DEFAULT_SECURITY_CASE_PRIORITIES.map(
+        (value: DefaultSecurityCasePriority): SecurityCasePriority => {
+          const priority: SecurityCasePriority =
+            SecurityCaseDefaultValues.buildPriority(projectId, value);
+
+          priority._id = ObjectID.generate().toString();
+          return priority;
+        },
+      ),
+      statuses: [],
+    });
   });
 
   afterEach(() => {
@@ -351,7 +394,11 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
           projectId,
           names,
         }),
-      ).toEqual({ caseIds: [caseId.toString()], groupValues: [] });
+      ).toEqual({
+        caseIds: [caseId.toString()],
+        groupValues: [],
+        matchCaseIds: [],
+      });
 
       const detection: Record<string, unknown> = await rowOf(
         "SecurityDetection",
@@ -469,7 +516,11 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
 
       expect(
         await SecurityUserErasureRecords.unnameDetections({ projectId, names }),
-      ).toEqual({ caseIds: [caseId.toString()], groupValues: [] });
+      ).toEqual({
+        caseIds: [caseId.toString()],
+        groupValues: [],
+        matchCaseIds: [],
+      });
       expect(
         await SecurityUserErasureRecords.unnameCases({ projectId, names }),
       ).toEqual([caseId.toString()]);
@@ -497,7 +548,7 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
       // Done again, nothing more is found.
       expect(
         await SecurityUserErasureRecords.unnameDetections({ projectId, names }),
-      ).toEqual({ caseIds: [], groupValues: [] });
+      ).toEqual({ caseIds: [], groupValues: [], matchCaseIds: [] });
       expect(
         await SecurityUserErasureRecords.unnameCases({ projectId, names }),
       ).toEqual([]);
@@ -1147,6 +1198,8 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
       ).toEqual({
         caseIds: [caseId.toString()],
         groupValues: [{ named: CORRELATION, hashed: unnamedValue }],
+        // No threat intel match on the person: no case's priority to work out again (#11535).
+        matchCaseIds: [],
       });
       expect(
         await SecurityUserErasureRecords.findCorrelationValues({
@@ -1475,7 +1528,10 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
         return text.split(stated).join("(email-addr)");
       }
 
-      // A priority a case was opened at, and a severity an alert paged at.
+      /*
+       * A priority a case was opened at, and a severity an alert paged at -
+       * none of the project's, so neither is worked out again (#11535).
+       */
       const PRIORITY_ID: ObjectID = new ObjectID(
         "11447000-0000-4000-8000-0000000000a1",
       );
@@ -1546,7 +1602,11 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
         );
 
         expect(kase["description"]).toBe(unnamed);
-        // The priority the case was opened at stays: people triaged it by that.
+        /*
+         * A priority that is none of the project's stays: no detection's
+         * severity gives it, so somebody chose it (#11535 works out again
+         * only what a detection gave).
+         */
         expect(kase["securityCasePriorityId"]).toBe(PRIORITY_ID.toString());
 
         for (const kept of [row, kase]) {
@@ -2422,6 +2482,638 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
           expect(alice).toContain(`"${ERASED_THREAT_INTEL_SEVERITY}"`);
           expect(alice).not.toContain("confidence");
           expect(alice).toContain("[INDICATOR:<keyed>]");
+        });
+      });
+
+      /*
+       * #11535: what the score decided besides. A match's case opens at the
+       * priority its band gives and only rises with its detections; the
+       * alert and the incident it opened take the project's severity for
+       * the band. After the erasure each is worked out again as if the
+       * match had no score - the case's priority from its detections, with
+       * the priority people were told at and its due times, and the alert's
+       * and the incident's severity, with the line that announced them -
+       * where nobody set it by hand, with SQL of its own, telling nobody.
+       */
+      describe("what the score decided besides: the case's priority and the alert's and incident's severity (#11535)", () => {
+        const OPENED: Date = new Date("2026-11-24T09:20:00.000Z");
+        const MINUTE: number = 60 * 1000;
+        let priorities: Array<SecurityCasePriority>;
+        let alertSeverities: Map<string, ObjectID>;
+        let incidentSeverities: Map<string, ObjectID>;
+        let alertLines: Array<Record<string, unknown>>;
+        let incidentLines: Array<Record<string, unknown>>;
+        let reminders: Array<string>;
+        let deadlines: Array<string>;
+
+        function priorityOfBand(severity: OcsfSeverity): SecurityCasePriority {
+          return SecurityCasePriorities.getPriorityForSeverity(
+            priorities,
+            severity,
+          )!;
+        }
+
+        function after(minutes: number, from: Date = OPENED): Date {
+          return new Date(from.getTime() + minutes * MINUTE);
+        }
+
+        // The line that announced an alert or an incident, as AlertService and IncidentService write it.
+        function announcement(description: string, severity: string): string {
+          return `${feedInfoOf(description)}\n\n${mdText`⚠️ **Severity**: ${severity} \n\n`.toString()}`;
+        }
+
+        beforeEach(async () => {
+          // The project's own priorities, as it is given them: Critical, High, Medium, Low and Informational.
+          priorities = DEFAULT_SECURITY_CASE_PRIORITIES.map(
+            (value: DefaultSecurityCasePriority): SecurityCasePriority => {
+              const priority: SecurityCasePriority =
+                SecurityCaseDefaultValues.buildPriority(projectId, value);
+
+              priority._id = ObjectID.generate().toString();
+              return priority;
+            },
+          );
+          jest
+            .spyOn(SecurityCaseValues, "getForProject")
+            .mockResolvedValue({ priorities, statuses: [] });
+
+          alertSeverities = new Map<string, ObjectID>();
+          incidentSeverities = new Map<string, ObjectID>();
+
+          for (const [index, name] of [
+            "Critical",
+            "High",
+            "Medium",
+            "Low",
+          ].entries()) {
+            alertSeverities.set(
+              name,
+              await insert("AlertSeverity", {
+                projectId: projectId.toString(),
+                name,
+                order: index + 1,
+              }),
+            );
+            incidentSeverities.set(
+              name,
+              await insert("IncidentSeverity", {
+                projectId: projectId.toString(),
+                name,
+                order: index + 1,
+              }),
+            );
+          }
+
+          await database.query(
+            `INSERT INTO "${schema}"."ThreatIntelFeed" ("_id", "projectId", "name", "version") VALUES ($1, $2, $3, 1)`,
+            [FEED_ID.toString(), projectId.toString(), FEED_NAME],
+          );
+
+          alertLines = [];
+          incidentLines = [];
+          reminders = [];
+          deadlines = [];
+          jest
+            .spyOn(AlertFeedService, "createAlertFeedItem")
+            .mockImplementation((async (item: Record<string, unknown>) => {
+              alertLines.push(item);
+            }) as never);
+          jest
+            .spyOn(IncidentFeedService, "createIncidentFeedItem")
+            .mockImplementation((async (item: Record<string, unknown>) => {
+              incidentLines.push(item);
+            }) as never);
+          jest
+            .spyOn(AlertService, "refreshReminderSchedule")
+            .mockImplementation((async (asked: { alertId: ObjectID }) => {
+              reminders.push(`alert ${asked.alertId.toString()}`);
+            }) as never);
+          jest
+            .spyOn(IncidentService, "refreshReminderSchedule")
+            .mockImplementation((async (asked: { incidentId: ObjectID }) => {
+              reminders.push(`incident ${asked.incidentId.toString()}`);
+            }) as never);
+          jest
+            .spyOn(IncidentSlaService, "recalculateDeadlines")
+            .mockImplementation((async (asked: { incidentId: ObjectID }) => {
+              deadlines.push(asked.incidentId.toString());
+            }) as never);
+        });
+
+        // A case a match on the address opened, at its band's priority, and the detection it opened it with.
+        async function matchCase(data: {
+          address?: string;
+          confidence: number;
+          caseRow?: Record<string, unknown>;
+          // The case's other detections, of rules: their severities.
+          others?: Array<OcsfSeverity>;
+        }): Promise<{ caseId: ObjectID; priority: SecurityCasePriority }> {
+          const address: string = data.address || ALICE;
+          const band: OcsfSeverity = ocsfSeverityForConfidence(data.confidence);
+          const priority: SecurityCasePriority = priorityOfBand(band);
+          const description: string = matchDescription(
+            address,
+            STIX_ID,
+            "Phishing sender",
+            data.confidence,
+          );
+          const caseId: ObjectID = await insert("SecurityCase", {
+            projectId: projectId.toString(),
+            title: `${FEED_NAME} — ${address}`,
+            description,
+            entities: userEntities(address),
+            source: SecurityDetectionSource.ThreatIntel,
+            securityCasePriorityId: priority.id!.toString(),
+            notifiedSecurityCasePriorityId: priority.id!.toString(),
+            createdAt: OPENED,
+            acknowledgeDueAt: after(priority.acknowledgeWithinInMinutes!),
+            containDueAt: after(priority.containWithinInMinutes!),
+            nextDueAt: after(priority.acknowledgeWithinInMinutes!),
+            ...data.caseRow,
+          });
+
+          await detection({
+            securityCaseId: caseId.toString(),
+            source: SecurityDetectionSource.ThreatIntel,
+            title: `${FEED_NAME} — ${address}`,
+            description,
+            groupValue: address,
+            ruleName: FEED_NAME,
+            severity: band,
+            fingerprint: ofFeed(
+              keyed(address, DetectionFingerprintKind.ThreatIntel),
+            ),
+          });
+
+          for (const severity of data.others || []) {
+            await detection({
+              securityCaseId: caseId.toString(),
+              source: SecurityDetectionSource.DetectionRule,
+              title: "Brute force — a service account",
+              severity,
+            });
+          }
+
+          return { caseId, priority };
+        }
+
+        async function priorityChangeLine(
+          caseId: ObjectID,
+          line: { userId?: string; markdown: string },
+        ): Promise<void> {
+          await insert("SecurityCaseFeed", {
+            projectId: projectId.toString(),
+            securityCaseId: caseId.toString(),
+            securityCaseFeedEventType: SecurityCaseFeedEventType.PriorityChanged,
+            userId: line.userId || null,
+            feedInfoInMarkdown: line.markdown,
+          });
+        }
+
+        // The priority a case has now, and the priority people were told about it at, by name.
+        async function prioritiesOf(
+          caseId: ObjectID,
+        ): Promise<{ priority: string; notified: string }> {
+          const row: Record<string, unknown> = await rowOf(
+            "SecurityCase",
+            caseId,
+          );
+          const nameOf: (id: unknown) => string = (id: unknown): string => {
+            return (
+              SecurityCasePriorities.find(priorities, String(id || ""))
+                ?.name || ""
+            );
+          };
+
+          return {
+            priority: nameOf(row["securityCasePriorityId"]),
+            notified: nameOf(row["notifiedSecurityCasePriorityId"]),
+          };
+        }
+
+        test("before the erasure the case's priority is its match's band, and a band of its own", async () => {
+          for (const [confidence, name] of [
+            [95, "Critical"],
+            [75, "High"],
+            [45, "Medium"],
+            [20, "Low"],
+          ] as Array<[number, string]>) {
+            const { caseId } = await matchCase({ confidence });
+
+            expect(await prioritiesOf(caseId)).toEqual({
+              priority: name,
+              notified: name,
+            });
+          }
+        });
+
+        test("a case a 95-confidence match opened, at Critical as the match made it, takes Medium: people were told at no more than that, its targets move as a lower priority's do, and a line says why without what it was", async () => {
+          const { caseId } = await matchCase({ confidence: 95 });
+          const medium: SecurityCasePriority = priorityOfBand(
+            OcsfSeverity.Medium,
+          );
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect(await prioritiesOf(caseId)).toEqual({
+            priority: "Medium",
+            notified: "Medium",
+          });
+
+          const row: Record<string, unknown> = await rowOf(
+            "SecurityCase",
+            caseId,
+          );
+
+          // Counted from its opening with Medium's targets, later than Critical's: nobody is hurried by it.
+          expect(new Date(String(row["acknowledgeDueAt"]))).toEqual(
+            after(medium.acknowledgeWithinInMinutes!),
+          );
+          expect(new Date(String(row["containDueAt"]))).toEqual(
+            after(medium.containWithinInMinutes!),
+          );
+          expect(new Date(String(row["nextDueAt"]))).toEqual(
+            after(medium.acknowledgeWithinInMinutes!),
+          );
+
+          const lines: Array<Record<string, unknown>> = feed.filter(
+            (item: Record<string, unknown>): boolean => {
+              return (
+                String(item["securityCaseId"]) === caseId.toString() &&
+                item["eventType"] === SecurityCaseFeedEventType.PriorityChanged
+              );
+            },
+          );
+
+          expect(lines).toHaveLength(1);
+          expect(String(lines[0]!["feedInfoInMarkdown"])).toBe(
+            erasedCasePriorityMarkdown({ priorityName: "Medium" }),
+          );
+          expect(String(lines[0]!["feedInfoInMarkdown"])).not.toContain(
+            "Critical",
+          );
+          expect(lines[0]!["userId"]).toBeUndefined();
+
+          // Running it again changes nothing more.
+          feed.length = 0;
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect(await prioritiesOf(caseId)).toEqual({
+            priority: "Medium",
+            notified: "Medium",
+          });
+          expect(feed).toEqual([]);
+        });
+
+        test("a 20-confidence match's case rises from Low to Medium, its targets counted from now as any rise's are", async () => {
+          const low: SecurityCasePriority = priorityOfBand(OcsfSeverity.Low);
+          const medium: SecurityCasePriority = priorityOfBand(
+            OcsfSeverity.Medium,
+          );
+          // Opened a moment ago, so Low's targets are still ahead of it.
+          const opened: Date = new Date();
+          const { caseId } = await matchCase({
+            confidence: 20,
+            caseRow: {
+              createdAt: opened,
+              acknowledgeDueAt: after(low.acknowledgeWithinInMinutes!, opened),
+              containDueAt: after(low.containWithinInMinutes!, opened),
+              nextDueAt: after(low.acknowledgeWithinInMinutes!, opened),
+            },
+          });
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          const done: Date = new Date();
+
+          expect(await prioritiesOf(caseId)).toEqual({
+            priority: "Medium",
+            // Told at Low: never told at more than they were.
+            notified: "Low",
+          });
+
+          const row: Record<string, unknown> = await rowOf(
+            "SecurityCase",
+            caseId,
+          );
+          const acknowledgeDueAt: number = new Date(
+            String(row["acknowledgeDueAt"]),
+          ).getTime();
+
+          expect(low.acknowledgeWithinInMinutes!).toBeGreaterThan(
+            medium.acknowledgeWithinInMinutes!,
+          );
+          // Medium's target counted from when it rose (kept to the second): sooner than Low's, never already past.
+          expect(acknowledgeDueAt).toBeGreaterThanOrEqual(
+            after(medium.acknowledgeWithinInMinutes!, opened).getTime() - 1000,
+          );
+          expect(acknowledgeDueAt).toBeLessThanOrEqual(
+            after(medium.acknowledgeWithinInMinutes!, done).getTime(),
+          );
+          expect(acknowledgeDueAt).toBeLessThan(
+            after(low.acknowledgeWithinInMinutes!, opened).getTime(),
+          );
+        });
+
+        test("a case with a High detection of a rule beside the match takes High, what its detections give without the score", async () => {
+          const { caseId } = await matchCase({
+            confidence: 95,
+            others: [OcsfSeverity.High, OcsfSeverity.Low],
+          });
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect((await prioritiesOf(caseId)).priority).toBe("High");
+        });
+
+        test("a case whose priority a person, a playbook or OneUptime AI changed keeps it, and so does a case a person opened; a detection's own rise is no one's choice", async () => {
+          const byPerson: ObjectID = (await matchCase({ confidence: 95 }))
+            .caseId;
+          const byPlaybook: ObjectID = (await matchCase({ confidence: 95 }))
+            .caseId;
+          const byAi: ObjectID = (await matchCase({ confidence: 95 })).caseId;
+          const byDetection: ObjectID = (await matchCase({ confidence: 95 }))
+            .caseId;
+          const openedByPerson: ObjectID = (
+            await matchCase({
+              confidence: 95,
+              caseRow: { source: SecurityDetectionSource.Manual },
+            })
+          ).caseId;
+
+          await priorityChangeLine(byPerson, {
+            userId: ObjectID.generate().toString(),
+            markdown: "🚩 Priority changed from **High** to **Critical**.",
+          });
+          await priorityChangeLine(byPlaybook, {
+            markdown:
+              "🚩 Priority changed from **High** to **Critical** (playbook **Escalate VIPs**).",
+          });
+          await priorityChangeLine(byAi, {
+            markdown:
+              "🚩 Priority changed from **High** to **Critical** (by **OneUptime AI**).",
+          });
+          await priorityChangeLine(byDetection, {
+            markdown: "🚩 Priority changed from **High** to **Critical**.",
+          });
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          for (const caseId of [byPerson, byPlaybook, byAi, openedByPerson]) {
+            expect([
+              caseId.toString(),
+              (await prioritiesOf(caseId)).priority,
+            ]).toEqual([caseId.toString(), "Critical"]);
+          }
+
+          expect((await prioritiesOf(byDetection)).priority).toBe("Medium");
+        });
+
+        test("a case whose targets were met keeps when they were due: only what is still to do moves", async () => {
+          const { caseId, priority: critical } = await matchCase({
+            confidence: 95,
+            caseRow: {
+              acknowledgedAt: after(5),
+              containedAt: after(90),
+            },
+          });
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          const row: Record<string, unknown> = await rowOf(
+            "SecurityCase",
+            caseId,
+          );
+
+          expect((await prioritiesOf(caseId)).priority).toBe("Medium");
+          expect(new Date(String(row["acknowledgeDueAt"]))).toEqual(
+            after(critical.acknowledgeWithinInMinutes!),
+          );
+          expect(new Date(String(row["containDueAt"]))).toEqual(
+            after(critical.containWithinInMinutes!),
+          );
+        });
+
+        test("a case at one of the project's own priorities, which no detection's severity gives, keeps it", async () => {
+          const emergency: SecurityCasePriority = new SecurityCasePriority();
+
+          emergency._id = ObjectID.generate().toString();
+          emergency.projectId = projectId;
+          emergency.name = "Emergency";
+          emergency.order = 0;
+          priorities.unshift(emergency);
+
+          const { caseId } = await matchCase({
+            confidence: 95,
+            caseRow: { securityCasePriorityId: emergency.id!.toString() },
+          });
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect((await prioritiesOf(caseId)).priority).toBe("Emergency");
+        });
+
+        test("somebody else's match's case keeps its priority", async () => {
+          const { caseId } = await matchCase({ address: BOB, confidence: 95 });
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect((await prioritiesOf(caseId)).priority).toBe("Critical");
+        });
+
+        // What a 95-confidence match on the address opened, at its band's severity.
+        async function matchSeries(data: {
+          address?: string;
+          alertSeverity?: string;
+          incidentSeverity?: string;
+        }): Promise<{
+          alertId: ObjectID;
+          alertItem: ObjectID;
+          incidentId: ObjectID;
+          incidentItem: ObjectID;
+        }> {
+          const address: string = data.address || ALICE;
+          const announced: string = alertDescription(
+            address,
+            STIX_ID,
+            95,
+            "Phishing sender",
+          );
+          const fingerprint: string = ofFeed(
+            keyed(address, DetectionFingerprintKind.ThreatIntel),
+          );
+          const alertSeverity: string = data.alertSeverity || "Critical";
+          const incidentSeverity: string = data.incidentSeverity || "Critical";
+          const alertId: ObjectID = await alert(fingerprint, {
+            title: `[Threat Intel] ${FEED_NAME} — ${address}`,
+            description: announced,
+            alertSeverityId: alertSeverities.get(alertSeverity)!.toString(),
+          });
+          const incidentId: ObjectID = await insert("Incident", {
+            projectId: projectId.toString(),
+            title: `[Threat Intel] ${FEED_NAME} — ${address}`,
+            description: announced,
+            seriesFingerprint: fingerprint,
+            incidentSeverityId:
+              incidentSeverities.get(incidentSeverity)!.toString(),
+          });
+
+          return {
+            alertId,
+            alertItem: await insert("AlertFeed", {
+              projectId: projectId.toString(),
+              alertId: alertId.toString(),
+              alertFeedEventType: AlertFeedEventType.AlertCreated,
+              feedInfoInMarkdown: announcement(announced, alertSeverity),
+            }),
+            incidentId,
+            incidentItem: await insert("IncidentFeed", {
+              projectId: projectId.toString(),
+              incidentId: incidentId.toString(),
+              incidentFeedEventType: IncidentFeedEventType.IncidentCreated,
+              feedInfoInMarkdown: announcement(announced, incidentSeverity),
+            }),
+          };
+        }
+
+        async function severityOf(
+          table: "Alert" | "Incident",
+          id: ObjectID,
+        ): Promise<string> {
+          const row: Record<string, unknown> = await rowOf(table, id);
+          const severities: Map<string, ObjectID> =
+            table === "Alert" ? alertSeverities : incidentSeverities;
+          const severityId: string = String(
+            row[table === "Alert" ? "alertSeverityId" : "incidentSeverityId"],
+          ).toLowerCase();
+
+          return (
+            Array.from(severities.entries()).find(
+              ([, id]: [string, ObjectID]): boolean => {
+                return id.toString().toLowerCase() === severityId;
+              },
+            )?.[0] || ""
+          );
+        }
+
+        test("the alert and the incident a 95-confidence match opened at Critical take Medium: the lines that announced them say Medium, a line says why, and nobody is told", async () => {
+          const records: {
+            alertId: ObjectID;
+            alertItem: ObjectID;
+            incidentId: ObjectID;
+            incidentItem: ObjectID;
+          } = await matchSeries({});
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect(await severityOf("Alert", records.alertId)).toBe("Medium");
+          expect(await severityOf("Incident", records.incidentId)).toBe(
+            "Medium",
+          );
+
+          for (const item of [
+            await rowOf("AlertFeed", records.alertItem),
+            await rowOf("IncidentFeed", records.incidentItem),
+          ]) {
+            const said: string = String(item["feedInfoInMarkdown"]);
+
+            expect(said).toContain("⚠️ **Severity**: Medium");
+            expect(said).not.toContain("Critical");
+            // The score went too (#11447).
+            expect(said).not.toContain("confidence 95");
+          }
+
+          expect(alertLines).toHaveLength(1);
+          expect(alertLines[0]).toMatchObject({
+            alertId: records.alertId,
+            alertFeedEventType: AlertFeedEventType.AlertUpdated,
+            feedInfoInMarkdown: erasedSeverityMarkdown({
+              severityName: "Medium",
+              record: "alert",
+            }),
+          });
+          // Posted nowhere: no workspace message is asked for.
+          expect(alertLines[0]!["workspaceNotification"]).toBeUndefined();
+          expect(incidentLines).toHaveLength(1);
+          expect(incidentLines[0]).toMatchObject({
+            incidentId: records.incidentId,
+            incidentFeedEventType: IncidentFeedEventType.IncidentUpdated,
+          });
+          expect(incidentLines[0]!["workspaceNotification"]).toBeUndefined();
+
+          // Its reminders, and the incident's SLA deadlines, follow its new severity.
+          expect(reminders.sort()).toEqual(
+            [
+              `alert ${records.alertId.toString()}`,
+              `incident ${records.incidentId.toString()}`,
+            ].sort(),
+          );
+          expect(deadlines).toEqual([records.incidentId.toString()]);
+
+          // Running it again changes nothing more.
+          alertLines.length = 0;
+          incidentLines.length = 0;
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect(await severityOf("Alert", records.alertId)).toBe("Medium");
+          expect(alertLines).toEqual([]);
+          expect(incidentLines).toEqual([]);
+        });
+
+        test("an alert whose severity somebody changed keeps it", async () => {
+          const changed: { alertId: ObjectID } = await matchSeries({});
+
+          await insert("AlertFeed", {
+            projectId: projectId.toString(),
+            alertId: changed.alertId.toString(),
+            alertFeedEventType: AlertFeedEventType.AlertUpdated,
+            feedInfoInMarkdown: `${ALERT_SEVERITY_CHANGE_MARKER}:\nCritical\n`,
+            userId: ObjectID.generate().toString(),
+          });
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect(await severityOf("Alert", changed.alertId)).toBe("Critical");
+          expect(alertLines).toEqual([]);
+        });
+
+        test("an alert at another severity than its band's keeps it", async () => {
+          const records: { alertId: ObjectID; incidentId: ObjectID } =
+            await matchSeries({
+              alertSeverity: "High",
+              incidentSeverity: "Low",
+            });
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect(await severityOf("Alert", records.alertId)).toBe("High");
+          expect(await severityOf("Incident", records.incidentId)).toBe("Low");
+          expect(alertLines).toEqual([]);
+          expect(incidentLines).toEqual([]);
+        });
+
+        test("a feed that names the alerts' severity itself: its alert keeps it, as every match it opens takes it whatever its score", async () => {
+          await database.query(
+            `UPDATE "${schema}"."ThreatIntelFeed" SET "alertSeverityId" = $2 WHERE "_id" = $1`,
+            [FEED_ID.toString(), alertSeverities.get("Critical")!.toString()],
+          );
+
+          const records: { alertId: ObjectID } = await matchSeries({});
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect(await severityOf("Alert", records.alertId)).toBe("Critical");
+          expect(alertLines).toEqual([]);
+        });
+
+        test("somebody else's match's alert keeps its severity", async () => {
+          const records: { alertId: ObjectID } = await matchSeries({
+            address: BOB,
+          });
+
+          await SecurityUserErasureRecords.unnameRecords({ projectId, names });
+
+          expect(await severityOf("Alert", records.alertId)).toBe("Critical");
         });
       });
     });
