@@ -531,9 +531,10 @@ export default class Metric extends AnalyticsBaseModel {
     });
 
     /*
-     * The step of the monitor a check's row came from (#11581): what a window
-     * of one step filters by (MetricService.readMonitorWindowRows), read here
-     * rather than from the attributes map, the widest column. No writer names
+     * The step of the monitor a check's row came from (#11581): what an
+     * over-time window of one step filters by (MetricService
+     * .readMonitorWindowRows), read here rather than from the attributes map,
+     * the widest column, which such a window then never reads. No writer names
      * it. Its DEFAULT fills it from the row's own attributes - on an insert
      * that leaves it out, on a NULL a create sends for the "" below, and for
      * every row of a part stored before the column was added, until a merge

@@ -24,8 +24,8 @@ const EXPRESSION_NOISE: RegExp = /[\s()]+/g;
 /**
  * Adds `monitorStepId` to the metric table (#11581): the step of the monitor
  * whose check wrote a row, which a window of one step filters by instead of
- * the attributes map (MetricService.readMonitorWindowRows,
- * summarizeMonitorChecks, readPreviousMonitorChecks).
+ * the attributes map when the step is all it takes from the map
+ * (MetricService.readMonitorWindowRows: an over-time window).
  *
  *   MetricItemV3Local: monitorStepId String DEFAULT attributes['monitorStepId']
  *                      CODEC(ZSTD(1))
@@ -38,12 +38,13 @@ const EXPRESSION_NOISE: RegExp = /[\s()]+/g;
  * at what the map cost every read before the column. A part keeps reading it
  * that way until it merges - the merge writes the column out - and every
  * part stored after the column holds it from the start, since no writer
- * names it and ClickHouse fills it as it stores the row. Windows look back
- * at most a day (a week for a counted window or a previous check), so they
+ * names it and ClickHouse fills it as it stores the row. An over-time window
+ * looks back hours (a day at most, as the dashboard offers them), so windows
  * read the stored column as the day's parts merge, and the parts of earlier
- * days that no longer merge only until they fall out of every window. No
- * MATERIALIZE COLUMN, on purpose: it would read the whole map of every part
- * to save the windows reading it for a few hours.
+ * days that no longer merge only until they fall out of every window - a
+ * window reaching further reads them at what it always cost. No MATERIALIZE
+ * COLUMN, on purpose: it would read the whole map of every part to spare the
+ * windows reading it for a day.
  *
  * The DEFAULT has to arrive WITH the column: rows read the expression only if
  * the column was added with it. Boot schema-sync (createTables ->

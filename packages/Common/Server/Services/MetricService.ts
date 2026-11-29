@@ -3645,6 +3645,8 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
     const rows: Array<JSONObject> = await this.readMonitorCheckRows({
       attributes: data.attributes,
+      // Grouped by attributes of the map: the step is read from it too.
+      readAttributeKeys: groupKeys,
       toStatement: toStatement,
     });
 
@@ -3799,6 +3801,10 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
     for (const row of await this.readMonitorCheckRows({
       attributes: data.attributes,
+      // Grouped by attributes of the map, and its text read from it.
+      readAttributeKeys: data.textAttributeKey
+        ? [...groupKeys, data.textAttributeKey]
+        : groupKeys,
       toStatement: toStatement,
     })) {
       const value: number = Number(row["previousValue"]);
@@ -3943,6 +3949,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     const rows: Array<JSONObject> = (
       await this.readMonitorCheckRows({
         attributes: data.attributes,
+        readAttributeKeys: readAttributeKeys,
         toStatement: toStatement,
       })
     ).map((row: JSONObject): JSONObject => {
@@ -3975,21 +3982,27 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
   /*
    * The rows of a monitor check read - readMonitorWindowRows,
    * summarizeMonitorChecks, readPreviousMonitorChecks - with its step
-   * filtered by the monitorStepId column (#11581). When ClickHouse refuses
-   * the column, because a table the read goes through has not been given it
-   * yet, the read is sent again with the step read from the attributes map,
-   * as it was sent before the column, and so are the reads after it for a
-   * while (MonitorStepColumnReads). Both read the same rows: the column holds
-   * what the map holds under the step's key. A read that filters no step
-   * never names the column.
+   * filtered by the monitorStepId column (#11581) when the step is all the
+   * read takes from the attributes map (MonitorStepColumnReads
+   * .filtersOnlyByStep): an over-time window then reads no part of the map.
+   * A read that decodes the map anyway, for an attribute it filters by,
+   * groups by or hands back (`readAttributeKeys`), reads the step from it
+   * too, as before the column. When ClickHouse refuses the column, because a
+   * table the read goes through has not been given it yet, the read is sent
+   * again with the step read from the map, and so are the reads after it for
+   * a while. Both read the same rows: the column holds what the map holds
+   * under the step's key.
    */
   private async readMonitorCheckRows(data: {
     attributes: MonitorCheckAttributeFilter | undefined;
+    readAttributeKeys: Array<string>;
     toStatement: (readsStepColumn: boolean) => Statement;
   }): Promise<Array<JSONObject>> {
     const readsStepColumn: boolean =
-      MonitorStepColumnReads.filtersStep(data.attributes) &&
-      this.monitorStepColumn.readsColumn();
+      MonitorStepColumnReads.filtersOnlyByStep({
+        attributes: data.attributes,
+        readAttributeKeys: data.readAttributeKeys,
+      }) && this.monitorStepColumn.readsColumn();
 
     try {
       return await this.readRowsOf(data.toStatement(readsStepColumn));

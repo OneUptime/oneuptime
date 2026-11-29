@@ -9,12 +9,14 @@ import {
  *
  * A window of one step - an over-time window, a counted window, a previous
  * check (MetricService.readMonitorWindowRows, summarizeMonitorChecks,
- * readPreviousMonitorChecks) - filters the step by the metric table's
- * monitorStepId column rather than by attributes['monitorStepId']: the map
- * is the table's widest column, and filtering it was most of what such a
- * read cost (108 ms of CPU and 41 MiB read for a ten-minute window on
- * ClickHouse 26.7, 36 million rows; 65 ms and 15 MiB by the column, what
- * the same read costs with no step filter at all).
+ * readPreviousMonitorChecks) - can filter the step by the metric table's
+ * monitorStepId column rather than by attributes['monitorStepId']. That
+ * pays when the step is all the read takes from the map, the table's widest
+ * column: an over-time window, which reads each row's time and value, then
+ * reads no part of the map at all. A read that decodes the map anyway - for
+ * a disk it filters by, a probe it groups by or hands back - gets the step
+ * from it at no extra cost, where the column would only add its own bytes;
+ * so it keeps reading the step from the map (filtersOnlyByStep).
  *
  * The column reaches a table when the schema is synced - by the migrate
  * Job, or a worker as it boots - and pods of the new release read before
@@ -60,6 +62,30 @@ export default class MonitorStepColumnReads {
           MONITOR_STEP_ID_ATTRIBUTE,
         ),
     );
+  }
+
+  /*
+   * Whether the step is all a read takes from the attributes map: it filters
+   * by the step and by no other attribute, and reads or groups by none
+   * (readAttributeKeys). Such a read filters the step by its column and
+   * leaves the map alone; any other reads the step from the map it decodes
+   * anyway.
+   */
+  public static filtersOnlyByStep(data: {
+    attributes: Record<string, unknown> | undefined | null;
+    readAttributeKeys: Array<string>;
+  }): boolean {
+    if (!MonitorStepColumnReads.filtersStep(data.attributes)) {
+      return false;
+    }
+
+    if (data.readAttributeKeys.length > 0) {
+      return false;
+    }
+
+    return Object.keys(data.attributes || {}).every((key: string): boolean => {
+      return key === MONITOR_STEP_ID_ATTRIBUTE;
+    });
   }
 
   /*
