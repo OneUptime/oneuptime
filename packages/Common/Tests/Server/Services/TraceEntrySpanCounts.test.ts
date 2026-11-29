@@ -199,7 +199,7 @@ describe("the Span Type facet's counts ignore the span type chosen", () => {
 
     const query: string = capturedQuery(spy);
     expect(query).toContain("statusCode IN (");
-    expect(query).toContain("toString(kind) IN (");
+    expect(query).toContain("kind IN (");
   });
 
   test("stops with an error at its time limit rather than answer part of a count", async () => {

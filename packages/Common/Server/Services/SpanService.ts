@@ -38,7 +38,7 @@ import MinuteRollupRange, {
 } from "../Utils/AnalyticsDatabase/MinuteRollupRange";
 
 /**
- * Columns the proj_hist_by_minute projection can answer with. If a count
+ * Columns the proj_hist_by_minute_v2 projection can answer with. If a count
  * query touches only these columns, we can route it through the projection
  * for a 100x+ speedup over scanning the raw 1.8B-row span table. Any other
  * column (kind, name, traceId, attributes, …) forces a fallback to the
@@ -48,6 +48,8 @@ const PROJECTION_ELIGIBLE_KEYS: Set<string> = new Set([
   "projectId",
   "startTime",
   "isRootSpan",
+  "isEntrySpan",
+  "hasException",
   "primaryEntityId",
   "statusCode",
 ]);
@@ -210,6 +212,9 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
 
     // Bail out if the query references any column the projection doesn't store.
     for (const key of Object.keys(query)) {
+      if (query[key] === undefined) {
+        continue;
+      }
       if (!PROJECTION_ELIGIBLE_KEYS.has(key)) {
         return null;
       }
@@ -306,9 +311,10 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
 
   /*
    * The filters a span projection can evaluate beside the project and the
-   * minute - isRootSpan, primaryEntityId, statusCode - as their AND terms,
-   * over the table's columns; null for a form of one it cannot (the generic
-   * path reads it). Scalar = equality, Includes = IN.
+   * minute - isRootSpan, isEntrySpan, hasException, primaryEntityId,
+   * statusCode - as their AND terms, over the table's columns; null for a
+   * form of one it cannot (the generic path reads it). Scalar = equality,
+   * Includes = IN.
    */
   private static toProjectionFilter(
     query: Record<string, unknown>,
@@ -324,6 +330,24 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
         SQL` = ${{
           type: TableColumnType.Boolean,
           value: Boolean(query["isRootSpan"]),
+        }}`,
+      );
+    }
+
+    if (query["isEntrySpan"] !== undefined) {
+      filter.append(` AND ${column("isEntrySpan")}`).append(
+        SQL` = ${{
+          type: TableColumnType.Boolean,
+          value: Boolean(query["isEntrySpan"]),
+        }}`,
+      );
+    }
+
+    if (query["hasException"] !== undefined) {
+      filter.append(` AND ${column("hasException")}`).append(
+        SQL` = ${{
+          type: TableColumnType.Boolean,
+          value: Boolean(query["hasException"]),
         }}`,
       );
     }
@@ -548,10 +572,11 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
     /*
      * Filters the projections can evaluate. Avg/P99 are served by
      * proj_agg_by_service, which is keyed only on (projectId,
-     * primaryEntityId, minute) — a statusCode/isRootSpan filter must bail.
-     * Count is also served by proj_hist_by_minute, whose key includes
-     * statusCode and isRootSpan, so those filters stay projection-servable
-     * for Count (this is the error-rate series on the overview pages).
+     * primaryEntityId, minute) — a statusCode/isRootSpan/isEntrySpan/
+     * hasException filter must bail. Count is also served by
+     * proj_hist_by_minute_v2, whose key includes statusCode, isRootSpan,
+     * isEntrySpan and hasException, so those filters stay projection-servable
+     * for Count (the error-rate and entry-span series on overview pages).
      */
     const eligibleKeys: Array<string> = [
       "projectId",
@@ -559,11 +584,14 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
       "primaryEntityId",
     ];
     if (aggregateBy.aggregationType === AggregationType.Count) {
-      eligibleKeys.push("statusCode", "isRootSpan");
+      eligibleKeys.push("statusCode", "isRootSpan", "isEntrySpan", "hasException");
     }
 
     // Bail out on any filter the projections cannot evaluate.
     for (const key of Object.keys(query)) {
+      if (query[key] === undefined) {
+        continue;
+      }
       if (!eligibleKeys.includes(key)) {
         return null;
       }
@@ -680,6 +708,8 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
     const otherFilters: Statement | null = SpanService.toProjectionFilter(
       {
         isRootSpan: query["isRootSpan"],
+        isEntrySpan: query["isEntrySpan"],
+        hasException: query["hasException"],
         statusCode: query["statusCode"],
       },
       "s",

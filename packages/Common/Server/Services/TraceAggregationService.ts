@@ -1091,6 +1091,7 @@ export class TraceAggregationService {
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "interactive",
         boundScanMemory: true,
+        additionalSettings: { optimize_use_projections: 1 },
       }),
     );
 
@@ -1123,17 +1124,17 @@ export class TraceAggregationService {
 
   /*
    * Exact has-exception vs no-exception counts over the window, backing the
-   * "Has Exception" sidebar facet. Unlike getResourceFacetCounts /
-   * getRootSpanCounts, hasException is not a proj_hist_by_minute key, so this
-   * is a base-table GROUP BY (still bounded by max_execution_time). It is a
-   * single low-cardinality column read, so it is cheap for typical windows;
-   * on one too wide to count in time the facet says so.
+   * "Has Exception" sidebar facet. Rides the proj_hist_by_minute_v2 aggregate
+   * projection (projectId, minute, primaryEntityId, statusCode, isRootSpan,
+   * isEntrySpan, hasException -> count) when no non-projection filters are
+   * active — same toStartOfMinute()/optimize_use_projections requirements as
+   * getResourceFacetCounts, getRootSpanCounts and getEntrySpanCounts.
    *
    * Exactness matters specifically here: exception spans are usually rare, so
    * the recent-N sample (getFacetValuesFromSample) can miss them entirely and
    * report 0 — actively misleading for the one facet whose purpose is to find
-   * exceptions. Every active filter (incl. rootOnly) still applies via
-   * appendCommonFilters, so the count narrows with the rest of the sidebar.
+   * exceptions. Every active filter (incl. rootOnly / entryOnly) still applies
+   * via appendCommonFilters, so the count narrows with the rest of the sidebar.
    */
   @CaptureSpan()
   public static async getHasExceptionCounts(
@@ -1150,16 +1151,14 @@ export class TraceAggregationService {
       SQL` WHERE projectId = ${{
         type: TableColumnType.ObjectID,
         value: request.projectId,
-      }} AND startTime >= ${{
+      }} AND toStartOfMinute(startTime) >= toStartOfMinute(${{
         type: TableColumnType.Date,
         value: request.startTime,
-      }} AND startTime <= ${{
+      }}) AND toStartOfMinute(startTime) <= toStartOfMinute(${{
         type: TableColumnType.Date,
         value: request.endTime,
-      }}`,
+      }})`,
     );
-
-    statement.append(TraceAggregationService.RETENTION_FILTER);
 
     TraceAggregationService.appendCommonFilters(statement, request);
 
@@ -1170,6 +1169,7 @@ export class TraceAggregationService {
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "interactive",
         boundScanMemory: true,
+        additionalSettings: { optimize_use_projections: 1 },
       }),
     );
 
@@ -1368,7 +1368,10 @@ export class TraceAggregationService {
       );
     } else if (!isTopLevelColumn) {
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: request.facetKey,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: request.facetKey,
         }})`,
@@ -1539,7 +1542,7 @@ export class TraceAggregationService {
 
     if (request.spanKinds && request.spanKinds.length > 0) {
       statement.append(
-        SQL` AND toString(kind) IN (${{
+        SQL` AND kind IN (${{
           type: TableColumnType.Text,
           value: new Includes(request.spanKinds),
         }})`,
@@ -1577,7 +1580,7 @@ export class TraceAggregationService {
 
     if (request.excludedSpanKinds && request.excludedSpanKinds.length > 0) {
       statement.append(
-        SQL` AND toString(kind) NOT IN (${{
+        SQL` AND kind NOT IN (${{
           type: TableColumnType.Text,
           value: new Includes(request.excludedSpanKinds),
         }})`,
@@ -1800,6 +1803,7 @@ export class TraceAggregationService {
   }
 
   private static readonly DEFAULT_ANALYTICS_LIMIT: number = 10;
+  private static readonly MAX_TIMESERIES_ROWS: number = 50000;
   private static readonly MAX_GROUP_BY_DIMENSIONS: number = 2;
 
   /*
@@ -2776,7 +2780,10 @@ export class TraceAggregationService {
       }
 
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: key,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: key,
         }})`,
@@ -2892,7 +2899,9 @@ export class TraceAggregationService {
 
     statement.append(" GROUP BY bucket");
     TraceAggregationService.appendGroupByClause(statement, groupByKeys);
-    statement.append(" ORDER BY bucket ASC");
+    statement.append(
+      ` ORDER BY bucket ASC LIMIT ${TraceAggregationService.MAX_TIMESERIES_ROWS}`,
+    );
 
     statement.append(
       getQuerySettings({
