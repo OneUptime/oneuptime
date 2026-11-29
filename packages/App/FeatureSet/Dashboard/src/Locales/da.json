@@ -68769,7 +68769,6 @@
   "You switched on {{channels}}, but have no verified method there, so those updates are not sent.": "Du har slået {{channels}} til, men har ingen bekræftet metode der, så de notifikationer bliver ikke sendt.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Dit navn og din e-mail, som dit team ser dem, og den tidszone, det tidsformat og det sprog, OneUptime bruger med dig.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime giver ikke denne sonde dens arbejde: siden {{time}} har OneUptime svaret optaget på de fleste af sondernes anmodninger om arbejde. Intet på sonden skal ændres, og den indhenter det, så snart OneUptime deler arbejdet ud igen.",
-  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "Vælg den forbindelse, der skal læse denne pool. Så snart dens første læsning vises her, skal du stoppe XCP-ng-agenten, hvis intet andet bruger den: fra da af udelader OneUptime det, agenten sender for denne pool.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Gemt som {{startDay}} til {{endDay}}, men gælder de viste dage, som tiderne falder på i {{timezone}}. Vælg de dage, du mener, og gem så.",
   "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "Xen Orchestra-API-tokenet for en XCP-ng-forbindelse, der læser en pool, du ejer, udløber snart. Sendes to uger før og igen på tokenets sidste dag, indtil et nyt token er indtastet.",
   "Working hours to check": "Arbejdstid at tjekke",
@@ -68898,7 +68897,6 @@
   "How much of the virtual machine's memory sits in the ESXi host's swap file, in MiB. ESXi keeps a swapped page there until the guest touches it, so a few MiB can stay for weeks after the memory pressure is gone: an amount is not swapping now. VM Swap Out Rate says whether the host is swapping now.": "Hvor meget af den virtuelle maskines hukommelse der ligger i ESXi-værtens swapfil, i MiB. ESXi beholder en swappet side der, indtil gæsten tilgår den, så nogle få MiB kan blive liggende i ugevis, efter at hukommelsespresset er forsvundet: en mængde betyder ikke, at der swappes nu. Rate for swapping ud i VM'er viser, om værten swapper nu.",
   "Instead of: {{value}}": "I stedet for: {{value}}",
   "It fires on any memory in the host's swap file, which ESXi keeps for weeks after memory pressure has gone. Update it to fire only while the host is swapping memory out now.": "Den udløses ved al hukommelse i værtens swapfil, som ESXi beholder i ugevis, efter at hukommelsespresset er forsvundet. Opdater den, så den kun udløses, mens værten swapper hukommelse ud lige nu.",
-  "It will read how fast the host swaps memory out, instead of how much memory sits in the swap file. Its thresholds, incidents, alerts and who is told stay as they are.": "Den læser derefter, hvor hurtigt værten swapper hukommelse ud, i stedet for hvor meget hukommelse der ligger i swapfilen. Dens tærskler, hændelser, advarsler og hvem der får besked, forbliver, som de er.",
   "Latest report": "Seneste rapport",
   "Measured by vSphere": "Målt af vSphere",
   "Memory Swap Rate Source": "Kilde til hukommelsens swaprate",
@@ -68940,5 +68938,7 @@
   "It answers with the new one, and its _id.": "Svaret indeholder det nye element og dets _id.",
   "It prints the new one, with its _id.": "Kommandoen udskriver det nye element med dets _id.",
   "Replace the values in angle brackets with your own.": "Erstat værdierne i vinkelparenteser med dine egne.",
-  "Tag (cloud tag)": "Tag"
+  "Tag (cloud tag)": "Tag",
+  "It will read how fast the host swaps memory out, not how much sits in the swap file. Its thresholds, incidents, alerts and who is told stay the same.": "Den læser derefter, hvor hurtigt værten swapper hukommelse ud, i stedet for hvor meget hukommelse der ligger i swapfilen. Dens tærskler, hændelser, advarsler og hvem der får besked, forbliver, som de er.",
+  "Pick the connection to read this pool. Once it does, the XCP-ng Agent's data for this pool is left out: stop the agent if nothing else needs it.": "Vælg den forbindelse, der skal læse denne pool. Så snart den gør det, udelades XCP-ng-agentens data for denne pool: stop agenten, hvis intet andet bruger den."
 }

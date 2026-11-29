@@ -68769,7 +68769,6 @@
   "You switched on {{channels}}, but have no verified method there, so those updates are not sent.": "{{channels}}을(를) 켰지만 그곳에 인증된 방법이 없어 해당 알림이 전송되지 않습니다.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "팀에 보이는 이름과 이메일, 그리고 OneUptime이 사용하는 시간대, 시간 형식과 언어입니다.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime이 이 프로브에 작업을 넘기지 않고 있습니다. {{time}}부터 OneUptime이 프로브의 작업 요청 대부분에 사용 중이라고 응답하고 있습니다. 프로브에서 바꿀 것은 없으며, OneUptime이 다시 작업을 나눠 주면 곧 따라잡습니다.",
-  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "이 풀을 읽을 연결을 선택하세요. 첫 읽기가 여기에 표시되면, 다른 곳에서 필요하지 않은 경우 XCP-ng 에이전트를 중지하세요. 그때부터 OneUptime은 에이전트가 이 풀에 대해 보내는 데이터를 제외합니다.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "{{startDay}}부터 {{endDay}}까지로 저장되었지만 표시된 요일에 적용됩니다. {{timezone}}에서 이 시간이 해당 요일에 해당하기 때문입니다. 원하는 요일을 선택한 다음 저장하세요.",
   "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "소유한 풀을 읽는 XCP-ng 연결의 Xen Orchestra API 토큰이 곧 만료됩니다. 2주 전과 마지막 날에 한 번 더, 새 토큰이 입력될 때까지 전송됩니다.",
   "Working hours to check": "확인이 필요한 근무 시간",
@@ -68898,7 +68897,6 @@
   "How much of the virtual machine's memory sits in the ESXi host's swap file, in MiB. ESXi keeps a swapped page there until the guest touches it, so a few MiB can stay for weeks after the memory pressure is gone: an amount is not swapping now. VM Swap Out Rate says whether the host is swapping now.": "가상 머신의 메모리 중 ESXi 호스트의 스왑 파일에 있는 양(MiB)입니다. ESXi는 게스트가 접근할 때까지 스왑된 페이지를 그대로 두므로, 메모리 압박이 사라진 뒤에도 몇 MiB가 몇 주 동안 남아 있을 수 있습니다. 양이 있다고 해서 지금 스왑 중인 것은 아닙니다. 호스트가 지금 스왑 중인지는 VM 스왑 아웃 속도에서 알 수 있습니다.",
   "Instead of: {{value}}": "기존 값: {{value}}",
   "It fires on any memory in the host's swap file, which ESXi keeps for weeks after memory pressure has gone. Update it to fire only while the host is swapping memory out now.": "이 모니터는 호스트의 스왑 파일에 메모리가 조금이라도 있으면 발생합니다. ESXi는 메모리 압박이 사라진 뒤에도 그 메모리를 몇 주 동안 유지합니다. 호스트가 지금 메모리를 스왑 아웃하는 동안에만 발생하도록 업데이트하세요.",
-  "It will read how fast the host swaps memory out, instead of how much memory sits in the swap file. Its thresholds, incidents, alerts and who is told stay as they are.": "스왑 파일에 있는 메모리 양 대신 호스트가 메모리를 스왑 아웃하는 속도를 읽게 됩니다. 임계값, 인시던트, 경고, 알릴 대상은 그대로 유지됩니다.",
   "Latest report": "최신 보고",
   "Measured by vSphere": "vSphere에서 측정",
   "Memory Swap Rate Source": "메모리 스왑 속도 출처",
@@ -68940,5 +68938,7 @@
   "It answers with the new one, and its _id.": "응답에 새 항목과 그 _id가 포함됩니다.",
   "It prints the new one, with its _id.": "명령이 새 항목을 _id와 함께 출력합니다.",
   "Replace the values in angle brackets with your own.": "꺾쇠괄호 안의 값을 직접 정한 값으로 바꾸세요.",
-  "Tag (cloud tag)": "태그"
+  "Tag (cloud tag)": "태그",
+  "It will read how fast the host swaps memory out, not how much sits in the swap file. Its thresholds, incidents, alerts and who is told stay the same.": "스왑 파일에 있는 메모리 양 대신 호스트가 메모리를 스왑 아웃하는 속도를 읽게 됩니다. 임계값, 인시던트, 경고, 알릴 대상은 그대로 유지됩니다.",
+  "Pick the connection to read this pool. Once it does, the XCP-ng Agent's data for this pool is left out: stop the agent if nothing else needs it.": "이 풀을 읽을 연결을 선택하세요. 연결이 풀을 읽으면 이 풀에 대한 XCP-ng 에이전트의 데이터는 제외됩니다. 다른 곳에서 필요하지 않으면 에이전트를 중지하세요."
 }

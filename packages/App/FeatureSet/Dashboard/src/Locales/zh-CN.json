@@ -68769,7 +68769,6 @@
   "You switched on {{channels}}, but have no verified method there, so those updates are not sent.": "您开启了 {{channels}}，但在那里没有已验证的方式，因此这些通知不会发送。",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "团队看到的您的姓名和电子邮件，以及 OneUptime 对您使用的时区、时间格式和语言。",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime 没有把工作分派给此探测器：自 {{time}} 起，OneUptime 对大多数探测器的工作请求都回复繁忙。探测器上无需做任何更改，一旦 OneUptime 重新分派工作，它就会赶上进度。",
-  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "请选择读取此资源池的连接。一旦其首次读取显示在这里，如果没有其他用途，请停止 XCP-ng 代理：从那时起，OneUptime 会舍弃该代理为此资源池发送的数据。",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "保存为 {{startDay}} 至 {{endDay}}，但实际在所显示的日期生效：在 {{timezone}} 中，其时间落在这些日期上。请选择您想要的日期，然后保存。",
   "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "读取您所拥有资源池的 XCP-ng 连接，其 Xen Orchestra API 令牌即将过期。会在到期前两周发送一次，并在最后一天再发送一次，直到输入新令牌为止。",
   "Working hours to check": "待检查的工作时间",
@@ -68898,7 +68897,6 @@
   "How much of the virtual machine's memory sits in the ESXi host's swap file, in MiB. ESXi keeps a swapped page there until the guest touches it, so a few MiB can stay for weeks after the memory pressure is gone: an amount is not swapping now. VM Swap Out Rate says whether the host is swapping now.": "虚拟机的内存有多少位于 ESXi 主机的交换文件中，单位为 MiB。ESXi 会把换出的页面保留在那里，直到客户机访问它，因此在内存压力消失后，几 MiB 内存可能会保留数周：有这个量并不表示现在正在交换。“虚拟机换出速率”显示主机现在是否正在交换。",
   "Instead of: {{value}}": "替代：{{value}}",
   "It fires on any memory in the host's swap file, which ESXi keeps for weeks after memory pressure has gone. Update it to fire only while the host is swapping memory out now.": "只要主机交换文件中有任何内存，它就会触发，而 ESXi 会在内存压力消失后把这些内存保留数周。请将它更新为仅在主机当前正在换出内存时触发。",
-  "It will read how fast the host swaps memory out, instead of how much memory sits in the swap file. Its thresholds, incidents, alerts and who is told stay as they are.": "它将读取主机换出内存的速度，而不是交换文件中有多少内存。它的阈值、事件、警报和通知对象都保持不变。",
   "Latest report": "最新报告",
   "Measured by vSphere": "由 vSphere 测量",
   "Memory Swap Rate Source": "内存交换速率来源",
@@ -68940,5 +68938,7 @@
   "It answers with the new one, and its _id.": "响应会返回新建的项及其 _id。",
   "It prints the new one, with its _id.": "命令会输出新建的项及其 _id。",
   "Replace the values in angle brackets with your own.": "将尖括号中的值替换为您自己的值。",
-  "Tag (cloud tag)": "标记"
+  "Tag (cloud tag)": "标记",
+  "It will read how fast the host swaps memory out, not how much sits in the swap file. Its thresholds, incidents, alerts and who is told stay the same.": "它将读取主机换出内存的速度，而不是交换文件中有多少内存。它的阈值、事件、警报和通知对象都保持不变。",
+  "Pick the connection to read this pool. Once it does, the XCP-ng Agent's data for this pool is left out: stop the agent if nothing else needs it.": "请选择读取此资源池的连接。连接读取后，XCP-ng 代理为此资源池发送的数据将被舍弃：如果没有其他用途，请停止该代理。"
 }

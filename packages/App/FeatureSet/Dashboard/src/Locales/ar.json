@@ -68769,7 +68769,6 @@
   "You switched on {{channels}}, but have no verified method there, so those updates are not sent.": "شغّلت {{channels}}، لكن ليست لديك وسيلة مُتحقَّق منها هناك، لذا لا تُرسَل تلك التحديثات.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "اسمك وبريدك الإلكتروني كما يراهما فريقك، والمنطقة الزمنية وتنسيق الوقت واللغة التي يستخدمها OneUptime معك.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "لا يسلّم OneUptime هذا المسبار عمله: منذ {{time}}، يجيب OneUptime عن معظم طلبات المسابير للعمل بأنه مشغول. لا يلزم تغيير شيء في المسبار، وسيلحق بما فاته حين يعود OneUptime إلى توزيع العمل.",
-  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "اختر الاتصال الذي سيقرأ هذا التجمّع. بمجرد أن تظهر أول قراءة له هنا، أوقف وكيل XCP-ng إن لم يكن هناك ما يحتاج إليه: من ذلك الحين يستبعد OneUptime ما يرسله الوكيل لهذا التجمّع.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "حُفظت على أنها من {{startDay}} إلى {{endDay}}، لكنها سارية في الأيام المعروضة، وهي الأيام التي تقع عليها أوقاتها في {{timezone}}. اختر الأيام التي تقصدها، ثم احفظ.",
   "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "تنتهي قريبًا صلاحية رمز API الخاص بـ Xen Orchestra في اتصال XCP-ng يقرأ تجمّعًا تملكه. يُرسَل قبل أسبوعين ومرة أخرى في آخر يوم من صلاحيته، إلى أن يُدخَل رمز جديد.",
   "Working hours to check": "ساعات العمل بحاجة إلى مراجعة",
@@ -68898,7 +68897,6 @@
   "How much of the virtual machine's memory sits in the ESXi host's swap file, in MiB. ESXi keeps a swapped page there until the guest touches it, so a few MiB can stay for weeks after the memory pressure is gone: an amount is not swapping now. VM Swap Out Rate says whether the host is swapping now.": "مقدار ذاكرة الجهاز الافتراضي الموجودة في ملف التبديل في مضيف ESXi، بوحدة MiB. ويحتفظ ESXi بالصفحة المبدّلة هناك حتى يصل إليها الضيف، لذا قد تبقى بضعة MiB لأسابيع بعد زوال ضغط الذاكرة: فوجود كمية لا يعني أن التبديل جارٍ الآن. ويبيّن «معدل نقل ذاكرة الجهاز الافتراضي إلى ملف التبديل» ما إذا كان المضيف يبدّل الآن.",
   "Instead of: {{value}}": "بدلًا من: {{value}}",
   "It fires on any memory in the host's swap file, which ESXi keeps for weeks after memory pressure has gone. Update it to fire only while the host is swapping memory out now.": "تنطلق هذه المراقبة عند وجود أي ذاكرة في ملف التبديل في المضيف، وهي ذاكرة يحتفظ بها ESXi لأسابيع بعد زوال ضغط الذاكرة. حدّثها لتنطلق فقط ما دام المضيف ينقل الذاكرة إلى ملف التبديل الآن.",
-  "It will read how fast the host swaps memory out, instead of how much memory sits in the swap file. Its thresholds, incidents, alerts and who is told stay as they are.": "ستقرأ سرعة نقل المضيف للذاكرة إلى ملف التبديل، بدلًا من مقدار الذاكرة الموجودة في ملف التبديل. وتبقى حدودها وحوادثها وتنبيهاتها ومن يُبلَّغ كما هي.",
   "Latest report": "آخر تقرير",
   "Measured by vSphere": "مقيس بواسطة vSphere",
   "Memory Swap Rate Source": "مصدر معدل تبديل الذاكرة",
@@ -68940,5 +68938,7 @@
   "It answers with the new one, and its _id.": "يتضمن الرد العنصر الجديد ومعرّفه _id.",
   "It prints the new one, with its _id.": "يطبع الأمر العنصر الجديد مع معرّفه _id.",
   "Replace the values in angle brackets with your own.": "استبدل القيم الموجودة بين الأقواس الزاوية بقيمك.",
-  "Tag (cloud tag)": "الوسم"
+  "Tag (cloud tag)": "الوسم",
+  "It will read how fast the host swaps memory out, not how much sits in the swap file. Its thresholds, incidents, alerts and who is told stay the same.": "ستقرأ سرعة نقل المضيف للذاكرة إلى ملف التبديل، بدلًا من مقدار الذاكرة الموجودة في ملف التبديل. وتبقى حدودها وحوادثها وتنبيهاتها ومن يُبلَّغ كما هي.",
+  "Pick the connection to read this pool. Once it does, the XCP-ng Agent's data for this pool is left out: stop the agent if nothing else needs it.": "اختر الاتصال الذي سيقرأ هذا التجمّع. بمجرد أن يقرأه، تُستبعد بيانات وكيل XCP-ng لهذا التجمّع: أوقف الوكيل إن لم يكن هناك ما يحتاج إليه."
 }

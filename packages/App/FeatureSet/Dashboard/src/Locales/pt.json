@@ -68769,7 +68769,6 @@
   "You switched on {{channels}}, but have no verified method there, so those updates are not sent.": "Você ativou {{channels}}, mas não tem nenhum método verificado lá, então essas atualizações não são enviadas.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Seu nome e seu e-mail como sua equipe os vê, e o fuso horário, o formato da hora e o idioma que o OneUptime usa com você.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "O OneUptime não está entregando o trabalho a esta sonda: desde {{time}}, ele responde que está ocupado à maioria dos pedidos de trabalho das sondas. Nada precisa mudar na sonda, e ela se atualiza assim que o OneUptime voltar a distribuir o trabalho.",
-  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "Escolha a conexão que vai ler este pool. Assim que a primeira leitura dela aparecer aqui, pare o agente XCP-ng se nada mais precisar dele: a partir daí, o OneUptime descarta o que o agente envia para este pool.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Guardada de {{startDay}} a {{endDay}}, mas em vigor nos dias mostrados, em que caem os seus horários em {{timezone}}. Escolha os dias que pretende e depois salve.",
   "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "O token de API do Xen Orchestra de uma conexão XCP-ng que lê um pool do qual você é proprietário expira em breve. Enviado duas semanas antes e novamente no último dia, até que um novo token seja informado.",
   "Working hours to check": "Horário comercial a verificar",
@@ -68898,7 +68897,6 @@
   "How much of the virtual machine's memory sits in the ESXi host's swap file, in MiB. ESXi keeps a swapped page there until the guest touches it, so a few MiB can stay for weeks after the memory pressure is gone: an amount is not swapping now. VM Swap Out Rate says whether the host is swapping now.": "Quanto da memória da máquina virtual está no arquivo de swap do host ESXi, em MiB. O ESXi mantém uma página em swap lá até o convidado acessá-la, então alguns MiB podem ficar por semanas depois que a pressão de memória passou: uma quantidade não é swap em andamento. Taxa de envio para swap das VMs diz se o host está enviando memória para swap agora.",
   "Instead of: {{value}}": "Em vez de: {{value}}",
   "It fires on any memory in the host's swap file, which ESXi keeps for weeks after memory pressure has gone. Update it to fire only while the host is swapping memory out now.": "Ele é acionado por qualquer memória no arquivo de swap do host, que o ESXi mantém por semanas depois que a pressão de memória passou. Atualize-o para que seja acionado só enquanto o host estiver enviando memória para swap.",
-  "It will read how fast the host swaps memory out, instead of how much memory sits in the swap file. Its thresholds, incidents, alerts and who is told stay as they are.": "Ele vai ler a velocidade com que o host envia memória para swap, em vez de quanta memória está no arquivo de swap. Os limites, incidentes, alertas e quem é avisado continuam como estão.",
   "Latest report": "Último relatório",
   "Measured by vSphere": "Medido pelo vSphere",
   "Memory Swap Rate Source": "Origem da taxa de swap de memória",
@@ -68940,5 +68938,7 @@
   "It answers with the new one, and its _id.": "A resposta traz o novo item e o _id dele.",
   "It prints the new one, with its _id.": "O comando exibe o novo item, com o _id dele.",
   "Replace the values in angle brackets with your own.": "Substitua os valores entre colchetes angulares pelos seus.",
-  "Tag (cloud tag)": "Tag"
+  "Tag (cloud tag)": "Tag",
+  "It will read how fast the host swaps memory out, not how much sits in the swap file. Its thresholds, incidents, alerts and who is told stay the same.": "Ele vai ler a velocidade com que o host envia memória para swap, em vez de quanta memória está no arquivo de swap. Os limites, incidentes, alertas e quem é avisado continuam como estão.",
+  "Pick the connection to read this pool. Once it does, the XCP-ng Agent's data for this pool is left out: stop the agent if nothing else needs it.": "Escolha a conexão que vai ler este pool. Assim que ela o ler, os dados do agente XCP-ng para este pool são descartados: pare o agente se nada mais precisar dele."
 }

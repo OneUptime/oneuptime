@@ -68769,7 +68769,6 @@
   "You switched on {{channels}}, but have no verified method there, so those updates are not sent.": "شما {{channels}} را روشن کرده‌اید، اما آنجا هیچ روش تأییدشده‌ای ندارید، بنابراین این اعلان‌ها فرستاده نمی‌شوند.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "نام و ایمیل شما همان‌طور که تیمتان آن‌ها را می‌بیند، و منطقه زمانی، قالب زمان و زبانی که OneUptime برای شما به کار می‌برد.",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime کار این پراب را به آن نمی‌دهد: از {{time}}، OneUptime به بیشتر درخواست‌های کار پراب‌ها پاسخ «مشغول» می‌دهد. لازم نیست چیزی روی پراب تغییر کند، و به‌محض اینکه OneUptime دوباره کار را پخش کند، عقب‌ماندگی‌اش را جبران می‌کند.",
-  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "اتصالی را که این استخر را خواهد خواند انتخاب کنید. همین که اولین خواندن آن اینجا نمایش داده شد، اگر چیز دیگری به عامل XCP-ng نیاز ندارد آن را متوقف کنید: از آن پس OneUptime آنچه را عامل برای این استخر می‌فرستد کنار می‌گذارد.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "به‌صورت {{startDay}} تا {{endDay}} ذخیره شده است، اما در روزهای نمایش‌داده‌شده اعمال می‌شود، روزهایی که زمان‌هایش در {{timezone}} بر آن‌ها می‌افتد. روزهای موردنظرتان را انتخاب کنید و سپس ذخیره کنید.",
   "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "توکن API مربوط به Xen Orchestra در یک اتصال XCP-ng که استخری را می‌خواند که مالکش هستید، به‌زودی منقضی می‌شود. دو هفته پیش از انقضا و دوباره در آخرین روز آن فرستاده می‌شود، تا وقتی که توکن تازه‌ای وارد شود.",
   "Working hours to check": "ساعات کاری نیازمند بررسی",
@@ -68898,7 +68897,6 @@
   "How much of the virtual machine's memory sits in the ESXi host's swap file, in MiB. ESXi keeps a swapped page there until the guest touches it, so a few MiB can stay for weeks after the memory pressure is gone: an amount is not swapping now. VM Swap Out Rate says whether the host is swapping now.": "مقدار حافظه ماشین مجازی که در فایل swap میزبان ESXi قرار دارد، به MiB. ESXi صفحهٔ swap‌شده را تا وقتی مهمان به آن دست نزده همان‌جا نگه می‌دارد، پس چند MiB ممکن است تا هفته‌ها پس از رفع فشار حافظه بماند: وجود مقداری حافظه به معنای swap شدن در همین حالا نیست. «نرخ بردن حافظه VM به swap» نشان می‌دهد که میزبان همین حالا swap می‌کند یا نه.",
   "Instead of: {{value}}": "به‌جای: {{value}}",
   "It fires on any memory in the host's swap file, which ESXi keeps for weeks after memory pressure has gone. Update it to fire only while the host is swapping memory out now.": "این مانیتور با هر مقدار حافظه در فایل swap میزبان فعال می‌شود، که ESXi آن را تا هفته‌ها پس از رفع فشار حافظه نگه می‌دارد. آن را به‌روزرسانی کنید تا فقط وقتی فعال شود که میزبان همین حالا حافظه را به swap می‌برد.",
-  "It will read how fast the host swaps memory out, instead of how much memory sits in the swap file. Its thresholds, incidents, alerts and who is told stay as they are.": "به‌جای اینکه چه مقدار حافظه در فایل swap قرار دارد، سرعت بردن حافظه به swap توسط میزبان را می‌خواند. آستانه‌ها، حوادث، هشدارها و کسانی که باخبر می‌شوند همان‌طور که هستند می‌مانند.",
   "Latest report": "آخرین گزارش",
   "Measured by vSphere": "اندازه‌گیری‌شده توسط vSphere",
   "Memory Swap Rate Source": "منبع نرخ swap حافظه",
@@ -68940,5 +68938,7 @@
   "It answers with the new one, and its _id.": "پاسخ، مورد تازه و _id آن را برمی‌گرداند.",
   "It prints the new one, with its _id.": "فرمان، مورد تازه را همراه با _id آن چاپ می‌کند.",
   "Replace the values in angle brackets with your own.": "مقدارهای داخل براکت‌های زاویه‌ای را با مقدارهای خودتان جایگزین کنید.",
-  "Tag (cloud tag)": "تگ"
+  "Tag (cloud tag)": "تگ",
+  "It will read how fast the host swaps memory out, not how much sits in the swap file. Its thresholds, incidents, alerts and who is told stay the same.": "به‌جای اینکه چه مقدار حافظه در فایل swap قرار دارد، سرعت بردن حافظه به swap توسط میزبان را می‌خواند. آستانه‌ها، حوادث، هشدارها و کسانی که باخبر می‌شوند همان‌طور که هستند می‌مانند.",
+  "Pick the connection to read this pool. Once it does, the XCP-ng Agent's data for this pool is left out: stop the agent if nothing else needs it.": "اتصالی را که این استخر را خواهد خواند انتخاب کنید. همین که آن را بخواند، داده‌های عامل XCP-ng برای این استخر کنار گذاشته می‌شود: اگر چیز دیگری به عامل نیاز ندارد آن را متوقف کنید."
 }

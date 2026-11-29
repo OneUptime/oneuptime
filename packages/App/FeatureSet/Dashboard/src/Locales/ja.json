@@ -68769,7 +68769,6 @@
   "You switched on {{channels}}, but have no verified method there, so those updates are not sent.": "{{channels}} をオンにしていますが、そこに認証済みの方法がないため、これらの通知は送信されません。",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "チームに表示されるあなたの名前とメールアドレス、そして OneUptime があなたに使うタイムゾーン、時刻の形式、言語。",
   "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime がこのプローブに作業を渡していません。{{time}} 以降、OneUptime はプローブからの作業の要求のほとんどにビジー状態で応答しています。プローブ側で変更する必要はなく、OneUptime が再び作業を配るとすぐに遅れを取り戻します。",
-  "Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on.": "このプールを読み取る接続を選択してください。最初の読み取りがここに表示されたら、ほかに必要としていなければ XCP-ng エージェントを停止してください。それ以降、このプールについてエージェントが送信するデータは OneUptime が除外します。",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "{{startDay}} から {{endDay}} として保存されていますが、表示されている曜日に適用されます。{{timezone}} では、その時刻がこれらの曜日に当たるためです。意図した曜日を選んでから、保存してください。",
   "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.": "自分が所有するプールを読み取る XCP-ng 接続の Xen Orchestra API トークンの期限がまもなく切れます。2 週間前と最終日にもう一度、新しいトークンが入力されるまで送信されます。",
   "Working hours to check": "確認が必要な勤務時間",
@@ -68898,7 +68897,6 @@
   "How much of the virtual machine's memory sits in the ESXi host's swap file, in MiB. ESXi keeps a swapped page there until the guest touches it, so a few MiB can stay for weeks after the memory pressure is gone: an amount is not swapping now. VM Swap Out Rate says whether the host is swapping now.": "仮想マシンのメモリのうち、ESXi ホストのスワップファイルにある量 (MiB) です。ESXi はスワップしたページをゲストがアクセスするまでそこに保持するため、メモリの逼迫が解消してからも数 MiB が何週間も残ることがあります。量があっても、今スワップしているわけではありません。ホストが今スワップしているかどうかは、VM のスワップアウトレートでわかります。",
   "Instead of: {{value}}": "元の値: {{value}}",
   "It fires on any memory in the host's swap file, which ESXi keeps for weeks after memory pressure has gone. Update it to fire only while the host is swapping memory out now.": "このモニターは、ホストのスワップファイルにメモリが少しでもあれば発火します。ESXi はメモリの逼迫が解消した後も、そのメモリを何週間も保持します。ホストが今メモリをスワップアウトしている間だけ発火するように更新してください。",
-  "It will read how fast the host swaps memory out, instead of how much memory sits in the swap file. Its thresholds, incidents, alerts and who is told stay as they are.": "スワップファイルにあるメモリの量ではなく、ホストがメモリをスワップアウトする速度を読み取るようになります。しきい値、インシデント、アラート、通知先はそのままです。",
   "Latest report": "最新の報告",
   "Measured by vSphere": "vSphere による測定",
   "Memory Swap Rate Source": "メモリのスワップレートの取得元",
@@ -68940,5 +68938,7 @@
   "It answers with the new one, and its _id.": "応答には新しい項目とその _id が含まれます。",
   "It prints the new one, with its _id.": "コマンドは新しい項目をその _id とともに出力します。",
   "Replace the values in angle brackets with your own.": "山括弧内の値を自分の値に置き換えてください。",
-  "Tag (cloud tag)": "タグ"
+  "Tag (cloud tag)": "タグ",
+  "It will read how fast the host swaps memory out, not how much sits in the swap file. Its thresholds, incidents, alerts and who is told stay the same.": "スワップファイルにあるメモリの量ではなく、ホストがメモリをスワップアウトする速度を読み取るようになります。しきい値、インシデント、アラート、通知先はそのままです。",
+  "Pick the connection to read this pool. Once it does, the XCP-ng Agent's data for this pool is left out: stop the agent if nothing else needs it.": "このプールを読み取る接続を選択してください。読み取りが始まると、このプールについての XCP-ng エージェントのデータは除外されます。ほかに必要としていなければ、エージェントを停止してください。"
 }
