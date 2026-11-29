@@ -991,13 +991,18 @@ export default class CloudBudget extends BaseModel {
   public lastCheckedAt?: Date = undefined;
 
   /*
-   * This month's alerts, so each threshold alerts once a month: which month,
-   * the thresholds passed and whether the projection passed, and the alerts
-   * raised. Server only.
+   * This window's alerts, so each threshold alerts once a window: which
+   * window, the thresholds passed and whether the projection passed, the
+   * unusual days alerted, and the alerts raised. Only OneUptime writes it.
+   * Everyone who reads the budget reads it, as they read its spend (#11628):
+   * the budget's page says which thresholds it passed this period. It holds
+   * nothing its readers do not see of the budget already - the shares of
+   * its amount its spend passed, days of that spend, and the ids of the
+   * alerts it raised, each read only by who may read alerts.
    */
   @ColumnAccessControl({
     create: [],
-    read: [],
+    read: readPermissions,
     update: [],
   })
   @TableColumn({
@@ -1005,7 +1010,7 @@ export default class CloudBudget extends BaseModel {
     type: TableColumnType.JSON,
     title: "Alert State",
     description:
-      "Which of this month's alerts the budget raised. Used by OneUptime only.",
+      "Which of this period's alerts the budget raised: the period, the thresholds its spend passed, whether its projection alerted, the unusual days alerted and the alerts raised. Written by OneUptime as it checks the budget.",
   })
   @Column({
     nullable: true,

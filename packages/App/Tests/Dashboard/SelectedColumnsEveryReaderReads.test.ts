@@ -48,7 +48,8 @@ import path from "path";
  * blank, or an error. #11561's was the services a telemetry page names,
  * read with each one's archive switch whoever read them; Cloud > Budgets >
  * a budget read the budget's alerts' state, which nobody but a master
- * admin may read, and was an error for every reader of the budget.
+ * admin might read then, and was an error for every reader of the budget
+ * (every reader of a budget reads it since #11628).
  *
  * SelectedColumnsScan weighs each column a `select` names beside its
  * `modelType`, across the Dashboard and the shared UI, as the server
@@ -57,27 +58,19 @@ import path from "path";
  * reader may (ArchiveSwitchSelect, MonitorSecretKeySelect), decided as the
  * read goes out - which the scan does not see, and should not.
  *
- * KNOWN_UNREADABLE_SELECTS are reads on main that some reader is refused.
- * The list only shrinks: an entry whose read is fixed fails the guard
- * until it goes. The guard came listing 36 (#11615). 34 were the
- * project's settings, weighed for its billing roles and Security Admin
- * without what the server gives every member of a project - Project User
- * and the rows every project's set starts with, which those settings' lists
- * name (getReaderHeldPermissions) - so the server answers them all
+ * No read is known to be refused (#11615). The guard came with a list of
+ * 36 it found on main, which could only shrink. 34 were the project's
+ * settings, weighed for its billing roles and Security Admin without what
+ * the server gives every member of a project - Project User and the rows
+ * every project's set starts with, which those settings' lists name
+ * (getReaderHeldPermissions) - so the server answers them all
  * (READS_11615_FOUND_REFUSED below; on the real server:
  * Common/Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres). The
- * other two are a video call connection's account and configuration, read
- * by members who may read only its name.
+ * other two were a video call connection's account and configuration,
+ * read by members who may read only its name: they are asked for only of
+ * who may read them now (VideoCallConnectionReads). So the list is gone,
+ * and every finding fails the guard.
  */
-
-/*
- * "<file> <Model>.<column>": a read of a column some readers of its table
- * may not read, on main when this guard came (#11615).
- */
-const KNOWN_UNREADABLE_SELECTS: Array<string> = [
-  "App/FeatureSet/Dashboard/src/Components/VideoCall/VideoCallConnectNotice.tsx VideoCallConnection.connectedAccount",
-  "App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceNotificationRulesTable.tsx VideoCallConnection.config",
-];
 
 /*
  * The 34 reads of the project's settings the guard found refused when it
@@ -145,33 +138,48 @@ describe("every column a select names is one every reader of its table reads", (
     return result.sites.filter(matches);
   };
 
-  test("no select names a column some readers of its table may not read, past the known ones", () => {
+  test("no select names a column some readers of its table may not read", () => {
     expect(
-      result.findings
-        .filter((finding: SelectedColumnFinding): boolean => {
-          return !KNOWN_UNREADABLE_SELECTS.includes(finding.key);
-        })
-        .map((finding: SelectedColumnFinding): string => {
-          return finding.message;
-        }),
+      result.findings.map((finding: SelectedColumnFinding): string => {
+        return finding.message;
+      }),
     ).toEqual([]);
   });
 
-  test("the known ones only go: each is still read as it was, until its read is fixed and its entry taken out", () => {
-    const keys: Set<string> = new Set(
-      result.findings.map((finding: SelectedColumnFinding): string => {
-        return finding.key;
-      }),
+  test("a video call connection is read by name of every reader, and how it is set up only of who may read it (#11615)", () => {
+    const reads: Array<SelectedColumnSite> = sitesWhere(
+      (site: SelectedColumnSite): boolean => {
+        return (
+          site.modelName === "VideoCallConnection" &&
+          site.file.endsWith("Components/VideoCall/VideoCallConnectionReads.ts")
+        );
+      },
     );
 
     expect(
-      KNOWN_UNREADABLE_SELECTS.filter((key: string): boolean => {
-        return !keys.has(key);
+      reads.map((site: SelectedColumnSite): string => {
+        return site.column;
+      }),
+    ).toEqual(expect.arrayContaining(["name", "provider"]));
+    expect(
+      reads.filter((site: SelectedColumnSite): boolean => {
+        return ["config", "connectedAccount"].includes(site.column);
       }),
     ).toEqual([]);
-    expect(new Set(KNOWN_UNREADABLE_SELECTS).size).toBe(
-      KNOWN_UNREADABLE_SELECTS.length,
-    );
+
+    // The two pages read through it, and name no connection column of their own.
+    for (const page of [
+      "Components/VideoCall/VideoCallConnectNotice.tsx",
+      "Components/Workspace/WorkspaceNotificationRulesTable.tsx",
+    ]) {
+      expect(
+        sitesWhere((site: SelectedColumnSite): boolean => {
+          return (
+            site.modelName === "VideoCallConnection" && site.file.endsWith(page)
+          );
+        }),
+      ).toEqual([]);
+    }
   });
 
   test("the 34 reads of the project's settings #11615 found refused are each still made as they were, and refused to nobody", () => {
@@ -223,7 +231,7 @@ describe("every column a select names is one every reader of its table reads", (
     expect(result.checkedCount).toBeGreaterThan(4000);
   });
 
-  test("a budget's page is weighed: what it reads of every reader, never the alerts' state", () => {
+  test("a budget's page is weighed: what it reads of every reader, the alerts' state among it (#11628)", () => {
     const budgetPage: Array<SelectedColumnSite> = sitesWhere(
       (site: SelectedColumnSite): boolean => {
         return (
@@ -238,13 +246,14 @@ describe("every column a select names is one every reader of its table reads", (
         return site.column;
       }),
     ).toEqual(
-      expect.arrayContaining(["name", "alertThresholds", "spentThisPeriod"]),
+      expect.arrayContaining([
+        "name",
+        "alertThresholds",
+        "spentThisPeriod",
+        "alertState",
+      ]),
     );
-    expect(
-      budgetPage.some((site: SelectedColumnSite): boolean => {
-        return site.column === "alertState";
-      }),
-    ).toBe(false);
+    expect(getRefusedReaders(new CloudBudget(), "alertState")).toEqual([]);
   });
 
   test("a constant spread in is weighed where it is read, and what a function adds for each reader is not: the monitor overview", () => {
@@ -302,9 +311,18 @@ describe("the readers a table lets in, as the server weighs them", () => {
     expect(getRefusedReaders(new Monitor(), "name")).toEqual([]);
   });
 
-  test("a column OneUptime keeps to itself is refused every reader", () => {
-    expect(getRefusedReaders(new CloudBudget(), "alertState")).toEqual(
-      getTableReaders(new CloudBudget()),
+  test("a column OneUptime keeps to itself is refused every reader: a video call connection's credentials", () => {
+    expect(getRefusedReaders(new VideoCallConnection(), "secrets")).toEqual(
+      getTableReaders(new VideoCallConnection()),
+    );
+  });
+
+  test("a budget's alerts' state is every reader of the budget's, as its spend is (#11628)", () => {
+    expect(getRefusedReaders(new CloudBudget(), "alertState")).toEqual([]);
+    expect(
+      new CloudBudget().getColumnAccessControlFor("alertState")?.read,
+    ).toEqual(
+      new CloudBudget().getColumnAccessControlFor("spentThisMonth")?.read,
     );
   });
 
@@ -482,18 +500,18 @@ describe("the guard finds a planted select some readers are refused", () => {
       "  });",
       "}",
     ].join("\n"),
-    // The budget page's own shape before: a column nobody but OneUptime reads.
+    // The budget page's shape before #11628: a column nobody but OneUptime reads, spread in.
     "PlantedNobody.ts": [
-      'import CloudBudget from "Common/Models/DatabaseModels/CloudBudget";',
+      'import VideoCallConnection from "Common/Models/DatabaseModels/VideoCallConnection";',
       'import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";',
       "",
-      "const BUDGET_SELECT = { _id: true, name: true, alertState: true };",
+      "const CONNECTION_SELECT = { _id: true, name: true, secrets: true };",
       "",
-      "export async function readBudget(id: never): Promise<unknown> {",
-      "  return await ModelAPI.getItem<CloudBudget>({",
-      "    modelType: CloudBudget,",
+      "export async function readConnection(id: never): Promise<unknown> {",
+      "  return await ModelAPI.getItem<VideoCallConnection>({",
+      "    modelType: VideoCallConnection,",
       "    id: id,",
-      "    select: { ...BUDGET_SELECT } as never,",
+      "    select: { ...CONNECTION_SELECT } as never,",
       "  });",
       "}",
     ].join("\n"),
@@ -701,9 +719,9 @@ describe("the guard finds a planted select some readers are refused", () => {
       findings.map((finding: SelectedColumnFinding): string => {
         return finding.site.column;
       }),
-    ).toEqual(["alertState"]);
+    ).toEqual(["secrets"]);
     expect(findings[0]!.refusedReaders).toEqual(
-      getTableReaders(new CloudBudget()),
+      getTableReaders(new VideoCallConnection()),
     );
   });
 
