@@ -74,10 +74,9 @@ afterEach(() => {
 
 describe("ApiKey governance (isEnabled kill-switch and throttled lastUsedAt)", () => {
   test("queries only enabled API keys and rejects a disabled row even when unexpired", async () => {
-    const findOneBySpy: jest.SpiedFunction<typeof ApiKeyService.findOneBy> =
-      jest
-        .spyOn(ApiKeyService, "findOneBy")
-        .mockResolvedValueOnce(buildKey({ isEnabled: false }) as never);
+    const findOneBySpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(ApiKeyService, "findOneBy")
+      .mockResolvedValueOnce(buildKey({ isEnabled: false }) as never);
 
     const resolved: ResolvedApiKey | null =
       await ApiKeyService.findApiKey(API_KEY);
@@ -116,9 +115,7 @@ describe("ApiKey governance (isEnabled kill-switch and throttled lastUsedAt)", (
   });
 
   test("markUsed stamps lastUsedAt without hooks, skips updatedAt, and throttles repeat writes for 5 minutes", async () => {
-    const updateSpy: jest.SpiedFunction<
-      typeof ApiKeyService.updateColumnsByIdWithoutHooks
-    > = jest
+    const updateSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(ApiKeyService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined);
 
@@ -158,7 +155,7 @@ describe("ApiKey governance (isEnabled kill-switch and throttled lastUsedAt)", (
       name: "CI Deploy Key",
     });
 
-    const markUsedSpy: jest.SpiedFunction<typeof ApiKeyService.markUsed> = jest
+    const markUsedSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(ApiKeyService, "markUsed")
       .mockResolvedValue(undefined);
 
@@ -173,7 +170,7 @@ describe("ApiKey governance (isEnabled kill-switch and throttled lastUsedAt)", (
         {
           permission: Permission.ProjectAdmin,
           labelIds: [],
-          _type: "Permission",
+          _type: "UserPermission",
         },
       ],
       isBlockPermission: false,
@@ -200,7 +197,7 @@ describe("ApiKey governance (isEnabled kill-switch and throttled lastUsedAt)", (
     } as unknown as OneUptimeRequest;
 
     const res: OneUptimeResponse = {} as unknown as OneUptimeResponse;
-    const next: jest.Mock = jest.fn();
+    const next: ReturnType<typeof jest.fn> = jest.fn();
 
     await ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware(req, res, next);
 
