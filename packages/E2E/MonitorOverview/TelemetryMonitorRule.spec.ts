@@ -8,7 +8,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A LOGS, TRACES, EXCEPTIONS OR METRICS MONITOR, SET UP AS ONE RULE.
@@ -705,25 +705,13 @@ test.describe("A Metrics monitor's criteria step", () => {
      * Two by two: what is measured over which window, then how it
      * compares. Three columns left the third empty beside two fields a row.
      */
-    const boxOf: (testId: string) => Promise<{ x: number; y: number }> = async (
-      testId: string,
-    ): Promise<{ x: number; y: number }> => {
-      const box: { x: number; y: number } | null = await page
-        .getByTestId(testId)
-        .boundingBox();
-      expect(box, testId).not.toBeNull();
-      return box!;
-    };
-    const aggregation: { x: number; y: number } = await boxOf(
-      "telemetry-rule-aggregation",
-    );
-    const metricWindow: { x: number; y: number } = await boxOf(
-      "telemetry-rule-window",
-    );
-    const comparison: { x: number; y: number } = await boxOf(
-      "telemetry-rule-comparison",
-    );
-    const value: { x: number; y: number } = await boxOf("telemetry-rule-value");
+    const [aggregation, metricWindow, comparison, value] =
+      (await boxesInOneFrame([
+        page.getByTestId("telemetry-rule-aggregation"),
+        page.getByTestId("telemetry-rule-window"),
+        page.getByTestId("telemetry-rule-comparison"),
+        page.getByTestId("telemetry-rule-value"),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
     expect(Math.abs(metricWindow.y - aggregation.y)).toBeLessThan(2);
     expect(metricWindow.x).toBeGreaterThan(aggregation.x);
     expect(comparison.y).toBeGreaterThan(aggregation.y);

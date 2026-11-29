@@ -84,7 +84,7 @@ const TO_CHECK_IN_NEW_YORK: JSONObject = {
 };
 
 const ISSUE_REFUSAL: string =
-  'Active hours of criteria "Access point is unstable": activeHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T07:00:00.000Z, a Wednesday in Europe/Oslo, the criteria\'s time zone, but its startDay is Monday. A window of active hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T07:00:00.000Z, or set its startDay to Wednesday.';
+  'The active hours of criteria "Access point is unstable" were not saved. activeHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T07:00:00.000Z, a Wednesday in Europe/Oslo, the criteria\'s time zone, but its startDay is Monday. A window of active hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T07:00:00.000Z, or set its startDay to Wednesday.';
 
 function criteriaJSON(data: {
   id?: string;
@@ -285,7 +285,7 @@ describe("a criteria's active hours, held to the days they name", () => {
         });
       }),
     ).toContain(
-      'Active hours of criteria "Judged in New York": activeHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-11T23:30:00.000Z, a Sunday in America/New_York, the criteria\'s time zone',
+      'The active hours of criteria "Judged in New York" were not saved. activeHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-11T23:30:00.000Z, a Sunday in America/New_York, the criteria\'s time zone',
     );
   });
 

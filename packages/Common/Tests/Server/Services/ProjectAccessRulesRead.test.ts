@@ -3,6 +3,8 @@ import ProjectService, {
 } from "../../../Server/Services/ProjectService";
 import Project from "../../../Models/DatabaseModels/Project";
 import ObjectID from "../../../Types/ObjectID";
+import ProjectGoneException from "../../../Types/Exception/ProjectGoneException";
+import { getProjectGoneMessage } from "../../../Types/Billing/ProjectBillingRefusals";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -432,11 +434,12 @@ describe("loadAccessRules reads every project not kept in one statement", () => 
     await expect(ProjectService.isProjectBlocked(gone)).resolves.toBe(false);
     expect(readCount()).toBe(1);
 
+    // Refused as a project that is gone, by its type, in a person's words (#11704).
     await expect(ProjectService.getRequireSsoForLogin(gone)).rejects.toThrow(
-      "Project not found",
+      ProjectGoneException,
     );
     await expect(ProjectService.getRequireSsoForLogin(gone)).rejects.toThrow(
-      "Project not found",
+      getProjectGoneMessage(gone.toString()),
     );
 
     // Every question about it after the batch is a read of its own.

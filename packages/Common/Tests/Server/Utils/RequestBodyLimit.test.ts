@@ -8,6 +8,7 @@ import getRequestBodyLimit, {
   OPAMP_MESSAGE_MAX_BYTES,
   OPAMP_REQUEST_BODY_LIMIT,
   ORDINARY_REQUEST_BODY_LIMIT,
+  PROBE_COLLECTION_PATHS,
   PROBE_INGEST_ROUTE_PREFIXES,
   REPORT_REQUEST_BODY_LIMIT,
   RequestBodyLimit,
@@ -72,6 +73,12 @@ describe("the large routes", () => {
     ["/ingestor/probe/vmware/collection", REPORT_REQUEST_BODY_LIMIT],
     ["/probe/vmware/collection", REPORT_REQUEST_BODY_LIMIT],
     ["/probe/openstack/collection", REPORT_REQUEST_BODY_LIMIT],
+    // An XCP-ng connection's read (#11560): under /probe/* until then.
+    ["/probe-ingest/probe/xcp-ng/collection", REPORT_REQUEST_BODY_LIMIT],
+    ["/ingestor/probe/xcp-ng/collection", REPORT_REQUEST_BODY_LIMIT],
+    ["/probe/xcp-ng/collection", REPORT_REQUEST_BODY_LIMIT],
+    ["/probe/xcp-ng/work", LARGE_REQUEST_BODY_LIMIT],
+    ["/probe/xcp-ng/test", LARGE_REQUEST_BODY_LIMIT],
     ["/telemetry-writer/insert", REPORT_REQUEST_BODY_LIMIT],
     ["/incoming-email/sendgrid/secret", LARGE_REQUEST_BODY_LIMIT],
     ["/server-monitor/response/ingest/key", LARGE_REQUEST_BODY_LIMIT],
@@ -118,6 +125,7 @@ describe("the large routes", () => {
       "/API/File",
       "/api/file/",
       "/Probe-Ingest/Probe/VMware/Collection/",
+      "/Probe/XCP-ng/Collection/",
       "/TELEMETRY-WRITER/insert",
     ]) {
       expect(getRequestBodyLimit(path)).not.toBe(ORDINARY_REQUEST_BODY_LIMIT);
@@ -208,12 +216,17 @@ describe("the large routes", () => {
  * StartServer.
  */
 describe("the routes that parse their body only after their caller's key is checked", () => {
-  // A vCenter's, an OpenStack cloud's, and a storage management server's (#11004).
+  /*
+   * A vCenter's, an OpenStack cloud's, an XCP-ng connection's (#11560) and
+   * a storage management server's (#11004). Written out, so a collection
+   * dropped from the list fails here.
+   */
   const collections: Array<string> = PROBE_INGEST_ROUTE_PREFIXES.flatMap(
     (prefix: string): Array<string> => {
       return [
         `${prefix}/probe/vmware/collection`,
         `${prefix}/probe/openstack/collection`,
+        `${prefix}/probe/xcp-ng/collection`,
         `${prefix}/probe/storage-array/collection`,
       ];
     },
@@ -253,7 +266,7 @@ describe("the routes that parse their body only after their caller's key is chec
   );
 
   test("are a probe's collections, under every prefix, and a forwarding pod's rows", () => {
-    expect(collections).toHaveLength(9);
+    expect(collections).toHaveLength(12);
 
     for (const path of [...collections, "/telemetry-writer/insert"]) {
       expect({
@@ -263,6 +276,61 @@ describe("the routes that parse their body only after their caller's key is chec
       // What they take once the key is right.
       expect(getRequestBodyLimit(path)).toBe(REPORT_REQUEST_BODY_LIMIT);
     }
+  });
+
+  /*
+   * #11560: an XCP-ng connection's read was not listed, and fell under the
+   * probe routes' "/probe/*": StartServer parsed it before the probe's key
+   * was checked, held to a large route's 1,000,000 values, so a large
+   * pool's read - up to 48 MiB, millions of values - was refused and lost.
+   * The probe routes beside it are read as every probe route is.
+   */
+  test("are an XCP-ng connection's reads too, under every prefix, held to a collection's 8,000,000 values, while its work and test routes stay a probe route's", () => {
+    for (const prefix of PROBE_INGEST_ROUTE_PREFIXES) {
+      for (const path of [
+        `${prefix}/probe/xcp-ng/collection`,
+        `${prefix}/probe/xcp-ng/collection/`,
+        `${prefix.toUpperCase()}/PROBE/XCP-NG/COLLECTION`,
+      ]) {
+        expect({
+          path,
+          afterAuthentication: readsBodyAfterAuthentication(path),
+          limit: getRequestBodyLimit(path),
+        }).toEqual({
+          path,
+          afterAuthentication: true,
+          limit: REPORT_REQUEST_BODY_LIMIT,
+        });
+      }
+
+      for (const path of [
+        `${prefix}/probe/xcp-ng/work`,
+        `${prefix}/probe/xcp-ng/test`,
+        `${prefix}/probe/xcp-ng/collection/extra`,
+      ]) {
+        expect({
+          path,
+          afterAuthentication: readsBodyAfterAuthentication(path),
+          limit: getRequestBodyLimit(path),
+        }).toEqual({
+          path,
+          afterAuthentication: false,
+          limit: LARGE_REQUEST_BODY_LIMIT,
+        });
+      }
+    }
+
+    expect(REPORT_REQUEST_BODY_LIMIT.values).toBe(8000000);
+    expect(LARGE_REQUEST_BODY_LIMIT.values).toBe(1000000);
+  });
+
+  test("a probe's collections are the four the probe posts, each once", () => {
+    expect([...PROBE_COLLECTION_PATHS]).toEqual([
+      "/probe/vmware/collection",
+      "/probe/openstack/collection",
+      "/probe/xcp-ng/collection",
+      "/probe/storage-array/collection",
+    ]);
   });
 
   /*
@@ -396,6 +464,7 @@ describe("the routes that parse their body only after their caller's key is chec
       "/probe-ingest/probe/vmware/collection/",
       "/INGESTOR/PROBE/OPENSTACK/COLLECTION/",
       "/Probe/OpenStack/Collection",
+      "/Probe-Ingest/Probe/XCP-ng/Collection/",
       "/Probe-Ingest/Probe/Storage-Array/Collection/",
       "/Telemetry-Writer/Insert/",
       "/Pyroscope/Ingest/",
@@ -416,9 +485,12 @@ describe("the routes that parse their body only after their caller's key is chec
       "/probe-ingest/probe/vmware/work",
       "/probe-ingest/probe/vmware/test",
       "/probe/openstack/work",
+      "/probe-ingest/probe/xcp-ng/work",
+      "/probe/xcp-ng/test",
       "/probe-ingest/probe/response/ingest",
       "/probe-ingest/alive",
       "/probe-ingest/probe/vmware/collection/extra",
+      "/probe/xcp-ng/collection/extra",
       "/telemetry-writer/insert/extra",
       "/telemetry-writer",
       "/api/file",

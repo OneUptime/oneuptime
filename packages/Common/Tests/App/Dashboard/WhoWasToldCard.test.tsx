@@ -55,6 +55,7 @@ import {
   getWhoWasToldHiddenSentences,
   getWhoWasToldSentences,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/WhoWasTold/WhoWasToldWords";
+import { DeliveryReason } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationLogs/DeliveryReason";
 import MailStatus from "../../../Types/Mail/MailStatus";
 import {
   WhoWasToldLogKind,
@@ -372,25 +373,48 @@ describe("the card's first words", () => {
 
 describe("a failure's reason", () => {
   test("a workspace's refusal is said in OneUptime's words, as the Workspace Logs say it", () => {
-    const reason: string | null = getNotificationReason({
+    const reason: DeliveryReason | null = getNotificationReason(translator, {
       statusMessage: "Error from Slack is_archived",
       status: OnCallTestPageDeliveryStatus.Failed,
       workspaceType: WorkspaceType.Slack,
       channel: OnCallPageChannel.Slack,
     });
 
-    expect(reason).toContain("archived");
-    expect(reason).not.toBe("Error from Slack is_archived");
+    expect(reason!.asWritten).toContain("archived");
+    expect(reason!.asWritten).not.toBe("Error from Slack is_archived");
+    expect(reason!.sentences).toEqual([]);
   });
 
   test("any other is said as its log wrote it", () => {
     expect(
-      getNotificationReason({
+      getNotificationReason(translator, {
         statusMessage: "The number is unreachable.",
         status: OnCallTestPageDeliveryStatus.Failed,
         channel: OnCallPageChannel.SMS,
       }),
-    ).toBe("The number is unreachable.");
+    ).toEqual({
+      sentences: [],
+      asWritten: "The number is unreachable.",
+      twilioErrorCode: null,
+    });
+  });
+
+  // #11524: more in WhoWasToldReasonsInReadersWords.
+  test("an SMS its carrier could not deliver says what Twilio's code means, and what to do", () => {
+    expect(
+      getNotificationReason(translator, {
+        statusMessage: `Delivery status: ${SmsStatus.Undelivered}. Message ID: SM0123. Provider error code: 30003.`,
+        status: OnCallTestPageDeliveryStatus.Failed,
+        channel: OnCallPageChannel.SMS,
+      }),
+    ).toEqual({
+      sentences: [
+        "The phone is off or out of reach.",
+        "Reach them another way, or try again once the phone is back on.",
+      ],
+      asWritten: null,
+      twilioErrorCode: "30003",
+    });
   });
 });
 

@@ -37,6 +37,13 @@ import {
   CROWDSEC_META_CONNECTION,
   CROWDSEC_ONEUPTIME_SCENARIO,
 } from "../../../../../../Types/SecurityEvent/CrowdSec/CrowdSecDecisions";
+import {
+  CROWDSEC_CA_CERTIFICATE_KEY,
+  CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY,
+  CROWDSEC_CLIENT_CERTIFICATE_KEY,
+  CROWDSEC_CLIENT_KEY_KEY,
+  canCrowdSecChallenge,
+} from "../../../../../../Types/SecurityEvent/CrowdSec/CrowdSecConnectionSettings";
 import FakeCrowdSecLapi, {
   loopbackTransport,
 } from "../../Response/FakeCrowdSecLapi";
@@ -139,10 +146,73 @@ describe("the catalog's CrowdSec", () => {
       definition.configFields.map((field: ConnectorField): string => {
         return `${field.key}${field.isOption ? " (option)" : ""}`;
       }),
-    ).toEqual(["lapiUrl", "machineId", `${BLOCK_INDICATORS_KEY} (option)`]);
+    ).toEqual([
+      "lapiUrl",
+      "machineId",
+      `${BLOCK_INDICATORS_KEY} (option)`,
+      `${CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY} (option)`,
+    ]);
     expect(definition.howToSendTestAlert).toContain(
       "sudo cscli notifications test oneuptime",
     );
+  });
+
+  test("its captcha switch is off on a new connection: a firewall bouncer would let a challenged address through", () => {
+    const definition: ReturnType<typeof getSecurityEventConnectorDefinition> =
+      getSecurityEventConnectorDefinition(
+        SecurityEventConnectorProvider.CrowdSec,
+      )!;
+    const captcha: ConnectorField | undefined = definition.configFields.find(
+      (field: ConnectorField): boolean => {
+        return field.key === CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY;
+      },
+    );
+
+    expect(captcha).toEqual(
+      expect.objectContaining({
+        type: "toggle",
+        required: false,
+        defaultValue: false,
+        isOption: true,
+      }),
+    );
+    expect(canCrowdSecChallenge({})).toBe(false);
+    expect(canCrowdSecChallenge(null)).toBe(false);
+    // Only a real true: "true" written as a string through the API never turns it on.
+    expect(
+      canCrowdSecChallenge({ [CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY]: "true" }),
+    ).toBe(false);
+    expect(
+      canCrowdSecChallenge({ [CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY]: true }),
+    ).toBe(true);
+  });
+
+  test("keeps its certificates as its password is: secrets, folded, each pasted whole in PEM", () => {
+    const definition: ReturnType<typeof getSecurityEventConnectorDefinition> =
+      getSecurityEventConnectorDefinition(
+        SecurityEventConnectorProvider.CrowdSec,
+      )!;
+
+    expect(
+      definition.secretFields.map((field: ConnectorField): string => {
+        return `${field.key}:${field.type}${field.isAdvanced ? " (folded)" : ""}`;
+      }),
+    ).toEqual([
+      "password:password",
+      `${CROWDSEC_CA_CERTIFICATE_KEY}:pem (folded)`,
+      `${CROWDSEC_CLIENT_CERTIFICATE_KEY}:pem (folded)`,
+      `${CROWDSEC_CLIENT_KEY_KEY}:pem (folded)`,
+    ]);
+    // None is a setting anyone reads back: each is a secret, never in the readable config.
+    expect(
+      definition.configFields.some((field: ConnectorField): boolean => {
+        return [
+          CROWDSEC_CA_CERTIFICATE_KEY,
+          CROWDSEC_CLIENT_CERTIFICATE_KEY,
+          CROWDSEC_CLIENT_KEY_KEY,
+        ].includes(field.key);
+      }),
+    ).toBe(false);
   });
 });
 
@@ -156,13 +226,13 @@ describe("what a CrowdSec connection asks for", () => {
     ).toBeNull();
   });
 
-  test("the Local API's URL, a machine and its password, all three, to block", () => {
+  test("the Local API's URL and a machine with its password, to block", () => {
     expect(() => {
       return connector.validateSettings(
         settings({ none: true, blocking: true }),
       );
     }).toThrow(
-      "To block addresses with CrowdSec, give its Local API URL, a Machine ID and its Machine password.",
+      "To block addresses with CrowdSec, give its Local API URL, and a Machine ID with its Machine password or a Client certificate with its Client key.",
     );
 
     expect(() => {
@@ -170,10 +240,15 @@ describe("what a CrowdSec connection asks for", () => {
     }).toThrow("Missing: Machine password.");
 
     expect(() => {
+      return connector.validateSettings(settings({ machineId: "" }));
+    }).toThrow("Missing: Machine ID.");
+
+    // The URL first: a machine with nowhere to sign in.
+    expect(() => {
       return connector.validateSettings(
         settings({ lapiUrl: "", machineId: "" }),
       );
-    }).toThrow("Missing: Local API URL, Machine ID.");
+    }).toThrow("Missing: Local API URL.");
   });
 
   test("a URL LAPI can be reached at, and a machine's ID", () => {
@@ -300,7 +375,7 @@ describe("Test connection, against the Local API", () => {
     ]);
     expect(on[3]?.name).toBe(CROWDSEC_BLOCK_CHECK_NAME);
     expect(on[3]?.message).toContain(
-      "It has 1 ban in force on this Local API. Nothing was changed.",
+      "It has 1 decision in force on this Local API. Nothing was changed.",
     );
 
     // Nothing written: no alert posted, no decision ended.

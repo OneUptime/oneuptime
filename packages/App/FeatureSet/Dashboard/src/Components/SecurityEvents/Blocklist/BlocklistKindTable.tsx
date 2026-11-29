@@ -1,5 +1,5 @@
 import BlockAddressModal from "./BlockAddressModal";
-import { readBlockEnforcements } from "./BlocklistApi";
+import { BlocklistDestination, readBlockEnforcements } from "./BlocklistApi";
 import {
   BlockActionCell,
   BlockAddedByCell,
@@ -107,6 +107,11 @@ export interface ComponentProps {
    * reads its blocks again with it, for where each is enforced.
    */
   pageRefreshCount?: number | undefined;
+  /*
+   * Where the blocklist is enforced, as the page read it: what each
+   * destination holds a block as (CrowdSec's ban or captcha, #11516).
+   */
+  destinations?: Array<BlocklistDestination> | undefined;
 }
 
 const BlocklistKindTable: FunctionComponent<ComponentProps> = (
@@ -220,6 +225,8 @@ const BlocklistKindTable: FunctionComponent<ComponentProps> = (
         selectMoreFields={{
           state: true,
           action: true,
+          // Whether CrowdSec holds a policy's challenge as a ban or a captcha (#11516).
+          challengeFallsBackToBlock: true,
           reach: true,
           indicatorType: true,
           reason: true,
@@ -268,6 +275,7 @@ const BlocklistKindTable: FunctionComponent<ComponentProps> = (
                     enforcements.get(block.id?.toString() || "") || []
                   }
                   now={now}
+                  destinations={props.destinations}
                 />
               );
             },

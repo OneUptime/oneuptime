@@ -5,11 +5,11 @@ import {
 } from "../../../../../Server/Utils/DataSource/HttpFetch";
 import OutboundUserAgent from "../../../../../Server/Utils/OutboundUserAgent";
 import CrowdSecLapiClient, {
-  CROWDSEC_BANS_PER_REQUEST,
+  CROWDSEC_DECISIONS_PER_REQUEST,
   CROWDSEC_LOGIN_HINTS,
   CrowdSecAllowlist,
-  CrowdSecBan,
-  CrowdSecBanBatchResult,
+  CrowdSecDecisionRequest,
+  CrowdSecDecisionBatchResult,
   CrowdSecHeldDecision,
   getCrowdSecUserAgent,
   normalizeLapiUrl,
@@ -87,10 +87,14 @@ function recorded(responder: Responder): {
   };
 }
 
-function ban(value: string, overrides?: Partial<CrowdSecBan>): CrowdSecBan {
+function ban(
+  value: string,
+  overrides?: Partial<CrowdSecDecisionRequest>,
+): CrowdSecDecisionRequest {
   return {
     scope: value.includes("/") ? CrowdSecScope.Range : CrowdSecScope.Ip,
     value,
+    type: "ban",
     durationInSeconds: 86400,
     message: "OneUptime case CASE-12 until 2026-11-29 10:00 UTC",
     meta: [{ key: CROWDSEC_META_CONNECTION, value: CONNECTION }],
@@ -171,8 +175,8 @@ describe("against LAPI's recorded answers", () => {
       return respond(200, []);
     });
 
-    await client.listOwnBans(CONNECTION);
-    await client.listOwnBans(CONNECTION);
+    await client.listOwnDecisions(CONNECTION);
+    await client.listOwnDecisions(CONNECTION);
 
     const logins: Array<DataSourceHttpRequest> = requests.filter(
       (request: DataSourceHttpRequest): boolean => {
@@ -199,7 +203,7 @@ describe("against LAPI's recorded answers", () => {
       return respond(200, []);
     });
 
-    await client.listOwnBans(CONNECTION);
+    await client.listOwnDecisions(CONNECTION);
 
     const url: URL = new URL(requests[1]!.url);
     expect(url.pathname).toBe("/v1/alerts");
@@ -276,7 +280,7 @@ describe("against LAPI's recorded answers", () => {
       ]);
     });
 
-    const held: Array<CrowdSecHeldDecision> = await client.listOwnBans(
+    const held: Array<CrowdSecHeldDecision> = await client.listOwnDecisions(
       CONNECTION,
       now,
     );
@@ -293,7 +297,7 @@ describe("against LAPI's recorded answers", () => {
     ).toEqual([["11", "1", "192.0.2.11", "2026-11-29T09:59:58.000Z"]]);
 
     // With no connection: every one of OneUptime's, whichever connection made it.
-    const all: Array<CrowdSecHeldDecision> = await client.listOwnBans(
+    const all: Array<CrowdSecHeldDecision> = await client.listOwnDecisions(
       null,
       now,
     );
@@ -309,7 +313,7 @@ describe("against LAPI's recorded answers", () => {
       return respond(200, { message: "maintenance" });
     });
 
-    await expect(client.listOwnBans(CONNECTION)).rejects.toThrow(
+    await expect(client.listOwnDecisions(CONNECTION)).rejects.toThrow(
       "returned something other than a list of alerts",
     );
   });
@@ -329,11 +333,11 @@ describe("against LAPI's recorded answers", () => {
       },
     );
 
-    const bans: Array<CrowdSecBan> = [];
+    const bans: Array<CrowdSecDecisionRequest> = [];
 
     for (
       let index: number = 0;
-      index < CROWDSEC_BANS_PER_REQUEST + 3;
+      index < CROWDSEC_DECISIONS_PER_REQUEST + 3;
       index++
     ) {
       bans.push(ban(`198.51.100.${index % 250}`));
@@ -341,18 +345,16 @@ describe("against LAPI's recorded answers", () => {
 
     bans.push(ban("203.0.113.0/24", { durationInSeconds: 0.2 }));
 
-    const results: Array<CrowdSecBanBatchResult> = await client.addBans(
-      bans,
-      new Date("2026-11-28T10:00:00.123Z"),
-    );
+    const results: Array<CrowdSecDecisionBatchResult> =
+      await client.addDecisions(bans, new Date("2026-11-28T10:00:00.123Z"));
 
     expect(
       posted.map((body: JSONArray) => {
         return body.length;
       }),
-    ).toEqual([CROWDSEC_BANS_PER_REQUEST, 4]);
+    ).toEqual([CROWDSEC_DECISIONS_PER_REQUEST, 4]);
     expect(
-      results.map((result: CrowdSecBanBatchResult) => {
+      results.map((result: CrowdSecDecisionBatchResult) => {
         return result.isDone;
       }),
     ).toEqual([true, true]);
@@ -404,13 +406,12 @@ describe("against LAPI's recorded answers", () => {
       });
     });
 
-    const results: Array<CrowdSecBanBatchResult> = await client.addBans([
-      ban("192.0.2.1"),
-    ]);
+    const results: Array<CrowdSecDecisionBatchResult> =
+      await client.addDecisions([ban("192.0.2.1")]);
 
     expect(results[0]?.isDone).toBe(false);
     expect(results[0]?.error).toContain(
-      "CrowdSec Local API ban failed (HTTP 500)",
+      "CrowdSec Local API decision failed (HTTP 500)",
     );
     expect(results[0]?.error).not.toContain(PASSWORD);
     expect(results[0]?.error).not.toContain(
@@ -601,10 +602,11 @@ describe("over HTTP, against a LAPI that answers as v1.8.2 does", () => {
   test("a ban made is held until its end, and read back as this connection's", async () => {
     const lapiClient: CrowdSecLapiClient = client();
 
-    const results: Array<CrowdSecBanBatchResult> = await lapiClient.addBans(
-      [ban("192.0.2.44", { durationInSeconds: 3600 })],
-      lapi.getNow(),
-    );
+    const results: Array<CrowdSecDecisionBatchResult> =
+      await lapiClient.addDecisions(
+        [ban("192.0.2.44", { durationInSeconds: 3600 })],
+        lapi.getNow(),
+      );
 
     expect(results[0]?.isDone).toBe(true);
     expect(results[0]?.alertIds).toEqual(["1"]);
@@ -625,7 +627,7 @@ describe("over HTTP, against a LAPI that answers as v1.8.2 does", () => {
 
     // Half an hour on, it has half an hour left.
     lapi.setNow(new Date("2026-11-28T10:30:00.000Z"));
-    const held: Array<CrowdSecHeldDecision> = await lapiClient.listOwnBans(
+    const held: Array<CrowdSecHeldDecision> = await lapiClient.listOwnDecisions(
       CONNECTION,
       lapi.getNow(),
     );
@@ -660,21 +662,25 @@ describe("over HTTP, against a LAPI that answers as v1.8.2 does", () => {
       meta: [{ key: CROWDSEC_META_CONNECTION, value: OTHER_CONNECTION }],
     });
 
-    expect(await client().listOwnBans(CONNECTION, lapi.getNow())).toEqual([]);
+    expect(await client().listOwnDecisions(CONNECTION, lapi.getNow())).toEqual(
+      [],
+    );
   });
 
   test("a decision ended is no longer read back, and ending it again is done", async () => {
     const lapiClient: CrowdSecLapiClient = client();
-    await lapiClient.addBans([ban("192.0.2.45")], lapi.getNow());
+    await lapiClient.addDecisions([ban("192.0.2.45")], lapi.getNow());
 
-    const held: Array<CrowdSecHeldDecision> = await lapiClient.listOwnBans(
+    const held: Array<CrowdSecHeldDecision> = await lapiClient.listOwnDecisions(
       CONNECTION,
       lapi.getNow(),
     );
     await lapiClient.deleteDecision(held[0]!.id);
 
     expect(lapi.activeDecisions()).toEqual([]);
-    expect(await lapiClient.listOwnBans(CONNECTION, lapi.getNow())).toEqual([]);
+    expect(
+      await lapiClient.listOwnDecisions(CONNECTION, lapi.getNow()),
+    ).toEqual([]);
 
     // LAPI expires, it does not delete: ending it twice is done twice.
     await expect(
@@ -686,13 +692,13 @@ describe("over HTTP, against a LAPI that answers as v1.8.2 does", () => {
 
   test("an address LAPI cannot read is dropped from its alert, so only a read back says it was not banned", async () => {
     const lapiClient: CrowdSecLapiClient = client();
-    const results: Array<CrowdSecBanBatchResult> = await lapiClient.addBans(
-      [ban("not-an-address")],
-      lapi.getNow(),
-    );
+    const results: Array<CrowdSecDecisionBatchResult> =
+      await lapiClient.addDecisions([ban("not-an-address")], lapi.getNow());
 
     expect(results[0]?.isDone).toBe(true);
-    expect(await lapiClient.listOwnBans(CONNECTION, lapi.getNow())).toEqual([]);
+    expect(
+      await lapiClient.listOwnDecisions(CONNECTION, lapi.getNow()),
+    ).toEqual([]);
   });
 
   test("a token that lapsed mid-pass is renewed once, and the call goes through", async () => {
@@ -701,7 +707,7 @@ describe("over HTTP, against a LAPI that answers as v1.8.2 does", () => {
     lapi.expireTokens();
 
     await expect(
-      lapiClient.listOwnBans(CONNECTION, lapi.getNow()),
+      lapiClient.listOwnDecisions(CONNECTION, lapi.getNow()),
     ).resolves.toEqual([]);
     expect(
       lapi.requests.filter((request: { path: string }) => {
@@ -732,8 +738,8 @@ describe("over HTTP, against a LAPI that answers as v1.8.2 does", () => {
 
   test("every message OneUptime sends LAPI is JSON, and none carries the password but the login", async () => {
     const lapiClient: CrowdSecLapiClient = client();
-    await lapiClient.addBans([ban("192.0.2.46")], lapi.getNow());
-    await lapiClient.listOwnBans(CONNECTION, lapi.getNow());
+    await lapiClient.addDecisions([ban("192.0.2.46")], lapi.getNow());
+    await lapiClient.listOwnDecisions(CONNECTION, lapi.getNow());
     await lapiClient.readAllowlists();
 
     for (const request of lapi.requests) {

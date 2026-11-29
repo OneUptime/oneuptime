@@ -205,9 +205,10 @@ Angiv disse værdier i `config.env`:
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` skal være et domænenavn: OneUptime kan ikke få et certifikat til en IP-adresse eller til `localhost`.
+`HOST` skal være et domænenavn: OneUptime kan ikke få et certifikat til en IP-adresse eller til `localhost`. `npm start` genererer automatisk `LETS_ENCRYPT_ACCOUNT_KEY`, når den efterlades tom, og `LETS_ENCRYPT_NOTIFICATION_EMAIL` modtager fornyelsesbeskeder fra Let's Encrypt.
 
 #### Genstart med de nye indstillinger
 
@@ -381,7 +382,7 @@ Docker Compose kører én kopi af hver tjeneste på én server, hvilket passer t
 | **Besøgendes adresser** | Siden **OneUptime-tilstand** i Admin Dashboard melder ikke, at flere personer logger ind fra den samme adresse. Se [Besøgendes adresser](#besøgendes-adresser). |
 | **Backups** | PostgreSQL tages der backup af hver dag, og kopierne forlader serveren. Se [Backup og gendannelse](#backup-og-gendannelse). |
 | **E-mail** | Der er sat en mailserver op under **Indstillinger > Notifikationer > E-mails** i Admin Dashboard, så OneUptime kan sende invitationer og notifikationer. Se [SMTP](/docs/emails/smtp). |
-| **Disk** | Den ledige plads overvåges. ClickHouse vokser med den telemetri, du gemmer (se [Dimensionering og kapacitetsplanlægning](/docs/installation/sizing)); hver containers log er begrænset til 1000 MB. |
+| **Disk** | Den ledige plads overvåges. ClickHouse vokser med den telemetri, du gemmer (se [Dimensionering og kapacitetsplanlægning](/docs/installation/sizing)); hver containers log er begrænset til 50 MB (3 roterede filer). |
 | **Opdateringer** | OneUptime opdateres mindst én gang om ugen. Der kommer ofte nye releases. Se [Opdatér OneUptime](#opdatér-oneuptime). |
 | **Høj tilgængelighed** | Hvis du har brug for det, så skift til [Helm-chartet](https://artifacthub.io/packages/helm/oneuptime/oneuptime) på Kubernetes. |
 
@@ -405,7 +406,7 @@ PostgreSQL indeholder alt, hvad du konfigurerer: monitorer, hændelser, statussi
 :::steps
 ### Giv backupscriptet databasens adgangskode
 
-Sæt i `config.env` værdien `DATABASE_BACKUP_PASSWORD` til værdien af `DATABASE_PASSWORD`. Scriptet læser `config.env` som ren tekst, så det medfølgende `${DATABASE_PASSWORD}` bliver aldrig udfyldt.
+Lad `DATABASE_BACKUP_PASSWORD` stå tom i `config.env` for automatisk at genbruge `DATABASE_PASSWORD` (eller angiv en separat adgangskode, hvis PostgreSQL kører eksternt).
 
 ### Kør backuppen
 
@@ -413,7 +414,7 @@ Sæt i `config.env` værdien `DATABASE_BACKUP_PASSWORD` til værdien af `DATABAS
 npm run backup
 ```
 
-Det beder om din sudo-adgangskode og skriver `Backups/db-<day of the month>.backup`, så daglige backups erstatter dem fra en måned tidligere. Kør det mindst én gang om dagen.
+Det kører Docker direkte uden `sudo` og skriver `Backups/db-<day of the month>.backup`, så daglige backups erstatter dem fra en måned tidligere. Kør det mindst én gang om dagen, og tag separat backup af `config.env` (især `ENCRYPTION_SECRET`).
 
 Hver kørsel fortæller OneUptime, hvordan det gik, så Serveropsætning i Admin Dashboard viser, hvornår den seneste backup blev færdig, og siger til, når en backup mislykkedes, eller den seneste er mere end en uge gammel. En kørsel, hvis dump mislykkedes, siger det og slutter med en fejl, så et cron-job kan se det.
 
@@ -443,7 +444,7 @@ Brug serverens egen private adresse i stedet for `10.0.0.5`, aldrig en offentlig
 
 ClickHouse gemmer din telemetri i Docker-volumet `oneuptime_clickhouse`, og intet script tager backup af det. Hvis du skal beholde den telemetri, så tag backup af volumet med et ClickHouse-værktøj som [clickhouse-backup](https://github.com/Altinity/clickhouse-backup), eller kopiér det, mens OneUptime er stoppet.
 
-For at gendanne PostgreSQL angiver du værdierne `DATABASE_RESTORE_*` i `config.env`: `DATABASE_RESTORE_PASSWORD` til værdien af `DATABASE_PASSWORD`, som ved backups, og `DATABASE_RESTORE_FILENAME` til den backup, der skal gendannes, for eksempel `db-31.backup`. Kør derefter `bash restore.sh`. Den database, der gendannes til, skal allerede findes; på en kørende installation gør den det.
+For at gendanne PostgreSQL skal PostgreSQL køre; angiv `DATABASE_RESTORE_*` i `config.env` (tom `DATABASE_RESTORE_PASSWORD` genbruger `DATABASE_PASSWORD`), og sæt `DATABASE_RESTORE_FILENAME` til den backup, der skal gendannes, for eksempel `db-31.backup`. Kør derefter `npm run restore` (eller `bash restore.sh`). Databasen skal allerede findes; på en kørende installation gør den det.
 
 > [!CAUTION]
 > `restore.sh` sletter hvert objekt fra backuppen i måldatabasen, før det genoprettes. Det spørger, før det går i gang; kontrollér det databasenavn, det viser.

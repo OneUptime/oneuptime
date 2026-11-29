@@ -25,7 +25,7 @@ flowchart TB
     ack["Du bekräftar"] -.->|"stoppar resten"| third
 ```
 
-De flesta meddelanden kan bekräfta larmet: e-post, SMS och meddelanden i WhatsApp, Telegram, Slack, Microsoft Teams och Mattermost har en bekräftelselänk, och ett samtal ber dig trycka 1. Kan du inte ta ett larm kan du eskalera det från samma meddelanden, och ett samtal ber dig trycka 2: policyn larmar nästa nivå direkt, och du larmas inte om det igen. Se [Eskalera ett larm](/docs/on-call/escalation-rules#eskalera-ett-larm). Varje larm du får finns under **Användarinställningar → Jourloggar**, där **Visa tidslinje** visar varje skickat meddelande och om det levererades.
+De flesta meddelanden kan bekräfta larmet: e-post, SMS och meddelanden i WhatsApp, Telegram, Slack, Microsoft Teams och Mattermost har en bekräftelselänk, och ett samtal ber dig trycka 1. Kan du inte ta ett larm kan du eskalera det från samma meddelanden, och ett samtal ber dig trycka 2: policyn larmar nästa nivå direkt, och du larmas inte om det igen. Se [Eskalera ett larm](/docs/on-call/escalation-rules#eskalera-ett-larm). Varje larm du får finns under **Användarinställningar → Jourloggar**, där **Visa tidslinje** visar varje skickat meddelande och vad som hände med det, så som dess aviseringslogg säger det: **Levererade** för ett SMS som operatören har levererat, **Läst** för ett WhatsApp-meddelande som du har öppnat, och **Ringer** medan ett samtal fortfarande ringer.
 
 ### Vad ett samtal säger
 
@@ -50,7 +50,7 @@ Samtalet nämner ditt projekt. Ett samtal som inte hör till ett projekt, till e
 
 Ett samtal är på det språk du använder OneUptime på när Twilio-kontot som det går ut genom talar med en av OneUptimes röster: allt det säger, svaren på dina knapptryck inräknade, med en röst på ditt språk, en kvinnoröst om kontots röst är en kvinnoröst och en mansröst om den är en mansröst. Knapparna är desamma: 1 för att bekräfta, 2 för att eskalera. Ett samtal via ett konto som behåller sin standardröst är på engelska, och det är också ett samtal till någon som använder OneUptime på persiska, som ingen röst talar: se [Rösten som samtalen använder](/docs/self-hosted/twilio-integration#rösten-som-samtalen-använder).
 
-Samtalet som verifierar ditt telefonnummer är också på ditt språk: det säger sin kod en siffra i taget, med en paus mellan siffrorna, tre gånger. Ett samtal via installationens egen [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway) får sina ord på ditt språk, och gatewayen väljer rösten.
+Samtalet som verifierar ditt telefonnummer är också på ditt språk: det säger sin kod en siffra i taget, med en paus mellan siffrorna, tre gånger. Detsamma gäller SMS:et med din verifieringskod: koden står i slutet som vanliga siffror, och det ryms i ett enda SMS oavsett språk. Ett samtal via installationens egen [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway) får sina ord på ditt språk, och gatewayen väljer rösten.
 
 ## En ordning för allt
 

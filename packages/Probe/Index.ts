@@ -37,6 +37,7 @@ import SyslogReceiver from "./Services/SyslogReceiver";
 import MetricsAPI from "./API/Metrics";
 import { createIngressApp } from "./API/IncomingRequestIngress";
 import ProbeApiDiagnostics from "./Utils/ProbeApiDiagnostics";
+import ProbeReadiness from "./Utils/ProbeReadiness";
 import ProxyConfig from "./Utils/ProxyConfig";
 import PrivateNetworkMonitorPolicy from "./Utils/PrivateNetworkMonitorPolicy";
 import ProcessTreeMemory from "./Utils/Monitors/SyntheticRuntime/ProcessTreeMemory";
@@ -130,9 +131,16 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       appName: APP_NAME,
       port: PORT, // some random port to start the server. Since this is the probe, it doesn't need to be exposed.
       isFrontendApp: false,
+      /*
+       * The Probe never holds ENCRYPTION_SECRET (no Probe deployment gives it
+       * one), so the boot warning about it is not this process's to say.
+       */
+      usesEncryptionSecret: false,
       statusOptions: {
         liveCheck: async () => {},
-        readyCheck: async () => {},
+        readyCheck: async (): Promise<void> => {
+          ProbeReadiness.checkReady();
+        },
       },
     });
 

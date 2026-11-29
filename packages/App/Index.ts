@@ -64,7 +64,9 @@ import { JSONObject } from "Common/Types/JSON";
 import {
   ClusterKeyWarning,
   DatastorePasswordWarning,
+  DisableQueueWorkers,
   InboundEmailWebhookSecretWarning,
+  ReceivesIngressTraffic,
   RegisterProbeKeyWarning,
   RunDatabaseMigrationsOnBoot,
 } from "Common/Server/EnvironmentConfig";
@@ -295,16 +297,16 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     await Redis.connect();
 
     /*
-     * Reset stale completed/failed job counts left over from prior runs. Sweeps
-     * every BullMQ queue once at startup so the admin Health page's Completed/
-     * Failed counts don't linger across a pod (re)start, regardless of when each
-     * queue next produces a job. Fire-and-forget: a large backlog shouldn't
-     * delay readiness, and the sweep self-gates to run at most once per queue.
+     * Reset stale completed/failed job counts left over from prior runs. Run
+     * on worker-enabled pods so API and TelemetryWriter pods do not eagerly
+     * open every BullMQ queue on startup.
      */
-    Queue.cleanAllQueuesOnStartup().catch((err: unknown) => {
-      logger.error("Failed to clean queues on startup");
-      logger.error(err);
-    });
+    if (!DisableQueueWorkers) {
+      Queue.cleanAllQueuesOnStartup().catch((err: unknown) => {
+        logger.error("Failed to clean queues on startup");
+        logger.error(err);
+      });
+    }
 
     // Connect to Clickhouse database
     await ClickhouseAppInstance.connect(
@@ -428,9 +430,13 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     /*
      * Build the OpenAPI spec GET /api/openapi/spec serves (about ten seconds
-     * of CPU), before requests come in. Only its gzipped JSON is kept.
+     * of CPU), before requests come in — only on ingress-serving pods, so
+     * worker and telemetry-writer scale-outs do not burn 10s of CPU and 40 MB
+     * of startup heap for a route they never serve.
      */
-    OpenAPIUtil.getOpenAPISpecResponse();
+    if (ReceivesIngressTraffic) {
+      OpenAPIUtil.getOpenAPISpecResponse();
+    }
 
     // Every route is mounted: serve requests, and say so to readiness.
     StartupGate.open();

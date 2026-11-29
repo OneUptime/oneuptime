@@ -70,6 +70,17 @@ import logger from "../Logger";
  * OneUptime keeps the trap in a project the credential is its own, on the
  * device that carries it (#11172).
  *
+ * A device's addresses are those its traps come from, which the probe tries
+ * its users at first (the probe tries at most 64 users of one name per
+ * trap): its hostname when that is an address, its Other Addresses, and,
+ * for a device added by its DNS name, the addresses the name resolves to
+ * (#11559) - else a fleet whose users share a name could have a DNS-named
+ * device's user tried too late. The names resolve through trap matching's
+ * cache, bounded (resolveDnsNames): every handover, thirty seconds apart,
+ * reads them from the cache, and an answer older than five minutes is
+ * looked up again behind it, so a device given another address is handed
+ * it within about five minutes.
+ *
  * The users carry their passphrases. They go to the probe over its
  * authenticated connection, as the credentials it polls with do, and are
  * never logged - here or on the probe.
@@ -128,6 +139,11 @@ export default class SnmpTrapReceiverUsers {
   public static toDeviceSources(
     devices: Array<NetworkDevice>,
     carriersByDeviceId: Map<string, Array<SnmpConnectionCredentials>>,
+    /*
+     * What the devices' DNS names resolve to, by name in lower case
+     * (resolveDnsNames): added after each such device's typed addresses.
+     */
+    resolvedByHostname?: Map<string, Array<string>> | undefined,
   ): Array<SnmpTrapReceiverCredentialSource> {
     const sources: Array<SnmpTrapReceiverCredentialSource> = [];
 
@@ -139,8 +155,10 @@ export default class SnmpTrapReceiverUsers {
         continue;
       }
 
-      const addresses: Array<string> =
-        SnmpTrapReceiverUsers.getDeviceAddresses(device);
+      const addresses: Array<string> = SnmpTrapReceiverUsers.getDeviceAddresses(
+        device,
+        resolvedByHostname,
+      );
 
       for (const carrier of carriersByDeviceId.get(deviceId) || []) {
         sources.push({
@@ -357,9 +375,14 @@ export default class SnmpTrapReceiverUsers {
 
   /*
    * The addresses a device's traps come from: its hostname when that is an
-   * IP address, and its Other Addresses. Canonical, each once.
+   * IP address, and its Other Addresses - and, when `resolvedByHostname`
+   * says what its DNS name resolves to, those addresses after them
+   * (#11559). Canonical, each once.
    */
-  public static getDeviceAddresses(device: NetworkDevice): Array<string> {
+  public static getDeviceAddresses(
+    device: NetworkDevice,
+    resolvedByHostname?: Map<string, Array<string>> | undefined,
+  ): Array<string> {
     const addresses: Array<string> = [];
     const hostname: string = (device.hostname || "").trim();
 
@@ -375,7 +398,59 @@ export default class SnmpTrapReceiverUsers {
       }
     }
 
+    if (hostname && !IP.isIP(hostname) && resolvedByHostname) {
+      for (const address of resolvedByHostname.get(hostname.toLowerCase()) ||
+        []) {
+        if (!IP.isIP(address)) {
+          continue;
+        }
+
+        const canonical: string = IpCanonicalUtil.canonicalize(address);
+
+        if (!addresses.includes(canonical)) {
+          addresses.push(canonical);
+        }
+      }
+    }
+
     return addresses;
+  }
+
+  /*
+   * What the DNS names of the devices that carry an SNMPv3 user resolve to
+   * (#11559), by name in lower case: the addresses those devices send their
+   * traps from. Through trap matching's cache and its bounds
+   * (NetworkDeviceHydrationUtil.resolveHostnames): every such device's
+   * name, at most MAX_TRAP_RECEIVER_DEVICES, a few at a time, answered
+   * within HOSTNAME_RESOLVE_BUDGET_MS. A name not answered in time is
+   * handed without its addresses this once - its user is still tried, after
+   * the users at the trap's address - and is in the cache for the next
+   * handover. Never throws.
+   */
+  public static async resolveDnsNames(
+    devices: Array<NetworkDevice>,
+    carriersByDeviceId: Map<string, Array<SnmpConnectionCredentials>>,
+  ): Promise<Map<string, Array<string>>> {
+    const hostnames: Array<string> = [];
+
+    for (const device of devices) {
+      const hostname: string = (device.hostname || "").trim();
+      const carriers: Array<SnmpConnectionCredentials> =
+        carriersByDeviceId.get(device.id?.toString() || "") || [];
+
+      if (hostname && !IP.isIP(hostname) && carriers.length > 0) {
+        hostnames.push(hostname);
+      }
+    }
+
+    if (hostnames.length === 0) {
+      return new Map();
+    }
+
+    return NetworkDeviceHydrationUtil.resolveHostnames({
+      hostnames: hostnames,
+      maxHostnames: MAX_TRAP_RECEIVER_DEVICES,
+    });
   }
 
   /*
@@ -445,7 +520,11 @@ export default class SnmpTrapReceiverUsers {
       Array<SnmpConnectionCredentials>
     > = await NetworkDeviceHydrationUtil.resolveSnmpV3Carriers(devices);
 
-    return SnmpTrapReceiverUsers.toDeviceSources(devices, carriersByDeviceId);
+    return SnmpTrapReceiverUsers.toDeviceSources(
+      devices,
+      carriersByDeviceId,
+      await SnmpTrapReceiverUsers.resolveDnsNames(devices, carriersByDeviceId),
+    );
   }
 
   private static async getSiteDefaultSources(

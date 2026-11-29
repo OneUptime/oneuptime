@@ -155,7 +155,8 @@ const LIST_DESCRIPTIONS: Array<[string, string]> = [
   ],
   [
     "Pages/UserSettings/OnCallLogsTimeline.tsx",
-    "Each notification sent to you, how it was sent and whether it was delivered. If one failed, its status message says why.",
+    // What became of it: delivered, on its way, not answered, failed (#11416).
+    "Each notification sent to you, how it was sent and what became of it. If one failed, its status message says why.",
   ],
   [
     "Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable.tsx",

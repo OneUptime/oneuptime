@@ -5,6 +5,7 @@ import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { sideMenuAtRest } from "../SuiteHelpers/SideMenuAtRest";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * App Platforms, in a browser, against the offline fixture
@@ -732,10 +733,10 @@ test.describe("the Overview", () => {
     for (const group of await platformGroups(page).all()) {
       const title: Locator = group.locator(".font-semibold").first();
       expect(await lineCountOf(title)).toBe(1);
-      const titleBox: Box = await boxOf(title);
-      const stateBox: Box = await boxOf(
+      const [titleBox, stateBox] = (await boxesInOneFrame([
+        title,
         group.getByTestId("app-platforms-platform-status"),
-      );
+      ])) as [FrameBox, FrameBox];
       expect(stateBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
       expect(Math.abs(stateBox.x - titleBox.x)).toBeLessThanOrEqual(1);
     }
@@ -745,12 +746,10 @@ test.describe("the Overview", () => {
     const ecs: Locator = platformGroups(page).first();
     await expect
       .poll(async (): Promise<boolean> => {
-        const titleBox: Box = await boxOf(
+        const [titleBox, stateBox] = (await boxesInOneFrame([
           ecs.locator(".font-semibold").first(),
-        );
-        const stateBox: Box = await boxOf(
           ecs.getByTestId("app-platforms-platform-status"),
-        );
+        ])) as [FrameBox, FrameBox];
         return stateBox.y < titleBox.y + titleBox.height;
       })
       .toBe(true);
@@ -2460,8 +2459,10 @@ test.describe("in the reader's language", () => {
     await expect(litEntry(page)).toHaveText(PERSIAN["Overview"]!);
 
     // The menu reads first, so it sits on the right of the strip.
-    const menuBox: Box = await boxOf(desktopMenu(page));
-    const stripBox: Box = await boxOf(page.getByTestId("cloud-fleet-summary"));
+    const [menuBox, stripBox] = (await boxesInOneFrame([
+      desktopMenu(page),
+      page.getByTestId("cloud-fleet-summary"),
+    ])) as [FrameBox, FrameBox];
     expect(menuBox.x).toBeGreaterThan(stripBox.x + stripBox.width - 0.5);
 
     /*

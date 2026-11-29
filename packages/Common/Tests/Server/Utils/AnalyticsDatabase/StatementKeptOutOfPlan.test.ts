@@ -9,37 +9,52 @@ import TableColumnType from "../../../../Types/AnalyticsDatabase/TableColumnType
 import Includes from "../../../../Types/BaseDatabase/Includes";
 import IncludesNone from "../../../../Types/BaseDatabase/IncludesNone";
 import Search from "../../../../Types/BaseDatabase/Search";
-import BadDataException from "../../../../Types/Exception/BadDataException";
 import ObjectID from "../../../../Types/ObjectID";
-import { SECURITY_SCAN_WORDS } from "../../../../Utils/SecurityEvent/SecurityScanWords";
+import {
+  SECURITY_SCAN_WORDS,
+  holdsSecurityScanWord,
+} from "../../../../Utils/SecurityEvent/SecurityScanWords";
 import {
   clickHousePlanLogLines,
   decodedQueryParams,
   echoStatement,
   echoStatementAsPlanned,
   echoStatementAsWritten,
+  echoStatementToShards,
   isWholeStatementOutOfPlan,
   readStatementValues,
+  statementAsSentBefore,
   statementUrlQuery,
 } from "../../../Helpers/StatementEcho";
 
 /*
- * KEPT OUT OF THE PLAN (issue #10571). Hex keeps a text out of the query
- * ClickHouse writes down, but ClickHouse folds unhex of a constant into
- * the text it decodes to while it plans the query, and prints the planned
- * condition, constants and all: 24.8 at Trace as it moves it to PREWHERE,
- * 25.8 to 26.7 at Debug in the query condition cache's line. A parameter
- * marked keepOutOfPlan is decoded from identity() of its hex, which is
- * never folded:
+ * KEPT OUT OF THE PLAN (issues #10571, #11622, #11623). Hex keeps a text
+ * out of the query ClickHouse writes down, but ClickHouse folds unhex of a
+ * constant into the text it decodes to while it plans the query, prints
+ * the planned condition, constants and all - 24.8 at Trace as it moves it
+ * to PREWHERE, 25.8 to 26.7 at Debug in the query condition cache's line -
+ * and sends each shard of a Distributed table the query with the folded
+ * text in it. A parameter marked keepOutOfPlan is decoded from identity()
+ * of its hex, which is never folded:
  *
  *   {p0:String}          is sent as   unhex(identity({p0:String}))
  *   {p1:Array(String)}   is sent as   CAST(unhex(identity({p1:String})), 'Array(String)')
  *
- * so the plan holds the hex. IN cannot read such a value, so an IN list
- * is refused, and nothing else changes: sendAsHex and the hex of a text
- * that holds a scan word stay foldable, so IN lists and skip indexes go on
- * reading them.
+ * so the plan, and a shard's query, hold the hex. An IN list is a set
+ * built from a subquery, which the indexes prune by as by the list itself,
+ * and readByIndex decodes a text or an array a bloom filter reads by a
+ * scalar subquery:
+ *
+ *   {p2:Array(String)}   is sent as   (SELECT arrayJoin(CAST(unhex(identity({p2:String})), 'Array(String)')))
+ *   {p3:Array(String)}   is sent as   (SELECT CAST(unhex(identity({p3:String})), 'Array(String)'))
+ *
+ * Nothing else changes: sendAsHex and the hex of a text that holds a scan
+ * word stay foldable, as before.
  */
+
+// What the address search binds: an address a person typed, and the project's keyed token for it.
+const ADDRESS: string = "203.0.113.7";
+const TOKEN: string = "[HASHED:3f9a1c0be27d4e5a]";
 
 function hex(text: string): string {
   return Buffer.from(text, "utf8").toString("hex");
@@ -161,20 +176,240 @@ describe("Statement: keepOutOfPlan", () => {
     expect(statement.query_params["p2"]).toBe(projectId.toString());
   });
 
-  test("an IN list is refused: ClickHouse builds IN's set while it plans the query", () => {
-    for (const value of [
-      new Includes(["${jndi:", "union select"]),
-      new IncludesNone(["${jndi:"]),
-      new Includes([1, 2]),
-    ]) {
-      expect(() => {
-        return SQL`SELECT count() FROM logs WHERE body IN ${{
-          type: TableColumnType.Text,
-          value,
-          keepOutOfPlan: true,
-        }}`.query;
-      }).toThrow(BadDataException);
+  test("an IN list is a set ClickHouse builds from a subquery, which the indexes still prune by (#11623)", () => {
+    const statement: Statement = SQL`SELECT count() FROM logs WHERE attributes['client.address'] IN ${{
+      type: TableColumnType.Text,
+      value: new Includes([ADDRESS, TOKEN]),
+      keepOutOfPlan: true,
+    }} AND body NOT IN ${{
+      type: TableColumnType.Text,
+      value: new IncludesNone(["${jndi:", "alice@example.org"]),
+      keepOutOfPlan: true,
+    }}`;
+
+    expect(statement.query).toBe(
+      "SELECT count() FROM logs WHERE attributes['client.address'] IN (SELECT arrayJoin(CAST(unhex(identity({p0:String})), 'Array(String)'))) AND body NOT IN (SELECT arrayJoin(CAST(unhex(identity({p1:String})), 'Array(String)')))",
+    );
+    expect(statement.query_params).toStrictEqual({
+      p0: hex(toArrayText([ADDRESS, TOKEN])),
+      p1: hex(toArrayText(["${jndi:", "alice@example.org"])),
+    });
+    expect(readStatementValues(statement)).toEqual([
+      [ADDRESS, TOKEN],
+      ["${jndi:", "alice@example.org"],
+    ]);
+    expect(isWholeStatementOutOfPlan(statement)).toBe(true);
+  });
+
+  test("a list in the caller's own parentheses reads the same: IN ((SELECT ...))", () => {
+    const statement: Statement = SQL`SELECT count() FROM flows WHERE srcIp IN (${{
+      type: TableColumnType.Text,
+      value: new Includes([ADDRESS]),
+      keepOutOfPlan: true,
+    }})`;
+
+    expect(statement.query).toBe(
+      "SELECT count() FROM flows WHERE srcIp IN ((SELECT arrayJoin(CAST(unhex(identity({p0:String})), 'Array(String)'))))",
+    );
+    expect(readStatementValues(statement)).toEqual([[ADDRESS]]);
+  });
+
+  test("an empty list is sent as always, an empty array - it holds nothing - and a list of numbers or ids too", () => {
+    const statement: Statement = SQL`SELECT ${{
+      type: TableColumnType.Text,
+      value: new Includes([]),
+      keepOutOfPlan: true,
+    }}, ${{
+      type: TableColumnType.Number,
+      value: new Includes([1, 2]),
+      keepOutOfPlan: true,
+    }}, ${{
+      type: TableColumnType.ObjectID,
+      value: new Includes([
+        new ObjectID("0192f1a0-0000-7000-8000-000000011623"),
+      ]),
+      keepOutOfPlan: true,
+    }}`;
+
+    // An empty list was always typed as numbers: [] has no element to say otherwise.
+    expect(statement.query).toBe(
+      "SELECT {p0:Array(Int32)}, {p1:Array(Int32)}, {p2:Array(String)}",
+    );
+    expect(statement.query_params).toStrictEqual({
+      p0: [],
+      p1: [1, 2],
+      p2: ["0192f1a0-0000-7000-8000-000000011623"],
+    });
+  });
+
+  test("a long list goes in pieces, each through identity(), joined before the CAST reads it", () => {
+    const addresses: Array<string> = Array.from(
+      { length: 9000 },
+      (_value: unknown, index: number): string => {
+        return `198.51.${Math.floor(index / 256) % 256}.${index % 256}`;
+      },
+    );
+    const statement: Statement = SQL`SELECT count() FROM logs WHERE attributes['client.address'] IN ${{
+      type: TableColumnType.Text,
+      value: new Includes(addresses),
+      keepOutOfPlan: true,
+    }}`;
+    const pieces: number = Math.ceil(
+      (Buffer.byteLength(toArrayText(addresses), "utf8") * 2) /
+        MAX_HEX_PARAMETER_LENGTH,
+    );
+
+    expect(pieces).toBeGreaterThan(1);
+    expect(statement.query).toBe(
+      `SELECT count() FROM logs WHERE attributes['client.address'] IN (SELECT arrayJoin(CAST(concat(${Array.from(
+        { length: pieces },
+        (_value: unknown, index: number): string => {
+          return `unhex(identity({p0_${index}:String}))`;
+        },
+      ).join(", ")}), 'Array(String)')))`,
+    );
+    expect(readStatementValues(statement)).toEqual([addresses]);
+  });
+});
+
+describe("Statement: readByIndex", () => {
+  test("an array a bloom filter reads through hasAny is decoded by a scalar subquery", () => {
+    const statement: Statement = SQL`SELECT count() FROM spans WHERE hasAny(mapValues(attributes), ${{
+      type: TableColumnType.ArrayText,
+      value: [ADDRESS, "alice@example.org"],
+      readByIndex: true,
+    }})`;
+
+    expect(statement.query).toBe(
+      "SELECT count() FROM spans WHERE hasAny(mapValues(attributes), (SELECT CAST(unhex(identity({p0:String})), 'Array(String)')))",
+    );
+    expect(statement.query_params).toStrictEqual({
+      p0: hex(toArrayText([ADDRESS, "alice@example.org"])),
+    });
+    expect(readStatementValues(statement)).toEqual([
+      [ADDRESS, "alice@example.org"],
+    ]);
+    expect(isWholeStatementOutOfPlan(statement)).toBe(true);
+  });
+
+  test("a text a bloom filter reads through has, decoded by a scalar subquery: kept out of the plan with no scan word in it", () => {
+    const statement: Statement = SQL`SELECT count() FROM spans WHERE has(mapValues(attributes), ${{
+      type: TableColumnType.Text,
+      value: "alice@example.org",
+      readByIndex: true,
+    }})`;
+
+    expect(statement.query).toBe(
+      "SELECT count() FROM spans WHERE has(mapValues(attributes), (SELECT unhex(identity({p0:String}))))",
+    );
+    expect(readStatementValues(statement)).toEqual(["alice@example.org"]);
+  });
+
+  test("an IN list it marks is the same set as keepOutOfPlan's, and the empty array, numbers and dates are sent as always", () => {
+    const statement: Statement = SQL`SELECT ${{
+      type: TableColumnType.Text,
+      value: new Includes([ADDRESS]),
+      readByIndex: true,
+    }}, ${{
+      type: TableColumnType.ArrayText,
+      value: [],
+      readByIndex: true,
+    }}, ${{
+      type: TableColumnType.Number,
+      value: 7,
+      readByIndex: true,
+    }}, ${{
+      type: TableColumnType.Date,
+      value: new Date("2026-11-29T07:39:27.000Z"),
+      readByIndex: true,
+    }}`;
+
+    expect(statement.query).toBe(
+      "SELECT (SELECT arrayJoin(CAST(unhex(identity({p0:String})), 'Array(String)'))), {p1:Array(String)}, {p2:Int32}, {p3:DateTime}",
+    );
+  });
+});
+
+describe("statementAsSentBefore: a statement as it was sent before its values were kept out", () => {
+  test("every form kept out of the plan is the parameter it was: plain, or a scan word's folded hex", () => {
+    const statement: Statement = SQL`SELECT count() FROM logs WHERE attributes['client.address'] IN ${{
+      type: TableColumnType.Text,
+      value: new Includes([ADDRESS, TOKEN]),
+      keepOutOfPlan: true,
+    }} AND body ILIKE ${{
+      type: TableColumnType.Text,
+      value: "%alice@example.org%",
+      keepOutOfPlan: true,
+    }} AND hasAny(mapValues(attributes), ${{
+      type: TableColumnType.ArrayText,
+      value: ["alice@example.org"],
+      readByIndex: true,
+    }}) AND body ILIKE ${{
+      type: TableColumnType.Text,
+      value: "%${jndi:%",
+      keepOutOfPlan: true,
+    }} AND severityText = ${{ type: TableColumnType.Text, value: "Error" }}`;
+    const before: Statement = statementAsSentBefore(
+      statement,
+      holdsSecurityScanWord,
+    );
+
+    expect(before.query).toBe(
+      "SELECT count() FROM logs WHERE attributes['client.address'] IN {p0:Array(String)} AND body ILIKE {p1:String} AND hasAny(mapValues(attributes), {p2:Array(String)}) AND body ILIKE unhex({p3:String}) AND severityText = {p4:String}",
+    );
+    expect(before.query_params).toEqual({
+      p0: [ADDRESS, TOKEN],
+      p1: "%alice@example.org%",
+      p2: ["alice@example.org"],
+      p3: hex("%${jndi:%"),
+      p4: "Error",
+    });
+    // As before: the address beside its token, in what ClickHouse writes down.
+    expect(echoStatement(before)).toContain(`['${ADDRESS}', '${TOKEN}']`);
+    expect(echoStatement(statement)).not.toContain(ADDRESS);
+  });
+});
+
+describe("Statement: what a Distributed table sends each shard (#11623)", () => {
+  function addressRead(keepOutOfPlan: boolean): Statement {
+    return SQL`SELECT count() FROM logs WHERE attributes['client.address'] IN ${{
+      type: TableColumnType.Text,
+      value: new Includes([ADDRESS, TOKEN]),
+      sendAsHex: true,
+      keepOutOfPlan,
+    }} AND positionCaseInsensitive(body, ${{
+      type: TableColumnType.Text,
+      value: TOKEN,
+      sendAsHex: true,
+      keepOutOfPlan,
+    }}) > 0 AND hasAny(mapValues(attributes), ${{
+      type: TableColumnType.ArrayText,
+      value: [ADDRESS, TOKEN],
+      sendAsHex: true,
+      readByIndex: keepOutOfPlan,
+    }})`;
+  }
+
+  test("kept out of the plan, a shard's query holds the hex of every value, and no value", () => {
+    const toShards: string = echoStatementToShards(addressRead(true));
+
+    for (const value of [ADDRESS, TOKEN]) {
+      expect(toShards).not.toContain(value);
     }
+
+    expect(toShards).toContain(hex(toArrayText([ADDRESS, TOKEN])));
+  });
+
+  test("control: sent as hex alone, each shard's query spells the address beside its token", () => {
+    const statement: Statement = addressRead(false);
+    const toShards: string = echoStatementToShards(statement);
+
+    // What the server it was sent to writes down holds hex only.
+    expect(echoStatement(statement)).not.toContain(ADDRESS);
+    expect(echoStatement(statement)).not.toContain(TOKEN);
+    // What every other shard writes down holds the pair.
+    expect(toShards).toContain(`['${ADDRESS}', '${TOKEN}']`);
+    expect(toShards).toContain(`'${TOKEN}'`);
   });
 });
 

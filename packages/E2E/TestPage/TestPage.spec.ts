@@ -10,6 +10,7 @@ import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Sending a test page (#6811), in a browser, against the offline fixture
@@ -98,21 +99,6 @@ async function wordsOf(locator: Locator): Promise<string> {
   return ((await locator.textContent()) || "").replace(/[\u2066-\u2069]/g, "");
 }
 
-interface Box {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-async function boxOf(locator: Locator): Promise<Box> {
-  const box: Box | null = await locator.boundingBox();
-
-  expect(box).not.toBeNull();
-
-  return box!;
-}
-
 /*
  * A walked level as a timeline draws it: its marker on the side the reader
  * starts from, beside its heading, and the line to the next level running
@@ -122,11 +108,11 @@ async function expectTimelineLevel(
   level: Locator,
   side: "left" | "right",
 ): Promise<void> {
-  const marker: Box = await boxOf(level.getByTestId("test-page-walk-marker"));
-  const heading: Box = await boxOf(
+  const [marker, heading, line] = (await boxesInOneFrame([
+    level.getByTestId("test-page-walk-marker"),
     level.getByTestId("test-page-walk-level-heading"),
-  );
-  const line: Box = await boxOf(level.getByTestId("test-page-walk-line"));
+    level.getByTestId("test-page-walk-line"),
+  ])) as [FrameBox, FrameBox, FrameBox];
 
   if (side === "left") {
     expect(marker.x + marker.width).toBeLessThanOrEqual(heading.x);

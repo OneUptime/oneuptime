@@ -58,9 +58,6 @@ import {
   readKubernetesCostEngineInfo,
 } from "Common/Types/Kubernetes/KubernetesCostPricing";
 
-/** Rows per fan-in submission — same order of magnitude as exceptions. */
-const KUBERNETES_COST_FLUSH_BATCH_SIZE: number = 500;
-
 /** Defensive caps so one malformed payload can't bloat a row. */
 const MAX_STRING_LENGTH: number = 512;
 const MAX_LABELS_PER_ROW: number = 100;
@@ -269,8 +266,14 @@ export default class KubernetesCostIngestService {
      * large clusters permanently short of most of every hour. The agent
      * stamps each request with a content hash of the window (identical
      * across restarts) plus the request's index within that delivery, which
-     * separates the two cases. BullMQ retries of THIS job remain covered by
-     * the insert-dedup tokens (see ProcessTelemetry).
+     * separates the two cases. A BullMQ retry of THIS job is the same chunk
+     * of the same shipment: once its rows are stored it skips them all, so
+     * a job stored before it failed (its rows landed, its answer did not)
+     * counts nothing twice. The retry waits at least five seconds (Queue's
+     * backoff), long after an async insert is flushed, and the job's rows
+     * are stored together or not at all (below), so it never skips a window
+     * it stored only some of. No insert token is involved: none reaches
+     * ClickHouse on an async insert (#11536, #11545).
      */
     const shipmentId: string = this.sanitizeString(payload.shipmentId);
     const shipmentChunk: number = this.sanitizeNumber(payload.shipmentChunk);
@@ -363,26 +366,28 @@ export default class KubernetesCostIngestService {
 
     /*
      * Ack-after-flush, same contract as the OTel ingest services: the job
-     * only succeeds once every batch containing its rows durably landed,
-     * so a failed insert fails the job and BullMQ re-processes the
-     * payload (insert-dedup tokens make the retry idempotent).
+     * only succeeds once its rows landed, so a failed insert fails the job
+     * and BullMQ re-processes the payload.
+     *
+     * One submission for the whole job - at most the per-request cap of
+     * rows (MAX_KUBERNETES_COST_ALLOCATIONS_PER_REQUEST) - because a retry
+     * skips a window whose chunk of this shipment is already stored
+     * (isWindowAlreadyIngested): the fan-in writer never splits a
+     * submission across inserts, so the job's rows are stored all together
+     * or not at all, and a retry that skips its windows has nothing left to
+     * store. Split into several submissions, one could land and a later one
+     * fail, and the retry then skipped those windows without their missing
+     * rows (#11545).
      */
     const pendingAcks: Array<Promise<void>> = [];
 
-    while (rows.length > 0) {
-      const batch: Array<JSONObject> = rows.splice(
-        0,
-        Math.min(rows.length, KUBERNETES_COST_FLUSH_BATCH_SIZE),
-      );
-
-      const submission: FanInSubmitResult = await TelemetryFanInWriter.submit(
-        KubernetesCostAllocationService,
-        batch,
-      );
-      pushObservedAck(pendingAcks, submission.flushed, (error: Error) => {
-        return new KubernetesCostStorageFlushError(error);
-      });
-    }
+    const submission: FanInSubmitResult = await TelemetryFanInWriter.submit(
+      KubernetesCostAllocationService,
+      rows,
+    );
+    pushObservedAck(pendingAcks, submission.flushed, (error: Error) => {
+      return new KubernetesCostStorageFlushError(error);
+    });
 
     await Promise.all(pendingAcks);
 

@@ -28,6 +28,8 @@ Chaque minute, la sonde lit chaque connexion et envoie ce qu'elle a lu à OneUpt
 
 Chaque pool s'enregistre par son UUID lors de sa première lecture, comme les pools de l'agent, et apparaît sous **XCP-ng → Tous les pools**.
 
+Quand une lecture échoue, ses pools ne reçoivent aucune nouvelle donnée jusqu'à ce qu'une lecture réussisse à nouveau. Comme le fait l'agent XCP-ng quand une collecte échoue, la sonde marque la série `xcp_pool_connected` de chaque pool comme obsolète à la lecture échouée : la série s'arrête donc là, et la lecture suivante qui réussit renvoie toutes les séries.
+
 ## Quelle façon de se connecter
 
 | | Xen Orchestra, depuis une sonde | La XAPI d'un pool, depuis une sonde | L'agent XCP-ng |
@@ -95,8 +97,10 @@ Si aucune sonde ne vient pour la connexion pendant 20 minutes, parce qu'elle est
 
 Un pool que l'agent XCP-ng a enregistré est repris par la première connexion qui le lit : son historique se poursuit sur une seule ligne, et le fil du pool indique que l'agent peut être arrêté.
 
-> [!WARNING]
-> Arrêtez l'agent XCP-ng dès qu'une sonde lit ses pools. Tant que les deux tournent, chaque métrique arrive deux fois.
+À partir de là, OneUptime écarte les métriques que l'agent envoie encore pour ce pool, si bien qu'aucune n'arrive deux fois, et le fil du pool indique une fois par jour combien de métriques ont été écartées et quel agent les a envoyées. Ce que l'agent envoie pour les pools qu'aucune sonde ne lit est conservé.
+
+> [!TIP]
+> Arrêtez l'agent XCP-ng dès qu'une sonde lit tous les pools qu'il envoie : les fils des pools cessent alors de le signaler.
 
 Pour revenir en arrière, ouvrez la page **Paramètres** du pool. Sa carte **Collecte des données** propose **Utiliser l'agent XCP-ng** pour un pool lu par une sonde, et **Collecter avec une sonde** pour un pool envoyé par l'agent. Un pool repassé à l'agent lui reste attribué, quoi que lise la connexion.
 
@@ -123,7 +127,9 @@ Un jeton d'API est facultatif : les métriques arrivent via le secret du plugin,
 
 - **Il ne fait que lire.** Un jeton dont l'utilisateur est administrateur, ou dont le rôle peut modifier quoi que ce soit, échoue au test et apparaît comme un problème sur la page de la connexion. OneUptime ne conserve que des jetons en lecture seule.
 - **Il lit ce dont OneUptime a besoin.** Xen Orchestra répond à une liste qu'un utilisateur ne peut pas lire par une liste vide : le jeton doit donc lire les alarmes, les messages et les journaux de sauvegarde. Le rôle intégré **Read only** lit les trois.
-- **Quand il expire.** Xen Orchestra oublie un jeton dès qu'il expire. Deux semaines avant, la page de la connexion et le fil de chaque pool qu'elle lit le signalent. Créez un nouveau jeton pour le même utilisateur et saisissez-le dans **Modifier la connexion**.
+- **Quand il expire.** Xen Orchestra oublie un jeton dès qu'il expire. Deux semaines avant, puis de nouveau le dernier jour, la page de la connexion et le fil de chaque pool qu'elle lit le signalent, et les propriétaires de ces pools sont prévenus ; quand ces pools n'ont pas de propriétaire, ce sont les Propriétaires du projet qui sont prévenus. Créez un nouveau jeton pour le même utilisateur et saisissez-le dans **Modifier la connexion**, qu'ouvre le lien de l'avis : les avis cessent alors.
+
+Chacun choisit comment il en est informé avec **Jeton d'API XCP-ng sur le point d'expirer**, sous **Paramètres utilisateur → Paramètres de notification** : par défaut, par e-mail.
 
 ## Alarmes, HA et sauvegardes
 

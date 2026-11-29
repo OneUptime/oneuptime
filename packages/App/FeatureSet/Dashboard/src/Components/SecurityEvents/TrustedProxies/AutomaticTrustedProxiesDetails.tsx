@@ -11,14 +11,17 @@ import {
   OWN_LOAD_BALANCERS_NONE,
   OWN_LOAD_BALANCERS_NOT_TRUSTED,
   OWN_LOAD_BALANCERS_UNREAD,
+  OWN_LOAD_BALANCER_PRIVATE_UNREAD,
   PASS_ON_CLIENT_IP_NOT_PRESERVED,
   PASS_ON_CLIENT_IP_UNKNOWN,
   PASS_ON_DESCRIPTION,
   PASS_ON_DUALSTACK,
   PASS_ON_GOOGLE_FRONT_ENDS,
+  PASS_ON_OWN_ADDRESSES_UNREAD,
   PASS_ON_PROXY_ONLY_SUBNET,
   PASS_ON_RANGES_UNREAD,
   PASS_ON_TCP_LISTENER,
+  PASS_ON_TCP_OR_TLS_LISTENER,
   PASS_ON_TITLE,
   PRIVATE_ADDRESSES_OFF,
   PRIVATE_ADDRESSES_ON,
@@ -135,6 +138,7 @@ const PASS_ON_REASON_SENTENCES: Readonly<
   [PassOnReason.Dualstack]: PASS_ON_DUALSTACK,
   [PassOnReason.ClientIpUnknown]: PASS_ON_CLIENT_IP_UNKNOWN,
   [PassOnReason.TcpListener]: PASS_ON_TCP_LISTENER,
+  [PassOnReason.TcpOrTlsListener]: PASS_ON_TCP_OR_TLS_LISTENER,
 };
 
 // Why a load balancer passes on what a client wrote, one sentence a reason.
@@ -159,6 +163,14 @@ export function describePassOnReasons(
       return translator.translateText(sentence) || sentence;
     },
   );
+
+  // An AWS Network Load Balancer untrusted by its subnets, whole, for want of its own addresses (#11495).
+  if (loadBalancer.areOwnAddressesUnread) {
+    said.push(
+      translator.translateText(PASS_ON_OWN_ADDRESSES_UNREAD) ||
+        PASS_ON_OWN_ADDRESSES_UNREAD,
+    );
+  }
 
   if (loadBalancer.areRangesIncomplete) {
     said.push(
@@ -311,6 +323,20 @@ const AutomaticTrustedProxiesDetails: FunctionComponent<ComponentProps> = (
                         <InlineSeparator />
                         {loadBalancer.where}
                       </>
+                    ) : (
+                      <></>
+                    )}
+                    {loadBalancer.arePrivateAddressesUnread ? (
+                      <span
+                        className="block text-xs text-amber-700"
+                        data-testid={
+                          TRUSTED_PROXIES_TEST_IDS.privateAddressesUnread
+                        }
+                      >
+                        {translator.translateText(
+                          OWN_LOAD_BALANCER_PRIVATE_UNREAD,
+                        ) || OWN_LOAD_BALANCER_PRIVATE_UNREAD}
+                      </span>
                     ) : (
                       <></>
                     )}

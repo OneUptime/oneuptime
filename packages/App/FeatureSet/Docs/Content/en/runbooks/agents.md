@@ -1,6 +1,6 @@
-# Runbook Agents
+# Runners
 
-A **Runbook Agent**, called a **Runner** in the dashboard, is a small self-hosted process that runs the JavaScript, Bash, SSH and kubectl steps of your runbooks **inside your own infrastructure**. The OneUptime Worker never runs your scripts: it queues them, and the Runner the step's author picked claims each one, runs it and posts the result back. This page is for whoever installs and operates Runners. A step that picks no Runner runs on the project's [default Runner](#the-projects-default-runner), if you set one; a JavaScript step otherwise runs on a [global Runner](#global-runners), one OneUptime runs for every project.
+A **Runner** (formerly called a Runbook Agent) is a small self-hosted process that runs the JavaScript, Bash, SSH and kubectl steps of your runbooks **inside your own infrastructure**. The OneUptime Worker never runs your scripts: it queues them, and the Runner the step's author picked claims each one, runs it and posts the result back. This page is for whoever installs and operates Runners. A step that picks no Runner runs on the project's [default Runner](#the-projects-default-runner), if you set one; a JavaScript step otherwise runs on a [global Runner](#global-runners), one OneUptime runs for every project.
 
 :::cards
 - [Install a Runner](#install-a-runner): From the dashboard to a connected container, in five steps.

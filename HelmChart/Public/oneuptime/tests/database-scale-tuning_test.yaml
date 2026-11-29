@@ -1,0 +1,327 @@
+suite: database and tier scale tuning
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: configures PostgreSQL autovacuum, WAL, checkpoint, and idle transaction tuning in primary postgresql.conf
+    templates:
+      - templates/postgresql-primary-configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: "(?m)^\\s*idle_in_transaction_session_timeout = '60s'\\s*$"
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*wal_compression = on\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*wal_buffers = 16MB\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*min_wal_size = 1GB\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: "(?m)^\\s*checkpoint_timeout = '15min'\\s*$"
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*checkpoint_completion_target = 0\.9\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*bgwriter_lru_maxpages = 400\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*bgwriter_lru_multiplier = 4\.0\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*autovacuum_max_workers = 4\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*autovacuum_vacuum_scale_factor = 0\.05\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*autovacuum_analyze_scale_factor = 0\.02\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*autovacuum_vacuum_cost_limit = 1000\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: "(?m)^\\s*autovacuum_vacuum_cost_delay = '2ms'\\s*$"
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*autovacuum_work_mem = 128MB\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*log_min_duration_statement = 1000\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*log_lock_waits = on\s*$'
+      - matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^\s*log_temp_files = 10MB\s*$'
+
+  - it: mirrors PostgreSQL scale tuning as quoted strings in CloudNativePG parameters
+    templates:
+      - templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.postgresql.parameters.idle_in_transaction_session_timeout
+          pattern: '^60s$'
+      - matchRegex:
+          path: spec.postgresql.parameters.wal_compression
+          pattern: '^on$'
+      - matchRegex:
+          path: spec.postgresql.parameters.wal_buffers
+          pattern: '^16MB$'
+      - matchRegex:
+          path: spec.postgresql.parameters.min_wal_size
+          pattern: '^1GB$'
+      - matchRegex:
+          path: spec.postgresql.parameters.checkpoint_timeout
+          pattern: '^15min$'
+      - matchRegex:
+          path: spec.postgresql.parameters.checkpoint_completion_target
+          pattern: '^0\.9$'
+      - matchRegex:
+          path: spec.postgresql.parameters.bgwriter_lru_maxpages
+          pattern: '^400$'
+      - matchRegex:
+          path: spec.postgresql.parameters.bgwriter_lru_multiplier
+          pattern: '^4\.0$'
+      - matchRegex:
+          path: spec.postgresql.parameters.autovacuum_max_workers
+          pattern: '^4$'
+      - matchRegex:
+          path: spec.postgresql.parameters.autovacuum_vacuum_scale_factor
+          pattern: '^0\.05$'
+      - matchRegex:
+          path: spec.postgresql.parameters.autovacuum_analyze_scale_factor
+          pattern: '^0\.02$'
+      - matchRegex:
+          path: spec.postgresql.parameters.autovacuum_vacuum_cost_limit
+          pattern: '^1000$'
+      - matchRegex:
+          path: spec.postgresql.parameters.autovacuum_vacuum_cost_delay
+          pattern: '^2ms$'
+      - matchRegex:
+          path: spec.postgresql.parameters.autovacuum_work_mem
+          pattern: '^128MB$'
+      - matchRegex:
+          path: spec.postgresql.parameters.log_min_duration_statement
+          pattern: '^1000$'
+      - matchRegex:
+          path: spec.postgresql.parameters.log_lock_waits
+          pattern: '^on$'
+      - matchRegex:
+          path: spec.postgresql.parameters.log_temp_files
+          pattern: '^10MB$'
+
+  - it: renders PostgreSQL shmVolume sizeLimit and places terminationGracePeriodSeconds on PodSpec
+    templates:
+      - templates/postgresql-statefulset.yaml
+    set:
+      postgresql.primary.shmVolume.sizeLimit: 2Gi
+      postgresql.primary.terminationGracePeriodSeconds: 60
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+      - notExists:
+          path: spec.template.spec.containers[0].terminationGracePeriodSeconds
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: dshm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 2Gi
+
+  - it: configures Valkey lazy freeing, active defragmentation, backlog, keepalive, and optional I/O threads
+    templates:
+      - templates/valkey-configmap.yaml
+    set:
+      valkey.ioThreads: 4
+    asserts:
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^tcp-backlog 2048$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^tcp-keepalive 60$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^io-threads 4$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^io-threads-do-reads yes$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^lazyfree-lazy-eviction yes$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^lazyfree-lazy-expire yes$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^lazyfree-lazy-server-del yes$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^lazyfree-lazy-user-del yes$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^lazyfree-lazy-user-flush yes$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^activedefrag yes$'
+      - notMatchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^no-appendfsync-on-rewrite '
+
+  - it: omits Valkey io-threads by default and adds AOF rewrite tuning when persistence is enabled
+    templates:
+      - templates/valkey-configmap.yaml
+    set:
+      valkey.master.persistence.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^io-threads '
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^no-appendfsync-on-rewrite yes$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^auto-aof-rewrite-percentage 100$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^auto-aof-rewrite-min-size 64mb$'
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^aof-use-rdb-preamble yes$'
+
+  - it: configures ClickHouse memory bounds, cache caps, profile batching/spill, and disables noisy system logs in built-in ConfigMap
+    templates:
+      - templates/clickhouse-configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<max_server_memory_usage_to_ram_ratio>0\.8</max_server_memory_usage_to_ram_ratio>'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<uncompressed_cache_size>0</uncompressed_cache_size>'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<mark_cache_size>536870912</mark_cache_size>'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<index_mark_cache_size>268435456</index_mark_cache_size>'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<query_views_log remove="1" />'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<query_thread_log remove="1" />'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<query_metric_log remove="1" />'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<opentelemetry_span_log remove="1" />'
+      - matchRegex:
+          path: data["distributed-insert-tuning.xml"]
+          pattern: '<distributed_background_insert_batch>1</distributed_background_insert_batch>'
+      - matchRegex:
+          path: data["distributed-insert-tuning.xml"]
+          pattern: '<async_insert_max_data_size>104857600</async_insert_max_data_size>'
+      - matchRegex:
+          path: data["distributed-insert-tuning.xml"]
+          pattern: '<max_bytes_before_external_group_by>2147483648</max_bytes_before_external_group_by>'
+      - matchRegex:
+          path: data["distributed-insert-tuning.xml"]
+          pattern: '<max_bytes_before_external_sort>2147483648</max_bytes_before_external_sort>'
+
+  - it: mirrors ClickHouse memory bounds, profile spill settings, and system-log disables in Altinity CHI
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - equal:
+          path: spec.configuration.settings.max_server_memory_usage_to_ram_ratio
+          value: "0.8"
+      - equal:
+          path: spec.configuration.settings.uncompressed_cache_size
+          value: "0"
+      - equal:
+          path: spec.configuration.settings.mark_cache_size
+          value: "536870912"
+      - equal:
+          path: spec.configuration.settings.index_mark_cache_size
+          value: "268435456"
+      - equal:
+          path: spec.configuration.profiles["default/max_bytes_before_external_group_by"]
+          value: "2147483648"
+      - equal:
+          path: spec.configuration.profiles["default/max_bytes_before_external_sort"]
+          value: "2147483648"
+      - matchRegex:
+          path: spec.configuration.files["config.d/disable-profile-log.xml"]
+          pattern: '<query_views_log remove="1"/>'
+      - matchRegex:
+          path: spec.configuration.files["config.d/disable-profile-log.xml"]
+          pattern: '<opentelemetry_span_log remove="1"/>'
+
+  - it: wires worker.workerConcurrency independently of app.workerConcurrency
+    templates:
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      app.workerConcurrency: 25
+      worker.workerConcurrency: 60
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WORKER_CONCURRENCY
+            value: "60"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WORKER_CONCURRENCY
+            value: "25"
+
+  - it: sets RECEIVES_INGRESS_TRAFFIC=false and compact Postgres pool size on telemetry-writer
+    templates:
+      - templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RECEIVES_INGRESS_TRAFFIC
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_MAX_OPEN_CONNECTIONS
+            value: "10"
+
+  - it: defaults nginx Postgres pool ceiling to 5 connections
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_MAX_OPEN_CONNECTIONS
+            value: "5"

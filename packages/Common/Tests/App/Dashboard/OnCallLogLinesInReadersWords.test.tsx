@@ -185,6 +185,7 @@ import {
   CallOutcomeLine,
   EMAIL_SENT_STATUS_MESSAGE,
   getCallAnsweredAndLastedMessage,
+  getCallAwaitingOutcomeMessage,
   getCallIdStatusMessage,
   getCallOutcomeMessage,
   getMessageIdStatusMessage,
@@ -1901,6 +1902,22 @@ describe.each(LANGUAGES)(
           }),
         );
         expectNoEnglish(call, ["CA0123"]);
+        cleanup();
+
+        // A call still ringing, which Twilio will say the end of (#11525).
+        const ringing: HTMLElement = await statusLine(
+          "notifications",
+          notification(getCallAwaitingOutcomeMessage("CA0123"), {
+            channelColumn: "userCallId",
+          }),
+        );
+
+        expect(text(ringing)).toBe(
+          worded(language, LOG_OWN_LINE_SENTENCES.callAwaitingOutcome, {
+            id: "CA0123",
+          }),
+        );
+        expectNoEnglish(ringing, ["CA0123"]);
       });
     });
   },
@@ -1932,10 +1949,11 @@ describe("the rest of the logs' sentences, in every Dashboard language (#8434)",
     }),
   ];
 
-  test("forty-six keys, each its own", () => {
-    expect(SENTENCES).toHaveLength(34);
+  // With a call still ringing (#11525).
+  test("forty-seven keys, each its own", () => {
+    expect(SENTENCES).toHaveLength(35);
     expect(new Set(KEYS).size).toBe(KEYS.length);
-    expect(KEYS).toHaveLength(46);
+    expect(KEYS).toHaveLength(47);
   });
 
   test("English has each, as itself, and its one forms", () => {

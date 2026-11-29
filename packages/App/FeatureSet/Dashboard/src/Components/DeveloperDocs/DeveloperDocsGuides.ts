@@ -248,8 +248,31 @@ const TERRAFORM_REGISTRY_DOCS_URL: string =
 // How many records the list example asks for.
 export const DEVELOPER_DOCS_LIST_LIMIT: number = 10;
 
-const PLACEHOLDER_NOTE: string =
-  "Replace the values in angle brackets with your own.";
+const PLACEHOLDER_NOTE: string = translationKey(
+  "Replace the values in angle brackets with your own.",
+);
+
+/*
+ * A create step's description: the fields most records of the kind set, as
+ * one sentence of the locales with the kind as its term. The Terraform, API
+ * and CLI guides glued it in English (`The fields most ${plural} set.`),
+ * which no locale has a key for, so every language read it in English
+ * while the Kubernetes guide's read in the reader's (#11523).
+ */
+const FIELDS_MOST_SET: { fromProject: string; asIs: string } = {
+  fromProject: translationKey(
+    "The fields most {{plural}} set, filled in from this project.",
+  ),
+  asIs: translationKey("The fields most {{plural}} set."),
+};
+
+// What the API and the CLI answer a create with.
+const API_ANSWERS_THE_NEW_ONE: string = translationKey(
+  "It answers with the new one, and its _id.",
+);
+const CLI_PRINTS_THE_NEW_ONE: string = translationKey(
+  "It prints the new one, with its _id.",
+);
 
 export interface DeveloperDocsGuideCopy {
   title: string;
@@ -583,11 +606,47 @@ function joinParts(parts: Array<string | undefined | null | false>): string {
     .join("\n\n");
 }
 
+// A Chinese or Japanese sentence's last mark, which no space follows.
+const WIDE_SENTENCE_STOP: RegExp = /[。！？]$/;
+
+/*
+ * Two sentences one after the other, each in the reader's language: after a
+ * Chinese or Japanese stop with nothing between, after any other with a
+ * space.
+ */
+function joinSentences(first: string, second: string): string {
+  return WIDE_SENTENCE_STOP.test(first)
+    ? `${first}${second}`
+    : `${first} ${second}`;
+}
+
+/*
+ * A description and, where the example's values are placeholders, the note
+ * that says to replace them - each looked up as a sentence of its own. The
+ * note was glued in English onto the description, and the two read as one
+ * text no locale has a key for.
+ */
 function withPlaceholderNote(
   description: string,
   isPlaceholder: boolean,
 ): string {
-  return isPlaceholder ? `${description} ${PLACEHOLDER_NOTE}` : description;
+  return isPlaceholder
+    ? joinSentences(
+        description,
+        translateText(PLACEHOLDER_NOTE) || PLACEHOLDER_NOTE,
+      )
+    : description;
+}
+
+// The fields most records of the guide's kind set, in the reader's language.
+function fieldsMostSet(
+  context: DeveloperDocsGuideContext,
+  usesProjectData: boolean,
+): string {
+  return translateTemplate(
+    usesProjectData ? FIELDS_MOST_SET.fromProject : FIELDS_MOST_SET.asIs,
+    { plural: sentenceTerms(context).plural },
+  );
 }
 
 /*
@@ -957,9 +1016,7 @@ function getTerraformCollectionGuide(
     ? {
         title: createTitle,
         description: withPlaceholderNote(
-          example.usesProjectData
-            ? `The fields most ${plural} set, filled in from this project.`
-            : `The fields most ${plural} set.`,
+          fieldsMostSet(context, example.usesProjectData),
           example.isPlaceholder,
         ),
         markdown: joinParts([
@@ -1781,11 +1838,10 @@ function getApiCollectionGuide(
           singularName: getDeveloperDocsSingularName(context.resource),
         }),
         description: withPlaceholderNote(
-          `${
-            create.usesProjectData
-              ? `The fields most ${plural} set, filled in from this project.`
-              : `The fields most ${plural} set.`
-          } It answers with the new one, and its _id.`,
+          joinSentences(
+            fieldsMostSet(context, create.usesProjectData),
+            translateText(API_ANSWERS_THE_NEW_ONE) || API_ANSWERS_THE_NEW_ONE,
+          ),
           create.isPlaceholder,
         ),
         markdown: joinParts([
@@ -2573,11 +2629,10 @@ function getCliCollectionGuide(
           singularName: getDeveloperDocsSingularName(context.resource),
         }),
         description: withPlaceholderNote(
-          `${
-            create.usesProjectData
-              ? `The fields most ${plural} set, filled in from this project.`
-              : `The fields most ${plural} set.`
-          } It prints the new one, with its _id.`,
+          joinSentences(
+            fieldsMostSet(context, create.usesProjectData),
+            translateText(CLI_PRINTS_THE_NEW_ONE) || CLI_PRINTS_THE_NEW_ONE,
+          ),
           create.isPlaceholder,
         ),
         markdown: joinParts([

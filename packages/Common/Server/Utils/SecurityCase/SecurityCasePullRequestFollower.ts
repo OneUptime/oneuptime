@@ -9,6 +9,7 @@ import { getPullRequestLinkName } from "../../../Types/CodeRepository/PullReques
 import PartialEntity from "../../../Types/Database/PartialEntity";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
+import ModelEventType from "../../../Types/Realtime/ModelEventType";
 import { pullRequestShippedMarkdown } from "../../../Utils/SecurityCase/SecurityCaseMarkdown";
 import SecurityCaseFeedService from "../../Services/SecurityCaseFeedService";
 import SecurityCasePullRequestService from "../../Services/SecurityCasePullRequestService";
@@ -145,6 +146,18 @@ export const SECURITY_CASE_PULL_REQUESTS: LinkedPullRequestKind<SecurityCasePull
         data: data.update as PartialEntity<SecurityCasePullRequest>,
         skipUpdateDateColumn: !data.isChanged,
       });
+    },
+    // Its merge or its deploy shows on the case's Response Plan at once (#11290).
+    announce: async (row: SecurityCasePullRequest): Promise<void> => {
+      if (!row.id || !row.projectId) {
+        return;
+      }
+
+      await SecurityCasePullRequestService.onTriggerRealtime(
+        row.id,
+        row.projectId,
+        ModelEventType.Update,
+      );
     },
     onShipped: async (data: {
       row: SecurityCasePullRequest;

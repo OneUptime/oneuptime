@@ -49,6 +49,16 @@ import { jest } from "@jest/globals";
  *
  * Asked over the IPC channel (ReplicaCommand), it answers each command once
  * it is done (ReplicaAnswer).
+ *
+ * ONE SERVER, TEST AFTER TEST (#11584). Loading Common's services takes a
+ * server seconds, so the test starts each server once and sets it up again
+ * for each test (setUp): with the times every App server runs with, then
+ * the test's own, a new world, and its look after the lines started again
+ * with those times. Once a test is over, `reset` says whether the server is
+ * as it started - holding no record and no line, no message of its own
+ * waiting in one, no create chain paused, no post waiting for the test - and
+ * the test starts a new server in place of one that is not, as it does for
+ * one it killed or froze.
  */
 
 export interface ReplicaCommand {
@@ -63,6 +73,7 @@ export interface ReplicaCommand {
     | "postAboutIncident"
     | "addOwner"
     | "drained"
+    | "reset"
     | "shutDown";
   args?: JSONObject | undefined;
 }
@@ -95,9 +106,19 @@ export interface ReplicaAnswer {
 export interface ReplicaSlackPost {
   event: "slack";
   replica: string;
+  // The test this server was set up for when it posted (setUp's testNumber).
+  testNumber: number;
   seq: number;
   channel: string;
   text: string;
+}
+
+/*
+ * What `reset` answers: what keeps the server from being as it started,
+ * none when it is.
+ */
+export interface ReplicaResetResult {
+  problems: Array<string>;
 }
 
 export interface ReplicaPaused {
@@ -154,7 +175,78 @@ interface StoredMessagePoster {
     | undefined;
 }
 
+/*
+ * What a server is put back with between tests (reset), when the code has
+ * it: the lines it holds and looks after, since #11235 and #11314.
+ */
+interface LineAtRest {
+  stopLookingAfterStoppedServers?: (() => void) | undefined;
+  lookAfterLines?: (() => Promise<void>) | undefined;
+  keepHeld?: (() => Promise<void>) | undefined;
+  isAnyWaitingHere?: (() => boolean) | undefined;
+  linesHeldHere?: (() => number) | undefined;
+}
+
+/*
+ * The times of the hold a test tunes (setUp's `tune`), as this process
+ * loaded them: the ones every App server runs with. Each setUp starts from
+ * them (#11584), so no test runs with what an earlier one set here.
+ */
+const FIRST_TIMES: ReadonlyArray<string> = [
+  "HELD_FOR_AT_MOST_MS",
+  "SHUTDOWN_WAITS_AT_MOST_MS",
+];
+const LINE_TIMES: ReadonlyArray<string> = [
+  "RELEASED_FOR_AT_MOST_MS",
+  "STALLED_AFTER_MS",
+  "ASKED_EVERY_MS",
+  "KEPT_EVERY_MS",
+  "LOOKED_AFTER_EVERY_MS",
+  "KEY_PREFIX",
+];
+
+function readStatics(
+  target: unknown,
+  names: ReadonlyArray<string>,
+): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+
+  for (const name of names) {
+    values[name] = (target as Record<string, unknown>)[name];
+  }
+
+  return values;
+}
+
+const FIRST_AS_LOADED: Record<string, unknown> = readStatics(
+  WorkspaceCreatedMessageFirst,
+  FIRST_TIMES,
+);
+const LINE_AS_LOADED: Record<string, unknown> = readStatics(
+  sharedLine() || {},
+  LINE_TIMES,
+);
+
+// Every time of the hold back as this process loaded it.
+function putTimesBackAsLoaded(): void {
+  const line: typeof WorkspaceCreatedMessageLineType | null = sharedLine();
+
+  for (const [name, value] of Object.entries(FIRST_AS_LOADED)) {
+    (WorkspaceCreatedMessageFirst as unknown as Record<string, unknown>)[name] =
+      value;
+  }
+
+  if (line) {
+    for (const [name, value] of Object.entries(LINE_AS_LOADED)) {
+      (line as unknown as Record<string, unknown>)[name] = value;
+    }
+  }
+}
+
 let world: CreatedRecordWorld | null = null;
+
+// The test this server is set up for (setUp), which each post names.
+let testNumber: number = 0;
 
 // The create chain paused at its first state, and what lets it go on.
 let resumeChain: (() => void) | null = null;
@@ -197,6 +289,7 @@ function tellTheTestOfEachPost(): void {
         send({
           event: "slack",
           replica: NAME,
+          testNumber: testNumber,
           seq: seq,
           channel: String(data.data["channel"] || ""),
           text: JSON.stringify(data.data["blocks"] || data.data["text"] || ""),
@@ -237,6 +330,13 @@ function logToTheTest(): void {
 async function setUp(args: JSONObject): Promise<JSONObject> {
   jest.restoreAllMocks();
   logToTheTest();
+
+  testNumber = Number(args["testNumber"]) || 0;
+  // So the logs the test shows on a failure say which test each line is of.
+  process.stderr.write(`[${NAME}] set up for test ${testNumber}\n`);
+
+  // Every App server's times, then the test's: none of an earlier test's.
+  putTimesBackAsLoaded();
 
   /*
    * One rule: every record of the kind the test names - an incident unless
@@ -309,6 +409,12 @@ async function setUp(args: JSONObject): Promise<JSONObject> {
     takingOver.takeOverForStoppedServers &&
     poster.postStoredWorkspaceMarkdownNotification
   ) {
+    /*
+     * A server set up for an earlier test has its next look scheduled with
+     * that test's times: it starts again with this one's (#11584).
+     */
+    (line as LineAtRest | null)?.stopLookingAfterStoppedServers?.();
+
     takingOver.takeOverForStoppedServers(
       (stored: JSONObject): Promise<void> => {
         return poster.postStoredWorkspaceMarkdownNotification!.call(
@@ -435,6 +541,114 @@ async function createIncident(args: JSONObject): Promise<JSONObject> {
   };
 }
 
+// The records these servers create, whose messages one may still hold.
+const CREATED_RECORDS: ReadonlyArray<
+  [string, Parameters<typeof WorkspaceCreatedMessageFirst.isHeld>[0]]
+> = [
+  ["incident", { incidentId: INCIDENT_ID }],
+  ["maintenance event", { scheduledMaintenanceId: SCHEDULED_MAINTENANCE_ID }],
+  ["on-call policy", { onCallDutyPolicyId: ON_CALL_POLICY_ID }],
+];
+
+// How long reset waits for the steps the world set off to finish.
+const RESET_WAITS_AT_MOST_MS: number = 5000;
+
+// Whether `work` settles within `ms`.
+async function settlesWithin(
+  work: Promise<unknown>,
+  ms: number,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const isSettled: boolean = await Promise.race([
+    work.then(
+      (): boolean => {
+        return true;
+      },
+      (): boolean => {
+        return true;
+      },
+    ),
+    new Promise<boolean>((resolve: (isSettled: boolean) => void) => {
+      timer = setTimeout(() => {
+        resolve(false);
+      }, ms);
+    }),
+  ]);
+
+  if (timer) {
+    clearTimeout(timer);
+  }
+
+  return isSettled;
+}
+
+/*
+ * The test is over (#11584): this server stops looking after the lines -
+ * a look under way is finished first, so what it takes over is posted -
+ * lets the steps its world set off and the posts of its own lines finish,
+ * and says what keeps it from being as it started, if anything. The test
+ * sets it up for the next test only when nothing does, and starts a new
+ * server in its place otherwise.
+ */
+async function reset(): Promise<ReplicaResetResult> {
+  const problems: Array<string> = [];
+  const line: typeof WorkspaceCreatedMessageLineType | null = sharedLine();
+  const atRest: LineAtRest | null = line as LineAtRest | null;
+
+  atRest?.stopLookingAfterStoppedServers?.();
+  await atRest?.lookAfterLines?.();
+
+  if (world && !(await settlesWithin(world.settle(), RESET_WAITS_AT_MOST_MS))) {
+    problems.push("a step its world set off is still running");
+  }
+
+  // A line's last post may be finishing as the test ends: it is let finish.
+  if (line) {
+    await settlesWithin(
+      Promise.all(
+        Object.values(REPLICA_RECORD_KEYS).map(
+          (recordKey: string): Promise<void> => {
+            return line.drained(recordKey);
+          },
+        ),
+      ),
+      RESET_WAITS_AT_MOST_MS,
+    );
+  }
+
+  // A round of saying it still holds its lines writes to Valkey: one under way is finished too.
+  await atRest?.keepHeld?.();
+
+  if (resumeChain) {
+    problems.push("a create chain is paused");
+  }
+
+  if (waitingForTheTest.size > 0) {
+    problems.push(
+      `${waitingForTheTest.size} of its posts wait for the test to hear them`,
+    );
+  }
+
+  for (const [kind, record] of CREATED_RECORDS) {
+    if (WorkspaceCreatedMessageFirst.isHeld(record)) {
+      problems.push(`it holds the ${kind}'s messages`);
+    }
+  }
+
+  if (atRest?.isAnyWaitingHere?.()) {
+    problems.push("a message of its own waits in a line");
+  }
+
+  const linesHeld: number = atRest?.linesHeldHere?.() || 0;
+
+  if (linesHeld > 0) {
+    problems.push(`it holds ${linesHeld} line(s)`);
+  }
+
+  return { problems: problems };
+}
+
 async function run(command: ReplicaCommand): Promise<JSONObject> {
   const args: JSONObject = command.args || {};
 
@@ -479,6 +693,8 @@ async function run(command: ReplicaCommand): Promise<JSONObject> {
         ],
       );
       return {};
+    case "reset":
+      return (await reset()) as unknown as JSONObject;
     case "shutDown":
       // What a deploy's SIGTERM does (GracefulShutdown): what waits here goes out.
       await (

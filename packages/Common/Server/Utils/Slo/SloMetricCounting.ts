@@ -3,6 +3,7 @@ import Metric, {
   MetricPointType,
 } from "../../../Models/AnalyticsModels/Metric";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../../Types/AnalyticsDatabase/MetricRecordedValue";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -213,6 +214,13 @@ export default class SloMetricCounting {
             : MetricPointType.Histogram,
       }}`,
     );
+
+    /*
+     * A stale marker ends its series and holds no count (#11647,
+     * MetricRecordedValue). Read as 0 it was a counter reset: the series'
+     * next point counted its whole total again, as events of that step.
+     */
+    statement.append(` AND ${METRIC_ROW_HAS_RECORDED_VALUE_SQL}`);
 
     for (const term of parseSloMetricSearch(config.filter).terms) {
       statement.append(SloMetricCounting.toTermStatement(term));

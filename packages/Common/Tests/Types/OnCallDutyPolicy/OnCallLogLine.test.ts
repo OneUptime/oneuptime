@@ -49,12 +49,14 @@ import {
 } from "../../../Types/OnCallDutyPolicy/OnCallRunStart";
 import {
   CALL_ANSWERED_MESSAGE,
+  CALL_AWAITING_OUTCOME_SENTENCE,
   CALL_BUSY_MESSAGE,
   CALL_NOT_CONNECTED_MESSAGE,
   CALL_RANG_OUT_MESSAGE,
   CallOutcomeLine,
   EMAIL_SENT_STATUS_MESSAGE,
   getCallAnsweredAndLastedMessage,
+  getCallAwaitingOutcomeMessage,
   getCallIdStatusMessage,
   getCallOutcomeMessage,
   getMessageIdStatusMessage,
@@ -65,6 +67,7 @@ import {
   ON_CALL_OBSERVER_NOTIFICATION_SEEN_MESSAGE,
   ProviderDeliveryStatus,
   PUSH_NOTIFICATION_SENT_MESSAGE,
+  readCallAwaitingOutcomeMessage,
   readCallOutcomeMessage,
   readEmailSentWithoutImagesMessage,
   readProviderDeliveryStatusMessage,
@@ -847,6 +850,59 @@ describe("a call that ended (#8576)", () => {
       code: OnCallLogLineCode.CallPlaced,
       id: CALL_SID,
     });
+  });
+
+  /*
+   * #11525: a call placed with its status callback says, on its page's
+   * notification, that Twilio will tell how it ended - Calling - until the
+   * callback writes how it did over it.
+   */
+  test("a call still ringing says so after its id, and reads back as its own line", () => {
+    const line: string = getCallAwaitingOutcomeMessage(CALL_SID);
+
+    expect(line).toBe(
+      `Call ID: ${CALL_SID}. Twilio placed the call, and will say how it ended.`,
+    );
+    expect(line).toBe(
+      getCallOutcomeMessage({
+        callId: CALL_SID,
+        sentence: CALL_AWAITING_OUTCOME_SENTENCE,
+      }),
+    );
+    expect(readCallAwaitingOutcomeMessage(line)).toBe(CALL_SID);
+    expect(readCallAwaitingOutcomeMessage(`  ${line}  `)).toBe(CALL_SID);
+    expect(readOnCallLogLine(line)).toEqual({
+      code: OnCallLogLineCode.CallAwaitingOutcome,
+      id: CALL_SID,
+    });
+  });
+
+  test("a ringing call's line is no outcome, and no other line is a ringing call's", () => {
+    expect(
+      readCallOutcomeMessage(getCallAwaitingOutcomeMessage(CALL_SID)),
+    ).toBeNull();
+    expect(
+      readProviderIdStatusMessage(getCallAwaitingOutcomeMessage(CALL_SID)),
+    ).toBeNull();
+
+    for (const other of [
+      getCallIdStatusMessage(CALL_SID),
+      CALL_AWAITING_OUTCOME_SENTENCE,
+      `Message ID: SM0123. ${CALL_AWAITING_OUTCOME_SENTENCE}`,
+      `Call ID: CA 0123. ${CALL_AWAITING_OUTCOME_SENTENCE}`,
+      `Call ID: . ${CALL_AWAITING_OUTCOME_SENTENCE}`,
+      `Call ID: ${CALL_SID}. Twilio placed the call.`,
+      getCallOutcomeMessage({
+        callId: CALL_SID,
+        sentence: CALL_RANG_OUT_MESSAGE,
+      }),
+      "",
+    ]) {
+      expect(readCallAwaitingOutcomeMessage(other)).toBeNull();
+    }
+
+    expect(readCallAwaitingOutcomeMessage(null)).toBeNull();
+    expect(readCallAwaitingOutcomeMessage(undefined)).toBeNull();
   });
 
   test("words the builder never writes are none", () => {

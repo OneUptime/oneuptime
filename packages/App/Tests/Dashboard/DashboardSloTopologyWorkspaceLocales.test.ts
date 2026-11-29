@@ -6,6 +6,7 @@ import {
   scanSourceText,
 } from "../../FeatureSet/Dashboard/scripts/i18n/ExtractStrings";
 import { getDefaultContext } from "../../FeatureSet/Dashboard/scripts/i18n/I18n";
+import { hasNoLetters } from "../../FeatureSet/Dashboard/scripts/i18n/LocaleStatus";
 
 /*
  * THE TWO-FACTOR, TOPOLOGY, STATUS PAGE, SLO AND WORKSPACE TEXTS (#6658), IN
@@ -214,6 +215,16 @@ function untranslated(language: string, keys: Array<string>): Array<string> {
     }
 
     if (ONE_FORM_LANGUAGES.has(language) && key.endsWith("_one")) {
+      return false;
+    }
+
+    /*
+     * English with no letters of its own ("{{group}}:", a joining template
+     * since #11625) is never untranslated, as i18n:check reads it: a
+     * language that joins with English's marks writes it as English does.
+     * Which marks each language writes is JoiningMarksInReadersLanguage's.
+     */
+    if (hasNoLetters(ENGLISH[key]!)) {
       return false;
     }
 

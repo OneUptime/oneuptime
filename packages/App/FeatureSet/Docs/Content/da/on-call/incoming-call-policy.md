@@ -156,7 +156,7 @@ En regel ringer til en person på det nummer, personen har bekræftet til indgå
 :::steps
 1. Åbn **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre**. **Tilkaldelser og opkald** er et afsnit i sidemenuen, der starter foldet sammen.
 2. Klik i kortet **Telefonnumre til indgående opkaldsrouting** på **Tilføj Telefonnummer til indgående opkaldsrouting**, og indtast nummeret med landekode, fx `+15551234567`.
-3. Indtast den 6-cifrede kode, som OneUptime sender til nummeret via SMS, under **Bekræftelseskode**, og klik på **Bekræft**. **Send en ny kode** sender en ny.
+3. Indtast den 6-cifrede kode, som OneUptime sender til nummeret via SMS på det sprog, du bruger OneUptime på, under **Bekræftelseskode**, og klik på **Bekræft**. **Send en ny kode** sender en ny.
 :::
 
 Hver person kan have ét bekræftet nummer pr. projekt. For at skifte det skal du først slette det gamle nummer. Disse numre er adskilt fra telefonnumrene under **Notifikationsmetoder**, som vagttilkald bruger. Se [Notifikationsmetoder](/docs/notifications/notification-methods).
@@ -169,17 +169,24 @@ Numre til indgående opkald bekræftes via SMS, så **SMS** skal først være sl
 
 - **Besvar opkald**: **Besvar opkald til denne politiks numre** gemmes, så snart du slår den om. Slået fra hører opkaldere, at linjen ikke er tilgængelig, og ingen bliver ringet op; dens numre, regler og opkaldslogs bevares. Før den slås fra, spørger siden først, med **Stop med at besvare opkald**. Så længe den er slået fra, siger politikkens **Oversigt** det, med **Besvar opkald igen** til at slå den til igen.
 - **Gentagelsespolitik**: hvad der sker, når ingen svarer efter den sidste regel. **Rediger** spørger **Hvis ingen svarer efter den sidste regel**: **Afslut opkaldet**, eller **Ring igen fra den første regel** og **Hvor mange gange mere?**.
-- **Talebeskeder**: hvad opkaldere hører. **Rediger beskeder** ændrer dem.
+- **Talebeskeder**: hvad opkaldere hører, og det sprog, de er skrevet på. **Rediger beskeder** ændrer dem.
 
 | Indstilling | Hvad den gør | For en ny politik |
 | --- | --- | --- |
 | **Velkomstbesked** | Læses op, når nogen ringer, før nogen ringes op. | "Please wait while we connect you to the on-call engineer." |
 | **Besked ved intet svar** | Læses op, når hver regel har ringet, og ingen har svaret, før opkaldet slutter. | "No one is available. Please try again later." |
 | **Besked ved ingen tilgængelige** | Læses op, når ingen kan ringes op, fx når ingen har vagt. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Sprog** | Det sprog, beskederne er skrevet på, og som opkaldere hører dem på. Under **Flere felter** i **Rediger beskeder**. | Engelsk |
 | **Besvar opkald til denne politiks numre** | Slået fra hører hver opkalder "Sorry, this service is currently disabled.", og opkaldet slutter. | Til |
 | **Hvis ingen svarer efter den sidste regel** | **Afslut opkaldet**, eller **Ring igen fra den første regel**. | **Afslut opkaldet** |
 
-Twilio læser beskederne op med en tekst-til-tale-stemme, så skriv dem, som du vil have dem til at lyde. En besked, der er efterladt tom, læses op med OneUptimes egne ord, som kortet viser i stedet.
+Twilio læser beskederne op med en tekst-til-tale-stemme, så skriv dem, som du vil have dem til at lyde. En besked, der er efterladt tom, læses op med OneUptimes egne ord, som kortet viser i stedet. De ord og en besked, du ikke har ændret, siden politikken blev oprettet, er markeret med **Standard**.
+
+### Beskeder på dit sprog
+
+Skriv beskederne på dit teams sprog, og vælg det under **Sprog**: opkaldere hører dem med en stemme på det sprog, en kvindestemme, hvis politikkens Twilio-konfiguration taler med en kvindestemme, og en mandsstemme, hvis den taler med en mandsstemme. OneUptimes egne ord i opkaldet siges også på det: en besked, der er efterladt tom, "Vi stiller dig om til den næste ledige tekniker.", før der ringes til den næste person, og sætningen fra en politik, der ikke besvarer opkald. Under sproget nævner kortet den stemme, der taler det, for eksempel **Læst op af Vicki · Amazon Polly.**
+
+En Twilio-konfiguration, der beholder kontoens standardstemme, taler kun engelsk, så dens opkald er på engelsk uanset sproget, og kortet siger det. Vælg en stemme til den i **Stemme til opkald**: se [Den stemme, opkaldene taler med](/docs/self-hosted/twilio-integration#den-stemme-opkaldene-taler-med). Alle sprog, et opkald kan tales på, tilbydes; persisk tilbydes ikke, fordi ingen stemme taler det. En politik, hvis sprog er engelsk, hvad alle politikker er, indtil du vælger et andet, lyder, som den altid har gjort.
 
 ## Opkaldslogs
 
@@ -241,6 +248,8 @@ Et teams blokering uden etiketter på en af disse tilladelser fjerner den. For a
 | Opkaldslogs, kun læsning | `/api/incoming-call-log` |
 
 En regel, der oprettes via API'et uden `escalateAfterSeconds`, ringer i 20 sekunder, og det gør en regel, som Terraform opretter uden `escalate_after_seconds`, også.
+
+En politiks beskeder er dens `greetingMessage`, `noAnswerMessage` og `noOneAvailableMessage`, og deres sprog er dens `greetingLanguage`: `de`, `ja`, `zh-TW` eller et andet sprog, et opkald kan tales på, eller tom for engelsk. Et sprog, som intet opkald kan tales på, afvises.
 
 ### Indstillinger for en eskaleringsregel
 

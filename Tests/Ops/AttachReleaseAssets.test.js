@@ -87,6 +87,18 @@ function agentBuild(suffix = "") {
   return { archive, zip, sums, files: [archive, zip, sums] };
 }
 
+// The agent's MSI and its SBOM, which build-msi.sh makes after GoReleaser
+// has written the checksums file, so it does not list them.
+function msiBuild(suffix = "") {
+  return [
+    built("oneuptime-infrastructure-agent-amd64.msi", `the MSI${suffix}`),
+    built(
+      "oneuptime-infrastructure-agent-amd64.msi.cdx.json",
+      `the MSI's SBOM${suffix}`,
+    ),
+  ];
+}
+
 async function attach(
   files,
   { whenPublished, releaseId = DRAFT, tag = TAG, env = {} } = {},
@@ -561,16 +573,25 @@ describe("on a release that is published already", () => {
   });
 
   test("--when-published verify-checksums succeeds, uploading nothing, when this run built the published files", async () => {
-    published(agentBuild());
-    // A second build of the same commit: the same bytes.
-    const again = agentBuild();
-    // The MSIs are not in the checksums file, and are not compared.
-    const msi = built(
-      "oneuptime-infrastructure-agent-amd64.msi",
-      "another MSI",
-    );
+    published({ files: [...agentBuild().files, ...msiBuild()] });
+    // A second build of the same commit: the same bytes, the MSIs too.
+    const again = [...agentBuild().files, ...msiBuild()];
 
-    const result = await attach([...again.files, msi], {
+    const result = await attach(again, {
+      whenPublished: "verify-checksums",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.out).toContain(
+      `with exactly the files this run built (its oneuptime_${TAG}_checksums.txt and every file it lists, and the 2 it cannot list: oneuptime-infrastructure-agent-amd64.msi, oneuptime-infrastructure-agent-amd64.msi.cdx.json): nothing to attach.`,
+    );
+    expect(fake.writes()).toEqual([]);
+  });
+
+  test("--when-published verify-checksums says only what the checksums file holds when it is given nothing else", async () => {
+    published(agentBuild());
+
+    const result = await attach(agentBuild().files, {
       whenPublished: "verify-checksums",
     });
 
@@ -578,7 +599,69 @@ describe("on a release that is published already", () => {
     expect(result.out).toContain(
       `with exactly the files this run built (its oneuptime_${TAG}_checksums.txt and every file it lists): nothing to attach.`,
     );
+  });
+
+  /*
+   * The MSIs are in no checksums file, as build-msi.sh makes them after
+   * GoReleaser: they are held to their own SHA-256 on the release. Until
+   * #11504 every build made other MSIs, and they were not compared.
+   */
+  test("--when-published verify-checksums fails, uploading nothing, when this run built another MSI", async () => {
+    published({ files: [...agentBuild().files, ...msiBuild()] });
+
+    const result = await attach(
+      [...agentBuild().files, ...msiBuild(" built again")],
+      { whenPublished: "verify-checksums" },
+    );
+
+    expect(result.status).toBe(1);
     expect(fake.writes()).toEqual([]);
+    expect(result.err).toContain(
+      `::error::its oneuptime-infrastructure-agent-amd64.msi has SHA-256 ${sha256(Buffer.from("the MSI"))}, and this run built ${sha256(Buffer.from("the MSI built again"))}`,
+    );
+    expect(result.err).toContain(
+      "::error::its oneuptime-infrastructure-agent-amd64.msi.cdx.json has SHA-256",
+    );
+    // The checksums file and what it lists are the published ones.
+    expect(result.err).not.toContain("_checksums.txt has SHA-256");
+    expect(result.err).not.toContain(".tar.gz has SHA-256");
+  });
+
+  test("--when-published verify-checksums fails when the release lacks an MSI this run built", async () => {
+    const build = agentBuild();
+    published(build);
+
+    const result = await attach([...build.files, ...msiBuild()], {
+      whenPublished: "verify-checksums",
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.err).toContain(
+      "::error::oneuptime-infrastructure-agent-amd64.msi is not on it, and this run built it",
+    );
+  });
+
+  test("--when-published verify-checksums fails when GitHub keeps no SHA-256 of an MSI to compare", async () => {
+    const files = [...agentBuild().files, ...msiBuild()];
+    fake.addRelease({
+      id: DRAFT,
+      tag: TAG,
+      draft: false,
+      assets: files.map((file) => {
+        return {
+          name: path.basename(file),
+          bytes: fs.readFileSync(file),
+          digest: path.basename(file).endsWith(".msi") ? null : undefined,
+        };
+      }),
+    });
+
+    const result = await attach(files, { whenPublished: "verify-checksums" });
+
+    expect(result.status).toBe(1);
+    expect(result.err).toContain(
+      "GitHub keeps no SHA-256 of its oneuptime-infrastructure-agent-amd64.msi, so it cannot be compared",
+    );
   });
 
   test("--when-published verify-checksums fails, uploading nothing, when this run built other bytes", async () => {
@@ -756,9 +839,9 @@ describe("what it is given", () => {
     expect(result.err).toContain("GITHUB_TOKEN (or GH_TOKEN) is not set");
   });
 
-  test("differencesFromChecksums reads GoReleaser's checksums file", () => {
+  test("differencesFromChecksums reads GoReleaser's checksums file, and holds each file it does not list to its own SHA-256", () => {
     const build = agentBuild();
-    const files = build.files.map((file) => {
+    const files = [...build.files, ...msiBuild()].map((file) => {
       return {
         name: path.basename(file),
         path: file,
@@ -788,6 +871,35 @@ describe("what it is given", () => {
         files,
       ),
     ).toEqual([`oneuptime_${TAG}_checksums.txt is not on it`]);
+    expect(
+      differencesFromChecksums(
+        {
+          assets: release.assets.filter((asset) => {
+            return !asset.name.endsWith(".msi");
+          }),
+        },
+        files,
+      ),
+    ).toEqual([
+      "oneuptime-infrastructure-agent-amd64.msi is not on it, and this run built it",
+    ]);
+    const msiAsset = release.assets.find((asset) => {
+      return asset.name.endsWith(".msi");
+    });
+    expect(
+      differencesFromChecksums(
+        {
+          assets: release.assets.map((asset) => {
+            return asset === msiAsset
+              ? { ...asset, digest: `sha256:${"0".repeat(64)}` }
+              : asset;
+          }),
+        },
+        files,
+      ),
+    ).toEqual([
+      `its oneuptime-infrastructure-agent-amd64.msi has SHA-256 ${"0".repeat(64)}, and this run built ${sha256(Buffer.from("the MSI"))}`,
+    ]);
   });
 });
 

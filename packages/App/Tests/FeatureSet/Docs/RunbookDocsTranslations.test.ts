@@ -66,7 +66,7 @@ const PAGES: ReadonlyArray<RunbookPage> = [
   { page: "runbooks/running", navTitle: "Running a Runbook" },
   { page: "runbooks/triggers", navTitle: "Runbook Triggers" },
   { page: "runbooks/variables", navTitle: "Runbook Variables" },
-  { page: "runbooks/agents", navTitle: "Runbook Agents" },
+  { page: "runbooks/agents", navTitle: "Runners" },
   {
     page: "runbooks/configuration",
     navTitle: "Runbook Configuration & Safety",
@@ -352,6 +352,12 @@ describe("the English pages", () => {
   });
 });
 
+/*
+ * Product names whose translated nav title intentionally stays the English
+ * product noun in many locales (matches how Glossary keeps "Runner").
+ */
+const PRODUCT_TITLES: ReadonlyArray<string> = ["Runners"];
+
 describe.each(LANGUAGES)("%s runbook pages", (language: string) => {
   describe.each(PAGES)("$page", (entry: RunbookPage) => {
     const english: string = englishPage(entry.page);
@@ -364,7 +370,11 @@ describe.each(LANGUAGES)("%s runbook pages", (language: string) => {
 
       expect(translated).not.toEqual(english);
       expect(typeof title).toBe("string");
-      expect(title).not.toBe(entry.navTitle);
+
+      if (!PRODUCT_TITLES.includes(entry.navTitle)) {
+        expect(title).not.toBe(entry.navTitle);
+      }
+
       expect(translated.split("\n")[0]).toBe(`# ${title}`);
     });
 

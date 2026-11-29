@@ -99,17 +99,29 @@ import {
   ResponseStepCompletion,
   ResponseTask,
   ResponseText,
+  ResponseUnvouchedForwarding,
 } from "./ResponsePlanTypes";
 import {
   OneStepRunRead,
   readOneStepRun,
 } from "../../../Types/SecurityPlaybook/SecurityPlaybookOneStepRun";
 import {
+  CROWDSEC_OWN_ADDRESS_RULE_NAME,
+  getCrowdSecAllowlistAddCommand,
+  getCrowdSecAllowlistCreateCommand,
+  getCrowdSecLiftCommand,
+} from "../../../Types/SecurityEvent/CrowdSec/CrowdSecOwnAddress";
+import {
   ACTION_ADD_EXCEPTION,
   ACTION_ASSIGN_TO_ME,
   ACTION_BLOCK_FILE,
   ACTION_BLOCK_FOR_7_DAYS,
   ACTION_BLOCK_FOR_A_DAY,
+  ACTION_LIFT_CROWDSEC_BAN,
+  STEP_ALLOWLIST_IN_CROWDSEC,
+  STEP_ALLOWLIST_IN_CROWDSEC_DETAIL,
+  STEP_LIFT_CROWDSEC_BAN,
+  STEP_LIFT_CROWDSEC_BAN_BY_HAND,
   ACTION_CLOSE_CASE,
   ACTION_DECLARE_INCIDENT,
   ACTION_MARK_CONTAINED,
@@ -521,6 +533,61 @@ export function getRuleResponseSteps(
   return steps;
 }
 
+// A ban CrowdSec made of one of the project's own addresses, as the plan steps it (#11519).
+export interface CrowdSecOwnAddressBanStep {
+  // The address or range, as blocks write it.
+  value: string;
+  // The CrowdSec connection whose alert it came in: what lifting it goes through.
+  connectionId: string;
+}
+
+/*
+ * CrowdSec's bans of the project's own addresses the case holds (#11519):
+ * each such detection (CrowdSecOwnAddressBans', known by its rule name),
+ * its address and the connection it came in through, each address once -
+ * the opening detection's first.
+ */
+export function getCrowdSecOwnAddressBans(
+  matches: SecurityCaseMatchesJson | null,
+): Array<CrowdSecOwnAddressBanStep> {
+  if (!matches) {
+    return [];
+  }
+
+  const bans: Array<CrowdSecOwnAddressBanStep> = [];
+  const seen: Set<string> = new Set<string>();
+  const opening: SecurityCaseMatchedDetectionJson | null =
+    getOpeningMatchedDetection(matches);
+
+  for (const detection of [
+    ...(opening ? [opening] : []),
+    ...matches.detections.filter(
+      (candidate: SecurityCaseMatchedDetectionJson): boolean => {
+        return candidate !== opening;
+      },
+    ),
+  ]) {
+    const value: string = detection.groupValue.trim();
+
+    if (
+      detection.source !== SecurityDetectionSource.ConnectedProduct ||
+      detection.ruleName !== CROWDSEC_OWN_ADDRESS_RULE_NAME ||
+      !value ||
+      seen.has(value.toLowerCase())
+    ) {
+      continue;
+    }
+
+    seen.add(value.toLowerCase());
+    bans.push({
+      value,
+      connectionId: (detection.securityEventConnectionId || "").trim(),
+    });
+  }
+
+  return bans;
+}
+
 // ---------- What the case is about ----------
 
 /*
@@ -773,6 +840,7 @@ interface StepToAdd {
   action?: ResponseAction | undefined;
   addressBlock?: ResponseAddressBlock | undefined;
   address?: string | undefined;
+  unvouchedForwarding?: ResponseUnvouchedForwarding | undefined;
   isBlockHelpShown?: boolean | undefined;
   // The case says it is done: it is assigned, contained, a playbook ran.
   isDoneByCase?: boolean | undefined;
@@ -1163,6 +1231,9 @@ export function buildResponsePlan(input: ResponsePlanInput): ResponsePlan {
       copyValue: step.copyValue,
       ...(step.addressBlock ? { addressBlock: step.addressBlock } : {}),
       ...(step.address ? { address: step.address } : {}),
+      ...(step.unvouchedForwarding
+        ? { unvouchedForwarding: step.unvouchedForwarding }
+        : {}),
       ...(step.isBlockHelpShown ? { isBlockHelpShown: true } : {}),
       /*
        * A closed case is done with: nothing more to press. Nor is a step the
@@ -1322,6 +1393,58 @@ export function buildResponsePlan(input: ResponsePlanInput): ResponsePlan {
 
   addRuleSteps(DetectionRuleResponsePhase.Contain, ResponsePhase.Contain);
 
+  /*
+   * CrowdSec banned one of the project's own addresses (#11519): lift the
+   * ban first - one click through the CrowdSec connection that sent its
+   * alert, where that connection may change CrowdSec (a CrowdSec
+   * destination of the blocklist is it), on the CrowdSec host otherwise.
+   * And never a step to block the address: it is the project's own.
+   */
+  const ownAddressBans: Array<CrowdSecOwnAddressBanStep> =
+    getCrowdSecOwnAddressBans(input.matches);
+  const ownAddresses: Set<string> = new Set(
+    ownAddressBans.map((ban: CrowdSecOwnAddressBanStep): string => {
+      return canonicalAddress(ban.value) || ban.value;
+    }),
+  );
+  const crowdSecHolders: Array<SecurityBlockHolder> = (
+    input.blocklist?.holders || []
+  ).filter((holder: SecurityBlockHolder): boolean => {
+    return holder.provider === SecurityBlockDestinationProvider.CrowdSec;
+  });
+
+  for (const ban of ownAddressBans) {
+    const canLift: boolean = crowdSecHolders.some(
+      (holder: SecurityBlockHolder): boolean => {
+        return (
+          Boolean(ban.connectionId) && holder.connectionId === ban.connectionId
+        );
+      },
+    );
+    const command: string = getCrowdSecLiftCommand(ban.value) || ban.value;
+
+    add({
+      key: getResponseStepKey(RESPONSE_STEP_KINDS.liftCrowdSecBan, ban.value),
+      phase: ResponsePhase.Contain,
+      text: {
+        template: canLift
+          ? STEP_LIFT_CROWDSEC_BAN
+          : STEP_LIFT_CROWDSEC_BAN_BY_HAND,
+        values: { value: ban.value },
+      },
+      copyValue: command,
+      ...(canLift
+        ? {
+            action: {
+              kind: ResponseActionKind.LiftCrowdSecBan,
+              title: ACTION_LIFT_CROWDSEC_BAN,
+              crowdSecBan: { connectionId: ban.connectionId, value: ban.value },
+            },
+          }
+        : { isOutsideOneUptime: true }),
+    });
+  }
+
   const aiPlaybook: ResponsePlaybook | null = input.ai?.suggestedPlaybookId
     ? playbooksById.get(input.ai.suggestedPlaybookId) || null
     : null;
@@ -1344,7 +1467,10 @@ export function buildResponsePlan(input: ResponsePlanInput): ResponsePlan {
 
     const address: string | null = canonicalAddress(entity.value);
 
-    return !address || !claimedOnly.has(address);
+    // The project's own address CrowdSec banned is lifted above, never blocked (#11519).
+    return (
+      !address || (!claimedOnly.has(address) && !ownAddresses.has(address))
+    );
   });
 
   const holders: Array<SecurityBlockHolder> = input.blocklist?.holders || [];
@@ -1353,19 +1479,42 @@ export function buildResponsePlan(input: ResponsePlanInput): ResponsePlan {
     C2_ATTACK_IDS,
   );
 
+  /*
+   * The case's addresses its requests named as a client that came through
+   * a proxy nothing vouches for (#11498), as its matches say them: the
+   * client may have written one, and its block step says so.
+   */
+  const unvouchedByAddress: Map<string, ResponseUnvouchedForwarding> =
+    new Map();
+
+  for (const unvouched of input.matches?.unvouchedAddresses || []) {
+    const address: string | null = canonicalAddress(unvouched.address);
+
+    if (address && !unvouchedByAddress.has(address)) {
+      unvouchedByAddress.set(address, {
+        proxy: unvouched.proxy,
+        reason: unvouched.reason,
+      });
+    }
+  }
+
   for (const entity of containEntities) {
     switch (entity.type) {
       case SecurityEntityType.IpAddress: {
         const isPublic: boolean =
           getSecurityAddressScope(entity.value) === SecurityAddressScope.Public;
+        const canonical: string | null = canonicalAddress(entity.value);
+        const unvouchedForwarding: ResponseUnvouchedForwarding | undefined =
+          canonical ? unvouchedByAddress.get(canonical) : undefined;
 
         if (isPublic && input.addressBlocking) {
-          add(
-            getBlockAddressStep({
+          add({
+            ...getBlockAddressStep({
               value: entity.value,
               blocking: input.addressBlocking,
             }),
-          );
+            unvouchedForwarding,
+          });
         } else {
           add({
             key: getResponseStepKey(
@@ -1383,6 +1532,8 @@ export function buildResponsePlan(input: ResponsePlanInput): ResponsePlan {
             },
             isOutsideOneUptime: true,
             copyValue: entity.value,
+            // A block by hand is a block all the same.
+            ...(isPublic ? { unvouchedForwarding } : {}),
           });
         }
 
@@ -1719,6 +1870,31 @@ export function buildResponsePlan(input: ResponsePlanInput): ResponsePlan {
   }
 
   // ----- Fix -----
+
+  /*
+   * What lets CrowdSec ban the project's own address is that nothing tells
+   * it not to (#11519): allowlist it there, which lifts its decisions on it
+   * too, and CrowdSec's Security Engine never bans it again.
+   */
+  for (const ban of ownAddressBans) {
+    add({
+      key: getResponseStepKey(
+        RESPONSE_STEP_KINDS.allowlistInCrowdSec,
+        ban.value,
+      ),
+      phase: ResponsePhase.Fix,
+      text: {
+        template: STEP_ALLOWLIST_IN_CROWDSEC,
+        values: { value: ban.value },
+      },
+      detail: {
+        template: STEP_ALLOWLIST_IN_CROWDSEC_DETAIL,
+        values: { command: getCrowdSecAllowlistCreateCommand() },
+      },
+      isOutsideOneUptime: true,
+      copyValue: getCrowdSecAllowlistAddCommand(ban.value) || ban.value,
+    });
+  }
 
   /*
    * A rule that says how to fix what let it happen is followed: its steps

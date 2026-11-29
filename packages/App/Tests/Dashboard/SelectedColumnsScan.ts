@@ -158,16 +158,33 @@ export interface SelectedColumnsScan {
 }
 
 /*
+ * The two markers no Dashboard reader holds alone (#11653). The SSO marker
+ * alone is held by a session that has not signed in with the SSO its
+ * project requires: every request in the project refuses it, and the
+ * Dashboard sends it to the project's SSO page, so it reads no page of the
+ * project - only the project list across projects, which
+ * UnAuthorizedSsoUserReadsGuard holds. Every member holds it too, beside
+ * Project User, and is weighed as the member they are. Project API Key is
+ * held by API keys alone, which read no Dashboard page.
+ */
+export const NOT_DASHBOARD_READERS: ReadonlyArray<Permission> = [
+  Permission.UnAuthorizedSsoUser,
+  Permission.ProjectApiKey,
+];
+
+/*
  * The readers a table lets in, each by the one permission that lets them
  * in: its read permissions, and its operation's wildcard on an operational
- * resource.
+ * resource - but the markers no Dashboard reader holds alone.
  */
 export const getTableReaders: (model: BaseModel) => Array<Permission> = (
   model: BaseModel,
 ): Array<Permission> => {
   const tablePermissions: Array<Permission> = Array.from(
     new Set(model.getReadPermissions() || []),
-  );
+  ).filter((permission: Permission): boolean => {
+    return !NOT_DASHBOARD_READERS.includes(permission);
+  });
   const wildcard: Permission | null = HeldPermissionsUtil.getModelWildcard({
     isOperationalResource: model.isOperationalResource,
     operation: "read",

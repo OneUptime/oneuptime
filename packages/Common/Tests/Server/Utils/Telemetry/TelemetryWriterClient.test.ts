@@ -8,6 +8,7 @@ import {
   WriterPostFn,
   WriterPostResult,
   createTelemetryWriterTransport,
+  getGroupSplit,
   getTelemetryWriterRequestTimeoutMs,
   getTelemetryWriterUrl,
   isTelemetryWriterForwardingEnabled,
@@ -278,6 +279,146 @@ describe("TelemetryWriterClient", () => {
         expect(
           Buffer.byteLength(JSON.stringify(call.body), "utf8"),
         ).toBeLessThanOrEqual(100);
+      }
+    });
+
+    /*
+     * A group is the submissions of several jobs, one after another. Split
+     * in two posts, one could be stored and the other fail - so it is split
+     * between submissions, never inside one: each job's rows go in one post,
+     * stored together or not at all. A Kubernetes cost job's retry skips the
+     * windows it finds stored (#11545), so a job split across posts could
+     * have lost the rows of the one that failed.
+     */
+    test("an oversized group splits between submissions, never inside one", async () => {
+      process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"] = "120";
+      const { post, calls } = makePost([
+        { statusCode: 200 },
+        { statusCode: 200 },
+        { statusCode: 200 },
+      ]);
+      const transport: FanInInsertTransport =
+        createTelemetryWriterTransport(post);
+
+      // Three jobs' submissions: 3 rows, 1 row and 2 rows.
+      const rows: Array<JSONObject> = [
+        { job: "a", n: 1 },
+        { job: "a", n: 2 },
+        { job: "a", n: 3 },
+        { job: "b", n: 1 },
+        { job: "c", n: 1 },
+        { job: "c", n: 2 },
+      ];
+      await transport(TARGET, rows, {
+        dedupToken: "group",
+        clickhouseSettings: undefined,
+        submissionRowCounts: [3, 1, 2],
+      });
+
+      // Every row once, in order, and no job's rows in two posts.
+      const posted: Array<Array<JSONObject>> = calls.map((call: PostCall) => {
+        return call.body["rows"] as Array<JSONObject>;
+      });
+      expect(posted.flat()).toEqual(rows);
+      expect(posted.length).toBeGreaterThan(1);
+
+      const postsOfJob: Map<string, Set<number>> = new Map();
+      posted.forEach((postRows: Array<JSONObject>, index: number): void => {
+        for (const row of postRows) {
+          const job: string = String(row["job"]);
+          postsOfJob.set(job, (postsOfJob.get(job) || new Set()).add(index));
+        }
+      });
+      for (const [, posts] of postsOfJob) {
+        expect(posts.size).toBe(1);
+      }
+
+      // The first cut is at the end of the submission nearest the middle.
+      expect(posted[0]).toEqual(rows.slice(0, 3));
+    });
+
+    test("a lone submission too big to post whole is halved by rows, as it always was", async () => {
+      process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"] = "90";
+      const { post, calls } = makePost([
+        { statusCode: 200 },
+        { statusCode: 200 },
+      ]);
+      const transport: FanInInsertTransport =
+        createTelemetryWriterTransport(post);
+
+      const rows: Array<JSONObject> = [{ a: 1 }, { a: 2 }, { a: 3 }, { a: 4 }];
+      await transport(TARGET, rows, {
+        dedupToken: "job-1:LogTable:0",
+        clickhouseSettings: undefined,
+        submissionRowCounts: [4],
+      });
+
+      expect(calls).toHaveLength(2);
+      expect(calls[0]!.body["rows"]).toEqual([{ a: 1 }, { a: 2 }]);
+      expect(calls[1]!.body["rows"]).toEqual([{ a: 3 }, { a: 4 }]);
+    });
+
+    test("row counts that do not add up to the group are not trusted: halved by rows", async () => {
+      process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"] = "90";
+      const { post, calls } = makePost([
+        { statusCode: 200 },
+        { statusCode: 200 },
+      ]);
+      const transport: FanInInsertTransport =
+        createTelemetryWriterTransport(post);
+
+      const rows: Array<JSONObject> = [{ a: 1 }, { a: 2 }, { a: 3 }, { a: 4 }];
+      await transport(TARGET, rows, {
+        dedupToken: "job-1:LogTable:0",
+        clickhouseSettings: undefined,
+        submissionRowCounts: [1, 1],
+      });
+
+      expect(calls).toHaveLength(2);
+      expect(calls[0]!.body["rows"]).toEqual([{ a: 1 }, { a: 2 }]);
+    });
+
+    test("getGroupSplit cuts at the submission boundary nearest the middle, and carries each half's submissions", () => {
+      expect(
+        getGroupSplit({ rowCount: 6, submissionRowCounts: [3, 1, 2] }),
+      ).toEqual({
+        index: 3,
+        firstRowCounts: [3],
+        secondRowCounts: [1, 2],
+      });
+      expect(
+        getGroupSplit({ rowCount: 4, submissionRowCounts: [1, 1, 1, 1] }),
+      ).toEqual({
+        index: 2,
+        firstRowCounts: [1, 1],
+        secondRowCounts: [1, 1],
+      });
+      // One boundary only: there, however lopsided.
+      expect(
+        getGroupSplit({ rowCount: 6, submissionRowCounts: [5, 1] }),
+      ).toEqual({
+        index: 5,
+        firstRowCounts: [5],
+        secondRowCounts: [1],
+      });
+    });
+
+    test("getGroupSplit halves by rows a lone submission, and counts it cannot trust", () => {
+      for (const counts of [
+        undefined,
+        [6],
+        [2, 2],
+        [3, 0, 3],
+        [7, -1],
+        [2.5, 3.5],
+      ]) {
+        expect(
+          getGroupSplit({ rowCount: 6, submissionRowCounts: counts }),
+        ).toEqual({
+          index: 3,
+          firstRowCounts: undefined,
+          secondRowCounts: undefined,
+        });
       }
     });
 

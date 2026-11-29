@@ -20,6 +20,7 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  ebpf.enabled: true
 tests:
   - it: defines the filter by default, scoped to OBI's http.server datapoints for GET on port 9229 of the inspector's routes
     asserts:

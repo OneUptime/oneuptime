@@ -205,7 +205,7 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 Den svarer `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.` Med `-o json` svarer den med `_id` til posten og `"deleted": true`.
 
 > [!CAUTION]
-> `delete` fjerner posten med en gang. CLI-en ber deg ikke bekrefte, og det kan ikke angres. Den godtar `--force`, for skript som er skrevet med det, og `--force` endrer ingenting.
+> Det finnes ingen angring. I en terminal ber `delete` deg bekrefte før posten fjernes. I et ikke-interaktivt skript eller en pipe avvises det med mindre `--force` eller `-y` (`--yes`) er oppgitt.
 
 ### En egendefinert rolle som arbeidsflyter kjører som
 

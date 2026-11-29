@@ -31,6 +31,7 @@ import GlossaryTerm, {
 export const QUICKSTART_DOCS_PAGE: string = "introduction/quickstart";
 export const CORE_CONCEPTS_DOCS_PAGE: string = "introduction/core-concepts";
 export const GLOSSARY_INDEX_DOCS_PAGE: string = "introduction/glossary";
+export const WHICH_ONE_DOCS_PAGE: string = "introduction/which-one";
 
 // A definition shows at most this many sentences: anything longer is docs.
 export const GLOSSARY_DEFINITION_MAX_SENTENCES: number = 3;

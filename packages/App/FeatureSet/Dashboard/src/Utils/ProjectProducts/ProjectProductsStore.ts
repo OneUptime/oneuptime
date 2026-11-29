@@ -5,6 +5,7 @@ import { getProductOfTable } from "Common/Types/Product/ProductOfTable";
 import { withProductPinned } from "Common/Types/Product/ProductPins";
 import { ProductUsage } from "Common/Types/Product/ProductUsage";
 import {
+  ProjectProductsPreset,
   getHiddenProducts,
   parseProjectProductSettings,
 } from "Common/Types/Product/ProjectProducts";
@@ -23,8 +24,11 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import {
   fetchProjectProducts,
   postEveryProductShown,
+  postHiddenProducts,
   postPinnedProducts,
   postProductShown,
+  postProductsShown,
+  postProjectProductsPreset,
 } from "./ProjectProductsApi";
 
 /*
@@ -745,6 +749,42 @@ export default class ProjectProducts {
     data: { product: ProductKey; isShown: boolean },
   ): Promise<void> {
     ProjectProducts.setAnswer(projectId, await postProductShown(data));
+  }
+
+  /*
+   * Shows or hides several products for the project in one request, and
+   * records the server's answer. Throws with the server's words when it refuses.
+   */
+  public static async setProductsShown(
+    projectId: ObjectID | string,
+    data: { products: ReadonlyArray<ProductKey>; isShown: boolean },
+  ): Promise<void> {
+    ProjectProducts.setAnswer(projectId, await postProductsShown(data));
+  }
+
+  /*
+   * Replaces the project's hidden product list in one request, and records
+   * the server's answer. Throws with the server's words when it refuses.
+   */
+  public static async setHiddenProducts(
+    projectId: ObjectID | string,
+    hidden: ReadonlyArray<ProductKey>,
+  ): Promise<void> {
+    ProjectProducts.setAnswer(projectId, await postHiddenProducts(hidden));
+  }
+
+  /*
+   * Applies a workspace preset in one request, and records the server's
+   * answer. Throws with the server's words when it refuses.
+   */
+  public static async applyPreset(
+    projectId: ObjectID | string,
+    preset: ProjectProductsPreset,
+  ): Promise<void> {
+    ProjectProducts.setAnswer(
+      projectId,
+      await postProjectProductsPreset(preset),
+    );
   }
 
   // Shows every product again, for the project.

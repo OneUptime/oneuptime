@@ -74,7 +74,7 @@ export function goSteps(options: CrossplaneProviderOptions): Array<GoStep> {
     { title: "Building the code generators", command: "go build -o bin/ tool" },
     {
       title: "Reading the Terraform provider's schema",
-      command: "go run ./cmd/schema config/schema.json",
+      command: "go run -trimpath ./cmd/schema config/schema.json",
     },
     {
       title: "Reading the Terraform provider's docs",
@@ -82,7 +82,7 @@ export function goSteps(options: CrossplaneProviderOptions): Array<GoStep> {
     },
     {
       title: "Generating the managed resources",
-      command: "go run ./cmd/generator .",
+      command: "go run -trimpath ./cmd/generator .",
     },
     {
       title: "Generating deep copies and CRDs",
@@ -98,7 +98,7 @@ export function goSteps(options: CrossplaneProviderOptions): Array<GoStep> {
     { title: "Tidying the Go modules", command: "go mod tidy" },
     {
       title: "Building the provider",
-      command: `go build -ldflags "-X ${MODULE_PATH}/internal/version.Version=v${options.version}" -o bin/provider ./cmd/provider`,
+      command: `go build -trimpath -ldflags "-X ${MODULE_PATH}/internal/version.Version=v${options.version}" -o bin/provider ./cmd/provider`,
     },
   ];
 }

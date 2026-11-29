@@ -18,7 +18,6 @@ import DatabaseService from "../../../Server/Services/DatabaseService";
 import TeamCustomRoleService from "../../../Server/Services/TeamCustomRoleService";
 import TeamPermissionService from "../../../Server/Services/TeamPermissionService";
 import APIKeyAccessPermission from "../../../Server/Utils/APIKey/AccessPermission";
-import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
@@ -732,10 +731,11 @@ describePostgres(
           apiKeyId,
         );
 
-      // The defaults every key carries, whatever it was given.
+      // The defaults every key carries, whatever it was given: Project API Key among them (#11653).
       const defaults: Array<Permission> =
-        UserPermissionUtil.getDefaultUserTenantAccessPermission(
+        APIKeyAccessPermission.withApiKeyDefaults(
           projectId,
+          [],
         ).permissions.map((row: UserPermission): Permission => {
           return row.permission;
         });

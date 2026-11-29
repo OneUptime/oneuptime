@@ -17,6 +17,7 @@ import {
   SecurityTelemetrySearchValue,
   getTelemetrySearchValues,
 } from "../../../../../Utils/SecurityCase/SecurityTelemetrySearch";
+import { readStatementValues } from "../../../../Helpers/StatementEcho";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -73,10 +74,18 @@ function build(
   return statement!;
 }
 
-// Every value bound to the statement, flattened.
+/*
+ * Every value bound to the statement, flattened, as the query reads it: a
+ * case's values are sent kept out of ClickHouse's records (#11623), hex,
+ * decoded here.
+ */
 function boundValues(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params).flatMap(
+  return readStatementValues(statement).flatMap(
     (value: unknown): Array<unknown> => {
+      if (value === undefined) {
+        return [];
+      }
+
       return Array.isArray(value) ? value : [value];
     },
   );
@@ -120,8 +129,13 @@ describe("the statement of one table and one search", () => {
      * its case, or an attribute holds one of its spellings (which the
      * attribute index serves): never every line of the window.
      */
+    /*
+     * Kept out of ClickHouse's records (#11623): both decoded from
+     * identity() as the read runs - ORed with the message's search, which
+     * no index reads, the attribute values are read by no index either.
+     */
     expect(query).toMatch(
-      /AND \(multiSearchAnyCaseInsensitive\(ifNull\(body, ''\), \{p\d+:Array\(String\)\}\) OR hasAny\(mapValues\(attributes\), \{p\d+:Array\(String\)\}\)\)/,
+      /AND \(multiSearchAnyCaseInsensitive\(ifNull\(body, ''\), CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\)\) OR hasAny\(mapValues\(attributes\), CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\)\)\)/,
     );
     expect(query).toContain("primaryEntityId NOT IN (");
     // One entry of the ARRAY JOIN a value, its message matched by its pattern.
@@ -176,7 +190,7 @@ describe("the statement of one table and one search", () => {
     expect(query).not.toContain("body");
     expect(query).toContain("toUInt8(0), ");
     expect(query).toMatch(
-      /AND \(hasAny\(mapValues\(attributes\), \{p\d+:Array\(String\)\}\)\)/,
+      /AND \(hasAny\(mapValues\(attributes\), \(SELECT CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\)\)\)\)/,
     );
   });
 
@@ -193,7 +207,7 @@ describe("the statement of one table and one search", () => {
     const query: string = build().query;
 
     expect(query).toMatch(
-      /mapFilter\(\(mentionKey, mentionValue\) -> NOT startsWith\(mentionKey, \{p\d+:String\}\) AND has\(\{p\d+:Array\(String\)\}, mentionValue\), attributes\)/,
+      /mapFilter\(\(mentionKey, mentionValue\) -> NOT startsWith\(mentionKey, \{p\d+:String\}\) AND has\(CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\), mentionValue\), attributes\)/,
     );
   });
 

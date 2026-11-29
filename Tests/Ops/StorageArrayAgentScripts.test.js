@@ -1948,6 +1948,7 @@ describe("agents/StorageArrayAgent/install.sh: the container name helpers", () =
     const result = spawnSync(
       "bash",
       [
+        "--norc",
         "-c",
         `AGENT_SERVICE=${DEFAULT_CONTAINER}\nDEFAULT_CONTAINER_NAME=${DEFAULT_CONTAINER}\n${helpers}\n${body}`,
         "helpers",

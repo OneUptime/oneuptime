@@ -24,6 +24,12 @@ import {
   TwilioMessageKind,
 } from "../../Utils/Project/TwilioAccount";
 import TwilioPhoneNumbers from "../../Types/CallAndSMS/TwilioPhoneNumbers";
+import {
+  getVerificationCodeSms,
+  VerificationCodeSmsKind,
+} from "../../Utils/Sms/VerificationCodeSms";
+import UserLanguage from "../Utils/Notification/UserLanguage";
+import { getCodeTextTranslator } from "../Utils/ServerTranslation";
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -337,6 +343,10 @@ export class Service extends DatabaseService<Model> {
      * took the SMS (failIfNotSent makes a deliberate non-send an answer
      * too), where it used to be sent fire-and-forget and announced as sent
      * whatever happened.
+     *
+     * In the language the person reads OneUptime in (#11548), as the code
+     * of a number they are paged on is (UserSmsService): English for one
+     * who reads English, and for a read of their language that fails.
      */
     const projectTwilioConfig: TwilioConfig | undefined =
       await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
@@ -344,13 +354,19 @@ export class Service extends DatabaseService<Model> {
         TwilioMessageKind.SMS,
       );
 
+    const message: string = getVerificationCodeSms({
+      code: code,
+      kind: VerificationCodeSmsKind.IncomingCallRouting,
+      translator: getCodeTextTranslator(
+        await UserLanguage.getLanguage(item.userId),
+      ),
+    });
+
     ChannelVerification.throwIfNotSent(
       await SmsService.sendSms(
         {
           to: item.phone!,
-          message:
-            "This message is from OneUptime. Your verification code for incoming call routing is " +
-            code,
+          message: message,
         },
         {
           projectId: item.projectId,

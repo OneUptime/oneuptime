@@ -41,7 +41,7 @@ Il server è senza stato: non emette id di sessione e ogni richiesta è indipend
 - **Manutenzione programmata**: creare e gestire eventi di manutenzione.
 - **Telemetria**: interrogare log, metriche, tracce, eccezioni, log dei monitor, eventi di sicurezza e altro, in sola lettura.
 
-Ci sono strumenti per creare, leggere, elencare, aggiornare, eliminare e contare per 60 tipi di record, strumenti per elencare e contare per 9 tipi di telemetria, e strumenti pensati per la risposta agli incidenti. Un tipo di record senza campi modificabili una volta creato, come il collegamento di un incidente a un avviso, non ha lo strumento di aggiornamento. Gli strumenti in sola lettura hanno `readOnlyHint` e ogni strumento che modifica qualcosa ha `destructiveHint`, così un client può eseguire da solo le chiamate in sola lettura e chiederti conferma prima di qualsiasi modifica. `openWorldHint` contrassegna gli strumenti che vanno oltre il tuo progetto: gli strumenti delle pagine di stato pubbliche; le modifiche mostrate su una pagina di stato e inviate ai suoi iscritti, come un nuovo incidente, un cambio del suo stato o una nota pubblica; gli inviti, inviati per email a persone che non fanno necessariamente già parte del tuo progetto; e gli strumenti che creano o modificano un monitor, un archivio dati o uno strumento di BI, perché poi OneUptime raggiunge l'indirizzo che gli dai. Una chiamata a uno strumento fallita torna come risultato dello strumento (`isError: true`) con uno `statusCode`, i dettagli e un suggerimento, non come errore del protocollo MCP, così l'agente può leggere l'errore e correggersi.
+Ci sono strumenti per creare, leggere, elencare, aggiornare, eliminare e contare per 66 tipi di record, strumenti per elencare e contare per 9 tipi di telemetria, e strumenti pensati per la risposta agli incidenti. Un tipo di record senza campi modificabili una volta creato, come il collegamento di un incidente a un avviso, non ha lo strumento di aggiornamento. Gli strumenti in sola lettura hanno `readOnlyHint` e ogni strumento che modifica qualcosa ha `destructiveHint`, così un client può eseguire da solo le chiamate in sola lettura e chiederti conferma prima di qualsiasi modifica. `openWorldHint` contrassegna gli strumenti che vanno oltre il tuo progetto: gli strumenti delle pagine di stato pubbliche; le modifiche mostrate su una pagina di stato e inviate ai suoi iscritti, come un nuovo incidente, un cambio del suo stato o una nota pubblica; gli inviti, inviati per email a persone che non fanno necessariamente già parte del tuo progetto; e gli strumenti che creano o modificano un monitor, un archivio dati o uno strumento di BI, perché poi OneUptime raggiunge l'indirizzo che gli dai. Una chiamata a uno strumento fallita torna come risultato dello strumento (`isError: true`) con uno `statusCode`, i dettagli e un suggerimento, non come errore del protocollo MCP, così l'agente può leggere l'errore e correggersi. Per impostazione predefinita, `tools/list` restituisce il profilo selezionato `core` (meno di 60 strumenti) così che i client IDE restino nei propri limiti; aggiungi `?toolsets=core,incidents,monitors,telemetry` o `?toolsets=all` per scegliere quali gruppi elencare. I campi data e colore accettano stringhe ISO-8601 semplici (`"2026-07-04T00:00:00Z"`) e colori esadecimali (`"#ff0000"`) oltre agli oggetti tipizzati.
 
 ## Prima di iniziare
 
@@ -88,7 +88,7 @@ Aggiungi questo alla tua configurazione MCP (vedi [VS Code con GitHub Copilot](#
 
 Qualsiasi altro client che supporta l'autorizzazione MCP funziona allo stesso modo: dagli l'indirizzo e scopre da solo tutto il resto. Vedi [Accedere (OAuth 2.1)](#accedere-oauth-21) per il protocollo.
 
-Anche la dashboard ha questi passaggi, con l'indirizzo della tua istanza già inserito: **Impostazioni del progetto → IA → Server MCP**. E da qualsiasi risorsa (un monitor, un incidente, una pagina di stato e così via), espandi **Sviluppatori** nel suo menu laterale e scegli **Assistenti IA**: quella pagina suggerisce anche prompt che nominano la risorsa e il suo ID, così l'assistente la trova subito. Per una risorsa per cui il server MCP non ha ancora strumenti, come un flusso di lavoro, la pagina mostra come un assistente in grado di eseguire comandi può lavorarci tramite l'API REST.
+Anche la dashboard ha questi passaggi, con l'indirizzo della tua istanza già inserito: **Impostazioni del progetto → IA → Server MCP**. E da qualsiasi risorsa (un monitor, un incidente, una pagina di stato e così via), espandi **Sviluppatori** nel suo menu laterale e scegli **Assistenti IA**: quella pagina suggerisce anche prompt che nominano la risorsa e il suo ID, così l'assistente la trova subito. Per una risorsa per cui il server MCP non ha ancora strumenti, come un gruppo di monitor, la pagina mostra come un assistente in grado di eseguire comandi può lavorarci tramite l'API REST.
 
 ## Accedere con OneUptime
 
@@ -251,6 +251,8 @@ Senza una chiave API né un accesso, un client può usare gli strumenti pubblici
 - **`oneuptime_help`**: aiuto e indicazioni sugli strumenti MCP di OneUptime
 - **`oneuptime_list_resources`**: le risorse e cosa puoi fare con ciascuna
 - **`oneuptime_describe_resource`**: i campi di una risorsa e come filtrare, ordinare e selezionare in base a essi
+- **`search_docs`**: cerca nella documentazione integrata di OneUptime
+- **`read_docs`**: leggi una pagina di documentazione completa in Markdown
 - **`get_public_status_page_overview`**: la panoramica di una pagina di stato pubblica
 - **`get_public_status_page_incidents`**: gli incidenti di una pagina di stato pubblica
 - **`get_public_status_page_scheduled_maintenance`**: i suoi eventi di manutenzione
@@ -336,6 +338,8 @@ Oltre agli strumenti per ogni tipo di record, il server ha strumenti pensati per
 Un ciclo tipico: `list_incidents` → `acknowledge_incident` → indagare con `list_logs` → `add_incident_note` (pubblica) → `resolve_incident`.
 
 Lo strumento **`oneuptime_whoami`** restituisce il progetto a cui appartengono le tue credenziali (il suo ID e il suo nome). Per un client che ha effettuato l'accesso, dice anche con quale utente è collegato e se può apportare modifiche. È una buona prima chiamata perché un agente si orienti, e poiché gli strumenti di creazione prendono `projectId` dalle credenziali, l'agente non deve mai passare un ID di progetto.
+
+Lo strumento **`get_setup_health`** verifica cosa è configurato male o manca nel progetto (monitor senza policy di reperibilità, metodi di notifica non verificati, probe disconnesse, pagine di stato senza monitor) e restituisce la correzione consigliata per ogni riscontro. Non modifica nulla.
 
 Lo strumento **`get_data_table_freshness`** dice a un agente se una tabella che Data Observability sorveglia è aggiornata prima che ne usi i dati: aggiornata o in ritardo rispetto al ritmo della tabella stessa, quando è cambiata l'ultima volta, i suoi alert aperti e com'è andata l'ultima esecuzione di ogni pipeline che la scrive. Passa `table` come `schema.table`, solo il nome della tabella o il suo ID. Non modifica nulla.
 
@@ -527,8 +531,10 @@ Il server MCP è senza stato: non emette né traccia id di sessione, quindi ogni
 | Avvisi | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Pagine di stato | Status Page, Status Page Announcement |
 | Manutenzione programmata | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Team e reperibilità | Team, On-Call Policy |
+| Team e reperibilità | Team, On-Call Policy, On-Call Schedule |
 | Etichette | Label |
+| Servizi, SLO e host | Service, Service Level Objective, Host |
+| Flussi di lavoro e runbook | Workflow, Runbook |
 | Sicurezza | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
 | Sicurezza dei dati | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Osservabilità dei dati | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |

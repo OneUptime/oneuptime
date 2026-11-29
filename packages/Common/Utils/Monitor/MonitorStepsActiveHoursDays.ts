@@ -199,8 +199,9 @@ export default class MonitorStepsActiveHoursDays {
       );
     } catch (err) {
       if (err instanceof BadDataException) {
+        // Which criteria's hours, in a sentence, then the refusal's own: what is wrong and what to write instead.
         throw new BadDataException(
-          `Active hours of criteria "${criteria.name}": ${err.message}`,
+          `The active hours of criteria "${criteria.name}" were not saved. ${err.message}`,
         );
       }
 

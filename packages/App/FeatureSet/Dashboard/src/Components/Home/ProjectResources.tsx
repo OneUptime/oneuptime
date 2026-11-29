@@ -153,7 +153,7 @@ export const PROJECT_RESOURCES: Array<ProjectResourceDefinition> = [
     key: ProjectResourceKey.Workflows,
     product: ProductKey.Workflows,
     title: translationKey("Workflows"),
-    icon: IconProp.FlowDiagram,
+    icon: IconProp.Workflow,
     iconColor: "sky",
     pageMap: PageMap.WORKFLOWS,
     count: (projectId: ObjectID): Promise<number> => {

@@ -1,4 +1,5 @@
 import {
+  NOT_DASHBOARD_READERS,
   SIGNED_IN_PERMISSIONS,
   SelectedColumnFinding,
   SelectedColumnsScan,
@@ -17,6 +18,7 @@ import { SelectedColumnSite } from "./RelationSelectScan";
 import CloudBudget from "Common/Models/DatabaseModels/CloudBudget";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Project from "Common/Models/DatabaseModels/Project";
+import ProjectSSO from "Common/Models/DatabaseModels/ProjectSso";
 import Service from "Common/Models/DatabaseModels/Service";
 import VideoCallConnection from "Common/Models/DatabaseModels/VideoCallConnection";
 import ColumnRefusalMessage from "Common/Server/Types/Database/Permissions/ColumnRefusalMessage";
@@ -332,6 +334,46 @@ describe("the readers a table lets in, as the server weighs them", () => {
         [...new Set([reader, ...SIGNED_IN_PERMISSIONS])].sort(),
       );
     }
+  });
+
+  /*
+   * The SSO marker alone is a session that has not signed in with the SSO
+   * its project requires: refused every request in the project and sent to
+   * its SSO page, it reads no page of the project, only the project list
+   * across projects (UnAuthorizedSsoUserReadsGuard). Every member holds the
+   * marker beside Project User, as the member they are. Project API Key is
+   * an API key's alone. So neither is weighed as a Dashboard reader of a
+   * table that names it (#11653).
+   */
+  test("the markers no Dashboard reader holds alone are not weighed as readers: the SSO marker, and Project API Key", () => {
+    expect([...NOT_DASHBOARD_READERS].sort()).toEqual(
+      [Permission.ProjectApiKey, Permission.UnAuthorizedSsoUser].sort(),
+    );
+
+    const project: Project = new Project();
+
+    // The project's table names the marker, for the project list before the SSO sign-in.
+    expect(project.getReadPermissions()).toContain(
+      Permission.UnAuthorizedSsoUser,
+    );
+
+    for (const model of [project, new ProjectSSO()]) {
+      for (const marker of NOT_DASHBOARD_READERS) {
+        expect(getTableReaders(model)).not.toContain(marker);
+      }
+
+      // Every member is still weighed, as Project User and by their role.
+      expect(getTableReaders(model)).toEqual(
+        expect.arrayContaining([
+          Permission.ProjectUser,
+          Permission.ProjectMember,
+        ]),
+      );
+    }
+
+    // A member reads every setting the marker opened to everyone before #11653.
+    expect(getRefusedReaders(project, "securityTrustedProxies")).toEqual([]);
+    expect(getRefusedReaders(project, "defaultPagingLadder")).toEqual([]);
   });
 
   test("the browser weighs a member as the guard does: their snapshot is the set the server built, read by the same rule (#11615)", () => {

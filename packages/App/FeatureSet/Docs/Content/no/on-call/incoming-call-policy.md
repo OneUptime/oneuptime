@@ -156,7 +156,7 @@ En regel ringer en person på nummeret personen har verifisert for innkommende a
 :::steps
 1. Åpne **Brukerinnstillinger** > **Tilkallinger og anrop** > **Innkommende telefonnumre**. **Tilkallinger og anrop** er en del av sidemenyen som starter sammenslått.
 2. Klikk på **Legg til Telefonnummer for innkommende anropsruting** i kortet **Telefonnumre for innkommende anropsruting**, og skriv inn nummeret med landskode, for eksempel `+15551234567`.
-3. Skriv inn den 6-sifrede koden OneUptime sender til nummeret på SMS under **Verifiseringskode**, og klikk på **Verifiser**. **Send en ny kode** sender en ny.
+3. Skriv inn den 6-sifrede koden OneUptime sender til nummeret på SMS, på språket du bruker OneUptime på, under **Verifiseringskode**, og klikk på **Verifiser**. **Send en ny kode** sender en ny.
 :::
 
 Hver person kan ha ett verifisert nummer per prosjekt. For å endre det sletter du først det gamle nummeret. Disse numrene er atskilt fra telefonnumrene under **Varslingsmetoder**, som vaktvarslinger bruker. Se [Varslingsmetoder](/docs/notifications/notification-methods).
@@ -169,17 +169,24 @@ Numre for innkommende anrop verifiseres på SMS, så **SMS** må først være sl
 
 - **Besvar anrop**: **Besvar anrop til numrene til denne policyen** lagres så snart du slår den om. Slått av hører innringere at linjen ikke er tilgjengelig, og ingen blir ringt opp; numrene, reglene og anropsloggene beholdes. Før den slås av, spør siden først, med **Slutt å besvare anrop**. Så lenge den er slått av, sier policyens **Oversikt** det, med **Besvar anrop igjen** for å slå den på igjen.
 - **Gjentakelsespolicy**: hva som skjer når ingen svarer etter den siste regelen. **Rediger** spør **Hvis ingen svarer etter den siste regelen**: **Avslutt anropet**, eller **Ring igjen fra den første regelen** og **Hvor mange ganger til?**.
-- **Talemeldinger**: hva innringere hører. **Rediger meldinger** endrer dem.
+- **Talemeldinger**: hva innringere hører, og språket de er skrevet på. **Rediger meldinger** endrer dem.
 
 | Innstilling | Hva den gjør | For en ny policy |
 | --- | --- | --- |
 | **Hilsemelding** | Leses opp når noen ringer, før noen ringes opp. | "Please wait while we connect you to the on-call engineer." |
 | **Melding ved ingen svar** | Leses opp når hver regel har ringt og ingen har svart, før anropet avsluttes. | "No one is available. Please try again later." |
 | **Melding ved ingen tilgjengelige** | Leses opp når ingen kan ringes opp, for eksempel når ingen har vakt. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Språk** | Språket meldingene er skrevet på, og som innringere hører dem på. Under **Flere felt** i **Rediger meldinger**. | Engelsk |
 | **Besvar anrop til numrene til denne policyen** | Slått av hører hver innringer "Sorry, this service is currently disabled.", og anropet avsluttes. | På |
 | **Hvis ingen svarer etter den siste regelen** | **Avslutt anropet**, eller **Ring igjen fra den første regelen**. | **Avslutt anropet** |
 
-Twilio leser meldingene opp med en tekst-til-tale-stemme, så skriv dem slik du vil at de skal høres ut. En melding som står tom, leses opp med OneUptimes egne ord, som kortet viser i stedet.
+Twilio leser meldingene opp med en tekst-til-tale-stemme, så skriv dem slik du vil at de skal høres ut. En melding som står tom, leses opp med OneUptimes egne ord, som kortet viser i stedet. Disse ordene, og en melding du ikke har endret siden policyen ble opprettet, er merket **Standard**.
+
+### Meldinger på ditt språk
+
+Skriv meldingene på teamets språk, og velg det under **Språk**: innringere hører dem med en stemme på det språket, en kvinnestemme hvis policyens Twilio-konfigurasjon bruker en kvinnestemme, og en mannsstemme hvis den bruker en mannsstemme. OneUptimes egne ord i anropet sies også på det: en melding som står tom, "Vi setter deg over til neste ledige tekniker." før neste person ringes, og setningen til en policy som ikke besvarer anrop. Under språket nevner kortet stemmen som snakker det, for eksempel **Lest opp av Vicki · Amazon Polly.**
+
+En Twilio-konfigurasjon som beholder kontoens standardstemme, snakker bare engelsk, så anropene dens er på engelsk uansett språk, og kortet sier det. Velg en stemme for den i **Stemme for anrop**: se [Stemmen anropene bruker](/docs/self-hosted/twilio-integration#stemmen-anropene-bruker). Alle språk et anrop kan snakkes på, tilbys; persisk tilbys ikke, fordi ingen stemme snakker det. En policy med engelsk som språk, slik alle policyer har til du velger et annet, høres ut som den alltid har gjort.
 
 ## Anropslogger
 
@@ -241,6 +248,8 @@ En blokkering fra et team uten etiketter på en av disse tillatelsene tar den bo
 | Anropslogger, bare lesing | `/api/incoming-call-log` |
 
 En regel som opprettes gjennom API-et uten `escalateAfterSeconds`, ringer i 20 sekunder, og det samme gjør en regel Terraform oppretter uten `escalate_after_seconds`.
+
+En policys meldinger er `greetingMessage`, `noAnswerMessage` og `noOneAvailableMessage`, og språket deres er `greetingLanguage`: `de`, `ja`, `zh-TW` eller et annet språk et anrop kan snakkes på, eller tomt for engelsk. Et språk ingen anrop kan snakkes på, blir avvist.
 
 ### Innstillinger for en eskaleringsregel
 

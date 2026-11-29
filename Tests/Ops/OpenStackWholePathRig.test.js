@@ -108,10 +108,14 @@ describe("the whole-path job", () => {
         start.indexOf("{\n"),
         start.indexOf(">>config.env") + ">>config.env".length,
       );
-      const ran = spawnSync("bash", ["-euo", "pipefail", "-c", moved], {
-        cwd: folder,
-        encoding: "utf8",
-      });
+      const ran = spawnSync(
+        "bash",
+        ["--norc", "-euo", "pipefail", "-c", moved],
+        {
+          cwd: folder,
+          encoding: "utf8",
+        },
+      );
 
       expect(ran.stderr).toBe("");
 

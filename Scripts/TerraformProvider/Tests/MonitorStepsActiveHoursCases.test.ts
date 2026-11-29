@@ -137,6 +137,63 @@ describe("the active hours cases", () => {
     ).toBeNull();
   });
 
+  // A criteria's hours are kept as sent, under whichever spelling (#11514).
+  test("the same weekdays read the same under the type's name, its older spelling or both", () => {
+    for (const name of [
+      "weekdays kept under the older spelling alone, as servers before 18.0.0 kept them",
+      "weekdays kept under its name alone, as the dashboard keeps them once answers leave the older spelling out",
+      "weekdays kept under both spellings, as the provider sends them",
+    ]) {
+      expect({ name, readBack: stored(name).readBack }).toEqual({
+        name,
+        readBack: { days: [0, 1, 2, 3, 4], from: "08:00", to: "16:00" },
+      });
+    }
+
+    const typeKeys: (name: string) => Array<string> = (
+      name: string,
+    ): Array<string> => {
+      return Object.keys(stored(name).stored["value"] as JSONObject).filter(
+        (key: string): boolean => {
+          return key.endsWith("Type");
+        },
+      );
+    };
+
+    expect(
+      typeKeys(
+        "weekdays kept under the older spelling alone, as servers before 18.0.0 kept them",
+      ),
+    ).toEqual(["restictionType"]);
+    expect(
+      typeKeys(
+        "weekdays kept under its name alone, as the dashboard keeps them once answers leave the older spelling out",
+      ),
+    ).toEqual(["restrictionType"]);
+    expect(
+      typeKeys(
+        "weekdays kept under both spellings, as the provider sends them",
+      ).sort(),
+    ).toEqual(["restictionType", "restrictionType"]);
+  });
+
+  test("hours kept since 18.0.0 name their type under restrictionType", () => {
+    for (const name of [
+      "different hours on two days",
+      "a daily window, as an on-call layer keeps one",
+      "over a weekend, Friday evening to Monday morning",
+      "no restriction",
+    ]) {
+      const value: JSONObject = stored(name).stored["value"] as JSONObject;
+
+      expect({ name, keys: Object.keys(value) }).toEqual({
+        name,
+        keys: expect.arrayContaining(["restrictionType"]),
+      });
+      expect(Object.keys(value)).not.toContain("restictionType");
+    }
+  });
+
   test("a daily window reads as every day, and moments kept as text are read", () => {
     expect(
       stored("a daily window, as an on-call layer keeps one").readBack,

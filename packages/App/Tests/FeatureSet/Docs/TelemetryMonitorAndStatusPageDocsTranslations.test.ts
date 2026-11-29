@@ -434,6 +434,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Then the rule's measure.",
     "Criteria from top to bottom.",
     "No data is not zero.",
+    "A series that ends is no data.",
     "Every value needs the whole time range.",
     "OneUptime's own downtime is not silence.",
     "one alert (or incident) per breaching host",

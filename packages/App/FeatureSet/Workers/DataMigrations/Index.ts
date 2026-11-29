@@ -236,6 +236,8 @@ import LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime from "./LeaveTimeOfMon
 import RecordWhatPausedMonitorsOnStatusTimelines from "./RecordWhatPausedMonitorsOnStatusTimelines";
 import AddSensitiveFileServedToRecommendedRules from "./AddSensitiveFileServedToRecommendedRules";
 import MergeBackExceptionsSplitByFailedLookups from "./MergeBackExceptionsSplitByFailedLookups";
+import AddMonitorStepIdToMetricTable from "./AddMonitorStepIdToMetricTable";
+import LeaveStaleMarkersOutOfMetricRollups from "./LeaveStaleMarkersOutOfMetricRollups";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1843,6 +1845,26 @@ const DataMigrations: Array<DataMigrationBase> = [
    * own; before the two slots kept last.
    */
   new MoveWorkingAndActiveHoursOntoTheirDays(),
+  /*
+   * The metric table gains monitorStepId, the step of the monitor whose
+   * check wrote a row, filled by its DEFAULT from attributes['monitorStepId']
+   * (#11581): a window of one step filters it instead of the map. Boot
+   * schema-sync adds it with the model; this makes sure the local table and
+   * the Distributed wrapper both have it WITH its DEFAULT. Metadata-only (no
+   * part rewritten, no mutation) and idempotent; ClickHouse only; no ordering
+   * requirement of its own; before the two slots kept last.
+   */
+  new AddMonitorStepIdToMetricTable(),
+  /*
+   * The metric rollups' views - the minute rollup, the per-host, -cluster,
+   * -container and -service ones, and the hourly baseline - leave stale
+   * markers out of what they roll up, instead of rolling each one up as an
+   * observation of 0 (#11647). ALTER TABLE ... MODIFY QUERY on each view,
+   * ON CLUSTER, the model's own SELECT: atomic, so no insert goes by with no
+   * view. After every migration that recreates one of those views;
+   * idempotent; before the two slots kept last.
+   */
+  new LeaveStaleMarkersOutOfMetricRollups(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

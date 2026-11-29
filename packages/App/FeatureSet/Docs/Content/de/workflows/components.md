@@ -533,7 +533,7 @@ Liest die Dateien, die ein Datensatz enthält, mit Namen, Typ und Daten jeder Da
 
 | Einstellung | Was sie tut |
 | --- | --- |
-| **Eintragstyp** | Die Art des Datensatzes, der die Dateien enthält: ein Vorfall, eine interne oder öffentliche Notiz eines Vorfalls, eine Warnung, eine geplante Wartung und mehr. |
+| **Eintragstyp** | Die Art des Datensatzes, der die Dateien enthält: ein Vorfall, eine interne oder öffentliche Notiz eines Vorfalls, eine Warnung, ein Wartungsereignis und mehr. |
 | **Datensatz-ID** | Der Datensatz, der gelesen wird, meist der, der den Workflow gestartet hat, etwa `{{local.components.incident-internal-note-on-create-1.returnValues.model._id}}`. |
 
 | Ausgang | Wann |

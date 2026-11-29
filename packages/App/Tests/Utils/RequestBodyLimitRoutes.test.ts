@@ -12,6 +12,7 @@ import getRequestBodyLimit, {
   MCP_OAUTH_REQUEST_BODY_LIMIT,
   OPAMP_REQUEST_BODY_LIMIT,
   ORDINARY_REQUEST_BODY_LIMIT,
+  PROBE_COLLECTION_PATHS,
   PROBE_INGEST_ROUTE_PREFIXES,
   REPORT_REQUEST_BODY_LIMIT,
   RequestBodyLimit,
@@ -140,6 +141,16 @@ describe("the paths the App's own clients send large bodies to", () => {
     [
       "an OpenStack cloud's collection",
       under(PROBE_INGEST_ROUTE_PREFIXES, "/probe/openstack/collection"),
+      REPORT_REQUEST_BODY_LIMIT,
+    ],
+    [
+      "an XCP-ng connection's read, of a Xen Orchestra or a pool's XAPI (#11560)",
+      under(PROBE_INGEST_ROUTE_PREFIXES, "/probe/xcp-ng/collection"),
+      REPORT_REQUEST_BODY_LIMIT,
+    ],
+    [
+      "a storage management server's collection",
+      under(PROBE_INGEST_ROUTE_PREFIXES, "/probe/storage-array/collection"),
       REPORT_REQUEST_BODY_LIMIT,
     ],
     [
@@ -284,6 +295,14 @@ describe("the paths the App's own clients send large bodies to", () => {
       [
         "FeatureSet/Telemetry/API/ProbeIngest/OpenStackCollection.ts",
         '"/probe/openstack/collection"',
+      ],
+      [
+        "FeatureSet/Telemetry/API/ProbeIngest/XcpNgCollection.ts",
+        '"/probe/xcp-ng/collection"',
+      ],
+      [
+        "FeatureSet/Telemetry/API/ProbeIngest/StorageArrayCollection.ts",
+        '"/probe/storage-array/collection"',
       ],
       [
         "FeatureSet/Telemetry/API/ProbeIngest/Probe.ts",
@@ -614,6 +633,143 @@ describe("the paths the App's own clients send large bodies to", () => {
         limit: ORDINARY_REQUEST_BODY_LIMIT,
       });
     }
+  });
+});
+
+/*
+ * EVERY PROBE COLLECTION ROUTE IS LISTED (#11560).
+ *
+ * A collection route checks the probe's key before it reads the body
+ * (PROBE_COLLECTION_MIDDLEWARES), but only for a body StartServer left
+ * unread: one whose path is not in RequestBodyLimit's PROBE_COLLECTION_PATHS
+ * falls under "/probe/*", is parsed by StartServer before the key is looked
+ * at, held to a large route's 1,000,000 values - and the middlewares take
+ * the parsed body as it is. The XCP-ng read was such a route: a large
+ * pool's read was refused and lost. So the routers are read here, and every
+ * route that runs the middlewares (or their reader or parser by hand) must
+ * be on the list, under every prefix the probe routers are mounted on; every
+ * path on the list must be a route that runs them, or its body would never
+ * be read at all; and every collection a probe uploads must be on it.
+ */
+describe("every probe collection route is read after its probe's key is checked", () => {
+  const FEATURE_SETS: string = path.join(APP, "FeatureSet");
+  const PROBE_JOBS: string = path.resolve(APP, "..", "Probe", "Jobs");
+
+  // Every .ts file under `dir`, but node_modules.
+  const sourcesUnder: (dir: string) => Array<string> = (
+    dir: string,
+  ): Array<string> => {
+    const found: Array<string> = [];
+
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const entryPath: string = path.join(dir, entry.name);
+
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules") {
+          found.push(...sourcesUnder(entryPath));
+        }
+      } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) {
+        found.push(entryPath);
+      }
+    }
+
+    return found;
+  };
+
+  const readFlat: (file: string) => string = (file: string): string => {
+    return fs.readFileSync(file, "utf8").replace(/\s+/g, " ");
+  };
+
+  // The routes registered with the collection middlewares, by file.
+  const COLLECTION_ROUTE: RegExp =
+    /router\.(?:post|put|patch)\( ?"([^"]+)", ?\.\.\.PROBE_COLLECTION_MIDDLEWARES/g;
+  // A route that reads a collection's body with the middlewares' own parts.
+  const HAND_ASSEMBLED_ROUTE: RegExp =
+    /router\.(?:post|put|patch)\( ?"([^"]+)",[^;]*?(?:readCollectionBody|parseCollectionBody)/g;
+
+  const registered: Array<{ file: string; route: string }> = [];
+
+  for (const file of sourcesUnder(FEATURE_SETS)) {
+    const source: string = readFlat(file);
+
+    for (const pattern of [COLLECTION_ROUTE, HAND_ASSEMBLED_ROUTE]) {
+      for (const match of source.matchAll(pattern)) {
+        const route: string = match[1]!;
+
+        if (
+          !registered.some((known: { route: string }): boolean => {
+            return known.route === route;
+          })
+        ) {
+          registered.push({ file: path.relative(APP, file), route: route });
+        }
+      }
+    }
+  }
+
+  test("the scan reads the routers: it finds the four collections the probe posts", () => {
+    expect(
+      registered
+        .map((known: { route: string }): string => {
+          return known.route;
+        })
+        .sort(),
+    ).toEqual(
+      [
+        "/probe/openstack/collection",
+        "/probe/storage-array/collection",
+        "/probe/vmware/collection",
+        "/probe/xcp-ng/collection",
+      ].sort(),
+    );
+  });
+
+  test("every route that runs the collection middlewares is listed, under every prefix, read after the key and held to a collection's 8,000,000 values", () => {
+    for (const known of registered) {
+      expect({
+        ...known,
+        isListed: PROBE_COLLECTION_PATHS.includes(known.route),
+      }).toEqual({ ...known, isListed: true });
+
+      for (const prefix of PROBE_INGEST_ROUTE_PREFIXES) {
+        const routePath: string = `${prefix}${known.route}`;
+
+        expect({
+          routePath,
+          afterAuthentication: readsBodyAfterAuthentication(routePath),
+          limit: getRequestBodyLimit(routePath),
+        }).toEqual({
+          routePath,
+          afterAuthentication: true,
+          limit: REPORT_REQUEST_BODY_LIMIT,
+        });
+      }
+    }
+  });
+
+  test("every listed collection is a route that runs the collection middlewares: none is left unread", () => {
+    for (const listed of PROBE_COLLECTION_PATHS) {
+      expect({
+        listed,
+        isRegistered: registered.some((known: { route: string }): boolean => {
+          return known.route === listed;
+        }),
+      }).toEqual({ listed, isRegistered: true });
+    }
+  });
+
+  test("every collection a probe uploads is listed", () => {
+    const uploads: Array<string> = [];
+
+    for (const file of sourcesUnder(PROBE_JOBS)) {
+      for (const match of readFlat(file).matchAll(
+        /addRoute\( ?"(\/probe\/[^"]+\/collection)",? ?\)/g,
+      )) {
+        uploads.push(match[1]!);
+      }
+    }
+
+    expect([...uploads].sort()).toEqual([...PROBE_COLLECTION_PATHS].sort());
   });
 });
 

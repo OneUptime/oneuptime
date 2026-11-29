@@ -111,7 +111,7 @@ describe("the keys that name their meaning", () => {
     expect(new Set(MEANING_KEYS).size).toBe(MEANING_KEYS.length);
   });
 
-  test("hold a database's view and table, the schema change's title, a dbt test, a store's test environment, a storage array, a range's two ends, the states that agree with their page's others, an explorer's Insights tab, an SLO month's missed target, Notification Settings' phone call and push columns, a message's Read, a store's free space, a mobile app's screen, a Pod Security control's Linux capabilities, a machine's model and the compliance paperwork's words, a cloud budget's period, an ONTAP aggregate, its unowned disk and its port's link, the US state of Georgia and a VMware health rule override, beside the invoice's, the issue's and the import's", () => {
+  test("hold a database's view and table, the schema change's title, a dbt test, a store's test environment, a storage array, a range's two ends, the states that agree with their page's others, an explorer's Insights tab, an SLO month's missed target, Notification Settings' phone call and push columns, a message's Read, a store's free space, a mobile app's screen, a Pod Security control's Linux capabilities, a machine's model and the compliance paperwork's words, a cloud budget's period, an ONTAP aggregate, its unowned disk and its port's link, the US state of Georgia, a VMware health rule override and a cloud resource's tag, beside the invoice's, the issue's and the import's", () => {
     expect([...MEANING_KEYS].sort()).toEqual(
       [
         "Array (storage array)",
@@ -165,6 +165,8 @@ describe("the keys that name their meaning", () => {
         "Down (port link)",
         // A VMware health rule override, not an on-call cover (#11469).
         "Override (health rule)",
+        // A cloud resource's tag, not a Microsoft Teams tag (#11569).
+        "Tag (cloud tag)",
       ].sort(),
     );
     expect(getWordOfMeaningKey(VIEW)).toBe("View");

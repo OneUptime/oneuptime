@@ -39,6 +39,10 @@ export const INVENTORY_PLACEMENT_OPTIONS_ROUTE: string =
 export const INVENTORY_PLACEMENT_LEVEL_ERROR: string =
   "Choose what to list: cluster, host or datacenter.";
 
+// A request that names no project, in the words the other project routes refuse it with.
+export const INVENTORY_PLACEMENT_NO_PROJECT_ERROR: string =
+  "This request names no project. Send the project's ID in the tenantid header.";
+
 export default class InventoryPlacementOptionsAPI {
   public getRouter(): ExpressRouter {
     const router: ExpressRouter = Express.getRouter();
@@ -56,7 +60,7 @@ export default class InventoryPlacementOptionsAPI {
             await CommonAPI.getDatabaseCommonInteractionProps(req);
 
           if (!props.tenantId) {
-            throw new BadDataException("Project not found in request");
+            throw new BadDataException(INVENTORY_PLACEMENT_NO_PROJECT_ERROR);
           }
 
           const body: JSONObject =

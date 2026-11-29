@@ -533,7 +533,7 @@ Lee los archivos que contiene un registro, con el nombre, el tipo y los datos de
 
 | Ajuste | Qué hace |
 | --- | --- |
-| **Tipo de registro** | El tipo de registro que contiene los archivos: un incidente, una nota interna o pública de un incidente, una alerta, un mantenimiento programado y más. |
+| **Tipo de registro** | El tipo de registro que contiene los archivos: un incidente, una nota interna o pública de un incidente, una alerta, un evento de mantenimiento y más. |
 | **ID del registro** | El registro que se lee, normalmente el que inició el flujo de trabajo, como `{{local.components.incident-internal-note-on-create-1.returnValues.model._id}}`. |
 
 | Salida | Cuándo |

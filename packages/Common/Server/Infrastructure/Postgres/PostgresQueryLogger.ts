@@ -30,6 +30,10 @@ import EventLoopStalls from "../../Utils/EventLoopStalls";
  *
  * Everything else is TypeORM's AdvancedConsoleLogger, as before.
  */
+const MAX_LOGGED_QUERY_LENGTH: number = 4_000;
+const MAX_LOGGED_PARAMETERS: number = 50;
+const MAX_LOGGED_PARAM_STRING_LENGTH: number = 200;
+
 export default class PostgresQueryLogger extends AdvancedConsoleLogger {
   private readonly slowQueryThresholdMs: number;
 
@@ -61,6 +65,10 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
     parameters?: Array<unknown>,
     queryRunner?: QueryRunner,
   ): void {
+    const safeQuery: string = PostgresQueryLogger.truncateQuery(query);
+    const safeParameters: Array<unknown> | undefined =
+      PostgresQueryLogger.truncateParameters(parameters);
+
     const blockedMs: number = Math.min(
       time,
       Math.max(0, Math.round(EventLoopStalls.getBlockedStretchBefore())),
@@ -69,7 +77,7 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
 
     if (databaseAtLeastMs > this.slowQueryThresholdMs) {
       if (blockedMs === 0) {
-        super.logQuerySlow(time, query, parameters, queryRunner);
+        super.logQuerySlow(time, safeQuery, safeParameters, queryRunner);
         return;
       }
 
@@ -78,8 +86,8 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
         [
           PostgresQueryLogger.statementLine({
             prefix: "query is slow",
-            query,
-            parameters,
+            query: safeQuery,
+            parameters: safeParameters,
             time,
           }),
           {
@@ -98,8 +106,8 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
       [
         PostgresQueryLogger.statementLine({
           prefix: "query waited for the event loop",
-          query,
-          parameters,
+          query: safeQuery,
+          parameters: safeParameters,
           time,
         }),
         {
@@ -110,6 +118,68 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
       ],
       queryRunner,
     );
+  }
+
+  private static truncateQuery(query: string): string {
+    if (query.length <= MAX_LOGGED_QUERY_LENGTH) {
+      return query;
+    }
+
+    return `${query.slice(0, MAX_LOGGED_QUERY_LENGTH)}... [truncated ${
+      query.length - MAX_LOGGED_QUERY_LENGTH
+    } chars]`;
+  }
+
+  private static truncateParameters(
+    parameters: Array<unknown> | undefined,
+  ): Array<unknown> | undefined {
+    if (!parameters || parameters.length === 0) {
+      return parameters;
+    }
+
+    const total: number = parameters.length;
+    const limit: number = Math.min(total, MAX_LOGGED_PARAMETERS);
+    let modified: boolean = total > MAX_LOGGED_PARAMETERS;
+
+    if (!modified) {
+      for (let i: number = 0; i < limit; i++) {
+        const p: unknown = parameters[i];
+        if (
+          (typeof p === "string" &&
+            p.length > MAX_LOGGED_PARAM_STRING_LENGTH) ||
+          Buffer.isBuffer(p)
+        ) {
+          modified = true;
+          break;
+        }
+      }
+    }
+
+    if (!modified) {
+      return parameters;
+    }
+
+    const result: Array<unknown> = [];
+
+    for (let i: number = 0; i < limit; i++) {
+      const p: unknown = parameters[i];
+
+      if (typeof p === "string" && p.length > MAX_LOGGED_PARAM_STRING_LENGTH) {
+        result.push(
+          `${p.slice(0, MAX_LOGGED_PARAM_STRING_LENGTH)}... [${p.length} chars]`,
+        );
+      } else if (Buffer.isBuffer(p)) {
+        result.push(`<Buffer ${p.length} bytes>`);
+      } else {
+        result.push(p);
+      }
+    }
+
+    if (total > MAX_LOGGED_PARAMETERS) {
+      result.push(`... [+${total - MAX_LOGGED_PARAMETERS} more parameters]`);
+    }
+
+    return result;
   }
 
   // The statement's line, as TypeORM writes a slow statement's.

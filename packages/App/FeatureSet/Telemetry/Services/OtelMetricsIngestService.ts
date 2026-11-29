@@ -45,6 +45,7 @@ import MetricCatalog from "../Utils/MetricCatalog";
 import MetricsQueueService from "./Queue/MetricsQueueService";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import { DiscoveredResourceKinds } from "Common/Server/Utils/Telemetry/DiscoveredResourceIdCache";
+import { ProbeReadAgentDataBatch } from "Common/Server/Utils/Telemetry/ProbeReadAgentData";
 import { ResourceHeartbeatResult } from "Common/Server/Utils/Telemetry/ResourceHeartbeat";
 import OtelIngestBaseService, {
   DatabaseServerResourceResolution,
@@ -264,6 +265,7 @@ import TelemetryUsageMetricTypeUtil, {
 import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryIngestAttribution";
 import { countOtlpMetricPoints } from "Common/Utils/Telemetry/OtlpRecordCount";
 import { CloudAppTelemetrySignal } from "Common/Types/Cloud/CloudAppTelemetrySignal";
+import { isNoRecordedValueDataPoint } from "Common/Types/AnalyticsDatabase/MetricRecordedValue";
 
 type MetricTimestamp = {
   nano: string;
@@ -1373,6 +1375,14 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         );
       }
 
+      /*
+       * What the shipped agent still sends for an XCP-ng pool or a vCenter
+       * a probe reads (#11317), tallied as it is left out, and noted once
+       * the batch is done.
+       */
+      const probeReadAgentData: ProbeReadAgentDataBatch =
+        new ProbeReadAgentDataBatch(projectId);
+
       for (const resourceMetric of resourceMetrics) {
         try {
           if (eventLoopBudget.isSpent()) {
@@ -1382,6 +1392,19 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
             ((resourceMetric["resource"] as JSONObject)?.[
               "attributes"
             ] as JSONArray) || [];
+
+          /*
+           * The agent's data for a pool or a vCenter a probe reads: left
+           * out whole - no row, no heartbeat, no label, nothing folded into
+           * the inventory - counted, and said on its feed once a day
+           * (ProbeReadAgentData). One source per pool, so a forgotten agent
+           * never doubles a series.
+           */
+          if (
+            await probeReadAgentData.leavesOut(resourceMetric as JSONObject)
+          ) {
+            continue;
+          }
 
           /*
            * Canonicalise cloud.platform on the wire shape before the
@@ -2785,6 +2808,9 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
           );
         }
       }
+
+      // What the agent's data left out was, counted and said (never throws).
+      await probeReadAgentData.flush();
 
       // The batch's attribution, counted in one round trip (#6355, #6386).
       await attribution?.settle();
@@ -6219,6 +6245,32 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       summaryValues.push(v);
     }
 
+    /*
+     * A stale marker (OTLP NO_RECORDED_VALUE, #11647): its series ended. It
+     * holds no reading, so it is stored with no value and no count, whatever
+     * its point type - the row every read leaves out, and PromQL ends the
+     * series at (MetricRecordedValue). The Prometheus receiver sends a
+     * histogram's and a summary's marker with their plain count and sum left
+     * off the wire and their bucket counts zeroed, which read above as a
+     * point of 0 observations: a counter reset to PromQL, and a bucket of
+     * real zeros to every other read. Its bounds and quantiles are kept, to
+     * name the series it ends.
+     */
+    const isStaleMarker: boolean = isNoRecordedValueDataPoint(data.datapoint);
+
+    if (isStaleMarker) {
+      for (const entryUnknown of quantileEntriesRaw) {
+        const quantile: number | null =
+          entryUnknown && typeof entryUnknown === "object"
+            ? readProto3Number((entryUnknown as JSONObject)["quantile"])
+            : null;
+
+        if (quantile !== null && !summaryQuantiles.includes(quantile)) {
+          summaryQuantiles.push(quantile);
+        }
+      }
+    }
+
     // Extract exemplar trace/span IDs from the first exemplar that has a traceId
     const exemplarTraceAndSpanIds: {
       traceId: string | null;
@@ -6254,28 +6306,29 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         AttributeType | Array<AttributeType>
       >,
       attributeKeys: data.evaluationRow["attributeKeys"] as Array<string>,
-      value:
-        valueFromInt !== null
+      value: isStaleMarker
+        ? null
+        : valueFromInt !== null
           ? valueFromInt
           : valueFromDouble !== null
             ? valueFromDouble
             : sum,
-      count: count,
-      sum: sum,
-      min: min,
-      max: max,
-      bucketCounts: bucketCounts,
+      count: isStaleMarker ? null : count,
+      sum: isStaleMarker ? null : sum,
+      min: isStaleMarker ? null : min,
+      max: isStaleMarker ? null : max,
+      bucketCounts: isStaleMarker ? [] : bucketCounts,
       explicitBounds: explicitBounds,
       // ExponentialHistogram fields - 0/[] for other metric types.
       scale: scale === null ? 0 : scale,
-      zeroCount: zeroCount === null ? 0 : zeroCount,
+      zeroCount: isStaleMarker || zeroCount === null ? 0 : zeroCount,
       positiveOffset: positiveBuckets.offset,
-      positiveBucketCounts: positiveBuckets.bucketCounts,
+      positiveBucketCounts: isStaleMarker ? [] : positiveBuckets.bucketCounts,
       negativeOffset: negativeBuckets.offset,
-      negativeBucketCounts: negativeBuckets.bucketCounts,
+      negativeBucketCounts: isStaleMarker ? [] : negativeBuckets.bucketCounts,
       // Summary fields - empty arrays for other metric types.
       summaryQuantiles: summaryQuantiles,
-      summaryValues: summaryValues,
+      summaryValues: isStaleMarker ? [] : summaryValues,
       traceId: exemplarTraceAndSpanIds.traceId,
       spanId: exemplarTraceAndSpanIds.spanId,
       retentionDate: getRetentionDateDb(ingestionStamp, retentionDays),

@@ -15,9 +15,13 @@
 #
 # Without questions (cloud-init, CI), set any of these:
 #
-#   ONEUPTIME_HOST=oneuptime.example.com   the address people open (HOST)
-#   ONEUPTIME_DIR=/opt/oneuptime           where to install (./oneuptime)
-#   ONEUPTIME_BRANCH=release               what to fetch (release)
+#   ONEUPTIME_HOST=oneuptime.example.com          the address people open (HOST)
+#   ONEUPTIME_HTTPS_MODE=http|letsencrypt|proxy   HTTPS setup (default: http)
+#   ONEUPTIME_LETS_ENCRYPT_EMAIL=ops@example.com  contact email for Let's Encrypt
+#   ONEUPTIME_PROFILE=full|monitoring-and-status-pages|incident-response
+#                                                 product preset (default: full)
+#   ONEUPTIME_DIR=/opt/oneuptime                  where to install (./oneuptime)
+#   ONEUPTIME_BRANCH=release                      what to fetch (release)
 #
 # For the tests (Tests/Ops/HomeInstallScript.test.js):
 #   ONEUPTIME_INSTALL_INPUT   where answers are read from (/dev/tty)
@@ -313,28 +317,56 @@ can_ask() {
     (: < /dev/tty) 2>/dev/null
 }
 
-set_host() {
-    local host="$1"
+set_config_value() {
+    local key="$1"
+    local value="$2"
     local temporary
 
     temporary=$(mktemp "config.env.XXXXXX")
-    sed "s#^HOST=.*#HOST=${host}#" config.env > "$temporary"
+    if grep -Eq "^${key}=" config.env; then
+        sed "s#^${key}=.*#${key}=${value}#" config.env > "$temporary"
+    else
+        cat config.env > "$temporary"
+        printf '\n%s=%s\n' "$key" "$value" >> "$temporary"
+    fi
     cat "$temporary" > config.env
     rm -f "$temporary"
 }
 
+set_host() {
+    set_config_value "HOST" "$1"
+}
+
+# Reads one line from the open interactive input descriptor (fd 3), returning
+# "" on EOF so non-interactive or single-line inputs fall through cleanly to
+# safe defaults.
+read_wizard_line() {
+    local line=""
+    if read -r line <&3 2>/dev/null; then
+        printf '%s' "$line"
+    fi
+}
+
 configure_host() {
+    local is_fresh_config="false"
     if [ ! -f config.env ]; then
         cp config.example.env config.env
+        is_fresh_config="true"
         done_line "Created config.env from config.example.env"
     fi
 
     local host
     host=$(current_host)
+    local wizard_interactive="false"
+
+    if [ -z "${ONEUPTIME_HOST:-}" ] && [ "$host" = "localhost" ] && can_ask; then
+        wizard_interactive="true"
+        exec 3<"$INPUT"
+    fi
 
     if [ -n "${ONEUPTIME_HOST:-}" ]; then
         host=$(cleaned_host "$ONEUPTIME_HOST")
-    elif [ "$host" = "localhost" ] && can_ask; then
+    elif [ "$wizard_interactive" = "true" ]; then
         local suggested
         suggested=$(detected_address)
         suggested="${suggested:-localhost}"
@@ -344,13 +376,16 @@ configure_host() {
         say "  A domain name (oneuptime.example.com) or this server's IP address, an IPv6 one in brackets ([2001:db8::1]). Type localhost to try OneUptime on this computer only."
         printf 'Address [%s]: ' "$suggested"
 
-        local answer=""
-        read -r answer < "$INPUT" || true
+        local answer
+        answer=$(read_wizard_line)
         answer=$(cleaned_host "$answer")
         host="${answer:-$suggested}"
     fi
 
     if ! printf '%s' "$host" | grep -Eq '^[][A-Za-z0-9.:_-]+$'; then
+        if [ "$wizard_interactive" = "true" ]; then
+            exec 3<&-
+        fi
         fail "\"$host\" is not an address people can open. Run this again with a domain name or an IP address, such as ONEUPTIME_HOST=oneuptime.example.com."
     fi
 
@@ -363,6 +398,9 @@ configure_host() {
     case "$host" in
         \[*) ;;
         *:*:*)
+            if [ "$wizard_interactive" = "true" ]; then
+                exec 3<&-
+            fi
             if printf '%s' "$host" | grep -Eq '^[0-9A-Fa-f:.]+$'; then
                 fail "\"$host\" is an IPv6 address without brackets, which no browser can open. Run this again with it in brackets, such as ONEUPTIME_HOST=[$host], and any port after them, such as [2001:db8::1]:8080."
             fi
@@ -375,6 +413,96 @@ configure_host() {
     fi
 
     done_line "HOST=$host in config.env"
+
+    # Q2: HTTPS mode (optional — default HTTP keeps config.env unchanged).
+    local https_mode="${ONEUPTIME_HTTPS_MODE:-}"
+    local le_email="${ONEUPTIME_LETS_ENCRYPT_EMAIL:-}"
+
+    if [ -z "$https_mode" ] && [ "$wizard_interactive" = "true" ]; then
+        say ""
+        say "How will people connect over HTTPS?"
+        say "  1) HTTP for now (default — set up HTTPS later)"
+        say "  2) Built-in Let's Encrypt HTTPS (requires a domain name pointing at this server on ports 80 & 443)"
+        say "  3) My own reverse proxy (Caddy, Nginx, Traefik, Cloudflare, or ALB)"
+        printf 'HTTPS mode [1]: '
+
+        local https_answer
+        https_answer=$(read_wizard_line | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+        case "$https_answer" in
+            2 | letsencrypt | built-in | ssl) https_mode="letsencrypt" ;;
+            3 | proxy | reverse-proxy) https_mode="proxy" ;;
+            *) https_mode="http" ;;
+        esac
+    fi
+
+    case "$(printf '%s' "$https_mode" | tr '[:upper:]' '[:lower:]')" in
+        letsencrypt | built-in | ssl)
+            set_config_value "HTTP_PROTOCOL" "https"
+            set_config_value "PROVISION_SSL" "true"
+            if [ -z "$le_email" ] && [ "$wizard_interactive" = "true" ]; then
+                printf "Email for Let's Encrypt certificate expiry notices (optional, press Enter to skip): "
+                le_email=$(read_wizard_line | tr -d '[:space:]')
+            fi
+            if [ -n "$le_email" ]; then
+                set_config_value "LETS_ENCRYPT_NOTIFICATION_EMAIL" "$le_email"
+            fi
+            done_line "Built-in Let's Encrypt HTTPS enabled (PROVISION_SSL=true, HTTP_PROTOCOL=https)"
+            ;;
+        proxy | reverse-proxy)
+            set_config_value "HTTP_PROTOCOL" "https"
+            set_config_value "PROVISION_SSL" "false"
+            set_config_value "TRUSTED_PROXY_HOPS" "2"
+            done_line "Reverse-proxy HTTPS configured (HTTP_PROTOCOL=https, PROVISION_SSL=false, TRUSTED_PROXY_HOPS=2)"
+            ;;
+        "" | http) ;;
+        *)
+            warn "Unknown ONEUPTIME_HTTPS_MODE=\"$https_mode\" — leaving HTTPS settings at their defaults."
+            ;;
+    esac
+
+    # Q3: Product profile (default full keeps SERVER_PRODUCTS=everything).
+    local profile="${ONEUPTIME_PROFILE:-}"
+
+    if [ -z "$profile" ] && [ "$wizard_interactive" = "true" ]; then
+        say ""
+        say "Which OneUptime products do you want to run?"
+        say "  1) Full platform (all products, default)"
+        say "  2) Monitoring and status pages (lighter footprint)"
+        say "  3) Incidents and on-call (incident-response)"
+        printf 'Product profile [1]: '
+
+        local profile_answer
+        profile_answer=$(read_wizard_line | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+        case "$profile_answer" in
+            2 | monitoring-and-status-pages) profile="monitoring-and-status-pages" ;;
+            3 | incident-response | incidents-and-on-call) profile="incident-response" ;;
+            *) profile="full" ;;
+        esac
+    fi
+
+    case "$(printf '%s' "$profile" | tr '[:upper:]' '[:lower:]')" in
+        monitoring-and-status-pages)
+            set_config_value "SERVER_PRODUCTS" "monitoring-and-status-pages"
+            done_line "SERVER_PRODUCTS=monitoring-and-status-pages in config.env"
+            ;;
+        incident-response | incidents-and-on-call)
+            set_config_value "SERVER_PRODUCTS" "incident-response"
+            done_line "SERVER_PRODUCTS=incident-response in config.env"
+            ;;
+        "" | full | everything) ;;
+        *)
+            warn "Unknown ONEUPTIME_PROFILE=\"$profile\" — keeping SERVER_PRODUCTS=everything."
+            ;;
+    esac
+
+    if [ "$wizard_interactive" = "true" ]; then
+        exec 3<&-
+    fi
+
+    if [ "$is_fresh_config" = "true" ]; then
+        say ""
+        say "Tip: schedule daily backups with 'npm run backup' (and back up config.env / ENCRYPTION_SECRET separately)."
+    fi
 }
 
 start_oneuptime() {

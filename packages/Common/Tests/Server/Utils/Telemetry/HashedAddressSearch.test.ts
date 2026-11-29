@@ -40,6 +40,10 @@ import {
 import TraceScrubAction from "../../../../Types/Trace/TraceScrubAction";
 import TraceScrubPatternType from "../../../../Types/Trace/TraceScrubPatternType";
 import {
+  decodedQueryParams,
+  readStatementValues,
+} from "../../../Helpers/StatementEcho";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -636,10 +640,10 @@ describe("a chart's attribute filters, as they arrive serialized", () => {
     });
 
     expect(statement.query).toContain("hasAny(mapValues(attributes)");
-    expect(Object.values(statement.query_params)).toContainEqual([
-      ADDRESS,
-      TOKEN,
-    ]);
+    // The pair, compared - and kept out of ClickHouse's records (#11623): hex, never as written.
+    expect(readStatementValues(statement)).toContainEqual([ADDRESS, TOKEN]);
+    expect(JSON.stringify(statement.query_params)).not.toContain(ADDRESS);
+    expect(JSON.stringify(statement.query_params)).not.toContain(TOKEN);
   });
 });
 
@@ -670,10 +674,11 @@ describe("free text in a chart: the column contains the text or its hashed form"
       tokens: tokensA,
     });
 
-    expect(condition.query).toMatch(
-      /^\(body ILIKE \{p0:String\} OR body ILIKE \{p1:String\}\)$/,
+    // Both kept out of ClickHouse's records (#11623): decoded from identity() as the read runs.
+    expect(condition.query).toBe(
+      "(body ILIKE unhex(identity({p0:String})) OR body ILIKE unhex(identity({p1:String})))",
     );
-    expect(condition.query_params).toEqual({
+    expect(decodedQueryParams(condition)).toEqual({
       p0: `%from ${ADDRESS}%`,
       p1: `%from ${tokenOf(ADDRESS)}%`,
     });

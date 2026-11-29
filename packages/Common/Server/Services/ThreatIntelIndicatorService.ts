@@ -670,6 +670,15 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
       max(confidenceLatest) AS confidence
     FROM (`;
 
+    /*
+     * The values are an event's observables - addresses, emails, domains,
+     * hashes - which no record ClickHouse keeps may hold (#11623): the list
+     * is kept out of the plan, a set built from a subquery, which the
+     * primary key and the bloom filter over indicatorValue prune by as by
+     * the list itself.
+     */
+    const observables: Array<string> = data.values;
+
     this.appendPerIdentityActiveSubquery(statement, {
       databaseName,
       whereClause: SQL` WHERE projectId = ${{
@@ -677,7 +686,8 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
         value: data.projectId,
       }} AND indicatorValue IN ${{
         type: TableColumnType.Text,
-        value: new Includes(data.values),
+        value: new Includes(observables),
+        keepOutOfPlan: true,
       }}`,
       groupByFeedId: true,
       now: data.now,

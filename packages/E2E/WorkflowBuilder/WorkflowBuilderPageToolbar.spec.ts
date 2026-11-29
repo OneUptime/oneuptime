@@ -1,4 +1,5 @@
 import { expect, Locator, Page, test } from "@playwright/test";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The Builder page around the canvas, in a browser: the toolbar's add button
@@ -73,16 +74,6 @@ function notice(page: Page): Locator {
 
 function panel(page: Page): Locator {
   return page.getByTestId("side-over");
-}
-
-async function boxOf(locator: Locator): Promise<Box> {
-  const box: Box | null = await locator.boundingBox();
-
-  if (!box) {
-    throw new Error("Expected the element to be drawn.");
-  }
-
-  return box;
 }
 
 // The labels of every button on the page drawn as a primary one.
@@ -211,9 +202,11 @@ test.describe("Workflow builder page: what the toolbar and the off notice put fi
     for (const graph of ["", "&graph=trigger"]) {
       await openBuilderPage(page, `${graph}&column=${TABLET_COLUMN}`);
 
-      const toggle: Box = await boxOf(enabledSwitch(page));
-      const add: Box = await boxOf(addButton(page));
-      const run: Box = await boxOf(runButton(page));
+      const [toggle, add, run] = (await boxesInOneFrame([
+        enabledSwitch(page),
+        addButton(page),
+        runButton(page),
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       // Under the switch, starting where it does - not indented.
       expect(add.y).toBeGreaterThanOrEqual(toggle.y + toggle.height);
@@ -251,11 +244,13 @@ test.describe("Workflow builder page: what the toolbar and the off notice put fi
     for (const graph of ["", "&graph=trigger"]) {
       await openBuilderPage(page, graph);
 
-      const toggle: Box = await boxOf(enabledSwitch(page));
-      const add: Box = await boxOf(addButton(page));
-      const run: Box = await boxOf(runButton(page));
-      // The line the switch and the buttons wrap in: the toolbar's width.
-      const line: Box = await boxOf(page.getByTestId("workflow-toolbar-run"));
+      const [toggle, add, run, line] = (await boxesInOneFrame([
+        enabledSwitch(page),
+        addButton(page),
+        runButton(page),
+        // The line the switch and the buttons wrap in: the toolbar's width.
+        page.getByTestId("workflow-toolbar-run"),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
       // Under the switch, starting where it does - not indented.
       expectSameX(add, toggle);
@@ -299,12 +294,10 @@ test.describe("Workflow builder page: what the toolbar and the off notice put fi
       isMobile ? "&graph=trigger" : `&graph=trigger&column=${TABLET_COLUMN}`,
     );
 
-    const body: Box = await boxOf(
+    const [body, turnOn] = (await boxesInOneFrame([
       page.getByTestId("workflow-turned-off-notice-body"),
-    );
-    const turnOn: Box = await boxOf(
       page.getByTestId("workflow-turn-on-button"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(turnOn.y).toBeGreaterThanOrEqual(body.y + body.height);
 
@@ -336,12 +329,10 @@ test.describe("Workflow builder page: what the toolbar and the off notice put fi
 
     await openBuilderPage(page, "&graph=trigger");
 
-    const body: Box = await boxOf(
+    const [body, turnOn] = (await boxesInOneFrame([
       page.getByTestId("workflow-turned-off-notice-body"),
-    );
-    const turnOn: Box = await boxOf(
       page.getByTestId("workflow-turn-on-button"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(turnOn.x).toBeGreaterThanOrEqual(body.x + body.width);
     expect(turnOn.y).toBeLessThan(body.y + body.height);

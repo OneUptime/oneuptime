@@ -71,6 +71,8 @@ jest.mock("../../../Server/Utils/Logger", () => {
 import AccessTable from "../../../../App/FeatureSet/Dashboard/src/Components/DataSecurity/AccessTable";
 import QueryPermission from "../../../Server/Types/Database/Permissions/QueryPermission";
 import DataStoreAccess from "../../../Models/DatabaseModels/DataStoreAccess";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import { TABLE_EMPTY_VALUE_TEST_ID } from "../../../UI/Components/Table/TableEmptyValue";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Select from "../../../Server/Types/Database/Select";
 import TableSelect from "../../../Types/BaseDatabase/Select";
@@ -217,6 +219,48 @@ describe("who can reach a store, for each reader of accesses", () => {
         propsOf(reader.permissions),
       );
     }).not.toThrow();
+  });
+
+  test("a store whose sensitivity was left out of the answer shows the quiet dash, never Public (#10472)", async () => {
+    // A security viewer whose read of stores reaches some of them only.
+    const columns: Columns<DataStoreAccess> = await columnsFor([
+      Permission.SecurityViewer,
+    ]);
+    const column: JSONObject | undefined = columns.find(
+      (each: unknown): boolean => {
+        return (each as JSONObject)["title"] === "Store Sensitivity";
+      },
+    ) as unknown as JSONObject | undefined;
+
+    expect(column).toBeDefined();
+
+    const draw: (access: DataStoreAccess) => React.ReactElement = column![
+      "getElement"
+    ] as unknown as (access: DataStoreAccess) => React.ReactElement;
+
+    const read: DataStoreAccess = BaseModel.fromJSON(
+      { _id: "read", dataStore: { name: "orders", sensitivity: "Restricted" } },
+      DataStoreAccess,
+    ) as DataStoreAccess;
+    const leftOut: DataStoreAccess = BaseModel.fromJSON(
+      { _id: "left-out", dataStore: { name: "payments" } },
+      DataStoreAccess,
+    ) as DataStoreAccess;
+
+    const drawn: ReturnType<typeof render> = render(
+      <div>
+        <span data-testid="read">{draw(read)}</span>
+        <span data-testid="left-out">{draw(leftOut)}</span>
+      </div>,
+    );
+
+    expect(drawn.getByTestId("read").textContent).toContain("Restricted");
+    expect(drawn.getByTestId("left-out").textContent).not.toContain("Public");
+    expect(
+      drawn
+        .getByTestId("left-out")
+        .querySelector(`[data-testid="${TABLE_EMPTY_VALUE_TEST_ID}"]`),
+    ).not.toBeNull();
   });
 
   test("the read the table sent until now is refused whole for a custom role that reads accesses and not stores", async () => {

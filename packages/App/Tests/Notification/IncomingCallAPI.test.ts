@@ -30,6 +30,8 @@ import Phone from "Common/Types/Phone";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import type { Mock } from "jest-mock";
 import CallProviderFactory from "../../FeatureSet/Notification/Providers/CallProviderFactory";
+import TwilioCallProvider from "../../FeatureSet/Notification/Providers/TwilioCallProvider";
+import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import { getProjectTwilioConfig } from "../../FeatureSet/Notification/Utils/TwilioConfigHelper";
 
 jest.mock("Common/Server/Utils/Express", () => {
@@ -165,9 +167,19 @@ jest.mock("../../FeatureSet/Notification/Utils/TwilioConfigHelper", () => {
   };
 });
 
+/*
+ * The server's public host, as Twilio is told it - and the rest of the
+ * configuration as it is, which the real Twilio provider's own imports read
+ * (#11549's TwiML is checked through it).
+ */
 jest.mock("Common/Server/EnvironmentConfig", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "Common/Server/EnvironmentConfig",
+  ) as Record<string, unknown>;
+
   return {
     __esModule: true,
+    ...actual,
     HttpProtocol: "https://",
     Host: "oneuptime.example",
   };
@@ -219,6 +231,13 @@ const USER_2_NUMBER: string = "+14155551002";
 
 type JestMock = Mock<(...args: Array<any>) => any>;
 
+/*
+ * The language a policy's greetings are written in, as the route hands it to
+ * the provider: none for a policy made before #11549, whose greetings are
+ * spoken in English as they always were.
+ */
+const NO_GREETING_LANGUAGE: undefined = undefined;
+
 const PRIMARY_CONFIG: {
   accountSid: string;
   authToken: string;
@@ -244,6 +263,7 @@ interface ProviderMocks {
   assignExistingNumber: JestMock;
   releaseNumber: JestMock;
   updateWebhookUrl: JestMock;
+  getGreetingLanguage: JestMock;
   generateGreetingResponse: JestMock;
   generateDialResponse: JestMock;
   generateHangupResponse: JestMock;
@@ -260,6 +280,7 @@ const provider: ProviderMocks = {
   assignExistingNumber: jest.fn(),
   releaseNumber: jest.fn(),
   updateWebhookUrl: jest.fn(),
+  getGreetingLanguage: jest.fn(),
   generateGreetingResponse: jest.fn(),
   generateDialResponse: jest.fn(),
   generateHangupResponse: jest.fn(),
@@ -591,6 +612,8 @@ function configureProviderDefaults(): void {
     );
   });
   provider.validateWebhookSignature.mockReturnValue(true);
+  // A policy's greetings are spoken in English unless a test says otherwise.
+  provider.getGreetingLanguage.mockReturnValue("en");
   provider.parseIncomingCallWebhook.mockImplementation(
     (request: ExpressRequest) => {
       return {
@@ -701,6 +724,7 @@ describe("incoming call voice routing", () => {
           `https://oneuptime.example/notification/incoming-call/dial-status/` +
           `${CALL_LOG_ID.toString()}/${NEXT_CALL_LOG_ITEM_ID.toString()}`,
       },
+      NO_GREETING_LANGUAGE,
     );
     expect(result.type).toHaveBeenCalledWith("text/xml");
     expect(result.send).toHaveBeenCalledWith("<Response><Dial/></Response>");
@@ -1138,6 +1162,7 @@ describe("incoming call voice routing", () => {
     expect(logItemService.create).not.toHaveBeenCalled();
     expect(provider.generateHangupResponse).toHaveBeenCalledWith(
       "Sorry, this service is currently disabled.",
+      NO_GREETING_LANGUAGE,
     );
     expect(result.send).toHaveBeenCalledWith("<Response><Hangup/></Response>");
   });
@@ -1161,6 +1186,7 @@ describe("incoming call voice routing", () => {
     });
     expect(provider.generateHangupResponse).toHaveBeenCalledWith(
       "Please call support",
+      NO_GREETING_LANGUAGE,
     );
     expect(logItemService.create).not.toHaveBeenCalled();
   });
@@ -1306,6 +1332,7 @@ describe("incoming call dial-status routing", () => {
         fromPhoneNumber: SECOND_NUMBER,
         timeoutSeconds: 25,
       }),
+      NO_GREETING_LANGUAGE,
     );
     expect(provider.generateEscalationResponse.mock.calls[0]?.[1]).not.toEqual(
       expect.objectContaining({ fromPhoneNumber: PRIMARY_NUMBER }),
@@ -1351,6 +1378,7 @@ describe("incoming call dial-status routing", () => {
     expect(provider.generateEscalationResponse).toHaveBeenCalledWith(
       "Connecting you to the next available engineer.",
       expect.objectContaining({ toPhoneNumber: USER_2_NUMBER }),
+      NO_GREETING_LANGUAGE,
     );
     expect(
       logItemService.create.mock.calls[0]?.[0].data
@@ -1404,6 +1432,7 @@ describe("incoming call dial-status routing", () => {
     expect(provider.generateEscalationResponse).toHaveBeenCalledWith(
       "Connecting you to the next available engineer.",
       expect.objectContaining({ toPhoneNumber: USER_2_NUMBER }),
+      NO_GREETING_LANGUAGE,
     );
   });
 
@@ -1494,6 +1523,7 @@ describe("incoming call dial-status routing", () => {
     });
     expect(provider.generateHangupResponse).toHaveBeenCalledWith(
       "Leave a support ticket",
+      NO_GREETING_LANGUAGE,
     );
     expect(provider.generateEscalationResponse).not.toHaveBeenCalled();
   });
@@ -1540,6 +1570,7 @@ describe("incoming call dial-status routing", () => {
     expect(provider.generateEscalationResponse).not.toHaveBeenCalled();
     expect(provider.generateHangupResponse).toHaveBeenCalledWith(
       "Nobody answered",
+      NO_GREETING_LANGUAGE,
     );
   });
 
@@ -1563,6 +1594,7 @@ describe("incoming call dial-status routing", () => {
     expect(provider.generateEscalationResponse).not.toHaveBeenCalled();
     expect(provider.generateHangupResponse).toHaveBeenCalledWith(
       "Nobody answered",
+      NO_GREETING_LANGUAGE,
     );
   });
 
@@ -1884,6 +1916,7 @@ describe("incoming call dial-status after the caller hangs up", () => {
     expect(provider.generateEscalationResponse).toHaveBeenCalledWith(
       "Connecting you to the next available engineer.",
       expect.objectContaining({ toPhoneNumber: USER_2_NUMBER }),
+      NO_GREETING_LANGUAGE,
     );
     expect(result.send).toHaveBeenCalledWith("<Response><Dial/></Response>");
   });
@@ -2240,5 +2273,333 @@ describe("incoming call answered by", () => {
       },
       props: { isRoot: true },
     });
+  });
+});
+
+/*
+ * #11549: AN INCOMING CALL POLICY'S GREETINGS, SPOKEN IN THE LANGUAGE THEY
+ * ARE WRITTEN IN.
+ *
+ * Driven through the real Twilio provider, so the TwiML the caller hears is
+ * checked whole: a policy whose greetings are in German speaks them, and
+ * OneUptime's own words, with German's voice of the kind its Twilio config
+ * chose. A policy that says no language - every one made before this - and
+ * a config that keeps its default voice speak exactly as before.
+ */
+describe("a policy's greetings, in the language they are written in", () => {
+  const VICKI: string = 'voice="Polly.Vicki-Neural" language="de-DE"';
+  const DANIEL: string = 'voice="Polly.Daniel-Neural" language="de-DE"';
+
+  function policyIn(
+    greetingLanguage: string | undefined,
+    data?: Parameters<typeof makePolicy>[0],
+  ): IncomingCallPolicy {
+    const policy: IncomingCallPolicy = makePolicy(data);
+
+    if (greetingLanguage !== undefined) {
+      policy.greetingLanguage = greetingLanguage;
+    }
+
+    return policy;
+  }
+
+  // Every config the route reads speaks with `callVoice`, through the real provider.
+  function configsSpeakWith(callVoice: string | undefined): void {
+    twilioConfig.mockImplementation((configId: ObjectID) => {
+      const config: typeof PRIMARY_CONFIG =
+        configId.toString() === CONFIG_SECOND.toString()
+          ? SECOND_CONFIG
+          : PRIMARY_CONFIG;
+
+      return Promise.resolve(
+        callVoice ? { ...config, callVoice: callVoice } : config,
+      );
+    });
+    providerFactory.getProviderWithConfig.mockImplementation(
+      (config: TwilioConfig): ICallProvider => {
+        const real: TwilioCallProvider = new TwilioCallProvider(config);
+
+        // Signed by Twilio, as the rest of this file takes it.
+        real.validateWebhookSignature = (): boolean => {
+          return true;
+        };
+
+        return real;
+      },
+    );
+  }
+
+  function twimlOf(result: Invocation): string {
+    expect(result.type).toHaveBeenCalledWith("text/xml");
+
+    return String(result.send.mock.calls[0]?.[0]);
+  }
+
+  async function callIn(): Promise<string> {
+    return twimlOf(await invoke("/voice", { body: voiceBody(SECOND_NUMBER) }));
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    configureProviderDefaults();
+    configureUserAndRuleDefaults();
+    configureLogDefaults();
+    numberService.findOneBy.mockResolvedValue(makeAttachedNumber());
+    policyService.findOneBy.mockResolvedValue(null);
+    logItemService.findOneById.mockResolvedValue(makeCallLogItem());
+  });
+
+  test("a German policy's greeting is spoken by German's woman's voice for a woman's, before the call is put through", async () => {
+    configsSpeakWith("Polly.Joanna-Neural");
+    policyService.findOneById.mockResolvedValue(
+      policyIn("de", {
+        greetingMessage: "Willkommen beim Bereitschaftsdienst.",
+      }),
+    );
+
+    const twiml: string = await callIn();
+
+    expect(twiml).toContain(
+      `<Say ${VICKI}>Willkommen beim Bereitschaftsdienst.</Say>`,
+    );
+    expect(twiml).toContain(`<Number>${USER_1_NUMBER}</Number>`);
+    expect(twiml.indexOf("<Say")).toBeLessThan(twiml.indexOf("<Dial"));
+  });
+
+  test("and by its man's voice for a man's", async () => {
+    configsSpeakWith("Polly.Matthew-Neural");
+    policyService.findOneById.mockResolvedValue(
+      policyIn("de", {
+        greetingMessage: "Willkommen beim Bereitschaftsdienst.",
+      }),
+    );
+
+    expect(await callIn()).toContain(
+      `<Say ${DANIEL}>Willkommen beim Bereitschaftsdienst.</Say>`,
+    );
+  });
+
+  test("OneUptime's own greeting - kept as a new policy is stored with it, or emptied - is said in German too", async () => {
+    configsSpeakWith("Polly.Joanna-Neural");
+
+    const stored: IncomingCallPolicy = policyIn("de", {
+      greetingMessage:
+        "Please wait while we connect you to the on-call engineer.",
+    });
+    const emptied: IncomingCallPolicy = policyIn("de");
+    emptied.greetingMessage = "";
+
+    for (const policy of [stored, emptied]) {
+      jest.clearAllMocks();
+      configureLogDefaults();
+      policyService.findOneById.mockResolvedValue(policy);
+
+      expect(await callIn()).toContain(
+        `<Say ${VICKI}>Bitte warten Sie, während wir Sie mit dem Bereitschaftsingenieur verbinden.</Say>`,
+      );
+    }
+  });
+
+  test("the next engineer is announced in German", async () => {
+    configsSpeakWith("Polly.Joanna-Neural");
+    logService.findOneById.mockResolvedValue(
+      makeCallLog({ routingPhone: SECOND_NUMBER, currentOrder: 1 }),
+    );
+    numberService.findOneBy.mockResolvedValue(
+      makeAttachedNumber({ phone: SECOND_NUMBER, configId: CONFIG_SECOND }),
+    );
+    policyRules(
+      makeRule({ id: RULE_1_ID, order: 1, userId: USER_1 }),
+      makeRule({ id: RULE_2_ID, order: 2, userId: USER_2 }),
+    );
+    incomingNumberService.findOneBy.mockResolvedValue(
+      makeVerifiedNumber(USER_2, USER_2_NUMBER),
+    );
+    userService.findOneById.mockResolvedValue(makeUser(USER_2));
+    policyService.findOneById.mockResolvedValue(policyIn("de"));
+
+    const next: string = twimlOf(
+      await invoke("/dial-status/:callLogId/:callLogItemId", {
+        body: dialBody(),
+        params: {
+          callLogId: CALL_LOG_ID.toString(),
+          callLogItemId: CALL_LOG_ITEM_ID.toString(),
+        },
+      }),
+    );
+
+    expect(next).toContain(
+      `<Say ${VICKI}>Sie werden mit dem nächsten verfügbaren Ingenieur verbunden.</Say>`,
+    );
+    expect(next).toContain(`<Number>${USER_2_NUMBER}</Number>`);
+  });
+
+  test("with nobody left to ring, the team's own No Answer Message is spoken by German's voice, as written", async () => {
+    configsSpeakWith("Polly.Joanna-Neural");
+    logService.findOneById.mockResolvedValue(
+      makeCallLog({ routingPhone: SECOND_NUMBER, currentOrder: 1 }),
+    );
+    numberService.findOneBy.mockResolvedValue(
+      makeAttachedNumber({ phone: SECOND_NUMBER, configId: CONFIG_SECOND }),
+    );
+    policyRules(makeRule({ id: RULE_1_ID, order: 1, userId: USER_1 }));
+    policyService.findOneById.mockResolvedValue(
+      policyIn("de", { noAnswerMessage: "Niemand hat abgenommen." }),
+    );
+
+    const ended: string = twimlOf(
+      await invoke("/dial-status/:callLogId/:callLogItemId", {
+        body: dialBody(),
+        params: {
+          callLogId: CALL_LOG_ID.toString(),
+          callLogItemId: CALL_LOG_ITEM_ID.toString(),
+        },
+      }),
+    );
+
+    expect(ended).toContain(`<Say ${VICKI}>Niemand hat abgenommen.</Say>`);
+    expect(ended).toContain("<Hangup/>");
+  });
+
+  test("a German policy that is off says so in German, and hangs up", async () => {
+    configsSpeakWith("Polly.Joanna-Neural");
+    policyService.findOneById.mockResolvedValue(
+      policyIn("de", { enabled: false }),
+    );
+
+    const twiml: string = await callIn();
+
+    expect(twiml).toContain(
+      `<Say ${VICKI}>Dieser Dienst ist derzeit leider deaktiviert.</Say>`,
+    );
+    expect(twiml).toContain("<Hangup/>");
+  });
+
+  test("with nobody to ring, the No One Available Message a new policy is stored with is said in German", async () => {
+    configsSpeakWith("Polly.Joanna-Neural");
+    policyRules();
+    policyService.findOneById.mockResolvedValue(
+      policyIn("de", {
+        noOneAvailableMessage:
+          "We are sorry, but no on-call engineer is currently available. Please try again later or contact support.",
+      }),
+    );
+
+    expect(await callIn()).toContain(
+      `<Say ${VICKI}>Es tut uns leid, aber derzeit ist kein Bereitschaftsingenieur erreichbar. Bitte versuchen Sie es später erneut oder wenden Sie sich an den Support.</Say>`,
+    );
+  });
+
+  test("a Japanese policy on a Google voice speaks with Japanese's voice of its kind", async () => {
+    configsSpeakWith("Google.en-US-Neural2-F");
+    policyService.findOneById.mockResolvedValue(
+      policyIn("ja", { greetingMessage: "お電話ありがとうございます。" }),
+    );
+
+    expect(await callIn()).toContain(
+      '<Say voice="Polly.Kazuha-Neural" language="ja-JP">お電話ありがとうございます。</Say>',
+    );
+  });
+
+  /*
+   * KEPT AS IT WAS. The TwiML of every policy that says no language, and of
+   * every call through a config that keeps its default voice, byte for
+   * byte as the route answered before #11549.
+   */
+  test("a policy that says no language speaks exactly as before: alice, in English", async () => {
+    configsSpeakWith(undefined);
+    policyService.findOneById.mockResolvedValue(policyIn(undefined));
+
+    expect(await callIn()).toBe(
+      '<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="alice">Welcome to on-call</Say>' +
+        `<Dial action="https://oneuptime.example/notification/incoming-call/dial-status/${CALL_LOG_ID.toString()}/${NEXT_CALL_LOG_ITEM_ID.toString()}" method="POST" timeout="30" callerId="${SECOND_NUMBER}"><Number>${USER_1_NUMBER}</Number></Dial></Response>`,
+    );
+  });
+
+  test("so does one through a config with a voice: that voice, in English", async () => {
+    configsSpeakWith("Polly.Amy-Neural");
+    policyService.findOneById.mockResolvedValue(
+      policyIn(undefined, {
+        greetingMessage:
+          "Please wait while we connect you to the on-call engineer.",
+      }),
+    );
+
+    expect(await callIn()).toContain(
+      '<Say voice="Polly.Amy-Neural" language="en-GB">Please wait while we connect you to the on-call engineer.</Say>',
+    );
+  });
+
+  test("a German policy through a config that keeps its default voice is spoken as before: alice, its words as written, OneUptime's in English", async () => {
+    configsSpeakWith(undefined);
+    policyService.findOneById.mockResolvedValue(
+      policyIn("de", { enabled: false }),
+    );
+
+    expect(await callIn()).toBe(
+      '<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="alice">Sorry, this service is currently disabled.</Say><Hangup/></Response>',
+    );
+
+    jest.clearAllMocks();
+    configureLogDefaults();
+    policyService.findOneById.mockResolvedValue(
+      policyIn("de", {
+        greetingMessage: "Willkommen beim Bereitschaftsdienst.",
+      }),
+    );
+
+    expect(await callIn()).toContain(
+      '<Say voice="alice">Willkommen beim Bereitschaftsdienst.</Say>',
+    );
+  });
+
+  test("an English policy says its English words with the config's voice, never another language's", async () => {
+    configsSpeakWith("Polly.Joanna-Neural");
+    policyService.findOneById.mockResolvedValue(
+      policyIn("en", { greetingMessage: "Welcome to on-call" }),
+    );
+
+    expect(await callIn()).toContain(
+      '<Say voice="Polly.Joanna-Neural" language="en-US">Welcome to on-call</Say>',
+    );
+  });
+
+  test("a language no call is spoken in - stored by hand, or by a later release - is English", async () => {
+    configsSpeakWith("Polly.Joanna-Neural");
+    policyService.findOneById.mockResolvedValue(
+      policyIn("fa", { enabled: false }),
+    );
+
+    expect(await callIn()).toContain(
+      '<Say voice="Polly.Joanna-Neural" language="en-US">Sorry, this service is currently disabled.</Say>',
+    );
+  });
+
+  test("the policy is read with its greeting language, on the call and on every callback", async () => {
+    await invoke("/voice", { body: voiceBody(SECOND_NUMBER) });
+
+    expect(policyService.findOneById.mock.calls[0]?.[0].select).toEqual(
+      expect.objectContaining({ greetingLanguage: true }),
+    );
+
+    jest.clearAllMocks();
+    configureProviderDefaults();
+    configureLogDefaults();
+    logService.findOneById.mockResolvedValue(
+      makeCallLog({ routingPhone: SECOND_NUMBER, currentOrder: 1 }),
+    );
+    policyService.findOneById.mockResolvedValue(makePolicy());
+
+    await invoke("/dial-status/:callLogId/:callLogItemId", {
+      body: dialBody(),
+      params: {
+        callLogId: CALL_LOG_ID.toString(),
+        callLogItemId: CALL_LOG_ITEM_ID.toString(),
+      },
+    });
+
+    expect(policyService.findOneById.mock.calls[0]?.[0].select).toEqual(
+      expect.objectContaining({ greetingLanguage: true }),
+    );
   });
 });

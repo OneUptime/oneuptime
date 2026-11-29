@@ -8,6 +8,12 @@ OneUptime 中有些东西看起来很相似。本页把每组相似的东西并�
 - [监视器组、服务还是标签？](#监视器组服务还是标签): 如何对你监控的内容分组。
 - [探测器、代理、收集器还是 Runner？](#探测器代理收集器还是-runner): 要安装什么，以及每一个使用哪种密钥。
 - [仪表板、公开仪表板还是状态页？](#仪表板公开仪表板还是状态页): 共享什么，以及与谁共享。
+- [服务器 / 虚拟机监控还是主机？](#服务器-虚拟机监控还是主机): 监控一台机器的两种方式。
+- [网站、API、合成监控还是真实用户监控？](#网站api合成监控还是真实用户监控): 如何监控用户访问的入口。
+- [丢弃过滤器、脱敏规则、日志流水线还是 Scrub It？](#丢弃过滤器脱敏规则日志流水线还是-scrub-it): 在哪里过滤、脱敏或重塑遥测数据。
+- [我应该使用哪个 AI 功能？](#我应该使用哪个-ai-功能): 并排对比 OneUptime 的全部 AI 能力。
+- [Cloud、App Platforms 还是 Serverless？](#cloudapp-platforms-还是-serverless): 该打开哪个云视图。
+- [我应该使用哪个数据库产品？](#我应该使用哪个数据库产品): 可观测性、健康检查、SQL 断言、数据质量与安全。
 :::
 
 ## 事件、警报还是其他类型的问题？
@@ -80,6 +86,84 @@ OneUptime 的大部分功能都无需安装任何东西：只有在需要访问 
 | [状态页](/docs/status-pages/index) | 你的客户，可以公开，也可以只对你允许的私有用户开放。 | 客户想知道你的服务是否正常工作，并希望收到有关事件和维护的通知。 |
 
 状态页面用事件和你为监视器起的名称来说话；仪表板则显示它们背后的数字。
+
+## 服务器 / 虚拟机监控还是主机？
+
+两者都会跟踪机器的 CPU、内存、磁盘和进程。根据你需要带条件的简单可用性监控，还是完整的主机遥测来选择。
+
+| 选择 | 它提供什么 | 适用场景 |
+| --- | --- | --- |
+| [服务器 / 虚拟机监控](/docs/monitor/server-monitor) | 由基础设施代理上报的监控器，通过条件在 CPU、内存、磁盘或进程异常时触发告警或事件。 | 你需要针对单台服务器或虚拟机的阈值告警和可用性统计。 |
+| [主机](/docs/telemetry/hosts) | 由 OpenTelemetry Collector 上报的完整主机遥测，包含指标、日志、进程以及与服务和链路追踪的关联。 | 你需要将整个机群的基础设施可观测性与日志、指标和链路追踪打通。 |
+
+服务器 / 虚拟机监控使用监控器的密钥；主机使用摄取密钥。
+
+## 网站、API、合成监控还是真实用户监控？
+
+前三种按计划从探针发起检查。第四种衡量真实浏览器和移动应用的实际体验。
+
+| 选择 | 检查方式 | 适用场景 |
+| --- | --- | --- |
+| [网站监控](/docs/monitor/website-monitor) | 从探针加载 URL，检查 HTTP 状态码、响应时间、响应头和页面文本。 | 你需要为网页或站点提供快速的可用性检查。 |
+| [API 监控](/docs/monitor/api-monitor) | 使用自定义方法、请求头和请求体发送 HTTP 请求，并验证 JSON 字段、状态码和延迟。 | 你需要验证 REST、GraphQL 或 Webhook 接口。 |
+| [合成监控](/docs/monitor/synthetic-monitor) | 在真实的无头浏览器中运行 Playwright 脚本，覆盖登录和结账等多步骤流程。 | 你需要测试交互式用户流程、JavaScript 渲染或页面截图。 |
+| [真实用户监控](/docs/rum/index) | 从真实访客会话收集页面加载、Core Web Vitals、网络请求和前端错误。 | 你想了解真实用户在不同设备和地区下的实际体验。 |
+
+即使没有流量也能靠探针发现故障，而真实用户监控能反映线上用户的真实体验。
+
+## 丢弃过滤器、脱敏规则、日志流水线还是 Scrub It？
+
+这四项都控制遥测数据的存储内容。根据你要丢弃数据、遮蔽字段、转换日志还是运行自动 PII 防护来选择。
+
+| 工具 | 作用 | 适用场景 |
+| --- | --- | --- |
+| [丢弃过滤器](/docs/telemetry/drop-filters-and-scrub-rules) | 在摄取阶段于存储和计费之前直接丢弃匹配的日志、指标或链路追踪。 | 嘈杂的健康检查或调试遥测正在浪费存储空间和预算。 |
+| [脱敏规则](/docs/telemetry/drop-filters-and-scrub-rules) | 在摄取时对日志、链路追踪或指标中的敏感字段进行遮蔽或哈希处理。 | 你明确知道到达时需要隐藏哪些键名或模式，例如令牌或邮箱。 |
+| [日志流水线](/docs/telemetry/log-pipelines) | 通过有序处理器解析、丰富、重命名和重新映射日志属性。 | 原始日志行需要提取结构化字段、映射日志级别或进行标准化。 |
+| [Scrub It](/docs/data-security/telemetry) | 数据安全提供的自动 PII 和密钥检测能力，覆盖遥测流并提供策略控制与发现记录。 | 你需要对全部遥测进行持续的敏感数据发现和合规脱敏。 |
+
+丢弃过滤器和脱敏规则在存储前的摄取阶段生效；日志流水线用于重塑保留下来的数据。
+
+## 我应该使用哪个 AI 功能？
+
+OneUptime 提供六项面向不同任务的 AI 能力：提问查询、事件调查、运维执行、修复代码、对接外部智能体以及观测你自己的大模型。
+
+| 功能 | 作用 | 适用场景 |
+| --- | --- | --- |
+| [Ask AI](/docs/ai/ask-ai) | 基于项目的日志、指标、链路追踪、事件和监控器进行交互式问答，并附带引用来源。 | 你想快速提问并查询当前实时的运维数据。 |
+| [OneUptime AI](/docs/ai/ai-sre) | 自动跨遥测数据调查新事件和告警，并将分析结果发布到时间线。 | 你希望每次触发告警时都自动完成根因分析。 |
+| [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | 使用你的运行手册和 Runner 自动诊断并修复基础设施问题的自主智能体。 | 你希望在主机和集群上执行受引导或自动化的运维修复。 |
+| [Code](/docs/ai/ai-agent) | 连接代码仓库，根据异常或事件定位缺陷并创建 Pull Request。 | 你希望 AI 将错误追溯到源码行并起草修复代码。 |
+| [MCP Server](/docs/ai/mcp-server) | 通过 Model Context Protocol 向 Claude、Cursor、VS Code 等外部 AI 客户端开放 OneUptime 工具。 | 你想让你自己的编码或运维助手读取并操作 OneUptime。 |
+| [AI / LLM Observability](/docs/telemetry/ai-llm-observability) | 通过 OpenTelemetry 监控你自己的 AI 应用：模型延迟、Token 用量、成本、提示词和错误。 | 你正在开发 LLM 功能，需要观测其性能和开销。 |
+
+前五项帮助你使用和运维 OneUptime；AI / LLM Observability 用于监控你自己构建的 AI 应用。
+
+## Cloud、App Platforms 还是 Serverless？
+
+三者都从云厂商拉取遥测和资产清单。根据工作负载所在的抽象层级进行选择。
+
+| 视图 | 跟踪内容 | 适用场景 |
+| --- | --- | --- |
+| [Cloud](/docs/telemetry/cloud-accounts) | 云厂商账号（AWS、GCP、Azure）、基础设施资源、IAM 态势和云费用。 | 你需要账号级别的整体可见性，涵盖虚拟机、存储桶、网络和账单。 |
+| [App Platforms](/docs/telemetry/cloud-environments) | Vercel、Render、Fly.io、Heroku、Railway 等托管部署平台。 | 你的应用部署在 PaaS 上，构建、发布和日志都位于平台内。 |
+| [Serverless](/docs/telemetry/serverless-functions) | AWS Lambda、Cloud Functions、Azure Functions 等函数计算工作负载。 | 你需要按函数跟踪调用次数、冷启动、耗时和错误。 |
+
+只需连接一次云账号，OneUptime 就会同时填充 Cloud 和 Serverless 视图。
+
+## 我应该使用哪个数据库产品？
+
+数据库出现在 OneUptime 的五个位置，因为性能遥测、可用性检查、查询断言、数据质量和安全分别回答不同的问题。
+
+| 产品 | 检查内容 | 适用场景 |
+| --- | --- | --- |
+| [Databases](/docs/telemetry/databases) | 通过 OpenTelemetry 采集数据库遥测：查询延迟、慢查询、连接数、锁和吞吐量。 | 你需要对 PostgreSQL、MySQL、MongoDB 或 Redis 进行深度性能观测。 |
+| [数据库健康监控](/docs/monitor/database-health-monitor) | 按计划探测连通性、复制延迟、连接池饱和度和引擎健康状态。 | 你希望在数据库不可达或不健康时收到告警。 |
+| [SQL 监控](/docs/monitor/sql-monitor) | 按计划执行自定义 SQL 查询，并根据条件校验返回的行或数值。 | 你需要直接基于查询结果断言业务或运维规则。 |
+| [Data Observability](/docs/data-observability/index) | 跟踪数据仓库和数据管道中的表新鲜度、数据量、模式变更和异常。 | 数据团队需要及时发现分析表过期或静默中断。 |
+| [Data Security](/docs/data-security/index) | 发现敏感数据、监控高风险访问行为并在数据存储上执行合规策略。 | 安全团队需要找出暴露的 PII 并审计数据库访问。 |
+
+看性能用 Databases，看可用性用数据库健康监控，看数仓表新鲜度用 Data Observability。
 
 ## 后续步骤
 

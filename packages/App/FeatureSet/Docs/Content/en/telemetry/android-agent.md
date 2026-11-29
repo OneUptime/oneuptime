@@ -122,7 +122,7 @@ adb shell pm grant com.oneuptime.androidagent android.permission.READ_DROPBOX_DA
 adb shell appops set com.oneuptime.androidagent GET_USAGE_STATS allow
 ```
 
-The first command is for Android 15 and later; usage access can also be turned on in the device's **Settings → Usage access**. A device policy cannot grant these, and the agent's screen lists the commands still to run. With them, each crash in **Exceptions** has its whole stack trace, a native crash its signal and the library it crashed in, an ANR its main thread's stack, and a restart in **Logs** the reason Android gives for it. Card numbers, email addresses, tokens and passwords in what the agent reads are replaced with `[card number]`, `[email]`, `[token]` and `[redacted]` before it is sent.
+The first command is for Android 15 and later; usage access can also be turned on in the device's **Settings → Usage access**. A device policy cannot grant these, and the agent's screen lists the commands still to run. With them, each crash in **Exceptions** has its whole stack trace, a native crash its signal and the library it crashed in, an ANR its main thread's stack, and a restart in **Logs** the reason Android gives for it. Card numbers, email addresses, tokens and passwords in what the agent reads are replaced with `[card number]`, `[email]`, `[token]` and `[redacted]` before it is sent, a card number also in a URL an app logs, its groups joined by `+`, `%20` or `%2B`, such as `4111+1111+1111+1111`.
 
 ### Grant them across a fleet
 

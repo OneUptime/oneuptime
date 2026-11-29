@@ -90,6 +90,8 @@ A variable can be written with or without its `$`, in any case. A formula that n
 
 A query that counts what happened, the sum or the count of a counter or a histogram, has no data point in a step where nothing happened, so a formula reads it as 0 there: `$b / $a * 100` draws 0 in a step with no failure. A gauge, an average or a percentile with no data point is unknown, and the formula leaves that step out. It also leaves out a step none of its queries has a data point in, and one that ended less than a minute ago, whose last data points may still be arriving.
 
+A series a collector marked stale, because its scrape failed or the series is gone, has no data point from that moment until its next value. A chart shows a gap there, never a 0, and an average, a minimum or a count of the step reads only the real values.
+
 ## Explore around a chart
 
 The buttons above the charts work on the time range you are looking at:

@@ -5,6 +5,7 @@ import Register from "../Services/RegisterRunner";
 import RunnerCapabilities, {
   RunnerCapabilitySet,
 } from "../Utils/RunnerCapabilities";
+import RunnerReadiness from "../Utils/RunnerReadiness";
 import KubernetesPosture from "../Utils/KubernetesPosture";
 import KubernetesAgentMode from "../Utils/KubernetesAgentMode";
 import GlobalRunnerMode from "../Utils/GlobalRunnerMode";
@@ -279,11 +280,17 @@ export class HeartbeatLoop {
       });
 
       if (!result.ok) {
+        RunnerReadiness.markHeartbeatFailure(
+          result.statusCode
+            ? `HTTP ${result.statusCode}`
+            : "Heartbeat rejected",
+        );
         this.onRejected(result);
         return;
       }
 
       this.rejectedInARow = 0;
+      RunnerReadiness.markHeartbeatSuccess();
 
       // Whether this is a global Runner, as the server says now.
       GlobalRunnerMode.setFromServer(result.isGlobalRunner);
@@ -310,9 +317,9 @@ export class HeartbeatLoop {
        * A network error or timeout says nothing about the key, so it is not
        * a rejection and does not count toward re-registration.
        */
-      logger.warn(
-        `Heartbeat failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      const message: string = err instanceof Error ? err.message : String(err);
+      RunnerReadiness.markHeartbeatFailure(message);
+      logger.warn(`Heartbeat failed: ${message}`);
     }
   }
 

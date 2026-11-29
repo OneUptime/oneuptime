@@ -184,6 +184,9 @@ export default class SecurityBlockDestinations {
               SecurityBlockIndicatorType.FileSha256,
               SecurityBlockAction.BlockAndQuarantine,
             ),
+          ...(destination.connectionId
+            ? { connectionId: destination.connectionId.toString() }
+            : {}),
         };
       },
     );

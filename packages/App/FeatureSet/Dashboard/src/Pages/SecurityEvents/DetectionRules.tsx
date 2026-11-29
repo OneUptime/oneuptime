@@ -325,6 +325,7 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
         }}
         isEditable={true}
         isCreateable={true}
+        showDuplicateButton={true}
         isViewable={false}
         createEditModalWidth={ModalWidth.Large}
         sortBy="name"

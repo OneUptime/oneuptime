@@ -40,6 +40,9 @@ import LogScrubPatternType from "Common/Types/Log/LogScrubPatternType";
 import SessionReplayScrubService, {
   CompiledScrubRule,
 } from "../../FeatureSet/Telemetry/Services/SessionReplayScrubService";
+import SessionReplayFormFields, {
+  SessionReplayFormFieldNames,
+} from "../../FeatureSet/Telemetry/Utils/SessionReplayFormFields";
 import zlib from "zlib";
 
 jest.mock("Common/Server/Utils/Logger", () => {
@@ -5756,5 +5759,109 @@ describe("SessionReplayIngestService.processFromQueue - a signed-in session stay
     ]);
 
     expect(degraded[0]!["identifiedUserLabel"]).toBe("");
+  });
+});
+
+/*
+ * #11563: a session's form fields, read once a job and handed to the scrub
+ * of each of its chunks, so an input event of a field another chunk
+ * serialized is read under that field's names (Utils/SessionReplayFormFields,
+ * whose own suite holds what is remembered, where and how much).
+ */
+describe("SessionReplayIngestService.processFromQueue: a session's form fields across its chunks (#11563)", () => {
+  function phoneRule(): CompiledScrubRule {
+    const rule: LogScrubRule = new LogScrubRule();
+
+    rule.projectId = PROJECT_ID;
+    rule.patternType = LogScrubPatternType.PhoneNumber;
+    rule.scrubAction = LogScrubAction.Redact;
+    rule.fieldsToScrub = LogScrubField.Both;
+
+    return compileScrubRule(rule) as CompiledScrubRule;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    redisStrings.clear();
+    redisConnected = true;
+    SessionReplayFormFields.forgetInProcess();
+    recordRefusalMock.mockResolvedValue(undefined as never);
+    recordDropMock.mockResolvedValue(undefined as never);
+    markChunkReceivedMock.mockResolvedValue(undefined as never);
+    getPolicyMock.mockResolvedValue(buildPolicy() as never);
+    scrubEventsMock.mockResolvedValue({
+      isComplete: true,
+      nodesVisited: 3,
+      stringsScrubbed: 0,
+      skippedOversizedStrings: 0,
+      skippedStructuralStrings: 0,
+      truncatedAtDepth: false,
+    } as never);
+    submitMock.mockResolvedValue({ flushed: Promise.resolve() } as never);
+    (isSessionErased as jest.Mock).mockResolvedValue(false as never);
+  });
+
+  test("each chunk of a session is scrubbed with the session's one set of fields", async () => {
+    loadRulesMock.mockResolvedValue([phoneRule()] as never);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 0 }, { chunkIndex: 1 }])),
+    );
+
+    expect(scrubEventsMock).toHaveBeenCalledTimes(2);
+
+    const first: unknown = scrubEventsMock.mock.calls[0]![2];
+    const second: unknown = scrubEventsMock.mock.calls[1]![2];
+
+    expect(first).toBeInstanceOf(SessionReplayFormFieldNames);
+    expect(second).toBe(first);
+  });
+
+  test("two sessions in one job are each scrubbed with their own", async () => {
+    loadRulesMock.mockResolvedValue([phoneRule()] as never);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(
+        buildBody([
+          { chunkIndex: 0 },
+          { sessionId: "c".repeat(32), chunkIndex: 0 },
+        ]),
+      ),
+    );
+
+    expect(scrubEventsMock).toHaveBeenCalledTimes(2);
+    expect(scrubEventsMock.mock.calls[0]![2]).toBeInstanceOf(
+      SessionReplayFormFieldNames,
+    );
+    expect(scrubEventsMock.mock.calls[1]![2]).not.toBe(
+      scrubEventsMock.mock.calls[0]![2],
+    );
+  });
+
+  test("a project with no rule reads no fields: nothing reads them", async () => {
+    loadRulesMock.mockResolvedValue([] as never);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 0 }, { chunkIndex: 1 }])),
+    );
+
+    expect(scrubEventsMock).toHaveBeenCalledTimes(2);
+    expect(scrubEventsMock.mock.calls[0]![2]).toBeUndefined();
+    expect(scrubEventsMock.mock.calls[1]![2]).toBeUndefined();
+  });
+
+  test("a Valkey that cannot read the fields costs the chunk nothing: it is scrubbed and written", async () => {
+    loadRulesMock.mockResolvedValue([phoneRule()] as never);
+    redisConnected = false;
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 0 }])),
+    );
+
+    expect(scrubEventsMock).toHaveBeenCalledTimes(1);
+    expect(scrubEventsMock.mock.calls[0]![2]).toBeInstanceOf(
+      SessionReplayFormFieldNames,
+    );
+    expect(getSubmittedRows("RumSessionChunkV1")).toHaveLength(1);
   });
 });

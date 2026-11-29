@@ -1,4 +1,5 @@
 import {
+  TWILIO_ERROR_CODE_ACTIONS,
   TWILIO_ERROR_CODE_MEANINGS,
   getTwilioErrorCodeUrl,
 } from "Common/Types/CallAndSMS/TwilioErrorCode";
@@ -16,8 +17,12 @@ import path from "path";
  *   - Notifications > Notification Logs says that Who Was Told and a test
  *     page's result draw each message's status as its log does (#11416);
  *   - it lists the Twilio error codes the SMS log explains, each with the
- *     line the log says under it - in each language the very words the
- *     Dashboard says, from its locale (#11417);
+ *     line the log says under it and what to do about it, as Who Was Told
+ *     and a test page's result say it (#11524) - in each language the very
+ *     words the Dashboard says, from its locale (#11417);
+ *   - Who Was Told, a test page's result and a person's On-Call Logs say
+ *     Delivered, Read and Calling as the logs do (#11525), and why a
+ *     message failed in the reader's language (#11524);
  *   - Project Settings names the Notification Logs' Call and Push tabs as
  *     the Dashboard now draws them: a phone call and a push notification,
  *     never the function call Chinese, Korean and Russian read (#11418).
@@ -54,33 +59,51 @@ function errorCodeSection(language: string): Array<string> {
   return lines.slice(start + 1, end === -1 ? undefined : end);
 }
 
-// The table's rows under the heading: [code, what it means].
-function errorCodeRows(language: string): Array<[string, string]> {
+// The table's rows under the heading: [code, what it means, what to do].
+function errorCodeRows(language: string): Array<[string, string, string]> {
   return errorCodeSection(language)
-    .map((line: string): [string, string] | null => {
+    .map((line: string): [string, string, string] | null => {
       const match: RegExpMatchArray | null = line.match(
-        /^\| `(\d+)` \| (.+) \|$/,
+        /^\| `(\d+)` \| ([^|]+) \| ([^|]+) \|$/,
       );
 
-      return match ? [match[1]!, match[2]!.trim()] : null;
+      return match ? [match[1]!, match[2]!.trim(), match[3]!.trim()] : null;
     })
-    .filter((row: [string, string] | null): row is [string, string] => {
-      return row !== null;
-    });
+    .filter(
+      (
+        row: [string, string, string] | null,
+      ): row is [string, string, string] => {
+        return row !== null;
+      },
+    );
 }
+
+// Every code the SMS log explains, with what it means and what to do, in English.
+const EXPLAINED_CODES: Array<[string, string, string]> = Object.entries(
+  TWILIO_ERROR_CODE_MEANINGS,
+).map(([code, meaning]: [string, string]): [string, string, string] => {
+  return [code, meaning, TWILIO_ERROR_CODE_ACTIONS[code]!];
+});
 
 describe("the English Notification Logs page", () => {
   const PAGE: string = readPage("en", NOTIFICATION_LOGS);
 
-  test("says Who Was Told and a test page's result draw each message's status as its log does (#11416)", () => {
+  test("says Who Was Told, a test page's result and the On-Call Logs draw each message's status as its log does (#11416, #11525), and why one failed (#11524)", () => {
     expect(PAGE).toContain(
-      "**Who Was Told**, on an incident's or an alert's overview, and a test page's result show each message's status the same way, in the same colours: a call that is still ringing reads **Calling** there too, never **Sent**.",
+      "**Who Was Told**, on an incident's or an alert's overview, a test page's result and your **On-Call Logs** show each message's status the same way, in the same colours: a call that is still ringing reads **Calling** there too, never **Sent**, an SMS its carrier delivered reads **Delivered**, and a WhatsApp message that was opened reads **Read**. Under a message that failed or was not answered, Who Was Told and a test page's result say why in your language: what its error code means and what to do, with the code linked to Twilio's page, or how the call ended.",
     );
   });
 
-  test("lists every code the SMS log explains, in its order, with the very line the log says (#11417)", () => {
-    expect(errorCodeRows("en")).toEqual(
-      Object.entries(TWILIO_ERROR_CODE_MEANINGS),
+  test("lists every code the SMS log explains, in its order, with the very line the log says and what to do (#11417, #11524)", () => {
+    expect(errorCodeRows("en")).toEqual(EXPLAINED_CODES);
+    expect(errorCodeSection("en")).toContain(
+      "| Code | What it means | What to do |",
+    );
+  });
+
+  test("every code OneUptime explains says what to do about it", () => {
+    expect(Object.keys(TWILIO_ERROR_CODE_ACTIONS)).toEqual(
+      Object.keys(TWILIO_ERROR_CODE_MEANINGS),
     );
   });
 
@@ -115,18 +138,24 @@ describe.each(
 
   test("the Notification Logs page lists the error codes in the English page's order, each in the Dashboard's own words", () => {
     expect(errorCodeRows(language)).toEqual(
-      Object.entries(TWILIO_ERROR_CODE_MEANINGS).map(
-        ([code, meaning]: [string, string]): [string, string] => {
-          return [code, locale[meaning]!];
+      EXPLAINED_CODES.map(
+        ([code, meaning, action]: [string, string, string]): [
+          string,
+          string,
+          string,
+        ] => {
+          return [code, locale[meaning]!, locale[action]!];
         },
       ),
     );
 
-    // Worded, never the English line.
-    for (const [code, meaning] of errorCodeRows(language)) {
+    // Worded, never the English lines.
+    for (const [code, meaning, action] of errorCodeRows(language)) {
       expect({
         code,
-        isEnglish: meaning === TWILIO_ERROR_CODE_MEANINGS[code],
+        isEnglish:
+          meaning === TWILIO_ERROR_CODE_MEANINGS[code] ||
+          action === TWILIO_ERROR_CODE_ACTIONS[code],
       }).toEqual({ code, isEnglish: false });
     }
   });
@@ -134,7 +163,14 @@ describe.each(
   test("it names Error Code, Who Was Told, Calling and Sent as this language's Dashboard draws them", () => {
     const page: string = readPage(language, NOTIFICATION_LOGS);
 
-    for (const label of ["Error Code", "Who Was Told", "Calling", "Sent"]) {
+    for (const label of [
+      "Error Code",
+      "Who Was Told",
+      "Calling",
+      "Sent",
+      "Delivered",
+      "On-Call Logs",
+    ]) {
       expect({
         label,
         named: page.includes(`**${dashboardLabel(language, label)}**`),

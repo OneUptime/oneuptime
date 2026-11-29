@@ -47,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-API キーとアドレスをコンテキストとして保存し、現在のコンテキストにします。[ログインする](/docs/cli/authentication#ログインする)を参照してください。
+API キーとアドレスを検証してコンテキストとして保存し、現在のコンテキストに設定します。[ログインする](/docs/cli/authentication#ログインする)を参照してください。
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | 引数またはオプション | 必須 | 内容 | 既定値 |
 | --- | --- | --- | --- |
-| `<api-key>` | はい | プロジェクトの API キー | |
-| `<instance-url>` | はい | OneUptime のアドレス(`https://oneuptime.com` など) | |
+| `[api-key]` | いいえ | プロジェクトの API キー（省略時は入力を求めます） | |
+| `[instance-url]` | いいえ | OneUptime のアドレス(`https://oneuptime.com` など) | |
 | `--context-name <name>` | いいえ | コンテキストを保存する名前 | `default` |
+| `--api-key-stdin` | いいえ | 標準入力から API キーを読み取ります | |
+| `--skip-verify` | いいえ | OneUptime での検証を行わずに認証情報を保存します | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-確認せずに、レコードをすぐに削除します。
+レコードを削除します。ターミナルでは確認を求め、非対話モードでは `--force` または `-y` が必要です。
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | 引数またはオプション | 必須 | 内容 |
 | --- | --- | --- |
 | `<id>` | はい | レコードの ID |
-| `--force` | いいえ | 受け付けますが何も変わりません: `delete` は確認を求めません |
+| `--force` | いいえ | 確認を省略します（非対話モードでは必須） |
+| `-y, --yes` | いいえ | 確認を省略します（`--force` の別名） |
 | `--workflows-run-as <value>` | いいえ | カスタムロールのみ: ロールを削除したあと、そのロールとして実行されていたワークフローを何として実行するか。`Default` または `CustomRole`。ワークフローが実行に使っているロールは、これを付けたときだけ削除されます |
 | `--workflows-run-as-custom-role-id <id>` | いいえ | カスタムロールのみ: `--workflows-run-as CustomRole` と一緒に指定する、ワークフローを実行する別のカスタムロール |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 CLI にコマンドがあるすべてのレコードの種類を、コマンド、単数形と複数形の名前、種類、API パス、そして合計とともに一覧表示します。JSON では、それぞれの `name`、`singularName`、`pluralName`、`modelType`、`apiPath`、`operations`、`actions` が得られます。
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | オプション | 必須 | 内容 | 既定値 |
 | --- | --- | --- | --- |
 | `--type <type>` | いいえ | レコードなら `database`、テレメトリなら `analytics` | 両方 |
+| `--search <term>` | いいえ | コマンド名、単数形・複数形名、または API パスでリソースを絞り込みます | |
+
+### `oneuptime doctor`
+
+CLI 認証情報、サーバー到達性、CLI とサーバーのバージョン一致、認証、および管理者キー使用時の `/api/admin/health/doctor` を診断します。
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+サービス、重大度、時間範囲、テキスト検索でアプリケーション ログを検索・追跡します。
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| オプション | 必須 | 内容 | 既定値 |
+| --- | --- | --- | --- |
+| `--service <name>` | いいえ | サービス名または UUID で絞り込みます | |
+| `--severity <level>` | いいえ | 重大度で絞り込みます: `Trace`、`Debug`、`Information`、`Warning`、`Error`、`Fatal` | |
+| `--since <duration>` | いいえ | `15m`、`1h`、`24h`、`7d` などの相対期間、または ISO タイムスタンプ | `1h` |
+| `--search <text>` | いいえ | このテキストに一致するログ本文を絞り込みます | |
+| `--limit <n>` | いいえ | クエリごとに取得する最大ログ件数 | `50` |
+| `-f, --follow` | いいえ | 中断されるまで新しいログを継続的に取得します | |
+| `--interval <seconds>` | いいえ | `--follow` 有効時のポーリング間隔（秒） | `2` |
+
+### `oneuptime completion`
+
+`bash`、`zsh`、`fish` 用のシェル補完スクリプトを生成します。
+
+```bash
+oneuptime completion <shell>
+```
+
+| 引数 | 必須 | 内容 |
+| --- | --- | --- |
+| `<shell>` | はい | 対象シェル: `bash`、`zsh`、`fish` |
 
 ### `oneuptime version`
 

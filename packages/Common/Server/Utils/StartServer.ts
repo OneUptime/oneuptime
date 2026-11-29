@@ -47,6 +47,7 @@ import "./Process";
 import ClientRefusalLog, { isClientRefusal } from "./ClientRefusalLog";
 import Response from "./Response";
 import SpanUtil from "./Telemetry/SpanUtil";
+import Telemetry from "./Telemetry";
 import TelemetryContext from "./Telemetry/TelemetryContext";
 import {
   COMPONENT_ATTRIBUTE_KEY,
@@ -87,12 +88,41 @@ import CookieParser from "cookie-parser";
 import crypto from "crypto";
 import path from "path";
 import "ejs";
-// Make sure we have stack trace for debugging.
-Error.stackTraceLimit = Infinity;
+// Cap stack trace depth in production to avoid unbounded V8 frame capture on every 4xx/exception.
+const DEFAULT_ERROR_STACK_TRACE_LIMIT: number = 25;
+const configuredStackTraceLimit: string | undefined =
+  process.env["ERROR_STACK_TRACE_LIMIT"];
+if (configuredStackTraceLimit === "Infinity") {
+  Error.stackTraceLimit = Infinity;
+} else if (configuredStackTraceLimit) {
+  const parsed: number = Number(configuredStackTraceLimit);
+  Error.stackTraceLimit =
+    Number.isFinite(parsed) && parsed > 0
+      ? parsed
+      : DEFAULT_ERROR_STACK_TRACE_LIMIT;
+} else {
+  Error.stackTraceLimit = DEFAULT_ERROR_STACK_TRACE_LIMIT;
+}
+
+const CORS_PREFLIGHT_MAX_AGE_HEADER: string = String(
+  CORS_PREFLIGHT_MAX_AGE_SECONDS,
+);
+const CORS_EXPOSED_HEADERS_HEADER: string = CORS_EXPOSED_HEADERS.join(", ");
+
+const BODY_PARSER_BYPASSED: unique symbol = Symbol(
+  "oneuptime.bodyParserBypassed",
+);
 
 const app: ExpressApplication = Express.getExpressApp();
 
 app.disable("x-powered-by");
+/*
+ * API responses are overwhelmingly POST CRUD payloads where browsers never send
+ * If-None-Match; disabling Express's default weak-ETag middleware avoids hashing
+ * every serialized JSON response with SHA-1. Static/OpenAPI routes set explicit
+ * ETag headers where caching applies.
+ */
+app.set("etag", false);
 app.set("port", process.env["PORT"]);
 app.set("view engine", "ejs");
 /*
@@ -172,9 +202,9 @@ export const setDefaultHeaders: RequestHandler = (
    * middleware below - this handler never runs for an OPTIONS request,
    * because cors answers preflights itself and calls res.end().
    */
-  res.header("Access-Control-Max-Age", String(CORS_PREFLIGHT_MAX_AGE_SECONDS));
+  res.header("Access-Control-Max-Age", CORS_PREFLIGHT_MAX_AGE_HEADER);
 
-  res.header("Access-Control-Expose-Headers", CORS_EXPOSED_HEADERS.join(", "));
+  res.header("Access-Control-Expose-Headers", CORS_EXPOSED_HEADERS_HEADER);
 
   /*
    * Content sniffing turns "the server declared a boring type" into "the
@@ -201,11 +231,15 @@ export const setDefaultHeaders: RequestHandler = (
 };
 
 app.use(CorsMiddleware);
-app.use(HttpMetricsMiddleware);
-app.use(setDefaultHeaders);
+app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+  if (!Telemetry.isMetricsEnabled()) {
+    next();
+    return;
+  }
 
-// Set the view engine to ejs
-app.set("view engine", "ejs");
+  HttpMetricsMiddleware(req, res, next);
+});
+app.use(setDefaultHeaders);
 
 /*
  * Add limit of 10 MB to avoid "Request Entity too large error"
@@ -297,6 +331,7 @@ app.use((req: OneUptimeRequest, res: ExpressResponse, next: NextFunction) => {
     isCompatibleIngestPath(req.path) ||
     readsBodyAfterAuthentication(req.path)
   ) {
+    (req as unknown as Record<symbol, boolean>)[BODY_PARSER_BYPASSED] = true;
     return next();
   }
 
@@ -312,22 +347,11 @@ app.use((req: OneUptimeRequest, res: ExpressResponse, next: NextFunction) => {
 
 app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
   /*
-   * The urlencoded twin of the bypass above. It must carry the same
-   * session-replay exemption: a chunk POST carries an
-   * application/octet-stream content type (older recorders: a
-   * vnd.oneuptime.session-replay one) but the recorder's identity fallback
-   * path sends no Content-Encoding, so without this predicate the
-   * urlencoded parser would consume the stream before the replay body
-   * reader ever saw it.
+   * The urlencoded twin of the bypass above. Reuses the bypass flag computed
+   * in the JSON middleware above to avoid re-running all six path matchers on
+   * every request.
    */
-  if (
-    req.path.includes("/otlp/v1/") ||
-    req.path.includes("/session-replay/v1/") ||
-    isVercelLogDrainPath(req.path) ||
-    isCloudStreamPath(req.path) ||
-    isCompatibleIngestPath(req.path) ||
-    readsBodyAfterAuthentication(req.path)
-  ) {
+  if ((req as unknown as Record<symbol, boolean>)[BODY_PARSER_BYPASSED]) {
     next();
   } else {
     // A gzip body was read above, as its bytes.
@@ -342,10 +366,12 @@ app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
 });
 
 app.use((_req: ExpressRequest, _res: ExpressResponse, next: NextFunction) => {
-  // set span status code to OK by default. If the error occurs, it will be updated in the error handler.
-  const span: api.Span | undefined = api.trace.getSpan(api.context.active());
-  if (span) {
-    span.setStatus({ code: api.SpanStatusCode.OK });
+  if (Telemetry.isSpanExportEnabled()) {
+    // set span status code to OK by default. If the error occurs, it will be updated in the error handler.
+    const span: api.Span | undefined = api.trace.getSpan(api.context.active());
+    if (span) {
+      span.setStatus({ code: api.SpanStatusCode.OK });
+    }
   }
 
   next();
@@ -382,9 +408,11 @@ app.use((req: ExpressRequest, _res: ExpressResponse, next: NextFunction) => {
         LocalCache.getString("app", "name") || TelemetryComponent.Api,
     },
     () => {
-      SpanUtil.addAttributesToCurrentSpan({
-        requestId: requestId,
-      });
+      if (Telemetry.isSpanExportEnabled()) {
+        SpanUtil.addAttributesToCurrentSpan({
+          requestId: requestId,
+        });
+      }
 
       next();
     },

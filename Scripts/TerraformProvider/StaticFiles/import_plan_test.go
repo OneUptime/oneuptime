@@ -16,19 +16,39 @@ package provider
  * next plan must change nothing (it planned an update of each before). A real
  * change must still plan as one, and once an update has written an attribute
  * from the configuration, taking a key out of it is a change again.
+ *
+ * The fake answers every column the provider reads, as OneUptime does: a
+ * column the row does not hold is answered with its default, taken from the
+ * provider's own schema (#11562). A row kept by hand used to leave out each
+ * new column with a default; the import read it as null, the plan set it to
+ * its default, and that one change made every attribute OneUptime sets
+ * "(known after apply)": the test failed listing some 30 of them, twice in
+ * three weeks.
  */
 
 import (
 	"context"
 	"encoding/json"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/defaults"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/numberdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
@@ -42,6 +62,13 @@ const (
 	settleCreatedAt  = "2026-11-02T08:00:00.000Z"
 )
 
+// The resource each table of the fake holds, whose schema says what each of
+// its columns holds when nothing sets it.
+var settleTables = map[string]string{
+	"/on-call-duty-schedule-layer": "oneuptime_on_call_schedule_layer",
+	"/monitor":                     "oneuptime_monitor",
+}
+
 // settleAPI keeps rows as OneUptime keeps them and answers them so.
 type settleAPI struct {
 	t      *testing.T
@@ -50,14 +77,23 @@ type settleAPI struct {
 	mu      sync.Mutex
 	rows    map[string]map[string]map[string]interface{}
 	updates map[string][]map[string]interface{}
+	// Each table's columns, by their attributes' folded names
+	// (settleColumnsOf): what OneUptime answers a column with that no write
+	// set.
+	columns map[string]map[string]settleColumn
 }
 
 func newSettleAPI(t *testing.T) *settleAPI {
 	t.Helper()
 	api := &settleAPI{
 		t:       t,
-		rows:    map[string]map[string]map[string]interface{}{"/on-call-duty-schedule-layer": {}, "/monitor": {}},
+		rows:    map[string]map[string]map[string]interface{}{},
 		updates: map[string][]map[string]interface{}{},
+		columns: map[string]map[string]settleColumn{},
+	}
+	for table, typeName := range settleTables {
+		api.rows[table] = map[string]map[string]interface{}{}
+		api.columns[table] = settleColumnsOf(t, typeName)
 	}
 
 	// A layer made in the dashboard.
@@ -83,15 +119,12 @@ func newSettleAPI(t *testing.T) *settleAPI {
 
 	// A monitor made in the dashboard: OneUptime keeps its criteria's
 	// defaults, the request type it defaults to, and a bare origin with its
-	// trailing slash, and answers every column that has a default - one left
-	// out here imports as null, and the plan then sets it to its default.
+	// trailing slash. Every other column it holds is its default - is
+	// archived false, keep response content true, and each column added
+	// since - which the fake answers from the provider's schema.
 	api.rows["/monitor"][settleMonitorID] = map[string]interface{}{
-		"name":                          "Storefront",
-		"monitorType":                   "Website",
-		"isArchived":                    false,
-		"disableActiveMonitoring":       false,
-		"keepResponseContent":           true,
-		"keepMonitoringDuringIncidents": false,
+		"name":        "Storefront",
+		"monitorType": "Website",
 		"monitorSteps": monitorStepWire("https://example.com/", onlineCriteria(serverCriteriaDefaults), map[string]interface{}{
 			"requestType": "GET",
 		}),
@@ -102,8 +135,10 @@ func newSettleAPI(t *testing.T) *settleAPI {
 	return api
 }
 
-// answer is a row as the API answers it.
-func (a *settleAPI) answer(id string, row map[string]interface{}) map[string]interface{} {
+// answer is a row as the API answers it: each column the read selects that
+// the row does not hold is answered with its default, as OneUptime holds a
+// column nothing set.
+func (a *settleAPI) answer(table string, id string, row map[string]interface{}, selected map[string]interface{}) map[string]interface{} {
 	answer := map[string]interface{}{
 		"_id":       id,
 		"projectId": map[string]interface{}{"_type": "ObjectID", "value": settleProjectID},
@@ -112,6 +147,14 @@ func (a *settleAPI) answer(id string, row map[string]interface{}) map[string]int
 	}
 	for key, value := range row {
 		answer[key] = value
+	}
+	for field := range selected {
+		if _, held := answer[field]; held {
+			continue
+		}
+		if column, ok := settleColumnFor(a.columns[table], field); ok && column.hasDefault {
+			answer[field] = column.byDefault
+		}
 	}
 	return answer
 }
@@ -169,7 +212,8 @@ func (a *settleAPI) handle(w http.ResponseWriter, r *http.Request) {
 				a.reply(w, http.StatusNotFound, map[string]interface{}{"message": "Not found"})
 				return
 			}
-			a.reply(w, http.StatusOK, map[string]interface{}{"data": a.answer(id, row)})
+			selected, _ := body["select"].(map[string]interface{})
+			a.reply(w, http.StatusOK, map[string]interface{}{"data": a.answer(table, id, row, selected)})
 		case r.Method == http.MethodPut:
 			row, ok := rows[rest]
 			if !ok {
@@ -207,6 +251,193 @@ func (a *settleAPI) updatesOf(table string) []map[string]interface{} {
 	return append([]map[string]interface{}(nil), a.updates[table]...)
 }
 
+// ---------------------------------------------------------------------------
+// What OneUptime holds in a column nothing set: its default (#11562)
+// ---------------------------------------------------------------------------
+
+// settleColumn is one of a resource's attributes, and the default the
+// provider's schema gives it, as the API holds it.
+type settleColumn struct {
+	attribute  string
+	hasDefault bool
+	byDefault  interface{}
+}
+
+/*
+ * foldedColumnName is a name's letters and digits, in lower case. An
+ * attribute is named for its column in snake case
+ * (Core/StringUtils.ts), which keeps every letter and digit, so the two fold
+ * the same: isSSLEnabled and is_ssl_enabled are both issslenabled.
+ */
+func foldedColumnName(name string) string {
+	var folded strings.Builder
+	for _, character := range strings.ToLower(name) {
+		if (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') {
+			folded.WriteRune(character)
+		}
+	}
+	return folded.String()
+}
+
+// settleColumnFor is the attribute that holds an API field: the one named
+// for it, else - for a name Terraform keeps for itself, such as count or
+// provider - the one with _value after it (toTerraformAttributeName).
+func settleColumnFor(columns map[string]settleColumn, field string) (settleColumn, bool) {
+	if column, ok := columns[foldedColumnName(field)]; ok {
+		return column, true
+	}
+	column, ok := columns[foldedColumnName(field+"_value")]
+	return column, ok
+}
+
+// settleColumnsOf is every attribute of a resource, by its folded name, with
+// the default the provider's own schema gives it.
+func settleColumnsOf(t *testing.T, typeName string) map[string]settleColumn {
+	t.Helper()
+	ctx := context.Background()
+	for _, newResource := range New("test")().Resources(ctx) {
+		described := newResource()
+		metadata := resource.MetadataResponse{}
+		described.Metadata(ctx, resource.MetadataRequest{ProviderTypeName: "oneuptime"}, &metadata)
+		if metadata.TypeName != typeName {
+			continue
+		}
+		schemaResponse := resource.SchemaResponse{}
+		described.Schema(ctx, resource.SchemaRequest{}, &schemaResponse)
+		return settleColumnsOfSchema(ctx, t, schemaResponse.Schema)
+	}
+	t.Fatalf("the provider has no resource %s", typeName)
+	return nil
+}
+
+func settleColumnsOfSchema(ctx context.Context, t *testing.T, described schema.Schema) map[string]settleColumn {
+	t.Helper()
+	columns := map[string]settleColumn{}
+	for name, attribute := range described.Attributes {
+		folded := foldedColumnName(name)
+		if other, taken := columns[folded]; taken {
+			t.Fatalf("%s and %s fold to the same name, %s: the fake cannot tell their columns apart", name, other.attribute, folded)
+		}
+		column := settleColumn{attribute: name}
+		if value := attributeDefault(ctx, t, name, attribute); value != nil {
+			column.hasDefault = true
+			column.byDefault = apiValueOf(ctx, t, value)
+		}
+		columns[folded] = column
+	}
+	return columns
+}
+
+/*
+ * attributeDefault is the value an attribute's schema gives it when a
+ * configuration leaves it out, or nil for none: of each kind the generator
+ * writes a default of (Core/ResourceGenerator.ts) - true or false, a number,
+ * a string, an empty list or set. A default of any other kind fails the
+ * test, so it is read here before it is answered as none.
+ */
+func attributeDefault(ctx context.Context, t *testing.T, name string, attribute schema.Attribute) attr.Value {
+	t.Helper()
+	at := path.Root(name)
+	switch typed := attribute.(type) {
+	case schema.BoolAttribute:
+		if typed.Default != nil {
+			planned := defaults.BoolResponse{}
+			typed.Default.DefaultBool(ctx, defaults.BoolRequest{Path: at}, &planned)
+			return planned.PlanValue
+		}
+	case schema.NumberAttribute:
+		if typed.Default != nil {
+			planned := defaults.NumberResponse{}
+			typed.Default.DefaultNumber(ctx, defaults.NumberRequest{Path: at}, &planned)
+			return planned.PlanValue
+		}
+	case schema.StringAttribute:
+		if typed.Default != nil {
+			planned := defaults.StringResponse{}
+			typed.Default.DefaultString(ctx, defaults.StringRequest{Path: at}, &planned)
+			return planned.PlanValue
+		}
+	case schema.ListAttribute:
+		if typed.Default != nil {
+			planned := defaults.ListResponse{}
+			typed.Default.DefaultList(ctx, defaults.ListRequest{Path: at}, &planned)
+			return planned.PlanValue
+		}
+	case schema.SetAttribute:
+		if typed.Default != nil {
+			planned := defaults.SetResponse{}
+			typed.Default.DefaultSet(ctx, defaults.SetRequest{Path: at}, &planned)
+			return planned.PlanValue
+		}
+	default:
+		described := reflect.Indirect(reflect.ValueOf(attribute))
+		if described.Kind() == reflect.Struct {
+			if field := described.FieldByName("Default"); field.IsValid() && !field.IsNil() {
+				t.Fatalf("%s has a default of a kind the fake does not answer yet (%T): read it in attributeDefault", name, attribute)
+			}
+		}
+	}
+	return nil
+}
+
+// apiValueOf is a value as the API's JSON holds it.
+func apiValueOf(ctx context.Context, t *testing.T, value attr.Value) interface{} {
+	t.Helper()
+	terraformValue, err := value.ToTerraformValue(ctx)
+	if err != nil {
+		t.Fatalf("reading %s: %s", value, err)
+	}
+	return apiJSONOf(t, terraformValue)
+}
+
+func apiJSONOf(t *testing.T, value tftypes.Value) interface{} {
+	t.Helper()
+	if value.IsNull() || !value.IsKnown() {
+		return nil
+	}
+	var err error
+	switch {
+	case value.Type().Is(tftypes.Bool):
+		var flag bool
+		if err = value.As(&flag); err == nil {
+			return flag
+		}
+	case value.Type().Is(tftypes.String):
+		var text string
+		if err = value.As(&text); err == nil {
+			return text
+		}
+	case value.Type().Is(tftypes.Number):
+		var number big.Float
+		if err = value.As(&number); err == nil {
+			asFloat, _ := number.Float64()
+			return asFloat
+		}
+	case value.Type().Is(tftypes.List{}), value.Type().Is(tftypes.Set{}):
+		var elements []tftypes.Value
+		if err = value.As(&elements); err == nil {
+			list := []interface{}{}
+			for _, element := range elements {
+				list = append(list, apiJSONOf(t, element))
+			}
+			return list
+		}
+	case value.Type().Is(tftypes.Map{}), value.Type().Is(tftypes.Object{}):
+		var entries map[string]tftypes.Value
+		if err = value.As(&entries); err == nil {
+			object := map[string]interface{}{}
+			for key, entry := range entries {
+				object[key] = apiJSONOf(t, entry)
+			}
+			return object
+		}
+	default:
+		t.Fatalf("a default of type %s, which the fake cannot answer", value.Type())
+	}
+	t.Fatalf("reading %s: %s", value, err)
+	return nil
+}
+
 // settleTerraform drives the provider as terraform import, plan and apply
 // do, carrying each resource's private state from one call to the next.
 type settleTerraform struct {
@@ -225,7 +456,17 @@ type settled struct {
 
 func newSettleTerraform(t *testing.T) *settleTerraform {
 	t.Helper()
-	tf := &settleTerraform{t: t, ctx: context.Background(), api: newSettleAPI(t)}
+	api := newSettleAPI(t)
+	tf := newSettleTerraformAt(t, api.server.URL)
+	tf.api = api
+	return tf
+}
+
+// newSettleTerraformAt drives the provider against a fake API of a test's
+// own, at url, which takes settleAPIKey.
+func newSettleTerraformAt(t *testing.T, url string) *settleTerraform {
+	t.Helper()
+	tf := &settleTerraform{t: t, ctx: context.Background()}
 	server := providerserver.NewProtocol6(New("test")())()
 
 	schemas, err := server.GetProviderSchema(tf.ctx, &tfprotov6.GetProviderSchemaRequest{})
@@ -234,7 +475,7 @@ func newSettleTerraform(t *testing.T) *settleTerraform {
 	}
 	providerType := schemas.Provider.ValueType().(tftypes.Object)
 	providerConfig, err := tfprotov6.NewDynamicValue(providerType, objectWith(providerType, map[string]tftypes.Value{
-		"oneuptime_url": tftypes.NewValue(tftypes.String, tf.api.server.URL),
+		"oneuptime_url": tftypes.NewValue(tftypes.String, url),
 		"api_key":       tftypes.NewValue(tftypes.String, settleAPIKey),
 	}))
 	if err != nil {
@@ -316,8 +557,12 @@ func (tf *settleTerraform) isComputed(typeName string, name string) bool {
 }
 
 // proposedNew is what Terraform proposes: the configuration, with the prior
-// state's value for every computed attribute it leaves out.
+// state's value for every computed attribute it leaves out - none, for a
+// create.
 func (tf *settleTerraform) proposedNew(typeName string, prior, config tftypes.Value) tftypes.Value {
+	if prior.IsNull() {
+		return config
+	}
 	priorValues := attributesOf(tf.t, prior)
 	proposed := map[string]tftypes.Value{}
 	for name, configured := range attributesOf(tf.t, config) {
@@ -392,11 +637,35 @@ func (tf *settleTerraform) apply(typeName string, prior settled, config tftypes.
 	state := tf.decode(typeName, applied.NewState)
 	got := attributesOf(tf.t, state)
 	for name, want := range planned {
+		if !got[name].IsFullyKnown() {
+			tf.t.Fatalf("Provider returned invalid result object after apply: .%s is unknown", name)
+		}
 		if want.IsKnown() && !sameToTerraform(tf.t, want, got[name]) {
 			tf.t.Fatalf("Provider produced inconsistent result after apply: .%s: was %s, but now %s", name, want, got[name])
 		}
 	}
 	return settled{state: state, private: applied.Private}
+}
+
+// create is terraform apply of a resource that does not exist yet.
+func (tf *settleTerraform) create(typeName string, config tftypes.Value) settled {
+	tf.t.Helper()
+	return tf.apply(typeName, settled{state: tftypes.NewValue(tf.objectType(typeName), nil)}, config)
+}
+
+// refresh is the read every plan and apply starts with.
+func (tf *settleTerraform) refresh(typeName string, prior settled) settled {
+	tf.t.Helper()
+	read, err := tf.server.ReadResource(tf.ctx, &tfprotov6.ReadResourceRequest{
+		TypeName:     typeName,
+		CurrentState: tf.encode(typeName, prior.state),
+		Private:      prior.private,
+	})
+	if err != nil {
+		tf.t.Fatalf("ReadResource: %s", err)
+	}
+	failOnErrors(tf.t, "refreshing "+typeName, read.Diagnostics)
+	return settled{state: tf.decode(typeName, read.NewState), private: read.Private}
 }
 
 func (tf *settleTerraform) layerConfig(values map[string]tftypes.Value) tftypes.Value {
@@ -577,6 +846,81 @@ func TestImportedMonitorPlansNoChangesForHandWrittenSteps(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("another destination after the import plans changes to %v only", changed)
+	}
+}
+
+// Every column of the monitor with a default imports as that default, read
+// from the provider's own schema: a column added with a default is answered
+// with it, and needs no line here (#11562).
+func TestTheImportedMonitorHoldsEveryDefaultItsSchemaGives(t *testing.T) {
+	tf := newSettleTerraform(t)
+	monitor := tf.importResource("oneuptime_monitor", settleMonitorID)
+	imported := attributesOf(t, monitor.state)
+
+	defaulted := 0
+	for _, column := range tf.api.columns["/monitor"] {
+		if !column.hasDefault {
+			continue
+		}
+		defaulted++
+		if got := apiJSONOf(t, imported[column.attribute]); !reflect.DeepEqual(got, column.byDefault) {
+			t.Errorf("%s imports as %#v; its default is %#v", column.attribute, got, column.byDefault)
+		}
+	}
+	if defaulted == 0 {
+		t.Fatalf("no attribute of oneuptime_monitor has a default: the schema was not read")
+	}
+}
+
+// A column the monitor does not have yet, with a default: the fake answers
+// it, under the name the provider reads it by, whatever its letter case or
+// a name Terraform keeps for itself makes its attribute's name.
+func TestTheFakeAnswersAColumnAddedWithADefault(t *testing.T) {
+	ctx := context.Background()
+	columns := settleColumnsOfSchema(ctx, t, schema.Schema{Attributes: map[string]schema.Attribute{
+		"name":                    schema.StringAttribute{Required: true},
+		"description":             schema.StringAttribute{Optional: true},
+		"is_ssl_enabled":          schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(true)},
+		"provider_value":          schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("Amazon Web Services")},
+		"minimum_probe_agreement": schema.NumberAttribute{Optional: true, Computed: true, Default: numberdefault.StaticBigFloat(big.NewFloat(2))},
+		"notify_owners":           schema.ListAttribute{ElementType: types.StringType, Optional: true, Computed: true, Default: listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{}))},
+	}})
+	api := &settleAPI{columns: map[string]map[string]settleColumn{"/monitor": columns}}
+
+	answer := api.answer("/monitor", settleMonitorID, map[string]interface{}{"name": "Storefront", "isSSLEnabled": false}, map[string]interface{}{
+		"name":                  true,
+		"description":           true,
+		"isSSLEnabled":          true,
+		"provider":              true,
+		"minimumProbeAgreement": true,
+		"notifyOwners":          true,
+		"columnWithNoAttribute": true,
+	})
+
+	for field, want := range map[string]interface{}{
+		// What the row holds is answered as it holds it, default or not.
+		"name":         "Storefront",
+		"isSSLEnabled": false,
+		// What it does not, with the default its attribute's schema gives.
+		"provider":              "Amazon Web Services",
+		"minimumProbeAgreement": float64(2),
+		"notifyOwners":          []interface{}{},
+	} {
+		if got := answer[field]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s is answered as %#v, want %#v", field, got, want)
+		}
+	}
+	// A column with no default, or no attribute, is not answered at all.
+	for _, field := range []string{"description", "columnWithNoAttribute"} {
+		if got, answered := answer[field]; answered {
+			t.Errorf("%s is answered as %#v; it has no default", field, got)
+		}
+	}
+
+	// And with the row leaving it out, a column is answered with its default.
+	unset := api.answer("/monitor", settleMonitorID, map[string]interface{}{"name": "Storefront"}, map[string]interface{}{"isSSLEnabled": true})
+	if got := unset["isSSLEnabled"]; got != true {
+		t.Errorf("isSSLEnabled left out of the row is answered as %#v, want its default, true", got)
 	}
 }
 

@@ -300,7 +300,7 @@ cp "$src" "$out"
     run(commands, extra = {}) {
       return spawnSync(
         "bash",
-        ["-euo", "pipefail", "-c", rooted(commands, root)],
+        ["--norc", "-euo", "pipefail", "-c", rooted(commands, root)],
         {
           cwd: dir,
           encoding: "utf8",

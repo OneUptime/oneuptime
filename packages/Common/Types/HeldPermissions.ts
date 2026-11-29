@@ -263,25 +263,14 @@ export default class HeldPermissionsUtil {
     rows?: ReadonlyArray<UserPermission> | null | undefined;
     globalPermissions?: ReadonlyArray<Permission> | null | undefined;
   }): HeldPermissions {
-    const held: HeldPermissions = {
-      allowed: [],
-      allowedProjectWide: [],
-      blocked: [],
-      blockedForSomeLabels: [],
-    };
-
-    const add: (list: Array<Permission>, permission: Permission) => void = (
-      list: Array<Permission>,
-      permission: Permission,
-    ): void => {
-      if (!list.includes(permission)) {
-        list.push(permission);
-      }
-    };
+    const allowedSet: Set<Permission> = new Set<Permission>();
+    const allowedProjectWideSet: Set<Permission> = new Set<Permission>();
+    const blockedSet: Set<Permission> = new Set<Permission>();
+    const blockedForSomeLabelsSet: Set<Permission> = new Set<Permission>();
 
     for (const permission of data.globalPermissions || []) {
-      add(held.allowed, permission);
-      add(held.allowedProjectWide, permission);
+      allowedSet.add(permission);
+      allowedProjectWideSet.add(permission);
     }
 
     // Rows straight from a request or a stored snapshot: anything else is none.
@@ -295,23 +284,27 @@ export default class HeldPermissionsUtil {
       }
 
       if (HeldPermissionsUtil.isBlockRow(row)) {
-        add(
-          HeldPermissionsUtil.hasLabels(row)
-            ? held.blockedForSomeLabels
-            : held.blocked,
-          row.permission,
-        );
+        if (HeldPermissionsUtil.hasLabels(row)) {
+          blockedForSomeLabelsSet.add(row.permission);
+        } else {
+          blockedSet.add(row.permission);
+        }
         continue;
       }
 
-      add(held.allowed, row.permission);
+      allowedSet.add(row.permission);
 
       if (HeldPermissionsUtil.isProjectWideRow(row)) {
-        add(held.allowedProjectWide, row.permission);
+        allowedProjectWideSet.add(row.permission);
       }
     }
 
-    return held;
+    return {
+      allowed: Array.from(allowedSet),
+      allowedProjectWide: Array.from(allowedProjectWideSet),
+      blocked: Array.from(blockedSet),
+      blockedForSomeLabels: Array.from(blockedForSomeLabelsSet),
+    };
   }
 
   /*

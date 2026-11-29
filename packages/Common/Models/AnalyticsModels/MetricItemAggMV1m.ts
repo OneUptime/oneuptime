@@ -4,6 +4,7 @@ import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName
 import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../Types/AnalyticsDatabase/MetricRecordedValue";
 
 /**
  * Per-minute pre-aggregated rollup of `MetricItemV3` value samples.
@@ -142,6 +143,12 @@ export default class MetricItemAggMV1m extends AnalyticsBaseModel {
        * ClickHouse volume self-heals even when the one-time DataMigration
        * is already recorded as executed in Postgres. Kept idempotent with
        * `IF NOT EXISTS`.
+       *
+       * Only rows with a value or a count are rolled up: a stale marker ends
+       * its series and is no observation of 0 (MetricRecordedValue, #11647).
+       * Every metric rollup's view holds the same condition, and
+       * LeaveStaleMarkersOutOfMetricRollups puts it on the views an install
+       * already has (schema-sync does not see a condition inside a view).
        */
       materializedViews: [
         {
@@ -160,6 +167,7 @@ SELECT
   maxState(toFloat64(coalesce(value, sum, 0))) AS valueMaxState,
   maxSimpleState(retentionDate) AS retentionDate
 FROM MetricItemV3
+WHERE ${METRIC_ROW_HAS_RECORDED_VALUE_SQL}
 GROUP BY projectId, name, primaryEntityId, bucketTime`,
         },
       ],
