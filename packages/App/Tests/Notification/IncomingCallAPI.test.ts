@@ -2655,6 +2655,7 @@ describe("reusing verified Call notification phone numbers (issue #11675)", () =
       expect.objectContaining({
         toPhoneNumber: USER_1_NUMBER,
       }),
+      undefined,
     );
   });
 
