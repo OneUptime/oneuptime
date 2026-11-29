@@ -794,6 +794,13 @@ export default function AlertsScreen({
                     projectId: wrapped.projectId,
                   })}
                   showChevron={!listPane.besideDetail}
+                  onQuickAcknowledge={
+                    canAcknowledge
+                      ? () => {
+                          void handleAcknowledge(wrapped);
+                        }
+                      : undefined
+                  }
                   onPress={() => {
                     return handlePress(wrapped);
                   }}
