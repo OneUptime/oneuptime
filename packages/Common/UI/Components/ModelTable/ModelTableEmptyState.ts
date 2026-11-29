@@ -59,11 +59,21 @@ export const NO_ACCESS_TITLE: string = translationKey(
 export const NO_ACCESS_DESCRIPTION: string = translationKey(
   "Ask a Project Admin for access.",
 );
+export const COPY_ACCESS_REQUEST_TITLE: string = translationKey(
+  "Copy Access Request",
+);
+export const ACCESS_REQUEST_COPIED_TITLE: string = translationKey(
+  "Access Request Copied",
+);
+export const ACCESS_REQUEST_COPY_FAILED_TITLE: string =
+  translationKey("Could Not Copy");
 
 export const EMPTY_TABLE_CREATE_BUTTON_TEST_ID: string =
   "empty-table-create-button";
 export const EMPTY_TABLE_HELP_LINK_TEST_ID: string = "empty-table-help-link";
 export const EMPTY_TABLE_DOCS_LINK_TEST_ID: string = "empty-table-docs-link";
+export const EMPTY_TABLE_COPY_ACCESS_REQUEST_TEST_ID: string =
+  "empty-table-copy-access-request-button";
 
 export interface ModelTableEmptyStateInput {
   // The table's plural noun, in English: "Incident Measurements".
@@ -368,6 +378,19 @@ export interface NoAccessStateInput {
    * there is nothing to name.
    */
   neededPermissions: string;
+  /*
+   * Optional guidance naming the nearest built-in role that grants access
+   * (e.g. "Ask a Project Admin for the Monitor Viewer role (needs Read Monitor)."),
+   * shown under the actions as small print so blocked users know which role
+   * to request.
+   */
+  suggestedRoleSentence?: string | undefined;
+  /*
+   * Optional action to copy a ready-to-send access request (with the page,
+   * URL, and needed role/permission or blocking team) to the clipboard.
+   */
+  onCopyAccessRequest?: (() => void) | undefined;
+  accessRequestCopyStatus?: "idle" | "copied" | "failed" | undefined;
   translate: TranslateFunction;
 }
 
@@ -383,6 +406,34 @@ export const buildNoAccessState: (
   input: NoAccessStateInput,
 ): TableEmptyStateProps => {
   const neededPermissions: string = input.neededPermissions.trim();
+  const suggestedRoleSentence: string | undefined =
+    input.suggestedRoleSentence?.trim() || undefined;
+
+  let actions: Array<TableEmptyStateAction> | undefined = undefined;
+
+  if (input.onCopyAccessRequest) {
+    const copyTitle: string =
+      input.accessRequestCopyStatus === "copied"
+        ? ACCESS_REQUEST_COPIED_TITLE
+        : input.accessRequestCopyStatus === "failed"
+          ? ACCESS_REQUEST_COPY_FAILED_TITLE
+          : COPY_ACCESS_REQUEST_TITLE;
+
+    const copyIcon: IconProp =
+      input.accessRequestCopyStatus === "copied"
+        ? IconProp.Check
+        : IconProp.Copy;
+
+    actions = [
+      {
+        title: input.translate(copyTitle) || copyTitle,
+        icon: copyIcon,
+        style: TableEmptyStateActionStyle.Button,
+        dataTestId: EMPTY_TABLE_COPY_ACCESS_REQUEST_TEST_ID,
+        onClick: input.onCopyAccessRequest,
+      },
+    ];
+  }
 
   return {
     kind: TableEmptyStateKind.NoAccess,
@@ -390,5 +441,7 @@ export const buildNoAccessState: (
     description: neededPermissions
       ? `${neededPermissions} ${input.translate(NO_ACCESS_DESCRIPTION) || NO_ACCESS_DESCRIPTION}`
       : undefined,
+    ...(actions ? { actions: actions } : {}),
+    ...(suggestedRoleSentence ? { note: suggestedRoleSentence } : {}),
   };
 };

@@ -250,6 +250,9 @@ export class AccessTokenService extends BaseService {
           isBlockPermission: true,
           scope: true,
           teamId: true,
+          team: {
+            name: true,
+          },
           projectId: true,
         },
         props: {
@@ -309,6 +312,11 @@ export class AccessTokenService extends BaseService {
     const userPermissions: Array<UserPermission> = [];
 
     for (const teamPermission of teamPermissions) {
+      const teamName: string | undefined =
+        teamPermission.isBlockPermission && teamPermission.team?.name?.trim()
+          ? teamPermission.team.name.trim()
+          : undefined;
+
       userPermissions.push({
         permission: teamPermission.permission!,
         labelIds: (teamPermission.labels || []).map((label: Label) => {
@@ -321,6 +329,7 @@ export class AccessTokenService extends BaseService {
          * team owns, not what the member's other teams own.
          */
         teamId: teamPermission.teamId,
+        ...(teamName ? { teamName } : {}),
         _type: "UserPermission",
       });
     }
@@ -506,6 +515,9 @@ export class AccessTokenService extends BaseService {
           isBlockPermission: true,
           scope: true,
           teamId: true,
+          team: {
+            name: true,
+          },
         },
         props: {
           isRoot: true,

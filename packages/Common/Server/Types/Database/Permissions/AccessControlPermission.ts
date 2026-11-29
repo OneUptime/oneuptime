@@ -157,27 +157,27 @@ export default class AccessControlPermission {
       ) {
         /*
          * The rule weighs every one of these block rows at once, so the
-         * refusal names their permissions and says one of them holds for
-         * this record, not which.
+         * refusal names their permissions in plain titles (never raw enum
+         * keys) and names any blocking team(s) when known.
          */
-        const blockedPermissions: Array<string> = Array.from(
-          new Set<string>(
-            blockPermissionsBelongToThisModel.map(
-              (blockPermission: UserPermission): string => {
-                return blockPermission.permission.toString();
+        const clause: string =
+          HeldPermissionsUtil.formatMultipleBlockRefusalClause({
+            permissions: blockPermissionsBelongToThisModel.map(
+              (blockPermission: UserPermission): Permission => {
+                return blockPermission.permission;
               },
             ),
-          ),
-        );
+            teamNames: blockPermissionsBelongToThisModel
+              .map((blockPermission: UserPermission): string => {
+                return blockPermission.teamName || "";
+              })
+              .filter(Boolean),
+          });
 
         throw new NotAuthorizedException(
           `You are not authorized to ${type.toLowerCase()} this ${
             fetchedModel.singularName
-          } because ${
-            blockedPermissions.length === 1
-              ? blockedPermissions[0]
-              : `one of ${blockedPermissions.join(", ")}`
-          } is in your team's permission block list.`,
+          } because ${clause}.`,
         );
       }
 
@@ -195,12 +195,15 @@ export default class AccessControlPermission {
     );
 
     if (blockOnRecord) {
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: blockOnRecord.permission,
+        teamName: blockOnRecord.teamName,
+      });
+
       throw new NotAuthorizedException(
         `You are not authorized to ${type.toLowerCase()} this ${
           fetchedModel.singularName
-        } because ${
-          blockOnRecord.permission
-        } is in your team's permission block list.`,
+        } because ${clause}.`,
       );
     }
   }

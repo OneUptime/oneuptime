@@ -66,11 +66,60 @@ const MISSING_PERMISSION_TEMPLATES: Record<string, string> = {
 /*
  * The tooltip's second sentence when a team's block is what refuses: the
  * user may well hold one of the permissions the operation asks for, so
- * listing them would only puzzle them.
+ * listing them would only puzzle them. When the blocking team's name is known,
+ * name the team directly so the user knows which team carries the block.
  */
 export const BLOCKED_PERMISSION_TEMPLATE: string = translationKey(
   "A team you are on blocks {{permissions}}.",
 );
+
+export const BLOCKED_BY_TEAM_PERMISSION_TEMPLATE: string = translationKey(
+  "Team {{team}} blocks {{permissions}}.",
+);
+
+export const BLOCKED_BY_TEAMS_PERMISSION_TEMPLATE: string = translationKey(
+  "Teams {{teams}} block {{permissions}}.",
+);
+
+export const SUGGESTED_ROLE_WITH_PERMISSION_ADMIN_TEMPLATE: string =
+  translationKey(
+    "Ask a Project Admin for the {{role}} role (needs {{permission}}).",
+  );
+
+export const SUGGESTED_ROLE_WITH_PERMISSION_OWNER_TEMPLATE: string =
+  translationKey(
+    "Ask a Project Owner for the {{role}} role (needs {{permission}}).",
+  );
+
+export const SUGGESTED_ROLE_ONLY_ADMIN_TEMPLATE: string = translationKey(
+  "Ask a Project Admin for the {{role}} role.",
+);
+
+export const SUGGESTED_ROLE_ONLY_OWNER_TEMPLATE: string = translationKey(
+  "Ask a Project Owner for the {{role}} role.",
+);
+
+export const ACCESS_REQUEST_ROLE_WITH_PERMISSION_TEMPLATE: string =
+  translationKey(
+    "Hi, I need access to {{page}} ({{url}}). Could you grant me the {{role}} role (needs {{permission}})?",
+  );
+
+export const ACCESS_REQUEST_ROLE_ONLY_TEMPLATE: string = translationKey(
+  "Hi, I need access to {{page}} ({{url}}). Could you grant me the {{role}} role?",
+);
+
+export const ACCESS_REQUEST_PERMISSION_ONLY_TEMPLATE: string = translationKey(
+  "Hi, I need access to {{page}} ({{url}}). Could you grant me {{permission}}?",
+);
+
+export const ACCESS_REQUEST_BLOCKED_TEMPLATE: string = translationKey(
+  "Hi, my access to {{page}} ({{url}}) is blocked: {{reason}}",
+);
+
+export interface SuggestedBuiltInRole {
+  permission: Permission;
+  title: string;
+}
 
 /*
  * THE TOOLTIP'S SECOND SENTENCE: WHAT WOULD ALLOW IT, IN AS FEW NAMES AS
@@ -405,6 +454,9 @@ export default class PermissionGate {
       }),
       blocked: rows.blocked,
       blockedForSomeLabels: rows.blockedForSomeLabels,
+      ...(rows.blockedTeamNames
+        ? { blockedTeamNames: rows.blockedTeamNames }
+        : {}),
     };
   }
 
@@ -1657,27 +1709,30 @@ export default class PermissionGate {
   public static getAllowingSentence(data: {
     permissions: ReadonlyArray<Permission>;
     options?: PermissionGateOptions | undefined;
+    translator?: Translator | undefined;
   }): string {
     return this.appendPermissionsToSentence({
       sentence: "",
       permissions: [...data.permissions],
       held: this.getHeldPermissions(data.options),
+      translator: data.translator,
     }).trim();
   }
 
   /*
    * A refusal's first sentence, already in the reader's language, then -
-   * when a team's block is what refuses - "A team you are on blocks ...";
-   * otherwise, when there are permissions to name, what would allow it
-   * (getNeededPermissionsSentence).
+   * when a team's block is what refuses - "A team you are on blocks ..."
+   * (naming the blocking team(s) when known); otherwise, when there are
+   * permissions to name, what would allow it (getNeededPermissionsSentence).
    */
   private static appendPermissionsToSentence(data: {
     sentence: string;
     permissions: Array<Permission>;
     held: HeldPermissions;
+    translator?: Translator | undefined;
   }): string {
     const sentence: string = data.sentence;
-    const translator: Translator = getGlobalTranslator();
+    const translator: Translator = data.translator || getGlobalTranslator();
 
     const blockedPermissions: Array<Permission> = data.permissions.filter(
       (permission: Permission): boolean => {
@@ -1686,16 +1741,54 @@ export default class PermissionGate {
     );
 
     if (blockedPermissions.length > 0) {
-      return `${sentence} ${translator.translateTemplate(
-        BLOCKED_PERMISSION_TEMPLATE,
-        {
-          permissions: this.translateTitles(
-            this.getPermissionTitles(blockedPermissions),
-            translator,
-          ),
-        },
-        LOCK_SENTENCE_OPTIONS,
-      )}`;
+      const blockingTeams: Array<string> = [];
+
+      if (data.held.blockedTeamNames) {
+        for (const permission of blockedPermissions) {
+          for (const teamName of data.held.blockedTeamNames[permission] || []) {
+            if (teamName && !blockingTeams.includes(teamName)) {
+              blockingTeams.push(teamName);
+            }
+          }
+        }
+      }
+
+      const translatedPermissions: string = this.translateTitles(
+        this.getPermissionTitles(blockedPermissions),
+        translator,
+      );
+
+      let blockSentence: string;
+
+      if (blockingTeams.length === 1) {
+        blockSentence = translator.translateTemplate(
+          BLOCKED_BY_TEAM_PERMISSION_TEMPLATE,
+          {
+            team: blockingTeams[0]!,
+            permissions: translatedPermissions,
+          },
+          LOCK_SENTENCE_OPTIONS,
+        );
+      } else if (blockingTeams.length > 1) {
+        blockSentence = translator.translateTemplate(
+          BLOCKED_BY_TEAMS_PERMISSION_TEMPLATE,
+          {
+            teams: blockingTeams.join(getListSeparator(blockingTeams)),
+            permissions: translatedPermissions,
+          },
+          LOCK_SENTENCE_OPTIONS,
+        );
+      } else {
+        blockSentence = translator.translateTemplate(
+          BLOCKED_PERMISSION_TEMPLATE,
+          {
+            permissions: translatedPermissions,
+          },
+          LOCK_SENTENCE_OPTIONS,
+        );
+      }
+
+      return `${sentence} ${blockSentence}`;
     }
 
     const needed: string = this.getNeededPermissionsSentence(
@@ -1817,6 +1910,229 @@ export default class PermissionGate {
     );
 
     return ofItsKind.length > 0 ? ofItsKind : read;
+  }
+
+  /*
+   * Narrowest / least-privileged built-in role (domain role or product level,
+   * else project-wide role) that grants an operation from `permissions`.
+   * Ranked least-privileged first so blocked users are told the safest role
+   * to request (e.g. Incident Member instead of Project Owner).
+   */
+  public static getNearestBuiltInRole(
+    permissions: ReadonlyArray<Permission>,
+  ): SuggestedBuiltInRole | null {
+    const props: Dictionary<PermissionProps> = getPermissionProps();
+
+    const rankOf: (permission: Permission, title: string) => number = (
+      permission: Permission,
+      title: string,
+    ): number => {
+      if (permission === Permission.ProjectOwner) {
+        return 70;
+      }
+
+      if (permission === Permission.ProjectAdmin) {
+        return 60;
+      }
+
+      if (permission === Permission.ProjectMember) {
+        return 50;
+      }
+
+      if (permission === Permission.Viewer) {
+        return 40;
+      }
+
+      // Area / product-level roles: Viewer < Member < Admin.
+      if (title.endsWith(" Viewer")) {
+        return 10;
+      }
+
+      if (title.endsWith(" Member")) {
+        return 20;
+      }
+
+      if (title.endsWith(" Admin")) {
+        return 30;
+      }
+
+      return 35;
+    };
+
+    let best: { role: SuggestedBuiltInRole; rank: number } | null = null;
+
+    for (const permission of permissions) {
+      const permissionProp: PermissionProps | undefined = props[permission];
+
+      if (!this.isNamedAsRole(permissionProp) || !permissionProp) {
+        continue;
+      }
+
+      const rank: number = rankOf(permission, permissionProp.title);
+
+      if (!best || rank < best.rank) {
+        best = {
+          role: { permission: permission, title: permissionProp.title },
+          rank: rank,
+        };
+      }
+    }
+
+    return best ? best.role : null;
+  }
+
+  /*
+   * Suggests the nearest built-in role alongside the granular permission name
+   * so blocked users know which role to ask a Project Admin / Owner for
+   * (e.g. "Ask a Project Admin for the Incident Member role (needs Create Incident).").
+   */
+  public static getSuggestedRoleSentence(
+    permissions: ReadonlyArray<Permission>,
+    translator?: Translator | undefined,
+    preferredPermissions?: ReadonlyArray<Permission> | undefined,
+  ): string {
+    const words: Translator = translator || getGlobalTranslator();
+    const nearestRole: SuggestedBuiltInRole | null =
+      this.getNearestBuiltInRole(permissions);
+
+    if (!nearestRole) {
+      return "";
+    }
+
+    const canAdminGrant: boolean = permissions.includes(
+      Permission.ProjectAdmin,
+    );
+    const translatedRole: string =
+      words.translateText(nearestRole.title) || nearestRole.title;
+
+    const named: PermissionsToName = this.getPermissionsToName(
+      preferredPermissions && preferredPermissions.length > 0
+        ? preferredPermissions
+        : permissions,
+    );
+
+    if (!named.areRoles && named.titles.length > 0) {
+      const translatedPermissions: string = this.translateTitles(
+        named.titles.slice(0, 2),
+        words,
+      );
+
+      return words.translateTemplate(
+        canAdminGrant
+          ? SUGGESTED_ROLE_WITH_PERMISSION_ADMIN_TEMPLATE
+          : SUGGESTED_ROLE_WITH_PERMISSION_OWNER_TEMPLATE,
+        {
+          role: translatedRole,
+          permission: translatedPermissions,
+        },
+        LOCK_SENTENCE_OPTIONS,
+      );
+    }
+
+    return words.translateTemplate(
+      canAdminGrant
+        ? SUGGESTED_ROLE_ONLY_ADMIN_TEMPLATE
+        : SUGGESTED_ROLE_ONLY_OWNER_TEMPLATE,
+      {
+        role: translatedRole,
+      },
+      LOCK_SENTENCE_OPTIONS,
+    );
+  }
+
+  /*
+   * Builds a copy-ready access request message containing the page/resource
+   * name, URL, nearest built-in role (and granular permission), or the active
+   * team block reason, so a blocked user can paste it straight to an admin.
+   */
+  public static buildAccessRequestText(data: {
+    pageTitle: string;
+    pageUrl: string;
+    permissions: ReadonlyArray<Permission>;
+    preferredPermissions?: ReadonlyArray<Permission> | undefined;
+    held?: HeldPermissions | undefined;
+    translator?: Translator | undefined;
+  }): string {
+    const words: Translator = data.translator || getGlobalTranslator();
+    const held: HeldPermissions = data.held || this.getHeldPermissions();
+    const page: string = data.pageTitle.trim() || "this page";
+    const url: string = data.pageUrl.trim() || "/";
+
+    const blockedPermissions: Array<Permission> = data.permissions.filter(
+      (permission: Permission): boolean => {
+        return held.blocked.includes(permission);
+      },
+    );
+
+    if (blockedPermissions.length > 0) {
+      const blockReason: string = this.appendPermissionsToSentence({
+        sentence: "",
+        permissions: [...data.permissions],
+        held: held,
+        translator: words,
+      }).trim();
+
+      return words.translateTemplate(
+        ACCESS_REQUEST_BLOCKED_TEMPLATE,
+        {
+          page: page,
+          url: url,
+          reason: blockReason,
+        },
+        LOCK_SENTENCE_OPTIONS,
+      );
+    }
+
+    const nearestRole: SuggestedBuiltInRole | null = this.getNearestBuiltInRole(
+      data.permissions,
+    );
+    const named: PermissionsToName = this.getPermissionsToName(
+      data.preferredPermissions && data.preferredPermissions.length > 0
+        ? data.preferredPermissions
+        : data.permissions,
+    );
+    const translatedPermissions: string =
+      !named.areRoles && named.titles.length > 0
+        ? this.translateTitles(named.titles.slice(0, 2), words)
+        : "";
+
+    if (nearestRole) {
+      const translatedRole: string =
+        words.translateText(nearestRole.title) || nearestRole.title;
+
+      if (translatedPermissions) {
+        return words.translateTemplate(
+          ACCESS_REQUEST_ROLE_WITH_PERMISSION_TEMPLATE,
+          {
+            page: page,
+            url: url,
+            role: translatedRole,
+            permission: translatedPermissions,
+          },
+          LOCK_SENTENCE_OPTIONS,
+        );
+      }
+
+      return words.translateTemplate(
+        ACCESS_REQUEST_ROLE_ONLY_TEMPLATE,
+        {
+          page: page,
+          url: url,
+          role: translatedRole,
+        },
+        LOCK_SENTENCE_OPTIONS,
+      );
+    }
+
+    return words.translateTemplate(
+      ACCESS_REQUEST_PERMISSION_ONLY_TEMPLATE,
+      {
+        page: page,
+        url: url,
+        permission: translatedPermissions || page,
+      },
+      LOCK_SENTENCE_OPTIONS,
+    );
   }
 
   /*

@@ -46,6 +46,12 @@ export function getTeamsBreadcrumbs(path: string): Array<Link> | undefined {
       "View Team",
       "Permissions",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS, [
+      "Project",
+      "Teams",
+      "View Team",
+      "Effective Permissions",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.TEAM_VIEW_COMPLIANCE, [
       "Project",
       "Teams",

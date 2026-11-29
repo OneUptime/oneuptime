@@ -315,12 +315,15 @@ export default class TablePermission {
     );
 
     if (tableWideBlock) {
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: tableWideBlock.permission,
+        teamName: tableWideBlock.teamName,
+      });
+
       throw new NotAuthorizedException(
         `You are not authorized to ${type} ${
           getCanonicalModelOrNew(modelType).singularName
-        } because ${
-          tableWideBlock.permission
-        } is in your team's permission block list.`,
+        } because ${clause}.`,
       );
     }
   }
