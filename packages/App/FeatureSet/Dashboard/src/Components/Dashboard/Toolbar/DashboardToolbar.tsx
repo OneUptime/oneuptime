@@ -49,6 +49,7 @@ import {
   formatAutoRefreshInterval,
 } from "Common/Types/Dashboard/DashboardAutoRefresh";
 import { getDefaultChoiceLabel } from "Common/UI/Utils/DefaultChoiceLabel";
+import { getDashboardHistoryShortcutLabels } from "../Utils/DashboardHistoryShortcuts";
 
 /*
  * The dashboard's name and its description, each on one line: as wide as
@@ -234,6 +235,12 @@ export interface ComponentProps {
         refreshInterval?: AutoRefreshInterval | undefined;
       }) => void)
     | undefined;
+  canUndo?: boolean | undefined;
+  canRedo?: boolean | undefined;
+  onUndoClick?: (() => void) | undefined;
+  onRedoClick?: (() => void) | undefined;
+  onVersionHistoryClick?: (() => void) | undefined;
+  versionCount?: number | undefined;
 }
 
 interface CountdownCircleProps {
@@ -611,6 +618,19 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
   const autoRefreshMs: number | null = getAutoRefreshIntervalInMs(
     props.autoRefreshInterval,
   );
+  const historyShortcuts: { undo: string; redo: string } =
+    getDashboardHistoryShortcutLabels();
+
+  const undoTitle: string = props.canUndo
+    ? translator.translateTemplate("Undo ({{shortcut}})", {
+        shortcut: historyShortcuts.undo,
+      })
+    : translator.translateText("Nothing to undo") || "Nothing to undo";
+  const redoTitle: string = props.canRedo
+    ? translator.translateTemplate("Redo ({{shortcut}})", {
+        shortcut: historyShortcuts.redo,
+      })
+    : translator.translateText("Nothing to redo") || "Nothing to redo";
 
   /*
    * What the controls hold: the time range, the auto-refresh and the
@@ -737,8 +757,8 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                 className="flex flex-wrap items-center gap-1.5 max-sm:order-last max-sm:w-full sm:justify-end"
                 data-testid={DASHBOARD_TOOLBAR_CONTROLS_TEST_ID}
               >
-                {/* Time range + variables (view mode only) */}
-                {hasComponents && !isEditMode && (
+                {/* Time range + variables (live in both view and edit modes) */}
+                {hasComponents && !isSaving && (
                   <>
                     {/* Template variables */}
                     {props.variables &&
@@ -788,30 +808,35 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                       </button>
                     )}
 
-                    {/* Auto-refresh section */}
-                    <AutoRefreshDropdown
-                      autoRefreshInterval={props.autoRefreshInterval}
-                      autoRefreshMs={autoRefreshMs}
-                      isAutoRefreshActive={isAutoRefreshActive}
-                      isRefreshing={props.isRefreshing || false}
-                      onAutoRefreshIntervalChange={
-                        props.onAutoRefreshIntervalChange
-                      }
-                      defaultInterval={props.defaultAutoRefreshInterval}
-                      isOnDefault={props.isOnDefaultAutoRefresh}
-                      onDefaultSelect={props.onDefaultAutoRefreshSelect}
-                    />
+                    {/* Auto-refresh and direct Edit action (view mode only) */}
+                    {!isEditMode && (
+                      <>
+                        {/* Auto-refresh section */}
+                        <AutoRefreshDropdown
+                          autoRefreshInterval={props.autoRefreshInterval}
+                          autoRefreshMs={autoRefreshMs}
+                          isAutoRefreshActive={isAutoRefreshActive}
+                          isRefreshing={props.isRefreshing || false}
+                          onAutoRefreshIntervalChange={
+                            props.onAutoRefreshIntervalChange
+                          }
+                          defaultInterval={props.defaultAutoRefreshInterval}
+                          isOnDefault={props.isOnDefaultAutoRefresh}
+                          onDefaultSelect={props.onDefaultAutoRefreshSelect}
+                        />
 
-                    {/* Direct Edit action in view mode for editors (Edit Dashboard also stays in ⋯) */}
-                    {props.canEditDashboard && (
-                      <Button
-                        title="Edit"
-                        icon={IconProp.Pencil}
-                        buttonStyle={ButtonStyleType.OUTLINE}
-                        buttonSize={ButtonSize.Small}
-                        onClick={props.onEditClick}
-                        dataTestId={DASHBOARD_EDIT_BUTTON_TEST_ID}
-                      />
+                        {/* Direct Edit action in view mode for editors (Edit Dashboard also stays in ⋯) */}
+                        {props.canEditDashboard && (
+                          <Button
+                            title="Edit"
+                            icon={IconProp.Pencil}
+                            buttonStyle={ButtonStyleType.OUTLINE}
+                            buttonSize={ButtonSize.Small}
+                            onClick={props.onEditClick}
+                            dataTestId={DASHBOARD_EDIT_BUTTON_TEST_ID}
+                          />
+                        )}
+                      </>
                     )}
                   </>
                 )}
@@ -819,6 +844,61 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                 {/* Edit mode actions */}
                 {!isSaving && isEditMode && props.canEditDashboard && (
                   <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                    {/* Undo / Redo group */}
+                    {props.onUndoClick && props.onRedoClick && (
+                      <div
+                        role="group"
+                        aria-label={translator.translateText("Undo and redo")}
+                        className="flex items-center gap-0.5 rounded-lg bg-gray-50 border border-gray-200/60 p-0.5"
+                        data-testid="dashboard-undo-redo"
+                      >
+                        <button
+                          type="button"
+                          disabled={!props.canUndo}
+                          aria-label={undoTitle}
+                          title={undoTitle}
+                          data-testid="dashboard-undo-button"
+                          className={`inline-flex items-center justify-center w-7 h-7 rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+                            props.canUndo
+                              ? "text-gray-700 hover:bg-white hover:text-gray-900 hover:shadow-sm cursor-pointer"
+                              : "text-gray-500 opacity-40 cursor-not-allowed"
+                          }`}
+                          onClick={() => {
+                            if (props.canUndo) {
+                              props.onUndoClick?.();
+                            }
+                          }}
+                        >
+                          <Icon
+                            icon={IconProp.ArrowUturnLeft}
+                            className="w-3.5 h-3.5"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!props.canRedo}
+                          aria-label={redoTitle}
+                          title={redoTitle}
+                          data-testid="dashboard-redo-button"
+                          className={`inline-flex items-center justify-center w-7 h-7 rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+                            props.canRedo
+                              ? "text-gray-700 hover:bg-white hover:text-gray-900 hover:shadow-sm cursor-pointer"
+                              : "text-gray-500 opacity-40 cursor-not-allowed"
+                          }`}
+                          onClick={() => {
+                            if (props.canRedo) {
+                              props.onRedoClick?.();
+                            }
+                          }}
+                        >
+                          <Icon
+                            icon={IconProp.ArrowUturnRight}
+                            className="w-3.5 h-3.5"
+                          />
+                        </button>
+                      </div>
+                    )}
+
                     {/* Construction tools — segmented pill */}
                     <div className="flex items-center gap-0.5 rounded-lg bg-gray-50 border border-gray-200/60 p-0.5">
                       <button
@@ -851,6 +931,26 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                             <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-100 text-indigo-700 text-xs font-semibold">
                               {props.variables.length}
                             </span>
+                          )}
+                        </button>
+                      )}
+
+                      {props.onVersionHistoryClick && (
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium text-gray-700 hover:bg-white hover:text-gray-900 hover:shadow-sm transition-all cursor-pointer"
+                          onClick={props.onVersionHistoryClick}
+                          title={translator.translateText("Version History")}
+                          data-testid="dashboard-version-history-button"
+                        >
+                          <Icon icon={IconProp.Clock} className="w-3.5 h-3.5" />
+                          <span>{translator.translateText("History")}</span>
+                          {props.versionCount && props.versionCount > 0 ? (
+                            <span className="text-xs font-medium text-gray-500 tabular-nums">
+                              ({translator.formatNumber(props.versionCount)})
+                            </span>
+                          ) : (
+                            <></>
                           )}
                         </button>
                       )}
@@ -1001,6 +1101,16 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                       icon={IconProp.Share}
                       key={"share"}
                       onClick={props.onShareClick}
+                    />
+                  ) : (
+                    <></>
+                  )}
+                  {props.onVersionHistoryClick ? (
+                    <MoreMenuItem
+                      text={"Version History"}
+                      icon={IconProp.Clock}
+                      key={"version-history"}
+                      onClick={props.onVersionHistoryClick}
                     />
                   ) : (
                     <></>

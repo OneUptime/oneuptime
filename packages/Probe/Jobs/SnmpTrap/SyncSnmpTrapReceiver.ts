@@ -1,6 +1,9 @@
 import { PROBE_INGEST_URL } from "../../Config";
 import SnmpTrapReceiver from "../../Services/SnmpTrapReceiver";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_30S_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -179,6 +182,10 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_THIRTY_SECONDS,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:SyncSnmpTrapReceiver",
+        PROBE_CRON_JITTER_30S_MAX_MS,
+      ),
     },
     runFunction: async (): Promise<void> => {
       await syncSnmpTrapReceiver();

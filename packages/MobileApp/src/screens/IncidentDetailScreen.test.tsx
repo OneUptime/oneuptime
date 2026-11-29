@@ -134,6 +134,27 @@ jest.mock("../hooks/useIncidentNotes", () => {
   };
 });
 
+jest.mock("../hooks/useIncidentPublicNotes", () => {
+  return {
+    useIncidentPublicNotes: () => {
+      return {
+        data: [],
+        isLoading: false,
+        isError: false,
+        refetch: jest.fn(async () => {
+          return undefined;
+        }),
+      };
+    },
+    useIncidentPublicNoteReach: () => {
+      return {
+        data: null,
+        isLoading: false,
+      };
+    },
+  };
+});
+
 jest.mock("../api/incidents", () => {
   return {
     changeIncidentState: jest.fn(),

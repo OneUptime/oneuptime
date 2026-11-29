@@ -562,6 +562,7 @@ const joinEveryTeam: JoinEveryTeamFunction = (project: SeededProject): void => {
 };
 
 beforeEach(() => {
+  UserPermissionUtil.clearL1Cache();
   mockMemberships.length = 0;
   mockPermissionRows.length = 0;
   mockStore.clear();
@@ -970,6 +971,7 @@ describe("a request across projects reads every project's set at once (getUserTe
     }
 
     await AccessTokenService.refreshUserAllPermissions(USER);
+    UserPermissionUtil.clearL1Cache();
     mockReads.length = 0;
     mockWrites.length = 0;
 
@@ -1012,6 +1014,7 @@ describe("a request across projects reads every project's set at once (getUserTe
       );
     }
 
+    UserPermissionUtil.clearL1Cache();
     mockReads.length = 0;
 
     const sets: Map<string, UserTenantAccessPermission | null> =
@@ -1075,6 +1078,7 @@ describe("a request across projects reads every project's set at once (getUserTe
 
     const setUp: ScenarioFunction = async (): Promise<void> => {
       mockStore.clear();
+      UserPermissionUtil.clearL1Cache();
       await AccessTokenService.refreshUserAllPermissions(USER);
       listed([cachedListed, missing]);
       mockStore.delete(tenantKey(USER, missing.projectId));
@@ -1083,6 +1087,7 @@ describe("a request across projects reads every project's set at once (getUserTe
         mockStore.get(tenantKey(USER, cachedListed.projectId))!,
       );
       mockStore.set(tenantKey(USER, unlistedGone.projectId), stale);
+      UserPermissionUtil.clearL1Cache();
     };
 
     const asked: Array<ObjectID> = [
@@ -1166,6 +1171,7 @@ describe("a request across projects reads every project's set at once (getUserTe
     const project: SeededProject = seedProject();
     join({ projectId: project.projectId, teamId: project.membersTeamId });
     await AccessTokenService.refreshUserAllPermissions(USER);
+    UserPermissionUtil.clearL1Cache();
     mockReads.length = 0;
 
     await AccessTokenService.getUserTenantAccessPermissions(

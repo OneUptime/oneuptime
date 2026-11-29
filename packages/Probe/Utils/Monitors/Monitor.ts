@@ -1,6 +1,7 @@
 import { PROBE_INGEST_URL, PROBE_MONITOR_RETRY_LIMIT } from "../../Config";
 import ProbeUtil from "../Probe";
 import ProbeAPIRequest from "../ProbeAPIRequest";
+import ProbeResponseBatcher from "./ProbeResponseBatcher";
 import ApiMonitor, { APIResponse } from "./MonitorTypes/ApiMonitor";
 import CustomCodeMonitor from "./MonitorTypes/CustomCodeMonitor";
 import NetworkPathMonitor from "./MonitorTypes/NetworkPathMonitor";
@@ -399,11 +400,8 @@ export default class MonitorUtil {
       }
 
       if (result) {
-        // report this back to Probe API.
-        await MonitorUtil.reportResult({
-          url: URL.fromString(PROBE_INGEST_URL.toString()).addRoute(
-            "/probe/response/ingest",
-          ),
+        // Batch periodic monitor results into POST /probe/response/ingest-batch (#11744).
+        await ProbeResponseBatcher.enqueue({
           result: result,
           what: `monitor ${monitor.id?.toString()}`,
         });
@@ -559,6 +557,15 @@ export default class MonitorUtil {
   }
 
   public static isHeadRequest(monitorStep: MonitorStep): boolean {
+    /*
+     * Prefer the precomputed flag set by /monitor/list when monitorCriteria
+     * was stripped on the wire (#11745); fall back to inspecting
+     * monitorCriteria for older servers or direct unit-test steps.
+     */
+    if (typeof monitorStep.data?.useHeadRequest === "boolean") {
+      return monitorStep.data.useHeadRequest;
+    }
+
     // If its not GET requestm it cannot be a head request
     if (
       monitorStep.data?.requestType &&
@@ -594,6 +601,26 @@ export default class MonitorUtil {
     }
 
     return true;
+  }
+
+  public static needsDnssecCheck(monitorStep: MonitorStep): boolean {
+    if (typeof monitorStep.data?.checkDnssec === "boolean") {
+      return monitorStep.data.checkDnssec;
+    }
+
+    const criteriaArray: Array<MonitorCriteriaInstance> =
+      monitorStep.data?.monitorCriteria?.data?.monitorCriteriaInstanceArray ||
+      [];
+
+    for (const criteria of criteriaArray) {
+      for (const filter of criteria.data?.filters || []) {
+        if (filter.checkOn === CheckOn.DnssecIsValid) {
+          return true;
+        }
+      }
+    }
+
+    return false;
   }
 
   public static async probeMonitorStep(data: {
@@ -1163,6 +1190,7 @@ export default class MonitorUtil {
             monitorConfigTimeoutInMs: dnsConfig.timeout,
             defaultTimeoutInMs: 5000,
           }),
+          checkDnssec: MonitorUtil.needsDnssecCheck(monitorStep),
         },
       );
 

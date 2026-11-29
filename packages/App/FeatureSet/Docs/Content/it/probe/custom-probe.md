@@ -333,8 +333,8 @@ La sonda legge le sue impostazioni dal proprio ambiente all'avvio: modificane un
 
 | Variabile | Predefinito | Cosa fa |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Quanti lotti di monitor la sonda controlla contemporaneamente. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Quanti monitor contiene un lotto. |
+| `PROBE_MONITORING_WORKERS` | `10` | Quanti lotti di monitor la sonda controlla contemporaneamente. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Quanti monitor contiene un lotto. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nuovi tentativi dopo il primo tentativo di un controllo fallito, usati quando un passaggio non imposta il proprio numero, quindi fino a 4 tentativi. `0` disattiva i nuovi tentativi. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Scadenza per controllare un monitor, dopo la quale il controllo viene abbandonato e ripetuto al ciclo successivo. Il valore predefinito cresce quando si alza il timeout degli script sintetici, così uno script non viene mai interrotto. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Timeout degli script dei monitor sintetici, in millisecondi. |

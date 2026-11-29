@@ -167,6 +167,16 @@ auto_envsubst() {
       sed -i '/# BEGIN upstream-keepalive/,/# END upstream-keepalive/d' "$tmpfile"
     fi
 
+    # Opt-in edge proxy_cache micro-cache for public status-page GET routes.
+    if [ "${NGINX_STATUS_PAGE_PROXY_CACHE}" != "true" ]; then
+      sed -i '/# BEGIN status-page-proxy-cache/,/# END status-page-proxy-cache/d' "$tmpfile"
+    fi
+
+    # Opt-in edge rate limiting for public status-page/dashboard traffic.
+    if [ "${NGINX_EDGE_RATE_LIMIT}" != "true" ]; then
+      sed -i '/# BEGIN edge-rate-limit/,/# END edge-rate-limit/d' "$tmpfile"
+    fi
+
     echo "$ME: Running envsubst on $template to $output_path"
     envsubst "$defined_envs" < "$tmpfile" > "$output_path"
     rm -f "$tmpfile"
@@ -226,21 +236,25 @@ case "${HOST_WITHOUT_PORT_LOWER}" in
 esac
 
 # Upstream connection pooling (keepalive). When enabled, proxy_pass targets the
-# named upstream{} pools (kept in the template above); the pool pins the backend
-# to an address resolved once at load, which is only safe when that address is
-# stable for the life of the process — true for a Kubernetes Service ClusterIP,
-# not for a docker-compose container that can change IP. open-source nginx
-# cannot combine an upstream{} keepalive pool with runtime DNS re-resolution, so
-# when disabled we fall back to the resolver + per-request $backend_app variable
-# already baked into the template. These target vars are single-line and safe
-# for envsubst; the pool block itself is toggled by the sed removal above.
+# named upstream{} pools (kept in the template above) with nginx 1.27.3+ native
+# `zone` + `resolve` so DNS changes re-resolve automatically without pinning a
+# stale container/pod IP. Set NGINX_UPSTREAM_RESOLVE=false to omit `resolve` if
+# a deployment runs behind a static IP without DNS. When keepalive is disabled,
+# we fall back to the resolver + per-request $backend_app variable already baked
+# into the template.
 if [ "${NGINX_UPSTREAM_KEEPALIVE}" = "true" ]; then
   export BACKEND_APP_TARGET="http://backend_app"
   export BACKEND_APP_GRPC_TARGET="grpc://backend_app_grpc"
   export NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS="${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-64}"
+  if [ "${NGINX_UPSTREAM_RESOLVE}" = "false" ] || [ "${NGINX_UPSTREAM_RESOLVE}" = "off" ]; then
+    export NGINX_UPSTREAM_SERVER_PARAMS=""
+  else
+    export NGINX_UPSTREAM_SERVER_PARAMS="resolve"
+  fi
 else
   export BACKEND_APP_TARGET="\$backend_app"
   export BACKEND_APP_GRPC_TARGET="\$backend_app_grpc"
+  export NGINX_UPSTREAM_SERVER_PARAMS=""
 fi
 
 # HTTP/2 for HOST: NGINX_HTTP2, the primary server's `http2` directive.

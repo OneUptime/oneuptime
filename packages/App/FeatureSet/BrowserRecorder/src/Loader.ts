@@ -1,3 +1,6 @@
+import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
+import SessionReplayConsentMode from "Common/Types/Rum/SessionReplayConsentMode";
+import SessionSampling from "Common/Utils/Rum/SessionSampling";
 import Config, {
   LoaderConfig,
   RecorderInitOptions,
@@ -174,6 +177,23 @@ export async function load(): Promise<void> {
     return;
   }
 
+  /*
+   * Deterministic pre-sampling gate for Always mode: when Product Analytics
+   * is off, the user is not targeted, and there are no offline chunks waiting
+   * to drain, evaluate the session sample BEFORE downloading the ~105 KB
+   * recorder artifact so unsampled visitors never fetch or parse rrweb.
+   */
+  if (shouldSkipUnsampledArtifact(config)) {
+    debugWarn(
+      "not-sampled",
+      "Not selected by the sample percentage. Recorder artifact skipped.",
+      { samplePercentage: config.samplePercentage },
+    );
+
+    earlyErrors.discard();
+    return;
+  }
+
   const globalRecord: Record<string, unknown> = globalThis as unknown as Record<
     string,
     unknown
@@ -182,6 +202,131 @@ export async function load(): Promise<void> {
   globalRecord[LOADER_FLAG_GLOBAL] = true;
 
   loadArtifact(options, config, earlyErrors);
+}
+
+const LOADER_SESSION_STORAGE_KEY: string = "oneuptime.replay.session";
+const LOADER_OFFLINE_PENDING_KEY: string = "oneuptime.replay.offline";
+const LOADER_SESSION_IDLE_MS: number = 30 * 60 * 1000;
+const LOADER_SESSION_MAX_MS: number = 4 * 60 * 60 * 1000;
+const LOADER_SESSION_ID_PATTERN: RegExp = /^[0-9a-f]{32}$/;
+
+function generateLoaderSessionId(): string {
+  const bytes: Uint8Array = new Uint8Array(16);
+  const cryptoRef: Crypto | undefined =
+    typeof globalThis !== "undefined"
+      ? (globalThis.crypto as Crypto | undefined)
+      : undefined;
+
+  if (cryptoRef && typeof cryptoRef.getRandomValues === "function") {
+    cryptoRef.getRandomValues(bytes);
+  } else {
+    for (let i: number = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+
+  let out: string = "";
+
+  for (let i: number = 0; i < bytes.length; i++) {
+    out += (bytes[i] ?? 0).toString(16).padStart(2, "0");
+  }
+
+  return out;
+}
+
+function shouldSkipUnsampledArtifact(config: LoaderConfig): boolean {
+  if (
+    config.captureTrigger !== SessionReplayCaptureTrigger.Always ||
+    config.samplePercentage >= 100
+  ) {
+    return false;
+  }
+
+  const raw: Record<string, unknown> | undefined = config.raw;
+
+  if (raw && raw["isTargeted"] === true) {
+    return false;
+  }
+
+  const analytics: unknown = raw ? raw["productAnalytics"] : undefined;
+
+  if (
+    analytics &&
+    typeof analytics === "object" &&
+    (analytics as Record<string, unknown>)["enabled"] === true
+  ) {
+    return false;
+  }
+
+  try {
+    if (window.localStorage.getItem(LOADER_OFFLINE_PENDING_KEY) === "1") {
+      return false;
+    }
+  } catch {
+    /* Storage blocked; continue below. */
+  }
+
+  if (config.samplePercentage <= 0) {
+    return true;
+  }
+
+  const now: number = Date.now();
+  let sessionId: string | null = null;
+
+  try {
+    const rawSession: string | null = window.localStorage.getItem(
+      LOADER_SESSION_STORAGE_KEY,
+    );
+
+    if (rawSession) {
+      const parsed: unknown = JSON.parse(rawSession);
+
+      if (parsed && typeof parsed === "object") {
+        const rec: Record<string, unknown> = parsed as Record<string, unknown>;
+        const id: unknown = rec["sessionId"];
+        const start: unknown = rec["sessionStartUnixMs"];
+        const last: unknown = rec["lastActivityUnixMs"];
+
+        if (
+          typeof id === "string" &&
+          LOADER_SESSION_ID_PATTERN.test(id) &&
+          typeof start === "number" &&
+          typeof last === "number" &&
+          now - last <= LOADER_SESSION_IDLE_MS &&
+          now - start <= LOADER_SESSION_MAX_MS
+        ) {
+          sessionId = id;
+        }
+      }
+    }
+
+    if (
+      !sessionId &&
+      config.consentMode === SessionReplayConsentMode.NotRequired
+    ) {
+      sessionId = generateLoaderSessionId();
+      window.localStorage.setItem(
+        LOADER_SESSION_STORAGE_KEY,
+        JSON.stringify({
+          sessionId: sessionId,
+          sessionStartUnixMs: now,
+          lastActivityUnixMs: now,
+        }),
+      );
+    }
+  } catch {
+    /*
+     * Storage unavailable: do not double-sample without persisting the session
+     * id, so the full artifact evaluates sampling once on its own.
+     */
+    return false;
+  }
+
+  if (!sessionId) {
+    return false;
+  }
+
+  return !SessionSampling.isSampled(sessionId, config.samplePercentage);
 }
 
 /*
@@ -198,7 +343,11 @@ function loadArtifact(
   config: LoaderConfig,
   earlyErrors: EarlyErrorBuffer,
 ): void {
-  const url: string | null = getArtifactUrl(options, config.recorderVersion);
+  const url: string | null = getArtifactUrl(
+    options,
+    config.recorderVersion,
+    config.recorderArtifactHash,
+  );
 
   /*
    * An unrecognised artifact label must fail closed. Guessing a URL would put

@@ -174,6 +174,9 @@ jest.mock("../screens/SecurityCaseDetailScreen", () => {
 jest.mock("../screens/IncidentEpisodeDetailScreen", () => {
   return mockScreenStub("screen-incident-episode-detail");
 });
+jest.mock("../screens/CreateIncidentScreen", () => {
+  return mockScreenStub("screen-create-incident");
+});
 
 jest.mock("../screens/MonitorsScreen", () => {
   return mockScreenStub("screen-monitors-list");
@@ -335,6 +338,11 @@ const INCIDENTS_ROUTES: Record<keyof IncidentsStackParamList, TitledRoute> = {
     title: "Episode",
     keepsIosLargeTitle: false,
   },
+  CreateIncident: {
+    testID: "screen-create-incident",
+    title: "Declare Incident",
+    keepsIosLargeTitle: false,
+  },
 };
 
 const INBOX_ROUTES: Record<keyof InboxStackParamList, TitledRoute> = {
@@ -360,6 +368,7 @@ const INBOX_ROUTES: Record<keyof InboxStackParamList, TitledRoute> = {
     title: "Security case",
     keepsIosLargeTitle: false,
   },
+  CreateIncident: INCIDENTS_ROUTES.CreateIncident,
 };
 
 const MONITORS_ROUTES: Record<keyof MonitorsStackParamList, TitledRoute> = {

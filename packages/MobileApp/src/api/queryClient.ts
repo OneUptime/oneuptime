@@ -1,4 +1,10 @@
-import { QueryClient } from "@tanstack/react-query";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { QueryClient, type Query } from "@tanstack/react-query";
+import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister";
+import type { Persister } from "@tanstack/react-query-persist-client";
+
+export const QUERY_CACHE_STORAGE_KEY: string = "oneuptime_query_cache_v1";
+export const QUERY_CACHE_MAX_AGE_MS: number = 1000 * 60 * 60 * 24; // 24 hours
 
 /**
  * The one react-query cache the whole app shares.
@@ -16,13 +22,64 @@ import { QueryClient } from "@tanstack/react-query";
  * account identity at all - ["alerts", "all-projects"], ["incidents",
  * projectId, ...]. That is deliberate: an on-call phone that comes out of a
  * pocket on a dead cell connection should still show the page that woke its
- * owner. It also means the cache MUST be cleared when a session ends, which
- * AuthProvider does on both the sign-out and the auth-failure path.
+ * owner, even across OS process restarts. It also means BOTH the in-memory
+ * cache and its persisted AsyncStorage snapshot MUST be cleared when a session
+ * ends, which AuthProvider does on both the sign-out and auth-failure paths.
  */
 export const queryClient: QueryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      gcTime: 1000 * 60 * 60 * 24, // 24 hours
+      gcTime: QUERY_CACHE_MAX_AGE_MS,
     },
   },
 });
+
+/**
+ * Queries that must never be written to persistent disk storage because their
+ * payload carries a bearer/capability URL or secret.
+ */
+export function shouldDehydratePersistedQuery(query: Query): boolean {
+  if (query.state.status !== "success") {
+    return false;
+  }
+
+  const key: readonly unknown[] = query.queryKey;
+
+  // Personal calendar feed URLs are bearer credentials; never persist them.
+  if (key[0] === "oncall" && key[1] === "calendar-feed") {
+    return false;
+  }
+
+  return true;
+}
+
+export const queryCachePersister: Persister = createAsyncStoragePersister({
+  storage: AsyncStorage,
+  key: QUERY_CACHE_STORAGE_KEY,
+  throttleTime: 1000,
+});
+
+export const queryCachePersistOptions: {
+  persister: Persister;
+  maxAge: number;
+  dehydrateOptions: {
+    shouldDehydrateQuery: (query: Query) => boolean;
+  };
+} = {
+  persister: queryCachePersister,
+  maxAge: QUERY_CACHE_MAX_AGE_MS,
+  dehydrateOptions: {
+    shouldDehydrateQuery: shouldDehydratePersistedQuery,
+  },
+};
+
+/**
+ * Clears the in-memory query cache synchronously (so the next render sees an
+ * empty cache immediately) and deletes the persisted snapshot from storage.
+ */
+export function clearPersistedQueryCache(): void {
+  queryClient.clear();
+  void AsyncStorage.removeItem(QUERY_CACHE_STORAGE_KEY).catch((): void => {
+    // Best-effort disk wipe; in-memory cache is already empty.
+  });
+}

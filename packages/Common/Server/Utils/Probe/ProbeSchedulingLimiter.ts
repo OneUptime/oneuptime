@@ -190,12 +190,14 @@ export interface ProbeSchedulingRequestOptions
 // What each lane's busy warning names.
 const LANE_SETTING: Record<ProbeSchedulingLane, string> = {
   [ProbeSchedulingLane.Work]: "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
+  [ProbeSchedulingLane.MonitorList]: "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
   [ProbeSchedulingLane.MonitorTests]:
     "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
 };
 
 const LANE_NAME: Record<ProbeSchedulingLane, string> = {
   [ProbeSchedulingLane.Work]: "work",
+  [ProbeSchedulingLane.MonitorList]: "monitor list",
   [ProbeSchedulingLane.MonitorTests]: "monitor test",
 };
 
@@ -225,9 +227,11 @@ export class ProbeSchedulingLimiter {
       ProbeSchedulingMaxConcurrentMonitorTestRequests,
     ),
     metrics: ProbeSchedulingMetrics = new ProbeSchedulingMetrics(),
+    monitorListLimits: KeyedConcurrencyLimits = limits,
   ) {
     const lanes: Record<ProbeSchedulingLane, KeyedConcurrencyLimits> = {
       [ProbeSchedulingLane.Work]: limits,
+      [ProbeSchedulingLane.MonitorList]: monitorListLimits,
       [ProbeSchedulingLane.MonitorTests]: monitorTestLimits,
     };
 

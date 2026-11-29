@@ -4,6 +4,11 @@ import {
   PROBE_INGEST_URL,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_10S_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import ServerBusy from "../../Utils/ServerBusy";
 import OpenStackCollector from "../../Utils/OpenStack/OpenStackCollector";
 import { splitOpenStackReport } from "../../Utils/OpenStack/OpenStackReportParts";
@@ -451,8 +456,25 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_TEN_SECONDS,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:OpenStackWork",
+        PROBE_CRON_JITTER_10S_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(
+          ProbePendingWorkFeature.OpenStackWork,
+          {
+            hasLocalWork: runningCollections.size > 0 || runningTests.size > 0,
+          },
+        )
+      ) {
+        return;
+      }
+
+      ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.OpenStackWork);
+
       try {
         await runOpenStackWorkTick();
       } catch (err) {

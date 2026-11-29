@@ -212,7 +212,7 @@ Le délai par défaut des instructions est volontairement plus court que celui d
 Pour que le mot de passe ne soit jamais stocké en clair sur le moniteur :
 
 :::steps
-1. Allez dans **Moniteurs → Paramètres → Secrets** et créez un [secret de moniteur](/docs/monitor/monitor-secrets).
+1. Allez dans **Moniteurs → Paramètres → Secrets sortants des moniteurs** et créez un [secret de moniteur](/docs/monitor/monitor-secrets).
 2. Nommez-le (par exemple `dbPassword`) et donnez à ce moniteur l'accès à ce secret.
 3. Dans le champ **Mot de passe** du moniteur, saisissez `{{monitorSecrets.dbPassword}}`.
 :::

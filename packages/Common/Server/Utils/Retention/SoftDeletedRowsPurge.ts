@@ -110,6 +110,10 @@ export default class SoftDeletedRowsPurge {
       return false;
     }
 
+    if (!service.getModel().hasColumn("deletedAt")) {
+      return false;
+    }
+
     return isBillingEnabled || service.purgesSoftDeletedRowsOnEveryInstall;
   }
 
@@ -140,6 +144,7 @@ export default class SoftDeletedRowsPurge {
         },
         limit: SOFT_DELETED_ROWS_PURGE_BATCH_SIZE,
         skip: 0,
+        unordered: true,
       }),
     );
   }

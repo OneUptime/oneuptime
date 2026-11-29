@@ -346,3 +346,93 @@ describe("an Amazon SNS subscription confirmation's row", () => {
     expect(requestBody["Signature"]).toBe(REDACTED);
   });
 });
+
+describe("MonitorLogUtil shallow-strips response content before deep-cloning when keepResponseContent is false (#11745)", () => {
+  beforeEach(() => {
+    insertJsonRows.mockClear();
+  });
+
+  it("strips responseBody, headers, and synthetic screenshots before cloning without mutating live check", async () => {
+    const hugeBody: string = "x".repeat(512 * 1024);
+    const fakeScreenshot: string = "iVBORw0KGgo=".repeat(1000);
+    const liveCheck: JSONObject = {
+      monitorId: MONITOR_ID,
+      projectId: PROJECT_ID,
+      isOnline: true,
+      responseCode: 200,
+      responseBody: hugeBody,
+      requestBody: '{"secret":"value"}',
+      responseHeaders: { "content-type": "text/html" },
+      requestHeaders: { authorization: `Bearer ${SECRET}` },
+      syntheticMonitorResponse: [
+        {
+          browserType: "Chrome",
+          screenSizeType: "Desktop",
+          executionTimeInMS: 120,
+          screenshots: { step1: fakeScreenshot },
+        },
+      ],
+    };
+
+    const prepared: {
+      checkForClone: DataToProcess;
+      omittedContent: boolean;
+    } = MonitorLogUtil.prepareCheckForLogClone(
+      liveCheck as unknown as DataToProcess,
+      false,
+    );
+
+    expect(prepared.omittedContent).toBe(true);
+    const preparedObj: JSONObject =
+      prepared.checkForClone as unknown as JSONObject;
+    expect(preparedObj["responseBody"]).toBeUndefined();
+    expect(preparedObj["requestBody"]).toBeUndefined();
+    expect(preparedObj["responseHeaders"]).toBeUndefined();
+    expect(preparedObj["requestHeaders"]).toBeUndefined();
+    expect(
+      (preparedObj["syntheticMonitorResponse"] as Array<JSONObject>)[0]![
+        "screenshots"
+      ],
+    ).toBeUndefined();
+
+    // Caller's live payload must remain completely untouched.
+    expect(liveCheck["responseBody"]).toBe(hugeBody);
+    expect(
+      (liveCheck["syntheticMonitorResponse"] as Array<JSONObject>)[0]![
+        "screenshots"
+      ],
+    ).toEqual({ step1: fakeScreenshot });
+
+    // End-to-end saveMonitorLog with keepResponseContent: false preserves isResponseContentOmitted.
+    MonitorLogUtil.saveMonitorLog({
+      monitorId: MONITOR_ID,
+      projectId: PROJECT_ID,
+      dataToProcess: liveCheck as unknown as DataToProcess,
+      keepResponseContent: false,
+    });
+
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 0);
+    });
+    await mockShutdown.callback!();
+
+    const calls: Array<Array<unknown>> = insertJsonRows.mock
+      .calls as unknown as Array<Array<unknown>>;
+    const rows: Array<JSONObject> = calls[
+      calls.length - 1
+    ]![0] as Array<JSONObject>;
+    const logBody: JSONObject = rows[0]!["logBody"] as JSONObject;
+
+    expect(logBody["isResponseContentOmitted"]).toBe(true);
+    expect(logBody["responseBody"]).toBeUndefined();
+    expect(logBody["requestBody"]).toBeUndefined();
+    expect(logBody["responseHeaders"]).toBeUndefined();
+    expect(logBody["requestHeaders"]).toBeUndefined();
+    expect(
+      (logBody["syntheticMonitorResponse"] as Array<JSONObject>)[0]![
+        "screenshots"
+      ],
+    ).toBeUndefined();
+    expect(logBody["responseCode"]).toBe(200);
+  });
+});

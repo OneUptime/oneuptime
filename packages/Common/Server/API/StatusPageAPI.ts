@@ -69,7 +69,15 @@ import {
   parseStatusPageTheme,
   STATUS_PAGE_THEME_COLUMN,
 } from "../../Types/StatusPage/StatusPageTheme";
-import Response from "../Utils/Response";
+import Response, {
+  CachedJsonResponseOptions,
+  PreEncodedJsonPayload,
+} from "../Utils/Response";
+import StatusPageRssFeed, {
+  StatusPageRssShownLists,
+} from "../Utils/StatusPage/StatusPageRssFeed";
+import { StatusPageApiRoute } from "../../ServiceRoute";
+import { createHash } from "crypto";
 import StatusPageSubscriberWebhookUtil from "../Utils/StatusPageSubscriberWebhook";
 import BaseAPI from "./BaseAPI";
 import CommonAPI from "./CommonAPI";
@@ -311,6 +319,114 @@ const SERVED_IMAGE_SELECT: {
   projectId: true,
 };
 
+/*
+ * Lightweight ownership-only image select for GET /master-page (omitting the
+ * raw bytea blob so Postgres never ships large images when the client loads
+ * them from the ETag-cached binary routes /status-page-api/{logo,...}/:id).
+ */
+const SERVED_IMAGE_OWNERSHIP_SELECT: {
+  _id: true;
+  projectId: true;
+} = {
+  _id: true,
+  projectId: true,
+};
+
+export const PUBLIC_STATUS_PAGE_CACHE_CONTROL: string =
+  "public, max-age=10, s-maxage=15, stale-while-revalidate=60";
+
+export const PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL: string =
+  "public, max-age=30, s-maxage=60, stale-while-revalidate=120";
+
+export const PUBLIC_STATUS_PAGE_RSS_CACHE_CONTROL: string =
+  "public, max-age=15, s-maxage=30, stale-while-revalidate=60";
+
+const PRE_ENCODED_JSON_BY_OBJECT: WeakMap<JSONObject, PreEncodedJsonPayload> =
+  new WeakMap<JSONObject, PreEncodedJsonPayload>();
+
+const encodeJsonOnce: (item: JSONObject) => PreEncodedJsonPayload = (
+  item: JSONObject,
+): PreEncodedJsonPayload => {
+  let encoded: PreEncodedJsonPayload | undefined =
+    PRE_ENCODED_JSON_BY_OBJECT.get(item);
+
+  if (!encoded) {
+    encoded = StatusPageOverviewCache.encodeJsonPayload(item);
+    PRE_ENCODED_JSON_BY_OBJECT.set(item, encoded);
+  }
+
+  return encoded;
+};
+
+const sendPreEncodedStatusPageJson: (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  payload: PreEncodedJsonPayload,
+  options?: CachedJsonResponseOptions,
+) => void = (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  payload: PreEncodedJsonPayload,
+  options?: CachedJsonResponseOptions,
+): void => {
+  if (typeof Response.sendCachedJsonResponse === "function") {
+    Response.sendCachedJsonResponse(req, res, payload, options);
+    return;
+  }
+
+  // Fallback for tests that replace Response with a minimal mock object.
+  if (options?.cacheControl) {
+    if (typeof res.removeHeader === "function") {
+      res.removeHeader("Pragma");
+      res.removeHeader("Expires");
+    }
+    if (typeof res.setHeader === "function") {
+      res.setHeader("Cache-Control", options.cacheControl);
+      res.setHeader("ETag", payload.etag);
+    }
+  } else if (options?.setNoCache) {
+    Response.setNoCacheHeaders(res);
+  }
+
+  Response.sendJsonObjectResponse(req, res, payload.jsonObject);
+};
+
+const STATUS_PAGE_SVG_BADGE_FORM: SharedForm<{ svg: string; etag: string }> = {
+  toJSON: (badge: { svg: string; etag: string }): unknown => {
+    return badge;
+  },
+  fromJSON: (json: unknown): { svg: string; etag: string } => {
+    const parsed: { svg?: unknown; etag?: unknown } = (json || {}) as {
+      svg?: unknown;
+      etag?: unknown;
+    };
+
+    if (typeof parsed.svg !== "string" || typeof parsed.etag !== "string") {
+      throw new BadDataException("Not a status page badge");
+    }
+
+    return { svg: parsed.svg, etag: parsed.etag };
+  },
+};
+
+const STATUS_PAGE_RSS_XML_FORM: SharedForm<{ xml: string; etag: string }> = {
+  toJSON: (rss: { xml: string; etag: string }): unknown => {
+    return rss;
+  },
+  fromJSON: (json: unknown): { xml: string; etag: string } => {
+    const parsed: { xml?: unknown; etag?: unknown } = (json || {}) as {
+      xml?: unknown;
+      etag?: unknown;
+    };
+
+    if (typeof parsed.xml !== "string" || typeof parsed.etag !== "string") {
+      throw new BadDataException("Not a status page RSS feed");
+    }
+
+    return { xml: parsed.xml, etag: parsed.etag };
+  },
+};
+
 // The relation each image a page serves is read through.
 type StatusPageImageRelation =
   | "logoFile"
@@ -529,6 +645,258 @@ export default class StatusPageAPI extends BaseAPI<
       shared: STATUS_PAGE_LIST_FORM,
     });
 
+  public static readonly BADGE_CACHE_TTL_MS: number = 30_000;
+
+  /*
+   * Badge token authentication cache: keyed by (statusPageId, sha256(token))
+   * under the project's generation and kept only while Redis answers, so
+   * disabling the badge, rotating the token, or archiving the page takes
+   * effect immediately. Raw tokens are never stored.
+   */
+  private static badgeAuthCache: StatusPageReadCache<{
+    projectId: string;
+  } | null> = new StatusPageReadCache<{ projectId: string } | null>({
+    kind: "badge-auth",
+    ttlMs: StatusPageAPI.BADGE_CACHE_TTL_MS,
+    maxEntries: 2_000,
+    keepOnlyWhileShared: true,
+  });
+
+  // Rendered embedded status badge SVG + strong ETag, shared across pods.
+  private static badgeSvgCache: StatusPageReadCache<{
+    svg: string;
+    etag: string;
+  }> = new StatusPageReadCache<{ svg: string; etag: string }>({
+    kind: "badge-svg",
+    ttlMs: StatusPageAPI.BADGE_CACHE_TTL_MS,
+    maxEntries: 2_000,
+    shared: STATUS_PAGE_SVG_BADGE_FORM,
+  });
+
+  // Rendered RSS XML + strong ETag for public status pages, shared across pods.
+  private static rssXmlCache: StatusPageReadCache<{
+    xml: string;
+    etag: string;
+  }> = new StatusPageReadCache<{ xml: string; etag: string }>({
+    kind: "rss-xml",
+    ttlMs: StatusPageOverviewCache.TTL_MS,
+    maxEntries: 2_000,
+    maxBytes: 16 * 1024 * 1024,
+    maxValueBytes: MAX_KEPT_RESPONSE_BYTES,
+    sizeOf: (value: { xml: string; etag: string }): number => {
+      return Buffer.byteLength(value.xml, "utf8");
+    },
+    shared: STATUS_PAGE_RSS_XML_FORM,
+  });
+
+  /*
+   * Direct in-process SEO lookup for the combined App container's Frontend
+   * server (eliminating HTTP self-loopback to /seo/:statusPageIdOrDomain).
+   * Enforces BlockedProjectStatusPages and shares seoCache with the HTTP route.
+   */
+  public static async getSeoByIdOrDomain(
+    statusPageIdOrDomain: string,
+  ): Promise<
+    | { status: "ok"; data: JSONObject; statusPageId: ObjectID }
+    | { status: "not_found" }
+  > {
+    const statusPageId: ObjectID | null =
+      await StatusPageService.resolveStatusPageIdOrNull(statusPageIdOrDomain);
+
+    if (!statusPageId) {
+      return { status: "not_found" };
+    }
+
+    if (
+      await BlockedProjectStatusPages.isStatusPageOfBlockedProject(statusPageId)
+    ) {
+      return { status: "not_found" };
+    }
+
+    const seo: JSONObject | null = await StatusPageAPI.seoCache.getOrRead({
+      statusPageId: statusPageId,
+      readProjectId: (): Promise<ObjectID | null> => {
+        return StatusPageService.getProjectIdOfStatusPage(statusPageId);
+      },
+      read: (): Promise<JSONObject | null> => {
+        return StatusPageAPI.readSeo(statusPageId);
+      },
+    });
+
+    // An archived page is offline: it reads as a page that does not exist.
+    if (!seo) {
+      return { status: "not_found" };
+    }
+
+    return {
+      status: "ok",
+      data: seo,
+      statusPageId: statusPageId,
+    };
+  }
+
+  /*
+   * Direct in-process list reader for RSS rendering in the combined App
+   * container: checks hasReadAccess once and reads the four cached list
+   * caches directly, eliminating four HTTP POST self-loopbacks per RSS fetch.
+   */
+  public static async getRssShownLists(data: {
+    req: ExpressRequest;
+    statusPageId: ObjectID | string;
+  }): Promise<{
+    lists: StatusPageRssShownLists;
+    isPublicCacheable: boolean;
+  }> {
+    const emptyLists: StatusPageRssShownLists = {
+      incidents: [],
+      episodes: [],
+      announcements: [],
+      scheduledMaintenanceEvents: [],
+    };
+
+    const rawId: string = data.statusPageId.toString();
+
+    if (!ObjectID.isValidUUID(rawId)) {
+      return {
+        lists: emptyLists,
+        isPublicCacheable: false,
+      };
+    }
+
+    const pageId: ObjectID =
+      data.statusPageId instanceof ObjectID
+        ? data.statusPageId
+        : new ObjectID(rawId);
+
+    const accessResult: {
+      hasReadAccess: boolean;
+      isOpenToEveryone?: boolean | undefined;
+    } = await StatusPageService.hasReadAccess({
+      statusPageId: pageId,
+      req: data.req,
+    });
+
+    if (!accessResult.hasReadAccess) {
+      return {
+        lists: emptyLists,
+        isPublicCacheable: false,
+      };
+    }
+
+    const readProjectId: () => Promise<ObjectID | null> =
+      (): Promise<ObjectID | null> => {
+        return StatusPageService.getProjectIdOfStatusPage(pageId);
+      };
+
+    const [incidents, episodes, announcements, scheduledMaintenanceEvents]: [
+      JSONObject | null,
+      JSONObject | null,
+      JSONObject | null,
+      JSONObject | null,
+    ] = await Promise.all([
+      StatusPageAPI.incidentListCache
+        .getOrRead({
+          statusPageId: pageId,
+          readProjectId,
+          read: (): Promise<JSONObject> => {
+            return StatusPageAPI.prototype.readShownIncidents(pageId, null);
+          },
+        })
+        .catch((): null => {
+          return null;
+        }),
+      StatusPageAPI.episodeListCache
+        .getOrRead({
+          statusPageId: pageId,
+          readProjectId,
+          read: (): Promise<JSONObject> => {
+            return StatusPageAPI.prototype.readShownEpisodes(pageId, null);
+          },
+        })
+        .catch((): null => {
+          return null;
+        }),
+      StatusPageAPI.announcementListCache
+        .getOrRead({
+          statusPageId: pageId,
+          readProjectId,
+          read: (): Promise<JSONObject> => {
+            return StatusPageAPI.prototype.readShownAnnouncements(pageId, null);
+          },
+        })
+        .catch((): null => {
+          return null;
+        }),
+      StatusPageAPI.scheduledMaintenanceListCache
+        .getOrRead({
+          statusPageId: pageId,
+          readProjectId,
+          read: (): Promise<JSONObject> => {
+            return StatusPageAPI.readShownScheduledMaintenanceEvents({
+              statusPageId: pageId,
+              scheduledMaintenanceId: null,
+            });
+          },
+        })
+        .catch((): null => {
+          return null;
+        }),
+    ]);
+
+    return {
+      lists: {
+        incidents: StatusPageRssFeed.listOf(incidents, "incidents"),
+        episodes: StatusPageRssFeed.listOf(episodes, "episodes"),
+        incidentListMode: StatusPageRssFeed.readIncidentListMode(
+          incidents,
+          episodes,
+        ),
+        announcements: StatusPageRssFeed.listOf(announcements, "announcements"),
+        scheduledMaintenanceEvents: StatusPageRssFeed.listOf(
+          scheduledMaintenanceEvents,
+          "scheduledMaintenanceEvents",
+        ),
+      },
+      isPublicCacheable: accessResult.isOpenToEveryone === true,
+    };
+  }
+
+  public static async getCachedPublicRssXml(data: {
+    statusPageId: ObjectID;
+    variant: string;
+    render: () => Promise<string>;
+  }): Promise<{ xml: string; etag: string }> {
+    return await StatusPageAPI.rssXmlCache.getOrRead({
+      statusPageId: data.statusPageId,
+      variant: data.variant,
+      readProjectId: (): Promise<ObjectID | null> => {
+        return StatusPageService.getProjectIdOfStatusPage(data.statusPageId);
+      },
+      read: async (): Promise<{ xml: string; etag: string }> => {
+        const xml: string = await data.render();
+        const etag: string = `"${createHash("sha256")
+          .update(xml, "utf8")
+          .digest("hex")
+          .slice(0, 32)}"`;
+
+        return { xml, etag };
+      },
+    });
+  }
+
+  private static async isStatusPageOpenToEveryone(
+    statusPageId: ObjectID,
+  ): Promise<boolean> {
+    try {
+      const rules: StatusPageAccessRules | null =
+        await StatusPageService.getAccessRules(statusPageId);
+
+      return StatusPageAccessRulesUtil.isOpenToEveryone(rules);
+    } catch {
+      return false;
+    }
+  }
+
   public constructor() {
     super(StatusPage, StatusPageService);
 
@@ -587,7 +955,15 @@ export default class StatusPageAPI extends BaseAPI<
           );
         }
 
-        return Response.sendJsonObjectResponse(req, res, seo);
+        const isPublicCacheable: boolean =
+          await StatusPageAPI.isStatusPageOpenToEveryone(statusPageId);
+
+        return sendPreEncodedStatusPageJson(req, res, encodeJsonOnce(seo), {
+          cacheControl: isPublicCacheable
+            ? PUBLIC_STATUS_PAGE_CACHE_CONTROL
+            : undefined,
+          setNoCache: !isPublicCacheable,
+        });
       },
     );
 
@@ -754,168 +1130,206 @@ export default class StatusPageAPI extends BaseAPI<
             return res.status(400).send("Token is required");
           }
 
+          const tokenHash: string = createHash("sha256")
+            .update(token, "utf8")
+            .digest("hex");
+
           /*
            * Fetch status page with security token: the page by its id, and
            * the token compared with its own in constant time - it is kept
-           * encrypted (#9012).
+           * encrypted (#9012). Cached per (statusPageId, sha256(token)) while
+           * Redis answers so disabling the badge or rotating the token takes
+           * effect immediately; invalid tokens are never cached.
            */
-          const statusPage: StatusPage | null =
-            await StatusPageService.findOneByPresentedKey({
-              column: "embeddedOverallStatusToken",
-              presentedKey: token,
-              query: {
-                _id: statusPageId,
-                enableEmbeddedOverallStatus: true,
-                // An archived page has no status to show, embedded or not.
-                isArchived: false,
+          const badgeAuth: { projectId: string } | null =
+            await StatusPageAPI.badgeAuthCache.getOrRead({
+              statusPageId: statusPageId,
+              variant: tokenHash,
+              readProjectId: (): Promise<ObjectID | null> => {
+                return StatusPageService.getProjectIdOfStatusPage(statusPageId);
               },
-              select: {
-                _id: true,
-                projectId: true,
-                downtimeMonitorStatuses: {
-                  _id: true,
-                },
+              read: async (): Promise<{ projectId: string } | null> => {
+                const statusPage: StatusPage | null =
+                  await StatusPageService.findOneByPresentedKey({
+                    column: "embeddedOverallStatusToken",
+                    presentedKey: token,
+                    query: {
+                      _id: statusPageId,
+                      enableEmbeddedOverallStatus: true,
+                      // An archived page has no status to show, embedded or not.
+                      isArchived: false,
+                    },
+                    select: {
+                      _id: true,
+                      projectId: true,
+                      downtimeMonitorStatuses: {
+                        _id: true,
+                      },
+                    },
+                    props: {
+                      isRoot: true,
+                    },
+                  });
+
+                if (!statusPage || !statusPage.projectId) {
+                  return null;
+                }
+
+                return {
+                  projectId: statusPage.projectId.toString(),
+                };
               },
-              props: {
-                isRoot: true,
+              shouldKeep: (value: { projectId: string } | null): boolean => {
+                return Boolean(value);
               },
             });
 
-          if (!statusPage) {
+          if (!badgeAuth) {
             return res.status(404).send("Status badge not found or disabled");
           }
 
-          /*
-           * Get status page resources and current statuses. A frozen
-           * status - an archived monitor's, or one whose monitoring is off -
-           * must not color the badge (FrozenMonitorResources).
-           */
-          const statusPageResources: Array<StatusPageResource> =
-            FrozenMonitorResources.withoutArchivedMonitors(
-              await StatusPageResourceService.findBy({
-                query: {
-                  statusPageId: statusPageId,
-                },
-                select: {
-                  _id: true,
-                  monitor: {
-                    _id: true,
-                    currentMonitorStatusId: true,
-                    isArchived: true,
-                    ...MONITORING_OFF_SELECT,
-                    // Nor may a status no check stands behind (#8899).
-                    ...MONITOR_NOT_MONITORED_YET_SELECT,
-                  },
-                  monitorGroupId: true,
-                },
-                limit: LIMIT_PER_PROJECT,
-                skip: 0,
-                props: {
-                  isRoot: true,
-                },
-              }),
-            );
+          const badgeProjectId: ObjectID = new ObjectID(badgeAuth.projectId);
 
-          // Get monitor statuses
-          const monitorStatuses: Array<MonitorStatus> =
-            await MonitorStatusService.findBy({
-              query: {
-                projectId: statusPage.projectId!,
+          const renderedBadge: { svg: string; etag: string } =
+            await StatusPageAPI.badgeSvgCache.getOrRead({
+              statusPageId: statusPageId,
+              readProjectId: async (): Promise<ObjectID | null> => {
+                return badgeProjectId;
               },
-              select: {
-                _id: true,
-                name: true,
-                color: true,
-                priority: true,
-                isOperationalState: true,
-              },
-              sort: {
-                priority: SortOrder.Ascending,
-              },
-              skip: 0,
-              limit: LIMIT_PER_PROJECT,
-              props: {
-                isRoot: true,
-              },
-            });
+              read: async (): Promise<{ svg: string; etag: string }> => {
+                /*
+                 * Get status page resources and current statuses. A frozen
+                 * status - an archived monitor's, or one whose monitoring is off -
+                 * must not color the badge (FrozenMonitorResources).
+                 */
+                const statusPageResources: Array<StatusPageResource> =
+                  FrozenMonitorResources.withoutArchivedMonitors(
+                    await StatusPageResourceService.findBy({
+                      query: {
+                        statusPageId: statusPageId,
+                      },
+                      select: {
+                        _id: true,
+                        monitor: {
+                          _id: true,
+                          currentMonitorStatusId: true,
+                          isArchived: true,
+                          ...MONITORING_OFF_SELECT,
+                          // Nor may a status no check stands behind (#8899).
+                          ...MONITOR_NOT_MONITORED_YET_SELECT,
+                        },
+                        monitorGroupId: true,
+                      },
+                      limit: LIMIT_PER_PROJECT,
+                      skip: 0,
+                      props: {
+                        isRoot: true,
+                      },
+                    }),
+                  );
 
-          // The members of each monitor group on the page, read once.
-          const monitorGroupResources: Dictionary<Array<MonitorGroupResource>> =
-            await MonitorGroupService.getMonitorGroupResourcesByGroupIds(
-              statusPageResources
-                .map((resource: StatusPageResource) => {
-                  return resource.monitorGroupId!;
-                })
-                .filter((id: ObjectID) => {
-                  return Boolean(id); // remove nulls
-                }),
-            );
+                // Get monitor statuses
+                const monitorStatuses: Array<MonitorStatus> =
+                  await MonitorStatusService.findBy({
+                    query: {
+                      projectId: badgeProjectId,
+                    },
+                    select: {
+                      _id: true,
+                      name: true,
+                      color: true,
+                      priority: true,
+                      isOperationalState: true,
+                    },
+                    sort: {
+                      priority: SortOrder.Ascending,
+                    },
+                    skip: 0,
+                    limit: LIMIT_PER_PROJECT,
+                    props: {
+                      isRoot: true,
+                    },
+                  });
 
-          // Get monitor group current statuses
-          const monitorGroupCurrentStatuses: Dictionary<ObjectID> =
-            await StatusPageService.getMonitorGroupCurrentStatuses({
-              statusPageResources,
-              monitorStatuses,
-              monitorGroupResources,
-            });
+                // The members of each monitor group on the page, read once.
+                const monitorGroupResources: Dictionary<
+                  Array<MonitorGroupResource>
+                > =
+                  await MonitorGroupService.getMonitorGroupResourcesByGroupIds(
+                    statusPageResources
+                      .map((resource: StatusPageResource) => {
+                        return resource.monitorGroupId!;
+                      })
+                      .filter((id: ObjectID) => {
+                        return Boolean(id); // remove nulls
+                      }),
+                  );
 
-          /*
-           * The resources the page draws as Not monitored: nothing checks
-           * them, or nothing has yet, so they color nothing - and a page of
-           * nothing else has no status to show but that.
-           */
-          const startingStatusIds: StartingStatusIds =
-            FrozenMonitorResources.getStartingStatusIds(monitorStatuses);
+                // Get monitor group current statuses
+                const monitorGroupCurrentStatuses: Dictionary<ObjectID> =
+                  await StatusPageService.getMonitorGroupCurrentStatuses({
+                    statusPageResources,
+                    monitorStatuses,
+                    monitorGroupResources,
+                  });
 
-          const notMonitoredResourceIds: Array<string> =
-            FrozenMonitorResources.getNotMonitoredResourceIds({
-              statusPageResources,
-              monitorGroupResources,
-              startingStatusIds,
-            });
+                /*
+                 * The resources the page draws as Not monitored: nothing checks
+                 * them, or nothing has yet, so they color nothing - and a page of
+                 * nothing else has no status to show but that.
+                 */
+                const startingStatusIds: StartingStatusIds =
+                  FrozenMonitorResources.getStartingStatusIds(monitorStatuses);
 
-          const isNothingMonitored: boolean =
-            FrozenMonitorResources.isEveryResourceNotMonitored(
-              statusPageResources,
-              notMonitoredResourceIds,
-            );
+                const notMonitoredResourceIds: Array<string> =
+                  FrozenMonitorResources.getNotMonitoredResourceIds({
+                    statusPageResources,
+                    monitorGroupResources,
+                    startingStatusIds,
+                  });
 
-          // Nothing on the page has been checked yet: it says so.
-          const isNothingMonitoredYet: boolean =
-            isNothingMonitored &&
-            FrozenMonitorResources.isEveryResourceNotMonitored(
-              statusPageResources,
-              FrozenMonitorResources.getNotMonitoredYetResourceIds({
-                statusPageResources,
-                monitorGroupResources,
-                startingStatusIds,
-              }),
-            );
+                const isNothingMonitored: boolean =
+                  FrozenMonitorResources.isEveryResourceNotMonitored(
+                    statusPageResources,
+                    notMonitoredResourceIds,
+                  );
 
-          // Calculate overall status
-          const overallStatus: MonitorStatus | null =
-            StatusPageService.getOverallMonitorStatus({
-              statusPageResources,
-              monitorStatuses,
-              monitorGroupCurrentStatuses,
-              notMonitoredResourceIds,
-            });
+                // Nothing on the page has been checked yet: it says so.
+                const isNothingMonitoredYet: boolean =
+                  isNothingMonitored &&
+                  FrozenMonitorResources.isEveryResourceNotMonitored(
+                    statusPageResources,
+                    FrozenMonitorResources.getNotMonitoredYetResourceIds({
+                      statusPageResources,
+                      monitorGroupResources,
+                      startingStatusIds,
+                    }),
+                  );
 
-          // Generate SVG badge
-          const statusName: string = escapeXml(
-            isNothingMonitored
-              ? isNothingMonitoredYet
-                ? NOT_MONITORED_YET_STATUS_NAME
-                : NOT_MONITORED_STATUS_NAME
-              : overallStatus?.name || "Unknown",
-          );
-          const statusColor: string = escapeXml(
-            isNothingMonitored
-              ? NOT_MONITORED_STATUS_COLOR.toString()
-              : overallStatus?.color?.toString() || "#808080",
-          );
+                // Calculate overall status
+                const overallStatus: MonitorStatus | null =
+                  StatusPageService.getOverallMonitorStatus({
+                    statusPageResources,
+                    monitorStatuses,
+                    monitorGroupCurrentStatuses,
+                    notMonitoredResourceIds,
+                  });
 
-          const svg: string = `<svg xmlns="http://www.w3.org/2000/svg" width="150" height="20">
+                // Generate SVG badge
+                const statusName: string = escapeXml(
+                  isNothingMonitored
+                    ? isNothingMonitoredYet
+                      ? NOT_MONITORED_YET_STATUS_NAME
+                      : NOT_MONITORED_STATUS_NAME
+                    : overallStatus?.name || "Unknown",
+                );
+                const statusColor: string = escapeXml(
+                  isNothingMonitored
+                    ? NOT_MONITORED_STATUS_COLOR.toString()
+                    : overallStatus?.color?.toString() || "#808080",
+                );
+
+                const svg: string = `<svg xmlns="http://www.w3.org/2000/svg" width="150" height="20">
   <linearGradient id="b" x2="0" y2="100%">
     <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
     <stop offset="1" stop-opacity=".1"/>
@@ -936,8 +1350,24 @@ export default class StatusPageAPI extends BaseAPI<
   </g>
 </svg>`;
 
-          res.setHeader("Content-Type", "image/svg+xml");
-          res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+                const etag: string = `"${createHash("sha256")
+                  .update(svg, "utf8")
+                  .digest("hex")
+                  .slice(0, 32)}"`;
+
+                return { svg, etag };
+              },
+            });
+
+          if (typeof res.removeHeader === "function") {
+            res.removeHeader("Pragma");
+            res.removeHeader("Expires");
+          }
+          res.setHeader(
+            "Cache-Control",
+            PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL,
+          );
+          res.setHeader("ETag", renderedBadge.etag);
           /*
            * The badge is only ever loaded through <img>, which ignores both of
            * these. They exist for the case where someone opens the badge URL
@@ -949,7 +1379,21 @@ export default class StatusPageAPI extends BaseAPI<
             "Content-Security-Policy",
             "sandbox; script-src 'none'; object-src 'none'",
           );
-          return res.send(svg);
+
+          if (
+            typeof Response.isETagMatched === "function" &&
+            Response.isETagMatched(req, renderedBadge.etag)
+          ) {
+            if (typeof res.end === "function") {
+              res.status(304).end();
+            } else {
+              res.status(304).send("");
+            }
+            return;
+          }
+
+          res.setHeader("Content-Type", "image/svg+xml");
+          return res.send(renderedBadge.svg);
         } catch (err) {
           logger.error(err, getLogAttributesFromRequest(req as any));
           return res.status(500).send("Internal Server Error");
@@ -1328,51 +1772,108 @@ export default class StatusPageAPI extends BaseAPI<
       },
     );
 
+    const handleMasterPage: (
+      req: ExpressRequest,
+      res: ExpressResponse,
+      next: NextFunction,
+      options: { isGet: boolean },
+    ) => Promise<void> = async (
+      req: ExpressRequest,
+      res: ExpressResponse,
+      next: NextFunction,
+      options: { isGet: boolean },
+    ): Promise<void> => {
+      try {
+        const statusPageIdParam: string = req.params["statusPageId"] as string;
+        ObjectID.validateUUID(statusPageIdParam);
+        const objectId: ObjectID = new ObjectID(statusPageIdParam);
+
+        const allowStatusPageCustomizations: boolean =
+          await canServeStatusPageCustomizations({
+            req,
+            statusPageId: objectId,
+          });
+
+        /*
+         * POST preserves the full legacy payload with inlined image blobs for
+         * existing SPA clients and rolling deploys. GET omits raw binary blobs
+         * by default (unless ?includeImageFiles=true), returning image IDs and
+         * URLs pointing to the ETag-cached binary image routes so CDN/edge
+         * caches stay tiny.
+         */
+        const includeImageFiles: boolean = options.isGet
+          ? req.query?.["includeImageFiles"] === "true"
+          : true;
+
+        const baseVariant: string = allowStatusPageCustomizations
+          ? "with-custom-code"
+          : "without-custom-code";
+
+        const variant: string = includeImageFiles
+          ? baseVariant
+          : `${baseVariant}:no-files`;
+
+        /*
+         * The first thing the status page app loads, on every view: kept
+         * for every visitor (masterPageCache), with the page's custom code
+         * or without it as the host decides, never one for the other.
+         */
+        const response: JSONObject =
+          await StatusPageAPI.masterPageCache.getOrRead({
+            statusPageId: objectId,
+            variant: variant,
+            readProjectId: (): Promise<ObjectID | null> => {
+              return StatusPageService.getProjectIdOfStatusPage(objectId);
+            },
+            read: (): Promise<JSONObject> => {
+              return StatusPageAPI.readMasterPage({
+                statusPageId: objectId,
+                allowStatusPageCustomizations: allowStatusPageCustomizations,
+                includeImageFiles: includeImageFiles,
+              });
+            },
+          });
+
+        if (options.isGet) {
+          const isPublicCacheable: boolean =
+            await StatusPageAPI.isStatusPageOpenToEveryone(objectId);
+
+          return sendPreEncodedStatusPageJson(
+            req,
+            res,
+            encodeJsonOnce(response),
+            {
+              cacheControl: isPublicCacheable
+                ? PUBLIC_STATUS_PAGE_CACHE_CONTROL
+                : undefined,
+              setNoCache: !isPublicCacheable,
+            },
+          );
+        }
+
+        return sendPreEncodedStatusPageJson(req, res, encodeJsonOnce(response));
+      } catch (err) {
+        next(err);
+      }
+    };
+
     this.router.post(
       `${new this.entityType()
         .getCrudApiPath()
         ?.toString()}/master-page/:statusPageId`,
       UserMiddleware.getPublicRouteUserMiddleware,
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-        try {
-          const statusPageIdParam: string = req.params[
-            "statusPageId"
-          ] as string;
-          ObjectID.validateUUID(statusPageIdParam);
-          const objectId: ObjectID = new ObjectID(statusPageIdParam);
+        return await handleMasterPage(req, res, next, { isGet: false });
+      },
+    );
 
-          const allowStatusPageCustomizations: boolean =
-            await canServeStatusPageCustomizations({
-              req,
-              statusPageId: objectId,
-            });
-
-          /*
-           * The first thing the status page app loads, on every view: kept
-           * for every visitor (masterPageCache), with the page's custom code
-           * or without it as the host decides, never one for the other.
-           */
-          const response: JSONObject =
-            await StatusPageAPI.masterPageCache.getOrRead({
-              statusPageId: objectId,
-              variant: allowStatusPageCustomizations
-                ? "with-custom-code"
-                : "without-custom-code",
-              readProjectId: (): Promise<ObjectID | null> => {
-                return StatusPageService.getProjectIdOfStatusPage(objectId);
-              },
-              read: (): Promise<JSONObject> => {
-                return StatusPageAPI.readMasterPage({
-                  statusPageId: objectId,
-                  allowStatusPageCustomizations: allowStatusPageCustomizations,
-                });
-              },
-            });
-
-          return Response.sendJsonObjectResponse(req, res, response);
-        } catch (err) {
-          next(err);
-        }
+    this.router.get(
+      `${new this.entityType()
+        .getCrudApiPath()
+        ?.toString()}/master-page/:statusPageId`,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        return await handleMasterPage(req, res, next, { isGet: true });
       },
     );
 
@@ -2076,10 +2577,12 @@ export default class StatusPageAPI extends BaseAPI<
       req: ExpressRequest,
       res: ExpressResponse,
       next: NextFunction,
+      options: { isGet: boolean },
     ) => Promise<void> = async (
       req: ExpressRequest,
       res: ExpressResponse,
       next: NextFunction,
+      options: { isGet: boolean },
     ): Promise<void> => {
       try {
         const statusPageId: ObjectID = await resolveStatusPageIdOrThrow(
@@ -2091,10 +2594,11 @@ export default class StatusPageAPI extends BaseAPI<
          * private pages, IP whitelists, and master passwords enforced on every
          * request even when the payload below is served from cache.
          */
-        await this.checkHasReadAccess({
-          statusPageId: statusPageId,
-          req: req,
-        });
+        const access: { isOpenToEveryone: boolean } =
+          await this.checkHasReadAccess({
+            statusPageId: statusPageId,
+            req: req,
+          });
 
         /*
          * The visitor's zone, so each bar of the uptime history is one of
@@ -2102,19 +2606,22 @@ export default class StatusPageAPI extends BaseAPI<
          * it with ?timezone=. Without one, the history is cut in UTC, as it
          * always was.
          */
-        const response: JSONObject = await this.getCachedOverviewResponse(
-          statusPageId,
-          {
+        const encoded: PreEncodedJsonPayload =
+          await this.getCachedEncodedOverviewResponse(statusPageId, {
             timezone:
               (req.body as JSONObject | undefined)?.["timezone"] ??
               req.query?.["timezone"],
-          },
-        );
+          });
 
-        // These can serve private-page data on a GET; never let shared caches store them.
-        Response.setNoCacheHeaders(res);
+        const isPublicCacheable: boolean =
+          options.isGet && access.isOpenToEveryone;
 
-        return Response.sendJsonObjectResponse(req, res, response);
+        return sendPreEncodedStatusPageJson(req, res, encoded, {
+          cacheControl: isPublicCacheable
+            ? PUBLIC_STATUS_PAGE_CACHE_CONTROL
+            : undefined,
+          setNoCache: !isPublicCacheable,
+        });
       } catch (err) {
         next(err);
       }
@@ -2127,18 +2634,23 @@ export default class StatusPageAPI extends BaseAPI<
     this.router.post(
       overviewApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      overviewHandler,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        return await overviewHandler(req, res, next, { isGet: false });
+      },
     );
 
     /*
      * GET variant of the overview endpoint. Same middleware and same handler
      * as the POST route above — private status pages are rejected for
-     * unauthenticated callers exactly as they are on POST.
+     * unauthenticated callers exactly as they are on POST, and only truly
+     * open public pages receive public edge Cache-Control + ETag.
      */
     this.router.get(
       overviewApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      overviewHandler,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        return await overviewHandler(req, res, next, { isGet: true });
+      },
     );
 
     /*
@@ -2158,10 +2670,12 @@ export default class StatusPageAPI extends BaseAPI<
       req: ExpressRequest,
       res: ExpressResponse,
       next: NextFunction,
+      options: { isGet: boolean },
     ) => Promise<void> = async (
       req: ExpressRequest,
       res: ExpressResponse,
       next: NextFunction,
+      options: { isGet: boolean },
     ): Promise<void> => {
       try {
         const statusPageId: ObjectID = await resolveStatusPageIdOrThrow(
@@ -2169,25 +2683,35 @@ export default class StatusPageAPI extends BaseAPI<
         );
 
         // Before any cache read, as for the overview.
-        await this.checkHasReadAccess({
-          statusPageId: statusPageId,
-          req: req,
-        });
+        const access: { isOpenToEveryone: boolean } =
+          await this.checkHasReadAccess({
+            statusPageId: statusPageId,
+            req: req,
+          });
 
         // the overview without its uptime history, which the summary leaves out.
-        const overview: JSONObject = (
-          await this.getCachedOverviewBase(statusPageId)
-        ).response;
+        const overviewBase: StatusPageOverviewBase =
+          await this.getCachedOverviewBase(statusPageId);
 
-        Response.setNoCacheHeaders(res);
+        const encoded: PreEncodedJsonPayload =
+          StatusPageOverviewCache.getOrBuildEncodedSummary({
+            overview: overviewBase,
+            build: (): JSONObject => {
+              return StatusPageSummaryUtil.toJSON(
+                StatusPageSummaryBuilder.fromOverview(overviewBase.response),
+              );
+            },
+          });
 
-        return Response.sendJsonObjectResponse(
-          req,
-          res,
-          StatusPageSummaryUtil.toJSON(
-            StatusPageSummaryBuilder.fromOverview(overview),
-          ),
-        );
+        const isPublicCacheable: boolean =
+          options.isGet && access.isOpenToEveryone;
+
+        return sendPreEncodedStatusPageJson(req, res, encoded, {
+          cacheControl: isPublicCacheable
+            ? PUBLIC_STATUS_PAGE_CACHE_CONTROL
+            : undefined,
+          setNoCache: !isPublicCacheable,
+        });
       } catch (err) {
         next(err);
       }
@@ -2200,13 +2724,17 @@ export default class StatusPageAPI extends BaseAPI<
     this.router.get(
       summaryApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      summaryHandler,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        return await summaryHandler(req, res, next, { isGet: true });
+      },
     );
 
     this.router.post(
       summaryApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      summaryHandler,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        return await summaryHandler(req, res, next, { isGet: false });
+      },
     );
 
     /*
@@ -6182,6 +6710,18 @@ export default class StatusPageAPI extends BaseAPI<
       timezone?: unknown;
     },
   ): Promise<JSONObject> {
+    const encoded: PreEncodedJsonPayload =
+      await this.getCachedEncodedOverviewResponse(statusPageId, options);
+
+    return encoded.jsonObject;
+  }
+
+  public async getCachedEncodedOverviewResponse(
+    statusPageId: ObjectID,
+    options?: {
+      timezone?: unknown;
+    },
+  ): Promise<PreEncodedJsonPayload> {
     const base: StatusPageOverviewBase =
       await this.getCachedOverviewBase(statusPageId);
 
@@ -6189,7 +6729,7 @@ export default class StatusPageAPI extends BaseAPI<
       options?.timezone,
     );
 
-    return await StatusPageOverviewCache.getOrBuildOverviewInZone({
+    return await StatusPageOverviewCache.getOrBuildEncodedOverviewInZone({
       overview: base,
       timezone: timezone,
       build: async (): Promise<{ json: JSONObject; cutIn: string }> => {
@@ -8280,7 +8820,13 @@ export default class StatusPageAPI extends BaseAPI<
   public static async readMasterPage(data: {
     statusPageId: ObjectID;
     allowStatusPageCustomizations: boolean;
+    includeImageFiles?: boolean | undefined;
   }): Promise<JSONObject> {
+    const includeImageFiles: boolean = data.includeImageFiles !== false;
+    const imageSelect: Select<File> = includeImageFiles
+      ? SERVED_IMAGE_SELECT
+      : SERVED_IMAGE_OWNERSHIP_SELECT;
+
     const select: Select<StatusPage> = {
       _id: true,
       // Only to hold the page's images to its project; never sent.
@@ -8290,6 +8836,7 @@ export default class StatusPageAPI extends BaseAPI<
       logoFileId: true,
       // The logo for the dark theme, shown where the page is dark.
       darkThemeLogoFileId: true,
+      faviconFileId: true,
       logoAltText: true,
       coverImageAltText: true,
       pageTitle: true,
@@ -8317,10 +8864,10 @@ export default class StatusPageAPI extends BaseAPI<
       requireSsoForLogin: true,
       // Whether private users may ask for a sign-in link (see below).
       enableMagicLinkLogin: true,
-      coverImageFile: SERVED_IMAGE_SELECT,
-      faviconFile: SERVED_IMAGE_SELECT,
-      logoFile: SERVED_IMAGE_SELECT,
-      darkThemeLogoFile: SERVED_IMAGE_SELECT,
+      coverImageFile: imageSelect,
+      faviconFile: imageSelect,
+      logoFile: imageSelect,
+      darkThemeLogoFile: imageSelect,
       showIncidentsOnStatusPage: true,
       showAnnouncementsOnStatusPage: true,
       showScheduledMaintenanceEventsOnStatusPage: true,
@@ -8386,6 +8933,33 @@ export default class StatusPageAPI extends BaseAPI<
 
     // Only images of the page's own project, and no project id.
     keepOwnStatusPageImages(item);
+
+    const statusPageIdStr: string = data.statusPageId.toString();
+    const imageUrls: JSONObject = {};
+
+    if (!includeImageFiles) {
+      if (item.logoFileId) {
+        imageUrls["logoUrl"] =
+          `${StatusPageApiRoute.toString()}/logo/${statusPageIdStr}`;
+      }
+      if (item.darkThemeLogoFileId) {
+        imageUrls["darkThemeLogoUrl"] =
+          `${StatusPageApiRoute.toString()}/dark-theme-logo/${statusPageIdStr}`;
+      }
+      if (item.coverImageFileId) {
+        imageUrls["coverImageUrl"] =
+          `${StatusPageApiRoute.toString()}/cover-image/${statusPageIdStr}`;
+      }
+      if (item.faviconFileId) {
+        imageUrls["faviconUrl"] =
+          `${StatusPageApiRoute.toString()}/favicon/${statusPageIdStr}`;
+      }
+
+      delete item.logoFile;
+      delete item.darkThemeLogoFile;
+      delete item.coverImageFile;
+      delete item.faviconFile;
+    }
 
     /*
      * "Powered by OneUptime" goes only while the Enterprise feature
@@ -8493,6 +9067,7 @@ export default class StatusPageAPI extends BaseAPI<
       headerLinks: BaseModel.toJSONArray(headerLinks, StatusPageHeaderLink),
       hasEnabledSSO: hasEnabledSSO.toNumber(),
       allowStatusPageCustomizations: data.allowStatusPageCustomizations,
+      ...imageUrls,
     };
 
     return response;
@@ -8613,9 +9188,10 @@ export default class StatusPageAPI extends BaseAPI<
   public async checkHasReadAccess(data: {
     statusPageId: ObjectID;
     req: ExpressRequest;
-  }): Promise<void> {
+  }): Promise<{ isOpenToEveryone: boolean }> {
     const accessResult: {
       hasReadAccess: boolean;
+      isOpenToEveryone?: boolean | undefined;
       error?:
         | NotAuthenticatedException
         | ForbiddenException
@@ -8633,5 +9209,9 @@ export default class StatusPageAPI extends BaseAPI<
         )
       );
     }
+
+    return {
+      isOpenToEveryone: accessResult.isOpenToEveryone === true,
+    };
   }
 }

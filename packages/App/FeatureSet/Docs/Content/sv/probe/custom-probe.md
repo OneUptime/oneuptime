@@ -333,8 +333,8 @@ Sonden läser sina inställningar från sin miljö när den startar: ändra en o
 
 | Variabel | Standard | Vad den gör |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Hur många omgångar monitorer sonden kontrollerar samtidigt. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Hur många monitorer en omgång innehåller. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hur många omgångar monitorer sonden kontrollerar samtidigt. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hur många monitorer en omgång innehåller. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nya försök efter det första försöket på en misslyckad kontroll, som används när ett steg inte anger sitt eget antal, alltså upp till 4 försök. `0` stänger av nya försök. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Tidsfrist för att kontrollera en monitor, varefter kontrollen överges och görs om i nästa cykel. Standardvärdet växer när tidsgränsen för syntetiska skript höjs, så att ett skript aldrig avbryts. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tidsgräns för syntetiska monitorers skript, i millisekunder. |

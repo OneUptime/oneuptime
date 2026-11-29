@@ -285,6 +285,52 @@ const TOOLBAR_BUTTON_IDLE_CLASS_NAME: string =
  * `isEntrySpan` / `isRootSpan` keys so it never collides with generic
  * column-chip query building.
  */
+const SPAN_COUNT_PROJECTION_KEYS: ReadonlySet<string> = new Set<string>([
+  "projectId",
+  "startTime",
+  "isRootSpan",
+  "isEntrySpan",
+  "hasException",
+  "primaryEntityId",
+  "statusCode",
+]);
+
+function isProjectionEligibleSpanCountQuery(query: Query<Span>): boolean {
+  const record: Record<string, unknown> = query as unknown as Record<
+    string,
+    unknown
+  >;
+
+  if (!(record["startTime"] instanceof InBetween)) {
+    return false;
+  }
+
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (!SPAN_COUNT_PROJECTION_KEYS.has(key)) {
+      return false;
+    }
+    if (
+      key === "primaryEntityId" &&
+      !(value instanceof ObjectID) &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+    if (
+      key === "statusCode" &&
+      typeof value !== "number" &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 const SPAN_TYPE_FACET_KEY: string = "spanType";
 
 async function postApi(
@@ -1811,16 +1857,22 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
 
   /*
    * How many spans the list's query matches (issue #4202). Counted with the
-   * list's own query, so it is the number of rows the list pages through —
-   * not the chart's, whose window edges round to the minute — and exactly:
-   * a count that cannot finish in time says so rather than printing part of
-   * one. A page with nothing after it already proves the total, so a narrow
-   * search costs no count at all.
+   * list's own query, so it is the number of rows the list pages through.
+   * When the query touches only proj_hist_by_minute_v2 columns (the default
+   * explorer load, span type, service, status, hasException), omit
+   * `{ exact: true }` so SpanService.tryBuildProjectionCountStatement serves
+   * an instant projection count instead of a full raw-table scan (#11743).
+   * Filtered queries touching non-projection columns still request an exact
+   * count so timeouts surface clearly. A page with nothing after it already
+   * proves the total, so a narrow search costs no count at all.
    */
   const resultTotal: ResultTotal = useResultTotal<Query<Span>>({
     query: baseQuery,
     listAnswer: listAnswer,
     countRows: (query: Query<Span>): Promise<number> => {
+      if (isProjectionEligibleSpanCountQuery(query)) {
+        return AnalyticsModelAPI.count<Span>(Span, query);
+      }
       return AnalyticsModelAPI.count<Span>(Span, query, undefined, {
         exact: true,
       });

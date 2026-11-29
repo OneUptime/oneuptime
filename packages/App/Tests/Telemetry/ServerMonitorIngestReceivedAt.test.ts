@@ -296,6 +296,46 @@ describe("POST /server-monitor/response/ingest/:secretkey: when OneUptime receiv
     expect(next).toHaveBeenCalledTimes(1);
     expect(addServerMonitorIngestJob).not.toHaveBeenCalled();
   });
+
+  test("decodes a gzip-inflated Buffer body into the queued JSON object", async () => {
+    const payload: JSONObject = agentBody();
+    const next: jest.Mock = await post({
+      secretKey: SECRET_KEY,
+      body: Buffer.from(
+        JSON.stringify(payload),
+        "utf8",
+      ) as unknown as JSONObject,
+    });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+    expect(addServerMonitorIngestJob).toHaveBeenCalledTimes(1);
+
+    const job: JSONObject = addServerMonitorIngestJob.mock
+      .calls[0]![0] as JSONObject;
+    expect(job["serverMonitorResponse"]).toEqual(payload);
+    expect(job["receivedAt"]).toEqual(RECEIVED_AT);
+  });
+
+  test("rejects malformed or non-object Buffer bodies before sending 200", async () => {
+    const malformedNext: jest.Mock = await post({
+      secretKey: SECRET_KEY,
+      body: Buffer.from("{bad-json", "utf8") as unknown as JSONObject,
+    });
+    expect(malformedNext).toHaveBeenCalledTimes(1);
+    expect(sendEmptySuccessResponse).not.toHaveBeenCalled();
+    expect(addServerMonitorIngestJob).not.toHaveBeenCalled();
+
+    jest.clearAllMocks();
+
+    const arrayNext: jest.Mock = await post({
+      secretKey: SECRET_KEY,
+      body: Buffer.from("[1,2,3]", "utf8") as unknown as JSONObject,
+    });
+    expect(arrayNext).toHaveBeenCalledTimes(1);
+    expect(sendEmptySuccessResponse).not.toHaveBeenCalled();
+    expect(addServerMonitorIngestJob).not.toHaveBeenCalled();
+  });
 });
 
 describe("the worker puts the receipt on the report it evaluates", () => {

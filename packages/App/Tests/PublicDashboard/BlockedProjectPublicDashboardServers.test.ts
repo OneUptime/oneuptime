@@ -25,7 +25,9 @@ jest.mock("Common/Server/Utils/StartServer", () => {
 });
 
 import DashboardDomain from "Common/Models/DatabaseModels/DashboardDomain";
+import DashboardAPI from "Common/Server/API/DashboardAPI";
 import DashboardDomainService from "Common/Server/Services/DashboardDomainService";
+import CustomDomainResolutionCache from "Common/Server/Utils/CustomDomain/CustomDomainResolutionCache";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import { PUBLIC_PAGE_NOT_FOUND } from "Common/Server/Utils/PublicPageNotFound";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -113,6 +115,7 @@ function onDashboardUrl(
 }
 
 beforeEach(() => {
+  CustomDomainResolutionCache.clear();
   apiGet = spyOnApi("get");
   answerSeo(apiGet, DEFAULT_SEO_ANSWERS);
 
@@ -199,6 +202,9 @@ describe.each(IMPLEMENTATIONS)(
       apiGet.mockImplementation(async () => {
         throw new Error("ECONNREFUSED");
       });
+      jest
+        .spyOn(DashboardAPI, "getSeoByIdOrDomain")
+        .mockRejectedValue(new Error("ECONNREFUSED"));
 
       await expect(
         getPublicDashboardData(onDashboardUrl(LIVE_DASHBOARD_ID)),

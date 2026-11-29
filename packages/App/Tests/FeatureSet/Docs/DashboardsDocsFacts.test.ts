@@ -1374,13 +1374,19 @@ describe("Authoring a Dashboard, against the product", () => {
     const dialog: string = readSource(SETTINGS_DIALOG);
 
     expect(dialog).toContain('translator.translateText("Live Preview")');
-    expect(dialog).toContain('closeButtonText="Done"');
+    expect(dialog).toContain(
+      'submitButtonText={isKnownType ? "Apply" : undefined}',
+    );
+    expect(dialog).toContain(
+      'closeButtonText={isKnownType ? "Cancel" : "Close"}',
+    );
     expect(dialog).toContain("title={`Duplicate Widget`}");
     expect(dialog).toContain("title={`Delete Widget`}");
 
     for (const name of [
       "Live Preview",
-      "Done",
+      "Apply",
+      "Cancel",
       "Duplicate Widget",
       "Delete Widget",
     ]) {

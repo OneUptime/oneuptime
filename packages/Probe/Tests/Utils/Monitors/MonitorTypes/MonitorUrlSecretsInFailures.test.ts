@@ -592,11 +592,20 @@ describe("what the probe reports and logs of a step", () => {
       .spyOn(API, "fetch")
       .mockImplementation(async (options: Parameters<typeof API.fetch>[0]) => {
         if (options.url.toString().startsWith("https://oneuptime.com")) {
-          posted.push(
-            (options.data as JSONObject)[
-              "probeMonitorResponse"
-            ] as unknown as ProbeMonitorResponse,
-          );
+          const payload: JSONObject = options.data as JSONObject;
+          if (Array.isArray(payload["probeMonitorResponses"])) {
+            posted.push(
+              ...(payload[
+                "probeMonitorResponses"
+              ] as unknown as Array<ProbeMonitorResponse>),
+            );
+          } else {
+            posted.push(
+              payload[
+                "probeMonitorResponse"
+              ] as unknown as ProbeMonitorResponse,
+            );
+          }
           return { statusCode: 200, data: {} } as never;
         }
 

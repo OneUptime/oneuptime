@@ -430,8 +430,10 @@ describe("ProbeSchedulingFleetMetrics", () => {
       replica: "backed-up",
       now: clock.now,
     });
-    backedUp.observe(() => {
-      return { running: 10, waiting: 30, maxConcurrentRequests: 10 };
+    backedUp.observe((lane: ProbeSchedulingLane) => {
+      return lane === ProbeSchedulingLane.Work
+        ? { running: 10, waiting: 30, maxConcurrentRequests: 10 }
+        : { running: 0, waiting: 0, maxConcurrentRequests: 10 };
     });
 
     for (let asked: number = 0; asked < 45; asked++) {
@@ -469,8 +471,10 @@ describe("ProbeSchedulingFleetMetrics", () => {
       replica: "self",
       now: clock.now,
     });
-    metrics.observe(() => {
-      return { running: 10, waiting: 5, maxConcurrentRequests: 10 };
+    metrics.observe((lane: ProbeSchedulingLane) => {
+      return lane === ProbeSchedulingLane.Work
+        ? { running: 10, waiting: 5, maxConcurrentRequests: 10 }
+        : { running: 0, waiting: 0, maxConcurrentRequests: 10 };
     });
     const fleet: ProbeSchedulingFleetMetrics = new ProbeSchedulingFleetMetrics(
       metrics,

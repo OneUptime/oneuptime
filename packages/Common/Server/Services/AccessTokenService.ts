@@ -19,6 +19,7 @@ import RealtimeAccessChanges, {
 } from "../Utils/Realtime/RealtimeAccessChanges";
 import PermissionNamespace from "../Types/Permission/PermissionNamespace";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import logger, { LogAttributes } from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 
 /*
@@ -71,9 +72,8 @@ export class AccessTokenService extends BaseService {
       this.buildUserGlobalAccessPermission(memberships.projectIds);
 
     await Promise.all([
-      GlobalCache.setJSON(
-        "user",
-        userId.toString(),
+      UserPermissionUtil.cacheUserGlobalAccessPermission(
+        userId,
         userGlobalAccessPermission,
       ),
       ...memberships.projectIds.map(
@@ -90,6 +90,7 @@ export class AccessTokenService extends BaseService {
            * refreshUserTenantAccessPermission clears a non-member's.
            */
           if (!permission) {
+            UserPermissionUtil.forgetCachedTenantPermission(userId, projectId);
             await GlobalCache.deleteKey(
               PermissionNamespace.ProjectPermission,
               cacheKey,
@@ -390,7 +391,10 @@ export class AccessTokenService extends BaseService {
     const permissionToStore: UserGlobalAccessPermission =
       this.buildUserGlobalAccessPermission(memberships.projectIds);
 
-    await GlobalCache.setJSON("user", userId.toString(), permissionToStore);
+    await UserPermissionUtil.cacheUserGlobalAccessPermission(
+      userId,
+      permissionToStore,
+    );
 
     /*
      * The person's open live updates read their projects again, on every
@@ -477,6 +481,7 @@ export class AccessTokenService extends BaseService {
        * until it expired, 30 days later.
        */
       if (options?.clearCacheIfNotMember !== false) {
+        UserPermissionUtil.forgetCachedTenantPermission(userId, projectId);
         await GlobalCache.deleteKey(
           PermissionNamespace.ProjectPermission,
           UserPermissionUtil.buildTenantPermissionCacheKey(userId, projectId),
@@ -778,6 +783,7 @@ export class AccessTokenService extends BaseService {
          * was cached, nothing is written.
          */
         if (unlisted.has(key)) {
+          UserPermissionUtil.forgetCachedTenantPermission(userId, projectId);
           await GlobalCache.deleteKey(
             PermissionNamespace.ProjectPermission,
             cacheKey,
@@ -806,6 +812,9 @@ export class AccessTokenService extends BaseService {
     userId: ObjectID,
     projectId: ObjectID,
   ): Promise<void> {
+    UserPermissionUtil.forgetCachedGlobalPermission(userId);
+    UserPermissionUtil.forgetCachedTenantPermission(userId, projectId);
+
     await Promise.all([
       GlobalCache.deleteKey("user", userId.toString()),
       GlobalCache.deleteKey(
@@ -820,6 +829,107 @@ export class AccessTokenService extends BaseService {
       userId: userId.toString(),
       projectId: projectId.toString(),
     });
+  }
+
+  /*
+   * Maximum number of Redis permission keys deleted concurrently per batch
+   * when invalidating a team's or custom role's affected members.
+   */
+  public static readonly INVALIDATION_CHUNK_SIZE: number = 100;
+
+  /*
+   * Drops the cached tenant permission sets for every deduplicated
+   * (userId, projectId) pair in parallel chunks and announces a single
+   * project-scoped RealtimeAccessChanges event per affected project.
+   *
+   * Used when team permissions or custom roles change: project membership did
+   * not change (so global permissions stay valid), and rebuilding each
+   * member's permission set lazily on their next request avoids synchronous
+   * O(N) Postgres rebuild storms inside HTTP requests for large teams.
+   */
+  @CaptureSpan()
+  public async invalidateUserTenantAccessPermissions(
+    targets: Array<{ userId: ObjectID; projectId: ObjectID }>,
+  ): Promise<void> {
+    if (targets.length === 0) {
+      return;
+    }
+
+    const uniqueTargets: Array<{ userId: ObjectID; projectId: ObjectID }> = [];
+    const seenPairs: Set<string> = new Set<string>();
+    const affectedProjects: Map<string, ObjectID> = new Map<string, ObjectID>();
+
+    for (const target of targets) {
+      if (!target.userId || !target.projectId) {
+        continue;
+      }
+
+      const pairKey: string = `${keyOf(target.userId)}:${keyOf(target.projectId)}`;
+
+      if (seenPairs.has(pairKey)) {
+        continue;
+      }
+
+      seenPairs.add(pairKey);
+      uniqueTargets.push(target);
+
+      const projectKey: string = keyOf(target.projectId);
+
+      if (!affectedProjects.has(projectKey)) {
+        affectedProjects.set(projectKey, target.projectId);
+      }
+    }
+
+    if (uniqueTargets.length === 0) {
+      return;
+    }
+
+    for (
+      let start: number = 0;
+      start < uniqueTargets.length;
+      start += AccessTokenService.INVALIDATION_CHUNK_SIZE
+    ) {
+      const chunk: Array<{ userId: ObjectID; projectId: ObjectID }> =
+        uniqueTargets.slice(
+          start,
+          start + AccessTokenService.INVALIDATION_CHUNK_SIZE,
+        );
+
+      await Promise.all(
+        chunk.map(
+          async (target: {
+            userId: ObjectID;
+            projectId: ObjectID;
+          }): Promise<void> => {
+            UserPermissionUtil.forgetCachedTenantPermission(
+              target.userId,
+              target.projectId,
+            );
+            try {
+              await GlobalCache.deleteKey(
+                PermissionNamespace.ProjectPermission,
+                UserPermissionUtil.buildTenantPermissionCacheKey(
+                  target.userId,
+                  target.projectId,
+                ),
+              );
+            } catch (err) {
+              logger.error(err, {
+                projectId: target.projectId.toString(),
+                userId: target.userId.toString(),
+              } as LogAttributes);
+            }
+          },
+        ),
+      );
+    }
+
+    for (const projectId of affectedProjects.values()) {
+      RealtimeAccessChanges.announce({
+        kind: RealtimeAccessChangeKind.PermissionsChanged,
+        projectId: projectId.toString(),
+      });
+    }
   }
 }
 

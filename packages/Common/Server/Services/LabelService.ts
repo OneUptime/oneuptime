@@ -31,7 +31,7 @@ import NameTakenException from "../../Types/Exception/NameTakenException";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import ObjectID from "../../Types/ObjectID";
 import { pickColorForName } from "../../Utils/DistinctColor";
-import GlobalCache from "../Infrastructure/GlobalCache";
+import GlobalCache, { CacheStringEntry } from "../Infrastructure/GlobalCache";
 import Model from "../../Models/DatabaseModels/Label";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger from "../Utils/Logger";
@@ -441,8 +441,9 @@ export class Service extends DatabaseService<Model> {
       return [];
     }
 
-    const result: Array<ObjectID> = [];
+    const uniqueLabels: Array<{ name: string; cacheKey: string }> = [];
     const seenInBatch: Set<string> = new Set();
+    const projectIdStr: string = data.projectId.toString();
 
     for (const rawName of data.labelNames) {
       const name: string = (rawName || "").trim();
@@ -456,30 +457,56 @@ export class Service extends DatabaseService<Model> {
       }
       seenInBatch.add(dedupeKey);
 
-      const cacheKey: string = `${data.projectId.toString()}:${dedupeKey}`;
-      let idStr: string | null = await GlobalCache.getString(
-        AUTO_LABEL_ID_CACHE_NAMESPACE,
-        cacheKey,
-      );
+      uniqueLabels.push({
+        name,
+        cacheKey: `${projectIdStr}:${dedupeKey}`,
+      });
+    }
+
+    if (uniqueLabels.length === 0) {
+      return [];
+    }
+
+    // Batch-read all cached label IDs in a single MGET round trip.
+    const cachedIds: Array<string | null> = await GlobalCache.getStrings(
+      AUTO_LABEL_ID_CACHE_NAMESPACE,
+      uniqueLabels.map((entry: { name: string; cacheKey: string }): string => {
+        return entry.cacheKey;
+      }),
+    );
+
+    const result: Array<ObjectID> = [];
+    const entriesToCache: Array<CacheStringEntry> = [];
+
+    for (let index: number = 0; index < uniqueLabels.length; index++) {
+      const entry: { name: string; cacheKey: string } = uniqueLabels[index]!;
+      let idStr: string | null = cachedIds[index] ?? null;
 
       if (!idStr) {
         const id: ObjectID | null = await this.findOrCreateLabelByName(
           data.projectId,
-          name,
+          entry.name,
         );
         if (!id) {
           continue;
         }
         idStr = id.toString();
-        await GlobalCache.setString(
-          AUTO_LABEL_ID_CACHE_NAMESPACE,
-          cacheKey,
-          idStr,
-          { expiresInSeconds: AUTO_LABEL_ID_CACHE_TTL_SECONDS },
-        );
+        entriesToCache.push({
+          key: entry.cacheKey,
+          value: idStr,
+        });
       }
 
       result.push(new ObjectID(idStr));
+    }
+
+    // Batch-write all newly resolved label IDs in a single pipelined round trip.
+    if (entriesToCache.length > 0) {
+      await GlobalCache.setStrings(
+        AUTO_LABEL_ID_CACHE_NAMESPACE,
+        entriesToCache,
+        { expiresInSeconds: AUTO_LABEL_ID_CACHE_TTL_SECONDS },
+      );
     }
 
     return result;

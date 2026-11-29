@@ -35,6 +35,10 @@ import {
   type ProductsOffOnServer,
 } from "../hooks/useProductsOffOnServer";
 import { AppProduct } from "../api/serverProducts";
+import {
+  formatInboxBadge,
+  useInboxBadgeCount,
+} from "../hooks/useInboxBadgeCount";
 
 const Tab: ReturnType<typeof createBottomTabNavigator<MainTabParamList>> =
   createBottomTabNavigator<MainTabParamList>();
@@ -92,6 +96,9 @@ export default function MainTabNavigator(): React.JSX.Element {
    * Incidents, Alerts and Security Events all off.
    */
   const productsOff: ProductsOffOnServer = useProductsOffOnServer();
+  const inboxBadgeCount: number = useInboxBadgeCount();
+  const inboxBadge: string | number | undefined =
+    formatInboxBadge(inboxBadgeCount);
   const showMonitors: boolean = !productsOff.isOff(AppProduct.Monitors);
   const showOnCall: boolean = !productsOff.isOff(AppProduct.OnCall);
   const showInbox: boolean = [
@@ -277,7 +284,17 @@ export default function MainTabNavigator(): React.JSX.Element {
             component={InboxStackNavigator}
             options={{
               headerShown: false,
-              tabBarAccessibilityLabel: "Inbox",
+              tabBarAccessibilityLabel:
+                inboxBadgeCount > 0
+                  ? `Inbox, ${inboxBadgeCount} active`
+                  : "Inbox",
+              tabBarBadge: inboxBadge,
+              tabBarBadgeStyle: {
+                backgroundColor: theme.colors.statusError,
+                color: theme.colors.textInverse,
+                fontSize: 11,
+                fontWeight: "700",
+              },
               tabBarIcon: ({
                 color,
                 focused,

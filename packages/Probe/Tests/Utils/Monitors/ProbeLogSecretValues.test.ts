@@ -39,6 +39,7 @@ import {
 } from "../../../Jobs/Monitor/FetchList";
 import InitMonitorTestJob from "../../../Jobs/Monitor/FetchMonitorTest";
 import OnlineCheck from "../../../Utils/OnlineCheck";
+import ProbeResponseBatcher from "../../../Utils/Monitors/ProbeResponseBatcher";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
@@ -438,9 +439,17 @@ beforeAll(async () => {
         const body: string = await readBody(request);
         const report: JSONObject = JSON.parse(body) as JSONObject;
 
-        reported.push(
-          report["probeMonitorResponse"] as unknown as ProbeMonitorResponse,
-        );
+        if (Array.isArray(report["probeMonitorResponses"])) {
+          reported.push(
+            ...(report[
+              "probeMonitorResponses"
+            ] as unknown as Array<ProbeMonitorResponse>),
+          );
+        } else {
+          reported.push(
+            report["probeMonitorResponse"] as unknown as ProbeMonitorResponse,
+          );
+        }
         response.writeHead(200, { "Content-Type": "application/json" });
         response.end("{}");
       })();
@@ -466,6 +475,11 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  ProbeResponseBatcher.resetForTesting();
+  ProbeResponseBatcher.configure({
+    flushIntervalMs: 0,
+    maxRetries: 0,
+  });
   resetProbeWorkerRunState();
   mockCapturedCronJobs.length = 0;
   echoed = [];

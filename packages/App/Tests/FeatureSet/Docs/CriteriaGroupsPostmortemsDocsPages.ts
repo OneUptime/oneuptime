@@ -141,6 +141,7 @@ export const PRODUCT_NAMES: ReadonlyArray<string> = [
   "OneUptime AI",
   "OneUptime",
   "Microsoft Teams",
+  "Mattermost",
   "Slack",
   "Terraform",
   "Markdown",

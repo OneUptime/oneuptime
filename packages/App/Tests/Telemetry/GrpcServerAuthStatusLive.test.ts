@@ -759,6 +759,7 @@ const clients: Map<string, OtlpExportClient> = new Map();
  * is the wire shape a migrated collector actually sends.
  */
 const gzipClients: Map<string, OtlpExportClient> = new Map();
+const requestDeserializers: Map<string, grpc.deserialize<unknown>> = new Map();
 
 type MakeMetadataFunction = (entries: Array<[string, string]>) => grpc.Metadata;
 
@@ -1181,6 +1182,10 @@ beforeAll(async () => {
     }
     const ClientConstructor: grpc.ServiceClientConstructor =
       node as grpc.ServiceClientConstructor;
+    requestDeserializers.set(
+      signal.name,
+      ClientConstructor.service["Export"]!.requestDeserialize,
+    );
     clients.set(
       signal.name,
       new ClientConstructor(
@@ -1387,7 +1392,10 @@ describe.each(signals)("live gRPC $name Export", (signal: Signal) => {
       expect(queued.projectId).toBe(policy.projectId);
       expect(queued.productType).toBe(signal.product);
       expect(queued.path).toBe(`/otlp/v1/${signal.product}`);
-      expect(queued.body).toMatchObject(signal.expectedBody);
+      expect(Buffer.isBuffer(queued.body)).toBe(true);
+      expect(
+        requestDeserializers.get(signal.name)!(queued.body as Buffer),
+      ).toMatchObject(signal.expectedBody);
       /*
        * The job payload is serialized into Redis; the ingestion key must not
        * ride along with it, whichever header carried it.
@@ -1474,7 +1482,10 @@ describe.each(signals)("live gRPC $name Export", (signal: Signal) => {
       expect(signal.getQueue()).toHaveBeenCalledTimes(1);
       const queued: TelemetryRequest = signal.getQueue().mock.calls[0]![0];
       expect(queued.projectId).toBe(policy.projectId);
-      expect(queued.body).toMatchObject(signal.expectedBody);
+      expect(Buffer.isBuffer(queued.body)).toBe(true);
+      expect(
+        requestDeserializers.get(signal.name)!(queued.body as Buffer),
+      ).toMatchObject(signal.expectedBody);
     };
 
   test("a gzip-compressed export (the Collector's default) is refused and accepted exactly like an uncompressed one", async () => {

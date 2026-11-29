@@ -17,6 +17,26 @@ export enum QueueName {
   Workflow = "Workflow",
   Worker = "Worker",
   Telemetry = "Telemetry",
+  /*
+   * Probe check results (single and batched), monitor tests, SNMP traps,
+   * network device polls, incoming emails, server monitor reports, and
+   * incoming request monitors. Isolated from bulk OTLP telemetry so a
+   * telemetry flood can never starve active monitoring (#11744).
+   */
+  MonitorIngest = "MonitorIngest",
+  /*
+   * Scheduled telemetry monitor evaluations (log, trace, metric, exception,
+   * profile, security-event, LLM, PromQL). Isolated on its own queue and
+   * worker concurrency pool so slow ClickHouse reads can never exhaust OTLP
+   * or probe ingest slots (#9237, #11744).
+   */
+  TelemetryMonitorEvaluation = "TelemetryMonitorEvaluation",
+  /*
+   * Browser and mobile session replay chunk decoding, scrubbing, and storage.
+   * Isolated on its own queue with native BullMQ concurrency instead of
+   * parking inside Telemetry worker slots (#11744).
+   */
+  SessionReplay = "SessionReplay",
   Runbook = "Runbook",
   /*
    * Outbound marketing conversion webhooks. Data-carrying (the job holds the
@@ -435,7 +455,10 @@ export default class Queue {
     }
 
     const isHighVolumeTelemetryQueue: boolean =
-      queueName === QueueName.Telemetry;
+      queueName === QueueName.Telemetry ||
+      queueName === QueueName.MonitorIngest ||
+      queueName === QueueName.TelemetryMonitorEvaluation ||
+      queueName === QueueName.SessionReplay;
     const connection: ReturnType<typeof Redis.getBullMQConnection> =
       typeof Redis.getBullMQConnection === "function"
         ? Redis.getBullMQConnection()
@@ -799,8 +822,14 @@ export default class Queue {
       optionsObject.delay = options.delayInMs;
     }
 
-    const attempts: number =
-      options?.attempts ?? (queueName === QueueName.Telemetry ? 3 : 1);
+    const defaultRetryAttempts: number =
+      queueName === QueueName.Telemetry ||
+      queueName === QueueName.MonitorIngest ||
+      queueName === QueueName.TelemetryMonitorEvaluation ||
+      queueName === QueueName.SessionReplay
+        ? 3
+        : 1;
+    const attempts: number = options?.attempts ?? defaultRetryAttempts;
 
     if (attempts > 1) {
       optionsObject.attempts = attempts;

@@ -37,7 +37,7 @@
 
 | श्रेणी | टेम्पलेट |
 | --- | --- |
-| निगरानी और APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| निगरानी और APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | घटना प्रतिक्रिया | Incident Dashboard, Alert Dashboard |
 | बुनियादी ढांचा | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ### तय करें कि वह क्या दिखाए
 
-सेटिंग्स डायलॉग विजेट का **Live Preview** उसकी सेटिंग्स के ऊपर दिखाता है, और प्रीव्यू आपके हर बदलाव के साथ बदलता है। चुनें कि विजेट क्या पढ़ता है (एक मेट्रिक क्वेरी, एक फ़िल्टर, एक टेक्स्ट) और वह कैसा दिखता है, फिर **हो गया** पर क्लिक करें।
+सेटिंग्स डायलॉग विजेट का **Live Preview** उसकी सेटिंग्स के ऊपर दिखाता है, और प्रीव्यू आपके हर बदलाव के साथ बदलता है। चुनें कि विजेट क्या पढ़ता है (एक मेट्रिक क्वेरी, एक फ़िल्टर, एक टेक्स्ट) और वह कैसा दिखता है, फिर अपने बदलाव रखने के लिए **लागू करें** पर क्लिक करें या उस विजेट के संपादन रद्द करने के लिए **रद्द करें** पर क्लिक करें।
 
 ### उसे जगह पर रखें
 

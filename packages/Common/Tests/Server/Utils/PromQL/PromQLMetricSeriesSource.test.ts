@@ -172,16 +172,79 @@ describe("the SQL a selector's read runs", () => {
     expect(paramValues(statement)).toContainEqual([SERVICE_ID.toString()]);
   });
 
-  test("lets ClickHouse check equality matchers on attributes, and only those", () => {
-    expect(statement.query.match(/arrayExists/g)).toHaveLength(1);
+  test("pushes down equality and != matchers with has(mapValues) pre-filter, skipping job and le", () => {
+    expect(statement.query).toContain("has(mapValues(attributes),");
     expect(statement.query).toContain(
       "replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_')",
     );
     expect(paramValues(statement)).toContain("/checkout");
     expect(paramValues(statement)).toContain("http.route");
-    // job, le and != are checked on the series, not in SQL.
+    // != is pushed down safely with arrayCount = 1 guard; job and le stay in JS.
+    expect(paramValues(statement)).toContain("500");
     expect(paramValues(statement)).not.toContain("api");
-    expect(paramValues(statement)).not.toContain("500");
+    expect(paramValues(statement)).not.toContain("0.5");
+  });
+
+  test("pushes down entity-key bloom-indexed columns on MetricItemV3 and skips them on MutableMetricItem", () => {
+    const entityStmt: Statement = buildPromQLMetricRowsStatement({
+      projectId: PROJECT_ID,
+      storedNames: ["system.cpu.utilization"],
+      startTimeMs: 1700000000000,
+      endTimeMs: 1700003600000,
+      serviceFilter: {},
+      matchers: matchersOf(
+        'system_cpu_utilization{resource_host_name="web-01", resource_k8s_cluster_name="prod-eu", resource_container_id="cid-1", resource_service_name="api", resource_service_namespace="prod"}',
+      ),
+      limit: 1000,
+    });
+
+    expect(entityStmt.query).toContain("AND hostEntityKey IN (");
+    expect(entityStmt.query).toContain("AND k8sClusterEntityKey IN (");
+    expect(entityStmt.query).toContain("AND containerEntityKey IN (");
+    expect(entityStmt.query).toContain("AND serviceEntityKey IN (");
+
+    // Service without namespace must NOT push down serviceEntityKey (namespace folds into hash).
+    const svcOnlyStmt: Statement = buildPromQLMetricRowsStatement({
+      projectId: PROJECT_ID,
+      storedNames: ["http.server.request.duration"],
+      startTimeMs: 1700000000000,
+      endTimeMs: 1700003600000,
+      serviceFilter: {},
+      matchers: matchersOf('x{resource_service_name="api"}'),
+      limit: 1000,
+    });
+    expect(svcOnlyStmt.query).not.toContain("serviceEntityKey");
+
+    // MutableMetricItem lacks scalar entity-key columns.
+    const mutableStmt: Statement = buildPromQLMutableMetricRowsStatement({
+      projectId: PROJECT_ID,
+      storedNames: ["oneuptime.incident.count"],
+      startTimeMs: 1700000000000,
+      endTimeMs: 1700003600000,
+      serviceFilter: {},
+      matchers: matchersOf('x{resource_host_name="web-01"}'),
+      limit: 1000,
+    });
+    expect(mutableStmt.query).not.toContain("hostEntityKey");
+  });
+
+  test("pushes down =~ and !~ with ClickHouse RE2 anchors while skipping =~ patterns that match empty string", () => {
+    const regexStmt: Statement = buildPromQLMetricRowsStatement({
+      projectId: PROJECT_ID,
+      storedNames: ["http.server.request.duration"],
+      startTimeMs: 1700000000000,
+      endTimeMs: 1700003600000,
+      serviceFilter: {},
+      matchers: matchersOf('x{method=~"GET|POST", code!~"5..", any=~".*"}'),
+      limit: 1000,
+    });
+
+    expect(regexStmt.query).toContain("match(v,");
+    expect(paramValues(regexStmt)).toContain("(?s)\\A(?:GET|POST)\\z");
+    expect(paramValues(regexStmt)).toContain("(?s)\\A(?:5..)\\z");
+    // `any=~".*"` matches "" (absent label), so it must NOT be pushed down.
+    expect(paramValues(regexStmt)).not.toContain("(?s)\\A(?:.*)\\z");
+    expect(paramValues(regexStmt)).not.toContain("any");
   });
 
   test("stops at the row limit, with a time limit", () => {

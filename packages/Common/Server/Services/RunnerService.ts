@@ -53,6 +53,9 @@ import {
   doesRunnerTakeCodeFixes,
   getGlobalRunnerCodeFixAvailability,
 } from "../../Types/Runner/RunnerCodeFixes";
+import Redis, { ClientType } from "../Infrastructure/Redis";
+import logger from "../Utils/Logger";
+import { Service as RunnerJobServiceClass } from "./RunnerJobService";
 
 /*
  * What a global Runner row is, in the words every refusal about one uses.
@@ -196,9 +199,76 @@ export interface KubernetesAgentRunnerMarkers {
   hostInfo?: unknown;
 }
 
+export const RUNNER_AUTH_CACHE_TTL_SECONDS: number = 30;
+
+interface CachedRunnerAuthEntry {
+  keyHash: string;
+  runner: {
+    _id: string;
+    projectId?: string | undefined;
+    name?: string | undefined;
+    canRunRunbooks?: boolean | undefined;
+    canRunAiCommands?: boolean | undefined;
+    hostInfo?: JSONObject | undefined;
+    isGlobalRunner?: boolean | undefined;
+    canRunCodeFixes?: boolean | undefined;
+  };
+}
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
+  }
+
+  public static getAuthCacheKey(agentId: string): string {
+    return `runner:auth:${agentId}`;
+  }
+
+  private static hashPresentedKey(agentKey: string): string {
+    return crypto.createHash("sha256").update(agentKey, "utf8").digest("hex");
+  }
+
+  private static doesPresentedKeyMatchHash(
+    presentedKey: string,
+    storedHash: string,
+  ): boolean {
+    if (!presentedKey || typeof storedHash !== "string") {
+      return false;
+    }
+
+    const presentedBuf: Buffer = Buffer.from(
+      Service.hashPresentedKey(presentedKey),
+      "hex",
+    );
+    const storedBuf: Buffer = Buffer.from(storedHash, "hex");
+
+    return (
+      presentedBuf.length === storedBuf.length &&
+      presentedBuf.length === 32 &&
+      crypto.timingSafeEqual(presentedBuf, storedBuf)
+    );
+  }
+
+  public static async invalidateAuthCache(
+    agentId: ObjectID | string,
+  ): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return;
+    }
+
+    try {
+      await client.del(Service.getAuthCacheKey(agentId.toString()));
+    } catch (err) {
+      logger.debug(
+        `RunnerService auth cache invalidation skipped: ${String(err)}`,
+      );
+    }
   }
 
   /*
@@ -759,7 +829,35 @@ export class Service extends ProjectReferencesService<Model> {
       updatedItemIds: updatedItemIds,
     });
 
+    const updatedData: Record<string, unknown> = (onUpdate.updateBy.data ||
+      {}) as unknown as Record<string, unknown>;
+    const capabilitiesChanged: boolean =
+      updatedData["canRunRunbooks"] !== undefined ||
+      updatedData["canRunAiCommands"] !== undefined;
+
+    for (const id of updatedItemIds) {
+      await Service.invalidateAuthCache(id);
+      if (capabilitiesChanged) {
+        await RunnerJobServiceClass.notifyPendingJobHint({
+          kind: "runner",
+          agentId: id.toString(),
+        });
+      }
+    }
+
     return await super.onUpdateSuccess(onUpdate, updatedItemIds);
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    for (const id of itemIdsBeforeDelete) {
+      await Service.invalidateAuthCache(id);
+    }
+
+    return await super.onDeleteSuccess(onDelete, itemIdsBeforeDelete);
   }
 
   /*
@@ -952,15 +1050,68 @@ export class Service extends ProjectReferencesService<Model> {
       return null;
     }
 
+    const agentIdStr: string = data.agentId.toString();
+
+    if (Redis.isConnected()) {
+      const client: ClientType | null = Redis.getClient();
+
+      if (client) {
+        try {
+          const rawCached: string | null = await client.get(
+            Service.getAuthCacheKey(agentIdStr),
+          );
+
+          if (rawCached) {
+            const parsed: CachedRunnerAuthEntry = JSON.parse(
+              rawCached,
+            ) as CachedRunnerAuthEntry;
+
+            if (
+              parsed &&
+              parsed.runner &&
+              Service.doesPresentedKeyMatchHash(data.agentKey, parsed.keyHash)
+            ) {
+              const cachedRunner: Model = new Model();
+              cachedRunner._id = parsed.runner._id;
+              if (parsed.runner.projectId) {
+                cachedRunner.projectId = new ObjectID(parsed.runner.projectId);
+              }
+              if (parsed.runner.name !== undefined) {
+                cachedRunner.name = parsed.runner.name;
+              }
+              if (parsed.runner.canRunRunbooks !== undefined) {
+                cachedRunner.canRunRunbooks = parsed.runner.canRunRunbooks;
+              }
+              if (parsed.runner.canRunAiCommands !== undefined) {
+                cachedRunner.canRunAiCommands = parsed.runner.canRunAiCommands;
+              }
+              if (parsed.runner.hostInfo !== undefined) {
+                cachedRunner.hostInfo = parsed.runner.hostInfo;
+              }
+              if (parsed.runner.isGlobalRunner !== undefined) {
+                cachedRunner.isGlobalRunner = parsed.runner.isGlobalRunner;
+              }
+              if (parsed.runner.canRunCodeFixes !== undefined) {
+                cachedRunner.canRunCodeFixes = parsed.runner.canRunCodeFixes;
+              }
+              return cachedRunner;
+            }
+          }
+        } catch (err) {
+          logger.debug(`RunnerService auth cache read skipped: ${String(err)}`);
+        }
+      }
+    }
+
     /*
      * The key is kept encrypted (#9012): the Runner is read by its id, and
      * its key compared with the one presented, in constant time.
      */
-    return this.findOneByPresentedKey({
+    const runner: Model | null = await this.findOneByPresentedKey({
       column: "key",
       presentedKey: data.agentKey,
       query: {
-        _id: data.agentId.toString(),
+        _id: agentIdStr,
       },
       select: {
         _id: true,
@@ -983,6 +1134,41 @@ export class Service extends ProjectReferencesService<Model> {
       },
       props: { isRoot: true },
     });
+
+    if (runner && Redis.isConnected()) {
+      const client: ClientType | null = Redis.getClient();
+
+      if (client) {
+        try {
+          const entry: CachedRunnerAuthEntry = {
+            keyHash: Service.hashPresentedKey(data.agentKey),
+            runner: {
+              _id: runner._id?.toString() || agentIdStr,
+              projectId: runner.projectId?.toString(),
+              name: runner.name,
+              canRunRunbooks: runner.canRunRunbooks,
+              canRunAiCommands: runner.canRunAiCommands,
+              hostInfo: runner.hostInfo,
+              isGlobalRunner: runner.isGlobalRunner,
+              canRunCodeFixes: runner.canRunCodeFixes,
+            },
+          };
+
+          await client.set(
+            Service.getAuthCacheKey(agentIdStr),
+            JSON.stringify(entry),
+            "EX",
+            RUNNER_AUTH_CACHE_TTL_SECONDS,
+          );
+        } catch (err) {
+          logger.debug(
+            `RunnerService auth cache write skipped: ${String(err)}`,
+          );
+        }
+      }
+    }
+
+    return runner;
   }
 
   /*

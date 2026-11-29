@@ -129,6 +129,36 @@ describe("native view-tree source contracts", () => {
     expect(androidModule).toContain('getMethod("getBorderColor"');
     expect(androidModule).toContain('getMethod("getBorderRadius"');
     expect(androidModule).toContain("pixels / density");
+
+    /*
+     * Reflection lookups must run ONCE at class load time, never per view on
+     * the Android UI thread at 2 Hz.
+     */
+    const putVisualStylesStart: number = androidModule.indexOf(
+      "private void putVisualStyles(",
+    );
+    const readLegacyStart: number = androidModule.indexOf(
+      "private Integer readLegacyReactBackground(",
+    );
+    const toDpStart: number = androidModule.indexOf("private double toDp(");
+    expect(putVisualStylesStart).toBeGreaterThan(-1);
+    expect(readLegacyStart).toBeGreaterThan(putVisualStylesStart);
+    expect(toDpStart).toBeGreaterThan(readLegacyStart);
+
+    const hotPathBody: string = androidModule.slice(
+      putVisualStylesStart,
+      androidModule.indexOf(
+        "private static Method getCachedBorderRadiusResolveMethod(",
+      ),
+    );
+    const legacyHotPathBody: string = androidModule.slice(
+      readLegacyStart,
+      toDpStart,
+    );
+    expect(hotPathBody).not.toContain("Class.forName");
+    expect(hotPathBody).not.toContain(".getMethod(");
+    expect(legacyHotPathBody).not.toContain("Class.forName");
+    expect(legacyHotPathBody).not.toContain(".getMethod(");
   });
 
   test("Android reads legacy RN 0.73 view paint without linking its removed class", () => {

@@ -119,6 +119,7 @@ const zaddMock: ReturnType<typeof jest.fn> = jest.fn();
 const expireMock: ReturnType<typeof jest.fn> = jest.fn();
 const saddMock: ReturnType<typeof jest.fn> = jest.fn();
 const decrbyMock: ReturnType<typeof jest.fn> = jest.fn();
+const pipelineExecMock: ReturnType<typeof jest.fn> = jest.fn();
 const redisStrings: Map<string, string> = new Map<string, string>();
 let redisConnected: boolean = true;
 
@@ -152,6 +153,27 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
 
             redisStrings.set(key, value);
             return Promise.resolve("OK");
+          },
+          pipeline: (): unknown => {
+            const ops: Array<() => [Error | null, unknown]> = [];
+            const pipe: Record<string, unknown> = {
+              set: (key: string, value: string): unknown => {
+                ops.push((): [Error | null, unknown] => {
+                  redisStrings.set(key, value);
+                  return [null, "OK"];
+                });
+                return pipe;
+              },
+              exec: (): Promise<Array<[Error | null, unknown]>> => {
+                pipelineExecMock();
+                return Promise.resolve(
+                  ops.map((op: () => [Error | null, unknown]) => {
+                    return op();
+                  }),
+                );
+              },
+            };
+            return pipe;
           },
         };
       },
@@ -1133,16 +1155,18 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
    * Audit finding workers-lifecycle-7: the finalizer cannot see a byte
    * budget in chunk rows, so the gate leaves it a hint per session.
    */
-  test("a budget refusal leaves a seal hint the finalizer can read", async () => {
+  test("a budget refusal leaves a seal hint the finalizer can read in a single pipelined round trip", async () => {
+    pipelineExecMock.mockClear();
     consumeByteBudgetMock.mockResolvedValue({
       outcome: SessionReplayLimitOutcome.BudgetExhausted,
     } as never);
 
     await SessionReplayIngestService.gateChunkRequest({
       ...baseGateInput,
-      sessionIds: ["a".repeat(32), "c".repeat(32)],
+      sessionIds: ["a".repeat(32), "c".repeat(32), "a".repeat(32)],
     });
 
+    expect(pipelineExecMock).toHaveBeenCalledTimes(1);
     expect(
       redisStrings.get(
         `replay:seal:${PROJECT_ID.toString()}:${"a".repeat(32)}`,

@@ -2,6 +2,7 @@ import ObjectID from "../../Types/ObjectID";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
+import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import ProjectReferencesService, {
   ProjectReferenceWrite,
@@ -1369,10 +1370,175 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     );
   }
 
+  protected override async onBeforeUpdate(
+    updateBy: UpdateBy<MonitorProbe>,
+  ): Promise<OnUpdate<MonitorProbe>> {
+    await super.onBeforeUpdate(updateBy);
+
+    const updateData: Record<string, unknown> =
+      updateBy.data as unknown as Record<string, unknown>;
+
+    const updatesProbe: boolean =
+      updateData["probe"] !== undefined || updateData["probeId"] !== undefined;
+
+    if (!updatesProbe) {
+      return { updateBy, carryForward: null };
+    }
+
+    const newProbeId: ObjectID | null = RelationIdUtil.readConsistent(
+      updateData,
+      ["probeId", "probe"],
+      "Probe",
+    );
+
+    if (!newProbeId) {
+      throw new BadDataException("Probe is required.");
+    }
+
+    const existingRows: Array<MonitorProbe> = await this.findBy({
+      query: updateBy.query,
+      select: {
+        _id: true,
+        monitorId: true,
+        probeId: true,
+        projectId: true,
+      },
+      limit: LIMIT_PER_PROJECT,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const attachableByProject: Map<string, boolean> = new Map();
+    const monitorsTargetingNewProbe: Set<string> = new Set();
+    const changedRowIds: Array<ObjectID> = [];
+    const changedMonitorIds: Array<ObjectID> = [];
+    const seenMonitorIds: Set<string> = new Set();
+
+    for (const row of existingRows) {
+      if (!row.id) {
+        continue;
+      }
+
+      if (row.probeId?.toString() === newProbeId.toString()) {
+        continue;
+      }
+
+      if (row.projectId) {
+        const projectKey: string = row.projectId.toString();
+        let isAttachable: boolean | undefined =
+          attachableByProject.get(projectKey);
+
+        if (isAttachable === undefined) {
+          isAttachable = await ProbeService.isProbeAttachableToProject({
+            probeId: newProbeId,
+            projectId: row.projectId,
+          });
+          attachableByProject.set(projectKey, isAttachable);
+        }
+
+        if (!isAttachable) {
+          throw new BadDataException(
+            "Probe not found or it does not belong to this project.",
+          );
+        }
+      }
+
+      if (row.monitorId) {
+        const monitorKey: string = row.monitorId.toString();
+
+        if (monitorsTargetingNewProbe.has(monitorKey)) {
+          throw new BadDataException("Probe is already added to this monitor.");
+        }
+
+        monitorsTargetingNewProbe.add(monitorKey);
+
+        const existingConflict: MonitorProbe | null = await this.findOneBy({
+          query: {
+            monitorId: row.monitorId,
+            probeId: newProbeId,
+            _id: QueryHelper.notEquals(row.id),
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+        if (existingConflict) {
+          throw new BadDataException("Probe is already added to this monitor.");
+        }
+
+        if (!seenMonitorIds.has(monitorKey)) {
+          seenMonitorIds.add(monitorKey);
+          changedMonitorIds.push(row.monitorId);
+        }
+      }
+
+      changedRowIds.push(row.id);
+    }
+
+    return {
+      updateBy,
+      carryForward: {
+        probeChangedRowIds: changedRowIds,
+        probeChangedMonitorIds: changedMonitorIds,
+      },
+    };
+  }
+
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<MonitorProbe>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<MonitorProbe>> {
+    const probeChangedRowIds: Array<ObjectID> =
+      (onUpdate.carryForward?.probeChangedRowIds as Array<ObjectID>) || [];
+    const probeChangedMonitorIds: Array<ObjectID> =
+      (onUpdate.carryForward?.probeChangedMonitorIds as Array<ObjectID>) || [];
+
+    const updatedIdSet: Set<string> = new Set(
+      updatedItemIds.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    );
+
+    const actuallyChangedRowIds: Array<ObjectID> = probeChangedRowIds.filter(
+      (id: ObjectID): boolean => {
+        return updatedIdSet.has(id.toString());
+      },
+    );
+
+    /*
+     * When a row is reassigned to a different probe, clear the old probe's
+     * cached log and schedule an immediate check on the new probe using a
+     * root update (those columns are ServerOwned.Always).
+     */
+    if (actuallyChangedRowIds.length > 0) {
+      const now: Date = OneUptimeDate.getCurrentDate();
+
+      try {
+        for (const rowId of actuallyChangedRowIds) {
+          await this.updateOneById({
+            id: rowId,
+            data: {
+              lastMonitoringLog: {} as any,
+              lastPingAt: now,
+              nextPingAt: now,
+            },
+            props: {
+              isRoot: true,
+              ignoreHooks: true,
+            },
+          });
+        }
+      } catch (err) {
+        logger.error(err);
+      }
+    }
+
     /*
      * Switched back on: due now, as it would be had it never been set aside
      * (setAsideUnprobeable) before it was switched off. Its own try, like
@@ -1388,7 +1554,14 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       }
     }
 
-    // if isEnabled is updated, refresh the status of the affected monitors.
+    // Refresh the status of every monitor whose probe assignment or enabled flag changed.
+    const monitorIdsToRefresh: Array<ObjectID> = [...probeChangedMonitorIds];
+    const seenMonitorIds: Set<string> = new Set(
+      probeChangedMonitorIds.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    );
+
     if (onUpdate.updateBy.data.isEnabled !== undefined) {
       const monitorProbes: Array<MonitorProbe> = await this.findBy({
         query: {
@@ -1405,19 +1578,29 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       });
 
       for (const monitorProbe of monitorProbes) {
-        if (!monitorProbe.monitorId) {
-          continue;
+        if (
+          monitorProbe.monitorId &&
+          !seenMonitorIds.has(monitorProbe.monitorId.toString())
+        ) {
+          seenMonitorIds.add(monitorProbe.monitorId.toString());
+          monitorIdsToRefresh.push(monitorProbe.monitorId);
         }
-
-        /*
-         * Refresh only the monitor whose probe row changed. Do NOT call
-         * refreshProbeStatus(probeId) here: a global/shared probe can be
-         * attached to thousands of monitors, and refreshing all of them on a
-         * single enable/disable toggle storms the database and 500s the
-         * request (the row itself is already saved by this point).
-         */
-        await this.refreshMonitorStatusSafely(monitorProbe.monitorId);
       }
+    }
+
+    for (const monitorId of monitorIdsToRefresh) {
+      /*
+       * Refresh only the monitor whose probe row changed. Do NOT call
+       * refreshProbeStatus(probeId) here: a global/shared probe can be
+       * attached to thousands of monitors, and refreshing all of them on a
+       * single edit storms the database and 500s the request (the row itself
+       * is already saved by this point).
+       */
+      await this.refreshMonitorStatusSafely(monitorId);
+    }
+
+    if (probeChangedMonitorIds.length > 0) {
+      await MonitorTieOnProbeChange.followProbesOf(probeChangedMonitorIds);
     }
 
     return onUpdate;

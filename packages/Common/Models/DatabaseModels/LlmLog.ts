@@ -68,6 +68,8 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ["projectId", "createdAt"],
   UNSYNCHRONIZED_INDEX,
 )
+// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
+@Index("IDX_LLMLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
 export default class LlmLog extends BaseModel {
   @ColumnAccessControl({
     create: [],

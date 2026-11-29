@@ -7,9 +7,13 @@ import {
   WhoIsToldBreak,
   WhoIsToldBreakKind,
   WhoIsToldDeclaration,
+  WhoIsToldDependency,
+  WhoIsToldEscalationLevel,
   WhoIsToldEvent,
   WhoIsToldFix,
+  WhoIsToldGroupingRule,
   WhoIsToldHeadline,
+  WhoIsToldMaintenanceWindow,
   WhoIsToldMonitorGroup,
   WhoIsToldOwnerAddedBy,
   WhoIsToldOwnerMatch,
@@ -21,14 +25,21 @@ import {
   WhoIsToldPerson,
   WhoIsToldPersonProblem,
   WhoIsToldPolicy,
+  WhoIsToldRepeatPolicy,
   WhoIsToldResult,
   WhoIsToldRule,
   WhoIsToldServerChannel,
   WhoIsToldStatusPage,
+  WhoIsToldWorkflow,
+  WhoIsToldWorkflowTrigger,
+  WhoIsToldWorkspaceRule,
   getReachablePeople,
   getWhoIsToldHeadline,
   getWhoIsToldPagingState,
 } from "Common/Types/Monitor/WhoIsTold";
+import WorkspaceType, {
+  getWorkspaceTypeDisplayName,
+} from "Common/Types/Workspace/WorkspaceType";
 import ObjectID from "Common/Types/ObjectID";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import { OnCallTestPageRecordKind } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
@@ -196,6 +207,10 @@ export const BREAK_SENTENCES: Readonly<{
   hiddenPolicyHasNoLevels: string;
   policyReachesNobody: string;
   hiddenPolicyReachesNobody: string;
+  policyLaterLevelReachesNobody: string;
+  hiddenPolicyLaterLevelReachesNobody: string;
+  policyBrokenRepeatLoop: string;
+  hiddenPolicyBrokenRepeatLoop: string;
   personProblems: Readonly<Record<WhoIsToldPersonProblem, string>>;
   channelOff: string;
   noBalance: string;
@@ -232,6 +247,18 @@ export const BREAK_SENTENCES: Readonly<{
   ),
   hiddenPolicyReachesNobody: translationKey(
     "An on-call policy reaches nobody right now: nobody is on call in its first escalation rule.",
+  ),
+  policyLaterLevelReachesNobody: translationKey(
+    "On-call policy {{policy}} reaches nobody right now in escalation level {{level}}: nobody is on call there.",
+  ),
+  hiddenPolicyLaterLevelReachesNobody: translationKey(
+    "An on-call policy reaches nobody right now in escalation level {{level}}: nobody is on call there.",
+  ),
+  policyBrokenRepeatLoop: translationKey(
+    "On-call policy {{policy}} has repeat turned on with 0 repeats, so it stops after one pass.",
+  ),
+  hiddenPolicyBrokenRepeatLoop: translationKey(
+    "An on-call policy has repeat turned on with 0 repeats, so it stops after one pass.",
   ),
   personProblems: {
     [WhoIsToldPersonProblem.OptedOut]: translationKey(
@@ -492,6 +519,29 @@ export function getBreakSentence(
           })
         : translator.translateTemplate(
             BREAK_SENTENCES.hiddenPolicyReachesNobody,
+          );
+    case WhoIsToldBreakKind.PolicyLaterLevelReachesNobody:
+      return brk.policyName
+        ? translator.translateTemplate(
+            BREAK_SENTENCES.policyLaterLevelReachesNobody,
+            {
+              policy: brk.policyName,
+              level: String(brk.levelOrder || 2),
+            },
+          )
+        : translator.translateTemplate(
+            BREAK_SENTENCES.hiddenPolicyLaterLevelReachesNobody,
+            {
+              level: String(brk.levelOrder || 2),
+            },
+          );
+    case WhoIsToldBreakKind.PolicyBrokenRepeatLoop:
+      return brk.policyName
+        ? translator.translateTemplate(BREAK_SENTENCES.policyBrokenRepeatLoop, {
+            policy: brk.policyName,
+          })
+        : translator.translateTemplate(
+            BREAK_SENTENCES.hiddenPolicyBrokenRepeatLoop,
           );
     case WhoIsToldBreakKind.PersonUnreachable:
       return translator.translateTemplate(
@@ -1315,4 +1365,249 @@ export function getWhoIsToldSummary(
   translator: Translator,
 ): string {
   return joinSentences(getWhoIsToldSentences(result, translator));
+}
+
+// Level 2+ escalation heading inside a policy block.
+export function getLaterLevelHeading(
+  level: WhoIsToldEscalationLevel,
+  translator: Translator,
+): string {
+  if (
+    level.escalateAfterInMinutes !== undefined &&
+    level.escalateAfterInMinutes > 0
+  ) {
+    return translator.translatePlural(
+      {
+        one: "Level {{level}} (after {{count}} minute)",
+        other: "Level {{level}} (after {{count}} minutes)",
+      },
+      level.escalateAfterInMinutes,
+      { level: String(level.order) },
+    );
+  }
+
+  return translator.translateTemplate("Level {{level}}", {
+    level: String(level.order),
+  });
+}
+
+// Repeat policy summary line inside a policy block.
+export function getRepeatPolicyText(
+  repeatPolicy: WhoIsToldRepeatPolicy,
+  translator: Translator,
+): string | null {
+  if (!repeatPolicy.isEnabled) {
+    return null;
+  }
+
+  if (repeatPolicy.isBroken) {
+    return (
+      translator.translateText(
+        "Repeat is turned on with 0 repeats, so paging stops after one pass.",
+      ) || "Repeat is turned on with 0 repeats, so paging stops after one pass."
+    );
+  }
+
+  return translator.translatePlural(
+    {
+      one: "Repeats {{count}} time if nobody acknowledges.",
+      other: "Repeats {{count}} times if nobody acknowledges.",
+    },
+    repeatPolicy.repeatTimes,
+  );
+}
+
+// One Slack, Microsoft Teams or Mattermost notification rule destination.
+export function getWorkspaceRuleText(
+  rule: WhoIsToldWorkspaceRule,
+  translator: Translator,
+): string {
+  const workspaceName: string = rule.workspaceType
+    ? getWorkspaceTypeDisplayName(rule.workspaceType as WorkspaceType) ||
+      rule.workspaceType
+    : translator.translateText("Chat") || "Chat";
+
+  if (!rule.name && rule.channelNames.length === 0) {
+    return translator.translateTemplate(
+      "A {{workspace}} notification rule you can't see",
+      { workspace: workspaceName },
+      { setsValuesApart: true },
+    );
+  }
+
+  const formattedChannels: Array<string> = rule.channelNames.map(
+    (name: string): string => {
+      return name.startsWith("#") ? name : `#${name}`;
+    },
+  );
+
+  if (formattedChannels.length > 0 && rule.createsNewChannel) {
+    return translator.translateTemplate(
+      "{{workspace}}: {{channels}} and a new channel",
+      {
+        workspace: workspaceName,
+        channels: composedValue((sentence: Translator): string => {
+          return formatList(formattedChannels, sentence);
+        }),
+      },
+      { setsValuesApart: true },
+    );
+  }
+
+  if (formattedChannels.length > 0) {
+    return translator.translateTemplate(
+      "{{workspace}}: {{channels}}",
+      {
+        workspace: workspaceName,
+        channels: composedValue((sentence: Translator): string => {
+          return formatList(formattedChannels, sentence);
+        }),
+      },
+      { setsValuesApart: true },
+    );
+  }
+
+  if (rule.createsNewChannel) {
+    return translator.translateTemplate(
+      "{{workspace}}: creates a new channel",
+      { workspace: workspaceName },
+      { setsValuesApart: true },
+    );
+  }
+
+  return translator.translateTemplate(
+    "{{workspace}}: {{rule}}",
+    { workspace: workspaceName, rule: rule.name },
+    { setsValuesApart: true },
+  );
+}
+
+// Grouping rule sentence: whether it routes into an episode with its own on-call policies.
+export function getGroupingRuleSentence(
+  rule: WhoIsToldGroupingRule,
+  translator: Translator,
+): string {
+  const ruleName: string =
+    rule.name ||
+    translator.translateText("A rule you can't see") ||
+    "A rule you can't see";
+
+  if (rule.episodePolicies.length === 0) {
+    return translator.translateTemplate(
+      "Grouped into an episode by {{rule}}.",
+      { rule: ruleName },
+      { setsValuesApart: true },
+    );
+  }
+
+  const hiddenPolicy: string =
+    translator.translateText("an on-call policy you can't see") ||
+    "an on-call policy you can't see";
+
+  return translator.translateTemplate(
+    "Grouped into an episode by {{rule}}, which pages {{policies}}.",
+    {
+      rule: ruleName,
+      policies: composedValue((sentence: Translator): string => {
+        return nameList(
+          rule.episodePolicies.map((policy: WhoIsToldRule): string => {
+            return policy.name || hiddenPolicy;
+          }),
+          sentence,
+        );
+      }),
+    },
+    { setsValuesApart: true },
+  );
+}
+
+// One triggered workflow line.
+export function getWorkflowText(
+  workflow: WhoIsToldWorkflow,
+  translator: Translator,
+): string {
+  const name: string =
+    workflow.name ||
+    translator.translateText("A workflow you can't see") ||
+    "A workflow you can't see";
+
+  switch (workflow.trigger) {
+    case WhoIsToldWorkflowTrigger.IncidentCreated:
+      return translator.translateTemplate(
+        "{{workflow}} (on incident created)",
+        { workflow: name },
+        { setsValuesApart: true },
+      );
+    case WhoIsToldWorkflowTrigger.AlertCreated:
+      return translator.translateTemplate(
+        "{{workflow}} (on alert created)",
+        { workflow: name },
+        { setsValuesApart: true },
+      );
+    default:
+      return translator.translateTemplate(
+        "{{workflow}} (on monitor status change)",
+        { workflow: name },
+        { setsValuesApart: true },
+      );
+  }
+}
+
+// One upstream dependency line.
+export function getDependencyText(
+  dependency: WhoIsToldDependency,
+  translator: Translator,
+): string {
+  const name: string =
+    dependency.monitorName ||
+    translator.translateText("A monitor you can't see") ||
+    "A monitor you can't see";
+
+  if (dependency.isCurrentlySuppressing) {
+    return dependency.currentStatusName
+      ? translator.translateTemplate(
+          "{{monitor}} is {{status}} and currently suppressing alerts for this monitor.",
+          {
+            monitor: name,
+            status: getWhoIsToldStatusValue(dependency.currentStatusName),
+          },
+          { setsValuesApart: true },
+        )
+      : translator.translateTemplate(
+          "{{monitor}} is currently suppressing alerts for this monitor.",
+          { monitor: name },
+          { setsValuesApart: true },
+        );
+  }
+
+  return translator.translateTemplate(
+    "{{monitor}} (suppresses alerts when down)",
+    { monitor: name },
+    { setsValuesApart: true },
+  );
+}
+
+// One scheduled maintenance window line.
+export function getMaintenanceWindowText(
+  window: WhoIsToldMaintenanceWindow,
+  translator: Translator,
+): string {
+  const title: string =
+    window.title ||
+    translator.translateText("A maintenance event you can't see") ||
+    "A maintenance event you can't see";
+
+  if (window.isOngoing) {
+    return translator.translateTemplate(
+      "{{title}} (in progress, suppressing alerts)",
+      { title: title },
+      { setsValuesApart: true },
+    );
+  }
+
+  return translator.translateTemplate(
+    "{{title}} (upcoming)",
+    { title: title },
+    { setsValuesApart: true },
+  );
 }

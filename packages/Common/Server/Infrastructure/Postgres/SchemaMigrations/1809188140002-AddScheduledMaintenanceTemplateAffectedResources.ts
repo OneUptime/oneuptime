@@ -11,11 +11,11 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  *   DockerSwarmCluster, CephCluster, StorageArray, DatabaseServer,
  *   CloudResource).
  */
-export class AddScheduledMaintenanceTemplateAffectedResources1809188121550
+export class AddScheduledMaintenanceTemplateAffectedResources1809188140002
   implements MigrationInterface
 {
   public name: string =
-    "AddScheduledMaintenanceTemplateAffectedResources1809188121550";
+    "AddScheduledMaintenanceTemplateAffectedResources1809188140002";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(

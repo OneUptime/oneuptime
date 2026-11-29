@@ -1,4 +1,7 @@
 import UsedByCard from "../../../Components/UsedBy/UsedByCard";
+import AppLink from "../../../Components/AppLink/AppLink";
+import OverviewCustomFields from "../../../Components/CustomFields/OverviewCustomFields";
+import ServiceRuntimeCard from "../../../Components/Service/ServiceRuntimeCard";
 import ServiceKnowledgeCard from "../../../Components/ServiceAiMemory/ServiceKnowledgeCard";
 import ServiceAiNotesTable from "../../../Components/ServiceAiMemory/ServiceAiNotesTable";
 import useAiOffered from "../../../Utils/UseAiOffered";
@@ -13,7 +16,9 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import Service from "Common/Models/DatabaseModels/Service";
+import ServiceCustomField from "Common/Models/DatabaseModels/ServiceCustomField";
 import TechStack from "Common/Types/Service/TechStack";
+import Link from "Common/UI/Components/Link/Link";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
@@ -143,7 +148,17 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         id: modelId,
         select: {
           name: true,
+          telemetryServiceName: true,
           description: true,
+          serviceTier: true,
+          lifecycle: true,
+          repositoryUrl: true,
+          runbookUrl: true,
+          defaultOnCallDutyPolicyId: true,
+          defaultOnCallDutyPolicy: {
+            _id: true,
+            name: true,
+          },
           techStack: true,
           labels: {
             name: true,
@@ -337,6 +352,12 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     });
 
   const chips: Array<ResourceOverviewChip> = [];
+  if (r.serviceTier) {
+    chips.push({ icon: IconProp.Flag, label: String(r.serviceTier) });
+  }
+  if (r.lifecycle) {
+    chips.push({ icon: IconProp.Refresh, label: String(r.lifecycle) });
+  }
   if (languageDisplay) {
     chips.push({ icon: IconProp.Code, label: languageDisplay });
   }
@@ -578,7 +599,67 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * without a cloud detector shows no four empty cloud rows.
    */
   const techStack: Array<TechStack> = r.techStack || [];
+  const defaultPolicyId: string | undefined =
+    r.defaultOnCallDutyPolicy?._id?.toString() ||
+    r.defaultOnCallDutyPolicyId?.toString();
   const detailRows: Array<ResourceOverviewDetailRow> = [
+    {
+      label: "Service Name (service.name)",
+      value: r.telemetryServiceName,
+    },
+    {
+      label: "Service Tier",
+      value: r.serviceTier,
+      mono: false,
+    },
+    {
+      label: "Lifecycle",
+      value: r.lifecycle,
+      mono: false,
+    },
+    {
+      label: "Default On-Call Policy",
+      value: r.defaultOnCallDutyPolicy?.name,
+      mono: false,
+      element:
+        defaultPolicyId && r.defaultOnCallDutyPolicy?.name ? (
+          <AppLink
+            to={RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ON_CALL_DUTY_POLICY_VIEW] as Route,
+              { modelId: new ObjectID(defaultPolicyId) },
+            )}
+            className="text-indigo-600 hover:text-indigo-800 hover:underline"
+          >
+            {r.defaultOnCallDutyPolicy.name}
+          </AppLink>
+        ) : undefined,
+    },
+    {
+      label: "Repository URL",
+      value: r.repositoryUrl?.toString(),
+      element: r.repositoryUrl ? (
+        <Link
+          to={r.repositoryUrl}
+          openInNewTab={true}
+          className="break-all text-indigo-600 hover:text-indigo-800 hover:underline"
+        >
+          {r.repositoryUrl.toString()}
+        </Link>
+      ) : undefined,
+    },
+    {
+      label: "Primary Runbook URL",
+      value: r.runbookUrl?.toString(),
+      element: r.runbookUrl ? (
+        <Link
+          to={r.runbookUrl}
+          openInNewTab={true}
+          className="break-all text-indigo-600 hover:text-indigo-800 hover:underline"
+        >
+          {r.runbookUrl.toString()}
+        </Link>
+      ) : undefined,
+    },
     {
       /*
        * The tech stack set in Settings, else the language detected from
@@ -618,7 +699,9 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       <ResourceOverview
         icon={IconProp.SquareStack}
         title={(r.name as string) || "Service"}
-        identifier={(r.name as string) || ""}
+        identifier={
+          (r.telemetryServiceName as string) || (r.name as string) || ""
+        }
         identifierLabel="service.name"
         status={
           status.status === ServiceTelemetryStatus.ReceivingData
@@ -702,7 +785,19 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
          * SLOs that measure them.
          */}
         <UsedByCard recordKind={UsedByRecordKind.Service} recordId={modelId} />
+        <ServiceRuntimeCard
+          serviceId={modelId}
+          serviceName={(r.name as string) || ""}
+          telemetryServiceName={r.telemetryServiceName}
+          serviceNamespace={r.serviceNamespace}
+        />
         <OpenStackPlacementOfService serviceId={modelId} />
+        <OverviewCustomFields
+          modelId={modelId}
+          modelType={Service}
+          customFieldType={ServiceCustomField}
+          resourceName="Service"
+        />
         <ResourceSecurityCard
           kind={SecurityConnectionKind.Service}
           modelId={modelId}

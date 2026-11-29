@@ -755,9 +755,18 @@ export default class Log extends AnalyticsBaseModel {
       ],
       projections: [
         {
-          name: "proj_severity_histogram",
+          /*
+           * v2 adds `primaryEntityId` and leads with `(projectId, minute)` so
+           * both project-wide and single-service log histograms and explorer
+           * counts hit the aggregate projection instead of scanning raw
+           * LogItemV3 rows. Named `_v2` so boot schema-sync
+           * (TableManegement.reconcileProjections, which keys on projection
+           * name) automatically adds and asynchronously materializes it on
+           * upgraded clusters.
+           */
+          name: "proj_severity_histogram_v2",
           query:
-            "SELECT projectId, severityText, toStartOfInterval(time, INTERVAL 1 MINUTE) AS minute, count() AS cnt GROUP BY projectId, severityText, minute",
+            "SELECT projectId, toStartOfInterval(time, INTERVAL 1 MINUTE) AS minute, primaryEntityId, severityText, count() AS cnt GROUP BY projectId, minute, primaryEntityId, severityText",
         },
       ],
       sortKeys: ["projectId", "time", "primaryEntityId"],

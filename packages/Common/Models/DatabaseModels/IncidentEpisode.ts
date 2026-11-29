@@ -81,6 +81,8 @@ import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/Statu
 @Entity({
   name: "IncidentEpisode",
 })
+@Index(["projectId", "createdAt"])
+@Index(["projectId", "currentIncidentStateId"])
 @EnableWorkflow({
   create: true,
   delete: true,

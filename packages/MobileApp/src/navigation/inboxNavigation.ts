@@ -39,6 +39,10 @@ const backDestinationByDetail: Record<InboxDetailRouteName, BackDestination> = {
     initialView: "security",
     initialCaseFilter: "open",
   },
+  CreateIncident: {
+    initialView: "incidents",
+    initialSegment: "incidents",
+  },
 };
 
 /** Build an Inbox stack whose detail route always has a useful Back target. */

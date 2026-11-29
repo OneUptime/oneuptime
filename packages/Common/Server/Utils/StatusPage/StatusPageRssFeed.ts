@@ -443,12 +443,28 @@ export default class StatusPageRssFeed {
     description: string;
     baseUrl: string;
     feedUrl: string;
+    /*
+     * Optional in-process list reader used by the combined App container so
+     * RSS rendering hits StatusPageAPI's cached list readers directly with
+     * zero HTTP self-loopback. Standalone frontend containers omit this and
+     * fall back to HTTP POST against StatusPageApiInternalUrl.
+     */
+    readShownLists?:
+      | ((args: {
+          req: ExpressRequest;
+          statusPageId: string;
+        }) => Promise<StatusPageRssShownLists>)
+      | undefined;
   }): Promise<string> {
-    const lists: StatusPageRssShownLists =
-      await StatusPageRssFeed.readShownLists({
-        req: data.req,
-        statusPageId: data.statusPageId,
-      });
+    const lists: StatusPageRssShownLists = data.readShownLists
+      ? await data.readShownLists({
+          req: data.req,
+          statusPageId: data.statusPageId,
+        })
+      : await StatusPageRssFeed.readShownLists({
+          req: data.req,
+          statusPageId: data.statusPageId,
+        });
 
     return StatusPageRssFeed.render({
       title: data.title,

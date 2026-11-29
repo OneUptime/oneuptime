@@ -76,30 +76,54 @@ describe("MonitorProbe column access control", () => {
     ).toBe(true);
   });
 
-  it("keeps the probe relation create-only, so a row always points at one probe", () => {
-    /*
-     * This is the assumption Pages/Monitor/View/Probes.tsx has to encode with
-     * doNotShowWhenEditing. If someone later gives these columns an update
-     * ACL, that flag becomes wrong and should be removed with it.
-     */
-    expect(accessControl["probe"]?.update || []).toEqual([]);
-    expect(accessControl["probeId"]?.update || []).toEqual([]);
+  it("allows editing the probe relation so a row can be reassigned to another probe in place", () => {
+    const expectedUpdatePermissions: Array<Permission> = [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.EditMonitorProbe,
+    ];
+
+    expect(accessControl["probe"]?.update || []).toEqual(
+      expectedUpdatePermissions,
+    );
+    expect(accessControl["probeId"]?.update || []).toEqual(
+      expectedUpdatePermissions,
+    );
   });
 
-  it("would silently drop a Probe field from the edit form for anyone at all", () => {
-    /*
-     * The exact mechanism behind the bug report: not "you may not do that",
-     * but a field that renders on create and vanishes on edit. Even a project
-     * owner loses it - which is why the form must not offer it when editing.
-     */
-    const everyPermission: Array<Permission> = Object.values(Permission);
+  it("shows the Probe field on the edit form for a Project Owner and granular EditMonitorProbe user", () => {
+    expect(
+      wouldFormShowField({
+        accessControl,
+        columnName: "probe",
+        isUpdateForm: true,
+        userPermissions: OWNER_PERMISSIONS,
+      }),
+    ).toBe(true);
 
     expect(
       wouldFormShowField({
         accessControl,
         columnName: "probe",
         isUpdateForm: true,
-        userPermissions: everyPermission,
+        userPermissions: [
+          Permission.Public,
+          Permission.User,
+          Permission.CurrentUser,
+          Permission.EditMonitorProbe,
+        ],
+      }),
+    ).toBe(true);
+
+    expect(
+      wouldFormShowField({
+        accessControl,
+        columnName: "probe",
+        isUpdateForm: true,
+        userPermissions: [Permission.Viewer, Permission.ReadMonitorProbe],
       }),
     ).toBe(false);
   });

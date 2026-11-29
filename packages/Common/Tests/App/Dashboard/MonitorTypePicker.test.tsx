@@ -572,12 +572,18 @@ describe("Monitor type picker", () => {
       );
     });
 
+    test("Server is offered under Infrastructure and collapses to its summary", () => {
+      renderPicker(MonitorType.Server);
+
+      expect(screen.getByTestId("card-select-summary")).toBeInTheDocument();
+    });
+
     /*
-     * Server and Profiles are monitor types the picker no longer offers. A
-     * template that still names one opens on the catalog, as before.
+     * A type the picker no longer offers (such as Profiles or a retired value)
+     * opens on the catalog so the user can choose an active type.
      */
     test("a type the picker no longer offers opens the catalog", () => {
-      renderPicker(MonitorType.Server);
+      renderPicker("RetiredType" as MonitorType);
 
       expect(
         screen.queryByTestId("card-select-summary"),

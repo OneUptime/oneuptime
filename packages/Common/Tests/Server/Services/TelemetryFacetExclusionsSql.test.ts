@@ -125,7 +125,14 @@ describe("logs: severities left out", () => {
       serviceIds: [new ObjectID(CHECKOUT_ID)],
     });
 
-    expect(normalized(withAService)).toContain("retentionDate");
+    expect(normalized(withAService)).not.toContain("retentionDate");
+
+    const withBodySearch: Statement = histogram({
+      excludedSeverityTexts: ["Debug"],
+      bodySearchText: "timeout",
+    });
+
+    expect(normalized(withBodySearch)).toContain("retentionDate");
   });
 
   test("kept and left-out severities both render: the read applies what it is given", () => {
@@ -175,12 +182,12 @@ describe("traces: statuses, kinds and names left out", () => {
     expect(paramValues(statement)).toContainEqual(["2"]);
   });
 
-  test("a span kind left out is a NOT IN on the kind as text", () => {
+  test("a span kind left out is a NOT IN on the kind column (preserving idx_kind)", () => {
     const statement: Statement = histogram({
       excludedSpanKinds: ["SPAN_KIND_CLIENT", "SPAN_KIND_INTERNAL"],
     });
 
-    expect(normalized(statement)).toContain(" AND toString(kind) NOT IN (");
+    expect(normalized(statement)).toContain(" AND kind NOT IN (");
     expect(paramValues(statement)).toContainEqual([
       "SPAN_KIND_CLIENT",
       "SPAN_KIND_INTERNAL",

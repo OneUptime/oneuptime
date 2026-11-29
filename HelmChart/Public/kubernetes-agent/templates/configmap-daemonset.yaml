@@ -152,6 +152,9 @@ data:
                 - source_labels: [__name__]
                   regex: "^({{ join "|" .Values.cadvisor.metricsAllowlist }})$"
                   action: keep
+                - source_labels: [container]
+                  regex: "^$"
+                  action: drop
       {{- end }}
 
       {{- if eq (include "kubernetes-agent.hostMetricsEnabled" .) "true" }}
@@ -186,6 +189,16 @@ data:
               fs_types: [ext4, ext3, ext2, xfs, btrfs, zfs]
               match_type: strict
           network:
+            exclude:
+              interfaces:
+                - "^veth.*"
+                - "^docker.*"
+                - "^br-.*"
+                - "^cali.*"
+                - "^flannel.*"
+                - "^cni.*"
+                - "^lo$"
+              match_type: regexp
           paging:
           processes:
       {{- end }}
@@ -969,9 +982,14 @@ data:
               - delete_key(attributes, "k8s.container.name") where attributes["oneuptime.k8s.pod_level"] == true
               - delete_key(attributes, "oneuptime.k8s.pod_level")
 
-      # Enrich with K8s metadata
+      # Enrich with K8s metadata — scoped strictly to pods scheduled on this node
+      # so each DaemonSet collector watches only its own node's pods instead of
+      # caching the entire cluster (prevents O(N^2) apiserver list/watch storms
+      # and DaemonSet OOMs at cluster scale).
       {{ $k8sAttributes }}:
         auth_type: serviceAccount
+        filter:
+          node_from_env_var: NODE_NAME
         extract:
           metadata:
             - k8s.pod.name
@@ -1068,6 +1086,7 @@ data:
 
       batch:
         send_batch_size: 1024
+        send_batch_max_size: 4096
         timeout: 10s
 
       # Memory ceiling for the collector. limit_mib / spike_limit_mib are
@@ -1084,6 +1103,7 @@ data:
     exporters:
       {{ $otlpHttp }}:
         endpoint: "{{ .Values.oneuptime.url }}/otlp"
+        compression: gzip
         headers:
           x-oneuptime-token: "${env:ONEUPTIME_API_KEY}"
         # Bound how much un-exported telemetry can buffer in RAM when the

@@ -14,12 +14,12 @@ import ObjectID from "../../../Types/ObjectID";
  * per key rather than per project so that turning the abuse off (rotate or
  * disable that one key) never takes a customer's server ingest down with it.
  *
- * Built on raw Redis INCR + EXPIRE, mirroring
- * App/FeatureSet/Telemetry/Utils/SessionReplayRateLimiter.ts. The same
- * reasoning applies: a per-process in-memory counter is useless across
- * autoscaled ingest pods, and GlobalCache has no counter primitive at all
- * (only get/set, so a read-modify-write there would lose increments under
- * exactly the concurrency this is meant to bound).
+ * Built on a single atomic Redis Lua script (INCRBY + EXPIRE on key creation),
+ * mirroring App/FeatureSet/Telemetry/Utils/SessionReplayRateLimiter.ts. The
+ * same reasoning applies: a per-process in-memory counter is useless across
+ * autoscaled ingest pods, GlobalCache has no counter primitive, and running
+ * INCRBY + EXPIRE atomically in one Lua call avoids a second round-trip and
+ * prevents an immortal counter key if a pod crashes between INCR and EXPIRE.
  *
  * ---------------------------------------------------------------------
  * THIS LIMITER FAILS OPEN, AND THAT IS DIFFERENT FROM SESSION REPLAY.
@@ -58,6 +58,22 @@ const RATE_KEY_PREFIX: string = "telemetry:ingestkey:rate:";
 const RATE_TTL_SECONDS: number = 120;
 
 const WINDOW_MS: number = 60000;
+
+/*
+ * Maximum random jitter (in seconds) added to Retry-After so a fleet of
+ * rejected agents does not wake up in lockstep on the `:00` minute boundary
+ * and cause a synchronized retry spike.
+ */
+export const RETRY_AFTER_JITTER_MAX_SECONDS: number = 15;
+
+/*
+ * Atomically increment the minute bucket counter and set its TTL only on the
+ * write that created the key. Running INCRBY + EXPIRE inside one Lua script
+ * eliminates a second network round-trip and guarantees a pod crash between
+ * increment and expire can never leave an immortal key behind.
+ */
+const ATOMIC_INCR_WITH_EXPIRE_SCRIPT: string =
+  "local total = redis.call('INCRBY', KEYS[1], ARGV[1]); if total == tonumber(ARGV[1]) then redis.call('EXPIRE', KEYS[1], ARGV[2]); end; return total";
 
 /*
  * A Redis outage puts EVERY request on the unavailable path, so an unguarded
@@ -144,17 +160,20 @@ export default class TelemetryIngestionKeyRateLimiter {
     const key: string = `${RATE_KEY_PREFIX}${data.ingestionKeyId.toString()}:${minuteBucket}`;
 
     try {
-      const total: number = await client.incr(key);
+      const rawTotal: unknown = await client.eval(
+        ATOMIC_INCR_WITH_EXPIRE_SCRIPT,
+        1,
+        key,
+        "1",
+        String(RATE_TTL_SECONDS),
+      );
 
-      /*
-       * Set the expiry only on the write that CREATED the key. Re-issuing
-       * EXPIRE on every increment would slide the window forward for as long
-       * as the load continues, so the counter would never reset and a key
-       * that tripped its limit once under sustained traffic could never
-       * recover - which is precisely the state an attacker's loop produces.
-       */
-      if (total === 1) {
-        await client.expire(key, RATE_TTL_SECONDS);
+      const total: number = Number(rawTotal);
+
+      if (!Number.isFinite(total)) {
+        throw new Error(
+          `Unexpected rate counter response from Redis: ${String(rawTotal)}`,
+        );
       }
 
       if (total > data.limitPerMinute) {
@@ -185,17 +204,22 @@ export default class TelemetryIngestionKeyRateLimiter {
   }
 
   /*
-   * Remaining whole seconds in the current fixed window, floored at 1.
-   *
-   * Every rejected client is told to come back exactly when the window rolls
-   * rather than all backing off by the same constant - a constant makes every
-   * refused caller retry in lockstep and re-collide, which is a
-   * self-inflicted thundering herd on top of the burst being limited.
+   * Remaining whole seconds in the current fixed window, floored at 1, plus
+   * randomized jitter in [0, RETRY_AFTER_JITTER_MAX_SECONDS] so rejected
+   * fleets spread out across the start of the next window instead of waking
+   * up in lockstep at `:00`.
    */
   private static getSecondsUntilWindowEnd(): number {
     const msIntoWindow: number = Date.now() % WINDOW_MS;
+    const baseSeconds: number = Math.max(
+      1,
+      Math.ceil((WINDOW_MS - msIntoWindow) / 1000),
+    );
+    const jitterSeconds: number = Math.floor(
+      Math.random() * (RETRY_AFTER_JITTER_MAX_SECONDS + 1),
+    );
 
-    return Math.max(1, Math.ceil((WINDOW_MS - msIntoWindow) / 1000));
+    return baseSeconds + jitterSeconds;
   }
 
   private static counterUnavailableLastLoggedAt: number = 0;

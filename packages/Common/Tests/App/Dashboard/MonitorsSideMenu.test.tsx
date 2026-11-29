@@ -305,8 +305,8 @@ describe("Monitors side menu", () => {
       ).toEqual([
         "Monitor Status",
         "Custom Fields",
-        "Secrets",
-        "Incoming Request Secrets",
+        "Outbound Monitor Secrets",
+        "Inbound Webhook Secrets",
         "Templates",
         "Probes",
       ]);

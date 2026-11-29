@@ -1,4 +1,5 @@
 import * as k8s from "@kubernetes/client-node";
+import { PassThrough } from "stream";
 import Logger from "./Logger";
 import OTLPBatcher, { LogEntry } from "./OTLPBatcher";
 import {
@@ -7,6 +8,17 @@ import {
   LOG_RECOMBINE_MAX_BYTES,
   SINCE_SECONDS_ON_START,
 } from "./Config";
+
+/*
+ * Hard bound on a single unterminated log line (`carry` buffer). A container
+ * writing gigabytes without a newline would otherwise grow `carry` until the
+ * log tailer OOMs; once exceeded we emit the bounded prefix and discard the
+ * remainder of that single line until the next newline.
+ */
+export const MAX_LINE_BYTES: number = Math.max(
+  LOG_RECOMBINE_MAX_BYTES,
+  256 * 1024,
+);
 
 /*
  * Kubernetes pod log lines, when requested with timestamps=true, look like:
@@ -122,23 +134,40 @@ export class LogStream {
     if (this.stopped) {
       return;
     }
-    const passthrough: import("stream").PassThrough = new (
-      await import("stream")
-    ).PassThrough();
+    const passthrough: PassThrough = new PassThrough();
     let carry: string = "";
+    let droppingUntilNewline: boolean = false;
 
     passthrough.on("data", (chunk: Buffer | string): void => {
       const text: string =
         typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      const combined: string = carry + text;
+      let remainder: string = text;
+
+      if (droppingUntilNewline) {
+        const nlIndex: number = remainder.indexOf("\n");
+        if (nlIndex === -1) {
+          return;
+        }
+        droppingUntilNewline = false;
+        remainder = remainder.slice(nlIndex + 1);
+      }
+
+      const combined: string = carry + remainder;
       const lines: Array<string> = combined.split("\n");
-      // Keep the trailing partial line for the next chunk.
+      // Keep the trailing partial line for the next chunk, capped at MAX_LINE_BYTES.
       carry = lines.pop() || "";
       for (const line of lines) {
         if (line.length === 0) {
           continue;
         }
-        this.emitLine(line);
+        this.emitLine(
+          line.length > MAX_LINE_BYTES ? line.slice(0, MAX_LINE_BYTES) : line,
+        );
+      }
+      if (carry.length > MAX_LINE_BYTES) {
+        this.emitLine(carry.slice(0, MAX_LINE_BYTES));
+        carry = "";
+        droppingUntilNewline = true;
       }
     });
 
@@ -318,9 +347,14 @@ export class LogStream {
       return;
     }
     this.consecutiveFailures++;
-    const backoff: number = Math.min(
+    const baseBackoff: number = Math.min(
       60000,
       1000 * Math.pow(2, Math.min(this.consecutiveFailures, 6)),
+    );
+    const jitterSpan: number = Math.round(baseBackoff * 0.2);
+    const backoff: number = Math.max(
+      500,
+      baseBackoff - jitterSpan + Math.floor(Math.random() * jitterSpan * 2),
     );
     if (err) {
       Logger.warn("log stream closed with error; reconnecting", {

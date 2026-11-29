@@ -12,7 +12,7 @@ export interface PushPageActionParams {
 }
 
 export type AuthStackParamList = {
-  ServerUrl: undefined;
+  ServerUrl: { prefillServerUrl?: string } | undefined;
   Login: undefined;
   SSOLogin: undefined;
 
@@ -179,6 +179,7 @@ export type IncidentsStackParamList = {
     episodeId: string;
     projectId: string;
   } & PushPageActionParams;
+  CreateIncident: { projectId?: string } | undefined;
 };
 
 export type AlertsStackParamList = {
@@ -222,7 +223,10 @@ export type InboxStackParamList = {
    * first, or what became of it once somebody decided.
    */
   SecurityCaseDetail: { caseId: string; projectId: string; runId?: string };
-} & Pick<IncidentsStackParamList, "IncidentDetail" | "IncidentEpisodeDetail"> &
+} & Pick<
+  IncidentsStackParamList,
+  "IncidentDetail" | "IncidentEpisodeDetail" | "CreateIncident"
+> &
   Pick<AlertsStackParamList, "AlertDetail" | "AlertEpisodeDetail">;
 
 export type MonitorsStackParamList = {

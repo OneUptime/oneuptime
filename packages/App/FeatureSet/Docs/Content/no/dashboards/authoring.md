@@ -37,7 +37,7 @@ Malene, etter kategorien velgeren viser dem under:
 
 | Kategori | Maler |
 | --- | --- |
-| Overvåking og APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Overvåking og APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Hendelseshåndtering | Incident Dashboard, Alert Dashboard |
 | Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ Klikk på den. Widgeten havner på det første ledige stedet i rutenettet der de
 
 ### Angi hva den viser
 
-Innstillingsdialogen viser en **Live Preview** av widgeten over innstillingene, og forhåndsvisningen følger hver endring du gjør. Velg hva widgeten leser (en målingsspørring, et filter, en tekst) og hvordan den ser ut, og klikk deretter på **Ferdig**.
+Innstillingsdialogen viser en **Live Preview** av widgeten over innstillingene, og forhåndsvisningen følger hver endring du gjør. Velg hva widgeten leser (en målingsspørring, et filter, en tekst) og hvordan den ser ut, og klikk deretter på **Bruk** for å beholde endringene dine eller **Avbryt** for å forkaste redigeringer av den widgeten.
 
 ### Plasser den
 

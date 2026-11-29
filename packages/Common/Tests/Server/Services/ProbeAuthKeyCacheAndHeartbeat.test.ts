@@ -26,6 +26,7 @@
 
 const mockGetString: jest.Mock = jest.fn();
 const mockSetString: jest.Mock = jest.fn();
+const mockSetStringIfNotExists: jest.Mock = jest.fn();
 const mockDeleteKey: jest.Mock = jest.fn();
 
 jest.mock("../../../Server/Infrastructure/GlobalCache", () => {
@@ -37,6 +38,9 @@ jest.mock("../../../Server/Infrastructure/GlobalCache", () => {
       },
       setString: (...args: Array<unknown>) => {
         return mockSetString(...args);
+      },
+      setStringIfNotExists: (...args: Array<unknown>) => {
+        return mockSetStringIfNotExists(...args);
       },
       deleteKey: (...args: Array<unknown>) => {
         return mockDeleteKey(...args);
@@ -80,7 +84,6 @@ import Probe, {
   ProbeConnectionStatus,
 } from "../../../Models/DatabaseModels/Probe";
 import ObjectID from "../../../Types/ObjectID";
-import OneUptimeDate from "../../../Types/Date";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
@@ -126,8 +129,10 @@ const makeProbeRow: MakeProbeRowFunction = (key: string = PROBE_KEY): Probe => {
 describe("ProbeService probe-auth cache and heartbeat throttle", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    ProbeService.clearLastAliveLocalThrottle();
     mockGetString.mockResolvedValue(null);
     mockSetString.mockResolvedValue(undefined);
+    mockSetStringIfNotExists.mockResolvedValue(true);
     mockDeleteKey.mockResolvedValue(undefined);
   });
 
@@ -508,12 +513,11 @@ describe("ProbeService probe-auth cache and heartbeat throttle", () => {
     /*
      * The throttle is what makes it safe to stamp lastAlive on EVERY
      * authenticated probe request: at most one single-statement UPDATE per
-     * probe per 30s, no matter how chatty the probe is.
+     * probe per 30s, claimed atomically via Redis SET EX 30 NX plus a short
+     * 10s local L1 memo, no matter how chatty or concurrent the probe is.
      */
-    test("skips the DB write while the 30s throttle stamp is fresh", async () => {
-      mockGetString.mockResolvedValue(
-        OneUptimeDate.toString(OneUptimeDate.getSomeSecondsAgo(10)),
-      );
+    test("skips the DB write while the 30s atomic SET NX throttle stamp is held", async () => {
+      mockSetStringIfNotExists.mockResolvedValue(false);
       const updateSpy: jest.SpyInstance = jest
         .spyOn(ProbeService, "updateColumnsByIdWithoutHooks")
         .mockResolvedValue(undefined);
@@ -521,14 +525,17 @@ describe("ProbeService probe-auth cache and heartbeat throttle", () => {
       await ProbeService.updateLastAlive(PROBE_ID);
 
       expect(updateSpy).not.toHaveBeenCalled();
-      // The stamp is not refreshed either — that would extend the throttle.
+      expect(mockSetStringIfNotExists).toHaveBeenCalledWith(
+        LAST_ALIVE_CACHE_NAMESPACE,
+        PROBE_ID.toString(),
+        expect.any(String),
+        { expiresInSeconds: 30 },
+      );
       expect(mockSetString).not.toHaveBeenCalled();
     });
 
-    test("writes exactly one hookless lastAlive UPDATE once the stamp is stale", async () => {
-      mockGetString.mockResolvedValue(
-        OneUptimeDate.toString(OneUptimeDate.getSomeSecondsAgo(45)),
-      );
+    test("writes exactly one hookless lastAlive UPDATE when atomic SET NX claims the window", async () => {
+      mockSetStringIfNotExists.mockResolvedValue(true);
       const updateSpy: jest.SpyInstance = jest
         .spyOn(ProbeService, "updateColumnsByIdWithoutHooks")
         .mockResolvedValue(undefined);
@@ -540,16 +547,52 @@ describe("ProbeService probe-auth cache and heartbeat throttle", () => {
         id: PROBE_ID,
         data: { lastAlive: expect.any(Date) },
       });
-      // The throttle stamp is re-written for the next 30s window.
-      expect(mockSetString).toHaveBeenCalledWith(
+      expect(mockSetStringIfNotExists).toHaveBeenCalledWith(
         LAST_ALIVE_CACHE_NAMESPACE,
         PROBE_ID.toString(),
         expect.any(String),
+        { expiresInSeconds: 30 },
       );
     });
 
+    test("short local L1 memo skips Redis on rapid follow-up requests and clears on failed write", async () => {
+      const updateSpy: jest.SpyInstance = jest
+        .spyOn(ProbeService, "updateColumnsByIdWithoutHooks")
+        .mockResolvedValue(undefined);
+
+      await ProbeService.updateLastAlive(PROBE_ID);
+      await ProbeService.updateLastAlive(PROBE_ID);
+      await ProbeService.updateLastAlive(PROBE_ID);
+
+      // Only the first request hit Redis and Postgres; follow-ups hit local L1.
+      expect(mockSetStringIfNotExists).toHaveBeenCalledTimes(1);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test("concurrent calls only write once when atomic SET NX admits one winner", async () => {
+      let claimed: boolean = false;
+      mockSetStringIfNotExists.mockImplementation(async () => {
+        if (claimed) {
+          return false;
+        }
+        claimed = true;
+        return true;
+      });
+      const updateSpy: jest.SpyInstance = jest
+        .spyOn(ProbeService, "updateColumnsByIdWithoutHooks")
+        .mockResolvedValue(undefined);
+
+      await Promise.all([
+        ProbeService.updateLastAlive(PROBE_ID),
+        ProbeService.updateLastAlive(PROBE_ID),
+        ProbeService.updateLastAlive(PROBE_ID),
+        ProbeService.updateLastAlive(PROBE_ID),
+      ]);
+
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    });
+
     test("writes when no throttle stamp exists (first heartbeat)", async () => {
-      // Default mockGetString resolves null — nothing cached yet.
       const updateSpy: jest.SpyInstance = jest
         .spyOn(ProbeService, "updateColumnsByIdWithoutHooks")
         .mockResolvedValue(undefined);
@@ -566,14 +609,15 @@ describe("ProbeService probe-auth cache and heartbeat throttle", () => {
      * silently skips the retry; a couple of consecutive failures and
      * lastAlive crosses the connection-status worker's 3-minute staleness
      * cutoff — a HEALTHY probe gets flagged Disconnected, which is the
-     * customer-reported failure mode. A failed write must clear the stamp
-     * so the very next request retries, and must rethrow so the caller's
-     * error logging still fires.
+     * customer-reported failure mode. A failed write must clear BOTH the
+     * Redis stamp and the local L1 memo so the very next request retries,
+     * and must rethrow so the caller's error logging still fires.
      */
-    test("a FAILED lastAlive write clears the throttle stamp and rethrows", async () => {
+    test("a FAILED lastAlive write clears both Redis and local L1 throttle stamps and rethrows", async () => {
       const updateSpy: jest.SpyInstance = jest
         .spyOn(ProbeService, "updateColumnsByIdWithoutHooks")
-        .mockRejectedValue(new Error("connection pool exhausted"));
+        .mockRejectedValueOnce(new Error("connection pool exhausted"))
+        .mockResolvedValueOnce(undefined);
 
       await expect(ProbeService.updateLastAlive(PROBE_ID)).rejects.toThrow(
         "connection pool exhausted",
@@ -584,6 +628,11 @@ describe("ProbeService probe-auth cache and heartbeat throttle", () => {
         LAST_ALIVE_CACHE_NAMESPACE,
         PROBE_ID.toString(),
       );
+
+      // Very next request must NOT be blocked by the local L1 memo.
+      await ProbeService.updateLastAlive(PROBE_ID);
+      expect(updateSpy).toHaveBeenCalledTimes(2);
+      expect(mockSetStringIfNotExists).toHaveBeenCalledTimes(2);
     });
 
     /*
@@ -667,9 +716,7 @@ describe("ProbeService probe-auth cache and heartbeat throttle", () => {
     });
 
     test("writes no release while the 30s throttle stamp is fresh, as it writes no stamp", async () => {
-      mockGetString.mockResolvedValue(
-        OneUptimeDate.toString(OneUptimeDate.getSomeSecondsAgo(5)),
-      );
+      mockSetStringIfNotExists.mockResolvedValue(false);
       const updateSpy: jest.SpyInstance = jest
         .spyOn(ProbeService, "updateColumnsByIdWithoutHooks")
         .mockResolvedValue(undefined);

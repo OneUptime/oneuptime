@@ -305,6 +305,7 @@ function seedCached(data: {
     tenantStoreKey(MEMBER, data.projectId),
     JSON.stringify(JSONFunctions.serialize(set)),
   );
+  UserPermissionUtil.forgetCachedTenantPermission(MEMBER, data.projectId);
 }
 
 function namesOf(
@@ -342,6 +343,7 @@ function deleteRowsAsAMigrationDoes(permission: Permission): void {
 }
 
 beforeEach(() => {
+  UserPermissionUtil.clearL1Cache();
   mockMemberships.length = 0;
   mockRows.length = 0;
   mockStore.clear();

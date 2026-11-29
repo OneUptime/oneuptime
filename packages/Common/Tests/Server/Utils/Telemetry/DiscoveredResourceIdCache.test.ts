@@ -674,6 +674,7 @@ describe("DiscoveredResourceIdCache", () => {
         DiscoveredResourceIdCache.getColumnsToRead("CloudResource"),
       ).toEqual(["resourceIdentifier"]);
       expect(DiscoveredResourceIdCache.getColumnsToRead("Service")).toEqual([
+        "telemetryServiceName",
         "name",
       ]);
     });

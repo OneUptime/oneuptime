@@ -79,6 +79,9 @@ import {
 } from "../Utils/TransportNegotiation";
 import logger from "Common/Server/Utils/Logger";
 import McpOAuthConfig from "Common/Server/Utils/Mcp/McpOAuthConfig";
+import McpOAuthRateLimit, {
+  McpOAuthRateLimitBucket,
+} from "Common/Server/Middleware/McpOAuthRateLimit";
 
 const WWW_AUTHENTICATE_HEADER: string = "WWW-Authenticate";
 
@@ -199,9 +202,34 @@ function setupRoutesForPrefix(
     { limit: getRequestBodyLimit(mcpEndpoint).bytes },
   );
 
+  const mcpRateLimitMiddleware: RequestHandler =
+    McpOAuthRateLimit.getMiddleware(
+      McpOAuthRateLimitBucket.McpRequest,
+      (data: {
+        req: ExpressRequest;
+        res: ExpressResponse;
+        statusCode: number;
+      }): void => {
+        data.res.status(data.statusCode).json({
+          jsonrpc: "2.0",
+          error: {
+            code: -32000,
+            message: "Too many MCP requests. Please try again later.",
+          },
+          id: null,
+        });
+      },
+    );
+
   // MCP endpoint for all methods (GET for SSE, POST for requests, DELETE for cleanup)
   app.get(mcpEndpoint, mcpCorsMiddleware, mcpHandler);
-  app.post(mcpEndpoint, mcpCorsMiddleware, readJsonRpcBody, mcpHandler);
+  app.post(
+    mcpEndpoint,
+    mcpCorsMiddleware,
+    mcpRateLimitMiddleware,
+    readJsonRpcBody,
+    mcpHandler,
+  );
   app.delete(mcpEndpoint, mcpCorsMiddleware, mcpHandler);
 
   // OPTIONS handler for CORS preflight requests

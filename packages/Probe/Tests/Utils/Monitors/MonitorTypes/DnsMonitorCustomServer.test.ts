@@ -141,14 +141,30 @@ describe("a CAA query", () => {
 });
 
 describe("the DNSSEC AD-flag check", () => {
-  test("asks a custom server on its own port", async () => {
+  test("skips forking dig +dnssec when checkDnssec is not requested (#11745)", async () => {
+    const response: Awaited<ReturnType<typeof DnsMonitorUtil.query>> =
+      await DnsMonitorUtil.query(
+        buildConfig({
+          recordType: DnsRecordType.A,
+          hostname: "10.0.0.53",
+          port: 5353,
+        }),
+        { isOnlineCheckRequest: true },
+      );
+
+    expect(response?.isOnline).toBe(true);
+    expect(response?.isDnssecValid).toBeUndefined();
+    expect(digArgs).toHaveLength(0);
+  });
+
+  test("asks a custom server on its own port when checkDnssec is true", async () => {
     await DnsMonitorUtil.query(
       buildConfig({
         recordType: DnsRecordType.A,
         hostname: "10.0.0.53",
         port: 5353,
       }),
-      { isOnlineCheckRequest: true },
+      { isOnlineCheckRequest: true, checkDnssec: true },
     );
 
     expect(digArgs).toHaveLength(1);
@@ -169,7 +185,7 @@ describe("the DNSSEC AD-flag check", () => {
         hostname: "10.0.0.53",
         port: 53,
       }),
-      { isOnlineCheckRequest: true },
+      { isOnlineCheckRequest: true, checkDnssec: true },
     );
 
     expect(digArgs[0]).toEqual(["+dnssec", "example.com", "A", "@10.0.0.53"]);
@@ -178,7 +194,7 @@ describe("the DNSSEC AD-flag check", () => {
   test("asks Google Public DNS on 53 when no server is set, whatever the port says", async () => {
     await DnsMonitorUtil.query(
       buildConfig({ recordType: DnsRecordType.A, port: 5353 }),
-      { isOnlineCheckRequest: true },
+      { isOnlineCheckRequest: true, checkDnssec: true },
     );
 
     expect(digArgs[0]).toEqual(["+dnssec", "example.com", "A", "@8.8.8.8"]);
@@ -191,7 +207,7 @@ describe("the DNSSEC AD-flag check", () => {
         hostname: "10.0.0.53",
         port: 70000,
       }),
-      { isOnlineCheckRequest: true },
+      { isOnlineCheckRequest: true, checkDnssec: true },
     );
 
     expect(digArgs[0]).toEqual(["+dnssec", "example.com", "A", "@10.0.0.53"]);

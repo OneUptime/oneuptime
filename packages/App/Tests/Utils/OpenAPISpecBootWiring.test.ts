@@ -81,17 +81,22 @@ function serverFiles(directory: string): Array<string> {
   return files;
 }
 
-describe("App/Index.ts builds the OpenAPI spec it serves at boot", () => {
+describe("App/Index.ts pre-warms the OpenAPI spec asynchronously after boot", () => {
   const source: string = code(INDEX_PATH);
 
-  test("as the gzipped response the route serves, before the gate opens", () => {
+  test("as the gzipped response the route serves, scheduled asynchronously after the startup gate opens", () => {
     const built: number = indexOfOnly(
       source,
       "OpenAPIUtil.getOpenAPISpecResponse();",
     );
     const open: number = indexOfOnly(source, "StartupGate.open();");
 
-    expect(built).toBeLessThan(open);
+    // Pod readiness must never wait 10s on synchronous OpenAPI spec generation.
+    expect(open).toBeLessThan(built);
+
+    // The pre-warm runs asynchronously in a timer (or immediate) after boot.
+    const afterOpen: string = source.slice(open, built);
+    expect(afterOpen).toMatch(/\b(setTimeout|setImmediate)\s*\(/);
   });
 
   test("and never as the document generateOpenAPISpec keeps", () => {

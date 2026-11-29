@@ -114,7 +114,7 @@ processors:
     # disk datapoints. Splitting would zero counts and flip VMs "off".
     send_batch_size: 8192
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     # The receiver materialises the whole inventory on every collection;
     # 512 MiB leaves ample headroom for vCenters with thousands of VMs.
     limit_mib: 512
@@ -123,9 +123,20 @@ processors:
 exporters:
   otlphttp:
     endpoint: "${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "${env:ONEUPTIME_INGESTION_KEY}"
       x-oneuptime-ingestion-key: "${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:

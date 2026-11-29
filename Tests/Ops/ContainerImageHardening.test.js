@@ -1758,7 +1758,7 @@ describe("Nginx", () => {
       expect(nginxPackage.dependencies.Common).toBe("file:../Common");
       expect(final.instructions).toContain("WORKDIR /usr/src/app");
       expect(final.instructions[final.instructions.length - 1]).toBe(
-        "CMD ./run.sh",
+        'CMD ["./run.sh"]',
       );
     });
 

@@ -4,6 +4,11 @@ import {
   PROBE_INGEST_URL,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_5M_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import ServerBusy from "../../Utils/ServerBusy";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
@@ -301,8 +306,24 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_FIVE_MINUTE,
       runOnStartup: false,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:DataObservabilityCollectTableHealth",
+        PROBE_CRON_JITTER_5M_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(
+          ProbePendingWorkFeature.DataObservability,
+        )
+      ) {
+        return;
+      }
+
+      ProbePendingWorkGate.markPolled(
+        ProbePendingWorkFeature.DataObservability,
+      );
+
       try {
         await runTableHealthCollectTick();
       } catch (err) {

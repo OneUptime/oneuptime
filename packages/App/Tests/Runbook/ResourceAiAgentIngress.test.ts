@@ -2124,6 +2124,48 @@ describe("POST /data-observability/result", () => {
     expect(wire.thrownToNext).toBeInstanceOf(BadDataException);
     expect(wire.statusCode).toBeUndefined();
   });
+
+  test("parses a gzip-inflated Buffer body in ResourceAiAgentAuthorization before authenticating", async () => {
+    const agent: ResourceAiAgent = makeAgent();
+    authenticate.mockResolvedValue(agent);
+    const dataStoreId: string = ObjectID.generate().toString();
+    const acceptResult: jest.SpyInstance = jest
+      .spyOn(DataObservabilityAgentCollect, "acceptResult")
+      .mockResolvedValue({ accepted: true, tables: 5, schemaChanges: 1 });
+
+    const payloadBuffer: Buffer = Buffer.from(
+      JSON.stringify({
+        agentId: AGENT_ID.toString(),
+        agentKey: AGENT_KEY,
+        dataStoreId,
+        error: null,
+      }),
+      "utf8",
+    );
+
+    const wire: WireResponse = await call("/data-observability/result", {
+      body: payloadBuffer as unknown as JSONObject,
+    });
+
+    expect(wire.statusCode).toBe(200);
+    expect(wire.body).toEqual({ accepted: true, tables: 5, schemaChanges: 1 });
+    expect(acceptResult).toHaveBeenCalledWith(
+      agent,
+      expect.objectContaining({ dataStoreId }),
+    );
+  });
+
+  test("rejects malformed or non-object Buffer bodies with 400", async () => {
+    const malformed: WireResponse = await call("/data-observability/result", {
+      body: Buffer.from("{not-json", "utf8") as unknown as JSONObject,
+    });
+    expect(malformed.statusCode).toBe(400);
+
+    const nonObject: WireResponse = await call("/data-observability/result", {
+      body: Buffer.from("[1,2,3]", "utf8") as unknown as JSONObject,
+    });
+    expect(nonObject.statusCode).toBe(400);
+  });
 });
 
 describe("toWireJob", () => {

@@ -54,8 +54,8 @@ const tableNamesOf: (services: Array<DatabaseService<any>>) => Array<string> = (
 };
 
 describe("the stores of each resource's custom field values", () => {
-  test("there are ten definition tables, and a store for each", () => {
-    expect(definitionModels).toHaveLength(10);
+  test("there are eleven definition tables, and a store for each", () => {
+    expect(definitionModels).toHaveLength(11);
 
     expect(
       getCustomFieldValueStores()

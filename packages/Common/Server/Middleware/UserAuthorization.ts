@@ -29,9 +29,6 @@ import ProjectBlockedException from "../../Types/Exception/ProjectBlockedExcepti
 import ProjectGoneException from "../../Types/Exception/ProjectGoneException";
 import SsoAuthorizationException from "../../Types/Exception/SsoAuthorizationException";
 import TenantNotFoundException from "../../Types/Exception/TenantNotFoundException";
-import HashedString from "../../Types/HashedString";
-import { JSONObject } from "../../Types/JSON";
-import JSONFunctions from "../../Types/JSONFunctions";
 import JSONWebTokenData from "../../Types/JsonWebTokenData";
 import JsonWebTokenPurpose from "../../Types/JsonWebTokenPurpose";
 import ObjectID from "../../Types/ObjectID";
@@ -54,7 +51,9 @@ import Permission, {
   UserTenantAccessPermission,
 } from "../../Types/Permission";
 import UserType from "../../Types/UserType";
-import UserPermissionUtil from "../Utils/UserPermission/UserPermission";
+import UserPermissionUtil, {
+  SerializedPermissionHash,
+} from "../Utils/UserPermission/UserPermission";
 import CallerPermission, {
   PermissionListModel,
 } from "../Utils/Permission/CallerPermission";
@@ -1192,17 +1191,16 @@ export default class UserMiddleware {
       }
     }
 
-    // set permission hash.
+    // set permission hash (reuses precomputed L1 native SHA-256 digest when cached).
 
     if (oneuptimeRequest.userGlobalAccessPermission) {
-      const serializedValue: JSONObject = JSONFunctions.serialize(
-        oneuptimeRequest.userGlobalAccessPermission,
-      );
-      const globalValue: string = JSON.stringify(serializedValue);
-      const globalPermissionsHash: string = await HashedString.hashValue(
-        globalValue,
-        null,
-      );
+      const globalSerialized: SerializedPermissionHash =
+        UserPermissionUtil.getSerializedGlobalPermission(
+          userId,
+          oneuptimeRequest.userGlobalAccessPermission,
+        );
+      const globalValue: string = globalSerialized.serializedJson;
+      const globalPermissionsHash: string = globalSerialized.sha256Hex;
 
       if (
         !(
@@ -1222,16 +1220,14 @@ export default class UserMiddleware {
       tenantId &&
       oneuptimeRequest.userTenantAccessPermission[tenantId.toString()]
     ) {
-      const projectValue: string = JSON.stringify(
-        JSONFunctions.serialize(
+      const projectSerialized: SerializedPermissionHash =
+        UserPermissionUtil.getSerializedTenantPermission(
+          userId,
+          tenantId,
           oneuptimeRequest.userTenantAccessPermission[tenantId.toString()]!,
-        ),
-      );
-
-      const projectPermissionsHash: string = await HashedString.hashValue(
-        projectValue,
-        null,
-      );
+        );
+      const projectValue: string = projectSerialized.serializedJson;
+      const projectPermissionsHash: string = projectSerialized.sha256Hex;
 
       if (
         !(

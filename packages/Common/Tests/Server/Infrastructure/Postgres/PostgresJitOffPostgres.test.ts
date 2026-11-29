@@ -1,4 +1,6 @@
-import dataSourceOptions from "../../../../Server/Infrastructure/Postgres/DataSourceOptions";
+import dataSourceOptions, {
+  postgresStartupOptions,
+} from "../../../../Server/Infrastructure/Postgres/DataSourceOptions";
 import { afterAll, beforeAll, describe, expect, test } from "@jest/globals";
 import timers from "timers";
 import { DataSource, QueryRunner } from "typeorm";
@@ -171,6 +173,47 @@ describePostgres("Postgres's JIT compiler on OneUptime's connections", () => {
     const rows: Array<{ jit: string }> = await database.query("SHOW jit");
 
     expect(rows[0]!.jit).toBe("off");
+  });
+
+  test("a connection opened with idleSessionTimeoutMs=0 still has jit off", async () => {
+    const production: PostgresConnectionOptions =
+      dataSourceOptions as PostgresConnectionOptions;
+    const noIdleTimeoutDb: DataSource = new DataSource({
+      ...production,
+      host:
+        process.env["POSTGRES_JIT_TEST_DATABASE_HOST"] ||
+        process.env["DATABASE_HOST"] ||
+        "localhost",
+      port: Number(
+        process.env["POSTGRES_JIT_TEST_DATABASE_PORT"] ||
+          process.env["DATABASE_PORT"] ||
+          5400,
+      ),
+      username: process.env["DATABASE_USERNAME"] || "postgres",
+      password: process.env["DATABASE_PASSWORD"] || "password",
+      database:
+        process.env["POSTGRES_JIT_TEST_DATABASE_NAME"] ||
+        process.env["DATABASE_NAME"] ||
+        "oneuptimedb",
+      extra: {
+        ...(production.extra as Record<string, unknown>),
+        ...postgresStartupOptions(0),
+      },
+      entities: [],
+      migrations: [],
+      migrationsRun: false,
+      synchronize: false,
+    });
+
+    await noIdleTimeoutDb.initialize();
+    try {
+      const rows: Array<{ jit: string }> =
+        await noIdleTimeoutDb.query("SHOW jit");
+
+      expect(rows[0]!.jit).toBe("off");
+    } finally {
+      await noIdleTimeoutDb.destroy();
+    }
   });
 
   /*

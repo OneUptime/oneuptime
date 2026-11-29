@@ -2035,7 +2035,6 @@ describe("the components that hand a tooltip on, and their callers (#8423)", () 
   test("holds the pages that word a colour's tooltip, every one said to be translated", () => {
     for (const file of [
       "App/FeatureSet/Dashboard/src/Components/Service/ServiceElement.tsx",
-      "App/FeatureSet/Dashboard/src/Components/TelemetryService/TelemetryServiceElement.tsx",
     ]) {
       expect(statesIn(file, "<ColorSquareCube tooltip>")).toEqual([
         [true, true],

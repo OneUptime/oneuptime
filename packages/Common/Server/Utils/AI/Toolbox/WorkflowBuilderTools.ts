@@ -100,6 +100,7 @@ import MonitorCustomFieldService from "../../../Services/MonitorCustomFieldServi
 import OnCallDutyPolicyCustomFieldService from "../../../Services/OnCallDutyPolicyCustomFieldService";
 import ScheduledMaintenanceCustomFieldService from "../../../Services/ScheduledMaintenanceCustomFieldService";
 import SecurityCaseCustomFieldService from "../../../Services/SecurityCaseCustomFieldService";
+import ServiceCustomFieldService from "../../../Services/ServiceCustomFieldService";
 import StatusPageCustomFieldService from "../../../Services/StatusPageCustomFieldService";
 import TeamCustomFieldService from "../../../Services/TeamCustomFieldService";
 import TeamMemberCustomFieldService from "../../../Services/TeamMemberCustomFieldService";
@@ -496,6 +497,16 @@ export const CUSTOM_FIELD_READERS: Dictionary<ReadCustomFieldDefinitionsFunction
     },
     SecurityCaseCustomField: async (ctx: ToolContext) => {
       return await SecurityCaseCustomFieldService.findBy({
+        query: { projectId: ctx.projectId },
+        select: { name: true, customFieldType: true, dropdownOptions: true },
+        sort: { createdAt: SortOrder.Ascending },
+        limit: 100,
+        skip: 0,
+        props: ctx.props,
+      });
+    },
+    ServiceCustomField: async (ctx: ToolContext) => {
+      return await ServiceCustomFieldService.findBy({
         query: { projectId: ctx.projectId },
         select: { name: true, customFieldType: true, dropdownOptions: true },
         sort: { createdAt: SortOrder.Ascending },

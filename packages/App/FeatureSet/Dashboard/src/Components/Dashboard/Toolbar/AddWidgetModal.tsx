@@ -25,6 +25,7 @@ import {
   findCategoryByName,
   getFirstWidget,
   groupWidgetCategories,
+  isInfrastructureResourceTableCategory,
   searchWidgetCatalog,
 } from "./WidgetCatalog";
 
@@ -74,6 +75,7 @@ const AddWidgetModal: FunctionComponent<ComponentProps> = (
   const [selectedCategoryName, setSelectedCategoryName] = useState<
     string | null
   >(null);
+  const [hideResourceTables, setHideResourceTables] = useState<boolean>(false);
   const searchInputRef: React.RefObject<HTMLInputElement> =
     useRef<HTMLInputElement>(null);
 
@@ -100,6 +102,25 @@ const AddWidgetModal: FunctionComponent<ComponentProps> = (
   const visibleCategories: Array<WidgetCatalogCategory> = selectedCategory
     ? [selectedCategory]
     : matchingCatalog;
+
+  const coreVisibleCategories: Array<WidgetCatalogCategory> =
+    visibleCategories.filter((category: WidgetCatalogCategory): boolean => {
+      return !isInfrastructureResourceTableCategory(category);
+    });
+
+  const infraTableVisibleCategories: Array<WidgetCatalogCategory> =
+    visibleCategories.filter((category: WidgetCatalogCategory): boolean => {
+      return isInfrastructureResourceTableCategory(category);
+    });
+
+  const infraTableWidgetCount: number = countWidgets(
+    infraTableVisibleCategories,
+  );
+  const showGroupedInfraHeader: boolean =
+    !selectedCategory &&
+    !isSearching &&
+    coreVisibleCategories.length > 0 &&
+    infraTableVisibleCategories.length > 0;
 
   const railSections: Array<WidgetCategoryGroupSection> = useMemo(() => {
     return groupWidgetCategories(matchingCatalog);
@@ -341,7 +362,7 @@ const AddWidgetModal: FunctionComponent<ComponentProps> = (
               </div>
             )}
 
-            {visibleCategories.map((category: WidgetCatalogCategory) => {
+            {coreVisibleCategories.map((category: WidgetCatalogCategory) => {
               const categoryColors: IconColorClasses = getCategoryColorClasses(
                 category.name,
               );
@@ -400,6 +421,102 @@ const AddWidgetModal: FunctionComponent<ComponentProps> = (
                 </section>
               );
             })}
+
+            {showGroupedInfraHeader && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5"
+                data-testid="widget-catalog-infra-tables-group"
+              >
+                <div className="min-w-0">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-700">
+                    {translator.translateText("Infrastructure Resource Tables")}
+                  </h4>
+                  <p className="mt-0.5 text-xs text-gray-500">
+                    {translator.translateTemplate(
+                      "{{count}} single-resource inventory tables across Kubernetes, Docker, Podman, virtualization, and storage.",
+                      { count: translator.formatNumber(infraTableWidgetCount) },
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="toggle-infra-tables-visibility"
+                  onClick={() => {
+                    setHideResourceTables((prev: boolean): boolean => {
+                      return !prev;
+                    });
+                  }}
+                  className="shrink-0 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
+                >
+                  {hideResourceTables
+                    ? translator.translateText("Show tables")
+                    : translator.translateText("Hide tables")}
+                </button>
+              </div>
+            )}
+
+            {(!showGroupedInfraHeader || !hideResourceTables) &&
+              infraTableVisibleCategories.map(
+                (category: WidgetCatalogCategory) => {
+                  const categoryColors: IconColorClasses =
+                    getCategoryColorClasses(category.name);
+
+                  return (
+                    <section key={category.name}>
+                      <div className="mb-2 flex items-center gap-2">
+                        <span
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded ${categoryColors.bg} ${categoryColors.text}`}
+                        >
+                          <Icon icon={category.icon} className="h-3.5 w-3.5" />
+                        </span>
+                        <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-600">
+                          {translator.translateText(category.name)}
+                        </h4>
+                        <span className="text-xs text-gray-500">
+                          ({translator.formatNumber(category.items.length)})
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                        {category.items.map((item: WidgetCatalogItem) => {
+                          return (
+                            <button
+                              key={item.type}
+                              type="button"
+                              data-testid={`widget-card-${item.type}`}
+                              title={translator.translateText(item.description)}
+                              onClick={() => {
+                                addWidget(item.type);
+                              }}
+                              className="group relative flex items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/30 focus:outline-none focus:ring-1 focus:ring-indigo-300"
+                            >
+                              <div
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ring-1 ring-inset transition-colors ${categoryColors.bg} ${categoryColors.ring} ${categoryColors.text}`}
+                              >
+                                <Icon
+                                  icon={item.icon}
+                                  className="h-3.5 w-3.5"
+                                />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-sm font-medium text-gray-800">
+                                  {translator.translateText(item.label)}
+                                </div>
+                                <div className="truncate text-xs text-gray-500">
+                                  {translator.translateText(item.description)}
+                                </div>
+                              </div>
+                              <Icon
+                                icon={IconProp.Add}
+                                className="h-4 w-4 shrink-0 text-indigo-400 opacity-0 transition-opacity group-hover:opacity-100"
+                              />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  );
+                },
+              )}
           </div>
         </div>
       </div>
