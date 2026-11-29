@@ -4,6 +4,7 @@ import Permission, {
   PermissionHelper,
   PermissionProps,
 } from "../../../../Types/Permission";
+import { getHandDrawnButtonStateClassName } from "../../Button/ButtonStates";
 import Icon from "../../Icon/Icon";
 import GrantablePermission from "../../../Utils/GrantablePermission";
 import PermissionGate from "../../../Utils/PermissionGate";
@@ -422,7 +423,7 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
                     isActive
                       ? "bg-indigo-50 text-indigo-700 font-medium"
                       : isDimmed
-                        ? "text-gray-400 cursor-default"
+                        ? "text-gray-300 cursor-default"
                         : "text-gray-700 hover:bg-gray-100"
                   }`}
                   onClick={() => {
@@ -481,11 +482,15 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
                   aria-pressed={isSelected}
                   className={`w-full text-left px-4 py-2.5 border-b border-gray-100 transition-colors ${
                     !isGrantable
-                      ? "bg-gray-50 text-gray-500 cursor-not-allowed opacity-75"
+                      ? "bg-gray-50 text-gray-500"
                       : isSelected
                         ? "bg-indigo-50 border-l-2 border-l-indigo-500"
-                        : "hover:bg-gray-50"
-                  }`}
+                        : ""
+                  } ${getHandDrawnButtonStateClassName({
+                    isLocked: !isGrantable,
+                    holdsItsReason: true,
+                    hoverClassName: isSelected ? "" : "hover:bg-gray-50",
+                  })}`}
                   onClick={() => {
                     handlePermissionClick(perm);
                   }}

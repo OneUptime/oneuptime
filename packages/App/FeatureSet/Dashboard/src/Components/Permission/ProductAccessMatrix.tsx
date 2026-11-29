@@ -360,7 +360,7 @@ const MatrixRow: FunctionComponent<MatrixRowProps> = (
             value: label.id,
             label: label.name || label.id,
             isUserContent: true,
-            color: label.color ? new Color(label.color) : undefined,
+            ...(label.color ? { color: new Color(label.color) } : {}),
           };
         },
       );
@@ -421,8 +421,9 @@ const MatrixRow: FunctionComponent<MatrixRowProps> = (
     }
 
     if (shownScope === PermissionScope.Owned) {
-      return translator.translateText(
-        SCOPE_SHORT_TITLES[PermissionScope.Owned],
+      return (
+        translator.translateText(SCOPE_SHORT_TITLES[PermissionScope.Owned]) ||
+        SCOPE_SHORT_TITLES[PermissionScope.Owned]
       );
     }
 
@@ -432,11 +433,15 @@ const MatrixRow: FunctionComponent<MatrixRowProps> = (
       },
     );
 
+    const labelsScopeTitle: string =
+      translator.translateText(SCOPE_SHORT_TITLES[PermissionScope.Labels]) ||
+      SCOPE_SHORT_TITLES[PermissionScope.Labels];
+
     if (labelNames.length > 0) {
-      return `${translator.translateText(SCOPE_SHORT_TITLES[PermissionScope.Labels])}: ${labelNames.join(", ")}`;
+      return `${labelsScopeTitle}: ${labelNames.join(", ")}`;
     }
 
-    return translator.translateText(SCOPE_SHORT_TITLES[PermissionScope.Labels]);
+    return labelsScopeTitle;
   }, [shownLevel, shownScope, selectedLabelOptions, translator]);
 
   return (
