@@ -2723,8 +2723,9 @@ describe("the On-Call Logs a page leaves", () => {
     expect(logs).toContain('viewButtonText={"View Timeline"}');
     expect(logs).toContain('title: "View Status Message",');
     expect(logs).toContain("UserNotificationExecutionStatus.Error");
+    // Each as its notification log says it (#11416, #11525).
     expect(english(PERSONAL_ON_CALL_RULES)).toContain(
-      "**View Timeline** shows every message it sent and whether it was delivered.",
+      "**View Timeline** shows every message it sent and what became of it, as its notification log says it: **Delivered** for an SMS its carrier delivered, **Read** for a WhatsApp message you opened, and **Calling** while a call still rings.",
     );
     expect(english(REACHING_YOU)).toContain(
       "For a row whose status is **Error**, **View Status Message** says why",

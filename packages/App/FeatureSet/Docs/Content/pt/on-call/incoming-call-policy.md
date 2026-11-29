@@ -156,7 +156,7 @@ Uma regra faz tocar uma pessoa no número que ela verificou para chamadas recebi
 :::steps
 1. Abra **Configurações do usuário** > **Acionamentos e chamadas** > **Números de telefone recebidos**. **Acionamentos e chamadas** é uma seção do menu lateral que começa recolhida.
 2. No cartão **Números de telefone para roteamento de chamadas recebidas**, clique em **Adicionar: Número de telefone para roteamento de chamadas recebidas** e digite o número com o código do país, por exemplo `+15551234567`.
-3. Digite o código de 6 dígitos que o OneUptime envia por SMS para o número em **Código de verificação** e clique em **Verificar**. **Enviar um novo código** envia outro.
+3. Digite o código de 6 dígitos que o OneUptime envia por SMS para o número, no idioma em que você usa o OneUptime, em **Código de verificação** e clique em **Verificar**. **Enviar um novo código** envia outro.
 :::
 
 Cada pessoa pode ter um número verificado por projeto. Para trocá-lo, exclua antes o número antigo. Esses números são separados dos números de telefone em **Métodos de notificação**, que os acionamentos de plantão usam. Veja [Métodos de notificação](/docs/notifications/notification-methods).
@@ -169,17 +169,24 @@ Abra a política e escolha **Configurações** em **Avançado** no menu lateral 
 
 - **Atender chamadas**: **Atender as chamadas para os números desta política** é salvo assim que você o muda. Desligado, quem liga ouve que a linha não está disponível e ninguém é chamado; os números, as regras e os registros de chamadas são mantidos. Desligar pede confirmação antes, com **Parar de atender chamadas**. Enquanto está desligado, a **Visão geral** da política o indica, com **Voltar a atender chamadas** para religá-lo.
 - **Política de Repetição**: o que acontece quando ninguém atende depois da última regra. **Editar** pergunta **Se ninguém atender depois da última regra**: **Encerrar a chamada**, ou **Tocar de novo a partir da primeira regra** e **Quantas vezes mais?**.
-- **Mensagens de voz**: o que quem liga ouve. **Editar mensagens** as muda.
+- **Mensagens de voz**: o que quem liga ouve, e o idioma em que estão escritas. **Editar mensagens** as muda.
 
 | Configuração | O que faz | Em uma política nova |
 | --- | --- | --- |
 | **Mensagem de Saudação** | Lida quando alguém liga, antes de chamar qualquer pessoa. | "Please wait while we connect you to the on-call engineer." |
 | **Mensagem de Sem Resposta** | Lida quando todas as regras tocaram e ninguém atendeu, antes de a chamada terminar. | "No one is available. Please try again later." |
 | **Mensagem de Ninguém Disponível** | Lida quando não é possível chamar ninguém, por exemplo quando ninguém está de plantão. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Idioma** | O idioma em que as mensagens estão escritas, no qual quem liga as ouve. Em **Mais campos** de **Editar mensagens**. | Inglês |
 | **Atender as chamadas para os números desta política** | Desligado, cada pessoa que liga ouve "Sorry, this service is currently disabled." e a chamada termina. | Ligado |
 | **Se ninguém atender depois da última regra** | **Encerrar a chamada**, ou **Tocar de novo a partir da primeira regra**. | **Encerrar a chamada** |
 
-O Twilio lê as mensagens com uma voz sintetizada, então escreva-as do jeito que quer que soem. Uma mensagem deixada vazia é lida com as palavras do OneUptime, que o cartão mostra no lugar dela.
+O Twilio lê as mensagens com uma voz sintetizada, então escreva-as do jeito que quer que soem. Uma mensagem deixada vazia é lida com as palavras do OneUptime, que o cartão mostra no lugar dela. Essas palavras, e uma mensagem que você não mudou desde que a política foi criada, ficam marcadas como **Padrão**.
+
+### Mensagens no seu idioma
+
+Escreva as mensagens no idioma da sua equipe e escolha-o em **Idioma**: quem liga as ouve com uma voz desse idioma, uma voz feminina se a configuração do Twilio da política fala com uma voz feminina e uma masculina se fala com uma masculina. As próprias palavras do OneUptime na chamada também são ditas nele: uma mensagem deixada vazia, "Conectando você ao próximo engenheiro disponível." antes de a próxima pessoa ser chamada, e a frase de uma política que não atende chamadas. Abaixo do idioma, o cartão diz a voz que o fala, como **Lido por Vicki · Amazon Polly.**
+
+Uma configuração do Twilio que mantém a voz padrão da conta só fala inglês, então as chamadas dela são em inglês qualquer que seja o idioma, e o cartão diz isso. Escolha uma voz para ela em **Voz das chamadas**: veja [A voz com que as chamadas falam](/docs/self-hosted/twilio-integration#a-voz-com-que-as-chamadas-falam). Todo idioma em que uma chamada pode ser falada é oferecido; o persa não, porque nenhuma voz o fala. Uma política cujo idioma é o inglês, como toda política até você escolher outro, soa como sempre soou.
 
 ## Registros de chamadas
 
@@ -241,6 +248,8 @@ Um bloqueio de equipe sem rótulos em uma dessas permissões a retira. Para qual
 | Registros de chamadas, só leitura | `/api/incoming-call-log` |
 
 Uma regra criada pela API sem `escalateAfterSeconds` toca por 20 segundos, assim como uma que o Terraform cria sem `escalate_after_seconds`.
+
+As mensagens de uma política são os campos `greetingMessage`, `noAnswerMessage` e `noOneAvailableMessage` dela, e o idioma delas é o campo `greetingLanguage`: `de`, `ja`, `zh-TW` ou outro idioma em que uma chamada pode ser falada, ou vazio para inglês. Um idioma em que nenhuma chamada pode ser falada é recusado.
 
 ### Configurações de uma regra de escalonamento
 

@@ -156,7 +156,7 @@ Een regel laat een persoon overgaan op het nummer dat die persoon in dit project
 :::steps
 1. Open **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers**. **Oproepen en gesprekken** is een sectie van het zijmenu die ingeklapt begint.
 2. Klik in de kaart **Telefoonnummers voor inkomende oproeproutering** op **Telefoonnummer voor inkomende oproeproutering toevoegen** en vul het nummer in met de landcode, zoals `+15551234567`.
-3. Vul de 6-cijferige code die OneUptime per SMS naar het nummer stuurt in onder **Verificatiecode**, en klik op **Verifiëren**. **Nieuwe code sturen** stuurt een nieuwe.
+3. Vul de 6-cijferige code die OneUptime per SMS, in de taal waarin u OneUptime gebruikt, naar het nummer stuurt in onder **Verificatiecode**, en klik op **Verifiëren**. **Nieuwe code sturen** stuurt een nieuwe.
 :::
 
 Iedereen kan één geverifieerd nummer per project hebben. Om het te wijzigen, verwijdert u eerst het oude nummer. Deze nummers staan los van de telefoonnummers onder **Meldingsmethoden**, die oproepen voor bereikbaarheidsdiensten gebruiken. Zie [Meldingsmethoden](/docs/notifications/notification-methods).
@@ -169,17 +169,24 @@ Open het beleid en kies **Instellingen** onder **Geavanceerd** in het zijmenu er
 
 - **Gesprekken aannemen**: **Gesprekken naar de nummers van dit beleid aannemen** wordt opgeslagen zodra u de schakelaar omzet. Staat die uit, dan horen bellers dat de lijn niet beschikbaar is en wordt niemand gebeld; de nummers, regels en belogboeken blijven bewaard. Uitzetten vraagt eerst om bevestiging, met **Geen gesprekken meer aannemen**. Zolang het uit staat, zegt het **Overzicht** van het beleid dat, met **Weer gesprekken aannemen** om het weer aan te zetten.
 - **Herhaalbeleid**: wat er gebeurt als niemand opneemt na de laatste regel. **Bewerken** vraagt **Als niemand opneemt na de laatste regel**: **Gesprek beëindigen**, of **Opnieuw laten overgaan vanaf de eerste regel** en **Hoe vaak nog?**.
-- **Spraakberichten**: wat bellers horen. **Berichten bewerken** wijzigt ze.
+- **Spraakberichten**: wat bellers horen, en de taal waarin ze zijn geschreven. **Berichten bewerken** wijzigt ze.
 
 | Instelling | Wat het doet | Bij een nieuw beleid |
 | --- | --- | --- |
 | **Begroetingsbericht** | Wordt voorgelezen wanneer iemand belt, voordat iemand wordt gebeld. | "Please wait while we connect you to the on-call engineer." |
 | **Bericht bij geen antwoord** | Wordt voorgelezen wanneer elke regel is overgegaan en niemand heeft opgenomen, voordat het gesprek eindigt. | "No one is available. Please try again later." |
 | **Bericht bij niemand beschikbaar** | Wordt voorgelezen wanneer niemand gebeld kan worden, bijvoorbeeld als niemand dienst heeft. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Taal** | De taal waarin de berichten zijn geschreven, en waarin bellers ze horen. Onder **Meer velden** in **Berichten bewerken**. | Engels |
 | **Gesprekken naar de nummers van dit beleid aannemen** | Staat het uit, dan hoort elke beller "Sorry, this service is currently disabled." en eindigt het gesprek. | Aan |
 | **Als niemand opneemt na de laatste regel** | **Gesprek beëindigen**, of **Opnieuw laten overgaan vanaf de eerste regel**. | **Gesprek beëindigen** |
 
-Twilio leest de berichten voor met een tekst-naar-spraakstem, dus schrijf ze zoals u wilt dat ze klinken. Een leeg gelaten bericht wordt voorgelezen in de eigen woorden van OneUptime, die de kaart op zijn plaats toont.
+Twilio leest de berichten voor met een tekst-naar-spraakstem, dus schrijf ze zoals u wilt dat ze klinken. Een leeg gelaten bericht wordt voorgelezen in de eigen woorden van OneUptime, die de kaart op zijn plaats toont. Die woorden, en een bericht dat u niet hebt gewijzigd sinds het beleid is gemaakt, zijn gemarkeerd als **Standaard**.
+
+### Berichten in uw taal
+
+Schrijf de berichten in de taal van uw team en kies die onder **Taal**: bellers horen ze met een stem van die taal, een vrouwenstem als de Twilio-configuratie van het beleid met een vrouwenstem spreekt en een mannenstem als ze met een mannenstem spreekt. Ook de eigen woorden van OneUptime in het gesprek worden in die taal gezegd: een leeg gelaten bericht, "We verbinden u met de volgende beschikbare engineer." voordat de volgende persoon wordt gebeld, en de zin van een beleid dat geen gesprekken aanneemt. Onder de taal noemt de kaart de stem die hem spreekt, zoals **Voorgelezen door Vicki · Amazon Polly.**
+
+Een Twilio-configuratie die de standaardstem van haar account houdt, spreekt alleen Engels, dus haar gesprekken zijn in het Engels, welke taal ook is gekozen, en de kaart zegt dat. Kies er een stem voor in **Stem voor oproepen**: zie [De stem waarmee oproepen spreken](/docs/self-hosted/twilio-integration#de-stem-waarmee-oproepen-spreken). Elke taal waarin een gesprek kan worden uitgesproken, wordt aangeboden; Perzisch niet, omdat geen enkele stem het spreekt. Een beleid waarvan de taal Engels is, wat elk beleid is totdat u een andere kiest, klinkt zoals het altijd heeft geklonken.
 
 ## Belogboeken
 
@@ -241,6 +248,8 @@ Een blokkade van een team zonder labels op een van deze machtigingen neemt die w
 | Belogboeken, alleen lezen | `/api/incoming-call-log` |
 
 Een regel die via de API zonder `escalateAfterSeconds` wordt gemaakt, gaat 20 seconden over, en dat geldt ook voor een regel die Terraform zonder `escalate_after_seconds` maakt.
+
+De berichten van een beleid zijn de velden `greetingMessage`, `noAnswerMessage` en `noOneAvailableMessage`, en hun taal is het veld `greetingLanguage`: `de`, `ja`, `zh-TW` of een andere taal waarin een gesprek kan worden uitgesproken, of leeg voor Engels. Een taal waarin geen gesprek kan worden uitgesproken, wordt geweigerd.
 
 ### Instellingen van een escalatieregel
 

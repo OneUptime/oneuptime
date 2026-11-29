@@ -188,7 +188,7 @@ Ett larmsamtal till någon som använder OneUptime på ett annat språk är på 
 | Arabiska | `Google.ar-XA-Wavenet-A` | `Google.ar-XA-Wavenet-B` |
 | Persiska | Ingen: samtal är på engelska | Ingen: samtal är på engelska |
 
-Varken Amazon Polly eller Google har en persisk röst, så ett samtal till någon som använder OneUptime på persiska är på engelska, liksom alla samtal via ett konto som behåller sin standardröst, som bara talar engelska. Ett samtals logg sparar det samtalet sa, på det språk det sa det på. Samtalet som verifierar ett telefonnummer är också på språket hos den person som numret tillhör: det säger sin kod en siffra i taget, med en paus mellan siffrorna, tre gånger. Detsamma gäller **Skicka testsamtal** och testsamtalet på **Admin Dashboard > Inställningar > Samtal och SMS**, på språket hos den person som skickar dem. Hälsningarna i en policy för inkommande samtal är på engelska. Via din egen [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway) får ett samtal sina ord på engelska och på personens språk, persiska inräknat, och din gateway väljer rösten.
+Varken Amazon Polly eller Google har en persisk röst, så ett samtal till någon som använder OneUptime på persiska är på engelska, liksom alla samtal via ett konto som behåller sin standardröst, som bara talar engelska. Ett samtals logg sparar det samtalet sa, på det språk det sa det på. Samtalet som verifierar ett telefonnummer är också på språket hos den person som numret tillhör: det säger sin kod en siffra i taget, med en paus mellan siffrorna, tre gånger. Detsamma gäller **Skicka testsamtal** och testsamtalet på **Admin Dashboard > Inställningar > Samtal och SMS**, på språket hos den person som skickar dem. Hälsningarna i en policy för inkommande samtal sägs på det språk som dess team anger att de är skrivna på, av språkets röst av samma slag som kontots: se [Meddelanden på ditt språk](/docs/on-call/incoming-call-policy#meddelanden-på-ditt-språk). Via din egen [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway) får ett samtal sina ord på engelska och på personens språk, persiska inräknat, och din gateway väljer rösten.
 
 #### Projekt som väljer sin egen röst
 
@@ -292,6 +292,8 @@ När du lägger till ett telefonnummer för SMS eller samtal skickas dess verifi
 När ingen kod kan skickas säger dialogen varför i stället för att påstå att en kod har skickats: till exempel att inget Twilio-konto är konfigurerat, så länge det varken finns en standardkonfiguration för projektet eller konfigurationen för hela installationen ovan. Ett nummer vars första kod inte kan skickas läggs inte till, och formuläret visar orsaken, till exempel att Twilio nekar ett mottagarland.
 
 Ett nummer som är verifierat för SMS är också verifierat för samtal, utan en andra kod. Verifiering via samtal verifierar inte SMS, eftersom ett nummer som tar emot samtal, som en fast telefon, inte alltid kan ta emot textmeddelanden. Om Twilio accepterar en kod som aldrig kommer fram visar projektets SMS-logg dess leveransstatus.
+
+SMS:et med koden är på det språk som personen använder OneUptime på, liksom samtalet, med koden i slutet som vanliga siffror. Det ryms i ett enda SMS på alla språk: ett som är skrivet med latinska bokstäver skickas i GSM-7-alfabetet, så några få accenter, som spanskans ó, utelämnas, och ett på en annan skrift, som ryska eller japanska, i Unicode.
 
 ## Nästa steg
 

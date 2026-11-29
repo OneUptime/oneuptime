@@ -156,7 +156,7 @@ En regel ringer en person på det nummer som personen har verifierat för inkomm
 :::steps
 1. Öppna **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer**. **Jourlarm och samtal** är ett avsnitt i sidomenyn som börjar hopfällt.
 2. Klicka på **Lägg till Telefonnummer för inkommande samtalsroutning** i kortet **Telefonnummer för inkommande samtalsroutning** och ange numret med landsnummer, till exempel `+15551234567`.
-3. Ange den 6-siffriga kod som OneUptime skickar till numret via SMS under **Verifieringskod** och klicka på **Verifiera**. **Skicka en ny kod** skickar en ny.
+3. Ange den 6-siffriga kod som OneUptime skickar till numret via SMS, på det språk du använder OneUptime på, under **Verifieringskod** och klicka på **Verifiera**. **Skicka en ny kod** skickar en ny.
 :::
 
 Varje person kan ha ett verifierat nummer per projekt. För att byta det tar du först bort det gamla numret. De här numren är skilda från telefonnumren under **Aviseringsmetoder**, som jourlarm använder. Se [Aviseringsmetoder](/docs/notifications/notification-methods).
@@ -169,17 +169,24 @@ Nummer för inkommande samtal verifieras via SMS, så **SMS** måste först vara
 
 - **Besvara samtal**: **Besvara samtal till den här policyns nummer** sparas så snart du slår om den. Avstängd hör uppringare att linjen inte är tillgänglig, och ingen rings upp; dess nummer, regler och samtalsloggar behålls. Innan den stängs av frågar sidan först, med **Sluta besvara samtal**. Så länge den är avslagen säger policyns **Översikt** det, med **Besvara samtal igen** för att slå på den igen.
 - **Upprepningspolicy**: vad som händer när ingen svarar efter den sista regeln. **Redigera** frågar **Om ingen svarar efter den sista regeln**: **Avsluta samtalet**, eller **Ring igen från den första regeln** och **Hur många gånger till?**.
-- **Röstmeddelanden**: vad uppringare hör. **Redigera meddelanden** ändrar dem.
+- **Röstmeddelanden**: vad uppringare hör, och det språk de är skrivna på. **Redigera meddelanden** ändrar dem.
 
 | Inställning | Vad den gör | För en ny policy |
 | --- | --- | --- |
 | **Hälsningsmeddelande** | Läses upp när någon ringer, innan någon rings upp. | "Please wait while we connect you to the on-call engineer." |
 | **Meddelande vid inget svar** | Läses upp när varje regel har ringt och ingen har svarat, innan samtalet avslutas. | "No one is available. Please try again later." |
 | **Meddelande om att ingen är tillgänglig** | Läses upp när ingen kan ringas upp, till exempel när ingen har jour. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Språk** | Det språk som meddelandena är skrivna på och som uppringare hör dem på. Under **Fler fält** i **Redigera meddelanden**. | Engelska |
 | **Besvara samtal till den här policyns nummer** | Avstängd hör varje uppringare "Sorry, this service is currently disabled.", och samtalet avslutas. | På |
 | **Om ingen svarar efter den sista regeln** | **Avsluta samtalet**, eller **Ring igen från den första regeln**. | **Avsluta samtalet** |
 
-Twilio läser upp meddelandena med en text-till-tal-röst, så skriv dem som du vill att de ska låta. Ett meddelande som lämnas tomt läses upp med OneUptimes egna ord, som kortet visar i dess ställe.
+Twilio läser upp meddelandena med en text-till-tal-röst, så skriv dem som du vill att de ska låta. Ett meddelande som lämnas tomt läses upp med OneUptimes egna ord, som kortet visar i dess ställe. De orden, och ett meddelande som du inte har ändrat sedan policyn skapades, är markerade med **Standard**.
+
+### Meddelanden på ditt språk
+
+Skriv meddelandena på ditt teams språk och välj det under **Språk**: uppringare hör dem med en röst på det språket, en kvinnoröst om policyns Twilio-konfiguration talar med en kvinnoröst och en mansröst om den talar med en mansröst. OneUptimes egna ord i samtalet sägs också på det: ett meddelande som lämnas tomt, "Vi kopplar dig till nästa lediga tekniker." innan nästa person rings upp, och meningen från en policy som inte besvarar samtal. Under språket nämner kortet rösten som talar det, till exempel **Uppläst av Vicki · Amazon Polly.**
+
+En Twilio-konfiguration som behåller sitt kontos standardröst talar bara engelska, så dess samtal är på engelska oavsett språk, och kortet säger det. Välj en röst för den i **Röst för samtal**: se [Rösten som samtalen använder](/docs/self-hosted/twilio-integration#rösten-som-samtalen-använder). Alla språk som ett samtal kan talas på erbjuds; persiska erbjuds inte, eftersom ingen röst talar det. En policy vars språk är engelska, vilket varje policy har tills du väljer ett annat, låter som den alltid har gjort.
 
 ## Samtalsloggar
 
@@ -241,6 +248,8 @@ Ett teams spärr utan etiketter på en av de här behörigheterna tar bort den. 
 | Samtalsloggar, endast läsning | `/api/incoming-call-log` |
 
 En regel som skapas via API:et utan `escalateAfterSeconds` ringer i 20 sekunder, och det gör även en regel som Terraform skapar utan `escalate_after_seconds`.
+
+En policys meddelanden är dess `greetingMessage`, `noAnswerMessage` och `noOneAvailableMessage`, och deras språk är dess `greetingLanguage`: `de`, `ja`, `zh-TW` eller ett annat språk som ett samtal kan talas på, eller tomt för engelska. Ett språk som inget samtal kan talas på avvisas.
 
 ### Inställningar för en eskaleringsregel
 

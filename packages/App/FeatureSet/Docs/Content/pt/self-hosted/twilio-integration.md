@@ -188,7 +188,7 @@ A chamada de um acionamento de plantão para quem usa o OneUptime em outro idiom
 | Árabe | `Google.ar-XA-Wavenet-A` | `Google.ar-XA-Wavenet-B` |
 | Persa | Nenhuma: as chamadas são em inglês | Nenhuma: as chamadas são em inglês |
 
-Nem o Amazon Polly nem o Google têm uma voz em persa, então uma chamada para quem usa o OneUptime em persa é em inglês, como toda chamada por uma conta que mantém a voz padrão, que só fala inglês. O log de uma chamada guarda o que a chamada disse, no idioma em que disse. A chamada que verifica um número de telefone também é no idioma da pessoa dona do número: ela diz o código um dígito de cada vez, com uma pausa entre os dígitos, três vezes. O mesmo vale para **Enviar chamada de teste** e para a chamada de teste de **Admin Dashboard > Configurações > Chamadas e SMS**, no idioma da pessoa que as envia. As saudações de uma política de chamadas recebidas são em inglês. Pelo seu próprio [Gateway de SMS e chamadas](/docs/self-hosted/sms-and-call-gateway), uma chamada recebe as palavras dela em inglês e no idioma da pessoa, persa incluído, e o seu gateway escolhe a voz.
+Nem o Amazon Polly nem o Google têm uma voz em persa, então uma chamada para quem usa o OneUptime em persa é em inglês, como toda chamada por uma conta que mantém a voz padrão, que só fala inglês. O log de uma chamada guarda o que a chamada disse, no idioma em que disse. A chamada que verifica um número de telefone também é no idioma da pessoa dona do número: ela diz o código um dígito de cada vez, com uma pausa entre os dígitos, três vezes. O mesmo vale para **Enviar chamada de teste** e para a chamada de teste de **Admin Dashboard > Configurações > Chamadas e SMS**, no idioma da pessoa que as envia. As saudações de uma política de chamadas recebidas são ditas no idioma em que a equipe dela diz que estão escritas, pela voz desse idioma do mesmo tipo que a da conta: veja [Mensagens no seu idioma](/docs/on-call/incoming-call-policy#mensagens-no-seu-idioma). Pelo seu próprio [Gateway de SMS e chamadas](/docs/self-hosted/sms-and-call-gateway), uma chamada recebe as palavras dela em inglês e no idioma da pessoa, persa incluído, e o seu gateway escolhe a voz.
 
 #### Projetos que escolhem a própria voz
 
@@ -292,6 +292,8 @@ Adicionar um número de telefone para SMS ou chamadas envia o código de verific
 Quando nenhum código pode ser enviado, o diálogo diz por quê, em vez de afirmar que um código foi enviado: por exemplo, que nenhuma conta do Twilio está configurada, até que exista uma configuração padrão do projeto ou a configuração da instalação descrita acima. Um número cujo primeiro código não pode ser enviado não é adicionado, e o formulário mostra o motivo, como o Twilio recusar um país de destino.
 
 Um número verificado para SMS também fica verificado para chamadas, sem um segundo código. A verificação por chamada não verifica o SMS, porque um número que recebe chamadas, como um telefone fixo, nem sempre consegue receber mensagens de texto. Se o Twilio aceitar um código que nunca chega, o log de SMS do projeto mostra o status de entrega dele.
+
+O SMS com o código fica no idioma em que a pessoa usa o OneUptime, como a chamada, com o código no final em dígitos simples. Ele cabe em um único SMS em todos os idiomas: um escrito em letras latinas sai no alfabeto GSM-7, então alguns acentos, como o ó do espanhol, são omitidos, e um em outra escrita, como russo ou japonês, em Unicode.
 
 ## Próximos passos
 

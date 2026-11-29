@@ -25,7 +25,7 @@ flowchart TB
     ack["Du bekræfter"] -.->|"stopper resten"| third
 ```
 
-De fleste beskeder kan bekræfte tilkaldet: e-mails, sms'er og beskeder i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har et bekræftelseslink, og et opkald beder dig trykke 1. Kan du ikke tage et tilkald, kan du eskalere det fra de samme beskeder, og et opkald beder dig trykke 2: politikken tilkalder straks sit næste niveau, og du bliver ikke tilkaldt om det igen. Se [Eskalér et tilkald](/docs/on-call/escalation-rules#eskalér-et-tilkald). Hvert tilkald, du får, står under **Brugerindstillinger → Vagtlogs**, hvor **Vis tidslinje** viser hver sendt besked, og om den blev leveret.
+De fleste beskeder kan bekræfte tilkaldet: e-mails, sms'er og beskeder i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har et bekræftelseslink, og et opkald beder dig trykke 1. Kan du ikke tage et tilkald, kan du eskalere det fra de samme beskeder, og et opkald beder dig trykke 2: politikken tilkalder straks sit næste niveau, og du bliver ikke tilkaldt om det igen. Se [Eskalér et tilkald](/docs/on-call/escalation-rules#eskalér-et-tilkald). Hvert tilkald, du får, står under **Brugerindstillinger → Vagtlogs**, hvor **Vis tidslinje** viser hver sendt besked, og hvad der blev af den, sådan som dens notifikationslog siger det: **Leveret** for en SMS, som operatøren har leveret, **Læst** for en WhatsApp-besked, du har åbnet, og **Ringer op**, mens et opkald stadig ringer.
 
 ### Hvad et opkald siger
 
@@ -50,7 +50,7 @@ Opkaldet nævner dit projekt. Et opkald, der ikke hører til et projekt, for eks
 
 Et opkald er på det sprog, du bruger OneUptime på, når den Twilio-konto, det går ud gennem, taler med en af OneUptimes stemmer: alt, hvad det siger, svarene på dine taster medregnet, med en stemme på dit sprog, en kvindestemme, hvis kontoens stemme er en kvindestemme, og en mandsstemme, hvis den er en mandsstemme. Tasterne er de samme: 1 for at bekræfte, 2 for at eskalere. Et opkald gennem en konto, der beholder sin standardstemme, er på engelsk, og det samme er et opkald til en, der bruger OneUptime på persisk, som ingen stemme taler: se [Den stemme, opkaldene taler med](/docs/self-hosted/twilio-integration#den-stemme-opkaldene-taler-med).
 
-Opkaldet, der bekræfter dit telefonnummer, er også på dit sprog: det siger sin kode ét ciffer ad gangen, med en pause mellem cifrene, tre gange. Et opkald gennem din installations egen [SMS- og opkaldsgateway](/docs/self-hosted/sms-and-call-gateway) får sine ord på dit sprog, og gatewayen vælger stemmen.
+Opkaldet, der bekræfter dit telefonnummer, er også på dit sprog: det siger sin kode ét ciffer ad gangen, med en pause mellem cifrene, tre gange. Det samme gælder SMS'en med din bekræftelseskode: koden står til sidst som almindelige cifre, og den fylder én SMS uanset dit sprog. Et opkald gennem din installations egen [SMS- og opkaldsgateway](/docs/self-hosted/sms-and-call-gateway) får sine ord på dit sprog, og gatewayen vælger stemmen.
 
 ## Én rækkefølge til alt
 
