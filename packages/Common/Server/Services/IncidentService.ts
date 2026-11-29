@@ -437,6 +437,8 @@ type IncidentUpdatePayload = {
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy applies the exact same applyIncidentSelfPrivacyFilter as onBeforeFind.
+  public override supportsParallelListCount: boolean = true;
   /*
    * The creates that declare an incident from a template through
    * createFromTemplate, and the template each one names. Only that method

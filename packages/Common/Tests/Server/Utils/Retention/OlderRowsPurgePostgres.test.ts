@@ -429,8 +429,10 @@ describePostgres("the purge by age, on Postgres", () => {
 
     const removed: Array<number> = [];
     const deletesPerBatch: Array<number> = [];
-    // The most ids one DELETE named.
-    let largestDelete: number = 0;
+    const selectsPerBatch: Array<number> = [];
+    const deleteSqls: Array<string> = [];
+
+    const SELECT_STATEMENT: RegExp = /^SELECT\b/i;
 
     for (let batch: number = 0; batch < 10; batch++) {
       statements = [];
@@ -441,21 +443,16 @@ describePostgres("the purge by age, on Postgres", () => {
           return DELETE_OF("UserSession").test(statement.sql);
         },
       );
+      const selects: Array<Statement> = statements.filter(
+        (statement: Statement): boolean => {
+          return SELECT_STATEMENT.test(statement.sql);
+        },
+      );
       deletesPerBatch.push(deletes.length);
+      selectsPerBatch.push(selects.length);
 
-      // The ids each DELETE binds, one parameter each or in an array.
       for (const statement of deletes) {
-        const ids: Array<unknown> = statement.parameters
-          .flatMap((parameter: unknown): Array<unknown> => {
-            return Array.isArray(parameter) ? parameter : [parameter];
-          })
-          .filter((parameter: unknown): boolean => {
-            return (
-              typeof parameter === "string" && ObjectID.isValidUUID(parameter)
-            );
-          });
-
-        largestDelete = Math.max(largestDelete, ids.length);
+        deleteSqls.push(statement.sql);
       }
 
       statements = null;
@@ -466,8 +463,13 @@ describePostgres("the purge by age, on Postgres", () => {
     }
 
     expect(removed).toEqual([1000, 1000, 500, 0]);
-    expect(deletesPerBatch).toEqual([1, 1, 1, 0]);
-    expect(largestDelete).toBe(OLDER_ROWS_PURGE_BATCH_SIZE);
+    // Single-statement fast path: one bounded DELETE per batch, no pre-fetch SELECT and no ORDER BY.
+    expect(deletesPerBatch).toEqual([1, 1, 1, 1]);
+    expect(selectsPerBatch).toEqual([0, 0, 0, 0]);
+    for (const sql of deleteSqls) {
+      expect(sql).toContain(`LIMIT ${OLDER_ROWS_PURGE_BATCH_SIZE}`);
+      expect(sql).not.toMatch(/\bORDER BY\b/i);
+    }
 
     // The ten 29 days past expiry and the ten live ones are all that is left.
     expect(await countOf("UserSession")).toBe(20);

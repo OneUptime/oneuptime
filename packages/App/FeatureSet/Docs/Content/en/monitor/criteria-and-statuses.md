@@ -182,9 +182,14 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | **Private** | Why it is private: a privacy rule, or the criteria. A private incident shows on no status page and tells no subscriber, and only its owners, the Project Owners and the Project Admins can see it. |
 | **Label Rules** | The label rules whose labels change which on-call rules page it. |
 | **On-call rules** | The on-call rules that match it. A rule that matches who owns an alert says which owner made it match. |
-| **On-call policy** | Each policy those rules run: who its first escalation rule reaches right now and by what, and who it can't reach, and why. |
+| **On-call policy** | Each policy those rules run: who its first and later escalation rules reach right now and by what, whether it repeats, and who it can't reach, and why. |
 | **Status pages** | The status pages that show it, each with the monitor group it shows the monitor through. |
+| **Chat channels** | Matching Slack, Microsoft Teams and Mattermost notification rules that post on status changes, incidents or alerts. |
+| **Grouping rule** | The alert or incident grouping rule that matches and any episode on-call policies it routes to. |
 | **Incident Rule** | For an alert: the alert incident rule that declares an incident from it, right away or once the alert has stayed open, and that incident, told as any incident is. |
+| **Workflows** | Enabled workflows triggered when this monitor updates its status or opens a public incident or alert. |
+| **Dependencies** | Upstream monitors this monitor depends on, noting when one is currently suppressing alerts. |
+| **Maintenance** | Ongoing or upcoming scheduled maintenance windows covering this monitor. |
 
 ### What stops people being told
 
@@ -195,6 +200,8 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | The monitor opens alerts, and only incidents have on-call rules. | **Set Up Paging** |
 | An on-call policy has no escalation rules. | **Open On-Call Policy** |
 | An on-call policy reaches nobody right now. | **Open On-Call Policy** |
+| An on-call policy reaches nobody in a later escalation level right now. | **Open On-Call Policy** |
+| An on-call policy has repeat turned on with 0 repeats, so it stops after one pass. | **Open On-Call Policy** |
 | Someone a policy pages can't be reached: they opted out, have no verified method, or have no rule for the severity in a project that doesn't fall back. | **Open Readiness** |
 | SMS, calls, WhatsApp or Telegram are off in the project. | **Open Notification Channels** |
 | The project has no balance left for SMS and calls (OneUptime Cloud). | **Open Billing** |

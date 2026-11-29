@@ -642,8 +642,9 @@ describe("what reads through PagedFind", () => {
       .split(/\s+/)
       .join("");
 
-    expect(source).toContain("awaitPagedFind.find(this.getRepository(),{");
+    expect(source).toContain("awaitPagedFind.find(repository,{");
     expect(source).not.toContain("this.getRepository().find(");
+    expect(source).not.toContain("repository.find(");
   });
 });
 

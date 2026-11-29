@@ -60,10 +60,10 @@ export const IncomingRequestSecretsCopy: {
   monitorRefusedNote: string;
   monitorWouldBeRefusedNote: string;
 } = {
-  pageTitle: translationKey("Incoming Request Secrets"),
+  pageTitle: translationKey("Inbound Webhook Secrets"),
   requirementCardTitle: translationKey("Require a Secret"),
   requirementCardDescription: translationKey(
-    "Make every Incoming Request monitor in this project refuse requests that do not send one of its secrets, whoever set the monitor up.",
+    "Make every Incoming Request monitor in this project refuse inbound webhook requests that do not send one of its secrets, whoever set the monitor up.",
   ),
   switchTitle: translationKey("Require a secret on every request"),
   switchOnDescription: translationKey(
@@ -85,11 +85,11 @@ export const IncomingRequestSecretsCopy: {
     "Requests without one of this project's secrets are refused from now on. Monitors whose senders send none yet may go offline and raise incidents.",
   ),
   confirmTurnOnButton: translationKey("Require a Secret"),
-  tableTitle: translationKey("Secrets"),
+  tableTitle: translationKey("Inbound Webhook Secrets"),
   tableDescription: translationKey(
-    "Senders send one of these. To replace one, create a new secret, move your senders to it, then delete the old one once its Last Used stops changing.",
+    "Secrets external callers send to OneUptime Incoming Request monitors. For credentials your monitors send out, use Outbound Monitor Secrets. To replace one, create a new secret, move your senders to it, then delete the old one once its Last Used stops changing.",
   ),
-  noSecretsTitle: translationKey("No incoming request secrets yet"),
+  noSecretsTitle: translationKey("No inbound webhook secrets yet"),
   noSecretsDescription: translationKey(
     "Create a secret, send it from your senders, then turn on Require a Secret.",
   ),
@@ -105,9 +105,9 @@ export const IncomingRequestSecretsCopy: {
   lastUsedTitle: translationKey("Last Used"),
   lastUsedNever: translationKey("Never"),
   monitorRequirementNote: translationKey(
-    "This project requires a secret on every request: send one of its incoming request secrets in the X-OneUptime-Secret header.",
+    "This project requires a secret on every request: send one of its inbound webhook secrets in the X-OneUptime-Secret header.",
   ),
-  manageSecretsLink: translationKey("Incoming Request Secrets"),
+  manageSecretsLink: translationKey("Inbound Webhook Secrets"),
   /*
    * The monitors whose senders do not send a valid secret (issue #8498):
    * what to fix before the requirement is turned on, and what it refuses

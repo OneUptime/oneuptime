@@ -3,6 +3,8 @@ package utils
 import (
 	"bytes"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -70,5 +72,43 @@ func TestEchoToTerminalLeavesALogOnTheTerminalAlone(t *testing.T) {
 	}
 	if !strings.Contains(terminal.String(), "Service is running") {
 		t.Errorf("the log lost the line: %q", terminal.String())
+	}
+}
+
+func TestRotatingFileWriterRotatesAtMaxBytes(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "agent.log")
+
+	w, err := newRotatingFileWriter(logPath, 64)
+	if err != nil {
+		t.Fatalf("newRotatingFileWriter: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = w.Close()
+	})
+
+	line1 := strings.Repeat("A", 40) + "\n"
+	line2 := strings.Repeat("B", 40) + "\n"
+	if _, err := w.Write([]byte(line1)); err != nil {
+		t.Fatalf("write 1: %v", err)
+	}
+	if _, err := w.Write([]byte(line2)); err != nil {
+		t.Fatalf("write 2: %v", err)
+	}
+
+	active, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read active log: %v", err)
+	}
+	backup, err := os.ReadFile(logPath + ".1")
+	if err != nil {
+		t.Fatalf("read rotated backup log: %v", err)
+	}
+
+	if string(backup) != line1 {
+		t.Errorf("backup log = %q, want %q", string(backup), line1)
+	}
+	if string(active) != line2 {
+		t.Errorf("active log = %q, want %q", string(active), line2)
 	}
 }

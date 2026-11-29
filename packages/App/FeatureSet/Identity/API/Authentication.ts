@@ -3255,8 +3255,17 @@ const refuseEndedSession: (data: {
   );
 };
 
+const refreshTokenRateLimitMiddleware: (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+) => Promise<void> = IdentityRateLimit.getMiddleware(
+  IdentityRateLimitBucket.RefreshToken,
+);
+
 router.post(
   "/refresh-token",
+  refreshTokenRateLimitMiddleware,
   async (
     req: ExpressRequest,
     res: ExpressResponse,

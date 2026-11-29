@@ -49,6 +49,8 @@ import FeedMarkdown, {
   mdText,
   MarkdownText,
 } from "../../Utils/Markdown/FeedMarkdown";
+import Redis, { ClientType } from "../Infrastructure/Redis";
+import { OnDelete, OnUpdate } from "../Types/Database/Hooks";
 
 /*
  * Every column of a KubernetesAiAgent row a reader may need — everything
@@ -309,6 +311,27 @@ export type LegacyRunnerRetirementOutcome =
  * in-cluster Runner is removed only later, lazily, once it is certainly
  * unused (retireLegacyRunnerIfUnused).
  */
+export const KUBERNETES_AI_AGENT_AUTH_CACHE_TTL_SECONDS: number = 30;
+
+interface CachedKubernetesAiAgentAuthEntry {
+  keyHash: string;
+  agent: {
+    _id: string;
+    createdAt?: string | undefined;
+    updatedAt?: string | undefined;
+    projectId?: string | undefined;
+    kubernetesClusterId?: string | undefined;
+    agentVersion?: string | undefined;
+    posture?: JSONObject | undefined;
+    lastAliveAt?: string | undefined;
+    connectionStatus?: string | undefined;
+    lastRegisteredAt?: string | undefined;
+    registeredWithIngestionKeyId?: string | undefined;
+    lastRefusedRegistrationAt?: string | undefined;
+    lastRefusedRegistrationReason?: string | undefined;
+  };
+}
+
 export class Service extends DatabaseService<Model> {
   // Agent id → when this process last checked its previous Runner (ms).
   private legacyRunnerRetirementCheckedAt: Map<string, number> = new Map<
@@ -321,6 +344,56 @@ export class Service extends DatabaseService<Model> {
 
   public constructor() {
     super(Model);
+  }
+
+  public static getAuthCacheKey(agentId: string): string {
+    return `k8s-ai-agent:auth:${agentId}`;
+  }
+
+  public static async invalidateAuthCache(
+    agentId: ObjectID | string,
+  ): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return;
+    }
+
+    try {
+      await client.del(Service.getAuthCacheKey(agentId.toString()));
+    } catch (err) {
+      logger.debug(
+        `KubernetesAiAgentService auth cache invalidation skipped: ${String(err)}`,
+      );
+    }
+  }
+
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    for (const id of updatedItemIds) {
+      await Service.invalidateAuthCache(id);
+    }
+
+    return await super.onUpdateSuccess(onUpdate, updatedItemIds);
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    for (const id of itemIdsBeforeDelete) {
+      await Service.invalidateAuthCache(id);
+    }
+
+    return await super.onDeleteSuccess(onDelete, itemIdsBeforeDelete);
   }
 
   /*
@@ -1511,6 +1584,7 @@ export class Service extends DatabaseService<Model> {
           lastRefusedRegistrationReason: data.reason,
         },
       });
+      await Service.invalidateAuthCache(data.agentId);
     } catch (error) {
       logger.error(
         `KubernetesAiAgent: could not record a refused registration on agent ${data.agentId.toString()}: ${error}`,
@@ -1646,15 +1720,94 @@ export class Service extends DatabaseService<Model> {
       return null;
     }
 
+    if (Redis.isConnected()) {
+      const client: ClientType | null = Redis.getClient();
+
+      if (client) {
+        try {
+          const rawCached: string | null = await client.get(
+            Service.getAuthCacheKey(agentId),
+          );
+
+          if (rawCached) {
+            const parsed: CachedKubernetesAiAgentAuthEntry = JSON.parse(
+              rawCached,
+            ) as CachedKubernetesAiAgentAuthEntry;
+
+            if (
+              parsed &&
+              parsed.agent &&
+              Service.doesKeyMatchHash(data.agentKey, parsed.keyHash)
+            ) {
+              const cachedAgent: Model = new Model();
+              cachedAgent._id = parsed.agent._id;
+              if (parsed.agent.createdAt) {
+                cachedAgent.createdAt = new Date(parsed.agent.createdAt);
+              }
+              if (parsed.agent.updatedAt) {
+                cachedAgent.updatedAt = new Date(parsed.agent.updatedAt);
+              }
+              if (parsed.agent.projectId) {
+                cachedAgent.projectId = new ObjectID(parsed.agent.projectId);
+              }
+              if (parsed.agent.kubernetesClusterId) {
+                cachedAgent.kubernetesClusterId = new ObjectID(
+                  parsed.agent.kubernetesClusterId,
+                );
+              }
+              if (parsed.agent.agentVersion !== undefined) {
+                cachedAgent.agentVersion = parsed.agent.agentVersion;
+              }
+              if (parsed.agent.posture !== undefined) {
+                cachedAgent.posture = parsed.agent.posture;
+              }
+              if (parsed.agent.lastAliveAt) {
+                cachedAgent.lastAliveAt = new Date(parsed.agent.lastAliveAt);
+              }
+              if (parsed.agent.connectionStatus !== undefined) {
+                cachedAgent.connectionStatus = parsed.agent
+                  .connectionStatus as KubernetesAiAgentConnectionStatus;
+              }
+              if (parsed.agent.lastRegisteredAt) {
+                cachedAgent.lastRegisteredAt = new Date(
+                  parsed.agent.lastRegisteredAt,
+                );
+              }
+              if (parsed.agent.registeredWithIngestionKeyId) {
+                cachedAgent.registeredWithIngestionKeyId = new ObjectID(
+                  parsed.agent.registeredWithIngestionKeyId,
+                );
+              }
+              if (parsed.agent.lastRefusedRegistrationAt) {
+                cachedAgent.lastRefusedRegistrationAt = new Date(
+                  parsed.agent.lastRefusedRegistrationAt,
+                );
+              }
+              if (parsed.agent.lastRefusedRegistrationReason !== undefined) {
+                cachedAgent.lastRefusedRegistrationReason = parsed.agent
+                  .lastRefusedRegistrationReason as KubernetesAiAgentRegistrationRefusalReason;
+              }
+              return cachedAgent;
+            }
+          }
+        } catch (err) {
+          logger.debug(
+            `KubernetesAiAgentService auth cache read skipped: ${String(err)}`,
+          );
+        }
+      }
+    }
+
     const agent: Model | null = await this.findOneBy({
       query: { _id: agentId },
       select: { ...KUBERNETES_AI_AGENT_SELECT_WITHOUT_KEY, keyHash: true },
       props: { isRoot: true },
     });
 
+    const storedKeyHash: string | undefined = agent?.keyHash;
     const matches: boolean = Service.doesKeyMatchHash(
       data.agentKey,
-      agent?.keyHash || UNMATCHABLE_KEY_HASH,
+      storedKeyHash || UNMATCHABLE_KEY_HASH,
     );
 
     if (!agent || !matches) {
@@ -1664,6 +1817,52 @@ export class Service extends DatabaseService<Model> {
     delete agent.keyHash;
 
     await this.answerRefusedRegistration(agent);
+
+    if (
+      storedKeyHash &&
+      !this.getUnansweredRefusalSince(agent) &&
+      Redis.isConnected()
+    ) {
+      const client: ClientType | null = Redis.getClient();
+
+      if (client) {
+        try {
+          const entry: CachedKubernetesAiAgentAuthEntry = {
+            keyHash: storedKeyHash,
+            agent: {
+              _id: agent._id?.toString() || agentId,
+              createdAt: toIsoString(agent.createdAt),
+              updatedAt: toIsoString(agent.updatedAt),
+              projectId: agent.projectId?.toString(),
+              kubernetesClusterId: agent.kubernetesClusterId?.toString(),
+              agentVersion: agent.agentVersion,
+              posture: agent.posture,
+              lastAliveAt: toIsoString(agent.lastAliveAt),
+              connectionStatus: agent.connectionStatus,
+              lastRegisteredAt: toIsoString(agent.lastRegisteredAt),
+              registeredWithIngestionKeyId:
+                agent.registeredWithIngestionKeyId?.toString(),
+              lastRefusedRegistrationAt: toIsoString(
+                agent.lastRefusedRegistrationAt,
+              ),
+              lastRefusedRegistrationReason:
+                agent.lastRefusedRegistrationReason,
+            },
+          };
+
+          await client.set(
+            Service.getAuthCacheKey(agentId),
+            JSON.stringify(entry),
+            "EX",
+            KUBERNETES_AI_AGENT_AUTH_CACHE_TTL_SECONDS,
+          );
+        } catch (err) {
+          logger.debug(
+            `KubernetesAiAgentService auth cache write skipped: ${String(err)}`,
+          );
+        }
+      }
+    }
 
     return agent;
   }
@@ -1785,6 +1984,10 @@ export class Service extends DatabaseService<Model> {
       id: agentId,
       data: update as never,
     });
+
+    if (isComingBack || posture) {
+      await Service.invalidateAuthCache(agentId);
+    }
 
     if (
       isComingBack &&
@@ -2135,6 +2338,7 @@ export class Service extends DatabaseService<Model> {
       id: data.kubernetesAiAgentId,
       data: { connectionStatus: "disconnected" },
     });
+    await Service.invalidateAuthCache(data.kubernetesAiAgentId);
   }
 
   /*

@@ -80,4 +80,5 @@ export default interface AggregateBy<TBaseModel extends BaseModel> {
   limit?: number | undefined;
   // Bound values for the `:name` placeholders used by the expressions above.
   parameters?: Dictionary<string | number | boolean | Date | null> | undefined;
+  useReadReplica?: boolean | undefined;
 }

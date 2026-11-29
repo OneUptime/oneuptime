@@ -1458,7 +1458,7 @@ export class ProfileAggregationService {
         profileType,
         any(unit) AS unit,
         toFloat64(sum(sampleCount)) AS totalSampleCount,
-        uniqExact(profileId) AS profileCount
+        uniq(profileId) AS profileCount
       FROM ${ProfileAggregationService.PROFILE_TABLE_NAME}
       WHERE projectId = ${{
         type: TableColumnType.ObjectID,
@@ -2011,7 +2011,7 @@ export class ProfileAggregationService {
         toString(primaryEntityId) AS primaryEntityId,
         toString(primaryEntityType) AS primaryEntityType,
         toFloat64(sum(sampleCount)) AS totalSampleCount,
-        uniqExact(profileId) AS profileCount
+        uniq(profileId) AS profileCount
       FROM ${ProfileAggregationService.PROFILE_TABLE_NAME}
       WHERE projectId = ${{
         type: TableColumnType.ObjectID,
@@ -2071,7 +2071,7 @@ export class ProfileAggregationService {
         SELECT
           toString(primaryEntityId) AS breakdownValue,
           toFloat64(sum(sampleCount)) AS totalSampleCount,
-          uniqExact(profileId) AS profileCount
+          uniq(profileId) AS profileCount
         FROM ${ProfileAggregationService.PROFILE_TABLE_NAME}
         WHERE projectId = ${{
           type: TableColumnType.ObjectID,
@@ -2086,7 +2086,7 @@ export class ProfileAggregationService {
             value: request.breakdownBy,
           }}] AS breakdownValue,
           toFloat64(sum(sampleCount)) AS totalSampleCount,
-          uniqExact(profileId) AS profileCount
+          uniq(profileId) AS profileCount
         FROM ${ProfileAggregationService.PROFILE_TABLE_NAME}
         WHERE projectId = ${{
           type: TableColumnType.ObjectID,

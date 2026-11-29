@@ -6,7 +6,8 @@ import TranslatedSentence from "Common/UI/Components/TranslatedSentence/Translat
 import { DOCS_URL } from "Common/UI/Config";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, { FunctionComponent, ReactElement } from "react";
+import InsertMonitorSecretPicker from "./InsertMonitorSecretPicker";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 
 export interface ComponentProps {
   initialValue: string | undefined;
@@ -24,6 +25,9 @@ const DatabasePasswordField: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const [passwordValue, setPasswordValue] = useState<string>(
+    props.initialValue || "",
+  );
 
   return (
     <div>
@@ -54,11 +58,25 @@ const DatabasePasswordField: FunctionComponent<ComponentProps> = (
         }
         required={false}
       />
-      <Input
-        initialValue={props.initialValue}
-        placeholder="{{monitorSecrets.dbPassword}}"
-        onChange={props.onChange}
-      />
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+        <div className="min-w-0 flex-1">
+          <Input
+            value={passwordValue}
+            placeholder="{{monitorSecrets.dbPassword}}"
+            onChange={(value: string) => {
+              setPasswordValue(value);
+              props.onChange(value);
+            }}
+          />
+        </div>
+        <InsertMonitorSecretPicker
+          dataTestId="database-password-insert-secret"
+          onInsert={(reference: string) => {
+            setPasswordValue(reference);
+            props.onChange(reference);
+          }}
+        />
+      </div>
     </div>
   );
 };

@@ -217,6 +217,12 @@ export const TAP_SLOP_POINTS: number = 10;
 /* Touches followed at once for tap signals: more fingers than a hand has. */
 const MAX_TAP_CANDIDATES: number = 10;
 export const MOBILE_POLICY_REFRESH_INTERVAL_MS: number = 5 * 60_000;
+/*
+ * Subtract up to 60s of per-device jitter (4m-5m window) so mobile fleets
+ * spread policy refreshes instead of hitting /config in lockstep, while
+ * guaranteeing every active client still refreshes within the 5-minute SLA.
+ */
+export const MOBILE_POLICY_REFRESH_JITTER_MS: number = 60_000;
 type SessionRotationReason = "duration" | "idle" | "chunk-cap" | "identity";
 type PolicyRefreshReason = "consent" | "foreground" | "identity" | "periodic";
 type ChunkAppendOptions = NonNullable<
@@ -477,6 +483,8 @@ export default class MobileReplayRecorder {
   private appStateQueue: Promise<void> = Promise.resolve();
   private acceptingEvents: boolean = false;
   private lastPolicyRefreshAtUnixMs: number = 0;
+  private nextPolicyRefreshIntervalMs: number =
+    MOBILE_POLICY_REFRESH_INTERVAL_MS;
   private policyRefreshPromise: Promise<boolean> | null = null;
   private identityQueue: Promise<void> = Promise.resolve();
   private identityCancellationEpoch: number = 0;
@@ -746,6 +754,9 @@ export default class MobileReplayRecorder {
     }
     /* A cached policy is refreshed at the first chance, not in five minutes. */
     this.lastPolicyRefreshAtUnixMs = configFromCache ? 0 : this.now();
+    this.nextPolicyRefreshIntervalMs =
+      MOBILE_POLICY_REFRESH_INTERVAL_MS -
+      Math.floor(Math.random() * MOBILE_POLICY_REFRESH_JITTER_MS);
     this.policyStale = configFromCache;
 
     const sessionStore: ReplaySessionStore = new ReplaySessionStore(
@@ -3179,7 +3190,7 @@ export default class MobileReplayRecorder {
     if (
       !forceRefresh &&
       nowUnixMs - this.lastPolicyRefreshAtUnixMs <
-        MOBILE_POLICY_REFRESH_INTERVAL_MS
+        this.nextPolicyRefreshIntervalMs
     ) {
       return true;
     }
@@ -3238,6 +3249,9 @@ export default class MobileReplayRecorder {
       }
 
       this.lastPolicyRefreshAtUnixMs = nowUnixMs;
+      this.nextPolicyRefreshIntervalMs =
+        MOBILE_POLICY_REFRESH_INTERVAL_MS -
+        Math.floor(Math.random() * MOBILE_POLICY_REFRESH_JITTER_MS);
       if (
         !isRetryablePolicyFailure(freshConfig) &&
         this.mayPersistUnder(freshConfig)
@@ -3284,6 +3298,9 @@ export default class MobileReplayRecorder {
         return false;
       }
       this.lastPolicyRefreshAtUnixMs = nowUnixMs;
+      this.nextPolicyRefreshIntervalMs =
+        MOBILE_POLICY_REFRESH_INTERVAL_MS -
+        Math.floor(Math.random() * MOBILE_POLICY_REFRESH_JITTER_MS);
       if (reason !== "consent") {
         this.diagnostic("policy-refresh-failed-using-last-config", {
           reason,

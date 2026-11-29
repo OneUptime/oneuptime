@@ -38,6 +38,8 @@ class MockRedis {
   public zremCalls: Array<string> = [];
   /* Every conditional-removal script call's KEYS[1]. */
   public evalKeys: Array<string> = [];
+  public singleExistsCalls: number = 0;
+  public pipelineExecCalls: number = 0;
   /*
    * Runs right after a range read returns: the window in which the ingest
    * path can re-queue a member the job is about to remove.
@@ -51,6 +53,8 @@ class MockRedis {
     this.connected = true;
     this.zremCalls = [];
     this.evalKeys = [];
+    this.singleExistsCalls = 0;
+    this.pipelineExecCalls = 0;
     this.afterRangeRead = null;
   }
 
@@ -76,11 +80,35 @@ class MockRedis {
         return Promise.resolve(this.sets.get(key)?.delete(member) ? 1 : 0);
       },
       exists: (key: string): Promise<number> => {
+        this.singleExistsCalls++;
+
         if (this.failingKeys.has(key)) {
           return Promise.reject(new Error("redis exploded"));
         }
 
         return Promise.resolve(this.zsets.has(key) ? 1 : 0);
+      },
+      pipeline: (): unknown => {
+        const queuedKeys: Array<string> = [];
+        const pipe: Record<string, unknown> = {
+          exists: (key: string): unknown => {
+            queuedKeys.push(key);
+            return pipe;
+          },
+          exec: (): Promise<Array<[Error | null, unknown]>> => {
+            this.pipelineExecCalls++;
+            return Promise.resolve(
+              queuedKeys.map((key: string): [Error | null, unknown] => {
+                if (this.failingKeys.has(key)) {
+                  return [new Error("redis exploded"), null];
+                }
+
+                return [null, this.zsets.has(key) ? 1 : 0];
+              }),
+            );
+          },
+        };
+        return pipe;
       },
       /* ZRANGEBYSCORE key -inf max [WITHSCORES] LIMIT offset count */
       zrangebyscore: (
@@ -474,6 +502,30 @@ describe("Rum:CleanupStaleResources activity prune", () => {
     expect(mockRedis.zsets.get(endedKey)?.get("revived-session:tab-a")).toBe(
       refreshedAt,
     );
+  });
+
+  test("checks existence of all active projects in a single pipelined existsMany round trip", async () => {
+    const projectIds: Array<string> = [
+      "660000000000000000000001",
+      "660000000000000000000002",
+      "660000000000000000000003",
+      "660000000000000000000004",
+    ];
+
+    for (const id of projectIds) {
+      mockRedis.sadd(SESSION_REPLAY_ACTIVE_PROJECTS_KEY, id);
+    }
+
+    // Only project 2 and 4 still have active keys.
+    const now: number = Date.now();
+    mockRedis.zadd(getActiveSessionsKey(projectIds[1]!), now - 30_000, "s2:t1");
+    mockRedis.zadd(getActiveSessionsKey(projectIds[3]!), now - 30_000, "s4:t1");
+
+    await pruneAbandonedSessionActivity();
+
+    expect(mockRedis.pipelineExecCalls).toBe(1);
+    expect(mockRedis.singleExistsCalls).toBe(0);
+    expect(indexed().sort()).toEqual([projectIds[1]!, projectIds[3]!]);
   });
 
   test("the prune is a no-op rather than a throw when Redis is down", async () => {

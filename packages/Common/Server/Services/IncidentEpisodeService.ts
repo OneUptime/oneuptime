@@ -161,6 +161,8 @@ export const EPISODE_FIRST_STATE_SUBSCRIBER_MESSAGE: string =
   "The episode's first state is part of its created notification, so it is not sent to subscribers on its own.";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy applies the exact same applyIncidentEpisodeSelfPrivacyFilter as onBeforeFind.
+  public override supportsParallelListCount: boolean = true;
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {

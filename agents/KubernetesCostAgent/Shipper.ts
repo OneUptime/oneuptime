@@ -17,6 +17,51 @@ import {
   ShipperStatus,
 } from "./Types";
 
+const MAX_RETRY_AFTER_MS: number = 300_000;
+const DIGITS_ONLY_REGEX: RegExp = /^\d+$/;
+
+export function isRetryableCostStatus(statusCode: number): boolean {
+  return statusCode === 408 || statusCode === 429 || statusCode >= 500;
+}
+
+export function parseCostRetryAfterMs(
+  headerValue: string | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  const raw: string = (headerValue || "").trim();
+  if (!raw) {
+    return null;
+  }
+  if (DIGITS_ONLY_REGEX.test(raw)) {
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(1000, Number(raw) * 1000));
+  }
+  const dateMs: number = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(1000, dateMs - nowMs));
+  }
+  return null;
+}
+
+export function computeCostRetryDelayMs(
+  attempt: number,
+  retryAfterMs?: number | null,
+): number {
+  if (retryAfterMs !== undefined && retryAfterMs !== null && retryAfterMs > 0) {
+    const jitter: number = Math.floor(
+      Math.random() * Math.min(Math.round(retryAfterMs * 0.25), 10_000),
+    );
+    return Math.min(MAX_RETRY_AFTER_MS, retryAfterMs + jitter);
+  }
+  const base: number = Math.min(30_000, 500 * Math.pow(2, attempt));
+  const spread: number = Math.max(1, Math.round(base * 0.25));
+  return Math.max(250, base - spread + Math.floor(Math.random() * spread * 2));
+}
+
+interface ShipHttpError extends Error {
+  retryable: boolean;
+  retryAfterMs?: number | null | undefined;
+}
+
 const sleep: (ms: number) => Promise<void> = (ms: number): Promise<void> => {
   return new Promise((resolve: () => void): void => {
     setTimeout(resolve, ms);
@@ -107,24 +152,40 @@ export class Shipper {
   ): Promise<void> {
     for (let attempt: number = 0; attempt <= EXPORT_MAX_RETRIES; attempt++) {
       try {
-        const result: HttpResult = await httpPostJson(this.endpoint, payload, {
-          "x-oneuptime-token": ONEUPTIME_API_KEY,
-        });
+        const result: HttpResult = await httpPostJson(
+          this.endpoint,
+          payload,
+          {
+            "x-oneuptime-token": ONEUPTIME_API_KEY,
+          },
+          { gzip: true },
+        );
 
         if (result.statusCode === 401) {
           /*
            * Non-retryable (mirrors the OTLP endpoints): the token is
            * missing/revoked, so retrying cannot help. Surface loudly.
            */
-          throw new Error(
-            "OneUptime rejected the ingestion token (HTTP 401). Create or copy a live key from Project Settings > Telemetry & APM > Ingestion Keys and redeploy the agent.",
+          const authErr: ShipHttpError = Object.assign(
+            new Error(
+              "OneUptime rejected the ingestion token (HTTP 401). Create or copy a live key from Project Settings > Telemetry & APM > Ingestion Keys and redeploy the agent.",
+            ),
+            { retryable: false },
           );
+          throw authErr;
         }
 
         if (result.statusCode < 200 || result.statusCode >= 300) {
-          throw new Error(
-            `OneUptime answered HTTP ${result.statusCode}: ${result.body.slice(0, 300)}`,
+          const httpErr: ShipHttpError = Object.assign(
+            new Error(
+              `OneUptime answered HTTP ${result.statusCode}: ${result.body.slice(0, 300)}`,
+            ),
+            {
+              retryable: isRetryableCostStatus(result.statusCode),
+              retryAfterMs: parseCostRetryAfterMs(result.retryAfter),
+            },
           );
+          throw httpErr;
         }
 
         this.lastShipOk = Date.now();
@@ -136,12 +197,23 @@ export class Shipper {
           err instanceof Error ? err.message : String(err);
         this.lastShipErr = message;
 
-        const nonRetryable: boolean = message.includes("HTTP 401");
-        if (nonRetryable || attempt >= EXPORT_MAX_RETRIES) {
+        /*
+         * Retry ONLY transient HTTP statuses (408, 429, 5xx) and network/
+         * timeout errors (where `retryable` is undefined). Permanent 4xx
+         * responses (400, 401, 403, 404, 413, 422) fail immediately without
+         * retry storms.
+         */
+        const shipErr: Partial<ShipHttpError> | undefined =
+          err instanceof Error ? (err as Partial<ShipHttpError>) : undefined;
+        const retryable: boolean = shipErr?.retryable !== false;
+        if (!retryable || attempt >= EXPORT_MAX_RETRIES) {
           throw err instanceof Error ? err : new Error(message);
         }
 
-        const backoff: number = Math.min(30000, 500 * Math.pow(2, attempt));
+        const backoff: number = computeCostRetryDelayMs(
+          attempt,
+          shipErr?.retryAfterMs,
+        );
         Logger.warn("cost allocation ship failed; retrying", {
           rows: rowCount,
           attempt,

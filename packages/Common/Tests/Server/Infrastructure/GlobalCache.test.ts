@@ -1359,3 +1359,328 @@ describe("GlobalCache.extendExpiry", () => {
     expect(client.expire).not.toHaveBeenCalled();
   });
 });
+
+type MockPipeline = {
+  set: jest.Mock;
+  eval: jest.Mock;
+  del: jest.Mock;
+  exists: jest.Mock;
+  exec: jest.Mock;
+};
+
+type PipelineMockClient = MockClient & {
+  exists: jest.Mock;
+  pipeline: jest.Mock;
+};
+
+describe("GlobalCache pipelined batch primitives", () => {
+  let pipeline: MockPipeline;
+  let client: PipelineMockClient;
+
+  beforeEach(() => {
+    pipeline = {
+      set: jest.fn(),
+      eval: jest.fn(),
+      del: jest.fn(),
+      exists: jest.fn(),
+      exec: jest.fn().mockResolvedValue([]),
+    };
+    pipeline.set.mockReturnValue(pipeline);
+    pipeline.eval.mockReturnValue(pipeline);
+    pipeline.del.mockReturnValue(pipeline);
+    pipeline.exists.mockReturnValue(pipeline);
+
+    client = {
+      set: jest.fn().mockResolvedValue("OK"),
+      expire: jest.fn().mockResolvedValue(1),
+      get: jest.fn(),
+      del: jest.fn().mockResolvedValue(1),
+      eval: jest.fn().mockResolvedValue(1),
+      exists: jest.fn().mockResolvedValue(1),
+      pipeline: jest.fn().mockReturnValue(pipeline),
+    };
+    (Redis.getClient as jest.Mock).mockReturnValue(client);
+    (Redis.isConnected as jest.Mock).mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  describe("setStrings", () => {
+    test("short-circuits on empty input without touching Redis", async () => {
+      await GlobalCache.setStrings("ns", []);
+
+      expect(client.pipeline).not.toHaveBeenCalled();
+      expect(client.set).not.toHaveBeenCalled();
+    });
+
+    test("delegates a single entry directly to setString", async () => {
+      await GlobalCache.setStrings("ns", [{ key: "k1", value: "v1" }], {
+        expiresInSeconds: 90,
+      });
+
+      expect(client.pipeline).not.toHaveBeenCalled();
+      expect(client.set).toHaveBeenCalledTimes(1);
+      expect(client.set).toHaveBeenCalledWith("ns-k1", "v1", "EX", 90);
+    });
+
+    test("writes multiple entries in one pipelined round trip, honoring per-entry and default TTLs", async () => {
+      pipeline.exec.mockResolvedValue([
+        [null, "OK"],
+        [null, "OK"],
+        [null, "OK"],
+      ]);
+
+      await GlobalCache.setStrings(
+        "ns",
+        [
+          { key: "k1", value: "v1" },
+          { key: "k2", value: "v2", expiresInSeconds: 45 },
+          { key: "k3", value: "v3" },
+        ],
+        { expiresInSeconds: 120 },
+      );
+
+      expect(client.pipeline).toHaveBeenCalledTimes(1);
+      expect(client.set).not.toHaveBeenCalled();
+      expect(pipeline.set).toHaveBeenCalledTimes(3);
+      expect(pipeline.set).toHaveBeenNthCalledWith(1, "ns-k1", "v1", "EX", 120);
+      expect(pipeline.set).toHaveBeenNthCalledWith(2, "ns-k2", "v2", "EX", 45);
+      expect(pipeline.set).toHaveBeenNthCalledWith(3, "ns-k3", "v3", "EX", 120);
+      expect(pipeline.exec).toHaveBeenCalledTimes(1);
+    });
+
+    test("writes raw keys verbatim when namespace is empty", async () => {
+      pipeline.exec.mockResolvedValue([
+        [null, "OK"],
+        [null, "OK"],
+      ]);
+
+      await GlobalCache.setStrings(
+        "",
+        [
+          { key: "replay:seal:p:s1", value: "budget" },
+          { key: "replay:seal:p:s2", value: "budget" },
+        ],
+        { expiresInSeconds: 300 },
+      );
+
+      expect(pipeline.set).toHaveBeenNthCalledWith(
+        1,
+        "replay:seal:p:s1",
+        "budget",
+        "EX",
+        300,
+      );
+      expect(pipeline.set).toHaveBeenNthCalledWith(
+        2,
+        "replay:seal:p:s2",
+        "budget",
+        "EX",
+        300,
+      );
+    });
+
+    test("throws when disconnected or when a pipelined command errors", async () => {
+      (Redis.isConnected as jest.Mock).mockReturnValue(false);
+      await expect(
+        GlobalCache.setStrings("ns", [
+          { key: "k1", value: "v1" },
+          { key: "k2", value: "v2" },
+        ]),
+      ).rejects.toThrow(DatabaseNotConnectedException);
+
+      (Redis.isConnected as jest.Mock).mockReturnValue(true);
+      pipeline.exec.mockResolvedValue([
+        [null, "OK"],
+        [new Error("OOM command not allowed"), null],
+      ]);
+      await expect(
+        GlobalCache.setStrings("ns", [
+          { key: "k1", value: "v1" },
+          { key: "k2", value: "v2" },
+        ]),
+      ).rejects.toThrow("OOM command not allowed");
+    });
+  });
+
+  describe("setStringsIfChanged", () => {
+    test("returns empty array without touching Redis on empty input", async () => {
+      await expect(GlobalCache.setStringsIfChanged("ns", [])).resolves.toEqual(
+        [],
+      );
+      expect(client.pipeline).not.toHaveBeenCalled();
+      expect(client.eval).not.toHaveBeenCalled();
+    });
+
+    test("delegates a single entry directly to setStringIfChanged", async () => {
+      client.eval.mockResolvedValue(1);
+
+      await expect(
+        GlobalCache.setStringsIfChanged("ns", [
+          { key: "k1", value: "fp1", expiresInSeconds: 300 },
+        ]),
+      ).resolves.toEqual([true]);
+
+      expect(client.pipeline).not.toHaveBeenCalled();
+      expect(client.eval).toHaveBeenCalledTimes(1);
+    });
+
+    test("evaluates all entries atomically in one pipeline and returns positional booleans", async () => {
+      pipeline.exec.mockResolvedValue([
+        [null, 1],
+        [null, 0],
+        [null, 1],
+      ]);
+
+      const changed: Array<boolean> = await GlobalCache.setStringsIfChanged(
+        "otel-maintenance-fence",
+        [
+          { key: "m1", value: "fp1", expiresInSeconds: 301 },
+          { key: "m2", value: "fp2", expiresInSeconds: 302 },
+          { key: "m3", value: "fp3" },
+        ],
+        { expiresInSeconds: 300 },
+      );
+
+      expect(changed).toEqual([true, false, true]);
+      expect(client.pipeline).toHaveBeenCalledTimes(1);
+      expect(client.eval).not.toHaveBeenCalled();
+      expect(pipeline.eval).toHaveBeenCalledTimes(3);
+      expect(pipeline.eval).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining("KEYS[1]"),
+        1,
+        "otel-maintenance-fence-m1",
+        "fp1",
+        "301",
+      );
+      expect(pipeline.eval).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining("KEYS[1]"),
+        1,
+        "otel-maintenance-fence-m2",
+        "fp2",
+        "302",
+      );
+      expect(pipeline.eval).toHaveBeenNthCalledWith(
+        3,
+        expect.stringContaining("KEYS[1]"),
+        1,
+        "otel-maintenance-fence-m3",
+        "fp3",
+        "300",
+      );
+    });
+
+    test("throws when disconnected or when pipeline returns null", async () => {
+      (Redis.isConnected as jest.Mock).mockReturnValue(false);
+      await expect(
+        GlobalCache.setStringsIfChanged("ns", [
+          { key: "a", value: "1" },
+          { key: "b", value: "2" },
+        ]),
+      ).rejects.toThrow(DatabaseNotConnectedException);
+
+      (Redis.isConnected as jest.Mock).mockReturnValue(true);
+      pipeline.exec.mockResolvedValue(null);
+      await expect(
+        GlobalCache.setStringsIfChanged("ns", [
+          { key: "a", value: "1" },
+          { key: "b", value: "2" },
+        ]),
+      ).rejects.toThrow(DatabaseNotConnectedException);
+    });
+  });
+
+  describe("deleteKeys", () => {
+    test("short-circuits on empty keys and delegates a single key to deleteKey", async () => {
+      await GlobalCache.deleteKeys("ns", []);
+      expect(client.pipeline).not.toHaveBeenCalled();
+      expect(client.del).not.toHaveBeenCalled();
+
+      await GlobalCache.deleteKeys("ns", ["only"]);
+      expect(client.pipeline).not.toHaveBeenCalled();
+      expect(client.del).toHaveBeenCalledTimes(1);
+      expect(client.del).toHaveBeenCalledWith("ns-only");
+    });
+
+    test("deletes multiple keys in one pipelined round trip", async () => {
+      pipeline.exec.mockResolvedValue([
+        [null, 1],
+        [null, 0],
+      ]);
+
+      await GlobalCache.deleteKeys("ns", ["k1", "k2"]);
+
+      expect(client.pipeline).toHaveBeenCalledTimes(1);
+      expect(client.del).not.toHaveBeenCalled();
+      expect(pipeline.del).toHaveBeenNthCalledWith(1, "ns-k1");
+      expect(pipeline.del).toHaveBeenNthCalledWith(2, "ns-k2");
+      expect(pipeline.exec).toHaveBeenCalledTimes(1);
+    });
+
+    test("throws when disconnected", async () => {
+      (Redis.isConnected as jest.Mock).mockReturnValue(false);
+      await expect(GlobalCache.deleteKeys("ns", ["k1", "k2"])).rejects.toThrow(
+        DatabaseNotConnectedException,
+      );
+    });
+  });
+
+  describe("existsMany", () => {
+    test("returns empty array without touching Redis on empty input", async () => {
+      await expect(GlobalCache.existsMany("ns", [])).resolves.toEqual([]);
+      expect(client.pipeline).not.toHaveBeenCalled();
+      expect(client.exists).not.toHaveBeenCalled();
+    });
+
+    test("checks a single key with one EXISTS call", async () => {
+      client.exists.mockResolvedValue(1);
+      await expect(GlobalCache.existsMany("ns", ["k1"])).resolves.toEqual([
+        true,
+      ]);
+      expect(client.exists).toHaveBeenCalledWith("ns-k1");
+      expect(client.pipeline).not.toHaveBeenCalled();
+    });
+
+    test("checks multiple keys in one pipelined round trip, returning positional booleans", async () => {
+      pipeline.exec.mockResolvedValue([
+        [null, 1],
+        [null, 0],
+        [null, 1],
+      ]);
+
+      await expect(
+        GlobalCache.existsMany("", [
+          "replay:active:a",
+          "replay:active:b",
+          "replay:active:c",
+        ]),
+      ).resolves.toEqual([true, false, true]);
+
+      expect(client.pipeline).toHaveBeenCalledTimes(1);
+      expect(client.exists).not.toHaveBeenCalled();
+      expect(pipeline.exists).toHaveBeenNthCalledWith(1, "replay:active:a");
+      expect(pipeline.exists).toHaveBeenNthCalledWith(2, "replay:active:b");
+      expect(pipeline.exists).toHaveBeenNthCalledWith(3, "replay:active:c");
+    });
+
+    test("throws when disconnected or when a pipelined EXISTS fails", async () => {
+      (Redis.isConnected as jest.Mock).mockReturnValue(false);
+      await expect(GlobalCache.existsMany("ns", ["a", "b"])).rejects.toThrow(
+        DatabaseNotConnectedException,
+      );
+
+      (Redis.isConnected as jest.Mock).mockReturnValue(true);
+      pipeline.exec.mockResolvedValue([
+        [new Error("connection lost"), null],
+        [null, 1],
+      ]);
+      await expect(GlobalCache.existsMany("ns", ["a", "b"])).rejects.toThrow(
+        "connection lost",
+      );
+    });
+  });
+});

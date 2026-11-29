@@ -37,7 +37,7 @@ Os modelos, pela categoria em que o seletor os lista:
 
 | Categoria | Modelos |
 | --- | --- |
-| Monitoramento e APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoramento e APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Resposta a incidentes | Incident Dashboard, Alert Dashboard |
 | Infraestrutura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ Clique nele. O widget vai para o primeiro espaço livre da grade em que ele cabe
 
 ### Defina o que ele mostra
 
-A caixa de diálogo de configurações mostra uma **Live Preview** do widget acima das configurações, e a prévia acompanha cada alteração que você faz. Escolha o que o widget lê (uma consulta de métricas, um filtro, um texto) e a aparência dele, depois clique em **Concluído**.
+A caixa de diálogo de configurações mostra uma **Live Preview** do widget acima das configurações, e a prévia acompanha cada alteração que você faz. Escolha o que o widget lê (uma consulta de métricas, um filtro, um texto) e a aparência dele, depois clique em **Aplicar** para manter as alterações ou em **Cancelar** para descartar as edições desse widget.
 
 ### Coloque-o no lugar
 

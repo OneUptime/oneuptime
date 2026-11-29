@@ -242,8 +242,16 @@ function foldedSessions(data: {
 /*
  * Everyone the history knows from before an instant: the person rows whose
  * first session is earlier. Only the months up to the instant's are read.
+ * When `inRangePeople` is provided, pre-filters `personKey GLOBAL IN (...)`
+ * so ClickHouse only reads history rows for visitors who actually appeared
+ * in the requested range instead of scanning 12 months of all historical
+ * visitors before discarding them in HAVING.
  */
-function knownBefore(scope: ProductAnalyticsScope, before: Date): Statement {
+function knownBefore(
+  scope: ProductAnalyticsScope,
+  before: Date,
+  inRangePeople?: Statement,
+): Statement {
   const statement: Statement = SQL`SELECT personKey AS paPersonKey, firstSeen AS paSeen, 0 AS paInRange FROM ${AnalyticsTableName.RumProductAnalyticsUser} WHERE `;
 
   statement.append(scopeClause(scope));
@@ -256,6 +264,12 @@ function knownBefore(scope: ProductAnalyticsScope, before: Date): Statement {
       value: before,
     }}`,
   );
+
+  if (inRangePeople) {
+    statement.append(" AND personKey GLOBAL IN (SELECT paPersonKey FROM (");
+    statement.append(inRangePeople);
+    statement.append(") WHERE paPersonKey != '')");
+  }
 
   return statement;
 }
@@ -291,7 +305,17 @@ function peopleOfRange(
     }),
   );
   statement.append(") WHERE paPersonKey != '' UNION ALL ");
-  statement.append(knownBefore(range, range.startTime));
+  statement.append(
+    knownBefore(
+      range,
+      range.startTime,
+      foldedSessions({
+        scope: range,
+        startTime: range.startTime,
+        endTime: range.endTime,
+      }),
+    ),
+  );
   statement.append(") GROUP BY paPersonKey HAVING max(paInRange) = 1");
 
   return statement;

@@ -4,14 +4,18 @@ import Config, {
 import {
   ARTIFACT_CONTENT_TYPE,
   ARTIFACT_ROUTE_PREFIX,
+  IMMUTABLE_RECORDER_CACHE_CONTROL,
   LATEST_RECORDER_ROUTE_PATH,
   LATEST_RECORDER_VERSION as MANIFEST_LATEST_RECORDER_VERSION,
   LOADER_CACHE_CONTROL,
   LOADER_ROUTE_PATH,
   RECORDER_CACHE_CONTROL,
   RecorderManifest,
+  deriveRecorderContentHash,
   getArtifactFilePath,
+  getImmutableRecorderPath,
   getLatestRecorderPath,
+  getRecorderContentHash,
   getRecorderIntegrity,
   getRecorderManifest,
   getRecorderVersion,
@@ -162,6 +166,21 @@ describe("recorder manifest", (): void => {
 
   it("resolves the latest artifact without a caller-controlled path", (): void => {
     expect(getLatestRecorderPath()).toContain("public/dist/recorder.js");
+  });
+
+  it("derives a content hash and resolves immutable recorder paths only for the current hash", (): void => {
+    expect(IMMUTABLE_RECORDER_CACHE_CONTROL).toBe(
+      "public, max-age=31536000, immutable",
+    );
+
+    const hash: string | null = getRecorderContentHash();
+    expect(hash).toMatch(/^[A-Za-z0-9_-]{16}$/);
+    expect(getImmutableRecorderPath(hash!)).toContain(
+      "public/dist/recorder.js",
+    );
+    expect(getImmutableRecorderPath("differenthash1234")).toBeNull();
+    expect(getImmutableRecorderPath("../../../etc/passwd")).toBeNull();
+    expect(deriveRecorderContentHash("sha256-invalid")).toBeNull();
   });
 
   describe("validateManifest", (): void => {

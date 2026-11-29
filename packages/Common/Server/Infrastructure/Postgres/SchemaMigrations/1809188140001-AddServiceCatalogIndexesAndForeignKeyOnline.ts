@@ -2,7 +2,7 @@ import OnlineDdl from "../OnlineDdl";
 import { MigrationInterface, QueryRunner } from "typeorm";
 
 /*
- * Companion to AddServiceCatalogMetadataAndCustomFields1809188130000: builds
+ * Companion to AddServiceCatalogMetadataAndCustomFields1809188140000: builds
  * the new indexes and foreign key on the existing "Service" table online so
  * OTel ingest and UI reads/writes never block while they build.
  *
@@ -18,11 +18,11 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * Safe to re-run after an interrupted run: any valid index or validated key is
  * left as it is.
  */
-export class AddServiceCatalogIndexesAndForeignKeyOnline1809188130001
+export class AddServiceCatalogIndexesAndForeignKeyOnline1809188140001
   implements MigrationInterface
 {
   public name: string =
-    "AddServiceCatalogIndexesAndForeignKeyOnline1809188130001";
+    "AddServiceCatalogIndexesAndForeignKeyOnline1809188140001";
 
   // CREATE INDEX CONCURRENTLY and VALIDATE CONSTRAINT run outside a transaction.
   public transaction: boolean = false;

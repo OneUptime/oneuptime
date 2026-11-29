@@ -2016,27 +2016,42 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       string,
       ExemplarTarget
     >();
-    for (const queryConfig of props.metricViewData.queryConfigs) {
-      const metricName: string =
-        queryConfig.metricQueryData.filterData.metricName?.toString() || "";
-      if (!metricName) {
-        continue;
-      }
-      const key: string = getExemplarStateKey(queryConfig);
-      if (targetsByKey.has(key)) {
-        continue;
-      }
-      targetsByKey.set(key, {
-        key,
-        metricName,
-        attributes: sanitizeAttributeFilters(
-          queryConfig.metricQueryData.filterData.attributes as
-            | Dictionary<DictionaryEntryValue>
-            | undefined,
-        ),
-        serviceIds: MetricQueryServices.getServiceIds(queryConfig),
-      });
-    }
+    props.metricViewData.queryConfigs.forEach(
+      (queryConfig: MetricQueryConfigData, index: number) => {
+        const metricName: string =
+          queryConfig.metricQueryData.filterData.metricName?.toString() || "";
+        if (!metricName) {
+          return;
+        }
+        /*
+         * Skip exemplar scans for queries that plotted zero data points —
+         * an empty chart has no series to attach exemplar dots to.
+         */
+        const queryResult: AggregatedResult | undefined =
+          props.metricResults[index];
+        if (
+          !queryResult ||
+          !queryResult.data ||
+          queryResult.data.length === 0
+        ) {
+          return;
+        }
+        const key: string = getExemplarStateKey(queryConfig);
+        if (targetsByKey.has(key)) {
+          return;
+        }
+        targetsByKey.set(key, {
+          key,
+          metricName,
+          attributes: sanitizeAttributeFilters(
+            queryConfig.metricQueryData.filterData.attributes as
+              | Dictionary<DictionaryEntryValue>
+              | undefined,
+          ),
+          serviceIds: MetricQueryServices.getServiceIds(queryConfig),
+        });
+      },
+    );
     return Array.from(targetsByKey.values());
   })();
 
@@ -2047,8 +2062,25 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     .sort()
     .join("\n");
 
+  /*
+   * Snap exemplar window dependencies to 60s buckets so 10-30s dashboard
+   * auto-refresh ticks do not re-trigger exemplar scans on every beat, and
+   * keep a 5-minute negative cooldown for targets that returned zero exemplars.
+   */
+  const exemplarStartBucket: number | undefined =
+    startMs !== undefined ? Math.floor(startMs / 60_000) * 60_000 : undefined;
+  const exemplarEndBucket: number | undefined =
+    endMs !== undefined ? Math.floor(endMs / 60_000) * 60_000 : undefined;
+  const emptyExemplarCooldownRef: React.MutableRefObject<Map<string, number>> =
+    useRef<Map<string, number>>(new Map());
+
   useEffect(() => {
-    if (startMs === undefined || endMs === undefined) {
+    if (
+      startMs === undefined ||
+      endMs === undefined ||
+      exemplarStartBucket === undefined ||
+      exemplarEndBucket === undefined
+    ) {
       return;
     }
 
@@ -2056,18 +2088,30 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       return;
     }
 
+    let cancelled: boolean = false;
     const startAndEndDate: InBetween<Date> = new InBetween<Date>(
       new Date(startMs),
       new Date(endMs),
     );
+    const now: number = Date.now();
 
-    /*
-     * Fetch exemplars once per unique (metric name + sanitized filters)
-     * pair — identically-configured charts share one request, while
-     * differently-filtered charts of the same metric each get dots that
-     * match the rows they actually plot.
-     */
-    for (const target of exemplarTargets) {
+    const activeTargets: Array<ExemplarTarget> = exemplarTargets.filter(
+      (target: ExemplarTarget): boolean => {
+        const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
+        const cooldownUntil: number | undefined =
+          emptyExemplarCooldownRef.current.get(cooldownKey);
+        return !cooldownUntil || cooldownUntil <= now;
+      },
+    );
+
+    if (activeTargets.length === 0) {
+      return;
+    }
+
+    const fetchSingleTarget: (target: ExemplarTarget) => void = (
+      target: ExemplarTarget,
+    ): void => {
+      const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
       MetricUtil.fetchExemplars({
         metricName: target.metricName,
         startAndEndDate,
@@ -2075,6 +2119,15 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         serviceIds: target.serviceIds,
       })
         .then((exemplars: Array<ExemplarPoint>) => {
+          if (cancelled) {
+            return;
+          }
+          if (exemplars.length === 0) {
+            emptyExemplarCooldownRef.current.set(
+              cooldownKey,
+              Date.now() + 5 * 60_000,
+            );
+          }
           setExemplarsByQueryKey(
             (prev: Record<string, Array<ExemplarPoint>>) => {
               return {
@@ -2087,8 +2140,70 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         .catch(() => {
           // Best-effort: don't break charts if exemplar fetch fails
         });
+    };
+
+    const fetchForTargets: (targets: Array<ExemplarTarget>) => void = (
+      targets: Array<ExemplarTarget>,
+    ): void => {
+      for (const target of targets) {
+        fetchSingleTarget(target);
+      }
+    };
+
+    /*
+     * Gate per-chart raw exemplar scans behind a single batched, cached
+     * availability check so metrics with zero exemplars (95%+ of metrics)
+     * never scan raw MetricItemV3. Guarded with `typeof` for unit tests
+     * that mock MetricUtil with only its legacy methods.
+     */
+    if (typeof MetricUtil.checkMetricsHaveExemplars === "function") {
+      const uniqueMetricNames: Array<string> = Array.from(
+        new Set(
+          activeTargets.map((target: ExemplarTarget): string => {
+            return target.metricName;
+          }),
+        ),
+      );
+
+      MetricUtil.checkMetricsHaveExemplars({
+        metricNames: uniqueMetricNames,
+        startAndEndDate,
+      })
+        .then((availability: Record<string, boolean> | null) => {
+          if (cancelled) {
+            return;
+          }
+          if (!availability) {
+            fetchForTargets(activeTargets);
+            return;
+          }
+          const targetsWithExemplars: Array<ExemplarTarget> = [];
+          for (const target of activeTargets) {
+            if (availability[target.metricName] === false) {
+              const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
+              emptyExemplarCooldownRef.current.set(
+                cooldownKey,
+                Date.now() + 5 * 60_000,
+              );
+            } else {
+              targetsWithExemplars.push(target);
+            }
+          }
+          fetchForTargets(targetsWithExemplars);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            fetchForTargets(activeTargets);
+          }
+        });
+    } else {
+      fetchForTargets(activeTargets);
     }
-  }, [startMs, endMs, exemplarTargetsKey]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [exemplarStartBucket, exemplarEndBucket, exemplarTargetsKey]);
 
   /*
    * Exemplar pivot menu. Clicking an exemplar dot no longer jumps straight

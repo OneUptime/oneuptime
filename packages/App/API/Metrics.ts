@@ -14,7 +14,8 @@ const router: ExpressRouter = Express.getRouter();
 /**
  * JSON metrics endpoint for KEDA autoscaling.
  * Returns the combined queue BACKLOG (waiting + delayed jobs across
- * worker + workflow + telemetry + runbook) as JSON for the KEDA
+ * worker + workflow + telemetry + monitor-ingest + telemetry-monitor-evaluation +
+ * session-replay + runbook + ai-investigation) as JSON for the KEDA
  * metrics-api scaler. Active jobs are excluded on purpose: they are
  * capacity being served, not demand — see Queue.getQueueBacklogSize.
  */

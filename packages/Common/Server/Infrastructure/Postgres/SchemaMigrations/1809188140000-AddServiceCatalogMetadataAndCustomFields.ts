@@ -12,13 +12,13 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  *     Inventory.
  *
  * Indexes and foreign keys on the existing "Service" table live in the
- * following online-DDL migration (1809188130001) so they do not block writes
+ * following online-DDL migration (1809188140001) so they do not block writes
  * during deploy.
  */
-export class AddServiceCatalogMetadataAndCustomFields1809188130000
+export class AddServiceCatalogMetadataAndCustomFields1809188140000
   implements MigrationInterface
 {
-  public name: string = "AddServiceCatalogMetadataAndCustomFields1809188130000";
+  public name: string = "AddServiceCatalogMetadataAndCustomFields1809188140000";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(

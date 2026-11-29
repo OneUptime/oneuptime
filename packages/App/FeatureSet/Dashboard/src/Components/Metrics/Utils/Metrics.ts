@@ -121,6 +121,33 @@ interface AggregateCacheEntry {
 const inFlightAggregates: Map<string, Promise<AggregatedResult>> = new Map();
 const aggregateResultCache: Map<string, AggregateCacheEntry> = new Map();
 
+const EXEMPLAR_POSITIVE_CACHE_TTL_MS: number = 60_000;
+const EXEMPLAR_NEGATIVE_CACHE_TTL_MS: number = 5 * 60_000;
+const EXEMPLAR_WINDOW_SNAP_MS: number = 60_000;
+const HAS_EXEMPLARS_WINDOW_SNAP_MS: number = 5 * 60_000;
+const SPARKLINE_MAX_BATCH_SIZE: number = 50;
+
+interface ExemplarCacheEntry {
+  exemplars: Array<ExemplarPoint>;
+  expiresAt: number;
+}
+
+interface HasExemplarsCacheEntry {
+  hasExemplars: boolean;
+  expiresAt: number;
+}
+
+const inFlightExemplarFetches: Map<
+  string,
+  Promise<Array<ExemplarPoint>>
+> = new Map();
+const exemplarResultCache: Map<string, ExemplarCacheEntry> = new Map();
+const hasExemplarsCache: Map<string, HasExemplarsCacheEntry> = new Map();
+const inFlightHasExemplars: Map<
+  string,
+  Promise<Record<string, boolean> | null>
+> = new Map();
+
 /*
  * Authenticated and public reads hit different endpoints, so drop any
  * cached/in-flight aggregates whenever the public-dashboard context changes.
@@ -128,6 +155,10 @@ const aggregateResultCache: Map<string, AggregateCacheEntry> = new Map();
 onPublicDashboardContextChange(() => {
   inFlightAggregates.clear();
   aggregateResultCache.clear();
+  inFlightExemplarFetches.clear();
+  exemplarResultCache.clear();
+  hasExemplarsCache.clear();
+  inFlightHasExemplars.clear();
 });
 
 function buildAggregateCacheKey(aggregateBy: AggregateBy<Metric>): string {
@@ -753,38 +784,142 @@ export default class MetricUtil {
     const sanitizedAttributes: Dictionary<DictionaryEntryValue> | undefined =
       sanitizeAttributeFilters(data.attributes);
 
-    const results: Array<[string, AggregatedResult]> = await Promise.all(
-      data.metricNames.map(
-        async (name: string): Promise<[string, AggregatedResult]> => {
-          try {
-            const result: AggregatedResult = await dedupedAggregate({
-              query: {
-                projectId,
-                time: data.startAndEndDate,
-                name,
-                ...(sanitizedAttributes
-                  ? { attributes: sanitizedAttributes as any }
-                  : {}),
-              },
-              aggregationType: data.getAggregationType
-                ? data.getAggregationType(name)
-                : MetricsAggregationType.Avg,
-              aggregateColumnName: "value",
-              aggregationTimestampColumnName: "time",
-              startTimestamp,
-              endTimestamp,
-              limit: LIMIT_PER_PROJECT,
-              skip: 0,
-            } as AggregateBy<Metric>);
-            return [name, result];
-          } catch {
-            return [name, { data: [] }];
-          }
-        },
+    /*
+     * Group unique metric names by their aggregation type so a page of 25-100
+     * sparklines fires 1 (or at most a couple) grouped ClickHouse queries
+     * (`name IN (...) GROUP BY time, name` on MetricItemAggMV1m / entity MV)
+     * instead of 25-100 parallel HTTP requests.
+     */
+    const uniqueNames: Array<string> = Array.from(new Set(data.metricNames));
+    const namesByAggregation: Map<
+      MetricsAggregationType,
+      Array<string>
+    > = new Map();
+
+    for (const name of uniqueNames) {
+      const aggType: MetricsAggregationType = data.getAggregationType
+        ? data.getAggregationType(name)
+        : MetricsAggregationType.Avg;
+      const bucket: Array<string> = namesByAggregation.get(aggType) || [];
+      bucket.push(name);
+      namesByAggregation.set(aggType, bucket);
+    }
+
+    /*
+     * Size each batch so `chunk.length * bucketsPerMetric <= LIMIT_PER_PROJECT`
+     * (never saturating the 10,000-row result cap on wide windows).
+     */
+    const interval: AggregationInterval =
+      AggregationIntervalUtil.getAggregationIntervalForWindow({
+        startDate: startTimestamp,
+        endDate: endTimestamp,
+      });
+    const intervalMs: number =
+      AggregationIntervalUtil.getAggregationIntervalMs(interval) || 60_000;
+    const windowMs: number = Math.max(
+      0,
+      endTimestamp.getTime() - startTimestamp.getTime(),
+    );
+    const estimatedBucketsPerMetric: number = Math.max(
+      1,
+      Math.ceil(windowMs / intervalMs) + 2,
+    );
+    const batchSize: number = Math.max(
+      1,
+      Math.min(
+        SPARKLINE_MAX_BATCH_SIZE,
+        Math.floor(LIMIT_PER_PROJECT / estimatedBucketsPerMetric),
       ),
     );
 
-    return new Map(results);
+    const resultMap: Map<string, AggregatedResult> = new Map();
+    const batchTasks: Array<Promise<void>> = [];
+
+    for (const [aggregationType, names] of namesByAggregation.entries()) {
+      for (let i: number = 0; i < names.length; i += batchSize) {
+        const chunk: Array<string> = names.slice(i, i + batchSize);
+
+        batchTasks.push(
+          (async (): Promise<void> => {
+            if (chunk.length === 1) {
+              const singleName: string = chunk[0]!;
+              try {
+                const result: AggregatedResult = await dedupedAggregate({
+                  query: {
+                    projectId,
+                    time: data.startAndEndDate,
+                    name: singleName,
+                    ...(sanitizedAttributes
+                      ? { attributes: sanitizedAttributes as any }
+                      : {}),
+                  },
+                  aggregationType,
+                  aggregateColumnName: "value",
+                  aggregationTimestampColumnName: "time",
+                  startTimestamp,
+                  endTimestamp,
+                  limit: LIMIT_PER_PROJECT,
+                  skip: 0,
+                } as AggregateBy<Metric>);
+                resultMap.set(singleName, result);
+              } catch {
+                resultMap.set(singleName, { data: [] });
+              }
+              return;
+            }
+
+            try {
+              const batchedResult: AggregatedResult = await dedupedAggregate({
+                query: {
+                  projectId,
+                  time: data.startAndEndDate,
+                  name: new Includes(chunk),
+                  ...(sanitizedAttributes
+                    ? { attributes: sanitizedAttributes as any }
+                    : {}),
+                },
+                groupBy: {
+                  name: true,
+                } as any,
+                aggregationType,
+                aggregateColumnName: "value",
+                aggregationTimestampColumnName: "time",
+                startTimestamp,
+                endTimestamp,
+                limit: LIMIT_PER_PROJECT,
+                skip: 0,
+              } as AggregateBy<Metric>);
+
+              const rowsByName: Map<string, Array<AggregatedModel>> = new Map();
+              for (const name of chunk) {
+                rowsByName.set(name, []);
+              }
+              for (const row of batchedResult.data || []) {
+                const rowName: string =
+                  typeof row["name"] === "string"
+                    ? (row["name"] as string)
+                    : "";
+                const targetRows: Array<AggregatedModel> | undefined =
+                  rowsByName.get(rowName);
+                if (targetRows) {
+                  targetRows.push(row);
+                }
+              }
+              for (const name of chunk) {
+                resultMap.set(name, { data: rowsByName.get(name) || [] });
+              }
+            } catch {
+              for (const name of chunk) {
+                resultMap.set(name, { data: [] });
+              }
+            }
+          })(),
+        );
+      }
+    }
+
+    await Promise.all(batchTasks);
+    return resultMap;
   }
 
   /**
@@ -869,6 +1004,144 @@ export default class MetricUtil {
     );
   }
 
+  public static clearExemplarCache(): void {
+    inFlightExemplarFetches.clear();
+    exemplarResultCache.clear();
+    hasExemplarsCache.clear();
+    inFlightHasExemplars.clear();
+  }
+
+  /**
+   * Cheap, batched check reporting which of `metricNames` have at least one
+   * exemplar in the window. Cached for 5 minutes per (project, metric,
+   * serviceIds, snapped 5m window) so metrics without exemplars never trigger
+   * raw `MetricItemV3` exemplar scans on chart mount or auto-refresh.
+   * Returns `null` when the check fails so callers degrade gracefully.
+   */
+  public static async checkMetricsHaveExemplars(data: {
+    metricNames: Array<string>;
+    startAndEndDate: InBetween<Date>;
+    serviceIds?: Array<string> | undefined;
+  }): Promise<Record<string, boolean> | null> {
+    if (getPublicDashboardContext()) {
+      return {};
+    }
+
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+    if (!projectId || data.metricNames.length === 0) {
+      return {};
+    }
+
+    const uniqueNames: Array<string> = Array.from(
+      new Set(
+        data.metricNames.filter((name: string): boolean => {
+          return Boolean(name);
+        }),
+      ),
+    );
+    if (uniqueNames.length === 0) {
+      return {};
+    }
+
+    const startDate: Date = data.startAndEndDate.startValue as Date;
+    const endDate: Date = data.startAndEndDate.endValue as Date;
+    const snappedStart: number =
+      Math.floor(startDate.getTime() / HAS_EXEMPLARS_WINDOW_SNAP_MS) *
+      HAS_EXEMPLARS_WINDOW_SNAP_MS;
+    const snappedEnd: number =
+      Math.floor(endDate.getTime() / HAS_EXEMPLARS_WINDOW_SNAP_MS) *
+      HAS_EXEMPLARS_WINDOW_SNAP_MS;
+    const sortedServices: string =
+      data.serviceIds && data.serviceIds.length > 0
+        ? data.serviceIds.slice().sort().join(",")
+        : "";
+    const scopePrefix: string = `${projectId.toString()}|${sortedServices}|${snappedStart}|${snappedEnd}`;
+
+    const now: number = Date.now();
+    const result: Record<string, boolean> = {};
+    const missing: Array<string> = [];
+
+    for (const name of uniqueNames) {
+      const cached: HasExemplarsCacheEntry | undefined = hasExemplarsCache.get(
+        `${scopePrefix}|${name}`,
+      );
+      if (cached && cached.expiresAt > now) {
+        result[name] = cached.hasExemplars;
+      } else {
+        missing.push(name);
+      }
+    }
+
+    if (missing.length === 0) {
+      return result;
+    }
+
+    const flightKey: string = `${scopePrefix}|${missing.slice().sort().join("\n")}`;
+    const existing: Promise<Record<string, boolean> | null> | undefined =
+      inFlightHasExemplars.get(flightKey);
+
+    const fetchedPromise: Promise<Record<string, boolean> | null> =
+      existing ||
+      (async (): Promise<Record<string, boolean> | null> => {
+        try {
+          const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+            await API.post<JSONObject>({
+              url: URL.fromString(APP_API_URL.toString()).addRoute(
+                "/telemetry/metrics/has-exemplars",
+              ),
+              data: {
+                metricNames: missing,
+                startTime: startDate.toISOString(),
+                endTime: endDate.toISOString(),
+                ...(data.serviceIds && data.serviceIds.length > 0
+                  ? { serviceIds: data.serviceIds }
+                  : {}),
+              },
+              headers: ModelAPI.getCommonHeaders(),
+            });
+
+          if (response instanceof HTTPErrorResponse) {
+            return null;
+          }
+
+          const map: Record<string, boolean> =
+            ((response.data as JSONObject)?.["hasExemplars"] as
+              | Record<string, boolean>
+              | undefined) || {};
+
+          const expiresAt: number = Date.now() + EXEMPLAR_NEGATIVE_CACHE_TTL_MS;
+          for (const name of missing) {
+            const hasAny: boolean = map[name] === true;
+            hasExemplarsCache.set(`${scopePrefix}|${name}`, {
+              hasExemplars: hasAny,
+              expiresAt,
+            });
+          }
+
+          return map;
+        } catch {
+          return null;
+        } finally {
+          inFlightHasExemplars.delete(flightKey);
+        }
+      })();
+
+    if (!existing) {
+      inFlightHasExemplars.set(flightKey, fetchedPromise);
+    }
+
+    const fetched: Record<string, boolean> | null = await fetchedPromise;
+    if (!fetched) {
+      return null;
+    }
+
+    for (const name of missing) {
+      result[name] = fetched[name] === true;
+    }
+
+    return result;
+  }
+
   /**
    * Fetch exemplar data points for a metric - these are raw metric rows
    * that have an associated traceId from OTLP exemplars. Scoped to the
@@ -892,73 +1165,124 @@ export default class MetricUtil {
       return [];
     }
 
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+    if (!projectId) {
+      return [];
+    }
+
     const sanitizedAttributes: Dictionary<DictionaryEntryValue> | undefined =
       sanitizeAttributeFilters(data.attributes);
 
-    try {
-      const result: ListResult<Metric> = await AnalyticsModelAPI.getList({
-        modelType: Metric,
-        query: {
-          projectId: ProjectUtil.getCurrentProjectId()!,
-          name: data.metricName,
-          time: data.startAndEndDate,
-          /*
-           * Only rows that actually carry an exemplar. NotEqual('')
-           * excludes both NULL and '' under ClickHouse comparison
-           * semantics and survives the client→server JSON revival —
-           * unlike NotNull, which the analytics statement generator has
-           * no scalar branch for.
-           */
-          traceId: new NotEqual<string>(""),
-          ...(sanitizedAttributes
-            ? { attributes: sanitizedAttributes as any }
-            : {}),
-          ...(data.serviceIds && data.serviceIds.length > 0
-            ? { primaryEntityId: new Includes(data.serviceIds) }
-            : {}),
-        } as any,
-        select: {
-          time: true,
-          value: true,
-          traceId: true,
-          spanId: true,
-        } as any,
-        sort: {
-          time: SortOrder.Descending,
-        } as any,
-        limit: 50, // Limit exemplar dots to keep charts readable
-        skip: 0,
-      });
+    const startDate: Date = data.startAndEndDate.startValue as Date;
+    const endDate: Date = data.startAndEndDate.endValue as Date;
+    const snappedStart: number =
+      Math.floor(startDate.getTime() / EXEMPLAR_WINDOW_SNAP_MS) *
+      EXEMPLAR_WINDOW_SNAP_MS;
+    const snappedEnd: number =
+      Math.floor(endDate.getTime() / EXEMPLAR_WINDOW_SNAP_MS) *
+      EXEMPLAR_WINDOW_SNAP_MS;
+    const sortedServices: string =
+      data.serviceIds && data.serviceIds.length > 0
+        ? data.serviceIds.slice().sort().join(",")
+        : "";
+    const attrKey: string =
+      MetricUtil.serializeAttributeFiltersForKey(sanitizedAttributes);
+    const cacheKey: string = `${projectId.toString()}|${data.metricName}|${attrKey}|${sortedServices}|${snappedStart}|${snappedEnd}`;
 
-      const exemplars: Array<ExemplarPoint> = [];
-
-      for (const metric of result.data) {
-        const traceId: string | undefined = metric.traceId;
-
-        if (!traceId) {
-          continue;
-        }
-
-        const time: Date | undefined = metric.time;
-        const value: number | undefined = metric.value;
-
-        if (!time || value === undefined || value === null) {
-          continue;
-        }
-
-        exemplars.push({
-          x: time,
-          y: value,
-          traceId: traceId,
-          spanId: metric.spanId || undefined,
-        });
-      }
-
-      return exemplars;
-    } catch {
-      // Exemplar fetching is best-effort, don't break the main chart
-      return [];
+    const cached: ExemplarCacheEntry | undefined =
+      exemplarResultCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.exemplars;
     }
+
+    const inFlight: Promise<Array<ExemplarPoint>> | undefined =
+      inFlightExemplarFetches.get(cacheKey);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const requestPromise: Promise<Array<ExemplarPoint>> = (async (): Promise<
+      Array<ExemplarPoint>
+    > => {
+      try {
+        const result: ListResult<Metric> = await AnalyticsModelAPI.getList({
+          modelType: Metric,
+          query: {
+            projectId,
+            name: data.metricName,
+            time: data.startAndEndDate,
+            /*
+             * Only rows that actually carry an exemplar. NotEqual('')
+             * excludes both NULL and '' under ClickHouse comparison
+             * semantics and survives the client→server JSON revival —
+             * unlike NotNull, which the analytics statement generator has
+             * no scalar branch for.
+             */
+            traceId: new NotEqual<string>(""),
+            ...(sanitizedAttributes
+              ? { attributes: sanitizedAttributes as any }
+              : {}),
+            ...(data.serviceIds && data.serviceIds.length > 0
+              ? { primaryEntityId: new Includes(data.serviceIds) }
+              : {}),
+          } as any,
+          select: {
+            time: true,
+            value: true,
+            traceId: true,
+            spanId: true,
+          } as any,
+          sort: {
+            time: SortOrder.Descending,
+          } as any,
+          limit: 50, // Limit exemplar dots to keep charts readable
+          skip: 0,
+        });
+
+        const exemplars: Array<ExemplarPoint> = [];
+
+        for (const metric of result.data) {
+          const traceId: string | undefined = metric.traceId;
+
+          if (!traceId) {
+            continue;
+          }
+
+          const time: Date | undefined = metric.time;
+          const value: number | undefined = metric.value;
+
+          if (!time || value === undefined || value === null) {
+            continue;
+          }
+
+          exemplars.push({
+            x: time,
+            y: value,
+            traceId: traceId,
+            spanId: metric.spanId || undefined,
+          });
+        }
+
+        exemplarResultCache.set(cacheKey, {
+          exemplars,
+          expiresAt:
+            Date.now() +
+            (exemplars.length === 0
+              ? EXEMPLAR_NEGATIVE_CACHE_TTL_MS
+              : EXEMPLAR_POSITIVE_CACHE_TTL_MS),
+        });
+
+        return exemplars;
+      } catch {
+        // Exemplar fetching is best-effort, don't break the main chart
+        return [];
+      } finally {
+        inFlightExemplarFetches.delete(cacheKey);
+      }
+    })();
+
+    inFlightExemplarFetches.set(cacheKey, requestPromise);
+    return requestPromise;
   }
 
   public static async loadAllMetricsTypes(options?: {

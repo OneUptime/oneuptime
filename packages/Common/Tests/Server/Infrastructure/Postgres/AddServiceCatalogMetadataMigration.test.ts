@@ -2,8 +2,8 @@ import { describe, expect, test } from "@jest/globals";
 import { QueryRunner, getMetadataArgsStorage } from "typeorm";
 import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
-import { AddServiceCatalogMetadataAndCustomFields1809188130000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188130000-AddServiceCatalogMetadataAndCustomFields";
-import { AddServiceCatalogIndexesAndForeignKeyOnline1809188130001 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188130001-AddServiceCatalogIndexesAndForeignKeyOnline";
+import { AddServiceCatalogMetadataAndCustomFields1809188140000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188140000-AddServiceCatalogMetadataAndCustomFields";
+import { AddServiceCatalogIndexesAndForeignKeyOnline1809188140001 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188140001-AddServiceCatalogIndexesAndForeignKeyOnline";
 import OnlineDdl from "../../../../Server/Infrastructure/Postgres/OnlineDdl";
 import Service from "../../../../Models/DatabaseModels/Service";
 import ServiceCustomField from "../../../../Models/DatabaseModels/ServiceCustomField";
@@ -37,7 +37,7 @@ describe("Service catalog metadata & custom fields migrations (#11677)", () => {
   test("ordinary migration creates ServiceCustomField and adds nullable catalog columns to Service", async () => {
     const statements: Array<string> = await statementsOf(
       (runner: QueryRunner) => {
-        return new AddServiceCatalogMetadataAndCustomFields1809188130000().up(
+        return new AddServiceCatalogMetadataAndCustomFields1809188140000().up(
           runner,
         );
       },
@@ -69,7 +69,7 @@ describe("Service catalog metadata & custom fields migrations (#11677)", () => {
   test("ordinary migration down() drops the added columns and table in reverse order", async () => {
     const statements: Array<string> = await statementsOf(
       (runner: QueryRunner) => {
-        return new AddServiceCatalogMetadataAndCustomFields1809188130000().down(
+        return new AddServiceCatalogMetadataAndCustomFields1809188140000().down(
           runner,
         );
       },
@@ -84,8 +84,8 @@ describe("Service catalog metadata & custom fields migrations (#11677)", () => {
   });
 
   test("online DDL migration disables transactions and uses OnlineDdl for existing Service indexes and FK", async () => {
-    const migration: AddServiceCatalogIndexesAndForeignKeyOnline1809188130001 =
-      new AddServiceCatalogIndexesAndForeignKeyOnline1809188130001();
+    const migration: AddServiceCatalogIndexesAndForeignKeyOnline1809188140001 =
+      new AddServiceCatalogIndexesAndForeignKeyOnline1809188140001();
     expect(migration.transaction).toBe(false);
 
     const createIndexSpy: jest.SpyInstance = jest
@@ -168,18 +168,18 @@ describe("Service catalog metadata & custom fields migrations (#11677)", () => {
     const registered: Array<unknown> = SchemaMigrations as Array<unknown>;
 
     const pos1: number = registered.indexOf(
-      AddServiceCatalogMetadataAndCustomFields1809188130000,
+      AddServiceCatalogMetadataAndCustomFields1809188140000,
     );
     const pos2: number = registered.indexOf(
-      AddServiceCatalogIndexesAndForeignKeyOnline1809188130001,
+      AddServiceCatalogIndexesAndForeignKeyOnline1809188140001,
     );
 
     expect(pos1).toBeGreaterThan(-1);
     expect(pos2).toBeGreaterThan(pos1);
     expect(
-      timestampOf(AddServiceCatalogMetadataAndCustomFields1809188130000),
+      timestampOf(AddServiceCatalogMetadataAndCustomFields1809188140000),
     ).toBeLessThan(
-      timestampOf(AddServiceCatalogIndexesAndForeignKeyOnline1809188130001),
+      timestampOf(AddServiceCatalogIndexesAndForeignKeyOnline1809188140001),
     );
   });
 });

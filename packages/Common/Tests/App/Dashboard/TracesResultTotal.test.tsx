@@ -368,7 +368,7 @@ describe("REGRESSION (#4202): the traces explorer shows its total", () => {
 });
 
 describe("the count is the list's own", () => {
-  test("it counts the very query the list fetched, exactly, on the Span model", async () => {
+  test("it counts the very query the list fetched on the Span model, letting default queries use count projections", async () => {
     await renderExplorer();
 
     expect(analyticsCountMock).toHaveBeenCalledTimes(1);
@@ -379,7 +379,7 @@ describe("the count is the list's own", () => {
     // The same object the list was fetched with, not a look-alike.
     expect(query).toBe(lastListArgs()["query"]);
     expect(requestOptions).toBeUndefined();
-    expect(countOptions).toEqual({ exact: true });
+    expect(countOptions).toBeUndefined();
   });
 
   test("a list that ends on its page proves the total: no count is asked for", async () => {
@@ -431,6 +431,8 @@ describe("the count is the list's own", () => {
     const searchedQuery: Record<string, any> = heldCounts[1]!.args[1];
     expect(searchedQuery).toBe(lastListArgs()["query"]);
     expect(searchedQuery["name"]).toBeDefined();
+    // Filtered queries outside the projection keep exact: true.
+    expect(heldCounts[1]!.args[3]).toEqual({ exact: true });
     expect(resultTotalText()).toBe("Counting spans…");
 
     await answerCount(1, 204);

@@ -200,7 +200,7 @@ Project Owners and Project Admins manage the secrets and the switch, and so does
 :::steps
 ### Create a secret
 
-Go to **Monitors → Settings → Incoming Request Secrets** and create a secret. Give it a name and OneUptime generates the value; copy it from the list.
+Go to **Monitors → Settings → Inbound Webhook Secrets** and create a secret. Give it a name and OneUptime generates the value; copy it from the list.
 
 ### Send it from every sender
 

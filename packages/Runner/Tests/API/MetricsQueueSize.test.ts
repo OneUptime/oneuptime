@@ -30,6 +30,7 @@ type Handler = (
 ) => Promise<void>;
 
 let queueSizeHandler: Handler;
+let resetQueueSizeCache: () => void;
 
 jest.mock("Common/Server/Utils/Response", () => {
   return {
@@ -51,12 +52,16 @@ beforeAll(async () => {
     .spyOn(Express, "getRouter")
     .mockReturnValue(router as unknown as ReturnType<typeof Express.getRouter>);
 
-  await import("../../API/Metrics");
+  const metricsMod: typeof import("../../API/Metrics") = await import(
+    "../../API/Metrics"
+  );
+  resetQueueSizeCache = metricsMod.resetQueueSizeCache;
 });
 
 beforeEach(() => {
   jest.clearAllMocks();
   GlobalRunnerMode.reset();
+  resetQueueSizeCache();
 });
 
 async function askQueueSize(): Promise<{
@@ -118,5 +123,27 @@ describe("GET /metrics/queue-size", () => {
       "/api/ai-agent-task/get-pending-task-count",
     );
     expect(answered).toEqual({ queueSize: 7 });
+  });
+
+  test("caches the queue size for 10 seconds across repeated KEDA scrapes", async () => {
+    GlobalRunnerMode.setFromServer(true);
+    RunnerCapabilities.setGrantedByServer({
+      canRunRunbooks: true,
+      canRunCodeFixTasks: true,
+      canRunAiCommands: false,
+    });
+    const fetch: jest.SpyInstance = jest
+      .spyOn(API, "fetch")
+      .mockResolvedValue(
+        new HTTPResponse<JSONObject>(200, { count: 12 }, {}) as never,
+      );
+
+    const first: { answered: JSONObject | undefined } = await askQueueSize();
+    jest.clearAllMocks();
+    const second: { answered: JSONObject | undefined } = await askQueueSize();
+
+    expect(first.answered).toEqual({ queueSize: 12 });
+    expect(second.answered).toEqual({ queueSize: 12 });
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

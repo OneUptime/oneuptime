@@ -1,4 +1,6 @@
 import { AddAIInvestigationDecision1793700000000 } from "./1793700000000-AddAIInvestigationDecision";
+import { AddScaleCompositeAndPartialIndexes1809188131747 } from "./1809188131747-AddScaleCompositeAndPartialIndexes";
+import { AddShortRetentionLogBrinIndexes1809188131748 } from "./1809188131748-AddShortRetentionLogBrinIndexes";
 import { RemoveMonitorDescriptionLengthLimit1793800000000 } from "./1793800000000-RemoveMonitorDescriptionLengthLimit";
 import { AddEnterpriseEditionFirstSeenAt1793900000000 } from "./1793900000000-AddEnterpriseEditionFirstSeenAt";
 import { AddSloLabelAndOwnerRules1794100000000 } from "./1794100000000-AddSloLabelAndOwnerRules";
@@ -1243,8 +1245,8 @@ import { AddVMwareSwapRateSource1809188031468 } from "./1809188031468-AddVMwareS
 import { AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469 } from "./1809188031469-AddVMwareHealthRuleOverridesAndEvaluationPeriods";
 import { AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499 } from "./1809188111499-AddProjectSecurityPrivateAddressesNoticeDismissedAt";
 import { AddIncomingCallPolicyGreetingLanguage1809188121549 } from "./1809188121549-AddIncomingCallPolicyGreetingLanguage";
-import { AddServiceCatalogMetadataAndCustomFields1809188130000 } from "./1809188130000-AddServiceCatalogMetadataAndCustomFields";
-import { AddServiceCatalogIndexesAndForeignKeyOnline1809188130001 } from "./1809188130001-AddServiceCatalogIndexesAndForeignKeyOnline";
+import { AddServiceCatalogMetadataAndCustomFields1809188140000 } from "./1809188140000-AddServiceCatalogMetadataAndCustomFields";
+import { AddServiceCatalogIndexesAndForeignKeyOnline1809188140001 } from "./1809188140001-AddServiceCatalogIndexesAndForeignKeyOnline";
 
 export default [
   InitialMigration,
@@ -2492,6 +2494,8 @@ export default [
   AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469,
   AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499,
   AddIncomingCallPolicyGreetingLanguage1809188121549,
-  AddServiceCatalogMetadataAndCustomFields1809188130000,
-  AddServiceCatalogIndexesAndForeignKeyOnline1809188130001,
+  AddScaleCompositeAndPartialIndexes1809188131747,
+  AddShortRetentionLogBrinIndexes1809188131748,
+  AddServiceCatalogMetadataAndCustomFields1809188140000,
+  AddServiceCatalogIndexesAndForeignKeyOnline1809188140001,
 ];

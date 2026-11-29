@@ -212,7 +212,7 @@ Standardtimeouten for sætninger er bevidst strammere end SQL-forespørgsel-moni
 Sådan bliver adgangskoden aldrig gemt i klartekst på monitoren:
 
 :::steps
-1. Gå til **Monitorer → Indstillinger → Hemmeligheder**, og opret en [monitorhemmelighed](/docs/monitor/monitor-secrets).
+1. Gå til **Monitorer → Indstillinger → Udgående monitorhemmeligheder**, og opret en [monitorhemmelighed](/docs/monitor/monitor-secrets).
 2. Giv den et navn (for eksempel `dbPassword`), og giv denne monitor adgang til den.
 3. Skriv `{{monitorSecrets.dbPassword}}` i monitorens felt **Adgangskode**.
 :::

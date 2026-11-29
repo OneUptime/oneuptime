@@ -3,6 +3,10 @@ import {
   DatabaseName,
   DatabasePassword,
   DatabasePort,
+  DatabaseReadReplicaHost,
+  DatabaseReadReplicaPassword,
+  DatabaseReadReplicaPort,
+  DatabaseReadReplicaUsername,
   DatabaseRejectUnauthorized,
   DatabaseSslCa,
   DatabaseSslCert,
@@ -28,6 +32,7 @@ import Migrations from "./SchemaMigrations/Index";
 import DatabaseType from "../../../Types/DatabaseType";
 import Entities from "../../../Models/DatabaseModels/Index";
 import { DataSourceOptions } from "typeorm";
+import { PostgresConnectionOptions } from "typeorm/driver/postgres/PostgresConnectionOptions";
 
 /*
  * The libpq `options` startup parameter every connection is opened with:
@@ -35,7 +40,8 @@ import { DataSourceOptions } from "typeorm";
  *   - idle_session_timeout, the server-side backstop for orphaned idle
  *     sessions. Unitless values are milliseconds. It must exceed
  *     idleTimeoutMillis (see EnvironmentConfig), so the pool reaps its
- *     healthy idle connections before the server force-closes them.
+ *     healthy idle connections before the server force-closes them. Omitted
+ *     when DATABASE_IDLE_SESSION_TIMEOUT_MS is 0 or negative.
  *   - jit=off. Postgres compiles a statement to machine code when its
  *     estimated cost passes jit_above_cost, and the reads behind incident
  *     and alert rules (a rule with its seven to-many relations, LIMIT 10000)
@@ -44,23 +50,141 @@ import { DataSourceOptions } from "typeorm";
  *     incident or alert created (2026-10-27). OneUptime's statements read a
  *     page of rows, never enough for compiled code to pay that back.
  *
- * Sent only while DATABASE_IDLE_SESSION_TIMEOUT_MS is above 0, as the
- * parameter was before it carried jit, so an install that turned the timeout
- * off to keep the parameter off its connections still connects as it did.
- * PgBouncer drops startup parameters: behind it, the chart's own Postgres
- * sets jit = off itself (HelmChart/Docs/Postgres.md).
+ * `-c jit=off` is ALWAYS emitted regardless of DATABASE_IDLE_SESSION_TIMEOUT_MS
+ * so turning off idle_session_timeout (e.g. DATABASE_IDLE_SESSION_TIMEOUT_MS=0)
+ * never silently re-enables JIT (#11747). Any caller-supplied PGOPTIONS (such
+ * as `-c search_path=...` in test harnesses) are preserved ahead of it so
+ * passing `options` never drops them. PgBouncer drops startup parameters:
+ * behind it, the chart's own Postgres sets jit = off itself
+ * (HelmChart/Docs/Postgres.md).
  */
-export const postgresStartupOptions: (idleSessionTimeoutMs: number) => {
-  options?: string;
-} = (idleSessionTimeoutMs: number): { options?: string } => {
-  if (idleSessionTimeoutMs > 0) {
-    return {
-      options: `-c idle_session_timeout=${idleSessionTimeoutMs} -c jit=off`,
-    };
+const JIT_OFF_OPTION_PATTERN: RegExp = /(?:^|\s)-c\s+jit=off(?:\s|$)/i;
+
+export const postgresStartupOptions: (
+  idleSessionTimeoutMs: number,
+  pgOptions?: string,
+) => {
+  options: string;
+} = (idleSessionTimeoutMs: number, pgOptions?: string): { options: string } => {
+  const parts: Array<string> = [];
+  const trimmedPgOptions: string = pgOptions?.trim() || "";
+
+  if (trimmedPgOptions) {
+    parts.push(trimmedPgOptions);
   }
 
-  return {};
+  if (idleSessionTimeoutMs > 0) {
+    parts.push(`-c idle_session_timeout=${idleSessionTimeoutMs}`);
+  }
+
+  if (!JIT_OFF_OPTION_PATTERN.test(trimmedPgOptions)) {
+    parts.push("-c jit=off");
+  }
+
+  return {
+    options: parts.join(" "),
+  };
 };
+
+export interface PostgresReplicationConfig {
+  masterHost: string;
+  masterPort: number;
+  replicaHost: string | null;
+  replicaPort: number;
+  username: string;
+  password: string;
+  replicaUsername?: string | undefined;
+  replicaPassword?: string | undefined;
+  database: string;
+  ssl:
+    | boolean
+    | {
+        rejectUnauthorized: boolean;
+        ca: string | undefined;
+        key: string | undefined;
+        cert: string | undefined;
+      };
+}
+
+export type PostgresReplicationBlock = NonNullable<
+  PostgresConnectionOptions["replication"]
+>;
+
+/*
+ * Builds TypeORM's `replication` block when DATABASE_READ_REPLICA_HOST is set,
+ * or `{}` when unset so single-primary deployments keep the exact non-replicated
+ * pool shape. `defaultMode: "master"` keeps all writes and read-after-write
+ * queries on the primary; opt-in read-heavy queries route to the replica via
+ * `useReadReplica: true` (`dataSource.createQueryRunner("slave")`).
+ */
+export const postgresReplicationOptions: (
+  config: PostgresReplicationConfig,
+) => { replication: PostgresReplicationBlock } | Record<never, never> = (
+  config: PostgresReplicationConfig,
+): { replication: PostgresReplicationBlock } | Record<never, never> => {
+  const trimmedReplicaHost: string = config.replicaHost?.trim() || "";
+
+  if (!trimmedReplicaHost) {
+    return {};
+  }
+
+  return {
+    replication: {
+      defaultMode: "master",
+      master: {
+        host: config.masterHost,
+        port: config.masterPort,
+        username: config.username,
+        password: config.password,
+        database: config.database,
+        ssl: config.ssl,
+      },
+      slaves: [
+        {
+          host: trimmedReplicaHost,
+          port: config.replicaPort,
+          username: config.replicaUsername || config.username,
+          password: config.replicaPassword || config.password,
+          database: config.database,
+          ssl: config.ssl,
+        },
+      ],
+    },
+  };
+};
+
+const databaseSslOptions:
+  | boolean
+  | {
+      rejectUnauthorized: boolean;
+      ca: string | undefined;
+      key: string | undefined;
+      cert: string | undefined;
+    } = ShouldDatabaseSslEnable
+  ? {
+      rejectUnauthorized: DatabaseRejectUnauthorized,
+      ca: DatabaseSslCa,
+      key: DatabaseSslKey,
+      cert: DatabaseSslCert,
+    }
+  : false;
+
+const replicationOptions:
+  | { replication: PostgresReplicationBlock }
+  | Record<never, never> = postgresReplicationOptions({
+  masterHost: DatabaseHost.toString(),
+  masterPort: DatabasePort.toNumber(),
+  replicaHost: DatabaseReadReplicaHost
+    ? DatabaseReadReplicaHost.toString()
+    : null,
+  replicaPort: DatabaseReadReplicaPort.toNumber(),
+  username: DatabaseUsername,
+  password: DatabasePassword,
+  replicaUsername: DatabaseReadReplicaUsername,
+  replicaPassword: DatabaseReadReplicaPassword,
+  database: DatabaseName,
+  ssl: databaseSslOptions,
+});
 
 const dataSourceOptions: DataSourceOptions = {
   type: DatabaseType.Postgres,
@@ -69,6 +193,9 @@ const dataSourceOptions: DataSourceOptions = {
   username: DatabaseUsername,
   password: DatabasePassword,
   database: DatabaseName,
+  ...("replication" in replicationOptions
+    ? { replication: replicationOptions.replication }
+    : {}),
   migrationsTableName: "migrations",
   migrations: Migrations,
   /*
@@ -112,14 +239,7 @@ const dataSourceOptions: DataSourceOptions = {
   migrationsTransactionMode: "each",
   entities: Entities,
   applicationName: "oneuptime",
-  ssl: ShouldDatabaseSslEnable
-    ? {
-        rejectUnauthorized: DatabaseRejectUnauthorized,
-        ca: DatabaseSslCa,
-        key: DatabaseSslKey,
-        cert: DatabaseSslCert,
-      }
-    : false,
+  ssl: databaseSslOptions,
   /*
    * Anything in `extra` is forwarded to the underlying node-postgres pool
    * and client. Pool sizing + timeouts live here because TypeORM's defaults
@@ -179,7 +299,10 @@ const dataSourceOptions: DataSourceOptions = {
      * GUCs node-postgres has no first-class option for, in the libpq
      * `options` startup parameter (see postgresStartupOptions).
      */
-    ...postgresStartupOptions(PostgresIdleSessionTimeoutMs),
+    ...postgresStartupOptions(
+      PostgresIdleSessionTimeoutMs,
+      process.env["PGOPTIONS"],
+    ),
   },
   /*
    * Log any query slower than the configured threshold so we can find

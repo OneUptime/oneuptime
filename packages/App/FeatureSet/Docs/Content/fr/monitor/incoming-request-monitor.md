@@ -200,7 +200,7 @@ Les Propriétaires du projet et les Administrateurs du projet gèrent les secret
 :::steps
 ### Créer un secret
 
-Allez dans **Moniteurs → Paramètres → Secrets de requête entrante** et créez un secret. Donnez-lui un nom et OneUptime génère la valeur ; copiez-la depuis la liste.
+Allez dans **Moniteurs → Paramètres → Secrets de webhook entrants** et créez un secret. Donnez-lui un nom et OneUptime génère la valeur ; copiez-la depuis la liste.
 
 ### L'envoyer depuis chaque expéditeur
 

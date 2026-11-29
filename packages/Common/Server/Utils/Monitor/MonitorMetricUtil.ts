@@ -1,4 +1,5 @@
 import logger from "../Logger";
+import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import TelemetryUtil from "../Telemetry/Telemetry";
 import MetricResourceAttributeUtil from "../../../Utils/Metrics/MetricResourceAttributeUtil";
@@ -55,7 +56,285 @@ import DnsAnswerFingerprint, { DnsAnswerReading } from "./DnsAnswerFingerprint";
 import ObjectID from "../../../Types/ObjectID";
 import OneUptimeDate from "../../../Types/Date";
 
+/*
+ * Process-level batcher for ClickHouse monitor metric writes (#11744).
+ *
+ * At 1M monitors (~50k checks/sec), synchronous per-check MetricService.insertJsonRows
+ * calls while holding per-monitor Redis locks would execute 50,000 tiny ClickHouse
+ * HTTP INSERTs/sec. Matching MonitorLogUtil's pattern, MonitorMetricBuffer accumulates
+ * rows in memory and flushes on 5,000 rows or 2,000ms (whichever comes first), applies
+ * backpressure at maxBufferSize (50,000 rows) so heap never grows unbounded, and drains
+ * on GracefulShutdown (ShutdownPriority.Buffers).
+ *
+ * Callers that require immediate read-after-write visibility (waitUntilReadable=true,
+ * used by CheckWindowCounts) bypass the buffer and write directly with
+ * wait_for_async_insert=1.
+ */
+export const MONITOR_METRIC_FLUSH_BATCH_SIZE: number = 5_000;
+export const MONITOR_METRIC_FLUSH_INTERVAL_MS: number = 2_000;
+export const MONITOR_METRIC_MAX_BUFFER_SIZE: number = 50_000;
+
+export interface MonitorMetricBufferOptions {
+  enabled?: boolean | undefined;
+  flushBatchSize?: number | undefined;
+  flushIntervalMs?: number | undefined;
+  maxBufferSize?: number | undefined;
+  insertRows?: ((rows: Array<JSONObject>) => Promise<void>) | undefined;
+  registerShutdownHook?: boolean | undefined;
+}
+
+export class MonitorMetricBuffer {
+  private buffer: Array<JSONObject> = [];
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightFlush: Promise<void> | null = null;
+  private shutdownHooksRegistered: boolean = false;
+
+  private enabled: boolean;
+  private flushBatchSize: number;
+  private flushIntervalMs: number;
+  private maxBufferSize: number;
+  private insertRows: (rows: Array<JSONObject>) => Promise<void>;
+  private shouldRegisterShutdownHook: boolean;
+
+  public constructor(options: MonitorMetricBufferOptions = {}) {
+    this.enabled =
+      options.enabled ?? process.env["JEST_WORKER_ID"] === undefined;
+    this.flushBatchSize = Math.max(
+      1,
+      options.flushBatchSize ?? MONITOR_METRIC_FLUSH_BATCH_SIZE,
+    );
+    this.flushIntervalMs = Math.max(
+      0,
+      options.flushIntervalMs ?? MONITOR_METRIC_FLUSH_INTERVAL_MS,
+    );
+    this.maxBufferSize = Math.max(
+      this.flushBatchSize,
+      options.maxBufferSize ?? MONITOR_METRIC_MAX_BUFFER_SIZE,
+    );
+    this.insertRows =
+      options.insertRows ??
+      ((rows: Array<JSONObject>): Promise<void> => {
+        return MetricService.insertJsonRows(rows);
+      });
+    this.shouldRegisterShutdownHook = options.registerShutdownHook ?? true;
+  }
+
+  public configure(options: MonitorMetricBufferOptions): void {
+    if (options.enabled !== undefined) {
+      this.enabled = options.enabled;
+    }
+
+    if (options.flushBatchSize !== undefined) {
+      this.flushBatchSize = Math.max(1, options.flushBatchSize);
+    }
+
+    if (options.flushIntervalMs !== undefined) {
+      this.flushIntervalMs = Math.max(0, options.flushIntervalMs);
+    }
+
+    if (options.maxBufferSize !== undefined) {
+      this.maxBufferSize = Math.max(this.flushBatchSize, options.maxBufferSize);
+    }
+
+    if (options.insertRows !== undefined) {
+      this.insertRows = options.insertRows;
+    }
+
+    if (options.registerShutdownHook !== undefined) {
+      this.shouldRegisterShutdownHook = options.registerShutdownHook;
+    }
+  }
+
+  public reset(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+
+    this.buffer = [];
+    this.inFlightFlush = null;
+    this.shutdownHooksRegistered = false;
+    this.enabled = process.env["JEST_WORKER_ID"] === undefined;
+    this.flushBatchSize = MONITOR_METRIC_FLUSH_BATCH_SIZE;
+    this.flushIntervalMs = MONITOR_METRIC_FLUSH_INTERVAL_MS;
+    this.maxBufferSize = MONITOR_METRIC_MAX_BUFFER_SIZE;
+    this.insertRows = (rows: Array<JSONObject>): Promise<void> => {
+      return MetricService.insertJsonRows(rows);
+    };
+    this.shouldRegisterShutdownHook = true;
+  }
+
+  public getPendingCount(): number {
+    return this.buffer.length;
+  }
+
+  public isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  public async addRows(rows: Array<JSONObject>): Promise<void> {
+    if (rows.length === 0) {
+      return;
+    }
+
+    if (!this.enabled) {
+      await this.insertRows(rows);
+      return;
+    }
+
+    this.ensureShutdownHooks();
+
+    /*
+     * Backpressure: if appending these rows would breach maxBufferSize, wait
+     * for a flush to drain existing rows before accepting more so memory stays
+     * bounded under a ClickHouse stall.
+     */
+    if (
+      this.buffer.length > 0 &&
+      this.buffer.length + rows.length > this.maxBufferSize
+    ) {
+      await this.flush();
+    }
+
+    this.buffer.push(...rows);
+
+    if (this.buffer.length >= this.flushBatchSize) {
+      // Size trigger: kick off an asynchronous flush without blocking the lock.
+      void this.triggerFlush();
+      return;
+    }
+
+    if (!this.flushTimer) {
+      /*
+       * First rows in an empty buffer start the strict staleness timer (not
+       * reset on subsequent arrivals so steady ingest never delays flush).
+       */
+      this.flushTimer = setTimeout(() => {
+        void this.triggerFlush();
+      }, this.flushIntervalMs);
+      this.flushTimer.unref?.();
+    }
+  }
+
+  private triggerFlush(): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+
+    if (this.buffer.length === 0) {
+      return this.inFlightFlush ?? Promise.resolve();
+    }
+
+    const toFlush: Array<JSONObject> = this.buffer;
+    this.buffer = [];
+
+    const previous: Promise<void> = this.inFlightFlush ?? Promise.resolve();
+
+    const current: Promise<void> = previous
+      .catch(() => {
+        // Prior batch errors were already logged; proceed with the next batch.
+      })
+      .then(async (): Promise<void> => {
+        await this.writeInChunks(toFlush, "batch");
+      });
+
+    this.inFlightFlush = current.finally(() => {
+      if (this.inFlightFlush === current) {
+        this.inFlightFlush = null;
+      }
+    });
+
+    return this.inFlightFlush;
+  }
+
+  public async flush(): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+
+    if (this.inFlightFlush) {
+      await this.inFlightFlush;
+    }
+
+    while (this.buffer.length > 0) {
+      const toFlush: Array<JSONObject> = this.buffer;
+      this.buffer = [];
+
+      await this.writeInChunks(toFlush, "flush");
+    }
+  }
+
+  private async writeInChunks(
+    rows: Array<JSONObject>,
+    context: "batch" | "flush",
+  ): Promise<void> {
+    for (
+      let offset: number = 0;
+      offset < rows.length;
+      offset += this.flushBatchSize
+    ) {
+      const chunk: Array<JSONObject> = rows.slice(
+        offset,
+        offset + this.flushBatchSize,
+      );
+
+      try {
+        await this.insertRows(chunk);
+      } catch (err) {
+        logger.error(
+          `MonitorMetricBuffer ${context} insert failed for ${chunk.length} rows; batch dropped.`,
+        );
+        logger.error(err);
+      }
+    }
+  }
+
+  private ensureShutdownHooks(): void {
+    if (!this.shouldRegisterShutdownHook || this.shutdownHooksRegistered) {
+      return;
+    }
+
+    this.shutdownHooksRegistered = true;
+
+    GracefulShutdown.registerHandler(
+      "MonitorMetricUtil",
+      ShutdownPriority.Buffers,
+      async (): Promise<void> => {
+        try {
+          await this.flush();
+        } catch (err) {
+          logger.error("Error flushing MonitorMetric buffer on shutdown:");
+          logger.error(err);
+        }
+      },
+    );
+  }
+}
+
 export default class MonitorMetricUtil {
+  private static readonly metricBuffer: MonitorMetricBuffer =
+    new MonitorMetricBuffer();
+
+  public static async flushMetricBuffer(): Promise<void> {
+    await this.metricBuffer.flush();
+  }
+
+  public static configureMetricBuffer(
+    options: MonitorMetricBufferOptions,
+  ): void {
+    this.metricBuffer.configure(options);
+  }
+
+  public static resetMetricBuffer(): void {
+    this.metricBuffer.reset();
+  }
+
+  public static getPendingMetricRowCount(): number {
+    return this.metricBuffer.getPendingCount();
+  }
+
   /*
    * Default retention in days if GlobalConfig is not set. 30 days keeps
    * enough history for trend analysis and evaluate-over-time criteria;
@@ -400,7 +679,7 @@ export default class MonitorMetricUtil {
       monitorStepId: data.monitorStepId,
     });
 
-    await MetricService.insertJsonRows(metricRows);
+    await this.metricBuffer.addRows(metricRows);
   }
 
   @CaptureSpan()
@@ -1903,12 +2182,13 @@ export default class MonitorMetricUtil {
     });
 
     if (metricRows.length > 0) {
-      await MetricService.insertJsonRows(
-        metricRows,
-        data.waitUntilReadable
-          ? { clickhouseSettings: { wait_for_async_insert: 1 } }
-          : undefined,
-      );
+      if (data.waitUntilReadable) {
+        await MetricService.insertJsonRows(metricRows, {
+          clickhouseSettings: { wait_for_async_insert: 1 },
+        });
+      } else {
+        await this.metricBuffer.addRows(metricRows);
+      }
     }
 
     // index metrics

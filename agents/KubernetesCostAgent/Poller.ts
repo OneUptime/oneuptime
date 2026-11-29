@@ -28,10 +28,30 @@ import {
   PollerStatus,
 } from "./Types";
 
+export const MAX_SETTLE_JITTER_SECONDS: number = 180;
+
+export function computeSettleJitterSeconds(
+  settleSeconds: number = ENGINE_SETTLE_SECONDS,
+  windowSeconds: number = WINDOW_SECONDS,
+): number {
+  if (settleSeconds <= 0) {
+    return 0;
+  }
+  const maxJitter: number = Math.min(
+    MAX_SETTLE_JITTER_SECONDS,
+    Math.max(0, Math.floor(windowSeconds / 4)),
+  );
+  if (maxJitter <= 0) {
+    return 0;
+  }
+  return Math.floor(Math.random() * (maxJitter + 1));
+}
+
 export class Poller {
   private readonly engine: CostEngineSource;
   private readonly shipper: Shipper;
   private readonly prometheus: PrometheusClient;
+  private readonly settleJitterMs: number;
 
   /*
    * End (ms) of the newest window that was fully shipped. Windows are
@@ -76,11 +96,19 @@ export class Poller {
     shipper: Shipper,
     prometheus?: PrometheusClient,
     corrections?: CorrectionSchedule,
+    settleJitterSeconds?: number,
   ) {
     this.engine = engine;
     this.shipper = shipper;
     this.prometheus = prometheus || new PrometheusClient();
     this.corrections = corrections || new CorrectionSchedule();
+    this.settleJitterMs =
+      Math.max(
+        0,
+        settleJitterSeconds !== undefined
+          ? settleJitterSeconds
+          : computeSettleJitterSeconds(),
+      ) * 1000;
 
     const latestClosed: number = floorToWindow(Date.now(), WINDOW_SECONDS);
     this.checkpointMs = Math.max(
@@ -354,7 +382,8 @@ export class Poller {
        * downtime it catches up in order.
        */
       const windowMs: number = WINDOW_SECONDS * 1000;
-      const settleMs: number = ENGINE_SETTLE_SECONDS * 1000;
+      const settleMs: number =
+        ENGINE_SETTLE_SECONDS * 1000 + this.settleJitterMs;
 
       while (!this.stopped) {
         const windowStartMs: number = this.checkpointMs;

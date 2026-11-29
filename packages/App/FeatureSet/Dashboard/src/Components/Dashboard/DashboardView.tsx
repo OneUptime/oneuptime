@@ -26,6 +26,7 @@ import DashboardMode from "Common/Types/Dashboard/DashboardMode";
 import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
 import DashboardViewConfig, {
   AutoRefreshInterval,
+  DashboardVersionSnapshot,
   getAutoRefreshIntervalInMs,
 } from "Common/Types/Dashboard/DashboardViewConfig";
 import TimeRange from "Common/Types/Time/TimeRange";
@@ -132,6 +133,27 @@ import { PAGE_DOCK_END_CLASS_NAME } from "Common/UI/Utils/PageDock";
 import useDashboardFullScreen, {
   DashboardFullScreen,
 } from "./Utils/UseDashboardFullScreen";
+import DashboardSaveConflictModal from "./DashboardSaveConflictModal";
+import DashboardVersionHistoryPanel from "./DashboardVersionHistoryPanel";
+import {
+  DashboardEditHistoryState,
+  DashboardSaveConflict,
+  DashboardSaveConflictError,
+  appendDashboardVersionSnapshot,
+  canRedoDashboardEditHistory,
+  canUndoDashboardEditHistory,
+  createDashboardEditHistory,
+  isDashboardSaveConflictError,
+  pushDashboardEditHistory,
+  redoDashboardEditHistory,
+  restoreDashboardVersionSnapshot,
+  toTimestampMs,
+  undoDashboardEditHistory,
+} from "./Utils/DashboardEditHistory";
+import {
+  DashboardHistoryShortcutAction,
+  getDashboardHistoryShortcutAction,
+} from "./Utils/DashboardHistoryShortcuts";
 
 // The dashboard's own box: the page's column, or the whole window while it is full screen.
 export const DASHBOARD_VIEW_TEST_ID: string = "dashboard-view";
@@ -180,6 +202,10 @@ export interface ComponentProps {
 
 type SaveDashboardViewConfigFunction = (
   configToSave: DashboardViewConfig,
+  options?: {
+    forceOverwrite?: boolean | undefined;
+    conflictTheirs?: DashboardViewConfig | undefined;
+  },
 ) => Promise<void>;
 
 const DashboardViewer: FunctionComponent<ComponentProps> = (
@@ -227,6 +253,18 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
    * every unsaved widget the user had just placed with it.
    */
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveConflict, setSaveConflict] =
+    useState<DashboardSaveConflict | null>(null);
+  const [isVersionHistoryOpen, setIsVersionHistoryOpen] =
+    useState<boolean>(false);
+
+  const loadedUpdatedAtRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(null);
+  const editStartConfigRef: React.MutableRefObject<DashboardViewConfig | null> =
+    useRef<DashboardViewConfig | null>(null);
+  const skipHistoryRecordRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
 
   /*
    * Whether this user may write to the dashboard at all.
@@ -390,6 +428,10 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
    */
   const saveDashboardViewConfig: SaveDashboardViewConfigFunction = async (
     configToSave: DashboardViewConfig,
+    options?: {
+      forceOverwrite?: boolean | undefined;
+      conflictTheirs?: DashboardViewConfig | undefined;
+    },
   ): Promise<void> => {
     /*
      * Belt and braces: edit mode is already gated, but nothing should be able
@@ -410,16 +452,114 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     try {
       setIsSaving(true);
       setSaveError(null);
+
+      /*
+       * Optimistic concurrency check: verify whether someone else saved this
+       * dashboard after we loaded it, so we never silently clobber a
+       * teammate's edits.
+       */
+      if (!options?.forceOverwrite && loadedUpdatedAtRef.current !== null) {
+        const latest: Dashboard | null = await ModelAPI.getItem({
+          modelType: Dashboard,
+          id: props.dashboardId,
+          select: {
+            updatedAt: true,
+            dashboardViewConfig: true,
+          },
+        });
+
+        const latestUpdatedAt: number | null = toTimestampMs(latest?.updatedAt);
+
+        if (
+          latest &&
+          latestUpdatedAt !== null &&
+          latestUpdatedAt !== loadedUpdatedAtRef.current
+        ) {
+          const latestConfig: DashboardViewConfig =
+            StoredDashboardViewConfig.read(latest.dashboardViewConfig);
+
+          if (
+            getDashboardViewConfigSignature(latestConfig) !==
+            getDashboardViewConfigSignature(configToSave)
+          ) {
+            setSaveConflict({
+              base: editStartConfigRef.current || configToSave,
+              theirs: latestConfig,
+              theirsUpdatedAt: latestUpdatedAt,
+              ours: configToSave,
+            });
+            setIsSaving(false);
+            throw new DashboardSaveConflictError();
+          }
+        }
+      }
+
+      /*
+       * Record a bounded version snapshot inside the existing JSONB config
+       * (zero DB migrations). On a conflict overwrite, preserve the other
+       * editor's saved version in history first so nothing is lost.
+       */
+      let baseForSnapshot: DashboardViewConfig = configToSave;
+      if (options?.conflictTheirs) {
+        const preservedTheirs: DashboardViewConfig =
+          appendDashboardVersionSnapshot({
+            previousConfig: editStartConfigRef.current,
+            nextConfig: options.conflictTheirs,
+            summary: "Saved by another editor",
+          });
+        baseForSnapshot = {
+          ...configToSave,
+          versionHistory: preservedTheirs.versionHistory,
+        };
+      }
+
+      const configWithSnapshot: DashboardViewConfig =
+        appendDashboardVersionSnapshot({
+          previousConfig: options?.conflictTheirs || editStartConfigRef.current,
+          nextConfig: baseForSnapshot,
+        });
+
       await ModelAPI.updateById({
         modelType: Dashboard,
         id: props.dashboardId,
         data: {
-          dashboardViewConfig: JSONFunctions.serializeValue(configToSave),
+          dashboardViewConfig: JSONFunctions.serializeValue(configWithSnapshot),
         },
       });
+
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(configWithSnapshot);
+      editStartConfigRef.current = configWithSnapshot;
+      setEditStartSignature(
+        getDashboardViewConfigSignature(configWithSnapshot),
+      );
+      setSaveConflict(null);
+
+      // Sync our local updatedAt baseline after a successful save.
+      if (loadedUpdatedAtRef.current !== null) {
+        try {
+          const refreshed: Dashboard | null = await ModelAPI.getItem({
+            modelType: Dashboard,
+            id: props.dashboardId,
+            select: {
+              updatedAt: true,
+            },
+          });
+          const refreshedUpdatedAt: number | null = toTimestampMs(
+            refreshed?.updatedAt,
+          );
+          if (refreshedUpdatedAt !== null) {
+            loadedUpdatedAtRef.current = refreshedUpdatedAt;
+          }
+        } catch {
+          // Non-fatal: save already succeeded.
+        }
+      }
     } catch (err) {
-      // A failed save leaves the board on screen, in edit mode, and says why.
-      setSaveError(API.getFriendlyErrorMessage(err as Error));
+      if (!isDashboardSaveConflictError(err)) {
+        // A failed save leaves the board on screen, in edit mode, and says why.
+        setSaveError(API.getFriendlyErrorMessage(err as Error));
+      }
       setIsSaving(false);
       throw err;
     }
@@ -472,6 +612,16 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
       heightInDashboardUnits: DefaultDashboardSize.heightInDashboardUnits,
     });
 
+  const [editHistory, setEditHistory] = useState<DashboardEditHistoryState>(
+    () => {
+      return createDashboardEditHistory({
+        _type: ObjectType.DashboardViewConfig,
+        components: [],
+        heightInDashboardUnits: DefaultDashboardSize.heightInDashboardUnits,
+      });
+    },
+  );
+
   /*
    * The board editing started from, as Save Changes would write it
    * (getDashboardViewConfigSignature): what the board is compared with to
@@ -520,6 +670,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           description: true,
           pageTitle: true,
           pageDescription: true,
+          updatedAt: true,
         },
       });
 
@@ -538,6 +689,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         dashboard.dashboardViewConfig,
       );
 
+      loadedUpdatedAtRef.current = toTimestampMs(dashboard.updatedAt);
+      editStartConfigRef.current = config;
+      skipHistoryRecordRef.current = true;
       setDashboardViewConfig(config);
       setDashboardName(
         dashboard.pageTitle || dashboard.name || "Untitled Dashboard",
@@ -809,11 +963,11 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
       return;
     }
     setSaveError(null);
+    setSaveConflict(null);
     /*
-     * Editing hides the time-range picker and the reset button, so a
-     * board left zoomed would be stranded on a Custom window with no
-     * way out until the user leaves edit mode. Drop the zoom on the
-     * way in.
+     * Editing drops any transient drag-zoom so the board starts cleanly on
+     * its chosen range (and the editor can still change time ranges live
+     * from the toolbar).
      */
     timeRangeZoom.resetZoom();
     /*
@@ -824,6 +978,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     const editStartConfig: DashboardViewConfig =
       DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig);
 
+    editStartConfigRef.current = editStartConfig;
+    skipHistoryRecordRef.current = true;
+    setEditHistory(createDashboardEditHistory(editStartConfig));
     setDashboardViewConfig(editStartConfig);
     /*
      * The healed board is where editing starts: healing it is no change of
@@ -832,6 +989,170 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
      */
     setEditStartSignature(getDashboardViewConfigSignature(editStartConfig));
     setDashboardMode(DashboardMode.Edit);
+  };
+
+  /*
+   * Record every distinct config edit onto the bounded undo/redo stack while
+   * editing so accidental deletions, moves, or widget edits can be undone
+   * immediately.
+   */
+  useEffect(() => {
+    if (!isEditMode) {
+      return;
+    }
+
+    if (skipHistoryRecordRef.current) {
+      skipHistoryRecordRef.current = false;
+      return;
+    }
+
+    setEditHistory((previous: DashboardEditHistoryState) => {
+      return pushDashboardEditHistory(previous, dashboardViewConfig);
+    });
+  }, [dashboardViewConfig, isEditMode]);
+
+  const syncVariablesFromConfig: (config: DashboardViewConfig) => void =
+    useCallback((config: DashboardViewConfig): void => {
+      const nextVariables: Array<DashboardVariable> = config.variables || [];
+      setDashboardVariables((current: Array<DashboardVariable>) => {
+        const currentById: Map<string, DashboardVariable> = new Map(
+          current.map((v: DashboardVariable): [string, DashboardVariable] => {
+            return [v.id, v];
+          }),
+        );
+        return nextVariables.map((v: DashboardVariable): DashboardVariable => {
+          const prior: DashboardVariable | undefined = currentById.get(v.id);
+          return {
+            ...v,
+            selectedValue: prior?.selectedValue ?? v.selectedValue,
+            selectedValues: prior?.selectedValues ?? v.selectedValues,
+          };
+        });
+      });
+    }, []);
+
+  const canUndo: boolean =
+    isEditMode && canUndoDashboardEditHistory(editHistory);
+  const canRedo: boolean =
+    isEditMode && canRedoDashboardEditHistory(editHistory);
+
+  const handleUndo: () => void = useCallback((): void => {
+    if (!isEditMode) {
+      return;
+    }
+
+    setEditHistory((previous: DashboardEditHistoryState) => {
+      if (!canUndoDashboardEditHistory(previous)) {
+        return previous;
+      }
+
+      const undone: DashboardEditHistoryState =
+        undoDashboardEditHistory(previous);
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(undone.present);
+      syncVariablesFromConfig(undone.present);
+
+      if (
+        selectedComponentId &&
+        !(undone.present.components || []).some(
+          (component: DashboardBaseComponent): boolean => {
+            return (
+              component.componentId.toString() ===
+              selectedComponentId.toString()
+            );
+          },
+        )
+      ) {
+        setSelectedComponentId(null);
+      }
+
+      return undone;
+    });
+  }, [isEditMode, selectedComponentId, syncVariablesFromConfig]);
+
+  const handleRedo: () => void = useCallback((): void => {
+    if (!isEditMode) {
+      return;
+    }
+
+    setEditHistory((previous: DashboardEditHistoryState) => {
+      if (!canRedoDashboardEditHistory(previous)) {
+        return previous;
+      }
+
+      const redone: DashboardEditHistoryState =
+        redoDashboardEditHistory(previous);
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(redone.present);
+      syncVariablesFromConfig(redone.present);
+      return redone;
+    });
+  }, [isEditMode, syncVariablesFromConfig]);
+
+  // Keyboard shortcuts (Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z / Ctrl+Y) while editing.
+  useEffect(() => {
+    if (!isEditMode) {
+      return undefined;
+    }
+
+    const handleKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      const action: DashboardHistoryShortcutAction | null =
+        getDashboardHistoryShortcutAction(event);
+
+      if (action === "undo") {
+        event.preventDefault();
+        handleUndo();
+      } else if (action === "redo") {
+        event.preventDefault();
+        handleRedo();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isEditMode, handleUndo, handleRedo]);
+
+  const handleRestoreSnapshot: (snapshot: DashboardVersionSnapshot) => void = (
+    snapshot: DashboardVersionSnapshot,
+  ): void => {
+    if (!canEditDashboard) {
+      return;
+    }
+
+    const restored: DashboardViewConfig = restoreDashboardVersionSnapshot(
+      dashboardViewConfig,
+      snapshot,
+    );
+
+    if (!isEditMode) {
+      const editStartConfig: DashboardViewConfig =
+        DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig);
+      editStartConfigRef.current = editStartConfig;
+      setEditStartSignature(getDashboardViewConfigSignature(editStartConfig));
+      setEditHistory(
+        pushDashboardEditHistory(
+          createDashboardEditHistory(editStartConfig),
+          restored,
+        ),
+      );
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(restored);
+      setDashboardMode(DashboardMode.Edit);
+    } else {
+      setDashboardViewConfig(restored);
+    }
+
+    syncVariablesFromConfig(restored);
+    setSelectedComponentId(null);
+    Toast.info(
+      translator.translateText(
+        "Version restored into edit mode. Click Save Changes to publish.",
+      ) || "Version restored into edit mode. Click Save Changes to publish.",
+    );
   };
 
   /*
@@ -1021,6 +1342,14 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         dashboardDescription={dashboardDescription}
         hasUnsavedChanges={hasUnsavedChanges}
         isSaving={isSaving}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndoClick={handleUndo}
+        onRedoClick={handleRedo}
+        onVersionHistoryClick={() => {
+          setIsVersionHistoryOpen(true);
+        }}
+        versionCount={dashboardViewConfig.versionHistory?.length || 0}
         onSaveClick={() => {
           saveChanges()
             .then(() => {
@@ -1034,8 +1363,10 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
               );
             })
             .catch((err: Error) => {
-              // The board says why above itself, in edit mode, its work kept.
-              setSaveError(API.getFriendlyErrorMessage(err));
+              if (!isDashboardSaveConflictError(err)) {
+                // The board says why above itself, in edit mode, its work kept.
+                setSaveError(API.getFriendlyErrorMessage(err));
+              }
             });
         }}
         startAndEndDate={startAndEndDate}
@@ -1056,6 +1387,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onCancelEditClick={async () => {
           // load the dashboard view config again
           setSaveError(null);
+          setSaveConflict(null);
           setDashboardMode(DashboardMode.View);
           await fetchDashboardViewConfig();
         }}
@@ -1540,6 +1872,59 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         description="You have unsaved changes to this dashboard. If you leave now, they will be lost."
         onSaveChanges={saveChanges}
       />
+
+      {saveConflict ? (
+        <DashboardSaveConflictModal
+          conflict={saveConflict}
+          onReloadLatest={() => {
+            const latest: DashboardViewConfig = saveConflict.theirs;
+            loadedUpdatedAtRef.current = saveConflict.theirsUpdatedAt;
+            editStartConfigRef.current = latest;
+            setEditStartSignature(getDashboardViewConfigSignature(latest));
+            setDashboardViewConfig(latest);
+            syncVariablesFromConfig(latest);
+            setSaveConflict(null);
+          }}
+          onOverwriteWithMine={() => {
+            const conflictToOverwrite: DashboardSaveConflict = saveConflict;
+            setSaveConflict(null);
+            saveDashboardViewConfig(conflictToOverwrite.ours, {
+              forceOverwrite: true,
+              conflictTheirs: conflictToOverwrite.theirs,
+            })
+              .then(() => {
+                viewerSettings.applySavedDefaults(conflictToOverwrite.ours, {
+                  followChangedDefaults: true,
+                });
+                setDashboardMode(DashboardMode.View);
+                Toast.success(
+                  translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
+                );
+              })
+              .catch((err: Error) => {
+                setSaveError(API.getFriendlyErrorMessage(err));
+              });
+          }}
+          onClose={() => {
+            setSaveConflict(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {isVersionHistoryOpen ? (
+        <DashboardVersionHistoryPanel
+          currentConfig={dashboardViewConfig}
+          canEditDashboard={canEditDashboard}
+          onRestoreSnapshot={handleRestoreSnapshot}
+          onClose={() => {
+            setIsVersionHistoryOpen(false);
+          }}
+        />
+      ) : (
+        <></>
+      )}
     </div>
   );
 };

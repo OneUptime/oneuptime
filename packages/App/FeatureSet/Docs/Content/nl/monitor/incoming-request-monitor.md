@@ -200,7 +200,7 @@ Projecteigenaren en Projectbeheerders beheren de geheimen en de schakelaar, en d
 :::steps
 ### Een geheim aanmaken
 
-Ga naar **Monitoren → Instellingen → Geheimen voor inkomende aanvragen** en maak een geheim aan. Geef het een naam en OneUptime genereert de waarde; kopieer die uit de lijst.
+Ga naar **Monitoren → Instellingen → Inkomende webhookgeheimen** en maak een geheim aan. Geef het een naam en OneUptime genereert de waarde; kopieer die uit de lijst.
 
 ### Het vanaf elke afzender versturen
 

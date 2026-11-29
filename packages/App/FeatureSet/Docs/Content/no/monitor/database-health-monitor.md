@@ -212,7 +212,7 @@ Standard tidsavbrudd for setninger er bevisst strammere enn SQL-spørring-monito
 Slik blir passordet aldri lagret i klartekst på monitoren:
 
 :::steps
-1. Gå til **Monitorer → Innstillinger → Hemmeligheter** og opprett en [monitorhemmelighet](/docs/monitor/monitor-secrets).
+1. Gå til **Monitorer → Innstillinger → Utgående monitorhemmeligheter** og opprett en [monitorhemmelighet](/docs/monitor/monitor-secrets).
 2. Gi den et navn (for eksempel `dbPassword`) og gi denne monitoren tilgang til den.
 3. Skriv `{{monitorSecrets.dbPassword}}` i monitorens **Passord**-felt.
 :::

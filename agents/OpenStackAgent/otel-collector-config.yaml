@@ -761,16 +761,27 @@ processors:
   # 512 is plenty for a cloud of thousands of instances. A scrape is held in memory whole: give
   # a cloud of tens of thousands more, and see "Very large clouds" in the docs.
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: ${env:OPENSTACK_AGENT_MEMORY_LIMIT_MIB}
     spike_limit_mib: 128
 
 exporters:
   otlphttp:
     endpoint: ${env:ONEUPTIME_URL}/otlp
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}
       x-oneuptime-ingestion-key: ${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 512
 
 connectors:
   # From metrics/control-plane-increases, which works out the increases, into the metrics

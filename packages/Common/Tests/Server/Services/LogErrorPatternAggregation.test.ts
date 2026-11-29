@@ -179,7 +179,7 @@ describe("getTopErrorPatterns", () => {
 
     expect(query).toContain("min(time) AS firstSeen");
     expect(query).toContain("max(time) AS lastSeen");
-    expect(query).toContain("uniqExact(primaryEntityId) AS resourceCount");
+    expect(query).toContain("uniq(primaryEntityId) AS resourceCount");
     expect(query).toContain("argMax(ifNull(body, ''), time) AS sampleBody");
     /*
      * Trace reach must ignore the Nullable column's NULLs explicitly:
@@ -187,7 +187,7 @@ describe("getTopErrorPatterns", () => {
      * condition is not a counted one.
      */
     expect(query).toContain(
-      "uniqExactIf(traceId, ifNull(traceId, '') != '') AS traceCount",
+      "uniqIf(traceId, ifNull(traceId, '') != '') AS traceCount",
     );
   });
 

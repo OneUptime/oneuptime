@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import LogRecordingRule from "Common/Models/DatabaseModels/LogRecordingRule";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
@@ -45,7 +46,7 @@ import {
  * asserted here is what would reach ClickHouse.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: JobDeadline) => Promise<void>;
 
 interface CronOptions {
   schedule: string;
@@ -262,7 +263,7 @@ function windowOf(statement: Statement): Array<string> {
   ) as Array<string>;
 }
 
-async function runTick(): Promise<void> {
+async function runTick(deadline?: JobDeadline): Promise<void> {
   const handler: CronHandler | undefined = mockCapturedJobs[JOB_NAME];
 
   if (!handler) {
@@ -271,7 +272,7 @@ async function runTick(): Promise<void> {
     );
   }
 
-  await handler();
+  await handler(deadline);
 }
 
 beforeEach(() => {
@@ -871,5 +872,60 @@ describe("when something fails", () => {
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("Postgres unavailable"),
     );
+  });
+
+  test("batches rows from multiple log recording rules into a single MetricService.insertJsonRows call", async () => {
+    ruleService.findBy.mockResolvedValue([
+      makeRule({ id: RULE_ID, outputMetricName: "rule.one.ms" }),
+      makeRule({ id: OTHER_RULE_ID, outputMetricName: "rule.two.ms" }),
+    ]);
+    answerRows([
+      {
+        bucket: bucket(NEWEST_START),
+        g0: "WAN1",
+        g1: "p",
+        matchedLogs: "1",
+        value: 15,
+      },
+    ]);
+
+    await runTick();
+
+    expect(insertJsonRows).toHaveBeenCalledTimes(1);
+    expect(writtenRows()).toHaveLength(2);
+    expect(indexMetricTypes).toHaveBeenCalledTimes(2);
+  });
+
+  test("a failed batched write releases the claimed windows of every rule in the batch", async () => {
+    ruleService.findBy.mockResolvedValue([
+      makeRule({ id: RULE_ID, outputMetricName: "rule.one.ms" }),
+      makeRule({ id: OTHER_RULE_ID, outputMetricName: "rule.two.ms" }),
+    ]);
+    answerRows([
+      {
+        bucket: bucket(NEWEST_START),
+        g0: "WAN1",
+        g1: "p",
+        matchedLogs: "1",
+        value: 15,
+      },
+    ]);
+    insertJsonRows.mockRejectedValue(new Error("ClickHouse insert failed"));
+
+    await runTick();
+
+    // 2 claims + 2 releases = 4 compare-and-set calls.
+    expect(compareAndSetCalls()).toHaveLength(4);
+    expect(indexMetricTypes).not.toHaveBeenCalled();
+  });
+
+  test("stops cleanly when JobDeadline has already passed", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    deadline.end();
+
+    await runTick(deadline);
+
+    expect(ruleService.findBy).not.toHaveBeenCalled();
+    expect(executeQuery).not.toHaveBeenCalled();
   });
 });

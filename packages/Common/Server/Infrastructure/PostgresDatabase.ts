@@ -58,6 +58,18 @@ export default class Database {
     return Boolean(this.dataSource);
   }
 
+  /*
+   * Whether the live DataSource has a configured read-replica pool (TypeORM
+   * `replication.slaves`). Kept untraced like the other accessors above so
+   * opt-in replica reads pay no span overhead on every query.
+   */
+  public static hasReadReplica(): boolean {
+    const driver: { isReplicated?: boolean } | undefined = this.dataSource
+      ?.driver as { isReplicated?: boolean } | undefined;
+
+    return Boolean(driver?.isReplicated);
+  }
+
   @CaptureSpan()
   public static async connect(): Promise<DataSource> {
     /*

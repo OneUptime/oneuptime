@@ -200,7 +200,7 @@ Os Proprietários do projeto e os Administradores do projeto gerenciam os segred
 :::steps
 ### Crie um segredo
 
-Vá em **Monitores → Configurações → Segredos de requisição recebida** e crie um segredo. Dê um nome a ele e o OneUptime gera o valor; copie-o da lista.
+Vá em **Monitores → Configurações → Segredos de webhook de entrada** e crie um segredo. Dê um nome a ele e o OneUptime gera o valor; copie-o da lista.
 
 ### Envie-o de cada remetente
 

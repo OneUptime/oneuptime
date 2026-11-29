@@ -98,6 +98,8 @@ const NAMES_RUNS_ON_GLOBAL_RUNNER: Record<string, string> = {
     "adds it",
   "Common/Server/Infrastructure/Postgres/SchemaMigrations/1804000000000-AddGlobalRunnerJobIndex.ts":
     "indexes it",
+  "Common/Server/Infrastructure/Postgres/SchemaMigrations/1809188131747-AddScaleCompositeAndPartialIndexes.ts":
+    "adds partial pending-job index for global Runner claims",
   "Common/Server/Services/RunnerJobService.ts":
     "enqueue's checks, claimNextGlobalJob and the reads that word a timeout",
   "App/FeatureSet/Runbook/Services/StepExecutors.ts":

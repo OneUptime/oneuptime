@@ -37,17 +37,23 @@ import {
 import TelemetryIngestShedding from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import {
   QUEUE_REFUSAL_SURFACE_FOR_SIGNAL,
+  TelemetryIngestRefusalReason,
   getTelemetryIngestRefusalReasonForBudget,
 } from "Common/Types/Telemetry/TelemetryIngestRefusal";
 import TelemetryIngestRefusalRecorder, {
   recordTelemetryIngestBillingRefusal,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestRefusalRecorder";
 import TelemetryIngestionKeyLastUsed from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyLastUsed";
+import TelemetryIngestionKeyRateLimiter, {
+  TelemetryIngestionKeyLimitDecision,
+  TelemetryIngestionKeyLimitOutcome,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyRateLimiter";
 import TelemetryIngestUnknownKeyRefusals, {
   UnknownIngestionKeyRefusal,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestUnknownKeyRefusals";
 
 const GRPC_PORT: number = 4317;
+const RATE_COUNTER_UNAVAILABLE_LOG_INTERVAL_MS: number = 60 * 1000;
 
 const PROTO_DIR: string = path.resolve(__dirname, "ProtoFiles", "OTel", "v1");
 
@@ -56,8 +62,10 @@ type GrpcCallback = (
   response?: Record<string, unknown>,
 ) => void;
 
+export type GrpcExportBody = Buffer | Uint8Array | Record<string, unknown>;
+
 interface GrpcCall {
-  request: Record<string, unknown>;
+  request: GrpcExportBody;
   metadata: grpc.Metadata;
 }
 
@@ -124,9 +132,50 @@ const exportMessageSizes: WeakMap<
 
 // Exported for tests.
 export function getExportMessageSize(request: unknown): number | undefined {
+  if (Buffer.isBuffer(request) || request instanceof Uint8Array) {
+    return request.byteLength;
+  }
+
   return request && typeof request === "object"
     ? exportMessageSizes.get(request as Record<string, unknown>)
     : undefined;
+}
+
+/*
+ * Wrap a service definition so every method hands the raw protobuf Buffer
+ * straight through grpc-js to the handler without running protobufjs
+ * decoding prior to authentication, rate limiting, shedding, or budget
+ * admission.
+ *
+ * The OTLP Export*ServiceRequest wire layout matches the corresponding OTLP
+ * *Data message (field 1 is resourceSpans / resourceLogs / resourceMetrics /
+ * resourceProfiles, plus field 2 dictionary for profiles), so
+ * TelemetryQueueService stores the raw bytes in TelemetryBodyStore
+ * (bodyFormat: Protobuf, bodyEncoding: "none") and workers decode them off
+ * the gRPC event loop via OtlpWireDecoder.
+ *
+ * Returns a shallow copy so callers holding the original proto-loader
+ * definition keep its protobufjs deserializer untouched. Exported for tests.
+ */
+export function useRawProtobufRequestDeserialize(
+  definition: grpc.ServiceDefinition,
+): grpc.ServiceDefinition {
+  const wrapped: Record<string, grpc.MethodDefinition<unknown, unknown>> = {};
+
+  for (const methodName of Object.keys(definition)) {
+    const method: grpc.MethodDefinition<unknown, unknown> = definition[
+      methodName
+    ] as grpc.MethodDefinition<unknown, unknown>;
+
+    wrapped[methodName] = {
+      ...method,
+      requestDeserialize: (bytes: Buffer): Buffer => {
+        return bytes;
+      },
+    };
+  }
+
+  return wrapped as grpc.ServiceDefinition;
 }
 
 /*
@@ -172,6 +221,25 @@ export const MISSING_INGESTION_TOKEN_MESSAGE: string =
 
 export const INVALID_INGESTION_TOKEN_MESSAGE: string =
   "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.";
+
+export const RATE_LIMITED_INGESTION_KEY_MESSAGE: string =
+  "Too many telemetry requests for this ingestion key. Please retry later.";
+
+let rateCounterUnavailableLastLoggedAt: number = 0;
+
+function shouldLogRateCounterUnavailable(): boolean {
+  const now: number = Date.now();
+
+  if (
+    now - rateCounterUnavailableLastLoggedAt <
+    RATE_COUNTER_UNAVAILABLE_LOG_INTERVAL_MS
+  ) {
+    return false;
+  }
+
+  rateCounterUnavailableLastLoggedAt = now;
+  return true;
+}
 
 /*
  * The status for each guard refusal, following the HTTP status TelemetryIngest
@@ -408,6 +476,35 @@ export function buildIngestionBudgetServiceError(
 }
 
 /*
+ * Status returned when an ingestion key exceeds its configured per-minute
+ * request limit on gRPC. Uses RESOURCE_EXHAUSTED with Google RPC RetryInfo
+ * metadata so OTLP/gRPC exporters back off and retry after the jittered
+ * delay rather than dropping the batch. Exported for tests.
+ */
+export function buildRateLimitServiceError(
+  retryAfterSeconds?: number,
+): grpc.ServiceError {
+  const metadata: grpc.Metadata = new grpc.Metadata();
+
+  if (retryAfterSeconds && retryAfterSeconds > 0) {
+    metadata.set(
+      "grpc-status-details-bin",
+      encodeGoogleRpcStatus({
+        code: grpc.status.RESOURCE_EXHAUSTED,
+        message: RATE_LIMITED_INGESTION_KEY_MESSAGE,
+        retryDelaySeconds: retryAfterSeconds,
+      }),
+    );
+  }
+
+  return Object.assign(new Error(RATE_LIMITED_INGESTION_KEY_MESSAGE), {
+    code: grpc.status.RESOURCE_EXHAUSTED,
+    details: RATE_LIMITED_INGESTION_KEY_MESSAGE,
+    metadata: metadata,
+  });
+}
+
+/*
  * The yes/no view of authenticateGrpcRequest: the key's project, or null for
  * every refusal. handleExport needs the refusal itself and does not call this;
  * it stays for callers that only ask "which project, if any" (the gRPC auth
@@ -425,7 +522,7 @@ export async function authenticateRequest(
 
 // Exported for tests.
 export function buildTelemetryRequest(
-  body: Record<string, unknown>,
+  body: GrpcExportBody,
   metadata: grpc.Metadata,
   projectId: ObjectID,
   productType: ProductType,
@@ -500,7 +597,58 @@ export async function handleExport(
 
     const projectId: ObjectID = authentication.projectId;
 
-    const body: Record<string, unknown> = call.request;
+    /*
+     * Enforce an explicit per-key requests-per-minute ceiling on gRPC before
+     * shedding, budget checks, or queueing (and before any worker protobuf
+     * decode). Keys with a null limit (the default for Server keys) skip
+     * Redis completely so legacy keys pay zero extra latency.
+     */
+    const explicitLimitPerMinute: number | null =
+      typeof authentication.policy.requestsPerMinuteLimit === "number" &&
+      Number.isFinite(authentication.policy.requestsPerMinuteLimit) &&
+      authentication.policy.requestsPerMinuteLimit > 0
+        ? authentication.policy.requestsPerMinuteLimit
+        : null;
+
+    if (explicitLimitPerMinute !== null) {
+      const decision: TelemetryIngestionKeyLimitDecision =
+        await TelemetryIngestionKeyRateLimiter.consume({
+          ingestionKeyId: authentication.policy.ingestionKeyId,
+          limitPerMinute: explicitLimitPerMinute,
+        });
+
+      if (decision.outcome === TelemetryIngestionKeyLimitOutcome.RateLimited) {
+        if (decision.isFirstRejectionInWindow) {
+          logger.warn(
+            `gRPC: ingestion key ${authentication.policy.ingestionKeyId.toString()} exceeded its limit of ${explicitLimitPerMinute} requests per minute`,
+            { service: "telemetry" },
+          );
+        }
+
+        TelemetryIngestRefusalRecorder.record({
+          projectId: projectId,
+          ingestionKeyId: authentication.policy.ingestionKeyId,
+          reason: TelemetryIngestRefusalReason.KeyRequestsPerMinute,
+          surface: TelemetryIngestSurface.Grpc,
+        });
+
+        callback(buildRateLimitServiceError(decision.retryAfterSeconds));
+        return;
+      }
+
+      if (
+        decision.outcome ===
+          TelemetryIngestionKeyLimitOutcome.CounterUnavailable &&
+        shouldLogRateCounterUnavailable()
+      ) {
+        logger.warn(
+          "gRPC: ingestion key rate limit counter unavailable, admitting telemetry unthrottled",
+          { service: "telemetry" },
+        );
+      }
+    }
+
+    const body: GrpcExportBody = call.request;
 
     const req: TelemetryRequest = buildTelemetryRequest(
       body,
@@ -510,9 +658,9 @@ export async function handleExport(
     );
 
     /*
-     * The export's protobuf size, which a budget counts it at, for the
-     * worker to share out over its resources (#6355, #6386): it holds the
-     * export as JSON, so it cannot measure it. A lookup, never a measure.
+     * The export's protobuf wire size, which budgets count it at (#6355, #6386):
+     * for raw pass-through Buffers this is O(1) `byteLength`, and for legacy
+     * decoded-object test calls it falls back to `recordMessageSizes`.
      */
     req.telemetryIngestBytes = getExportMessageSize(call.request);
 
@@ -814,7 +962,7 @@ export function startGrpcServer(): void {
     "grpc.max_receive_message_length": 50 * 1024 * 1024, // 50MB
   });
 
-  server.addService(recordMessageSizes(traceServiceDefinition), {
+  server.addService(useRawProtobufRequestDeserialize(traceServiceDefinition), {
     Export: (call: GrpcCall, callback: GrpcCallback): void => {
       handleExport(
         call,
@@ -825,7 +973,7 @@ export function startGrpcServer(): void {
     },
   });
 
-  server.addService(recordMessageSizes(logsServiceDefinition), {
+  server.addService(useRawProtobufRequestDeserialize(logsServiceDefinition), {
     Export: (call: GrpcCall, callback: GrpcCallback): void => {
       handleExport(
         call,
@@ -836,27 +984,33 @@ export function startGrpcServer(): void {
     },
   });
 
-  server.addService(recordMessageSizes(metricsServiceDefinition), {
-    Export: (call: GrpcCall, callback: GrpcCallback): void => {
-      handleExport(
-        call,
-        callback,
-        ProductType.Metrics,
-        MetricsQueueService.addMetricIngestJob.bind(MetricsQueueService),
-      );
+  server.addService(
+    useRawProtobufRequestDeserialize(metricsServiceDefinition),
+    {
+      Export: (call: GrpcCall, callback: GrpcCallback): void => {
+        handleExport(
+          call,
+          callback,
+          ProductType.Metrics,
+          MetricsQueueService.addMetricIngestJob.bind(MetricsQueueService),
+        );
+      },
     },
-  });
+  );
 
-  server.addService(recordMessageSizes(profilesServiceDefinition), {
-    Export: (call: GrpcCall, callback: GrpcCallback): void => {
-      handleExport(
-        call,
-        callback,
-        ProductType.Profiles,
-        ProfilesQueueService.addProfileIngestJob.bind(ProfilesQueueService),
-      );
+  server.addService(
+    useRawProtobufRequestDeserialize(profilesServiceDefinition),
+    {
+      Export: (call: GrpcCall, callback: GrpcCallback): void => {
+        handleExport(
+          call,
+          callback,
+          ProductType.Profiles,
+          ProfilesQueueService.addProfileIngestJob.bind(ProfilesQueueService),
+        );
+      },
     },
-  });
+  );
 
   server.bindAsync(
     `0.0.0.0:${GRPC_PORT}`,

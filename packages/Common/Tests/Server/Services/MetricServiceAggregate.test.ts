@@ -11,7 +11,10 @@ import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
 import AggregationInterval from "../../../Types/BaseDatabase/AggregationInterval";
 import AggregationType from "../../../Types/BaseDatabase/AggregationType";
+import EqualTo from "../../../Types/BaseDatabase/EqualTo";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
+import Includes from "../../../Types/BaseDatabase/Includes";
+import NotEqual from "../../../Types/BaseDatabase/NotEqual";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
@@ -407,7 +410,7 @@ describe("MetricService aggregate statement generation", () => {
       );
     });
 
-    it("a Top-K restriction applies to the raw rows, inside the scrape's grouping", () => {
+    it("a Top-K restriction ranks classic histogram scrapes in a single pass", () => {
       cachePointType(BUCKETS, "Sum");
 
       const query: string = getQuery(
@@ -416,13 +419,12 @@ describe("MetricService aggregate statement generation", () => {
           topK: { count: 5, rankBy: "max" },
         }),
       );
-      const restriction: number = query.indexOf("GLOBAL IN (SELECT");
-      const leFilter: number = query.indexOf(
-        "AND NOT isNaN(ifNull(toFloat64OrNull(attributes['le']), nan))",
-      );
 
-      expect(restriction).toBeGreaterThan(-1);
-      expect(restriction).toBeLessThan(leFilter);
+      expect(query).not.toContain("GLOBAL IN (SELECT");
+      expect(query).toContain("__classic_buckets");
+      expect(query).toContain("dense_rank() OVER");
+      expect(query).toContain("max(__group_rank) OVER () AS __total_groups");
+      expect(query.split("FROM oneuptime.MetricItemV3").length - 1).toBe(1);
     });
 
     it("aggregateBy reads the metric's point type first, and the statement it runs is the classic one", async () => {
@@ -946,16 +948,15 @@ describe("MetricService aggregate statement generation", () => {
       expect(query).toContain("HAVING count() > 0");
     });
 
-    it("falls back from the minute MV to the base table for Total", () => {
+    it("routes ungrouped Total aggregations to the minute MV", () => {
       const aggregateBy: AggregateBy<Metric> = buildAggregateBy({
         aggregationInterval: AggregationInterval.Total,
       });
 
       const query: string = getQuery(aggregateBy);
 
-      // The time-bucketed MV cannot serve a whole-window aggregation.
-      expect(query).not.toContain("MetricItemAggMV1m");
-      expect(query).toContain("min(time) as time");
+      expect(query).toContain("MetricItemAggMV1m");
+      expect(query).toContain("min(bucketTime) as time");
       expect(query).not.toContain("GROUP BY");
       expect(query).toContain("HAVING count() > 0");
     });
@@ -1456,7 +1457,7 @@ describe("MetricService aggregate statement generation", () => {
    * ranking must run once globally anyway.
    */
   describe("server-side Top-K", () => {
-    it("restricts a grouped scalar aggregation to the top K groups (rankBy max) via GLOBAL IN", () => {
+    it("restricts a grouped scalar aggregation to the top K groups (rankBy max) in a single pass", () => {
       const result: { statement: Statement; columns: Array<string> } =
         service.toAggregateStatement(
           buildAggregateBy({
@@ -1466,14 +1467,21 @@ describe("MetricService aggregate statement generation", () => {
         );
       const query: string = result.statement.query;
 
-      expect(query).toContain(") GLOBAL IN (SELECT ");
-      // Never the multi-shard-fatal plain IN over the Distributed table.
+      // Single pass over MetricItemV3: no GLOBAL IN / plain IN / extra uniqExact scan.
+      expect(query.split("FROM oneuptime.MetricItemV3").length - 1).toBe(1);
+      expect(query).not.toContain("GLOBAL IN (SELECT");
       expect(query).not.toContain(") IN (SELECT ");
-      expect(query).toContain("ORDER BY max(value) DESC");
-      expect(query).toContain("uniqExact(");
-      expect(query).toContain("AS __total_groups");
+      expect(query).toContain("max(value) AS __rank_val");
+      expect(query).toContain(
+        "max(__rank_val) OVER (PARTITION BY __attr_grp_0) AS __group_score",
+      );
+      expect(query).toContain(
+        "dense_rank() OVER (ORDER BY __group_score DESC NULLS LAST, __attr_grp_0 ASC NULLS LAST) AS __group_rank",
+      );
+      expect(query).toContain("max(__group_rank) OVER () AS __total_groups");
+      expect(query).toMatch(/WHERE __group_rank <= \{p\d+:Int32\}/);
       // topK.count only reaches the SQL as a bound parameter.
-      expect(query).not.toContain("LIMIT 10)");
+      expect(query).not.toContain("<= 10");
       expect(
         Object.values(result.statement.query_params).filter(
           (value: unknown) => {
@@ -1483,7 +1491,7 @@ describe("MetricService aggregate statement generation", () => {
       ).toBeGreaterThanOrEqual(1);
     });
 
-    it("ranks by avg when requested", () => {
+    it("ranks by exact whole-window avg in a single pass when requested", () => {
       const query: string = getQuery(
         buildAggregateBy({
           groupByAttributeKeys: ["host.name"],
@@ -1491,11 +1499,36 @@ describe("MetricService aggregate statement generation", () => {
         }),
       );
 
-      expect(query).toContain("ORDER BY avg(value) DESC");
-      expect(query).not.toContain("ORDER BY max(value) DESC");
+      expect(query.split("FROM oneuptime.MetricItemV3").length - 1).toBe(1);
+      expect(query).toContain(
+        "ifNull(sum(toFloat64(value)), 0) AS __rank_sum, count(value) AS __rank_cnt",
+      );
+      expect(query).toContain(
+        "sum(__rank_sum) OVER (PARTITION BY __attr_grp_0) / nullIf(sum(__rank_cnt) OVER (PARTITION BY __attr_grp_0), 0) AS __group_score",
+      );
+      expect(query).not.toContain("max(value) AS __rank_val");
     });
 
-    it("applies Top-K to grouped percentile aggregations (p95-by-host)", () => {
+    it("applies single-pass Top-K with count() OVER () for Total (whole-window) aggregations", () => {
+      const result: { statement: Statement; columns: Array<string> } =
+        service.toAggregateStatement(
+          buildAggregateBy({
+            aggregationInterval: AggregationInterval.Total,
+            groupByAttributeKeys: ["host.name"],
+            topK: { count: 5, rankBy: "max" },
+          }),
+        );
+      const query: string = result.statement.query;
+
+      expect(query.split("FROM oneuptime.MetricItemV3").length - 1).toBe(1);
+      expect(query).toContain("max(value) AS __group_score");
+      expect(query).toContain("count() OVER () AS __total_groups");
+      expect(query).toContain("ORDER BY __group_score DESC NULLS LAST");
+      expect(query).not.toContain("dense_rank()");
+      expect(Object.values(result.statement.query_params)).toContain(5);
+    });
+
+    it("applies single-pass Top-K to grouped percentile aggregations (p95-by-host)", () => {
       const query: string = getQuery(
         buildAggregateBy({
           aggregationType: AggregationType.P95,
@@ -1505,13 +1538,16 @@ describe("MetricService aggregate statement generation", () => {
       );
 
       expect(query).toContain("quantileExactWeighted(0.95)");
-      expect(query).toContain(") GLOBAL IN (SELECT ");
+      expect(query.split("FROM oneuptime.MetricItemV3").length - 1).toBe(1);
+      expect(query).not.toContain("GLOBAL IN (SELECT");
       expect(query).not.toContain(") IN (SELECT ");
-      expect(query).toContain("ORDER BY max(value) DESC");
-      expect(query).toContain("AS __total_groups");
+      expect(query).toContain(
+        "max(__agg_value) OVER (PARTITION BY __attr_grp_0) AS __group_score",
+      );
+      expect(query).toContain("max(__group_rank) OVER () AS __total_groups");
     });
 
-    it("applies Top-K to model-column group-bys on the scalar path", () => {
+    it("applies single-pass Top-K to model-column group-bys on the scalar path", () => {
       const query: string = getQuery(
         buildAggregateBy({
           groupBy: { metricPointType: true } as AggregateBy<Metric>["groupBy"],
@@ -1519,10 +1555,11 @@ describe("MetricService aggregate statement generation", () => {
         }),
       );
 
+      expect(query.split("FROM oneuptime.MetricItemV3").length - 1).toBe(1);
       expect(query).toContain(
-        "metricPointType) GLOBAL IN (SELECT metricPointType",
+        "max(__rank_val) OVER (PARTITION BY metricPointType) AS __group_score",
       );
-      expect(query).toContain("uniqExact(metricPointType)");
+      expect(query).toContain("max(__group_rank) OVER () AS __total_groups");
     });
 
     it("ignores topK for ungrouped aggregations", () => {
@@ -1653,9 +1690,9 @@ describe("MetricService aggregate statement generation", () => {
      * slot yet return zero rows. Top-K statements must therefore carry
      * transform_null_in=1; plain statements must not.
      */
-    describe("NULL group keys (transform_null_in)", () => {
-      it("sets transform_null_in=1 on a Top-K model-column group-by (scalar path)", () => {
-        const query: string = getQuery(
+    describe("NULL group keys (single-pass window vs mutable IN)", () => {
+      it("handles NULL group keys natively on single-pass Top-K scalar and percentile paths without needing transform_null_in", () => {
+        const scalarQuery: string = getQuery(
           buildAggregateBy({
             groupBy: {
               metricPointType: true,
@@ -1663,12 +1700,7 @@ describe("MetricService aggregate statement generation", () => {
             topK: { count: 10, rankBy: "max" },
           }),
         );
-
-        expect(query).toContain("transform_null_in = 1");
-      });
-
-      it("sets transform_null_in=1 on the Top-K percentile path", () => {
-        const query: string = getQuery(
+        const percentileQuery: string = getQuery(
           buildAggregateBy({
             aggregationType: AggregationType.P95,
             groupByAttributeKeys: ["host.name"],
@@ -1676,7 +1708,10 @@ describe("MetricService aggregate statement generation", () => {
           }),
         );
 
-        expect(query).toContain("transform_null_in = 1");
+        expect(scalarQuery).toContain("metricPointType ASC NULLS LAST");
+        expect(scalarQuery).not.toContain("transform_null_in");
+        expect(percentileQuery).toContain("__attr_grp_0 ASC NULLS LAST");
+        expect(percentileQuery).not.toContain("transform_null_in");
       });
 
       it("sets transform_null_in=1 on the Top-K mutable path", () => {
@@ -2276,15 +2311,131 @@ describe("MetricService aggregate statement generation", () => {
         expect(query).not.toContain("MetricItemAggMV1mByK8sCluster");
       });
 
-      it("bails on Total (whole-window) aggregations", () => {
+      it("routes Total (whole-window) aggregations to the entity MV", () => {
         const query: string = getQuery(
           buildEntityAggregate(clusterFilter, {
             aggregationInterval: AggregationInterval.Total,
           }),
         );
 
-        expect(query).not.toContain("MetricItemAggMV1mByK8sCluster");
-        expect(query).toContain("min(time) as time");
+        expect(query).toContain("MetricItemAggMV1mByK8sCluster");
+        expect(query).toContain("min(bucketTime) as time");
+        expect(query).not.toContain("GROUP BY");
+        expect(query).toContain("HAVING count() > 0");
+      });
+
+      it("routes multi-value Includes and EqualTo on entity attributes to the entity MV", () => {
+        const includesResult: { statement: Statement; columns: Array<string> } =
+          service.toAggregateStatement(
+            buildEntityAggregate({
+              attributes: {
+                "resource.host.name": new Includes(["web-01", "web-02"]),
+              },
+            }),
+          );
+        expect(includesResult.statement.query).toContain(
+          "MetricItemAggMV1mByHostV2",
+        );
+        expect(includesResult.statement.query).toMatch(
+          / AND hostEntityKey IN \{p\d+:Array\(String\)\}/,
+        );
+        expect(
+          Object.values(includesResult.statement.query_params),
+        ).toContainEqual([
+          keyForHost(projectId.toString(), "web-01"),
+          keyForHost(projectId.toString(), "web-02"),
+        ]);
+
+        const equalResult: { statement: Statement; columns: Array<string> } =
+          service.toAggregateStatement(
+            buildEntityAggregate({
+              attributes: {
+                "resource.k8s.cluster.name": new EqualTo("prod-eu-1"),
+              },
+            }),
+          );
+        expect(equalResult.statement.query).toContain(
+          "MetricItemAggMV1mByK8sCluster",
+        );
+        expect(equalResult.statement.query).toMatch(
+          / AND k8sClusterEntityKey = \{p\d+:String\}/,
+        );
+      });
+
+      it("routes scoped 'All' (NotEqual('')) entity queries to the per-entity MV (#11475)", () => {
+        const k8sAllQuery: string = getQuery(
+          buildEntityAggregate({
+            attributes: { "resource.k8s.cluster.name": new NotEqual("") },
+          }),
+        );
+        expect(k8sAllQuery).toContain("MetricItemAggMV1mByK8sCluster");
+        expect(k8sAllQuery).toContain("AND k8sClusterEntityKey != ''");
+
+        const svcAllQuery: string = getQuery(
+          buildEntityAggregate({
+            attributes: { "resource.service.name": new NotEqual("") },
+          }),
+        );
+        expect(svcAllQuery).toContain("MetricItemAggMV1mByService");
+        expect(svcAllQuery).toContain("AND serviceEntityKey != ''");
+
+        // Hosts page with extra k8s/container exclusions still stays on raw.
+        const hostsFilteredOutK8s: string = getQuery(
+          buildEntityAggregate({
+            attributes: {
+              "resource.host.name": new NotEqual(""),
+              "resource.k8s.cluster.name": "",
+            },
+          }),
+        );
+        expect(hostsFilteredOutK8s).not.toContain("MetricItemAggMV1mByHostV2");
+      });
+
+      it("routes MV-key-column groupBy (name, primaryEntityId, entity key) to the MVs", () => {
+        const groupedByName: { statement: Statement; columns: Array<string> } =
+          service.toAggregateStatement(
+            buildAggregateBy({
+              query: {
+                projectId,
+                name: new Includes([
+                  "system.cpu.utilization",
+                  "system.memory.usage",
+                ]),
+                time: new InBetween(startDate, endDate),
+              } as AggregateBy<Metric>["query"],
+              groupBy: { name: true } as AggregateBy<Metric>["groupBy"],
+            }),
+          );
+
+        expect(groupedByName.statement.query).toContain("MetricItemAggMV1m");
+        expect(groupedByName.statement.query).toContain("GROUP BY time, name");
+        expect(groupedByName.columns).toEqual(["value", "time", "name"]);
+
+        const groupedEntityByCluster: {
+          statement: Statement;
+          columns: Array<string>;
+        } = service.toAggregateStatement(
+          buildEntityAggregate(
+            { attributes: { "resource.k8s.cluster.name": new NotEqual("") } },
+            {
+              aggregationInterval: AggregationInterval.Total,
+              groupBy: {
+                k8sClusterEntityKey: true,
+              } as AggregateBy<Metric>["groupBy"],
+            },
+          ),
+        );
+        expect(groupedEntityByCluster.statement.query).toContain(
+          "MetricItemAggMV1mByK8sCluster",
+        );
+        expect(groupedEntityByCluster.statement.query).toContain(
+          "GROUP BY k8sClusterEntityKey",
+        );
+        expect(groupedEntityByCluster.columns).toEqual([
+          "value",
+          "time",
+          "k8sClusterEntityKey",
+        ]);
       });
 
       it("bails without a projectId (entity keys are tenant-scoped)", () => {

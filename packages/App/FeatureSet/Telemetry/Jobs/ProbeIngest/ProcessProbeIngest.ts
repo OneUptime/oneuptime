@@ -1,4 +1,4 @@
-import {
+import TelemetryQueueService, {
   ProbeIngestJobData,
   IncomingEmailJobData,
 } from "../../Services/Queue/TelemetryQueueService";
@@ -7,7 +7,10 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ObjectID from "Common/Types/ObjectID";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
-import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
+import {
+  isNonActionableIngestError,
+  logMonitorEvaluationError,
+} from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import OneUptimeDate from "Common/Types/Date";
 import MonitorTestService, {
   MONITOR_TEST_NOT_HANDED_TO_PROBE_MESSAGE,
@@ -357,6 +360,120 @@ export async function processProbeFromQueue(
     }
   } else {
     throw new BadDataException(`Invalid job type: ${jobData.jobType}`);
+  }
+}
+
+const PROBE_BATCH_ITEM_CONCURRENCY: number = 5;
+
+/*
+ * Processes a batched probe check payload queued by POST
+ * /probe/response/ingest-batch (#11744). Runs items with bounded concurrency
+ * so a batch of 50-200 checks finishes quickly without overwhelming the DB
+ * pool. Non-actionable errors on individual monitors (archived/disabled/
+ * unassigned) never poison the rest of the batch; partial transient failures
+ * re-enqueue only the failed items so succeeded checks are not duplicated.
+ */
+export async function processProbeBatchFromQueue(
+  jobData: ProbeIngestJobData,
+): Promise<void> {
+  const batch:
+    | {
+        probeId: string;
+        probeMonitorResponses: Array<JSONObject>;
+      }
+    | undefined = jobData.probeMonitorResponses;
+
+  if (!batch || !Array.isArray(batch.probeMonitorResponses)) {
+    throw new BadDataException(
+      "The probe monitor response batch is missing from the queued job. Retry the request with a valid batch.",
+    );
+  }
+
+  let reportingProbeId: ObjectID;
+
+  try {
+    reportingProbeId = ProbeReportIdentity.readSender(batch.probeId);
+  } catch (err) {
+    logger.warn(
+      "A probe response batch was queued without the probe that sent it. No probe can be held to it, so the batch was refused.",
+    );
+    throw err;
+  }
+
+  const items: Array<JSONObject> = batch.probeMonitorResponses;
+
+  if (items.length === 0) {
+    return;
+  }
+
+  const failedItems: Array<{ item: JSONObject; error: unknown }> = [];
+  let cursor: number = 0;
+
+  const runWorker: () => Promise<void> = async (): Promise<void> => {
+    while (cursor < items.length) {
+      const index: number = cursor;
+      cursor++;
+
+      const item: JSONObject = items[index]!;
+
+      try {
+        await processProbeFromQueue({
+          jobType: "probe-response",
+          ingestionTimestamp: jobData.ingestionTimestamp,
+          probeMonitorResponse: {
+            probeId: reportingProbeId.toString(),
+            probeMonitorResponse: item,
+          },
+        });
+      } catch (err) {
+        if (isNonActionableIngestError(err)) {
+          continue;
+        }
+
+        failedItems.push({ item, error: err });
+      }
+    }
+  };
+
+  const workerCount: number = Math.min(
+    PROBE_BATCH_ITEM_CONCURRENCY,
+    items.length,
+  );
+  await Promise.all(
+    Array.from({ length: workerCount }, () => {
+      return runWorker();
+    }),
+  );
+
+  if (failedItems.length === 0) {
+    return;
+  }
+
+  if (failedItems.length === items.length) {
+    throw failedItems[0]!.error;
+  }
+
+  // Partial failure: re-enqueue only the failed items to avoid duplicating succeeded checks.
+  const receivedAt: Date | undefined = jobData.ingestionTimestamp
+    ? new Date(jobData.ingestionTimestamp)
+    : undefined;
+
+  for (const failed of failedItems) {
+    try {
+      await TelemetryQueueService.addProbeIngestJob({
+        probeId: reportingProbeId,
+        probeMonitorResponse: failed.item,
+        jobType: "probe-response",
+        receivedAt:
+          receivedAt && !isNaN(receivedAt.getTime()) ? receivedAt : undefined,
+      });
+    } catch (requeueErr) {
+      logger.error(
+        `Failed to re-enqueue failed item from probe batch (${reportingProbeId.toString()}); failing batch for retry.`,
+      );
+      logger.error(requeueErr);
+      throw failed.error;
+    }
   }
 }
 

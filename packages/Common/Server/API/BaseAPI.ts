@@ -385,29 +385,31 @@ export default class BaseAPI<
     const databaseProps: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    const skipCount: boolean = BaseAPI.shouldSkipCount(req);
+
     /*
      * findBy and countBy are independent reads, so run them in parallel to
-     * cut list latency where the count is costly. The one thing that makes
-     * the sequential order load-bearing is a service-level onBeforeFind
-     * override that mutates the shared query/props objects in place (e.g.
-     * ProjectService elevates props.isRoot and pins query._id for users with
-     * no projects; the incident/alert privacy filters rewrite query keys):
-     * countBy historically ran after findBy and inherited those mutations.
-     * Services on the stock hook cannot mutate anything (and the permission
-     * pipeline copies the query before touching it, ReadPermission.ts:33),
-     * so only they run in parallel; hook-overriding services keep the
-     * sequential order and its exact semantics.
+     * cut list latency where the count is costly. Services declare whether
+     * they support parallel execution via `supportsParallelListCount`
+     * (default true when onBeforeFind is inherited from DatabaseService, false
+     * when overridden unless the service explicitly opts in after applying
+     * identical query/privacy filters in countBy). When a test stub skips the
+     * DatabaseService constructor so supportsParallelListCount is undefined,
+     * fall back to the stock onBeforeFind reference check.
      */
-    const usesStockOnBeforeFindHook: boolean =
-      (this.service as unknown as { onBeforeFind: unknown }).onBeforeFind ===
-      (DatabaseService.prototype as unknown as { onBeforeFind: unknown })
-        .onBeforeFind;
+    const canRunListCountInParallel: boolean =
+      typeof this.service.supportsParallelListCount === "boolean"
+        ? this.service.supportsParallelListCount
+        : (this.service as unknown as { onBeforeFind: unknown })
+            .onBeforeFind ===
+          (DatabaseService.prototype as unknown as { onBeforeFind: unknown })
+            .onBeforeFind;
 
     let list: Array<BaseModel>;
     let count: PositiveNumber;
 
-    if (usesStockOnBeforeFindHook) {
-      const listPromise: Promise<Array<BaseModel>> = this.service.findBy({
+    if (skipCount) {
+      list = await this.service.findBy({
         query,
         select,
         skip: skip,
@@ -416,12 +418,23 @@ export default class BaseAPI<
         sort: sort,
         props: databaseProps,
       });
-
+      count = new PositiveNumber(0);
+    } else if (canRunListCountInParallel) {
       /*
-       * Shallow copies so a countBy override that rewrites top-level query
-       * keys (the established privacy-filter pattern) can never race the
-       * concurrent findBy's reads of the shared objects.
+       * Shallow copies on both calls so a hook override (e.g. a privacy
+       * filter rewriting top-level query keys) can never race the concurrent
+       * sibling's reads of the shared objects.
        */
+      const listPromise: Promise<Array<BaseModel>> = this.service.findBy({
+        query: { ...query },
+        select,
+        skip: skip,
+        limit: limit,
+        groupBy: groupBy,
+        sort: sort,
+        props: { ...databaseProps },
+      });
+
       const countPromise: Promise<PositiveNumber> = this.service.countBy({
         query: { ...query },
         props: { ...databaseProps },
@@ -470,7 +483,7 @@ export default class BaseAPI<
     await this.onBeforeSendRecords(list);
 
     // More matched than the cap: the count is the cap, and says so.
-    if (countCap !== undefined && count.toNumber() > countCap) {
+    if (!skipCount && countCap !== undefined && count.toNumber() > countCap) {
       return Response.sendEntityArrayResponse(
         req,
         res,
@@ -489,6 +502,31 @@ export default class BaseAPI<
       this.entityType,
       { retiredColumns: retiredColumns },
     );
+  }
+
+  /*
+   * Whether a list read asked to skip the companion countBy query (e.g. for
+   * dropdowns, polling, or infinite-scroll callers that only need the page of
+   * rows and not a total table count).
+   */
+  public static shouldSkipCount(req: ExpressRequest): boolean {
+    let value: unknown = undefined;
+
+    if (req.query && req.query["skipCount"] !== undefined) {
+      value = req.query["skipCount"];
+    } else if (req.body && req.body["skipCount"] !== undefined) {
+      value = req.body["skipCount"];
+    }
+
+    if (value === true) {
+      return true;
+    }
+
+    if (typeof value === "string") {
+      return value.trim().toLowerCase() === "true";
+    }
+
+    return false;
   }
 
   /*

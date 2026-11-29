@@ -195,21 +195,25 @@ describe("the OpenTelemetry page's responses", () => {
     expect(paymentBranch).toContain("code: grpc.status.PERMISSION_DENIED");
   });
 
-  it("answers a key over its Requests Per Minute Limit with 429 and a Retry-After", () => {
+  it("answers a key over its Requests Per Minute Limit with 429 and a Retry-After, and gRPC RESOURCE_EXHAUSTED", () => {
     const row: ResponseRow | undefined = responseRows().find(
       (candidate: ResponseRow): boolean => {
         return candidate.http === "429";
       },
     );
 
-    // The limiter runs on OTLP/HTTP only, so there is no gRPC status.
-    expect(row?.grpc).toBe("—");
+    expect(row?.grpc).toBe("RESOURCE_EXHAUSTED");
     expect(ExceptionCode.TooManyRequestsException).toBe(429);
 
     const middleware: string = readSource(HTTP_INGEST_MIDDLEWARE);
 
     expect(middleware).toContain("new TooManyRequestsException(");
     expect(middleware).toContain('"Retry-After"');
+
+    const grpcServer: string = readSource(GRPC_SERVER);
+
+    expect(grpcServer).toContain("TelemetryIngestionKeyRateLimiter.consume");
+    expect(grpcServer).toContain("grpc.status.RESOURCE_EXHAUSTED");
   });
 
   it("answers an oversized body with 413 and an unsupported Content-Encoding with 415, over HTTP only", () => {
@@ -344,11 +348,12 @@ describe("the OpenTelemetry page's ingestion keys", () => {
     );
   });
 
-  it("says the Pinned Service Name and the per-key limit do not apply over gRPC", () => {
+  it("says the Pinned Service Name applies to OTLP/HTTP only while the per-key limit applies over gRPC too", () => {
     /*
      * The gRPC path authenticates the token itself and builds its request
      * by hand: no key policy rides on it, so the queue has no service name
-     * to pin, and the per-key limiter (HTTP middleware) never runs.
+     * to pin, while explicit per-key request limits are enforced before
+     * queueing via TelemetryIngestionKeyRateLimiter.
      */
     const metadata: grpc.Metadata = new grpc.Metadata();
 
@@ -369,10 +374,13 @@ describe("the OpenTelemetry page's ingestion keys", () => {
         "App/FeatureSet/Telemetry/Services/Queue/TelemetryQueueService.ts",
       ),
     ).toContain("ingestionKeyPolicy?.pinnedServiceName");
-    expect(readSource(GRPC_SERVER)).not.toContain("requestsPerMinuteLimit");
+    expect(readSource(GRPC_SERVER)).toContain("requestsPerMinuteLimit");
+    expect(readSource(GRPC_SERVER)).toContain(
+      "TelemetryIngestionKeyRateLimiter.consume",
+    );
 
     expect(englishPage()).toContain(
-      "Two of a key's settings apply to OTLP/HTTP only: its **Requests Per Minute Limit** and its **Pinned Service Name**.",
+      "One of a key's settings applies to OTLP/HTTP only: its **Pinned Service Name**.",
     );
   });
 });

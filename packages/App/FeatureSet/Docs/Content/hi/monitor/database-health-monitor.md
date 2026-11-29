@@ -212,7 +212,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 ताकि पासवर्ड कभी भी मॉनिटर पर सादे टेक्स्ट में सेव न हो:
 
 :::steps
-1. **मॉनिटर → सेटिंग्स → सीक्रेट** पर जाएं और एक [मॉनिटर सीक्रेट](/docs/monitor/monitor-secrets) बनाएं।
+1. **मॉनिटर → सेटिंग्स → आउटबाउंड मॉनिटर सीक्रेट** पर जाएं और एक [मॉनिटर सीक्रेट](/docs/monitor/monitor-secrets) बनाएं।
 2. उसे एक नाम दें (उदाहरण के लिए `dbPassword`) और इस मॉनिटर को उसकी पहुँच दें।
 3. मॉनिटर के **पासवर्ड** फ़ील्ड में `{{monitorSecrets.dbPassword}}` दर्ज करें।
 :::

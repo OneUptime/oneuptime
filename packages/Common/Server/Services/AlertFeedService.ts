@@ -31,6 +31,8 @@ import { applyAlertRelatedRecordPrivacyFilter } from "../Utils/Alert/AlertPrivac
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy applies the exact same applyAlertRelatedRecordPrivacyFilter as onBeforeFind.
+  public override supportsParallelListCount: boolean = true;
   public constructor() {
     super(Model);
 

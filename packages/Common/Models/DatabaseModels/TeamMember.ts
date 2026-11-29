@@ -84,6 +84,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * page. Without it each of those read the whole table.
  */
 @Index(["userId", "projectId"])
+/*
+ * Pending project invitations (#11747): serves pending-invitee lookups and
+ * dashboard invitation badge counts without scanning accepted memberships.
+ */
+@Index(["projectId", "userId"], {
+  where: '"hasAcceptedInvitation" = false AND "deletedAt" IS NULL',
+})
 @EnableWorkflow({
   create: true,
   delete: true,

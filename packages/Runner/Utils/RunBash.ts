@@ -44,12 +44,42 @@ export function runBash(data: {
     let stdoutBytes: number = 0;
     let stderrBytes: number = 0;
     let settled: boolean = false;
+    let timedOut: boolean = false;
+    const useProcessGroup: boolean = process.platform !== "win32";
 
+    /*
+     * Spawn in its own process group (`detached: true` on POSIX) so timing out
+     * kills the entire process tree (`process.kill(-child.pid, "SIGKILL")`)
+     * rather than leaving descendant pipelines or subshells orphaned.
+     */
     const child: ReturnType<typeof spawn> = spawn("bash", ["-c", data.script], {
-      timeout: data.timeoutInMs,
-      killSignal: "SIGKILL",
+      detached: useProcessGroup,
       env: withoutRunnerOwnEnvironment(data.environment || process.env),
     });
+
+    const killProcessGroup: () => void = (): void => {
+      if (child.pid === undefined) {
+        return;
+      }
+
+      try {
+        if (useProcessGroup) {
+          process.kill(-child.pid, "SIGKILL");
+        } else {
+          child.kill("SIGKILL");
+        }
+      } catch {
+        // Process group already exited.
+      }
+    };
+
+    const timeoutTimer: ReturnType<typeof setTimeout> | null =
+      data.timeoutInMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            killProcessGroup();
+          }, data.timeoutInMs)
+        : null;
 
     child.stdout?.on("data", (chunk: Buffer) => {
       if (stdoutBytes < MAX_OUTPUT_BYTES) {
@@ -66,6 +96,9 @@ export function runBash(data: {
     });
 
     child.on("error", (err: Error) => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+      }
       if (settled) {
         return;
       }
@@ -74,6 +107,13 @@ export function runBash(data: {
     });
 
     child.on("close", (code: number | null, signal: string | null) => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+      }
+      if (useProcessGroup) {
+        // Reap any lingering background descendants spawned by the script.
+        killProcessGroup();
+      }
       if (settled) {
         return;
       }
@@ -85,7 +125,7 @@ export function runBash(data: {
         .filter(Boolean)
         .join("\n");
 
-      if (signal === "SIGKILL") {
+      if (timedOut || signal === "SIGKILL") {
         resolve({
           success: false,
           output: truncateOutput(combined),

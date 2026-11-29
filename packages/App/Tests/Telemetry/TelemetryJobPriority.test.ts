@@ -2,11 +2,11 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
-import Queue from "Common/Server/Infrastructure/Queue";
+import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
 import TelemetryQueueService, {
-  TELEMETRY_BULK_JOB_PRIORITY,
   TelemetryIngestJobData,
   TelemetryType,
+  getQueueNameForTelemetryType,
   getTelemetryJobPriority,
   isBulkTelemetryType,
 } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
@@ -14,17 +14,19 @@ import fs from "fs";
 import path from "path";
 
 /*
- * MONITORING WORK GOES AHEAD OF BULK TELEMETRY (OneUptime issue #11131).
+ * ISOLATED QUEUES FOR MONITORING, TELEMETRY EVALUATION, SESSION REPLAY,
+ * AND BULK TELEMETRY (OneUptime issues #11131, #9237, #11744).
  *
- * Every telemetry ingest and every piece of monitoring work is one job on the
- * Telemetry queue. Queued in the order they arrived, a probe's monitor result
- * waited behind every log, trace and metric batch ahead of it: an
- * installation whose ingest fell 15 million jobs behind (#11017) saw its
- * monitors trail its probes by hours. Now the bulk telemetry is queued with a
- * priority and the monitoring work without one, so BullMQ takes the
- * monitoring work first (TelemetryMonitoringFirstValkey.test.ts runs it on a
- * real queue). Here: which type is which, and that every path that queues a
- * job queues it with its type's priority.
+ * Monitoring work previously shared the single Telemetry queue with bulk
+ * OTLP traffic using a BullMQ priority ZSET (priority: 10). Dedicated
+ * queues now isolate each workload natively with plain O(1) FIFO lists
+ * (no priority ZSET overhead):
+ *   - MonitorIngest: ProbeIngest (including probe-response-batch),
+ *     ServerMonitorIngest, IncomingRequestIngest, IncomingRequestPending
+ *   - TelemetryMonitorEvaluation: TelemetryMonitorEvaluation (#9237)
+ *   - SessionReplay: SessionReplay (native BullMQ concurrency)
+ *   - Telemetry: bulk OTLP/logs/traces/metrics/profiles/syslog/fluent/
+ *     security/kubernetes-cost/product-analytics
  */
 
 jest.mock("Common/Server/Infrastructure/Queue", () => {
@@ -37,6 +39,9 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
       Workflow: "Workflow",
       Worker: "Worker",
       Telemetry: "Telemetry",
+      MonitorIngest: "MonitorIngest",
+      TelemetryMonitorEvaluation: "TelemetryMonitorEvaluation",
+      SessionReplay: "SessionReplay",
       Runbook: "Runbook",
     },
   };
@@ -122,6 +127,7 @@ const MONITORING_TYPES: Array<TelemetryType> = [
 ];
 
 interface QueuedJob {
+  queueName: string;
   data: TelemetryIngestJobData;
   options: JSONObject;
 }
@@ -130,6 +136,7 @@ function queuedJobs(): Array<QueuedJob> {
   return (Queue.addJob as unknown as jest.Mock).mock.calls.map(
     (call: Array<unknown>): QueuedJob => {
       return {
+        queueName: call[0] as string,
         data: call[3] as TelemetryIngestJobData,
         options: (call[4] || {}) as JSONObject,
       };
@@ -147,7 +154,7 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
-describe("which telemetry jobs go first", () => {
+describe("which queue each telemetry job routes to", () => {
   test("every type of telemetry job is either bulk telemetry or monitoring work", () => {
     expect([...BULK_TYPES, ...MONITORING_TYPES].sort()).toEqual(
       Object.values(TelemetryType).sort(),
@@ -155,43 +162,51 @@ describe("which telemetry jobs go first", () => {
   });
 
   test.each(BULK_TYPES)(
-    "%s is bulk telemetry, queued with the bulk priority",
+    "%s is classified as bulk telemetry with no priority ZSET overhead",
     (type: TelemetryType) => {
       expect(isBulkTelemetryType(type)).toBe(true);
-      expect(getTelemetryJobPriority(type)).toBe(TELEMETRY_BULK_JOB_PRIORITY);
+      expect(getTelemetryJobPriority(type)).toBeUndefined();
+      expect(getQueueNameForTelemetryType(type)).toBe(
+        type === TelemetryType.SessionReplay
+          ? QueueName.SessionReplay
+          : QueueName.Telemetry,
+      );
     },
   );
 
   test.each(MONITORING_TYPES)(
-    "%s is monitoring work, queued with no priority, so it is taken first",
+    "%s is monitoring work routed to its dedicated monitoring queue",
     (type: TelemetryType) => {
       expect(isBulkTelemetryType(type)).toBe(false);
       expect(getTelemetryJobPriority(type)).toBeUndefined();
+      expect(getQueueNameForTelemetryType(type)).toBe(
+        type === TelemetryType.TelemetryMonitorEvaluation
+          ? QueueName.TelemetryMonitorEvaluation
+          : QueueName.MonitorIngest,
+      );
     },
   );
 
-  test("the bulk priority is one BullMQ takes after every job without one", () => {
-    // 0 and no priority are the highest; BullMQ allows up to 2^21.
-    expect(Number.isInteger(TELEMETRY_BULK_JOB_PRIORITY)).toBe(true);
-    expect(TELEMETRY_BULK_JOB_PRIORITY).toBeGreaterThan(0);
-    expect(TELEMETRY_BULK_JOB_PRIORITY).toBeLessThanOrEqual(2 ** 21);
-  });
-
-  test("a type this release does not know is never sent behind the telemetry", () => {
+  test("a type this release does not know defaults safely to the Telemetry queue with no priority", () => {
     expect(
       getTelemetryJobPriority("a-type-of-a-newer-release" as TelemetryType),
     ).toBeUndefined();
+    expect(
+      getQueueNameForTelemetryType(
+        "a-type-of-a-newer-release" as TelemetryType,
+      ),
+    ).toBe(QueueName.Telemetry);
   });
 });
 
-describe("each enqueue path queues its job with its type's priority", () => {
+describe("each enqueue path routes to its dedicated queue without priority ZSET overhead", () => {
   test.each([
     TelemetryType.Logs,
     TelemetryType.Traces,
     TelemetryType.Metrics,
     TelemetryType.Profiles,
   ])(
-    "an OTLP %s batch waits behind the monitoring work",
+    "an OTLP %s batch routes to QueueName.Telemetry without priority",
     async (type: TelemetryType) => {
       await TelemetryQueueService.addTelemetryIngestJob(
         {
@@ -203,9 +218,9 @@ describe("each enqueue path queues its job with its type's priority", () => {
       );
 
       const job: QueuedJob = onlyQueuedJob();
+      expect(job.queueName).toBe(QueueName.Telemetry);
       expect(job.data.type).toBe(type);
-      expect(job.options["priority"]).toBe(TELEMETRY_BULK_JOB_PRIORITY);
-      // What it was queued with before stays as it was.
+      expect(job.options["priority"]).toBeUndefined();
       expect(job.options["skipExistenceCheck"]).toBe(true);
     },
   );
@@ -215,7 +230,7 @@ describe("each enqueue path queues its job with its type's priority", () => {
     TelemetryType.FluentLogs,
     TelemetryType.SecurityEvents,
   ])(
-    "a %s batch waits behind the monitoring work",
+    "a %s batch routes to QueueName.Telemetry without priority",
     async (type: TelemetryType) => {
       await TelemetryQueueService.addTelemetryIngestJob(
         {
@@ -227,13 +242,14 @@ describe("each enqueue path queues its job with its type's priority", () => {
       );
 
       const job: QueuedJob = onlyQueuedJob();
+      expect(job.queueName).toBe(QueueName.Telemetry);
       expect(job.data.type).toBe(type);
-      expect(job.options["priority"]).toBe(TELEMETRY_BULK_JOB_PRIORITY);
+      expect(job.options["priority"]).toBeUndefined();
     },
   );
 
   test.each(["probe-response", "monitor-test"] as const)(
-    "a probe's %s is taken first",
+    "a probe's %s routes to QueueName.MonitorIngest",
     async (jobType: "probe-response" | "monitor-test") => {
       await TelemetryQueueService.addProbeIngestJob({
         probeId: ObjectID.generate(),
@@ -243,12 +259,29 @@ describe("each enqueue path queues its job with its type's priority", () => {
       });
 
       const job: QueuedJob = onlyQueuedJob();
+      expect(job.queueName).toBe(QueueName.MonitorIngest);
       expect(job.data.type).toBe(TelemetryType.ProbeIngest);
       expect(job.options["priority"]).toBeUndefined();
     },
   );
 
-  test("an SNMP trap is taken first, queued alone or as its sender's batch", async () => {
+  test("a probe's batched responses route to QueueName.MonitorIngest", async () => {
+    await TelemetryQueueService.addProbeIngestBatchJob({
+      probeId: ObjectID.generate(),
+      probeMonitorResponses: [
+        { monitorId: ObjectID.generate().toString() },
+        { monitorId: ObjectID.generate().toString() },
+      ],
+    });
+
+    const job: QueuedJob = onlyQueuedJob();
+    expect(job.queueName).toBe(QueueName.MonitorIngest);
+    expect(job.data.type).toBe(TelemetryType.ProbeIngest);
+    expect(job.data.probeIngest?.jobType).toBe("probe-response-batch");
+    expect(job.options["priority"]).toBeUndefined();
+  });
+
+  test("an SNMP trap routes to QueueName.MonitorIngest, queued alone or as its sender's batch", async () => {
     await TelemetryQueueService.addSnmpTrapIngestJob({
       probeId: ObjectID.generate(),
       snmpTrap: {},
@@ -262,12 +295,13 @@ describe("each enqueue path queues its job with its type's priority", () => {
     expect(jobs).toHaveLength(2);
 
     for (const job of jobs) {
+      expect(job.queueName).toBe(QueueName.MonitorIngest);
       expect(job.data.type).toBe(TelemetryType.ProbeIngest);
       expect(job.options["priority"]).toBeUndefined();
     }
   });
 
-  test("a network device's poll is taken first", async () => {
+  test("a network device's poll routes to QueueName.MonitorIngest", async () => {
     await TelemetryQueueService.addNetworkDeviceWalkJob({
       walkRequestBody: {
         probeId: ObjectID.generate().toString(),
@@ -277,11 +311,12 @@ describe("each enqueue path queues its job with its type's priority", () => {
     });
 
     const job: QueuedJob = onlyQueuedJob();
+    expect(job.queueName).toBe(QueueName.MonitorIngest);
     expect(job.data.type).toBe(TelemetryType.ProbeIngest);
     expect(job.options["priority"]).toBeUndefined();
   });
 
-  test("an incoming email is taken first", async () => {
+  test("an incoming email routes to QueueName.MonitorIngest", async () => {
     await TelemetryQueueService.addIncomingEmailJob({
       secretKey: "a-monitor-secret",
       emailFrom: "alerts@example.com",
@@ -291,22 +326,24 @@ describe("each enqueue path queues its job with its type's priority", () => {
     });
 
     const job: QueuedJob = onlyQueuedJob();
+    expect(job.queueName).toBe(QueueName.MonitorIngest);
     expect(job.data.type).toBe(TelemetryType.ProbeIngest);
     expect(job.options["priority"]).toBeUndefined();
   });
 
-  test("a server monitor's report is taken first", async () => {
+  test("a server monitor's report routes to QueueName.MonitorIngest", async () => {
     await TelemetryQueueService.addServerMonitorIngestJob({
       secretKey: "a-server-secret",
       serverMonitorResponse: { hostname: "db-1" },
     });
 
     const job: QueuedJob = onlyQueuedJob();
+    expect(job.queueName).toBe(QueueName.MonitorIngest);
     expect(job.data.type).toBe(TelemetryType.ServerMonitorIngest);
     expect(job.options["priority"]).toBeUndefined();
   });
 
-  test("an incoming request - a heartbeat - is taken first", async () => {
+  test("an incoming request - a heartbeat - routes to QueueName.MonitorIngest", async () => {
     await TelemetryQueueService.addIncomingRequestIngestJob({
       secretKey: "a-heartbeat-secret",
       requestHeaders: {},
@@ -318,46 +355,50 @@ describe("each enqueue path queues its job with its type's priority", () => {
     expect(jobs.length).toBeGreaterThanOrEqual(1);
 
     for (const job of jobs) {
+      expect(job.queueName).toBe(QueueName.MonitorIngest);
       expect(MONITORING_TYPES).toContain(job.data.type);
       expect(job.options["priority"]).toBeUndefined();
     }
   });
 
-  test("a monitor's waiting incoming requests are taken first", async () => {
+  test("a monitor's waiting incoming requests route to QueueName.MonitorIngest", async () => {
     await TelemetryQueueService.addIncomingRequestPendingJob({
       secretKeyHash: "a-hash",
     });
 
     const job: QueuedJob = onlyQueuedJob();
+    expect(job.queueName).toBe(QueueName.MonitorIngest);
     expect(job.data.type).toBe(TelemetryType.IncomingRequestPending);
     expect(job.options["priority"]).toBeUndefined();
   });
 
-  test("a telemetry monitor's evaluation is taken first", async () => {
+  test("a telemetry monitor's evaluation routes to QueueName.TelemetryMonitorEvaluation", async () => {
     await TelemetryQueueService.addTelemetryMonitorEvaluationJob({
       monitorId: ObjectID.generate(),
       projectId: ObjectID.generate(),
     });
 
     const job: QueuedJob = onlyQueuedJob();
+    expect(job.queueName).toBe(QueueName.TelemetryMonitorEvaluation);
     expect(job.data.type).toBe(TelemetryType.TelemetryMonitorEvaluation);
     expect(job.options["priority"]).toBeUndefined();
     // Its per-monitor coalescing is kept.
     expect(job.options["deduplication"]).toBeDefined();
   });
 
-  test("a Kubernetes cost report waits behind the monitoring work", async () => {
+  test("a Kubernetes cost report routes to QueueName.Telemetry without priority", async () => {
     await TelemetryQueueService.addKubernetesCostIngestJob({
       projectId: ObjectID.generate(),
       costPayload: { clusterName: "prod" },
     });
 
     const job: QueuedJob = onlyQueuedJob();
+    expect(job.queueName).toBe(QueueName.Telemetry);
     expect(job.data.type).toBe(TelemetryType.KubernetesCostIngest);
-    expect(job.options["priority"]).toBe(TELEMETRY_BULK_JOB_PRIORITY);
+    expect(job.options["priority"]).toBeUndefined();
   });
 
-  test("a session replay chunk waits behind the monitoring work", async () => {
+  test("a session replay chunk routes to QueueName.SessionReplay without priority", async () => {
     await TelemetryQueueService.addSessionReplayIngestJob({
       projectId: ObjectID.generate(),
       appIdentifier: "web",
@@ -369,11 +410,12 @@ describe("each enqueue path queues its job with its type's priority", () => {
     });
 
     const job: QueuedJob = onlyQueuedJob();
+    expect(job.queueName).toBe(QueueName.SessionReplay);
     expect(job.data.type).toBe(TelemetryType.SessionReplay);
-    expect(job.options["priority"]).toBe(TELEMETRY_BULK_JOB_PRIORITY);
+    expect(job.options["priority"]).toBeUndefined();
   });
 
-  test("a product analytics batch waits behind the monitoring work", async () => {
+  test("a product analytics batch routes to QueueName.Telemetry without priority", async () => {
     await TelemetryQueueService.addProductAnalyticsEventsJob({
       projectId: ObjectID.generate().toString(),
       batchId: "a-batch",
@@ -382,18 +424,18 @@ describe("each enqueue path queues its job with its type's priority", () => {
     >[0]);
 
     const job: QueuedJob = onlyQueuedJob();
+    expect(job.queueName).toBe(QueueName.Telemetry);
     expect(job.data.type).toBe(TelemetryType.ProductAnalyticsEvents);
-    expect(job.options["priority"]).toBe(TELEMETRY_BULK_JOB_PRIORITY);
+    expect(job.options["priority"]).toBeUndefined();
   });
 });
 
 /*
- * A path added later that queues a Telemetry job without the priority would
- * put bulk telemetry ahead of the monitoring work again, or monitoring work
- * behind the telemetry. Every job this service queues takes its priority
- * from the one table, by its type.
+ * Every Queue.addJob call in TelemetryQueueService must route via
+ * getQueueNameForTelemetryType(jobData.type) and avoid priority ZSET options
+ * so monitoring, replay, and bulk telemetry stay cleanly isolated.
  */
-describe("every Telemetry job the service queues takes its priority from its type", () => {
+describe("every job the service queues routes through getQueueNameForTelemetryType", () => {
   const source: string = fs.readFileSync(
     path.join(
       __dirname,
@@ -402,17 +444,17 @@ describe("every Telemetry job the service queues takes its priority from its typ
     "utf8",
   );
 
-  test("each Queue.addJob call on the Telemetry queue passes getTelemetryJobPriority(jobData.type)", () => {
+  test("each Queue.addJob call routes via getQueueNameForTelemetryType(jobData.type) and sets no priority", () => {
     const calls: Array<string> = source.split("Queue.addJob(").slice(1);
 
-    expect(calls.length).toBeGreaterThanOrEqual(13);
+    expect(calls.length).toBeGreaterThanOrEqual(14);
 
     for (const call of calls) {
       // The call's own arguments, up to the statement's end.
       const args: string = call.slice(0, call.indexOf(");"));
 
-      expect(args).toContain("QueueName.Telemetry");
-      expect(args).toContain("priority: getTelemetryJobPriority(jobData.type)");
+      expect(args).toContain("getQueueNameForTelemetryType(jobData.type)");
+      expect(args).not.toContain("priority:");
     }
   });
 });

@@ -676,23 +676,26 @@ export class LogAggregationService {
   }
 
   /*
-   * Whether a histogram request filters on anything proj_severity_histogram
-   * does not store (it keeps projectId, severityText and the minute) - that
-   * is, whether its query reads the base table anyway. A severity left out
-   * is a severity filter too: the projection answers it. Decided by what the
-   * filters render, not by which fields are set: an empty attribute list or
-   * resource scope renders nothing and leaves the projection in use.
+   * Whether a histogram request filters on anything proj_severity_histogram_v2
+   * does not store (it keeps projectId, minute, primaryEntityId and
+   * severityText) - that is, whether its query reads the base table anyway.
+   * Service and severity filters (included or excluded) are answered directly
+   * by the projection. Decided by what the filters render, not by which fields
+   * are set: an empty attribute list or resource scope renders nothing and
+   * leaves the projection in use.
    */
   private static histogramScansBaseTable(request: HistogramRequest): boolean {
-    const filtersBeyondSeverity: Statement = new Statement();
+    const filtersBeyondProjection: Statement = new Statement();
 
-    LogAggregationService.appendCommonFilters(filtersBeyondSeverity, {
+    LogAggregationService.appendCommonFilters(filtersBeyondProjection, {
       ...request,
       severityTexts: undefined,
       excludedSeverityTexts: undefined,
+      serviceIds: undefined,
+      excludedServiceIds: undefined,
     });
 
-    return filtersBeyondSeverity.query.trim().length > 0;
+    return filtersBeyondProjection.query.trim().length > 0;
   }
 
   private static buildFacetStatement(request: FacetRequest): Statement {
@@ -772,7 +775,10 @@ export class LogAggregationService {
       );
     } else if (!isTopLevelColumn) {
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: request.facetKey,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: request.facetKey,
         }})`,
@@ -808,6 +814,7 @@ export class LogAggregationService {
 
   private static readonly DEFAULT_ANALYTICS_LIMIT: number = 10;
   private static readonly MAX_GROUP_BY_DIMENSIONS: number = 2;
+  private static readonly MAX_TIMESERIES_ROWS: number = 50000;
 
   @CaptureSpan()
   public static async getAnalyticsTimeseries(
@@ -967,15 +974,17 @@ export class LogAggregationService {
       LogAggregationService.validateFacetKey(request.aggregationField);
 
       if (LogAggregationService.isTopLevelColumn(request.aggregationField)) {
-        return new Statement().append(`uniqExact(${request.aggregationField})`);
+        return new Statement().append(`uniq(${request.aggregationField})`);
       }
 
       /*
        * The values of the logs that carry the attribute. A log without it
        * reads '' from the map, and was counted as one more value: three
        * logs, two users and a log with no user.id made three unique users.
+       * Uses `uniqIf` (HyperLogLog++ / exact up to ~65K) instead of
+       * `uniqExactIf` so high-cardinality fields cannot blow scan memory.
        */
-      return SQL`uniqExactIf(attributes[${{
+      return SQL`uniqIf(attributes[${{
         type: TableColumnType.Text,
         value: request.aggregationField,
       }}], mapContains(attributes, ${{
@@ -1133,7 +1142,9 @@ export class LogAggregationService {
       LogAggregationService.appendGroupByClause(statement, request.groupBy);
     }
 
-    statement.append(" ORDER BY bucket ASC");
+    statement.append(
+      ` ORDER BY bucket ASC LIMIT ${LogAggregationService.MAX_TIMESERIES_ROWS}`,
+    );
 
     /*
      * Defense in depth: cap runtime below the client's 58s request_timeout
@@ -1198,7 +1209,10 @@ export class LogAggregationService {
 
     if (!isTopLevel) {
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: groupByKey,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: groupByKey,
         }})`,
@@ -2660,7 +2674,7 @@ export class LogAggregationService {
     statement.append(", argMax(ifNull(body, ''), time) AS sampleBody");
     statement.append(", min(time) AS firstSeen");
     statement.append(", max(time) AS lastSeen");
-    statement.append(", uniqExact(primaryEntityId) AS resourceCount");
+    statement.append(", uniq(primaryEntityId) AS resourceCount");
     statement.append(
       `, groupUniqArray(${sampleLimit})(toString(primaryEntityId)) AS resourceIds`,
     );
@@ -2668,7 +2682,7 @@ export class LogAggregationService {
       `, groupUniqArray(${severityLimit})(toString(severityText)) AS severities`,
     );
     statement.append(
-      ", uniqExactIf(traceId, ifNull(traceId, '') != '') AS traceCount",
+      ", uniqIf(traceId, ifNull(traceId, '') != '') AS traceCount",
     );
     statement.append(
       `, groupUniqArrayIf(${sampleLimit})(ifNull(traceId, ''), ifNull(traceId, '') != '') AS sampleTraceIds`,

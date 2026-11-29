@@ -11,7 +11,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity } from "typeorm";
+import { Column, Entity, Index } from "typeorm";
 
 @EnableDocumentation()
 @TableMetadata({
@@ -24,6 +24,7 @@ import { Column, Entity } from "typeorm";
 @Entity({
   name: "File",
 })
+@Index(["projectId"])
 @CrudApiEndpoint(new Route("/file"))
 @TableAccessControl({
   create: [Permission.CurrentUser, Permission.AuthenticatedRequest],

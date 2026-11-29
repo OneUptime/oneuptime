@@ -104,6 +104,10 @@ describe("CustomRoleSync for API keys", () => {
     getJestSpyOn(TeamMemberService, "findAllBy").mockResolvedValue([]);
     getJestSpyOn(
       AccessTokenService,
+      "invalidateUserTenantAccessPermissions",
+    ).mockResolvedValue(undefined);
+    getJestSpyOn(
+      AccessTokenService,
       "refreshUserTenantAccessPermission",
     ).mockResolvedValue(null);
 
@@ -332,6 +336,9 @@ describe("CustomRoleSync for API keys", () => {
     expect(changed).toEqual([]);
     expect(
       AccessTokenService.refreshUserTenantAccessPermission,
+    ).not.toHaveBeenCalled();
+    expect(
+      AccessTokenService.invalidateUserTenantAccessPermissions,
     ).not.toHaveBeenCalled();
   });
 

@@ -5,7 +5,10 @@ import KubernetesAiAgentService, {
   KubernetesAiAgentRegistrationResult,
 } from "Common/Server/Services/KubernetesAiAgentService";
 import KubernetesAiAgentJobService from "Common/Server/Services/KubernetesAiAgentJobService";
-import RunnerJobService from "Common/Server/Services/RunnerJobService";
+import RunnerJobService, {
+  PendingJobHintScope,
+  Service as RunnerJobServiceClass,
+} from "Common/Server/Services/RunnerJobService";
 import AiCommandKillSwitch from "Common/Server/Utils/AI/AiCommandKillSwitch";
 import TelemetryIngest, {
   TelemetryRequest,
@@ -239,6 +242,17 @@ export default class KubernetesAiAgentIngressAPI {
        * authenticated agent's own id is the only thing trusted here, so a
        * leaked agent key cannot lease another cluster's work.
        */
+      const hintScope: PendingJobHintScope = {
+        kind: "k8s-agent",
+        agentId: agent.id!.toString(),
+      };
+      const { isIdle, seqBefore } =
+        await RunnerJobServiceClass.checkIdleHint(hintScope);
+
+      if (isIdle) {
+        return Response.sendJsonObjectResponse(req, res, { job: null });
+      }
+
       const job: RunnerJob | null =
         await KubernetesAiAgentJobService.claimNextJob({
           projectId: agent.projectId,
@@ -246,6 +260,10 @@ export default class KubernetesAiAgentIngressAPI {
         });
 
       if (!job) {
+        await RunnerJobServiceClass.markIdleHintIfUnchanged(
+          hintScope,
+          seqBefore,
+        );
         return Response.sendJsonObjectResponse(req, res, { job: null });
       }
 
