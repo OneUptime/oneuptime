@@ -278,20 +278,20 @@ Tjek den derefter med **Send test-e-mail**.
 
 ### Andre problemer
 
-:::details "Cannot send email. Please check your SMTP config."
-**Send test-e-mail** siger dette, når en server, man logger ind på med brugernavn og adgangskode eller slet ikke logger ind på, ikke tager imod e-mailen. Kontrollér **Værtsnavn**, **Port**, **Brugernavn** og **Adgangskode**. Hvis din server ikke tilbyder TLS, eller dens certifikat ikke er gyldigt for dens værtsnavn, slår du **Kræv TLS** fra under **Flere felter** og prøver igen. Serverens eget svar gemmes sammen med testen: åbn fanen **E-mail** under **Projektindstillinger > Notifikationer > Notifikationslogs**, og vælg **Vis statusbesked** i dens række.
+:::details "The SMTP server did not take the test email."
+**Send test-e-mail** siger dette, når en server, man logger ind på med brugernavn og adgangskode eller slet ikke logger ind på, ikke tager imod e-mailen. Kontrollér **Værtsnavn**, **Port**, **Brugernavn** og **Adgangskode**. Hvis din server ikke tilbyder TLS, eller dens certifikat ikke er gyldigt for dens værtsnavn, slår du **Kræv TLS** fra under **Flere felter** og prøver igen. Serverens eget svar står under **Detaljer**, under beskeden.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-Login med OAuth mislykkedes, og beskeden slutter med den fejl, din udbyder returnerede. Kontrollér **OAuth-klient-ID**, **OAuth-klienthemmelighed**, **OAuth-token-URL** og **OAuth-omfang**, at programmet har tilladelserne ovenfor, og at administratorsamtykke er givet. Hvis din Microsoft 365-lejer har SMTP AUTH slået fra, sætter du i stedet **Transport** til `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+Login med OAuth mislykkedes, og den fejl, din udbyder returnerede, står under **Detaljer**, under beskeden. Kontrollér **OAuth-klient-ID**, **OAuth-klienthemmelighed**, **OAuth-token-URL** og **OAuth-omfang**, at programmet har tilladelserne ovenfor, og at administratorsamtykke er givet. Hvis din Microsoft 365-lejer har SMTP AUTH slået fra, sætter du i stedet **Transport** til `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-En konfiguration, hvis **Transport** er `Microsoft Graph`, siger dette, når Graph ikke tager imod e-mailen, efterfulgt af Microsofts egen fejl. Kontrollér, at appen har programtilladelsen **Mail.Send** med administratorsamtykke givet, at **OAuth-omfang** er `https://graph.microsoft.com/.default`, og at **E-mail fra** er en licenseret postkasse i din lejer.
+:::details "Microsoft Graph did not take the test email."
+En konfiguration, hvis **Transport** er `Microsoft Graph`, siger dette, når Graph ikke tager imod e-mailen, med Microsofts egen fejl under **Detaljer**. Kontrollér, at appen har programtilladelsen **Mail.Send** med administratorsamtykke givet, at **OAuth-omfang** er `https://graph.microsoft.com/.default`, og at **E-mail fra** er en licenseret postkasse i din lejer.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime nægtede at forbinde til projektets mailserver. På OneUptime Cloud afvises et værtsnavn, der ikke kan slås op, eller som slås op til en privat, loopback- eller link-local-adresse, med denne besked, som aldrig siger, hvilket af tilfældene det er: brug mailserverens offentlige værtsnavn. I en selvhostet installation, og for en mailserver angivet som IP-adresse, siger beskeden i stedet hvorfor. **Send test-e-mail** viser den kun for en OAuth-konfiguration; for de andre finder du den under **Vis statusbesked** på fanen **E-mail** i notifikationslogs.
+OneUptime nægtede at forbinde til projektets mailserver. På OneUptime Cloud afvises et værtsnavn, der ikke kan slås op, eller som slås op til en privat, loopback- eller link-local-adresse, med denne besked, som aldrig siger, hvilket af tilfældene det er: brug mailserverens offentlige værtsnavn. I en selvhostet installation, og for en mailserver angivet som IP-adresse, siger beskeden i stedet hvorfor. **Send test-e-mail** viser den under **Detaljer**, under dens besked.
 :::
 
 :::details Test-e-mailen kommer ikke frem

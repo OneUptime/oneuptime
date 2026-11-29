@@ -34,15 +34,18 @@ Pure Storage 于 2026 年 2 月更名为 **Everpure**。FlashArray、FlashBlade 
 
 ```mermaid title="从阵列到 OneUptime"
 flowchart TB
-    collector["Collector"] -->|"FlashArray，<br/>Purity//FA 6.7+"| array["阵列，<br/>端口 443"]
+    collector["Collector"] -->|"FlashArray，<br/>Purity//FA<br/>6.7+"| array["阵列，<br/>端口 443"]
     collector -->|"较旧的 FlashArray，<br/>FlashBlade"| exporter["Pure 的<br/>导出器"]
     exporter -->|"API 令牌"| array
     collector -->|"ONTAP"| harvest["NetApp<br/>Harvest"]
     harvest -->|"只读用户，<br/>REST API"| cluster["集群，<br/>端口 443"]
+    array ~~~ nodes
+    collector -->|"SNMP"| nodes["PowerScale 的<br/>每个节点，<br/>UDP 161"]
     collector -->|"OTLP"| oneuptime["OneUptime"]
-    collector -->|"PowerStore"| dell["Dell's<br/>exporter"]
-    dell -->|"user and password"| array
-    array -->|"syslog, port 5514"| syslog["Syslog collector"]
+    cluster ~~~ dell
+    collector -->|"PowerStore"| dell["Dell 的<br/>导出器"]
+    dell -->|"用户名和密码，<br/>REST API"| powerstore["PowerStore<br/>集群，<br/>端口 443"]
+    powerstore -->|"syslog，<br/>端口 5514"| syslog["syslog<br/>收集器"]
     syslog -->|"OTLP"| oneuptime
 ```
 

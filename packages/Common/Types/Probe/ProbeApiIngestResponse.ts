@@ -21,6 +21,16 @@ export interface PerSeriesCriteriaMatch {
    * install it is grouped by (#9925). Never part of `fingerprint`.
    */
   context?: JSONObject | undefined;
+  /*
+   * The attributes the series' labels came from, when its labels name them
+   * otherwise (#10559): a PromQL series' `resource_host_name` is the
+   * resource's `resource.host.name` (MetricSeriesResult.labelAttributes).
+   * What its alert or incident is linked to a host or service by, and a
+   * maintenance window on them matched against. Absent on any other
+   * series, whose labels are its attributes' keys. Never part of
+   * `fingerprint`.
+   */
+  attributes?: JSONObject | undefined;
   /** The context of the first filter this series matched. */
   metricContext?: MetricCriteriaContext | undefined;
   /**

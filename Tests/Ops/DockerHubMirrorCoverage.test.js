@@ -63,6 +63,8 @@ const MIRRORED_JOBS = {
   "test.common.yaml: test": "test-setup.sh",
   "test.ee.yaml: test": "test-setup.sh",
   "test.app.yaml: test": "test-setup.sh",
+  // The older ClickHouse versions the security scans' reads run against (#10571).
+  "test.app.yaml: clickhouse-versions": "clickhouse/clickhouse-server:",
   // Seeds public.ecr.aws's node image, from Docker Hub when ECR will not
   // serve it; the collector, OBI and VMware install tests pull after it.
   "test.ops.yaml: test": "warm_base_images.sh",

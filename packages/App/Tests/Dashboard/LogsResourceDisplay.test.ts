@@ -5,31 +5,6 @@
  * as a raw UUID — with the raw "RealUserMonitor" enum beside it. These tests
  * pin the fallback to the generic resolver and the enum -> label mapping.
  */
-jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: jest.fn(),
-    },
-  };
-});
-
-/*
- * The resolver also asks PermissionGate whether the reader may read a
- * table's archive switch (f5f416c04ac); the gate's import chain reads
- * `window` as well. A member who reads the services reads it too.
- */
-jest.mock("Common/UI/Utils/PermissionGate", () => {
-  return {
-    __esModule: true,
-    default: {
-      canReadColumn: (): boolean => {
-        return true;
-      },
-    },
-  };
-});
-
 import { describe, expect, test } from "@jest/globals";
 import {
   RESOURCE_FACET_CATALOG,
@@ -40,7 +15,7 @@ import ServiceType from "Common/Types/Telemetry/ServiceType";
 import {
   TELEMETRY_ENTITY_TYPES,
   TelemetryEntityNameMap,
-} from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+} from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import {
   LOGS_SCOPE_FACET_ENTITY_TYPES,
   TOP_ERROR_PATTERN_RESOURCE_LABEL_LIMIT,

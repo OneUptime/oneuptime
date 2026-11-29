@@ -29,6 +29,7 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ArchiveSwitchSelect from "Common/UI/Utils/ArchiveSwitchSelect";
 import RecordsById from "Common/UI/Utils/RecordsById";
 import { ARCHIVED_COLUMN } from "Common/Utils/ArchivableValues";
 /*
@@ -344,7 +345,13 @@ interface NamedResource {
   isArchived: boolean;
 }
 
-// What a search or a read of a type selects: its name, and archived when it can be.
+/*
+ * What a search or a read of a type selects: its name, and whether it is
+ * archived where it can be - for a reader who may read that
+ * (ArchiveSwitchSelect). The server refuses a whole read that selects a
+ * column its reader may not read, and then not one of the type's resources
+ * would be offered or named (#11561).
+ */
 const getNamedSelect: <T extends BaseModel>(modelType: {
   new (): T;
 }) => Select<T> = <T extends BaseModel>(modelType: {
@@ -353,9 +360,7 @@ const getNamedSelect: <T extends BaseModel>(modelType: {
   return {
     _id: true,
     name: true,
-    ...(new modelType().hasColumn(ARCHIVED_COLUMN)
-      ? { [ARCHIVED_COLUMN]: true }
-      : {}),
+    ...ArchiveSwitchSelect.getSelect(modelType),
   } as Select<T>;
 };
 

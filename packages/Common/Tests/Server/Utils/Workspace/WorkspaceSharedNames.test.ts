@@ -76,7 +76,11 @@ function optionOf(record: OnCallDutyPolicy | Label): SharedNameOption {
 
 // The reader's account, as UserService answers it.
 function stubReader(
-  account: { language?: string; timezone?: string } | null,
+  account: {
+    language?: string;
+    timezone?: string;
+    clockFormat?: string;
+  } | null,
 ): Spy {
   return getJestSpyOn(UserService, "findOneById").mockImplementation(
     async (): Promise<User | null> => {
@@ -93,6 +97,10 @@ function stubReader(
 
       if (account.timezone !== undefined) {
         (user as unknown as { timezone: string }).timezone = account.timezone;
+      }
+
+      if (account.clockFormat !== undefined) {
+        user.clockFormat = account.clockFormat;
       }
 
       return user;
@@ -125,7 +133,7 @@ afterEach(() => {
 });
 
 describe("the reader of a chat's picker", () => {
-  test("is read as OneUptime, their language and their zone and nothing else", async () => {
+  test("is read as OneUptime, their language, their zone and their clock and nothing else", async () => {
     const read: Spy = stubReader({ language: "de", timezone: "Asia/Tokyo" });
 
     const reader: WorkspaceSharedNameReader =
@@ -135,7 +143,7 @@ describe("the reader of a chat's picker", () => {
     expect(read).toHaveBeenCalledTimes(1);
     expect(read.mock.calls[0]![0]).toEqual({
       id: READER_ID,
-      select: { language: true, timezone: true },
+      select: { language: true, timezone: true, clockFormat: true },
       props: { isRoot: true },
     });
   });
@@ -240,6 +248,25 @@ describe("what sets each twin apart, for the reader", () => {
     expect(Object.fromEntries(twins.details)).toEqual({
       a: "Created Nov 5, 2026, 9:30 AM UTC",
       b: "Created Nov 5, 2026, 3:30 PM UTC",
+    });
+  });
+
+  test("a reader who chose a 24-hour clock reads the moments on it (#10304)", async () => {
+    stubReader({ clockFormat: "24-hour" });
+
+    const twins: WorkspaceTwinDetails =
+      await WorkspaceSharedNames.getTwinDetails({
+        options: [
+          policy({ id: "a", name: "Primary", createdAt: NOVEMBER_MORNING }),
+          policy({ id: "b", name: "Primary", createdAt: NOVEMBER_AFTERNOON }),
+        ].map(optionOf),
+        readerUserId: READER_ID,
+        maxLength: 75,
+      });
+
+    expect(Object.fromEntries(twins.details)).toEqual({
+      a: "Created Nov 5, 2026, 09:30 UTC",
+      b: "Created Nov 5, 2026, 15:30 UTC",
     });
   });
 

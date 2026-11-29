@@ -44,6 +44,7 @@ Fai clic su **Modifica: Utente** e cambia ciò che ti serve:
 - **E-mail**: l'indirizzo con cui accedi. Se lo cambi, OneUptime invia un link al nuovo indirizzo, e il tuo indirizzo cambia quando lo apri. Fino ad allora accedi con quello attuale, e **Annulla modifica** ferma la modifica. L'indirizzo di un amministratore principale cambia subito. Se il link scade, **Invia di nuovo il link** ne invia uno nuovo. Ogni volta che il tuo indirizzo cambia, OneUptime invia un'e-mail all'indirizzo che avevi.
 - **Nome completo**: il nome che il tuo team vede in tutto OneUptime.
 - **Fuso orario**: il fuso orario in cui la dashboard mostra e legge gli orari, e quello degli orari nelle notifiche che ti vengono inviate.
+- **Formato dell'ora**: **12 ore** (5:14 PM) o **24 ore** (17:14), per ogni orario che la dashboard mostra, grafici compresi, e per gli orari nelle notifiche che ti vengono inviate. **Automatico (dal tuo browser)**, l'impostazione predefinita, segue il tuo browser nella dashboard, e le notifiche usano allora le 12 ore.
 - **Lingua**: la lingua della dashboard in ogni browser in cui accedi, e quella delle tue chiamate di reperibilità. Se non è impostata, le chiamate sono in inglese e la dashboard segue il tuo browser.
 
 Fai clic su **Salva modifiche**.

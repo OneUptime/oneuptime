@@ -273,6 +273,7 @@ async function notifyOwnersOfEpisodeCreated(
           declaredAt: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
             date: episodeCreatedDate,
             timezones: user.timezone ? [user.timezone] : [],
+            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
           }),
           declaredBy: declaredBy,
           episodeViewLink: (

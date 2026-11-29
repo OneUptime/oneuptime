@@ -1,34 +1,8 @@
-// The display rules read nothing; the resolver beside them reads through ModelAPI.
-jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: jest.fn(),
-    },
-  };
-});
-
-/*
- * The resolver also asks PermissionGate whether the reader may read a
- * table's archive switch (f5f416c04ac); the gate's import chain reads
- * `window` as well. A member who reads the services reads it too.
- */
-jest.mock("Common/UI/Utils/PermissionGate", () => {
-  return {
-    __esModule: true,
-    default: {
-      canReadColumn: (): boolean => {
-        return true;
-      },
-    },
-  };
-});
-
-import { describe, expect, jest, test } from "@jest/globals";
+import { describe, expect, test } from "@jest/globals";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import { ActiveFilter } from "Common/UI/Components/TelemetryViewer/types";
 import { ActiveFilter as LogsActiveFilter } from "Common/UI/Components/LogsViewer/types";
-import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import { applyLogsEntityChipDisplay } from "../../FeatureSet/Dashboard/src/Components/Logs/LogsEntityChipDisplay";
 import { resolveTraceChipDisplay } from "../../FeatureSet/Dashboard/src/Components/Traces/TracesEntityDisplay";
 import { resolveExceptionChipDisplay } from "../../FeatureSet/Dashboard/src/Utils/ExceptionsEntityChipDisplay";

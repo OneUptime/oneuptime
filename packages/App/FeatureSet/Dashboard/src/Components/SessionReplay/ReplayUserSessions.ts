@@ -625,10 +625,11 @@ export function describeReplayUserSession(
         REPLAY_USER_SESSION_UNKNOWN_TIME,
     absolute: hasStart
       ? withDateDisplayLanguage(translator.language, (): string => {
+          // On the clock the reader chose, else 24-hour, as it always read.
           return OneUptimeDate.getDateAsLocalFormattedString(
             new Date(item.startTimeUnixMs),
             false,
-            false,
+            OneUptimeDate.getChosen12HourFormatOr(false),
             true,
           );
         })

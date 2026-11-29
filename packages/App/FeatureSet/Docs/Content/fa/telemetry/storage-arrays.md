@@ -39,10 +39,13 @@ flowchart TB
     exporter -->|"توکن API"| array
     collector -->|"ONTAP"| harvest["NetApp<br/>Harvest"]
     harvest -->|"کاربر فقط‌خواندنی،<br/>REST API"| cluster["خوشه،<br/>پورت ۴۴۳"]
+    array ~~~ nodes
+    collector -->|"SNMP"| nodes["هر گره PowerScale،<br/>پورت UDP ۱۶۱"]
     collector -->|"OTLP"| oneuptime["OneUptime"]
-    collector -->|"PowerStore"| dell["Dell's<br/>exporter"]
-    dell -->|"user and password"| array
-    array -->|"syslog, port 5514"| syslog["Syslog collector"]
+    cluster ~~~ dell
+    collector -->|"PowerStore"| dell["صادرکننده<br/>Dell"]
+    dell -->|"نام کاربری و<br/>گذرواژه،<br/>REST API"| powerstore["خوشه PowerStore،<br/>پورت ۴۴۳"]
+    powerstore -->|"syslog روی<br/>پورت ۵۵۱۴"| syslog["کالکتور<br/>syslog"]
     syslog -->|"OTLP"| oneuptime
 ```
 
