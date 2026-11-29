@@ -4,6 +4,7 @@ import SecurityDetectionService from "../../Services/SecurityDetectionService";
 import SecurityProtectedEntityService from "../../Services/SecurityProtectedEntityService";
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
+  getIndicatorMatchedValue,
 } from "../../Services/ThreatIntelIndicatorService";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import SecurityCaseMatches from "../SecurityCase/Context/SecurityCaseMatches";
@@ -511,9 +512,10 @@ export default class SecurityPlaybookTargets {
         caseEntities,
       }),
       caseEntities,
+      // What each indicator answers for: an address inside a range too (#11518).
       threatIntelValues: new Set(
         indicators.map((indicator: ActiveIndicator): string => {
-          return indicator.indicatorValue.trim().toLowerCase();
+          return getIndicatorMatchedValue(indicator).trim().toLowerCase();
         }),
       ),
       protectedRules: await SecurityProtectedEntityService.getRules({

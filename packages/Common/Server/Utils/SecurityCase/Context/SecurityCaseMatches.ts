@@ -49,6 +49,11 @@ import {
 } from "../../../../Types/SecurityEvent/SigmaCorrelation";
 import SigmaRule from "../../../../Types/SecurityEvent/SigmaRule";
 import { THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES } from "../../../../Types/SecurityEvent/ThreatIntelConstants";
+import {
+  IndicatorRangeReading,
+  readIndicatorRange,
+} from "../../../../Utils/SecurityEvent/ThreatIntel/IndicatorRange";
+import { buildArrayHoldsAddressInRangeSql } from "../../SecurityEvent/ThreatIntel/IndicatorRangeSql";
 import { getObservableSearchValues } from "../../../../Utils/SecurityCase/SecurityConnectionMatch";
 import {
   SecurityCaseMatchWindow,
@@ -319,6 +324,29 @@ function observablesCondition(values: Array<string>): Statement {
 }
 
 /*
+ * The events a threat intel detection is about: those carrying its
+ * indicator's value - and, for an address range (#11518), those with an
+ * address inside it, as the feed's check matched them.
+ */
+export function indicatorCondition(groupValue: string): Statement {
+  const range: IndicatorRangeReading | null = readIndicatorRange(groupValue);
+
+  if (!range || range.kind !== "range") {
+    return observablesCondition([groupValue]);
+  }
+
+  const statement: Statement = SQL`(`;
+  statement.append(observablesCondition([groupValue]));
+  statement.append(" OR ");
+  statement.append(
+    buildArrayHoldsAddressInRangeSql("observables", range.block),
+  );
+  statement.append(")");
+
+  return statement;
+}
+
+/*
  * A rule's condition for one detection: the rule's own, compiled as its
  * runs compile it, and - for a rule that groups - only the detection's
  * group.
@@ -521,7 +549,7 @@ export function buildFallbackLookup(data: {
     return window
       ? {
           basis: SecurityCaseMatchBasis.Indicator,
-          condition: observablesCondition([groupValue]),
+          condition: indicatorCondition(groupValue),
           window,
           excludeFindings: true,
         }

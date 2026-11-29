@@ -1,7 +1,11 @@
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
   IndicatorMatchGroup,
+  RANGE_CANDIDATES_PER_LOOKUP,
   StoredIndicatorVersion,
+  getBestIndicatorByMatchedValue,
+  getIndicatorMatchedValue,
+  mergeIndicatorMatchGroups,
 } from "../../../Server/Services/ThreatIntelIndicatorService";
 import { Results } from "../../../Server/Services/AnalyticsDatabaseService";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
@@ -13,7 +17,14 @@ import {
   findAliasShadows,
   findAliasesSpellingColumns,
 } from "../../Helpers/ClickhouseAliasScan";
-import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 /*
  * The SQL contract of the threat-intel indicator queries. The table is
@@ -74,6 +85,26 @@ function capturedQueryText(spy: Spy): string {
   expect(spy).toHaveBeenCalledTimes(1);
   return (spy.mock.calls[0]![0] as Statement).query;
 }
+
+// Every query a call made, in order.
+function capturedQueryTexts(spy: Spy): Array<string> {
+  return spy.mock.calls.map((call: Array<unknown>): string => {
+    return (call[0] as Statement).query;
+  });
+}
+
+/*
+ * The read of which lengths a project's or a feed's address ranges have
+ * (#11518), which the lookups of addresses and each check ask first.
+ */
+function isRangeLengthsRead(query: string): boolean {
+  return query.includes("SELECT DISTINCT indicatorType AS rangeType");
+}
+
+beforeEach(() => {
+  // The lookups remember a project's range lengths: each test reads its own.
+  ThreatIntelIndicatorService.clearRangePrefixLengthsCache();
+});
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -137,7 +168,16 @@ describe("ThreatIntelIndicatorService.findActiveIndicatorsByValues", () => {
       now: NOW,
     });
 
-    const query: string = capturedQueryText(spy);
+    /*
+     * The values themselves, then - for the address among them - which
+     * lengths the project's ranges have: none here, so nothing more.
+     */
+    const queries: Array<string> = capturedQueryTexts(spy);
+
+    expect(queries).toHaveLength(2);
+    expect(isRangeLengthsRead(queries[1]!)).toBe(true);
+
+    const query: string = queries[0]!;
 
     // Version-aware current state: argMax over every read column.
     expect(query).toContain("argMax(confidence, version) AS confidenceLatest");
@@ -247,7 +287,13 @@ describe("ThreatIntelIndicatorService.findIndicatorMatches", () => {
 
     await callFindIndicatorMatches();
 
-    const query: string = capturedQueryText(spy);
+    // The join of values, then which lengths the feed's ranges have: none here.
+    const queries: Array<string> = capturedQueryTexts(spy);
+
+    expect(queries).toHaveLength(2);
+    expect(isRangeLengthsRead(queries[1]!)).toBe(true);
+
+    const query: string = queries[0]!;
 
     // Events side: the SecurityEvent table, per-value via ARRAY JOIN.
     expect(query).toContain(
@@ -301,9 +347,10 @@ describe("ThreatIntelIndicatorService.findIndicatorMatches", () => {
 
     await callFindIndicatorMatches();
 
-    const query: string = capturedQueryText(spy);
+    const [query, rangeLengths] = capturedQueryTexts(spy);
 
-    expectNoAliasSpellingAColumn(query);
+    expectNoAliasSpellingAColumn(rangeLengths!);
+    expectNoAliasSpellingAColumn(query!);
     expect(query).not.toContain("max(confidence) AS confidence");
     // The outer level reads the joined columns by their table's name.
     expect(query).toContain("any(i.confidence) AS confidence");
@@ -557,5 +604,424 @@ describe("ThreatIntelIndicatorService.buildActiveValuesSubquery", () => {
     subquery();
 
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * ADDRESS RANGES (#11518). A range is kept by its text ("198.51.100.0/24"),
+ * so an address is looked up by the text of each range that holds it, of
+ * the lengths the project's ranges have; and each check joins the window's
+ * addresses against the feed's ranges by the range of each such length an
+ * address is in. Both are pinned here as statements; ThreatIntelRangesClickhouse
+ * runs them against a real server.
+ */
+describe("ThreatIntelIndicatorService and address ranges", () => {
+  // Answers each query a call makes with the rows given for it, in order.
+  function stubQueries(answers: Array<Array<JSONObject> | undefined>): Spy {
+    getJestSpyOn(
+      ThreatIntelIndicatorService.database,
+      "getDatasourceOptions",
+    ).mockReturnValue({ database: DATABASE_NAME } as never);
+
+    let call: number = 0;
+
+    return getJestSpyOn(
+      ThreatIntelIndicatorService,
+      "executeQuery",
+    ).mockImplementation((() => {
+      const rows: Array<JSONObject> | undefined = answers[call++];
+
+      return Promise.resolve({
+        json: (): Promise<unknown> => {
+          return Promise.resolve(rows === undefined ? {} : { data: rows });
+        },
+      } as unknown as Results);
+    }) as never);
+  }
+
+  function paramsOf(spy: Spy, call: number): string {
+    return JSON.stringify((spy.mock.calls[call]![0] as Statement).query_params);
+  }
+
+  const LENGTH_ROWS: Array<JSONObject> = [
+    { rangeType: "ipv4-addr", rangeLength: 24 },
+    { rangeType: "ipv6-addr", rangeLength: 64 },
+    // Too broad to match, and a full address: never looked up.
+    { rangeType: "ipv4-addr", rangeLength: 4 },
+    { rangeType: "ipv4-addr", rangeLength: 32 },
+    { rangeType: "url", rangeLength: 24 },
+  ];
+
+  const RANGE_ROW: JSONObject = {
+    indicatorValue: "198.51.100.0/24",
+    feedId: FEED_ID.toString(),
+    feedName: "CrowdSec Console",
+    stixId: "list",
+    indicatorType: "ipv4-addr",
+    indicatorName: "",
+    confidence: 80,
+  };
+
+  test("the lengths a project's ranges have are read by family, too broad and full ones left out", async () => {
+    const spy: Spy = stubQueries([LENGTH_ROWS]);
+
+    expect(
+      await ThreatIntelIndicatorService.findRangePrefixLengths({
+        projectId: PROJECT_ID,
+      }),
+    ).toEqual({ 4: [24], 6: [64] });
+
+    const query: string = capturedQueryText(spy);
+
+    expect(isRangeLengthsRead(query)).toBe(true);
+    expect(query).toContain("position(indicatorValue, '/') > 0");
+    expect(query).not.toContain("feedId =");
+    expect(paramsOf(spy, 0)).toContain(PROJECT_ID.toString());
+    expectNoAliasSpellingAColumn(query);
+  });
+
+  test("one feed's lengths, given its id", async () => {
+    const spy: Spy = stubQueries([[]]);
+
+    await ThreatIntelIndicatorService.findRangePrefixLengths({
+      projectId: PROJECT_ID,
+      feedId: FEED_ID,
+    });
+
+    expect(capturedQueryText(spy)).toContain("feedId =");
+    expect(paramsOf(spy, 0)).toContain(FEED_ID.toString());
+  });
+
+  test("an address is looked up by each range of the project's lengths that holds it, and the range answers for it", async () => {
+    const spy: Spy = stubQueries([[], LENGTH_ROWS, [RANGE_ROW]]);
+
+    const found: Array<ActiveIndicator> =
+      await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+        projectId: PROJECT_ID,
+        values: ["198.51.100.7", "evil.example", "2001:db8:1:2::9"],
+        now: NOW,
+      });
+
+    const queries: Array<string> = capturedQueryTexts(spy);
+
+    // The values, the lengths, then the ranges: one lookup, by value, as the first.
+    expect(queries).toHaveLength(3);
+    expect(isRangeLengthsRead(queries[1]!)).toBe(true);
+    expect(queries[2]).toBe(queries[0]);
+    expect(paramsOf(spy, 2)).toContain("198.51.100.0/24");
+    expect(paramsOf(spy, 2)).toContain("2001:db8:1:2::/64");
+    expect(paramsOf(spy, 2)).not.toContain("evil.example");
+    expect(paramsOf(spy, 2)).not.toContain("198.51.100.7");
+
+    expect(found).toEqual([
+      {
+        ...RANGE_ROW,
+        confidence: 80,
+        matchedValue: "198.51.100.7",
+      },
+    ]);
+    expect(getIndicatorMatchedValue(found[0]!)).toBe("198.51.100.7");
+  });
+
+  test("a range that holds two of the addresses answers for each", async () => {
+    stubQueries([[], LENGTH_ROWS, [RANGE_ROW]]);
+
+    const found: Array<ActiveIndicator> =
+      await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+        projectId: PROJECT_ID,
+        values: ["198.51.100.7", "198.51.100.8"],
+        now: NOW,
+      });
+
+    expect(
+      found.map((indicator: ActiveIndicator): string => {
+        return `${getIndicatorMatchedValue(indicator)} in ${indicator.indicatorValue}`;
+      }),
+    ).toEqual([
+      "198.51.100.7 in 198.51.100.0/24",
+      "198.51.100.8 in 198.51.100.0/24",
+    ]);
+  });
+
+  test("values that are no address ask nothing about ranges", async () => {
+    const spy: Spy = stubQueries([[]]);
+
+    await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+      projectId: PROJECT_ID,
+      values: [
+        "evil.example",
+        "198.51.100.0/24",
+        "e3b0c44298fc1c149afbf4c8996fb924",
+      ],
+      now: NOW,
+    });
+
+    expect(capturedQueryTexts(spy)).toHaveLength(1);
+  });
+
+  test("a project with no ranges answers with its values' own indicators alone", async () => {
+    const spy: Spy = stubQueries([[], []]);
+
+    await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+      projectId: PROJECT_ID,
+      values: ["198.51.100.7"],
+      now: NOW,
+    });
+
+    expect(capturedQueryTexts(spy)).toHaveLength(2);
+  });
+
+  test("a project's lengths are remembered, and read again once the poller writes its indicators", async () => {
+    const spy: Spy = stubQueries([[], [], [], [], []]);
+
+    for (let index: number = 0; index < 2; index++) {
+      await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+        projectId: PROJECT_ID,
+        values: ["198.51.100.7"],
+        now: NOW,
+      });
+    }
+
+    // The values twice, the lengths once.
+    expect(capturedQueryTexts(spy).filter(isRangeLengthsRead)).toHaveLength(1);
+
+    ThreatIntelIndicatorService.forgetRangePrefixLengths(PROJECT_ID);
+
+    await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+      projectId: PROJECT_ID,
+      values: ["198.51.100.7"],
+      now: NOW,
+    });
+
+    expect(capturedQueryTexts(spy).filter(isRangeLengthsRead)).toHaveLength(2);
+  });
+
+  test("many addresses' ranges are asked in lookups of at most a thousand", async () => {
+    const addresses: Array<string> = [];
+
+    for (let index: number = 0; index < 1500; index++) {
+      addresses.push(`10.${Math.floor(index / 256)}.${index % 256}.1`);
+    }
+
+    const spy: Spy = stubQueries([
+      [],
+      [{ rangeType: "ipv4-addr", rangeLength: 24 }],
+      [],
+      [],
+    ]);
+
+    await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+      projectId: PROJECT_ID,
+      values: addresses,
+      now: NOW,
+    });
+
+    const queries: Array<string> = capturedQueryTexts(spy);
+
+    expect(queries).toHaveLength(4);
+    expect(paramsOf(spy, 2).split("/24").length - 1).toBe(
+      RANGE_CANDIDATES_PER_LOOKUP,
+    );
+    expect(paramsOf(spy, 3).split("/24").length - 1).toBe(500);
+  });
+
+  test("a check joins the window's addresses against the feed's ranges, by family, length and range", async () => {
+    const spy: Spy = stubQueries([
+      [],
+      LENGTH_ROWS,
+      [
+        {
+          indicatorValue: "198.51.100.0/24",
+          stixId: "list",
+          indicatorType: "ipv4-addr",
+          indicatorName: "",
+          confidence: 80,
+          matchCount: "3",
+          sampleMessage: "inside the range",
+          sampleObservables: ["198.51.100.7", "web-01"],
+          rangeAddresses: ["198.51.100.7", "::ffff:198.51.100.9"],
+        },
+      ],
+    ]);
+
+    const matches: Array<IndicatorMatchGroup> =
+      await ThreatIntelIndicatorService.findIndicatorMatches({
+        projectId: PROJECT_ID,
+        feedId: FEED_ID,
+        startTime: new Date("2026-08-27T11:00:00.000Z"),
+        endTime: NOW,
+        maxGroups: 100,
+      });
+
+    expect(matches).toEqual([
+      {
+        indicatorValue: "198.51.100.0/24",
+        stixId: "list",
+        indicatorType: "ipv4-addr",
+        indicatorName: "",
+        confidence: 80,
+        matchCount: 3,
+        sampleMessage: "inside the range",
+        sampleObservables: ["198.51.100.7", "web-01"],
+        rangeAddresses: ["198.51.100.7", "::ffff:198.51.100.9"],
+      },
+    ]);
+
+    const [, lengths, join] = capturedQueryTexts(spy);
+
+    // The feed's own lengths: read for each check, never remembered.
+    expect(lengths).toContain("feedId =");
+    expect(join).toContain(
+      `${DATABASE_NAME}.${AnalyticsTableName.SecurityEvent} AS e ARRAY JOIN arrayFlatten(arrayMap(__range_observable`,
+    );
+    // Each address paired with its family's lengths alone: the floors' lengths left out.
+    expect(join).toContain("[(4, 24), (6, 64)]");
+    expect(join).toContain("GLOBAL INNER JOIN");
+    expect(join).toContain(
+      "ON rangeCandidate.2 = i.rangeFamily AND rangeCandidate.3 = i.rangeLength",
+    );
+    // An event is counted once however many of its addresses a range holds.
+    expect(join).toContain("uniqExact(e._id) AS matchCount");
+    // A mapped address is IPv4, as NetworkAddressBlock reads one.
+    expect(join).toContain("toIPv6('::ffff:0.0.0.0')");
+    // The feed's active ranges, version-aware, the too-broad left out whenever stored.
+    expect(join).toContain("argMax(revoked, version) AS revokedLatest");
+    expect(join).toContain("GROUP BY indicatorValue, stixId");
+    expect(join).toContain(">= 8");
+    expect(join).toContain(">= 16");
+    expect(join).toContain("e.classUid !=");
+    expect(join).toContain("ORDER BY matchCount DESC");
+    expectNoAliasSpellingAColumn(join!);
+
+    // Every value bound: the project, the feed and the window never written in.
+    expect(join).not.toContain(PROJECT_ID.toString());
+    expect(join).not.toContain(FEED_ID.toString());
+    expect(paramsOf(spy, 2)).toContain(PROJECT_ID.toString());
+    expect(paramsOf(spy, 2)).toContain(FEED_ID.toString());
+  });
+
+  test("a feed with no ranges is checked by its values alone", async () => {
+    const spy: Spy = stubQueries([[], []]);
+
+    await ThreatIntelIndicatorService.findIndicatorMatches({
+      projectId: PROJECT_ID,
+      feedId: FEED_ID,
+      startTime: new Date("2026-08-27T11:00:00.000Z"),
+      endTime: NOW,
+      maxGroups: 100,
+    });
+
+    expect(capturedQueryTexts(spy)).toHaveLength(2);
+  });
+});
+
+describe("one check's matches of values and of ranges, as one list", () => {
+  function group(
+    value: string,
+    matchCount: number,
+    extra: Partial<IndicatorMatchGroup> = {},
+  ): IndicatorMatchGroup {
+    return {
+      indicatorValue: value,
+      stixId: "list",
+      indicatorType: "ipv4-addr",
+      indicatorName: "",
+      confidence: 80,
+      matchCount,
+      sampleMessage: "",
+      sampleObservables: [],
+      ...extra,
+    };
+  }
+
+  test("the busiest first, at most the check's bound", () => {
+    expect(
+      mergeIndicatorMatchGroups(
+        [group("203.0.113.7", 2)],
+        [group("198.51.100.0/24", 5, { rangeAddresses: ["198.51.100.7"] })],
+        10,
+      ).map((match: IndicatorMatchGroup): string => {
+        return `${match.indicatorValue} ${match.matchCount}`;
+      }),
+    ).toEqual(["198.51.100.0/24 5", "203.0.113.7 2"]);
+
+    expect(
+      mergeIndicatorMatchGroups(
+        [group("203.0.113.7", 2)],
+        [group("198.51.100.0/24", 5)],
+        1,
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("a range an event named as text, and whose addresses others named, is one match of both", () => {
+    expect(
+      mergeIndicatorMatchGroups(
+        [
+          group("198.51.100.0/24", 1, {
+            sampleMessage: "a firewall rule naming the range",
+            sampleObservables: ["198.51.100.0/24"],
+          }),
+        ],
+        [
+          group("198.51.100.0/24", 3, {
+            sampleMessage: "inside it",
+            sampleObservables: ["198.51.100.7"],
+            rangeAddresses: ["198.51.100.7"],
+          }),
+        ],
+        10,
+      ),
+    ).toEqual([
+      group("198.51.100.0/24", 4, {
+        sampleMessage: "a firewall rule naming the range",
+        sampleObservables: ["198.51.100.0/24", "198.51.100.7"],
+        rangeAddresses: ["198.51.100.7"],
+      }),
+    ]);
+  });
+
+  test("an exact match keeps its shape: no range's addresses on it", () => {
+    expect(
+      mergeIndicatorMatchGroups([group("203.0.113.7", 2)], [], 10),
+    ).toEqual([group("203.0.113.7", 2)]);
+  });
+});
+
+describe("which indicator answers for a value", () => {
+  function indicator(
+    value: string,
+    confidence: number,
+    matchedValue?: string,
+  ): ActiveIndicator {
+    return {
+      indicatorValue: value,
+      ...(matchedValue ? { matchedValue } : {}),
+      feedId: FEED_ID.toString(),
+      feedName: "Feed",
+      stixId: "list",
+      indicatorType: "ipv4-addr",
+      indicatorName: "",
+      confidence,
+    };
+  }
+
+  test("the most confident, the narrower of two as confident, the value itself before a range", () => {
+    const best: Map<string, ActiveIndicator> = getBestIndicatorByMatchedValue([
+      indicator("10.0.0.0/8", 80, "10.20.1.1"),
+      indicator("10.20.0.0/16", 80, "10.20.1.1"),
+      indicator("10.20.1.1", 80),
+      indicator("10.0.0.0/8", 90, "10.30.1.1"),
+      indicator("10.30.0.0/16", 70, "10.30.1.1"),
+    ]);
+
+    expect(best.get("10.20.1.1")?.indicatorValue).toBe("10.20.1.1");
+    expect(best.get("10.30.1.1")?.indicatorValue).toBe("10.0.0.0/8");
+  });
+
+  test("an indicator with no matchedValue answers for its own value", () => {
+    expect(getIndicatorMatchedValue(indicator("evil.example", 50))).toBe(
+      "evil.example",
+    );
   });
 });

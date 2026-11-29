@@ -36,6 +36,7 @@ import GoogleSecOpsIndicatorSource, {
 import ThreatIntelFeedType, {
   readThreatIntelFeedType,
 } from "../../../../Types/SecurityEvent/ThreatIntelFeedType";
+import { isIndicatorRange } from "../../../../Utils/SecurityEvent/ThreatIntel/IndicatorRange";
 
 /*
  * The threat-intel feed poller: every enabled feed that is due (per-feed
@@ -120,6 +121,8 @@ export interface FeedPollResult {
   pages: number;
   objectsFetched: number;
   indicatorRowsIngested: number;
+  // Of the values ingested as active, the address ranges (#11518).
+  rangesIngested?: number | undefined;
   unsupportedPatterns: number;
   filteredByConfidence: number;
   // Revocations and already-expired updates, ingested as deactivations.
@@ -421,6 +424,7 @@ export default class ThreatIntelFeedPoller {
       pages: 0,
       objectsFetched: 0,
       indicatorRowsIngested: 0,
+      rangesIngested: 0,
       unsupportedPatterns: 0,
       filteredByConfidence: 0,
       deadOnArrival: 0,
@@ -471,6 +475,15 @@ export default class ThreatIntelFeedPoller {
             });
             if (parsed.deadOnArrival) {
               result.deadOnArrival++;
+            } else {
+              result.rangesIngested =
+                (result.rangesIngested || 0) +
+                parsed.rows.filter((row: JSONObject): boolean => {
+                  return isIndicatorRange({
+                    indicatorType: String(row["indicatorType"]),
+                    indicatorValue: String(row["indicatorValue"]),
+                  });
+                }).length;
             }
             break;
           case "unsupported":
@@ -890,6 +903,12 @@ export default class ThreatIntelFeedPoller {
       } across ${result.pages} page${result.pages === 1 ? "" : "s"}`,
       `ingested ${result.indicatorRowsIngested} indicator value${
         result.indicatorRowsIngested === 1 ? "" : "s"
+      }${
+        result.rangesIngested
+          ? ` (${result.rangesIngested} address range${
+              result.rangesIngested === 1 ? "" : "s"
+            })`
+          : ""
       }`,
     ];
 
