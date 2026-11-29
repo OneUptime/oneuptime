@@ -4680,5 +4680,9 @@
   "Behind by {{count}} hours": "متأخر بمقدار {{count}} س",
   "Behind by {{count}} hours_one": "متأخر بمقدار {{count}} ساعة",
   "Behind by {{count}} days": "متأخر بمقدار {{count}} ي",
-  "Behind by {{count}} days_one": "متأخر بمقدار {{count}} يوم"
+  "Behind by {{count}} days_one": "متأخر بمقدار {{count}} يوم",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "إذنك مقصور على {{items}} التي تحمل التسمية {{labels}}، وهذا العنصر ({{otherItem}}) لا يحمل أيًّا من هذه التسميات أيضًا.",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "إذنك مقصور على {{items}} التي تحمل تسميات معيّنة، وهذا العنصر ({{otherItem}}) لا يحمل أيًّا من هذه التسميات أيضًا.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "إذنك مقصور على {{items}} التي تحمل التسمية {{labels}}، ولا يحمل أيٌّ من {{items}} المرتبطة بهذا العنصر أيًّا من هذه التسميات.",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "إذنك مقصور على {{items}} التي تحمل تسميات معيّنة، ولا يحمل أيٌّ من {{items}} المرتبطة بهذا العنصر أيًّا من هذه التسميات."
 }

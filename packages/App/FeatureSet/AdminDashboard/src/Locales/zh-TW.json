@@ -4680,5 +4680,9 @@
   "Behind by {{count}} hours": "落後 {{count}} 小時",
   "Behind by {{count}} hours_one": "落後 {{count}} 小時",
   "Behind by {{count}} days": "落後 {{count}} 天",
-  "Behind by {{count}} days_one": "落後 {{count}} 天"
+  "Behind by {{count}} days_one": "落後 {{count}} 天",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "您的權限僅限於帶有標籤 {{labels}} 的{{items}}，而此{{otherItem}}也不帶有其中任何一個標籤。",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "您的權限僅限於帶有特定標籤的{{items}}，而此{{otherItem}}也不帶有其中任何一個標籤。",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有標籤 {{labels}} 的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有特定標籤的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。"
 }

@@ -4680,5 +4680,9 @@
   "Behind by {{count}} hours": "En retard de {{count}} heures",
   "Behind by {{count}} hours_one": "En retard de {{count}} heure",
   "Behind by {{count}} days": "En retard de {{count}} jours",
-  "Behind by {{count}} days_one": "En retard de {{count}} jour"
+  "Behind by {{count}} days_one": "En retard de {{count}} jour",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Votre autorisation est limitée aux {{items}} portant l'étiquette {{labels}}, et cet élément ({{otherItem}}) ne porte aucune de ces étiquettes non plus.",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Votre autorisation est limitée aux {{items}} portant certaines étiquettes, et cet élément ({{otherItem}}) ne porte aucune de ces étiquettes non plus.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Votre autorisation est limitée aux {{items}} portant l'étiquette {{labels}}, et ceci n'est rattaché qu'à des {{items}} ne portant aucune de ces étiquettes.",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Votre autorisation est limitée aux {{items}} portant certaines étiquettes, et ceci n'est rattaché qu'à des {{items}} ne portant aucune de ces étiquettes."
 }

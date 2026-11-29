@@ -4680,5 +4680,9 @@
   "Behind by {{count}} hours": "Behind by {{count}} hours",
   "Behind by {{count}} hours_one": "Behind by {{count}} hour",
   "Behind by {{count}} days": "Behind by {{count}} days",
-  "Behind by {{count}} days_one": "Behind by {{count}} day"
+  "Behind by {{count}} days_one": "Behind by {{count}} day",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one."
 }

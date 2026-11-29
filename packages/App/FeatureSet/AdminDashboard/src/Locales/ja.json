@@ -4680,5 +4680,9 @@
   "Behind by {{count}} hours": "{{count}} 時間遅れ",
   "Behind by {{count}} hours_one": "{{count}} 時間遅れ",
   "Behind by {{count}} days": "{{count}} 日遅れ",
-  "Behind by {{count}} days_one": "{{count}} 日遅れ"
+  "Behind by {{count}} days_one": "{{count}} 日遅れ",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "あなたの権限は、ラベル {{labels}} の付いた{{items}}に限られており、この{{otherItem}}にもそれらのラベルはいずれも付いていません。",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "あなたの権限は、特定のラベルの付いた{{items}}に限られており、この{{otherItem}}にもそれらのラベルはいずれも付いていません。",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "あなたの権限は、ラベル {{labels}} の付いた{{items}}に限られており、これが属するどの{{items}}にもそれらのラベルは付いていません。",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "あなたの権限は、特定のラベルの付いた{{items}}に限られており、これが属するどの{{items}}にもそれらのラベルは付いていません。"
 }

@@ -4680,5 +4680,9 @@
   "Behind by {{count}} hours": "{{count}} timer bagud",
   "Behind by {{count}} hours_one": "{{count}} time bagud",
   "Behind by {{count}} days": "{{count}} dage bagud",
-  "Behind by {{count}} days_one": "{{count}} dag bagud"
+  "Behind by {{count}} days_one": "{{count}} dag bagud",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Din tilladelse er begrænset til {{items}} med etiketten {{labels}}, og dette element ({{otherItem}}) har heller ingen af disse etiketter.",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Din tilladelse er begrænset til {{items}} med bestemte etiketter, og dette element ({{otherItem}}) har heller ingen af disse etiketter.",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Din tilladelse er begrænset til {{items}} med etiketten {{labels}}, og ingen af de {{items}}, som dette hører til, har en af disse etiketter.",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Din tilladelse er begrænset til {{items}} med bestemte etiketter, og ingen af de {{items}}, som dette hører til, har en af disse etiketter."
 }
