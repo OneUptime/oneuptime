@@ -22,6 +22,7 @@ import XcpNgProbeEvents, {
 import { XcpNgCollectionReportOutcome } from "Common/Server/Utils/XcpNg/XcpNgProbeCollectionStore";
 import XcpNgProbeMetrics, {
   XcpNgProbeMetricsPayload,
+  readReportedPoolIds,
   readReportedPools,
 } from "Common/Server/Utils/XcpNg/XcpNgProbeMetrics";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -319,6 +320,54 @@ router.post(
           },
         });
         deliveredMessageCount = events.recordCount;
+      }
+
+      /*
+       * A failed read (#11318) sends the stale markers of what its last
+       * good read sent, as the agent's prometheus receiver does for a
+       * scrape that fails: stored for the pools the connection reads
+       * already, and only for its current settings - a failure of settings
+       * since replaced says nothing of the series the new ones read. It
+       * never makes, takes over or renames a pool, and only markers are
+       * kept of it (prepareStaleMarkers): a failed read stores no value.
+       */
+      if (
+        report.status === XcpNgCollectionStatus.Failed &&
+        outcome.isCurrent &&
+        Array.isArray(report.resourceMetrics) &&
+        report.resourceMetrics.length > 0 &&
+        !TelemetryIngestionDisabled.isDisabled()
+      ) {
+        const connectionType: XcpNgConnectionType =
+          outcome.connectionType || XcpNgConnectionType.XenOrchestra;
+
+        const poolIdsToKeep: Set<string> =
+          await XcpNgPoolService.findPoolIdentifiersReadByConnection({
+            projectId: outcome.projectId,
+            xcpNgConnectionId: new ObjectID(report.xcpNgConnectionId),
+            poolIdentifiers: readReportedPoolIds(report.resourceMetrics),
+          });
+
+        const staleMarkers: XcpNgProbeMetricsPayload =
+          XcpNgProbeMetrics.prepareStaleMarkers({
+            resourceMetrics: report.resourceMetrics,
+            xenOrchestraName:
+              connectionType === XcpNgConnectionType.XenOrchestra
+                ? outcome.connectionName
+                : undefined,
+            poolIdsToKeep: poolIdsToKeep,
+          });
+
+        if (staleMarkers.resourceCount > 0) {
+          await TelemetryQueueService.addMetricIngestJob({
+            projectId: outcome.projectId,
+            body: { resourceMetrics: staleMarkers.resourceMetrics },
+            headers: {},
+            productType: ProductType.Metrics,
+          } as unknown as TelemetryRequest);
+
+          queuedResourceCount = staleMarkers.resourceCount;
+        }
       }
 
       logger.debug(

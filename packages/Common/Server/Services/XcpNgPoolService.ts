@@ -624,6 +624,75 @@ export class Service extends ProjectReferencesService<Model> {
     return { poolIdsToKeep, warnings };
   }
 
+  /*
+   * Of the pools named, those the connection reads now - read by a probe,
+   * through it: decideXcpNgPoolAssignment's Keep - by their UUIDs, lower
+   * case. It only reads: what a failed read sends (#11318), the stale
+   * markers of its last good read, is kept for the pools the connection
+   * already reads, and never makes, takes over or renames a pool, as a
+   * read that succeeded may (assignPoolsToConnection).
+   */
+  @CaptureSpan()
+  public async findPoolIdentifiersReadByConnection(data: {
+    projectId: ObjectID;
+    xcpNgConnectionId: ObjectID;
+    poolIdentifiers: Array<string>;
+  }): Promise<Set<string>> {
+    const named: Array<string> = Array.from(
+      new Set(
+        data.poolIdentifiers
+          .map((poolIdentifier: string): string => {
+            return XcpNgTelemetryUtil.normalizePoolIdentifier(poolIdentifier);
+          })
+          .filter((poolIdentifier: string): boolean => {
+            return poolIdentifier.length > 0;
+          }),
+      ),
+    );
+
+    const readByConnection: Set<string> = new Set();
+
+    if (named.length === 0) {
+      return readByConnection;
+    }
+
+    const pools: Array<Model> = await this.findBy({
+      query: {
+        projectId: data.projectId,
+        poolIdentifier: QueryHelper.any(named),
+      },
+      select: {
+        _id: true,
+        poolIdentifier: true,
+        collectionMethod: true,
+        xcpNgConnectionId: true,
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    for (const pool of pools) {
+      const decision: XcpNgPoolAssignmentDecision = decideXcpNgPoolAssignment({
+        pool: {
+          collectionMethod: pool.collectionMethod,
+          xcpNgConnectionId: pool.xcpNgConnectionId,
+        },
+        connectionId: data.xcpNgConnectionId,
+      });
+
+      if (decision === XcpNgPoolAssignmentDecision.Keep) {
+        readByConnection.add(
+          XcpNgTelemetryUtil.normalizePoolIdentifier(pool.poolIdentifier),
+        );
+      }
+    }
+
+    return readByConnection;
+  }
+
   private async findByIdentifier(data: {
     projectId: ObjectID;
     poolIdentifier: string;

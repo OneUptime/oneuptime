@@ -14,6 +14,7 @@ import {
 } from "../../../../Server/Utils/XcpNg/XcpNgPoolMessages";
 import XcpNgProbeMetrics, {
   XcpNgProbeMetricsPayload,
+  isXcpNgStaleMarker,
   readReportedPools,
   readResourcePoolId,
 } from "../../../../Server/Utils/XcpNg/XcpNgProbeMetrics";
@@ -265,6 +266,230 @@ describe("XcpNgProbeMetrics.prepare", () => {
   test("reads a pool's UUID in any case, as the agent's ingest does", () => {
     expect(readResourcePoolId(resource(POOL_A.toUpperCase()))).toBe(POOL_A);
     expect(readResourcePoolId({ resource: { attributes: [] } })).toBeNull();
+  });
+});
+
+/*
+ * A failed read's stale markers (#11318): what the probe sends for a read
+ * that failed, as the agent's prometheus receiver does for a scrape that
+ * failed. The server keeps the markers alone - flags 1, no value - so a
+ * failed read never stores a value, whatever a probe sends.
+ */
+function staleResource(
+  poolId: string,
+  dataPoints: Array<JSONObject>,
+  extra: Array<JSONObject> = [],
+): JSONObject {
+  return {
+    resource: {
+      attributes: [
+        { key: "server.address", value: { stringValue: "xo.example.test" } },
+        { key: "xcp_ng.pool.id", value: { stringValue: poolId } },
+        ...extra,
+      ],
+    },
+    scopeMetrics: [
+      {
+        scope: { name: "oneuptime-probe-xcp-ng", version: "test" },
+        metrics: [
+          {
+            name: "xcp_pool_connected",
+            description: "Indicates if a pool is connected (1) or not (0)",
+            gauge: { dataPoints: dataPoints },
+            metadata: [
+              { key: "prometheus.type", value: { stringValue: "gauge" } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+const MARKER: JSONObject = { timeUnixNano: "1795000090000000000", flags: 1 };
+
+function dataPointsOf(prepared: XcpNgProbeMetricsPayload): Array<JSONObject> {
+  const found: Array<JSONObject> = [];
+
+  for (const entry of prepared.resourceMetrics as Array<JSONObject>) {
+    for (const scope of entry["scopeMetrics"] as Array<JSONObject>) {
+      for (const metric of scope["metrics"] as Array<JSONObject>) {
+        for (const kind of ["gauge", "sum"]) {
+          const body: JSONObject | undefined = metric[kind] as
+            | JSONObject
+            | undefined;
+          found.push(...((body?.["dataPoints"] || []) as Array<JSONObject>));
+        }
+      }
+    }
+  }
+
+  return found;
+}
+
+describe("XcpNgProbeMetrics.prepareStaleMarkers", () => {
+  test("keeps a failed read's markers as they came, for the pools the connection reads", () => {
+    const prepared: XcpNgProbeMetricsPayload =
+      XcpNgProbeMetrics.prepareStaleMarkers({
+        resourceMetrics: [
+          staleResource(POOL_A, [MARKER]),
+          staleResource(POOL_B, [MARKER]),
+        ],
+        xenOrchestraName: "Paris Xen Orchestra",
+        poolIdsToKeep: new Set([POOL_A]),
+      });
+
+    expect(prepared.resourceCount).toBe(1);
+    expect(prepared.datapointCount).toBe(1);
+    expect(prepared.droppedPoolIds).toEqual([POOL_B]);
+    expect(readResourcePoolId(prepared.resourceMetrics[0]!)).toBe(POOL_A);
+    expect(dataPointsOf(prepared)).toEqual([MARKER]);
+
+    // The metric as the probe sent it, but for its datapoints.
+    const metric: JSONObject = (
+      (
+        (prepared.resourceMetrics[0] as JSONObject)[
+          "scopeMetrics"
+        ] as Array<JSONObject>
+      )[0]!["metrics"] as Array<JSONObject>
+    )[0]!;
+    expect(metric["name"]).toBe("xcp_pool_connected");
+    expect(metric["metadata"]).toEqual([
+      { key: "prometheus.type", value: { stringValue: "gauge" } },
+    ]);
+  });
+
+  test("never keeps a value: a datapoint with one is dropped, with or without the flag", () => {
+    const prepared: XcpNgProbeMetricsPayload =
+      XcpNgProbeMetrics.prepareStaleMarkers({
+        resourceMetrics: [
+          staleResource(POOL_A, [
+            MARKER,
+            { timeUnixNano: "1795000090000000000", asDouble: 1 },
+            { timeUnixNano: "1795000090000000000", flags: 1, asDouble: 0 },
+            { timeUnixNano: "1795000090000000000", flags: 1, asInt: "0" },
+            { timeUnixNano: "1795000090000000000", flags: 0 },
+          ]),
+        ],
+        poolIdsToKeep: new Set([POOL_A]),
+      });
+
+    expect(dataPointsOf(prepared)).toEqual([MARKER]);
+    expect(prepared.datapointCount).toBe(1);
+  });
+
+  test("drops a metric, and a resource, left with no marker", () => {
+    const prepared: XcpNgProbeMetricsPayload =
+      XcpNgProbeMetrics.prepareStaleMarkers({
+        // resource() holds values alone: a read, not markers.
+        resourceMetrics: [resource(POOL_A), staleResource(POOL_B, [MARKER])],
+        poolIdsToKeep: new Set([POOL_A, POOL_B]),
+      });
+
+    expect(prepared.resourceCount).toBe(1);
+    expect(readResourcePoolId(prepared.resourceMetrics[0]!)).toBe(POOL_B);
+  });
+
+  test("keeps a cumulative sum's marker too", () => {
+    const prepared: XcpNgProbeMetricsPayload =
+      XcpNgProbeMetrics.prepareStaleMarkers({
+        resourceMetrics: [
+          {
+            resource: {
+              attributes: [
+                { key: "xcp_ng.pool.id", value: { stringValue: POOL_A } },
+              ],
+            },
+            scopeMetrics: [
+              {
+                metrics: [
+                  {
+                    name: "xcp_host_hypothetical_total",
+                    sum: {
+                      dataPoints: [MARKER, { timeUnixNano: "1", asDouble: 7 }],
+                      aggregationTemporality: 2,
+                      isMonotonic: true,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        poolIdsToKeep: new Set([POOL_A]),
+      });
+
+    const metric: JSONObject = (
+      (
+        (prepared.resourceMetrics[0] as JSONObject)[
+          "scopeMetrics"
+        ] as Array<JSONObject>
+      )[0]!["metrics"] as Array<JSONObject>
+    )[0]!;
+
+    expect(metric["sum"]).toEqual({
+      dataPoints: [MARKER],
+      aggregationTemporality: 2,
+      isMonotonic: true,
+    });
+  });
+
+  test("names the Xen Orchestra itself, and drops what a probe may not say, as a read's resources", () => {
+    const prepared: XcpNgProbeMetricsPayload =
+      XcpNgProbeMetrics.prepareStaleMarkers({
+        resourceMetrics: [
+          staleResource(
+            POOL_A,
+            [MARKER],
+            [
+              {
+                key: "xen_orchestra.name",
+                value: { stringValue: "Someone else" },
+              },
+              {
+                key: "oneuptime.agent.version",
+                value: { stringValue: "0.165.0" },
+              },
+            ],
+          ),
+        ],
+        xenOrchestraName: "Paris Xen Orchestra",
+        poolIdsToKeep: new Set([POOL_A]),
+      });
+
+    expect(keysOf(prepared.resourceMetrics[0])).toEqual([
+      "server.address",
+      "xcp_ng.pool.id",
+      "xen_orchestra.name",
+    ]);
+  });
+
+  test("hands the ingest nothing for anything that is not a read's resources", () => {
+    for (const resourceMetrics of [
+      "not an array",
+      null,
+      [null, "text", { resource: {} }],
+      [],
+    ]) {
+      expect(
+        XcpNgProbeMetrics.prepareStaleMarkers({
+          resourceMetrics: resourceMetrics as unknown as JSONArray,
+          poolIdsToKeep: new Set([POOL_A]),
+        }).resourceCount,
+      ).toBe(0);
+    }
+  });
+
+  test("tells a marker by its flag and the value it lacks", () => {
+    expect(isXcpNgStaleMarker(MARKER)).toBe(true);
+    // Another flag beside NO_RECORDED_VALUE still marks it.
+    expect(isXcpNgStaleMarker({ timeUnixNano: "1", flags: 3 })).toBe(true);
+    expect(isXcpNgStaleMarker({ timeUnixNano: "1", flags: "1" })).toBe(true);
+    expect(isXcpNgStaleMarker({ timeUnixNano: "1", flags: 2 })).toBe(false);
+    expect(isXcpNgStaleMarker({ timeUnixNano: "1" })).toBe(false);
+    expect(isXcpNgStaleMarker({ flags: 1, asDouble: 0 })).toBe(false);
+    expect(isXcpNgStaleMarker(null)).toBe(false);
+    expect(isXcpNgStaleMarker("flags")).toBe(false);
   });
 });
 
