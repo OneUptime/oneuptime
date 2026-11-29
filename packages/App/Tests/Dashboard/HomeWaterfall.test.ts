@@ -276,7 +276,7 @@ describe("Home's one batch", () => {
 
     expect(awaits.length).toBe(1);
     expect(BATCH_BODY).toMatch(/await\s+Promise\.all/);
-    expect(promiseAllEntries(BATCH_BODY)).toHaveLength(7);
+    expect(promiseAllEntries(BATCH_BODY)).toHaveLength(8);
   });
 
   test("the batch's results are destructured in the order the reads are issued", () => {
@@ -308,6 +308,7 @@ describe("Home's one batch", () => {
       "slosNeedingAttention",
       "totalMonitors",
       "totalSlos",
+      "productSignals",
     ]);
 
     const entries: Array<string> = promiseAllEntries(BATCH_BODY);
@@ -319,6 +320,7 @@ describe("Home's one batch", () => {
     expect(entries[4]).toContain("fetchSlosNeedingAttention(");
     expect(entries[5]).toContain("ModelAPI.count<Monitor>");
     expect(entries[6]).toContain("ModelAPI.count<ServiceLevelObjective>");
+    expect(entries[7]).toContain("fetchProductAttentionSignals(");
   });
 
   test("the two set-up totals count everything not archived, in the same batch", () => {
@@ -439,7 +441,7 @@ describe("Home and its cards", () => {
     );
 
     // The batch and the cards get the memoized id, never the raw getter.
-    expect(HOME_SOURCE).toMatch(/useHomeOverview\(\s*currentProjectId\s*\)/);
+    expect(HOME_SOURCE).toMatch(/useHomeOverview\(\s*currentProjectId\b/);
     expect(HOME_SOURCE).not.toMatch(
       /<(?:GettingStarted|ProjectResources|UpcomingMaintenance)[^/>]*getCurrentProjectId/,
     );

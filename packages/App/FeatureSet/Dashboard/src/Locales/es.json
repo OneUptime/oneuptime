@@ -219,7 +219,25 @@
     "trialEndsOther": "La prueba termina en {{count}} días",
     "trialTooltip": "Tu prueba termina pronto. Añade los datos de tu tarjeta para seguir usando el servicio.",
     "addCardDetails": "Añadir datos de tarjeta",
-    "addCardTooltip": "Añade los datos de tu tarjeta de pago para seguir usando el servicio."
+    "addCardTooltip": "Añade los datos de tu tarjeta de pago para seguir usando el servicio.",
+    "securityCasesOpenOne": "{{count}} caso de seguridad abierto",
+    "securityCasesOpenOther": "{{count}} casos de seguridad abiertos",
+    "securityCasesTooltip": "Ver casos de seguridad abiertos",
+    "securityApprovalsPendingOne": "{{count}} aprobación de playbook pendiente",
+    "securityApprovalsPendingOther": "{{count}} aprobaciones de playbook pendientes",
+    "securityApprovalsTooltip": "Revisar ejecuciones de playbooks de seguridad pendientes de aprobación",
+    "dataSecurityIssuesOpenOne": "{{count}} problema de seguridad de datos abierto",
+    "dataSecurityIssuesOpenOther": "{{count}} problemas de seguridad de datos abiertos",
+    "dataSecurityIssuesTooltip": "Ver problemas de seguridad de datos abiertos",
+    "dataObservabilityIssuesOpenOne": "{{count}} problema de observabilidad de datos",
+    "dataObservabilityIssuesOpenOther": "{{count}} problemas de observabilidad de datos",
+    "dataObservabilityIssuesTooltip": "Ver problemas de observabilidad de datos",
+    "unresolvedExceptionsOne": "{{count}} excepción sin resolver",
+    "unresolvedExceptionsOther": "{{count}} excepciones sin resolver",
+    "unresolvedExceptionsTooltip": "Ver excepciones sin resolver",
+    "aiInsightsNewOne": "{{count}} nuevo hallazgo de IA",
+    "aiInsightsNewOther": "{{count}} nuevos hallazgos de IA",
+    "aiInsightsTooltip": "Ver nuevos hallazgos de IA"
   },
   "commandPalette": {
     "actions": {
@@ -69029,5 +69047,17 @@
   "Workspace Presets": "Preajustes del espacio de trabajo",
   "Workspace updated to {{preset}}.": "Espacio de trabajo actualizado a {{preset}}.",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "Se ocultaron {{count}} productos sin uso. Todo sigue en «Más productos» y Buscar.",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "Se ocultó {{count}} producto sin uso. Todo sigue en «Más productos» y Buscar."
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "Se ocultó {{count}} producto sin uso. Todo sigue en «Más productos» y Buscar.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "{{count}} productos activos están en funcionamiento y no hay incidentes, alertas ni problemas abiertos.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}} producto activo está en funcionamiento y no hay incidentes, alertas ni problemas abiertos.",
+  "There are no open incidents, alerts, or issues across your active products.": "No hay incidentes, alertas ni problemas abiertos en sus productos activos.",
+  "Open security cases": "Casos de seguridad abiertos",
+  "Pending playbook approvals": "Aprobaciones de playbook pendientes",
+  "Open data security issues": "Problemas de seguridad de datos abiertos",
+  "Data observability issues": "Problemas de observabilidad de datos",
+  "Unresolved exceptions": "Excepciones sin resolver",
+  "New AI insights": "Nuevos hallazgos de IA",
+  "Type to search all {{count}} products, settings, and records": "Escriba para buscar entre los {{count}} productos, configuraciones y registros",
+  "App Platform Environments": "Entornos de plataformas de aplicaciones",
+  "Search all pages, settings & records for \"{{query}}\"": "Buscar «{{query}}» en todas las páginas, configuraciones y registros"
 }

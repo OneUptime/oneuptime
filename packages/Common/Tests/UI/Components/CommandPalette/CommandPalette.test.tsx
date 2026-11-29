@@ -951,4 +951,33 @@ describe("CommandPalette", () => {
       );
     });
   });
+
+  describe("initialQuery and browseHint (#11668)", () => {
+    test("prefills the input with initialQuery and filters immediately on open", () => {
+      renderPalette({ initialQuery: "monitors" });
+
+      expect(screen.getByTestId("command-palette-input")).toHaveValue(
+        "monitors",
+      );
+      expect(
+        screen.getByTestId("command-palette-option-go-monitors"),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId("command-palette-option-go-home")).toBeNull();
+    });
+
+    test("renders browseHint only while the query is empty", () => {
+      renderPalette({
+        browseHint: "Type to search all products, settings, and records",
+      });
+
+      expect(
+        screen.getByTestId("command-palette-browse-hint"),
+      ).toHaveTextContent("Type to search all products, settings, and records");
+
+      fireEvent.change(screen.getByTestId("command-palette-input"), {
+        target: { value: "mon" },
+      });
+      expect(screen.queryByTestId("command-palette-browse-hint")).toBeNull();
+    });
+  });
 });

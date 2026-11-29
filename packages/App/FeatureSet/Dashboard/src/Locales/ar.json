@@ -219,7 +219,25 @@
     "trialEndsOther": "الأيام المتبقية على انتهاء الفترة التجريبية: {{count}}",
     "trialTooltip": "تنتهي فترتك التجريبية قريبًا. أضف تفاصيل البطاقة لمواصلة استخدام الخدمة.",
     "addCardDetails": "إضافة تفاصيل البطاقة",
-    "addCardTooltip": "أضف تفاصيل بطاقة الدفع لمواصلة استخدام الخدمة."
+    "addCardTooltip": "أضف تفاصيل بطاقة الدفع لمواصلة استخدام الخدمة.",
+    "securityCasesOpenOne": "{{count}} حالة أمنية مفتوحة",
+    "securityCasesOpenOther": "{{count}} حالات أمنية مفتوحة",
+    "securityCasesTooltip": "عرض الحالات الأمنية المفتوحة",
+    "securityApprovalsPendingOne": "{{count}} موافقة دليل تشغيل معلقة",
+    "securityApprovalsPendingOther": "{{count}} موافقات دليل تشغيل معلقة",
+    "securityApprovalsTooltip": "مراجعة عمليات تشغيل دليل التشغيل الأمني التي تنتظر الموافقة",
+    "dataSecurityIssuesOpenOne": "{{count}} مشكلة أمن بيانات مفتوحة",
+    "dataSecurityIssuesOpenOther": "{{count}} مشكلات أمن بيانات مفتوحة",
+    "dataSecurityIssuesTooltip": "عرض مشكلات أمن البيانات المفتوحة",
+    "dataObservabilityIssuesOpenOne": "{{count}} مشكلة قابلية ملاحظة البيانات",
+    "dataObservabilityIssuesOpenOther": "{{count}} مشكلات قابلية ملاحظة البيانات",
+    "dataObservabilityIssuesTooltip": "عرض مشكلات قابلية ملاحظة البيانات",
+    "unresolvedExceptionsOne": "{{count}} استثناء غير محلول",
+    "unresolvedExceptionsOther": "{{count}} استثناءات غير محلولة",
+    "unresolvedExceptionsTooltip": "عرض الاستثناءات غير المحلولة",
+    "aiInsightsNewOne": "{{count}} رؤية جديدة من الذكاء الاصطناعي",
+    "aiInsightsNewOther": "{{count}} رؤى جديدة من الذكاء الاصطناعي",
+    "aiInsightsTooltip": "عرض رؤى الذكاء الاصطناعي الجديدة"
   },
   "commandPalette": {
     "actions": {
@@ -69029,5 +69047,17 @@
   "Workspace Presets": "الإعدادات المسبقة لمساحة العمل",
   "Workspace updated to {{preset}}.": "تم تحديث مساحة العمل إلى «{{preset}}».",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "تم إخفاء {{count}} من المنتجات غير المستخدمة. يظل كل شيء ضمن «منتجات أخرى» والبحث.",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "تم إخفاء منتج واحد ({{count}}) غير مستخدم. يظل كل شيء ضمن «منتجات أخرى» والبحث."
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "تم إخفاء منتج واحد ({{count}}) غير مستخدم. يظل كل شيء ضمن «منتجات أخرى» والبحث.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "المنتجات النشطة قيد التشغيل: {{count}}، ولا توجد حوادث أو تنبيهات أو مشكلات مفتوحة.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}} منتج نشط قيد التشغيل، ولا توجد حوادث أو تنبيهات أو مشكلات مفتوحة.",
+  "There are no open incidents, alerts, or issues across your active products.": "لا توجد حوادث أو تنبيهات أو مشكلات مفتوحة عبر منتجاتك النشطة.",
+  "Open security cases": "الحالات الأمنية المفتوحة",
+  "Pending playbook approvals": "موافقات دليل التشغيل المعلقة",
+  "Open data security issues": "مشكلات أمن البيانات المفتوحة",
+  "Data observability issues": "مشكلات قابلية ملاحظة البيانات",
+  "Unresolved exceptions": "الاستثناءات غير المحلولة",
+  "New AI insights": "رؤى الذكاء الاصطناعي الجديدة",
+  "Type to search all {{count}} products, settings, and records": "اكتب للبحث في جميع المنتجات ({{count}}) والإعدادات والسجلات",
+  "App Platform Environments": "بيئات منصات التطبيقات",
+  "Search all pages, settings & records for \"{{query}}\"": "البحث في جميع الصفحات والإعدادات والسجلات عن \"{{query}}\""
 }

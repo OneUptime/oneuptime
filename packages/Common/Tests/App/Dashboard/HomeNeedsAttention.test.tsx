@@ -83,6 +83,7 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeRowCard";
 import NeedsAttention, {
+  ALL_CLEAR_ACTIVE_PRODUCTS_DESCRIPTION,
   ALL_CLEAR_DESCRIPTION,
   ALL_CLEAR_TITLE,
   AttentionGroup,
@@ -112,9 +113,11 @@ import {
 } from "../../ResponsiveVisibility";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
+import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
+import DataSecurityIssue from "../../../Models/DatabaseModels/DataSecurityIssue";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
@@ -122,10 +125,19 @@ import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
+import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
+import SecurityCasePriority from "../../../Models/DatabaseModels/SecurityCasePriority";
+import SecurityCaseStatus from "../../../Models/DatabaseModels/SecurityCaseStatus";
+import SecurityPlaybookRun from "../../../Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
+import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
+import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
 import Color from "../../../Types/Color";
+import { DataAttentionKind } from "../../../Types/DataObservability/DataObservabilityAttention";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import SecuritySeverity from "../../../Types/SecuritySeverity";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import { createTranslator } from "../../../UI/Utils/TranslateTemplate";
 
@@ -1153,5 +1165,158 @@ describe("the project's setup (Setup health, #6812)", () => {
 
     expect(row).not.toHaveTextContent("things in your setup need a look");
     expect(row).toHaveTextContent("3");
+  });
+});
+
+describe("product-aware empty state and non-monitor signals (#11668)", () => {
+  test("zero synthetic monitors with active products shows All Clear instead of Nothing Monitored", () => {
+    render(
+      <MemoryRouter>
+        <NeedsAttention
+          data={overview({ totalMonitors: 0 })}
+          isLoading={false}
+          now={NOW}
+          activeProductsCount={2}
+        />
+      </MemoryRouter>,
+    );
+
+    const empty: HTMLElement = screen.getByTestId("home-attention-empty");
+    expect(empty).toHaveAttribute("data-state", "all-clear");
+    expect(empty).toHaveTextContent(ALL_CLEAR_TITLE);
+    expect(empty).toHaveTextContent(ALL_CLEAR_ACTIVE_PRODUCTS_DESCRIPTION);
+    expect(empty).not.toHaveTextContent(NOTHING_MONITORED_TITLE);
+  });
+
+  test("renders open security cases, pending playbook approvals, data security issues, data observability issues, unresolved exceptions, and new AI insights", () => {
+    const secCase: SecurityCase = Object.assign(new SecurityCase(), {
+      _id: id(101),
+      title: "Suspicious root login",
+      caseNumber: 12,
+      caseNumberWithPrefix: "SEC-12",
+      lastDetectedAt: ago(15 * MINUTE),
+      securityCasePriority: Object.assign(new SecurityCasePriority(), {
+        name: "Critical",
+        color: new Color("#dc2626"),
+      }),
+      securityCaseStatus: Object.assign(new SecurityCaseStatus(), {
+        name: "New",
+        color: new Color("#ef4444"),
+      }),
+    });
+
+    const approval: SecurityPlaybookRun = Object.assign(
+      new SecurityPlaybookRun(),
+      {
+        _id: id(102),
+        playbookName: "Block Compromised IP",
+        securityCaseId: new ObjectID(id(101)),
+        createdAt: ago(10 * MINUTE),
+        securityCase: secCase,
+      },
+    );
+
+    const dataSecIssue: DataSecurityIssue = Object.assign(
+      new DataSecurityIssue(),
+      {
+        _id: id(103),
+        title: "Unencrypted PII bucket",
+        severity: SecuritySeverity.Critical,
+        riskScore: 92,
+        lastDetectedAt: ago(30 * MINUTE),
+      },
+    );
+
+    const exception: TelemetryException = Object.assign(
+      new TelemetryException(),
+      {
+        _id: id(104),
+        exceptionType: "TypeError",
+        message: "Cannot read properties of undefined",
+        occuranceCount: 42,
+        unhandled: true,
+        lastSeenAt: ago(5 * MINUTE),
+      },
+    );
+
+    const aiInsight: AIInsight = Object.assign(new AIInsight(), {
+      _id: id(105),
+      title: "Checkout latency regression detected",
+      severity: AIInsightSeverity.High,
+      status: AIInsightStatus.ActionRequired,
+      createdAt: ago(20 * MINUTE),
+    });
+
+    render(
+      <MemoryRouter>
+        <NeedsAttention
+          data={overview({
+            totalMonitors: 0,
+            openSecurityCases: { items: [secCase], count: 1 },
+            pendingSecurityApprovals: { items: [approval], count: 1 },
+            openDataSecurityIssues: { items: [dataSecIssue], count: 1 },
+            openDataObservabilityIssues: {
+              items: [
+                {
+                  kind: DataAttentionKind.TableLate,
+                  name: "analytics.orders",
+                  where: "prod-warehouse",
+                  message: null,
+                  overdueBySeconds: 3600,
+                  since: ago(HOUR).toISOString(),
+                  dataStoreId: id(201),
+                  dataAssetId: id(202),
+                  dataPipelineId: null,
+                  dataCheckId: null,
+                  dataProductId: null,
+                  dataReconciliationId: null,
+                  alert: null,
+                },
+              ],
+              count: 1,
+            },
+            unresolvedExceptions: { items: [exception], count: 1 },
+            newAiInsights: { items: [aiInsight], count: 1 },
+          })}
+          isLoading={false}
+          now={NOW}
+          activeProductsCount={5}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.SecurityCases}`,
+      ),
+    ).toHaveTextContent("Suspicious root login");
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.SecurityApprovals}`,
+      ),
+    ).toHaveTextContent("Block Compromised IP");
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.DataSecurityIssues}`,
+      ),
+    ).toHaveTextContent("Unencrypted PII bucket");
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.DataObservabilityIssues}`,
+      ),
+    ).toHaveTextContent("analytics.orders");
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.Exceptions}`,
+      ),
+    ).toHaveTextContent("TypeError");
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.AiInsights}`,
+      ),
+    ).toHaveTextContent("Checkout latency regression detected");
+    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
+      "6 open",
+    );
   });
 });

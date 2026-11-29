@@ -219,7 +219,25 @@
     "trialEndsOther": "Testversion endet in {{count}} Tagen",
     "trialTooltip": "Ihre Testversion endet bald. Fügen Sie Kartendaten hinzu, um den Dienst weiterhin zu nutzen.",
     "addCardDetails": "Kartendaten hinzufügen",
-    "addCardTooltip": "Fügen Sie Ihre Zahlungsdaten hinzu, um den Dienst weiterhin zu nutzen."
+    "addCardTooltip": "Fügen Sie Ihre Zahlungsdaten hinzu, um den Dienst weiterhin zu nutzen.",
+    "securityCasesOpenOne": "{{count}} Offener Sicherheitsfall",
+    "securityCasesOpenOther": "{{count}} Offene Sicherheitsfälle",
+    "securityCasesTooltip": "Offene Sicherheitsfälle anzeigen",
+    "securityApprovalsPendingOne": "{{count}} Ausstehende Playbook-Genehmigung",
+    "securityApprovalsPendingOther": "{{count}} Ausstehende Playbook-Genehmigungen",
+    "securityApprovalsTooltip": "Auf Genehmigung wartende Sicherheits-Playbook-Läufe prüfen",
+    "dataSecurityIssuesOpenOne": "{{count}} Offenes Datensicherheitsproblem",
+    "dataSecurityIssuesOpenOther": "{{count}} Offene Datensicherheitsprobleme",
+    "dataSecurityIssuesTooltip": "Offene Datensicherheitsprobleme anzeigen",
+    "dataObservabilityIssuesOpenOne": "{{count}} Data-Observability-Problem",
+    "dataObservabilityIssuesOpenOther": "{{count}} Data-Observability-Probleme",
+    "dataObservabilityIssuesTooltip": "Data-Observability-Probleme anzeigen",
+    "unresolvedExceptionsOne": "{{count}} Ungelöste Ausnahme",
+    "unresolvedExceptionsOther": "{{count}} Ungelöste Ausnahmen",
+    "unresolvedExceptionsTooltip": "Ungelöste Ausnahmen anzeigen",
+    "aiInsightsNewOne": "{{count}} Neuer KI-Einblick",
+    "aiInsightsNewOther": "{{count}} Neue KI-Einblicke",
+    "aiInsightsTooltip": "Neue KI-Einblicke anzeigen"
   },
   "commandPalette": {
     "actions": {
@@ -69029,5 +69047,17 @@
   "Workspace Presets": "Arbeitsbereich-Vorlagen",
   "Workspace updated to {{preset}}.": "Arbeitsbereich auf „{{preset}}“ aktualisiert.",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "{{count}} ungenutzte Produkte ausgeblendet. Alles bleibt unter „Weitere Produkte“ und in der Suche erreichbar.",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} ungenutztes Produkt ausgeblendet. Alles bleibt unter „Weitere Produkte“ und in der Suche erreichbar."
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} ungenutztes Produkt ausgeblendet. Alles bleibt unter „Weitere Produkte“ und in der Suche erreichbar.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "{{count}} aktive Produkte laufen, und es gibt keine offenen Vorfälle, Warnungen oder Probleme.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}} aktives Produkt läuft, und es gibt keine offenen Vorfälle, Warnungen oder Probleme.",
+  "There are no open incidents, alerts, or issues across your active products.": "Es gibt keine offenen Vorfälle, Warnungen oder Probleme in Ihren aktiven Produkten.",
+  "Open security cases": "Offene Sicherheitsfälle",
+  "Pending playbook approvals": "Ausstehende Playbook-Genehmigungen",
+  "Open data security issues": "Offene Datensicherheitsprobleme",
+  "Data observability issues": "Data-Observability-Probleme",
+  "Unresolved exceptions": "Ungelöste Ausnahmen",
+  "New AI insights": "Neue KI-Einblicke",
+  "Type to search all {{count}} products, settings, and records": "Tippen Sie, um alle {{count}} Produkte, Einstellungen und Einträge zu durchsuchen",
+  "App Platform Environments": "App-Plattform-Umgebungen",
+  "Search all pages, settings & records for \"{{query}}\"": "Alle Seiten, Einstellungen & Einträge nach „{{query}}“ durchsuchen"
 }

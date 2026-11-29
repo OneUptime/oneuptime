@@ -219,7 +219,25 @@
     "trialEndsOther": "Provperioden slutar om {{count}} dagar",
     "trialTooltip": "Din provperiod slutar snart. Lägg till kortdetaljer för att fortsätta använda tjänsten.",
     "addCardDetails": "Lägg till kortdetaljer",
-    "addCardTooltip": "Lägg till dina betalkortsdetaljer för att fortsätta använda tjänsten."
+    "addCardTooltip": "Lägg till dina betalkortsdetaljer för att fortsätta använda tjänsten.",
+    "securityCasesOpenOne": "{{count}} Öppet säkerhetsärende",
+    "securityCasesOpenOther": "{{count}} Öppna säkerhetsärenden",
+    "securityCasesTooltip": "Visa öppna säkerhetsärenden",
+    "securityApprovalsPendingOne": "{{count}} Väntande playbook-godkännande",
+    "securityApprovalsPendingOther": "{{count}} Väntande playbook-godkännanden",
+    "securityApprovalsTooltip": "Granska säkerhetsplaybook-körningar som väntar på godkännande",
+    "dataSecurityIssuesOpenOne": "{{count}} Öppet datasäkerhetsproblem",
+    "dataSecurityIssuesOpenOther": "{{count}} Öppna datasäkerhetsproblem",
+    "dataSecurityIssuesTooltip": "Visa öppna datasäkerhetsproblem",
+    "dataObservabilityIssuesOpenOne": "{{count}} Dataobserverbarhetsproblem",
+    "dataObservabilityIssuesOpenOther": "{{count}} Dataobserverbarhetsproblem",
+    "dataObservabilityIssuesTooltip": "Visa dataobserverbarhetsproblem",
+    "unresolvedExceptionsOne": "{{count}} Olöst undantag",
+    "unresolvedExceptionsOther": "{{count}} Olösta undantag",
+    "unresolvedExceptionsTooltip": "Visa olösta undantag",
+    "aiInsightsNewOne": "{{count}} Ny AI-insikt",
+    "aiInsightsNewOther": "{{count}} Nya AI-insikter",
+    "aiInsightsTooltip": "Visa nya AI-insikter"
   },
   "commandPalette": {
     "actions": {
@@ -69029,5 +69047,17 @@
   "Workspace Presets": "Förinställningar för arbetsyta",
   "Workspace updated to {{preset}}.": "Arbetsytan uppdaterades till {{preset}}.",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "{{count}} oanvända produkter dolda. Allt finns kvar under ”Fler produkter” och Sök.",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} oanvänd produkt dold. Allt finns kvar under ”Fler produkter” och Sök."
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} oanvänd produkt dold. Allt finns kvar under ”Fler produkter” och Sök.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "{{count}} aktiva produkter körs och det finns inga öppna incidenter, larm eller problem.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}} aktiv produkt körs och det finns inga öppna incidenter, larm eller problem.",
+  "There are no open incidents, alerts, or issues across your active products.": "Det finns inga öppna incidenter, larm eller problem i dina aktiva produkter.",
+  "Open security cases": "Öppna säkerhetsärenden",
+  "Pending playbook approvals": "Väntande playbook-godkännanden",
+  "Open data security issues": "Öppna datasäkerhetsproblem",
+  "Data observability issues": "Dataobserverbarhetsproblem",
+  "Unresolved exceptions": "Olösta undantag",
+  "New AI insights": "Nya AI-insikter",
+  "Type to search all {{count}} products, settings, and records": "Skriv för att söka bland alla {{count}} produkter, inställningar och poster",
+  "App Platform Environments": "Appplattformsmiljöer",
+  "Search all pages, settings & records for \"{{query}}\"": "Sök efter \"{{query}}\" på alla sidor, inställningar och poster"
 }

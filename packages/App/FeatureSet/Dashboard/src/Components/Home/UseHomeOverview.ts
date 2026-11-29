@@ -1,5 +1,12 @@
-import { fetchHomeOverview, HomeOverviewData } from "./HomeOverviewData";
+import {
+  fetchHomeOverview,
+  fetchProductAttentionSignals,
+  HOME_ATTENTION_SIGNAL_PRODUCTS,
+  HomeOverviewData,
+  HomeProductAttentionSignals,
+} from "./HomeOverviewData";
 import ObjectID from "Common/Types/ObjectID";
+import ProductKey from "Common/Types/Product/ProductKey";
 import API from "Common/UI/Utils/API/API";
 import useLiveRefresh from "Common/UI/Utils/UseLiveRefresh";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -73,12 +80,27 @@ interface LoadOptions {
   isBackground?: boolean | undefined;
 }
 
-const useHomeOverview: (projectId: ObjectID | null) => UseHomeOverviewResult = (
+const useHomeOverview: (
   projectId: ObjectID | null,
+  activeProducts?: ReadonlyArray<ProductKey>,
+) => UseHomeOverviewResult = (
+  projectId: ObjectID | null,
+  activeProducts: ReadonlyArray<ProductKey> = [],
 ): UseHomeOverviewResult => {
   const projectIdString: string | null = projectId
     ? projectId.toString()
     : null;
+
+  /*
+   * Keep only the active products that produce Home attention signals, in
+   * canonical order, serialized to a stable string so re-renders never
+   * trigger duplicate fetches.
+   */
+  const signalProducts: Array<ProductKey> =
+    HOME_ATTENTION_SIGNAL_PRODUCTS.filter((product: ProductKey): boolean => {
+      return activeProducts.includes(product);
+    });
+  const signalProductsKey: string = signalProducts.join(",");
 
   const [data, setData] = useState<HomeOverviewData | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(projectId));
@@ -99,6 +121,13 @@ const useHomeOverview: (projectId: ObjectID | null) => UseHomeOverviewResult = (
     projectIdString,
   );
   shownProjectId.current = projectIdString;
+  const signalProductsRef: MutableRefObject<Array<ProductKey>> =
+    useRef<Array<ProductKey>>(signalProducts);
+  signalProductsRef.current = signalProducts;
+  // Tracks which product signal set the last batch or side-load already fetched.
+  const fetchedSignalKeyRef: MutableRefObject<string> = useRef<string>("");
+  const pendingSignalsRef: MutableRefObject<HomeProductAttentionSignals | null> =
+    useRef<HomeProductAttentionSignals | null>(null);
 
   const load: (options: LoadOptions) => Promise<void> = useCallback(
     async (options: LoadOptions): Promise<void> => {
@@ -126,8 +155,14 @@ const useHomeOverview: (projectId: ObjectID | null) => UseHomeOverviewResult = (
       }
 
       try {
+        const productsToQuery: Array<ProductKey> = signalProductsRef.current;
+        const productsKeyForRequest: string = productsToQuery.join(",");
+        fetchedSignalKeyRef.current = productsKeyForRequest;
+        pendingSignalsRef.current = null;
+
         const reading: Promise<HomeOverviewData> = fetchHomeOverview(
           new ObjectID(projectIdString),
+          productsToQuery,
         );
         readInFlight.current = reading;
 
@@ -137,10 +172,16 @@ const useHomeOverview: (projectId: ObjectID | null) => UseHomeOverviewResult = (
           return;
         }
 
+        const pendingSignals: HomeProductAttentionSignals | null =
+          pendingSignalsRef.current as HomeProductAttentionSignals | null;
+        const mergedResult: HomeOverviewData = pendingSignals
+          ? { ...result, ...pendingSignals }
+          : result;
+
         const now: Date = new Date();
         loadedAtRef.current = now;
         hasData.current = true;
-        setData(result);
+        setData(mergedResult);
         setLoadedAt(now);
         setError("");
       } catch (err) {
@@ -178,6 +219,8 @@ const useHomeOverview: (projectId: ObjectID | null) => UseHomeOverviewResult = (
     loadedAtRef.current = null;
     setError("");
     setIsRefreshing(false);
+    fetchedSignalKeyRef.current = "";
+    pendingSignalsRef.current = null;
 
     if (!projectIdString) {
       // Drop anything still in flight for the project that was left.
@@ -196,6 +239,49 @@ const useHomeOverview: (projectId: ObjectID | null) => UseHomeOverviewResult = (
      * that builds the id again on every render must not re-fire the batch.
      */
   }, [projectIdString]);
+
+  /*
+   * When ProjectProducts finishes loading after Home mounted and discovers
+   * active signal products (Security Events, Data Security, Data Observability,
+   * Exceptions, AI Insights), read only those product signals in parallel and
+   * merge them in without re-fetching the core batch or flashing skeletons.
+   */
+  useEffect(() => {
+    if (
+      !projectIdString ||
+      !signalProductsKey ||
+      signalProductsKey === fetchedSignalKeyRef.current
+    ) {
+      return undefined;
+    }
+
+    let isCurrent: boolean = true;
+    fetchedSignalKeyRef.current = signalProductsKey;
+
+    fetchProductAttentionSignals(
+      new ObjectID(projectIdString),
+      signalProductsRef.current,
+    )
+      .then((signals: HomeProductAttentionSignals): void => {
+        if (!isCurrent || projectIdString !== shownProjectId.current) {
+          return;
+        }
+
+        pendingSignalsRef.current = signals;
+        setData(
+          (previous: HomeOverviewData | null): HomeOverviewData | null => {
+            return previous ? { ...previous, ...signals } : previous;
+          },
+        );
+      })
+      .catch(() => {
+        // Each signal fetcher isolates its own errors.
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [projectIdString, signalProductsKey]);
 
   /*
    * A change to what the batch counts: read it again, quietly. A read

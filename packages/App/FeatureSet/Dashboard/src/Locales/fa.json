@@ -219,7 +219,25 @@
     "trialEndsOther": "دوره آزمایشی تا {{count}} روز دیگر پایان می‌یابد",
     "trialTooltip": "دوره آزمایشی شما به‌زودی پایان می‌یابد. برای ادامه استفاده از سرویس، اطلاعات کارت را اضافه کنید.",
     "addCardDetails": "افزودن اطلاعات کارت",
-    "addCardTooltip": "برای ادامه استفاده از سرویس، اطلاعات کارت پرداخت خود را اضافه کنید."
+    "addCardTooltip": "برای ادامه استفاده از سرویس، اطلاعات کارت پرداخت خود را اضافه کنید.",
+    "securityCasesOpenOne": "{{count}} پرونده امنیتی باز",
+    "securityCasesOpenOther": "{{count}} پرونده امنیتی باز",
+    "securityCasesTooltip": "مشاهده پرونده‌های امنیتی باز",
+    "securityApprovalsPendingOne": "{{count}} تأییدیه در انتظار دستورالعمل",
+    "securityApprovalsPendingOther": "{{count}} تأییدیه در انتظار دستورالعمل",
+    "securityApprovalsTooltip": "بررسی اجراهای دستورالعمل امنیتی در انتظار تأیید",
+    "dataSecurityIssuesOpenOne": "{{count}} مسئله باز امنیت داده",
+    "dataSecurityIssuesOpenOther": "{{count}} مسئله باز امنیت داده",
+    "dataSecurityIssuesTooltip": "مشاهده مسائل باز امنیت داده",
+    "dataObservabilityIssuesOpenOne": "{{count}} مسئله مشاهده‌پذیری داده",
+    "dataObservabilityIssuesOpenOther": "{{count}} مسئله مشاهده‌پذیری داده",
+    "dataObservabilityIssuesTooltip": "مشاهده مسائل مشاهده‌پذیری داده",
+    "unresolvedExceptionsOne": "{{count}} استثنای حل‌نشده",
+    "unresolvedExceptionsOther": "{{count}} استثنای حل‌نشده",
+    "unresolvedExceptionsTooltip": "مشاهده استثناهای حل‌نشده",
+    "aiInsightsNewOne": "{{count}} بینش جدید هوش مصنوعی",
+    "aiInsightsNewOther": "{{count}} بینش جدید هوش مصنوعی",
+    "aiInsightsTooltip": "مشاهده بینش‌های جدید هوش مصنوعی"
   },
   "commandPalette": {
     "actions": {
@@ -69029,5 +69047,17 @@
   "Workspace Presets": "پیش‌تنظیم‌های فضای کاری",
   "Workspace updated to {{preset}}.": "فضای کاری به «{{preset}}» به‌روزرسانی شد.",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "{{count}} محصول استفاده‌نشده پنهان شد. همه چیز در «محصولات بیشتر» و جستجو باقی می‌ماند.",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} محصول استفاده‌نشده پنهان شد. همه چیز در «محصولات بیشتر» و جستجو باقی می‌ماند."
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} محصول استفاده‌نشده پنهان شد. همه چیز در «محصولات بیشتر» و جستجو باقی می‌ماند.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "{{count}} محصول فعال در حال اجرا است و هیچ حادثه، هشدار یا مشکل بازی وجود ندارد.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}} محصول فعال در حال اجرا است و هیچ حادثه، هشدار یا مشکل بازی وجود ندارد.",
+  "There are no open incidents, alerts, or issues across your active products.": "هیچ حادثه، هشدار یا مشکل بازی در محصولات فعال شما وجود ندارد.",
+  "Open security cases": "پرونده‌های امنیتی باز",
+  "Pending playbook approvals": "تأییدیه‌های در انتظار دستورالعمل",
+  "Open data security issues": "مسائل باز امنیت داده",
+  "Data observability issues": "مسائل مشاهده‌پذیری داده",
+  "Unresolved exceptions": "استثناهای حل‌نشده",
+  "New AI insights": "بینش‌های جدید هوش مصنوعی",
+  "Type to search all {{count}} products, settings, and records": "برای جستجو در همه {{count}} محصول، تنظیمات و رکوردها تایپ کنید",
+  "App Platform Environments": "محیط‌های بسترهای برنامه",
+  "Search all pages, settings & records for \"{{query}}\"": "جستجوی «{{query}}» در همه صفحات، تنظیمات و رکوردها"
 }

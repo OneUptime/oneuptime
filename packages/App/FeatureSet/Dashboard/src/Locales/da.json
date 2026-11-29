@@ -219,7 +219,25 @@
     "trialEndsOther": "Prøveperioden slutter om {{count}} dage",
     "trialTooltip": "Din prøveperiode slutter snart. Tilføj kortoplysninger for fortsat at bruge tjenesten.",
     "addCardDetails": "Tilføj kortoplysninger",
-    "addCardTooltip": "Tilføj dine betalingskortoplysninger for fortsat at bruge tjenesten."
+    "addCardTooltip": "Tilføj dine betalingskortoplysninger for fortsat at bruge tjenesten.",
+    "securityCasesOpenOne": "{{count}} Åben sikkerhedssag",
+    "securityCasesOpenOther": "{{count}} Åbne sikkerhedssager",
+    "securityCasesTooltip": "Vis åbne sikkerhedssager",
+    "securityApprovalsPendingOne": "{{count}} Afventende playbook-godkendelse",
+    "securityApprovalsPendingOther": "{{count}} Afventende playbook-godkendelser",
+    "securityApprovalsTooltip": "Gennemgå sikkerhedsplaybook-kørsler, der afventer godkendelse",
+    "dataSecurityIssuesOpenOne": "{{count}} Åbent datasikkerhedsproblem",
+    "dataSecurityIssuesOpenOther": "{{count}} Åbne datasikkerhedsproblemer",
+    "dataSecurityIssuesTooltip": "Vis åbne datasikkerhedsproblemer",
+    "dataObservabilityIssuesOpenOne": "{{count}} Dataobservabilitetsproblem",
+    "dataObservabilityIssuesOpenOther": "{{count}} Dataobservabilitetsproblemer",
+    "dataObservabilityIssuesTooltip": "Vis dataobservabilitetsproblemer",
+    "unresolvedExceptionsOne": "{{count}} Uløst undtagelse",
+    "unresolvedExceptionsOther": "{{count}} Uløste undtagelser",
+    "unresolvedExceptionsTooltip": "Vis uløste undtagelser",
+    "aiInsightsNewOne": "{{count}} Ny AI-indsigt",
+    "aiInsightsNewOther": "{{count}} Nye AI-indsigter",
+    "aiInsightsTooltip": "Vis nye AI-indsigter"
   },
   "commandPalette": {
     "actions": {
@@ -69029,5 +69047,17 @@
   "Workspace Presets": "Forudindstillinger for arbejdsområde",
   "Workspace updated to {{preset}}.": "Arbejdsområdet er opdateret til {{preset}}.",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "{{count}} ubrugte produkter skjult. Alt forbliver under »Flere produkter« og Søg.",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} ubrugt produkt skjult. Alt forbliver under »Flere produkter« og Søg."
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} ubrugt produkt skjult. Alt forbliver under »Flere produkter« og Søg.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "{{count}} aktive produkter kører, og der er ingen åbne hændelser, advarsler eller problemer.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}} aktivt produkt kører, og der er ingen åbne hændelser, advarsler eller problemer.",
+  "There are no open incidents, alerts, or issues across your active products.": "Der er ingen åbne hændelser, advarsler eller problemer på tværs af dine aktive produkter.",
+  "Open security cases": "Åbne sikkerhedssager",
+  "Pending playbook approvals": "Afventende playbook-godkendelser",
+  "Open data security issues": "Åbne datasikkerhedsproblemer",
+  "Data observability issues": "Dataobservabilitetsproblemer",
+  "Unresolved exceptions": "Uløste undtagelser",
+  "New AI insights": "Nye AI-indsigter",
+  "Type to search all {{count}} products, settings, and records": "Skriv for at søge i alle {{count}} produkter, indstillinger og poster",
+  "App Platform Environments": "App-platformsmiljøer",
+  "Search all pages, settings & records for \"{{query}}\"": "Søg på alle sider, indstillinger og poster efter \"{{query}}\""
 }
