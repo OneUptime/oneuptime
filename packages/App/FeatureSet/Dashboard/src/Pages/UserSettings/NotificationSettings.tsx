@@ -74,6 +74,7 @@ import useNotificationSettingRows, {
   NotificationSettingRows,
 } from "../../Components/NotificationSettings/useNotificationSettingRows";
 import ChannelsNotSetUp from "../../Components/NotificationSettings/ChannelsNotSetUp";
+import { NOTIFICATION_CHANNEL_WORDS } from "../../Components/NotificationSettings/NotificationChannelWords";
 import NotificationTabSummary from "../../Components/NotificationSettings/NotificationTabSummary";
 import UserSettingsPageIntro, {
   USER_SETTINGS_PAGE_LINK_CLASS_NAME,
@@ -112,19 +113,20 @@ const CHANNELS: ReadonlyArray<ChannelDef> = [
   /*
    * Call and Push are drawn by keys that name their meaning (#7178): the
    * bare "Call" is a function call in Chinese (调用), and "Push" a payment
-   * in Arabic (الدفع). English reads them as the label.
+   * in Arabic (الدفع). English reads them as the label. The setup checklist
+   * names these columns by the same words (NotificationChannelWords).
    */
   {
     key: "alertByCall",
     label: "Call",
-    word: translationKey("Call (phone call)"),
+    word: NOTIFICATION_CHANNEL_WORDS.Call,
     icon: IconProp.Call,
     color: Orange500,
   },
   {
     key: "alertByPush",
     label: "Push",
-    word: translationKey("Push (push notification)"),
+    word: NOTIFICATION_CHANNEL_WORDS.Push,
     icon: IconProp.Notification,
     color: Sky500,
   },
@@ -451,6 +453,12 @@ const EVENT_LIBRARY: Record<
       description:
         "You are added as an owner of a service, a RUM application, a host, a cluster, a database, a queue, a cloud resource or other infrastructure.",
     },
+  // Told two weeks before and on its last day, once at each (#11316).
+  [NotificationSettingEventType.SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION]: {
+    label: "XCP-ng API token about to expire",
+    description:
+      "The Xen Orchestra API token of an XCP-ng connection that reads a pool you own expires soon. Sent two weeks before and again on its last day, until a new token is entered.",
+  },
   [NotificationSettingEventType.SEND_DASHBOARD_OWNER_ADDED_NOTIFICATION]: {
     label: "Added as dashboard owner",
     description: "You are added as an owner of a dashboard.",
@@ -934,6 +942,7 @@ const monitoring: Array<SectionDef> = [
     translationKey("Notify me about the services and infrastructure I own."),
     [
       NotificationSettingEventType.SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION,
+      NotificationSettingEventType.SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION,
     ],
   ),
   /*

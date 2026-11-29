@@ -10,6 +10,10 @@ import {
   isNameLike,
   isVocabularyWord,
 } from "../../../Utils/DataSecurity/CodeWords";
+import {
+  NAME_LIKE_WORDS_OF_OTHER_LANGUAGES,
+  isWordOfOtherLanguage,
+} from "../../../Utils/DataSecurity/CodeWordsOfOtherLanguages";
 import { FAMILY_NAMES, GIVEN_NAMES } from "./PeopleNames";
 
 /*
@@ -26,11 +30,18 @@ import { FAMILY_NAMES, GIVEN_NAMES } from "./PeopleNames";
 const START: { atSentenceStart: boolean } = { atSentenceStart: true };
 const MIDDLE: { atSentenceStart: boolean } = { atSentenceStart: false };
 
-// English's two-letter words that are also family names ("He", "Do"): no one is named by one alone.
+/*
+ * The two-letter words of English's vocabulary, and of the languages'
+ * after it (#11339), that are also family names ("He", "Do", "Le", "Ma"):
+ * no one is named by one alone.
+ */
 function isTwoLetterWord(name: string): boolean {
   const lower: string = name.toLowerCase();
 
-  return lower.length <= 2 && CODE_VOCABULARY.has(lower);
+  return (
+    lower.length <= 2 &&
+    (CODE_VOCABULARY.has(lower) || isWordOfOtherLanguage(lower))
+  );
 }
 
 const PEOPLE: ReadonlyArray<string> = Array.from(
@@ -73,10 +84,12 @@ describe("no person's name is kept as a template writes one", () => {
     const kept: Array<string> = PEOPLE.map((name: string): string => {
       return name.toLowerCase();
     }).filter((lower: string): boolean => {
+      // English's NAME_LIKE_WORDS, and the other languages' ("das", "conti": #11339).
       return (
         !isTwoLetterWord(lower) &&
         isCodeWord(lower, MIDDLE) &&
-        !isNameLike(lower)
+        !isNameLike(lower) &&
+        !NAME_LIKE_WORDS_OF_OTHER_LANGUAGES.has(lower)
       );
     });
 
@@ -102,6 +115,7 @@ describe("no person's name is kept as a template writes one", () => {
     }
   });
 
+  // A word of another language's vocabulary is one ("für", #11339: CodeWordsOfOtherLanguages.test.ts); a name is none.
   test("in another script, or with a letter beyond ASCII", () => {
     for (const word of [
       "José",
@@ -111,7 +125,6 @@ describe("no person's name is kept as a template writes one", () => {
       "张伟",
       "محمد",
       "Αλέξης",
-      "für",
     ]) {
       expect(isCodeWord(word, START)).toBe(false);
       expect(isCodeWord(word, MIDDLE)).toBe(false);

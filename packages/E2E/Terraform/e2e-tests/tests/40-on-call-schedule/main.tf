@@ -23,6 +23,13 @@ provider "oneuptime" {
 # back (Recurring / RestrictionTimes objects). The provider's JSON-subset
 # semantic equality keeps the plan clean as long as the config is a
 # structural subset of the server value.
+#
+# The restriction's type is written here as the provider's examples wrote it
+# before OneUptime/oneuptime#11514: under its older spelling, restictionType,
+# which every server reads. The provider reads it as restrictionType when it
+# compares, so this configuration keeps applying with a clean plan once
+# answers carry restrictionType alone (#11515). update.tf moves it to
+# restrictionType, as the examples write it now.
 
 resource "oneuptime_on_call_policy_schedule" "schedule" {
   name        = "terraform-e2e-oncall-schedule"

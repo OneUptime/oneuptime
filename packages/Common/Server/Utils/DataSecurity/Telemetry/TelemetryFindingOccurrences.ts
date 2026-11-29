@@ -719,7 +719,14 @@ function appendOccurrenceColumns(
 
 /*
  * The value - `appendValue` writes the SQL that holds it - cut where the
- * scan cuts it, holds what the prefilter matches. Bound, never written in.
+ * scan cuts it, holds what the prefilter matches. Bound, never written in,
+ * and kept out of the plan (#11623): the pattern is the data type's own -
+ * a project's custom one can spell its customers' account numbers - and no
+ * record ClickHouse keeps may hold it. No index reads match(), so it reads
+ * the same rows and bytes. That leaves one record: ClickHouse quotes a
+ * pattern RE2 refuses in its Error line, which DetectorPrefilter never
+ * writes - neither nested repeats past RE2's budget nor a program past its
+ * memory (RE2_MAX_REPEAT, MAX_PREFILTER_RE2_SIZE).
  */
 function appendPrefilter(
   statement: Statement,
@@ -732,7 +739,11 @@ function appendPrefilter(
   statement.append(", 1, ");
   appendNumber(statement, maxLength);
   statement.append(
-    SQL`), ${{ type: TableColumnType.Text, value: prefilter }})`,
+    SQL`), ${{
+      type: TableColumnType.Text,
+      value: prefilter,
+      keepOutOfPlan: true,
+    }})`,
   );
 }
 

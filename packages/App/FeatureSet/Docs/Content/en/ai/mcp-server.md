@@ -41,7 +41,7 @@ The server is stateless: it issues no session ids, and every request stands on i
 - **Scheduled maintenance**: create and manage maintenance events.
 - **Telemetry**: query logs, metrics, traces, exceptions, monitor logs, security events and more, read-only.
 
-There are create, get, list, update, delete and count tools for 60 kinds of record, list and count tools for 9 kinds of telemetry, and tools made for incident response. A kind of record with no field you can change once it is made, such as an incident's link to an alert, has no update tool. Read-only tools carry `readOnlyHint` and every tool that changes something carries `destructiveHint`, so a client can run read-only calls on its own and ask you before any change. `openWorldHint` marks the tools that reach past your project: the public status page tools; the changes that are shown on a status page and sent to its subscribers, such as a new incident, a change of its state or a public note; invitations, which are emailed to people who need not be in your project yet; and the tools that make or change a monitor, a data store or a BI tool, since OneUptime then reaches the address you give it. A failed tool call comes back as a tool result (`isError: true`) with a `statusCode`, the details and a suggestion, not as an MCP protocol error, so the agent can read the failure and correct itself.
+There are create, get, list, update, delete and count tools for 66 kinds of record, list and count tools for 9 kinds of telemetry, and tools made for incident response. A kind of record with no field you can change once it is made, such as an incident's link to an alert, has no update tool. Read-only tools carry `readOnlyHint` and every tool that changes something carries `destructiveHint`, so a client can run read-only calls on its own and ask you before any change. `openWorldHint` marks the tools that reach past your project: the public status page tools; the changes that are shown on a status page and sent to its subscribers, such as a new incident, a change of its state or a public note; invitations, which are emailed to people who need not be in your project yet; and the tools that make or change a monitor, a data store or a BI tool, since OneUptime then reaches the address you give it. A failed tool call comes back as a tool result (`isError: true`) with a `statusCode`, the details and a suggestion, not as an MCP protocol error, so the agent can read the failure and correct itself. By default, `tools/list` returns the curated `core` toolset (under 60 tools) so IDE clients stay within their tool limits; append `?toolsets=core,incidents,monitors,telemetry` or `?toolsets=all` to choose which tool groups are listed. Date and color fields accept plain ISO-8601 strings (`"2026-07-04T00:00:00Z"`) and hex colors (`"#ff0000"`) as well as typed objects.
 
 ## Before you begin
 
@@ -88,7 +88,7 @@ Add this to your MCP configuration (see [VS Code with GitHub Copilot](#vs-code-w
 
 Any other client that supports MCP authorization works the same way: give it the address and it discovers everything else. See [Signing In (OAuth 2.1)](#signing-in-oauth-21) for the protocol.
 
-The dashboard has these steps too, with your instance's address filled in: **Project Settings → AI → MCP Server**. And from any resource (a monitor, an incident, a status page, and so on), expand **Developer** in its side menu and choose **AI Assistants**: that page also suggests prompts that name the resource and its ID, so the assistant finds it straight away. For a resource the MCP server has no tools for yet, such as a workflow, the page shows how an assistant that can run commands can work with it through the REST API instead.
+The dashboard has these steps too, with your instance's address filled in: **Project Settings → AI → MCP Server**. And from any resource (a monitor, an incident, a status page, and so on), expand **Developer** in its side menu and choose **AI Assistants**: that page also suggests prompts that name the resource and its ID, so the assistant finds it straight away. For a resource the MCP server has no tools for yet, such as a monitor group, the page shows how an assistant that can run commands can work with it through the REST API instead.
 
 ## Signing In with OneUptime
 
@@ -251,6 +251,8 @@ Without an API key or a sign-in, a client can use the public tools:
 - **`oneuptime_help`**: help and guidance about OneUptime's MCP tools
 - **`oneuptime_list_resources`**: the resources and what you can do with each
 - **`oneuptime_describe_resource`**: a resource's fields, and how to filter, sort and select on them
+- **`search_docs`**: search OneUptime's built-in documentation
+- **`read_docs`**: read a documentation page in full Markdown
 - **`get_public_status_page_overview`**: the overview of a public status page
 - **`get_public_status_page_incidents`**: the incidents of a public status page
 - **`get_public_status_page_scheduled_maintenance`**: its maintenance events
@@ -336,6 +338,8 @@ Beside the tools for each kind of record, the server has tools made for respondi
 A typical loop: `list_incidents` → `acknowledge_incident` → investigate with `list_logs` → `add_incident_note` (public) → `resolve_incident`.
 
 The **`oneuptime_whoami`** tool returns the project your credentials belong to (its ID and name). For a client that signed in, it also says who it is signed in as and whether it may make changes. It is a good first call for an agent to find its bearings, and since create tools take `projectId` from the credentials, the agent never has to pass a project ID.
+
+The **`get_setup_health`** tool checks what is misconfigured or missing in the project (monitors with no on-call policy, unverified notification methods, disconnected probes, status pages without monitors) and returns the recommended fix for each finding. It changes nothing.
 
 The **`get_data_table_freshness`** tool tells an agent whether a table Data Observability watches is fresh, before it uses the data: fresh or late by the table's own rhythm, when it last changed, its open alerts, and how the latest run of each pipeline that writes it went. Pass `table` as `schema.table`, the table's name alone, or its ID. It changes nothing.
 
@@ -527,8 +531,10 @@ The MCP server is stateless: it neither issues nor tracks session ids, so every 
 | Alerts | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Status pages | Status Page, Status Page Announcement |
 | Scheduled maintenance | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Teams and on-call | Team, On-Call Policy |
+| Teams and on-call | Team, On-Call Policy, On-Call Schedule |
 | Labels | Label |
+| Services, SLOs and hosts | Service, Service Level Objective, Host |
+| Workflows and runbooks | Workflow, Runbook |
 | Security | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
 | Data security | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Data observability | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |

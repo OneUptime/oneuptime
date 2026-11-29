@@ -1,6 +1,12 @@
 import { MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH } from "../../Types/DataSecurity/TelemetryLeakFix";
 import { normalizeLogBodyToErrorPattern } from "../Telemetry/LogErrorPattern";
-import { isCodeWord, WordPlace } from "./CodeWords";
+import {
+  isCodeWord,
+  japaneseWordParts,
+  WordPart,
+  WordPlace,
+} from "./CodeWords";
+import { holdsJapanese } from "./CodeWordsOfOtherLanguages";
 import BUILT_IN_DETECTORS from "./Detectors/Index";
 import { findSensitiveValues, ScanDetector, TextMatch } from "./TextScanner";
 
@@ -101,8 +107,11 @@ const SLOT_WORD: RegExp = /^\uE000[a-z]+\uE001$/;
 // What no template keeps: the C0 controls and DEL.
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARACTERS: RegExp = /[\u0000-\u001f\u007f]/g;
-// Two letters in a row: a word of the code's to find the line by.
-const CODE_WORD: RegExp = /[A-Za-z]{2,}/;
+/*
+ * Two letters in a row, of any script: a word of the code's to find the
+ * line by - "Zahlung", "注文" (#11339) as much as "Payment".
+ */
+const CODE_WORD: RegExp = /\p{L}{2,}/u;
 // The punctuation around a word, kept when the word is masked.
 const LEADING_PUNCTUATION: RegExp = /^[("'[{]*/;
 const TRAILING_PUNCTUATION: RegExp = /[)"'\]},.:;!?]*$/;
@@ -540,6 +549,46 @@ function isFieldName(template: string, start: number, end: number): boolean {
   return template[after] === ":";
 }
 
+interface MaskedPiece {
+  text: string;
+  // It starts with a part masked: one value with a value right before it.
+  startsWithValue: boolean;
+  endsWithValue: boolean;
+}
+
+/*
+ * A piece's parts, those kept as they are and the rest masked, parts
+ * masked side by side one value - and the first one value with the value
+ * before the piece, when `joinsValueBefore`.
+ */
+function maskParts(
+  parts: ReadonlyArray<WordPart>,
+  joinsValueBefore: boolean,
+): MaskedPiece {
+  let text: string = "";
+  let endsWithValue: boolean = joinsValueBefore;
+
+  for (const part of parts) {
+    if (part.isKept) {
+      text += part.text;
+      endsWithValue = false;
+      continue;
+    }
+
+    if (!endsWithValue) {
+      text += VALUE_PLACEHOLDER;
+    }
+
+    endsWithValue = true;
+  }
+
+  return {
+    text: text,
+    startsWithValue: parts.length > 0 && !parts[0]!.isKept,
+    endsWithValue: endsWithValue,
+  };
+}
+
 /*
  * A TEMPLATE WITH EVERY WORD NO RECORD CAN PROVE IS THE CODE'S MASKED
  * (#11098, #11204).
@@ -590,8 +639,20 @@ export function maskUnprovenWords(template: string): string {
     const gap: string = template.slice(copiedUpTo, start);
     const place: WordPlace = { atSentenceStart: startsSentence(gap, isFirst) };
     const isWord: boolean = piece[0] !== "<";
-    const keep: boolean =
-      !isWord || isFieldName(template, start, end) || isCodeWord(piece, place);
+    let keep: boolean = !isWord || isFieldName(template, start, end);
+    // Japanese runs its words together: read by the words it is made of, once (#11339).
+    let japaneseParts: Array<WordPart> | null = null;
+
+    if (!keep && holdsJapanese(piece)) {
+      japaneseParts = japaneseWordParts(piece);
+      keep =
+        japaneseParts.length > 0 &&
+        japaneseParts.every((part: WordPart): boolean => {
+          return part.isKept;
+        });
+    } else if (!keep) {
+      keep = isCodeWord(piece, place);
+    }
 
     isFirst = false;
     copiedUpTo = end;
@@ -603,7 +664,28 @@ export function maskUnprovenWords(template: string): string {
     }
 
     // Words masked side by side, spaces between them, are one value.
-    if (endsWithValue && !gap.trim()) {
+    const joinsValueBefore: boolean = endsWithValue && !gap.trim();
+
+    /*
+     * Japanese runs its words together (#11339): the code's words of it
+     * kept, and the rest - a name, a username - masked where it stands,
+     * "<value>の注文が失敗しました".
+     */
+    if (
+      japaneseParts &&
+      japaneseParts.some((part: WordPart): boolean => {
+        return part.isKept;
+      })
+    ) {
+      const read: MaskedPiece = maskParts(japaneseParts, joinsValueBefore);
+
+      masked +=
+        (read.startsWithValue && joinsValueBefore ? "" : gap) + read.text;
+      endsWithValue = read.endsWithValue;
+      continue;
+    }
+
+    if (joinsValueBefore) {
       continue;
     }
 

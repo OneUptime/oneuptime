@@ -2,6 +2,7 @@
   "ui": {
     "docs": "Документация",
     "documentation": "Документация",
+    "apiReference": "Справочник API",
     "homePage": "Главная страница",
     "menu": "Меню",
     "openNavigation": "Открыть навигацию",
@@ -252,7 +253,7 @@
     "Running a Runbook": "Выполнение runbook-а",
     "Runbook Triggers": "Триггеры runbook-а",
     "Runbook Variables": "Переменные runbook-ов",
-    "Runbook Agents": "Агенты runbook-ов",
+    "Runners": "Runner-ы",
     "Runbook Configuration & Safety": "Конфигурация и безопасность runbook-ов",
     "Forms Overview": "Обзор форм",
     "Building a Form": "Создание формы",

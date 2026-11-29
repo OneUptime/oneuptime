@@ -1686,6 +1686,13 @@ export function getCoveredPlaces(): Array<BreachPlace> {
 export enum ExposureDraftPart {
   // What happened, what it means and what to do first.
   Explanation = "explanation",
+  /*
+   * From an organization that holds the data for another to the data's
+   * owner (#11513): drafted only once a person says it does
+   * (ExposureDataHeldFor), since a holder's first job is usually to tell
+   * the owner, which then sends the other notices.
+   */
+  OwnerNotice = "ownerNotice",
   RegulatorNotice = "regulatorNotice",
   PeopleNotice = "peopleNotice",
   InternalSummary = "internalSummary",
@@ -1693,6 +1700,7 @@ export enum ExposureDraftPart {
 
 export const EXPOSURE_DRAFT_PARTS: ReadonlyArray<ExposureDraftPart> = [
   ExposureDraftPart.Explanation,
+  ExposureDraftPart.OwnerNotice,
   ExposureDraftPart.RegulatorNotice,
   ExposureDraftPart.PeopleNotice,
   ExposureDraftPart.InternalSummary,
@@ -1700,16 +1708,47 @@ export const EXPOSURE_DRAFT_PARTS: ReadonlyArray<ExposureDraftPart> = [
 
 // The notices addressed to someone else: they name only laws that may apply.
 export const EXPOSURE_NOTICES_TO_OTHERS: ReadonlyArray<ExposureDraftPart> = [
+  ExposureDraftPart.OwnerNotice,
   ExposureDraftPart.RegulatorNotice,
   ExposureDraftPart.PeopleNotice,
 ];
 
-// The three drafts a person edits and copies, in the order the page folds them.
+/*
+ * The drafts a person edits and copies, in the order the page folds them:
+ * the notice to the data's owner first, as it is usually due first.
+ */
 export const EXPOSURE_NOTICE_PARTS: ReadonlyArray<ExposureDraftPart> = [
+  ExposureDraftPart.OwnerNotice,
   ExposureDraftPart.RegulatorNotice,
   ExposureDraftPart.PeopleNotice,
   ExposureDraftPart.InternalSummary,
 ];
+
+/*
+ * Whether an assessment has a part (#11513): every part but the notice to
+ * the data's owner, which only an organization that holds the data for
+ * another sends - once a person says it does. Unanswered, or answered
+ * that the data is the organization's own, the part is neither drafted
+ * nor shown, and a draft of it kept from an earlier answer waits.
+ */
+export function isExposureDraftPartOf(
+  part: ExposureDraftPart,
+  assessment: Pick<StoredExposureAssessment, "dataHeldFor"> | null | undefined,
+): boolean {
+  return (
+    part !== ExposureDraftPart.OwnerNotice ||
+    assessment?.dataHeldFor?.forAnother === true
+  );
+}
+
+// An assessment's parts, in order (isExposureDraftPartOf).
+export function getExposureDraftPartsOf(
+  assessment: Pick<StoredExposureAssessment, "dataHeldFor"> | null | undefined,
+): Array<ExposureDraftPart> {
+  return EXPOSURE_DRAFT_PARTS.filter((part: ExposureDraftPart): boolean => {
+    return isExposureDraftPartOf(part, assessment);
+  });
+}
 
 export function isExposureDraftPart(
   value: unknown,
@@ -1724,6 +1763,7 @@ export const EXPOSURE_DRAFT_PART_TITLES: Readonly<
   Record<ExposureDraftPart, string>
 > = {
   [ExposureDraftPart.Explanation]: translationKey("What This Means"),
+  [ExposureDraftPart.OwnerNotice]: translationKey("Notice to the Data's Owner"),
   [ExposureDraftPart.RegulatorNotice]: translationKey(
     "Notice to the Regulator",
   ),
@@ -1739,6 +1779,8 @@ export const EXPOSURE_DRAFT_PART_ASKS: Readonly<
 > = {
   [ExposureDraftPart.Explanation]:
     "two to four short sentences for the person working the case: what happened, what it means for the people the data is about, and what to do first - name the obligation that is due first, with its deadline as the facts give it",
+  [ExposureDraftPart.OwnerNotice]:
+    "a notice to the organization the data is held for, the data's owner, from the organization that holds it: what happened and when it was found, when the exposure started and ended, which kinds of the owner's data and about how many records the facts give, whether reads were logged, the secrets to rotate, and what was done - then each notice owed to the data's owner that may apply, with its law, its deadline exactly as the fact words it, and what the fact says the notice must carry; the owner's own notices, to regulators and to the people, are the owner's to send, so never say they were sent - with a placeholder in square brackets for what only the team knows, such as [name of your contact at the data's owner]",
   [ExposureDraftPart.RegulatorNotice]:
     "a notice to the regulator of the obligation that is due first (or, when none is, the first that may apply): the nature of the breach, the categories and approximate numbers of people and records the facts give, when it started and ended, its likely consequences, and the measures taken - with a placeholder in square brackets for each thing only the team knows, such as [contact details of your data protection officer]",
   [ExposureDraftPart.PeopleNotice]:
@@ -2404,16 +2446,22 @@ export function mergeExposureDrafts(data: {
   };
 }
 
-// The parts OneUptime AI may draft: those no person edited.
+/*
+ * The parts OneUptime AI may draft: the assessment's (isExposureDraftPartOf
+ * - the notice to the data's owner once a person says the organization
+ * holds the data for another, #11513) that no person edited.
+ */
 export function getDraftableExposureParts(
   assessment: StoredExposureAssessment | null,
 ): Array<ExposureDraftPart> {
-  return EXPOSURE_DRAFT_PARTS.filter((part: ExposureDraftPart): boolean => {
-    return (
-      assessment?.sections[part]?.source !==
-      ImpactAssessmentSectionSource.Edited
-    );
-  });
+  return getExposureDraftPartsOf(assessment).filter(
+    (part: ExposureDraftPart): boolean => {
+      return (
+        assessment?.sections[part]?.source !==
+        ImpactAssessmentSectionSource.Edited
+      );
+    },
+  );
 }
 
 export const EXPOSURE_DRAFT_TOO_LONG_MESSAGE: string = translationKey(
@@ -2481,21 +2529,24 @@ export function getStaleExposureDraftParts(data: {
     return [];
   }
 
-  return EXPOSURE_DRAFT_PARTS.filter((part: ExposureDraftPart): boolean => {
-    const section: ExposureDraftSection | undefined =
-      data.assessment!.sections[part];
+  // A part the assessment does not have now is not shown, so is never stale.
+  return getExposureDraftPartsOf(data.assessment).filter(
+    (part: ExposureDraftPart): boolean => {
+      const section: ExposureDraftSection | undefined =
+        data.assessment!.sections[part];
 
-    if (!section?.factsHash) {
-      return false;
-    }
+      if (!section?.factsHash) {
+        return false;
+      }
 
-    const keys: Array<string> =
-      section.source === ImpactAssessmentSectionSource.Edited
-        ? allKeys(data.facts)
-        : section.factKeys;
+      const keys: Array<string> =
+        section.source === ImpactAssessmentSectionSource.Edited
+          ? allKeys(data.facts)
+          : section.factKeys;
 
-    return getFactsHash({ facts: data.facts, keys }) !== section.factsHash;
-  });
+      return getFactsHash({ facts: data.facts, keys }) !== section.factsHash;
+    },
+  );
 }
 
 // Where a person says the people live: the places, each once; none takes the answer back.

@@ -1,4 +1,6 @@
+import { ReceivesIngressTraffic } from "../EnvironmentConfig";
 import Express from "../Utils/Express";
+import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import Redis from "./Redis";
 import {
   ValkeySocketIOClusterBus,
@@ -31,14 +33,33 @@ export default abstract class IO {
     }
 
     const server: http.Server = Express.getHttpServer();
+    const bus: ValkeySocketIOClusterBus = new ValkeySocketIOClusterBus();
 
     this.socketServer = new SocketIO.Server(server, {
       path: RealtimeRoute.toString(),
       // A constructor of the namespace, as socket.io makes its adapters.
       adapter: createSocketIOClusterAdapter({
-        bus: new ValkeySocketIOClusterBus(),
+        bus,
+        advertiseMember: ReceivesIngressTraffic,
       }) as unknown as SocketIO.ServerOptions["adapter"],
     });
+
+    /*
+     * Broadcast ADAPTER_CLOSE immediately on SIGTERM so peers drop this pod
+     * from their nodesMap right away instead of hitting 2-5s ACK timeouts.
+     */
+    GracefulShutdown.registerHandler(
+      "SocketIOAdapter",
+      ShutdownPriority.Workers,
+      (): Promise<void> => {
+        try {
+          this.socketServer?.of("/").adapter.close();
+        } catch {
+          // Best effort on shutdown.
+        }
+        return Promise.resolve();
+      },
+    );
   }
 
   public static getSocketServer(): SocketIO.Server | null {

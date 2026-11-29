@@ -37,6 +37,7 @@ import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { isDataSensitivity } from "Common/Types/DataSecurity/DataSensitivity";
 
 /*
  * WHO AND WHAT CAN REACH A DATA STORE.
@@ -318,6 +319,15 @@ const AccessTable: FunctionComponent<AccessTableProps> = (
                   return access.dataStore?.sensitivity || "";
                 },
                 getElement: (access: DataStoreAccess): ReactElement => {
+                  /*
+                   * Only a sensitivity read is drawn: one left out of a
+                   * store the reader's labels, owners or blocks do not let
+                   * them read it on (#10472) is no "Public".
+                   */
+                  if (!isDataSensitivity(access.dataStore?.sensitivity)) {
+                    return <TableEmptyValue />;
+                  }
+
                   return (
                     <SensitivityPill
                       sensitivity={access.dataStore?.sensitivity}

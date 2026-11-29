@@ -5,6 +5,8 @@ import {
 } from "../../Types/Telemetry/ScrubRule";
 import { DataTypeDetector } from "../DataSecurity/Detector";
 import { IP_ADDRESS_DETECTORS } from "../DataSecurity/Detectors/ContactDetectors";
+import { foldDigits } from "../DataSecurity/DigitReadings";
+import { foldFullwidthLetters } from "../DataSecurity/FullwidthForms";
 import PercentDecodedText from "../DataSecurity/PercentDecodedText";
 import { findDetectorRanges } from "../DataSecurity/TextReadings";
 import IpCanonicalUtil from "../IpCanonicalUtil";
@@ -108,11 +110,15 @@ export default class ScrubIpAddress {
    * address in RFC 5952's form ("2001:DB8:0:0:0:0:0:1" is "2001:db8::1").
    * An address written in a percent-encoded URL is read with its escapes
    * read: "2001%3Adb8%3A%3A1" is "2001:db8::1", so its token, its mask and
-   * what the address vault keeps are those of the address (#10467). Text
+   * what the address vault keeps are those of the address (#10467). And
+   * one typed in another script's digits or wholly in fullwidth is read as
+   * the detectors read it (#11340): "１９２．０．２．１" is "192.0.2.1". Text
    * that is no address comes back as it is.
    */
   public static canonicalize(address: string): string {
-    const trimmed: string = PercentDecodedText.readableOf(address).trim();
+    const trimmed: string = foldFullwidthLetters(
+      foldDigits(PercentDecodedText.readableOf(address)),
+    ).trim();
 
     if (!IP.isIP(trimmed)) {
       return address;

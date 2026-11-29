@@ -6,6 +6,7 @@ import {
   DATA_SOURCE_MAX_RESPONSE_SIZE_IN_BYTES,
   DATA_SOURCE_QUERY_TIMEOUT_IN_MS,
 } from "../../../Types/DataSource/DataSourceLimits";
+import { withRequestErrorCause } from "../../../Utils/RequestErrorCode";
 import OutboundUserAgent from "../OutboundUserAgent";
 import DataSourceEgressGuard, {
   EgressGuardOptions,
@@ -287,10 +288,19 @@ export default class DataSourceHttpFetch {
         throw getDataSourceHttpStatusError(error.response.status, responseBody);
       }
 
-      throw new BadDataException(
-        `Could not reach data source: ${API.getFriendlyErrorMessage(
-          error as Error,
-        )}`,
+      /*
+       * The error the request failed with stays its cause, so a caller that
+       * words a refused certificate reads its TLS code (getRequestErrorCode)
+       * rather than this sentence: CrowdSec's Local API client says which
+       * certificate failed (#11517).
+       */
+      throw withRequestErrorCause(
+        new BadDataException(
+          `Could not reach data source: ${API.getFriendlyErrorMessage(
+            error as Error,
+          )}`,
+        ),
+        error,
       );
     } finally {
       httpAgent.destroy();

@@ -422,8 +422,9 @@ describe("the detection rule library's queries, written down, read as nothing", 
  * Values a team writes down - a rule exception's value, an address range,
  * a rule's text - are compared through SecurityValueMatch and the Sigma
  * compiler. What holds a scan word is kept out of the plan (issue
- * #10571); everything else stays a constant ClickHouse plans with, so a
- * bloom filter or token index still prunes by it.
+ * #10571); so is every other value SecurityValueMatch compares (issues
+ * #11622, #11623) - a user's name, an address, a range - which it reads
+ * through lowerUTF8 or isIPAddressInRange, where no index reads it.
  */
 describe("values a team writes down: what holds a scan word stays out of the plan", () => {
   function column(name: string): Statement {
@@ -446,18 +447,28 @@ describe("values a team writes down: what holds a scan word stays out of the pla
     }
   });
 
-  test("any other value stays a constant the planner reads, for the indexes", () => {
-    for (const statement of [
-      buildTextMatchesValue(column("principalUser"), "alice", {
-        isAddressRange: false,
-      }),
-      buildTextMatchesValue(column("targetResource"), "/health*", {
-        isAddressRange: false,
-      }),
-      buildIpInRangeExpression(column("principalIp"), "10.0.0.0/8"),
-    ]) {
-      expect(statement.query).not.toContain("unhex(");
-      expect(statement.query).toContain("{p");
+  test("any other value is kept out of the plan too: no index reads it there (#11623)", () => {
+    for (const [statement, value] of [
+      [
+        buildTextMatchesValue(column("principalUser"), "alice", {
+          isAddressRange: false,
+        }),
+        "alice",
+      ],
+      [
+        buildTextMatchesValue(column("targetResource"), "/health*", {
+          isAddressRange: false,
+        }),
+        "/health",
+      ],
+      [
+        buildIpInRangeExpression(column("principalIp"), "10.0.0.0/8"),
+        "10.0.0.0/8",
+      ],
+    ] as Array<[Statement, string]>) {
+      expect(statement.query).toContain("unhex(identity({p");
+      expect(echoStatement(statement)).not.toContain(value);
+      expect(echoStatementAsPlanned(statement)).not.toContain(value);
     }
   });
 });

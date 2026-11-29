@@ -37,7 +37,7 @@ import {
 } from "@opentelemetry/sdk-metrics";
 import type { PushMetricExporter } from "@opentelemetry/sdk-metrics/build/src/export/MetricExporter";
 import * as opentelemetry from "@opentelemetry/sdk-node";
-import { SpanExporter, SpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { SpanExporter } from "@opentelemetry/sdk-trace-base";
 import {
   ATTR_SERVICE_NAME,
   ATTR_SERVICE_VERSION,
@@ -339,21 +339,20 @@ export default class Telemetry {
         );
       }
 
-      const loggerProviderConfig: LoggerProviderConfig = {
-        resource: loggerProviderResource,
-      };
-
       if (logRecordProcessors.length > 0) {
-        (
-          loggerProviderConfig as LoggerProviderConfig & {
-            processors?: Array<LogRecordProcessor>;
-          }
-        ).processors = logRecordProcessors;
+        const loggerProviderConfig: LoggerProviderConfig & {
+          processors?: Array<LogRecordProcessor>;
+        } = {
+          resource: loggerProviderResource,
+          processors: logRecordProcessors,
+        };
+
+        this.loggerProvider = new LoggerProvider(loggerProviderConfig);
+
+        logs.setGlobalLoggerProvider(this.loggerProvider);
+      } else {
+        this.loggerProvider = null;
       }
-
-      this.loggerProvider = new LoggerProvider(loggerProviderConfig);
-
-      logs.setGlobalLoggerProvider(this.loggerProvider);
 
       this.warnAboutUnreadableHeaders(headersRead);
 
@@ -378,39 +377,40 @@ export default class Telemetry {
         }
       }
 
+      const hasAnyExporter: boolean = Boolean(
+        traceExporter || this.metricReader || logRecordProcessors.length > 0,
+      );
+
       const nodeSdkConfiguration: Partial<opentelemetry.NodeSDKConfiguration> =
         {
           idGenerator: new AWSXRayIdGenerator(),
           instrumentations: [],
           resource:
             loggerProviderResource as unknown as opentelemetry.NodeSDKConfiguration["resource"],
-          autoDetectResources: true,
+          autoDetectResources: hasAnyExporter,
         };
 
       /*
-       * Always run the ContextSpanProcessor so the ambient TelemetryContext
-       * attributes (projectId, userId, monitorId, incidentId, requestId, ...)
-       * are stamped onto every span at creation. The BatchSpanProcessor that
-       * actually exports spans is added after it, and only when an exporter is
-       * configured. (traceExporter is deprecated in favour of spanProcessors.)
+       * Only attach ContextSpanProcessor and the BatchSpanProcessor when a
+       * trace exporter is configured. Registering a span processor without an
+       * exporter still installs a live BasicTracerProvider with AlwaysOnSampler,
+       * allocating real spans and random IDs on every queue job and span helper
+       * even when tracing is turned off.
        */
-      const spanProcessors: Array<SpanProcessor> = [new ContextSpanProcessor()];
-
       if (traceExporter) {
         /*
          * Not the SDK's default queue: it dropped worker jobs' spans, roots
          * included, without a word. SpanExportQueue sets larger limits
          * (OTEL_BSP_* override them) and counts and logs every drop.
          */
-        spanProcessors.push(
+        nodeSdkConfiguration.spanProcessors = [
+          new ContextSpanProcessor(),
           createSpanExportProcessor({
             exporter: traceExporter,
             meterProvider: this.getMeterProvider(),
           }),
-        );
+        ];
       }
-
-      nodeSdkConfiguration.spanProcessors = spanProcessors;
 
       /*
        * We will skip this becasue we're attachng this metric reader to the meter provider later.

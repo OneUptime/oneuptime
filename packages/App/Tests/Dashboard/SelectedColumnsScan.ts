@@ -7,8 +7,16 @@ import {
 } from "./RelationSelectScan";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import ColumnRefusalMessage from "Common/Server/Types/Database/Permissions/ColumnRefusalMessage";
-import HeldPermissionsUtil from "Common/Types/HeldPermissions";
-import Permission from "Common/Types/Permission";
+import UserPermissionUtil from "Common/Server/Utils/UserPermission/UserPermission";
+import HeldPermissionsUtil, {
+  HeldPermissions,
+} from "Common/Types/HeldPermissions";
+import ObjectID from "Common/Types/ObjectID";
+import Permission, {
+  PermissionHelper,
+  UserPermission,
+  UserTenantAccessPermission,
+} from "Common/Types/Permission";
 import fs from "fs";
 import path from "path";
 
@@ -36,11 +44,14 @@ import path from "path";
  * (RelationSelectScan.collectSelectedColumnSites: written out, or a
  * constant named or spread in) is weighed as SelectPermission weighs it
  * (HeldPermissionsUtil.canSelectColumn), once for each reader its table
- * lets in: a person signed in - who holds Public, User and CurrentUser
- * whatever their teams say - with one of the table's read permissions, and,
- * on an operational resource, one with Read All Operational Resources. A
- * column one of them may not read, or that the table does not have, is a
- * finding.
+ * lets in: a person signed in with one of the table's read permissions,
+ * and, on an operational resource, one with Read All Operational
+ * Resources. Each holds what the server gives them besides that one
+ * (getReaderHeldPermissions): Public, User and Logged in User whatever
+ * their teams say, and - let in by a permission a team of the project
+ * holds - what being one of its members gives: Project User, and the rows
+ * every project's set starts with (#11615). A column one of them may not
+ * read, or that the table does not have, is a finding.
  *
  * A read made by a file that asks the gate about that column by its name
  * (PermissionGate.canReadColumn(new Probe(), "reportedVersion")) is
@@ -68,6 +79,65 @@ export const SIGNED_IN_PERMISSIONS: Array<Permission> = [
   Permission.CurrentUser,
 ];
 
+// The project a reader's rows are built in: the rows name no project of their own.
+const READER_PROJECT_ID: ObjectID = new ObjectID(
+  "6e1d2c3b-4a59-4687-9a1b-2c3d4e5f6a7b",
+);
+
+/*
+ * WHAT A READER HOLDS, AS THE SERVER BUILDS IT FOR THEIR REQUESTS (#11615).
+ *
+ * A person's set in a project is what their teams hold there and, whatever
+ * those teams say, what every member holds: the rows every project's set
+ * starts with (UserPermissionUtil.getDefaultUserTenantAccessPermission -
+ * Logged in User, and the SSO marker, Permission.UnAuthorizedSsoUser) and
+ * membership itself (UserPermissionUtil.withProjectUserPermission: Project
+ * User). AccessTokenService builds every member's set so, the server's
+ * checks read it, and the member's browser keeps it as their snapshot
+ * (PermissionGate reads it with HeldPermissionsUtil.fromRows, as here).
+ *
+ * So a reader let in by a permission a team of the project holds
+ * (PermissionHelper.isAssignableToTenant) is weighed with those rows
+ * beside it, built by the same functions: a column whose list names
+ * Project User is read by every member, whatever their role. The guard
+ * once weighed a reader without them, and listed 34 reads of the project's
+ * settings as refused to its billing roles and Security Admin, which the
+ * server answers them (#11615). A reader let in by a permission no team holds -
+ * Public, User, Logged in User - is weighed with it alone: they need not
+ * be a member at all.
+ */
+export const getReaderHeldPermissions: (
+  reader: Permission,
+) => HeldPermissions = (reader: Permission): HeldPermissions => {
+  const readerRow: UserPermission = {
+    permission: reader,
+    labelIds: [],
+    isBlockPermission: false,
+    _type: "UserPermission",
+  };
+
+  if (!PermissionHelper.isAssignableToTenant(reader)) {
+    return HeldPermissionsUtil.fromRows({
+      rows: [readerRow],
+      globalPermissions: SIGNED_IN_PERMISSIONS,
+    });
+  }
+
+  const defaults: UserTenantAccessPermission =
+    UserPermissionUtil.getDefaultUserTenantAccessPermission(READER_PROJECT_ID);
+
+  const member: UserTenantAccessPermission =
+    UserPermissionUtil.withProjectUserPermission({
+      ...defaults,
+      permissions: [...defaults.permissions, readerRow],
+    });
+
+  return HeldPermissionsUtil.fromRows({
+    rows: member.permissions,
+    globalPermissions: SIGNED_IN_PERMISSIONS,
+  });
+};
+
 export interface SelectedColumnFinding {
   site: SelectedColumnSite;
   // "<file> <Model>.<column>": what the known list names a finding by.
@@ -88,16 +158,33 @@ export interface SelectedColumnsScan {
 }
 
 /*
+ * The two markers no Dashboard reader holds alone (#11653). The SSO marker
+ * alone is held by a session that has not signed in with the SSO its
+ * project requires: every request in the project refuses it, and the
+ * Dashboard sends it to the project's SSO page, so it reads no page of the
+ * project - only the project list across projects, which
+ * UnAuthorizedSsoUserReadsGuard holds. Every member holds it too, beside
+ * Project User, and is weighed as the member they are. Project API Key is
+ * held by API keys alone, which read no Dashboard page.
+ */
+export const NOT_DASHBOARD_READERS: ReadonlyArray<Permission> = [
+  Permission.UnAuthorizedSsoUser,
+  Permission.ProjectApiKey,
+];
+
+/*
  * The readers a table lets in, each by the one permission that lets them
  * in: its read permissions, and its operation's wildcard on an operational
- * resource.
+ * resource - but the markers no Dashboard reader holds alone.
  */
 export const getTableReaders: (model: BaseModel) => Array<Permission> = (
   model: BaseModel,
 ): Array<Permission> => {
   const tablePermissions: Array<Permission> = Array.from(
     new Set(model.getReadPermissions() || []),
-  );
+  ).filter((permission: Permission): boolean => {
+    return !NOT_DASHBOARD_READERS.includes(permission);
+  });
   const wildcard: Permission | null = HeldPermissionsUtil.getModelWildcard({
     isOperationalResource: model.isOperationalResource,
     operation: "read",
@@ -124,7 +211,7 @@ export const getRefusedReaders: (
 
   return getTableReaders(model).filter((reader: Permission): boolean => {
     return !HeldPermissionsUtil.canSelectColumn(
-      HeldPermissionsUtil.fromPermissions([reader, ...SIGNED_IN_PERMISSIONS]),
+      getReaderHeldPermissions(reader),
       {
         column: column,
         isOperationalResource: model.isOperationalResource,

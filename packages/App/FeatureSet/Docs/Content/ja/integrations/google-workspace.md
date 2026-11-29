@@ -45,7 +45,7 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 1. [Google 管理コンソール](https://admin.google.com) で特権管理者として **Security → Access and data control → API controls → Manage domain-wide delegation** を開き、**Add new** を選びます。
 2. **Client ID** にサービスアカウントの **Unique ID** を、**OAuth scope** に `https://www.googleapis.com/auth/admin.reports.audit.readonly` を入力します。**Authorize** を選びます。Google での反映には数分かかることがあります。
 3. プレイブックでユーザーの停止、停止の解除、サインアウトを行うには ( [封じ込め](/docs/telemetry/security-cases#封じ込め) を参照)、同じクライアントのスコープに `https://www.googleapis.com/auth/admin.directory.user` と `https://www.googleapis.com/auth/admin.directory.user.security` をカンマ区切りで追加します。その場合、接続が代理で動作する管理者は、それらのユーザーを管理する管理者である必要があります。
-4. 攻撃がグループに追加したアカウントがそのグループから外されたことを [セキュリティケース](/docs/telemetry/security-cases#oneuptime-によるステップのチェック) がチェックできるようにするには、同じ方法で `https://www.googleapis.com/auth/admin.directory.group.member.readonly` を追加します。このスコープはグループのメンバーだけを読み取り、ほかには何も読み取りません。グループを読み取れる管理者が必要です。これがない場合、ケースはそうした変更をひとつずつ挙げてあなたが確認し、追加するスコープを示します。変更できる人には、**セキュリティイベント → 接続** にあるこの接続のフォームへのリンクも示します。
+4. 攻撃がグループに追加したアカウントがそのグループから外されたことを [セキュリティケース](/docs/telemetry/security-cases#oneuptime-によるステップのチェック) がチェックできるようにするには、同じ方法で `https://www.googleapis.com/auth/admin.directory.group.member.readonly` を追加します。このスコープはグループのメンバーだけを読み取り、ほかには何も読み取りません。グループを読み取れる管理者が必要です。これがない場合、ケースはそうした変更をひとつずつ挙げてあなたが確認し、追加するスコープを示します。変更できる人には、**セキュリティイベント → 接続** にあるこの接続のフォームへのリンクも示します。**接続をテスト** は、ケースで必要になる前に、このスコープがあるかどうかを **Read groups for security cases** で示します。
 
 ### OneUptime で接続を追加する
 
@@ -118,6 +118,7 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 | **Authenticate with Google** | Google がサービスアカウントに管理者として動作することを許可すること。つまり、ドメイン全体の委任が設定されていること。 |
 | **Read the audit logs** | 過去 24 時間のサインインと管理のログを読み取れること。 |
 | **Read Drive activity** | オプションがオンの場合のみ。ドライブのログを読み取れること。 |
+| **Read groups for security cases** | Google がサービスアカウントに `https://www.googleapis.com/auth/admin.directory.group.member.readonly` で管理者としてグループのメンバーを読み取ることを許可すること。セキュリティケースはこれでグループの変更をチェックします。このスコープがない場合は警告となり、追加するスコープを示します。ポーリングはこのスコープがなくても動作するためです。 |
 | **Activities available to import** | 過去 24 時間のサインインと管理のアクティビティの件数。それぞれ最大 1,000 件までなので、`1000+` はそれ以上を意味します。まったくない場合は警告です。 |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptime 側の状態。プロセスが Worker キューのジョブを取得していること、ポーリングジョブが毎分実行されていること、セキュリティイベントのストアが応答すること。 |
 | **スケジュールされたポーリング** | 保存済みの接続について、ポーリングがオンであること、worker を待って止まっている実行がないこと、ポーリングが予定どおり実行されていること。 |

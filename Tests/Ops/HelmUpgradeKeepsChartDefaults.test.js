@@ -784,6 +784,7 @@ describe("install.sh upgrades keep the values set and take the new chart's defau
     const result = childProcess.spawnSync(
       "bash",
       [
+        "--norc",
         "-c",
         `sudo() { "$@"; }\nhelm() { "${helm}" "$@"; }\n${helper}\nupgradeKeepingValues fi oneuptime/OneUptime --set image.tag=9.9.9`,
       ],

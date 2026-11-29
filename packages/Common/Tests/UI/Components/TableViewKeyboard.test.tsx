@@ -352,6 +352,7 @@ describe("A saved view's rename and delete, with the keyboard alone (#6922)", ()
       "Offline monitors",
       "Rename view Offline monitors",
       "Delete view Offline monitors",
+      "Update Current View",
       "Save as New View",
     ]);
 

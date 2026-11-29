@@ -159,7 +159,7 @@ describe("release.yml: android-agent-build", () => {
  * nothing in its environment but PATH and what the test hands it.
  */
 function runStepScript(script, env) {
-  const result = spawnSync("bash", ["-e", "-c", script], {
+  const result = spawnSync("bash", ["--norc", "-e", "-c", script], {
     encoding: "utf8",
     timeout: 60000,
     env: { PATH: process.env.PATH, ...env },

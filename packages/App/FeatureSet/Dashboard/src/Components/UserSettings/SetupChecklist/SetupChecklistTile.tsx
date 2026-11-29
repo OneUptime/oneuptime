@@ -1,4 +1,5 @@
 import {
+  getSetupStepDetailText,
   SetupStep,
   SetupStepImportance,
   SetupStepStatus,
@@ -208,7 +209,7 @@ const SetupChecklistTile: FunctionComponent<ComponentProps> = (
         <div className="mt-1 text-sm text-gray-500">
           {translator.translateText(step.description)}
         </div>
-        {step.detail ? (
+        {step.detailWords ? (
           <div
             data-testid={`setup-checklist-detail-${step.key}`}
             className={`mt-1 text-sm font-medium ${
@@ -219,7 +220,16 @@ const SetupChecklistTile: FunctionComponent<ComponentProps> = (
                   : "text-gray-700"
             }`}
           >
-            {translator.translateText(step.detail)}
+            {/*
+             * The sentence and its values, worded whole in the reader's
+             * language (#11523) - never `detail`, the English it fills to,
+             * which no locale has a key for. Each value is set apart, so a
+             * severity named in Latin letters stays in its place on a page
+             * read from the right.
+             */}
+            {getSetupStepDetailText(step.detailWords, translator, {
+              setsValuesApart: true,
+            })}
           </div>
         ) : (
           <></>

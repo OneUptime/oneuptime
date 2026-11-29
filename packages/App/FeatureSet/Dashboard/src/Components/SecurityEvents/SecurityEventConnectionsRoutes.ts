@@ -10,6 +10,8 @@ import Route from "Common/Types/API/Route";
  *                      case's step links to, to give a Google Workspace
  *                      connection's delegation the scope it lacks (#11376),
  *                      as Cloud > Connect opens an AWS connection's (#11039)
+ *                      - or, for a reader who may only see connections,
+ *                      the list on that one connection, named (#11553)
  */
 
 export const SECURITY_EVENT_CONNECTION_QUERY_PARAM: string = "connection";

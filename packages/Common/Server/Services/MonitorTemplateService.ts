@@ -47,6 +47,7 @@ import MonitorStepsIdentityUtil from "../../Utils/Monitor/MonitorStepsIdentityUt
 import MetricQueryCloudAggregation from "../../Utils/Metrics/MetricQueryCloudAggregation";
 import SyntheticMonitorStepsUtil from "../../Utils/Monitor/SyntheticMonitorStepsUtil";
 import MonitorStepsValuesUtil from "../../Utils/Monitor/MonitorStepsValuesUtil";
+import MonitorStepsActiveHoursDays from "../../Utils/Monitor/MonitorStepsActiveHoursDays";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import ModelPermission from "../Types/Database/Permissions/Index";
 import Query from "../Types/Database/Query";
@@ -243,6 +244,14 @@ export class Service extends ProjectReferencesService<Model> {
       MetricQueryCloudAggregation.fillMissingAggregationsOfSteps(
         createBy.data.monitorSteps as MonitorSteps,
       );
+
+      /*
+       * Each criteria's active hours on the days they name (#11522), which
+       * every monitor made or synced from the template takes.
+       */
+      MonitorStepsActiveHoursDays.holdToTheirDays({
+        monitorSteps: createBy.data.monitorSteps as MonitorSteps,
+      });
     }
 
     return { createBy, carryForward: null };
@@ -372,6 +381,14 @@ export class Service extends ProjectReferencesService<Model> {
           (updateBy.data.monitorType as MonitorType | undefined) ||
           template.monitorType,
         monitorSteps: updateBy.data.monitorSteps as MonitorSteps | JSONObject,
+      });
+      /*
+       * Their active hours on the days they name (#11522), against the
+       * windows the template holds.
+       */
+      MonitorStepsActiveHoursDays.holdToTheirDays({
+        monitorSteps: updateBy.data.monitorSteps as MonitorSteps,
+        heldBefore: [template.monitorSteps],
       });
       await MonitorStepsProjectValidator.validateMonitorStepsBelongToProject({
         monitorSteps: updateBy.data.monitorSteps as MonitorSteps | JSONObject,

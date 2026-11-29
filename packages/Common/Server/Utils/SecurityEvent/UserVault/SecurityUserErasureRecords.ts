@@ -63,6 +63,7 @@ import DetectionFingerprint, {
 import { getEntityRiskFingerprint } from "../EntityRisk/SecurityEntityRiskCases";
 import JobDeadline from "../../JobDeadline";
 import logger from "../../Logger";
+import SecurityUserErasureRederive from "./SecurityUserErasureRederive";
 
 /*
  * WHAT AN ERASURE CHANGES IN POSTGRES (#10908): the person taken out of
@@ -106,8 +107,10 @@ import logger from "../../Logger";
  * 80)" reads "(email-addr)", a kept event's stamp loses threat.confidence,
  * and the detection about the match takes the severity a match on an
  * unscored indicator reads (ERASED_THREAT_INTEL_SEVERITY). The feed and
- * the indicator's type stay named. A case's priority, and an alert's or an
- * incident's severity, stay as people were paged and triaged by them.
+ * the indicator's type stay named. And what the score decided besides
+ * (#11535): the priority of the match's case, and the severity of the alert
+ * or incident it opened, are worked out again as if the match had no
+ * score, where nobody set them by hand (SecurityUserErasureRederive).
  *
  * What it does not change: what people wrote (notes, closing notes,
  * tasks, evidence, custom fields, watchlists, protected entities),
@@ -143,6 +146,12 @@ export interface UnnamedDetections {
   caseIds: Array<string>;
   // Each correlation's group value it un-named, as it was (named) and now (hashed).
   groupValues: Array<ErasedName>;
+  /*
+   * The cases of the person's threat intel matches, changed this run or
+   * before: their priority is worked out again without the indicator's
+   * confidence (SecurityUserErasureRederive, #11535).
+   */
+  matchCaseIds: Array<string>;
 }
 
 /*
@@ -695,6 +704,17 @@ export default class SecurityUserErasureRecords {
       caseIds.add(caseId);
     }
 
+    /*
+     * The priority of a case a match on the person was in, worked out again
+     * without the indicator's confidence, where nobody set it by hand
+     * (#11535). The case is counted already: its detection changed.
+     */
+    await SecurityUserErasureRederive.rederiveCasePriorities({
+      projectId: data.projectId,
+      caseIds: detections.matchCaseIds,
+      now: OneUptimeDate.getCurrentDate(),
+    });
+
     await this.deleteEntityRisk({ projectId: data.projectId, names });
 
     const proposals: number =
@@ -1032,7 +1052,7 @@ export default class SecurityUserErasureRecords {
     );
 
     if (ids.length === 0) {
-      return { caseIds: [], groupValues: [] };
+      return { caseIds: [], groupValues: [], matchCaseIds: [] };
     }
 
     const detections: Array<SecurityDetection> =
@@ -1054,12 +1074,22 @@ export default class SecurityUserErasureRecords {
       });
 
     const caseIds: Array<string> = [];
+    const matchCaseIds: Set<string> = new Set<string>();
     const groupValues: Map<string, ErasedName> = new Map<string, ErasedName>();
     const erasedIndicatorIdOf: (value: string) => string =
       this.erasedIndicatorIdOf(data.projectId);
 
     for (const detection of detections) {
       const changes: Record<string, unknown> = {};
+      const isMatchOnPerson: boolean = isThreatIntelMatchOf(
+        detection.description,
+        data.names,
+      );
+
+      // Its case's priority follows its severity: worked out again, whether this run moves it or one before did.
+      if (isMatchOnPerson && detection.securityCaseId) {
+        matchCaseIds.add(detection.securityCaseId.toString());
+      }
       const title: string | undefined | null = unnameTitle(
         detection.title,
         data.names,
@@ -1135,7 +1165,7 @@ export default class SecurityUserErasureRecords {
        * score (#11447).
        */
       if (
-        isThreatIntelMatchOf(detection.description, data.names) &&
+        isMatchOnPerson &&
         detection.severity !== ERASED_THREAT_INTEL_SEVERITY
       ) {
         changes["severity"] = ERASED_THREAT_INTEL_SEVERITY;
@@ -1156,7 +1186,11 @@ export default class SecurityUserErasureRecords {
       }
     }
 
-    return { caseIds, groupValues: Array.from(groupValues.values()) };
+    return {
+      caseIds,
+      groupValues: Array.from(groupValues.values()),
+      matchCaseIds: Array.from(matchCaseIds),
+    };
   }
 
   /*
@@ -1651,6 +1685,21 @@ export default class SecurityUserErasureRecords {
         if (!next) {
           continue;
         }
+
+        /*
+         * Its severity, worked out again without the score, where nobody set
+         * it by hand (#11535) - before the description loses the score that
+         * says what its band was, so a run that stops in between finds it.
+         */
+        await SecurityUserErasureRederive.rederiveSeriesSeverity({
+          projectId: data.projectId,
+          table: data.table,
+          record: {
+            id,
+            feedId: String(row.seriesFingerprint || "").split(":")[1] || "",
+            description: row.description,
+          },
+        });
 
         const erasedId: string = toErasedIndicatorId(next);
         // The id where the description states one, and the confidence wherever it does.

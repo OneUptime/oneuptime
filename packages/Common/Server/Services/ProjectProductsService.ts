@@ -88,13 +88,18 @@ import {
 } from "../../Types/Product/ProductUsage";
 import {
   ProjectProductSettings,
+  ProjectProductsPreset,
+  getHiddenByProjectProductsPreset,
   getHiddenProducts,
   getHiddenProductsWithData,
   isHideableProduct,
+  isProjectProductsPreset,
   parseProjectProductSettings,
   toProjectProductSettingsJSON,
   withEveryProductShown,
+  withHiddenProducts,
   withProductShown,
+  withProductsShown,
 } from "../../Types/Product/ProjectProducts";
 import { ProjectProductsAnswer } from "../../Types/Product/ProjectProductsAnswer";
 import {
@@ -457,6 +462,152 @@ export class ProjectProductsServiceClass {
         now: OneUptimeDate.getCurrentDate(),
       }),
     );
+  }
+
+  /*
+   * Shows or hides several products in one batched write (category toggle or
+   * Hide Unused Products on Project Settings > Products).
+   */
+  public async setProductsShown(
+    caller: ProjectProductsCaller,
+    data: { products: unknown; isShown: unknown },
+  ): Promise<void> {
+    this.assertCanChoose(caller.props);
+
+    if (!Array.isArray(data.products) || data.products.length === 0) {
+      throw new BadDataException(
+        "Send a non-empty list of products, by their keys, such as logs or status-pages.",
+      );
+    }
+
+    if (typeof data.isShown !== "boolean") {
+      throw new BadDataException(
+        "Say whether to show the products: isShown must be true or false.",
+      );
+    }
+
+    const parsed: Array<ProductKey> = parseProductKeys(data.products);
+
+    if (parsed.length !== new Set(data.products).size) {
+      throw new BadDataException(
+        "Choose known products, by their keys, such as logs or status-pages.",
+      );
+    }
+
+    for (const product of parsed) {
+      if (!isHideableProduct(product)) {
+        throw new BadDataException(
+          "Users, Teams and Project Settings are always shown.",
+        );
+      }
+    }
+
+    const isShown: boolean = data.isShown;
+
+    if (isShown) {
+      for (const product of parsed) {
+        await this.assertNotOffOnServer(product);
+      }
+    }
+
+    const [row, usage]: [ProjectProductsRow, ProjectUsage] = await Promise.all([
+      this.readProject(caller.projectId),
+      isShown
+        ? Promise.resolve({} as ProjectUsage)
+        : this.getProjectUsageSafely(caller.projectId),
+    ]);
+
+    const inUse: Array<ProductKey> = PRODUCT_KEYS.filter(
+      (product: ProductKey): boolean => {
+        return usage[product] === true;
+      },
+    );
+
+    await this.writeSettings(
+      caller.projectId,
+      withProductsShown({
+        current: row.settings,
+        products: parsed,
+        isShown: isShown,
+        inUse: inUse,
+        userId: caller.userId.toString(),
+        now: OneUptimeDate.getCurrentDate(),
+      }),
+    );
+  }
+
+  /*
+   * Replaces the project's hidden product list in one batched write (used by
+   * workspace presets and the opt-in goal focus toggle during onboarding).
+   */
+  public async setHiddenProducts(
+    caller: ProjectProductsCaller,
+    data: { hidden: unknown },
+  ): Promise<void> {
+    this.assertCanChoose(caller.props);
+
+    if (!Array.isArray(data.hidden)) {
+      throw new BadDataException(
+        "Send hidden as a list of products, by their keys.",
+      );
+    }
+
+    const parsed: Array<ProductKey> = parseProductKeys(data.hidden);
+
+    if (parsed.length !== new Set(data.hidden).size) {
+      throw new BadDataException(
+        "Choose known products, by their keys, such as logs or status-pages.",
+      );
+    }
+
+    for (const product of parsed) {
+      if (!isHideableProduct(product)) {
+        throw new BadDataException(
+          "Users, Teams and Project Settings are always shown.",
+        );
+      }
+    }
+
+    const usage: ProjectUsage =
+      parsed.length > 0
+        ? await this.getProjectUsageSafely(caller.projectId)
+        : {};
+
+    const inUse: Array<ProductKey> = PRODUCT_KEYS.filter(
+      (product: ProductKey): boolean => {
+        return usage[product] === true;
+      },
+    );
+
+    await this.writeSettings(
+      caller.projectId,
+      withHiddenProducts({
+        hidden: parsed,
+        inUse: inUse,
+        userId: caller.userId.toString(),
+        now: OneUptimeDate.getCurrentDate(),
+      }),
+    );
+  }
+
+  // Applies one of the shared workspace presets in one batched write.
+  public async applyPreset(
+    caller: ProjectProductsCaller,
+    preset: unknown,
+  ): Promise<void> {
+    this.assertCanChoose(caller.props);
+
+    if (!isProjectProductsPreset(preset)) {
+      throw new BadDataException(
+        "Choose a valid workspace preset, such as uptime-and-status-pages or everything.",
+      );
+    }
+
+    const validPreset: ProjectProductsPreset = preset;
+
+    await this.setHiddenProducts(caller, {
+      hidden: getHiddenByProjectProductsPreset(validPreset),
+    });
   }
 
   /*

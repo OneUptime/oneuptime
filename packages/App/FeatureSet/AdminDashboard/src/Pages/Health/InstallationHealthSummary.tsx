@@ -4,15 +4,21 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
+import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_ALL_RIGHT,
   InstallationHealthAnswer,
   InstallationHealthFinding,
   InstallationHealthLevel,
+  InstallationHealthPlural,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import { JSONObject } from "Common/Types/JSON";
-import { translationKey } from "Common/Types/Translator";
+import {
+  composedValue,
+  TemplateValues,
+  translationKey,
+} from "Common/Types/Translator";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import WhereToLookWords from "Common/UI/Components/ErrorMessage/WhereToLookWords";
@@ -43,6 +49,10 @@ import React, {
  *
  * The checklist's steps are said in its own words and fixed on its own page
  * (/admin/setup): this card does not become a second checklist.
+ *
+ * A finding's counts and times are written the reader's way here
+ * (getReaderValues): "behind by 11 hours" in their language, "since" in
+ * their zone and on their clock. The terminals read the server's English.
  */
 
 export const INSTALLATION_HEALTH_API_ROUTE: string = "/admin/health/doctor";
@@ -112,6 +122,38 @@ export const isServerSetupFinding: (
   return finding.id.startsWith("setup-");
 };
 
+/*
+ * A finding's values as its reader reads them: a count in their language's
+ * plural ("seit 11 Stunden", #11543), a time in their zone and on their
+ * clock (#10304), and every other value as the server wrote it. A count is
+ * worded with the translator its sentence is filled with, so a sentence
+ * still in English says its count in English too.
+ */
+export const getReaderValues: (
+  finding: InstallationHealthFinding,
+) => TemplateValues = (finding: InstallationHealthFinding): TemplateValues => {
+  const values: TemplateValues = { ...finding.values };
+
+  for (const [key, plural] of Object.entries(finding.plurals || {})) {
+    const count: InstallationHealthPlural = plural;
+
+    values[key] = composedValue((sentence: Translator): string => {
+      return sentence.translatePlural(
+        { one: count.one, other: count.other },
+        count.count,
+      );
+    });
+  }
+
+  for (const [key, time] of Object.entries(finding.times || {})) {
+    values[key] = OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+      OneUptimeDate.fromString(time),
+    );
+  }
+
+  return values;
+};
+
 export const FindingRow: FunctionComponent<{
   finding: InstallationHealthFinding;
 }> = (props: { finding: InstallationHealthFinding }): ReactElement => {
@@ -119,8 +161,9 @@ export const FindingRow: FunctionComponent<{
   const finding: InstallationHealthFinding = props.finding;
   const isFix: boolean = finding.level === InstallationHealthLevel.Fix;
   const title: string = translator.translateTemplate(finding.title);
+  const values: TemplateValues = getReaderValues(finding);
   const fix: string | null = finding.fix
-    ? translator.translateTemplate(finding.fix, finding.values)
+    ? translator.translateTemplate(finding.fix, values)
     : null;
 
   /*
@@ -160,7 +203,7 @@ export const FindingRow: FunctionComponent<{
           className="text-gray-700"
           data-testid="installation-health-finding-words"
         >
-          {translator.translateTemplate(finding.words, finding.values)}
+          {translator.translateTemplate(finding.words, values)}
         </p>
         {fix && isServerSetupFinding(finding) ? (
           <Link

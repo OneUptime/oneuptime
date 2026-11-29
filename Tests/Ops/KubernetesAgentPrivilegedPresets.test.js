@@ -105,7 +105,7 @@ describe("the kubernetes-agent chart reads ebpf.enabled and profiling.enabled th
 
   test("the two helpers read the switch and the platform, and nothing else", () => {
     expect(defineBody(helpers, "kubernetes-agent.ebpfEnabled")).toContain(
-      '{{- if and ((.Values.ebpf | default dict).enabled) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}',
+      '{{- if and (or ((.Values.ebpf | default dict).enabled) (eq (default "" .Values.profile) "full")) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}',
     );
     expect(defineBody(helpers, "kubernetes-agent.profilingEnabled")).toContain(
       '{{- if and ((.Values.profiling | default dict).enabled) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}',

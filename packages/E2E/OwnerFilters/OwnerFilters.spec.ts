@@ -332,20 +332,14 @@ async function headerButtons(
     name: names.create,
   });
 
-  return {
-    card: await boxOf(
-      header.locator("xpath=ancestor::*[@data-testid='card'][1]"),
-    ),
-    savedViews: await boxOf(
-      header.getByText(names.savedViews).locator("xpath=.."),
-    ),
-    create: await boxOf(createButton),
-    more: await boxOf(
-      header
-        .locator('[data-testid="model-table-header-toolbar"] button')
-        .last(),
-    ),
-  };
+  const [card, savedViews, create, more] = (await boxesInOneFrame([
+    header.locator("xpath=ancestor::*[@data-testid='card'][1]"),
+    header.getByText(names.savedViews).locator("xpath=.."),
+    createButton,
+    header.locator('[data-testid="model-table-header-toolbar"] button').last(),
+  ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
+
+  return { card, savedViews, create, more };
 }
 
 test.describe("On-Call Schedules, filtered by its owners", () => {

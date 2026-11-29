@@ -20,14 +20,16 @@ På OneUptime Cloud fungerar API-nycklar bara så länge projektet har planen **
 `oneuptime login` sparar en API-nyckel och adressen till ditt OneUptime som en kontext, och gör den till den aktuella kontexten:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument eller alternativ | Vad det är |
 | --- | --- |
-| `<api-key>` | En API-nyckel till ditt projekt |
-| `<instance-url>` | Adressen till ditt OneUptime: `https://oneuptime.com`, eller din egen servers, till exempel `https://oneuptime.example.com` |
+| `[api-key]` | En API-nyckel till ditt projekt (utelämna för säker inmatning, använd `--api-key-stdin` eller ange `ONEUPTIME_API_KEY`) |
+| `[instance-url]` | Adressen till ditt OneUptime: `https://oneuptime.com`, eller din egen servers, till exempel `https://oneuptime.example.com` |
 | `--context-name <name>` | Namnet som kontexten sparas under. Standard: `default` |
+| `--api-key-stdin` | Läs API-nyckeln från standardinmatning |
+| `--skip-verify` | Spara inloggningsuppgifter utan att validera dem mot OneUptime |
 
 Till exempel en kontext med namnet `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Den svarar `Logged in successfully. Context "production" is now active.` Ett snedstreck i slutet av adressen tas bort, och en ny inloggning under samma namn ersätter den kontexten.
 
 > [!NOTE]
-> `login` sparar nyckeln utan att fråga OneUptime om den. Kör `oneuptime whoami --check` för att se att OneUptime godtar den.
+> `login` kontrollerar nyckeln mot OneUptime innan den sparas, om inte `--skip-verify` anges. I en terminal kan du utelämna `[api-key]` för dold inmatning eller skicka den via `--api-key-stdin`.
 
 ## Kontexter
 

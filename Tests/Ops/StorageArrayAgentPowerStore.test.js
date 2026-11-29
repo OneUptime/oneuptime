@@ -267,17 +267,27 @@ function exporterCommand(dir, stub) {
     );
 }
 
+/*
+ * The mode of a file, as `stat -c %a` writes it ("600"), read by Node: the
+ * stand-in exporter read it with GNU stat's -c, which macOS's stat does not
+ * have, so on a Mac every mode read null and each test of the block failed
+ * (#11277).
+ */
+function modeOf(file) {
+  return (fs.statSync(file).mode & 0o777).toString(8);
+}
+
 /* Run the exporter's command under sh with `env`, as its container does. */
 function runExporterCommand(env) {
   const dir = scratch();
   const tmpfs = path.join(dir, "tmpfs");
   const stub = path.join(dir, "exporter");
-  // The stand-in exporter prints the config it was handed and its mode.
+  // The stand-in exporter prints where the config it was handed is, then the config.
   writeExecutable(
     stub,
     `#!/bin/sh
 [ "$1" = "-c" ] || exit 9
-printf 'MODE:%s\\n' "$(stat -c %a "$2")"
+printf 'CONFIG:%s\\n' "$2"
 cat "$2"
 `,
   );
@@ -286,12 +296,14 @@ cat "$2"
     encoding: "utf8",
     timeout: 20000,
   });
-  const mode = /^MODE:(\d+)\n/.exec(result.stdout || "");
+  const handed = /^CONFIG:(.+)\n/.exec(result.stdout || "");
+  // Nothing writes the config once the exporter starts: its mode now is the one it started with.
+  const mode = handed && fs.existsSync(handed[1]) ? modeOf(handed[1]) : null;
   return {
     status: result.status,
     stderr: result.stderr,
-    mode: mode ? mode[1] : null,
-    config: mode ? yaml.load(result.stdout.slice(mode[0].length)) : null,
+    mode,
+    config: handed ? yaml.load(result.stdout.slice(handed[0].length)) : null,
     tmpfs,
   };
 }

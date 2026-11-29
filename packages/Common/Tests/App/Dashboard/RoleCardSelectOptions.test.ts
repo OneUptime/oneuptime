@@ -200,7 +200,7 @@ describe("the role cards", () => {
     );
     expect(getRoleIcon(Permission.SettingsAdmin)).toBe(IconProp.Settings);
     expect(getRoleIcon(Permission.BillingMember)).toBe(IconProp.CreditCard);
-    expect(getRoleIcon(Permission.WorkflowAdmin)).toBe(IconProp.FlowDiagram);
+    expect(getRoleIcon(Permission.WorkflowAdmin)).toBe(IconProp.Workflow);
     expect(getRoleIcon(Permission.RunbookViewer)).toBe(IconProp.BookOpen);
 
     // Every role of an area wears the same icon.

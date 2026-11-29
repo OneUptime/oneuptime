@@ -1,5 +1,6 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * What a step can use, told from what it cannot, in the real workflow
@@ -323,8 +324,10 @@ async function isWhollyInList(
   menu: Locator,
   element: Locator,
 ): Promise<boolean> {
-  const list: Box = await boxOf(menu.getByRole("listbox"));
-  const box: Box = await boxOf(element);
+  const [list, box] = (await boxesInOneFrame([
+    menu.getByRole("listbox"),
+    element,
+  ])) as [FrameBox, FrameBox];
 
   return (
     box.y >= list.y - 0.5 && box.y + box.height <= list.y + list.height + 0.5
@@ -421,9 +424,11 @@ test.describe("Workflow builder: a record's fields its step does not pass on", (
     await expect(note).toHaveText(NOT_PASSED_ON_NOTE);
 
     // The line is between the two, and is there to read without scrolling.
-    const noteBox: Box = await boxOf(note);
-    const titleBox: Box = await boxOf(value(menu, TITLE));
-    const descriptionBox: Box = await boxOf(value(menu, DESCRIPTION));
+    const [noteBox, titleBox, descriptionBox] = (await boxesInOneFrame([
+      note,
+      value(menu, TITLE),
+      value(menu, DESCRIPTION),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(noteBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
     expect(descriptionBox.y).toBeGreaterThanOrEqual(
@@ -536,8 +541,10 @@ test.describe("Workflow builder: a record's fields its step does not pass on", (
     ).toBe(0);
 
     // The line and the first greyed field are below the list's lower edge...
-    const listBox: Box = await boxOf(list);
-    const noteBox: Box = await boxOf(note);
+    const [listBox, noteBox] = (await boxesInOneFrame([list, note])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(noteBox.y).toBeGreaterThanOrEqual(listBox.y + listBox.height - 0.5);
 
@@ -632,8 +639,10 @@ test.describe("Workflow builder: a record's fields its step does not pass on", (
       .toBeLessThanOrEqual(1);
     expect(await isWhollyInList(menu, note)).toBe(true);
 
-    const headingBox: Box = await boxOf(heading);
-    const noteBox: Box = await boxOf(note);
+    const [headingBox, noteBox] = (await boxesInOneFrame([heading, note])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(noteBox.y).toBeGreaterThanOrEqual(
       headingBox.y + headingBox.height - 0.5,
@@ -686,8 +695,10 @@ test.describe("Workflow builder: a record's fields its step does not pass on", (
 
       await expect(active).toHaveCount(1);
 
-      const row: Box = await boxOf(active);
-      const pinned: Box = await boxOf(heading);
+      const [row, pinned] = (await boxesInOneFrame([active, heading])) as [
+        FrameBox,
+        FrameBox,
+      ];
 
       // Whole, above the heading - or the heading has let go and is below it.
       expect({
@@ -737,8 +748,10 @@ test.describe("Workflow builder: a record's fields its step does not pass on", (
     );
 
     // The heading is the first thing in the list: nothing empty over it.
-    const listBox: Box = await boxOf(list);
-    const headingBox: Box = await boxOf(heading);
+    const [listBox, headingBox] = (await boxesInOneFrame([list, heading])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(headingBox.y - listBox.y).toBeLessThanOrEqual(8);
     expect(
@@ -918,11 +931,11 @@ test.describe("Workflow builder: a record's fields its step does not pass on", (
       { reference: STATE_ID, isEmptyHere: true },
     ]);
 
-    const note: Box = await boxOf(
+    const [note, passedOn, notPassedOn] = (await boxesInOneFrame([
       menu.getByTestId("value-picker-empty-here-note"),
-    );
-    const passedOn: Box = await boxOf(value(menu, STATE_NAME));
-    const notPassedOn: Box = await boxOf(value(menu, STATE_ID));
+      value(menu, STATE_NAME),
+      value(menu, STATE_ID),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(note.y).toBeGreaterThanOrEqual(passedOn.y + passedOn.height);
     expect(notPassedOn.y).toBeGreaterThanOrEqual(note.y + note.height - 0.5);
@@ -1024,8 +1037,10 @@ test.describe("Workflow builder: a record's fields its step does not pass on", (
   }) => {
     const { menu } = await openIncident(page);
     const note: Locator = menu.getByTestId("value-picker-empty-here-note");
-    const list: Box = await boxOf(menu.getByRole("listbox"));
-    const noteBox: Box = await boxOf(note);
+    const [list, noteBox] = (await boxesInOneFrame([
+      menu.getByRole("listbox"),
+      note,
+    ])) as [FrameBox, FrameBox];
 
     expect(noteBox.x).toBeGreaterThanOrEqual(list.x);
     expect(noteBox.x + noteBox.width).toBeLessThanOrEqual(list.x + list.width);
@@ -1145,9 +1160,11 @@ test.describe("Workflow builder: a step that runs on some runs only, on another 
     await expect(group).toContainText("api-post-1");
 
     // Under the step's name and above its values.
-    const heading: Box = await boxOf(group.getByText("API Post (JSON)"));
-    const lineBox: Box = await boxOf(line);
-    const first: Box = await boxOf(group.getByRole("option").first());
+    const [heading, lineBox, first] = (await boxesInOneFrame([
+      group.getByText("API Post (JSON)"),
+      line,
+      group.getByRole("option").first(),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(lineBox.y).toBeGreaterThanOrEqual(heading.y + heading.height - 0.5);
     expect(first.y).toBeGreaterThanOrEqual(lineBox.y + lineBox.height - 0.5);
@@ -1347,8 +1364,10 @@ test.describe("Workflow builder: a step that runs on some runs only, on another 
     const slack: Locator = await openStep(page, "record-branch", SLACK_ID);
     let menu: Locator = await openValues(page, slack, "text");
     const line: Locator = menu.getByTestId("value-picker-sometimes");
-    const list: Box = await boxOf(menu.getByRole("listbox"));
-    const lineBox: Box = await boxOf(line);
+    const [list, lineBox] = (await boxesInOneFrame([
+      menu.getByRole("listbox"),
+      line,
+    ])) as [FrameBox, FrameBox];
 
     expect(lineBox.x).toBeGreaterThanOrEqual(list.x);
     expect(lineBox.x + lineBox.width).toBeLessThanOrEqual(list.x + list.width);

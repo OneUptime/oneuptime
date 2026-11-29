@@ -283,7 +283,7 @@ export default class PromoCode extends BaseModel {
       Permission.BillingMember,
       Permission.BillingViewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [

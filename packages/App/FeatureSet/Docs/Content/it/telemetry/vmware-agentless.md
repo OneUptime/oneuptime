@@ -29,8 +29,9 @@ Ogni pochi minuti la sonda accede a vCenter con l'account che hai salvato, legge
 | Cosa deve raggiungere | vCenter sulla porta TCP 443, dalla sonda | vCenter sulla porta TCP 443, dall'agent |
 | vCenter più grande | Circa 48 MiB di metriche per raccolta | Nessun limite |
 | Syslog ESXi e l'agent IA | Non inclusi | Inclusi |
+| Se una VM sta facendo swapping adesso | Le velocità di swap proprie di vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Ricavato da come cambia la sua memoria in swap tra due rapporti |
 
-Entrambi inviano gli stessi dati. Puoi passare un vCenter dall'uno all'altro in qualsiasi momento dalla sua pagina **Impostazioni**.
+Entrambi inviano gli stessi dati, e una sonda aggiunge le velocità di swap proprie di vSphere, che il collector dell'agent non può leggere: vedi [Memoria in swap non vuol dire swapping in corso](/docs/telemetry/vmware#memoria-in-swap-non-vuol-dire-swapping-in-corso). Puoi passare un vCenter dall'uno all'altro in qualsiasi momento dalla sua pagina **Impostazioni**.
 
 ## Prima di iniziare
 
@@ -84,8 +85,8 @@ Una password salvata viene inviata soltanto all'indirizzo, tramite la sonda e al
 
 Apri la pagina **Impostazioni** del vCenter. La sua scheda **Raccolta dati** offre **Raccogli con una sonda** per un vCenter inviato dall'agent, e **Usa l'agent VMware** per uno raccolto da una sonda. Il passaggio all'agent dimentica la password salvata.
 
-> [!WARNING]
-> Arresta l'agent VMware appena la prima raccolta della sonda riesce. Finché sono in esecuzione entrambi, ogni metrica arriva due volte.
+> [!TIP]
+> Arresta l'agent VMware appena la prima raccolta della sonda riesce. Da quel momento, OneUptime scarta le metriche che l'agent invia ancora per il vCenter, così nessuna arriva due volte, e il feed del vCenter lo segnala una volta al giorno finché continuano ad arrivare.
 
 ## Riferimento
 

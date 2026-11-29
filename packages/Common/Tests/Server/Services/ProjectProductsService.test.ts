@@ -93,6 +93,8 @@ import {
 import {
   HIDEABLE_PRODUCTS,
   ProjectProductsChosenBy,
+  ProjectProductsPreset,
+  getHiddenByProjectProductsPreset,
   parseProjectProductSettings,
 } from "../../../Types/Product/ProjectProducts";
 import { ProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
@@ -1274,5 +1276,90 @@ describe("products switched off on the server", () => {
     ]);
 
     expect(pins[MEMBER_ID.toString()]).toEqual([ProductKey.Monitors]);
+  });
+});
+
+describe("batched visibility updates and workspace presets (#11666)", () => {
+  const updates: () => number = (): number => {
+    return queries.filter((query: { sql: string }): boolean => {
+      return query.sql.startsWith('UPDATE "Project"');
+    }).length;
+  };
+
+  test("setProductsShown hides a batch in one update and marks in-use products keptHiddenWithData", async () => {
+    milestones = [ActivationMilestone.FirstLogsReceived];
+
+    await ProjectProductsService.setProductsShown(OWNER(), {
+      products: [ProductKey.Logs, ProductKey.Traces],
+      isShown: false,
+    });
+
+    expect(updates()).toBe(1);
+    expect(stored()).toMatchObject({
+      hidden: [ProductKey.Logs, ProductKey.Traces],
+      keptHiddenWithData: [ProductKey.Logs],
+      chosenBy: ProjectProductsChosenBy.Member,
+      changedByUserId: OWNER_ID.toString(),
+    });
+  });
+
+  test("setProductsShown refuses showing a product switched off on the server", async () => {
+    row.productSettings = {
+      hidden: [ProductKey.Logs, ProductKey.Traces],
+      chosenBy: ProjectProductsChosenBy.Member,
+    };
+    offOnServer = {
+      [ProductKey.Logs]: ServerProductOffReason.SwitchedOff,
+    };
+
+    await expect(
+      ProjectProductsService.setProductsShown(OWNER(), {
+        products: [ProductKey.Logs, ProductKey.Traces],
+        isShown: true,
+      }),
+    ).rejects.toBeInstanceOf(BadDataException);
+    expect(updates()).toBe(0);
+  });
+
+  test("setHiddenProducts replaces the hidden list in one update as a member choice", async () => {
+    records = { [ProductKey.Hosts]: true };
+
+    await ProjectProductsService.setHiddenProducts(OWNER(), {
+      hidden: [ProductKey.Kubernetes, ProductKey.Hosts],
+    });
+
+    expect(updates()).toBe(1);
+    expect(stored()).toMatchObject({
+      hidden: [ProductKey.Hosts, ProductKey.Kubernetes],
+      keptHiddenWithData: [ProductKey.Hosts],
+      chosenBy: ProjectProductsChosenBy.Member,
+      changedByUserId: OWNER_ID.toString(),
+    });
+  });
+
+  test("applyPreset saves a workspace preset in one update and refuses unknown presets", async () => {
+    await ProjectProductsService.applyPreset(
+      OWNER(),
+      ProjectProductsPreset.UptimeAndStatusPages,
+    );
+
+    expect(updates()).toBe(1);
+    expect(stored()?.hidden).toEqual(
+      getHiddenByProjectProductsPreset(
+        ProjectProductsPreset.UptimeAndStatusPages,
+      ),
+    );
+    expect(stored()?.chosenBy).toBe(ProjectProductsChosenBy.Member);
+
+    await expect(
+      ProjectProductsService.applyPreset(OWNER(), "not-a-preset"),
+    ).rejects.toBeInstanceOf(BadDataException);
+
+    await expect(
+      ProjectProductsService.applyPreset(
+        MEMBER(),
+        ProjectProductsPreset.UptimeAndStatusPages,
+      ),
+    ).rejects.toBeInstanceOf(NotAuthorizedException);
   });
 });

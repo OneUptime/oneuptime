@@ -205,9 +205,10 @@ OneUptime は、HTTPS を追加する 2 つの方法のどちらかを選ぶま�
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` はドメイン名である必要があります。OneUptime は IP アドレスや `localhost` の証明書は取得できません。
+`HOST` はドメイン名である必要があります。OneUptime は IP アドレスや `localhost` の証明書は取得できません。 `LETS_ENCRYPT_ACCOUNT_KEY` を空のままにすると `npm start` が自動生成し、`LETS_ENCRYPT_NOTIFICATION_EMAIL` に Let's Encrypt からの更新通知が届きます。
 
 #### 新しい設定で再起動する
 
@@ -381,7 +382,7 @@ Docker Compose は 1 台のサーバーで各サービスを 1 つずつ実行�
 | **訪問者のアドレス** | Admin Dashboard の **OneUptime のヘルス** ページが、複数の人が 1 つのアドレスからサインインしていると知らせていない。[訪問者のアドレス](#訪問者のアドレス)を参照。 |
 | **バックアップ** | PostgreSQL を毎日バックアップし、コピーをサーバーの外に置く。 [バックアップと復元](#バックアップと復元) を参照してください。 |
 | **メール** | OneUptime が招待と通知を送れるよう、Admin Dashboard の **設定 > 通知 > メール** でメールサーバーを設定する。 [SMTP](/docs/emails/smtp) を参照してください。 |
-| **ディスク** | 空き容量を監視する。ClickHouse は保持するテレメトリに応じて大きくなります ( [サイジングとキャパシティプランニング](/docs/installation/sizing) を参照)。各コンテナーのログは 1000 MB が上限です。 |
+| **ディスク** | 空き容量を監視する。ClickHouse は保持するテレメトリに応じて大きくなります ( [サイジングとキャパシティプランニング](/docs/installation/sizing) を参照)。各コンテナーのログは 50 MB (ローテーション 3 ファイル) が上限です。 |
 | **アップデート** | OneUptime を少なくとも週に 1 回アップデートする。リリースは頻繁に出ます。 [OneUptime をアップデートする](#oneuptime-をアップデートする) を参照してください。 |
 | **高可用性** | 必要なら、Kubernetes の [Helm チャート](https://artifacthub.io/packages/helm/oneuptime/oneuptime) に移行する。 |
 
@@ -405,7 +406,7 @@ PostgreSQL には、モニター、インシデント、ステータスページ
 :::steps
 ### バックアップスクリプトにデータベースのパスワードを渡す
 
-`config.env` で、`DATABASE_BACKUP_PASSWORD` に `DATABASE_PASSWORD` の値を設定します。スクリプトは `config.env` をプレーンテキストとして読むため、同梱の `${DATABASE_PASSWORD}` が置き換えられることはありません。
+`config.env` の `DATABASE_BACKUP_PASSWORD` を空のままにすると、自動的に `DATABASE_PASSWORD` が使われます（外部 PostgreSQL の場合は専用パスワードを設定してください）。
 
 ### バックアップを実行する
 
@@ -413,7 +414,7 @@ PostgreSQL には、モニター、インシデント、ステータスページ
 npm run backup
 ```
 
-sudo のパスワードを求められ、`Backups/db-<day of the month>.backup` が書き込まれます。そのため、毎日のバックアップは 1 か月前のものを置き換えます。少なくとも 1 日 1 回は実行してください。
+`sudo` なしで Docker を直接実行し、`Backups/db-<day of the month>.backup` を書き込むため、毎日のバックアップは 1 か月前のものを置き換えます。少なくとも 1 日 1 回実行し、`config.env`（特に `ENCRYPTION_SECRET`）は別途バックアップしてください。
 
 実行のたびに結果が OneUptime に伝わるため、Admin Dashboard の サーバーの設定 には前回のバックアップがいつ終わったかが表示され、バックアップが失敗したときや前回のものが 1 週間以上前のときはそう表示されます。ダンプに失敗した実行はその旨を表示してエラーで終了するので、cron ジョブでも分かります。
 
@@ -443,7 +444,7 @@ services:
 
 ClickHouse はテレメトリを Docker ボリューム `oneuptime_clickhouse` に保存しており、これをバックアップするスクリプトはありません。そのテレメトリを残す必要がある場合は、[clickhouse-backup](https://github.com/Altinity/clickhouse-backup) などの ClickHouse ツールでボリュームをバックアップするか、OneUptime を停止してからコピーしてください。
 
-PostgreSQL を復元するには、`config.env` で `DATABASE_RESTORE_*` の値を設定します。`DATABASE_RESTORE_PASSWORD` にはバックアップのときと同じく `DATABASE_PASSWORD` の値を、`DATABASE_RESTORE_FILENAME` には復元するバックアップ (例: `db-31.backup`) を設定します。続いて `bash restore.sh` を実行します。復元先のデータベースはすでに存在している必要があります。稼働中のインストールであれば存在します。
+PostgreSQL を復元するには、PostgreSQL を起動したまま `config.env` で `DATABASE_RESTORE_*` を設定し（`DATABASE_RESTORE_PASSWORD` を空のままにすると `DATABASE_PASSWORD` が使われます）、`DATABASE_RESTORE_FILENAME` に復元するバックアップ（例: `db-31.backup`）を設定します。続いて `npm run restore`（または `bash restore.sh`）を実行します。復元先のデータベースはすでに存在している必要があります。稼働中のインストールであれば存在します。
 
 > [!CAUTION]
 > `restore.sh` は、バックアップに含まれる各オブジェクトを復元先のデータベースから削除してから作り直します。開始前に確認を求めるので、表示されるデータベース名を確かめてください。

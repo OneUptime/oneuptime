@@ -159,6 +159,7 @@ const IncidentGroupingRulesPage: FunctionComponent<
         isDeleteable={true}
         isEditable={true}
         isCreateable={true}
+        showDuplicateButton={true}
         createEditModalWidth={ModalWidth.Large}
         cardProps={{
           title: "Incident Grouping Rules",

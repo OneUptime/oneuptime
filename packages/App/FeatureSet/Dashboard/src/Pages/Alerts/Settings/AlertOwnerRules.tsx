@@ -90,6 +90,7 @@ const AlertRulesTable: FunctionComponent<RulesTableProps> = (
       isDeleteable={true}
       isEditable={true}
       isCreateable={true}
+      showDuplicateButton={true}
       createEditModalWidth={ModalWidth.Large}
       cardProps={{
         title: "Alert Owner Rules",
@@ -255,6 +256,7 @@ const EpisodeRulesTable: FunctionComponent<RulesTableProps> = (
       isDeleteable={true}
       isEditable={true}
       isCreateable={true}
+      showDuplicateButton={true}
       createEditModalWidth={ModalWidth.Large}
       cardProps={{
         title: "Alert Episode Owner Rules",

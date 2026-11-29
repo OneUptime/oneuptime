@@ -7,6 +7,7 @@ import {
 import {
   WELCOME_STEP_MINUTES,
   WelcomeStep,
+  getWelcomeStepsMinutes,
 } from "Common/Types/WelcomeChecklist/WelcomeChecklist";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -60,6 +61,7 @@ const GoalPlanPanel: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const titleId: string = `welcome-question-steps-title-${useId()}`;
+  const totalMinutes: number = getWelcomeStepsMinutes(props.steps);
 
   return (
     <aside
@@ -67,60 +69,118 @@ const GoalPlanPanel: FunctionComponent<ComponentProps> = (
       aria-labelledby={titleId}
       className={GOAL_PLAN_PANEL_CLASS_NAME}
     >
-      <div className="rounded-xl border border-gray-200 bg-gray-50 p-5">
-        <h4 id={titleId} className="text-sm font-semibold text-gray-900">
-          {translator.translateText(GOAL_PLAN_PANEL_COPY.title)}
-        </h4>
-        {props.steps.length === 0 ? (
-          <div
-            data-testid={GOAL_PLAN_PANEL_TEST_IDS.nothingPicked}
-            className="mt-4 flex items-start gap-3 rounded-lg border border-dashed border-gray-300 px-4 py-5 text-sm text-gray-500"
-          >
-            <Icon
-              icon={IconProp.CursorArrowRays}
-              className="mt-0.5 h-4 w-4 flex-none text-gray-400"
-            />
-            <span>
-              {translator.translateText(GOAL_PLAN_PANEL_COPY.nothingPicked)}
+      <div className="flex h-full flex-col rounded-xl border border-gray-200 bg-gray-50 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 id={titleId} className="text-sm font-semibold text-gray-900">
+            {translator.translateText(GOAL_PLAN_PANEL_COPY.title)}
+          </h4>
+          {props.steps.length > 0 ? (
+            <span
+              data-testid="welcome-question-steps-minutes"
+              className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-0.5 text-xs font-medium text-gray-600"
+            >
+              <Icon
+                icon={IconProp.Clock}
+                className="h-3 w-3 flex-none text-gray-400"
+              />
+              {translator.translatePlural(
+                WELCOME_MINUTES_COPY.about,
+                totalMinutes,
+              )}
             </span>
-          </div>
-        ) : (
-          <>
-            <p className="mt-1 text-xs text-gray-500">
-              {translator.translateText(WELCOME_CHECKLIST_COPY.description)}
-            </p>
-            <ol className="mt-4 space-y-3">
-              {props.steps.map((step: WelcomeStep): ReactElement => {
-                const entry: WelcomeStepEntry = getWelcomeStepEntry(step);
-
+          ) : (
+            <></>
+          )}
+        </div>
+        {props.steps.length === 0 ? (
+          <div className="mt-4 flex flex-1 flex-col justify-between gap-5">
+            <div
+              data-testid={GOAL_PLAN_PANEL_TEST_IDS.nothingPicked}
+              className="flex items-start gap-3 rounded-lg border border-dashed border-gray-300 bg-white px-4 py-4 text-sm text-gray-600"
+            >
+              <span
+                aria-hidden="true"
+                className="flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-indigo-50 ring-1 ring-inset ring-indigo-200"
+              >
+                <Icon
+                  icon={IconProp.CursorArrowRays}
+                  className="h-4 w-4 text-indigo-600"
+                />
+              </span>
+              <span className="leading-5">
+                {translator.translateText(GOAL_PLAN_PANEL_COPY.nothingPicked)}
+              </span>
+            </div>
+            <div aria-hidden="true" className="space-y-3 px-1 opacity-60">
+              {[1, 2, 3].map((slot: number): ReactElement => {
                 return (
-                  <li
-                    key={step}
-                    data-testid={GOAL_PLAN_PANEL_TEST_IDS.step(step)}
-                    className="flex items-start gap-3"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`flex h-8 w-8 flex-none items-center justify-center rounded-lg ${entry.iconBackgroundClassName}`}
-                    >
-                      <Icon icon={entry.icon} className="h-4 w-4 text-white" />
+                  <div key={slot} className="flex items-center gap-3">
+                    <span className="flex h-7 w-7 flex-none items-center justify-center rounded-full border border-dashed border-gray-300 bg-white text-xs font-medium text-gray-400">
+                      {translator.formatNumber(slot)}
                     </span>
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium text-gray-900">
-                        {translator.translateText(entry.title)}
-                      </span>
-                      <span className="block text-xs text-gray-500">
-                        {translator.translatePlural(
-                          WELCOME_MINUTES_COPY.about,
-                          WELCOME_STEP_MINUTES[step],
-                        )}
-                      </span>
-                    </span>
-                  </li>
+                    <div className="flex-1 space-y-1.5">
+                      <div className="h-2.5 w-3/4 rounded-full bg-gray-200" />
+                      <div className="h-2 w-1/2 rounded-full bg-gray-200" />
+                    </div>
+                  </div>
                 );
               })}
+            </div>
+            <p className="border-t border-gray-200 pt-3 text-xs leading-5 text-gray-500">
+              {translator.translateText(WELCOME_CHECKLIST_COPY.description)}
+            </p>
+          </div>
+        ) : (
+          <div className="mt-4 flex flex-1 flex-col justify-between gap-4">
+            <ol className="relative space-y-3">
+              {props.steps.map(
+                (step: WelcomeStep, index: number): ReactElement => {
+                  const entry: WelcomeStepEntry = getWelcomeStepEntry(step);
+                  const isLast: boolean = index === props.steps.length - 1;
+
+                  return (
+                    <li
+                      key={step}
+                      data-testid={GOAL_PLAN_PANEL_TEST_IDS.step(step)}
+                      className="relative flex items-start gap-3"
+                    >
+                      {!isLast ? (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute start-[15px] top-9 -bottom-3 w-0.5 rounded-full bg-gray-200"
+                        />
+                      ) : (
+                        <></>
+                      )}
+                      <span
+                        aria-hidden="true"
+                        className={`relative z-[1] flex h-8 w-8 flex-none items-center justify-center rounded-lg ${entry.iconBackgroundClassName}`}
+                      >
+                        <Icon
+                          icon={entry.icon}
+                          className={`h-4 w-4 ${entry.iconColorClassName}`}
+                        />
+                      </span>
+                      <span className="min-w-0 flex-1 pt-0.5">
+                        <span className="block text-sm font-medium leading-snug text-gray-900">
+                          {translator.translateText(entry.title)}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-gray-500">
+                          {translator.translatePlural(
+                            WELCOME_MINUTES_COPY.about,
+                            WELCOME_STEP_MINUTES[step],
+                          )}
+                        </span>
+                      </span>
+                    </li>
+                  );
+                },
+              )}
             </ol>
-          </>
+            <p className="border-t border-gray-200 pt-3 text-xs leading-5 text-gray-500">
+              {translator.translateText(WELCOME_CHECKLIST_COPY.description)}
+            </p>
+          </div>
         )}
       </div>
     </aside>

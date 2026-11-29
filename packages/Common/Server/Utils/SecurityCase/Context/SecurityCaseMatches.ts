@@ -311,10 +311,16 @@ export function getGroupValues(groupValue: string | undefined): Array<string> {
     });
 }
 
+/*
+ * The events naming one of the values: kept out of the plan (#11623) - a
+ * case's addresses and emails - and decoded by a scalar subquery, which the
+ * bloom filter over observables still prunes by (readByIndex).
+ */
 function observablesCondition(values: Array<string>): Statement {
   return SQL`hasAny(observables, ${{
     type: TableColumnType.ArrayText,
     value: getObservableSearchValues(values),
+    readByIndex: true,
   }})`;
 }
 

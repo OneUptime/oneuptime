@@ -29,7 +29,9 @@ import {
   QualifiedColumn,
   SQL,
   Statement,
+  anyKeptOutOfPlan,
   escapeIlikePattern,
+  isKeptOutOfPlan,
 } from "./Statement";
 import {
   adaptTableSettingsForStorage,
@@ -524,10 +526,16 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
    * multi-glob Wildcard compiles to. Always parenthesised, so a caller can
    * wrap it in `NOT` or AND it into a lambda body without the OR escaping
    * its intended scope.
+   *
+   * When any glob must stay out of ClickHouse's records (isKeptOutOfPlan:
+   * the address search's token beside the address it stands for, a scan's
+   * word), every glob is kept out of the plan: they travel together. No
+   * index reads an ILIKE, so it costs nothing.
    */
   private static buildIlikeDisjunction(input: {
     patterns: Array<string>;
     subject: Statement;
+    keepOutOfPlan?: boolean | undefined;
   }): Statement {
     if (input.patterns.length > MAX_WILDCARD_PATTERNS) {
       throw new BadDataException(
@@ -535,6 +543,8 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
       );
     }
 
+    const keepOutOfPlan: boolean =
+      Boolean(input.keepOutOfPlan) || anyKeptOutOfPlan(input.patterns);
     const disjunction: Statement = SQL`(`;
 
     input.patterns.forEach((pattern: string, index: number) => {
@@ -546,11 +556,58 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
         SQL` ILIKE ${{
           value: pattern,
           type: TableColumnType.Text,
+          keepOutOfPlan,
         }}`,
       );
     });
 
     return disjunction.append(SQL`)`);
+  }
+
+  /*
+   * `<column> = <value>`, or - for a text that must stay out of
+   * ClickHouse's records (isKeptOutOfPlan) - `<column> IN <a set of it>`,
+   * built from a subquery: the primary key and the bloom filters prune by
+   * it as by the value, which a value decoded only as the query runs would
+   * not let them do (issue #11622).
+   */
+  private static equalsValue(input: {
+    column: string | QualifiedColumn;
+    value: unknown;
+    type: TableColumnType;
+  }): Statement {
+    if (input.type === TableColumnType.Text && isKeptOutOfPlan(input.value)) {
+      return SQL`${input.column} IN ${{
+        value: new Includes([input.value as string]),
+        type: TableColumnType.Text,
+        keepOutOfPlan: true,
+      }}`;
+    }
+
+    return SQL`${input.column} = ${{
+      value: input.value as RecordValue,
+      type: input.type,
+    }}`;
+  }
+
+  /*
+   * ` = <value>` after an attribute's subscript, or ` IN <a set of it>` for
+   * a value that must stay out of ClickHouse's records: the bloom filter
+   * over the attributes' values prunes by either (issue #11622).
+   */
+  private static mapValueEquals(value: string): Statement {
+    if (isKeptOutOfPlan(value)) {
+      return SQL` IN ${{
+        value: new Includes([value]),
+        type: TableColumnType.Text,
+        keepOutOfPlan: true,
+      }}`;
+    }
+
+    return SQL` = ${{
+      value: value,
+      type: TableColumnType.Text,
+    }}`;
   }
 
   private throwIfMapOrJsonColumn(input: {
@@ -936,6 +993,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             SQL`${columnRef(col.key)} ILIKE ${{
               value: new Search<string>(ms.value),
               type: col.type,
+              keepOutOfPlan: isKeptOutOfPlan(ms.value),
             }}`,
           );
         }
@@ -1428,13 +1486,20 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
           SQL`AND arrayExists(x -> x ILIKE ${{
             value: value,
             type: TableColumnType.Text,
+            keepOutOfPlan: isKeptOutOfPlan(value.value),
           }}, ${columnRef(key)})`,
         );
       } else if (value instanceof Search) {
+        /*
+         * No index reads an ILIKE, so a search for a scan's word, or the
+         * address search's token, is kept out of the plan for free
+         * (issues #11622, #11623).
+         */
         whereStatement.append(
           SQL`AND ${columnRef(key)} ILIKE ${{
             value: value,
             type: tableColumn.type,
+            keepOutOfPlan: isKeptOutOfPlan(value.value),
           }}`,
         );
       } else if (
@@ -1447,17 +1512,24 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
          * string against an Array(String) parameter and fail at
          * ClickHouse parameter-parse time.
          */
+        const notMentioned: string = String(
+          (value as NotEqual<string>).value ?? "",
+        );
+
         whereStatement.append(
           SQL`AND NOT has(${columnRef(key)}, ${{
-            value: String((value as NotEqual<string>).value ?? ""),
+            value: notMentioned,
             type: TableColumnType.Text,
+            keepOutOfPlan: isKeptOutOfPlan(notMentioned),
           }})`,
         );
       } else if (value instanceof NotEqual) {
+        // No index skips a granule for what it does not hold: kept out for free.
         whereStatement.append(
           SQL`AND ${columnRef(key)} != ${{
             value: value,
             type: tableColumn.type,
+            keepOutOfPlan: isKeptOutOfPlan(value.value),
           }}`,
         );
       } else if (value instanceof NotEqualOrNull) {
@@ -1471,10 +1543,15 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
         this.throwIfMapOrJsonColumn({ operator: value, tableColumn, key });
 
         if (tableColumn.type === TableColumnType.ArrayText) {
+          const notMentioned: string = String(
+            (value as NotEqualOrNull<string>).value ?? "",
+          );
+
           whereStatement.append(
             SQL`AND NOT has(${columnRef(key)}, ${{
-              value: String((value as NotEqualOrNull<string>).value ?? ""),
+              value: notMentioned,
               type: TableColumnType.Text,
+              keepOutOfPlan: isKeptOutOfPlan(notMentioned),
             }})`,
           );
         } else {
@@ -1482,6 +1559,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             SQL`AND (${columnRef(key)} != ${{
               value: new NotEqual(value.value),
               type: tableColumn.type,
+              keepOutOfPlan: isKeptOutOfPlan(value.value),
             }} OR ${columnRef(key)} IS NULL)`,
           );
         }
@@ -1568,18 +1646,31 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
         const arrayIncludeValues: Array<string> =
           ((value as Includes).values as Array<string>) || [];
         if (arrayIncludeValues.length > 0) {
+          /*
+           * Values that must stay out of ClickHouse's records are decoded
+           * by a scalar subquery, which the bloom filter still prunes by
+           * (readByIndex, issue #11622).
+           */
           whereStatement.append(
             SQL`AND hasAny(${columnRef(key)}, ${{
               value: arrayIncludeValues,
               type: TableColumnType.ArrayText,
+              readByIndex: anyKeptOutOfPlan(arrayIncludeValues),
             }})`,
           );
         }
       } else if (value instanceof Includes) {
+        /*
+         * A list that holds a value no record may keep - a scan's word, or
+         * the address search's address beside its token - is a set built
+         * from a subquery, which the primary key and the bloom filters prune
+         * by as by the list (issues #11622, #11623).
+         */
         whereStatement.append(
           SQL`AND ${columnRef(key)} IN ${{
             value: value,
             type: tableColumn.type,
+            keepOutOfPlan: anyKeptOutOfPlan(value.values),
           }}`,
         );
       } else if (
@@ -1594,10 +1685,12 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
         const arrayExcludeValues: Array<string> =
           ((value as IncludesNone).values as Array<string>) || [];
         if (arrayExcludeValues.length > 0) {
+          // No index skips a granule for what it does not hold: kept out for free.
           whereStatement.append(
             SQL`AND NOT hasAny(${columnRef(key)}, ${{
               value: arrayExcludeValues,
               type: TableColumnType.ArrayText,
+              keepOutOfPlan: anyKeptOutOfPlan(arrayExcludeValues),
             }})`,
           );
         }
@@ -1614,6 +1707,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             SQL`AND ${columnRef(key)} NOT IN ${{
               value: value,
               type: tableColumn.type,
+              keepOutOfPlan: anyKeptOutOfPlan(excludeValues),
             }}`,
           );
         }
@@ -1633,6 +1727,8 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
           >) || [];
 
         if (excludeValues.length > 0) {
+          const keepOutOfPlan: boolean = anyKeptOutOfPlan(excludeValues);
+
           if (tableColumn.type === TableColumnType.ArrayText) {
             whereStatement.append(
               SQL`AND NOT hasAny(${columnRef(key)}, ${{
@@ -1642,6 +1738,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
                   },
                 ),
                 type: TableColumnType.ArrayText,
+                keepOutOfPlan,
               }})`,
             );
           } else {
@@ -1652,6 +1749,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
                     .values as IncludesNoneOrNullType,
                 ),
                 type: tableColumn.type,
+                keepOutOfPlan,
               }} OR ${columnRef(key)} IS NULL)`,
             );
           }
@@ -1700,18 +1798,24 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
          */
         this.throwIfMapOrJsonColumn({ operator: value, tableColumn, key });
         if (tableColumn.type === TableColumnType.ArrayText) {
+          const mentioned: string = String(
+            (value as EqualTo<string>).value ?? "",
+          );
+
           whereStatement.append(
             SQL`AND has(${columnRef(key)}, ${{
-              value: String((value as EqualTo<string>).value ?? ""),
+              value: mentioned,
               type: TableColumnType.Text,
+              readByIndex: isKeptOutOfPlan(mentioned),
             }})`,
           );
         } else {
-          whereStatement.append(
-            SQL`AND ${columnRef(key)} = ${{
+          whereStatement.append(SQL`AND `).append(
+            StatementGenerator.equalsValue({
+              column: columnRef(key),
               value: (value as EqualTo<string>).value,
               type: tableColumn.type,
-            }}`,
+            }),
           );
         }
       } else if (value instanceof EqualToOrNull) {
@@ -1722,12 +1826,18 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
           );
         }
         if (tableColumn.type === TableColumnType.Text) {
-          whereStatement.append(
-            SQL`AND (${columnRef(key)} = ${{
-              value: (value as EqualToOrNull<string>).value,
-              type: tableColumn.type,
-            }} OR ${columnRef(key)} IS NULL OR ${columnRef(key)} = '')`,
-          );
+          whereStatement
+            .append(SQL`AND (`)
+            .append(
+              StatementGenerator.equalsValue({
+                column: columnRef(key),
+                value: (value as EqualToOrNull<string>).value,
+                type: tableColumn.type,
+              }),
+            )
+            .append(
+              SQL` OR ${columnRef(key)} IS NULL OR ${columnRef(key)} = '')`,
+            );
         } else {
           whereStatement.append(
             SQL`AND (${columnRef(key)} = ${{
@@ -1755,6 +1865,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             SQL`AND arrayExists(x -> x ILIKE ${{
               value: startsWithPattern,
               type: TableColumnType.Text,
+              keepOutOfPlan: isKeptOutOfPlan(value.value),
             }}, ${columnRef(key)})`,
           );
         } else {
@@ -1762,6 +1873,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             SQL`AND ${columnRef(key)} ILIKE ${{
               value: startsWithPattern,
               type: TableColumnType.Text,
+              keepOutOfPlan: isKeptOutOfPlan(value.value),
             }}`,
           );
         }
@@ -1775,6 +1887,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             SQL`AND arrayExists(x -> x ILIKE ${{
               value: endsWithPattern,
               type: TableColumnType.Text,
+              keepOutOfPlan: isKeptOutOfPlan(value.value),
             }}, ${columnRef(key)})`,
           );
         } else {
@@ -1782,6 +1895,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             SQL`AND ${columnRef(key)} ILIKE ${{
               value: endsWithPattern,
               type: TableColumnType.Text,
+              keepOutOfPlan: isKeptOutOfPlan(value.value),
             }}`,
           );
         }
@@ -1802,6 +1916,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             SQL`AND NOT arrayExists(x -> x ILIKE ${{
               value: notContainsPattern,
               type: TableColumnType.Text,
+              keepOutOfPlan: isKeptOutOfPlan(value.value),
             }}, ${columnRef(key)})`,
           );
         } else {
@@ -1809,6 +1924,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             SQL`AND (NOT (${columnRef(key)} ILIKE ${{
               value: notContainsPattern,
               type: TableColumnType.Text,
+              keepOutOfPlan: isKeptOutOfPlan(value.value),
             }}) OR ${columnRef(key)} IS NULL)`,
           );
         }
@@ -1841,6 +1957,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               StatementGenerator.buildIlikeDisjunction({
                 patterns: wildcardPatterns,
                 subject: SQL`x`,
+                keepOutOfPlan: anyKeptOutOfPlan(value.values),
               });
 
             whereStatement.append(
@@ -1856,6 +1973,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               StatementGenerator.buildIlikeDisjunction({
                 patterns: wildcardPatterns,
                 subject: SQL`${columnRef(key)}`,
+                keepOutOfPlan: anyKeptOutOfPlan(value.values),
               });
 
             if (isNegated) {
@@ -2030,6 +2148,9 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               }}) AND v ILIKE ${{
                 value: mapEntry as Search<string>,
                 type: TableColumnType.Text,
+                keepOutOfPlan: isKeptOutOfPlan(
+                  (mapEntry as Search<string>).value,
+                ),
               }}, mapKeys(${columnRef(key)}), mapValues(${columnRef(key)}))`,
             );
             continue;
@@ -2065,6 +2186,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               StatementGenerator.buildIlikeDisjunction({
                 patterns: wildcardPatterns,
                 subject: SQL`v`,
+                keepOutOfPlan: anyKeptOutOfPlan(mapEntry.values),
               });
 
             const wildcardPredicate: Statement =
@@ -2096,6 +2218,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               }}) AND v ILIKE ${{
                 value: literalValue,
                 type: TableColumnType.Text,
+                keepOutOfPlan: isKeptOutOfPlan(mapEntry.value),
               }}, mapKeys(${columnRef(key)}), mapValues(${columnRef(key)}))`,
             );
             continue;
@@ -2112,6 +2235,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               }}) AND v ILIKE ${{
                 value: literalValue,
                 type: TableColumnType.Text,
+                keepOutOfPlan: isKeptOutOfPlan(mapEntry.value),
               }}, mapKeys(${columnRef(key)}), mapValues(${columnRef(key)}))`,
             );
             continue;
@@ -2128,6 +2252,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               }}) AND v ILIKE ${{
                 value: literalValue,
                 type: TableColumnType.Text,
+                keepOutOfPlan: isKeptOutOfPlan(mapEntry.value),
               }}, mapKeys(${columnRef(key)}), mapValues(${columnRef(key)}))`,
             );
             continue;
@@ -2141,6 +2266,9 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               }}] != ${{
                 value: String((mapEntry as NotEqual<string>).value ?? ""),
                 type: TableColumnType.Text,
+                keepOutOfPlan: isKeptOutOfPlan(
+                  (mapEntry as NotEqual<string>).value,
+                ),
               }}`,
             );
             continue;
@@ -2161,10 +2289,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               SQL`AND ${columnRef(key)}[${{
                 value: mapKey,
                 type: TableColumnType.Text,
-              }}] = ${{
-                value: equalityValue,
-                type: TableColumnType.Text,
-              }}`,
+              }}]`.append(StatementGenerator.mapValueEquals(equalityValue)),
             );
             continue;
           }
@@ -2291,6 +2416,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               }}] IN ${{
                 value: new Includes(includesValues),
                 type: TableColumnType.Text,
+                keepOutOfPlan: anyKeptOutOfPlan(includesValues),
               }}`,
             );
             continue;
@@ -2321,6 +2447,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
               }}] NOT IN ${{
                 value: new Includes(excludeValues),
                 type: TableColumnType.Text,
+                keepOutOfPlan: anyKeptOutOfPlan(excludeValues),
               }}`,
             );
             continue;
@@ -2339,10 +2466,7 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             SQL`AND ${columnRef(key)}[${{
               value: mapKey,
               type: TableColumnType.Text,
-            }}] = ${{
-              value: equalityValue,
-              type: TableColumnType.Text,
-            }}`,
+            }}]`.append(StatementGenerator.mapValueEquals(equalityValue)),
           );
         }
       } else if (
@@ -2408,8 +2532,12 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
             `Unsupported query operator ${value.constructor.name} on column: ${key}`,
           );
         }
-        whereStatement.append(
-          SQL`AND ${columnRef(key)} = ${{ value, type: tableColumn.type }}`,
+        whereStatement.append(SQL`AND `).append(
+          StatementGenerator.equalsValue({
+            column: columnRef(key),
+            value,
+            type: tableColumn.type,
+          }),
         );
       }
     }

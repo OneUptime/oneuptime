@@ -14,9 +14,9 @@ import NotEqual from "../../../Types/BaseDatabase/NotEqual";
 import Search from "../../../Types/BaseDatabase/Search";
 import OneUptimeDate from "../../../Types/Date";
 import Dictionary from "../../../Types/Dictionary";
-import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
 import { holdsSecurityScanWord } from "../../../Utils/SecurityEvent/SecurityScanWords";
+import { holdsScrubHashToken } from "../../../Types/Telemetry/ScrubHashTokenFormat";
 import { inspect } from "util";
 
 /**
@@ -36,14 +36,27 @@ export type StatementParameter = {
   sendAsHex?: boolean | undefined;
   /*
    * Keep this text out of the plan ClickHouse makes of the query too, and
-   * so out of every line it prints about that plan, at any log level (see
-   * "Kept out of the plan" below): sent hex encoded whatever it holds, as
-   * sendAsHex is, and decoded only as the query runs. For the words a scan
-   * reads for and the values no log may hold. Never for an IN list, nor a
-   * value a skip index should prune by: ClickHouse reads those while it
-   * plans the query.
+   * so out of every line it prints about that plan, at any log level, and
+   * out of the query a Distributed table sends each shard (see "Kept out
+   * of the plan" below): sent hex encoded whatever it holds, as sendAsHex
+   * is, and decoded only as the query runs. For the words a scan reads for
+   * and the values no log may hold - a person's address or email, a
+   * project's own pattern. An IN list kept out of the plan is a set
+   * ClickHouse builds from a subquery, which the primary key and skip
+   * indexes still prune by; any other text is one no index reads, unless
+   * readByIndex says an index reads it.
    */
   keepOutOfPlan?: boolean | undefined;
+  /*
+   * Kept out of the plan (this implies keepOutOfPlan), a text or a text
+   * array a skip index prunes by through has, hasAny or hasAll - a bloom
+   * filter over an array column, or over an attribute map's values: decoded
+   * by a scalar subquery, which ClickHouse runs before it reads the
+   * indexes, so they still prune by it (see "Read by an index" below). For
+   * = or IN on an indexed column, send an IN list kept out of the plan
+   * instead: a set every index prunes by.
+   */
+  readByIndex?: boolean | undefined;
 };
 
 /*
@@ -100,10 +113,45 @@ export type StatementParameter = {
  * it, holds the hex; the text is decoded as each block is read, still one
  * constant to the function that reads it. multiSearchAny, position, LIKE,
  * match, has and = read it as they read the folded text, with either
- * analyzer. IN cannot - it builds its set while the query is planned, and
- * refuses it - and no skip index prunes by it, so neither is ever sent so.
- * The log scan's read plans about 5 ms longer for it, and reads the same
- * rows and bytes (measured on ClickHouse 24.8, 25.8, 26.3 and 26.7).
+ * analyzer. No skip index or primary key prunes by it. The log scan's read
+ * plans about 5 ms longer for it, and reads the same rows and bytes
+ * (measured on ClickHouse 24.8, 25.8, 26.3 and 26.7).
+ *
+ * A SHARD'S RECORD OF THE QUERY (issue #11623). A Distributed table sends
+ * each shard its own query, which the shard writes down in its
+ * system.query_log, and in its server log at Debug - and at Error when it
+ * fails. Under the analyzer every ClickHouse since 24.3 runs by default,
+ * that query holds each folded constant as the text it decoded to: hex
+ * kept a value out of the query written down where it was sent, not out of
+ * the one every other shard wrote down. A value kept out of the plan is
+ * still its hex there. (A single server reads its own shard without
+ * sending it a query.)
+ *
+ * AN IN LIST KEPT OUT OF THE PLAN. IN builds its set while the query is
+ * planned and refuses a value decoded only as it runs; a set built from a
+ * subquery it takes:
+ *
+ *   {p0:Array(String)}   is sent as   (SELECT arrayJoin(CAST(unhex(identity({p0:String})), 'Array(String)')))
+ *
+ * ClickHouse runs the subquery before it reads the indexes
+ * (use_index_for_in_with_subqueries), so the primary key and every bloom
+ * filter prune by it as by the list itself - the same rows and bytes read,
+ * on 24.8, 25.8, 26.3 and 26.7, through a Distributed table too. `x IN
+ * (<it>)`, the caller's own parentheses around it, reads the same. A folded
+ * list is never spelled in a plan line (ClickHouse names its set), but it is
+ * in a shard's query, and in EXPLAIN.
+ *
+ * READ BY AN INDEX. has, hasAny and hasAll take no set, and a bloom filter
+ * over an array prunes by their argument only while it is a constant. A
+ * text or an array marked readByIndex is decoded by a scalar subquery
+ * instead:
+ *
+ *   {p1:Array(String)}   is sent as   (SELECT CAST(unhex(identity({p1:String})), 'Array(String)'))
+ *
+ * which ClickHouse runs, as a constant, before it reads the indexes: it
+ * prunes wherever the folded array did, and is written down as its hex
+ * under the default analyzer. (The older analyzer, which a server can still
+ * be set to run, spells its result in 24.8's PREWHERE line at Trace.)
  */
 type RenderedParameter =
   | { kind: "qualified"; column: QualifiedColumn }
@@ -112,10 +160,25 @@ type RenderedParameter =
       dataType: string;
       parameter: StatementParameter | string;
     }
-  // A text: its hex, in one piece or more; decoded only as the query runs when out of the plan.
-  | { kind: "hex"; pieces: Array<string>; outOfPlan: boolean }
+  /*
+   * A text: its hex, in one piece or more; decoded only as the query runs
+   * when out of the plan, by a scalar subquery when an index reads it.
+   */
+  | {
+      kind: "hex";
+      pieces: Array<string>;
+      outOfPlan: boolean;
+      readByIndex: boolean;
+    }
   // An array of texts: the hex of its text (toArrayText), in one piece or more.
-  | { kind: "hexArray"; pieces: Array<string>; outOfPlan: boolean };
+  | {
+      kind: "hexArray";
+      pieces: Array<string>;
+      outOfPlan: boolean;
+      readByIndex: boolean;
+    }
+  // An IN list kept out of the plan: the hex of its texts, a set built from a subquery.
+  | { kind: "hexSet"; pieces: Array<string> };
 
 /*
  * The longest a hex encoded parameter is sent: under the 128 KiB ClickHouse
@@ -127,6 +190,43 @@ export const MAX_HEX_PARAMETER_LENGTH: number = 100 * 1024;
 
 function isText(value: unknown): value is string {
   return typeof value === "string";
+}
+
+/*
+ * Whether a value a filter compares must stay out of every record
+ * ClickHouse keeps, whatever compares it: a text that holds a word the
+ * security scans look for (#10571, #11622), or a scrub rule's keyed token -
+ * which the address search sends beside the address it stands for, the
+ * very pair the address vault keeps (#10418, #11623). The statement
+ * generator and the aggregation filters keep such a value out of the plan:
+ * a set from a subquery where an index reads it, identity() where none
+ * does. Anything that is not text is never one.
+ */
+export function isKeptOutOfPlan(value: unknown): boolean {
+  return (
+    isText(value) &&
+    (holdsSecurityScanWord(value) || holdsScrubHashToken(value))
+  );
+}
+
+// Whether any of a filter's values must stay out of ClickHouse's records (isKeptOutOfPlan).
+export function anyKeptOutOfPlan(values: ReadonlyArray<unknown>): boolean {
+  return values.some(isKeptOutOfPlan);
+}
+
+/*
+ * An IN list of values no record ClickHouse keeps may hold - a person's
+ * addresses or emails, a case's observables - kept out of the plan: a set
+ * built from a subquery, which the primary key and every bloom filter
+ * prune by as by the list itself (see "An IN list kept out of the plan"
+ * below). `x IN ${keptOutList(values)}`, or `x IN (${...})`.
+ */
+export function keptOutList(values: ReadonlyArray<string>): StatementParameter {
+  return {
+    type: TableColumnType.Text,
+    value: new Includes([...values]),
+    keepOutOfPlan: true,
+  };
 }
 
 // A non-empty array of texts, as an array of strings; else null.
@@ -251,6 +351,7 @@ export class Statement implements BaseQueryParams {
             return;
           case "hex":
           case "hexArray":
+          case "hexSet":
             if (rendered.pieces.length === 1) {
               returnObject[`p${index}`] = rendered.pieces[0];
               return;
@@ -297,18 +398,11 @@ export class Statement implements BaseQueryParams {
     }
 
     const dataType: string = Statement.toColumnType(parameter);
-    const outOfPlan: boolean = Boolean(parameter.keepOutOfPlan);
-
-    // IN reads its list while the query is planned, and refuses one decoded only as it runs.
-    if (
-      outOfPlan &&
-      (parameter.value instanceof Includes ||
-        parameter.value instanceof IncludesNone)
-    ) {
-      throw new BadDataException(
-        "An IN list cannot be kept out of the query's plan: ClickHouse builds its set while it plans the query.",
-      );
-    }
+    const readByIndex: boolean = Boolean(parameter.readByIndex);
+    const outOfPlan: boolean = Boolean(parameter.keepOutOfPlan) || readByIndex;
+    const isList: boolean =
+      parameter.value instanceof Includes ||
+      parameter.value instanceof IncludesNone;
 
     // Only text is ever hex encoded: never an identifier, an id, a number or a date.
     if (
@@ -325,17 +419,28 @@ export class Statement implements BaseQueryParams {
         isText(serialized) &&
         (alwaysHex || holdsSecurityScanWord(serialized))
       ) {
-        return { kind: "hex", pieces: toHexPieces(serialized), outOfPlan };
+        return {
+          kind: "hex",
+          pieces: toHexPieces(serialized),
+          outOfPlan,
+          readByIndex,
+        };
       }
 
       const texts: Array<string> | null =
         dataType === "Array(String)" ? toTexts(serialized) : null;
+
+      // IN builds its set while the query is planned: kept out, from a subquery it runs then.
+      if (texts && isList && outOfPlan) {
+        return { kind: "hexSet", pieces: toHexPieces(toArrayText(texts)) };
+      }
 
       if (texts && (alwaysHex || texts.some(holdsSecurityScanWord))) {
         return {
           kind: "hexArray",
           pieces: toHexPieces(toArrayText(texts)),
           outOfPlan,
+          readByIndex,
         };
       }
     }
@@ -350,10 +455,22 @@ export class Statement implements BaseQueryParams {
     switch (rendered.kind) {
       case "qualified":
         return `{p${index}_t:Identifier}.{p${index}_c:Identifier}`;
-      case "hex":
-        return Statement.toUnhex(rendered.pieces, index, rendered.outOfPlan);
-      case "hexArray":
-        return `CAST(${Statement.toUnhex(rendered.pieces, index, rendered.outOfPlan)}, 'Array(String)')`;
+      case "hex": {
+        const text: string = Statement.toUnhex(
+          rendered.pieces,
+          index,
+          rendered.outOfPlan,
+        );
+
+        return rendered.readByIndex ? `(SELECT ${text})` : text;
+      }
+      case "hexArray": {
+        const array: string = `CAST(${Statement.toUnhex(rendered.pieces, index, rendered.outOfPlan)}, 'Array(String)')`;
+
+        return rendered.readByIndex ? `(SELECT ${array})` : array;
+      }
+      case "hexSet":
+        return `(SELECT arrayJoin(CAST(${Statement.toUnhex(rendered.pieces, index, true)}, 'Array(String)')))`;
       default:
         return `{p${index}:${rendered.dataType}}`;
     }

@@ -23,6 +23,15 @@ export type RedisOptionsType = RedisOptions;
 
 export default abstract class Redis {
   private static client: RedisClient | null = null;
+  /*
+   * Shared non-blocking ioredis connection for BullMQ Queues and Workers.
+   * Passing plain options to BullMQ opens a separate TCP connection (plus INFO
+   * + ~30 Lua script loads) per Queue and per Worker — 12 non-blocking clients
+   * per Worker pod. BullMQ explicitly supports sharing one ioredis client with
+   * `maxRetriesPerRequest: null` across all Queues and Workers (each Worker
+   * only duplicates its own blocking connection).
+   */
+  private static bullMqClient: RedisClient | null = null;
 
   /*
    * No @CaptureSpan on the accessors: they answer in microseconds and run
@@ -52,6 +61,11 @@ export default abstract class Redis {
       enableTLSForSentinelMode: RedisTlsSentinelMode,
       family: RedisIPFamily,
       lazyConnect: true,
+      /*
+       * Enable TCP keepalive so idle sockets dropped by NAT/kube-proxy/firewalls
+       * fail fast instead of hanging until the OS retransmit timeout (~15 min).
+       */
+      keepAlive: 30_000,
     };
 
     if (ShouldRedisTlsEnable) {
@@ -63,6 +77,32 @@ export default abstract class Redis {
     }
 
     return redisOptions;
+  }
+
+  /*
+   * Returns a process-wide shared non-blocking ioredis client for BullMQ when
+   * Valkey is connected (falling back to plain options in unconnected/mocked
+   * contexts so unit tests never leak sockets).
+   */
+  public static getBullMQConnection(): RedisClient | RedisOptions {
+    if (!this.client) {
+      return this.getRedisOptions();
+    }
+
+    if (!this.bullMqClient || this.bullMqClient.status === "end") {
+      const options: RedisOptions = {
+        ...this.getRedisOptions(),
+        maxRetriesPerRequest: null,
+        enableReadyCheck: false,
+      };
+      this.bullMqClient = new RedisClient(options);
+      this.bullMqClient.on("error", (error: Error) => {
+        logger.error("Valkey BullMQ shared connection error:");
+        logger.error(error);
+      });
+    }
+
+    return this.bullMqClient;
   }
 
   @CaptureSpan()
@@ -178,6 +218,11 @@ export default abstract class Redis {
 
   @CaptureSpan()
   public static disconnect(): Promise<void> {
+    if (this.bullMqClient) {
+      this.bullMqClient.disconnect();
+      this.bullMqClient = null;
+    }
+
     if (this.isConnected()) {
       this.client?.disconnect();
       this.client = null;

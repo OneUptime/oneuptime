@@ -44,7 +44,7 @@ Klikk på **Rediger Bruker**, og endre det du trenger:
 - **E-post**: adressen du logger inn med. Endrer du den, sender OneUptime en lenke til den nye adressen, og adressen din endres når du åpner den. Frem til da logger du inn med den nåværende, og **Avbryt endring** stopper endringen. En hovedadministrators egen adresse endres med en gang. Utløper lenken, sender **Send lenken på nytt** en ny. Hver gang adressen din endres, sender OneUptime en e-post til adressen du hadde.
 - **Fullt navn**: navnet teamet ditt ser overalt i OneUptime.
 - **Tidssone**: tidssonen dashbordet viser og leser tider i, og den som brukes for tidene i varslinger til deg.
-- **Tidsformat**: **12 timer** (5:14 PM) eller **24 timer** (17:14), for alle tider dashbordet viser, også i diagrammene, og for tidene i varslinger til deg. **Automatisk (fra nettleseren din)**, standardvalget, følger nettleseren din i dashbordet, og varslinger bruker da 12 timer.
+- **Tidsformat**: **12 timer** (5:14 PM) eller **24 timer** (17:14), for alle tider dashbordet viser, også i diagrammene, og for tidene i varslinger til deg. **Automatisk (fra nettleseren din)**, standardvalget, følger nettleseren din i dashbordet, og varslinger bruker da 12 timer, bortsett fra de to som alltid har skrevet tidene sine med 24 timer: påminnelsen om en vakt og et trinn i en sikkerhetssak som ikke lenger holder.
 - **Språk**: språket i dashbordet i alle nettlesere du logger inn i, og i vakttilkallingene dine. Ikke valgt: tilkallingene er på engelsk, og dashbordet følger nettleseren din.
 
 Klikk på **Lagre endringer**.

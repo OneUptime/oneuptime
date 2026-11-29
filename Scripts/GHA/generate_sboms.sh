@@ -44,6 +44,7 @@ Optional flags:
 	--platforms <list>    Comma-separated platforms to scan
 	                      (default: linux/amd64,linux/arm64)
 	--registry <host>     Registry to read from (default: ghcr.io/oneuptime)
+	--jobs <n>            Max concurrent scans (default: 4, or SBOM_CONCURRENCY)
 EOF
 }
 
@@ -51,6 +52,7 @@ VERSION=""
 OUTPUT_DIR="./sbom"
 PLATFORMS="linux/amd64,linux/arm64"
 REGISTRY="ghcr.io/oneuptime"
+JOBS="${SBOM_CONCURRENCY:-4}"
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -70,6 +72,10 @@ while [[ $# -gt 0 ]]; do
 			REGISTRY="$2"
 			shift 2
 			;;
+		--jobs)
+			JOBS="$2"
+			shift 2
+			;;
 		-h|--help)
 			usage
 			exit 0
@@ -85,6 +91,11 @@ done
 if [[ -z "$VERSION" ]]; then
 	echo "Missing required argument: --version" >&2
 	usage
+	exit 1
+fi
+
+if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+	echo "--jobs must be a positive integer, got '${JOBS}'" >&2
 	exit 1
 fi
 
@@ -284,6 +295,27 @@ scan_image_via_docker() {
 	return "$status"
 }
 
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+# Serialize docker-pull fallbacks so concurrent workers never race on pulling/
+# removing the same image tag or fill the runner disk with multiple images.
+acquire_docker_lock() {
+	local lock_dir="${WORK_DIR}/docker.lock"
+	while ! mkdir "$lock_dir" 2>/dev/null; do
+		sleep 0.05
+	done
+}
+
+release_docker_lock() {
+	rmdir "${WORK_DIR}/docker.lock" 2>/dev/null || true
+}
+
+TASK_REFS=()
+TASK_PLATFORMS=()
+TASK_OUTS=()
+TASK_FAILURE_NAMES=()
+
 for target in "${SCAN_TARGETS[@]}"; do
 	image="${target%% *}"
 	tag_prefix="${target#* }"
@@ -300,15 +332,29 @@ for target in "${SCAN_TARGETS[@]}"; do
 		[[ -z "$platform" ]] && continue
 
 		platform_slug="${platform//\//-}"
-		out="${OUTPUT_DIR}/${image}-${tag}-${platform_slug}.cdx.json"
+		TASK_REFS+=("$ref")
+		TASK_PLATFORMS+=("$platform")
+		TASK_OUTS+=("${OUTPUT_DIR}/${image}-${tag}-${platform_slug}.cdx.json")
+		TASK_FAILURE_NAMES+=("${failure_name}/${platform}")
+	done
+done
 
+scan_one() {
+	local idx="$1"
+	local ref="$2"
+	local platform="$3"
+	local out="$4"
+	local log_file="${WORK_DIR}/${idx}.log"
+	local status_file="${WORK_DIR}/${idx}.status"
+
+	{
 		echo "📦 Scanning ${ref} (${platform})"
 
-		# Retried rather than run once: this loop makes 28 back-to-back reads
-		# of every layer of every image, which is enough to trip GHCR's rate
-		# limiter. See Scripts/GHA/retry.sh — the retry is conditional, so a
-		# tag that genuinely is not there still fails on the first attempt.
-		scanned=false
+		# Retried rather than run once: this loop makes 28 reads of every layer
+		# of every image, which is enough to trip GHCR's rate limiter. See
+		# Scripts/GHA/retry.sh — the retry is conditional, so a tag that
+		# genuinely is not there still fails on the first attempt.
+		local scanned=false
 
 		if retry_registry_read "SBOM scan of ${ref} (${platform})" \
 			scan_image "$ref" "$platform" "$out"; then
@@ -320,8 +366,14 @@ for target in "${SCAN_TARGETS[@]}"; do
 			echo "↪ Registry read did not get through; retrying ${ref} (${platform}) via docker pull." >&2
 			df -h / | tail -1 | awk '{print "   runner disk: " $4 " free of " $2}' >&2
 
+			acquire_docker_lock
+			local fallback_ok=false
 			if retry_registry_read "docker-pull SBOM scan of ${ref} (${platform})" \
 				scan_image_via_docker "$ref" "$platform" "$out"; then
+				fallback_ok=true
+			fi
+			release_docker_lock
+			if [[ "$fallback_ok" == "true" ]]; then
 				scanned=true
 			fi
 		else
@@ -331,13 +383,14 @@ for target in "${SCAN_TARGETS[@]}"; do
 		if [[ "$scanned" != "true" ]]; then
 			echo "❌ Failed to generate SBOM for ${ref} (${platform})" >&2
 			rm -f "$out"
-			FAILED+=("${failure_name}/${platform}")
-			continue
+			echo "fail" >"$status_file"
+			return 0
 		fi
 
 		# A syft run that resolves an empty or wrong-media-type manifest can
 		# still exit 0 while producing an SBOM with no components. That would
 		# attach a useless file to the release, so treat it as a failure.
+		local component_count=""
 		if ! component_count="$(python3 - "$out" <<'PY'
 import json, sys
 
@@ -347,19 +400,47 @@ PY
 		)"; then
 			echo "❌ Could not parse SBOM for ${ref} (${platform})" >&2
 			rm -f "$out"
-			FAILED+=("${failure_name}/${platform}")
-			continue
+			echo "fail" >"$status_file"
+			return 0
 		fi
 
 		if [[ "$component_count" -eq 0 ]]; then
 			echo "❌ SBOM for ${ref} (${platform}) contains zero components" >&2
 			rm -f "$out"
-			FAILED+=("${failure_name}/${platform}")
-			continue
+			echo "fail" >"$status_file"
+			return 0
 		fi
 
 		echo "✅ ${out} (${component_count} components)"
-	done
+		echo "ok" >"$status_file"
+	} >"$log_file" 2>&1
+}
+
+ACTIVE=0
+PIDS=()
+for idx in "${!TASK_REFS[@]}"; do
+	if (( JOBS == 1 )); then
+		scan_one "$idx" "${TASK_REFS[$idx]}" "${TASK_PLATFORMS[$idx]}" "${TASK_OUTS[$idx]}"
+	else
+		scan_one "$idx" "${TASK_REFS[$idx]}" "${TASK_PLATFORMS[$idx]}" "${TASK_OUTS[$idx]}" &
+		PIDS+=("$!")
+		ACTIVE=$(( ACTIVE + 1 ))
+		if (( ACTIVE >= JOBS )); then
+			wait -n || true
+			ACTIVE=$(( ACTIVE - 1 ))
+		fi
+	fi
+done
+
+for pid in "${PIDS[@]+"${PIDS[@]}"}"; do
+	wait "$pid" || true
+done
+
+for idx in "${!TASK_REFS[@]}"; do
+	cat "${WORK_DIR}/${idx}.log"
+	if [[ "$(cat "${WORK_DIR}/${idx}.status" 2>/dev/null || echo fail)" != "ok" ]]; then
+		FAILED+=("${TASK_FAILURE_NAMES[$idx]}")
+	fi
 done
 
 if [[ ${#FAILED[@]} -gt 0 ]]; then
@@ -369,5 +450,5 @@ if [[ ${#FAILED[@]} -gt 0 ]]; then
 fi
 
 echo ""
-echo "✅ Generated $(( ${#SCAN_TARGETS[@]} * ${#PLATFORM_LIST[@]} )) CycloneDX SBOMs in ${OUTPUT_DIR} (${#SCAN_TARGETS[@]} image tags × ${#PLATFORM_LIST[@]} platforms)"
+echo "✅ Generated ${#TASK_REFS[@]} CycloneDX SBOMs in ${OUTPUT_DIR} (${#SCAN_TARGETS[@]} image tags × ${#PLATFORM_LIST[@]} platforms)"
 ls -la "$OUTPUT_DIR"

@@ -132,6 +132,15 @@ export default class QueueWorker {
        * before being moved to failed. Defaults to BullMQ default (1) if not provided.
        */
       maxStalledCount?: number;
+      /**
+       * How often (in ms) BullMQ runs moveStalledJobsToWait. Defaults to 120s
+       * for long-lock queues (>= 120s) and 60s otherwise to cut Valkey Lua load.
+       */
+      stalledInterval?: number;
+      /**
+       * Blocking wait timeout (in seconds) when the queue is drained.
+       */
+      drainDelay?: number;
     },
   ): Worker {
     const instrumentedJobHandler: (
@@ -292,16 +301,30 @@ export default class QueueWorker {
      * caller's, when one starts a worker), so every job used to join the
      * trace of a span that ended at startup.
      */
+    const connection: ReturnType<typeof Redis.getBullMQConnection> =
+      typeof Redis.getBullMQConnection === "function"
+        ? Redis.getBullMQConnection()
+        : Redis.getRedisOptions();
+    const stalledInterval: number =
+      options.stalledInterval ??
+      (options.lockDuration && options.lockDuration >= 120_000
+        ? 120_000
+        : 60_000);
+
     const worker: Worker = context.with(ROOT_CONTEXT, () => {
       return new Worker(queueName, instrumentedJobHandler, {
-        connection: Redis.getRedisOptions(),
+        connection,
         concurrency: options.concurrency,
         // Started by runWorker, never by the constructor (see the top).
         autorun: false,
+        stalledInterval,
         // Only set these values if provided so we do not override BullMQ defaults
         ...(options.lockDuration ? { lockDuration: options.lockDuration } : {}),
         ...(options.maxStalledCount !== undefined
           ? { maxStalledCount: options.maxStalledCount }
+          : {}),
+        ...(options.drainDelay !== undefined
+          ? { drainDelay: options.drainDelay }
           : {}),
       });
     });

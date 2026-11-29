@@ -1,9 +1,20 @@
-import HeldPermissionsUtil from "../HeldPermissions";
+import HeldPermissionsUtil, { HeldPermissions } from "../HeldPermissions";
 import Permission, {
   PermissionHelper,
+  UserPermission,
   UserTenantAccessPermission,
   instanceOfUserTenantAccessPermission,
 } from "../Permission";
+
+interface CachedHeldPermissions {
+  length: number;
+  held: HeldPermissions;
+}
+
+const heldPermissionsByRowsCache: WeakMap<
+  ReadonlyArray<UserPermission>,
+  CachedHeldPermissions
+> = new WeakMap();
 
 export default class ModelPermission {
   /*
@@ -21,12 +32,28 @@ export default class ModelPermission {
     modelPermissions: Array<Permission>,
   ): boolean {
     if (instanceOfUserTenantAccessPermission(userProjectPermissions)) {
-      return HeldPermissionsUtil.holdsAnyOf(
-        HeldPermissionsUtil.fromRows({
-          rows: userProjectPermissions.permissions,
-        }),
-        modelPermissions || [],
-      );
+      const rows: ReadonlyArray<UserPermission> =
+        userProjectPermissions.permissions;
+      let held: HeldPermissions;
+
+      if (Array.isArray(rows)) {
+        const cached: CachedHeldPermissions | undefined =
+          heldPermissionsByRowsCache.get(rows);
+
+        if (cached && cached.length === rows.length) {
+          held = cached.held;
+        } else {
+          held = HeldPermissionsUtil.fromRows({ rows });
+          heldPermissionsByRowsCache.set(rows, {
+            length: rows.length,
+            held,
+          });
+        }
+      } else {
+        held = HeldPermissionsUtil.fromRows({ rows });
+      }
+
+      return HeldPermissionsUtil.holdsAnyOf(held, modelPermissions || []);
     }
 
     const userPermissions: Array<Permission> =

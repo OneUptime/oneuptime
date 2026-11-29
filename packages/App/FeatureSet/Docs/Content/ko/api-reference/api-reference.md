@@ -266,6 +266,8 @@ Incident Severity with the same name already exists.
 - `"refusalCode": "name_taken"`: 운영 중인 레코드가 그 이름을 가지고 있습니다. 아무것도 기록되지 않았으므로, 그 레코드가 이름을 내려놓으면 같은 요청을 다시 보낼 수 있습니다. Terraform 프로바이더는 최대 30초 동안 다시 요청합니다.
 - `"refusalCode": "name_taken_by_archived"`: 보관된 레코드만 그 이름을 가지고 있습니다. 그 레코드의 보관을 취소하거나 다른 이름을 고르세요. 요청을 다시 보내도 소용이 없으므로 Terraform 프로바이더는 다시 보내지 않습니다.
 
+이런 거부에는 모두 키가 그 레코드를 읽을 수 있을 때 그 이름을 가진 레코드의 ID인 `takenById`도 들어 있으므로, 프로그램은 그 레코드를 찾을 필요 없이 바로 열거나 Terraform으로 가져올 수 있습니다. 키가 읽을 수 없는 레코드라면 거부는 그 이름이 이미 쓰이고 있다는 것만 알려 줍니다.
+
 레코드 자신의 이름을 대소문자와 관계없이 다시 보내는 업데이트는 이름 바꾸기가 아니므로, 전부터 이름을 공유하던 레코드도 계속 변경할 수 있고 서로 다른 이름으로 바꿀 수 있지만, 다른 레코드의 이름으로는 바꿀 수 없습니다. 팀, 레이블, 온콜 정책, 온콜 일정의 경우 `GET /api/shared-names/team`(또는 `label`, `on-call-policy`, `on-call-schedule`)이 이름을 공유하는 레코드를 알려 줍니다. 응답은 `{"groups": [["<id>", "<id>"]]}` 형식이며, 각 그룹은 이름이 같게 읽히는 레코드 중 키가 읽을 수 있는 레코드의 ID입니다. 보관된 레이블과 온콜 정책은 빠집니다.
 
 고유한 이름을 요구하는 프로젝트(새 프로젝트는 그렇습니다)에서는 이름을 붙이는 다른 대부분의 종류에도 같은 규칙이 같은 코드로 적용되며, 모니터, 모니터 그룹, 프로브, 템플릿, API 키, 파이프라인 등이 여기에 포함됩니다. 그런지는 프로젝트의 `requireUniqueNames`가 알려 주며, 대시보드의 프로젝트 설정에서 프로젝트 소유자나 프로젝트 관리자가 바꿉니다.
@@ -274,7 +276,7 @@ Incident Severity with the same name already exists.
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-이런 거부에는 키가 그 레코드를 읽을 수 있을 때 그 이름을 가진 레코드의 ID인 `takenById`도 들어 있습니다. 프로젝트가 고유한 이름을 요구하기 전부터 이름을 공유하던 레코드는 이름이 바뀔 때까지 그 이름을 유지하며, 한 번의 업데이트로 같은 종류의 여러 레코드에 같은 이름을 붙일 수는 없습니다. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check`는 이름을 보내기 전에 그 이름이 쓰이고 있는지 알려 주고, `GET /api/unique-names/duplicates`는 프로젝트에서 두 번 이상 쓰이는 이름을 종류별로 나열합니다. `GET /api/shared-names/Monitor`(또는 이 설정이 적용되는 다른 종류의 테이블 이름)는 대시보드의 목록이 표시하는 것처럼 그 종류의 어떤 레코드가 이름을 공유하는지 알려 줍니다. 응답은 `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}` 형식이며, 각 그룹은 키가 읽을 수 있는 레코드 두 개 이상이고 각 레코드를 만든 시각이 함께 담깁니다. 보관된 레코드는 운영 중인 레코드와 따로 묶입니다.
+프로젝트가 고유한 이름을 요구하기 전부터 이름을 공유하던 레코드는 이름이 바뀔 때까지 그 이름을 유지하며, 한 번의 업데이트로 같은 종류의 여러 레코드에 같은 이름을 붙일 수는 없습니다. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check`는 이름을 보내기 전에 그 이름이 쓰이고 있는지 알려 주고, `GET /api/unique-names/duplicates`는 프로젝트에서 두 번 이상 쓰이는 이름을 종류별로 나열합니다. `GET /api/shared-names/Monitor`(또는 이 설정이 적용되는 다른 종류의 테이블 이름)는 대시보드의 목록이 표시하는 것처럼 그 종류의 어떤 레코드가 이름을 공유하는지 알려 줍니다. 응답은 `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}` 형식이며, 각 그룹은 키가 읽을 수 있는 레코드 두 개 이상이고 각 레코드를 만든 시각이 함께 담깁니다. 보관된 레코드는 운영 중인 레코드와 따로 묶입니다.
 
 #### 다른 레코드가 이미 가진 값
 
@@ -315,6 +317,12 @@ restrictionTimes.value.restrictionType is missing. Set it to None (on call aroun
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+온콜 규칙의 `workingHours` 와 모니터 기준의 `activeHours` 는 같은 모양의 주간 시간대를 담으며, 같은 방식으로 지정한 요일과 맞아야 합니다. 규칙은 `workingHoursTimezone` 에서, 기준은 `activeHoursTimezone` 에서 판단합니다. 기준의 거부는 기준을 먼저 밝힙니다. 규칙의 거부는 다음과 같습니다:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### 프로젝트를 구매한 곳

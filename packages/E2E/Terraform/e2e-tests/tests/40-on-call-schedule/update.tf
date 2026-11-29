@@ -1,6 +1,8 @@
 # Update-phase config: the runner copies this over main.tf after the initial
 # apply + drift gate. Changed vs main.tf: schedule description, layer name and
-# layer description.
+# layer description, and the restriction's type moved from its older spelling,
+# restictionType, to restrictionType, as the examples write it now
+# (OneUptime/oneuptime#11514).
 terraform {
   required_providers {
     oneuptime = {
@@ -42,7 +44,7 @@ resource "oneuptime_on_call_schedule_layer" "layer" {
   restriction_times = jsonencode({
     _type = "RestrictionTimes"
     value = {
-      restictionType = "None"
+      restrictionType = "None"
     }
   })
 }

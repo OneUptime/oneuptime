@@ -20,14 +20,16 @@ Sur OneUptime Cloud, les clés API ne fonctionnent que tant que le projet a l'of
 `oneuptime login` enregistre une clé API et l'adresse de votre OneUptime comme contexte, et en fait le contexte actuel :
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument ou option | Ce que c'est |
 | --- | --- |
-| `<api-key>` | Une clé API de votre projet |
-| `<instance-url>` | L'adresse de votre OneUptime : `https://oneuptime.com`, ou celle de votre propre serveur, comme `https://oneuptime.example.com` |
+| `[api-key]` | Une clé API de votre projet (omettez-la pour une saisie sécurisée, utilisez `--api-key-stdin` ou définissez `ONEUPTIME_API_KEY`) |
+| `[instance-url]` | L'adresse de votre OneUptime : `https://oneuptime.com`, ou celle de votre propre serveur, comme `https://oneuptime.example.com` |
 | `--context-name <name>` | Le nom sous lequel enregistrer le contexte. Par défaut : `default` |
+| `--api-key-stdin` | Lire la clé API depuis l'entrée standard |
+| `--skip-verify` | Enregistrer les identifiants sans les valider auprès de OneUptime |
 
 Par exemple, un contexte nommé `production` :
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Elle répond `Logged in successfully. Context "production" is now active.` Une barre oblique à la fin de l'adresse est retirée, et une nouvelle connexion sous le même nom remplace ce contexte.
 
 > [!NOTE]
-> `login` enregistre la clé sans interroger OneUptime à son sujet. Lancez `oneuptime whoami --check` pour voir que OneUptime l'accepte.
+> `login` vérifie la clé auprès de OneUptime avant de l'enregistrer, sauf si `--skip-verify` est fourni. Dans un terminal, omettez `[api-key]` pour la saisir de manière masquée, ou transmettez-la avec `--api-key-stdin`.
 
 ## Contextes
 

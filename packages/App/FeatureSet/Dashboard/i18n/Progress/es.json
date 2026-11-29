@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 68449,
-    "untranslated": 2312
+    "keys": 68903,
+    "untranslated": 2311
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -700,6 +700,7 @@
     "user@company.com",
     "vApp {{name}}",
     "vCenter",
+    "vCenter {{name}}",
     "vCenters",
     "vSphere Client",
     "vertical pod autoscaler",

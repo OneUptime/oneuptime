@@ -22,6 +22,7 @@ import AwsSecurityHubClient, {
   AwsSigV4SignResult,
 } from "../../SecurityEvent/Connectors/AwsSecurityHub/AwsSecurityHubClient";
 import {
+  AWS_REGION_NAME,
   AwsCredentials,
   awsErrorCodeOf,
   classifyAwsError,
@@ -141,8 +142,6 @@ const MAX_TRAIL_EVENT_LENGTH: number = 256 * 1024;
 const LIVE_DESCRIBE_KINDS: string =
   "ECS services, EC2 instances, RDS instances and Aurora clusters, Auto Scaling groups, Lambda functions and aliases, SQS queues, target groups and load balancers";
 
-const AWS_REGION_REGEX: RegExp =
-  /^[a-z]{2}(?:-gov|-iso|-isob)?-[a-z]{2,12}-[0-9]{1,2}$/;
 // What a CloudWatch Logs group's name may hold (AWS's own rule).
 const LOG_GROUP_NAME_REGEX: RegExp = /^[A-Za-z0-9_./#-]{1,512}$/;
 // Property paths of a stored copy never shown: an environment, a secret, a key.
@@ -380,7 +379,7 @@ export default class AwsLiveRead {
     const region: string =
       this.resource.region || this.target.inventory?.region || "";
 
-    return AWS_REGION_REGEX.test(region) ? region : null;
+    return AWS_REGION_NAME.test(region) ? region : null;
   }
 
   private requireRegion(): string {
@@ -2473,7 +2472,7 @@ export default class AwsLiveRead {
       if (
         readText(logging["logDriver"]) !== "awslogs" ||
         !LOG_GROUP_NAME_REGEX.test(name) ||
-        !AWS_REGION_REGEX.test(groupRegion)
+        !AWS_REGION_NAME.test(groupRegion)
       ) {
         continue;
       }

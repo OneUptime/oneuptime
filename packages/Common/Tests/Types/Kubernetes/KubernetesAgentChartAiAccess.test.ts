@@ -563,9 +563,9 @@ describe("the kubernetes-agent chart's aiAgent values and schema", () => {
     ]);
   });
 
-  it("is on by default, tracks the moving release tag, and asks for little", () => {
+  it("is off by default (opt-in), tracks the moving release tag, and asks for little", () => {
     expect(aiAgent).toEqual({
-      enabled: true,
+      enabled: false,
       image: {
         repository: KUBERNETES_AI_AGENT_IMAGE_REPOSITORY,
         // Empty tag = the moving `release`; empty pullPolicy = Always for it.

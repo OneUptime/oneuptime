@@ -140,6 +140,8 @@ Når ingen kriterier som endrer statusen samsvarer, beholder en monitor som et k
 
 **Evaluer disse kriteriene bare på bestemte dager og tider** setter dagene, **Starttidspunkt** og **Sluttidspunkt** og **Tidssone**, som starter som din. Utenfor disse tidene hoppes kriteriet over som et deaktivert kriterium: det samsvarer med ingenting, så det det åpnet, løses, og evalueringsloggen sier at det var utenfor tidene sine. Tidene leses på klokken i den tidssonen, så 08:00 forblir 08:00 etter at klokken stilles, og tider som slutter tidligere enn de starter, varer inn i neste morgen.
 
+Aktive timer som skrives med API-et, Terraform eller MCP-serveren, ligger på dagene de nevner: `startTime` og `endTime` i hvert ukentlige tidsrom må falle på `startDay` og `endDay` i kriteriets `activeHoursTimezone`, ellers avvises skrivingen med en `400` som nevner kriteriet og tidsrommet og gir et tidspunkt på den nevnte dagen som kan sendes. En dag som utelates, fylles ut fra tiden. En oppgradering av OneUptime flyttet hvert lagret tidsrom der tidene falt på en annen dag enn den det nevnte, og ikke på den dagen i noen tidssone, over til dagen det nevner, på samme klokkeslett, og sa det i monitorens feed. Et tidsrom som en tidssone kunne forklare, ble stående uendret, så kriteriet evalueres som før: kriteriet viser **Aktive timer å sjekke** ved siden av tidene sine, og innstillingene forteller hva tidsrommet ble lagret som. Velg dagene du mener, og lagre deretter monitoren.
+
 ## Når hendelser og varsler åpnes og lukkes
 
 Et kriterium som erklærer hendelser, åpner én når det samsvarer. Når monitoren kommer seg, lukkes hendelsen av seg selv hvis kriteriet sier det.

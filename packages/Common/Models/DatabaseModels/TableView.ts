@@ -25,10 +25,10 @@ import AnalyticsBaseModel from "../AnalyticsModels/AnalyticsBaseModel/AnalyticsB
 import { JSONObject } from "../../Types/JSON";
 
 @TableBillingAccessControl({
-  create: PlanType.Growth,
+  create: PlanType.Free,
   read: PlanType.Free,
-  update: PlanType.Growth,
-  delete: PlanType.Growth,
+  update: PlanType.Free,
+  delete: PlanType.Free,
 })
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -36,6 +36,9 @@ import { JSONObject } from "../../Types/JSON";
   create: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
+    Permission.ProjectMember,
+    Permission.Viewer,
+    Permission.ProjectUser,
     Permission.CreateTableView,
   ],
   read: [
@@ -52,11 +55,17 @@ import { JSONObject } from "../../Types/JSON";
   delete: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
+    Permission.ProjectMember,
+    Permission.Viewer,
+    Permission.ProjectUser,
     Permission.DeleteTableView,
   ],
   update: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
+    Permission.ProjectMember,
+    Permission.Viewer,
+    Permission.ProjectUser,
     Permission.EditTableView,
   ],
 })
@@ -83,6 +92,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -124,6 +136,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -159,6 +174,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -175,6 +193,9 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.EditTableView,
     ],
   })
@@ -197,6 +218,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -213,6 +237,9 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.EditTableView,
     ],
   })
@@ -235,6 +262,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -251,6 +281,9 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.EditTableView,
     ],
   })
@@ -272,6 +305,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -314,6 +350,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -347,6 +386,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -363,6 +405,9 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.EditTableView,
     ],
   })
@@ -386,6 +431,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -402,6 +450,9 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.EditTableView,
     ],
   })
@@ -425,6 +476,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -441,6 +495,9 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.EditTableView,
     ],
   })
@@ -467,6 +524,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -483,6 +543,9 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.EditTableView,
     ],
   })
@@ -507,6 +570,9 @@ export default class TableView extends BaseModel {
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.CreateTableView,
     ],
     read: [
@@ -523,6 +589,9 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
       Permission.EditTableView,
     ],
   })

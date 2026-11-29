@@ -4,6 +4,7 @@ import useTranslateValue from "../../Utils/Translation";
 import { withProductText } from "../../Utils/ProductText";
 import Icon, { ThickProp } from "../Icon/Icon";
 import Link from "../Link/Link";
+import Tooltip from "../Tooltip/Tooltip";
 import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
 import React, { FunctionComponent, ReactElement, ReactNode } from "react";
@@ -70,57 +71,72 @@ const NavBarItem: FunctionComponent<ComponentProps> = (
         );
 
   let classNames: string =
-    "text-gray-500 hover:bg-gray-50 hover:text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium";
+    "text-gray-600 hover:bg-gray-50 hover:text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors";
 
   if (isActive) {
     classNames =
-      "bg-gray-100 text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium";
+      "bg-indigo-50 text-indigo-700 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors";
   }
 
   if (props.isRenderedOnMobile) {
     classNames =
-      "text-gray-900 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium";
+      "text-gray-900 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
     if (isActive) {
       classNames =
-        "bg-gray-100 text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium";
+        "bg-indigo-50 text-indigo-700 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
     }
   }
 
+  const linkElement: ReactElement = (
+    <Link
+      id={props.id}
+      className={classNames}
+      isCurrentPage={isActive}
+      to={props.route ? props.route : null}
+      onMouseOver={props.onMouseOver}
+      onClick={props.onClick}
+      onMouseLeave={props.onMouseLeave}
+      title={props.tooltip}
+      isTitleTranslated={props.isTooltipTranslated}
+      dataTestId={props.dataTestId}
+    >
+      {props.icon ? (
+        /*
+         * 6px from its label, as the product button beside it keeps, at
+         * the label's side in either direction (mr- is the end of the
+         * line, TailwindReadingDirection.js): letters that fill their
+         * box, as Persian ones do, touched a narrower gap.
+         */
+        <Icon
+          icon={props.icon}
+          className={props.iconClassName || "mr-1.5 h-4 w-4"}
+          thick={ThickProp.Thick}
+        />
+      ) : (
+        <></>
+      )}
+      <span className={withProductText(props.labelClassName)}>
+        {translatedTitle}
+      </span>
+      {props.trailing}
+      {props.children ? <div className="arrow-down"></div> : <></>}
+    </Link>
+  );
+
   return (
     <>
-      <Link
-        id={props.id}
-        className={classNames}
-        isCurrentPage={isActive}
-        to={props.route ? props.route : null}
-        onMouseOver={props.onMouseOver}
-        onClick={props.onClick}
-        onMouseLeave={props.onMouseLeave}
-        title={props.tooltip}
-        isTitleTranslated={props.isTooltipTranslated}
-        dataTestId={props.dataTestId}
-      >
-        {props.icon ? (
-          /*
-           * 6px from its label, as the product button beside it keeps, at
-           * the label's side in either direction (mr- is the end of the
-           * line, TailwindReadingDirection.js): letters that fill their
-           * box, as Persian ones do, touched a narrower gap.
-           */
-          <Icon
-            icon={props.icon}
-            className={props.iconClassName || "mr-1.5 h-4 w-4"}
-            thick={ThickProp.Thick}
-          />
-        ) : (
-          <></>
-        )}
-        <span className={withProductText(props.labelClassName)}>
-          {translatedTitle}
-        </span>
-        {props.trailing}
-        {props.children ? <div className="arrow-down"></div> : <></>}
-      </Link>
+      {props.tooltip ? (
+        <Tooltip
+          text={props.tooltip}
+          isTextTranslated={props.isTooltipTranslated}
+          isTriggerAlreadyDescribed={true}
+          placement="bottom"
+        >
+          <span className="inline-flex">{linkElement}</span>
+        </Tooltip>
+      ) : (
+        linkElement
+      )}
       {props.children}
     </>
   );

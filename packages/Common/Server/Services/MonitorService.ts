@@ -154,6 +154,7 @@ import OpenStackMonitorDependencies from "../Utils/OpenStack/OpenStackMonitorDep
 import MonitorFirstMeasured from "../Utils/Monitor/MonitorFirstMeasured";
 import SyntheticMonitorStepsUtil from "../../Utils/Monitor/SyntheticMonitorStepsUtil";
 import MonitorStepsValuesUtil from "../../Utils/Monitor/MonitorStepsValuesUtil";
+import MonitorStepsActiveHoursDays from "../../Utils/Monitor/MonitorStepsActiveHoursDays";
 import ProbeStatusMonitorEvaluator from "../Utils/Monitor/ProbeStatusMonitorEvaluator";
 import MonitorTurnedOff from "../Utils/Monitor/MonitorTurnedOff";
 import MonitorCriteriaReplaced, {
@@ -1147,6 +1148,20 @@ export class Service extends ProjectReferencesService<Model> {
               | null
               | undefined,
           });
+
+          /*
+           * Each criteria's active hours on the days they name (#11522),
+           * against the windows this monitor and its template hold.
+           */
+          if (updateBy.data.monitorSteps) {
+            await this.holdActiveHoursToTheirDays({
+              monitorSteps: updateBy.data.monitorSteps as MonitorSteps,
+              storedMonitorSteps: monitor.monitorSteps,
+              monitorTemplateId: isMonitorTemplateWritten
+                ? writtenMonitorTemplateId
+                : monitor.monitorTemplateId,
+            });
+          }
 
           if (updateBy.data.monitorSteps) {
             await MonitorStepsProjectValidator.validateMonitorStepsBelongToProject(
@@ -3405,6 +3420,13 @@ export class Service extends ProjectReferencesService<Model> {
       MetricQueryCloudAggregation.fillMissingAggregationsOfSteps(
         createBy.data.monitorSteps as MonitorSteps,
       );
+
+      // Each criteria's active hours on the days they name (#11522).
+      await this.holdActiveHoursToTheirDays({
+        monitorSteps: createBy.data.monitorSteps as MonitorSteps,
+        storedMonitorSteps: undefined,
+        monitorTemplateId: monitorTemplateId,
+      });
     }
 
     const carryForward: MonitorCreateCarryForward = {
@@ -3455,6 +3477,45 @@ export class Service extends ProjectReferencesService<Model> {
     return await ActiveMonitorLimit.getCreateLimit({
       projectId: createBy.data.projectId || createBy.props.tenantId,
       monitorType: createBy.data.monitorType,
+    });
+  }
+
+  /*
+   * A CRITERIA'S ACTIVE HOURS ARE ON THE DAYS THEY NAME (#11522): in the
+   * steps a write leaves, each weekly window is held to its days in its
+   * criteria's zone (MonitorStepsActiveHoursDays) - refused with a 400 that
+   * names the criteria and the window when a time falls on another day, a
+   * day left out filled in. A window this monitor holds already, or the
+   * template it is made from or linked to - a save that leaves the hours as
+   * they are, a template's sync, a monitor made from a template - is not
+   * judged again: the template is read only for a window refused as sent.
+   */
+  private async holdActiveHoursToTheirDays(data: {
+    monitorSteps: MonitorSteps;
+    storedMonitorSteps: MonitorSteps | JSONObject | null | undefined;
+    monitorTemplateId: ObjectID | null | undefined;
+  }): Promise<void> {
+    const heldBefore: Array<MonitorSteps | JSONObject | null | undefined> = [
+      data.storedMonitorSteps,
+    ];
+
+    if (
+      data.monitorTemplateId &&
+      !MonitorStepsActiveHoursDays.isHeldAsSent(data.monitorSteps)
+    ) {
+      const template: MonitorTemplate | null =
+        await MonitorTemplateService.findOneById({
+          id: data.monitorTemplateId,
+          select: { monitorSteps: true },
+          props: { isRoot: true },
+        });
+
+      heldBefore.push(template?.monitorSteps);
+    }
+
+    MonitorStepsActiveHoursDays.holdToTheirDays({
+      monitorSteps: data.monitorSteps,
+      heldBefore: heldBefore,
     });
   }
 

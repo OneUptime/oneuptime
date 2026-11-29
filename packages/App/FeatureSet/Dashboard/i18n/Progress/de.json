@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 68449,
-    "untranslated": 2758
+    "keys": 68903,
+    "untranslated": 2757
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -939,6 +939,7 @@
     "vCPUs",
     "vCPUs/Threads",
     "vCenter",
+    "vCenter {{name}}",
     "vSphere Client",
     "warn",
     "web-.*",

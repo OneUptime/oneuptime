@@ -314,7 +314,9 @@ describe("Help starts with learning", () => {
       "Quickstart",
       "How OneUptime works",
       "Glossary",
+      "Which One Do I Use?",
       "Documentation",
+      "API Reference",
     ]);
     expect(ask).toHaveTextContent("Keyboard shortcuts");
     expect(ask).toHaveTextContent("Support Email");

@@ -355,20 +355,26 @@ export function writeMomentInUtc(time: Date): WrittenMoment {
 
 /*
  * A moment as a text read later, anywhere - a timeline entry, an email, a
- * report: always its day with its year, and its time on a 24-hour clock in
- * `timezone`, named: "Nov 27, 2026" and "14:25 UTC".
+ * report: always its day with its year, and its time in `timezone`, named:
+ * "Nov 27, 2026" and "14:25 UTC". On a 24-hour clock, the same for every
+ * reader, unless the writer names one (use12HourFormat): a message to one
+ * person names theirs (#11595), OneUptimeDate.getPrefers12HourFormatFor
+ * (reader, false), so a reader on Automatic still reads 24-hour, as they
+ * always did.
  */
 export function writeMomentInTimezone(data: {
   time: Date;
   timezone: string;
+  use12HourFormat?: boolean | undefined;
 }): WrittenMoment {
+  const use12HourFormat: boolean = data.use12HourFormat === true;
   const zone: string = OneUptimeDate.getZoneAbbrByTimezone(
     data.timezone as Timezone,
     data.time,
   );
   const clock: string = OneUptimeDate.getTimeStringInTimezone(data.time, {
     timezone: data.timezone,
-    use12HourFormat: false,
+    use12HourFormat,
   });
 
   return {
@@ -381,7 +387,7 @@ export function writeMomentInTimezone(data: {
     whole: OneUptimeDate.getDateAsFormattedStringInTimezone({
       date: data.time,
       timezone: data.timezone,
-      use12HourFormat: false,
+      use12HourFormat,
     }),
   };
 }

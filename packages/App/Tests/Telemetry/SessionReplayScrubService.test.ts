@@ -719,6 +719,24 @@ describe("SessionReplayScrubService.scrubTags (#11458)", () => {
     expect(scrubbed["build"]).toBe("2026.11.28");
   });
 
+  test('a tag the page named "__proto__" is kept as its own key and scrubbed like any other', () => {
+    // As a payload parses: "__proto__" is the tags' own key, not their prototype.
+    const tags: Record<string, string> = JSON.parse(
+      `{"__proto__": "owner ${EMAIL}", "build": "2026.11.28"}`,
+    ) as Record<string, string>;
+
+    const scrubbed: Record<string, string> = scrub(tags, [emailMask()]);
+    const kept: PropertyDescriptor | undefined =
+      Object.getOwnPropertyDescriptor(scrubbed, "__proto__");
+
+    expect(Object.keys(scrubbed)).toEqual(["__proto__", "build"]);
+    expect(Object.getPrototypeOf(scrubbed)).toBe(Object.prototype);
+    expect(typeof kept?.value).toBe("string");
+    expect((kept?.value as string).startsWith("owner ")).toBe(true);
+    expect(kept?.value).not.toContain(EMAIL);
+    expect(scrubbed["build"]).toBe("2026.11.28");
+  });
+
   test("a rule reading both, or left at its default, reaches the tags too; one reading only bodies does not", () => {
     for (const fieldsToScrub of [LogScrubField.Both, ""]) {
       expect(

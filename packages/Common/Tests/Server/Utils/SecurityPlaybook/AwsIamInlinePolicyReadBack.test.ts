@@ -650,7 +650,11 @@ describe("what OneUptime cannot read or compare is a person's to confirm, never 
     ).rejects.toThrow();
   });
 
-  test("a document CloudTrail cut short at OneUptime's 1,000 characters: never undone, whatever the policy holds now", async () => {
+  /*
+   * A session that reads no event history: the document stays cut. One
+   * that does reads it whole (AwsIamCutPolicyDocumentReadBack, #11551).
+   */
+  test("a document CloudTrail cut short at OneUptime's 1,000 characters, with no event history to read it whole: never undone, whatever the policy holds now", async () => {
     // The team's policy with a statement the attack added, longer than CloudTrail's attribute keeps.
     const long: JSONObject = {
       Version: "2012-10-17",

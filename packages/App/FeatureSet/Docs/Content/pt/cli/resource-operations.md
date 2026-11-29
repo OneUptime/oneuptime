@@ -205,7 +205,7 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 Ela responde `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.` Com `-o json`, ela responde com o `_id` do registro e `"deleted": true`.
 
 > [!CAUTION]
-> `delete` remove o registro na hora. A CLI não pede confirmação, e não há como desfazer. Ela aceita `--force`, para os scripts escritos com ele, e `--force` não muda nada.
+> Não há como desfazer. Em um terminal, `delete` pede confirmação antes de remover o registro. Em um script não interativo ou pipe, recusa a exclusão a menos que `--force` ou `-y` (`--yes`) seja informado.
 
 ### Uma função personalizada com a qual workflows são executados
 
