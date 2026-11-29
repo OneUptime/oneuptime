@@ -1193,6 +1193,57 @@ export function readUnvouchedForwarding(
   return null;
 }
 
+/*
+ * Why the project does not vouch for the proxy an address came through
+ * (#11498), so a person who blocks it is told the right thing:
+ *
+ *   - Unnamed: the event cannot name every proxy it came through;
+ *   - PassesOn: it is where a load balancer of the project's that passes on
+ *     what a client wrote connects from - never trusted, even listed;
+ *   - PrivateUnlisted: a private address nothing lists, trusted at most for
+ *     being private - an HTTP proxy of the project's, listed, would be;
+ *   - NotTrusted: an address that is none of the project's trusted proxies
+ *     now - listed, an edge's or a load balancer's when the event was read.
+ */
+export enum UnvouchedProxyReason {
+  Unnamed = "unnamed",
+  PassesOn = "passes-on",
+  PrivateUnlisted = "private-unlisted",
+  NotTrusted = "not-trusted",
+}
+
+export const UNVOUCHED_PROXY_REASONS: ReadonlyArray<UnvouchedProxyReason> =
+  Object.values(UnvouchedProxyReason);
+
+export function isUnvouchedProxyReason(
+  value: unknown,
+): value is UnvouchedProxyReason {
+  return (
+    typeof value === "string" &&
+    (UNVOUCHED_PROXY_REASONS as ReadonlyArray<string>).includes(value)
+  );
+}
+
+// Why the proxy of an unvouched forwarding is not vouched for, read with the project's trusted proxies as they are now.
+export function readUnvouchedProxyReason(
+  forwarding: UnvouchedForwarding,
+  proxies: TrustedProxies | undefined,
+): UnvouchedProxyReason {
+  const hop: string = readAddressText(forwarding.hop);
+
+  if (!hop) {
+    return UnvouchedProxyReason.Unnamed;
+  }
+
+  if (isUntrustedProxyAddress(hop, proxies)) {
+    return UnvouchedProxyReason.PassesOn;
+  }
+
+  return getSecurityAddressScope(hop) === SecurityAddressScope.Public
+    ? UnvouchedProxyReason.NotTrusted
+    : UnvouchedProxyReason.PrivateUnlisted;
+}
+
 function readAttribute(attributes: unknown, key: string): string {
   if (!attributes || typeof attributes !== "object") {
     return "";
