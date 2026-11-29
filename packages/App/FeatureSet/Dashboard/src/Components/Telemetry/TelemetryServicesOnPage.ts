@@ -7,6 +7,7 @@
  */
 export {
   TELEMETRY_ROW_SERVICE_SELECT,
+  getTelemetryRowServiceSelect,
   useTelemetryServicesOnPage,
 } from "Common/UI/Utils/TelemetryServicesOnPage";
 export type { TelemetryServicesOnPage } from "Common/UI/Utils/TelemetryServicesOnPage";
