@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "and {{count}} more devices",
   "and {{count}} more devices_one": "and {{count}} more device",
   "Show all connections": "Show all connections",
-  "Showing {{name}}, the connection a security case links to.": "Showing {{name}}, the connection a security case links to."
+  "Showing {{name}}, the connection a security case links to.": "Showing {{name}}, the connection a security case links to.",
+  "Personal Views": "Personal Views",
+  "Project Views": "Project Views",
+  "Update Current View": "Update Current View",
+  "Share with project": "Share with project",
+  "Everyone in this project can see and use this view.": "Everyone in this project can see and use this view."
 }

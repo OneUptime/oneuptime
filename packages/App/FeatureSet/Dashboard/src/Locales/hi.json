@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "और {{count}} डिवाइस",
   "and {{count}} more devices_one": "और {{count}} डिवाइस",
   "Show all connections": "सभी कनेक्शन दिखाएँ",
-  "Showing {{name}}, the connection a security case links to.": "{{name}} दिखाया जा रहा है, वह कनेक्शन जिस पर एक सुरक्षा केस का लिंक ले जाता है।"
+  "Showing {{name}}, the connection a security case links to.": "{{name}} दिखाया जा रहा है, वह कनेक्शन जिस पर एक सुरक्षा केस का लिंक ले जाता है।",
+  "Personal Views": "व्यक्तिगत व्यू",
+  "Project Views": "प्रोजेक्ट व्यू",
+  "Update Current View": "वर्तमान व्यू अपडेट करें",
+  "Share with project": "प्रोजेक्ट के साथ साझा करें",
+  "Everyone in this project can see and use this view.": "इस प्रोजेक्ट के सभी सदस्य इस व्यू को देख और उपयोग कर सकते हैं।"
 }

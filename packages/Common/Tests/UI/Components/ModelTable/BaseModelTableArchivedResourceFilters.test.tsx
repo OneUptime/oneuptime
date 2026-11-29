@@ -257,8 +257,7 @@ function monitorReads(): Array<CappedListCall> {
 }
 
 async function openFilterPicker(title: string): Promise<HTMLElement> {
-  fireEvent.click(await screen.findByRole("button", { name: "More options" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Filter" }));
+  fireEvent.click(await screen.findByTestId("model-table-filter-button"));
 
   return await screen.findByPlaceholderText(`Filter by ${title}`);
 }

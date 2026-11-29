@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "另有 {{count}} 台设备",
   "and {{count}} more devices_one": "另有 {{count}} 台设备",
   "Show all connections": "显示所有连接",
-  "Showing {{name}}, the connection a security case links to.": "正在显示 {{name}}，即安全案例所链接的连接。"
+  "Showing {{name}}, the connection a security case links to.": "正在显示 {{name}}，即安全案例所链接的连接。",
+  "Personal Views": "个人视图",
+  "Project Views": "项目视图",
+  "Update Current View": "更新当前视图",
+  "Share with project": "与项目共享",
+  "Everyone in this project can see and use this view.": "此项目中的每个人都可以查看和使用此视图。"
 }

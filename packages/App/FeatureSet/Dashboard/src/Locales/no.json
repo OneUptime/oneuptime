@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "og {{count}} enheter til",
   "and {{count}} more devices_one": "og {{count}} enhet til",
   "Show all connections": "Vis alle tilkoblinger",
-  "Showing {{name}}, the connection a security case links to.": "Viser {{name}}, tilkoblingen en sikkerhetssak lenker til."
+  "Showing {{name}}, the connection a security case links to.": "Viser {{name}}, tilkoblingen en sikkerhetssak lenker til.",
+  "Personal Views": "Personlige visninger",
+  "Project Views": "Prosjektvisninger",
+  "Update Current View": "Oppdater gjeldende visning",
+  "Share with project": "Del med prosjektet",
+  "Everyone in this project can see and use this view.": "Alle i dette prosjektet kan se og bruke denne visningen."
 }

@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "و {{count}} دستگاه دیگر",
   "and {{count}} more devices_one": "و {{count}} دستگاه دیگر",
   "Show all connections": "نمایش همهٔ اتصال‌ها",
-  "Showing {{name}}, the connection a security case links to.": "در حال نمایش {{name}}، اتصالی که یک پرونده امنیتی به آن پیوند می‌دهد."
+  "Showing {{name}}, the connection a security case links to.": "در حال نمایش {{name}}، اتصالی که یک پرونده امنیتی به آن پیوند می‌دهد.",
+  "Personal Views": "نماهای شخصی",
+  "Project Views": "نماهای پروژه",
+  "Update Current View": "به‌روزرسانی نمای فعلی",
+  "Share with project": "اشتراک‌گذاری با پروژه",
+  "Everyone in this project can see and use this view.": "همه اعضای این پروژه می‌توانند این نما را ببینند و از آن استفاده کنند."
 }

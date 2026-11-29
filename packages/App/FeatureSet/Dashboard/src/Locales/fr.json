@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "et {{count}} autres appareils",
   "and {{count}} more devices_one": "et {{count}} autre appareil",
   "Show all connections": "Afficher toutes les connexions",
-  "Showing {{name}}, the connection a security case links to.": "Affichage de {{name}}, la connexion vers laquelle renvoie un dossier de sécurité."
+  "Showing {{name}}, the connection a security case links to.": "Affichage de {{name}}, la connexion vers laquelle renvoie un dossier de sécurité.",
+  "Personal Views": "Vues personnelles",
+  "Project Views": "Vues du projet",
+  "Update Current View": "Mettre à jour la vue actuelle",
+  "Share with project": "Partager avec le projet",
+  "Everyone in this project can see and use this view.": "Toutes les personnes de ce projet peuvent voir et utiliser cette vue."
 }

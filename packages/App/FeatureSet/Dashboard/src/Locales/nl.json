@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "en nog {{count}} apparaten",
   "and {{count}} more devices_one": "en nog {{count}} apparaat",
   "Show all connections": "Alle verbindingen tonen",
-  "Showing {{name}}, the connection a security case links to.": "{{name}} wordt getoond, de verbinding waarnaar een beveiligingszaak linkt."
+  "Showing {{name}}, the connection a security case links to.": "{{name}} wordt getoond, de verbinding waarnaar een beveiligingszaak linkt.",
+  "Personal Views": "Persoonlijke weergaven",
+  "Project Views": "Projectweergaven",
+  "Update Current View": "Huidige weergave bijwerken",
+  "Share with project": "Delen met project",
+  "Everyone in this project can see and use this view.": "Iedereen in dit project kan deze weergave bekijken en gebruiken."
 }

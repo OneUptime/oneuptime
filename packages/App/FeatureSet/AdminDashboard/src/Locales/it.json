@@ -4707,5 +4707,16 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "La tua autorizzazione è limitata a {{items}} con l'etichetta {{labels}}, e anche questo elemento ({{otherItem}}) non ha nessuna di queste etichette.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "La tua autorizzazione è limitata a {{items}} con determinate etichette, e anche questo elemento ({{otherItem}}) non ha nessuna di queste etichette.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "La tua autorizzazione è limitata a {{items}} con l'etichetta {{labels}}, e questo si trova solo su {{items}} che non hanno nessuna di queste etichette.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "La tua autorizzazione è limitata a {{items}} con determinate etichette, e questo si trova solo su {{items}} che non hanno nessuna di queste etichette."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "La tua autorizzazione è limitata a {{items}} con determinate etichette, e questo si trova solo su {{items}} che non hanno nessuna di queste etichette.",
+  "Personal Views": "Viste personali",
+  "Project Views": "Viste del progetto",
+  "Update Current View": "Aggiorna vista corrente",
+  "Share with project": "Condividi con il progetto",
+  "Everyone in this project can see and use this view.": "Chiunque in questo progetto può vedere e usare questa vista.",
+  "Duplicate": "Duplica",
+  "Duplicate {{itemName}}": "Duplica: {{itemName}}",
+  "Remove this filter": "Rimuovi questo filtro",
+  "Remove {{filter}} filter": "Rimuovi il filtro {{filter}}",
+  "Filter: {{count}} applied": "Filtro: {{count}} applicati",
+  "Filter: {{count}} applied_one": "Filtro: {{count}} applicato"
 }

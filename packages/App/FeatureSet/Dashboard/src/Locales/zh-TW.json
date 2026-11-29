@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "以及另外 {{count}} 台裝置",
   "and {{count}} more devices_one": "以及另外 {{count}} 台裝置",
   "Show all connections": "顯示所有連線",
-  "Showing {{name}}, the connection a security case links to.": "正在顯示 {{name}}，即安全案例所連結的連線。"
+  "Showing {{name}}, the connection a security case links to.": "正在顯示 {{name}}，即安全案例所連結的連線。",
+  "Personal Views": "個人檢視",
+  "Project Views": "專案檢視",
+  "Update Current View": "更新目前檢視",
+  "Share with project": "與專案共用",
+  "Everyone in this project can see and use this view.": "此專案中的每個人都可以檢視並使用此檢視。"
 }

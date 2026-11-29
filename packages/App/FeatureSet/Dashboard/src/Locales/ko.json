@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "외 디바이스 {{count}}대",
   "and {{count}} more devices_one": "외 디바이스 {{count}}대",
   "Show all connections": "모든 연결 보기",
-  "Showing {{name}}, the connection a security case links to.": "보안 케이스의 링크가 가리키는 연결 {{name}}을(를) 표시하고 있습니다."
+  "Showing {{name}}, the connection a security case links to.": "보안 케이스의 링크가 가리키는 연결 {{name}}을(를) 표시하고 있습니다.",
+  "Personal Views": "개인 보기",
+  "Project Views": "프로젝트 보기",
+  "Update Current View": "현재 보기 업데이트",
+  "Share with project": "프로젝트와 공유",
+  "Everyone in this project can see and use this view.": "이 프로젝트의 모든 사용자가 이 보기를 보고 사용할 수 있습니다."
 }

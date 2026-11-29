@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "و{{count}} من الأجهزة الأخرى",
   "and {{count}} more devices_one": "و{{count}} جهاز آخر",
   "Show all connections": "إظهار كل الاتصالات",
-  "Showing {{name}}, the connection a security case links to.": "يُعرض الاتصال {{name}}، الذي تشير إليه حالة أمنية."
+  "Showing {{name}}, the connection a security case links to.": "يُعرض الاتصال {{name}}، الذي تشير إليه حالة أمنية.",
+  "Personal Views": "طرق العرض الشخصية",
+  "Project Views": "طرق عرض المشروع",
+  "Update Current View": "تحديث طريقة العرض الحالية",
+  "Share with project": "مشاركة مع المشروع",
+  "Everyone in this project can see and use this view.": "يمكن للجميع في هذا المشروع رؤية طريقة العرض هذه واستخدامها."
 }

@@ -68978,5 +68978,10 @@
   "and {{count}} more devices": "y {{count}} dispositivos más",
   "and {{count}} more devices_one": "y {{count}} dispositivo más",
   "Show all connections": "Mostrar todas las conexiones",
-  "Showing {{name}}, the connection a security case links to.": "Se muestra {{name}}, la conexión a la que enlaza un caso de seguridad."
+  "Showing {{name}}, the connection a security case links to.": "Se muestra {{name}}, la conexión a la que enlaza un caso de seguridad.",
+  "Personal Views": "Vistas personales",
+  "Project Views": "Vistas del proyecto",
+  "Update Current View": "Actualizar vista actual",
+  "Share with project": "Compartir con el proyecto",
+  "Everyone in this project can see and use this view.": "Todas las personas de este proyecto pueden ver y usar esta vista."
 }
