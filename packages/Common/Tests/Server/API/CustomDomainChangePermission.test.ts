@@ -113,6 +113,7 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import NotAuthenticatedException from "../../../Types/Exception/NotAuthenticatedException";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../Types/ObjectID";
+import HeldPermissionsUtil from "../../../Types/HeldPermissions";
 import Permission, {
   PermissionHelper,
   PermissionProps,
@@ -569,8 +570,9 @@ describe.each(KINDS)("%s", (_label: string, kind: Kind) => {
           const error: Error | undefined = sentError();
 
           expect(error).toBeInstanceOf(NotAuthorizedException);
+          // A missing table permission, as the server words it (#11058).
           expect(error!.message).toContain(
-            `You do not have permissions to update ${kind.name}.`,
+            `You do not have permission to update ${HeldPermissionsUtil.getRecordsInSentence(new kind.modelType())}.`,
           );
           expect(spies.findOneBy).not.toHaveBeenCalled();
           expect(spies.checkCname).not.toHaveBeenCalled();

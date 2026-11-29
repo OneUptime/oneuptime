@@ -156,6 +156,7 @@ export default class ReauthenticationSignedOutEmail {
           _id: true,
           email: true,
           timezone: true,
+          clockFormat: true,
           language: true,
           password: true,
         },
@@ -183,6 +184,7 @@ export default class ReauthenticationSignedOutEmail {
                 origin: event.origin,
                 at: event.at,
                 timezone: user.timezone,
+                clockFormat: user.clockFormat,
               });
 
             return {

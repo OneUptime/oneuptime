@@ -887,11 +887,19 @@ export default class OnCallShiftReminderRunner {
     return Timezone.UTC;
   }
 
-  /** "Thu 3 Sep 18:00 Europe/Berlin" */
-  public static formatInstant(date: Date, timezone: string): string {
+  /*
+   * "Thu 3 Sep 18:00 Europe/Berlin", or "Thu 3 Sep 6:00 PM Europe/Berlin"
+   * on a 12-hour clock: the one the recipient chose in User Settings
+   * (#10304), else 24-hour, as every reminder always read.
+   */
+  public static formatInstant(
+    date: Date,
+    timezone: string,
+    use12HourFormat: boolean = false,
+  ): string {
     return `${OneUptimeDate.getDateAsCustomFormattedStringInTimezone({
       date,
-      format: "ddd D MMM HH:mm",
+      format: use12HourFormat ? "ddd D MMM h:mm A" : "ddd D MMM HH:mm",
       timezone,
     })} ${timezone}`;
   }
@@ -929,16 +937,20 @@ export default class OnCallShiftReminderRunner {
     lead: number;
     now: Date;
     timezone: string;
+    // The recipient's clock (formatInstant); 24-hour when left out.
+    use12HourFormat?: boolean | undefined;
     dashboardUrl: string;
   }): ShiftReminderMessage {
     const { shift } = data;
     const whenText: string = OnCallShiftReminderRunner.formatInstant(
       shift.start,
       data.timezone,
+      data.use12HourFormat,
     );
     const endsText: string = OnCallShiftReminderRunner.formatInstant(
       shift.end,
       data.timezone,
+      data.use12HourFormat,
     );
     const remainingText: string = OnCallShiftReminderRunner.describeRemaining({
       lead: data.lead,
@@ -1010,16 +1022,20 @@ export default class OnCallShiftReminderRunner {
     shift: MaterializedShift;
     now: Date;
     timezone: string;
+    // The recipient's clock (formatInstant); 24-hour when left out.
+    use12HourFormat?: boolean | undefined;
     dashboardUrl: string;
   }): ShiftReminderMessage {
     const { shift } = data;
     const whenText: string = OnCallShiftReminderRunner.formatInstant(
       shift.start,
       data.timezone,
+      data.use12HourFormat,
     );
     const endsText: string = OnCallShiftReminderRunner.formatInstant(
       shift.end,
       data.timezone,
+      data.use12HourFormat,
     );
     const remainingMinutes: number =
       (shift.start.getTime() - data.now.getTime()) / MILLISECONDS_PER_MINUTE;
@@ -1080,11 +1096,14 @@ export default class OnCallShiftReminderRunner {
     shiftStartsAt: Date;
     coveredBy: string | null;
     timezone: string;
+    // The recipient's clock (formatInstant); 24-hour when left out.
+    use12HourFormat?: boolean | undefined;
     dashboardUrl: string;
   }): ShiftReminderMessage {
     const whenText: string = OnCallShiftReminderRunner.formatInstant(
       data.shiftStartsAt,
       data.timezone,
+      data.use12HourFormat,
     );
     const outcome: string = data.coveredBy
       ? `is now covered by ${data.coveredBy}`
@@ -1409,6 +1428,10 @@ export default class OnCallShiftReminderRunner {
           userTimezone: recipient?.timezone,
           scheduleTimezone: shift.scheduleTimezone,
         }),
+        use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(
+          recipient,
+          false,
+        ),
         dashboardUrl: context.dashboardUrl,
       });
 
@@ -1558,6 +1581,10 @@ export default class OnCallShiftReminderRunner {
             userTimezone: recipient?.timezone,
             scheduleTimezone: shift.scheduleTimezone,
           }),
+          use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(
+            recipient,
+            false,
+          ),
           dashboardUrl: context.dashboardUrl,
         });
 
@@ -1734,6 +1761,10 @@ export default class OnCallShiftReminderRunner {
             userTimezone: recipient?.timezone,
             scheduleTimezone: schedule.scheduleTimezone,
           }),
+          use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(
+            recipient,
+            false,
+          ),
           dashboardUrl: context.dashboardUrl,
         });
 
@@ -2491,6 +2522,7 @@ export default class OnCallShiftReminderRunner {
           name: true,
           email: true,
           timezone: true,
+          clockFormat: true,
         },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
@@ -2509,6 +2541,7 @@ export default class OnCallShiftReminderRunner {
         const name: string = row.name?.toString().trim() || "";
         const email: string = row.email?.toString().trim() || "";
         const timezone: string = row.timezone?.toString() || "";
+        const clockFormat: string = row.clockFormat?.toString() || "";
 
         const info: MaterializedUserInfo = {
           userId,
@@ -2521,6 +2554,10 @@ export default class OnCallShiftReminderRunner {
 
         if (timezone) {
           info.timezone = timezone;
+        }
+
+        if (clockFormat) {
+          info.clockFormat = clockFormat;
         }
 
         data.context.users.set(userId, info);

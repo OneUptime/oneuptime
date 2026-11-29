@@ -95,18 +95,22 @@ export default class RequestOriginUtil {
   /*
    * The variables an email's request rows read. requestedAt is the moment -
    * now, unless `at` says otherwise - in the recipient's own time zone when
-   * they chose one. The others are empty when they are not known, and all
-   * three are when there is no request to describe, so their rows hide.
+   * they chose one, and on their own 12- or 24-hour clock when they chose
+   * one (`clockFormat`, #10304). The others are empty when they are not
+   * known, and all three are when there is no request to describe, so their
+   * rows hide.
    */
   public static getEmailVars(data: {
     origin?: RequestOrigin | undefined;
     at?: Date | undefined;
     timezone?: Timezone | null | undefined;
+    clockFormat?: string | null | undefined;
   }): RequestOriginEmailVars {
     return {
       requestedAt: OneUptimeDate.getDateAsFormattedStringInTimezone({
         date: data.at || OneUptimeDate.getCurrentDate(),
         timezone: data.timezone || DEFAULT_EMAIL_TIMEZONE,
+        use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(data),
       }),
       requestIpAddress: data.origin?.ipAddress || "",
       requestLocation: data.origin?.location || "",

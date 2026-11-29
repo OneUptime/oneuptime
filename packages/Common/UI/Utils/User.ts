@@ -13,6 +13,7 @@ import Name from "../../Types/Name";
 import ObjectID from "../../Types/ObjectID";
 import Timezone from "../../Types/Timezone";
 import OneUptimeDate from "../../Types/Date";
+import { ClockFormat, toClockFormat } from "../../Types/UserClock";
 import Cookie from "./Cookie";
 import CookieName from "../../Types/CookieName";
 import SessionStorage from "./SessionStorage";
@@ -77,6 +78,62 @@ export default class UserUtil {
   public static initializeUserTimezone(): void {
     try {
       OneUptimeDate.setUserTimezone(this.getSavedUserTimezone() || null);
+    } catch (err) {
+      // A missing / unreadable local storage must not stop the app from booting.
+      Logger.error(err as Error);
+    }
+  }
+
+  /*
+   * The 12- or 24-hour clock the person chose in User Settings
+   * (Types/UserClock), as this browser keeps it beside their time zone:
+   * saved when they sign in, when they change it on User Profile, and
+   * when the Dashboard reads their account (UserClockInit). Null for
+   * Automatic, or for anything kept here that is no clock.
+   */
+  public static getSavedUserClock(): ClockFormat | null {
+    try {
+      return toClockFormat(LocalStorage.getItem("user_clock"));
+    } catch (err) {
+      Logger.error(err as Error);
+      return null;
+    }
+  }
+
+  /*
+   * Writes every time on `clock` from now on (OneUptimeDate.setUserClock)
+   * and keeps it as the person's own; none, Automatic, is kept as nothing.
+   * A browser that keeps nothing still writes this page's times on it.
+   */
+  public static setSavedUserClock(
+    clock: ClockFormat | string | null | undefined,
+  ): void {
+    const chosen: ClockFormat | null = toClockFormat(clock);
+
+    OneUptimeDate.setUserClock(chosen);
+
+    try {
+      if (chosen) {
+        LocalStorage.setItem("user_clock", chosen);
+      } else {
+        LocalStorage.removeItem("user_clock");
+      }
+    } catch (err) {
+      Logger.error(err as Error);
+    }
+  }
+
+  /**
+   * Hand the 12- or 24-hour clock the user chose in User Settings to
+   * OneUptimeDate, so every time the app writes is on it rather than on the
+   * browser's clock. Call this once at app startup, before anything renders,
+   * beside initializeUserTimezone. Only the Dashboard and the Admin Dashboard
+   * do: status pages and public dashboards are read by visitors with no
+   * account, and follow the browser.
+   */
+  public static initializeUserClock(): void {
+    try {
+      OneUptimeDate.setUserClock(this.getSavedUserClock());
     } catch (err) {
       // A missing / unreadable local storage must not stop the app from booting.
       Logger.error(err as Error);
@@ -228,8 +285,9 @@ export default class UserUtil {
     UserUtil.clear();
     SessionStorage.clear();
     Cookie.clearAllCookies();
-    // The next user on this browser must not inherit this user's timezone.
+    // The next user on this browser must not inherit this user's timezone or clock.
     OneUptimeDate.setUserTimezone(null);
+    OneUptimeDate.setUserClock(null);
 
     const result: SignOutResult = await SignOutRequest.sendAndRead(
       URL.fromString(IDENTITY_URL.toString()).addRoute("/logout"),
