@@ -382,8 +382,9 @@ function findingsOf(
       finding.matchCount = classification.valuesWithMatch;
       finding.lastSeenAt = new Date();
       finding.isFoundByModel = false;
-      finding.sampleRecords = (found.sampleRecords?.[place.dataTypeId] ||
-        []) as unknown as DataStoreFinding["sampleRecords"];
+      finding.sampleRecords =
+        found.sampleRecords?.[place.dataTypeId] ||
+        ([] as Array<FindingSampleRecord>);
 
       return finding;
     },
