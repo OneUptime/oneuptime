@@ -339,6 +339,19 @@ reset_state
 run_build --image app --version 1.0.0 --dockerfile "$TARGETS_DOCKERFILE" --git-sha abc --context ./some/dir > /dev/null
 assert_eq "./some/dir" "$(call_args 1 | tail -1)" "passes --context as the build context"
 
+# --- Optional registry cache, extra build contexts, and extra build args. ---
+reset_state
+run_build --image home --version 1.0.0 --dockerfile "$LEGACY_DOCKERFILE" --git-sha abc --platforms linux/amd64 \
+	--cache-ref ghcr.io/oneuptime/home:buildcache-amd64 \
+	--build-context blog-seed=docker-image://ghcr.io/oneuptime/home:release \
+	--build-arg BLOG_HEAD_SHA=deadbeef > /dev/null
+assert_eq "type=registry,ref=ghcr.io/oneuptime/home:buildcache-amd64" "$(flag_values 1 --cache-from)" "passes --cache-from on community pass"
+assert_eq "type=registry,ref=ghcr.io/oneuptime/home:buildcache-amd64,mode=max,oci-mediatypes=true,image-manifest=true" "$(flag_values 1 --cache-to)" "exports registry cache on community pass"
+assert_eq "type=registry,ref=ghcr.io/oneuptime/home:buildcache-amd64" "$(flag_values 2 --cache-from)" "passes --cache-from on enterprise pass"
+assert_eq "" "$(flag_values 2 --cache-to)" "does not re-export registry cache on enterprise pass"
+assert_contains "$(flag_values 1 --build-context)" "blog-seed=docker-image://ghcr.io/oneuptime/home:release" "passes extra --build-context"
+assert_contains "$(flag_values 1 --build-arg)" "BLOG_HEAD_SHA=deadbeef" "passes extra --build-arg"
+
 # --- A rate-limited push is retried, and the enterprise pass still runs. ---
 reset_state
 export FAKE_DOCKER_FAIL_TIMES=1

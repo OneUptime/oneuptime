@@ -60,7 +60,7 @@ headers:
   x-oneuptime-token: YOUR_INGESTION_TOKEN
 ```
 
-### Send your profiles' alerts to it
+### Send your profiles' alerts to this notification
 
 In `/etc/crowdsec/profiles.yaml`, add `oneuptime` to the `notifications` of each profile whose alerts OneUptime should receive, then reload CrowdSec:
 

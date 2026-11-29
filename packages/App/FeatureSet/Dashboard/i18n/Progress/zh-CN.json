@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 68449,
-    "untranslated": 8037
+    "keys": 68789,
+    "untranslated": 8048
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -259,6 +259,7 @@
     "up",
     "vApp {{name}}",
     "vCenter",
+    "vCenter {{name}}",
     "vSphere Client",
     "x86",
     "z",

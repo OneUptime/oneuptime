@@ -24,6 +24,7 @@ import SecurityOverviewStatus, {
   SecurityOverviewFailed,
   SecurityOverviewLoading,
 } from "../../Components/SecurityOverview/SecurityOverviewStatus";
+import SecurityPrivateAddressesNotice from "../../Components/SecurityOverview/SecurityPrivateAddressesNotice";
 import {
   NONE_URGENT,
   SecurityHeadlineKind,
@@ -123,6 +124,8 @@ export const SECURITY_OVERVIEW_LATELY_ID: string = "security-overview-lately";
  * by the same scores) show once there is something to chart. A month whose
  * only news is risk - rules that raise alerts rather than cases still add
  * it - shows the riskiest entities alone: every other card would be empty.
+ * Under the card, a project that still trusts every private address as a
+ * proxy is told so once, by whom may change it (#11499).
  */
 const SecurityOverviewPage: FunctionComponent<
   PageComponentProps
@@ -462,6 +465,13 @@ const SecurityOverviewPage: FunctionComponent<
   return (
     <div className={SECURITY_OVERVIEW_SPACING_CLASS_NAME}>
       {showStatusCard && !showGetStarted ? statusCard : <></>}
+
+      {/*
+       * A project that still trusts every private address as a proxy is
+       * told so once, with the way to stop (#11499): never while it is
+       * being set up, when Get started is the page's one next step.
+       */}
+      {showGetStarted ? <></> : <SecurityPrivateAddressesNotice />}
 
       {status && showGetStarted ? (
         <SecurityGettingStarted

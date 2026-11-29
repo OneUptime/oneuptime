@@ -833,7 +833,9 @@ const getAttributeValues: GetAttributeValuesFunction = async (
       return Response.sendErrorResponse(
         req,
         res,
-        new BadDataException("resourceScope is not a resource kind"),
+        new BadDataException(
+          "This variable's Resource Type is not one OneUptime knows. Choose its Resource Type again in the dashboard's Variables.",
+        ),
       );
     }
     const resourceScope: DashboardResourceScope | undefined =

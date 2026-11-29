@@ -31,6 +31,8 @@ import {
 } from "Common/Types/Monitor/XcpNgEventAlertTemplates";
 import { getXcpNgAlertTemplateById } from "Common/Types/Monitor/XcpNgAlertTemplates";
 import { XCP_NG_RECOMMENDATION_CATEGORIES } from "../../../FeatureSet/Dashboard/src/Components/Form/Monitor/AlertTemplatePicker/AlertTemplateCategories";
+import { LEFT_OUT_NOTICE_EVERY_IN_SECONDS } from "Common/Server/Utils/Telemetry/ProbeReadAgentData";
+import { asTheDocsWriteIt, dashboardLabel } from "./DocsDashboardLabels";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -354,6 +356,43 @@ describe("the docs page on XCP-ng without an agent", () => {
     expect(english).toContain(
       `| Missing patches | Every ${XCP_NG_PATCH_CHECK_INTERVAL_MS / 3600000} hours | Through Xen Orchestra, for up to ${hostsPerCheck} hosts a check. |`,
     );
+  });
+
+  it("says what becomes of the agent's data, of a failed read and of an expiring token, as the product does (#11316, #11317, #11318)", () => {
+    const english: string = readPage("en");
+
+    // The agent's data for a pool a probe reads is left out, and said so once a day.
+    expect(LEFT_OUT_NOTICE_EVERY_IN_SECONDS).toBe(24 * 60 * 60);
+    expect(english).toContain(
+      "From then on, OneUptime leaves out the metrics the agent still sends for that pool, so none arrives twice, and the pool's feed says once a day",
+    );
+    expect(english).not.toContain("every metric arrives twice");
+
+    // A failed read ends the one series the agent's collector ends.
+    expect(english).toContain(
+      "the probe marks each pool's `xcp_pool_connected` stale at the failed read",
+    );
+
+    // Two weeks before, then on its last day, to the pools' owners.
+    expect(XCP_NG_API_TOKEN_WARNING_DAYS).toBe(14);
+    expect(english).toContain(
+      "Two weeks before, and again on its last day, the connection's page and the feed of every pool it reads say so, and the owners of those pools are told",
+    );
+    expect(
+      readSource("Pages", "UserSettings", "NotificationSettings.tsx"),
+    ).toContain('label: "XCP-ng API token about to expire",');
+
+    // Each language names the setting as its Dashboard draws it.
+    for (const lang of LANGUAGES) {
+      const label: string = asTheDocsWriteIt(
+        dashboardLabel(lang, "XCP-ng API token about to expire"),
+      );
+
+      expect({ lang, names: readPage(lang).includes(`**${label}**`) }).toEqual({
+        lang,
+        names: true,
+      });
+    }
   });
 
   it("never tells anyone to turn certificate checks off", () => {

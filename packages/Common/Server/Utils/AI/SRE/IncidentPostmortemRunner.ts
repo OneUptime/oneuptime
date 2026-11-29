@@ -77,22 +77,31 @@ const MAX_FEED_PREVIEW_CHARS: number = 6000;
 // The most drafts that wait one run of the Workers job looks at.
 const MAX_WAITING_DRAFTS_PER_RUN: number = 100;
 
-/*
- * What deciding on, and writing, a draft reads of the incident: its
- * postmortem, and what the project's postmortem rules match on.
- */
-const DRAFT_SELECT: {
+type DraftSelect = {
   _id: true;
   incidentNumber: true;
   postmortemNote: true;
   showPostmortemOnStatusPage: true;
-} & typeof POSTMORTEM_RULE_INCIDENT_SELECT = {
-  _id: true,
-  incidentNumber: true,
-  postmortemNote: true,
-  showPostmortemOnStatusPage: true,
-  ...POSTMORTEM_RULE_INCIDENT_SELECT,
-};
+} & typeof POSTMORTEM_RULE_INCIDENT_SELECT;
+
+/*
+ * What deciding on, and writing, a draft reads of the incident: its
+ * postmortem, and what the project's postmortem rules match on. Made when
+ * it is read, never as this module loads: PostmortemRules and this module
+ * import each other through the services, and a select made while
+ * PostmortemRules was still loading spread nothing of the rules' columns,
+ * so every draft was decided on an incident read without its title,
+ * severity, labels or monitors (#11566).
+ */
+function getDraftSelect(): DraftSelect {
+  return {
+    _id: true,
+    incidentNumber: true,
+    postmortemNote: true,
+    showPostmortemOnStatusPage: true,
+    ...POSTMORTEM_RULE_INCIDENT_SELECT,
+  };
+}
 
 export default class AIIncidentPostmortemRunner {
   /*
@@ -215,7 +224,7 @@ export default class AIIncidentPostmortemRunner {
 
       const incident: Incident | null = await IncidentService.findOneById({
         id: incidentId,
-        select: DRAFT_SELECT,
+        select: getDraftSelect(),
         props: { isRoot: true },
       });
 
@@ -311,7 +320,7 @@ export default class AIIncidentPostmortemRunner {
     const incident: Incident | null = await IncidentService.findOneById({
       id: data.incidentId,
       select: {
-        ...DRAFT_SELECT,
+        ...getDraftSelect(),
         projectId: true,
         currentIncidentStateId: true,
         postmortemDraftWaitingSince: true,

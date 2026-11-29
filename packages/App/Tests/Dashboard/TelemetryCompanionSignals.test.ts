@@ -28,31 +28,6 @@ import SessionReplayBudgetMetricTypeUtil from "Common/Utils/SessionReplay/Sessio
 import SloMetricType from "Common/Types/ServiceLevelObjective/SloMetricType";
 import MonitorMetricType from "Common/Types/Monitor/MonitorMetricType";
 
-/*
- * TelemetryCompanionSignals imports MetricsCrossSignalPivot (scope reuse),
- * which imports ModelAPI and ProjectUtil — both transitively load
- * Common/UI/Config, which reads `window` at import time and throws in this
- * node environment. Mocking the two keeps the import graph browser-free
- * (same pattern as MetricsCrossSignalPivot.test.ts).
- */
-jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: jest.fn(),
-    },
-  };
-});
-
-jest.mock("Common/UI/Utils/Project", () => {
-  return {
-    __esModule: true,
-    default: {
-      getCurrentProjectId: jest.fn(),
-    },
-  };
-});
-
 import { SERVICE_NAME_ATTRIBUTE_KEY } from "../../FeatureSet/Dashboard/src/Utils/MetricsCrossSignalPivot";
 import {
   CompanionMetricChartPlan,

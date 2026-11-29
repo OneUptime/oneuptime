@@ -94,6 +94,68 @@ function stepsWith(criteria: Array<CriteriaShape>): MonitorSteps {
   } as unknown as MonitorSteps;
 }
 
+interface TemplateShape {
+  id: string;
+  resolves: boolean;
+}
+
+// One criteria with the incidents and alerts it is given, by their ids.
+function stepsWithTemplates(
+  criteria: Array<{
+    id: string;
+    incidents?: Array<TemplateShape>;
+    alerts?: Array<TemplateShape>;
+  }>,
+): MonitorSteps {
+  return {
+    data: {
+      monitorStepsInstanceArray: [
+        {
+          data: {
+            monitorCriteria: {
+              data: {
+                monitorCriteriaInstanceArray: criteria.map(
+                  (entry: {
+                    id: string;
+                    incidents?: Array<TemplateShape>;
+                    alerts?: Array<TemplateShape>;
+                  }) => {
+                    return {
+                      data: {
+                        id: entry.id,
+                        incidents: (entry.incidents || []).map(
+                          (template: TemplateShape) => {
+                            return {
+                              id: template.id,
+                              title: "Offline",
+                              description: "",
+                              autoResolveIncident: template.resolves,
+                            };
+                          },
+                        ),
+                        alerts: (entry.alerts || []).map(
+                          (template: TemplateShape) => {
+                            return {
+                              id: template.id,
+                              title: "Degraded",
+                              description: "",
+                              autoResolveAlert: template.resolves,
+                            };
+                          },
+                        ),
+                      },
+                    } as unknown as MonitorCriteriaInstance;
+                  },
+                ),
+              },
+            },
+          },
+        },
+      ],
+    },
+  } as unknown as MonitorSteps;
+}
+
 type ResolveSpy = SpyInstance<
   typeof MonitorTurnedOff.resolveWhatItWouldResolve
 >;
@@ -275,12 +337,16 @@ describe("resolveAfterWrite: what a write of steps took off the monitor", () => 
         { id: "removed", alertResolves: true },
         { id: "kept", alertResolves: true },
       ]),
-      stepsAfter: stepsWith([{ id: "kept" }, { id: "added" }]),
+      stepsAfter: stepsWith([
+        { id: "kept", alertResolves: true },
+        { id: "added" },
+      ]),
       templateIdBefore: null,
       writtenTemplate: { isWritten: false, id: null },
       readTemplateName: readTemplateName,
     });
 
+    expect(spy).toHaveBeenCalledTimes(1);
     expect(askedOf(spy).templateIds).toEqual({
       incidents: { removed: ["removed-incident"] },
       alerts: { removed: ["removed-alert"] },
@@ -323,7 +389,7 @@ describe("resolveAfterWrite: what a write of steps took off the monitor", () => 
       projectId: PROJECT_ID,
       monitorName: "WB1500KSK02",
       stepsBefore: stepsWith([{ id: "a" }, { id: "b", alertResolves: true }]),
-      stepsAfter: stepsWith([{ id: "b" }, { id: "a" }]),
+      stepsAfter: stepsWith([{ id: "b", alertResolves: true }, { id: "a" }]),
       templateIdBefore: null,
       writtenTemplate: { isWritten: false, id: null },
       readTemplateName: readTemplateName,
@@ -438,6 +504,202 @@ describe("resolveAfterWrite: what a write of steps took off the monitor", () => 
         monitorName: "Checkout API",
         templateName: "",
         changedBy: FeedMarkdown.asMarkdown(USER_LINK),
+      }),
+    );
+  });
+
+  /*
+   * #11540: a write that keeps a criteria, by its id, but takes out of it
+   * the incident or alert that opened a record leaves the record with
+   * nothing to resolve it, as a removed criteria does.
+   */
+  it("resolves what a write took out of a criteria it kept, saying the criteria no longer has it", async () => {
+    jest
+      .spyOn(UserService, "getUserMarkdownString")
+      .mockResolvedValue(FeedMarkdown.asMarkdown(USER_LINK));
+    const spy: ResolveSpy = resolvesWith({
+      resolvedIncidentIds: ["incident-1"],
+      resolvedAlertIds: ["alert-1"],
+    });
+
+    const result: MonitorTurnedOffResult =
+      await MonitorCriteriaReplaced.resolveAfterWrite({
+        monitorId: MONITOR_ID,
+        projectId: PROJECT_ID,
+        monitorName: "Checkout API",
+        stepsBefore: stepsWithTemplates([
+          {
+            id: "offline",
+            incidents: [
+              { id: "page-on-call", resolves: true },
+              { id: "tell-the-team", resolves: true },
+            ],
+            alerts: [{ id: "offline-alert", resolves: true }],
+          },
+        ]),
+        stepsAfter: stepsWithTemplates([
+          {
+            id: "offline",
+            incidents: [{ id: "tell-the-team", resolves: true }],
+          },
+        ]),
+        templateIdBefore: null,
+        writtenTemplate: { isWritten: false, id: null },
+        changedByUserId: USER_ID,
+        readTemplateName: readTemplateName,
+      });
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(askedOf(spy).templateIds).toEqual({
+      incidents: { offline: ["page-on-call"] },
+      alerts: { offline: ["offline-alert"] },
+      incidentsNamingNoTemplate: {},
+    });
+    expect(result).toEqual({
+      resolvedIncidentIds: ["incident-1"],
+      resolvedAlertIds: ["alert-1"],
+    });
+
+    expect(await askedOf(spy).getRootCause("incident")).toBe(
+      MonitorCriteriaReplaced.getRootCause({
+        kind: "incident",
+        because: CriteriaReplacedBecause.CriteriaChanged,
+        monitorName: "Checkout API",
+        templateName: "",
+        changedBy: FeedMarkdown.asMarkdown(USER_LINK),
+        isCriteriaKept: true,
+      }),
+    );
+    expect(await askedOf(spy).getRootCause("incident")).toContain(
+      "took this incident out of the criteria that opened it",
+    );
+  });
+
+  it("resolves a criteria the write removed and one it emptied apart, each with its own note, reading the person once", async () => {
+    const userSpy: SpyInstance<typeof UserService.getUserMarkdownString> = jest
+      .spyOn(UserService, "getUserMarkdownString")
+      .mockResolvedValue(FeedMarkdown.asMarkdown(USER_LINK));
+    const spy: ResolveSpy = jest
+      .spyOn(MonitorTurnedOff, "resolveWhatItWouldResolve")
+      .mockResolvedValueOnce({
+        resolvedIncidentIds: ["of-removed"],
+        resolvedAlertIds: [],
+      })
+      .mockResolvedValueOnce({
+        resolvedIncidentIds: ["of-kept"],
+        resolvedAlertIds: [],
+      });
+
+    const result: MonitorTurnedOffResult =
+      await MonitorCriteriaReplaced.resolveAfterWrite({
+        monitorId: MONITOR_ID,
+        projectId: PROJECT_ID,
+        monitorName: "Checkout API",
+        stepsBefore: stepsWithTemplates([
+          {
+            id: "removed",
+            incidents: [{ id: "removed-incident", resolves: true }],
+          },
+          { id: "kept", incidents: [{ id: "kept-incident", resolves: true }] },
+        ]),
+        stepsAfter: stepsWithTemplates([{ id: "kept" }]),
+        templateIdBefore: null,
+        writtenTemplate: { isWritten: false, id: null },
+        changedByUserId: USER_ID,
+        readTemplateName: readTemplateName,
+      });
+
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(askedOf(spy, 0).templateIds).toEqual({
+      incidents: { removed: ["removed-incident"] },
+      alerts: {},
+    });
+    expect(askedOf(spy, 1).templateIds).toEqual({
+      incidents: { kept: ["kept-incident"] },
+      alerts: {},
+      incidentsNamingNoTemplate: { kept: ["kept-incident"] },
+    });
+    expect(result.resolvedIncidentIds).toEqual(["of-removed", "of-kept"]);
+
+    const ofRemoved: string = await askedOf(spy, 0).getRootCause("incident");
+    const ofKept: string = await askedOf(spy, 1).getRootCause("incident");
+
+    expect(ofRemoved).toContain("removed the ones that opened this incident");
+    expect(ofKept).toContain(
+      "took this incident out of the criteria that opened it",
+    );
+    expect(userSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a template the write kept with Auto Resolve turned off to a person: nothing is asked", async () => {
+    const spy: ResolveSpy = resolvesWith({
+      resolvedIncidentIds: [],
+      resolvedAlertIds: [],
+    });
+
+    await MonitorCriteriaReplaced.resolveAfterWrite({
+      monitorId: MONITOR_ID,
+      projectId: PROJECT_ID,
+      monitorName: "Checkout API",
+      stepsBefore: stepsWithTemplates([
+        {
+          id: "offline",
+          incidents: [{ id: "offline-incident", resolves: true }],
+          alerts: [{ id: "offline-alert", resolves: true }],
+        },
+      ]),
+      stepsAfter: stepsWithTemplates([
+        {
+          id: "offline",
+          incidents: [{ id: "offline-incident", resolves: false }],
+          alerts: [{ id: "offline-alert", resolves: false }],
+        },
+      ]),
+      templateIdBefore: null,
+      writtenTemplate: { isWritten: false, id: null },
+      readTemplateName: readTemplateName,
+    });
+
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("a template's sync that takes an incident out of a criteria it keeps says the template did", async () => {
+    const spy: ResolveSpy = resolvesWith({
+      resolvedIncidentIds: ["incident-1"],
+      resolvedAlertIds: [],
+    });
+
+    await MonitorCriteriaReplaced.withinChange(
+      {
+        because: CriteriaReplacedBecause.SyncedFromTemplate,
+        templateName: "Production API Health",
+      },
+      async (): Promise<void> => {
+        await MonitorCriteriaReplaced.resolveAfterWrite({
+          monitorId: MONITOR_ID,
+          projectId: PROJECT_ID,
+          monitorName: "Checkout API",
+          stepsBefore: stepsWithTemplates([
+            {
+              id: "offline",
+              incidents: [{ id: "offline-incident", resolves: true }],
+            },
+          ]),
+          stepsAfter: stepsWithTemplates([{ id: "offline" }]),
+          templateIdBefore: OLD_TEMPLATE_ID,
+          writtenTemplate: { isWritten: false, id: null },
+          readTemplateName: readTemplateName,
+        });
+      },
+    );
+
+    expect(await askedOf(spy).getRootCause("incident")).toBe(
+      MonitorCriteriaReplaced.getRootCause({
+        kind: "incident",
+        because: CriteriaReplacedBecause.SyncedFromTemplate,
+        monitorName: "Checkout API",
+        templateName: "Production API Health",
+        isCriteriaKept: true,
       }),
     );
   });
@@ -614,6 +876,7 @@ describe("the root causes", () => {
     const cases: Array<{
       because: CriteriaReplacedBecause;
       changedBy?: string;
+      isCriteriaKept?: boolean;
       values: Array<string>;
     }> = [
       {
@@ -637,6 +900,23 @@ describe("the root causes", () => {
         because: CriteriaReplacedBecause.CriteriaChanged,
         values: ["monitor"],
       },
+      // The criteria kept, without the incident or alert (#11540).
+      {
+        because: CriteriaReplacedBecause.SyncedFromTemplate,
+        isCriteriaKept: true,
+        values: ["monitor", "template"],
+      },
+      {
+        because: CriteriaReplacedBecause.CriteriaChanged,
+        changedBy: USER_LINK,
+        isCriteriaKept: true,
+        values: ["monitor", "user"],
+      },
+      {
+        because: CriteriaReplacedBecause.CriteriaChanged,
+        isCriteriaKept: true,
+        values: ["monitor"],
+      },
     ];
 
     for (const entry of cases) {
@@ -649,6 +929,7 @@ describe("the root causes", () => {
           changedBy: entry.changedBy
             ? FeedMarkdown.asMarkdown(entry.changedBy)
             : undefined,
+          isCriteriaKept: entry.isCriteriaKept,
         });
 
         const read: ReturnType<typeof readStatusChangeNote> =
@@ -685,5 +966,57 @@ describe("the root causes", () => {
     );
 
     expect(sentences.size).toBe(4);
+  });
+
+  it("a criteria kept without its incident or alert: a sync and a change say so, a link and an unlink say what they say of any criteria", () => {
+    for (const kind of ["incident", "alert"] as const) {
+      const said: (
+        because: CriteriaReplacedBecause,
+        isCriteriaKept: boolean,
+        changedBy?: string,
+      ) => string = (
+        because: CriteriaReplacedBecause,
+        isCriteriaKept: boolean,
+        changedBy?: string,
+      ): string => {
+        return MonitorCriteriaReplaced.getRootCause({
+          kind: kind,
+          because: because,
+          monitorName: "Checkout API",
+          templateName: "Production API Health",
+          changedBy: changedBy ? FeedMarkdown.asMarkdown(changedBy) : undefined,
+          isCriteriaKept: isCriteriaKept,
+        });
+      };
+
+      for (const because of [
+        CriteriaReplacedBecause.LinkedToTemplate,
+        CriteriaReplacedBecause.ClearedOnUnlink,
+      ]) {
+        expect(said(because, true)).toBe(said(because, false));
+      }
+
+      for (const [because, changedBy] of [
+        [CriteriaReplacedBecause.SyncedFromTemplate, undefined],
+        [CriteriaReplacedBecause.CriteriaChanged, USER_LINK],
+        [CriteriaReplacedBecause.CriteriaChanged, undefined],
+      ] as Array<[CriteriaReplacedBecause, string | undefined]>) {
+        const ofKept: string = said(because, true, changedBy);
+
+        expect(ofKept).not.toBe(said(because, false, changedBy));
+        expect(ofKept).toContain(`this ${kind}`);
+        expect(ofKept).toContain(`the criteria that opened it`);
+        expect(ofKept).toContain("its criteria no longer has it");
+        // Nothing says the criteria are gone: they are still there.
+        expect(ofKept).not.toContain("those criteria are gone");
+      }
+
+      expect(said(CriteriaReplacedBecause.SyncedFromTemplate, true)).toContain(
+        "**Production API Health**",
+      );
+      expect(
+        said(CriteriaReplacedBecause.CriteriaChanged, true, USER_LINK),
+      ).toContain("Jane Doe");
+    }
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@jest/globals";
 import ProductType from "../../../Types/MeteredPlan/ProductType";
-import AllMeteredPlans, {
+import {
   MeteredPlanUtil,
   SessionReplayDataIngestMeteredPlan,
 } from "../../../Server/Types/Billing/MeteredPlan/AllMeteredPlans";
@@ -40,12 +40,13 @@ describe("Session replay metered plan registration", () => {
     expect(plan.getProductType()).toBe(ProductType.SessionReplay);
   });
 
-  it("is registered in the AllMeteredPlans array", () => {
-    const productTypes: Array<ProductType> = AllMeteredPlans.map(
-      (plan: ServerMeteredPlan): ProductType => {
-        return plan.getProductType();
-      },
-    );
+  it("is one of the metered plans", () => {
+    const productTypes: Array<ProductType> =
+      MeteredPlanUtil.getAllMeteredPlans().map(
+        (plan: ServerMeteredPlan): ProductType => {
+          return plan.getProductType();
+        },
+      );
 
     expect(productTypes).toContain(ProductType.SessionReplay);
   });
@@ -76,7 +77,7 @@ describe("Session replay metered plan registration", () => {
     /*
      * Guards the enum and the util from drifting apart in either direction.
      */
-    for (const plan of AllMeteredPlans) {
+    for (const plan of MeteredPlanUtil.getAllMeteredPlans()) {
       expect(
         MeteredPlanUtil.getMeteredPlanByProductType(plan.getProductType()),
       ).toBe(plan);

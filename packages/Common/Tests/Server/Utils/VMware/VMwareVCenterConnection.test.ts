@@ -469,7 +469,7 @@ describe("VMwareVCenterConnection.prepareUpdate", () => {
       feedColor: Blue500,
     });
     expect(change.feedLines.map(String)).toEqual([
-      "A probe now collects it from `https://vcsa.example.com`, instead of the VMware agent. Stop the agent once the first collection succeeds, or every metric arrives twice.",
+      "A probe now collects it from `https://vcsa.example.com`, instead of the VMware agent. Stop the agent once the first collection succeeds: from then on OneUptime leaves out what the agent still sends for this vCenter, and says so here once a day while it does.",
     ]);
   });
 

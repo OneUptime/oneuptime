@@ -6,10 +6,18 @@ import { buildSearchTokenForFilter } from "Common/Utils/Telemetry/LockedFilterSe
 /*
  * STATIC imports, on purpose: the chip builder and its describer are
  * imported by the logs viewer's chip memo, the Inventory display map by the
- * Inventory item's page that hands it over, and all must stay loadable from
- * plain Node. If one of them starts dragging RouteMap / Navigation /
- * Common/UI/Config in, this suite fails at load.
+ * Inventory item's page that hands it over, and all must stay renderer-free.
+ * Here a page's settings, Common/UI/Config (what RouteMap and ProjectUtil
+ * read), are a module that throws as it loads: if one of them starts
+ * dragging RouteMap, ProjectUtil or the config in, this suite fails at load.
+ * (The config loads in Node since #11575; before, its own "window is not
+ * defined" was the tripwire.)
  */
+jest.mock("Common/UI/Config", () => {
+  throw new Error(
+    "The logs viewer's locked chip builders must stay renderer-free, and they loaded Common/UI/Config.",
+  );
+});
 import {
   LockedEntityKeyDisplayMap,
   buildLockedEntityKeyChips,

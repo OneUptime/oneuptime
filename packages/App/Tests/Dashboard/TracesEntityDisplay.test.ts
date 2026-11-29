@@ -14,7 +14,20 @@
  * (TelemetryEntityDisplay), which reads nothing: they load in Node as
  * they are, with nothing stubbed (#11576). The chips named through the
  * real resolver are TracesEntityChipsThroughResolver.test.ts's.
+ *
+ * And they stay renderer-free (TracesLockedScopeWiring holds them to the
+ * pure describers, never the route map): here a page's settings,
+ * Common/UI/Config - what RouteMap and ProjectUtil read - are a module that
+ * throws as it loads, so a change that drags either in fails this suite at
+ * load. (The config loads in Node since #11575; before, its own "window is
+ * not defined" was the tripwire.)
  */
+jest.mock("Common/UI/Config", () => {
+  throw new Error(
+    "TracesEntityDisplay must stay renderer-free, and it loaded Common/UI/Config.",
+  );
+});
+
 import Service from "Common/Models/DatabaseModels/Service";
 import Color from "Common/Types/Color";
 import ObjectID from "Common/Types/ObjectID";

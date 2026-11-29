@@ -411,6 +411,42 @@ const WRITTEN: ReadonlyArray<Written> = [
           }),
           keeps: ["Checkout API"],
         },
+        // The criteria kept, without the incident or alert (#11540).
+        {
+          writer: `MonitorCriteriaReplaced (${kind}, taken out of its criteria by its template's sync)`,
+          stored: MonitorCriteriaReplaced.getRootCause({
+            kind: kind,
+            because: CriteriaReplacedBecause.SyncedFromTemplate,
+            monitorName: "WB1500KSK02",
+            templateName: "WB Ping Monitor Template v3",
+            isCriteriaKept: true,
+          }),
+          keeps: ["WB1500KSK02", "WB Ping Monitor Template v3"],
+        },
+        {
+          writer: `MonitorCriteriaReplaced (${kind}, taken out of its criteria by a person)`,
+          stored: MonitorCriteriaReplaced.getRootCause({
+            kind: kind,
+            because: CriteriaReplacedBecause.CriteriaChanged,
+            monitorName: "Checkout API",
+            templateName: "",
+            changedBy: FeedMarkdown.asMarkdown(USER_LINK),
+            isCriteriaKept: true,
+          }),
+          keeps: ["Checkout API", "Jane Doe"],
+        },
+        {
+          writer: `MonitorCriteriaReplaced (${kind}, taken out of its criteria, nobody named)`,
+          stored: MonitorCriteriaReplaced.getRootCause({
+            kind: kind,
+            because: CriteriaReplacedBecause.CriteriaChanged,
+            monitorName: "Checkout API",
+            templateName: "",
+            changedBy: FeedMarkdown.empty(),
+            isCriteriaKept: true,
+          }),
+          keeps: ["Checkout API"],
+        },
       ];
     },
   ),

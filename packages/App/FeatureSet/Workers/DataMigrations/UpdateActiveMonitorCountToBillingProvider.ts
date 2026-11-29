@@ -3,7 +3,7 @@ import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import Sleep from "Common/Types/Sleep";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import ProjectService from "Common/Server/Services/ProjectService";
-import AllMeteredPlans from "Common/Server/Types/Billing/MeteredPlan/AllMeteredPlans";
+import { MeteredPlanUtil } from "Common/Server/Types/Billing/MeteredPlan/AllMeteredPlans";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Project from "Common/Models/DatabaseModels/Project";
 
@@ -33,7 +33,7 @@ export default class UpdateActiveMonitorCountToBillingProvider extends DataMigra
     });
 
     for (const project of projects) {
-      for (const meteredPlan of AllMeteredPlans) {
+      for (const meteredPlan of MeteredPlanUtil.getAllMeteredPlans()) {
         await meteredPlan.reportQuantityToBillingProvider(project.id!, {});
       }
 

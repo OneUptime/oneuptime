@@ -37,12 +37,8 @@ import TeamService from "../../../Services/TeamService";
 import logger from "../../Logger";
 import ServerSendingStatus from "../../ServerSending/ServerSendingStatus";
 import { citationSentence } from "./ReadTableWords";
-import {
-  MAX_SETUP_NAMES,
-  SETUP_PLAN_ORDER,
-  addMemberUsers,
-  plainName,
-} from "./SetupPlan";
+import { MAX_SETUP_NAMES, addMemberUsers, plainName } from "./SetupPlan";
+import { SETUP_PLAN_ORDER } from "./SetupPlanOrder";
 import {
   ObservabilityTool,
   PreparedMutation,

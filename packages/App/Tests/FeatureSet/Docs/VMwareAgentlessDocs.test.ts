@@ -339,8 +339,15 @@ describe("the docs page on VMware without an agent", () => {
       ];
 
       // Probe or agent: the largest vCenter a probe collects.
-      expect(comparison).toHaveLength(5);
+      expect(comparison).toHaveLength(6);
       expect(numbersIn(comparison[3]![1]!)).toEqual([MAX_PAYLOAD_IN_MIB]);
+      /*
+       * And whether a VM is swapping now (#11468): a probe reads vSphere's
+       * own swap rates, the agent's collector cannot.
+       */
+      expect(comparison[5]![1]).toContain("`mem.swapoutRate`");
+      expect(comparison[5]![1]).toContain("`mem.swapinRate`");
+      expect(comparison[5]![2]).not.toContain("`mem.swap");
 
       expect(reference).toHaveLength(4);
 
@@ -427,5 +434,14 @@ describe("the docs page on VMware without an agent", () => {
         }).toEqual({ lang, page, links: true });
       }
     }
+  });
+
+  it("says the agent's data for a vCenter a probe collects is left out from then on (#11317)", () => {
+    const english: string = readPage("en");
+
+    expect(english).toContain(
+      "Stop the VMware Agent once the first probe collection succeeds. From then on, OneUptime leaves out the metrics the agent still sends for the vCenter, so none arrives twice, and the vCenter's feed says so once a day while they keep coming.",
+    );
+    expect(english).not.toContain("every metric arrives twice");
   });
 });

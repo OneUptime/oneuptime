@@ -50,6 +50,60 @@ const NAMING_OTHERS: ReadonlySet<string> = new Set<string>(
   PARTS_NAMING_OTHER_LABELLED_RECORDS,
 );
 
+/*
+ * THE RELATIONS A PART'S ROWS NAME THEIR OTHER LABELLED RECORDS THROUGH
+ * (#11510), of the parts above whose every such record is named by one: a
+ * monitor's probe by `probe`, a status page resource by `monitor` and
+ * `monitorGroup`, an announcement by `statusPages` - every status page it
+ * is on, the page's own among them. The Dashboard reads those records'
+ * labels for the rows on screen, and weighs each row by the labels of every
+ * record it names, as the server does (ReadPermission
+ * .getGrantedLabelsCondition): a grant limited to labels reaches a row
+ * through any record of it carrying one, and a block with labels takes it
+ * away through any of them.
+ *
+ * A part whose rows also name a labelled record by an id no relation
+ * follows - an on-call execution log's triggering workflow - is left out:
+ * its rows' locks stay a lower bound, the record's blocks and owners, and
+ * the server decides the rest. RecordPartsGuard.test.ts holds this list to
+ * the server's reading of the models. In alphabetical order.
+ */
+export const OTHER_LABELLED_RECORDS_OF_PARTS: Readonly<
+  Record<string, ReadonlyArray<string>>
+> = {
+  AlertEpisodeMember: ["alertEpisode"],
+  IncidentAlert: ["alert"],
+  IncidentEpisodeMember: ["incidentEpisode"],
+  IncidentPostmortemActionItem: ["monitor"],
+  MonitorGroupResource: ["monitor"],
+  MonitorProbe: ["probe"],
+  MonitorTest: ["probe"],
+  OnCallDutyPolicyEscalationRuleSchedule: ["onCallDutyPolicySchedule"],
+  OnCallDutyPolicyExecutionLogTimeline: [
+    "onCallDutySchedule",
+    "triggeredByAlert",
+    "triggeredByAlertEpisode",
+    "triggeredByIncident",
+    "triggeredByIncidentEpisode",
+  ],
+  StatusPageAnnouncement: ["statusPages"],
+  StatusPageAnnouncementTemplate: ["statusPages"],
+  StatusPageResource: ["monitor", "monitorGroup"],
+  UserOnCallLog: [
+    "onCallDutySchedule",
+    "triggeredByAlert",
+    "triggeredByAlertEpisode",
+    "triggeredByIncident",
+    "triggeredByIncidentEpisode",
+  ],
+  UserOnCallLogTimeline: [
+    "triggeredByAlert",
+    "triggeredByAlertEpisode",
+    "triggeredByIncident",
+    "triggeredByIncidentEpisode",
+  ],
+};
+
 // What the rule reads of a model to tell whether it is a part, and of what.
 export interface RecordPartModel {
   tableName?: string | null | undefined;
@@ -148,6 +202,21 @@ export default class RecordParts {
     return Boolean(
       record && recordTableName && record.tableName === recordTableName,
     );
+  }
+
+  /*
+   * The relations `part`'s rows name their other labelled records through
+   * (OTHER_LABELLED_RECORDS_OF_PARTS), or null for a part whose rows name
+   * none, or one no relation follows.
+   */
+  public static getOtherRecordRelations(
+    part: RecordPartModel | null | undefined,
+  ): ReadonlyArray<string> | null {
+    if (!part?.tableName) {
+      return null;
+    }
+
+    return OTHER_LABELLED_RECORDS_OF_PARTS[part.tableName] || null;
   }
 
   /*

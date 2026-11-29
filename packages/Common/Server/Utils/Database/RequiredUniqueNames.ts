@@ -9,6 +9,7 @@ import Select from "../../Types/Database/Select";
 import Sort from "../../Types/Database/Sort";
 import UpdateBy from "../../Types/Database/UpdateBy";
 import logger, { LogAttributes } from "../Logger";
+import NameTakenBy from "./NameTakenBy";
 import ProjectLimitLock from "./ProjectLimitLock";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "../../../Models/DatabaseModels/Project";
@@ -41,7 +42,9 @@ import {
 } from "../../../Types/Database/UniqueName";
 import { getUniqueNameWhenRequiredColumn } from "../../../Types/Database/UniqueNameWhenRequired";
 import BadDataException from "../../../Types/Exception/BadDataException";
-import NameTakenException from "../../../Types/Exception/NameTakenException";
+import NameTakenException, {
+  NameHolder,
+} from "../../../Types/Exception/NameTakenException";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { ARCHIVED_COLUMN } from "../../../Utils/ArchivableValues";
@@ -471,30 +474,6 @@ export default class RequiredUniqueNames {
     });
   }
 
-  // Whether the caller may read a record: only then is it named to them.
-  public static async mayRead<TBaseModel extends BaseModel>(data: {
-    service: DatabaseService<TBaseModel>;
-    id: ObjectID;
-    props: DatabaseCommonInteractionProps;
-  }): Promise<boolean> {
-    if (data.props.isRoot) {
-      return true;
-    }
-
-    try {
-      const record: TBaseModel | null = await data.service.findOneBy({
-        query: { _id: data.id.toString() } as unknown as Query<TBaseModel>,
-        select: { _id: true } as Select<TBaseModel>,
-        props: data.props,
-      });
-
-      return Boolean(record);
-    } catch {
-      // Not allowed to read the kind at all.
-      return false;
-    }
-  }
-
   /*
    * WHETHER A NAME A FORM HOLDS IS TAKEN, for the Dashboard to warn as it
    * is typed (GET /unique-names/check): the record of the kind that has it,
@@ -531,7 +510,7 @@ export default class RequiredUniqueNames {
     }
 
     if (
-      await RequiredUniqueNames.mayRead({
+      await NameTakenBy.mayRead({
         service: data.service,
         id: holder.id,
         props: data.props,
@@ -933,15 +912,13 @@ export default class RequiredUniqueNames {
       return;
     }
 
-    const isArchived: boolean = readColumn(holder, ARCHIVED_COLUMN) === true;
-
-    const isReadable: boolean = holder.id
-      ? await RequiredUniqueNames.mayRead({
-          service: data.service,
-          id: holder.id,
-          props: data.props,
-        })
-      : false;
+    // Archived or not, and its id where the caller may read it (NameTakenBy).
+    const taken: NameHolder = await NameTakenBy.getHolder({
+      service: data.service,
+      record: holder,
+      isArchived: readColumn(holder, ARCHIVED_COLUMN) === true,
+      props: data.props,
+    });
 
     throw new NameTakenException(
       getRequiredUniqueNameTakenRefusal({
@@ -949,13 +926,11 @@ export default class RequiredUniqueNames {
           data.service.getModel().singularName ||
           data.service.getModel().tableName ||
           "record",
-        name: isReadable ? readColumn(holder, data.column) : data.name,
-        isArchived: isArchived,
+        // Its own name, to a caller who may read it.
+        name: taken.id ? readColumn(holder, data.column) : data.name,
+        isArchived: Boolean(taken.isArchived),
       }),
-      {
-        isArchived: isArchived,
-        ...(isReadable && holder.id ? { id: holder.id.toString() } : {}),
-      },
+      taken,
     );
   }
 }

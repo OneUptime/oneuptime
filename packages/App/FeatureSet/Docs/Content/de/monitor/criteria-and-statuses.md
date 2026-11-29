@@ -140,6 +140,8 @@ Trifft kein Kriterium zu, das den Status ändert, behält ein Monitor, den ein K
 
 **Diese Kriterien nur an bestimmten Tagen und zu bestimmten Zeiten auswerten** legt die Tage, eine **Startzeit** und eine **Endzeit** sowie eine **Zeitzone** fest, die mit Ihrer beginnt. Außerhalb dieser Zeiten wird das Kriterium wie ein deaktiviertes übersprungen: Es trifft auf nichts zu, also wird behoben, was es geöffnet hat, und das Auswertungsprotokoll vermerkt, dass es außerhalb seiner Zeiten lag. Die Zeiten werden auf der Uhr dieser Zeitzone gelesen, sodass 08:00 nach der Zeitumstellung 08:00 bleibt, und Zeiten, die früher enden, als sie beginnen, reichen bis in den nächsten Morgen.
 
+Aktive Stunden, die über die API, Terraform oder den MCP-Server geschrieben werden, liegen an den Tagen, die sie nennen: `startTime` und `endTime` jedes wöchentlichen Fensters müssen in der `activeHoursTimezone` des Kriteriums auf seinen `startDay` und `endDay` fallen, sonst wird das Schreiben mit einem `400` abgelehnt, der das Kriterium und das Fenster nennt und eine Zeit am genannten Tag angibt, die gesendet werden kann. Ein weggelassener Tag wird aus seiner Zeit ergänzt. Ein Upgrade von OneUptime verschob jedes gespeicherte Fenster, dessen Zeiten auf einen anderen Tag fielen als den, den es nannte, und in keiner Zeitzone auf diesen Tag, zur selben Uhrzeit auf den Tag, den es nennt, und vermerkte das im Feed des Monitors. Ein Fenster, das eine Zeitzone erklären könnte, blieb unverändert, sodass das Kriterium weiter wie bisher ausgewertet wird: Das Kriterium zeigt **Aktive Stunden zu prüfen** neben seinen Zeiten, und seine Einstellungen sagen, als was das Fenster gespeichert wurde. Wählen Sie die gemeinten Tage und speichern Sie dann den Monitor.
+
 ## Wann Vorfälle und Warnungen öffnen und schließen
 
 Ein Kriterium, das Vorfälle deklariert, öffnet einen, wenn es zutrifft. Sobald sich der Monitor erholt, schließt sich der Vorfall von selbst, wenn das Kriterium es so vorsieht.
@@ -352,7 +354,7 @@ Das Kriterium der Warnung ändert keinen Status, also hält es den Monitor nicht
 :::
 
 :::details Der Vorfall bleibt offen, nachdem sich der Monitor erholt hat
-Öffnen Sie das Kriterium des Vorfalls und klappen Sie in seinem Vorfall **Weitere Felder** auf: **Vorfall automatisch beheben** muss eingeschaltet sein. Wird das Kriterium eines Vorfalls gelöscht oder eine Vorlage synchronisiert, die es nicht mehr hat, wird der Vorfall behoben, sofern er sich automatisch beheben sollte. Einen, der von einem früher gelöschten Kriterium offen geblieben ist oder von Hand behoben werden soll, beheben Sie selbst.
+Öffnen Sie das Kriterium des Vorfalls und klappen Sie in seinem Vorfall **Weitere Felder** auf: **Vorfall automatisch beheben** muss eingeschaltet sein. Wird das Kriterium eines Vorfalls gelöscht oder eine Vorlage synchronisiert, die es nicht mehr hat, wird der Vorfall behoben, sofern er sich automatisch beheben sollte, und ebenso, wenn Sie den Vorfall über die API, Terraform oder die Synchronisierung einer Vorlage aus einem Kriterium herausnehmen, das Sie behalten. Einen, der von einer solchen Änderung in einer früheren Version von OneUptime offen geblieben ist oder von Hand behoben werden soll, beheben Sie selbst.
 :::
 
 :::details Die Schaltfläche zum Löschen von Offline ist gesperrt

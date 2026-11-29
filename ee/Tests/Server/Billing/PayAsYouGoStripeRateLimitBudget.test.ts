@@ -20,9 +20,10 @@ import ProfileService from "Common/Server/Services/ProfileService";
 import ProfileSampleService from "Common/Server/Services/ProfileSampleService";
 import RumSessionService from "Common/Server/Services/RumSessionService";
 import SecurityEventService from "Common/Server/Services/SecurityEventService";
-import AllMeteredPlans, {
+import {
   ActiveMonitoringMeteredPlan,
   LogDataIngestMeteredPlan,
+  MeteredPlanUtil,
   MetricsDataIngestMeteredPlan,
   ProfilesDataIngestMeteredPlan,
   SecurityEventsDataIngestMeteredPlan,
@@ -122,7 +123,7 @@ function installRecordingStripe(
 
   // One item per metered product, so every usage write finds its price.
   const meteredItems: Array<{ id: string; price: { id: string } }> =
-    AllMeteredPlans.map(
+    MeteredPlanUtil.getAllMeteredPlans().map(
       (plan: ServerMeteredPlan): { id: string; price: { id: string } } => {
         return {
           id: `si_${plan.getProductType()}`,

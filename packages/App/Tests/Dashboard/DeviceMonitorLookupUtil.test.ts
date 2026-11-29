@@ -15,13 +15,13 @@ import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 
 /*
- * The module imports ModelAPI, API and Common/UI/Config, and each of them
- * loads Common/UI/Config, which reads `window` at import time and throws in
- * this node test environment. Mocking them keeps the import graph
- * browser-free and doubles as the seam these tests drive: API.post is the
- * server's answer to "which Network Device monitors watch this device"
+ * The module reaches the server through ModelAPI and API, at the address
+ * Common/UI/Config gives them. Mocking the three keeps the network out and
+ * is the seam these tests drive: API.post is the server's answer to "which
+ * Network Device monitors watch this device"
  * (NetworkDeviceWatchingMonitorsAPI, issue #8101), ModelAPI.getList the
- * Monitor reads, ModelAPI.getItem the device's own row.
+ * Monitor reads, ModelAPI.getItem the device's own row, and the config's
+ * APP_API_URL the address they are asked at.
  */
 jest.mock("Common/UI/Config", () => {
   const { default: MockURL } = jest.requireActual("Common/Types/API/URL") as {

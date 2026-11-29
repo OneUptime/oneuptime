@@ -29,8 +29,9 @@ Toutes les quelques minutes, la sonde se connecte à vCenter avec le compte que 
 | Ce qu'il doit joindre | vCenter sur TCP 443, depuis la sonde | vCenter sur TCP 443, depuis l'agent |
 | Plus grand vCenter | Environ 48 Mio de métriques par collecte | Aucune limite |
 | Syslog ESXi et l'agent IA | Non inclus | Inclus |
+| Si un swap est en cours sur une VM | Les débits de swap propres à vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Calculé à partir de l'évolution de sa mémoire en swap entre deux rapports |
 
-Les deux envoient les mêmes données. Vous pouvez passer un vCenter de l'un à l'autre à tout moment, depuis sa page **Paramètres**.
+Les deux envoient les mêmes données, et une sonde y ajoute les débits de swap propres à vSphere, que le collecteur de l'agent ne peut pas lire : voir [Mémoire en swap ne veut pas dire swap en cours](/docs/telemetry/vmware#mémoire-en-swap-ne-veut-pas-dire-swap-en-cours). Vous pouvez passer un vCenter de l'un à l'autre à tout moment, depuis sa page **Paramètres**.
 
 ## Avant de commencer
 
@@ -84,8 +85,8 @@ Un mot de passe enregistré n'est jamais envoyé qu'à l'adresse, par la sonde e
 
 Ouvrez la page **Paramètres** du vCenter. Sa carte **Collecte des données** propose **Collecter avec une sonde** pour un vCenter que l'agent envoie, et **Utiliser l'agent VMware** pour un vCenter qu'une sonde collecte. Passer à l'agent oublie le mot de passe enregistré.
 
-> [!WARNING]
-> Arrêtez l'agent VMware dès que la première collecte par la sonde réussit. Tant que les deux tournent, chaque métrique arrive deux fois.
+> [!TIP]
+> Arrêtez l'agent VMware dès que la première collecte par la sonde réussit. À partir de là, OneUptime écarte les métriques que l'agent envoie encore pour le vCenter, si bien qu'aucune n'arrive deux fois, et le fil du vCenter le signale une fois par jour tant qu'elles continuent d'arriver.
 
 ## Référence
 

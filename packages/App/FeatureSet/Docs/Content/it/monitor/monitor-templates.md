@@ -75,7 +75,7 @@ Per sincronizzare un solo monitor, fate clic su **Sincronizza dal modello** nell
 
 Dopo una sincronizzazione, un riepilogo indica quanti monitor sono stati aggiornati. **Sincronizzato parzialmente** significa che alcuni monitor collegati hanno ancora la configurazione precedente, di solito perché i vostri permessi non li coprono.
 
-Una sincronizzazione che toglie i criteri che hanno aperto un incidente o un avviso ancora aperto lo risolve se era impostato per risolversi automaticamente, perché nient'altro potrebbe risolverlo una volta spariti quei criteri: la sua cronologia dice perché, e il riepilogo dice quanti ne sono stati risolti. Un incidente o un avviso i cui criteri il modello ha ancora resta aperto, e quello da risolvere a mano resta a voi. Modificare voi stessi i criteri di un monitor, nella dashboard, tramite l'API o con Terraform, fa lo stesso.
+Una sincronizzazione che toglie i criteri che hanno aperto un incidente o un avviso ancora aperto lo risolve se era impostato per risolversi automaticamente, perché nient'altro potrebbe risolverlo una volta spariti quei criteri: la sua cronologia dice perché, e il riepilogo dice quanti ne sono stati risolti. Una sincronizzazione che mantiene i criteri ma ne toglie l'incidente o l'avviso fa lo stesso. Un incidente o un avviso resta aperto finché i criteri del modello lo contengono ancora, e quello da risolvere a mano resta a voi. Modificare voi stessi i criteri di un monitor, nella dashboard, tramite l'API o con Terraform, fa lo stesso.
 
 ## Spostare monitor in un altro modello
 
@@ -99,7 +99,7 @@ Cosa fa lo spostamento:
 
 - I criteri, l'intervallo e l'accordo tra sonde dei monitor vengono sostituiti da quelli del modello. Un incidente o un avviso aperto che i loro vecchi criteri avevano impostato per risolversi automaticamente viene risolto, e i nuovi criteri ne aprono uno nuovo se il problema è ancora presente. Ogni monitor di dispositivo di rete continua a sorvegliare il proprio dispositivo, e ogni monitor di indirizzo o URL continua a controllare l'indirizzo del proprio dispositivo.
 - Nomi, descrizioni, cronologia di stato, etichette, proprietari, valori dei campi personalizzati e collegamenti agli incidenti restano come sono.
-- Un monitor creato da un'importazione, da una regola di importazione automatica o da una politica di avviso di rete mantiene il modello da cui è stato creato. Quella regola non lo ricrea mai, e una politica di avviso lo lascia andare: non lo elimina né lo sostituisce più.
+- Un monitor creato da un'importazione, da una regola di importazione automatica o da una politica di avviso di rete mantiene il modello da cui è stato creato. Quella regola non lo ricrea mai, e una politica di avviso lo lascia andare: non lo elimina né lo sostituisce più, e non dà al suo dispositivo nessun altro monitor, nemmeno quando la politica viene puntata su un altro modello o mentre vi sposta i suoi monitor.
 - Un dispositivo ha un monitor per ogni modello. Quando un dispositivo ha già un monitor creato per lui dal nuovo modello, il suo altro monitor viene escluso, e la modifica indica quello che ostacola: eliminate uno dei due, poi spostate di nuovo.
 - Un monitor di un tipo diverso da quello del modello viene escluso.
 

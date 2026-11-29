@@ -10,6 +10,9 @@ import StatusPageService from "../../../Server/Services/StatusPageService";
 import WorkspaceNotificationSummaryService from "../../../Server/Services/WorkspaceNotificationSummaryService";
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
+import TablePermission from "../../../Server/Types/Database/Permissions/TablePermission";
+import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
+import HeldPermissionsUtil from "../../../Types/HeldPermissions";
 import { OneUptimeRequest } from "../../../Server/Utils/Express";
 import MultiTenantQuery from "../../../Server/Utils/MultiTenantQuery";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
@@ -425,8 +428,21 @@ describe("a test of something the project creates: who may send it", () => {
     );
 
     expect(answer).toBeInstanceOf(NotAuthorizedException);
-    expect((answer as Error).message).toContain(
-      "You do not have permissions to read",
+    // In the words a table's read refuses with, as TablePermission writes them (#11058).
+    expect((answer as Error).message).toBe(
+      HeldPermissionsUtil.getMissingPermissionRefusal({
+        operation: "read",
+        records: HeldPermissionsUtil.getRecordsInSentence(
+          new WorkspaceNotificationSummary(),
+        ),
+        permissions: TablePermission.getTablePermission(
+          WorkspaceNotificationSummary,
+          DatabaseRequestType.Read,
+        ),
+      }),
+    );
+    expect((answer as Error).message).toMatch(
+      /^You do not have permission to read workspace notification summaries\. Ask /,
     );
   });
 

@@ -42,6 +42,9 @@ Optional flags:
 	--git-sha <sha>       Commit SHA used for the GIT_SHA build arg (default: detected via git)
 	--extra-tags <tag>    Additional tag (no version) for the community image (can be repeated)
 	--extra-enterprise-tags <tag>  Additional tag (no version) for the enterprise image (can be repeated)
+	--cache-ref <ref>     OCI registry reference for BuildKit layer cache (type=registry)
+	--build-context <spec> Additional BuildKit --build-context argument (can be repeated)
+	--build-arg <k=v>     Additional --build-arg passed to docker buildx build (can be repeated)
 EOF
 }
 
@@ -53,6 +56,9 @@ PLATFORMS="linux/amd64,linux/arm64"
 GIT_SHA=""
 EXTRA_TAGS=()
 EXTRA_ENTERPRISE_TAGS=()
+CACHE_REF=""
+EXTRA_BUILD_CONTEXTS=()
+EXTRA_BUILD_ARGS=()
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -86,6 +92,18 @@ while [[ $# -gt 0 ]]; do
 			;;
 		--extra-enterprise-tags)
 			EXTRA_ENTERPRISE_TAGS+=("$2")
+			shift 2
+			;;
+		--cache-ref)
+			CACHE_REF="$2"
+			shift 2
+			;;
+		--build-context)
+			EXTRA_BUILD_CONTEXTS+=(--build-context "$2")
+			shift 2
+			;;
+		--build-arg)
+			EXTRA_BUILD_ARGS+=(--build-arg "$2")
 			shift 2
 			;;
 		-h|--help)
@@ -202,11 +220,24 @@ build_variant() {
 		tag_args+=(--tag "ghcr.io/oneuptime/${IMAGE}:${tag_suffix}${ARCH_SUFFIX}")
 	done
 
-	# No --cache-from/--cache-to: the GHA remote cache was removed because GitHub
-	# evicts cache blobs (7-day TTL / ~10 GB-per-repo LRU) while leaving the
-	# manifest that references them, producing intermittent BlobNotFound import
-	# failures that fail the whole build. BuildKit's in-builder local cache still
-	# speeds up the enterprise pass within the same job.
+	local -a cache_args=()
+	if [[ -n "$CACHE_REF" ]]; then
+		cache_args+=(--cache-from "type=registry,ref=${CACHE_REF}")
+		# Export the registry cache once per arch (on the community pass;
+		# for non-target images the enterprise pass shares every heavy layer).
+		if [[ "$edition" == "community" ]]; then
+			cache_args+=(--cache-to "type=registry,ref=${CACHE_REF},mode=max,oci-mediatypes=true,image-manifest=true")
+		fi
+	fi
+
+	# By default no --cache-from/--cache-to is used: the GHA remote cache was
+	# removed because GitHub evicts cache blobs (7-day TTL / ~10 GB-per-repo LRU)
+	# while leaving the manifest that references them, producing intermittent
+	# BlobNotFound import failures that fail the whole build. When callers pass
+	# --cache-ref (pointing at an OCI registry such as GHCR, which retains every
+	# blob referenced by a cache manifest), BuildKit imports/exports layers there.
+	# BuildKit's in-builder local cache still speeds up the enterprise pass within
+	# the same job.
 	# --sbom/--provenance attach in-toto attestations alongside the image manifest,
 	# so `docker buildx imagetools inspect <ref> --format '{{json .SBOM}}'` answers
 	# "which packages are in this image?" without pulling it. The SBOM is SPDX 2.3.
@@ -226,9 +257,12 @@ build_variant() {
 		--push \
 		--sbom=true \
 		--provenance=mode=max \
+		"${cache_args[@]+"${cache_args[@]}"}" \
 		"${tag_args[@]}" \
 		"${edition_args[@]}" \
 		"${BASE_IMAGE_CONTEXT_ARGS[@]+"${BASE_IMAGE_CONTEXT_ARGS[@]}"}" \
+		"${EXTRA_BUILD_CONTEXTS[@]+"${EXTRA_BUILD_CONTEXTS[@]}"}" \
+		"${EXTRA_BUILD_ARGS[@]+"${EXTRA_BUILD_ARGS[@]}"}" \
 		--label "com.oneuptime.edition=${edition}" \
 		--build-arg "GIT_SHA=${GIT_SHA}" \
 		--build-arg "APP_VERSION=${VERSION}" \

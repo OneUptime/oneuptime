@@ -47,12 +47,14 @@ import MonitorStepsIdentityUtil from "../../Utils/Monitor/MonitorStepsIdentityUt
 import MetricQueryCloudAggregation from "../../Utils/Metrics/MetricQueryCloudAggregation";
 import SyntheticMonitorStepsUtil from "../../Utils/Monitor/SyntheticMonitorStepsUtil";
 import MonitorStepsValuesUtil from "../../Utils/Monitor/MonitorStepsValuesUtil";
+import MonitorStepsActiveHoursDays from "../../Utils/Monitor/MonitorStepsActiveHoursDays";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import ModelPermission from "../Types/Database/Permissions/Index";
 import Query from "../Types/Database/Query";
 import MonitorTemplateChangeProvenance from "../../Utils/Monitor/MonitorTemplateChangeProvenance";
 import MonitorCriteriaClear from "../../Utils/Monitor/MonitorCriteriaClear";
 import {
+  MONITOR_NO_LONGER_THE_POLICYS,
   MonitorTemplateChangeOutcome,
   MonitorTemplateLinkResult,
 } from "../../Types/Monitor/MonitorTemplateChange";
@@ -133,6 +135,14 @@ const DEFAULT_SYNCABLE_FIELDS: ReadonlyArray<SyncableTemplateField> = [
   "minimumProbeAgreement",
   "labels",
 ];
+
+/*
+ * How many times an alert policy's own move of one monitor is tried, read
+ * and written at the version it read, before the last try writes it by its
+ * id (linkMonitor). Another write of the monitor between a read and its
+ * write - its status changed by a check - is what a try loses to.
+ */
+const POLICY_MOVE_ATTEMPTS: number = 5;
 
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
@@ -234,6 +244,14 @@ export class Service extends ProjectReferencesService<Model> {
       MetricQueryCloudAggregation.fillMissingAggregationsOfSteps(
         createBy.data.monitorSteps as MonitorSteps,
       );
+
+      /*
+       * Each criteria's active hours on the days they name (#11522), which
+       * every monitor made or synced from the template takes.
+       */
+      MonitorStepsActiveHoursDays.holdToTheirDays({
+        monitorSteps: createBy.data.monitorSteps as MonitorSteps,
+      });
     }
 
     return { createBy, carryForward: null };
@@ -363,6 +381,14 @@ export class Service extends ProjectReferencesService<Model> {
           (updateBy.data.monitorType as MonitorType | undefined) ||
           template.monitorType,
         monitorSteps: updateBy.data.monitorSteps as MonitorSteps | JSONObject,
+      });
+      /*
+       * Their active hours on the days they name (#11522), against the
+       * windows the template holds.
+       */
+      MonitorStepsActiveHoursDays.holdToTheirDays({
+        monitorSteps: updateBy.data.monitorSteps as MonitorSteps,
+        heldBefore: [template.monitorSteps],
       });
       await MonitorStepsProjectValidator.validateMonitorStepsBelongToProject({
         monitorSteps: updateBy.data.monitorSteps as MonitorSteps | JSONObject,
@@ -1243,6 +1269,17 @@ export class Service extends ProjectReferencesService<Model> {
    *
    * `template` is the template already read (readTemplateToLinkOrUnlink), so
    * a change of many monitors reads it once.
+   *
+   * `whileOwnedByAlertPolicyId`: a network alert policy's own move of its
+   * monitor (#11452, #11541). The monitor moves only while it is still the
+   * policy's: one a person moved to another template or unlinked meanwhile
+   * is theirs, and is refused with MONITOR_NO_LONGER_THE_POLICYS, left as
+   * they chose. The move is written only while the monitor still holds the
+   * version it was read at, so a person's move that lands between the read
+   * and the write is never overwritten: the monitor is read again, and
+   * found to be the person's. A monitor that other writes - its status,
+   * its checks - keep changing under the move is moved by its id at the
+   * last try, as any other link is.
    */
   @CaptureSpan()
   public async linkMonitor(data: {
@@ -1251,6 +1288,7 @@ export class Service extends ProjectReferencesService<Model> {
     props: DatabaseCommonInteractionProps;
     applyTemplateSettings?: boolean | undefined;
     template?: Model | undefined;
+    whileOwnedByAlertPolicyId?: ObjectID | undefined;
   }): Promise<MonitorTemplateLinkResult> {
     const template: Model =
       data.template ||
@@ -1258,6 +1296,37 @@ export class Service extends ProjectReferencesService<Model> {
         monitorTemplateId: data.monitorTemplateId,
         props: data.props,
       }));
+
+    for (let attempt: number = 1; ; attempt++) {
+      const linked: MonitorTemplateLinkResult | null =
+        await this.linkMonitorOnce({
+          ...data,
+          template: template,
+          isHeldToVersion:
+            Boolean(data.whileOwnedByAlertPolicyId) &&
+            attempt < POLICY_MOVE_ATTEMPTS,
+        });
+
+      if (linked) {
+        return linked;
+      }
+    }
+  }
+
+  /*
+   * One try of linkMonitor: null when it was held to the version it read and
+   * the monitor had moved on by its write, which then wrote nothing.
+   */
+  private async linkMonitorOnce(data: {
+    monitorTemplateId: ObjectID;
+    monitorId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    applyTemplateSettings?: boolean | undefined;
+    template: Model;
+    whileOwnedByAlertPolicyId?: ObjectID | undefined;
+    isHeldToVersion: boolean;
+  }): Promise<MonitorTemplateLinkResult | null> {
+    const template: Model = data.template;
 
     const monitor: Monitor | null = await MonitorService.findOneById({
       id: data.monitorId,
@@ -1269,6 +1338,8 @@ export class Service extends ProjectReferencesService<Model> {
         monitorTemplateId: true,
         monitorSteps: true,
         autoProvisionedNetworkDeviceId: true,
+        networkAlertPolicyId: true,
+        version: true,
       },
       props: data.props,
     });
@@ -1289,6 +1360,16 @@ export class Service extends ProjectReferencesService<Model> {
           templateType: template.monitorType!,
         }),
       );
+    }
+
+    if (
+      data.whileOwnedByAlertPolicyId &&
+      !MonitorTemplateChangeProvenance.isSameTemplate(
+        monitor.networkAlertPolicyId,
+        data.whileOwnedByAlertPolicyId,
+      )
+    ) {
+      throw new BadDataException(MONITOR_NO_LONGER_THE_POLICYS);
     }
 
     const isLinkedAlready: boolean =
@@ -1329,6 +1410,11 @@ export class Service extends ProjectReferencesService<Model> {
      * linked to the template already, and what its old ones opened and
      * would have resolved on their own is resolved and counted.
      */
+    const isHeldToVersion: boolean =
+      data.isHeldToVersion && typeof monitor.version === "number";
+
+    let written: number = 0;
+
     const resolved: CriteriaChangeResolved =
       await MonitorCriteriaReplaced.withinChange(
         {
@@ -1338,13 +1424,27 @@ export class Service extends ProjectReferencesService<Model> {
           templateName: template.templateName || "",
         },
         async (): Promise<void> => {
-          await MonitorService.updateOneById({
-            id: data.monitorId,
-            data: updateData as any,
-            props: data.props,
-          });
+          written = isHeldToVersion
+            ? await MonitorService.updateOneBy({
+                query: {
+                  _id: data.monitorId.toString(),
+                  version: monitor.version,
+                },
+                data: updateData as any,
+                props: data.props,
+              })
+            : await MonitorService.updateOneById({
+                id: data.monitorId,
+                data: updateData as any,
+                props: data.props,
+              });
         },
       );
+
+    // Written meanwhile: nothing was written, so it is read again.
+    if (isHeldToVersion && written === 0) {
+      return null;
+    }
 
     return {
       outcome: MonitorTemplateChangeOutcome.Changed,

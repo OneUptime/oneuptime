@@ -305,13 +305,14 @@ Le `forecast` de la réponse contient sa `method` (`pace`, `trend` ou `trendAndS
 
 ## Où va l'argent
 
-**Cloud → Dépenses → Coûts** ventile les dépenses d'une période par service, région, compte ou ressource, et de trois autres façons :
+**Cloud → Dépenses → Coûts** ventile les dépenses d'une période par service, région, compte ou ressource, et de quatre autres façons :
 
 - Par environnement des plateformes d'applications : le service de plateforme de chaque environnement dans son compte et sa région, comme Amazon ECS ou Cloud Run, et les ressources d'un environnement Elastic Beanstalk par l'étiquette qu'AWS leur donne.
 - Par application : ce qu'une plateforme facture nommément à une application, comme un service Cloud Run ou une Container App. Amazon ECS facture ses tâches et App Service ses plans : les coûts de leurs applications restent ceux de leur environnement.
 - Par étiquette : chaque valeur de l'étiquette que vous choisissez. Un coût conserve les étiquettes qu'il avait lors de sa lecture : les libellés d'un export de facturation Google Cloud, sinon les étiquettes de la ressource à laquelle il est facturé, ce qui demande Coûts par ressource sur AWS.
+- Par groupe de coûts : chaque groupe de la [vue de coûts](/docs/telemetry/cloud-cost-allocation) que vous choisissez, tel que ses règles répartissent les dépenses.
 
-Sous la liste, la carte indique à combien s'élève le reste : ce qui n'est dans aucun environnement, ce qui est facturé à un environnement dans son ensemble, ou ce qui ne porte pas l'étiquette. Les coûts lus avant que les étiquettes soient conservées sont relus une fois, aussi loin qu'une première lecture, pour que leurs étiquettes se complètent.
+Sous la liste, la carte indique à combien s'élève le reste : ce qui n'est dans aucun environnement, ce qui est facturé à un environnement dans son ensemble, ce qui ne porte pas l'étiquette, ou ce qui n'est dans aucun groupe. Les coûts lus avant que les étiquettes soient conservées sont relus une fois, aussi loin qu'une première lecture, pour que leurs étiquettes se complètent.
 
 ## Étiquettes obligatoires
 
@@ -320,7 +321,7 @@ Les dépenses ne sont bien réparties que si elles portent les bonnes étiquette
 :::steps
 ### Exiger une étiquette
 
-Choisissez **Exiger une étiquette** et saisissez sa **Clé de balise**. Sous **Valeurs autorisées**, listez les valeurs qu'elle peut prendre, séparées par des virgules, ou laissez vide pour accepter n'importe quelle valeur. Choisissez un **Compte** pour n'exiger l'étiquette que dans ce compte. Une **Description**, sous **Plus de champs**, dit dans les e-mails à quoi sert l'étiquette.
+Choisissez **Exiger une étiquette** et saisissez sa **Clé d'étiquette**. Sous **Valeurs autorisées**, listez les valeurs qu'elle peut prendre, séparées par des virgules, ou laissez vide pour accepter n'importe quelle valeur. Choisissez un **Compte** pour n'exiger l'étiquette que dans ce compte. Une **Description**, sous **Plus de champs**, dit dans les e-mails à quoi sert l'étiquette.
 
 ### Lire la couverture
 

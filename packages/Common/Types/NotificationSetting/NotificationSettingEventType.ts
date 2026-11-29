@@ -190,6 +190,17 @@ enum NotificationSettingEventType {
   SEND_CLOUD_COST_REPORT_NOTIFICATION = "Send the cloud cost reports sent to me or to a team I am on",
 
   /*
+   * The Xen Orchestra API token of an XCP-ng connection that reads pools the
+   * person owns is about to expire (#11316; Workers
+   * XcpNg:WarnExpiringApiTokens, XcpNgApiTokenExpiryNotice): told two weeks
+   * before it does and again on its last day, once at each, until a new
+   * token is entered. The project's owners are told in their place when the
+   * pools have no owners. Its own event, so the owner-added switch never
+   * silences it.
+   */
+  SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION = "Send notification when the API token of an XCP-ng connection reading my pools is about to expire",
+
+  /*
    * Public note approval (PublicNoteApprovalNotifications). A public note on
    * an incident, an episode or a scheduled maintenance event waits for the
    * person - named on the approval step it waits for, or on a team the step

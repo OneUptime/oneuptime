@@ -136,9 +136,12 @@ describe("the Go steps", () => {
     steps: Array<GoStep>,
   ): Array<string> => {
     return steps.map((step: GoStep): string => {
-      return step.command.split(" ")[0] === "go"
-        ? step.command.split(" ").slice(0, 3).join(" ")
-        : step.command.split(" ")[0]!;
+      const tokens: Array<string> = step.command
+        .split(" ")
+        .filter((token: string): boolean => {
+          return token !== "-trimpath";
+        });
+      return tokens[0] === "go" ? tokens.slice(0, 3).join(" ") : tokens[0]!;
     });
   };
 
@@ -224,8 +227,9 @@ describe("the Go steps", () => {
     ).toBe("off");
   });
 
-  test("the provider is built with its version", () => {
+  test("the provider is built with its version and -trimpath so GOCACHE is shared with build-package.sh", () => {
     const build: GoStep = goSteps(options)[goSteps(options).length - 1]!;
+    expect(build.command).toContain("-trimpath");
     expect(build.command).toContain(
       "-X github.com/oneuptime/crossplane-provider-oneuptime/internal/version.Version=v14.0.105",
     );

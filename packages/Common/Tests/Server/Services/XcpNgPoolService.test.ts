@@ -32,6 +32,7 @@ import CreateBy from "../../../Server/Types/Database/CreateBy";
 import XcpNgPool from "../../../Models/DatabaseModels/XcpNgPool";
 import URL from "../../../Types/API/URL";
 import ObjectID from "../../../Types/ObjectID";
+import XcpNgCollectionMethod from "../../../Types/XcpNg/XcpNgCollectionMethod";
 
 /*
  * XcpNgPoolService - the row one pool Xen Orchestra reports becomes.
@@ -931,5 +932,139 @@ describe("XcpNgPoolService.onBeforeCreate", () => {
     await service.onBeforeCreate(createBy);
 
     expect(createBy.data.name).toBe("Production");
+  });
+});
+
+/*
+ * What a failed read's stale markers are kept for (#11318): the pools the
+ * connection reads already - read by a probe, through it - and nothing
+ * else. It only reads: a failed read never makes, takes over or renames a
+ * pool, as a read that succeeded may.
+ */
+describe("XcpNgPoolService.findPoolIdentifiersReadByConnection", () => {
+  const CONNECTION: ObjectID = new ObjectID(
+    "aaaaaaaa-1111-4111-8111-000000000001",
+  );
+  const OTHER_CONNECTION: ObjectID = new ObjectID(
+    "aaaaaaaa-1111-4111-8111-000000000002",
+  );
+
+  const READ_HERE: string = "b7569d99-30f8-178a-7d94-801de3e29b5b";
+  const READ_ELSEWHERE: string = "2ad2c2ec-1d43-4a5c-9c62-e8d0b6a4c3f1";
+  const SWITCHED_BACK: string = "3c1e4f70-1b7e-4a31-8c55-7f2d9e4a0001";
+  const AGENT_REGISTERED: string = "4d2f5a81-2c8f-4b42-9d66-8a3e0f5b0002";
+  const ITS_CONNECTION_REMOVED: string = "5e3a6b92-3d90-4c53-8e77-9b4f1a6c0003";
+
+  test("keeps the pools this connection reads, by their UUIDs lower-cased, and only those", async () => {
+    const any: jest.SpyInstance = jest.spyOn(QueryHelper, "any");
+    const findBy: jest.SpyInstance = jest
+      .spyOn(XcpNgPoolService, "findBy")
+      .mockResolvedValue([
+        pool({
+          poolIdentifier: READ_HERE.toUpperCase(),
+          collectionMethod: XcpNgCollectionMethod.Probe,
+          xcpNgConnectionId: CONNECTION,
+        }),
+        pool({
+          poolIdentifier: READ_ELSEWHERE,
+          collectionMethod: XcpNgCollectionMethod.Probe,
+          xcpNgConnectionId: OTHER_CONNECTION,
+        }),
+        pool({
+          poolIdentifier: SWITCHED_BACK,
+          collectionMethod: XcpNgCollectionMethod.Agent,
+          xcpNgConnectionId: CONNECTION,
+        }),
+        pool({
+          poolIdentifier: AGENT_REGISTERED,
+          collectionMethod: XcpNgCollectionMethod.Agent,
+        }),
+        pool({
+          poolIdentifier: ITS_CONNECTION_REMOVED,
+          collectionMethod: XcpNgCollectionMethod.Probe,
+        }),
+      ] as never);
+
+    const read: Set<string> =
+      await XcpNgPoolService.findPoolIdentifiersReadByConnection({
+        projectId: PROJECT_ID,
+        xcpNgConnectionId: CONNECTION,
+        poolIdentifiers: [
+          `  ${READ_HERE.toUpperCase()} `,
+          READ_HERE,
+          READ_ELSEWHERE,
+          SWITCHED_BACK,
+          AGENT_REGISTERED,
+          ITS_CONNECTION_REMOVED,
+          "",
+        ],
+      });
+
+    expect(Array.from(read)).toEqual([READ_HERE]);
+
+    // One query, for the pools named - each once, as stored - read as root.
+    expect(findBy).toHaveBeenCalledTimes(1);
+    expect(any).toHaveBeenCalledWith([
+      READ_HERE,
+      READ_ELSEWHERE,
+      SWITCHED_BACK,
+      AGENT_REGISTERED,
+      ITS_CONNECTION_REMOVED,
+    ]);
+
+    const call: {
+      query: Record<string, unknown>;
+      select: Record<string, unknown>;
+      props: { isRoot?: boolean };
+    } = findBy.mock.calls[0]![0] as never;
+
+    expect(call.query["projectId"]).toBe(PROJECT_ID);
+    expect(call.props.isRoot).toBe(true);
+    expect(call.select).toEqual({
+      _id: true,
+      poolIdentifier: true,
+      collectionMethod: true,
+      xcpNgConnectionId: true,
+    });
+  });
+
+  test("reads nothing when the read names no pool", async () => {
+    const findBy: jest.SpyInstance = jest.spyOn(XcpNgPoolService, "findBy");
+
+    const read: Set<string> =
+      await XcpNgPoolService.findPoolIdentifiersReadByConnection({
+        projectId: PROJECT_ID,
+        xcpNgConnectionId: CONNECTION,
+        poolIdentifiers: ["", "   "],
+      });
+
+    expect(read.size).toBe(0);
+    expect(findBy).not.toHaveBeenCalled();
+  });
+
+  test("never writes: no pool made, taken over or renamed", async () => {
+    jest.spyOn(XcpNgPoolService, "findBy").mockResolvedValue([] as never);
+    const create: jest.SpyInstance = jest.spyOn(XcpNgPoolService, "create");
+    const updateOneById: jest.SpyInstance = jest.spyOn(
+      XcpNgPoolService,
+      "updateOneById",
+    );
+    const findOrCreate: jest.SpyInstance = jest.spyOn(
+      XcpNgPoolService,
+      "findOrCreateByIdentifier",
+    );
+
+    const read: Set<string> =
+      await XcpNgPoolService.findPoolIdentifiersReadByConnection({
+        projectId: PROJECT_ID,
+        xcpNgConnectionId: CONNECTION,
+        // A pool nobody registered yet: a good read would make it.
+        poolIdentifiers: [UUID],
+      });
+
+    expect(read.size).toBe(0);
+    expect(create).not.toHaveBeenCalled();
+    expect(updateOneById).not.toHaveBeenCalled();
+    expect(findOrCreate).not.toHaveBeenCalled();
   });
 });

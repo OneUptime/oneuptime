@@ -266,6 +266,8 @@ Beside the message, every such refusal carries a `refusalCode` that says what ha
 - `"refusalCode": "name_taken"`: a record in service has it. Nothing was written, so the same request can be sent again once that record gives the name up: the Terraform provider asks again for up to 30 seconds.
 - `"refusalCode": "name_taken_by_archived"`: only an archived record has it. Unarchive that record, or pick another name: sending the request again does not help, and the Terraform provider does not.
 
+Every such refusal also carries `takenById`, the ID of the record that has the name, when your key may read it, so a program can open that record, or import it into Terraform, rather than search for it. Of a record your key may not read, the refusal says only that the name is taken.
+
 An update that sends a record's own name again, in any case, is no rename, so records that shared a name before can still be changed, and renamed apart, but never onto another record's name. For teams, labels, on-call policies and on-call schedules, `GET /api/shared-names/team` (or `label`, `on-call-policy`, `on-call-schedule`) answers which share a name: `{"groups": [["<id>", "<id>"]]}`, each group the IDs your key may read of the records whose names read alike. Archived labels and on-call policies are left out.
 
 A project that requires unique names, as a new project does, holds most other kinds you name to the same rule, monitors, monitor groups, probes, templates, API keys and pipelines among them, with the same codes. The project's `requireUniqueNames` says whether it does, and a Project Owner or Project Admin changes it under Project Settings in the Dashboard:
@@ -274,7 +276,7 @@ A project that requires unique names, as a new project does, holds most other ki
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-Such a refusal also carries `takenById`, the ID of the record that has the name, when your key may read it. Records that shared a name before the project required unique names keep it until they are renamed, and one update cannot give several records of one kind the same name. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` answers whether a name is taken before you send it, and `GET /api/unique-names/duplicates` lists the names the project holds more than once, kind by kind. `GET /api/shared-names/Monitor`, or any kind the setting holds by its table's name, answers which of its records share a name, as the dashboard's lists mark them: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, each group two or more records your key may read, with when each was made. Archived records are grouped apart from the records in service.
+Records that shared a name before the project required unique names keep it until they are renamed, and one update cannot give several records of one kind the same name. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` answers whether a name is taken before you send it, and `GET /api/unique-names/duplicates` lists the names the project holds more than once, kind by kind. `GET /api/shared-names/Monitor`, or any kind the setting holds by its table's name, answers which of its records share a name, as the dashboard's lists mark them: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, each group two or more records your key may read, with when each was made. Archived records are grouped apart from the records in service.
 
 #### Values another record has
 
@@ -315,6 +317,12 @@ A value is also held to what it says. A layer's weekly window is on call on the 
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+An on-call rule's `workingHours` and a monitor criteria's `activeHours` hold weekly windows of the same shape, and are held to their days the same way: in the rule's `workingHoursTimezone`, or the criteria's `activeHoursTimezone`. A criteria's refusal names the criteria first. A rule's reads:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Where a project was bought

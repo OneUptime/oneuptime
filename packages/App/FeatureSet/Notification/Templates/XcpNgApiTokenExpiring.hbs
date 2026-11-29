@@ -1,0 +1,62 @@
+{{!--
+  The Xen Orchestra API token of an XCP-ng connection expires soon (#11316;
+  Workers XcpNg:WarnExpiringApiTokens). Sent two weeks before it does and
+  again on its last day, once at each, to the owners of the pools the
+  connection reads - the project's owners when they have none - under their
+  "XCP-ng API token about to expire" notification setting, until a new
+  token is entered. The words are made by
+  Common/Server/Utils/XcpNg/XcpNgApiTokenExpiryNotice: every value is a
+  plain value, escaped where it is shown, but expiresAt, which
+  OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones writes - in the
+  reader's own time zone and on their own clock - with a <br/> between its
+  zones. poolNames lists the pools the connection reads, ten at most;
+  morePoolsLabel counts the rest.
+--}}
+{{> Start this}}
+
+
+{{> Logo this}}
+{{> EmailTitle title=(concat "The Xen Orchestra API token of " connectionName " expires " whenLabel) }}
+
+{{#if isLastDay}}
+{{> WarningBanner text="This is the token's last day. Xen Orchestra forgets a token the moment it expires." }}
+{{/if}}
+
+{{> InfoBlock plainInfo=(concat "XCP-ng connection " connectionName " reads its pools' metrics through Xen Orchestra's OpenMetrics secret, and their alarms, backups and missing patches through its API token. Metrics keep coming without the token; alarms, backups and missing patches stop when it expires.") }}
+
+{{> InfoBlock info="Here are the details: "}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="Connection:" plainText=connectionName }}
+{{> DetailBoxField title="Token Expires:" text=expiresAt }}
+{{> DetailBoxField title="Project:" plainText=projectName }}
+{{> DetailBoxEnd this }}
+
+{{#if hasPools}}
+{{> TitleBlock title="Pools it reads"}}
+{{#each poolNames}}
+{{> InfoBlock plainInfo=this }}
+{{/each}}
+{{#if morePoolsLabel}}
+{{> InfoBlock plainInfo=morePoolsLabel }}
+{{/if}}
+{{/if}}
+
+{{> TitleBlock title="What to do"}}
+{{> InfoBlock plainInfo="Create a new token for the read-only Xen Orchestra user - in its user settings, or with xo-cli create-token - and enter it under API Token with Edit Connection. A token that is not read-only is refused, so check its user's role first." }}
+
+{{> ButtonBlock buttonUrl=editConnectionLink buttonText="Edit Connection"}}
+
+{{> InfoBlock plainInfo=(concat "You are told two weeks before the token expires and again on its last day, once at each. Enter a new token and these stop.") }}
+
+{{> TitleBlock title="Why am I receiving this email?"}}
+{{#if isOwner}}
+{{> InfoBlock info="You are receiving this email because you own an XCP-ng pool this connection reads."}}
+{{else}}
+{{> InfoBlock info="You are receiving this email because no owners have been added to the XCP-ng pools this connection reads and you are an owner of the project."}}
+{{/if}}
+{{> UnsubscribeOwnerEmail this }}
+
+{{> Footer this }}
+
+{{> End this}}

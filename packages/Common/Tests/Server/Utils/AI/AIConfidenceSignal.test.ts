@@ -2,12 +2,12 @@ import AIConfidenceSignal, {
   CONFIDENCE_CLASSIFICATION_DEADLINE_MS,
   CONFIDENCE_CLASSIFICATION_MAX_TOKENS,
   CONFIDENCE_CLASSIFICATION_TIMEOUT_MS,
-  CONFIDENCE_CLASSIFICATION_FEATURE,
   ConfidenceSignal,
   EvidenceInput,
 } from "../../../../Server/Utils/AI/SRE/ConfidenceSignal";
 import AIService, {
   AILogResponse,
+  AI_CONFIDENCE_CLASSIFICATION_FEATURE,
   AUTONOMOUS_AI_FEATURES,
 } from "../../../../Server/Services/AIService";
 import { AIChatCitation } from "../../../../Types/AI/AIChatTypes";
@@ -435,7 +435,7 @@ describe("AIConfidenceSignal.computeConfidenceSignal", () => {
         incidentId,
         alertId: undefined,
         // Budget coverage: must be an AUTONOMOUS_AI_FEATURES member.
-        feature: CONFIDENCE_CLASSIFICATION_FEATURE,
+        feature: AI_CONFIDENCE_CLASSIFICATION_FEATURE,
         // The verdict drives control flow — no prompt previews in LlmLog.
         storeContentPreviews: false,
         temperature: 0,
@@ -736,6 +736,8 @@ describe("AIConfidenceSignal.computeConfidenceSignal", () => {
   });
 
   test("the feature is covered by the G4 daily autonomous budget", () => {
-    expect(AUTONOMOUS_AI_FEATURES).toContain(CONFIDENCE_CLASSIFICATION_FEATURE);
+    expect(AUTONOMOUS_AI_FEATURES).toContain(
+      AI_CONFIDENCE_CLASSIFICATION_FEATURE,
+    );
   });
 });

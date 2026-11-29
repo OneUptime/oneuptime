@@ -350,8 +350,12 @@ describe("where the pages send people for the mobile app", () => {
     expect(new URL(MOBILE_APP_APK_URL).pathname).toBe(
       `/OneUptime/oneuptime/releases/latest/download/${apk}`,
     );
+    // Attached to the run's own release by its asset script (#11466), as every asset is.
     expect(releaseWorkflow).toMatch(
-      new RegExp(`files: \\S+/${escapeRegExp(apk)}`),
+      new RegExp(
+        `node Scripts/Release/AttachReleaseAssets\\.js [^\\n]* \\S+/${escapeRegExp(apk)}\\s*$`,
+        "m",
+      ),
     );
     expect(englishSection(ANDROID, "## Install the app")).toContain(
       "The APK is built from the same code for every OneUptime release and attached to the release on GitHub.",
