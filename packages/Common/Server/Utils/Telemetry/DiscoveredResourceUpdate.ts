@@ -4,6 +4,7 @@ import QueryHelper from "../../Types/Database/QueryHelper";
 import Select from "../../Types/Database/Select";
 import Sort from "../../Types/Database/Sort";
 import UpdateBy from "../../Types/Database/UpdateBy";
+import NameTakenBy from "../Database/NameTakenBy";
 import CaptureSpan from "./CaptureSpan";
 import {
   ARCHIVED_RESOURCE_HINT,
@@ -222,9 +223,21 @@ export default class DiscoveredResourceUpdate {
       ? `${message} ${ARCHIVED_RESOURCE_HINT}`
       : message;
 
-    // A name, with its code; an identifier is no name (#10065).
+    /*
+     * A name, with its code; an identifier is no name (#10065). The
+     * resource that has it goes beside it, by its id, where the caller may
+     * read it (NameTakenBy, #11397).
+     */
     if (column === "name") {
-      throw new NameTakenException(refusal, { isArchived: isArchived });
+      throw new NameTakenException(
+        refusal,
+        await NameTakenBy.getHolder({
+          service: data.service,
+          record: sameValue,
+          isArchived: isArchived,
+          props: data.updateBy.props,
+        }),
+      );
     }
 
     // An identifier, with the code of any other taken value (#10319).

@@ -31,6 +31,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import OneUptimeDate from "Common/Types/Date";
+import WorkingHours from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import { describeWorkingHours } from "../../OnCallRule/WorkingHoursText";
 import { RECOVER_WHEN_TITLE } from "../../Form/Monitor/CriteriaRecoveryAndActiveHours";
 
@@ -53,6 +54,12 @@ export const RECOVERS_WHEN_ANY_SENTENCE: string = translationKey(
   "Once its filters stop matching, this criteria stays in effect until any of these matches:",
 );
 export const ACTIVE_HOURS_TITLE: string = translationKey("Active Hours");
+// Beside hours with a window saved on other days than it is on (#11522).
+export const ACTIVE_HOURS_TO_CHECK: string = translationKey(
+  "Active hours to check",
+);
+export const ACTIVE_HOURS_TO_CHECK_TEST_ID: string =
+  "monitor-criteria-active-hours-to-check";
 
 export interface ComponentProps {
   monitorStatusOptions: Array<MonitorStatus>;
@@ -105,6 +112,13 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
         },
       )
     : null;
+  // Whether a window of those hours is one to check (#11522).
+  const hasActiveHoursToCheck: boolean =
+    Boolean(activeHours) &&
+    WorkingHours.getWindowsToCheck({
+      hours: props.monitorCriteriaInstance.data?.activeHours,
+      timezone: props.monitorCriteriaInstance.data?.activeHoursTimezone,
+    }).length > 0;
   // The status the criteria changes the monitor to.
   const monitorStatus: MonitorStatus | undefined =
     props.monitorStatusOptions.find((option: MonitorStatus) => {
@@ -215,6 +229,19 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
                 {translator.translateText(ACTIVE_HOURS_TITLE)}
               </span>{" "}
               {activeHours}
+              {/*
+               * A window saved on other days than its times fall on, which
+               * the upgrade left as it is judged (#11522): the criteria's
+               * settings say which, and what to do.
+               */}
+              {hasActiveHoursToCheck && (
+                <span
+                  className="ml-2 font-medium text-amber-700"
+                  data-testid={ACTIVE_HOURS_TO_CHECK_TEST_ID}
+                >
+                  {translator.translateText(ACTIVE_HOURS_TO_CHECK)}
+                </span>
+              )}
             </div>
           </div>
         </div>

@@ -14,6 +14,8 @@ import {
   getTwins,
 } from "./TwinMarkWords";
 import Alert, { AlertType } from "../Alerts/Alert";
+import { ModelField } from "../Forms/ModelForm";
+import FormFieldSchemaType from "../Forms/Types/FormFieldSchemaType";
 import IsolatedLine from "../IsolatedText/IsolatedLine";
 import IsolatedText from "../IsolatedText/IsolatedText";
 import Pill from "../Pill/Pill";
@@ -28,6 +30,7 @@ import UniqueNamesApi from "../../Utils/UniqueNamesApi";
 import useTranslator from "../../Utils/UseTranslator";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { SharedNamesAnswer } from "../../../Types/Database/SharedNames";
+import { isNameTakenRefusal } from "../../../Types/Database/UniqueName";
 import { getUniqueNameWhenRequiredColumn } from "../../../Types/Database/UniqueNameWhenRequired";
 import GenericObject from "../../../Types/GenericObject";
 import React, {
@@ -422,6 +425,34 @@ export const markTwinsInColumn: <T extends GenericObject>(data: {
 
       return valueOf(item) || undefined;
     },
+  };
+};
+
+/*
+ * A MARKED ROW'S RENAME ASKS FOR THE NAME ALONE (#11398): the kind's own
+ * name column (a template's templateName), titled as its model titles it,
+ * required, and a name another record of the kind has said under the
+ * field, as everywhere a name is written (isNameTakenRefusal). Null for a
+ * kind Require Unique Names does not hold: nothing marks its rows.
+ */
+export const getTwinRenameField: <T extends BaseModel>(
+  model: T,
+) => ModelField<T> | null = <T extends BaseModel>(
+  model: T,
+): ModelField<T> | null => {
+  const column: string | null = getUniqueNameWhenRequiredColumn(model);
+
+  if (!column) {
+    return null;
+  }
+
+  return {
+    field: { [column]: true } as ModelField<T>["field"],
+    title: model.getTableColumnMetadata(column)?.title || "Name",
+    fieldType: FormFieldSchemaType.Text,
+    required: true,
+    hideColumnDescription: true,
+    ownsServerError: isNameTakenRefusal,
   };
 };
 

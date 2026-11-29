@@ -4691,5 +4691,17 @@
   "Behind by {{count}} hours": "{{count}} घंटे पीछे",
   "Behind by {{count}} hours_one": "{{count}} घंटा पीछे",
   "Behind by {{count}} days": "{{count}} दिन पीछे",
-  "Behind by {{count}} days_one": "{{count}} दिन पीछे"
+  "Behind by {{count}} days_one": "{{count}} दिन पीछे",
+  "{{probe}} is behind by {{behindBy}}: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.": "{{probe}} {{behindBy}} पीछे चल रहा है: {{time}} से इसके मॉनिटर अपने जाँच समय के बाद एक मिनट से ज़्यादा इंतज़ार कर रहे हैं, इसलिए वे तय से कम बार जाँचे जाते हैं।",
+  "{{probe}} is behind on its network devices by {{behindBy}}: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.": "{{probe}} अपने नेटवर्क डिवाइस में {{behindBy}} पीछे चल रहा है: {{time}} से वे अपने पोल समय के बाद एक मिनट से ज़्यादा इंतज़ार कर रहे हैं, इसलिए वे तय से कम बार पोल किए जाते हैं।",
+  "{{count}} hours_one": "{{count}} घंटा",
+  "{{count}} probes": "{{count}} प्रोब",
+  "{{count}} probes_one": "{{count}} प्रोब",
+  "Probe scheduling": "प्रोब को काम बाँटना",
+  "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "{{time}} से प्रोब के काम के ज़्यादातर अनुरोधों को {{replicas}} की ओर से व्यस्त कहकर लौटाया जा रहा है, जिससे {{probes}} को काम नहीं मिल रहा: उनके मॉनिटर देर से जाँचे जाते हैं, या बिल्कुल नहीं जाँचे जाते।",
+  "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "जिन App रेप्लिका के नाम दिए गए हैं, उन्हें फिर से चालू करें, और उनके लॉग में प्रोब अलार्म वाली पंक्तियाँ देखें। अगर उनके पास बस स्लॉट कम हैं, तो PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS बढ़ाएँ: /metrics/probe-scheduling दिखाता है कि हर रेप्लिका प्रोब को काम कैसे बाँटती है।",
+  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "प्रोब पर कुछ भी बदलने की ज़रूरत नहीं है: App रेप्लिका उसे उसका काम नहीं दे रहीं (ऊपर प्रोब को काम बाँटना देखें), और उनके फिर से देते ही वह पिछड़ा काम पूरा कर लेगा।",
+  "Rename": "नाम बदलें",
+  "Rename {{itemName}}": "{{itemName}} का नाम बदलें",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "चयनकर्ता हर रिकॉर्ड ({{kind}}) को सिर्फ़ उसके नाम से दिखाते हैं। इस रिकॉर्ड को ऐसा नाम दें जो इस प्रोजेक्ट में किसी दूसरे रिकॉर्ड ({{kind}}) का न हो।"
 }

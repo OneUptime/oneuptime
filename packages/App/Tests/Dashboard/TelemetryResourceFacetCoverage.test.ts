@@ -9,34 +9,10 @@
  * type cannot be half-wired: on screen, but compiled as a nonexistent Span
  * column, or shown as "proxmoxClusterId: <uuid>".
  *
- * TelemetryEntityNames imports ModelAPI; it is mocked so nothing reaches the
- * network.
+ * The helpers take the display half of the entity names
+ * (TelemetryEntityDisplay), which reads nothing: they load in Node as
+ * they are, with nothing stubbed (#11576).
  */
-jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: jest.fn(),
-    },
-  };
-});
-
-/*
- * The resolver also asks PermissionGate whether the reader may read a
- * table's archive switch (f5f416c04ac); the gate's import chain reads
- * `window` as well. A member who reads the services reads it too.
- */
-jest.mock("Common/UI/Utils/PermissionGate", () => {
-  return {
-    __esModule: true,
-    default: {
-      canReadColumn: (): boolean => {
-        return true;
-      },
-    },
-  };
-});
-
 import { describe, expect, test } from "@jest/globals";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
@@ -53,7 +29,7 @@ import {
 } from "Common/Types/Telemetry/ResourceEntityFacet";
 import { buildResourceFacetConfigs } from "Common/UI/Components/TelemetryViewer/ResourceFacetConfigs";
 import { FacetConfig } from "Common/UI/Components/TelemetryViewer/types";
-import { getTelemetryEntityTypeLabel } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+import { getTelemetryEntityTypeLabel } from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import { EXCEPTION_TYPED_RESOURCE_FACET_TYPES } from "../../FeatureSet/Dashboard/src/Utils/ExceptionsEntityChipDisplay";
 import {
   METRICS_TYPED_ENTITY_FACET_KEYS,

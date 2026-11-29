@@ -204,8 +204,10 @@ export default class MonitorTurnedOff {
     isUpgrade?: boolean | undefined;
     /*
      * The criteria to resolve for, when not every criteria of the monitor's
-     * steps: the ones a write took off the monitor, whose records nothing
-     * can resolve once they are gone (MonitorCriteriaReplaced, #11266).
+     * steps: the ones a write took off the monitor, or the incident and
+     * alert templates it took out of a criteria it kept, whose records
+     * nothing can resolve once they are gone (MonitorCriteriaReplaced,
+     * #11266, #11540).
      */
     templateIds?: MonitorAutoResolveTemplateIds | undefined;
   }): Promise<MonitorTurnedOffResult> {
@@ -463,10 +465,20 @@ export default class MonitorTurnedOff {
 
     const wouldHaveResolved: Array<Incident> = openIncidents.filter(
       (incident: Incident): boolean => {
+        /*
+         * One that names no template stands for every incident template of
+         * its criteria: matched apart when a write that kept its criteria
+         * lists it apart (MonitorAutoResolveTemplates.ofTemplatesRemoved).
+         */
+        const isNamingNoTemplate: boolean =
+          !incident.createdIncidentTemplateId &&
+          data.templateIds.incidentsNamingNoTemplate !== undefined;
+
         return MonitorIncident.isAutoResolveConfiguredForIncident({
           openIncident: incident,
-          autoResolveCriteriaInstanceIdIncidentIdsDictionary:
-            data.templateIds.incidents,
+          autoResolveCriteriaInstanceIdIncidentIdsDictionary: isNamingNoTemplate
+            ? data.templateIds.incidentsNamingNoTemplate!
+            : data.templateIds.incidents,
         });
       },
     );

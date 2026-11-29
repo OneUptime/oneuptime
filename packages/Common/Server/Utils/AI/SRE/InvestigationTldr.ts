@@ -41,12 +41,6 @@ import { stripBlockMarkers } from "./TldrBlockMarkers";
  */
 
 /*
- * Persisted LlmLog label, and a member of AUTONOMOUS_AI_FEATURES (G4 budget).
- * Owned by AIService so this writer and the budget match-list cannot drift.
- */
-export const INVESTIGATION_TLDR_FEATURE: string = AI_INVESTIGATION_TLDR_FEATURE;
-
-/*
  * One provider attempt, like the confidence classification: report
  * publication must not inherit a provider's much longer retry budget for a
  * cosmetic line of text.
@@ -480,7 +474,15 @@ export default class InvestigationTldr {
       const summarization: Promise<AILogResponse> =
         AIService.executeWithLogging({
           projectId: data.projectId,
-          feature: INVESTIGATION_TLDR_FEATURE,
+          /*
+           * Persisted LlmLog label, and a member of AUTONOMOUS_AI_FEATURES
+           * (G4 budget). Owned by AIService so this writer and the budget
+           * match-list cannot drift. Read here, never copied as this module
+           * loads: AIService and this module import each other through the
+           * services, and a copy made while AIService was still loading held
+           * undefined (#11566).
+           */
+          feature: AI_INVESTIGATION_TLDR_FEATURE,
           aiRunId: data.aiRunId,
           llmProviderId: data.llmProviderId,
           incidentId: data.incidentId,

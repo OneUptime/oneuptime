@@ -75,7 +75,7 @@ För att synkronisera en enskild monitor klickar du på **Synkronisera från mal
 
 Efter en synkronisering anger en sammanfattning hur många monitorer som uppdaterades. **Delvis synkroniserad** betyder att några länkade monitorer fortfarande har den tidigare konfigurationen, oftast för att dina behörigheter inte täcker dem.
 
-En synkronisering som tar bort kriterierna som öppnade en öppen incident eller ett öppet larm löser den när den var inställd på att lösas av sig själv, eftersom ingenting kan lösa den när de kriterierna är borta: dess tidslinje säger varför, och sammanfattningen säger hur många som löstes. En incident eller ett larm vars kriterier mallen fortfarande har förblir öppen, och en som ska lösas manuellt lämnas åt dig. Redigerar du själv en monitors kriterier, i instrumentpanelen, via API:t eller med Terraform, händer samma sak.
+En synkronisering som tar bort kriterierna som öppnade en öppen incident eller ett öppet larm löser den när den var inställd på att lösas av sig själv, eftersom ingenting kan lösa den när de kriterierna är borta: dess tidslinje säger varför, och sammanfattningen säger hur många som löstes. En synkronisering som behåller kriterierna men tar ut incidenten eller larmet ur dem gör samma sak. En incident eller ett larm förblir öppen så länge mallens kriterier fortfarande har den, och en som ska lösas manuellt lämnas åt dig. Redigerar du själv en monitors kriterier, i instrumentpanelen, via API:t eller med Terraform, händer samma sak.
 
 ## Flytta monitorer till en annan mall
 
@@ -99,7 +99,7 @@ Det här gör flytten:
 
 - Monitorernas kriterier, intervall och sondöverensstämmelse ersätts av mallens. En öppen incident eller ett öppet larm som de gamla kriterierna var inställda på att lösa automatiskt löses, och de nya kriterierna öppnar en ny om problemet finns kvar. Varje monitor för nätverksenheter fortsätter att bevaka sin egen enhet, och varje adress- eller URL-monitor fortsätter att kontrollera sin egen enhets adress.
 - Namn, beskrivningar, statushistorik, etiketter, ägare, värden i anpassade fält och kopplingar till incidenter förblir som de är.
-- En monitor som en import, en regel för automatisk import eller en larmpolicy för nätverket har skapat behåller mallen den skapades från. Den regeln skapar den aldrig igen, och en larmpolicy släpper den: den tar inte längre bort eller ersätter den.
+- En monitor som en import, en regel för automatisk import eller en larmpolicy för nätverket har skapat behåller mallen den skapades från. Den regeln skapar den aldrig igen, och en larmpolicy släpper den: den tar inte längre bort eller ersätter den, och ger inte dess enhet någon annan monitor, inte ens när policyn pekas mot en annan mall eller medan den flyttar sina monitorer dit.
 - En enhet har en monitor från varje mall. När en enhet redan har en monitor som skapats för den från den nya mallen utelämnas dess andra monitor, och ändringen namnger den som står i vägen: ta bort en av de två och flytta sedan igen.
 - En monitor av en annan typ än mallens utelämnas.
 

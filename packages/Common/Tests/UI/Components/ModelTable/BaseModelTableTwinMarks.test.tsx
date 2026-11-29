@@ -3,6 +3,7 @@ import {
   act,
   cleanup,
   configure,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -42,7 +43,11 @@ configure({ asyncUtilTimeout: 15000 });
  *     exactly as it did, and its name reads its way as before;
  *   - a name drawn by the list's own element is marked beside it;
  *   - twins made the same day are told apart by the moment;
- *   - the words are the reader's: German here.
+ *   - the words are the reader's: German here;
+ *   - a marked row offers Rename to a reader who may change the kind's
+ *     name, as its button, and nobody else (#11398): not a reader, not a
+ *     row they may not change, not a list with no twin; a list's own
+ *     Primary action keeps the row's button, Rename beside it in the menu.
  */
 
 let permissionsForTest: Array<unknown> = [];
@@ -100,7 +105,14 @@ import {
   TWIN_MARK_PILL,
   TWIN_MARK_PILL_TEST_ID,
   TWIN_MARK_TOOLTIP,
+  TWIN_RENAME_ACTION,
+  TWIN_RENAME_DESCRIPTION,
 } from "../../../../UI/Components/ModelTable/TwinMarkWords";
+import ActionButtonSchema, {
+  ActionButtonPlacement,
+} from "../../../../UI/Components/ActionButton/ActionButtonSchema";
+import { ButtonStyleType } from "../../../../UI/Components/Button/Button";
+import IconProp from "../../../../Types/Icon/IconProp";
 import FieldType from "../../../../UI/Components/Types/FieldType";
 import ProjectUtil from "../../../../UI/Utils/Project";
 import {
@@ -110,6 +122,7 @@ import {
 import {
   getGlobalTranslator,
   translatableTerm,
+  translateNamedAction,
   Translator,
 } from "../../../../UI/Utils/TranslateTemplate";
 import UniqueNamesApi from "../../../../UI/Utils/UniqueNamesApi";
@@ -186,12 +199,27 @@ function rowsOf(modelType: ModelType, column: string): Array<BaseModel> {
   ];
 }
 
+// What the table asked its rename dialog for (callbacks.showRenameModal).
+interface RenameAsked {
+  modelIdToEdit: ObjectID;
+  title: string;
+  description: string;
+  // The table's: it reads the rows again before it hands back.
+  onSuccess: (item: BaseModel) => Promise<void>;
+  onClose: () => void;
+}
+
 function listOf(data: {
   modelType: ModelType;
   column: string;
   rows?: Array<BaseModel> | undefined;
   getElement?: ((item: BaseModel) => ReactElement) | undefined;
   showsName?: boolean | undefined;
+  // The table's rename dialog: a list drawn by ModelTable has one (#11398).
+  renameAsked?: Array<RenameAsked> | undefined;
+  actionButtons?: Array<ActionButtonSchema<BaseModel>> | undefined;
+  getEditDisabledReason?: ((item: BaseModel) => string | undefined) | undefined;
+  getList?: (() => void) | undefined;
 }): ReactElement {
   const rows: Array<BaseModel> =
     data.rows || rowsOf(data.modelType, data.column);
@@ -213,6 +241,8 @@ function listOf(data: {
       skip: number;
       limit: number;
     }): Promise<ListResult<BaseModel>> => {
+      data.getList?.();
+
       return {
         data: rows,
         count: rows.length,
@@ -229,6 +259,14 @@ function listOf(data: {
     showCreateEditModal: (): ReactElement => {
       return <div />;
     },
+    ...(data.renameAsked
+      ? {
+          showRenameModal: (asked: RenameAsked): ReactElement => {
+            data.renameAsked!.push(asked);
+            return <div data-testid="twin-rename-dialog">{asked.title}</div>;
+          },
+        }
+      : {}),
   } as unknown as BaseTableCallbacks<BaseModel>;
 
   const props: BaseModelTableProps<BaseModel> = {
@@ -257,6 +295,10 @@ function listOf(data: {
     isEditable: false,
     isDeleteable: false,
     callbacks: callbacks,
+    ...(data.actionButtons ? { actionButtons: data.actionButtons } : {}),
+    ...(data.getEditDisabledReason
+      ? { getEditDisabledReason: data.getEditDisabledReason }
+      : {}),
   } as unknown as BaseModelTableProps<BaseModel>;
 
   return <BaseModelTable<BaseModel> {...props} />;
@@ -619,6 +661,286 @@ describe("a name the list draws itself", () => {
   });
 });
 
+describe("Rename on a marked row (#11398)", () => {
+  // What the row's Rename is called, its accessible name: "Rename Monitor".
+  function renameTitleOf(modelType: ModelType): string {
+    return translateNamedAction(english(), {
+      template: TWIN_RENAME_ACTION,
+      itemName: new modelType().singularName || "",
+    });
+  }
+
+  function renameButtonIn(
+    id: string,
+    modelType: ModelType = Monitor,
+  ): HTMLElement | null {
+    return within(rowOf(id)).queryByRole("button", {
+      name: renameTitleOf(modelType),
+    });
+  }
+
+  /*
+   * A permission that reads the kind and changes nothing: one its read
+   * lists and no update of it does (a read lists the edits too).
+   */
+  function readerOf(modelType: ModelType): Array<Permission> {
+    const model: BaseModel = new modelType();
+    const changes: Set<Permission> = new Set<Permission>(
+      model.getUpdatePermissions(),
+    );
+
+    return [
+      model.getReadPermissions().find((permission: Permission): boolean => {
+        return !changes.has(permission);
+      })!,
+    ];
+  }
+
+  async function marked(): Promise<void> {
+    await waitFor(() => {
+      expect(screen.getAllByTestId(TWIN_MARK_PILL_TEST_ID)).toHaveLength(2);
+    });
+  }
+
+  test("an editor's marked rows offer Rename as their button, and the other row offers nothing", async () => {
+    const renameAsked: Array<RenameAsked> = [];
+
+    render(listOf({ modelType: Monitor, column: "name", renameAsked }));
+    await marked();
+
+    await waitFor(() => {
+      expect(renameButtonIn(TWIN_A)).not.toBeNull();
+    });
+
+    // The row's button says Rename; its name says what it renames.
+    expect(readText(renameButtonIn(TWIN_A)!)).toBe("Rename");
+    expect(renameButtonIn(TWIN_B)).not.toBeNull();
+    expect(renameButtonIn(OTHER)).toBeNull();
+    expect(within(rowOf(OTHER)).queryByRole("button")).toBeNull();
+    expect(renameAsked).toHaveLength(0);
+  });
+
+  test.each(HELD_KINDS)(
+    "$tableName: an editor renames a marked record from its row",
+    async (kind: {
+      tableName: string;
+      modelType: ModelType;
+      column: string;
+    }) => {
+      const renameAsked: Array<RenameAsked> = [];
+
+      render(
+        listOf({
+          modelType: kind.modelType,
+          column: kind.column,
+          renameAsked,
+        }),
+      );
+      await marked();
+
+      await waitFor(() => {
+        expect(renameButtonIn(TWIN_A, kind.modelType)).not.toBeNull();
+      });
+      expect(renameButtonIn(OTHER, kind.modelType)).toBeNull();
+    },
+  );
+
+  test("a reader who may not change the name is offered nothing, and the list keeps no Actions column", async () => {
+    permissionsForTest = readerOf(Monitor);
+
+    render(listOf({ modelType: Monitor, column: "name", renameAsked: [] }));
+    await marked();
+    await settle();
+
+    // Marked as for anyone who reads them, and nothing to press.
+    for (const id of [TWIN_A, TWIN_B, OTHER]) {
+      expect(renameButtonIn(id)).toBeNull();
+      expect(within(rowOf(id)).queryByTestId("row-actions")).toBeNull();
+    }
+  });
+
+  test("a row the reader may not change offers no Rename: it would be the row's one button, locked", async () => {
+    render(
+      listOf({
+        modelType: Monitor,
+        column: "name",
+        renameAsked: [],
+        getEditDisabledReason: (item: BaseModel): string | undefined => {
+          return item._id?.toString() === TWIN_A
+            ? "Another team owns this monitor."
+            : undefined;
+        },
+      }),
+    );
+    await marked();
+
+    await waitFor(() => {
+      expect(renameButtonIn(TWIN_B)).not.toBeNull();
+    });
+    expect(renameButtonIn(TWIN_A)).toBeNull();
+  });
+
+  test("a list's own Primary action stays the row's button, and Rename is beside it in the menu", async () => {
+    const connect: ActionButtonSchema<BaseModel> = {
+      title: "Connect",
+      icon: IconProp.Link,
+      buttonStyleType: ButtonStyleType.NORMAL,
+      placement: ActionButtonPlacement.Primary,
+      onClick: (_item: BaseModel, onCompleteAction: VoidFunction): void => {
+        onCompleteAction();
+      },
+    };
+
+    render(
+      listOf({
+        modelType: Monitor,
+        column: "name",
+        renameAsked: [],
+        actionButtons: [connect],
+      }),
+    );
+    await marked();
+
+    await waitFor(() => {
+      expect(
+        within(rowOf(TWIN_A)).getByRole("button", { name: "Connect" }),
+      ).toBeInTheDocument();
+    });
+    expect(renameButtonIn(TWIN_A)).toBeNull();
+
+    fireEvent.click(
+      within(rowOf(TWIN_A)).getByTestId("row-actions-more-button"),
+    );
+
+    expect(
+      within(screen.getByRole("menu")).getByRole("menuitem", {
+        name: renameTitleOf(Monitor),
+      }),
+    ).toBeInTheDocument();
+  });
+
+  test("Rename asks for the record by its id, in the reader's words; saved, the rows and who shares a name are read again", async () => {
+    const renameAsked: Array<RenameAsked> = [];
+    let reads: number = 0;
+
+    render(
+      listOf({
+        modelType: Monitor,
+        column: "name",
+        renameAsked,
+        getList: (): void => {
+          reads += 1;
+        },
+      }),
+    );
+    await marked();
+
+    await waitFor(() => {
+      expect(renameButtonIn(TWIN_B)).not.toBeNull();
+    });
+
+    fireEvent.click(renameButtonIn(TWIN_B)!);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("twin-rename-dialog")).toBeInTheDocument();
+    });
+
+    const asked: RenameAsked = renameAsked[renameAsked.length - 1]!;
+
+    expect(asked.modelIdToEdit.toString()).toBe(TWIN_B);
+    expect(asked.title).toBe("Rename Monitor");
+    expect(asked.description).toBe(
+      "Pickers show each monitor by its name alone. Give this one a name no other monitor in this project has.",
+    );
+    expect(asked.description).toBe(
+      english().translateTemplate(TWIN_RENAME_DESCRIPTION, {
+        kind: translatableTerm("Monitor", { inSentence: true }),
+      }),
+    );
+
+    const readsBefore: number = reads;
+    const sharedNamesBefore: number = readSharedNames.mock.calls.length;
+
+    await act(async () => {
+      await asked.onSuccess(new Monitor());
+    });
+
+    await waitFor(() => {
+      expect(reads).toBeGreaterThan(readsBefore);
+      expect(readSharedNames.mock.calls.length).toBeGreaterThan(
+        sharedNamesBefore,
+      );
+    });
+    expect(screen.queryByTestId("twin-rename-dialog")).toBeNull();
+  });
+
+  test("closed, nothing is read again", async () => {
+    const renameAsked: Array<RenameAsked> = [];
+    let reads: number = 0;
+
+    render(
+      listOf({
+        modelType: Monitor,
+        column: "name",
+        renameAsked,
+        getList: (): void => {
+          reads += 1;
+        },
+      }),
+    );
+    await marked();
+
+    await waitFor(() => {
+      expect(renameButtonIn(TWIN_A)).not.toBeNull();
+    });
+    fireEvent.click(renameButtonIn(TWIN_A)!);
+
+    const readsBefore: number = reads;
+
+    await act(async () => {
+      renameAsked[renameAsked.length - 1]!.onClose();
+    });
+    await settle();
+
+    expect(screen.queryByTestId("twin-rename-dialog")).toBeNull();
+    expect(reads).toBe(readsBefore);
+  });
+
+  test("a list with no twin offers nothing, and draws no Actions column for it", async () => {
+    readSharedNames.mockResolvedValue({ groups: [], createdAt: {} });
+
+    render(listOf({ modelType: Monitor, column: "name", renameAsked: [] }));
+
+    await waitFor(() => {
+      expect(readSharedNames).toHaveBeenCalledTimes(1);
+    });
+    await settle();
+
+    expect(screen.queryByTestId("row-actions")).toBeNull();
+    expect(screen.queryByText("Rename")).toBeNull();
+  });
+
+  test("a table with no rename dialog of its own offers no Rename", async () => {
+    render(listOf({ modelType: Monitor, column: "name" }));
+    await marked();
+    await settle();
+
+    expect(renameButtonIn(TWIN_A)).toBeNull();
+    expect(screen.queryByTestId("row-actions")).toBeNull();
+  });
+
+  test("a kind the setting does not hold is never offered it", async () => {
+    render(listOf({ modelType: Team, column: "name", renameAsked: [] }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Checkout").length).toBeGreaterThan(0);
+    });
+    await settle();
+
+    expect(screen.queryByText("Rename")).toBeNull();
+  });
+});
+
 describe("in German", () => {
   const DE: Record<string, string> = readDashboardLocale("de");
 
@@ -661,5 +983,31 @@ describe("in German", () => {
     expect(pill).toContain("Monitor");
     expect(note).not.toContain("have the same name");
     expect(note).toContain("2");
+  });
+
+  test("a marked row's Rename reads in German, its title as the German words it", async () => {
+    render(listOf({ modelType: Monitor, column: "name", renameAsked: [] }));
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId(TWIN_MARK_PILL_TEST_ID)).toHaveLength(2);
+    });
+
+    // Worded by the German file, not English.
+    expect(DE[TWIN_RENAME_ACTION]).toBeTruthy();
+    expect(DE[TWIN_RENAME_ACTION]).not.toBe(TWIN_RENAME_ACTION);
+    expect(DE[TWIN_RENAME_DESCRIPTION]).toBeTruthy();
+    expect(DE[TWIN_RENAME_DESCRIPTION]).not.toBe(TWIN_RENAME_DESCRIPTION);
+
+    const german: string = DE[TWIN_RENAME_ACTION]!.replace(
+      "{{itemName}}",
+      DE["Monitor"] || "Monitor",
+    );
+
+    await waitFor(() => {
+      expect(
+        within(rowOf(TWIN_A)).getByRole("button", { name: german }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "Rename Monitor" })).toBeNull();
   });
 });

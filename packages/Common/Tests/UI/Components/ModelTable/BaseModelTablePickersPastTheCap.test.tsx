@@ -516,7 +516,13 @@ describe("a filter that searches the server, with choices of its own", () => {
       );
     });
 
-    // Read by their ids, its own choice never; with the archive switch.
+    /*
+     * Read by their ids, its own choice never. A team has no archive
+     * switch, so though the filter says it marks archived records, the
+     * switch is never asked for: the server refuses a read that selects a
+     * column the table does not have, and the held team would go unnamed
+     * (#11561).
+     */
     const reads: Array<CappedListCall> = server
       .callsFor(Team)
       .filter((call: CappedListCall): boolean => {
@@ -531,7 +537,8 @@ describe("a filter that searches the server, with choices of its own", () => {
         },
       ),
     ).toEqual([LATE_TEAM_ID]);
-    expect(reads[0]!.select["isArchived"]).toBe(true);
+    expect(new Team().hasColumn("isArchived")).toBe(false);
+    expect(reads[0]!.select["isArchived"]).toBeUndefined();
 
     expect((lastRowQuery()["ownerTeams"] as Includes).values).toEqual([
       LATE_TEAM_ID,

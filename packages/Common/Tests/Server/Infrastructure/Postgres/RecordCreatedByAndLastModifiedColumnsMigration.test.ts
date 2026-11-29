@@ -233,6 +233,12 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "ShownImage",
     migration: "1809187821478-AddShownImages.ts",
   },
+  // A vCenter's, a cluster's, an ESXi host's or a VM's own health rules (#11469).
+  {
+    table: "VMwareHealthRuleOverride",
+    migration:
+      "1809188031469-AddVMwareHealthRuleOverridesAndEvaluationPeriods.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

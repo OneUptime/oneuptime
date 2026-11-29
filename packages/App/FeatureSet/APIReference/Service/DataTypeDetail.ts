@@ -995,7 +995,7 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
   "restriction-times": {
     title: "RestrictionTimes",
     description:
-      "When an on-call schedule layer is on call (its active hours), or when an on-call rule waits for working hours: around the clock, a window every day, or windows of the week, read in the schedule's (or the rule's) time zone. A write that would leave a layer on call at no time without saying so is refused with a 400 that names the key: a restriction type that is missing, is not None, Daily or Weekly, or is named differently under restrictionType and restictionType; a Daily restriction without a window, or with times that are a time of day alone (\"09:00\"); a Weekly one without its list of windows; and a window that opens and closes at the same time. A layer's write is also refused for a weekly window whose startTime or endTime falls on another day than its startDay or endDay names.",
+      "When an on-call schedule layer is on call (its active hours), or when an on-call rule waits for working hours: around the clock, a window every day, or windows of the week, read in the schedule's (or the rule's) time zone. A write that would leave a layer on call at no time without saying so is refused with a 400 that names the key: a restriction type that is missing, is not None, Daily or Weekly, or is named differently under restrictionType and restictionType; a Daily restriction without a window, or with times that are a time of day alone (\"09:00\"); a Weekly one without its list of windows; and a window that opens and closes at the same time. A layer's write is also refused for a weekly window whose startTime or endTime falls on another day than its startDay or endDay names. So is a write of an on-call rule's working hours or a monitor criteria's active hours, read in the rule's or the criteria's time zone.",
     isEnum: false,
     properties: [
       {
@@ -1017,7 +1017,7 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         type: "Array<WeeklyRestriction>",
         required: false,
         description:
-          "For Weekly: the windows of the week the layer is on call, each { startDay, startTime, endDay, endTime }. A window is on call on the days it names: startTime and endTime are DateTimes read in the schedule's time zone, and each must fall on the day startDay or endDay names there, or the write is refused with a 400 that names the window and gives a time on the named day to send instead. A day left out is the day its time falls on, and a window sent back as the layer holds it is not judged again. A window is continuous from its start to its end; an empty list restricts nothing.",
+          "For Weekly: the windows of the week the layer is on call, each { startDay, startTime, endDay, endTime }. A window is on call on the days it names: startTime and endTime are DateTimes read in the schedule's time zone, and each must fall on the day startDay or endDay names there, or the write is refused with a 400 that names the window and gives a time on the named day to send instead. A day left out is the day its time falls on, and a window sent back as the layer holds it is not judged again. An on-call rule's working hours are held to their days the same way in workingHoursTimezone, and a monitor criteria's active hours in activeHoursTimezone; a window the rule, the monitor or its template holds already is not judged again, as stored or moved to a new zone with the hours kept on its clock. A window is continuous from its start to its end; an empty list restricts nothing.",
       },
     ],
     values: [],
@@ -1358,7 +1358,7 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         type: "RestrictionTimes (object)",
         required: false,
         description:
-          "The days of the week and the times of day this criteria is judged in, as an on-call rule's working hours are kept: { _type: 'RestrictionTimes', value: { restrictionType: 'Weekly', weeklyRestrictionTimes: [{ startDay, endDay, startTime, endTime }] } }, read on the clock of activeHoursTimezone. Outside them the criteria is skipped as a disabled criteria is, so what it opened resolves. Leave it out to judge it on every check. The type can also be written under restictionType, its older spelling, and a monitor read back carries it under both.",
+          "The days of the week and the times of day this criteria is judged in, as an on-call rule's working hours are kept: { _type: 'RestrictionTimes', value: { restrictionType: 'Weekly', weeklyRestrictionTimes: [{ startDay, endDay, startTime, endTime }] } }, read on the clock of activeHoursTimezone. A window is on the days it names: its startTime and endTime must fall on its startDay and endDay in activeHoursTimezone, or the write is refused with a 400 that names the criteria and the window and gives a time on the named day to send; a day left out is filled in from its time. Outside them the criteria is skipped as a disabled criteria is, so what it opened resolves. Leave it out to judge it on every check. The type can also be written under restictionType, its older spelling, and a monitor read back carries it under both.",
       },
       {
         name: "activeHoursTimezone",

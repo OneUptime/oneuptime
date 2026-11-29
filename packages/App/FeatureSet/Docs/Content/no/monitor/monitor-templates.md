@@ -75,7 +75,7 @@ For å synkronisere én monitor klikker du på **Synkroniser fra mal** i raden d
 
 Etter en synkronisering sier et sammendrag hvor mange monitorer som ble oppdatert. **Delvis synkronisert** betyr at noen tilkoblede monitorer fortsatt har den forrige konfigurasjonen, som regel fordi tillatelsene dine ikke dekker dem.
 
-En synkronisering som fjerner kriteriene som åpnet en åpen hendelse eller et åpent varsel, løser den eller det når den var satt til å løses av seg selv, for ingenting kan løse den når de kriteriene er borte: tidslinjen sier hvorfor, og sammendraget sier hvor mange som ble løst. En hendelse eller et varsel som malen fortsatt har kriteriene til, forblir åpen, og en som skal løses manuelt, overlates til deg. Redigerer du selv kriteriene til en monitor, i dashbordet, gjennom API-et eller med Terraform, skjer det samme.
+En synkronisering som fjerner kriteriene som åpnet en åpen hendelse eller et åpent varsel, løser den eller det når den var satt til å løses av seg selv, for ingenting kan løse den når de kriteriene er borte: tidslinjen sier hvorfor, og sammendraget sier hvor mange som ble løst. En synkronisering som beholder kriteriene, men tar hendelsen eller varselet ut av dem, gjør det samme. En hendelse eller et varsel forblir åpen så lenge malens kriterier fortsatt har den, og en som skal løses manuelt, overlates til deg. Redigerer du selv kriteriene til en monitor, i dashbordet, gjennom API-et eller med Terraform, skjer det samme.
 
 ## Flytt monitorer til en annen mal
 
@@ -99,7 +99,7 @@ Dette gjør flyttingen:
 
 - Monitorenes kriterier, intervall og sondeenighet erstattes av malens. En åpen hendelse eller et åpent varsel som de gamle kriteriene var satt til å løse automatisk, blir løst, og de nye kriteriene åpner en ny hvis problemet fortsatt er der. Hver monitor for nettverksenheter fortsetter å følge sin egen enhet, og hver adresse- eller URL-monitor fortsetter å sjekke adressen til sin egen enhet.
 - Navn, beskrivelser, statushistorikk, etiketter, eiere, verdier i egendefinerte felt og koblinger til hendelser forblir som de er.
-- En monitor som en import, en regel for automatisk import eller en varslingspolicy for nettverket har opprettet, beholder malen den ble opprettet fra. Den regelen oppretter den aldri på nytt, og en varslingspolicy slipper den: den sletter eller erstatter den ikke lenger.
+- En monitor som en import, en regel for automatisk import eller en varslingspolicy for nettverket har opprettet, beholder malen den ble opprettet fra. Den regelen oppretter den aldri på nytt, og en varslingspolicy slipper den: den sletter eller erstatter den ikke lenger, og gir enheten dens ingen annen monitor, heller ikke når policyen pekes mot en annen mal eller mens den flytter monitorene sine dit.
 - En enhet har én monitor fra hver mal. Når en enhet allerede har en monitor som er opprettet for den fra den nye malen, utelates den andre monitoren dens, og endringen navngir den som står i veien: slett én av de to, og flytt så på nytt.
 - En monitor av en annen type enn malens utelates.
 

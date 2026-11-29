@@ -847,6 +847,15 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     await this.copyStaticFile("client_test.go", "internal/provider");
     // And its asking again while a name is another resource's (#9855).
     await this.copyStaticFile("client_name_taken_test.go", "internal/provider");
+    /*
+     * And its error for every refusal of a taken name the server sends, as
+     * the server answers it (#11397: NameTakenByPostgres holds the server to
+     * each one recorded there).
+     */
+    await this.copyStaticFile(
+      "client_name_taken_recorded_test.go",
+      "internal/provider",
+    );
     // And while a domain or an identifier is (#10319).
     await this.copyStaticFile(
       "client_value_taken_test.go",
@@ -4266,6 +4275,13 @@ ${handwritten}
         storage.push(
           `    original${fieldName}Value := data.${fieldName}.ValueString()`,
         );
+        /*
+         * Read only where the create's answer is mapped back and leaves the
+         * field out. A field the server never answers with (write-only, as
+         * the test fixture's file is) is never mapped back, and Go refuses
+         * a variable declared and not used: the provider did not build.
+         */
+        storage.push(`    _ = original${fieldName}Value`);
         storage.push(``);
       }
     }

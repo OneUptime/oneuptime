@@ -133,6 +133,7 @@ export function appendTraceScanCandidateCondition(statement: Statement): void {
     SQL`, ${{
       type: TableColumnType.ArrayText,
       value: getTraceScanUrlMarkers(),
+      keepOutOfPlan: true,
     }})) OR (kind = ${{
       type: TableColumnType.Text,
       value: SpanKind.Server,
@@ -140,14 +141,15 @@ export function appendTraceScanCandidateCondition(statement: Statement): void {
   );
   spanUrlText(statement);
   /*
-   * Sent hex encoded, as the scan's other words are (#6419): a query of
-   * ClickHouse's that it writes down never names /.env or /wp-admin.
+   * Kept out of the query's plan, as the scan's other words are (#6419,
+   * #10571): nothing ClickHouse writes down of the query or prints of its
+   * plan ever names /.env or /wp-admin.
    */
   statement.append(
     SQL`, ${{
       type: TableColumnType.ArrayText,
       value: getTraceScanSensitiveFileWords(),
-      sendAsHex: true,
+      keepOutOfPlan: true,
     }}) AND `,
   );
   spanRefusedStatus(statement);
@@ -167,7 +169,7 @@ export function appendTraceScanCandidateCondition(statement: Statement): void {
     SQL`, ${{
       type: TableColumnType.ArrayText,
       value: getTraceScanSecretFileWords(),
-      sendAsHex: true,
+      keepOutOfPlan: true,
     }}) AND `,
   );
   spanServedStatus(statement);
@@ -175,6 +177,7 @@ export function appendTraceScanCandidateCondition(statement: Statement): void {
     SQL`) OR (isLlmSpan = 1 AND multiSearchAnyCaseInsensitive(llmUserMessagePreview, ${{
       type: TableColumnType.ArrayText,
       value: [...PROMPT_INJECTION_PHRASES],
+      keepOutOfPlan: true,
     }})))`,
   );
 }

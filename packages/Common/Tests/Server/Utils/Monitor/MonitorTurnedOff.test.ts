@@ -540,6 +540,90 @@ describe("which incidents are resolved", () => {
   });
 });
 
+/*
+ * What a write took out of a criteria it kept (MonitorCriteriaReplaced,
+ * #11540): the templates are handed in, and an incident that names no
+ * template is matched by what is listed for it apart - only its criteria
+ * with no incident left - not by its criteria's templates.
+ */
+describe("which incidents a write that kept their criteria resolves", () => {
+  async function resolveTakenOut(
+    templateIds: Parameters<
+      typeof MonitorTurnedOff.resolveWhatItWouldResolve
+    >[0]["templateIds"],
+  ): Promise<MonitorTurnedOffResult> {
+    const monitor: Monitor = new Monitor();
+    monitor._id = MONITOR_ID.toString();
+    monitor.projectId = PROJECT_ID;
+    monitor.name = MONITOR_NAME;
+
+    return await MonitorTurnedOff.resolveWhatItWouldResolve({
+      monitor: monitor,
+      templateIds: templateIds,
+      why: "after its criteria were changed",
+      getRootCause: async (): Promise<string> => {
+        return "Taken out of its criteria.";
+      },
+    });
+  }
+
+  test("one that names the template taken out is resolved; one that names none stays while its criteria has an incident", async () => {
+    const ofTheTemplate: Incident = incident({
+      criteriaId: OFFLINE,
+      templateId: OFFLINE_INCIDENT_TEMPLATE,
+    });
+    const namingNone: Incident = incident({ criteriaId: OFFLINE });
+    const ofAnother: Incident = incident({
+      criteriaId: OFFLINE,
+      templateId: "template-still-there",
+    });
+    openIncidents = [ofTheTemplate, namingNone, ofAnother];
+
+    const result: MonitorTurnedOffResult = await resolveTakenOut({
+      incidents: { [OFFLINE]: [OFFLINE_INCIDENT_TEMPLATE] },
+      alerts: {},
+      incidentsNamingNoTemplate: {},
+    });
+
+    expect(result.resolvedIncidentIds).toEqual([ofTheTemplate.id!.toString()]);
+    expect(writtenIncidentTimelines()).toEqual([
+      expect.objectContaining({
+        recordId: ofTheTemplate.id!.toString(),
+        rootCause: "Taken out of its criteria.",
+      }),
+    ]);
+  });
+
+  test("one that names no template is resolved once its criteria has no incident left", async () => {
+    const namingNone: Incident = incident({ criteriaId: OFFLINE });
+    const ofDegraded: Incident = incident({ criteriaId: DEGRADED });
+    openIncidents = [namingNone, ofDegraded];
+
+    const result: MonitorTurnedOffResult = await resolveTakenOut({
+      incidents: {
+        [OFFLINE]: [OFFLINE_INCIDENT_TEMPLATE],
+        [DEGRADED]: [DEGRADED_INCIDENT_TEMPLATE],
+      },
+      alerts: {},
+      incidentsNamingNoTemplate: { [OFFLINE]: [OFFLINE_INCIDENT_TEMPLATE] },
+    });
+
+    expect(result.resolvedIncidentIds).toEqual([namingNone.id!.toString()]);
+  });
+
+  test("with nothing listed apart, one that names no template is matched on its criteria, as a check matches it", async () => {
+    const namingNone: Incident = incident({ criteriaId: OFFLINE });
+    openIncidents = [namingNone];
+
+    const result: MonitorTurnedOffResult = await resolveTakenOut({
+      incidents: { [OFFLINE]: [OFFLINE_INCIDENT_TEMPLATE] },
+      alerts: {},
+    });
+
+    expect(result.resolvedIncidentIds).toEqual([namingNone.id!.toString()]);
+  });
+});
+
 describe("which alerts are resolved", () => {
   test("an open alert the monitor opened with a criteria set to auto-resolve is resolved; the others stay open", async () => {
     const autoResolving: Alert = alert({ criteriaId: OFFLINE });

@@ -140,6 +140,8 @@ Quando nessun criterio che cambia lo stato corrisponde, un monitor che un criter
 
 **Valuta questi criteri solo in determinati giorni e orari** imposta i giorni, **Ora di inizio** e **Ora di fine**, e **Fuso orario**, che parte dal tuo. Fuori da quegli orari il criterio viene saltato come un criterio disattivato: non corrisponde a nulla, quindi ciò che ha aperto si risolve, e il log di valutazione indica che era fuori dai suoi orari. Gli orari si leggono sull'orologio di quel fuso orario, quindi le 08:00 restano le 08:00 dopo il cambio dell'ora, e gli orari che finiscono prima di iniziare proseguono fino al mattino seguente.
 
+Le ore attive scritte con l'API, Terraform o il server MCP cadono nei giorni che indicano: i `startTime` e `endTime` di ogni fascia settimanale devono cadere nei suoi `startDay` e `endDay` nell'`activeHoursTimezone` del criterio, altrimenti la scrittura viene rifiutata con un `400` che indica il criterio e la fascia e dà un orario nel giorno indicato da inviare. Un giorno omesso viene ricavato dal suo orario. L'aggiornamento di OneUptime ha spostato ogni fascia salvata i cui orari cadevano in un giorno diverso da quello che indicava, e in nessun fuso orario in quel giorno, nel giorno che indica alla stessa ora del giorno, e lo ha annotato nel feed del monitor. Una fascia che un fuso orario poteva spiegare è stata lasciata com'è, così che il criterio venga valutato come prima: il criterio mostra **Ore attive da verificare** accanto ai suoi orari, e le sue impostazioni dicono come è stata salvata la fascia. Scegliete i giorni che intendete, poi salvate il monitor.
+
 ## Quando incidenti e avvisi si aprono e si chiudono
 
 Un criterio che dichiara incidenti ne apre uno quando corrisponde. Quando il monitor si riprende, l'incidente si chiude da solo se il criterio lo prevede.
@@ -352,7 +354,7 @@ Il criterio dell'avviso non cambia alcuno stato, quindi non trattiene il monitor
 :::
 
 :::details L'incidente resta aperto dopo che il monitor si è ripreso
-Aprite il criterio dell'incidente ed espandete **Altri campi** nel suo incidente: **Risoluzione automatica dell'incidente** deve essere attivo. Eliminare il criterio di un incidente, o sincronizzare un modello che non lo ha più, risolve l'incidente se era impostato per risolversi automaticamente. Quello rimasto aperto per un criterio eliminato prima, o da risolvere a mano, lo risolvete voi.
+Aprite il criterio dell'incidente ed espandete **Altri campi** nel suo incidente: **Risoluzione automatica dell'incidente** deve essere attivo. Eliminare il criterio di un incidente, o sincronizzare un modello che non lo ha più, risolve l'incidente se era impostato per risolversi automaticamente, e così fa togliere l'incidente da un criterio che mantenete, tramite l'API, Terraform o la sincronizzazione di un modello. Quello rimasto aperto per una modifica simile in una versione precedente di OneUptime, o da risolvere a mano, lo risolvete voi.
 :::
 
 :::details Il pulsante di eliminazione di Offline è bloccato

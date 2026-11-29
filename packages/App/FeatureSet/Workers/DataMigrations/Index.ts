@@ -167,9 +167,11 @@ import MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType from "./MetricScrubRul
 import ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType from "./ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType";
 import RepairScheduleLayerRestrictionTypes from "./RepairScheduleLayerRestrictionTypes";
 import MoveWeeklyWindowsOntoTheirDays from "./MoveWeeklyWindowsOntoTheirDays";
+import MoveWorkingAndActiveHoursOntoTheirDays from "./MoveWorkingAndActiveHoursOntoTheirDays";
 import ArchiveHostsRegisteredFromNonHostTelemetry from "./ArchiveHostsRegisteredFromNonHostTelemetry";
 import ScopeTemplateDashboardVariablesToTheirResources from "./ScopeTemplateDashboardVariablesToTheirResources";
 import GroupHostsDashboardChartsByHost from "./GroupHostsDashboardChartsByHost";
+import RecordPoliciesMonitorsWereLetGoFrom from "./RecordPoliciesMonitorsWereLetGoFrom";
 import RemoveNotificationSettingsOfFormerMembers from "./RemoveNotificationSettingsOfFormerMembers";
 import NotifyOwnersOfStoppedApiKeysAndScim from "./NotifyOwnersOfStoppedApiKeysAndScim";
 import RepairGoogleSecOpsDetectionSeverity from "./RepairGoogleSecOpsDetectionSeverity";
@@ -1820,6 +1822,27 @@ const DataMigrations: Array<DataMigrationBase> = [
    * the two slots kept last.
    */
   new ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType(),
+  /*
+   * The alert policy each monitor a person moved off a policy, before this
+   * release, was let go from (Monitor.releasedFromNetworkAlertPolicyId,
+   * #11541), so the policy gives its device no second monitor once it is
+   * pointed at another template. After the schema migration that adds the
+   * column; Postgres only, idempotent; before the two slots kept last.
+   */
+  new RecordPoliciesMonitorsWereLetGoFrom(),
+  /*
+   * The weekly windows of on-call rules' working hours and of monitor
+   * criteria's and monitor templates' active hours whose times fall on
+   * other days than they name (#11522), by the rule MoveWeeklyWindowsOnto-
+   * TheirDays read layers by: a day left out is filled in; a time on its
+   * day in no time zone - a Monday dated on a Wednesday - is moved onto its
+   * day at the same time of day, and said on the monitor's feed or the
+   * feed of each on-call policy the rule pages; one a time zone could
+   * explain is left as it pages, and logged, for the forms to mark.
+   * Postgres only, paged and idempotent; no ordering requirement of its
+   * own; before the two slots kept last.
+   */
+  new MoveWorkingAndActiveHoursOntoTheirDays(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

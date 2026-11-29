@@ -57,10 +57,10 @@ import ServiceService from "../../../Services/ServiceService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import { citationSentence } from "./ReadTableWords";
 import {
-  SETUP_PLAN_ORDER,
   describeMonitorPriceForPerson,
   readMonitorPlanRefusal,
 } from "./SetupPlan";
+import { SETUP_PLAN_ORDER } from "./SetupPlanOrder";
 import {
   ObservabilityTool,
   PreparedMutation,

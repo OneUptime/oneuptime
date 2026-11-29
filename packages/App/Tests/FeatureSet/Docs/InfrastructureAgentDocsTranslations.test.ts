@@ -219,6 +219,11 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
     "Galera Node Out of Sync",
   ],
   /*
+   * The swapping alert templates that read OneUptime's swap rates
+   * (VMwareAlertTemplates, #11468), created with English names.
+   */
+  [VMWARE]: ["VM Memory Swapping", "Resource Pool Memory Swapping"],
+  /*
    * Alert template names (OpenStackAlertTemplates and
    * OpenStackControlPlaneAlertTemplates), the log pipeline rules
    * (OpenStackAlertTemplates), the health rules and security detection
@@ -682,6 +687,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "AI investigations are on by default.",
     "The vSphere role is the hard limit.",
     "not",
+    // A health rule's wait, the lead of its paragraph (#11469).
+    "For at least.",
   ],
   [STORAGE_ARRAYS]: [
     // How often PowerStore is read (#11002) and what a PowerMax needs (#11004).
