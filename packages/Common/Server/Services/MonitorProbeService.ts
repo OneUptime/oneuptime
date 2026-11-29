@@ -1520,22 +1520,20 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       const now: Date = OneUptimeDate.getCurrentDate();
 
       try {
-        await this.updateBy({
-          query: {
-            _id: QueryHelper.any(actuallyChangedRowIds),
-          },
-          data: {
-            lastMonitoringLog: {} as MonitorStepProbeResponse,
-            lastPingAt: now,
-            nextPingAt: now,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          props: {
-            isRoot: true,
-            ignoreHooks: true,
-          },
-        });
+        for (const rowId of actuallyChangedRowIds) {
+          await this.updateOneById({
+            id: rowId,
+            data: {
+              lastMonitoringLog: {} as any,
+              lastPingAt: now,
+              nextPingAt: now,
+            },
+            props: {
+              isRoot: true,
+              ignoreHooks: true,
+            },
+          });
+        }
       } catch (err) {
         logger.error(err);
       }
