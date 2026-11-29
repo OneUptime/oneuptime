@@ -1,5 +1,8 @@
 import { withoutLastModifiedStamp } from "../TestingUtils/LastModifiedStamp";
 import BaseAPI from "../../../Server/API/BaseAPI";
+import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
+import TablePermission from "../../../Server/Types/Database/Permissions/TablePermission";
+import HeldPermissionsUtil from "../../../Types/HeldPermissions";
 import WorkspaceNotificationSummaryAPI from "../../../Server/API/WorkspaceNotificationSummaryAPI";
 import ApiKeyPermissionService from "../../../Server/Services/ApiKeyPermissionService";
 import ApiKeyService from "../../../Server/Services/ApiKeyService";
@@ -169,6 +172,22 @@ const subject: (
     service: service as AnyService,
     api: new BaseAPI<any, any>(modelType as never, service as never),
   };
+};
+
+/*
+ * What the subject's table refuses a caller without its permission with, in
+ * the words TablePermission writes (#11058): what may not be done, and who
+ * can give which permission that allows it.
+ */
+const tableRefusal: (subject: Subject, type: DatabaseRequestType) => string = (
+  subject: Subject,
+  type: DatabaseRequestType,
+): string => {
+  return HeldPermissionsUtil.getMissingPermissionRefusal({
+    operation: type,
+    records: HeldPermissionsUtil.getRecordsInSentence(new subject.modelType()),
+    permissions: TablePermission.getTablePermission(subject.modelType, type),
+  });
 };
 
 const SAML_PROVIDER: Subject = subject(
@@ -743,7 +762,7 @@ describe("single sign-on a Scale trial left behind, on Free and on Growth", () =
     for (const provider of [SAML_PROVIDER, OIDC_PROVIDER]) {
       expect(
         await update(provider, { isEnabled: false }, Permission.ProjectMember),
-      ).toContain("You do not have permissions");
+      ).toContain(tableRefusal(provider, DatabaseRequestType.Update));
 
       expect(
         await call(async () => {
@@ -752,7 +771,7 @@ describe("single sign-on a Scale trial left behind, on Free and on Growth", () =
             response(),
           );
         }),
-      ).toContain("You do not have permissions");
+      ).toContain(tableRefusal(provider, DatabaseRequestType.Delete));
     }
 
     expect(writes).toEqual([]);

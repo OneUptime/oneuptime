@@ -68393,7 +68393,6 @@
   "Send a test alert": "テストアラートを送信",
   "Send alerts": "アラートを送信",
   "Send alerts: {{name}}": "アラートを送信: {{name}}",
-  "Send your profiles' alerts to it": "プロファイルのアラートをこの通知に送信",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "アラートは作成しませんでした。この条件より前にある「{{criteria}}」が同じものをチェックしており、これにも一致したためです。同じチェックの 2 つの段階では、最初の段階からアラートが 1 件だけ作成されます。",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "この系列（{{series}}）のアラートは作成しませんでした。この条件より前にある「{{criteria}}」が同じものをチェックしており、この系列にも一致したためです。同じチェックの 2 つの段階に入った系列には、最初の段階からアラートが 1 件だけ作成されます。",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "インシデントは作成しませんでした。この条件より前にある「{{criteria}}」が同じものをチェックしており、これにも一致したためです。同じチェックの 2 つの段階では、最初の段階からインシデントが 1 件だけ作成されます。",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "インポート、自動インポートルール、またはアラートポリシーが作成したモニターは、再び作成されることはありません。",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "インポート、自動インポートルール、またはアラートポリシーが作成したモニターは、再び作成されることはありません。",
   "Unlinked, and its criteria cleared.": "リンクを解除し、条件をクリアしました。",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "テンプレートは 1 つのポリシーにしか使えず、自動インポートルールと併用することもできません。ポリシーを別のテンプレートに向けると、そのモニターは履歴ごとそのテンプレートへ移動します。",
   "A trial Twilio account can send only to numbers verified in it.": "Twilio のトライアルアカウントは、そのアカウントで確認済みの番号にしか送信できません。",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "{{templateName}} の条件をそのモニターからクリアしています: {{count}} 件中 {{done}} 件のモニターが完了しました。",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "{{templateName}} の条件をそのモニターからクリアしています: {{count}} 件中 {{done}} 件のモニターが完了しました。",
@@ -68842,5 +68840,7 @@
   "Which One": "対象のオブジェクト",
   "Whole vCenter": "vCenter 全体",
   "Worked out from the last two reports": "直近 2 回の報告から算出",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "テンプレートは 1 つのポリシーだけに使われ、自動インポートルールには使われません。ポリシーを別のテンプレートに向けると、そのモニターは履歴ごとそのテンプレートへ移動します。",
+  "Send your profiles' alerts to this notification": "プロファイルのアラートをこの通知に送信"
 }

@@ -68393,7 +68393,6 @@
   "Send a test alert": "टेस्ट अलर्ट भेजें",
   "Send alerts": "अलर्ट भेजें",
   "Send alerts: {{name}}": "अलर्ट भेजें: {{name}}",
-  "Send your profiles' alerts to it": "अपनी प्रोफ़ाइलों के अलर्ट इस सूचना पर भेजें",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "अलर्ट नहीं बनाया गया क्योंकि इस मानदंड से पहले सूचीबद्ध “{{criteria}}” वही चीज़ जाँचता है और वह भी मेल खाया। एक ही जाँच के दो स्तर एक ही अलर्ट खोलते हैं, पहले स्तर से।",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "इस सीरीज़ ({{series}}) के लिए अलर्ट नहीं बनाया गया क्योंकि इस मानदंड से पहले सूचीबद्ध “{{criteria}}” वही चीज़ जाँचता है और यह सीरीज़ उससे भी मेल खाई। एक ही जाँच के दो स्तरों में आई सीरीज़ को एक ही अलर्ट मिलता है, पहले स्तर से।",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "घटना नहीं बनाई गई क्योंकि इस मानदंड से पहले सूचीबद्ध “{{criteria}}” वही चीज़ जाँचता है और वह भी मेल खाया। एक ही जाँच के दो स्तर एक ही घटना खोलते हैं, पहले स्तर से।",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "जिन्हें किसी आयात, ऑटो आयात नियम या अलर्ट नीति ने बनाया था, उन्हें फिर कभी नहीं बनाया जाता।",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "अगर इसे किसी आयात, ऑटो आयात नियम या अलर्ट नीति ने बनाया था, तो इसे फिर कभी नहीं बनाया जाता।",
   "Unlinked, and its criteria cleared.": "अनलिंक किया गया, और इसके मानदंड हटा दिए गए।",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "एक टेम्पलेट एक ही नीति में काम आ सकता है, और उसे ऑटो आयात नियम भी इस्तेमाल नहीं कर सकता। नीति को किसी दूसरे टेम्पलेट पर ले जाने से उसके मॉनिटर अपने इतिहास के साथ वहाँ चले जाते हैं।",
   "A trial Twilio account can send only to numbers verified in it.": "Twilio का ट्रायल खाता केवल उन्हीं नंबरों पर भेज सकता है जो उसमें सत्यापित हैं।",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "{{templateName}} के मानदंड उसके मॉनिटर से हटाए जा रहे हैं: {{count}} में से {{done}} मॉनिटर पूरे।",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "{{templateName}} के मानदंड उसके मॉनिटर से हटाए जा रहे हैं: {{count}} में से {{done}} मॉनिटर पूरा।",
@@ -68842,5 +68840,7 @@
   "Which One": "कौन-सा",
   "Whole vCenter": "पूरा vCenter",
   "Worked out from the last two reports": "पिछली दो रिपोर्टों से निकाला गया",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "एक टेम्पलेट एक ही नीति के काम आता है, किसी ऑटो आयात नियम के नहीं। नीति को किसी दूसरे टेम्पलेट पर ले जाने से उसके मॉनिटर अपने इतिहास के साथ वहाँ चले जाते हैं।",
+  "Send your profiles' alerts to this notification": "अपनी प्रोफ़ाइलों के अलर्ट इस सूचना पर भेजें"
 }

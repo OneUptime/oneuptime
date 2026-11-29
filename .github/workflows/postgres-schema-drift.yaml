@@ -4806,6 +4806,22 @@ jobs:
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/FeatureSet/Workflow/RunWorkflowGetFilesFromMarkdownPostgres.test.ts --forceExit
 
+      # Get Attachments From Record, end to end: a workflow's component run by
+      # the real runner against the migrated tables (#11477) - the files a
+      # record holds, read as the workflow's Run As role may, kept out of the
+      # run's log. In a schema of its own.
+      - name: Test a workflow's Get Attachments From Record against Postgres
+        if: matrix.shard == 3
+        working-directory: packages/App
+        env:
+          RUN_POSTGRES_WORKFLOW_ATTACHMENTS_TESTS: "true"
+          WORKFLOW_ATTACHMENTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          WORKFLOW_ATTACHMENTS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          WORKFLOW_ATTACHMENTS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/FeatureSet/Workflow/RunWorkflowGetAttachmentsFromRecordPostgres.test.ts --forceExit
+
       # The data migration that tells the schedules of on-call layers already
       # stored under restrictionType (aa67ad78c04), on the migrated tables.
       - name: Test the on-call layer restriction type repair against Postgres

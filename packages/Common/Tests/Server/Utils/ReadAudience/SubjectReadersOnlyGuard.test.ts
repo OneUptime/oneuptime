@@ -60,6 +60,8 @@ const TRIAGE_REPORT_READERS: Record<string, string> = {
     "builds the case's Response Plan, whose steps from the report are of a kind no step check reads (below): OneUptime never tells anybody about them.",
   "Infrastructure/Postgres/SchemaMigrations/1805980000000-AddSecurityCaseAiTriage.ts":
     "adds the column.",
+  "Infrastructure/Postgres/SchemaMigrations/1809187821479-BackfillShownImages.ts":
+    "finds the inline images the report shows, once (#11478), and records that the case shows each, so an image opens only for whoever may read the case: it keeps the file's and the case's ids, no part of the report.",
 };
 
 /*

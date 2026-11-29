@@ -68393,7 +68393,6 @@
   "Send a test alert": "Skicka ett testlarm",
   "Send alerts": "Skicka larm",
   "Send alerts: {{name}}": "Skicka larm: {{name}}",
-  "Send your profiles' alerts to it": "Skicka dina profilers larm till aviseringen",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Hoppade över att skapa ett larm eftersom ”{{criteria}}”, som står före det här kriteriet, kontrollerar samma sak och också träffade. Två nivåer av samma kontroll öppnar ett larm, från den första.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Hoppade över att skapa ett larm för den här serien ({{series}}) eftersom ”{{criteria}}”, som står före det här kriteriet, kontrollerar samma sak och också träffade den. En serie i två nivåer av samma kontroll får ett larm, från den första.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Hoppade över att skapa en incident eftersom ”{{criteria}}”, som står före det här kriteriet, kontrollerar samma sak och också träffade. Två nivåer av samma kontroll öppnar en incident, från den första.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "De som en import, en regel för automatisk import eller en larmpolicy skapade skapas aldrig igen.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "Om en import, en regel för automatisk import eller en larmpolicy skapade den skapas den aldrig igen.",
   "Unlinked, and its criteria cleared.": "Avlänkad, och dess kriterier rensade.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "En mall kan användas av en policy och kan inte också användas av en regel för automatisk import. Om du pekar policyn mot en annan mall flyttas dess monitorer dit, med sin historik.",
   "A trial Twilio account can send only to numbers verified in it.": "Ett Twilio-provkonto kan bara skicka till nummer som är verifierade i det.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "Rensar kriterierna för {{templateName}} från dess monitorer: {{done}} av {{count}} monitorer klara.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "Rensar kriterierna för {{templateName}} från dess monitorer: {{done}} av {{count}} monitor klar.",
@@ -68842,5 +68840,7 @@
   "Which One": "Vilket objekt",
   "Whole vCenter": "Hela vCentern",
   "Worked out from the last two reports": "Uträknad utifrån de två senaste rapporterna",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "En mall används av en policy och av ingen regel för automatisk import. Om du pekar policyn mot en annan mall flyttas dess monitorer dit, med sin historik.",
+  "Send your profiles' alerts to this notification": "Skicka dina profilers larm till aviseringen"
 }

@@ -115,7 +115,7 @@ Een CrowdSec-waarschuwing heeft geen eigen ernst, dus OneUptime leidt die af uit
 | --- | --- |
 | Een exploit, zoals een CVE of wat de AppSec-component blokkeerde, of wat een aanvaller doet eenmaal binnen | High |
 | Brute force, denial of service, fraude, een onmogelijke aanmelding, of gedrag dat OneUptime niet kan plaatsen | Medium |
-| Scans, probes, crawls, bots, spam en wijzigingen in cloud-audits | Low |
+| Scans, sonderingen, crawls, bots, spam en wijzigingen in cloud-audits | Low |
 | De eigen testscenario's van CrowdSec | Informational |
 
 Met **Zaken openen vanaf** op **Hoog en hoger** openen de exploits van CrowdSec zaken, en blijven zijn alledaagse bans van scanners en wachtwoordraders gebeurtenissen voor je detectieregels. Alleen de eigen detecties van CrowdSec openen zaken. Een beslissing die iemand met `cscli` of in de Console van CrowdSec heeft toegevoegd, een adres op een blokkeerlijst van CrowdSec, de testwaarschuwing en de eigen bans van OneUptime die terugkomen, zijn Informational en openen er geen. Een waarschuwing die twee keer wordt gestuurd, zoals `cscli notifications reinject` doet, wordt één keer opgeslagen.

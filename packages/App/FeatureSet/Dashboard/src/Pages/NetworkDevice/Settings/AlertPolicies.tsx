@@ -971,7 +971,7 @@ const NetworkAlertPoliciesPage: FunctionComponent<
                   required: true,
                   placeholder: "Select a Network Device template",
                   description:
-                    "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.",
+                    "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.",
                 },
               ]
             : []),

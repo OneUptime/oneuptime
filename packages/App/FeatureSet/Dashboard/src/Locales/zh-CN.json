@@ -68393,7 +68393,6 @@
   "Send a test alert": "发送测试警报",
   "Send alerts": "发送警报",
   "Send alerts: {{name}}": "发送警报：{{name}}",
-  "Send your profiles' alerts to it": "将你的 profile 的警报发送到该通知",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "已跳过创建警报，因为排在此条件之前的“{{criteria}}”检查的是同一项内容，也同样匹配。同一检查的两个级别只会打开一条警报，来自第一个级别。",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "已跳过为此序列（{{series}}）创建警报，因为排在此条件之前的“{{criteria}}”检查的是同一项内容，也与它匹配。处于同一检查两个级别的序列只会收到一条警报，来自第一个级别。",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "已跳过创建事件，因为排在此条件之前的“{{criteria}}”检查的是同一项内容，也同样匹配。同一检查的两个级别只会打开一个事件，来自第一个级别。",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "由导入、自动导入规则或警报策略创建的监视器不会再次被创建。",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "由导入、自动导入规则或警报策略创建的监视器不会再次被创建。",
   "Unlinked, and its criteria cleared.": "已取消关联，并已清除其标准。",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "一个模板只能用于一个策略，也不能同时被自动导入规则使用。将策略指向另一个模板时，其监视器会连同历史记录一起移到那里。",
   "A trial Twilio account can send only to numbers verified in it.": "Twilio 试用账户只能向在该账户中验证过的号码发送。",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "正在从 {{templateName}} 的监视器中清除其标准：已完成 {{done}}/{{count}} 个监视器。",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "正在从 {{templateName}} 的监视器中清除其标准：已完成 {{done}}/{{count}} 个监视器。",
@@ -68842,5 +68840,7 @@
   "Which One": "具体对象",
   "Whole vCenter": "整个 vCenter",
   "Worked out from the last two reports": "根据最近两次报告计算得出",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "一个模板只用于一个策略，不用于任何自动导入规则。将策略指向另一个模板时，其监视器会连同历史记录一起移到那里。",
+  "Send your profiles' alerts to this notification": "将你的 profile 的警报发送到该通知"
 }

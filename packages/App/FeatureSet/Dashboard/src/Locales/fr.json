@@ -68393,7 +68393,6 @@
   "Send a test alert": "Envoyer une alerte de test",
   "Send alerts": "Envoyer les alertes",
   "Send alerts: {{name}}": "Envoyer les alertes : {{name}}",
-  "Send your profiles' alerts to it": "Envoyer les alertes de vos profils à cette notification",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Création d'une alerte ignorée car « {{criteria}} », placé avant ce critère, vérifie la même chose et correspond aussi. Deux paliers d'une même vérification ouvrent une seule alerte, celle du premier.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Création d'une alerte ignorée pour cette série ({{series}}) car « {{criteria}} », placé avant ce critère, vérifie la même chose et y correspond aussi. Une série dans deux paliers d'une même vérification reçoit une seule alerte, celle du premier.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Création d'un incident ignorée car « {{criteria}} », placé avant ce critère, vérifie la même chose et correspond aussi. Deux paliers d'une même vérification ouvrent un seul incident, celui du premier.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "Ceux qu'un import, une règle d'import automatique ou une politique d'alerte a créés ne sont jamais recréés.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "Si un import, une règle d'import automatique ou une politique d'alerte l'a créé, il n'est jamais recréé.",
   "Unlinked, and its criteria cleared.": "Dissocié, et ses critères retirés.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Un modèle peut servir à une politique, et ne peut pas aussi être utilisé par une règle d'import automatique. Pointer la politique vers un autre modèle y déplace ses moniteurs, avec leur historique.",
   "A trial Twilio account can send only to numbers verified in it.": "Un compte d'essai Twilio ne peut envoyer qu'aux numéros vérifiés dans ce compte.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "Retrait des critères de {{templateName}} de ses moniteurs : {{done}} sur {{count}} moniteurs traités.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "Retrait des critères de {{templateName}} de ses moniteurs : {{done}} sur {{count}} moniteur traité.",
@@ -68842,5 +68840,7 @@
   "Which One": "Quel objet",
   "Whole vCenter": "vCenter entier",
   "Worked out from the last two reports": "Calculé à partir des deux derniers rapports",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Un modèle sert à une politique et à aucune règle d'import automatique. Pointer la politique vers un autre modèle y déplace ses moniteurs, avec leur historique.",
+  "Send your profiles' alerts to this notification": "Envoyer les alertes de vos profils à cette notification"
 }

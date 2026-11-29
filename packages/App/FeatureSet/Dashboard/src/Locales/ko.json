@@ -68393,7 +68393,6 @@
   "Send a test alert": "테스트 경고 보내기",
   "Send alerts": "경고 보내기",
   "Send alerts: {{name}}": "경고 보내기: {{name}}",
-  "Send your profiles' alerts to it": "프로필의 경고를 이 알림으로 보내기",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "이 기준보다 앞에 있는 \"{{criteria}}\"가 같은 항목을 검사하며 함께 일치했으므로 경고 생성을 건너뛰었습니다. 같은 검사의 두 단계는 첫 번째 단계에서 경고를 하나만 엽니다.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "이 기준보다 앞에 있는 \"{{criteria}}\"가 같은 항목을 검사하며 이 시리즈({{series}})에도 일치했으므로 이 시리즈의 경고 생성을 건너뛰었습니다. 같은 검사의 두 단계에 든 시리즈는 첫 번째 단계에서 경고를 하나만 받습니다.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "이 기준보다 앞에 있는 \"{{criteria}}\"가 같은 항목을 검사하며 함께 일치했으므로 인시던트 생성을 건너뛰었습니다. 같은 검사의 두 단계는 첫 번째 단계에서 인시던트를 하나만 엽니다.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "가져오기, 자동 가져오기 규칙 또는 경고 정책이 만든 모니터는 다시 만들어지지 않습니다.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "가져오기, 자동 가져오기 규칙 또는 경고 정책이 만든 모니터는 다시 만들어지지 않습니다.",
   "Unlinked, and its criteria cleared.": "연결을 해제하고 기준을 지웠습니다.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "템플릿은 하나의 정책에만 쓸 수 있으며 자동 가져오기 규칙에서 함께 사용할 수 없습니다. 정책이 다른 템플릿을 가리키게 하면 정책의 모니터가 기록과 함께 그 템플릿으로 이동합니다.",
   "A trial Twilio account can send only to numbers verified in it.": "Twilio 평가판 계정은 계정에서 인증된 번호로만 보낼 수 있습니다.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "{{templateName}}의 기준을 해당 모니터에서 지우는 중: 모니터 {{count}}개 중 {{done}}개 완료.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "{{templateName}}의 기준을 해당 모니터에서 지우는 중: 모니터 {{count}}개 중 {{done}}개 완료.",
@@ -68842,5 +68840,7 @@
   "Which One": "대상 객체",
   "Whole vCenter": "vCenter 전체",
   "Worked out from the last two reports": "최근 두 보고로 계산됨",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "템플릿은 하나의 정책에만 쓰이고 자동 가져오기 규칙에는 쓰이지 않습니다. 정책이 다른 템플릿을 가리키게 하면 정책의 모니터가 기록과 함께 그 템플릿으로 이동합니다.",
+  "Send your profiles' alerts to this notification": "프로필의 경고를 이 알림으로 보내기"
 }

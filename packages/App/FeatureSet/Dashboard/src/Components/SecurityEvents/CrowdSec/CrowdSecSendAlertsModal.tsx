@@ -280,7 +280,9 @@ const CrowdSecSendAlertsModal: FunctionComponent<ComponentProps> = (
       ),
     },
     {
-      title: say(translationKey("Send your profiles' alerts to it")),
+      title: say(
+        translationKey("Send your profiles' alerts to this notification"),
+      ),
       description: translator.translateTemplate(
         "In {{file}}, add it to the notifications of each profile whose alerts OneUptime should receive, then reload CrowdSec.",
         { file: CROWDSEC_PROFILES_FILE },
