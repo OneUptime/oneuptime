@@ -1588,7 +1588,8 @@ describe("IdentityRateLimit", () => {
         bucket !== IdentityRateLimitBucket.VerificationEmailResend &&
         bucket !== IdentityRateLimitBucket.SignUp &&
         // Somebody already signed in, confirming it's them (#10155).
-        bucket !== IdentityRateLimitBucket.Reauthentication
+        bucket !== IdentityRateLimitBucket.Reauthentication &&
+        bucket !== IdentityRateLimitBucket.RefreshToken
       );
     });
 
@@ -1691,8 +1692,29 @@ describe("IdentityRateLimit", () => {
         ]),
       );
       expect(SIGN_IN_BUCKETS).toHaveLength(
-        Object.values(IdentityRateLimitBucket).length - 3,
+        Object.values(IdentityRateLimitBucket).length - 4,
       );
+    });
+
+    it("gives the refresh-token bucket its own per-IP budget and refusal messages", () => {
+      expect(IdentityRateLimitBucket.RefreshToken).toBe("refresh-token");
+      expect(
+        IdentityRateLimit.getBucketConfig(IdentityRateLimitBucket.RefreshToken),
+      ).toEqual({
+        windowSeconds: 15 * 60,
+        perAccountLimit: 300,
+        perIpLimit: 300,
+      });
+      expect(
+        IdentityRateLimit.getRefusalMessages(
+          IdentityRateLimitBucket.RefreshToken,
+        ),
+      ).toEqual({
+        rateLimited:
+          "Too many session refresh requests. Please try again later.",
+        unavailable:
+          "Unable to refresh your session right now. Please try again shortly.",
+      });
     });
 
     it.each(SIGN_IN_BUCKETS)(

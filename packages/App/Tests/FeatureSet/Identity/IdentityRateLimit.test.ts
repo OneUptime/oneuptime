@@ -24,6 +24,10 @@ import {
   ExpressResponse,
   NextFunction,
 } from "Common/Server/Utils/Express";
+import {
+  REFRESH_TOKEN_RATE_LIMITED_MESSAGE,
+  REFRESH_TOKEN_UNAVAILABLE_MESSAGE,
+} from "Common/Server/Middleware/IdentityRateLimit";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
 const mockRouter: MockIdentityRouter = createMockIdentityRouter();
@@ -706,11 +710,10 @@ describe("the credential routes have a limiter in front of the handler", () => {
    * The routes listed below take no password and no second factor. They are
    * not unlimited in any dangerous sense -- /signup, /forgot-password and
    * /send-magic-link sit behind the captcha and count the mail they send
-   * per caller and per address (PublicMessageRateLimit), /verify-email,
-   * /reset-password and /refresh-token carry a server-minted single-use
-   * token, and /logout revokes rather than grants -- but none of them is a
-   * guessing oracle against a stored credential, which is what
-   * IdentityRateLimit exists to bound.
+   * per caller and per address (PublicMessageRateLimit), /verify-email and
+   * /reset-password carry a server-minted single-use token, and /logout
+   * revokes rather than grants -- while /refresh-token now carries its own
+   * IdentityRateLimitBucket.RefreshToken limiter.
    */
   const ROUTES_THAT_ACCEPT_NO_CREDENTIAL: Array<string> = [
     "/signup",
@@ -718,7 +721,6 @@ describe("the credential routes have a limiter in front of the handler", () => {
     "/send-magic-link",
     "/verify-email",
     "/reset-password",
-    "/refresh-token",
     "/logout",
   ];
 
@@ -1498,5 +1500,45 @@ describe("a request that does not name an account", () => {
 
     expect(refused.reachedHandler).toBe(false);
     expect(refused.errorCode).toBe(ExceptionCode.TooManyRequestsException);
+  });
+});
+
+describe("POST /refresh-token", () => {
+  const REFRESH_TOKEN_LIMIT: number = 300;
+
+  const refresh: (from?: string) => Promise<AttemptResult> = (
+    from: string = REAL_CLIENT_IP,
+  ): Promise<AttemptResult> => {
+    return attempt({
+      uri: "/refresh-token",
+      body: {},
+      headers: { "x-forwarded-for": from },
+    });
+  };
+
+  it("allows up to the per-IP refresh budget and refuses excess requests with 429 before the handler", async () => {
+    for (let i: number = 0; i < REFRESH_TOKEN_LIMIT; i++) {
+      const allowed: AttemptResult = await refresh();
+      expect(allowed.reachedHandler).toBe(true);
+    }
+
+    const refused: AttemptResult = await refresh();
+    expect(refused.reachedHandler).toBe(false);
+    expect(refused.errorCode).toBe(ExceptionCode.TooManyRequestsException);
+    expect(refused.errorMessage).toBe(REFRESH_TOKEN_RATE_LIMITED_MESSAGE);
+    expect(Number(refused.retryAfter)).toBeGreaterThan(0);
+
+    // Exhausting /refresh-token does not consume /login's allowance.
+    const loginAttempt: AttemptResult = await attempt({ uri: "/login" });
+    expect(loginAttempt.reachedHandler).toBe(true);
+  });
+
+  it("fails closed with 503 when Redis is unavailable", async () => {
+    isRedisConnected = false;
+
+    const refused: AttemptResult = await refresh();
+    expect(refused.reachedHandler).toBe(false);
+    expect(refused.errorCode).toBe(ExceptionCode.ServiceUnavailableException);
+    expect(refused.errorMessage).toBe(REFRESH_TOKEN_UNAVAILABLE_MESSAGE);
   });
 });
