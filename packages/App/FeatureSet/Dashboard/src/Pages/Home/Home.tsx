@@ -14,7 +14,7 @@ import {
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
 import ProductKey from "Common/Types/Product/ProductKey";
-import { getOffProducts } from "Common/Types/Product/ServerProducts";
+import { getUnlistedProducts } from "Common/Types/Product/ProjectProducts";
 import NeedsAttention from "../../Components/Home/NeedsAttention";
 import {
   ProjectHealthKind,
@@ -210,16 +210,18 @@ const Home: FunctionComponent<ComponentProps> = (
   const overview: UseHomeOverviewResult = useHomeOverview(currentProjectId);
 
   /*
-   * What Home shows of it on this server (#7478): a product switched off
-   * here has no rows in Needs attention and no number in the headline, as
-   * its cell is gone from the strip.
+   * What Home shows of it in this project (#7478, #11666): a product switched
+   * off on the server or hidden for this project has no rows in Needs
+   * attention and no number in the headline, as its cell is gone from the
+   * strip and its resources from the sidebar.
    */
   const products: ProjectProductsState = useProjectProducts();
-  const offProducts: Array<ProductKey> = getOffProducts(
-    products.answer.offOnServer || {},
-  );
+  const unlistedProducts: Array<ProductKey> = getUnlistedProducts({
+    hidden: products.answer.hidden,
+    offOnServer: products.answer.offOnServer,
+  });
   const data: HomeOverviewData | null = overview.data
-    ? getHomeOverviewOnServer(overview.data, offProducts)
+    ? getHomeOverviewOnServer(overview.data, unlistedProducts)
     : null;
 
   // Re-read once a minute, so "2 minutes ago" does not stay "just now".
@@ -316,9 +318,10 @@ const Home: FunctionComponent<ComponentProps> = (
       now={now}
       onRefresh={refresh}
       canCreateMonitor={isCreateFirstMonitorShown({
-        // Monitors switched off on the server: no monitor to create (#7478).
+        // Monitors off on the server or hidden in this project: no monitor prompt (#7478, #11666).
         canCreateMonitor:
-          gates.canCreateMonitor && !offProducts.includes(ProductKey.Monitors),
+          gates.canCreateMonitor &&
+          !unlistedProducts.includes(ProductKey.Monitors),
         welcome: welcome,
       })}
     />
@@ -445,11 +448,15 @@ const Home: FunctionComponent<ComponentProps> = (
                 }
                 refreshKey={refreshKey}
               />
-              <UpcomingMaintenance
-                projectId={currentProjectId}
-                now={now}
-                refreshKey={refreshKey}
-              />
+              {unlistedProducts.includes(ProductKey.ScheduledMaintenance) ? (
+                <></>
+              ) : (
+                <UpcomingMaintenance
+                  projectId={currentProjectId}
+                  now={now}
+                  refreshKey={refreshKey}
+                />
+              )}
             </div>
           </div>
 

@@ -6,7 +6,7 @@ import PageMap from "../../Utils/PageMap";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import ProductKey from "Common/Types/Product/ProductKey";
-import { getOffProducts } from "Common/Types/Product/ServerProducts";
+import { getUnlistedProducts } from "Common/Types/Product/ProjectProducts";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -308,13 +308,20 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const products: ProjectProductsState = useProjectProducts();
   const shownKeys: Array<string> = getStatTileKeysOnServer(
-    getOffProducts(products.answer.offOnServer || {}),
+    getUnlistedProducts({
+      hidden: products.answer.hidden,
+      offOnServer: products.answer.offOnServer,
+    }),
   );
   const definitions: Array<StatTileDefinition> = STAT_TILE_DEFINITIONS.filter(
     (definition: StatTileDefinition): boolean => {
       return shownKeys.includes(definition.key);
     },
   );
+
+  if (definitions.length === 0) {
+    return <></>;
+  }
 
   const tiles: Array<StatTile> | null = props.counts
     ? getStatTiles(props.counts)
