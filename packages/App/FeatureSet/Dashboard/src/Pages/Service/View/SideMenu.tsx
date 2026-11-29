@@ -152,6 +152,36 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
         />
 
         {/*
+         * Monitors watching this service (#11677): link existing monitors or
+         * create a new monitor pre-linked to this service right from here.
+         */}
+        <SideMenuItem
+          link={{
+            title: "Monitors",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_VIEW_MONITORS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.AltGlobe}
+        />
+
+        {/*
+         * Upstream callers and downstream dependencies (services, databases,
+         * queues) scoped to this service (#11677).
+         */}
+        <SideMenuItem
+          link={{
+            title: "Dependencies",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_VIEW_DEPENDENCIES] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Share}
+        />
+
+        {/*
          * The SLOs that measure this service's requests (#8443), as a
          * monitor's menu lists the SLOs that measure the monitor.
          */}
@@ -175,6 +205,16 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
             ),
           }}
           icon={IconProp.Team}
+        />
+        <SideMenuItem
+          link={{
+            title: "Custom Fields",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_VIEW_CUSTOM_FIELDS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.TableCells}
         />
         <SideMenuItem
           link={{

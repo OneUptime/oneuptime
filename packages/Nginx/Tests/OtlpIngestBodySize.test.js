@@ -467,7 +467,7 @@ const hasOpenssl = isOnPath("openssl", ["version"]);
  * this. The shipped image runs the nginx Nginx/Dockerfile.tpl's base stage
  * names, which Tests/Ops/NginxVersion.test.js holds to a fixed release.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 27, 4];
 
 function localNginxVersion() {
   const probe = spawnSync("nginx", ["-v"], { encoding: "utf8" });
@@ -553,7 +553,21 @@ function render(environment) {
 
   if (env.NGINX_UPSTREAM_KEEPALIVE !== "true") {
     source = source.replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/,
+      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/g,
+      "",
+    );
+  }
+
+  if (env.NGINX_STATUS_PAGE_PROXY_CACHE !== "true") {
+    source = source.replace(
+      /# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/g,
+      "",
+    );
+  }
+
+  if (env.NGINX_EDGE_RATE_LIMIT !== "true") {
+    source = source.replace(
+      /# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/g,
       "",
     );
   }
@@ -964,10 +978,10 @@ test("the OTLP/gRPC location still passes to the port the App's gRPC server bind
 
   assert.ok(grpcPool && httpPool, "expected both upstream keepalive pools");
   assert.deepEqual(getDirectives(grpcPool.body, "server"), [
-    `server \${SERVER_APP_HOSTNAME}:${grpcPort};`,
+    `server \${SERVER_APP_HOSTNAME}:${grpcPort} \${NGINX_UPSTREAM_SERVER_PARAMS};`,
   ]);
   assert.deepEqual(getDirectives(httpPool.body, "server"), [
-    "server ${SERVER_APP_HOSTNAME}:${APP_PORT};",
+    "server ${SERVER_APP_HOSTNAME}:${APP_PORT} ${NGINX_UPSTREAM_SERVER_PARAMS};",
   ]);
 });
 

@@ -1245,6 +1245,8 @@ import { AddVMwareSwapRateSource1809188031468 } from "./1809188031468-AddVMwareS
 import { AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469 } from "./1809188031469-AddVMwareHealthRuleOverridesAndEvaluationPeriods";
 import { AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499 } from "./1809188111499-AddProjectSecurityPrivateAddressesNoticeDismissedAt";
 import { AddIncomingCallPolicyGreetingLanguage1809188121549 } from "./1809188121549-AddIncomingCallPolicyGreetingLanguage";
+import { AddServiceCatalogMetadataAndCustomFields1809188140000 } from "./1809188140000-AddServiceCatalogMetadataAndCustomFields";
+import { AddServiceCatalogIndexesAndForeignKeyOnline1809188140001 } from "./1809188140001-AddServiceCatalogIndexesAndForeignKeyOnline";
 
 export default [
   InitialMigration,
@@ -2494,4 +2496,6 @@ export default [
   AddIncomingCallPolicyGreetingLanguage1809188121549,
   AddScaleCompositeAndPartialIndexes1809188131747,
   AddShortRetentionLogBrinIndexes1809188131748,
+  AddServiceCatalogMetadataAndCustomFields1809188140000,
+  AddServiceCatalogIndexesAndForeignKeyOnline1809188140001,
 ];

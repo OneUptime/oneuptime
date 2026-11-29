@@ -1,7 +1,12 @@
 import { PROBE_INGEST_URL } from "../../Config";
 import MonitorUtil from "../../Utils/Monitors/Monitor";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_10S_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
 import ServerBusy from "../../Utils/ServerBusy";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
@@ -41,8 +46,18 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_TEN_SECONDS,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:MonitorTest",
+        PROBE_CRON_JITTER_10S_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.MonitorTests)
+      ) {
+        return;
+      }
+
       if (isMonitorTestFetchInProgress) {
         logger.debug(
           "Previous monitor test fetch is still in flight. Skipping this tick.",
@@ -51,6 +66,7 @@ const InitJob: VoidFunction = (): void => {
       }
 
       isMonitorTestFetchInProgress = true;
+      ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.MonitorTests);
 
       let monitorTests: Array<MonitorTest> = [];
 

@@ -183,5 +183,6 @@ LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 
 # nginx, and the sidecar through package.json's start script, which runs the
-# JavaScript compiled in the build stage.
-CMD ./run.sh
+# JavaScript compiled in the build stage. Exec form so run.sh is PID 1 directly
+# and forwards SIGQUIT/SIGTERM cleanly to nginx and the Node.js sidecar.
+CMD ["./run.sh"]

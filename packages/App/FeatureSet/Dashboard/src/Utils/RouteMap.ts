@@ -61,7 +61,10 @@ export const MonitorsRoutePath: Dictionary<string> = {
 export const ServiceRoutePath: Dictionary<string> = {
   [PageMap.SERVICE_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.SERVICE_VIEW_RECOMMENDATIONS]: `${RouteParams.ModelID}/recommendations`,
+  [PageMap.SERVICE_VIEW_MONITORS]: `${RouteParams.ModelID}/monitors`,
+  [PageMap.SERVICE_VIEW_DEPENDENCIES]: `${RouteParams.ModelID}/dependencies`,
   [PageMap.SERVICE_VIEW_SLOS]: `${RouteParams.ModelID}/slos`,
+  [PageMap.SERVICE_VIEW_CUSTOM_FIELDS]: `${RouteParams.ModelID}/custom-fields`,
   [PageMap.SERVICE_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
   [PageMap.SERVICE_VIEW_FEED]: `${RouteParams.ModelID}/feed`,
   [PageMap.SERVICE_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
@@ -84,6 +87,7 @@ export const ServiceRoutePath: Dictionary<string> = {
   [PageMap.SERVICE_SETTINGS_LABEL_RULES]: `settings/label-rules`,
   [PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.SERVICE_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
+  [PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS]: `settings/custom-fields`,
   [PageMap.SERVICE_ARCHIVED]: `archived`,
   [PageMap.SERVICES_GUIDED_SETUP]: `setup`,
 };
@@ -3498,6 +3502,11 @@ const RouteMap: Dictionary<Route> = {
       ServiceRoutePath[PageMap.SERVICE_SETTINGS_LABEL_RULE_VIEW]
     }`,
   ),
+  [PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS]
+    }`,
+  ),
   [PageMap.SERVICE_ARCHIVED]: new Route(
     `/dashboard/${RouteParams.ProjectID}/service/${
       ServiceRoutePath[PageMap.SERVICE_ARCHIVED]
@@ -3519,6 +3528,24 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SERVICE_VIEW_RECOMMENDATIONS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/service/${
       ServiceRoutePath[PageMap.SERVICE_VIEW_RECOMMENDATIONS]
+    }`,
+  ),
+
+  [PageMap.SERVICE_VIEW_MONITORS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_VIEW_MONITORS]
+    }`,
+  ),
+
+  [PageMap.SERVICE_VIEW_DEPENDENCIES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_VIEW_DEPENDENCIES]
+    }`,
+  ),
+
+  [PageMap.SERVICE_VIEW_CUSTOM_FIELDS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_VIEW_CUSTOM_FIELDS]
     }`,
   ),
 

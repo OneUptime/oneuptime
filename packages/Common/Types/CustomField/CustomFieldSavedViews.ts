@@ -75,6 +75,7 @@ export const CUSTOM_FIELD_SAVED_VIEW_TABLE_IDS: Record<
   TeamMemberCustomField: [],
   // The case queue offers no saved views: each of its pages is a view.
   SecurityCaseCustomField: [],
+  ServiceCustomField: ["service-table"],
 };
 
 export type GetCustomFieldSavedViewTableIdsFunction = (

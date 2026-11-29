@@ -11,20 +11,44 @@ server_names_hash_max_size ${SERVER_NAMES_HASH_MAX_SIZE};
 ## toggle via ${BACKEND_APP_TARGET} / ${BACKEND_APP_GRPC_TARGET}.
 # BEGIN upstream-keepalive
 upstream backend_app {
-    server ${SERVER_APP_HOSTNAME}:${APP_PORT};
+    zone backend_app 64k;
+    resolver ${NGINX_RESOLVER} valid=30s;
+    server ${SERVER_APP_HOSTNAME}:${APP_PORT} ${NGINX_UPSTREAM_SERVER_PARAMS};
     keepalive ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS};
     # Must stay BELOW the backend's keepAliveTimeout (75s, set in
     # Common/Server/Utils/Express.ts) so nginx retires an idle pooled socket
     # before the app does — otherwise nginx can reuse a socket the app already
     # closed and 502 a request it cannot safely retry (e.g. a POST ingest).
     keepalive_timeout 60s;
-    keepalive_requests 10000;
+    # Bound socket reuse so Kubernetes HPA scale-outs rebalance across newly
+    # added backend pods within seconds instead of pinning long-lived sockets.
+    keepalive_requests 1000;
+    keepalive_time 30s;
 }
 upstream backend_app_grpc {
-    server ${SERVER_APP_HOSTNAME}:4317;
+    zone backend_app_grpc 64k;
+    resolver ${NGINX_RESOLVER} valid=30s;
+    server ${SERVER_APP_HOSTNAME}:4317 ${NGINX_UPSTREAM_SERVER_PARAMS};
     keepalive ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS};
+    keepalive_requests 1000;
+    keepalive_time 30s;
 }
 # END upstream-keepalive
+
+## Opt-in edge micro-cache for truly public GET status-page endpoints
+## (NGINX_STATUS_PAGE_PROXY_CACHE=true). Stripped by envsubst-on-templates.sh
+## unless enabled. Honors upstream Cache-Control so private or restricted
+## status pages (which send no-store) are never cached.
+# BEGIN status-page-proxy-cache
+proxy_cache_path /var/cache/nginx/status-page levels=1:2 keys_zone=status_page_cache:20m max_size=256m inactive=5m use_temp_path=off;
+# END status-page-proxy-cache
+
+## Opt-in edge rate limiting for public status-page and dashboard API routes
+## (NGINX_EDGE_RATE_LIMIT=true). Stripped by envsubst-on-templates.sh unless
+## enabled.
+# BEGIN edge-rate-limit
+limit_req_zone $binary_remote_addr zone=edge_public_limit:20m rate=60r/s;
+# END edge-rate-limit
 
 ## Ingest access logging switch.
 ##
@@ -91,7 +115,7 @@ server {
     # 856,624 bytes at roughly 3x. Level 5 is the knee of that curve; bytes off
     # the wire are the expensive side of this trade, not ingress CPU.
     gzip_comp_level 5;
-    gzip_types      text/plain application/xml application/javascript text/javascript text/css application/json;
+    gzip_types      text/plain application/xml application/javascript text/javascript text/css application/json image/svg+xml application/wasm application/manifest+json;
     # "any" rather than the previous "no-cache no-store private expired auth".
     # That set compressed a proxied response only when the upstream had already
     # marked it uncacheable, which excluded exactly the static asset traffic
@@ -130,6 +154,12 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $visitor_scheme;
 
+        # Reuse pooled HTTP/1.1 upstream connections behind ALBs/CDNs instead of
+        # falling back to HTTP/1.0 Connection: close per request.
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
         if ($billing_enabled = true) {
             return 301 https://$host$request_uri;
         }
@@ -138,6 +168,59 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
             proxy_pass ${BACKEND_APP_TARGET};
         }
 
+    }
+
+    # Content-hashed bundle chunks on custom domains (status pages, public
+    # dashboards, custom-domain forms). Far-future immutable caching avoids
+    # re-downloading the SPA bundle on every visit.
+    location ~ "^(/(accounts|public-dashboard|status-page))?/dist/.+-[A-Z0-9]{8,}\.(js|css)$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header X-Content-Type-Options "nosniff" always;
+
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
+
+        if ($billing_enabled != true) {
+            proxy_pass ${BACKEND_APP_TARGET};
+        }
+    }
+
+    # Versioned static assets (Tailwind runtime, self-hosted WOFF2 fonts) on
+    # custom domains.
+    location ~ "^(/(accounts|public-dashboard|status-page))?/assets/(js/tailwind-[0-9.]+\.js|fonts/.+\.woff2)$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header X-Content-Type-Options "nosniff" always;
+
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
+
+        if ($billing_enabled != true) {
+            proxy_pass ${BACKEND_APP_TARGET};
+        }
     }
 
     # OTLP/HTTP sent under a Host the primary ingress (the last server block)
@@ -367,6 +450,11 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $visitor_scheme;
 
+        # Reuse pooled HTTP/1.1 upstream connections.
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
         if ($billing_enabled = true) {
             return 301 https://$host$request_uri;
         }
@@ -375,6 +463,40 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
             proxy_pass ${BACKEND_APP_TARGET};
         }
     }
+
+    # BEGIN status-page-proxy-cache
+    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge)/ {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
+
+        proxy_cache status_page_cache;
+        proxy_cache_methods GET HEAD;
+        proxy_cache_lock on;
+        proxy_cache_lock_timeout 5s;
+        proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
+        proxy_cache_background_update on;
+        proxy_cache_valid 200 10s;
+        proxy_cache_key "$scheme$host$request_uri";
+        proxy_cache_bypass $http_authorization;
+        proxy_no_cache $http_authorization;
+        add_header X-Cache-Status $upstream_cache_status always;
+
+        rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+    # END status-page-proxy-cache
 
     location /status-page-api/ {
         resolver ${NGINX_RESOLVER} valid=30s;
@@ -388,6 +510,11 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
 
         rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
@@ -457,6 +584,11 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
+
         rewrite ^/public-dashboard-api/(.*)$ /api/dashboard/$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
     }
@@ -495,6 +627,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $visitor_scheme;
 
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
@@ -513,6 +649,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
 
         if ($billing_enabled = true) {
             return 301 https://$host$request_uri;
@@ -557,17 +697,22 @@ server {
     # rationale: the measured level 1/5/6 tradeoff behind gzip_comp_level, why
     # gzip_proxied is "any", and why gzip_vary has to be on.
     gzip_comp_level 5;
-    gzip_types      text/plain application/xml application/javascript text/javascript text/css application/json;
+    gzip_types      text/plain application/xml application/javascript text/javascript text/css application/json image/svg+xml application/wasm application/manifest+json;
     gzip_proxied    any;
     gzip_vary on;
     gzip_min_length 1000;
 
     listen ${NGINX_LISTEN_ADDRESS}7850 ssl default_server ${NGINX_LISTEN_OPTIONS}; # Port HTTPS
 ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
-
+    # HTTP/2 for custom-domain HTTPS traffic (status pages, public dashboards,
+    # custom-domain forms), controlled by the same NGINX_HTTP2 switch as HOST.
+    http2  ${NGINX_HTTP2};
 
     ssl_certificate /etc/nginx/certs/StatusPageCerts/$ssl_server_name.crt; 
     ssl_certificate_key /etc/nginx/certs/StatusPageCerts/$ssl_server_name.key;
+    # Cache dynamically-loaded custom-domain certificates in memory (nginx
+    # 1.27.4+) so TLS handshakes do not re-read PEM files from disk per request.
+    ssl_certificate_cache max=2000 inactive=60s valid=5m;
 
     server_name  _; # All domains. 
 
@@ -592,6 +737,45 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
 
+    }
+
+    # Content-hashed bundle chunks on HTTPS custom domains.
+    location ~ "^(/(accounts|public-dashboard|status-page))?/dist/.+-[A-Z0-9]{8,}\.(js|css)$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header X-Content-Type-Options "nosniff" always;
+
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+
+    # Versioned static assets (Tailwind runtime, self-hosted WOFF2 fonts) on
+    # HTTPS custom domains.
+    location ~ "^(/(accounts|public-dashboard|status-page))?/assets/(js/tailwind-[0-9.]+\.js|fonts/.+\.woff2)$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header X-Content-Type-Options "nosniff" always;
+
+        proxy_pass ${BACKEND_APP_TARGET};
     }
 
     # OTLP/HTTP over TLS under a Host the primary ingress does not name, such
@@ -754,6 +938,40 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
+    # BEGIN status-page-proxy-cache
+    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge)/ {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
+
+        proxy_cache status_page_cache;
+        proxy_cache_methods GET HEAD;
+        proxy_cache_lock on;
+        proxy_cache_lock_timeout 5s;
+        proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
+        proxy_cache_background_update on;
+        proxy_cache_valid 200 10s;
+        proxy_cache_key "$scheme$host$request_uri";
+        proxy_cache_bypass $http_authorization;
+        proxy_no_cache $http_authorization;
+        add_header X-Cache-Status $upstream_cache_status always;
+
+        rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+    # END status-page-proxy-cache
+
     location /status-page-api/ {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
@@ -766,6 +984,11 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
 
         rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
@@ -835,6 +1058,11 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
+
         rewrite ^/public-dashboard-api/(.*)$ /api/dashboard/$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
     }
@@ -902,7 +1130,7 @@ server {
     # rationale: the measured level 1/5/6 tradeoff behind gzip_comp_level, why
     # gzip_proxied is "any", and why gzip_vary has to be on.
     gzip_comp_level 5;
-    gzip_types      text/plain application/xml application/javascript text/javascript text/css application/json;
+    gzip_types      text/plain application/xml application/javascript text/javascript text/css application/json image/svg+xml application/wasm application/manifest+json;
     gzip_proxied    any;
     gzip_vary on;
     gzip_min_length 1000;
@@ -1053,6 +1281,40 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     }
 
 
+    # BEGIN status-page-proxy-cache
+    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge)/ {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
+
+        proxy_cache status_page_cache;
+        proxy_cache_methods GET HEAD;
+        proxy_cache_lock on;
+        proxy_cache_lock_timeout 5s;
+        proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
+        proxy_cache_background_update on;
+        proxy_cache_valid 200 10s;
+        proxy_cache_key "$scheme$host$request_uri";
+        proxy_cache_bypass $http_authorization;
+        proxy_no_cache $http_authorization;
+        add_header X-Cache-Status $upstream_cache_status always;
+
+        rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+    # END status-page-proxy-cache
+
     location /status-page-api/ {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
@@ -1065,6 +1327,11 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
 
         rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
@@ -1133,6 +1400,11 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
 
         rewrite ^/public-dashboard-api/(.*)$ /api/dashboard/$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
@@ -1706,6 +1978,30 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
+    # Versioned static assets (Tailwind runtime, self-hosted WOFF2 fonts).
+    # Pre-empts the SPA prefix locations below so versioned assets and fonts
+    # are cached immutably instead of being blocked by no-store.
+    location ~ "^/(accounts|admin|dashboard|public-dashboard|status-page)/assets/(js/tailwind-[0-9.]+\.js|fonts/.+\.woff2)$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-XSS-Protection "1; mode=block" always;
+
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+
     location /dashboard {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
@@ -1776,7 +2072,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header Cache-Control "no-cache, must-revalidate" always;
         add_header X-Content-Type-Options "nosniff" always;
 
         proxy_pass ${BACKEND_APP_TARGET};
@@ -1795,7 +2091,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header Cache-Control "no-cache, must-revalidate" always;
         add_header X-Content-Type-Options "nosniff" always;
 
         proxy_pass ${BACKEND_APP_TARGET};
@@ -2006,7 +2302,14 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
-    location /api {
+    # Synchronous AI generation and chat endpoints. These hold the HTTP
+    # connection open across an entire LLM completion and write nothing until
+    # it finishes, so nginx sees one uninterrupted idle read. A self-hosted
+    # Ollama routinely needs more than 60s, and the app bounds itself below
+    # this 300s ceiling (INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS in
+    # Common/Server/Services/AIService.ts). Keeping the 300s budget scoped to
+    # AI routes lets regular /api traffic fail fast at nginx's 60s default.
+    location ~ "^/api/(ai-chat/|ai-insight/|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -2020,20 +2323,25 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
         proxy_pass ${BACKEND_APP_TARGET};
 
-        # The synchronous "Generate with AI" endpoints (incident and episode
-        # postmortems, and incident/alert/scheduled-maintenance notes) hold
-        # this connection open for a whole LLM completion and write nothing --
-        # not even response headers -- until it finishes, so nginx sees one
-        # uninterrupted idle read. A self-hosted Ollama routinely needs
-        # minutes, and the 60s default turned that into a gateway error the
-        # dashboard could only render as "Error connecting to server. Please
-        # try again in few minutes." -- while the generation itself completed
-        # upstream and was thrown away. The app bounds itself below this
-        # ceiling -- see INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS in
-        # Common/Server/Services/AIService.ts -- so a genuinely stuck provider
-        # still answers with its own error message instead of this timeout.
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
+
+        client_max_body_size 50M;
+    }
+
+    location /api {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        # enable WebSockets
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_pass ${BACKEND_APP_TARGET};
 
         client_max_body_size 50M;
     }
@@ -2408,11 +2716,12 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        # SSE specific settings for long-lived connections
+        # SSE specific settings for MCP connections; bounded at 120s so stale
+        # clients do not pin nginx workers for 24 hours.
         proxy_buffering off;
         proxy_cache off;
-        proxy_read_timeout 86400s;
-        proxy_send_timeout 86400s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
         chunked_transfer_encoding on;
 
         proxy_pass ${BACKEND_APP_TARGET};

@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import DatabasePerspectiveBar from "../../../Components/DatabaseCrossLinks/DatabasePerspectiveBar";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
@@ -26,6 +27,7 @@ import {
   CLOUD_RESOURCE_CATEGORY_LABELS,
   CLOUD_SERVICE_MODEL_LABELS,
   CLOUD_SERVICE_MODEL_WORDS,
+  CloudResourceCategory,
   CloudResourceTypeDescriptor,
   getCloudResourceTypeDescriptor,
   getCloudResourceTypeDisplayName,
@@ -489,6 +491,21 @@ const CloudMonitoredResourceOverview: FunctionComponent<
 
   return (
     <>
+      {descriptor?.category === CloudResourceCategory.Database ? (
+        <DatabasePerspectiveBar
+          className="mb-4"
+          source={{
+            active: "cloud",
+            cloudResourceId: modelId,
+            name: (r.name as string) || "",
+            cloudResourceType: r.cloudResourceType,
+            providerResourceId: r.providerResourceId,
+            cloudEndpoints: r.cloudEndpoints,
+          }}
+        />
+      ) : (
+        <></>
+      )}
       <ResourceOverview
         icon={IconProp.Cloud}
         title={(r.name as string) || typeLabel || "Cloud Resource"}

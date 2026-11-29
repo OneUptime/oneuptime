@@ -1,3 +1,5 @@
+import MonitorType from "Common/Types/Monitor/MonitorType";
+
 /*
  * HOW MANY MONITOR CHECKS THIS PROBE RUNS AT ONCE (OneUptime issue #9488).
  *
@@ -128,5 +130,47 @@ export default class MonitorCheckSlots {
     for (const waiter of this.waiters.splice(0)) {
       waiter.resolve(0);
     }
+  }
+}
+
+export enum MonitorCheckLane {
+  Lightweight = "lightweight",
+  Synthetic = "synthetic",
+}
+
+/*
+ * Splits probe check concurrency into a lightweight lane (HTTP/API/Ping/Port/DNS/etc.)
+ * and a dedicated synthetic lane (Playwright browser checks) so slow browser
+ * scripts can never starve fast lightweight checks (#11745).
+ */
+export class SplitMonitorCheckSlots {
+  public readonly lightweight: MonitorCheckSlots;
+  public readonly synthetic: MonitorCheckSlots;
+
+  public constructor(data: {
+    lightweightCapacity: number;
+    syntheticCapacity: number;
+  }) {
+    this.lightweight = new MonitorCheckSlots(data.lightweightCapacity);
+    this.synthetic = new MonitorCheckSlots(data.syntheticCapacity);
+  }
+
+  public static laneForMonitorType(
+    monitorType: MonitorType | undefined,
+  ): MonitorCheckLane {
+    return monitorType === MonitorType.SyntheticMonitor
+      ? MonitorCheckLane.Synthetic
+      : MonitorCheckLane.Lightweight;
+  }
+
+  public getLaneSlots(lane: MonitorCheckLane): MonitorCheckSlots {
+    return lane === MonitorCheckLane.Synthetic
+      ? this.synthetic
+      : this.lightweight;
+  }
+
+  public reset(): void {
+    this.lightweight.reset();
+    this.synthetic.reset();
   }
 }

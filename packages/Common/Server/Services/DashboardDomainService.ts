@@ -43,6 +43,7 @@ import { CustomDomainCertificate } from "../../Types/CustomDomain/CustomDomainCe
 import CustomDomainConflicts, {
   CustomDomainKind,
 } from "../Utils/CustomDomain/CustomDomainConflicts";
+import CustomDomainResolutionCache from "../Utils/CustomDomain/CustomDomainResolutionCache";
 import UploadedCertificate, {
   UPLOADED_CERTIFICATE_SELECT,
   UploadedCertificateColumns,
@@ -143,7 +144,56 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
       },
     });
 
-    return { updateBy, carryForward: null };
+    let affectedDomains: Array<string> = [];
+
+    if (
+      updateBy.data.fullDomain !== undefined ||
+      updateBy.data.subdomain !== undefined
+    ) {
+      const existingRows: Array<DashboardDomain> =
+        await this.findRowsAndHoldUpdateToThem(updateBy, {
+          fullDomain: true,
+        });
+      affectedDomains = existingRows
+        .map((row: DashboardDomain) => {
+          return row.fullDomain || "";
+        })
+        .filter((domain: string) => {
+          return Boolean(domain);
+        });
+    }
+
+    return { updateBy, carryForward: affectedDomains };
+  }
+
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<DashboardDomain>,
+    _updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<DashboardDomain>> {
+    const domainsToInvalidate: Set<string> = new Set<string>();
+
+    if (Array.isArray(onUpdate.carryForward)) {
+      for (const domain of onUpdate.carryForward as Array<string>) {
+        if (domain) {
+          domainsToInvalidate.add(domain);
+        }
+      }
+    }
+
+    if (typeof onUpdate.updateBy.data.fullDomain === "string") {
+      domainsToInvalidate.add(onUpdate.updateBy.data.fullDomain);
+    }
+
+    if (typeof onUpdate.updateBy.query.fullDomain === "string") {
+      domainsToInvalidate.add(onUpdate.updateBy.query.fullDomain);
+    }
+
+    for (const domain of domainsToInvalidate) {
+      await CustomDomainResolutionCache.invalidate(domain);
+    }
+
+    return onUpdate;
   }
 
   @CaptureSpan()
@@ -233,6 +283,18 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
   }
 
   @CaptureSpan()
+  protected override async onCreateSuccess(
+    _onCreate: OnCreate<DashboardDomain>,
+    createdItem: DashboardDomain,
+  ): Promise<DashboardDomain> {
+    if (createdItem.fullDomain) {
+      await CustomDomainResolutionCache.invalidate(createdItem.fullDomain);
+    }
+
+    return createdItem;
+  }
+
+  @CaptureSpan()
   protected override async onBeforeDelete(
     deleteBy: DeleteBy<DashboardDomain>,
   ): Promise<OnDelete<DashboardDomain>> {
@@ -249,6 +311,9 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
     _itemIdsBeforeDelete: ObjectID[],
   ): Promise<OnDelete<DashboardDomain>> {
     for (const domain of onDelete.carryForward) {
+      if (domain.fullDomain) {
+        await CustomDomainResolutionCache.invalidate(domain.fullDomain);
+      }
       await this.removeDomainFromGreenlock(domain.fullDomain as string);
     }
 

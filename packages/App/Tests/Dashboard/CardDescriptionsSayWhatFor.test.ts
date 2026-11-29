@@ -347,11 +347,6 @@ const SHARED_DESCRIPTIONS: Array<[string, string]> = [
     "Everything that has happened to this monitor, newest first.",
   ],
   [
-    "Components/TelemetryService/TelemetryServiceTable.tsx",
-    // The Services page.
-    "The applications and microservices you run. Each service brings together its logs, traces, metrics, exceptions, incidents and owners in one place.",
-  ],
-  [
     /*
      * The Final Schedule card on a schedule's Overview and Layers page, and
      * the layer form's preview, all take it from here. The timezone is said

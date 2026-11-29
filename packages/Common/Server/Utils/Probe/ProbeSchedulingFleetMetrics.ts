@@ -92,6 +92,11 @@ export interface ProbeSchedulingFleetView {
   monitorTestSlots: number;
   monitorTestRefusalsPerMinute: number;
   monitorTestReconnectsAskedPerMinute: number;
+  // The isolated /monitor/list lane (#11745).
+  monitorListQueueDepth: number;
+  monitorListSlots: number;
+  monitorListRefusalsPerMinute: number;
+  monitorListReconnectsAskedPerMinute: number;
   // Monitors handed out, and how late past when they were due.
   monitorsHandedOutPerMinute: number;
   dispatchLagP50Seconds: number;
@@ -163,7 +168,8 @@ export function getWorkRefusal(
 
     if (
       !episode ||
-      episode.lane !== ProbeSchedulingLane.Work ||
+      (episode.lane !== ProbeSchedulingLane.Work &&
+        episode.lane !== ProbeSchedulingLane.MonitorList) ||
       !isCount(episode.since) ||
       !isCount(episode.lastRefusingAt) ||
       !isCount(episode.asked) ||
@@ -231,6 +237,10 @@ export function aggregateProbeScheduling(
     monitorTestSlots: 0,
     monitorTestRefusalsPerMinute: 0,
     monitorTestReconnectsAskedPerMinute: 0,
+    monitorListQueueDepth: 0,
+    monitorListSlots: 0,
+    monitorListRefusalsPerMinute: 0,
+    monitorListReconnectsAskedPerMinute: 0,
     monitorsHandedOutPerMinute: 0,
     dispatchLagP50Seconds: 0,
     dispatchLagP95Seconds: 0,
@@ -250,33 +260,55 @@ export function aggregateProbeScheduling(
       snapshot,
       ProbeSchedulingLane.Work,
     );
+    const monitorList: ProbeSchedulingLaneMetrics | undefined = lane(
+      snapshot,
+      ProbeSchedulingLane.MonitorList,
+    );
     const tests: ProbeSchedulingLaneMetrics | undefined = lane(
       snapshot,
       ProbeSchedulingLane.MonitorTests,
     );
 
-    view.queueDepth += work?.waiting || 0;
-    view.running += work?.running || 0;
-    view.slots += work?.maxConcurrentRequests || 0;
-    view.slotWaitP95Ms = Math.max(
-      view.slotWaitP95Ms,
+    const replicaQueueDepth: number =
+      (work?.waiting || 0) + (monitorList?.waiting || 0);
+    const replicaRunning: number =
+      (work?.running || 0) + (monitorList?.running || 0);
+    const replicaSlotWaitP95Ms: number = Math.max(
       work?.slotWaitMs.p95 || 0,
+      monitorList?.slotWaitMs.p95 || 0,
     );
-    view.slotWaitMaxMs = Math.max(
-      view.slotWaitMaxMs,
+    const replicaSlotWaitMaxMs: number = Math.max(
       work?.slotWaitMs.max || 0,
+      monitorList?.slotWaitMs.max || 0,
     );
-    view.refusalsPerMinute +=
-      ((work?.refused || 0) + (tests?.refused || 0)) * perMinute;
+    const replicaRefused: number =
+      (work?.refused || 0) +
+      (monitorList?.refused || 0) +
+      (tests?.refused || 0);
+    const replicaReconnectsAsked: number =
+      (work?.reconnectsAsked || 0) +
+      (monitorList?.reconnectsAsked || 0) +
+      (tests?.reconnectsAsked || 0);
+
+    view.queueDepth += replicaQueueDepth;
+    view.running += replicaRunning;
+    view.slots += work?.maxConcurrentRequests || 0;
+    view.slotWaitP95Ms = Math.max(view.slotWaitP95Ms, replicaSlotWaitP95Ms);
+    view.slotWaitMaxMs = Math.max(view.slotWaitMaxMs, replicaSlotWaitMaxMs);
+    view.refusalsPerMinute += replicaRefused * perMinute;
     // A view an older replica wrote has no reconnects: none counted.
-    view.reconnectsAskedPerMinute +=
-      ((work?.reconnectsAsked || 0) + (tests?.reconnectsAsked || 0)) *
-      perMinute;
+    view.reconnectsAskedPerMinute += replicaReconnectsAsked * perMinute;
     view.monitorTestQueueDepth += tests?.waiting || 0;
     view.monitorTestSlots += tests?.maxConcurrentRequests || 0;
     view.monitorTestRefusalsPerMinute += (tests?.refused || 0) * perMinute;
     view.monitorTestReconnectsAskedPerMinute +=
       (tests?.reconnectsAsked || 0) * perMinute;
+    view.monitorListQueueDepth += monitorList?.waiting || 0;
+    view.monitorListSlots += monitorList?.maxConcurrentRequests || 0;
+    view.monitorListRefusalsPerMinute +=
+      (monitorList?.refused || 0) * perMinute;
+    view.monitorListReconnectsAskedPerMinute +=
+      (monitorList?.reconnectsAsked || 0) * perMinute;
     view.monitorsHandedOutPerMinute += snapshot.monitorsHandedOut * perMinute;
     view.dispatchLagP50Seconds = Math.max(
       view.dispatchLagP50Seconds,
@@ -304,13 +336,12 @@ export function aggregateProbeScheduling(
     );
 
     view.replicas.push({
-      queueDepth: work?.waiting || 0,
-      running: work?.running || 0,
+      queueDepth: replicaQueueDepth,
+      running: replicaRunning,
       slots: work?.maxConcurrentRequests || 0,
-      slotWaitP95Ms: round(work?.slotWaitMs.p95 || 0),
-      refusedLastMinute: (work?.refused || 0) + (tests?.refused || 0),
-      reconnectsAskedLastMinute:
-        (work?.reconnectsAsked || 0) + (tests?.reconnectsAsked || 0),
+      slotWaitP95Ms: round(replicaSlotWaitP95Ms),
+      refusedLastMinute: replicaRefused,
+      reconnectsAskedLastMinute: replicaReconnectsAsked,
       monitorTestQueueDepth: tests?.waiting || 0,
       monitorsHandedOutLastMinute: snapshot.monitorsHandedOut,
       dispatchLagP95Seconds: round(snapshot.dispatchLagSeconds.p95),
@@ -326,6 +357,12 @@ export function aggregateProbeScheduling(
   view.reconnectsAskedPerMinute = Math.round(view.reconnectsAskedPerMinute);
   view.monitorTestReconnectsAskedPerMinute = Math.round(
     view.monitorTestReconnectsAskedPerMinute,
+  );
+  view.monitorListRefusalsPerMinute = Math.round(
+    view.monitorListRefusalsPerMinute,
+  );
+  view.monitorListReconnectsAskedPerMinute = Math.round(
+    view.monitorListReconnectsAskedPerMinute,
   );
   view.monitorsHandedOutPerMinute = Math.round(view.monitorsHandedOutPerMinute);
   view.dispatchLagP50Seconds = round(view.dispatchLagP50Seconds);

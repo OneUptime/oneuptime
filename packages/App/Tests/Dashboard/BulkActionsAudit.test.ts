@@ -77,8 +77,6 @@ const LABELS_NOT_OFFERED: Record<string, string> = {
  * Owner, and why.
  */
 const OWNERS_NOT_OFFERED: Record<string, string> = {
-  "Dashboard/src/Components/TelemetryService/TelemetryServiceTable.tsx":
-    "No page uses it; the Services list is Pages/Service/Services.tsx, which offers labels and owners.",
   "Dashboard/src/Pages/Global/ActiveIncidentEpisodes.tsx":
     "Lists episodes from every project the person belongs to: the owner picker offers the open project's people and teams, which are not every row's.",
   "Dashboard/src/Pages/Global/ActiveAlertEpisodes.tsx":

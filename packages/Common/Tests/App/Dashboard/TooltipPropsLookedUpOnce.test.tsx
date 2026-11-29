@@ -44,7 +44,6 @@ jest.mock(
 );
 
 import ServiceElement from "../../../../App/FeatureSet/Dashboard/src/Components/Service/ServiceElement";
-import TelemetryServiceElement from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryService/TelemetryServiceElement";
 import SpanStatusElement from "../../../../App/FeatureSet/Dashboard/src/Components/Span/SpanStatusElement";
 import { ReplayToolButton } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUi";
 import { StateSettingsNameCell } from "../../../../App/FeatureSet/Dashboard/src/Components/StateSettings/StateSettingsTable";
@@ -666,22 +665,6 @@ describe.each(LANGUAGES)("in $code", (language: Language) => {
       const holder: HTMLElement = renderIn(
         language,
         <ServiceElement service={service} />,
-        [sentence],
-      );
-
-      expect(tooltipOver(squareIn(holder))).toBe(sentence);
-    });
-
-    test(`a telemetry service's colour reads the page's sentence, never ${twice}`, () => {
-      const service: Service = new Service();
-
-      service._id = "0193c0de-6740-4aaa-8bbb-000000000102";
-      service.name = SERVICE_NAME;
-      service.serviceColor = new Color("#6366f1");
-
-      const holder: HTMLElement = renderIn(
-        language,
-        <TelemetryServiceElement telemetryService={service} />,
         [sentence],
       );
 

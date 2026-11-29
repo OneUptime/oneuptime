@@ -357,6 +357,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   MaintenanceCalendarFeedCache.clearInFlight();
+  StatusPageMaintenanceCalendarFeed.clearPageCache();
   cache = new Map();
 
   page = new StatusPage();

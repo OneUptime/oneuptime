@@ -196,30 +196,35 @@ export default class MonitorLogUtil {
           firstFingerprints: data.seriesActedOn,
         });
 
+        /*
+         * When keepResponseContent is false, shallow-strip large response/request
+         * bodies, headers, and synthetic screenshots BEFORE deep-cloning with
+         * JSON.parse(JSON.stringify(...)) so 512 KB bodies and multi-MB base64
+         * screenshots are never serialized just to be discarded (#11745). The
+         * caller's live `dataToProcess` object is never mutated.
+         */
+        const prepared: {
+          checkForClone: DataToProcess;
+          omittedContent: boolean;
+        } = this.prepareCheckForLogClone(check, data.keepResponseContent);
+
+        const logBody: JSONObject = MonitorRecordEvidence.redactCheck({
+          check: JSON.parse(JSON.stringify(prepared.checkForClone)),
+          keepResponseContent: data.keepResponseContent,
+          monitorStep: data.monitorStep,
+        });
+
+        if (prepared.omittedContent) {
+          logBody["isResponseContentOmitted"] = true;
+        }
+
         const monitorLogRow: JSONObject = {
           _id: ObjectID.generateTimeOrdered().toString(),
           createdAt: logTimestamp,
           projectId: data.projectId.toString(),
           monitorId: data.monitorId.toString(),
           time: logTimestamp,
-          /*
-           * Redact on the way out, never in place: `dataToProcess` is still
-           * live here (saveMonitorLog is fire-and-forget and the caller keeps
-           * evaluating criteria against it), so the stringify/parse clone is
-           * what gets masked. logBody is readable by Permission.Viewer, which
-           * makes it the widest-reach sink in the product — anything
-           * credential-shaped in it is readable by the least-privileged role
-           * OneUptime grants. So it is cut by the rules an incident's
-           * evidence is cut by: credential names, then the headers, bodies,
-           * texts and destination of the check (MonitorRecordEvidence).
-           * https://github.com/OneUptime/oneuptime/issues/3360
-           * https://github.com/OneUptime/oneuptime/issues/6341
-           */
-          logBody: MonitorRecordEvidence.redactCheck({
-            check: JSON.parse(JSON.stringify(check)),
-            keepResponseContent: data.keepResponseContent,
-            monitorStep: data.monitorStep,
-          }),
+          logBody: logBody,
           retentionDate: OneUptimeDate.toClickhouseDateTime(retentionDate),
         };
 
@@ -228,6 +233,91 @@ export default class MonitorLogUtil {
       .catch((err: Error) => {
         logger.error(err);
       });
+  }
+
+  /*
+   * Shallow-strips heavy response content (bodies, headers, synthetic
+   * screenshots) BEFORE JSON.parse(JSON.stringify(...)) when
+   * keepResponseContent is false, without mutating the caller's live check
+   * object (#11745).
+   */
+  public static prepareCheckForLogClone(
+    check: DataToProcess,
+    keepResponseContent: boolean,
+  ): { checkForClone: DataToProcess; omittedContent: boolean } {
+    if (keepResponseContent || !check || typeof check !== "object") {
+      return { checkForClone: check, omittedContent: false };
+    }
+
+    const record: Record<string, unknown> = check as unknown as Record<
+      string,
+      unknown
+    >;
+    const fieldsToStrip: ReadonlyArray<string> = [
+      "responseBody",
+      "requestBody",
+      "responseHeaders",
+      "requestHeaders",
+    ];
+
+    let hasTopLevelFieldToStrip: boolean = false;
+    for (const field of fieldsToStrip) {
+      if (record[field] !== undefined) {
+        hasTopLevelFieldToStrip = true;
+        break;
+      }
+    }
+
+    const syntheticResponses: unknown = record["syntheticMonitorResponse"];
+    const hasSyntheticScreenshots: boolean =
+      Array.isArray(syntheticResponses) &&
+      syntheticResponses.some((item: unknown): boolean => {
+        return Boolean(
+          item &&
+            typeof item === "object" &&
+            (item as Record<string, unknown>)["screenshots"] !== undefined,
+        );
+      });
+
+    if (!hasTopLevelFieldToStrip && !hasSyntheticScreenshots) {
+      return { checkForClone: check, omittedContent: false };
+    }
+
+    const shallow: Record<string, unknown> = { ...record };
+    let omittedContent: boolean = false;
+
+    for (const field of fieldsToStrip) {
+      if (shallow[field] !== undefined) {
+        delete shallow[field];
+        omittedContent = true;
+      }
+    }
+
+    if (hasSyntheticScreenshots && Array.isArray(syntheticResponses)) {
+      shallow["syntheticMonitorResponse"] = syntheticResponses.map(
+        (item: unknown): unknown => {
+          if (
+            !item ||
+            typeof item !== "object" ||
+            (item as Record<string, unknown>)["screenshots"] === undefined
+          ) {
+            return item;
+          }
+
+          const itemCopy: Record<string, unknown> = {
+            ...(item as Record<string, unknown>),
+          };
+          delete itemCopy["screenshots"];
+          return itemCopy;
+        },
+      );
+      omittedContent = true;
+    }
+
+    return {
+      checkForClone: shallow as unknown as DataToProcess,
+      omittedContent: omittedContent,
+    };
   }
 
   /*

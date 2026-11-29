@@ -45,10 +45,10 @@ import {
   PublicDashboardData,
 } from "./Utils/PublicDashboard";
 import { getDashboardThemeHead } from "Common/Types/Dashboard/DashboardTheme";
-import DashboardDomainService from "Common/Server/Services/DashboardDomainService";
-import DashboardDomain from "Common/Models/DatabaseModels/DashboardDomain";
-import FormDomainService from "Common/Server/Services/FormDomainService";
+import CustomDomainResolutionCache from "Common/Server/Utils/CustomDomain/CustomDomainResolutionCache";
+import OnCallCalendarFeedRateLimit from "Common/Server/Middleware/OnCallCalendarFeedRateLimit";
 import FormService from "Common/Server/Services/FormService";
+import { createHash } from "crypto";
 import { resolveClientIp } from "Common/Server/Utils/ClientIp";
 import { getRequestHost } from "Common/Server/Utils/RequestHost";
 import {
@@ -443,11 +443,29 @@ const ensureMasterAdminAccess: (
   });
 };
 
+const IMMUTABLE_DIST_CHUNK_PATTERN: RegExp =
+  /[\\/]dist[\\/].+-[A-Z0-9]{8,}\.(js|css)$/;
+const IMMUTABLE_VERSIONED_ASSET_PATTERN: RegExp =
+  /[\\/]assets[\\/](js[\\/]tailwind-[0-9.]+\.js|fonts[\\/].+\.woff2)$/;
+
 const registerFrontendApp: (frontendConfig: FrontendConfig) => void = (
   frontendConfig: FrontendConfig,
 ): void => {
   const staticHandler: RequestHandler = ExpressStatic(
     frontendConfig.publicPath,
+    {
+      setHeaders: (res: ExpressResponse, filePath: string): void => {
+        if (
+          IMMUTABLE_DIST_CHUNK_PATTERN.test(filePath) ||
+          IMMUTABLE_VERSIONED_ASSET_PATTERN.test(filePath)
+        ) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          return;
+        }
+
+        res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+      },
+    },
   ) as RequestHandler;
 
   /*
@@ -525,28 +543,7 @@ const registerFrontendApp: (frontendConfig: FrontendConfig) => void = (
 const isDashboardDomain: (hostname: string) => Promise<boolean> = async (
   hostname: string,
 ): Promise<boolean> => {
-  try {
-    const dashboardDomain: DashboardDomain | null =
-      await DashboardDomainService.findOneBy({
-        query: {
-          fullDomain: hostname,
-        },
-        select: {
-          _id: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-
-    return dashboardDomain !== null;
-  } catch (err) {
-    logger.error("Error checking if domain is a dashboard domain:", {
-      service: "frontend",
-    });
-    logger.error(err, { service: "frontend" });
-    return false;
-  }
+  return await CustomDomainResolutionCache.isDashboardDomain(hostname);
 };
 
 /*
@@ -655,7 +652,7 @@ const registerCustomDomainFallback: () => void = (): void => {
 
       if (
         formDomainHostname &&
-        (await FormDomainService.isFormDomain(formDomainHostname))
+        (await CustomDomainResolutionCache.isFormDomain(formDomainHostname))
       ) {
         return serveFormDomainPage({
           req,
@@ -769,7 +766,37 @@ const registerDashboardRootPwaFiles: () => void = (): void => {
   }
 };
 
+const rssFeedRateLimit: (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+) => Promise<void> = OnCallCalendarFeedRateLimit.getMiddleware({
+  resolveTokenKey: (req: ExpressRequest): string => {
+    const page: string =
+      StatusPageMaintenanceCalendarFeed.getStatusPageIdOrDomain(req);
+
+    if (!page) {
+      return "r:none";
+    }
+
+    return `r:${createHash("sha256")
+      .update(page.toLowerCase(), "utf8")
+      .digest("hex")
+      .slice(0, 16)}`;
+  },
+});
+
 const init: PromiseVoidFunction = async (): Promise<void> => {
+  app.use(
+    ["/rss", "/status-page/:statusPageId/rss"],
+    (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+      if (req.path !== "/") {
+        return next();
+      }
+
+      return rssFeedRateLimit(req, res, next);
+    },
+  );
   app.get("/rss", handleRSS);
   app.get("/status-page/:statusPageId/rss", handleRSS);
 

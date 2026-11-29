@@ -217,15 +217,29 @@ async function loadApp(data: {
     app.serviceName
       ? ModelAPI.getList<Service>({
           modelType: Service,
-          query: { name: app.serviceName },
+          query: { telemetryServiceName: app.serviceName },
           select: { _id: true },
           sort: {},
           skip: 0,
           limit: 1,
-        }).catch((): { data: Array<Service> } => {
-          // No access to Services: the header leaves the link out.
-          return { data: [] };
         })
+          .then(async (byTelemetryName: { data: Array<Service> }) => {
+            if (byTelemetryName.data.length > 0) {
+              return byTelemetryName;
+            }
+            return await ModelAPI.getList<Service>({
+              modelType: Service,
+              query: { name: app.serviceName },
+              select: { _id: true },
+              sort: {},
+              skip: 0,
+              limit: 1,
+            });
+          })
+          .catch((): { data: Array<Service> } => {
+            // No access to Services: the header leaves the link out.
+            return { data: [] };
+          })
       : Promise.resolve({ data: [] as Array<Service> }),
   ]);
 

@@ -878,28 +878,48 @@ test("nginx.conf supplies the fallback for an unset NGINX_INGEST_ACCESS_LOG", ()
 // Immutable caching for content-hashed assets
 // ---------------------------------------------------------------------------
 
-function findImmutableLocation(serverBlock) {
-  return getLocationBlocks(serverBlock.body).find((location) => {
+function findImmutableLocations(serverBlock) {
+  return getLocationBlocks(serverBlock.body).filter((location) => {
     return location.body.includes(IMMUTABLE_CACHE_CONTROL);
   });
 }
 
-test("exactly one location serves far-future immutable caching", () => {
-  const immutableLocations = serverBlocks
-    .map(findImmutableLocation)
-    .filter(Boolean);
+function findImmutableLocation(serverBlock) {
+  return findImmutableLocations(serverBlock).find((location) => {
+    return location.spec.includes("/dist/");
+  });
+}
+
+test("all three server blocks serve far-future immutable caching for hashed chunks and versioned assets", () => {
+  const immutableLocations = serverBlocks.flatMap(findImmutableLocations);
 
   assert.equal(
     immutableLocations.length,
-    1,
-    "immutable caching belongs only in the server block that was sending no-store on hashed assets",
+    6,
+    "expected hashed-chunk and versioned-asset immutable locations in all three server blocks",
   );
 
-  assert.equal(
-    findImmutableLocation(primaryServerBlock).spec,
-    immutableLocations[0].spec,
-    "the immutable location must be in the primary ingress server block",
-  );
+  for (const serverBlock of serverBlocks) {
+    const locations = findImmutableLocations(serverBlock);
+
+    assert.equal(
+      locations.length,
+      2,
+      "each server block must carry immutable locations for hashed chunks and versioned assets",
+    );
+    assert.ok(
+      locations.some((location) => {
+        return location.spec.includes("/dist/");
+      }),
+      "missing hashed-chunk immutable location",
+    );
+    assert.ok(
+      locations.some((location) => {
+        return location.spec.includes("/assets/");
+      }),
+      "missing versioned-asset immutable location",
+    );
+  }
 });
 
 test("the immutable location no longer sends no-store", () => {
@@ -961,7 +981,11 @@ test("any location pinning an immutable Cache-Control hides the upstream one", (
     }
   }
 
-  assert.equal(checked, 1, "expected exactly one immutable location to check");
+  assert.equal(
+    checked,
+    6,
+    "expected all six immutable locations (chunks + versioned assets across all three server blocks) to be checked",
+  );
 });
 
 test("the immutable location reuses pooled upstream connections", () => {
@@ -1203,16 +1227,10 @@ test("any location regex containing braces is quoted", () => {
   }
 });
 
-test("HTML entrypoints still get no-store from their prefix locations", () => {
+test("HTML entrypoints revalidate on every load from their prefix locations", () => {
   const locations = getLocationBlocks(primaryServerBlock.body);
 
-  for (const appPath of [
-    "/dashboard",
-    "/admin",
-    "/status-page",
-    "/public-dashboard",
-    "/accounts",
-  ]) {
+  for (const appPath of ["/dashboard", "/admin", "/accounts"]) {
     const location = locations.find((candidate) => {
       return candidate.spec === appPath;
     });
@@ -1222,7 +1240,21 @@ test("HTML entrypoints still get no-store from their prefix locations", () => {
       location.body.includes(
         'add_header Cache-Control "no-cache, no-store, must-revalidate" always;',
       ),
-      `${appPath} must keep revalidating so users are not pinned to a stale build`,
+      `${appPath} must keep no-store so authenticated documents are not cached`,
+    );
+  }
+
+  for (const appPath of ["/status-page", "/public-dashboard"]) {
+    const location = locations.find((candidate) => {
+      return candidate.spec === appPath;
+    });
+
+    assert.ok(location, `missing location ${appPath}`);
+    assert.ok(
+      location.body.includes(
+        'add_header Cache-Control "no-cache, must-revalidate" always;',
+      ),
+      `${appPath} must revalidate with ETag/304 without blocking conditional requests via no-store`,
     );
   }
 });
@@ -1279,10 +1311,7 @@ test("nginx location precedence sends chunks to the immutable block and pages to
   assert.equal(resolveLocation(locations, "/admin").spec, "/admin");
 });
 
-test("the status-page server blocks are not given immutable caching", () => {
-  // Only the primary ingress was sending no-store on hashed asset paths. The
-  // other two blocks send no Cache-Control at all, so there is nothing to fix
-  // there and nothing to blanket-apply.
+test("the custom-domain server blocks also carry immutable caching for chunks and versioned assets", () => {
   const otherBlocks = serverBlocks.filter((block) => {
     return block !== primaryServerBlock;
   });
@@ -1290,8 +1319,18 @@ test("the status-page server blocks are not given immutable caching", () => {
   assert.equal(otherBlocks.length, 2);
 
   for (const block of otherBlocks) {
-    assert.ok(!block.body.includes(IMMUTABLE_CACHE_CONTROL));
-    assert.ok(!block.body.includes("max-age=31536000"));
+    const immutableLocations = findImmutableLocations(block);
+    assert.equal(immutableLocations.length, 2);
+
+    for (const location of immutableLocations) {
+      assert.ok(location.body.includes(IMMUTABLE_CACHE_CONTROL));
+      assert.deepEqual(getDirectives(location.body, "proxy_hide_header"), [
+        "proxy_hide_header Cache-Control;",
+      ]);
+      assert.deepEqual(getDirectives(location.body, "proxy_http_version"), [
+        "proxy_http_version 1.1;",
+      ]);
+    }
   }
 });
 
@@ -1299,27 +1338,22 @@ test("the status-page server blocks are not given immutable caching", () => {
 // proxy read/send timeouts (GH#3434)
 // ---------------------------------------------------------------------------
 
+const AI_GENERATION_LOCATION_SPEC =
+  '~ "^/api/(ai-chat/|ai-insight/|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)"';
+
 /*
  * Every location in the primary ingress that overrides nginx's 60s default
  * proxy_read_timeout/proxy_send_timeout, and why it needs to. Pinned exactly,
  * in both directions.
  *
- * It must not quietly shrink: dropping /api reintroduces GH#3434. The
- * "Generate with AI" endpoints (incident and episode postmortems, and
- * incident/alert/scheduled-maintenance notes) hold the browser's connection
- * open across an entire LLM completion and write nothing until it finishes,
- * so nginx sees one uninterrupted idle read. A self-hosted Ollama routinely
- * needs more than 60s, and nginx answered with a 504 the dashboard could only
- * render as "Error connecting to server. Please try again in few minutes."
- *
- * It must not quietly grow either: a location that does not hold connections
- * open for minutes should not be allowed to, because every second of raised
- * timeout is a second a hung upstream can pin a client connection.
+ * Synchronous AI endpoints get 300s via their dedicated regex location, while
+ * regular /api requests fail fast at nginx's 60s default. /mcp is bounded at
+ * 120s instead of 86400s so stale SSE connections do not pin workers for 24h.
  */
 const PROXY_TIMEOUT_LOCATIONS = {
-  "/api": "300s", // synchronous LLM generation endpoints — GH#3434
+  [AI_GENERATION_LOCATION_SPEC]: "300s", // synchronous LLM generation/chat endpoints — GH#3434
   "/mqtt": "300s", // device-controlled keepalive intervals
-  "/mcp": "86400s", // long-lived SSE streams
+  "/mcp": "120s", // bounded MCP SSE connections
 };
 
 /*
@@ -1348,36 +1382,55 @@ function getProxyTimeoutMap(directiveName) {
   return map;
 }
 
-test("the /api ingress waits out a synchronous AI generation", () => {
+test("the AI /api ingress waits out a synchronous AI generation while regular /api stays at 60s", () => {
   const locations = getLocationBlocks(primaryServerBlock.body);
 
-  // No other location may shadow the path that was failing.
+  for (const aiPath of [
+    "/api/incident/generate-postmortem-from-ai/00000000-0000-4000-8000-000000000000",
+    "/api/incident/generate-note-from-ai/00000000-0000-4000-8000-000000000000",
+    "/api/incident-episode/generate-postmortem-from-ai/00000000-0000-4000-8000-000000000000",
+    "/api/alert/generate-note-from-ai/00000000-0000-4000-8000-000000000000",
+    "/api/scheduled-maintenance/generate-note-from-ai/00000000-0000-4000-8000-000000000000",
+    "/api/ai-chat/send-message",
+    "/api/ai-insight/triage-run",
+    "/api/data-observability/checks/suggest",
+    "/api/detection-rule/draft-with-ai",
+    "/api/telemetry-exception/ai-explanation/00000000-0000-4000-8000-000000000000",
+    "/api/dashboard/import/convert-query-with-ai",
+  ]) {
+    assert.equal(
+      resolveLocation(locations, aiPath).spec,
+      AI_GENERATION_LOCATION_SPEC,
+      `${aiPath} must land in the 300s AI generation location`,
+    );
+  }
+
   assert.equal(
-    resolveLocation(
-      locations,
-      "/api/incident/generate-postmortem-from-ai/00000000-0000-4000-8000-000000000000",
-    ).spec,
+    resolveLocation(locations, "/api/incident/get-list").spec,
     "/api",
-    "the postmortem generation request must land in location /api",
+    "regular /api traffic must stay on location /api (60s default timeout)",
   );
+
+  const aiLocation = locations.find((location) => {
+    return location.spec === AI_GENERATION_LOCATION_SPEC;
+  });
+
+  assert.ok(aiLocation, "missing AI generation location");
+
+  assert.deepEqual(getDirectives(aiLocation.body, "proxy_read_timeout"), [
+    "proxy_read_timeout 300s;",
+  ]);
+  assert.deepEqual(getDirectives(aiLocation.body, "proxy_send_timeout"), [
+    "proxy_send_timeout 300s;",
+  ]);
 
   const apiLocation = locations.find((location) => {
     return location.spec === "/api";
   });
 
   assert.ok(apiLocation, "missing location /api");
-
-  assert.deepEqual(
-    getDirectives(apiLocation.body, "proxy_read_timeout"),
-    ["proxy_read_timeout 300s;"],
-    "/api would inherit nginx's 60s default: a postmortem generation against a self-hosted Ollama 504s and the dashboard shows 'Error connecting to server' (GH#3434)",
-  );
-
-  assert.deepEqual(
-    getDirectives(apiLocation.body, "proxy_send_timeout"),
-    ["proxy_send_timeout 300s;"],
-    "/api must also be allowed to spend more than 60s writing the request upstream",
-  );
+  assert.deepEqual(getDirectives(apiLocation.body, "proxy_read_timeout"), []);
+  assert.deepEqual(getDirectives(apiLocation.body, "proxy_send_timeout"), []);
 });
 
 test("only the locations that need minutes override the 60s proxy default", () => {
@@ -1415,7 +1468,7 @@ test("nothing above the location blocks overrides the proxy timeouts", () => {
   }
 });
 
-test("the /api proxy budget stays above the app's own AI generation ceiling", () => {
+test("the AI /api proxy budget stays above the app's own AI generation ceiling", () => {
   /*
    * The two bounds are a pair: the app must give up first so the browser gets
    * the provider's real error, and the proxy must not give up first because
@@ -1424,7 +1477,7 @@ test("the /api proxy budget stays above the app's own AI generation ceiling", ()
    */
   const [directive] = getDirectives(
     getLocationBlocks(primaryServerBlock.body).find((location) => {
-      return location.spec === "/api";
+      return location.spec === AI_GENERATION_LOCATION_SPEC;
     }).body,
     "proxy_read_timeout",
   );
@@ -1433,7 +1486,7 @@ test("the /api proxy budget stays above the app's own AI generation ceiling", ()
 
   assert.ok(
     proxyBudgetInMs > INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS,
-    `location /api gives a request ${proxyBudgetInMs}ms but the app allows an LLM call ${INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS}ms — the proxy would time out first and the user would see a 504 instead of the provider's error`,
+    `AI location gives a request ${proxyBudgetInMs}ms but the app allows an LLM call ${INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS}ms — the proxy would time out first and the user would see a 504 instead of the provider's error`,
   );
 });
 
@@ -2277,7 +2330,11 @@ test("everything the status page app serves still reaches it", () => {
     ["/status-page/6a7b", "/status-page"],
     ["/status-page/6a7b/incidents", "/status-page"],
     ["/status-page/dist/Index.js", "/status-page"],
-    ["/status-page-api/overview/6a7b", "/status-page-api/"],
+    [
+      "/status-page-api/overview/6a7b",
+      "~ ^/status-page-api/(overview|summary|master-page|seo|badge)/",
+    ],
+    ["/status-page-api/subscribe/email", "/status-page-api/"],
   ]) {
     assert.equal(resolveLocation(locations, uri).spec, spec, uri);
   }
