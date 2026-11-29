@@ -1,4 +1,13 @@
 import { TIME_ZONE_NOTE_CLASS_NAME } from "./LayerDateTimeFieldElement";
+import {
+  RestrictionPresetKind,
+  buildRestrictionPreset,
+  detectRestrictionPreset,
+} from "./RestrictionPresets";
+import {
+  WORKING_HOURS_DAY_NAMES,
+  WORKING_HOURS_DAY_SHORT_NAMES,
+} from "../../OnCallRule/WorkingHoursText";
 import FieldError from "Common/UI/Components/Forms/Fields/FieldError";
 import OneUptimeDate from "Common/Types/Date";
 import DayOfWeek from "Common/Types/Day/DayOfWeek";
@@ -10,10 +19,16 @@ import RestrictionTimes, {
 import WeeklyWindowDays, {
   WindowToCheck,
 } from "Common/Types/OnCallDutyPolicy/WeeklyWindowDays";
+import WorkingHours, {
+  SimpleWorkingHours,
+} from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import { translatableTerm } from "Common/Types/Translator";
 import TimezoneAlias from "Common/Types/TimezoneAlias";
 import Typeof from "Common/Types/Typeof";
-import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import Dropdown, {
   DropdownOption,
 } from "Common/UI/Components/Dropdown/Dropdown";
@@ -261,6 +276,46 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
   // The zone the times are shown, picked and moved between days in.
   const shownTimezone: string = getShownTimezone(props.timezone);
 
+  const [useCustomWeeklySpans, setUseCustomWeeklySpans] =
+    useState<boolean>(false);
+
+  const [simpleWeeklyDraft, setSimpleWeeklyDraft] =
+    useState<SimpleWorkingHours | null>(() => {
+      if (props.hidesNoRestrictions || !props.value) {
+        return null;
+      }
+      return WorkingHours.toSimpleHours({
+        hours: props.value,
+        timezone: shownTimezone,
+      });
+    });
+
+  useEffect(() => {
+    if (props.hidesNoRestrictions) {
+      return;
+    }
+
+    if (
+      !restrictionTimes ||
+      restrictionTimes.restrictionType !== RestrictionType.Weekly
+    ) {
+      setSimpleWeeklyDraft(null);
+      setUseCustomWeeklySpans(false);
+      return;
+    }
+
+    const parsedSimple: SimpleWorkingHours | null = WorkingHours.toSimpleHours({
+      hours: restrictionTimes,
+      timezone: shownTimezone,
+    });
+
+    if (parsedSimple) {
+      setSimpleWeeklyDraft(parsedSimple);
+    } else if ((restrictionTimes.weeklyRestrictionTimes || []).length > 0) {
+      setSimpleWeeklyDraft(null);
+    }
+  }, [restrictionTimes, shownTimezone, props.hidesNoRestrictions]);
+
   /*
    * The windows whose times fall on other days than they were saved with,
    * by their place: each says so under it (getWindowToCheckNote).
@@ -278,6 +333,16 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
         })
       : [],
   );
+
+  const activePreset: RestrictionPresetKind | null = !props.hidesNoRestrictions
+    ? detectRestrictionPreset(restrictionTimes, shownTimezone)
+    : null;
+
+  const isSimpleWeeklyActive: boolean =
+    !props.hidesNoRestrictions &&
+    !useCustomWeeklySpans &&
+    windowsToCheck.size === 0 &&
+    simpleWeeklyDraft !== null;
 
   /*
    * Every edit starts from a copy of the current restrictions, so neither this
@@ -455,8 +520,182 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
       return { startDay, endDay, startTime, endTime };
     };
 
+  const clockStringToTimePickerValue: (clock: string) => string = (
+    clock: string,
+  ): string => {
+    const minutes: number = WorkingHours.parseClock(clock) ?? 9 * 60;
+    return OneUptimeDate.toString(
+      OneUptimeDate.getDateWithCustomTime({
+        hours: Math.floor(minutes / 60),
+        minutes: minutes % 60,
+        seconds: 0,
+      }),
+    );
+  };
+
+  const applySimpleWeeklyChange: (next: SimpleWorkingHours) => void = (
+    next: SimpleWorkingHours,
+  ): void => {
+    setSimpleWeeklyDraft(next);
+    updateRestrictionTimes(
+      WorkingHours.fromSimpleHours({
+        days: next.days,
+        from: next.from,
+        to: next.to,
+        timezone: shownTimezone,
+      }),
+    );
+  };
+
+  const getSimpleWeeklySelector: () => ReactElement = (): ReactElement => {
+    const draft: SimpleWorkingHours = simpleWeeklyDraft || {
+      days: [0, 1, 2, 3, 4],
+      from: "09:00",
+      to: "17:00",
+    };
+
+    const labelIds: { from: string; to: string } = getRestrictionTimeLabelIds({
+      baseId: labelBaseId,
+      windowIndex: 0,
+    });
+
+    const fromMinutes: number | null = WorkingHours.parseClock(draft.from);
+    const toMinutes: number | null = WorkingHours.parseClock(draft.to);
+    const endsNextDay: boolean =
+      fromMinutes !== null && toMinutes !== null && toMinutes < fromMinutes;
+
+    return (
+      <div className="ml-8 space-y-4" data-testid="weekly-day-multiselect">
+        <div>
+          <p className={RESTRICTION_TIME_LABEL_CLASS_NAME}>
+            {translator.translateText("Days")}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {WORKING_HOURS_DAY_SHORT_NAMES.map(
+              (shortNameKey: string, dayIndex: number): ReactElement => {
+                const isSelected: boolean = draft.days.includes(dayIndex);
+                const fullDayName: string = writeStandAloneDayName({
+                  name:
+                    translator.translateText(
+                      WORKING_HOURS_DAY_NAMES[dayIndex]!,
+                    ) || WORKING_HOURS_DAY_NAMES[dayIndex]!,
+                  language: translator.language,
+                  context: "standAlone",
+                });
+                const shortLabel: string = writeStandAloneDayName({
+                  name: translator.translateText(shortNameKey) || shortNameKey,
+                  language: translator.language,
+                  context: "standAlone",
+                });
+
+                return (
+                  <button
+                    key={dayIndex}
+                    type="button"
+                    aria-label={fullDayName}
+                    aria-pressed={isSelected}
+                    data-testid={`weekly-day-toggle-${dayIndex}`}
+                    onClick={() => {
+                      const nextDays: Array<number> = isSelected
+                        ? draft.days.filter((d: number): boolean => {
+                            return d !== dayIndex;
+                          })
+                        : [...draft.days, dayIndex].sort(
+                            (a: number, b: number): number => {
+                              return a - b;
+                            },
+                          );
+
+                      applySimpleWeeklyChange({ ...draft, days: nextDays });
+                    }}
+                    className={`min-w-[2.75rem] rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                      isSelected
+                        ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+                        : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+                    }`}
+                  >
+                    {shortLabel}
+                  </button>
+                );
+              },
+            )}
+          </div>
+          {draft.days.length === 0 && (
+            <p className="mt-1.5 text-xs text-amber-700">
+              {translator.translateText("Select at least one day of the week.")}
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-x-5 gap-y-3">
+          <div>
+            <p id={labelIds.from} className={RESTRICTION_TIME_LABEL_CLASS_NAME}>
+              {translator.translateText("From:")}
+            </p>
+            <TimePicker
+              ariaLabelledby={labelIds.from}
+              value={clockStringToTimePickerValue(draft.from)}
+              onChange={(value: any) => {
+                const stored: Date = timePickerValueToStoredDate(value);
+                const clock: string | undefined = WorkingHours.readClock(
+                  stored,
+                  shownTimezone,
+                )?.clock;
+
+                if (clock) {
+                  applySimpleWeeklyChange({ ...draft, from: clock });
+                }
+              }}
+            />
+          </div>
+          <div>
+            <p id={labelIds.to} className={RESTRICTION_TIME_LABEL_CLASS_NAME}>
+              {translator.translateText("To:")}
+            </p>
+            <TimePicker
+              ariaLabelledby={labelIds.to}
+              value={clockStringToTimePickerValue(draft.to)}
+              onChange={(value: any) => {
+                const stored: Date = timePickerValueToStoredDate(value);
+                const clock: string | undefined = WorkingHours.readClock(
+                  stored,
+                  shownTimezone,
+                )?.clock;
+
+                if (clock) {
+                  applySimpleWeeklyChange({ ...draft, to: clock });
+                }
+              }}
+            />
+            {endsNextDay && (
+              <p className="mt-1 text-xs text-gray-500">
+                {translator.translateText("Ends the next day")}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <Button
+            title="Use custom day-to-day spans"
+            buttonStyle={ButtonStyleType.LINK}
+            buttonSize={ButtonSize.ExtraSmall}
+            dataTestId="weekly-switch-to-custom-spans"
+            onClick={() => {
+              setUseCustomWeeklySpans(true);
+            }}
+          />
+        </div>
+      </div>
+    );
+  };
+
   const getWeeklyTimeRestrictions: GetReactElementFunction =
     (): ReactElement => {
+      if (isSimpleWeeklyActive) {
+        return getSimpleWeeklySelector();
+      }
+
       return (
         <div>
           {/* A window apart from the next, so each From reads with its To. */}
@@ -508,7 +747,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
           </div>
 
           {/* Level with the windows above it. */}
-          <div className="ml-8 mt-3">
+          <div className="ml-8 mt-3 flex flex-wrap items-center gap-3">
             {/** show add button */}
             <Button
               title={props.addWindowTitle || "Add Restriction Time"}
@@ -533,6 +772,32 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
                 updateRestrictionTimes(tempRestrictionTimes);
               }}
             />
+            {!props.hidesNoRestrictions && (
+              <Button
+                title="Use same hours on selected days"
+                buttonStyle={ButtonStyleType.LINK}
+                buttonSize={ButtonSize.ExtraSmall}
+                dataTestId="weekly-switch-to-simple"
+                onClick={() => {
+                  setUseCustomWeeklySpans(false);
+                  const existingSimple: SimpleWorkingHours | null =
+                    WorkingHours.toSimpleHours({
+                      hours: restrictionTimes,
+                      timezone: shownTimezone,
+                    });
+
+                  if (existingSimple && windowsToCheck.size === 0) {
+                    setSimpleWeeklyDraft(existingSimple);
+                  } else {
+                    applySimpleWeeklyChange({
+                      days: [0, 1, 2, 3, 4],
+                      from: "09:00",
+                      to: "17:00",
+                    });
+                  }
+                }}
+              />
+            )}
           </div>
         </div>
       );
@@ -757,8 +1022,93 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
     }
   };
 
+  const presetButtons: Array<{
+    kind: RestrictionPresetKind;
+    label: string;
+    testId: string;
+  }> = [
+    {
+      kind: RestrictionPresetKind.Always,
+      label: translationKey("24/7"),
+      testId: "restriction-preset-always",
+    },
+    {
+      kind: RestrictionPresetKind.BusinessHours,
+      label: translationKey("Business hours (Mon–Fri, 9:00–17:00)"),
+      testId: "restriction-preset-business-hours",
+    },
+    {
+      kind: RestrictionPresetKind.WeeknightsAndWeekends,
+      label: translationKey("Weeknights & weekends"),
+      testId: "restriction-preset-weeknights-weekends",
+    },
+    {
+      kind: RestrictionPresetKind.WeekdaysOnly,
+      label: translationKey("Weekdays only"),
+      testId: "restriction-preset-weekdays-only",
+    },
+  ];
+
   return (
     <div>
+      {!props.hidesNoRestrictions && (
+        <div
+          className="mb-3 flex flex-wrap gap-1.5"
+          data-testid="restriction-presets"
+        >
+          {presetButtons.map(
+            (preset: {
+              kind: RestrictionPresetKind;
+              label: string;
+              testId: string;
+            }): ReactElement => {
+              const isSelected: boolean = activePreset === preset.kind;
+
+              return (
+                <button
+                  key={preset.kind}
+                  type="button"
+                  aria-pressed={isSelected}
+                  data-testid={preset.testId}
+                  onClick={() => {
+                    const built: RestrictionTimes = buildRestrictionPreset(
+                      preset.kind,
+                      shownTimezone,
+                    );
+                    if (preset.kind === RestrictionPresetKind.BusinessHours) {
+                      setUseCustomWeeklySpans(false);
+                      setSimpleWeeklyDraft({
+                        days: [0, 1, 2, 3, 4],
+                        from: "09:00",
+                        to: "17:00",
+                      });
+                    } else if (
+                      preset.kind ===
+                        RestrictionPresetKind.WeeknightsAndWeekends ||
+                      preset.kind === RestrictionPresetKind.WeekdaysOnly
+                    ) {
+                      setUseCustomWeeklySpans(true);
+                      setSimpleWeeklyDraft(null);
+                    } else {
+                      setUseCustomWeeklySpans(false);
+                      setSimpleWeeklyDraft(null);
+                    }
+                    updateRestrictionTimes(built);
+                  }}
+                  className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    isSelected
+                      ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+                      : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+                  }`}
+                >
+                  {translator.translateText(preset.label)}
+                </button>
+              );
+            },
+          )}
+        </div>
+      )}
+
       <BasicRadioButtons
         onChange={(value: string) => {
           /*
@@ -779,28 +1129,41 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
           if (value === RestrictionType.None) {
             // remove all restrictions
             tempRestrictionTimes.removeAllRestrictions();
+            setUseCustomWeeklySpans(false);
+            setSimpleWeeklyDraft(null);
             updateRestrictionTimes(tempRestrictionTimes);
           } else if (value === RestrictionType.Daily) {
             // remove all restrictions
             tempRestrictionTimes.removeAllRestrictions();
             // add daily restriction
             tempRestrictionTimes.addDefaultDailyRestriction();
+            setUseCustomWeeklySpans(false);
+            setSimpleWeeklyDraft(null);
             updateRestrictionTimes(tempRestrictionTimes);
           } else if (value === RestrictionType.Weekly) {
-            // remove all restrictions
-            tempRestrictionTimes.removeAllRestrictions();
-            /*
-             * Add a weekly restriction whose default day is reconciled to the
-             * schedule timezone (audit M4). Using addDefaultWeeklyRestriction()
-             * would stamp the Common default whose weekday only matches in the
-             * server/browser zone.
-             */
-            tempRestrictionTimes.restrictionType = RestrictionType.Weekly;
-            tempRestrictionTimes.dayRestrictionTimes = null;
-            tempRestrictionTimes.weeklyRestrictionTimes = [
-              buildDefaultWeeklyRestriction(),
-            ];
-            updateRestrictionTimes(tempRestrictionTimes);
+            if (!props.hidesNoRestrictions) {
+              setUseCustomWeeklySpans(false);
+              setSimpleWeeklyDraft({
+                days: [0, 1, 2, 3, 4],
+                from: "09:00",
+                to: "17:00",
+              });
+              updateRestrictionTimes(
+                buildRestrictionPreset(
+                  RestrictionPresetKind.BusinessHours,
+                  shownTimezone,
+                ),
+              );
+            } else {
+              // remove all restrictions
+              tempRestrictionTimes.removeAllRestrictions();
+              tempRestrictionTimes.restrictionType = RestrictionType.Weekly;
+              tempRestrictionTimes.dayRestrictionTimes = null;
+              tempRestrictionTimes.weeklyRestrictionTimes = [
+                buildDefaultWeeklyRestriction(),
+              ];
+              updateRestrictionTimes(tempRestrictionTimes);
+            }
           }
         }}
         initialValue={restrictionTimes?.restrictionType}
