@@ -1,5 +1,6 @@
 import {
   flattenNavigation,
+  ReferenceNavGroup,
   ReferenceNavItem,
   ReferenceNavSection,
 } from "../../../FeatureSet/APIReference/Utils/Navigation";
@@ -71,8 +72,18 @@ describe("buildRenderContext", () => {
       }),
     ).toEqual(["guides", "resources", "data-types"]);
 
-    /* The product documents well over a hundred resources. */
-    expect(context.navSections[1]!.groups[0]!.items.length).toBeGreaterThan(50);
+    /*
+     * The product documents well over a hundred resources, grouped into
+     * product categories rather than a single giant flat list.
+     */
+    expect(context.navSections[1]!.groups.length).toBeGreaterThan(5);
+    const totalResources: number = context.navSections[1]!.groups.reduce(
+      (sum: number, group: ReferenceNavGroup): number => {
+        return sum + group.items.length;
+      },
+      0,
+    );
+    expect(totalResources).toBeGreaterThan(100);
   });
 
   it("documents the guides every install has", () => {

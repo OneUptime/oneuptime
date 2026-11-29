@@ -6,6 +6,7 @@ import MetricTypeService from "../../Services/MetricTypeService";
 import Service from "../../../Models/DatabaseModels/Service";
 import Dictionary from "../../../Types/Dictionary";
 import GlobalCache from "../../Infrastructure/GlobalCache";
+import InMemoryTTLCache from "../../Infrastructure/InMemoryTTLCache";
 import logger from "../Logger";
 import ContainerStatsPercentUnit from "../../../Utils/Metrics/ContainerStatsPercentUnit";
 import { writeOwnValue } from "../../../Utils/LookupTable";
@@ -20,6 +21,15 @@ export type AttributeType = string | number | boolean | null;
  */
 const METRIC_TYPE_FENCE_NAMESPACE: string = "otel-maintenance-fence";
 const METRIC_TYPE_FENCE_TTL_SECONDS: number = 5 * 60; // 5 minutes
+const METRIC_TYPE_FENCE_L1_MAX_ENTRIES: number = 50_000;
+/*
+ * Per-process L1 memo in front of Valkey's metric-type fence. A single OTLP
+ * hostmetrics/K8s batch emits 50-500 distinct metric names; without L1, every
+ * batch issued 50-500 sequential Valkey EVAL round-trips just to confirm the
+ * fingerprint had not changed. L1 collapses steady-state Valkey calls by >99%.
+ */
+const metricTypeFenceL1Cache: InMemoryTTLCache<string> =
+  new InMemoryTTLCache<string>(METRIC_TYPE_FENCE_L1_MAX_ENTRIES);
 
 export default class TelemetryUtil {
   /*
@@ -384,17 +394,26 @@ export default class TelemetryUtil {
     fenceKey: string,
     fingerprint: string,
   ): Promise<boolean> {
+    if (metricTypeFenceL1Cache.get(fenceKey) === fingerprint) {
+      return false;
+    }
+
+    const ttlSeconds: number = GlobalCache.withJitter(
+      METRIC_TYPE_FENCE_TTL_SECONDS,
+    );
+
     try {
-      return await GlobalCache.setStringIfChanged(
+      const changed: boolean = await GlobalCache.setStringIfChanged(
         METRIC_TYPE_FENCE_NAMESPACE,
         fenceKey,
         fingerprint,
         {
-          expiresInSeconds: GlobalCache.withJitter(
-            METRIC_TYPE_FENCE_TTL_SECONDS,
-          ),
+          expiresInSeconds: ttlSeconds,
         },
       );
+
+      metricTypeFenceL1Cache.set(fenceKey, fingerprint, ttlSeconds * 1000);
+      return changed;
     } catch {
       // If the cache is down, default to running the reconcile.
       return true;
@@ -402,11 +421,17 @@ export default class TelemetryUtil {
   }
 
   private static async clearMetricTypeFence(fenceKey: string): Promise<void> {
+    metricTypeFenceL1Cache.delete(fenceKey);
     try {
       await GlobalCache.deleteKey(METRIC_TYPE_FENCE_NAMESPACE, fenceKey);
     } catch {
       // Best effort — losing the release costs one window of staleness.
     }
+  }
+
+  // Test-only: clear L1 metric-type fence memo between test cases.
+  public static clearMetricTypeFenceL1CacheForTests(): void {
+    metricTypeFenceL1Cache.clear();
   }
 
   public static getAttributesForServiceIdAndServiceName(data: {

@@ -1,3 +1,4 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import ProjectUtil from "Common/UI/Utils/Project";
 import PageComponentProps from "../PageComponentProps";
 import PageMap from "../../Utils/PageMap";
@@ -278,6 +279,7 @@ const APIKeys: FunctionComponent<PageComponentProps> = (): ReactElement => {
         isViewable={true}
         cardProps={{
           title: "API Keys",
+          titleGlossaryTerm: GlossaryTerm.APIKey,
           description:
             "Everything you can do on the dashboard can also be done via the OneUptime API- use it to automate repetitive work or integrate with other platforms.",
         }}

@@ -130,9 +130,11 @@ func NewJSONSubsetValue(s string) JSONSubsetValue {
 
 // jsonIsSubset returns true when every leaf in plan exists with the same
 // value in actual. Maps: every key in plan must exist in actual (with a
-// subset value); actual may have extra keys. Slices: same length, positional
-// subset comparison. Strings: equal, or the same instant (sameInstant).
-// Other scalars: reflect.DeepEqual.
+// subset value); actual may have extra keys. In a RestrictionTimes value, a
+// restriction's type is read under either of its spellings
+// (restrictionTimesValueIsSubset). Slices: same length, positional subset
+// comparison. Strings: equal, or the same instant (sameInstant). Other
+// scalars: reflect.DeepEqual.
 func jsonIsSubset(plan, actual interface{}) bool {
 	switch p := plan.(type) {
 	case map[string]interface{}:
@@ -140,10 +142,17 @@ func jsonIsSubset(plan, actual interface{}) bool {
 		if !ok {
 			return false
 		}
+		plannedRestriction, actualRestriction, isRestriction := restrictionTimesValues(p, a)
 		for key, pv := range p {
 			av, exists := a[key]
 			if !exists {
 				return false
+			}
+			if isRestriction && key == "value" {
+				if !restrictionTimesValueIsSubset(plannedRestriction, actualRestriction) {
+					return false
+				}
+				continue
 			}
 			if !jsonIsSubset(pv, av) {
 				return false
@@ -173,6 +182,95 @@ func jsonIsSubset(plan, actual interface{}) bool {
 	default:
 		return reflect.DeepEqual(plan, actual)
 	}
+}
+
+/*
+ * A RESTRICTION'S TYPE, UNDER EITHER OF ITS SPELLINGS
+ * (OneUptime/oneuptime#11514).
+ *
+ * A RestrictionTimes value - a schedule layer's restriction_times, an
+ * on-call rule's working_hours - names its type under restrictionType. The
+ * key was spelled restictionType, without the second "r", and until
+ * OneUptime 18.0.0 that was the only spelling a server read
+ * (OneUptime/oneuptime#11269). Since 18.0.0 a server reads both on write,
+ * for good, and answers with the type under both. The older spelling in
+ * answers is deprecated, and goes in the first major version released on or
+ * after 1 June 2027 (OneUptime/oneuptime#11456, #11515).
+ *
+ * Every configuration copied from the provider's examples before then writes
+ * restictionType, and jsonIsSubset wants every key a configuration writes to
+ * be in the answer. Once answers carry restrictionType alone, each of those
+ * configurations would fail its apply with "Provider produced inconsistent
+ * result after apply", and plan a change after every refresh. So inside a
+ * RestrictionTimes value, and only there, a type written under either
+ * spelling is compared with the type the answer names, read as OneUptime
+ * reads one: under restrictionType, else under restictionType, which is all
+ * a server before 18.0.0 answers with. Against an answer that names no type,
+ * the keys are compared as they are, as before.
+ */
+
+// The keys a restriction's type is written under, in the order OneUptime
+// reads them (RestrictionTimes.readRestrictionType): its name, then its
+// older spelling.
+var restrictionTypeKeys = []string{"restrictionType", "restictionType"}
+
+func isRestrictionTypeKey(key string) bool {
+	for _, typeKey := range restrictionTypeKeys {
+		if key == typeKey {
+			return true
+		}
+	}
+	return false
+}
+
+// restrictionTypeOf is the type a restriction's value names, as OneUptime
+// reads it: None, Daily or Weekly under restrictionType, else under
+// restictionType. "" when neither names one.
+func restrictionTypeOf(value map[string]interface{}) string {
+	for _, key := range restrictionTypeKeys {
+		if text, ok := value[key].(string); ok {
+			switch text {
+			case "None", "Daily", "Weekly":
+				return text
+			}
+		}
+	}
+	return ""
+}
+
+// restrictionTimesValues is the value of each side when both are a
+// RestrictionTimes value: {"_type": "RestrictionTimes", "value": {...}}.
+func restrictionTimesValues(plan, actual map[string]interface{}) (map[string]interface{}, map[string]interface{}, bool) {
+	if plan["_type"] != "RestrictionTimes" || actual["_type"] != "RestrictionTimes" {
+		return nil, nil, false
+	}
+	plannedValue, plannedOK := plan["value"].(map[string]interface{})
+	actualValue, actualOK := actual["value"].(map[string]interface{})
+	if !plannedOK || !actualOK {
+		return nil, nil, false
+	}
+	return plannedValue, actualValue, true
+}
+
+// restrictionTimesValueIsSubset is jsonIsSubset for a restriction's value,
+// with its type read under either spelling: each type the plan writes, under
+// either, must be the one the answer names. A plan whose two spellings name
+// different types is never a subset.
+func restrictionTimesValueIsSubset(plan, actual map[string]interface{}) bool {
+	named := restrictionTypeOf(actual)
+	for key, pv := range plan {
+		if named != "" && isRestrictionTypeKey(key) {
+			if written, ok := pv.(string); !ok || written != named {
+				return false
+			}
+			continue
+		}
+		av, exists := actual[key]
+		if !exists || !jsonIsSubset(pv, av) {
+			return false
+		}
+	}
+	return true
 }
 
 // sameInstant reports two strings as equal when both are RFC 3339 timestamps

@@ -1,4 +1,6 @@
-import GoalQuestion from "./WelcomeChecklist/GoalQuestion";
+import GoalQuestion, {
+  GoalQuestionSubmitOptions,
+} from "./WelcomeChecklist/GoalQuestion";
 import { HOW_IT_WORKS_TITLE } from "./HowOneUptimeWorks";
 import {
   HOW_ONEUPTIME_WORKS_DESCRIPTION,
@@ -37,6 +39,7 @@ import {
 } from "./WelcomeChecklist/WelcomeStepGap";
 import { rememberWelcomeStepStarted } from "./WelcomeChecklist/WelcomeStepInProgress";
 import AppLink from "../AppLink/AppLink";
+import ProjectProducts from "../../Utils/ProjectProducts/ProjectProductsStore";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { ServerEmail, cannotSendEmail } from "../../Utils/ServerEmail";
 import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
@@ -45,6 +48,7 @@ import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import { getHiddenProductsForGoals } from "Common/Types/Product/ProjectProducts";
 import ProjectGoal, {
   toGoalsEventValue,
 } from "Common/Types/WelcomeChecklist/ProjectGoal";
@@ -588,10 +592,15 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
     return true;
   };
 
-  const chooseGoals: (chosen: Array<ProjectGoal>) => void = (
+  const chooseGoals: (
     chosen: Array<ProjectGoal>,
+    options?: GoalQuestionSubmitOptions,
+  ) => void = (
+    chosen: Array<ProjectGoal>,
+    options?: GoalQuestionSubmitOptions,
   ): void => {
     const isChange: boolean = answer.goals !== null;
+    const shouldFocusMenu: boolean = !isChange && Boolean(options?.focusMenu);
 
     change(WELCOME_CHECKLIST_GOALS_ROUTE, { goals: chosen }, () => {
       setIsChangingGoals(false);
@@ -600,6 +609,15 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
         goal_count: chosen.length,
         is_change: isChange,
       });
+
+      if (shouldFocusMenu) {
+        ProjectProducts.setHiddenProducts(
+          projectIdString,
+          getHiddenProductsForGoals(chosen),
+        ).catch(() => {
+          // Keeping every product shown is safe if saving focus fails.
+        });
+      }
     }).catch(() => {
       // change() answers false on a failure, and says so.
     });

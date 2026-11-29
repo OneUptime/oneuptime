@@ -54,6 +54,12 @@ export default class InMemoryTTLCache<T> {
   );
   private maxEntries: number;
   private lastSweepAt: number = Number.NEGATIVE_INFINITY;
+  /*
+   * Lower bound on the earliest expiresAt currently stored. When `now` has
+   * not passed it, no entry can be expired so the periodic O(N) sweep skips
+   * walking the map in O(1).
+   */
+  private earliestExpiresAt: number = Number.POSITIVE_INFINITY;
 
   public constructor(maxEntries: number = 10_000) {
     this.maxEntries = maxEntries;
@@ -73,8 +79,12 @@ export default class InMemoryTTLCache<T> {
       // A write that evicts nothing: a new key, or one written again.
       this.forgetOldest();
     }
+    const expiresAt: number = now + ttlMs;
     this.store.delete(key);
-    this.store.set(key, { value, expiresAt: now + ttlMs });
+    this.store.set(key, { value, expiresAt });
+    if (expiresAt < this.earliestExpiresAt) {
+      this.earliestExpiresAt = expiresAt;
+    }
   }
 
   public get(key: string): T | undefined {
@@ -126,6 +136,7 @@ export default class InMemoryTTLCache<T> {
 
   public clear(): void {
     this.store.clear();
+    this.earliestExpiresAt = Number.POSITIVE_INFINITY;
     this.forgetOldest();
   }
 
@@ -140,9 +151,11 @@ export default class InMemoryTTLCache<T> {
    * than waiting for it to catch up.
    */
   private sweepExpiredEntriesWhenDue(now: number): void {
+    const clockMovedBackwards: boolean = now < this.lastSweepAt;
+
     if (
-      now - this.lastSweepAt < EXPIRED_ENTRY_SWEEP_INTERVAL_MS &&
-      now >= this.lastSweepAt
+      !clockMovedBackwards &&
+      now - this.lastSweepAt < EXPIRED_ENTRY_SWEEP_INTERVAL_MS
     ) {
       return;
     }
@@ -150,15 +163,26 @@ export default class InMemoryTTLCache<T> {
     this.lastSweepAt = now;
 
     if (this.store.size === 0) {
+      this.earliestExpiresAt = Number.POSITIVE_INFINITY;
       return;
     }
+
+    if (!clockMovedBackwards && now <= this.earliestExpiresAt) {
+      return;
+    }
+
+    let nextEarliest: number = Number.POSITIVE_INFINITY;
 
     // Deleting the entry being visited is safe while iterating a Map.
     for (const [key, entry] of this.store) {
       if (now > entry.expiresAt) {
         this.removeEntry(key);
+      } else if (entry.expiresAt < nextEarliest) {
+        nextEarliest = entry.expiresAt;
       }
     }
+
+    this.earliestExpiresAt = nextEarliest;
   }
 
   // Deletes an entry other than by eviction, letting the cursor go.

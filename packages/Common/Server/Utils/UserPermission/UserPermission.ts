@@ -369,4 +369,47 @@ export default class UserPermissionUtil {
 
     return permission;
   }
+
+  /*
+   * THE SET OF A PROJECT WHOSE SSO REQUIREMENT THE SESSION HAS NOT MET, IN A
+   * REQUEST ACROSS PROJECTS (#11653).
+   *
+   * A request in that one project is refused (SsoAuthorizationException).
+   * Across projects, the project stays in the person's project list, so the
+   * Dashboard and the mobile app can send them to sign in with SSO, and
+   * answers nothing else. The set holds the SSO marker alone - not what
+   * every signed-in user holds (Logged in User), not Project User - and is
+   * weighed alone: none of the caller's global permissions (Public, User,
+   * Logged in User) is added for this project
+   * (DatabaseCommonInteractionPropsUtil.getUserPermissions). So the project
+   * answers exactly what the lists that name Permission.UnAuthorizedSsoUser
+   * read - its id, name and slug and its sign-in rules, and nothing a new
+   * column or table adds (UnAuthorizedSsoUserReadsGuard) - and every other
+   * read across projects leaves it out.
+   */
+  public static getSsoSignInAwaitedTenantAccessPermission(
+    projectId: ObjectID,
+  ): UserTenantAccessPermission {
+    return {
+      projectId,
+      permissions: [
+        {
+          permission: Permission.UnAuthorizedSsoUser,
+          labelIds: [],
+          isBlockPermission: false,
+          _type: "UserPermission",
+        },
+      ],
+      isBlockPermission: false,
+      isSsoSignInAwaited: true,
+      _type: "UserTenantAccessPermission",
+    };
+  }
+
+  // Whether a set is the one a project whose SSO requirement is unmet gets (see above).
+  public static isSsoSignInAwaited(
+    permission: UserTenantAccessPermission | null | undefined,
+  ): boolean {
+    return permission?.isSsoSignInAwaited === true;
+  }
 }

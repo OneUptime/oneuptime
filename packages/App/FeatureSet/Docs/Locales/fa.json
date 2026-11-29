@@ -2,6 +2,7 @@
   "ui": {
     "docs": "مستندات",
     "documentation": "مستندات",
+    "apiReference": "مرجع API",
     "homePage": "صفحه اصلی",
     "menu": "منو",
     "openNavigation": "باز کردن ناوبری",
@@ -252,7 +253,7 @@
     "Running a Runbook": "اجرای یک رانبوک",
     "Runbook Triggers": "تریگرهای رانبوک",
     "Runbook Variables": "متغیرهای رانبوک",
-    "Runbook Agents": "عامل‌های رانبوک",
+    "Runners": "Runnerها",
     "Runbook Configuration & Safety": "پیکربندی و ایمنی رانبوک",
     "Forms Overview": "نمای کلی فرم‌ها",
     "Building a Form": "ساختن فرم",

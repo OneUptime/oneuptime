@@ -55,10 +55,12 @@ jobs:
   # the release's own Go, GoReleaser and syft: every archive, package, SBOM
   # and the checksums file must be the same bytes, as the apt and yum indexes,
   # the Homebrew cask and the winget manifest record their SHA-256 (#11466).
-  # The config as it was before must give other bytes, so the check is not
-  # vacuous. RUN_AGENT_REPRODUCIBLE_BUILD=1 fails the suite, rather than
-  # skipping it, if a tool is missing (the Ops Config Test job, which has
-  # none of them, skips it).
+  # So must the two MSIs build-msi.sh makes after GoReleaser, with the
+  # msitools the release's runner installs (#11504). The config as it was
+  # before, and wixl as build-msi.sh ran it before, must give other bytes, so
+  # the check is not vacuous. RUN_AGENT_REPRODUCIBLE_BUILD=1 fails the suite,
+  # rather than skipping it, if a tool is missing (the Ops Config Test job,
+  # which has none of them, skips it).
   reproducible-build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -68,6 +70,10 @@ jobs:
         uses: ./.github/actions/setup-release-toolchain
         with:
           syft: 'true'
+      # wixl, msibuild and msiinfo, from the runner's apt, as build-msi.sh
+      # installs them in the release.
+      - name: Install msitools
+        run: sudo apt-get update && sudo apt-get install -y msitools wixl
       - uses: actions/setup-node@v4
         with:
           node-version: 26

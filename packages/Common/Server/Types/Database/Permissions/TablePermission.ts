@@ -6,6 +6,7 @@ import BaseModel, {
   DatabaseBaseModelType,
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
 import DatabaseCommonInteractionPropsUtil, {
   PermissionType,
 } from "../../../../Types/BaseDatabase/DatabaseCommonInteractionPropsUtil";
@@ -27,7 +28,7 @@ export default class TablePermission {
     type: DatabaseRequestType,
   ): Array<Permission> {
     let modelPermissions: Array<Permission> = [];
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     if (type === DatabaseRequestType.Create) {
       modelPermissions = model.createRecordPermissions;
@@ -133,7 +134,7 @@ export default class TablePermission {
       if (permissions.length === 0) {
         throw new NotAuthorizedException(
           HeldPermissionsUtil.getNobodyMayRefusal({
-            recordName: new modelType().singularName,
+            recordName: getCanonicalModelOrNew(modelType).singularName,
             operation: type,
           }),
         );
@@ -143,7 +144,9 @@ export default class TablePermission {
       throw new NotAuthorizedException(
         HeldPermissionsUtil.getMissingPermissionRefusal({
           operation: type,
-          records: HeldPermissionsUtil.getRecordsInSentence(new modelType()),
+          records: HeldPermissionsUtil.getRecordsInSentence(
+            getCanonicalModelOrNew(modelType),
+          ),
           permissions: modelPermissions,
         }),
       );
@@ -175,7 +178,8 @@ export default class TablePermission {
     type: DatabaseRequestType,
   ): Permission | null {
     return HeldPermissionsUtil.getModelWildcard({
-      isOperationalResource: new modelType().isOperationalResource,
+      isOperationalResource:
+        getCanonicalModelOrNew(modelType).isOperationalResource,
       operation: type,
     });
   }
@@ -261,8 +265,10 @@ export default class TablePermission {
           modelType,
           DatabaseRequestType.Read,
         ),
-        recordName: new modelType().singularName,
-        recordsName: HeldPermissionsUtil.getRecordsInSentence(new modelType()),
+        recordName: getCanonicalModelOrNew(modelType).singularName,
+        recordsName: HeldPermissionsUtil.getRecordsInSentence(
+          getCanonicalModelOrNew(modelType),
+        ),
         operation: type,
       },
     );
@@ -311,7 +317,7 @@ export default class TablePermission {
     if (tableWideBlock) {
       throw new NotAuthorizedException(
         `You are not authorized to ${type} ${
-          new modelType().singularName
+          getCanonicalModelOrNew(modelType).singularName
         } because ${
           tableWideBlock.permission
         } is in your team's permission block list.`,

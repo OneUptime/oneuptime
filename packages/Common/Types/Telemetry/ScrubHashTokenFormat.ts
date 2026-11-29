@@ -38,3 +38,16 @@ export function isScrubHashToken(text: string): boolean {
     LEGACY_SCRUB_HASH_TOKEN_PATTERN.test(text)
   );
 }
+
+// A token a Hash rule makes now, anywhere in a text.
+const SCRUB_HASH_TOKEN_IN_TEXT: RegExp = /\[HASHED:[0-9a-f]{16}\]/;
+
+/*
+ * Whether a text holds a token a Hash rule makes now, whole or among other
+ * text ("from [HASHED:3f9a1c0e7b2d4a68] port 22"): what the address search
+ * compares beside the address a person typed (#10418), which no record
+ * ClickHouse keeps may hold together (#11623).
+ */
+export function holdsScrubHashToken(text: string): boolean {
+  return SCRUB_HASH_TOKEN_IN_TEXT.test(text);
+}

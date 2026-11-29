@@ -3,7 +3,11 @@ import AnalyticsDatabaseService, {
   DbJSONResponse,
   Results,
 } from "./AnalyticsDatabaseService";
-import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import {
+  SQL,
+  Statement,
+  keptOutList,
+} from "../Utils/AnalyticsDatabase/Statement";
 import { getQuerySettings } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
 import TelemetryReadScopeUtil, {
   TelemetryServiceFilter,
@@ -752,10 +756,12 @@ export default class NetworkTrafficAggregationService {
         .append(` AND `)
         .append(column === "srcIp" ? "srcIp" : "dstIp")
         .append(
-          SQL` IN (${{
-            type: TableColumnType.ArrayText,
-            value: addresses,
-          }}) GROUP BY ip`,
+          /*
+           * A network's hosts, its people's among them: kept out of
+           * ClickHouse's records (#11623), a set built from a subquery
+           * the bloom filters over srcIp and dstIp prune by as by the list.
+           */
+          SQL` IN (${keptOutList(addresses)}) GROUP BY ip`,
         );
     };
 

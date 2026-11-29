@@ -1154,11 +1154,12 @@ describe("the status page and telemetry guided setups, from their products (#714
     });
   });
 
-  test("Logs, Traces and Metrics name the telemetry setup - the three its guide sets up - and nothing else does", () => {
+  test("Logs, Traces, Metrics and Services name the telemetry setup - and nothing else does", () => {
     const telemetry: Array<OnboardedProductKey> = [
       ProductKey.Logs,
       ProductKey.Traces,
       ProductKey.Metrics,
+      ProductKey.Services,
     ];
 
     for (const product of telemetry) {
@@ -1180,7 +1181,6 @@ describe("the status page and telemetry guided setups, from their products (#714
       ProductKey.Exceptions,
       ProductKey.Profiles,
       ProductKey.Topology,
-      ProductKey.Services,
     ];
 
     for (const product of others) {

@@ -165,6 +165,38 @@ export default class ProcessTreeMemory {
     return null;
   }
 
+  public static async readResidentBytesAsync(
+    pid: number,
+  ): Promise<number | null> {
+    const residentBytes: number | null =
+      await this.readStatusResidentBytesAsync(`/proc/${pid}/status`);
+    if (residentBytes !== null) {
+      return residentBytes;
+    }
+
+    try {
+      const taskIds: string[] = await fs.promises.readdir(`/proc/${pid}/task`);
+      for (const taskId of taskIds) {
+        // eslint-disable-next-line wrap-regex -- Parentheses conflict with Prettier.
+        if (!/^\d+$/.test(taskId) || taskId === String(pid)) {
+          continue;
+        }
+
+        const threadResidentBytes: number | null =
+          await this.readStatusResidentBytesAsync(
+            `/proc/${pid}/task/${taskId}/status`,
+          );
+        if (threadResidentBytes !== null) {
+          return threadResidentBytes;
+        }
+      }
+    } catch {
+      // The process exited while its threads were being listed.
+    }
+
+    return null;
+  }
+
   /**
    * VmRSS, in bytes, from the contents of a /proc/<pid>/status file, or null
    * if it has none: a kernel thread, a zombie, or a process whose main thread
@@ -552,6 +584,19 @@ export default class ProcessTreeMemory {
   private static readStatusResidentBytes(statusPath: string): number | null {
     try {
       return this.parseStatusResidentBytes(fs.readFileSync(statusPath, "utf8"));
+    } catch {
+      // The process exited, or has not got that far.
+      return null;
+    }
+  }
+
+  private static async readStatusResidentBytesAsync(
+    statusPath: string,
+  ): Promise<number | null> {
+    try {
+      return this.parseStatusResidentBytes(
+        await fs.promises.readFile(statusPath, "utf8"),
+      );
     } catch {
       // The process exited, or has not got that far.
       return null;

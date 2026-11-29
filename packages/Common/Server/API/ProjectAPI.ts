@@ -45,6 +45,7 @@ import OneUptimeDate from "../../Types/Date";
 import Permission from "../../Types/Permission";
 import CallerPermission from "../Utils/Permission/CallerPermission";
 import { PROJECT_CHANGE_PLAN_PERMISSIONS } from "../../Utils/Project/ProjectBilling";
+import { getProjectBeforeSsoSignIn } from "../../Utils/Project/ProjectBeforeSsoSignIn";
 import ProjectBalanceType from "../../Types/Billing/ProjectBalanceType";
 import BalanceAdjustmentType from "../../Types/Billing/BalanceAdjustmentType";
 import ObjectID from "../../Types/ObjectID";
@@ -1364,11 +1365,44 @@ export default class ProjectAPI extends BaseAPI<Project, ProjectServiceType> {
             }
           }
 
+          /*
+           * A project whose SSO requirement this session has not met is
+           * listed, so the Dashboard can send the person to sign in with
+           * it, and told nothing else: its id, its name and whether it is
+           * blocked, which the picker draws (#11653,
+           * Utils/Project/ProjectBeforeSsoSignIn). Its plan, trial,
+           * products and the rest come with the list read once they have
+           * signed in with its SSO. A sign-in rule that cannot be read
+           * refuses the request, as it refuses a request in the project.
+           */
+          const awaitingSsoSignIn: Set<string> =
+            await UserMiddleware.getProjectsAwaitingSsoSignIn({
+              req,
+              userId: (req as OneUptimeRequest).userAuthorization!.userId!,
+              projectIds: projects
+                .filter((project: Project): boolean => {
+                  return Boolean(project._id);
+                })
+                .map((project: Project): ObjectID => {
+                  return new ObjectID(project._id!.toString());
+                }),
+            });
+
+          const answered: Array<Project> = projects.map(
+            (project: Project): Project => {
+              // One whose id is missing cannot be asked about: told as little.
+              return !project._id ||
+                awaitingSsoSignIn.has(project._id.toString().toLowerCase())
+                ? getProjectBeforeSsoSignIn(project)
+                : project;
+            },
+          );
+
           return Response.sendEntityArrayResponse(
             req,
             res,
-            projects,
-            new PositiveNumber(projects.length),
+            answered,
+            new PositiveNumber(answered.length),
             Project,
           );
         } catch (err) {

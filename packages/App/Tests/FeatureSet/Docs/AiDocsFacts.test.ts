@@ -2456,9 +2456,11 @@ describe("MCP Server", () => {
      * the tags Cloud requires (Required Tag, #11012), set the way Cloud
      * Budget is; and Cloud's scheduled cost reports (Cloud Cost Report,
      * #11229), so an agent sets up who gets what the clouds cost, weekly or
-     * monthly, as the Cost Reports page does.
+     * monthly, as the Cost Reports page does; and the six missing core SRE
+     * models (Service Level Objective, On-Call Schedule, Workflow, Runbook,
+     * Service, Host, #11689).
      */
-    expect(records()).toHaveLength(60);
+    expect(records()).toHaveLength(66);
     expect(namesIn(0)).toEqual(records());
     /*
      * Every database model with MCP on gets these tools, the update tool
@@ -2496,6 +2498,7 @@ describe("MCP Server", () => {
     const helper: string = readRepoFile(
       "App/FeatureSet/MCP/Tools/HelperTools.ts",
     );
+    const docs: string = readRepoFile("App/FeatureSet/MCP/Tools/DocsTools.ts");
     const status: string = readRepoFile(
       "App/FeatureSet/MCP/Tools/PublicStatusPageTools.ts",
     );
@@ -2513,6 +2516,7 @@ describe("MCP Server", () => {
           "oneuptime_describe_resource",
         ],
       ],
+      [docs, ["search_docs", "read_docs"]],
       [
         status,
         [
@@ -2534,11 +2538,17 @@ describe("MCP Server", () => {
           "get_data_table_freshness",
           "get_data_table_lineage",
           "oneuptime_whoami",
+          "get_setup_health",
         ],
       ],
     ] as Array<[string, Array<string>]>) {
       for (const name of names) {
-        expect({ name, served: source.includes(`name: "${name}"`) }).toEqual({
+        expect({
+          name,
+          served:
+            source.includes(`name: "${name}"`) ||
+            source.includes(`= "${name}"`),
+        }).toEqual({
           name,
           served: true,
         });

@@ -2,6 +2,7 @@ import { expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Where a card's description sits under its title, measured in Chromium
@@ -346,15 +347,11 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
 
       // The search, Create Runbook and the ⋯, one height, on the title's line.
       const toolbar: Locator = card.getByTestId("model-table-header-toolbar");
-      const controls: Array<Box> = [
-        (await card.getByTestId("model-table-search-slot").boundingBox())!,
-        (await toolbar
-          .getByRole("button", { name: "Create Runbook" })
-          .boundingBox())!,
-        (await toolbar
-          .getByRole("button", { name: "More options" })
-          .boundingBox())!,
-      ];
+      const controls: Array<FrameBox> = await boxesInOneFrame([
+        card.getByTestId("model-table-search-slot"),
+        toolbar.getByRole("button", { name: "Create Runbook" }),
+        toolbar.getByRole("button", { name: "More options" }),
+      ]);
       for (const control of controls) {
         expect(Math.round(control.height)).toBe(CONTROL_HEIGHT);
         expect(
@@ -512,12 +509,10 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
         "true",
       );
 
-      const search: Box = (await card
-        .getByTestId("model-table-search-slot")
-        .boundingBox())!;
-      const create: Box = (await card
-        .getByRole("button", { name: "Create Runbook" })
-        .boundingBox())!;
+      const [search, create] = (await boxesInOneFrame([
+        card.getByTestId("model-table-search-slot"),
+        card.getByRole("button", { name: "Create Runbook" }),
+      ])) as [FrameBox, FrameBox];
 
       // From the line's start - the title's - to 12px before Create Runbook.
       expect(Math.abs(search.x - boxes.title.x)).toBeLessThanOrEqual(1);

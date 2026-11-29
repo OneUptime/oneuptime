@@ -314,6 +314,7 @@ function runDriftPort({ config, env }) {
     const result = spawnSync(
       "bash",
       [
+        "--norc",
         "-c",
         `set -uo pipefail\nREPO_ROOT="$1"\n${driftPortLines()}\nprintf "%s" "$DATABASE_MIGRATIONS_HOST:$DATABASE_MIGRATIONS_PORT"`,
         "drift",

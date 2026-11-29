@@ -89,13 +89,25 @@ describe("buildReferenceNavigation", () => {
     expect(german[0]!.title).not.toBe(english[0]!.title);
   });
 
-  it("carries the resources through with their descriptions", () => {
+  it("groups resources by product category and carries their descriptions", () => {
     const sections: Array<ReferenceNavSection> = fixtureNavigation();
     const resources: ReferenceNavSection = sections[1]!;
 
-    expect(resources.groups).toHaveLength(1);
-    expect(resources.groups[0]!.title).toBeNull();
-    expect(resources.groups[0]!.items).toEqual(
+    expect(
+      resources.groups.map((group: { title: string | null }) => {
+        return group.title;
+      }),
+    ).toEqual([
+      "Incidents",
+      "Monitors & Probes",
+      "On-Call",
+      "Status Pages & Maintenance",
+    ]);
+    expect(
+      resources.groups.flatMap((group: { items: Array<ReferenceNavItem> }) => {
+        return group.items;
+      }),
+    ).toEqual(
       FIXTURE_RESOURCES.map((resource: ModelDocumentation) => {
         return {
           name: resource.name,
@@ -258,14 +270,14 @@ describe("findAdjacentPages", () => {
 describe("findNavLocation", () => {
   const sections: Array<ReferenceNavSection> = fixtureNavigation();
 
-  it("reports the section a resource sits in", () => {
+  it("reports the section and category group a resource sits in", () => {
     const location: ReferenceNavLocation | null = findNavLocation(
       sections,
       "monitor",
     );
 
     expect(location?.section.id).toBe(RESOURCES_SECTION_ID);
-    expect(location?.group.title).toBeNull();
+    expect(location?.group.title).toBe("Monitors & Probes");
     expect(location?.item.name).toBe("Monitor");
   });
 
@@ -296,14 +308,14 @@ describe("buildSearchIndex", () => {
     );
   });
 
-  it("labels an entry with its section", () => {
+  it("labels an entry with its section and product category", () => {
     const monitor: ReferenceSearchEntry | undefined = entries.find(
       (entry: ReferenceSearchEntry) => {
         return entry.slug === "monitor";
       },
     );
 
-    expect(monitor?.section).toBe("Resources");
+    expect(monitor?.section).toBe("Resources · Monitors & Probes");
     expect(monitor?.description).toBe(
       "Monitor is anything that monitors your API or website.",
     );

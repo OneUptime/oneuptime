@@ -1699,12 +1699,16 @@ If your identity provider manages your people over SCIM, let it: while SCIM Push
   /*
    * What a layer's rotation and restriction times look like. Both are JSON,
    * and the API's schema says nothing of their shape, so readers worked them
-   * out by trial and error - and one key is spelled restictionType
+   * out by trial and error - and one key was spelled restictionType
    * (OneUptime/terraform-provider-oneuptime#11). OneUptime 18.0.0 reads
-   * restrictionType too and returns both (OneUptime/oneuptime#11269); the
-   * examples keep restictionType, which every server reads. The fragments
-   * here are not validated, so each repeats a shape the page's example
-   * applies.
+   * restrictionType too and answers with both (OneUptime/oneuptime#11269),
+   * and the older spelling in answers goes in the first major version
+   * released on or after 1 June 2027 (#11456). The examples write
+   * restrictionType, with one sentence for servers before 18.0.0, which
+   * read only restictionType; a configuration that writes restictionType
+   * still applies, as the provider reads it as restrictionType when it
+   * compares (jsonsubset.go, #11514). The fragments here are not validated,
+   * so each repeats a shape the page's example applies.
    */
   private getOnCallScheduleLayerGuide(): string {
     return `<a id="${ON_CALL_SCHEDULE_LAYER_GUIDE.anchor}"></a>
@@ -1732,14 +1736,16 @@ rotation = jsonencode({
 
 ### Restriction times
 
-When the layer is on call. The examples write its type under \`restictionType\`, without the second "r": every OneUptime server reads that spelling. OneUptime 18.0.0 and later also read \`restrictionType\`, send the type back under both, and refuse a restriction whose type is missing, is not one of the three below, or is named differently under each spelling, rather than storing a layer that is never on call. Earlier versions ignore a key spelled any other way, so on one of them keep \`restictionType\`. On 18.0.0 and later, write \`restrictionType\`: sending the type back under \`restictionType\` is deprecated, and stops in the first major version released on or after 1 June 2027, after which a configuration that writes it no longer matches what the server sends back.
+When the layer is on call. Write its type under \`restrictionType\`, as the examples do: OneUptime 18.0.0 and later read it, and refuse a restriction whose type is missing, is not one of the three below, or is named differently under each spelling, rather than storing a layer that is never on call. A server before 18.0.0 reads only the older spelling, \`restictionType\`, without the second "r", and ignores any other, so on one of them write \`restictionType\` instead.
+
+A configuration that writes \`restictionType\` keeps applying with no changes on any server. OneUptime sends the type back under both spellings until the first major version released on or after 1 June 2027, and under \`restrictionType\` alone from then on, and the provider reads a configuration's \`restictionType\` as \`restrictionType\` when it compares it with what OneUptime sends back. Versions of the provider up to 18.1.0 compare the key as it is written: with one of them, write \`restrictionType\`, or upgrade the provider, before you upgrade OneUptime to that major version.
 
 - \`None\`: around the clock.
 
   \`\`\`terraform
   restriction_times = jsonencode({
     _type = "RestrictionTimes"
-    value = { restictionType = "None" }
+    value = { restrictionType = "None" }
   })
   \`\`\`
 
@@ -1749,7 +1755,7 @@ When the layer is on call. The examples write its type under \`restictionType\`,
   restriction_times = jsonencode({
     _type = "RestrictionTimes"
     value = {
-      restictionType = "Daily"
+      restrictionType = "Daily"
       dayRestrictionTimes = {
         startTime = { _type = "DateTime", value = "2026-01-05T09:00:00Z" }
         endTime   = { _type = "DateTime", value = "2026-01-05T17:00:00Z" }
@@ -1764,7 +1770,7 @@ When the layer is on call. The examples write its type under \`restictionType\`,
   restriction_times = jsonencode({
     _type = "RestrictionTimes"
     value = {
-      restictionType = "Weekly"
+      restrictionType = "Weekly"
       weeklyRestrictionTimes = [{
         startDay  = "Friday"
         endDay    = "Monday"
@@ -1808,7 +1814,7 @@ resource "${provider}_on_call_schedule_layer" "example" {
   restriction_times = jsonencode({
     _type = "RestrictionTimes"
     value = {
-      restictionType = "Weekly"
+      restrictionType = "Weekly"
       weeklyRestrictionTimes = [
         for day, date in {
           Monday    = "2026-01-05"
@@ -1846,7 +1852,7 @@ resource "${provider}_on_call_schedule_layer" "around_the_clock" {
 
   restriction_times = jsonencode({
     _type = "RestrictionTimes"
-    value = { restictionType = "None" }
+    value = { restrictionType = "None" }
   })
 }`;
   }

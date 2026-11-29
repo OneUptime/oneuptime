@@ -180,7 +180,7 @@ describe("who reads and changes it", () => {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ]);
     expect(access.update).toEqual([

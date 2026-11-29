@@ -34,18 +34,36 @@
  *     its own, and a refusal is shared between tests only as a whole asserts
  *     list (`asserts: &name`, then `asserts: *name`). That suite then requires
  *     every test that holds a refusal to fail once its message is wrong.
+ *   - and read by that suite's probe reader
+ *     (HelmChart/Tests/lib/probe-negated-assertions.awk) as a YAML parser
+ *     reads it. On 1.2.1 a negated assertion (notExists, notEqual,
+ *     notContains and the rest, or a positive one with `not: true`) passes
+ *     on a template that renders no document, having checked nothing
+ *     (#11511); the suite puts a probe before each one, in a copy, that
+ *     fails where its template renders none. The reader goes line by line,
+ *     so an assertion written another way (a flow-style list or item, a
+ *     template in a block scalar) would get no probe, or one in the wrong
+ *     place.
  *
  * The tables are read from helm-unittest's source at one version. When the
  * harness pins another, the first test fails until they are read again.
  */
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
+const { spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const HELM_DIR = path.join(REPO_ROOT, "HelmChart");
 const HARNESS = path.join(HELM_DIR, "Tests", "lib", "harness.sh");
+const READER = path.join(
+  HELM_DIR,
+  "Tests",
+  "lib",
+  "probe-negated-assertions.awk",
+);
 
 // The helm-unittest version the tables below were read from.
 const TABLES_VERSION = "v1.2.1";
@@ -137,6 +155,41 @@ const REQUIRED_KEYS = {
   isType: ["path", "type"],
   isNotType: ["path", "type"],
 };
+
+/*
+ * The antonyms of assertTypeMapping at v1.2.1: types whose validator is run
+ * negated, unless `not: true` turns it back. Every validator but
+ * hasDocuments, a snapshot's and failedTemplate's passes a negation over no
+ * document.
+ */
+const ANTONYMS = [
+  "notEqual",
+  "notGreaterOrEqual",
+  "notLessOrEqual",
+  "notEqualRaw",
+  "notExists",
+  "notMatchRegex",
+  "notMatchRegexRaw",
+  "notContains",
+  "isNotSubset",
+  "isNotNullOrEmpty",
+  "notFailedTemplate",
+  "notLengthEqual",
+  "isNull",
+  "isNotEmpty",
+  "isNotType",
+];
+
+// About a template's documents as a whole, or its render: no document is an
+// answer they read as they should, so no probe goes before one.
+const WHOLE_DOCUMENT_TYPES = [
+  "matchSnapshot",
+  "matchSnapshotRaw",
+  "hasDocuments",
+  "failedTemplate",
+  "notFailedTemplate",
+  "containsDocument",
+];
 
 // The keys beside an assertion's type (Assertion.parseBasicFields and
 // parseDocumentSelector), and the kind of value each is read as.
@@ -530,6 +583,189 @@ function problemsOf(text, label) {
   return problems;
 }
 
+// The probe reader's own tables: each type it knows, whether it is an
+// antonym, and whether it is about the documents as a whole.
+function readerTables() {
+  const run = spawnSync("awk", ["-v", "tables=1", "-f", READER], {
+    encoding: "utf8",
+  });
+
+  if (run.status !== 0) {
+    throw new Error(`${READER} could not print its tables: ${run.stderr}`);
+  }
+
+  const tables = { types: [], antonyms: [], whole: [] };
+
+  for (const line of run.stdout.trim().split("\n")) {
+    const [, type, antonym, whole] = line.split("\t");
+    tables.types.push(type);
+    if (antonym === "antonym") {
+      tables.antonyms.push(type);
+    }
+    if (whole === "whole") {
+      tables.whole.push(type);
+    }
+  }
+
+  for (const list of Object.values(tables)) {
+    list.sort();
+  }
+
+  return tables;
+}
+
+// One assertion as the probe reader prints it, in words.
+function describeRead(entry) {
+  if (entry === undefined) {
+    return "nothing";
+  }
+
+  if (entry.kind === "alias") {
+    return `the asserts of "${entry.of}"`;
+  }
+
+  return [
+    entry.type,
+    entry.not ? `not: ${entry.not}` : "",
+    entry.template ? `template ${entry.template}` : "",
+    entry.selector === "yes" ? "its own documentSelector" : "",
+    entry.probe ? "a probe before it" : "no probe",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/*
+ * What the probe reader reads of a suite file, held against what a YAML
+ * parser reads: each problem a line naming where the two differ - in a
+ * test's name, an assertion's type, `not`, template or documentSelector,
+ * which tests share an asserts list, or which assertions get a probe. A
+ * file that is not YAML is problemsOf's to report.
+ */
+function readerProblemsOf(text, label) {
+  let documents;
+
+  try {
+    documents = yaml.loadAll(text).filter((document) => {
+      return document !== null && document !== undefined;
+    });
+  } catch {
+    return [];
+  }
+
+  const want = [];
+  const owners = new Map();
+
+  for (const suite of documents) {
+    if (kindOf(suite) !== "mapping" || kindOf(suite.tests) !== "list") {
+      continue;
+    }
+
+    for (const test of suite.tests) {
+      if (kindOf(test) !== "mapping" || kindOf(test.asserts) !== "list") {
+        continue;
+      }
+
+      if (owners.has(test.asserts)) {
+        want.push({
+          kind: "alias",
+          suite: String(suite.suite),
+          test: test.it,
+          of: owners.get(test.asserts),
+        });
+        continue;
+      }
+
+      owners.set(test.asserts, test.it);
+      test.asserts.forEach((assertion, index) => {
+        const types = keysOf(assertion).filter((key) => {
+          return !(key in ASSERTION_FIELDS);
+        });
+        const type =
+          types.length === 1 && types[0] in ASSERTION_KEYS ? types[0] : "?";
+        const negated = ANTONYMS.includes(type) !== (assertion.not === true);
+
+        want.push({
+          kind: "item",
+          suite: String(suite.suite),
+          test: test.it,
+          index,
+          type,
+          not: "not" in assertion ? String(assertion.not) : "",
+          template:
+            typeof assertion.template === "string" ? assertion.template : "",
+          selector: "documentSelector" in assertion ? "yes" : "no",
+          probe:
+            type !== "?" &&
+            negated &&
+            !WHOLE_DOCUMENT_TYPES.includes(type) &&
+            !("documentSelector" in assertion),
+        });
+      });
+    }
+  }
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-probe-"));
+  let run;
+
+  try {
+    const file = path.join(directory, "suite_test.yaml");
+    fs.writeFileSync(file, text, "utf8");
+    run = spawnSync("awk", ["-f", READER, file], { encoding: "utf8" });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+
+  if (run.status !== 0) {
+    return [`${label}: the probe reader failed on it: ${run.stderr.trim()}`];
+  }
+
+  const anchors = new Map();
+  const got = [];
+
+  for (const line of run.stdout.split("\n").filter(Boolean)) {
+    const fields = line.split("\t");
+
+    if (fields[0] === "anchor") {
+      anchors.set(fields[3], fields[2]);
+    } else if (fields[0] === "alias") {
+      got.push({
+        kind: "alias",
+        suite: fields[1],
+        test: fields[2],
+        of: anchors.get(fields[3]),
+      });
+    } else {
+      got.push({
+        kind: "item",
+        suite: fields[1],
+        test: fields[2],
+        index: Number(fields[3]),
+        type: fields[5],
+        not: fields[6],
+        template: fields[7],
+        selector: fields[8],
+        probe: fields[9] !== "-",
+      });
+    }
+  }
+
+  for (let index = 0; index < Math.max(want.length, got.length); index++) {
+    if (JSON.stringify(want[index]) !== JSON.stringify(got[index])) {
+      const at = want[index] || got[index];
+      const where =
+        at.kind === "item"
+          ? `test "${at.test}" asserts[${at.index}]`
+          : `test "${at.test}"`;
+      return [
+        `${label} ${where}: the probe reader (HelmChart/Tests/lib/probe-negated-assertions.awk) reads ${describeRead(got[index])} where YAML reads ${describeRead(want[index])}. Write each test's asserts as a block list (or an alias of one), and each assertion as an item whose type, not, template and documentSelector are plain keys of it, the first on its \`- \` line: assertions-can-fail puts a probe before each negated assertion by them`,
+      ];
+    }
+  }
+
+  return [];
+}
+
 // Every helm-unittest suite file under HelmChart/: *_test.yaml in a tests/
 // directory, as helm-unittest finds them.
 function suiteFiles() {
@@ -618,6 +854,20 @@ describe("the helm-unittest version the harness pins", () => {
     expect(allSuites).not.toBeNull();
     expect(allSuites[1].split(/\s+/)).toContain("assertions-can-fail");
   });
+
+  test("has the probe reader's tables: the same types, antonyms and assertions about the documents as a whole", () => {
+    const tables = readerTables();
+
+    expect(tables.types).toEqual(Object.keys(ASSERTION_KEYS).sort());
+    expect(tables.antonyms).toEqual([...ANTONYMS].sort());
+    expect(tables.whole).toEqual([...WHOLE_DOCUMENT_TYPES].sort());
+    expect(
+      fs.readFileSync(
+        path.join(HELM_DIR, "Tests", "suites", "assertions-can-fail.sh"),
+        "utf8",
+      ),
+    ).toContain('-f "${HARNESS_LIB_DIR}/probe-negated-assertions.awk"');
+  });
 });
 
 describe("every assertion in the charts' helm-unittest suites can fail", () => {
@@ -643,6 +893,43 @@ describe("every assertion in the charts' helm-unittest suites can fail", () => {
       return problemsOf(fs.readFileSync(file, "utf8"), relative(file));
     });
     expect(problems).toEqual([]);
+  });
+
+  test("each is read by assertions-can-fail's probe reader as YAML reads it", () => {
+    const problems = files.flatMap((file) => {
+      return readerProblemsOf(fs.readFileSync(file, "utf8"), relative(file));
+    });
+    expect(problems).toEqual([]);
+  });
+
+  test("hundreds of negated assertions get a probe, each one that is about what a document holds", () => {
+    let probed = 0;
+    for (const file of files) {
+      for (const suite of yaml.loadAll(fs.readFileSync(file, "utf8"))) {
+        const lists = new Set();
+        for (const test of suite.tests) {
+          if (lists.has(test.asserts)) {
+            continue;
+          }
+          lists.add(test.asserts);
+          for (const assertion of test.asserts) {
+            const type = Object.keys(assertion).find((key) => {
+              return key in ASSERTION_KEYS;
+            });
+            if (
+              ANTONYMS.includes(type) !== (assertion.not === true) &&
+              !WHOLE_DOCUMENT_TYPES.includes(type) &&
+              !("documentSelector" in assertion)
+            ) {
+              probed++;
+            }
+          }
+        }
+      }
+    }
+    // 708 when this was written (and 8 more that select their documents
+    // themselves): far fewer, and the walk has stopped finding them.
+    expect(probed).toBeGreaterThan(600);
   });
 
   test("every refusal is checked: hundreds of them, each by its whole message", () => {
@@ -687,9 +974,12 @@ ${tests}`;
     return problemsOf(SUITE(tests), "planted_test.yaml");
   };
 
+  const readerProblemsFor = (tests) => {
+    return readerProblemsOf(SUITE(tests), "planted_test.yaml");
+  };
+
   test("a suite written as the guard asks reports nothing", () => {
-    expect(
-      problemsFor(`  - it: renders the app
+    const tests = `  - it: renders the app
     set:
       app.enabled: true
     capabilities:
@@ -742,9 +1032,95 @@ ${tests}`;
   - it: renders without failing
     asserts:
       - notFailedTemplate: {}
+`;
+
+    expect(problemsFor(tests)).toEqual([]);
+    expect(readerProblemsFor(tests)).toEqual([]);
+  });
+
+  test("the probe reader reads negated assertions with their keys in any order, and probes only those about what a document holds", () => {
+    expect(
+      readerProblemsFor(`  - it: checks what the app's documents hold
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers
+          content:
+            name: debug
+        template: templates/app.yaml
+      - template: templates/worker.yaml
+        not: true
+        equal:
+          path: spec.replicas
+          value: 0
+      - documentSelector:
+          path: kind
+          value: Service
+        notExists:
+          path: spec.externalIPs
+      - not: true
+        containsDocument:
+          kind: Secret
+          apiVersion: v1
+      - isNull:
+          path: spec.paused
+  - it: shares them
+    asserts: &checks
+      - notMatchRegexRaw:
+          pattern: password
+  - it: shares them again
+    asserts: *checks
 `),
     ).toEqual([]);
   });
+
+  test.each([
+    [
+      "an asserts list in flow style",
+      `  - it: renders
+    asserts: [{notExists: {path: spec.paused}}]
+`,
+      /reads nothing where YAML reads notExists, a probe before it/,
+    ],
+    [
+      "an assertion in flow style",
+      `  - it: renders
+    asserts:
+      - {notExists: {path: spec.paused}}
+`,
+      /reads \?, no probe where YAML reads notExists, a probe before it/,
+    ],
+    [
+      "a template written as a block scalar",
+      `  - it: renders
+    asserts:
+      - template: >-
+          templates/app.yaml
+        notExists:
+          path: spec.paused
+`,
+      /reads notExists, template >-, a probe before it where YAML reads notExists, template templates\/app.yaml, a probe before it/,
+    ],
+    [
+      "an assertion that is an alias of another test's",
+      `  - it: renders
+    asserts:
+      - &paused
+        notExists:
+          path: spec.paused
+  - it: renders again
+    asserts:
+      - *paused
+`,
+      /test "renders again" asserts\[0\]: the probe reader .* reads \?, no probe where YAML reads notExists, a probe before it/,
+    ],
+  ])(
+    "the probe reader cannot read %s, and says so",
+    (_label, tests, expected) => {
+      const problems = readerProblemsFor(tests);
+      expect(problems.length).toBe(1);
+      expect(problems[0]).toMatch(expected);
+    },
+  );
 
   const cases = [
     [

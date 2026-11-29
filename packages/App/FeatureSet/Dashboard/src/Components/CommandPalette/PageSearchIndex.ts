@@ -4173,7 +4173,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
     id: "openstack",
     title: "OpenStack",
     productPage: PageMap.OPENSTACK_CLOUDS,
-    icon: IconProp.Cloud,
+    icon: IconProp.ServerStack,
     iconColor: "blue",
     sections: [
       {
@@ -4656,7 +4656,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
     id: "workflows",
     title: "Workflows",
     productPage: PageMap.WORKFLOWS,
-    icon: IconProp.FlowDiagram,
+    icon: IconProp.Workflow,
     iconColor: "sky",
     sections: [
       {

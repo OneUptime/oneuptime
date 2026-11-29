@@ -91,8 +91,27 @@ function requestUrl(url: string, init?: SpecRequest): Promise<RawResult> {
   );
 }
 
+const SCOPED_DOCUMENT: JSONObject = {
+  openapi: "3.0.0",
+  info: {
+    title: "OneUptime OpenAPI Specification (incidents)",
+    version: "1.0.0",
+    description: "Scoped spec for incidents.",
+  },
+  paths: { "/incident/get-list": { post: { summary: "List incidents" } } },
+};
+const SCOPED_JSON_TEXT: string = JSON.stringify(SCOPED_DOCUMENT);
+const SCOPED_SPEC: OpenAPISpecResponse = {
+  gzip: zlib.gzipSync(Buffer.from(SCOPED_JSON_TEXT, "utf8")),
+  etag: 'W/"6b-scoped000000000000000000000"',
+  bytes: Buffer.byteLength(SCOPED_JSON_TEXT, "utf8"),
+};
+
 beforeAll(async () => {
   jest.spyOn(OpenAPIUtil, "getOpenAPISpecResponse").mockReturnValue(SPEC);
+  jest
+    .spyOn(OpenAPIUtil, "getScopedOpenAPISpecResponse")
+    .mockReturnValue(SCOPED_SPEC);
   const buildSpy: unknown = jest.spyOn(OpenAPIUtil, "buildOpenAPISpec");
   expect(buildSpy).toBeDefined();
 
@@ -285,5 +304,38 @@ describe("GET /api/openapi/spec", () => {
 
     expect(OpenAPIUtil.buildOpenAPISpec).not.toHaveBeenCalled();
     expect(LocalCache.getJSON("openapi", "spec")).toBeUndefined();
+  });
+
+  test("serves a scoped spec when ?group= is passed", async () => {
+    const result: RawResult = await request(
+      "/api/openapi/spec?group=incidents,monitors",
+      {
+        headers: { "accept-encoding": "gzip" },
+      },
+    );
+
+    expect(result.status).toBe(200);
+    expect(OpenAPIUtil.getScopedOpenAPISpecResponse).toHaveBeenCalledWith([
+      "incidents",
+      "monitors",
+    ]);
+    expect(result.headers["etag"]).toBe(SCOPED_SPEC.etag);
+    expect(JSON.parse(zlib.gunzipSync(result.body).toString("utf8"))).toEqual(
+      SCOPED_DOCUMENT,
+    );
+  });
+
+  test("returns 400 with valid group names when ?group= contains an unknown group", async () => {
+    const result: RawResult = await request(
+      "/api/openapi/spec?group=does-not-exist",
+    );
+
+    expect(result.status).toBe(400);
+    const parsed: Record<string, unknown> = JSON.parse(
+      result.body.toString("utf8"),
+    ) as Record<string, unknown>;
+    expect(String(parsed["message"])).toContain("does-not-exist");
+    expect(String(parsed["message"])).toContain("core");
+    expect(String(parsed["message"])).toContain("incidents");
   });
 });

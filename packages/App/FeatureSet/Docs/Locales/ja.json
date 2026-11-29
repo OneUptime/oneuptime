@@ -2,6 +2,7 @@
   "ui": {
     "docs": "ドキュメント",
     "documentation": "ドキュメント",
+    "apiReference": "APIリファレンス",
     "homePage": "ホームページ",
     "menu": "メニュー",
     "openNavigation": "ナビゲーションを開く",
@@ -252,7 +253,7 @@
     "Running a Runbook": "Runbook を実行する",
     "Runbook Triggers": "Runbook のトリガー",
     "Runbook Variables": "Runbook の変数",
-    "Runbook Agents": "Runbook エージェント",
+    "Runners": "Runner",
     "Runbook Configuration & Safety": "Runbook の設定と安全性",
     "Forms Overview": "フォームの概要",
     "Building a Form": "フォームの作成",

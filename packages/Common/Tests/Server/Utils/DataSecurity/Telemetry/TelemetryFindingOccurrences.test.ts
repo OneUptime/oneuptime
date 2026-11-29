@@ -6,6 +6,11 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import {
+  echoStatement,
+  echoStatementToShards,
+  readStatementValues,
+} from "../../../../Helpers/StatementEcho";
 import ExceptionInstance from "../../../../../Models/AnalyticsModels/ExceptionInstance";
 import Log from "../../../../../Models/AnalyticsModels/Log";
 import Metric from "../../../../../Models/AnalyticsModels/Metric";
@@ -119,8 +124,12 @@ function parameterAfter(statement: Statement, pattern: RegExp): unknown {
   return statement.query_params[match![1]!];
 }
 
+/*
+ * A statement's values as the query reads them: the data type's patterns are
+ * sent kept out of ClickHouse's records (#11623), hex, decoded here.
+ */
 function parameterValues(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params);
+  return readStatementValues(statement);
 }
 
 function options(
@@ -1505,20 +1514,27 @@ describe("where a finding's records are read", () => {
     const body: Statement = statementWith("body");
 
     expect(body.query).toMatch(
-      / AND body != '' AND match\(substringUTF8\(body, 1, \{p\d+:Int32\}\), \{p\d+:String\}\)/,
+      / AND body != '' AND match\(substringUTF8\(body, 1, \{p\d+:Int32\}\), unhex\(identity\(\{p\d+:String\}\)\)\)/,
     );
     expect(parameterValues(body)).toContain(ip);
     expect(parameterValues(body)).toContain(8192);
     expect(body.query).not.toContain(ip);
+    /*
+     * Kept out of ClickHouse's records (#11623): the type's patterns - a
+     * project's own among them - are hex in system.query_log, in a shard's
+     * query and in the plan lines.
+     */
+    expect(echoStatement(body)).not.toContain(ip);
+    expect(echoStatementToShards(body)).not.toContain(ip);
 
     // One attribute: its value under its key, the key bound.
     expect(statementWith("attributes.client.addr").query).toMatch(
-      / AND mapContains\(attributes, \{p\d+:String\}\) AND match\(substringUTF8\(attributes\[\{p\d+:String\}\], 1, \{p\d+:Int32\}\), \{p\d+:String\}\)/,
+      / AND mapContains\(attributes, \{p\d+:String\}\) AND match\(substringUTF8\(attributes\[\{p\d+:String\}\], 1, \{p\d+:Int32\}\), unhex\(identity\(\{p\d+:String\}\)\)\)/,
     );
 
     // A folded key: a key it stands for, whose value could hold it.
     expect(statementWith("attributes.peers[].addr").query).toMatch(
-      / AND arrayExists\(\(k, v\) -> match\(k, \{p\d+:String\}\) AND match\(substringUTF8\(v, 1, \{p\d+:Int32\}\), \{p\d+:String\}\), mapKeys\(attributes\), mapValues\(attributes\)\)/,
+      / AND arrayExists\(\(k, v\) -> match\(k, \{p\d+:String\}\) AND match\(substringUTF8\(v, 1, \{p\d+:Int32\}\), unhex\(identity\(\{p\d+:String\}\)\)\), mapKeys\(attributes\), mapValues\(attributes\)\)/,
     );
 
     // A span's events are JSON text there: read as they were.

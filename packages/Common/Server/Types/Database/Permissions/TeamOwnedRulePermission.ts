@@ -11,7 +11,7 @@ import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
 import Dictionary from "../../../../Types/Dictionary";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../../Types/Permission";
-import Text from "../../../../Types/Text";
+import nextQueryParameterName from "../QueryParameterName";
 import TeamOwnedRuleKinds, {
   ACTING_ON_EVERY_TEAM_OWNED_RULE,
   TeamOwnedRuleKind,
@@ -238,7 +238,7 @@ export default class TeamOwnedRulePermission {
     let ofTeams: string = "";
 
     if (data.teamIds) {
-      const name: string = `ruleOwningTeams_${Text.generateRandomText(10)}`;
+      const name: string = `ruleOwningTeams_${nextQueryParameterName()}`;
 
       data.parameters[name] = data.teamIds.map((teamId: ObjectID): string => {
         return teamId.toString();

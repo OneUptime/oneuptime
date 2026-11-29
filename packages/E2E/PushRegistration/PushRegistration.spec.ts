@@ -1581,9 +1581,9 @@ test.describe("critical alerts in the device list", () => {
     ]);
 
     // Under the words that say what the test did, quieter than them.
-    const [descriptionBox, hintBox] = await Promise.all([
-      page.getByTestId("confirm-modal-description").boundingBox(),
-      hint.boundingBox(),
+    const [descriptionBox, hintBox] = await boxesInOneFrame([
+      page.getByTestId("confirm-modal-description"),
+      hint,
     ]);
 
     expect(descriptionBox).not.toBeNull();

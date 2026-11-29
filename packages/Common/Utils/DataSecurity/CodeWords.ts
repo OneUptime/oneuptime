@@ -35,9 +35,29 @@
  * CodeWords.test.ts reads it against a list of people's names in many
  * languages, and against the eval set's and OneUptime's own log lines.
  *
+ * A line written in another language keeps the code's words of it too
+ * (#11339): those of German, French, Spanish, Portuguese, Italian, Dutch
+ * and Japanese (CodeWordsOfOtherLanguages), read as English's are - with
+ * their inflections, as an identifier's parts, a name that is also a word
+ * in lower case only - and Japanese, which runs its words together, by the
+ * words it is made of (japaneseWordParts). A name English's vocabulary
+ * keeps in lower case alone ("Page") is no other language's word written
+ * otherwise either.
+ *
  * Pure, and in time in line with the word's length: a lookup, a few
  * suffixes taken off, and an identifier split once.
  */
+
+import {
+  MAX_WORD_LENGTH_OF_OTHER_LANGUAGES,
+  JapanesePart,
+  holdsJapanese,
+  isCapitalizedAnywhereInGerman,
+  isNameLikeInOtherLanguage,
+  isWordOfOtherLanguage,
+  keptJapaneseParts,
+  readJapanese,
+} from "./CodeWordsOfOtherLanguages";
 
 // English's own small words: how any sentence is put together.
 const FUNCTION_WORDS: string = [
@@ -477,15 +497,17 @@ const PRODUCTS: string = [
  * identifier beside a word that is none ("getPrice", "willRetry"). Never
  * capitalized, nor in capitals, nor as an identifier of their own: "Will",
  * "PAGE", "bill_price". CodeWords.test.ts reads every name of its list
- * against the vocabulary, so a name the vocabulary would keep is listed
- * here or fails it.
+ * against the vocabulary - and CodeWordsOfOtherLanguages.test.ts the names
+ * of the languages after English, as their people write them ("Post",
+ * "Constant") - so a name the vocabulary would keep is listed here or
+ * fails it.
  */
 export const NAME_LIKE_WORDS: ReadonlySet<string> = new Set<string>(
   [
     "april august banks bill carter cassandra dev fields fuller green grant",
     "harding holder hooker hopper hung june lan lander lister long mark",
-    "masters max may mayer min packer page park parker ping porter price ram",
-    "sellers short turner walker weber webber will",
+    "masters max may mayer min packer page park parker ping porter post price",
+    "ram sellers short turner walker weber webber will constant",
   ]
     .join(" ")
     .split(" "),
@@ -493,8 +515,8 @@ export const NAME_LIKE_WORDS: ReadonlySet<string> = new Set<string>(
 
 /*
  * Of NAME_LIKE_WORDS, those code writes in capitals as an acronym or a
- * command: kept so, "RAM", "MAX", "PING". Capitalized they are names
- * ("Ram", "Max", "Ping").
+ * command: kept so, "RAM", "MAX", "PING", "POST". Capitalized they are
+ * names ("Ram", "Max", "Ping", "Post").
  */
 export const NAME_LIKE_ACRONYMS: ReadonlySet<string> = new Set<string>([
   "dev",
@@ -502,6 +524,7 @@ export const NAME_LIKE_ACRONYMS: ReadonlySet<string> = new Set<string>([
   "max",
   "min",
   "ping",
+  "post",
   "ram",
 ]);
 
@@ -914,10 +937,30 @@ function isWrittenAsCodeWritesIt(
  * vocabulary's.
  */
 export function isCodeWord(word: string, place: WordPlace): boolean {
-  if (!word || hasCharacterBeyondAscii(word)) {
+  if (!word) {
     return false;
   }
 
+  if (holdsJapanese(word)) {
+    const parts: Array<WordPart> = japaneseWordParts(word);
+
+    return (
+      parts.length > 0 &&
+      parts.every((part: WordPart): boolean => {
+        return part.isKept;
+      })
+    );
+  }
+
+  if (!hasCharacterBeyondAscii(word) && isEnglishCodeWord(word, place)) {
+    return true;
+  }
+
+  return isCodeWordOfOtherLanguage(word, place);
+}
+
+// isCodeWord, of a word of ASCII letters, as English writes it.
+function isEnglishCodeWord(word: string, place: WordPlace): boolean {
   const lower: string = word.toLowerCase();
 
   /*
@@ -980,6 +1023,234 @@ export function isCodeWord(word: string, place: WordPlace): boolean {
   }
 
   // "bill_price", "Grant-Page": names, however they are joined.
+  return (
+    hasPlainWord ||
+    parts.every((part: string): boolean => {
+      return part.length === 1;
+    })
+  );
+}
+
+// Where a word inside a run of Japanese stands: no sentence starts there.
+const INSIDE_A_SENTENCE: WordPlace = { atSentenceStart: false };
+
+export interface WordPart {
+  text: string;
+  isKept: boolean;
+}
+
+/*
+ * A word of Japanese, which runs its words together, parted into the words
+ * it is made of (CodeWordsOfOtherLanguages.readJapanese), each kept when it
+ * is one of the vocabulary's: a run of another script inside it - a
+ * username, an identifier - by isCodeWord, and a particle only beside a
+ * word kept (keptJapaneseParts). What is kept of "田中さんの注文が失敗し
+ * ました" is の注文が失敗しました, and 田中さん is masked.
+ */
+export function japaneseWordParts(word: string): Array<WordPart> {
+  const parts: Array<JapanesePart> = readJapanese(word);
+  const kept: Array<boolean> = keptJapaneseParts(
+    parts,
+    (run: string): boolean => {
+      return isCodeWord(run, INSIDE_A_SENTENCE);
+    },
+  );
+
+  return parts.map((part: JapanesePart, index: number): WordPart => {
+    return { text: part.text, isKept: kept[index]! };
+  });
+}
+
+/*
+ * A word of a Latin script: its letters, the marks on them, digits, and
+ * what an identifier, a hyphenated or an elided word is joined with
+ * ("E-Mail-Adresse", "l'utilisateur", "dell'ordine").
+ */
+const LATIN_SCRIPT_WORD: RegExp = /^[\p{Script=Latin}\p{M}\p{N}'’._\-/:]+$/u;
+const LETTER_OR_MARK: RegExp = /[\p{L}\p{M}]/u;
+
+function isUpperLetter(character: string): boolean {
+  return (
+    character !== character.toLowerCase() &&
+    character === character.toUpperCase()
+  );
+}
+
+function isLowerLetter(character: string): boolean {
+  return (
+    character !== character.toUpperCase() &&
+    character === character.toLowerCase()
+  );
+}
+
+// How a word of any cased script is written: casingOf beyond ASCII.
+function casingOfAnyScript(part: string): Casing {
+  if (part === part.toLowerCase()) {
+    return Casing.Lower;
+  }
+
+  if (part === part.toUpperCase()) {
+    return Casing.Upper;
+  }
+
+  const rest: string = part.slice(1);
+
+  return isUpperLetter(part[0]!) && rest === rest.toLowerCase()
+    ? Casing.Capitalized
+    : Casing.Mixed;
+}
+
+/*
+ * identifierParts beyond ASCII: a word's letters in the runs an identifier,
+ * a hyphenated or an elided word is written in - at what is no letter, and
+ * where its case turns.
+ */
+function partsOfAnyScript(word: string): Array<string> {
+  const parts: Array<string> = [];
+  let start: number = -1;
+
+  const end: (at: number) => void = (at: number): void => {
+    if (start >= 0 && at > start) {
+      parts.push(word.slice(start, at));
+    }
+
+    start = -1;
+  };
+
+  for (let index: number = 0; index < word.length; index++) {
+    const character: string = word[index]!;
+
+    if (!LETTER_OR_MARK.test(character)) {
+      end(index);
+      continue;
+    }
+
+    if (start < 0) {
+      start = index;
+      continue;
+    }
+
+    const next: string | undefined = word[index + 1];
+
+    if (
+      isUpperLetter(character) &&
+      (!isUpperLetter(word[index - 1]!) ||
+        (next !== undefined && isLowerLetter(next)))
+    ) {
+      end(index);
+      start = index;
+    }
+  }
+
+  end(word.length);
+
+  return parts;
+}
+
+// Whether a lower-case word is a name a vocabulary keeps in lower case alone: English's or another language's.
+function isNameLikeInAnyLanguage(lower: string): boolean {
+  return isNameLike(lower) || isNameLikeInOtherLanguage(lower);
+}
+
+/*
+ * Whether a word of another language's vocabulary is written as code
+ * writes it: in lower case; in capitals; capitalized where a sentence
+ * starts, inside an identifier, or - a German noun - anywhere. Never,
+ * but in lower case, a word that is also a person's name.
+ */
+function isWrittenAsCodeWritesItInOtherLanguage(
+  part: string,
+  lower: string,
+  place: WordPlace,
+  isWhole: boolean,
+): boolean {
+  const casing: Casing = casingOfAnyScript(part);
+
+  if (casing === Casing.Lower) {
+    return true;
+  }
+
+  if (isNameLikeInAnyLanguage(lower)) {
+    return false;
+  }
+
+  switch (casing) {
+    case Casing.Upper:
+      return true;
+    case Casing.Capitalized:
+      return (
+        place.atSentenceStart ||
+        !isWhole ||
+        isCapitalizedAnywhereInGerman(lower)
+      );
+    default:
+      return false;
+  }
+}
+
+/*
+ * isCodeWord, of a word of another language's vocabulary
+ * (CodeWordsOfOtherLanguages): a word written whole, as code writes it;
+ * or an identifier, a hyphenated or an elided word, every part of it a
+ * word of English's vocabulary or another language's, in any case, and
+ * one of them no person's name.
+ */
+function isCodeWordOfOtherLanguage(word: string, place: WordPlace): boolean {
+  if (word.length > MAX_WORD_LENGTH_OF_OTHER_LANGUAGES) {
+    return false;
+  }
+
+  const text: string = word.normalize("NFC");
+
+  if (!LATIN_SCRIPT_WORD.test(text)) {
+    return false;
+  }
+
+  const parts: Array<string> = partsOfAnyScript(text);
+
+  if (parts.length === 0) {
+    // Digits and joiners alone: no word to judge.
+    return true;
+  }
+
+  if (parts.length === 1) {
+    const part: string = parts[0]!;
+
+    if (part.length === 1) {
+      return true;
+    }
+
+    const lower: string = part.toLowerCase();
+
+    return (
+      isWordOfOtherLanguage(lower) &&
+      isWrittenAsCodeWritesItInOtherLanguage(
+        part,
+        lower,
+        place,
+        part.length === text.length,
+      )
+    );
+  }
+
+  let hasPlainWord: boolean = false;
+
+  for (const part of parts) {
+    if (part.length === 1) {
+      continue;
+    }
+
+    const lower: string = part.toLowerCase();
+
+    if (!isVocabularyWord(lower) && !isWordOfOtherLanguage(lower)) {
+      return false;
+    }
+
+    if (!isNameLikeInAnyLanguage(lower)) {
+      hasPlainWord = true;
+    }
+  }
+
   return (
     hasPlainWord ||
     parts.every((part: string): boolean => {

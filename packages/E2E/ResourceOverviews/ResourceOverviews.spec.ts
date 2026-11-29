@@ -9,6 +9,7 @@ import {
 } from "../SuiteHelpers/LocaleChunks";
 import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { dropdownControlOf } from "../SuiteHelpers/Dropdowns";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A resource's Overview drawn with ResourceOverview - a service's, a
@@ -725,10 +726,10 @@ test.describe("the labels: the header's from 640px, a card of their own on a pho
     await expect(headerLabels(page)).toBeHidden();
 
     // Under the Details card, inside the page.
-    const cardBox: Box = await boxOf(card);
-    const details: Box = await boxOf(
+    const [cardBox, details] = (await boxesInOneFrame([
+      card,
       page.getByTestId("resource-overview-details-body"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(cardBox.y).toBeGreaterThan(details.y + details.height);
     expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(PHONE.width);
     await expectNoSidewaysScroll(page);
@@ -864,8 +865,10 @@ test.describe("the hero: the description under the name, the controls at the row
       (await description.getAttribute("id")) || "",
     );
     // Under the words, its own words starting where theirs do.
-    const closed: Box = await boxOf(description);
-    const toggleBox: Box = await boxOf(toggle);
+    const [closed, toggleBox] = (await boxesInOneFrame([
+      description,
+      toggle,
+    ])) as [FrameBox, FrameBox];
     expect(toggleBox.y).toBeGreaterThanOrEqual(closed.y + closed.height - 0.5);
     expect(Math.abs(toggleBox.x + 6 - closed.x)).toBeLessThanOrEqual(1);
     await screenshot(page, "resource-overview-service-description-phone");
@@ -930,19 +933,15 @@ test.describe("the hero: the description under the name, the controls at the row
       }),
     ).toBe(false);
 
-    const row: Box = await boxOf(
+    const [row, title, select] = (await boxesInOneFrame([
       page.getByTestId("resource-overview-header-row"),
-    );
-    const title: Box = await boxOf(
       page.getByTestId("resource-overview-title-block"),
-    );
-    const select: Box = await boxOf(
       dropdownControlOf(
         page
           .getByTestId("resource-overview-controls")
           .getByRole("combobox", { name: "Auto-refresh" }),
       ),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(select.y).toBeGreaterThanOrEqual(title.y + title.height);
     expect(row.x + row.width - (select.x + select.width)).toBeLessThanOrEqual(
       1,
@@ -960,19 +959,15 @@ test.describe("the hero: the description under the name, the controls at the row
       await page.setViewportSize({ width, height: 900 });
       await openOverview(page, SERVICE_PAGE);
 
-      const row: Box = await boxOf(
+      const [row, title, select] = (await boxesInOneFrame([
         page.getByTestId("resource-overview-header-row"),
-      );
-      const title: Box = await boxOf(
         page.getByTestId("resource-overview-title-block"),
-      );
-      const select: Box = await boxOf(
         dropdownControlOf(
           page
             .getByTestId("resource-overview-controls")
             .getByRole("combobox", { name: "Auto-refresh" }),
         ),
-      );
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       // Under the title, ending where the row ends.
       expect(select.y).toBeGreaterThanOrEqual(title.y + title.height);
@@ -986,15 +981,13 @@ test.describe("the hero: the description under the name, the controls at the row
 
     await page.setViewportSize(PHONE);
     await openOverview(page, SERVICE_PAGE);
-    const row: Box = await boxOf(
+    const [row, picker] = (await boxesInOneFrame([
       page.getByTestId("resource-overview-header-row"),
-    );
-    const picker: Box = await boxOf(
       page
         .getByTestId("resource-overview-controls")
         .getByRole("button")
         .first(),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(picker.x - row.x)).toBeLessThanOrEqual(1);
   });
 
@@ -1006,12 +999,10 @@ test.describe("the hero: the description under the name, the controls at the row
     await page.setViewportSize(LAPTOP);
     await openOverview(page, SERVICE_PAGE);
 
-    const title: Box = await boxOf(
+    const [title, controls] = (await boxesInOneFrame([
       page.getByRole("heading", { level: 1 }).last(),
-    );
-    const controls: Box = await boxOf(
       page.getByTestId("resource-overview-controls"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(controls.x).toBeGreaterThan(title.x + title.width);
     expect(controls.y).toBeLessThan(title.y + title.height);
     await expect(page.getByTestId("resource-hero-description")).toHaveText(
@@ -1027,16 +1018,14 @@ test.describe("the hero: the description under the name, the controls at the row
     await page.setViewportSize(TABLET);
     await openOverview(page, DATABASE_PAGE, "dir=rtl");
 
-    const row: Box = await boxOf(
+    const [row, select] = (await boxesInOneFrame([
       page.getByTestId("resource-overview-header-row"),
-    );
-    const select: Box = await boxOf(
       dropdownControlOf(
         page
           .getByTestId("resource-overview-controls")
           .getByRole("combobox", { name: "Auto-refresh" }),
       ),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(select.x - row.x)).toBeLessThanOrEqual(1);
 
     const description: Locator = page.getByTestId("resource-hero-description");
@@ -1242,12 +1231,10 @@ test.describe("the services tables fit their cards", () => {
     await openOverview(page, QUEUE_PAGE, "callers=busy");
 
     // The two cards share the row.
-    const producers: Box = await boxOf(
+    const [producers, consumers] = (await boxesInOneFrame([
       page.getByTestId("message-queue-producers"),
-    );
-    const consumers: Box = await boxOf(
       page.getByTestId("message-queue-consumers"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(producers.y - consumers.y)).toBeLessThanOrEqual(1);
     expect(consumers.x).toBeGreaterThan(producers.x + producers.width);
 
@@ -1298,8 +1285,10 @@ test.describe("the services tables fit their cards", () => {
     const row: Locator = table
       .getByTestId("message-queue-consumers-row")
       .first();
-    const name: Box = await boxOf(row.getByRole("rowheader"));
-    const tableBox: Box = await boxOf(table);
+    const [name, tableBox] = (await boxesInOneFrame([
+      row.getByRole("rowheader"),
+      table,
+    ])) as [FrameBox, FrameBox];
 
     // Its name has the table's width, less its padding.
     expect(name.width).toBeGreaterThan(tableBox.width - 40);
@@ -1989,10 +1978,10 @@ test.describe("the serverless function's Security card in German and in Persian"
 
         if (isRightToLeft) {
           // Right to left, the header's link sits at its end: the card's left.
-          const cardBox: Box = await boxOf(card);
-          const linkBox: Box = await boxOf(
+          const [cardBox, linkBox] = (await boxesInOneFrame([
+            card,
             card.getByTestId("resource-security-open-in-security-events"),
-          );
+          ])) as [FrameBox, FrameBox];
           expect(linkBox.x - cardBox.x).toBeLessThan(
             cardBox.x + cardBox.width - (linkBox.x + linkBox.width),
           );

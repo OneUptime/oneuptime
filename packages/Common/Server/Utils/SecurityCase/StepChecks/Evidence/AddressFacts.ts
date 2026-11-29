@@ -10,7 +10,11 @@ import { SecurityEntityType } from "../../../../../Types/SecurityCase/SecurityEn
 import SecurityEventService from "../../../../Services/SecurityEventService";
 import ThreatIntelIndicatorService from "../../../../Services/ThreatIntelIndicatorService";
 import { getQuerySettings } from "../../../AnalyticsDatabase/QuerySettingsHelper";
-import { SQL, Statement } from "../../../AnalyticsDatabase/Statement";
+import {
+  SQL,
+  Statement,
+  keptOutList,
+} from "../../../AnalyticsDatabase/Statement";
 /*
  * The connections, taken from ConnectionsLoader when the facts are first read,
  * never imported at load: the step checks load with SecurityCaseTaskService,
@@ -84,10 +88,7 @@ export function buildSignedInUsersStatement(data: {
     }} AND statusName = ${{
       type: TableColumnType.Text,
       value: SUCCESS_STATUS_NAME,
-    }} AND principalIp IN ${{
-      type: TableColumnType.ArrayText,
-      value: getAddressRequestSpellings(data.address),
-    }} AND principalUser != ''`,
+    }} AND principalIp IN ${keptOutList(getAddressRequestSpellings(data.address))} AND principalUser != ''`,
   );
   statement.append(getQuerySettings(ADDRESS_REQUESTS_READ_LIMIT));
 

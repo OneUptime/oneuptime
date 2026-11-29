@@ -9,6 +9,7 @@ import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A new project's first on-call policy, in a browser, against the offline
@@ -504,10 +505,10 @@ test.describe("the guided setup, from On-Call itself (#7148)", () => {
     );
 
     // The setup first, on the same row as Create, at 1280px.
-    const [setupBox, createBox] = await Promise.all([
-      box(setup),
-      box(page.getByTestId(SHOWCASE_BUTTON)),
-    ]);
+    const [setupBox, createBox] = (await boxesInOneFrame([
+      setup,
+      page.getByTestId(SHOWCASE_BUTTON),
+    ])) as [FrameBox, FrameBox];
     expect(setupBox.x).toBeLessThan(createBox.x);
     expect(Math.abs(setupBox.y - createBox.y)).toBeLessThan(2);
 
@@ -583,11 +584,11 @@ test.describe("the switch's row, wherever it is drawn", () => {
     const toggle: Locator = everyNewEventSwitch(page);
     await expect(toggle).toBeVisible();
 
-    const dialogBox: { x: number; width: number } = await box(dialog(page));
-    const toggleBox: { x: number; y: number; width: number; height: number } =
-      await box(toggle);
-    const labelBox: { x: number; y: number; width: number; height: number } =
-      await box(switchLabel(page, SWITCH));
+    const [dialogBox, toggleBox, labelBox] = (await boxesInOneFrame([
+      dialog(page),
+      toggle,
+      switchLabel(page, SWITCH),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // The switch at the start of the row, its label after it, both inside.
     expect(toggleBox.x).toBeGreaterThanOrEqual(dialogBox.x);
@@ -645,10 +646,10 @@ test.describe("the switch's row, wherever it is drawn", () => {
     await expect(toggle).toHaveAttribute("aria-checked", "true");
     await expect(dialog(page)).toContainText(PERSIAN[SWITCH_DESCRIPTION]!);
 
-    const toggleBox: { x: number; width: number } = await box(toggle);
-    const labelBox: { x: number; width: number } = await box(
+    const [toggleBox, labelBox] = (await boxesInOneFrame([
+      toggle,
       switchLabel(page, persian),
-    );
+    ])) as [FrameBox, FrameBox];
 
     // Right to left: the switch on the right, its words to its left.
     expect(toggleBox.x).toBeGreaterThanOrEqual(labelBox.x + labelBox.width);

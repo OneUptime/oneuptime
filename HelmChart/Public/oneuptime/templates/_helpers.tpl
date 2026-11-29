@@ -1016,7 +1016,7 @@ the button when it is set; the secret is in oneuptime.env.runtime.
 - name: HOME_PORT
   value: {{ $.Values.home.ports.http | squote }}
 - name: WORKER_CONCURRENCY
-  value: {{ $.Values.app.workerConcurrency | default 100 | squote }}
+  value: {{ .WorkerConcurrency | default $.Values.app.workerConcurrency | default 100 | squote }}
 # Ack mode for telemetry ClickHouse inserts. Default false = fire-and-forget
 # async inserts (ClickHouse owns flushing; acks mean "accepted into the
 # async-insert buffer"). Set true to make acks wait for the durable flush —

@@ -149,7 +149,7 @@ describe("Project.defaultTableColumns: the column", () => {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ]);
   });

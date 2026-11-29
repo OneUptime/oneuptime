@@ -121,19 +121,67 @@ func recoveryHoursText(hours *recoveryHoursSimple) string {
 	return string(raw)
 }
 
+/*
+ * activeHoursUnder is stored hours with their type under each key given, and
+ * under no other: a criteria's hours are kept as they were sent, so a
+ * monitor holds whichever spelling its writer sent (#11514).
+ */
+func activeHoursUnder(t *testing.T, hours map[string]interface{}, typeKeys ...string) map[string]interface{} {
+	t.Helper()
+	kept := monitorStepsTestJSONCopy(t, hours)
+	value, ok := kept["value"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("%v holds no restriction", hours)
+	}
+	restrictionType, named := value["restrictionType"]
+	if !named {
+		restrictionType = value["restictionType"]
+	}
+	delete(value, "restrictionType")
+	delete(value, "restictionType")
+	for _, key := range typeKeys {
+		value[key] = restrictionType
+	}
+	return kept
+}
+
+/*
+ * withTheOlderSpellingToo is hours as the provider sends them: as the
+ * server's own code writes them, with the type under its older spelling
+ * too, which is all a server before 18.0.0 reads (monitorStepsActiveHoursToAPI).
+ * The server writes that spelling itself while it is deprecated in
+ * answers, and not once it is gone (#11515); the provider keeps sending it.
+ */
+func withTheOlderSpellingToo(t *testing.T, hours map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	return activeHoursUnder(t, hours, "restrictionType", "restictionType")
+}
+
 func TestMonitorStepsActiveHours_WrittenAsTheServerWritesThem(t *testing.T) {
 	cases := loadRecoveryHoursCases(t)
 
 	for _, c := range cases.Written {
 		t.Run(c.Name, func(t *testing.T) {
 			got := monitorStepsTestNormalizeJSON(t, monitorStepsActiveHoursToAPI(recoveryHoursAttrs(t, c.Days, c.From, c.To), c.Timezone))
-			want := monitorStepsTestNormalizeJSON(t, c.Stored)
+			want := monitorStepsTestNormalizeJSON(t, withTheOlderSpellingToo(t, c.Stored))
 			if !reflect.DeepEqual(got, want) {
 				gotJSON, _ := json.MarshalIndent(got, "", "  ")
 				wantJSON, _ := json.MarshalIndent(want, "", "  ")
-				t.Fatalf("%v %s to %s in %s is written as\n%s\nthe server writes\n%s", c.Days, c.From, c.To, c.Timezone, gotJSON, wantJSON)
+				t.Fatalf("%v %s to %s in %s is written as\n%s\nthe server writes, with the older spelling beside its type\n%s", c.Days, c.From, c.To, c.Timezone, gotJSON, wantJSON)
 			}
 		})
+	}
+}
+
+// The provider sends the type under both spellings: its name, which every
+// server since 18.0.0 reads, and restictionType, which every server reads.
+func TestMonitorStepsActiveHours_SentUnderBothSpellingsOfTheirType(t *testing.T) {
+	sent := monitorStepsActiveHoursToAPI(recoveryHoursAttrs(t, []int64{0, 1, 2, 3, 4}, "08:00", "18:00"), "Europe/Oslo")
+	value, _ := sent["value"].(map[string]interface{})
+	for _, key := range []string{"restrictionType", "restictionType"} {
+		if value[key] != "Weekly" {
+			t.Errorf("the hours are sent with %s %v, want Weekly", key, value[key])
+		}
 	}
 }
 
@@ -300,11 +348,13 @@ func TestMonitorStepsCriteria_RecoveryConditionAndActiveHoursReadAndSentAgain(t 
 		t.Fatalf("active_hours holds %d days", got)
 	}
 
-	// Sent again exactly as the dashboard kept them.
+	// Sent again exactly as the dashboard kept them, the hours' type under
+	// the older spelling too.
 	sent, diags := MonitorStepsToAPI(ctx, list)
 	monitorStepsTestFatalOnDiagError(t, "ToAPI", diags)
 	sentCriteria := recoveryHoursCriteriaOf(t, monitorStepsTestNormalizeJSON(t, sent))
 	storedCriteria := recoveryHoursCriteriaOf(t, monitorStepsTestNormalizeJSON(t, stored))
+	storedCriteria["activeHours"] = monitorStepsTestNormalizeJSON(t, withTheOlderSpellingToo(t, storedCriteria["activeHours"].(map[string]interface{})))
 	for _, key := range []string{"recoveryFilters", "recoveryFilterCondition", "activeHours", "activeHoursTimezone"} {
 		if !reflect.DeepEqual(sentCriteria[key], storedCriteria[key]) {
 			gotJSON, _ := json.Marshal(sentCriteria[key])
@@ -410,7 +460,8 @@ func recoveryHoursConfig(tf *stepValuesTerraform, name string, steps tftypes.Val
 	})
 }
 
-// The stored criteria's four settings, as JSON, to compare.
+// The stored criteria's four settings, as JSON, to compare: the hours with
+// their type under both spellings, as the provider sends them back.
 func recoveryHoursStoredSettings(t *testing.T, api *stepValuesAPI, id string) string {
 	t.Helper()
 	api.mu.Lock()
@@ -419,6 +470,9 @@ func recoveryHoursStoredSettings(t *testing.T, api *stepValuesAPI, id string) st
 	settings := map[string]interface{}{}
 	for _, key := range []string{"recoveryFilters", "recoveryFilterCondition", "activeHours", "activeHoursTimezone"} {
 		settings[key] = criteria[key]
+	}
+	if hours, ok := settings["activeHours"].(map[string]interface{}); ok {
+		settings["activeHours"] = withTheOlderSpellingToo(t, hours)
 	}
 	raw, _ := json.Marshal(settings)
 	return string(raw)
@@ -494,7 +548,7 @@ func TestMonitorStepsRecoveryAndActiveHours_WrittenByTerraformAndMovedInTheDashb
 	// recovery condition, All.
 	api.mu.Lock()
 	criteria := recoveryHoursCriteriaOf(t, api.rows["/monitor"][id]["monitorSteps"])
-	if !reflect.DeepEqual(monitorStepsTestNormalizeJSON(t, criteria["activeHours"]), monitorStepsTestNormalizeJSON(t, cases.written(t, "weekdays in Oslo").Stored)) {
+	if !reflect.DeepEqual(monitorStepsTestNormalizeJSON(t, criteria["activeHours"]), monitorStepsTestNormalizeJSON(t, withTheOlderSpellingToo(t, cases.written(t, "weekdays in Oslo").Stored))) {
 		api.mu.Unlock()
 		t.Fatalf("the apply stored the hours as %v, not as the dashboard writes them", criteria["activeHours"])
 	}
@@ -522,10 +576,86 @@ func TestMonitorStepsRecoveryAndActiveHours_WrittenByTerraformAndMovedInTheDashb
 	criteria = recoveryHoursCriteriaOf(t, api.rows["/monitor"][id]["monitorSteps"])
 	hours := monitorStepsTestNormalizeJSON(t, criteria["activeHours"])
 	api.mu.Unlock()
-	if !reflect.DeepEqual(hours, monitorStepsTestNormalizeJSON(t, cases.written(t, "weekdays in Oslo").Stored)) {
+	if !reflect.DeepEqual(hours, monitorStepsTestNormalizeJSON(t, withTheOlderSpellingToo(t, cases.written(t, "weekdays in Oslo").Stored))) {
 		t.Fatalf("the apply stored the hours as %v, not the configuration's", hours)
 	}
 	if changed := tf.changes("oneuptime_monitor", tf.refresh("oneuptime_monitor", restored), config); len(changed) > 0 {
 		t.Fatalf("the plan after putting the hours back changes %v", changed)
+	}
+}
+
+/*
+ * Hours kept under one spelling of their type alone: its name, as the
+ * dashboard keeps them once answers leave the older spelling out (#11515),
+ * or restictionType, as a server before 18.0.0 or an older client kept
+ * them. A criteria's hours are kept as they were sent, so a monitor can hold
+ * either. Each reads as the same hours: an import plans no change of the
+ * steps, an apply that writes them keeps the same windows - the type under
+ * both spellings, as the provider sends it - and the refresh after plans no
+ * change (#11514).
+ */
+func TestMonitorStepsActiveHours_KeptUnderOneSpellingImportAndApplyAsTheSameHours(t *testing.T) {
+	cases := loadRecoveryHoursCases(t)
+
+	for _, spelling := range []struct {
+		name     string
+		typeKeys []string
+	}{
+		{"its name alone", []string{"restrictionType"}},
+		{"the older spelling alone", []string{"restictionType"}},
+	} {
+		t.Run(spelling.name, func(t *testing.T) {
+			api := newStepValuesAPI(t)
+			tf := newStepValuesTerraform(t, api)
+
+			dashboard := recoveryHoursDashboardCriteria(t, cases)
+			dashboard["activeHours"] = activeHoursUnder(t, cases.written(t, "weekdays in Oslo").Stored, spelling.typeKeys...)
+			id := api.add(t, "/monitor", map[string]interface{}{
+				"name":         "Office access point",
+				"monitorType":  "Website",
+				"monitorSteps": monitorStepWire("https://example.com/", dashboard, map[string]interface{}{"requestType": "GET"}),
+			})
+
+			imported := tf.importResource("oneuptime_monitor", id)
+			config := recoveryHoursConfig(tf, "Office access point", recoveryHoursConfiguredSteps(t, tf, dashboard))
+			if changed := tf.changes("oneuptime_monitor", imported, config); containsString(changed, "monitor_steps") {
+				t.Fatalf("the plan after the import changes the steps: %v", changed)
+			}
+
+			// The hours read as the dashboard set them: weekdays, 08:00 to 18:00.
+			read, diags := MonitorStepsFromAPI(tf.ctx, monitorStepsTestJSONCopy(t, monitorStepWire("https://example.com/", dashboard, nil)))
+			monitorStepsTestFatalOnDiagError(t, "FromAPI", diags)
+			readCriteria := read.Elements()[0].(types.Object).Attributes()["criteria"].(types.List).Elements()[0].(types.Object).Attributes()
+			if readCriteria["active_hours"].IsNull() {
+				t.Fatalf("the hours read as none")
+			}
+			hours := readCriteria["active_hours"].(types.Object).Attributes()
+			if got := hours["from"].(types.String).ValueString() + "-" + hours["to"].(types.String).ValueString(); got != "08:00-18:00" {
+				t.Fatalf("active_hours read as %s", got)
+			}
+			if got := len(hours["days"].(types.List).Elements()); got != 5 {
+				t.Fatalf("active_hours holds %d days", got)
+			}
+
+			edited := map[string]interface{}{}
+			for key, value := range dashboard {
+				edited[key] = value
+			}
+			edited["description"] = "The office's access point is down."
+			editedConfig := recoveryHoursConfig(tf, "Office access point", recoveryHoursConfiguredSteps(t, tf, edited))
+			applied := tf.apply("oneuptime_monitor", imported, editedConfig)
+
+			api.mu.Lock()
+			criteria := recoveryHoursCriteriaOf(t, api.rows["/monitor"][id]["monitorSteps"])
+			kept := monitorStepsTestNormalizeJSON(t, criteria["activeHours"])
+			api.mu.Unlock()
+			if want := monitorStepsTestNormalizeJSON(t, withTheOlderSpellingToo(t, dashboard["activeHours"].(map[string]interface{}))); !reflect.DeepEqual(kept, want) {
+				t.Fatalf("after the apply OneUptime keeps the hours as\n%v\nnot the dashboard's, under both spellings\n%v", kept, want)
+			}
+
+			if changed := tf.changes("oneuptime_monitor", tf.refresh("oneuptime_monitor", applied), editedConfig); len(changed) > 0 {
+				t.Fatalf("the plan after the apply changes %v", changed)
+			}
+		})
 	}
 }
