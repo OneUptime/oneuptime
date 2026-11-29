@@ -1,6 +1,6 @@
 # CrowdSec
 
-Motta varslene fra [CrowdSec](https://www.crowdsec.net/) i sikkerhetshendelsene i OneUptime etter hvert som CrowdSec utløser dem, og blokker adressene på blokkeringslisten til prosjektet ditt med CrowdSec. CrowdSecs egen varslingsplugin sender hvert varsel til en CrowdSec-tilkobling, som åpner saker fra deteksjonene til CrowdSec. Når du slår på blokkering, utestenger OneUptime hver adresse og hvert nettverk du blokkerer, gjennom Local API-et til CrowdSec, utfordrer med en captcha der bouncerne dine kan vise en, og hver bouncer som leser Local API-et, håndhever det. Når CrowdSec selv utestenger en av dine egne adresser, sier OneUptime fra med en gang.
+Motta varslene fra [CrowdSec](https://www.crowdsec.net/) i sikkerhetshendelsene i OneUptime etter hvert som CrowdSec utløser dem, blokker adressene på blokkeringslisten til prosjektet ditt med CrowdSec, og sammenlign hendelsene dine med adressene CrowdSec utestenger. CrowdSecs egen varslingsplugin sender hvert varsel til en CrowdSec-tilkobling, som åpner saker fra deteksjonene til CrowdSec. Når du slår på blokkering, utestenger OneUptime hver adresse og hvert nettverk du blokkerer, gjennom Local API-et til CrowdSec, utfordrer med en captcha der bouncerne dine kan vise en, og hver bouncer som leser Local API-et, håndhever det. Når CrowdSec selv utestenger en av dine egne adresser, sier OneUptime fra med en gang. En feed med trusselsinformasjon leser CrowdSecs beslutninger slik en bouncer gjør, så også en pålogging eller en VPN-økt fra en adresse CrowdSec har utestengt et annet sted, gir treff.
 
 :::cards
 - [Sett opp tilkoblingen](#sett-opp-tilkoblingen): En tilkobling, og varslingen som sender varslene fra CrowdSec til den.
@@ -8,6 +8,7 @@ Motta varslene fra [CrowdSec](https://www.crowdsec.net/) i sikkerhetshendelsene 
 - [Blokker adresser med CrowdSec](#blokker-adresser-med-crowdsec): Utesteng adressene og nettverkene på blokkeringslisten din i CrowdSec, eller utfordre dem med en captcha.
 - [Din egen CA, og maskiner med et sertifikat](#et-local-api-bak-din-egen-ca): Nå et Local API som din egen CA har signert, og logg på med et TLS-sertifikat.
 - [Når CrowdSec utestenger din egen adresse](#når-crowdsec-utestenger-en-av-dine-egne-adresser): Saken den åpner, og løsningen.
+- [Les CrowdSecs beslutninger](#les-crowdsecs-beslutninger): Adressene CrowdSec utestenger, inkludert fellesskapets blokkeringsliste, som en feed med trusselsinformasjon.
 - [Les CrowdSecs blokkeringslister](#les-crowdsecs-blokkeringslister): Listene CrowdSec Console leverer, som en feed med trusselsinformasjon.
 - [Feilsøking](#feilsøking): Hva hver feil betyr, og hva du skal endre.
 :::
@@ -29,6 +30,7 @@ Local API-et til CrowdSec gir hvert varsel som en profil sender til en varsling,
 - CrowdSec 1.5 eller nyere, med Local API-et og `http`-varslingspluginen som følger med. Denne siden er skrevet ut fra CrowdSec v1.8.2.
 - Utgående HTTPS fra verten som kjører Local API-et til CrowdSec, til OneUptime-instansen din.
 - For også å blokkere adresser: et Local API som OneUptime kan nå, og en maskin for OneUptime, med et passord eller et TLS-klientsertifikat (se [Blokker adresser med CrowdSec](#blokker-adresser-med-crowdsec)).
+- For å lese CrowdSecs beslutninger: et Local API som OneUptime kan nå, og en bouncer for OneUptime (se [Les CrowdSecs beslutninger](#les-crowdsecs-beslutninger)).
 
 ## Sett opp tilkoblingen
 
@@ -219,11 +221,45 @@ En privat adresse teller bare der en av oppføringene dine nevner den, for eksem
 
 Hvis adressen tilhører en proxy, utestengte CrowdSec den fordi den leste forespørslene fra proxyen som proxyens egne: La webserveren bak proxyen logge klientadressen for hver forespørsel (`X-Forwarded-For`), så CrowdSec vurderer klienten.
 
+## Les CrowdSecs beslutninger
+
+En [feed med trusselsinformasjon](/docs/telemetry/threat-intelligence) med kilden **CrowdSec-beslutninger** leser beslutningene Local API-et ditt har, slik en av bouncerne leser dem, og sammenligner resten av hendelsene dine med dem: En pålogging, en VPN-økt eller en flyt fra en adresse CrowdSec utestenger, gir treff, selv om CrowdSec aldri så den. Den leser hver beslutning, uansett hvem som tok den: CrowdSecs egne deteksjoner, fellesskapets blokkeringsliste som bare en Security Engine mottar, Console og blokkeringslistene den abonnerer på, og en person med `cscli decisions add`.
+
+:::steps
+### Legg til en bouncer for OneUptime
+
+Legg til en egen bouncer for OneUptime på CrowdSec-verten; kommandoen skriver ut API-nøkkelen:
+
+```bash
+sudo cscli bouncers add oneuptime-threat-intel
+```
+
+Nøkkelen til en bouncer leser bare beslutninger. Bruk aldri nøkkelen til en annen bouncer på nytt: Local API-et holder rede på hvor hver bouncer er i beslutningene sine, og to lesere av én nøkkel ville hver gå glipp av det som ble sendt til den andre.
+
+### La OneUptime nå Local API-et
+
+Local API-et lytter på `127.0.0.1:8080` med mindre noe annet er angitt: Sett `api.server.listen_uri` i `config.yaml` til CrowdSec, server det over TLS eller bak en `https`-proxy, og slipp OneUptimes adresser gjennom brannmuren din. En feed kontrollerer sertifikatet til Local API-et mot CA-ene OneUptime stoler på for hver forespørsel, og tar ikke imot et eget CA-sertifikat: Et Local API som din egen CA har signert, leses av en tilkobling (se [Et Local API bak din egen CA](#et-local-api-bak-din-egen-ca)), ikke av en feed.
+
+### Opprett feeden
+
+Åpne **Produkter → Sikkerhetshendelser → Deteksjoner → Trusselsinformasjon**, klikk på **Opprett Feed med trusselsinformasjon**, velg **CrowdSec-beslutninger**, og fyll ut **Local API-URL**, som en bouncers `api_url`, og **Bouncer-API-nøkkel**. En ny CrowdSec-feed leses hvert 5. minutt.
+:::
+
+Slik leser feeden beslutninger:
+
+- Gjennom beslutningsstrømmen, `GET /v1/decisions/stream`, slik en bouncer gjør: hver gjeldende beslutning ved første henting og én gang om dagen (`startup=true`), og innimellom det som er endret siden siste henting. Den ber om hver beslutning (`dedup=false`), om adresser og områder, og ingen av OneUptimes egne (`scenarios_not_containing=oneuptime/`).
+- Hver beslutning er en indikator, med scenarioet som navn, så lenge beslutningen varer: Den slutter å treffe når beslutningen opphører, hentet eller ikke. En beslutning som er slettet med `cscli decisions delete`, slutter å treffe ved neste henting.
+- En beslutning om et område, slik blokkeringslistene i Console lager, treffes av hver adresse i området. En beslutning i simulering, som CrowdSec ikke håndhever noe sted, leses ikke.
+- OneUptimes egne utestengninger, opprettet under scenarioet `oneuptime/blocklist` når [Blokker adresser med CrowdSec](#blokker-adresser-med-crowdsec) er slått på, leses aldri tilbake som indikatorer, så en blokkering kommer aldri tilbake som trusselsinformasjon som blokkerer den på nytt.
+- Når en henting mislykkes, kan Local API-et allerede ha flyttet bounceren videre, så neste henting leser alle beslutninger på nytt. Det gjør også den første hentingen etter en ny **Local API-URL** eller **Bouncer-API-nøkkel**.
+
+Beslutningene tilhører CrowdSec: Du kan bruke det Security Engine-en din mottar, i dine egne verktøy, men aldri gi det videre. Indikatorene til en feed sammenlignes bare med hendelsene i dens eget prosjekt og deles aldri med et annet prosjekt.
+
 ## Les CrowdSecs blokkeringslister
 
 CrowdSec Console leverer blokkeringslistene organisasjonen din abonnerer på, som en Raw IP List-integrasjon: én adresse per linje, bak et brukernavn og et passord. En [feed med trusselsinformasjon](/docs/telemetry/threat-intelligence) leser dem og sammenligner hendelsene dine med dem:
 
-1. Opprett en Raw IP List-integrasjon i CrowdSec Console, med IP-aggregering slått av: OneUptime sammenligner adresser, ikke områder. Kopier endepunktet, brukernavnet og passordet.
+1. Opprett en Raw IP List-integrasjon i CrowdSec Console. IP-aggregering kan være slått på: Et område den lager, som `198.51.100.0/24`, treffes av hver adresse i området. Kopier endepunktet, brukernavnet og passordet.
 2. Åpne **Produkter → Sikkerhetshendelser → Deteksjoner → Trusselsinformasjon** i OneUptime, klikk på **Opprett Feed med trusselsinformasjon**, og velg **Liste over indikatorer**.
 3. Lim inn endepunktet som **Liste-URL**, velg **Brukernavn og passord** under **Pålogging**, og lim inn begge. På CrowdSecs Community-plan, som tillater én nedlasting per dag, setter du **Henteintervall (minutter)** til `1440`.
 
@@ -276,6 +312,10 @@ Med et klientsertifikat sier feilen hva Local API-et ville ha: en OU som `api.se
 Hold musepekeren over **Håndhevet hos** for blokkeringen: Den nevner en tillatelsesliste som inneholder adressen, en utfordring CrowdSec ikke bruker mens **Utfordre med captcha** er slått av, eller feilen fra Local API-et. En blokkering CrowdSec har, sier som hva CrowdSec har den, og hvilke bouncere som ikke håndhever den: En captcha vises ikke av brannmur-bounceren, og et nettverk etter AS håndheves bare av en bouncer som leser AS-beslutninger. Så lenge Local API-et ikke kan nås, fortsetter OneUptime å prøve, og utestengningene CrowdSec allerede har, forblir i kraft.
 :::
 
+:::details Siste feil for en feed med CrowdSec-beslutninger sier at Local API-et avviste bouncer-API-nøkkelen
+`HTTP 403: {"message":"access forbidden"}`: Local API-et kjenner ingen bouncer med den nøkkelen. Sjekk den med `sudo cscli bouncers list`, legg til en med `sudo cscli bouncers add oneuptime-threat-intel`, og lagre nøkkelen med **Oppdater påloggingsinformasjon** for feeden. `could not be reached` betyr at OneUptime ikke kan nå **Local API-URL**: se [Les CrowdSecs beslutninger](#les-crowdsecs-beslutninger).
+:::
+
 :::details CrowdSec sender varslene sine, men ingen lagres
 Det CrowdSec sender, lagres av bakgrunnsworkerne: På en selvdriftet installasjon med `DISABLE_QUEUE_WORKERS=true` på appen og uten en separat worker-utrulling tas varslene imot og lagres aldri. **Test tilkoblingen** viser det som en kontroll **Background workers** som har mislyktes. Sett den til `false`, eller kjør worker-utrullingen (Helm: `worker.enabled: true`).
 :::
@@ -285,6 +325,6 @@ Det CrowdSec sender, lagres av bakgrunnsworkerne: På en selvdriftet installasjo
 :::cards
 - [Sikkerhetshendelser](/docs/telemetry/security-events): Søk, korreler og varsle på det CrowdSec sender.
 - [Sikkerhetssaker](/docs/telemetry/security-cases): Arbeid med sakene CrowdSecs deteksjoner åpner, og blokker fra dem.
-- [Trusseletterretning](/docs/telemetry/threat-intelligence): Sammenlign hendelsene dine med CrowdSecs blokkeringslister.
+- [Trusseletterretning](/docs/telemetry/threat-intelligence): Sammenlign hendelsene dine med CrowdSecs beslutninger og blokkeringslister.
 - [Oversikt over integrasjoner](/docs/integrations/index): De andre verktøyene du kan koble til.
 :::

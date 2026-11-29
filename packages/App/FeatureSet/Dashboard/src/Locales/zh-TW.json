@@ -69129,5 +69129,21 @@
   "Weeknights & weekends": "平日夜間與週末",
   "When each turn passes to the next person.": "每次輪替交接給下一位成員的時間。",
   "Your verified Call notification phone number already receives routed incoming calls automatically. You can also save it here without verifying by SMS again.": "您已驗證的語音通知電話號碼已會自動接收轉接來電。您也可以直接在此儲存，無需再次透過簡訊驗證。",
-  "{{name}} will be added": "將新增 {{name}}"
+  "{{name}} will be added": "將新增 {{name}}",
+  "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.": "新 bouncer 的金鑰。靜態加密儲存，API 永遠不會傳回：之後該來源會重新讀取每條決策。",
+  "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.": "在上方一鍵新增免費清單，或建立一個讀取你自己的清單、TAXII 集合、Google SecOps 或 CrowdSec 的來源。",
+  "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.": "用來下載清單的 https 位址：每行一個 IP 位址或位址範圍、網域、URL 或檔案雜湊。",
+  "Bouncer API Key": "Bouncer API 金鑰",
+  "CrowdSec": "CrowdSec",
+  "CrowdSec decisions": "CrowdSec 決策",
+  "Every {{min}}–{{max}} minutes (default {{default}}), OneUptime downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided.": "每 {{min}}–{{max}} 分鐘（預設 {{default}} 分鐘），OneUptime 會下載清單、輪詢 TAXII 2.1 集合，或讀取 Google SecOps 發現的內容或 CrowdSec 做出的決策。",
+  "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.": "讀取來源以取得新指標的頻率。預設 60，CrowdSec 為 5；清單最多每 15 分鐘讀取一次。",
+  "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.": "CrowdSec 決策的可信程度，1 到 100。比對在 90 以上為嚴重，70 以上為高，40 以上為中，更低為低。留空為中。",
+  "Paste the new key": "貼上新金鑰",
+  "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.": "CrowdSec Local API 封鎖的位址（包括其社群封鎖清單），使用 bouncer 的 API 金鑰讀取。",
+  "Threat intel feeds bring in known-bad IPs, domains, URLs, email addresses and file hashes from lists, TAXII collections, Google SecOps and CrowdSec, and alert when your security events mention them.": "威脅情報來源從清單、TAXII 集合、Google SecOps 與 CrowdSec 匯入已知惡意的 IP、網域、URL、電子郵件地址與檔案雜湊，並在你的安全事件提到它們時發出警示。",
+  "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.": "sudo cscli bouncers add oneuptime-threat-intel 輸出的金鑰，屬於 OneUptime 專用的 bouncer。它不會再次顯示。",
+  "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "OneUptime 存取 CrowdSec Local API 的位址，與 bouncer 的 api_url 相同。只要跨越網路，就使用 https。",
+  "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "你的指標從哪裡來：清單、TAXII 2.1 集合、Google SecOps 與 CrowdSec 的決策。比對到的事件會取得 threat.* 屬性，比對到時會開啟案例。",
+  "A list at an https address, one IP address or range, domain, URL or file hash a line.": "位於 https 位址的清單，每行一個 IP 位址或位址範圍、網域、URL 或檔案雜湊。"
 }

@@ -69129,5 +69129,21 @@
   "Weeknights & weekends": "Sere feriali e fine settimana",
   "When each turn passes to the next person.": "Quando ogni turno passa alla persona successiva.",
   "Your verified Call notification phone number already receives routed incoming calls automatically. You can also save it here without verifying by SMS again.": "Il tuo numero di notifica chiamata verificato riceve già automaticamente le chiamate in entrata instradate. Puoi anche salvarlo qui senza doverlo verificare di nuovo via SMS.",
-  "{{name}} will be added": "{{name}} verrà aggiunto"
+  "{{name}} will be added": "{{name}} verrà aggiunto",
+  "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.": "La chiave di un nuovo bouncer. Cifrata a riposo e mai restituita dall'API: il feed poi rilegge ogni decisione.",
+  "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.": "Aggiungi sopra un elenco gratuito con un clic, oppure crea un feed che legga il tuo elenco, una raccolta TAXII, Google SecOps o CrowdSec.",
+  "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.": "Un indirizzo https che scarica un elenco: un indirizzo IP o intervallo di indirizzi, dominio, URL o hash di file per riga.",
+  "Bouncer API Key": "Chiave API del bouncer",
+  "CrowdSec": "CrowdSec",
+  "CrowdSec decisions": "Decisioni di CrowdSec",
+  "Every {{min}}–{{max}} minutes (default {{default}}), OneUptime downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided.": "Ogni {{min}}–{{max}} minuti (predefinito {{default}}), OneUptime scarica l'elenco, interroga la raccolta TAXII 2.1, o legge ciò che ha trovato Google SecOps o deciso CrowdSec.",
+  "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.": "Quanto spesso la fonte viene letta per nuovi indicatori. Predefinito 60, 5 per CrowdSec; un elenco viene letto al massimo ogni 15 minuti.",
+  "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.": "Quanto sono sicure le decisioni di CrowdSec, da 1 a 100. Una corrispondenza è Critica da 90, Alta da 70, Media da 40, Bassa sotto. Vuoto è Media.",
+  "Paste the new key": "Incolla la nuova chiave",
+  "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.": "Gli indirizzi che una Local API di CrowdSec banna, inclusa la sua blocklist della community, letti con la chiave API di un bouncer.",
+  "Threat intel feeds bring in known-bad IPs, domains, URLs, email addresses and file hashes from lists, TAXII collections, Google SecOps and CrowdSec, and alert when your security events mention them.": "I feed di threat intelligence importano IP, domini, URL, indirizzi email e hash di file noti come malevoli da elenchi, raccolte TAXII, Google SecOps e CrowdSec, e avvisano quando i tuoi eventi di sicurezza li menzionano.",
+  "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.": "Ciò che mostra sudo cscli bouncers add oneuptime-threat-intel: la chiave di un bouncer riservato a OneUptime. Non viene mai più mostrata.",
+  "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "Dove OneUptime raggiunge la Local API di CrowdSec, come l'api_url di un bouncer. Usa https ovunque attraversi una rete.",
+  "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "Da dove provengono i tuoi indicatori: elenchi, raccolte TAXII 2.1, Google SecOps e le decisioni di CrowdSec. Gli eventi corrispondenti ricevono attributi threat.*, e una corrispondenza apre un caso.",
+  "A list at an https address, one IP address or range, domain, URL or file hash a line.": "Un elenco a un indirizzo https, un indirizzo IP o intervallo di indirizzi, dominio, URL o hash di file per riga."
 }

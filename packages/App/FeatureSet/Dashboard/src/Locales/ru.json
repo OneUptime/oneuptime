@@ -69129,5 +69129,21 @@
   "Weeknights & weekends": "Будние вечера и выходные",
   "When each turn passes to the next person.": "Когда каждая смена переходит к следующему дежурному.",
   "Your verified Call notification phone number already receives routed incoming calls automatically. You can also save it here without verifying by SMS again.": "Ваш подтвержденный номер для звонков-уведомлений уже автоматически принимает переадресованные входящие звонки. Вы также можете сохранить его здесь без повторного подтверждения по SMS.",
-  "{{name}} will be added": "Будет добавлен слой {{name}}"
+  "{{name}} will be added": "Будет добавлен слой {{name}}",
+  "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.": "Ключ нового баунсера. Хранится в зашифрованном виде и никогда не возвращается через API: после этого фид заново читает все решения.",
+  "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.": "Добавьте бесплатный список выше в один клик или создайте фид, который читает ваш собственный список, коллекцию TAXII, Google SecOps или CrowdSec.",
+  "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.": "Адрес https, по которому скачивается список: один IP-адрес или диапазон адресов, домен, URL или хеш файла в строке.",
+  "Bouncer API Key": "API-ключ баунсера",
+  "CrowdSec": "CrowdSec",
+  "CrowdSec decisions": "Решения CrowdSec",
+  "Every {{min}}–{{max}} minutes (default {{default}}), OneUptime downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided.": "Каждые {{min}}–{{max}} минут (по умолчанию {{default}}) OneUptime скачивает список, опрашивает коллекцию TAXII 2.1 или читает то, что нашёл Google SecOps или решил CrowdSec.",
+  "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.": "Как часто источник читается на новые индикаторы. По умолчанию 60, для CrowdSec 5; список читается не чаще чем раз в 15 минут.",
+  "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.": "Насколько достоверны решения CrowdSec, от 1 до 100. Совпадение критическое от 90, высокое от 70, среднее от 40, ниже — низкое. Пусто — среднее.",
+  "Paste the new key": "Вставьте новый ключ",
+  "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.": "Адреса, которые банит Local API CrowdSec, включая список блокировки сообщества, читаются по API-ключу баунсера.",
+  "Threat intel feeds bring in known-bad IPs, domains, URLs, email addresses and file hashes from lists, TAXII collections, Google SecOps and CrowdSec, and alert when your security events mention them.": "Фиды разведки угроз загружают известные вредоносные IP-адреса, домены, URL, адреса электронной почты и хеши файлов из списков, коллекций TAXII, Google SecOps и CrowdSec и оповещают, когда они встречаются в ваших событиях безопасности.",
+  "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.": "То, что выводит sudo cscli bouncers add oneuptime-threat-intel: ключ собственного баунсера OneUptime. Больше он не показывается.",
+  "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "По какому адресу OneUptime обращается к Local API CrowdSec, как api_url баунсера. Используйте https везде, где соединение проходит через сеть.",
+  "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "Откуда берутся ваши индикаторы: списки, коллекции TAXII 2.1, Google SecOps и решения CrowdSec. Совпавшие события получают атрибуты threat.*, а совпадение открывает кейс.",
+  "A list at an https address, one IP address or range, domain, URL or file hash a line.": "Список по адресу https: один IP-адрес или диапазон адресов, домен, URL или хеш файла в строке."
 }

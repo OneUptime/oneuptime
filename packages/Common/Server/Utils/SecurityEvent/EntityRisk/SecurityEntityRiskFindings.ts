@@ -27,6 +27,7 @@ import {
   getRiskPointsForSeverity,
   resolveRiskPoints,
 } from "../../../../Utils/SecurityCase/SecurityEntityRiskScore";
+import { isIndicatorRange } from "../../../../Utils/SecurityEvent/ThreatIntel/IndicatorRange";
 
 /*
  * One finding, as risk reads it: who it is about, from which source, at what
@@ -179,8 +180,13 @@ export function riskFindingsForIndicatorMatches(data: {
   const findings: Array<SecurityRiskFinding> = [];
 
   for (const matchGroup of data.matchedGroups) {
+    // A range's (#11518): the addresses inside it the events named.
     const entities: Array<SecurityEntity> = getRiskEntities(
-      entitiesFromObservables([matchGroup.indicatorValue]),
+      entitiesFromObservables(
+        isIndicatorRange(matchGroup)
+          ? matchGroup.rangeAddresses || []
+          : [matchGroup.indicatorValue],
+      ),
     );
     const severity: OcsfSeverity = ocsfSeverityForConfidence(
       matchGroup.confidence,

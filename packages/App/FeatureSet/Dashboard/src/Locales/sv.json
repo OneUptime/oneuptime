@@ -69129,5 +69129,21 @@
   "Weeknights & weekends": "Vardagskvällar och helger",
   "When each turn passes to the next person.": "När varje pass går vidare till nästa person.",
   "Your verified Call notification phone number already receives routed incoming calls automatically. You can also save it here without verifying by SMS again.": "Ditt verifierade telefonnummer för samtalsaviseringar tar redan emot vidarekopplade inkommande samtal automatiskt. Du kan även spara det här utan att verifiera via SMS igen.",
-  "{{name}} will be added": "{{name}} kommer att läggas till"
+  "{{name}} will be added": "{{name}} kommer att läggas till",
+  "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.": "Nyckeln till en ny bouncer. Krypterad i vila och returneras aldrig av API:et. Flödet läser sedan alla beslut igen.",
+  "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.": "Lägg till en gratislista ovan med ett klick, eller skapa ett flöde som läser din egen lista, en TAXII-samling, Google SecOps eller CrowdSec.",
+  "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.": "En https-adress som laddar ned en lista: en IP-adress eller ett adressintervall, en domän, URL eller filhash per rad.",
+  "Bouncer API Key": "Bouncer-API-nyckel",
+  "CrowdSec": "CrowdSec",
+  "CrowdSec decisions": "CrowdSec-beslut",
+  "Every {{min}}–{{max}} minutes (default {{default}}), OneUptime downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided.": "Med {{min}}–{{max}} minuters mellanrum (standard {{default}}) laddar OneUptime ned listan, frågar TAXII 2.1-samlingen eller läser det Google SecOps hittade eller CrowdSec beslutade.",
+  "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.": "Hur ofta källan läses efter nya indikatorer. Standard 60, 5 för CrowdSec; en lista läses högst var 15:e minut.",
+  "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.": "Hur säkra CrowdSecs beslut är, 1 till 100. En träff är Kritisk från 90, Hög från 70, Medel från 40 och Låg därunder. Tomt är Medel.",
+  "Paste the new key": "Klistra in den nya nyckeln",
+  "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.": "Adresserna som CrowdSecs Local API bannlyser, inklusive gemenskapens blocklista, lästa med en bouncers API-nyckel.",
+  "Threat intel feeds bring in known-bad IPs, domains, URLs, email addresses and file hashes from lists, TAXII collections, Google SecOps and CrowdSec, and alert when your security events mention them.": "Hotunderrättelseflöden hämtar kända skadliga IP-adresser, domäner, URL:er, e-postadresser och filhashar från listor, TAXII-samlingar, Google SecOps och CrowdSec, och larmar när dina säkerhetshändelser nämner dem.",
+  "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.": "Det som sudo cscli bouncers add oneuptime-threat-intel skriver ut: nyckeln till en egen bouncer för OneUptime. Den visas aldrig igen.",
+  "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "Där OneUptime når CrowdSecs Local API, som en bouncers api_url. Använd https överallt där anslutningen korsar ett nätverk.",
+  "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "Var dina indikatorer kommer ifrån: listor, TAXII 2.1-samlingar, Google SecOps och CrowdSecs beslut. Matchande händelser får threat.*-attribut, och en träff öppnar ett ärende.",
+  "A list at an https address, one IP address or range, domain, URL or file hash a line.": "En lista på en https-adress, en IP-adress eller ett adressintervall, en domän, URL eller filhash per rad."
 }

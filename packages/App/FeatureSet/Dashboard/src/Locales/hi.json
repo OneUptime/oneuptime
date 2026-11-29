@@ -69129,5 +69129,21 @@
   "Weeknights & weekends": "कार्यदिवस की रातें और सप्ताहांत",
   "When each turn passes to the next person.": "जब प्रत्येक बारी अगले व्यक्ति को सौंपी जाती है।",
   "Your verified Call notification phone number already receives routed incoming calls automatically. You can also save it here without verifying by SMS again.": "आपका सत्यापित कॉल सूचना फ़ोन नंबर पहले से ही रूट की गई इनकमिंग कॉल अपने-आप प्राप्त करता है। आप इसे दोबारा SMS सत्यापन के बिना यहाँ भी सहेज सकते हैं।",
-  "{{name}} will be added": "{{name}} जोड़ा जाएगा"
+  "{{name}} will be added": "{{name}} जोड़ा जाएगा",
+  "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.": "किसी नए बाउंसर की कुंजी। सहेजते समय एन्क्रिप्ट की जाती है और API कभी इसे वापस नहीं देता: इसके बाद फ़ीड हर निर्णय फिर से पढ़ती है।",
+  "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.": "ऊपर एक क्लिक में कोई मुफ़्त सूची जोड़ें, या ऐसा फ़ीड बनाएँ जो आपकी अपनी सूची, कोई TAXII संग्रह, Google SecOps या CrowdSec पढ़े।",
+  "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.": "एक https पता जो सूची डाउनलोड करता है: हर पंक्ति में एक IP पता या पता रेंज, डोमेन, URL या फ़ाइल हैश।",
+  "Bouncer API Key": "बाउंसर API कुंजी",
+  "CrowdSec": "CrowdSec",
+  "CrowdSec decisions": "CrowdSec के निर्णय",
+  "Every {{min}}–{{max}} minutes (default {{default}}), OneUptime downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided.": "हर {{min}}–{{max}} मिनट (डिफ़ॉल्ट {{default}}) में OneUptime सूची डाउनलोड करता है, TAXII 2.1 संग्रह को पोल करता है, या Google SecOps को जो मिला या CrowdSec ने जो तय किया, उसे पढ़ता है।",
+  "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.": "नए संकेतकों के लिए स्रोत कितनी बार पढ़ा जाता है। डिफ़ॉल्ट 60, CrowdSec के लिए 5; सूची अधिकतम हर 15 मिनट में एक बार पढ़ी जाती है।",
+  "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.": "CrowdSec के निर्णय कितने पक्के हैं, 1 से 100। मिलान 90 पर गंभीर, 70 पर उच्च, 40 पर मध्यम और उससे नीचे निम्न होता है। खाली होने पर मध्यम।",
+  "Paste the new key": "नई कुंजी चिपकाएँ",
+  "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.": "वे पते जिन्हें CrowdSec का कोई Local API बैन करता है, उसकी कम्युनिटी ब्लॉकलिस्ट समेत, किसी बाउंसर की API कुंजी से पढ़े जाते हैं।",
+  "Threat intel feeds bring in known-bad IPs, domains, URLs, email addresses and file hashes from lists, TAXII collections, Google SecOps and CrowdSec, and alert when your security events mention them.": "थ्रेट इंटेल फ़ीड सूचियों, TAXII संग्रहों, Google SecOps और CrowdSec से ज्ञात दुर्भावनापूर्ण IP, डोमेन, URL, ईमेल पते और फ़ाइल हैश लाती हैं, और जब आपके सुरक्षा इवेंट में उनका ज़िक्र होता है तो अलर्ट करती हैं।",
+  "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.": "वह कुंजी जो sudo cscli bouncers add oneuptime-threat-intel दिखाता है, OneUptime के अपने बाउंसर के लिए। यह दोबारा कभी नहीं दिखाई जाती।",
+  "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "जहाँ OneUptime CrowdSec के Local API तक पहुँचता है, जैसे किसी बाउंसर का api_url। जहाँ भी कनेक्शन किसी नेटवर्क को पार करे, वहाँ https इस्तेमाल करें।",
+  "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "आपके संकेतक कहाँ से आते हैं: सूचियाँ, TAXII 2.1 संग्रह, Google SecOps और CrowdSec के निर्णय। मेल खाने वाले इवेंट को threat.* विशेषताएँ मिलती हैं, और मिलान होने पर एक केस खुलता है।",
+  "A list at an https address, one IP address or range, domain, URL or file hash a line.": "https पते पर एक सूची, हर पंक्ति में एक IP पता या पता रेंज, डोमेन, URL या फ़ाइल हैश।"
 }

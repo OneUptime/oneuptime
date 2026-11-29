@@ -69129,5 +69129,21 @@
   "Weeknights & weekends": "ليالي أيام العمل وعطلات نهاية الأسبوع",
   "When each turn passes to the next person.": "متى تنتقل كل نوبة إلى الشخص التالي.",
   "Your verified Call notification phone number already receives routed incoming calls automatically. You can also save it here without verifying by SMS again.": "يستقبل رقم إشعارات المكالمات المُوثّق لديك المكالمات الواردة المُوجَّهة تلقائيًا بالفعل. يمكنك أيضًا حفظه هنا دون إعادة التحقق عبر الرسائل القصيرة.",
-  "{{name}} will be added": "ستتم إضافة {{name}}"
+  "{{name}} will be added": "ستتم إضافة {{name}}",
+  "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.": "مفتاح bouncer جديد. مشفّر أثناء التخزين ولا تُرجعه API أبدًا: ثم يقرأ الموجز كل القرارات من جديد.",
+  "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.": "أضف قائمة مجانية أعلاه بنقرة واحدة، أو أنشئ موجزًا يقرأ قائمتك الخاصة، أو مجموعة TAXII، أو Google SecOps، أو CrowdSec.",
+  "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.": "عنوان https يُنزّل قائمة: عنوان IP أو نطاق عناوين أو اسم نطاق أو URL أو تجزئة ملف واحدة في كل سطر.",
+  "Bouncer API Key": "مفتاح API لـ bouncer",
+  "CrowdSec": "CrowdSec",
+  "CrowdSec decisions": "قرارات CrowdSec",
+  "Every {{min}}–{{max}} minutes (default {{default}}), OneUptime downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided.": "كل {{min}}–{{max}} دقيقة (الافتراضي {{default}})، ينزّل OneUptime القائمة، أو يستطلع مجموعة TAXII 2.1، أو يقرأ ما وجده Google SecOps أو ما قرّره CrowdSec.",
+  "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.": "عدد مرات قراءة المصدر بحثًا عن مؤشرات جديدة. الافتراضي 60، و5 لموجز CrowdSec؛ وتُقرأ القائمة مرة كل 15 دقيقة على الأكثر.",
+  "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.": "مدى الثقة بقرارات CrowdSec، من 1 إلى 100. تكون خطورة التطابق «حرجة» عند 90، و«مرتفعة» عند 70، و«متوسطة» عند 40، و«منخفضة» دون ذلك. والقيمة الفارغة تعني «متوسطة».",
+  "Paste the new key": "الصق المفتاح الجديد",
+  "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.": "العناوين التي تحظرها واجهة Local API في CrowdSec، بما فيها قائمة الحظر المجتمعية، مقروءة بمفتاح API لـ bouncer.",
+  "Threat intel feeds bring in known-bad IPs, domains, URLs, email addresses and file hashes from lists, TAXII collections, Google SecOps and CrowdSec, and alert when your security events mention them.": "تجلب موجزات استخبارات التهديدات عناوين IP والنطاقات وعناوين URL وعناوين البريد الإلكتروني وتجزئات الملفات المعروفة بأنها ضارة من القوائم ومجموعات TAXII وGoogle SecOps وCrowdSec، وتنبّه عندما تذكرها أحداثك الأمنية.",
+  "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.": "ما يطبعه الأمر sudo cscli bouncers add oneuptime-threat-intel: مفتاح bouncer خاص بـ OneUptime. لا يُعرض مرة أخرى أبدًا.",
+  "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "حيث يصل OneUptime إلى واجهة Local API في CrowdSec، كما في api_url لدى bouncer. استخدم https حيثما عبر الاتصال شبكة.",
+  "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "مصادر مؤشراتك: القوائم، ومجموعات TAXII 2.1، وGoogle SecOps، وقرارات CrowdSec. وتحصل الأحداث المطابِقة على سمات threat.*، ويفتح التطابق حالة.",
+  "A list at an https address, one IP address or range, domain, URL or file hash a line.": "قائمة على عنوان https، فيها عنوان IP أو نطاق عناوين أو اسم نطاق أو عنوان URL أو تجزئة ملف واحدة في كل سطر."
 }

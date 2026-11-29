@@ -69129,5 +69129,21 @@
   "Weeknights & weekends": "Werkavonden & weekenden",
   "When each turn passes to the next person.": "Wanneer elke dienst overgaat naar de volgende persoon.",
   "Your verified Call notification phone number already receives routed incoming calls automatically. You can also save it here without verifying by SMS again.": "Uw geverifieerde telefoonnummer voor oproepmeldingen ontvangt al automatisch doorgeschakelde inkomende oproepen. U kunt het hier ook opslaan zonder opnieuw via sms te verifiëren.",
-  "{{name}} will be added": "{{name}} wordt toegevoegd"
+  "{{name}} will be added": "{{name}} wordt toegevoegd",
+  "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.": "De sleutel van een nieuwe bouncer. Versleuteld opgeslagen en nooit teruggegeven door de API: de feed leest daarna elke beslissing opnieuw.",
+  "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.": "Voeg hierboven met één klik een gratis lijst toe, of maak een feed die je eigen lijst, een TAXII-collectie, Google SecOps of CrowdSec leest.",
+  "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.": "Een https-adres dat een lijst downloadt: één IP-adres of adresbereik, domein, URL of bestandshash per regel.",
+  "Bouncer API Key": "Bouncer-API-sleutel",
+  "CrowdSec": "CrowdSec",
+  "CrowdSec decisions": "CrowdSec-beslissingen",
+  "Every {{min}}–{{max}} minutes (default {{default}}), OneUptime downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided.": "Elke {{min}}–{{max}} minuten (standaard {{default}}) downloadt OneUptime de lijst, bevraagt het de TAXII 2.1-collectie, of leest het wat Google SecOps vond of CrowdSec besliste.",
+  "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.": "Hoe vaak de bron wordt gelezen op nieuwe indicatoren. Standaard 60, voor CrowdSec 5; een lijst wordt hoogstens elke 15 minuten gelezen.",
+  "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.": "Hoe zeker de beslissingen van CrowdSec zijn, 1 tot 100. Een treffer is Kritiek vanaf 90, Hoog vanaf 70, Gemiddeld vanaf 40, daaronder Laag. Leeg is Gemiddeld.",
+  "Paste the new key": "Plak de nieuwe sleutel",
+  "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.": "De adressen die een Local API van CrowdSec bant, inclusief de communityblokkeerlijst, gelezen met de API-sleutel van een bouncer.",
+  "Threat intel feeds bring in known-bad IPs, domains, URLs, email addresses and file hashes from lists, TAXII collections, Google SecOps and CrowdSec, and alert when your security events mention them.": "Threat-intelfeeds halen bekende kwaadaardige IP's, domeinen, URL's, e-mailadressen en bestandshashes op uit lijsten, TAXII-collecties, Google SecOps en CrowdSec, en waarschuwen wanneer je beveiligingsgebeurtenissen ze noemen.",
+  "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.": "Wat sudo cscli bouncers add oneuptime-threat-intel toont: de sleutel van een eigen bouncer voor OneUptime. Die wordt nooit meer getoond.",
+  "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "Waar OneUptime de Local API van CrowdSec bereikt, zoals de api_url van een bouncer. Gebruik https overal waar de verbinding een netwerk oversteekt.",
+  "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "Waar je indicatoren vandaan komen: lijsten, TAXII 2.1-collecties, Google SecOps en de beslissingen van CrowdSec. Overeenkomende gebeurtenissen krijgen threat.*-attributen, en een treffer opent een zaak.",
+  "A list at an https address, one IP address or range, domain, URL or file hash a line.": "Een lijst op een https-adres, één IP-adres of adresbereik, domein, URL of bestandshash per regel."
 }

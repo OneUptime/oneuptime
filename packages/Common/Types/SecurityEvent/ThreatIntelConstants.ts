@@ -71,6 +71,21 @@ export enum ThreatIntelIndicatorType {
 }
 
 /*
+ * HOW WIDE AN ADDRESS RANGE A FEED'S INDICATOR MAY BE (#11518).
+ *
+ * An indicator of type ipv4-addr or ipv6-addr may name a range rather than
+ * one address - "198.51.100.0/24", as a list writes it, or STIX's
+ * [ipv4-addr:value ISSUBSET '198.51.100.0/24'] - and every address inside
+ * it matches it. A range wider than these lengths - a stray 0.0.0.0/0, or
+ * the 224.0.0.0/3 of reserved and multicast space a bogon list carries -
+ * would match a great part of the internet, every event of a project at
+ * once: it is skipped where it is read, counted in the feed's Last Poll
+ * Summary, and never matched, whenever it was stored.
+ */
+export const THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH: number = 8;
+export const THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH: number = 16;
+
+/*
  * A STIX indicator's id (indicator--<uuid>), which a TAXII feed's
  * indicators carry; a list's or Google SecOps's carry their source's name
  * instead, and are not called STIX indicators.

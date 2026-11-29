@@ -69129,5 +69129,21 @@
   "Weeknights & weekends": "Ukedagskvelder og helger",
   "When each turn passes to the next person.": "Når hver vakt går videre til neste person.",
   "Your verified Call notification phone number already receives routed incoming calls automatically. You can also save it here without verifying by SMS again.": "Ditt bekreftede telefonnummer for anropsvarsler mottar allerede viderekoblede innkommende samtaler automatisk. Du kan også lagre det her uten å bekrefte på SMS på nytt.",
-  "{{name}} will be added": "{{name}} blir lagt til"
+  "{{name}} will be added": "{{name}} blir lagt til",
+  "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.": "Nøkkelen til en ny bouncer. Kryptert ved lagring og aldri returnert av API-et: feeden leser deretter alle beslutninger på nytt.",
+  "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.": "Legg til en gratis liste ovenfor med ett klikk, eller opprett en feed som leser din egen liste, en TAXII-samling, Google SecOps eller CrowdSec.",
+  "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.": "En https-adresse som laster ned en liste: én IP-adresse eller ett adresseområde, ett domene, én URL eller én fil-hash per linje.",
+  "Bouncer API Key": "Bouncer-API-nøkkel",
+  "CrowdSec": "CrowdSec",
+  "CrowdSec decisions": "CrowdSec-beslutninger",
+  "Every {{min}}–{{max}} minutes (default {{default}}), OneUptime downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided.": "Med {{min}}–{{max}} minutters mellomrom (standard {{default}}) laster OneUptime ned listen, spør TAXII 2.1-samlingen eller leser det Google SecOps fant eller CrowdSec besluttet.",
+  "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.": "Hvor ofte kilden leses for nye indikatorer. Standard 60, 5 for CrowdSec; en liste leses høyst hvert 15. minutt.",
+  "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.": "Hvor sikre CrowdSecs beslutninger er, 1 til 100. Et treff er Kritisk fra 90, Høy fra 70, Middels fra 40, Lav under det. Tom er Middels.",
+  "Paste the new key": "Lim inn den nye nøkkelen",
+  "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.": "Adressene som Local API-et til CrowdSec utestenger, inkludert fellesskapets blokkeringsliste, lest med API-nøkkelen til en bouncer.",
+  "Threat intel feeds bring in known-bad IPs, domains, URLs, email addresses and file hashes from lists, TAXII collections, Google SecOps and CrowdSec, and alert when your security events mention them.": "Trusseletterretningsfeeder henter kjente ondsinnede IP-adresser, domener, URL-er, e-postadresser og fil-hasher fra lister, TAXII-samlinger, Google SecOps og CrowdSec, og varsler når sikkerhetshendelsene dine nevner dem.",
+  "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.": "Det sudo cscli bouncers add oneuptime-threat-intel skriver ut: nøkkelen til en egen bouncer for OneUptime. Den vises aldri igjen.",
+  "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "Der OneUptime når Local API-et til CrowdSec, som en bouncers api_url. Bruk https overalt der tilkoblingen krysser et nettverk.",
+  "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "Hvor indikatorene dine kommer fra: lister, TAXII 2.1-samlinger, Google SecOps og CrowdSecs beslutninger. Treffende hendelser får threat.*-attributter, og et treff åpner en sak.",
+  "A list at an https address, one IP address or range, domain, URL or file hash a line.": "En liste på en https-adresse, én IP-adresse eller ett adresseområde, ett domene, én URL eller én fil-hash per linje."
 }
