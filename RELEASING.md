@@ -218,6 +218,14 @@ merge the branch into `main` one last time:
 bash Scripts/Release/MergeReleaseBranchIntoMain.sh release-14.0.106
 ```
 
+GitHub deletes the branch when its pull request merges, so the script finds the
+branch's last head where `release` holds it - the second parent of `release`'s
+merge commit, "Merge pull request #<n> from OneUptime/release-14.0.106" - and
+merges that, saying so (#10981). When the branch's name was merged more than
+once, it takes the latest merge. It refuses, and pushes nothing, a branch that
+is neither on GitHub nor merged into `release`: check the name with
+`git ls-remote --heads origin 'release-*'`.
+
 After the merges of step 5 this is usually only the last fixes, or nothing. Then
 `main` has the version bump and every fix the release ships, and the next
 release branch starts from them.
