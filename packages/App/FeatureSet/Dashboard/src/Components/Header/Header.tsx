@@ -761,8 +761,12 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         });
       }
 
-      // A product switched off on the server has no item here (#7478).
-      return getBellItemsOnServer(items, products.answer.offOnServer || {});
+      // A product switched off on the server or hidden in this project has no item here (#7478, #11666).
+      return getBellItemsOnServer(
+        items,
+        products.answer.offOnServer || {},
+        products.answer.hidden || [],
+      );
     };
 
   const handleNotificationItemClick: (item: NotificationItem) => void = (

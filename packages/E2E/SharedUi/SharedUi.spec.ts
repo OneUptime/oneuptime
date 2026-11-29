@@ -9,7 +9,7 @@ import {
 import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { NO_BREAK_SPACE } from "../SuiteHelpers/NoBreakSpaces";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
@@ -784,6 +784,112 @@ test.describe("a dropdown that cannot be changed looks it", () => {
   });
 });
 
+// How the help switch's title and its help icon lie on the page.
+interface HelpSwitchTitleReading {
+  // The title's one-line width, its line's width and the icon's, with its margin.
+  titleWidth: number;
+  lineWidth: number;
+  iconWidth: number;
+  titleLines: number;
+  lastLineMiddle: number;
+  lastLineRight: number;
+  lastLineWords: string;
+  iconMiddle: number;
+  iconLeft: number;
+}
+
+/*
+ * Reads the help switch's title, its lines and its help icon, with the
+ * title's letters spaced as `letterSpacing` says ("": as the font has
+ * them).
+ *
+ * With `fillsItsLine`, the title's line is first made just too narrow for
+ * the title and its icon together: the title fits it alone, the icon by
+ * half its width does not - as "When filters match, create an alert"
+ * filled a phone's line where the question mark went on to a line of its
+ * own. The widths are this machine's own measure of the title, so the line
+ * is that line on every machine. At 390 pixels it happened to be on CI's
+ * Linux, whose fonts make the title 244 pixels of a 260 pixel line, the
+ * icon 26 more; a Mac's fonts make it narrower, so the title and the icon
+ * fitted on one line there and the test failed (#11277).
+ */
+async function readHelpSwitchTitle(
+  page: Page,
+  options: { fillsItsLine: boolean; letterSpacing: string },
+): Promise<HelpSwitchTitleReading> {
+  return await page.evaluate(
+    (given: {
+      fillsItsLine: boolean;
+      letterSpacing: string;
+    }): HelpSwitchTitleReading => {
+      const icon: HTMLElement = document.querySelector(
+        "[data-testid='help-switch-toggle-help']",
+      ) as HTMLElement;
+      const title: HTMLElement = Array.from(
+        document.querySelectorAll("label"),
+      ).find((label: Element): boolean => {
+        return label.textContent === "When filters match, create an alert";
+      }) as HTMLElement;
+      // The title's line, which the icon ends.
+      const line: HTMLElement = title.parentElement as HTMLElement;
+      const text: Text = title.querySelector("span")!.firstChild as Text;
+      const range: Range = document.createRange();
+      range.selectNodeContents(text);
+
+      title.style.letterSpacing = given.letterSpacing;
+      line.style.width = "";
+
+      // The title on one line, and the icon after it with its margin.
+      line.style.whiteSpace = "nowrap";
+      const titleWidth: number = range.getBoundingClientRect().width;
+      line.style.whiteSpace = "";
+      const iconWidth: number =
+        icon.getBoundingClientRect().width +
+        parseFloat(window.getComputedStyle(icon).marginLeft);
+
+      if (given.fillsItsLine) {
+        line.style.width = `${titleWidth + iconWidth / 2}px`;
+      }
+
+      // One rect a line (a line's words are one run of text here).
+      const lines: Array<DOMRect> = Array.from(range.getClientRects());
+      const last: DOMRect = lines[lines.length - 1] as DOMRect;
+      // The words on the title's last line.
+      const words: Array<string> = [];
+      const content: string = text.textContent || "";
+      for (let index: number = 0; index < content.length; index++) {
+        const letter: Range = document.createRange();
+        letter.setStart(text, index);
+        letter.setEnd(text, index + 1);
+        const box: DOMRect = letter.getBoundingClientRect();
+        if (Math.abs(box.top - last.top) < 2) {
+          words.push(content[index] as string);
+        }
+      }
+      const iconBox: DOMRect = icon.getBoundingClientRect();
+      return {
+        titleWidth: titleWidth,
+        lineWidth: line.getBoundingClientRect().width,
+        iconWidth: iconWidth,
+        titleLines: lines.length,
+        lastLineMiddle: last.top + last.height / 2,
+        lastLineRight: last.right,
+        lastLineWords: words.join("").trim(),
+        iconMiddle: iconBox.top + iconBox.height / 2,
+        iconLeft: iconBox.left,
+      };
+    },
+    options,
+  );
+}
+
+// The help icon ends the title's last line, after a word of the title: never alone on a line.
+function expectIconBesideTheLastWord(reading: HelpSwitchTitleReading): void {
+  expect(reading.lastLineWords.length).toBeGreaterThan(0);
+  expect(Math.abs(reading.iconMiddle - reading.lastLineMiddle)).toBeLessThan(4);
+  expect(reading.iconLeft).toBeGreaterThanOrEqual(reading.lastLineRight);
+}
+
 /*
  * ON A PHONE, A TAP IS HOW SOMEBODY ASKS WHY.
  *
@@ -902,68 +1008,37 @@ test.describe("a locked button or switch says why on a tap", () => {
   }) => {
     await open(page, "section=buttons");
 
-    const reading: {
-      titleLines: number;
-      lastLineMiddle: number;
-      lastLineRight: number;
-      lastLineWords: string;
-      iconMiddle: number;
-      iconLeft: number;
-    } = await page.evaluate(
-      (): {
-        titleLines: number;
-        lastLineMiddle: number;
-        lastLineRight: number;
-        lastLineWords: string;
-        iconMiddle: number;
-        iconLeft: number;
-      } => {
-        const icon: Element = document.querySelector(
-          "[data-testid='help-switch-toggle-help']",
-        ) as Element;
-        const title: Element = Array.from(
-          document.querySelectorAll("label"),
-        ).find((label: Element): boolean => {
-          return label.textContent === "When filters match, create an alert";
-        }) as Element;
-        const text: Text = title.querySelector("span")!.firstChild as Text;
-        const range: Range = document.createRange();
-        range.selectNodeContents(text);
-        // One rect a line (a line's words are one run of text here).
-        const lines: Array<DOMRect> = Array.from(range.getClientRects());
-        const last: DOMRect = lines[lines.length - 1] as DOMRect;
-        // The words on the title's last line.
-        const words: Array<string> = [];
-        const content: string = text.textContent || "";
-        for (let index: number = 0; index < content.length; index++) {
-          const letter: Range = document.createRange();
-          letter.setStart(text, index);
-          letter.setEnd(text, index + 1);
-          const box: DOMRect = letter.getBoundingClientRect();
-          if (Math.abs(box.top - last.top) < 2) {
-            words.push(content[index] as string);
-          }
-        }
-        const iconBox: DOMRect = icon.getBoundingClientRect();
-        return {
-          titleLines: lines.length,
-          lastLineMiddle: last.top + last.height / 2,
-          lastLineRight: last.right,
-          lastLineWords: words.join("").trim(),
-          iconMiddle: iconBox.top + iconBox.height / 2,
-          iconLeft: iconBox.left,
-        };
-      },
+    // At 390 pixels, wherever this machine's fonts break the title, the icon is beside its last word.
+    expectIconBesideTheLastWord(
+      await readHelpSwitchTitle(page, {
+        fillsItsLine: false,
+        letterSpacing: "",
+      }),
     );
 
-    // At 390 pixels the title takes two lines...
-    expect(reading.titleLines).toBe(2);
-    // ...and the icon ends the second, after a word of the title.
-    expect(reading.lastLineWords.length).toBeGreaterThan(0);
-    expect(Math.abs(reading.iconMiddle - reading.lastLineMiddle)).toBeLessThan(
-      4,
-    );
-    expect(reading.iconLeft).toBeGreaterThanOrEqual(reading.lastLineRight);
+    /*
+     * A title that fills its line, as this one filled a phone's: the title
+     * takes two lines, and the icon ends the second after a word of it. So
+     * too with the letters half a pixel closer or wider, as another
+     * machine's fonts may set them (#11277).
+     */
+    for (const letterSpacing of ["", "-0.5px", "0.5px"]) {
+      const reading: HelpSwitchTitleReading = await readHelpSwitchTitle(page, {
+        fillsItsLine: true,
+        letterSpacing: letterSpacing,
+      });
+
+      // The line it was given: the title fits it, the title and the icon do not.
+      expect(reading.lineWidth).toBeGreaterThanOrEqual(reading.titleWidth);
+      expect(reading.lineWidth).toBeLessThan(
+        reading.titleWidth + reading.iconWidth,
+      );
+      expect({ letterSpacing, lines: reading.titleLines }).toEqual({
+        letterSpacing,
+        lines: 2,
+      });
+      expectIconBesideTheLastWord(reading);
+    }
   });
 
   test("a tap on a switch's help icon shows what the switch does, and never flips it", async ({
@@ -1088,14 +1163,10 @@ test.describe("a button that is only its icon has it in its middle", () => {
         "icon-only-danger-trash",
       ]) {
         const control: Locator = button(page, testId);
-        const box: { x: number; y: number; width: number; height: number } =
-          (await control.boundingBox())!;
-        const glyph: {
-          x: number;
-          y: number;
-          width: number;
-          height: number;
-        } = (await control.locator("svg").first().boundingBox())!;
+        const [box, glyph] = (await boxesInOneFrame([
+          control,
+          control.locator("svg").first(),
+        ])) as [FrameBox, FrameBox];
 
         const offCentre: number = Math.abs(
           glyph.x + glyph.width / 2 - (box.x + box.width / 2),
@@ -2597,25 +2668,26 @@ test.describe("keyboard only", () => {
         const onCallHeading: Locator = page.getByText("On-Call", {
           exact: true,
         });
-        const headingBottom: number = (await onCallHeading.boundingBox())!.y;
         const onCallItem: Locator = page.getByRole("button", {
           name: "You are on call",
         });
-        expect((await onCallItem.boundingBox())!.y).toBeGreaterThan(
-          headingBottom,
-        );
-        expect((await box.boundingBox())!.y).toBeGreaterThan(
-          (await onCallItem.boundingBox())!.y,
-        );
+        const [headingBox, onCallItemBox, setupBox] = (await boxesInOneFrame([
+          onCallHeading,
+          onCallItem,
+          box,
+        ])) as [FrameBox, FrameBox, FrameBox];
+
+        expect(onCallItemBox.y).toBeGreaterThan(headingBox.y);
+        expect(setupBox.y).toBeGreaterThan(onCallItemBox.y);
 
         // Hide is a button of its own, a finger's size under a finger, inside the panel.
         const hide: Locator = page.getByTestId(
           "notification-bell-item-notificationSetup-dismiss",
         );
-        const hideBox: { x: number; width: number } =
-          (await hide.boundingBox())!;
-        const panelBox: { x: number; width: number } =
-          (await box.boundingBox())!;
+        const [hideBox, panelBox] = (await boxesInOneFrame([hide, box])) as [
+          FrameBox,
+          FrameBox,
+        ];
 
         expect(hideBox.x + hideBox.width).toBeLessThanOrEqual(
           panelBox.x + panelBox.width + 1,

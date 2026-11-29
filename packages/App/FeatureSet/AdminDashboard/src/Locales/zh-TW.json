@@ -4707,5 +4707,16 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "您的權限僅限於帶有標籤 {{labels}} 的{{items}}，而此{{otherItem}}也不帶有其中任何一個標籤。",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "您的權限僅限於帶有特定標籤的{{items}}，而此{{otherItem}}也不帶有其中任何一個標籤。",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有標籤 {{labels}} 的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有特定標籤的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。"
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有特定標籤的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。",
+  "Personal Views": "個人檢視",
+  "Project Views": "專案檢視",
+  "Update Current View": "更新目前檢視",
+  "Share with project": "與專案共用",
+  "Everyone in this project can see and use this view.": "此專案中的每個人都可以檢視並使用此檢視。",
+  "Duplicate": "複製",
+  "Duplicate {{itemName}}": "複製{{itemName}}",
+  "Remove this filter": "移除此篩選",
+  "Remove {{filter}} filter": "移除{{filter}}篩選",
+  "Filter: {{count}} applied": "篩選器：已套用 {{count}} 個",
+  "Filter: {{count}} applied_one": "篩選器：已套用 {{count}} 個"
 }

@@ -7,6 +7,7 @@ import {
   TestInfo,
 } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A public dashboard's theme, in a real browser, on the real public
@@ -1721,11 +1722,10 @@ test.describe("the page at a phone's width", () => {
 
     expect(clipped).toEqual({ width: false, height: false });
 
-    const titleBox: { y: number; height: number } =
-      (await title.boundingBox())!;
-    const toolbarBox: { y: number } = (await page
-      .getByTestId("public-dashboard-toolbar")
-      .boundingBox())!;
+    const [titleBox, toolbarBox] = (await boxesInOneFrame([
+      title,
+      page.getByTestId("public-dashboard-toolbar"),
+    ])) as [FrameBox, FrameBox];
 
     expect(toolbarBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
   });
@@ -1737,12 +1737,10 @@ test.describe("the page at a phone's width", () => {
 
     await openDashboard(page, "light");
 
-    const titleBox: { y: number; height: number } = (await page
-      .getByRole("heading", { level: 1, name: "Acme Production" })
-      .boundingBox())!;
-    const toolbarBox: { y: number; height: number } = (await page
-      .getByTestId("public-dashboard-toolbar")
-      .boundingBox())!;
+    const [titleBox, toolbarBox] = (await boxesInOneFrame([
+      page.getByRole("heading", { level: 1, name: "Acme Production" }),
+      page.getByTestId("public-dashboard-toolbar"),
+    ])) as [FrameBox, FrameBox];
 
     // The toolbar's middle is level with the title's row.
     const toolbarMiddle: number = toolbarBox.y + toolbarBox.height / 2;

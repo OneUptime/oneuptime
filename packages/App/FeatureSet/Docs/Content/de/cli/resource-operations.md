@@ -205,7 +205,7 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 Sie antwortet `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.` Mit `-o json` antwortet sie mit der `_id` des Datensatzes und `"deleted": true`.
 
 > [!CAUTION]
-> `delete` entfernt den Datensatz sofort. Die CLI fragt nicht nach einer Bestätigung, und es gibt kein Rückgängig. Sie akzeptiert `--force` für Skripte, die damit geschrieben wurden, und `--force` ändert nichts.
+> Es gibt kein Rückgängigmachen. In einem Terminal fragt `delete` vor dem Entfernen des Datensatzes nach einer Bestätigung. In einem nicht interaktiven Skript oder einer Pipe wird der Löschvorgang ohne `--force` oder `-y` (`--yes`) abgelehnt.
 
 ### Eine benutzerdefinierte Rolle, mit der Workflows laufen
 

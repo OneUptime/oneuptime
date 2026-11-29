@@ -14,6 +14,10 @@ export default class JSONFunctions {
   private static readonly unsafeObjectPathSegments: ReadonlySet<string> =
     new Set(["__proto__", "prototype", "constructor"]);
 
+  private static readonly objectTypeKeys: ReadonlySet<string> = new Set(
+    Object.keys(ObjectType),
+  );
+
   private static createSafeJSONObject(): JSONObject {
     return Object.create(null) as JSONObject;
   }
@@ -300,16 +304,16 @@ export default class JSONFunctions {
   }
 
   public static removeCircularReferences(obj: JSONObject): JSONObject {
-    const cache: any[] = [];
+    const cache: Set<unknown> = new Set<unknown>();
     const returnValue: string = JSON.stringify(
       obj,
       (_key: string, value: any) => {
         if (typeof value === "object" && value !== null) {
-          if (cache.includes(value)) {
+          if (cache.has(value)) {
             return;
           }
 
-          cache.push(value);
+          cache.add(value);
         }
 
         return value;
@@ -341,15 +345,10 @@ export default class JSONFunctions {
     }
 
     for (const key of keys1) {
-      if (!keys2.includes(key)) {
-        return false;
-      }
-    }
-
-    // check if all the values are the same
-
-    for (const key of keys1) {
-      if (obj1[key] !== obj2[key]) {
+      if (
+        !Object.prototype.hasOwnProperty.call(obj2, key) ||
+        obj1[key] !== obj2[key]
+      ) {
         return false;
       }
     }
@@ -401,23 +400,26 @@ export default class JSONFunctions {
      * object under it the copy's prototype, which hid it the same way.
      */
     for (const key in val) {
-      if (val[key] === undefined) {
+      const value: JSONValue = val[key];
+
+      if (value === undefined) {
         continue;
       }
 
-      if (val[key] === null) {
-        writeOwnValue(newVal, key, val[key]);
+      if (value === null) {
+        writeOwnValue(newVal, key, null);
+        continue;
       }
 
-      if (Array.isArray(val[key])) {
+      if (Array.isArray(value)) {
         const arraySerialize: Array<JSONValue> = [];
-        for (const arrVal of val[key] as Array<JSONValue>) {
+        for (const arrVal of value as Array<JSONValue>) {
           arraySerialize.push(this.serializeValue(arrVal));
         }
 
         writeOwnValue<JSONValue>(newVal, key, arraySerialize);
       } else {
-        writeOwnValue(newVal, key, this.serializeValue(val[key] as JSONValue));
+        writeOwnValue(newVal, key, this.serializeValue(value));
       }
     }
 
@@ -425,22 +427,24 @@ export default class JSONFunctions {
   }
 
   public static serializeValue(val: JSONValue): JSONValue {
-    if (val === null || val === undefined) {
-      return val;
-    } else if (typeof val === Typeof.String && val.toString().trim() === "") {
+    if (
+      val === null ||
+      val === undefined ||
+      typeof val === Typeof.String ||
+      typeof val === Typeof.Number ||
+      typeof val === Typeof.Boolean
+    ) {
       return val;
     } else if (val instanceof BaseModel) {
       return BaseModel.toJSON(val, BaseModel);
-    } else if (typeof val === Typeof.Number) {
-      return val;
     } else if (ArrayBuffer.isView(val)) {
       return {
         _type: ObjectType.Buffer,
         value: val as Uint8Array,
       };
-    } else if (val && val instanceof SerializableObject) {
+    } else if (val instanceof SerializableObject) {
       return val.toJSON();
-    } else if (val && val instanceof Date) {
+    } else if (val instanceof Date) {
       return {
         _type: ObjectType.DateTime,
         value: OneUptimeDate.toString(val as Date).toString(),
@@ -448,7 +452,7 @@ export default class JSONFunctions {
     } else if (
       typeof val === Typeof.Object &&
       (val as JSONObject)["_type"] &&
-      Object.keys(ObjectType).includes((val as JSONObject)["_type"] as string)
+      JSONFunctions.objectTypeKeys.has((val as JSONObject)["_type"] as string)
     ) {
       return val;
     } else if (Array.isArray(val)) {
@@ -486,12 +490,15 @@ export default class JSONFunctions {
     val: JSONValue,
     isNested: boolean,
   ): JSONValue {
-    if (val === null || val === undefined) {
-      return val;
-    } else if (typeof val === Typeof.String && val.toString().trim() === "") {
+    if (
+      val === null ||
+      val === undefined ||
+      typeof val === Typeof.String ||
+      typeof val === Typeof.Number ||
+      typeof val === Typeof.Boolean
+    ) {
       return val;
     } else if (
-      val &&
       typeof val === Typeof.Object &&
       (val as JSONObject)["_type"] &&
       (val as JSONObject)["value"] &&
@@ -504,16 +511,13 @@ export default class JSONFunctions {
       return Buffer.from(
         ((val as JSONObject)["value"] as JSONObject)["data"] as Uint8Array,
       );
-    } else if (val && ArrayBuffer.isView(val)) {
+    } else if (ArrayBuffer.isView(val)) {
       return Buffer.from(val as Uint8Array);
-    } else if (typeof val === Typeof.Number) {
-      return val;
     } else if (val instanceof DatabaseProperty) {
       return val;
     } else if (val instanceof SerializableObject) {
       return val;
     } else if (
-      val &&
       typeof val === Typeof.Object &&
       (val as JSONObject)["_type"] &&
       SerializableObjectDictionary[(val as JSONObject)["_type"] as string]
@@ -699,22 +703,22 @@ export default class JSONFunctions {
         continue;
       }
 
-      if (val[key] === null || val[key] === undefined) {
-        newVal[key] = val[key];
+      const value: JSONValue = val[key];
+
+      if (value === null || value === undefined) {
+        newVal[key] = value;
+        continue;
       }
 
-      if (Array.isArray(val[key])) {
+      if (Array.isArray(value)) {
         const arraySerialize: Array<JSONValue> = [];
-        for (const arrVal of val[key] as Array<JSONValue>) {
+        for (const arrVal of value as Array<JSONValue>) {
           arraySerialize.push(JSONFunctions.deserializeAnyValue(arrVal, true));
         }
 
         newVal[key] = arraySerialize;
       } else {
-        newVal[key] = JSONFunctions.deserializeAnyValue(
-          val[key] as JSONValue,
-          true,
-        );
+        newVal[key] = JSONFunctions.deserializeAnyValue(value, true);
       }
     }
 

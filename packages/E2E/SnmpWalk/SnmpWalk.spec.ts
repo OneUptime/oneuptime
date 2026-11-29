@@ -10,6 +10,7 @@ import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A device's SNMP Walk page (issue #5184), end to end in a browser, against
@@ -234,15 +235,10 @@ test.describe("a walk's results, at a laptop's width", () => {
     );
 
     // A collected OID says so beside its name, on the name's line.
-    const cpuName: { y: number; height: number } = (await rowOf(page, CISCO_CPU)
-      .getByTestId("snmp-walk-row-name")
-      .boundingBox())!;
-    const cpuCollected: { y: number; height: number } = (await rowOf(
-      page,
-      CISCO_CPU,
-    )
-      .getByTestId("snmp-walk-row-collected")
-      .boundingBox())!;
+    const [cpuName, cpuCollected] = (await boxesInOneFrame([
+      rowOf(page, CISCO_CPU).getByTestId("snmp-walk-row-name"),
+      rowOf(page, CISCO_CPU).getByTestId("snmp-walk-row-collected"),
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(
         cpuCollected.y +
@@ -514,9 +510,10 @@ test.describe("turning an OID into monitoring", () => {
     await expect(notice).toHaveText(
       "Collected from the next poll on, and charted on the device's Metrics page.",
     );
-    const noticeBox: { y: number; height: number } =
-      (await notice.boundingBox())!;
-    const loadBox: { y: number; height: number } = (await load.boundingBox())!;
+    const [noticeBox, loadBox] = (await boxesInOneFrame([notice, load])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(noticeBox.y).toBeGreaterThanOrEqual(loadBox.y);
     expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(
       loadBox.y + loadBox.height + 1,
@@ -641,9 +638,12 @@ test.describe("when a walk does not go to plan", () => {
     // When the walk ran, then why it read nothing - never left under the box.
     const meta: Locator = page.getByTestId("snmp-walk-meta");
     await expect(meta).toContainText("SNMP v3");
-    expect((await meta.boundingBox())!.y).toBeLessThan(
-      (await failure.boundingBox())!.y,
-    );
+    const [metaBox, failureBox] = (await boxesInOneFrame([meta, failure])) as [
+      FrameBox,
+      FrameBox,
+    ];
+
+    expect(metaBox.y).toBeLessThan(failureBox.y);
   });
 
   test("a device that never answered points at the community string, SNMP and UDP 161", async ({
@@ -680,9 +680,12 @@ test.describe("when a walk does not go to plan", () => {
       "12 OIDs read under 1.3.6.1 before the walk stopped.",
     );
     // What it read, then why it stopped.
-    expect((await summary.boundingBox())!.y).toBeLessThan(
-      (await failure.boundingBox())!.y,
-    );
+    const [summaryBox, failureBox] = (await boxesInOneFrame([
+      summary,
+      failure,
+    ])) as [FrameBox, FrameBox];
+
+    expect(summaryBox.y).toBeLessThan(failureBox.y);
     await expect(rows(page)).toHaveCount(12);
     await expect(page.getByTestId("snmp-walk-continue")).toBeVisible();
   });
@@ -743,9 +746,12 @@ test.describe("when a walk does not go to plan", () => {
     await expect(page.getByTestId("snmp-walk-summary")).toHaveText(
       "26 OIDs under 1.3.6.1.",
     );
-    expect((await refused.boundingBox())!.y).toBeLessThan(
-      (await page.getByTestId("snmp-walk-summary").boundingBox())!.y,
-    );
+    const [refusedBox, summaryBox] = (await boxesInOneFrame([
+      refused,
+      page.getByTestId("snmp-walk-summary"),
+    ])) as [FrameBox, FrameBox];
+
+    expect(refusedBox.y).toBeLessThan(summaryBox.y);
   });
 
   test("a device with no probe has nothing to walk it from", async ({
@@ -977,12 +983,10 @@ test.describe("saving a walk", () => {
 
     // Download first, then Continue walking.
     const actions: Locator = page.getByTestId("snmp-walk-result-actions");
-    const download: { x: number } = (await actions
-      .getByTestId("snmp-walk-download-button")
-      .boundingBox())!;
-    const continueWalking: { x: number } = (await actions
-      .getByTestId("snmp-walk-continue")
-      .boundingBox())!;
+    const [download, continueWalking] = (await boxesInOneFrame([
+      actions.getByTestId("snmp-walk-download-button"),
+      actions.getByTestId("snmp-walk-continue"),
+    ])) as [FrameBox, FrameBox];
     expect(download.x).toBeLessThan(continueWalking.x);
 
     // Every OID read so far, though the page shows a hundred.
@@ -1037,14 +1041,11 @@ test.describe("saving a walk", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, "?scenario=more");
 
-    const result: { x: number; width: number } = (await page
-      .getByTestId("snmp-walk-result")
-      .boundingBox())!;
-    const download: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("snmp-walk-download-button").boundingBox())!;
-    const continueWalking: { x: number; y: number; width: number } = (await page
-      .getByTestId("snmp-walk-continue")
-      .boundingBox())!;
+    const [result, download, continueWalking] = (await boxesInOneFrame([
+      page.getByTestId("snmp-walk-result"),
+      page.getByTestId("snmp-walk-download-button"),
+      page.getByTestId("snmp-walk-continue"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     for (const button of [download, continueWalking]) {
       expect(Math.abs(button.x - result.x)).toBeLessThanOrEqual(1);
@@ -1230,17 +1231,12 @@ test.describe("at a phone's width, in the dark and in other languages", () => {
     ).toBeVisible();
 
     // The value sits under the name, and the menu keeps its corner.
-    const rowBox: { x: number; y: number; width: number } =
-      (await description.boundingBox())!;
-    const nameBox: { y: number; height: number } = (await description
-      .getByTestId("snmp-walk-row-name")
-      .boundingBox())!;
-    const valueBox: { y: number; x: number; width: number } = (await description
-      .getByTestId("snmp-walk-row-value")
-      .boundingBox())!;
-    const moreBox: { x: number; width: number } = (await description
-      .getByTestId("snmp-walk-row-more")
-      .boundingBox())!;
+    const [rowBox, nameBox, valueBox, moreBox] = (await boxesInOneFrame([
+      description,
+      description.getByTestId("snmp-walk-row-name"),
+      description.getByTestId("snmp-walk-row-value"),
+      description.getByTestId("snmp-walk-row-more"),
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(valueBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height - 1);
     expect(valueBox.x + valueBox.width).toBeLessThanOrEqual(
@@ -1346,12 +1342,10 @@ test.describe("at a phone's width, in the dark and in other languages", () => {
 
     await expectNoSidewaysScroll(page);
 
-    const input: { y: number; height: number } = (await page
-      .getByTestId("snmp-walk-start-oid")
-      .boundingBox())!;
-    const walk: { y: number } = (await page
-      .getByTestId("snmp-walk-start")
-      .boundingBox())!;
+    const [input, walk] = (await boxesInOneFrame([
+      page.getByTestId("snmp-walk-start-oid"),
+      page.getByTestId("snmp-walk-start"),
+    ])) as [FrameBox, FrameBox];
     expect(walk.y).toBeGreaterThanOrEqual(input.y + input.height - 1);
 
     await shoot(page, "form-390-light");

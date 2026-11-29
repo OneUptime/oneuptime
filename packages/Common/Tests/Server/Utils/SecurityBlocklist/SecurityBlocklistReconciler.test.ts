@@ -76,6 +76,7 @@ import {
 } from "../../../../Types/SecurityBlocklist/SecurityBlockEnforcement";
 import InMemoryLocks from "../../TestingUtils/InMemoryLocks";
 import CrowdSecBlockDestination, {
+  CROWDSEC_CANNOT_CHALLENGE,
   CROWDSEC_RENEW_WHEN_LEFT_IN_MS,
   CROWDSEC_UNTIL_LIFTED_IN_MS,
   getCrowdSecAllowlistReason,
@@ -2977,7 +2978,7 @@ describe("the blocklist in CrowdSec (#11158)", () => {
     ).toHaveLength(1);
   });
 
-  test("a challenge CrowdSec cannot hold says why, and an automatic response's challenge is banned there", async () => {
+  test("a challenge CrowdSec cannot hold - its connection's Challenge with a captcha off - says why, and an automatic response's challenge is banned there", async () => {
     addBlock({
       index: 1,
       value: "35.205.11.131",
@@ -2993,9 +2994,11 @@ describe("the blocklist in CrowdSec (#11158)", () => {
     await passAt(2);
 
     expect(bannedValues()).toEqual(["35.205.11.132"]);
+    // Why, in the words the destination gives it (#11516): how to let CrowdSec challenge.
     expect(errorOf(1, crowdsec)).toBe(
-      "Not applied: OneUptime bans in CrowdSec, and does not challenge through it",
+      `Not applied: ${CROWDSEC_CANNOT_CHALLENGE}`,
     );
+    expect(CROWDSEC_CANNOT_CHALLENGE).toContain("Challenge with a captcha");
     expect(stateOf(2, crowdsec)).toBe(SecurityBlockEnforcementState.Applied);
   });
 

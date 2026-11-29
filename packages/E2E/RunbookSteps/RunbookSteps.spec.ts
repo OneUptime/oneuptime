@@ -5,6 +5,7 @@ import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { NO_BREAK_SPACE } from "../SuiteHelpers/NoBreakSpaces";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A step asks for approval before it runs, and every step's options are
@@ -201,8 +202,10 @@ async function boxOf(locator: Locator): Promise<Box> {
 
 // `inner` is drawn within `outer`'s box, on both sides.
 async function expectInside(inner: Locator, outer: Locator): Promise<void> {
-  const innerBox: Box = await boxOf(inner);
-  const outerBox: Box = await boxOf(outer);
+  const [innerBox, outerBox] = (await boxesInOneFrame([inner, outer])) as [
+    FrameBox,
+    FrameBox,
+  ];
 
   expect(innerBox.x).toBeGreaterThanOrEqual(outerBox.x - 1);
   expect(innerBox.x + innerBox.width).toBeLessThanOrEqual(
@@ -399,10 +402,10 @@ test.describe("a runbook's steps, at a laptop's width", () => {
 
     await openStep(page, "Page the database team");
     const httpFold: Locator = await openMoreFields(page, 2);
-    const httpTimeout: Box = await boxOf(
+    const [httpTimeout, httpFoldBox] = (await boxesInOneFrame([
       httpFold.getByLabel(/^Request timeout/),
-    );
-    const httpFoldBox: Box = await boxOf(httpFold);
+      httpFold,
+    ])) as [FrameBox, FrameBox];
     expect(httpTimeout.width).toBeLessThan(httpFoldBox.width * 0.6);
 
     // The same width as a script step's Execution timeout.
@@ -791,12 +794,12 @@ test.describe("on every screen", () => {
     });
     const skip: Locator = card.getByRole("button", { name: "Skip" });
 
-    const words: Box = await boxOf(
+    const [words, approveBox, skipBox, headingBox] = (await boxesInOneFrame([
       page.getByTestId("runbook-execution-step-2-words"),
-    );
-    const approveBox: Box = await boxOf(approve);
-    const skipBox: Box = await boxOf(skip);
-    const headingBox: Box = await boxOf(heading);
+      approve,
+      skip,
+      heading,
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     // Under the step's words, not squeezing them into a column.
     expect(approveBox.y).toBeGreaterThan(headingBox.y);
@@ -825,12 +828,10 @@ test.describe("on every screen", () => {
     const laterCard: Locator = page.getByRole("listitem").filter({
       has: page.getByRole("heading", { name: "Post the all-clear" }),
     });
-    const laterWords: Box = await boxOf(
+    const [laterWords, laterSkip] = (await boxesInOneFrame([
       page.getByTestId("runbook-execution-step-4-words"),
-    );
-    const laterSkip: Box = await boxOf(
       laterCard.getByRole("button", { name: "Skip" }),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(laterSkip.width).toBeLessThan(laterWords.width / 2);
     expect(
       Math.abs(
@@ -904,8 +905,10 @@ test.describe("on every screen", () => {
         .filter({ has: moveOn })
         .getByRole("button", { name: GERMAN["Skip"]! });
 
-      const moveOnBox: Box = await boxOf(moveOn);
-      const skipBox: Box = await boxOf(skip);
+      const [moveOnBox, skipBox] = (await boxesInOneFrame([moveOn, skip])) as [
+        FrameBox,
+        FrameBox,
+      ];
 
       // One line: as high as Skip, whose one word never wraps.
       expect(Math.abs(moveOnBox.height - skipBox.height)).toBeLessThanOrEqual(
@@ -927,15 +930,13 @@ test.describe("on every screen", () => {
       await page.setViewportSize({ width, height: 900 });
       await openRun(page, "wait=approval");
 
-      const line: Box = await boxOf(
+      const [line, dot] = (await boxesInOneFrame([
         page.getByTestId("runbook-execution-timeline-line"),
-      );
-      const dot: Box = await boxOf(
         page
           .getByTestId("runbook-execution-step-0-dot")
           .locator("span")
           .first(),
-      );
+      ])) as [FrameBox, FrameBox];
 
       expect({
         width,
@@ -1054,15 +1055,11 @@ test.describe("on every screen", () => {
       const card: Locator = waitingCard(page, "Promote the replica");
       const approveLabel: string =
         language === "de" ? GERMAN["Approve and run"]! : "Approve and run";
-      const words: Box = await boxOf(
+      const [words, actions, approve] = (await boxesInOneFrame([
         page.getByTestId("runbook-execution-step-2-words"),
-      );
-      const actions: Box = await boxOf(
         page.getByTestId("runbook-execution-step-2-actions"),
-      );
-      const approve: Box = await boxOf(
         card.getByRole("button", { name: approveLabel }),
-      );
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       // The words have the card's width, the buttons a line under them.
       expect({ language, wide: words.width > 400 }).toEqual({
@@ -1099,10 +1096,10 @@ test.describe("on every screen", () => {
       page,
       "Confirm writes reach the new primary",
     );
-    const started: Box = await boxOf(manualCard.getByText(/^Started /));
-    const markComplete: Box = await boxOf(
+    const [started, markComplete] = (await boxesInOneFrame([
+      manualCard.getByText(/^Started /),
       manualCard.getByRole("button", { name: "Mark complete" }),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(markComplete.y).toBeGreaterThanOrEqual(started.y + started.height);
 
@@ -1110,12 +1107,10 @@ test.describe("on every screen", () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await openRun(page, "wait=approval");
 
-    const wideWords: Box = await boxOf(
+    const [wideWords, wideActions] = (await boxesInOneFrame([
       page.getByTestId("runbook-execution-step-2-words"),
-    );
-    const wideActions: Box = await boxOf(
       page.getByTestId("runbook-execution-step-2-actions"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(wideActions.x).toBeGreaterThan(wideWords.x + wideWords.width - 1);
     expect(Math.abs(wideActions.y - wideWords.y)).toBeLessThan(12);
@@ -1135,10 +1130,10 @@ test.describe("on every screen", () => {
     );
 
     // Not squeezed beside the buttons: on one line, under them.
-    const descriptionBox: Box = await boxOf(description);
-    const cancelBox: Box = await boxOf(
+    const [descriptionBox, cancelBox] = (await boxesInOneFrame([
+      description,
       page.getByRole("button", { name: "Cancel Execution" }),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(descriptionBox.y).toBeGreaterThanOrEqual(
       cancelBox.y + cancelBox.height - 1,
     );

@@ -8,7 +8,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectCardsFit } from "../SuiteHelpers/CardBodyFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
@@ -636,12 +636,10 @@ test.describe("a busy project", () => {
   }) => {
     await openReady(page);
 
-    const attention: { x: number; width: number; y: number } = (await page
-      .getByTestId("home-needs-attention")
-      .boundingBox())!;
-    const resources: { x: number; width: number; y: number } = (await page
-      .getByTestId("home-project-resources")
-      .boundingBox())!;
+    const [attention, resources] = (await boxesInOneFrame([
+      page.getByTestId("home-needs-attention"),
+      page.getByTestId("home-project-resources"),
+    ])) as [FrameBox, FrameBox];
 
     expect(resources.x).toBeGreaterThan(attention.x + attention.width - 1);
     expect(Math.abs(resources.y - attention.y)).toBeLessThan(2);
@@ -939,12 +937,10 @@ test.describe("the verdicts", () => {
     // Nothing is scheduled: no maintenance card at all.
     await expect(page.getByTestId("home-upcoming-maintenance")).toHaveCount(0);
 
-    const health: { y: number } = (await page
-      .getByTestId("home-project-health")
-      .boundingBox())!;
-    const line: { y: number } = (await page
-      .getByTestId("welcome-checklist-hidden")
-      .boundingBox())!;
+    const [health, line] = (await boxesInOneFrame([
+      page.getByTestId("home-project-health"),
+      page.getByTestId("welcome-checklist-hidden"),
+    ])) as [FrameBox, FrameBox];
     expect(line.y).toBeGreaterThan(health.y);
 
     await screenshot(page, "home-new-project-hidden");
@@ -2194,18 +2190,11 @@ test.describe("screens and themes", () => {
 
     await expectNoSidewaysScroll(page);
 
-    const first: { y: number } = (await stat(
-      page,
-      "active-incidents",
-    ).boundingBox())!;
-    const second: { y: number } = (await stat(
-      page,
-      "active-alerts",
-    ).boundingBox())!;
-    const third: { y: number } = (await stat(
-      page,
-      "not-operational-monitors",
-    ).boundingBox())!;
+    const [first, second, third] = (await boxesInOneFrame([
+      stat(page, "active-incidents"),
+      stat(page, "active-alerts"),
+      stat(page, "not-operational-monitors"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(first.y - second.y)).toBeLessThan(2);
     expect(third.y).toBeGreaterThan(first.y + 10);
@@ -2559,10 +2548,10 @@ test.describe("the row under the health card", () => {
       state.getByTestId("home-attention-empty-state-title"),
     ).toHaveText("Nothing needs your attention");
 
-    const room: { y: number; height: number; x: number; width: number } =
-      (await empty.boundingBox())!;
-    const content: { y: number; height: number; x: number; width: number } =
-      (await state.boundingBox())!;
+    const [room, content] = (await boxesInOneFrame([empty, state])) as [
+      FrameBox,
+      FrameBox,
+    ];
     const boxes: RowBoxes = await rowBoxes(page);
 
     // The room is what the card has under its header, to its bottom edge.
@@ -2590,12 +2579,10 @@ test.describe("the row under the health card", () => {
     ]) {
       await openSettled(page, query!);
 
-      const room: { y: number; height: number } = (await page
-        .getByTestId(testId!)
-        .boundingBox())!;
-      const content: { y: number; height: number } = (await page
-        .getByTestId(`${testId}-state`)
-        .boundingBox())!;
+      const [room, content] = (await boxesInOneFrame([
+        page.getByTestId(testId!),
+        page.getByTestId(`${testId}-state`),
+      ])) as [FrameBox, FrameBox];
 
       expect({
         query,
@@ -2615,13 +2602,10 @@ test.describe("the row under the health card", () => {
   }) => {
     await openSettled(page, "scenario=maintenance");
 
-    const groups: { y: number; height: number } = (await page
-      .getByTestId("home-attention-groups")
-      .boundingBox())!;
-    const header: { y: number; height: number } = (await page
-      .getByTestId("home-needs-attention")
-      .getByTestId("card-header")
-      .boundingBox())!;
+    const [groups, header] = (await boxesInOneFrame([
+      page.getByTestId("home-attention-groups"),
+      page.getByTestId("home-needs-attention").getByTestId("card-header"),
+    ])) as [FrameBox, FrameBox];
     const boxes: RowBoxes = await rowBoxes(page);
 
     // Right under the header...

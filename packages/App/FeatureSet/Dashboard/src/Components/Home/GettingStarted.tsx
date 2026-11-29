@@ -1,4 +1,6 @@
-import GoalQuestion from "./WelcomeChecklist/GoalQuestion";
+import GoalQuestion, {
+  GoalQuestionSubmitOptions,
+} from "./WelcomeChecklist/GoalQuestion";
 import { HOW_IT_WORKS_TITLE } from "./HowOneUptimeWorks";
 import {
   HOW_ONEUPTIME_WORKS_DESCRIPTION,
@@ -17,6 +19,7 @@ import {
   WELCOME_MINUTES_COPY,
   WELCOME_MORE_COPY,
   WELCOME_PLAN_PAGE,
+  WelcomeGoalEntry,
   WelcomeStepEntry,
   getPagedByPhoneRoute,
   getWelcomeGoalEntry,
@@ -36,6 +39,7 @@ import {
 } from "./WelcomeChecklist/WelcomeStepGap";
 import { rememberWelcomeStepStarted } from "./WelcomeChecklist/WelcomeStepInProgress";
 import AppLink from "../AppLink/AppLink";
+import ProjectProducts from "../../Utils/ProjectProducts/ProjectProductsStore";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { ServerEmail, cannotSendEmail } from "../../Utils/ServerEmail";
 import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
@@ -44,6 +48,7 @@ import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import { getHiddenProductsForGoals } from "Common/Types/Product/ProjectProducts";
 import ProjectGoal, {
   toGoalsEventValue,
 } from "Common/Types/WelcomeChecklist/ProjectGoal";
@@ -377,15 +382,11 @@ export const getStepAfter: (
 // The plan a project is on, as a step held back by its plan names it.
 const CURRENT_PLAN_HELD_BACK: PlanType = PlanType.Free;
 
-// How wide the quickstart is while it is the whole of Home.
-export const QUICKSTART_MAX_WIDTH_CLASS_NAME: string = "max-w-7xl";
-
 /*
  * THE CHECKLIST'S LAYOUT (#10276). Under the greeting, from lg up, the
- * steps take the room there is and a column beside them holds how far the
- * person is, about how long is left, and the goals with Change - the
- * guided setups' shape, steps beside a panel, so a wide screen frames the
- * job instead of stretching each step across it. Below lg the same parts
+ * steps take the full remaining width and a column beside them holds how
+ * far the person is, about how long is left, and the goals with Change -
+ * the guided setups' shape, steps beside a panel. Below lg the same parts
  * stack: how far and the goals, then the steps. How OneUptime works is the
  * last line either way, under both.
  */
@@ -398,7 +399,7 @@ export const GETTING_STARTED_TEST_IDS: {
 };
 
 export const GETTING_STARTED_BODY_CLASS_NAME: string =
-  "grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_20rem]";
+  "grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_22rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]";
 
 /*
  * How far and the goals: over the steps on a phone, the column beside them
@@ -408,10 +409,10 @@ export const GETTING_STARTED_SUMMARY_CLASS_NAME: string =
   "space-y-5 border-b border-gray-200 bg-gray-50 px-5 py-5 sm:px-8 lg:col-start-2 lg:row-start-1 lg:border-b-0 lg:border-s lg:px-6";
 
 export const GETTING_STARTED_STEPS_CLASS_NAME: string =
-  "space-y-1 px-3 py-4 sm:px-5 lg:col-start-1 lg:row-start-1";
+  "isolate space-y-2 px-3 py-5 sm:px-5 lg:col-start-1 lg:row-start-1";
 
 export const GETTING_STARTED_LAST_LINE_CLASS_NAME: string =
-  "border-t border-gray-200 px-3 py-3 sm:px-5";
+  "border-t border-gray-200 bg-gray-50 px-3 py-3.5 sm:px-5";
 
 /*
  * A goal the project picked, under "Your goals:". Its corners are a
@@ -419,17 +420,18 @@ export const GETTING_STARTED_LAST_LINE_CLASS_NAME: string =
  * two lines, and a pill drawn around two lines reads as a mistake.
  */
 export const GOAL_CHIP_CLASS_NAME: string =
-  "inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1 font-medium text-gray-700";
+  "inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700";
 
 export const HOW_ONEUPTIME_WORKS_LINE_TEST_ID: string =
   "getting-started-how-it-works";
 
 /*
  * The line under the steps that opens How OneUptime works: a row as wide as
- * a step's, its icon and words in line with theirs, quieter than they are.
+ * a step's, its icon and words in line with theirs, visually set apart in
+ * the footer strip so it never reads as an incomplete setup step.
  */
 export const HOW_ONEUPTIME_WORKS_LINE_CLASS_NAME: string =
-  "group flex w-full items-center gap-4 rounded-xl border border-transparent px-3 py-3 text-start transition hover:border-gray-200 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
+  "group flex w-full items-center gap-4 rounded-xl border border-gray-200 bg-white px-3 py-3 text-start transition hover:border-indigo-300 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
 
 const GettingStarted: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -590,10 +592,15 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
     return true;
   };
 
-  const chooseGoals: (chosen: Array<ProjectGoal>) => void = (
+  const chooseGoals: (
     chosen: Array<ProjectGoal>,
+    options?: GoalQuestionSubmitOptions,
+  ) => void = (
+    chosen: Array<ProjectGoal>,
+    options?: GoalQuestionSubmitOptions,
   ): void => {
     const isChange: boolean = answer.goals !== null;
+    const shouldFocusMenu: boolean = !isChange && Boolean(options?.focusMenu);
 
     change(WELCOME_CHECKLIST_GOALS_ROUTE, { goals: chosen }, () => {
       setIsChangingGoals(false);
@@ -602,6 +609,15 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
         goal_count: chosen.length,
         is_change: isChange,
       });
+
+      if (shouldFocusMenu) {
+        ProjectProducts.setHiddenProducts(
+          projectIdString,
+          getHiddenProductsForGoals(chosen),
+        ).catch(() => {
+          // Keeping every product shown is safe if saving focus fails.
+        });
+      }
     }).catch(() => {
       // change() answers false on a failure, and says so.
     });
@@ -678,20 +694,11 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
 
   const firstName: string = getGreetingFirstName();
 
-  /*
-   * While it is the whole of Home, the quickstart keeps to a width the eye
-   * can take in, under the page's title, so Continue and Start sit near
-   * what they act on; as a card among others it is as wide as they are.
-   */
-  const quickstartClassName: string = `${props.className || ""} ${
-    isTakingHome ? QUICKSTART_MAX_WIDTH_CLASS_NAME : ""
-  }`.trim();
-
   if (view === WelcomeCardView.Question) {
     return (
       <GoalQuestion
         key={isChangingGoals ? "change" : "first"}
-        className={quickstartClassName}
+        className={props.className}
         initialGoals={isChangingGoals ? goals : []}
         isChange={isChangingGoals}
         isSaving={isSaving}
@@ -909,16 +916,35 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
   }
 
   const goalsRow: ReactElement = answer.canChooseGoals ? (
-    <div
-      data-testid="welcome-checklist-goals"
-      className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-gray-500"
-    >
-      {goals.length > 0 ? (
-        <>
-          <span>
+    <div data-testid="welcome-checklist-goals" className="space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        {goals.length > 0 ? (
+          <span className="text-xs font-semibold text-gray-700">
             {translator.translateText(WELCOME_CHECKLIST_COPY.goalsLabel)}
           </span>
+        ) : (
+          <span />
+        )}
+        <Button
+          title={
+            goals.length > 0
+              ? WELCOME_CHECKLIST_COPY.changeGoals
+              : WELCOME_CHECKLIST_COPY.chooseGoals
+          }
+          buttonStyle={ButtonStyleType.SECONDARY_LINK}
+          buttonSize={ButtonSize.Small}
+          onClick={() => {
+            setError("");
+            setIsChangingGoals(true);
+          }}
+          dataTestId="welcome-checklist-change-goals"
+        />
+      </div>
+      {goals.length > 0 ? (
+        <div className="flex min-w-0 flex-wrap gap-2">
           {goals.map((goal: ProjectGoal): ReactElement => {
+            const goalEntry: WelcomeGoalEntry = getWelcomeGoalEntry(goal);
+
             return (
               <span
                 key={goal}
@@ -926,31 +952,17 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
                 className={GOAL_CHIP_CLASS_NAME}
               >
                 <Icon
-                  icon={getWelcomeGoalEntry(goal).icon}
-                  className="h-3.5 w-3.5 flex-none text-indigo-500"
+                  icon={goalEntry.icon}
+                  className={`h-3.5 w-3.5 flex-none ${goalEntry.iconColorClassName}`}
                 />
-                {translator.translateText(getWelcomeGoalEntry(goal).title)}
+                {translator.translateText(goalEntry.title)}
               </span>
             );
           })}
-        </>
+        </div>
       ) : (
         <></>
       )}
-      <Button
-        title={
-          goals.length > 0
-            ? WELCOME_CHECKLIST_COPY.changeGoals
-            : WELCOME_CHECKLIST_COPY.chooseGoals
-        }
-        buttonStyle={ButtonStyleType.SECONDARY_LINK}
-        buttonSize={ButtonSize.Small}
-        onClick={() => {
-          setError("");
-          setIsChangingGoals(true);
-        }}
-        dataTestId="welcome-checklist-change-goals"
-      />
     </div>
   ) : (
     <></>
@@ -962,9 +974,11 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
     <section
       data-testid="getting-started"
       aria-labelledby={headingId}
-      className={`overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${quickstartClassName}`}
+      className={`w-full overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${
+        props.className || ""
+      }`.trim()}
     >
-      <div className="bg-gradient-to-br from-indigo-50 via-white to-white px-5 pb-6 pt-6 sm:px-8 sm:pt-8">
+      <div className="border-b border-gray-200 bg-white px-5 pb-5 pt-6 sm:px-8 sm:pt-7">
         <WelcomeGreeting
           firstName={firstName}
           headingId={headingId}
@@ -999,7 +1013,10 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
           data-testid={GETTING_STARTED_TEST_IDS.summary}
           className={GETTING_STARTED_SUMMARY_CLASS_NAME}
         >
-          <div data-testid="getting-started-progress" className="w-full">
+          <div
+            data-testid="getting-started-progress"
+            className="w-full rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
+          >
             <ProgressBar
               count={answer.doneCount}
               totalCount={answer.totalCount}
@@ -1014,9 +1031,12 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
             {minutesLeft > 0 ? (
               <div
                 data-testid="getting-started-minutes-left"
-                className="mt-2 flex items-center gap-1.5 text-xs text-gray-500"
+                className="mt-2.5 flex items-center gap-1.5 text-xs text-gray-500"
               >
-                <Icon icon={IconProp.Clock} className="h-3.5 w-3.5 flex-none" />
+                <Icon
+                  icon={IconProp.Clock}
+                  className="h-3.5 w-3.5 flex-none text-gray-400"
+                />
                 <span>
                   {translator.translatePlural(
                     WELCOME_MINUTES_COPY.left,

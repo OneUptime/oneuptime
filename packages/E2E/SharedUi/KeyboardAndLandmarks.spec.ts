@@ -8,6 +8,7 @@ import {
 import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * WHAT A KEYBOARD AND A SCREEN READER GO THROUGH ON EVERY PAGE, IN A REAL
@@ -468,9 +469,12 @@ test("on a Persian page the saved views' row reads from the right, and Down walk
   expect(renameName).toContain("Errors");
   expect(renameName).toContain(sentence.replace("{{name}}", "").trim());
   // The view's name starts at the right, its actions after it, to its left.
-  expect((await view.boundingBox())!.x).toBeGreaterThan(
-    (await rename.boundingBox())!.x,
-  );
+  const [viewBox, renameBox] = (await boxesInOneFrame([view, rename])) as [
+    FrameBox,
+    FrameBox,
+  ];
+
+  expect(viewBox.x).toBeGreaterThan(renameBox.x);
 
   // Up and Down do not turn round on a page read from the right.
   await focusInMenu(page);

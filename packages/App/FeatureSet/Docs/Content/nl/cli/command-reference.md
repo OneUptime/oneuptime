@@ -47,17 +47,19 @@ Elke opdracht neemt `-o` en `--json` aan, dus de tabellen hieronder laten ze weg
 
 ### `oneuptime login`
 
-Slaat een API-sleutel en een adres op als context, en maakt die de huidige. Zie [Inloggen](/docs/cli/authentication#inloggen).
+Verifieert en slaat een API-sleutel en een adres op als context en maakt deze actief. Zie [Inloggen](/docs/cli/authentication#inloggen).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument of optie | Verplicht | Wat het is | Standaard |
 | --- | --- | --- | --- |
-| `<api-key>` | Ja | Een API-sleutel van je project | |
-| `<instance-url>` | Ja | Het adres van je OneUptime, zoals `https://oneuptime.com` | |
+| `[api-key]` | Nee | Een API-sleutel van je project (wordt gevraagd indien weggelaten) | |
+| `[instance-url]` | Nee | Het adres van je OneUptime, zoals `https://oneuptime.com` | |
 | `--context-name <name>` | Nee | De naam waaronder de context wordt opgeslagen | `default` |
+| `--api-key-stdin` | Nee | Lees de API-sleutel van standaardinvoer | |
+| `--skip-verify` | Nee | Sla inloggegevens op zonder ze bij OneUptime te valideren | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Verwijdert een record meteen, zonder te vragen.
+Verwijdert een record. Vraagt om bevestiging in een terminal en vereist `--force` of `-y` in niet-interactieve modus.
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Argument of optie | Verplicht | Wat het is |
 | --- | --- | --- |
 | `<id>` | Ja | De ID van het record |
-| `--force` | Nee | Wordt geaccepteerd en verandert niets: `delete` vraagt nooit om bevestiging |
+| `--force` | Nee | Bevestiging overslaan (verplicht in niet-interactieve modus) |
+| `-y, --yes` | Nee | Bevestiging overslaan (alias voor `--force`) |
 | `--workflows-run-as <value>` | Nee | Alleen aangepaste rollen: waarmee de workflows die met de rol draaien, draaien zodra die is verwijderd, `Default` of `CustomRole`. Een rol waarmee workflows draaien, wordt alleen hiermee verwijderd |
 | `--workflows-run-as-custom-role-id <id>` | Nee | Alleen aangepaste rollen: met `--workflows-run-as CustomRole` de andere aangepaste rol waarmee ze draaien |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 Toont elk soort record waarvoor de CLI een opdracht heeft: de opdracht, enkelvoudige en meervoudige namen, het type en het API-pad, en het totaal. JSON geeft van elk `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` en `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Optie | Verplicht | Wat het is | Standaard |
 | --- | --- | --- | --- |
 | `--type <type>` | Nee | `database` voor records, `analytics` voor telemetrie | Beide |
+| `--search <term>` | Nee | Filtert bronnen op opdrachtnaam, enkelvoudige of meervoudige naam, of API-pad | |
+
+### `oneuptime doctor`
+
+Controleert CLI-inloggegevens, bereikbaarheid van de server, versiegelijkheid tussen CLI en server, authenticatie en `/api/admin/health/doctor` bij gebruik van een beheerderssleutel.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Vraagt applicatielogs op en volgt ze live met filters voor service, ernst, tijdsbestek en tekstzoeken.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Optie | Verplicht | Wat het is | Standaard |
+| --- | --- | --- | --- |
+| `--service <name>` | Nee | Filter op servicenaam of UUID | |
+| `--severity <level>` | Nee | Filter op ernst: `Trace`, `Debug`, `Information`, `Warning`, `Error` of `Fatal` | |
+| `--since <duration>` | Nee | Relatieve duur zoals `15m`, `1h`, `24h`, `7d`, of een ISO-tijdstempel | `1h` |
+| `--search <text>` | Nee | Filter logberichten die deze tekst bevatten | |
+| `--limit <n>` | Nee | Maximaal aantal logregels per aanvraag | `50` |
+| `-f, --follow` | Nee | Blijf polling uitvoeren voor nieuwe logs tot onderbreking | |
+| `--interval <seconds>` | Nee | Polling-interval in seconden wanneer `--follow` actief is | `2` |
+
+### `oneuptime completion`
+
+Genereert een shell-aanvulscript voor `bash`, `zsh` of `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Argument | Verplicht | Wat het is |
+| --- | --- | --- |
+| `<shell>` | Ja | Doelshell: `bash`, `zsh` of `fish` |
 
 ### `oneuptime version`
 

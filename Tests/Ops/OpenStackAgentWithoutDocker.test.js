@@ -449,7 +449,7 @@ describe("install.sh --without-docker", () => {
     const copy = env.scriptWithFakePins();
     const result = spawnSync(
       "bash",
-      ["-c", 'umask 077; exec bash "$0" --without-docker', copy],
+      ["--norc", "-c", 'umask 077; exec bash "$0" --without-docker', copy],
       {
         env: {
           PATH: `${path.join(env.dir, "bin")}:${process.env.PATH}`,
@@ -1310,6 +1310,7 @@ describe("the README", () => {
     const result = spawnSync(
       "bash",
       [
+        "--norc",
         "-euo",
         "pipefail",
         "-c",

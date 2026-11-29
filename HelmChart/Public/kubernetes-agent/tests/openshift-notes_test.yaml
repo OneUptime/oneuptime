@@ -25,6 +25,7 @@ tests:
   - it: names the node collector's and the eBPF SCCs on the openshift preset
     set:
       preset: openshift
+      ebpf.enabled: true
     asserts:
       - matchRegexRaw:
           pattern: "\\nPreset: openshift\\nEvery pod runs under OpenShift's restricted-v2 SCC, except those that read\\nthe nodes, which run under SCCs this chart created for them alone:\\n  - oneuptime-agent-kubernetes-agent-node-collector: the node collector \\(read-only node\\n    paths, as root with the SELinux type spc_t, no capabilities\\)\\n  - oneuptime-agent-kubernetes-agent-ebpf: the eBPF instrumentation\\n    \\(privileged, in the host's PID namespace\\)\\n"
@@ -32,6 +33,7 @@ tests:
   - it: names the profiler beside the eBPF instrumentation when both run
     set:
       preset: openshift
+      ebpf.enabled: true
       profiling.enabled: true
     asserts:
       - matchRegexRaw:

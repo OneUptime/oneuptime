@@ -26,6 +26,7 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Toggle from "Common/UI/Components/Toggle/Toggle";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useId, useState } from "react";
@@ -52,6 +53,13 @@ import React, { FunctionComponent, ReactElement, useId, useState } from "react";
  * A goal of a product switched off on the server (#6815) is not offered.
  */
 
+export const WELCOME_QUESTION_FOCUS_MENU_TEST_ID: string =
+  "welcome-question-focus-menu";
+
+export interface GoalQuestionSubmitOptions {
+  focusMenu: boolean;
+}
+
 export interface ComponentProps {
   // The goals ticked to start with: the project's, when changing them.
   initialGoals: ReadonlyArray<ProjectGoal>;
@@ -59,7 +67,10 @@ export interface ComponentProps {
   isChange: boolean;
   isSaving: boolean;
   error?: string | undefined;
-  onSubmit: (goals: Array<ProjectGoal>) => void;
+  onSubmit: (
+    goals: Array<ProjectGoal>,
+    options?: GoalQuestionSubmitOptions,
+  ) => void;
   // Cancel, when changing the goals.
   onCancel: () => void;
   // Just looking around, on the first visit: the question's way out.
@@ -87,16 +98,17 @@ export const getPickableGoals: (
 /*
  * A card is one row on a phone - its icon, its words, its mark - so the six
  * fit on a screen or two, and from sm up a tile: the icon over the words,
- * the mark in the top corner.
+ * the mark in the top corner. Focus styling uses :focus-visible so mouse
+ * clicks never draw a second ring around an already-selected card.
  */
 export const GOAL_CARD_CLASS_NAME: string =
-  "relative flex h-full cursor-pointer items-start gap-4 rounded-xl border p-4 text-start transition focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-offset-2 sm:flex-col sm:gap-0 sm:p-5";
+  "relative flex h-full cursor-pointer items-start gap-4 rounded-xl border p-4 text-start transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-indigo-500 has-[:focus-visible]:ring-offset-2 sm:flex-col sm:gap-0 sm:p-5";
 
 const CHOSEN_CARD_CLASS_NAME: string =
-  "border-indigo-500 bg-indigo-50 shadow-md ring-1 ring-indigo-500";
+  "border-indigo-500 bg-indigo-50/60 shadow-sm";
 
 const CARD_AT_REST_CLASS_NAME: string =
-  "border-gray-200 bg-white hover:border-indigo-300 hover:shadow-md";
+  "border-gray-200 bg-white hover:border-indigo-300 hover:bg-gray-50 hover:shadow-sm";
 
 /*
  * The goal's checkbox lies over its round mark, see-through: the click is
@@ -121,7 +133,7 @@ export const GOAL_MARK_AT_REST_CLASS_NAME: string = "border-gray-300 bg-white";
  * the panel a column of its own.
  */
 export const GOAL_QUESTION_BODY_CLASS_NAME: string =
-  "grid grid-cols-1 gap-6 px-5 pb-6 pt-4 sm:px-8 lg:grid-cols-[minmax(0,1fr)_17rem] xl:grid-cols-[minmax(0,1fr)_19rem]";
+  "grid grid-cols-1 gap-6 px-5 py-6 sm:px-8 lg:grid-cols-[minmax(0,1fr)_17rem] xl:grid-cols-[minmax(0,1fr)_20rem] 2xl:grid-cols-[minmax(0,1fr)_24rem]";
 
 /*
  * The goals: one a row on a phone, two from sm, and three once the column
@@ -146,6 +158,8 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
   const [chosen, setChosen] = useState<Array<ProjectGoal>>(
     getPickableGoals(props.initialGoals, cards),
   );
+  // Checked by default on a brand-new project; never shown when changing goals.
+  const [focusMenu, setFocusMenu] = useState<boolean>(!props.isChange);
   const questionId: string = `welcome-question-title-${useId()}`;
 
   const toggle: (goal: ProjectGoal) => void = (goal: ProjectGoal): void => {
@@ -160,7 +174,9 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
 
   const submit: () => void = (): void => {
     if (chosen.length > 0 && !props.isSaving) {
-      props.onSubmit(chosen);
+      props.onSubmit(chosen, {
+        focusMenu: !props.isChange && focusMenu,
+      });
     }
   };
 
@@ -175,9 +191,9 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
 
   return (
     <section
-      className={`overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${
+      className={`w-full overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${
         props.className || ""
-      }`}
+      }`.trim()}
       aria-labelledby={questionId}
     >
       <form
@@ -187,7 +203,7 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
           submit();
         }}
       >
-        <div className="bg-gradient-to-br from-indigo-50 via-white to-white px-5 pb-2 pt-6 sm:px-8 sm:pt-8">
+        <div className="border-b border-gray-200 bg-white px-5 pb-5 pt-6 sm:px-8 sm:pt-7">
           {props.isChange ? (
             <></>
           ) : (
@@ -201,7 +217,7 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
             className={
               props.isChange
                 ? "text-2xl font-semibold tracking-tight text-gray-900"
-                : "mt-6 text-lg font-semibold text-gray-900"
+                : "mt-4 text-lg font-semibold text-gray-900"
             }
           >
             {translator.translateText(WELCOME_QUESTION_COPY.title)}
@@ -220,6 +236,11 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
                 const isChosen: boolean = chosen.includes(entry.goal);
                 const titleId: string = `${questionId}-${entry.goal}-title`;
                 const outcomeId: string = `${questionId}-${entry.goal}`;
+                const entrySteps: Array<WelcomeStep> = getPlanStepsForGoals(
+                  [entry.goal],
+                  offProducts,
+                );
+                const entryMinutes: number = getWelcomeStepsMinutes(entrySteps);
 
                 return (
                   <label
@@ -236,21 +257,44 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
                       aria-hidden="true"
                       className={`flex h-11 w-11 flex-none items-center justify-center rounded-xl ${entry.iconBackgroundClassName}`}
                     >
-                      <Icon icon={entry.icon} className="h-5 w-5 text-white" />
+                      <Icon
+                        icon={entry.icon}
+                        className={`h-5 w-5 ${entry.iconColorClassName}`}
+                      />
                     </span>
-                    <span className="block min-w-0 flex-1 sm:mt-4">
+                    <span className="flex min-w-0 flex-1 flex-col sm:mt-4 sm:w-full">
                       <span
                         id={titleId}
-                        className="block text-base font-semibold text-gray-900"
+                        className="block text-base font-semibold leading-snug text-gray-900"
                       >
                         {translator.translateText(entry.title)}
                       </span>
                       <span
                         id={outcomeId}
-                        className="mt-1 block text-sm text-gray-600"
+                        className="mt-1.5 block text-sm leading-5 text-gray-600"
                       >
                         {translator.translateText(entry.outcome)}
                       </span>
+                      {entryMinutes > 0 ? (
+                        <span
+                          aria-hidden="true"
+                          data-testid={`welcome-goal-${entry.goal}-minutes`}
+                          className="mt-3 flex items-center gap-1.5 text-xs text-gray-500 sm:mt-auto sm:pt-4"
+                        >
+                          <Icon
+                            icon={IconProp.Clock}
+                            className="h-3.5 w-3.5 flex-none text-gray-400"
+                          />
+                          <span>
+                            {translator.translatePlural(
+                              WELCOME_MINUTES_COPY.about,
+                              entryMinutes,
+                            )}
+                          </span>
+                        </span>
+                      ) : (
+                        <></>
+                      )}
                     </span>
                     {/*
                      * The choice itself: a real checkbox, over the round mark
@@ -259,7 +303,7 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
                      * a click anywhere on it picks it; it is named by the
                      * goal and described by what the goal brings.
                      */}
-                    <span className="relative mt-0.5 flex h-6 w-6 flex-none sm:absolute sm:end-5 sm:top-5 sm:mt-0">
+                    <span className="relative mt-0.5 flex h-6 w-6 flex-none sm:absolute sm:end-4 sm:top-4 sm:mt-0">
                       <input
                         type="checkbox"
                         checked={isChosen}
@@ -297,6 +341,22 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
           </fieldset>
           <GoalPlanPanel steps={planSteps} />
         </div>
+        {!props.isChange ? (
+          <div className="border-t border-gray-100 px-5 py-4 sm:px-8">
+            <Toggle
+              title={WELCOME_QUESTION_COPY.focusMenuTitle}
+              description={WELCOME_QUESTION_COPY.focusMenuDescription}
+              value={focusMenu}
+              disabled={props.isSaving}
+              dataTestId={WELCOME_QUESTION_FOCUS_MENU_TEST_ID}
+              onChange={(value: boolean) => {
+                setFocusMenu(value);
+              }}
+            />
+          </div>
+        ) : (
+          <></>
+        )}
         {props.error ? (
           <p
             role="alert"

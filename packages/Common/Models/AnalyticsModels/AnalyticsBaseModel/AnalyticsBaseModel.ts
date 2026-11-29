@@ -29,7 +29,51 @@ import CommonModel from "./CommonModel";
 
 export type AnalyticsBaseModelType = { new (): AnalyticsBaseModel };
 
+interface CompiledAnalyticsSchema {
+  tableName: string;
+  inputColumnCount: number;
+  columns: Array<AnalyticsTableColumn>;
+  columnsByKey: Map<string, AnalyticsTableColumn>;
+  tenantColumn: AnalyticsTableColumn | null;
+  columnAccessControlMap: Dictionary<ColumnAccessControl>;
+  tableEngine: AnalyticsTableEngine;
+  primaryKeys: Array<string>;
+  sortKeys: Array<string>;
+  singularName: string;
+  pluralName: string;
+  tableBillingAccessControl: TableBillingAccessControl | undefined;
+  allowAccessIfSubscriptionIsUnpaid: boolean;
+  accessControl: TableAccessControl | undefined;
+  enableWorkflowOn: EnableWorkflowOn | undefined;
+  crudApiPath: Route | undefined;
+  enableDocumentation: boolean;
+  tableDescription: string;
+  isMasterAdminApiDocs: boolean;
+  enableRealtimeEventsOn: EnableRealtimeEventsOn | undefined;
+  partitionKey: string;
+  shardingKey: string | undefined;
+  tableSettings: string | undefined;
+  projections: Array<Projection>;
+  materializedViews: Array<MaterializedView>;
+  enableMCP: boolean;
+  ttlExpression: string;
+  defaultSortColumn: string;
+}
+
+type AnalyticsModelConstructor = new (
+  ...args: Array<never>
+) => AnalyticsBaseModel;
+
+const compiledSchemaCache: WeakMap<
+  AnalyticsModelConstructor,
+  CompiledAnalyticsSchema
+> = new WeakMap();
+
 export default class AnalyticsBaseModel extends CommonModel {
+  private _tenantColumn: AnalyticsTableColumn | null | undefined = undefined;
+  private _columnAccessControlMap: Dictionary<ColumnAccessControl> | undefined =
+    undefined;
+
   public constructor(data: {
     tableName: string;
     singularName: string;
@@ -112,6 +156,48 @@ export default class AnalyticsBaseModel extends CommonModel {
       tableColumns: data.tableColumns,
     });
 
+    const ctor: AnalyticsModelConstructor =
+      new.target as unknown as AnalyticsModelConstructor;
+    const cached: CompiledAnalyticsSchema | undefined =
+      ctor !== (AnalyticsBaseModel as unknown as AnalyticsModelConstructor)
+        ? compiledSchemaCache.get(ctor)
+        : undefined;
+
+    if (
+      cached &&
+      cached.tableName === data.tableName &&
+      cached.inputColumnCount === data.tableColumns.length
+    ) {
+      this.tableName = cached.tableName;
+      this.tableEngine = cached.tableEngine;
+      this.primaryKeys = cached.primaryKeys;
+      this.sortKeys = cached.sortKeys;
+      this.setTableColumnsWithIndex(cached.columns, cached.columnsByKey);
+      this._tenantColumn = cached.tenantColumn;
+      this._columnAccessControlMap = cached.columnAccessControlMap;
+      this.singularName = cached.singularName;
+      this.pluralName = cached.pluralName;
+      this.tableBillingAccessControl = cached.tableBillingAccessControl;
+      this.allowAccessIfSubscriptionIsUnpaid =
+        cached.allowAccessIfSubscriptionIsUnpaid;
+      this.accessControl = cached.accessControl;
+      this.enableWorkflowOn = cached.enableWorkflowOn;
+      this.crudApiPath = cached.crudApiPath;
+      this.enableDocumentation = cached.enableDocumentation;
+      this.tableDescription = cached.tableDescription;
+      this.isMasterAdminApiDocs = cached.isMasterAdminApiDocs;
+      this.enableRealtimeEventsOn = cached.enableRealtimeEventsOn;
+      this.partitionKey = cached.partitionKey;
+      this.shardingKey = cached.shardingKey;
+      this.tableSettings = cached.tableSettings;
+      this.projections = cached.projections;
+      this.materializedViews = cached.materializedViews;
+      this.enableMCP = cached.enableMCP;
+      this.ttlExpression = cached.ttlExpression;
+      this.defaultSortColumn = cached.defaultSortColumn;
+      return;
+    }
+
     this.tableName = data.tableName;
 
     const columns: Array<AnalyticsTableColumn> = [...data.tableColumns];
@@ -165,14 +251,26 @@ export default class AnalyticsBaseModel extends CommonModel {
       throw new BadDataException("Primary keys are required");
     }
 
+    const columnsByKey: Map<string, AnalyticsTableColumn> = new Map<
+      string,
+      AnalyticsTableColumn
+    >();
+    let tenantColumn: AnalyticsTableColumn | null = null;
+
+    for (const col of columns) {
+      if (!columnsByKey.has(col.key)) {
+        columnsByKey.set(col.key, col);
+      }
+      if (!tenantColumn && col.isTenantId) {
+        tenantColumn = col;
+      }
+    }
+
     // check if primary keys are subset of tableColumns
 
-    data.primaryKeys.forEach((primaryKey: string) => {
-      const column: AnalyticsTableColumn | undefined = columns.find(
-        (column: AnalyticsTableColumn) => {
-          return column.key === primaryKey;
-        },
-      );
+    for (const primaryKey of data.primaryKeys) {
+      const column: AnalyticsTableColumn | undefined =
+        columnsByKey.get(primaryKey);
 
       if (!column) {
         throw new BadDataException(
@@ -187,27 +285,25 @@ export default class AnalyticsBaseModel extends CommonModel {
             " is not required. Primary keys must be required.",
         );
       }
-    });
+    }
 
     // check if sort keys are subset of tableColumns
 
-    data.sortKeys.forEach((sortKey: string) => {
-      const column: AnalyticsTableColumn | undefined = columns.find(
-        (column: AnalyticsTableColumn) => {
-          return column.key === sortKey;
-        },
-      );
+    for (const sortKey of data.sortKeys) {
+      const column: AnalyticsTableColumn | undefined =
+        columnsByKey.get(sortKey);
 
       if (!column) {
         throw new BadDataException(
           "Sort key " + sortKey + " is not part of tableColumns",
         );
       }
-    });
+    }
 
     this.primaryKeys = data.primaryKeys;
     this.sortKeys = data.sortKeys;
-    this.tableColumns = columns;
+    this.setTableColumnsWithIndex(columns, columnsByKey);
+    this._tenantColumn = tenantColumn;
     this.singularName = data.singularName;
     this.pluralName = data.pluralName;
     this.tableBillingAccessControl = data.tableBillingAccessControl;
@@ -233,6 +329,7 @@ export default class AnalyticsBaseModel extends CommonModel {
      */
     const listsWithLevels: Map<ColumnAccessControl, ColumnAccessControl> =
       new Map<ColumnAccessControl, ColumnAccessControl>();
+    const columnAccessControlMap: Dictionary<ColumnAccessControl> = {};
 
     for (const column of columns) {
       if (column.accessControl) {
@@ -250,8 +347,11 @@ export default class AnalyticsBaseModel extends CommonModel {
         }
 
         column.accessControl = withLevels;
+        columnAccessControlMap[column.key] = withLevels;
       }
     }
+
+    this._columnAccessControlMap = columnAccessControlMap;
     this.enableWorkflowOn = data.enableWorkflowOn;
     this.crudApiPath = data.crudApiPath;
     this.enableDocumentation = data.enableDocumentation || false;
@@ -274,10 +374,8 @@ export default class AnalyticsBaseModel extends CommonModel {
      * sort key, after `projectId`).
      */
     if (data.defaultSortColumn) {
-      const column: AnalyticsTableColumn | undefined = columns.find(
-        (column: AnalyticsTableColumn) => {
-          return column.key === data.defaultSortColumn;
-        },
+      const column: AnalyticsTableColumn | undefined = columnsByKey.get(
+        data.defaultSortColumn,
       );
       if (!column) {
         throw new BadDataException(
@@ -287,6 +385,40 @@ export default class AnalyticsBaseModel extends CommonModel {
         );
       }
       this.defaultSortColumn = data.defaultSortColumn;
+    }
+
+    if (ctor !== (AnalyticsBaseModel as unknown as AnalyticsModelConstructor)) {
+      compiledSchemaCache.set(ctor, {
+        tableName: this.tableName,
+        inputColumnCount: data.tableColumns.length,
+        columns,
+        columnsByKey,
+        tenantColumn,
+        columnAccessControlMap,
+        tableEngine: this.tableEngine,
+        primaryKeys: this.primaryKeys,
+        sortKeys: this.sortKeys,
+        singularName: this.singularName,
+        pluralName: this.pluralName,
+        tableBillingAccessControl: this.tableBillingAccessControl,
+        allowAccessIfSubscriptionIsUnpaid:
+          this.allowAccessIfSubscriptionIsUnpaid,
+        accessControl: this.accessControl,
+        enableWorkflowOn: this.enableWorkflowOn,
+        crudApiPath: this.crudApiPath,
+        enableDocumentation: this.enableDocumentation,
+        tableDescription: this.tableDescription,
+        isMasterAdminApiDocs: this.isMasterAdminApiDocs,
+        enableRealtimeEventsOn: this.enableRealtimeEventsOn,
+        partitionKey: this.partitionKey,
+        shardingKey: this.shardingKey,
+        tableSettings: this.tableSettings,
+        projections: this.projections,
+        materializedViews: this.materializedViews,
+        enableMCP: this.enableMCP,
+        ttlExpression: this.ttlExpression,
+        defaultSortColumn: this.defaultSortColumn,
+      });
     }
   }
 
@@ -494,17 +626,18 @@ export default class AnalyticsBaseModel extends CommonModel {
   }
 
   public getTenantColumn(): AnalyticsTableColumn | null {
+    if (this._tenantColumn !== undefined && this._tableColumnsByKey !== null) {
+      return this._tenantColumn;
+    }
+
     const column: AnalyticsTableColumn | undefined = this.tableColumns.find(
       (column: AnalyticsTableColumn) => {
         return column.isTenantId;
       },
     );
 
-    if (!column) {
-      return null;
-    }
-
-    return column;
+    this._tenantColumn = column || null;
+    return this._tenantColumn;
   }
 
   public getTenantColumnValue(): ObjectID | null {
@@ -592,10 +725,8 @@ export default class AnalyticsBaseModel extends CommonModel {
   public getColumnAccessControlFor(
     columnName: string,
   ): ColumnAccessControl | null {
-    const tableColumn: AnalyticsTableColumn | undefined =
-      this.tableColumns.find((column: AnalyticsTableColumn) => {
-        return column.key === columnName;
-      });
+    const tableColumn: AnalyticsTableColumn | null =
+      this.getTableColumn(columnName);
 
     if (!tableColumn || !tableColumn.accessControl) {
       return null;
@@ -605,6 +736,10 @@ export default class AnalyticsBaseModel extends CommonModel {
   }
 
   public getColumnAccessControlForAllColumns(): Dictionary<ColumnAccessControl> {
+    if (this._columnAccessControlMap && this._tableColumnsByKey !== null) {
+      return { ...this._columnAccessControlMap };
+    }
+
     const dictionary: Dictionary<ColumnAccessControl> = {};
 
     for (const column of this.tableColumns) {
@@ -654,9 +789,7 @@ export default class AnalyticsBaseModel extends CommonModel {
   }
 
   public hasColumn(columnName: string): boolean {
-    return this.tableColumns.some((column: AnalyticsTableColumn) => {
-      return column.key === columnName;
-    });
+    return Boolean(this.getTableColumn(columnName));
   }
 
   public isFileColumn(_columnName: string): boolean {
@@ -734,3 +867,7 @@ export default class AnalyticsBaseModel extends CommonModel {
     );
   }
 }
+
+(AnalyticsBaseModel.prototype as unknown as Record<symbol, boolean>)[
+  CommonModel.FAST_CLONE_SYMBOL
+] = true;

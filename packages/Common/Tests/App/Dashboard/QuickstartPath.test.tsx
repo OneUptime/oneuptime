@@ -453,6 +453,24 @@ describe("the path between the steps", () => {
   test("runs down the start of the line, so a page read from the right draws it on the right", () => {
     expect(PATH_LINE_CLASS_NAME).toContain("start-[34px]");
     expect(PATH_LINE_CLASS_NAME).not.toMatch(/\b(?:left|right)-/);
+    // Stays in the isolated list stacking context so it never paints over sticky headers.
+    expect(PATH_LINE_CLASS_NAME).toContain("z-[1]");
+    expect(PATH_LINE_CLASS_NAME).not.toContain("z-10");
+  });
+
+  test("keeps the waving hand paired with the trailing word so narrow screens never orphan the emoji", async () => {
+    await renderPath();
+
+    const greeting: HTMLElement = screen.getByTestId(
+      "getting-started-greeting",
+    );
+    const nonBreakingTail: HTMLElement | null = greeting.querySelector(
+      "span.whitespace-nowrap",
+    );
+
+    expect(nonBreakingTail).not.toBeNull();
+    expect(nonBreakingTail).toHaveTextContent("Grace 👋");
+    expect(greeting).toHaveTextContent("Welcome to OneUptime, Grace 👋");
   });
 });
 

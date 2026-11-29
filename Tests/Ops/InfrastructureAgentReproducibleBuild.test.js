@@ -340,7 +340,7 @@ describe("what the release attaches from dist/", () => {
     const runnerTemp = path.join(work, "runner-temp");
     fs.mkdirSync(runnerTemp);
 
-    const result = spawnSync("bash", ["-e", "-c", collect.run], {
+    const result = spawnSync("bash", ["--norc", "-e", "-c", collect.run], {
       cwd: work,
       encoding: "utf8",
       env: { PATH: process.env.PATH, RUNNER_TEMP: runnerTemp },

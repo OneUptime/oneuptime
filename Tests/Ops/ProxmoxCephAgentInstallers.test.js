@@ -1492,7 +1492,7 @@ describe.each([["proxmox"], ["ceph"]])("%s install.sh, statically", (agent) => {
   });
 
   test("passes bash -n", () => {
-    const result = spawnSync("bash", ["-n", "-c", script], {
+    const result = spawnSync("bash", ["--norc", "-n", "-c", script], {
       encoding: "utf8",
     });
     expect(result.stderr).toBe("");

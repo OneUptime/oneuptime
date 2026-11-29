@@ -28,6 +28,10 @@ data:
                 <distributed_background_insert_batch>1</distributed_background_insert_batch>
                 <distributed_background_insert_split_batch_on_failure>1</distributed_background_insert_split_batch_on_failure>
                 <prefer_localhost_replica>1</prefer_localhost_replica>
+                <async_insert_max_data_size>104857600</async_insert_max_data_size>
+                <async_insert_busy_timeout_ms>1000</async_insert_busy_timeout_ms>
+                <max_bytes_before_external_group_by>2147483648</max_bytes_before_external_group_by>
+                <max_bytes_before_external_sort>2147483648</max_bytes_before_external_sort>
             </default>
         </profiles>
     </clickhouse>

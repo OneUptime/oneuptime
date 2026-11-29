@@ -22,6 +22,7 @@ import TenantPermission from "./TenantPermission";
 import UserPermissions from "./UserPermission";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
 import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
 import ReadAudience from "../../../../Types/BaseDatabase/ReadAudience";
 import { JSONObject } from "../../../../Types/JSON";
@@ -309,7 +310,7 @@ export default class BasePermission {
      * owns, when grants scoped to Owned stand beside them (LabelGrant) - a
      * condition of their own.
      */
-    if (!new modelType().getAccessControlColumn()) {
+    if (!getCanonicalModelOrNew(modelType).getAccessControlColumn()) {
       for (const grant of AccessControlPermission.getGrantsToNarrowBy(
         operations.map((operation: RecordOperation): LabelGrant => {
           return AccessControlPermission.getLabelGrantForModel(
@@ -356,7 +357,7 @@ export default class BasePermission {
      * of the table reach, and the column on the ones it is read on. A filter
      * on it narrows the read all the same.
      */
-    if (new modelType().getAccessControlColumn()) {
+    if (getCanonicalModelOrNew(modelType).getAccessControlColumn()) {
       const narrowingSelect: Select<TBaseModel> | null =
         type === DatabaseRequestType.Read
           ? AccessControlPermission.getSelectNarrowingRead(
@@ -564,7 +565,7 @@ export default class BasePermission {
      */
     ownedTeamLists: Array<Array<ObjectID>>,
   ): Promise<Query<TBaseModel>> {
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     if (!model.canAccessIfCanReadOn) {
       return query;
@@ -983,7 +984,7 @@ export default class BasePermission {
       );
 
     const held: HeldPermissions = TablePermission.getHeldPermissions(props);
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
     const parent: BaseModel = new parentModelType();
 
     const blocked: Permission | undefined = parentReadPermissions.find(

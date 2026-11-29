@@ -466,7 +466,7 @@ describe("the CLI as its sources define it", () => {
       [["incident", "list", "-o", "yaml"], "takes json, table, wide"],
       [["incident", "add-note", "x"], "needs --note <markdown>"],
       [["incident", "get"], "not 0 arguments"],
-      [["login", "only-a-key"], "not 1 arguments"],
+      [["login", "key", "url", "extra"], "not 3 arguments"],
       [["status"], "No command status"],
     ] as Array<[Array<string>, string]>) {
       expect(() => {
@@ -1076,7 +1076,7 @@ describe("what the page says the CLI does", () => {
     expect(pageText).toContain(
       "Log in with an API key of your project. The CLI saves it for the commands that follow.",
     );
-    expect(login.arguments).toEqual(["<api-key>", "<instance-url>"]);
+    expect(login.arguments).toEqual(["[api-key]", "[instance-url]"]);
     expect(readCliSource("Commands/ConfigCommands.ts")).toContain(
       "ConfigManager.addContext(context);\n          ConfigManager.setCurrentContext(context.name);",
     );

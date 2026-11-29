@@ -104,6 +104,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
+import DuplicateModelModal from "Common/UI/Components/DuplicateModel/DuplicateModelModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ObjectID from "Common/Types/ObjectID";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
@@ -170,6 +171,9 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
     useState<boolean>(false);
   const [bulkActionProps, setBulkActionProps] =
     useState<BulkActionOnClickProps<Monitor> | null>(null);
+  const [monitorToDuplicate, setMonitorToDuplicate] = useState<Monitor | null>(
+    null,
+  );
 
   /*
    * The template page's own Linked Monitors table is this table, scoped by
@@ -767,6 +771,14 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
         showViewIdButton={true}
         isEditable={false}
         isCreateable={false}
+        showDuplicateButton={!isArchivedView}
+        onDuplicate={
+          isArchivedView
+            ? undefined
+            : (item: Monitor) => {
+                setMonitorToDuplicate(item);
+              }
+        }
         isViewable={true}
         refreshToggle={`${props.refreshToggle || ""}-${templateChangeToggle}`}
         topContent={filterBar}
@@ -978,6 +990,54 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
                 }),
               },
             ],
+          }}
+        />
+      )}
+
+      {monitorToDuplicate?.id && (
+        <DuplicateModelModal<Monitor>
+          modelId={monitorToDuplicate.id}
+          modelType={Monitor}
+          fieldsToDuplicate={{
+            description: true,
+            monitorType: true,
+            monitorSteps: true,
+            monitoringInterval: true,
+            labels: true,
+            customFields: true,
+            keepResponseContent: true,
+          }}
+          navigateToOnSuccess={RouteUtil.populateRouteParams(
+            RouteMap[PageMap.MONITORS] as Route,
+          )}
+          fieldsToChange={[
+            {
+              field: {
+                name: true,
+              },
+              title: "New Monitor Name",
+              fieldType: FormFieldSchemaType.Text,
+              required: true,
+              placeholder: "New Monitor Name",
+              hideColumnDescription: true,
+              validation: {
+                minLength: 2,
+              },
+            },
+            {
+              field: {
+                disableActiveMonitoring: true,
+              },
+              title: "Start with monitoring off",
+              description:
+                "So the copy does not alert twice for the same problem. Turn monitoring on later from its Settings.",
+              fieldType: FormFieldSchemaType.Toggle,
+              defaultValue: true,
+              required: false,
+            },
+          ]}
+          onClose={() => {
+            setMonitorToDuplicate(null);
           }}
         />
       )}

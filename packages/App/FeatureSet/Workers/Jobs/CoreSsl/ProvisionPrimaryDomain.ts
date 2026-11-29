@@ -123,7 +123,11 @@ RunCron(
         `${JOB_NAME}: certificate successfully issued or renewed for ${hostnameOnly}.`,
       );
     } catch (err) {
-      logger.error(`${JOB_NAME}: failed to provision SSL for ${hostnameOnly}.`);
+      const errorMessage: string =
+        err instanceof Error ? err.message : String(err);
+      logger.error(
+        `${JOB_NAME}: failed to provision SSL for ${hostnameOnly}: ${errorMessage}`,
+      );
       logger.error(err);
       throw err;
     }

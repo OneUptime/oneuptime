@@ -1,5 +1,11 @@
-import { getCloudConnectRoute } from "../../Cloud/Connect/CloudConnectRoutes";
-import { getSecurityEventConnectionsRoute } from "../../SecurityEvents/SecurityEventConnectionsRoutes";
+import {
+  getCloudConnectRoute,
+  isCloudConnectionIdInLink,
+} from "../../Cloud/Connect/CloudConnectRoutes";
+import {
+  getSecurityEventConnectionsRoute,
+  isSecurityEventConnectionIdInLink,
+} from "../../SecurityEvents/SecurityEventConnectionsRoutes";
 import {
   getResponseLinkRoute,
   getResponseLinkUrl,
@@ -26,6 +32,7 @@ import {
   CHECK_ACCOUNT_CHANGES_EDIT_CONNECTION,
   CHECK_ACCOUNT_CHANGES_OPEN_CLOUD_CONNECTIONS,
   CHECK_ACCOUNT_CHANGES_OPEN_SECURITY_EVENT_CONNECTIONS,
+  CHECK_ACCOUNT_CHANGES_VIEW_CONNECTION,
   STEP_CHECK_OPEN_BLOCKLIST,
   STEP_CHECK_OPEN_EVENTS,
   STEP_CHECK_OPEN_PROVIDER,
@@ -260,25 +267,33 @@ export const NO_STEP_CHECK_LINK_ACCESS: StepCheckLinkAccess = {
 
 /*
  * A link to a page of connections, worded by what the reader may do
- * there: the connection's form, "Edit Connection", for one who may change
- * it; the page itself, under the page's own words, for one who may only
- * see it; nothing for one who may not see the page.
+ * there. A link that names its connection keeps it for every reader who
+ * may see the page (#11553): one who may change it opens its form, "Edit
+ * Connection"; one who may only see it, the list on that one connection,
+ * named, "View Connection". A link that names none opens the page, under
+ * its own words. A reader who may not see the page gets nothing.
  */
 function getConnectionLinkTarget(data: {
   connectionId: string | undefined;
   access: ConnectionsAccess;
   route: (connectionId: string | undefined) => Route;
+  // Whether the id is one the page reads from its link: a connection's.
+  isIdInLink: (value: string | null | undefined) => value is string;
   pageTitle: string;
 }): StepCheckLinkTarget | null {
   if (!data.access.mayRead) {
     return null;
   }
 
-  const canEdit: boolean = Boolean(data.connectionId) && data.access.mayUpdate;
+  if (!data.isIdInLink(data.connectionId)) {
+    return { route: data.route(undefined), title: data.pageTitle, values: {} };
+  }
 
   return {
-    route: data.route(canEdit ? data.connectionId : undefined),
-    title: canEdit ? CHECK_ACCOUNT_CHANGES_EDIT_CONNECTION : data.pageTitle,
+    route: data.route(data.connectionId),
+    title: data.access.mayUpdate
+      ? CHECK_ACCOUNT_CHANGES_EDIT_CONNECTION
+      : CHECK_ACCOUNT_CHANGES_VIEW_CONNECTION,
     values: {},
   };
 }
@@ -287,10 +302,12 @@ function getConnectionLinkTarget(data: {
  * Where a link of the evidence - the step's, or a fact's own - opens, and
  * its words. Cloud > Connect (#11039) and Security Events > Connections
  * (#11376) only for a reader who may see the page: on the connection's
- * form, "Edit Connection", for one who may change it; the page itself,
- * "Open Cloud Connections" or "Open Security Event Connections", for one
- * who may only see it. A reader who may not see it gets no link: the line
- * names the menu path, for someone who may.
+ * form, "Edit Connection", for one who may change it; on the list of that
+ * one connection, named, "View Connection", for one who may only see it
+ * (#11553); and, for a line that names no connection, the page itself,
+ * "Open Cloud Connections" or "Open Security Event Connections". A reader
+ * who may not see it gets no link: the line names the menu path, for
+ * someone who may.
  */
 export function getStepCheckLinkTarget(
   link: ResponseLink,
@@ -339,6 +356,7 @@ export function getStepCheckLinkTarget(
         connectionId: link.connectionId,
         access: access.cloudConnections,
         route: getCloudConnectRoute,
+        isIdInLink: isCloudConnectionIdInLink,
         pageTitle: CHECK_ACCOUNT_CHANGES_OPEN_CLOUD_CONNECTIONS,
       });
 
@@ -348,6 +366,7 @@ export function getStepCheckLinkTarget(
         connectionId: link.connectionId,
         access: access.securityEventConnections,
         route: getSecurityEventConnectionsRoute,
+        isIdInLink: isSecurityEventConnectionIdInLink,
         pageTitle: CHECK_ACCOUNT_CHANGES_OPEN_SECURITY_EVENT_CONNECTIONS,
       });
 

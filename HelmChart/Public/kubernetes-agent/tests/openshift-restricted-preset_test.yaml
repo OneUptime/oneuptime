@@ -413,6 +413,7 @@ tests:
     set:
       kubeStateMetrics.enabled: true
       cost.enabled: true
+      aiAgent.enabled: true
     asserts:
       - equal:
           path: spec.template.spec.securityContext
@@ -473,6 +474,7 @@ tests:
   - it: keeps the openshift preset's SCCs, service accounts and spc_t
     set:
       preset: openshift
+      ebpf.enabled: true
     asserts:
       - hasDocuments:
           count: 6

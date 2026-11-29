@@ -16,7 +16,7 @@ import Permission, {
   PermissionHelper,
   UserPermission,
 } from "../../../../Types/Permission";
-import Text from "../../../../Types/Text";
+import nextQueryParameterName from "../QueryParameterName";
 import {
   combineWithPrivacyClause,
   shouldBypassRecordPrivacy,
@@ -504,7 +504,7 @@ export default class PrivateRecordPermission {
       prefix: string,
       value: string | Array<string>,
     ) => string = (prefix: string, value: string | Array<string>): string => {
-      const name: string = `${prefix}_${Text.generateRandomText(10)}`;
+      const name: string = `${prefix}_${nextQueryParameterName()}`;
       data.parameters[name] = value;
       return name;
     };

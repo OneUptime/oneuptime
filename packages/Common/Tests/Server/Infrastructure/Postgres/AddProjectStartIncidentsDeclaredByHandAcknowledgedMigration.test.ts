@@ -242,7 +242,7 @@ describe("the model's column", () => {
     Permission.ProjectMember,
     Permission.Viewer,
     Permission.ReadProject,
-    Permission.UnAuthorizedSsoUser,
+    Permission.ProjectApiKey,
     Permission.ProjectUser,
   ];
 

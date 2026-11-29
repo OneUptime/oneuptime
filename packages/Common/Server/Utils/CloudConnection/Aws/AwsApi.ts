@@ -62,6 +62,14 @@ export interface AwsCredentials {
 // The partitions OneUptime reads, and their domain.
 export type AwsPartition = "aws" | "aws-us-gov" | "aws-cn";
 
+/*
+ * A Region's name, as AWS writes one - us-east-1, us-gov-west-1,
+ * cn-north-1, us-iso-east-1 - and nothing that could put more into a host
+ * name built from it.
+ */
+export const AWS_REGION_NAME: RegExp =
+  /^[a-z]{2}(?:-gov|-iso|-isob)?-[a-z]{2,12}-[0-9]{1,2}$/;
+
 export function getAwsPartition(region: string): AwsPartition {
   const value: string = region.trim().toLowerCase();
 

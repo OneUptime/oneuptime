@@ -47,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-將 API 金鑰和位址儲存為情境，並將其設為目前情境。請參閱 [登入](/docs/cli/authentication#登入)。
+驗證並將 API 金鑰和位址儲存為情境，同時將其設為目前情境。請參閱 [登入](/docs/cli/authentication#登入)。
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | 引數或選項 | 必要 | 說明 | 預設值 |
 | --- | --- | --- | --- |
-| `<api-key>` | 是 | 你專案的 API 金鑰 | |
-| `<instance-url>` | 是 | 你的 OneUptime 位址，例如 `https://oneuptime.com` | |
+| `[api-key]` | 否 | 你專案的 API 金鑰（省略時將提示輸入） | |
+| `[instance-url]` | 否 | 你的 OneUptime 位址，例如 `https://oneuptime.com` | |
 | `--context-name <name>` | 否 | 儲存情境所用的名稱 | `default` |
+| `--api-key-stdin` | 否 | 從標準輸入讀取 API 金鑰 | |
+| `--skip-verify` | 否 | 不向 OneUptime 驗證直接儲存憑證 | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-立即刪除一筆記錄，不會詢問。
+刪除一筆記錄。在終端機中會要求確認，在非互動模式下需要 `--force` 或 `-y`。
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | 引數或選項 | 必要 | 說明 |
 | --- | --- | --- |
 | `<id>` | 是 | 記錄的 ID |
-| `--force` | 否 | 會被接受，但不改變任何行為：`delete` 從不請求確認 |
+| `--force` | 否 | 略過確認（非互動模式下必要） |
+| `-y, --yes` | 否 | 略過確認（`--force` 的別名） |
 | `--workflows-run-as <value>` | 否 | 僅限自訂角色：刪除角色後，以該角色身分執行的工作流程改以什麼身分執行，`Default` 或 `CustomRole`。工作流程以其身分執行的角色，只有加上它才會被刪除 |
 | `--workflows-run-as-custom-role-id <id>` | 否 | 僅限自訂角色：與 `--workflows-run-as CustomRole` 一起，提供它們改以其身分執行的另一個自訂角色 |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 列出 CLI 為之提供命令的每種記錄：它的命令、單數和複數名稱、類型和 API 路徑，以及總數。JSON 給出每種記錄的 `name`、`singularName`、`pluralName`、`modelType`、`apiPath`、`operations` 和 `actions`。
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | 選項 | 必要 | 說明 | 預設值 |
 | --- | --- | --- | --- |
 | `--type <type>` | 否 | 記錄用 `database`，遙測資料用 `analytics` | 兩者都有 |
+| `--search <term>` | 否 | 依命令名稱、單複數名稱或 API 路徑篩選資源 | |
+
+### `oneuptime doctor`
+
+檢查 CLI 憑證、伺服器可達性、CLI 與伺服器版本一致性、驗證狀態，以及使用管理員金鑰時檢查 `/api/admin/health/doctor`。
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+使用便於維運的服務、嚴重等級、時間範圍與文字搜尋篩選條件查詢並追蹤應用程式日誌。
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| 選項 | 必要 | 說明 | 預設值 |
+| --- | --- | --- | --- |
+| `--service <name>` | 否 | 依服務名稱或 UUID 篩選 | |
+| `--severity <level>` | 否 | 依嚴重等級篩選：`Trace`、`Debug`、`Information`、`Warning`、`Error` 或 `Fatal` | |
+| `--since <duration>` | 否 | 相對時間如 `15m`、`1h`、`24h`、`7d`，或 ISO 時間戳記 | `1h` |
+| `--search <text>` | 否 | 篩選符合此文字的日誌內容 | |
+| `--limit <n>` | 否 | 每次查詢傳回的最大日誌筆數 | `50` |
+| `-f, --follow` | 否 | 持續輪詢新日誌直到中斷 | |
+| `--interval <seconds>` | 否 | 啟用 `--follow` 時的輪詢間隔（秒） | `2` |
+
+### `oneuptime completion`
+
+產生適用於 `bash`、`zsh` 或 `fish` 的 Shell 補全指令碼。
+
+```bash
+oneuptime completion <shell>
+```
+
+| 引數 | 必要 | 說明 |
+| --- | --- | --- |
+| `<shell>` | 是 | 目標 Shell：`bash`、`zsh` 或 `fish` |
 
 ### `oneuptime version`
 

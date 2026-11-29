@@ -478,6 +478,23 @@ export default class SyntheticMonitor {
     }
   }
 
+  private static readonly BROWSER_PATH_CACHE_TTL_IN_MS: number = 60_000;
+  private static cachedChromeExecutable: {
+    browsersPath: string;
+    executablePath: string;
+    cachedAt: number;
+  } | null = null;
+  private static cachedFirefoxExecutable: {
+    browsersPath: string;
+    executablePath: string;
+    cachedAt: number;
+  } | null = null;
+
+  public static clearBrowserExecutablePathCacheForTests(): void {
+    this.cachedChromeExecutable = null;
+    this.cachedFirefoxExecutable = null;
+  }
+
   private static getPlaywrightBrowsersPath(): string {
     return (
       process.env["PLAYWRIGHT_BROWSERS_PATH"] ||
@@ -487,6 +504,27 @@ export default class SyntheticMonitor {
 
   public static async getChromeExecutablePath(): Promise<string> {
     const browsersPath: string = this.getPlaywrightBrowsersPath();
+    const now: number = Date.now();
+    if (
+      this.cachedChromeExecutable &&
+      this.cachedChromeExecutable.browsersPath === browsersPath
+    ) {
+      if (
+        now - this.cachedChromeExecutable.cachedAt <
+        this.BROWSER_PATH_CACHE_TTL_IN_MS
+      ) {
+        return this.cachedChromeExecutable.executablePath;
+      }
+      if (
+        await LocalFile.doesFileExist(
+          this.cachedChromeExecutable.executablePath,
+        )
+      ) {
+        this.cachedChromeExecutable.cachedAt = now;
+        return this.cachedChromeExecutable.executablePath;
+      }
+      this.cachedChromeExecutable = null;
+    }
 
     const doesDirectoryExist: boolean =
       await LocalFile.doesDirectoryExist(browsersPath);
@@ -521,6 +559,11 @@ export default class SyntheticMonitor {
 
     for (const executablePath of chromeExecutableCandidates) {
       if (await LocalFile.doesFileExist(executablePath)) {
+        this.cachedChromeExecutable = {
+          browsersPath,
+          executablePath,
+          cachedAt: now,
+        };
         return executablePath;
       }
     }
@@ -530,6 +573,27 @@ export default class SyntheticMonitor {
 
   public static async getFirefoxExecutablePath(): Promise<string> {
     const browsersPath: string = this.getPlaywrightBrowsersPath();
+    const now: number = Date.now();
+    if (
+      this.cachedFirefoxExecutable &&
+      this.cachedFirefoxExecutable.browsersPath === browsersPath
+    ) {
+      if (
+        now - this.cachedFirefoxExecutable.cachedAt <
+        this.BROWSER_PATH_CACHE_TTL_IN_MS
+      ) {
+        return this.cachedFirefoxExecutable.executablePath;
+      }
+      if (
+        await LocalFile.doesFileExist(
+          this.cachedFirefoxExecutable.executablePath,
+        )
+      ) {
+        this.cachedFirefoxExecutable.cachedAt = now;
+        return this.cachedFirefoxExecutable.executablePath;
+      }
+      this.cachedFirefoxExecutable = null;
+    }
 
     const doesDirectoryExist: boolean =
       await LocalFile.doesDirectoryExist(browsersPath);
@@ -564,6 +628,11 @@ export default class SyntheticMonitor {
 
     for (const executablePath of firefoxExecutableCandidates) {
       if (await LocalFile.doesFileExist(executablePath)) {
+        this.cachedFirefoxExecutable = {
+          browsersPath,
+          executablePath,
+          cachedAt: now,
+        };
         return executablePath;
       }
     }

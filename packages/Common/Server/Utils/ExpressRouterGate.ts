@@ -56,6 +56,14 @@ const UNUSUAL_URL_CHARACTER: RegExp = /[\t\n\f\r #\u00a0\ufeff]/;
 
 const states: WeakMap<GatableRouter, GateState> = new WeakMap();
 
+interface CachedRequestSegment {
+  url: unknown;
+  segment: string | null;
+}
+
+const requestSegmentCache: WeakMap<express.Request, CachedRequestSegment> =
+  new WeakMap();
+
 export default class ExpressRouterGate {
   /*
    * The first segment a route path can match, lower case, or null when the
@@ -142,9 +150,16 @@ export default class ExpressRouterGate {
       return false;
     }
 
-    const segment: string | null = ExpressRouterGate.getRequestFirstSegment(
-      req.url,
-    );
+    const cachedSegment: CachedRequestSegment | undefined =
+      requestSegmentCache.get(req);
+    let segment: string | null;
+
+    if (cachedSegment && cachedSegment.url === req.url) {
+      segment = cachedSegment.segment;
+    } else {
+      segment = ExpressRouterGate.getRequestFirstSegment(req.url);
+      requestSegmentCache.set(req, { url: req.url, segment });
+    }
 
     return segment !== null && !state.firstSegments.has(segment);
   }

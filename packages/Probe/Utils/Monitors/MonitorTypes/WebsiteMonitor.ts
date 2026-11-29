@@ -16,6 +16,7 @@ import HttpPhaseTimings from "Common/Types/Monitor/HttpPhaseTimings";
 import API from "Common/Utils/API";
 import RequestFailedDetailsUtil from "Common/Utils/RequestFailedDetailsUtil";
 import MonitorUrlInText from "Common/Utils/Monitor/MonitorUrlInText";
+import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import axios from "axios";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -124,12 +125,17 @@ export default class WebsiteMonitor {
     const sentUrls: Array<string> = [url.toString()];
 
     const attemptedAt: Date = new Date();
+    const isDebugLoggingEnabled: boolean =
+      typeof logger.isLevelEnabled !== "function" ||
+      logger.isLevelEnabled(ConfigLogLevel.DEBUG);
     try {
-      logger.debug(
-        `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - Retry: ${
-          options.currentRetryCount
-        }`,
-      );
+      if (isDebugLoggingEnabled) {
+        logger.debug(
+          `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - Retry: ${
+            options.currentRetryCount
+          }`,
+        );
+      }
 
       const executeRequest: (
         initialUrl: string,
@@ -231,6 +237,9 @@ export default class WebsiteMonitor {
               continue;
             }
             throw error;
+          } finally {
+            prepared.httpAgent?.destroy();
+            prepared.httpsAgent?.destroy();
           }
 
           answeredHops.push({

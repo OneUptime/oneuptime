@@ -1,0 +1,52 @@
+# Low-RAM Docker Compose override for 4-8 GB self-hosted servers running
+# Monitoring, Status Pages, Incidents, and On-Call without heavy telemetry
+# ingestion or the bundled global Runner.
+#
+# Usage:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+# or:
+#   sh ./Scripts/Install/WithConfig.sh docker compose -f docker-compose.yml -f docker-compose.low-ram.yml up -d
+#
+# What this changes:
+#   - Scopes the server to monitoring-and-status-pages and stops telemetry
+#     ingestion so ClickHouse stays mostly idle (under ~768 MB RAM).
+#   - Disables the bundled global-runner container (saves ~1-2 GB RAM) and
+#     sets GLOBAL_RUNNER_REPLICAS=0 so no project waits on it.
+#   - Turns off MQTT ingest, Session Replay, and the probe's passive Syslog /
+#     NetFlow listeners.
+#   - Applies explicit memory ceilings across every container so a burst
+#     cannot OOM-kill the host.
+
+services:
+  postgres:
+    mem_limit: 768m
+
+  valkey:
+    mem_limit: 384m
+    environment:
+      VALKEY_MAX_MEMORY: "256mb"
+
+  clickhouse:
+    mem_limit: 768m
+
+  app:
+    mem_limit: 2048m
+    environment:
+      SERVER_PRODUCTS: "${SERVER_PRODUCTS:-monitoring-and-status-pages}"
+      DISABLE_TELEMETRY_INGESTION: "true"
+      SESSION_REPLAY_ENABLED_BY_DEFAULT: "false"
+      GLOBAL_RUNNER_REPLICAS: "0"
+      MQTT_INGEST_ENABLED: "false"
+
+  probe-1:
+    mem_limit: 768m
+    environment:
+      PROBE_SYSLOG_RECEIVER_ENABLED: "false"
+      PROBE_NETFLOW_RECEIVER_ENABLED: "false"
+
+  global-runner:
+    profiles:
+      - full-stack
+
+  ingress:
+    mem_limit: 256m

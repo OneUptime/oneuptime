@@ -99,7 +99,7 @@ router.get(
   },
 );
 
-// Show or hide one product, or show them all again.
+// Show or hide one product, a batch of products, a preset, or show them all again.
 router.post(
   PROJECT_PRODUCTS_VISIBILITY_ROUTE,
   UserMiddleware.getUserMiddleware,
@@ -122,6 +122,17 @@ router.post(
 
       if (body["showAll"] === true) {
         await ProjectProductsService.showEveryProduct(caller);
+      } else if (body["preset"] !== undefined) {
+        await ProjectProductsService.applyPreset(caller, body["preset"]);
+      } else if (body["hidden"] !== undefined) {
+        await ProjectProductsService.setHiddenProducts(caller, {
+          hidden: body["hidden"],
+        });
+      } else if (body["products"] !== undefined) {
+        await ProjectProductsService.setProductsShown(caller, {
+          products: body["products"],
+          isShown: body["isShown"],
+        });
       } else {
         await ProjectProductsService.setProductShown(caller, {
           product: body["product"],
