@@ -161,7 +161,34 @@ export default class SnappedWindowCache {
       });
     }
 
+    if (value instanceof Set) {
+      return Array.from(value.values()).map((item: unknown): unknown => {
+        return SnappedWindowCache.canonicalize(item, bucketMs);
+      });
+    }
+
+    if (value instanceof Map) {
+      const sortedEntries: Array<[string, unknown]> = Array.from(
+        value.entries(),
+      )
+        .map(([k, v]: [unknown, unknown]): [string, unknown] => {
+          return [String(k), SnappedWindowCache.canonicalize(v, bucketMs)];
+        })
+        .sort(([a]: [string, unknown], [b]: [string, unknown]): number => {
+          return a.localeCompare(b);
+        });
+      return Object.fromEntries(sortedEntries);
+    }
+
     if (typeof value === "object") {
+      const maybeToJson: unknown = (value as { toJSON?: unknown }).toJSON;
+      if (typeof maybeToJson === "function") {
+        const jsonValue: unknown = (value as { toJSON: () => unknown }).toJSON();
+        if (jsonValue !== value) {
+          return SnappedWindowCache.canonicalize(jsonValue, bucketMs);
+        }
+      }
+
       const record: Record<string, unknown> = value as Record<string, unknown>;
       const sorted: Record<string, unknown> = {};
       for (const key of Object.keys(record).sort()) {
