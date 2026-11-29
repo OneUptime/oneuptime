@@ -159,6 +159,52 @@ export default class ColumnRefusalMessage {
   }
 
   /*
+   * A column of a related record a sort orders a list by through a
+   * relation - `{ dataStore: { riskScore: "DESC" } }` - that the caller reads
+   * on some of the related records only (RelatedRecordReach, #10472), when a
+   * record of the list names one outside them.
+   */
+  public static getRelationSortOutsideReachRefusal(data: {
+    column: string;
+    relatedModelName: string;
+    relatedModelPluralName: string;
+    relationColumn: string;
+  }): string {
+    return `You do not have permissions to sort on - ${data.column} of ${data.relatedModelName} through ${data.relationColumn}. Your access lets you read it only on some ${data.relatedModelPluralName}, and some of these records name one outside them: where they fall in the order would say what it holds.`;
+  }
+
+  /*
+   * The same through more than one relation -
+   * `{ dataStore: { cloudAccount: { accountId: "ASC" } } }` - which nothing
+   * can check against the records it orders.
+   */
+  public static getDeepRelationSortOutsideReachRefusal(data: {
+    column: string;
+    relatedModelName: string;
+    relatedModelPluralName: string;
+    relationPath: string;
+  }): string {
+    return `You do not have permissions to sort on - ${data.column} of ${data.relatedModelName} through ${data.relationPath}. Your access lets you read it only on some ${data.relatedModelPluralName}, and an order through more than one relation cannot be held to them.`;
+  }
+
+  /*
+   * A column of a related record a select reads through a relation that the
+   * caller reads on some of the related records only (RelatedRecordReach,
+   * #10472), in a read that cannot leave it out of the others - anything
+   * but a service's own read, which leaves it out per record. Worded as
+   * getRelationSelectRefusal is, for the same reason.
+   */
+  public static getRelationSelectOutsideReachRefusal(data: {
+    column: string;
+    relatedModelName: string;
+    relatedModelPluralName: string;
+    relationColumn: string;
+    modelName: string;
+  }): string {
+    return `You do not have permissions to read ${data.column} of ${data.relatedModelName} through ${data.relationColumn} on ${data.modelName} here. Your access lets you read it only on some ${data.relatedModelPluralName}, and this read cannot leave it out of the others.`;
+  }
+
+  /*
    * A column of a related record a query filters on through a relation -
    * `{ smtpConfig: { password: ... } }` - that the caller may not read.
    */

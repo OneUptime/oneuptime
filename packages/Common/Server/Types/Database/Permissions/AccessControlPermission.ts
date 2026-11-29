@@ -37,8 +37,6 @@ import QueryUtil from "../QueryUtil";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import CallerPlan from "../../../Utils/Billing/CallerPlan";
 import Dictionary from "../../../../Types/Dictionary";
-import TableColumnType from "../../../../Types/Database/TableColumnType";
-import RelationReadersUtil from "../../../../Types/Database/RelationReadersUtil";
 
 /*
  * Built once per invocation and threaded through the per-column loop; never
@@ -81,18 +79,6 @@ export type { LabelGrant };
 export interface ColumnKeptToLabels {
   column: string;
   grant: LabelGrant;
-}
-
-/*
- * The columns of the records a relation reaches that a read selects
- * through it and the caller reads there on some labels only
- * (AccessControlPermission.getRelatedColumnsKeptToLabels, #11438).
- */
-export interface RelatedColumnsKeptToLabels {
-  // The relation the read selects them through: "probe".
-  relation: string;
-  relatedModelType: { new (): BaseModel };
-  kept: Array<ColumnKeptToLabels>;
 }
 
 export default class AccessControlPermission {
@@ -1023,9 +1009,10 @@ export default class AccessControlPermission {
    * The permissions whose allow rows grant an operation on one column: the
    * column's own list for it and, for a column that lets in everyone its
    * table does, the table's wildcard (HeldPermissionsUtil.getColumnWildcard)
-   * - as the column check counts them (ColumnPermission).
+   * - as the column check counts them (ColumnPermission). A related
+   * record's column is weighed by them too (RelatedRecordReach).
    */
-  private static getColumnGrantingPermissions(
+  public static getColumnGrantingPermissions(
     modelType: DatabaseBaseModelType,
     type: DatabaseRequestType,
     columnPermissions: Array<Permission>,
@@ -1386,389 +1373,6 @@ export default class AccessControlPermission {
     }
 
     return data.rows;
-  }
-
-  /*
-   * THE COLUMNS OF RELATED RECORDS A READ SELECTS THROUGH A RELATION THAT
-   * THE CALLER READS ON SOME LABELS ONLY (#11438): a column held to its own
-   * read through a relation (RelationReaders.ColumnReaders - a probe's SNMP
-   * trap report, read through the network device that names the probe) of
-   * a model that carries labels, for a caller whose grant to read it there
-   * is limited to labels. The select's check weighs such a column by
-   * whether its read is held at all (QueryPermission
-   * .checkRelationQueryPermission), so it was read on every related record,
-   * those outside the grant's labels too. Now it is left out of the related
-   * records the grant does not reach (withholdRelatedColumnsKeptToLabels),
-   * as a column of the model's own is (withholdColumnsKeptToLabels).
-   *
-   * A column every reader of the relation reads (canReadOnRelationQuery
-   * alone - a probe's name, the label a joined row is shown by) is the
-   * relation's, and an id or a time the related record's read: neither is
-   * weighed here. None for root and a master admin, and for a read across
-   * projects, whose related records are weighed by each project's grants
-   * (getRelatedColumnsKeptToLabelsByProject).
-   */
-  public static getRelatedColumnsKeptToLabels<TBaseModel extends BaseModel>(
-    modelType: { new (): TBaseModel },
-    select: Select<TBaseModel> | null | undefined,
-    props: DatabaseCommonInteractionProps,
-  ): Array<RelatedColumnsKeptToLabels> {
-    if (
-      !select ||
-      props.isRoot ||
-      props.isMasterAdmin ||
-      !props.tenantId ||
-      props.isMultiTenantRequest
-    ) {
-      return [];
-    }
-
-    const model: BaseModel = new modelType();
-    const relations: Array<RelatedColumnsKeptToLabels> = [];
-    let context: AccessControlPermissionContext | null = null;
-
-    for (const [relation, value] of Object.entries(
-      select as Dictionary<unknown>,
-    )) {
-      if (!value || typeof value !== "object" || Array.isArray(value)) {
-        continue;
-      }
-
-      const metadata: { type?: TableColumnType; modelType?: unknown } =
-        model.getTableColumnMetadata(relation) || {};
-
-      if (
-        (metadata.type !== TableColumnType.Entity &&
-          metadata.type !== TableColumnType.EntityArray) ||
-        typeof metadata.modelType !== "function"
-      ) {
-        continue;
-      }
-
-      const relatedModelType: { new (): BaseModel } = metadata.modelType as {
-        new (): BaseModel;
-      };
-      const relatedModel: BaseModel = new relatedModelType();
-
-      if (!relatedModel.getAccessControlColumn()) {
-        continue;
-      }
-
-      const columnAccessControl: Dictionary<ColumnAccessControl> =
-        relatedModel.getColumnAccessControlForAllColumns();
-
-      const kept: Array<ColumnKeptToLabels> = [];
-
-      for (const [column, isSelected] of Object.entries(
-        value as Dictionary<unknown>,
-      )) {
-        if (
-          isSelected !== true ||
-          !RelationReadersUtil.isHeldToItsOwnRead(
-            relatedModel.getTableColumnMetadata(column),
-          )
-        ) {
-          continue;
-        }
-
-        const readPermissions: Array<Permission> =
-          columnAccessControl[column]?.read || [];
-
-        if (readPermissions.length === 0) {
-          continue;
-        }
-
-        context = context ?? this.buildPermissionContext(props);
-
-        const grant: LabelGrant = this.getGrantByPermissions(
-          relatedModelType,
-          DatabaseRequestType.Read,
-          this.getColumnGrantingPermissions(
-            relatedModelType,
-            DatabaseRequestType.Read,
-            readPermissions,
-            context.held,
-          ),
-          context,
-        );
-
-        if (grant.labelIds.length === 0) {
-          continue;
-        }
-
-        kept.push({ column: column, grant: grant });
-      }
-
-      if (kept.length > 0) {
-        relations.push({
-          relation: relation,
-          relatedModelType: relatedModelType,
-          kept: kept,
-        });
-      }
-    }
-
-    return relations;
-  }
-
-  /*
-   * getRelatedColumnsKeptToLabels for a read across projects (#11438), by
-   * project, as getColumnsKeptToLabelsByProject works out a model's own.
-   */
-  public static getRelatedColumnsKeptToLabelsByProject<
-    TBaseModel extends BaseModel,
-  >(
-    modelType: { new (): TBaseModel },
-    select: Select<TBaseModel> | null | undefined,
-    props: DatabaseCommonInteractionProps,
-  ): Map<string, Array<RelatedColumnsKeptToLabels>> {
-    const byProject: Map<string, Array<RelatedColumnsKeptToLabels>> = new Map<
-      string,
-      Array<RelatedColumnsKeptToLabels>
-    >();
-
-    if (
-      !select ||
-      props.isRoot ||
-      props.isMasterAdmin ||
-      !props.isMultiTenantRequest
-    ) {
-      return byProject;
-    }
-
-    for (const projectId of props.userGlobalAccessPermission?.projectIds ||
-      []) {
-      const kept: Array<RelatedColumnsKeptToLabels> =
-        AccessControlPermission.getRelatedColumnsKeptToLabels(
-          modelType,
-          select,
-          CallerPlan.inProjectWithoutPlan(props, projectId),
-        );
-
-      if (kept.length > 0) {
-        byProject.set(LabelAccess.readId(projectId), kept);
-      }
-    }
-
-    return byProject;
-  }
-
-  /*
-   * LEAVES THE RELATED COLUMNS KEPT TO LABELS (getRelatedColumnsKeptToLabels)
-   * OUT OF THE RELATED RECORDS THEIR GRANTS DO NOT REACH, on the rows a read
-   * hands back: which related records a grant reaches is asked of the
-   * database by the condition a read of their own table would be narrowed
-   * by (addGrantToQuery), once per grant, in one lookup of their ids
-   * (`findRelatedIds`, a read as OneUptime). A related record read without
-   * its id is left without the columns too. For a read across projects,
-   * each row's related records are weighed by its own project's grants
-   * (`keptByProject`); a row read without its project, by none - left
-   * without every such column.
-   */
-  public static async withholdRelatedColumnsKeptToLabels<
-    TBaseModel extends BaseModel,
-  >(data: {
-    modelType: { new (): TBaseModel };
-    rows: Array<TBaseModel>;
-    // One project's read.
-    kept?: ReadonlyArray<RelatedColumnsKeptToLabels> | undefined;
-    // A read across projects, by project.
-    keptByProject?:
-      | ReadonlyMap<string, ReadonlyArray<RelatedColumnsKeptToLabels>>
-      | undefined;
-    props: DatabaseCommonInteractionProps;
-    findRelatedIds: (
-      relatedModelType: { new (): BaseModel },
-      query: Query<BaseModel>,
-    ) => Promise<Array<string>>;
-  }): Promise<Array<TBaseModel>> {
-    if (data.rows.length === 0) {
-      return data.rows;
-    }
-
-    if (data.kept && data.kept.length > 0) {
-      await AccessControlPermission.withholdRelatedColumnsOfRows({
-        rows: data.rows,
-        kept: data.kept,
-        props: data.props,
-        findRelatedIds: data.findRelatedIds,
-      });
-    }
-
-    if (!data.keptByProject || data.keptByProject.size === 0) {
-      return data.rows;
-    }
-
-    const tenantColumn: string | null = new data.modelType().getTenantColumn();
-    const rowsByProject: Map<string, Array<TBaseModel>> = new Map<
-      string,
-      Array<TBaseModel>
-    >();
-
-    for (const row of data.rows) {
-      const projectId: string = tenantColumn
-        ? LabelAccess.readId(
-            (row as unknown as Dictionary<unknown>)[tenantColumn],
-          )
-        : "";
-
-      if (!projectId) {
-        for (const kept of data.keptByProject.values()) {
-          AccessControlPermission.withholdRelatedColumnsOfRow({
-            row: row,
-            kept: kept,
-            isReached: (): boolean => {
-              return false;
-            },
-          });
-        }
-
-        continue;
-      }
-
-      const projectRows: Array<TBaseModel> = rowsByProject.get(projectId) || [];
-      projectRows.push(row);
-      rowsByProject.set(projectId, projectRows);
-    }
-
-    for (const [projectId, projectRows] of rowsByProject.entries()) {
-      const kept: ReadonlyArray<RelatedColumnsKeptToLabels> | undefined =
-        data.keptByProject.get(projectId);
-
-      if (!kept || kept.length === 0) {
-        continue;
-      }
-
-      await AccessControlPermission.withholdRelatedColumnsOfRows({
-        rows: projectRows,
-        kept: kept,
-        props: CallerPlan.inProjectWithoutPlan(
-          data.props,
-          new ObjectID(projectId),
-        ),
-        findRelatedIds: data.findRelatedIds,
-      });
-    }
-
-    return data.rows;
-  }
-
-  // The related records each row of `rows` names through `relation`.
-  private static getRelatedRecords(
-    row: unknown,
-    relation: string,
-  ): Array<Dictionary<unknown>> {
-    const value: unknown = (row as Dictionary<unknown>)[relation];
-    const values: Array<unknown> = Array.isArray(value) ? value : [value];
-
-    return values.filter((related: unknown): related is Dictionary<unknown> => {
-      return Boolean(related) && typeof related === "object";
-    });
-  }
-
-  private static async withholdRelatedColumnsOfRows<
-    TBaseModel extends BaseModel,
-  >(data: {
-    rows: Array<TBaseModel>;
-    kept: ReadonlyArray<RelatedColumnsKeptToLabels>;
-    props: DatabaseCommonInteractionProps;
-    findRelatedIds: (
-      relatedModelType: { new (): BaseModel },
-      query: Query<BaseModel>,
-    ) => Promise<Array<string>>;
-  }): Promise<void> {
-    for (const relation of data.kept) {
-      const relatedIds: Array<string> = [];
-
-      for (const row of data.rows) {
-        for (const related of AccessControlPermission.getRelatedRecords(
-          row,
-          relation.relation,
-        )) {
-          const id: string = LabelAccess.readId(
-            related["_id"] || related["id"],
-          );
-
-          if (id && !relatedIds.includes(id)) {
-            relatedIds.push(id);
-          }
-        }
-      }
-
-      // Each grant's related records looked up once.
-      const reachedByGrant: Map<string, Set<string>> = new Map<
-        string,
-        Set<string>
-      >();
-
-      for (const kept of relation.kept) {
-        const key: string = AccessControlPermission.getGrantKey(kept.grant);
-
-        if (reachedByGrant.has(key)) {
-          continue;
-        }
-
-        let reached: Set<string> = new Set<string>();
-
-        if (relatedIds.length > 0) {
-          const query: Query<BaseModel> = await this.addGrantToQuery(
-            relation.relatedModelType,
-            { _id: QueryHelper.any(relatedIds) } as Query<BaseModel>,
-            kept.grant,
-            data.props,
-          );
-
-          reached = new Set<string>(
-            (await data.findRelatedIds(relation.relatedModelType, query)).map(
-              (id: string): string => {
-                return LabelAccess.readId(id);
-              },
-            ),
-          );
-        }
-
-        reachedByGrant.set(key, reached);
-      }
-
-      for (const row of data.rows) {
-        AccessControlPermission.withholdRelatedColumnsOfRow({
-          row: row,
-          kept: [relation],
-          isReached: (column: ColumnKeptToLabels, relatedId: string) => {
-            return Boolean(
-              relatedId &&
-                reachedByGrant
-                  .get(AccessControlPermission.getGrantKey(column.grant))
-                  ?.has(relatedId),
-            );
-          },
-        });
-      }
-    }
-  }
-
-  // One row's related records, without each kept column the grant does not reach.
-  private static withholdRelatedColumnsOfRow(data: {
-    row: unknown;
-    kept: ReadonlyArray<RelatedColumnsKeptToLabels>;
-    isReached: (column: ColumnKeptToLabels, relatedId: string) => boolean;
-  }): void {
-    for (const relation of data.kept) {
-      for (const related of AccessControlPermission.getRelatedRecords(
-        data.row,
-        relation.relation,
-      )) {
-        const relatedId: string = LabelAccess.readId(
-          related["_id"] || related["id"],
-        );
-
-        for (const column of relation.kept) {
-          if (!data.isReached(column, relatedId)) {
-            related[column.column] = undefined;
-          }
-        }
-      }
-    }
   }
 
   /*
@@ -2166,9 +1770,54 @@ export default class AccessControlPermission {
           );
     }
 
+    const reached: {
+      condition: FindWhereProperty<any>;
+    } | null = await AccessControlPermission.getGrantCondition(
+      modelType,
+      grant,
+      props,
+    );
+
+    if (!reached) {
+      return query;
+    }
+
+    const idQuery: Query<TBaseModel> = QueryUtil.serializeQuery(modelType, {
+      _id: query._id,
+    } as Query<TBaseModel>);
+
+    (query as any)._id = combineWithPrivacyClause(
+      ReadPermission.getSupportedFilter(idQuery._id),
+      reached.condition,
+    );
+
+    return query;
+  }
+
+  /*
+   * THE RECORDS `grant` REACHES, AS ONE CONDITION ON THE RECORD'S ID: those
+   * carrying one of its labels - for a model with no labels of its own,
+   * those of which a record they name carries one
+   * (ReadPermission.getGrantedLabelsCondition) - and, beside grants scoped
+   * to Owned, the records the caller or the grant's teams own
+   * (OwnedScopePermission.getOwnedRecordsCondition): what addGrantToQuery
+   * narrows a read to, for a rule that weighs records it does not query
+   * itself - a related record's column (RelatedRecordReach). Null when the
+   * grant narrows nothing: no labels, or a model whose rows name no
+   * labelled record. A model whose labels cannot be followed is refused.
+   */
+  public static async getGrantCondition(
+    modelType: { new (): BaseModel },
+    grant: LabelGrant,
+    props: DatabaseCommonInteractionProps,
+  ): Promise<{ condition: FindWhereProperty<any> } | null> {
+    if (grant.labelIds.length === 0) {
+      return null;
+    }
+
     let labelCondition: FindWhereProperty<any> | null = null;
 
-    if (accessControlColumn) {
+    if (new modelType().getAccessControlColumn()) {
       // The records carrying one of the labels, as addLabelIdsToQuery keeps them.
       labelCondition = AccessControlPermission.getCarriesLabelsCondition(
         modelType,
@@ -2188,8 +1837,12 @@ export default class AccessControlPermission {
       );
 
       if (!labelCondition) {
-        return query;
+        return null;
       }
+    }
+
+    if (!grant.ownedTeamIds) {
+      return { condition: labelCondition };
     }
 
     const owned: {
@@ -2201,21 +1854,14 @@ export default class AccessControlPermission {
       grant.ownedTeamIds,
     );
 
-    const idQuery: Query<TBaseModel> = QueryUtil.serializeQuery(modelType, {
-      _id: query._id,
-    } as Query<TBaseModel>);
-
-    (query as any)._id = combineWithPrivacyClause(
-      ReadPermission.getSupportedFilter(idQuery._id),
-      QueryHelper.anyOfConditions([
+    return {
+      condition: QueryHelper.anyOfConditions([
         { condition: labelCondition },
         {
           columnName: owned.columnName || undefined,
           condition: owned.condition,
         },
       ]),
-    );
-
-    return query;
+    };
   }
 }

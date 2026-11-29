@@ -10,6 +10,7 @@ import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import UserService from "../../../Server/Services/UserService";
+import ColumnRefusalMessage from "../../../Server/Types/Database/Permissions/ColumnRefusalMessage";
 import QueryHelper from "../../../Server/Types/Database/QueryHelper";
 import {
   ExpressRequest,
@@ -1051,10 +1052,16 @@ describePostgres(
           READERS["Security Viewer of what the team owns"]!,
         );
 
+        // The refusal as the rule writes it, not a copy of its words.
         await expect(
           readAssets({ props: props, sort: BY_RISK }),
         ).rejects.toThrow(
-          "You do not have permissions to sort on - riskScore of Data Store through dataStore. Some of these records name a Data Store your access does not let you read it of, and where they fall in the order would say what it holds.",
+          ColumnRefusalMessage.getRelationSortOutsideReachRefusal({
+            column: "riskScore",
+            relatedModelName: new DataStore().singularName || "",
+            relatedModelPluralName: new DataStore().pluralName || "",
+            relationColumn: "dataStore",
+          }),
         );
       });
 

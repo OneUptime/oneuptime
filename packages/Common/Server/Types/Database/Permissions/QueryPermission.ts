@@ -5,8 +5,10 @@ import ColumnPermissions from "./ColumnPermission";
 import ColumnRefusalMessage from "./ColumnRefusalMessage";
 import OwnedScopePermission from "./OwnedScopePermission";
 import OwnerOnlyColumnPermission from "./OwnerOnlyColumnPermission";
+import RelatedRecordReach, { RelatedReach } from "./RelatedRecordReach";
 import RelationListPermission from "./RelationListPermission";
 import TablePermission from "./TablePermission";
+import type { RecordScopeOptions } from "./BasePermission";
 import OwnedByFilter, { OwnerTable, OwnerTablesOfKind } from "../OwnedByFilter";
 import LinkedToLinkTables, { LinkTableRelation } from "../LinkedToLinkTables";
 import FilterGroups, {
@@ -62,6 +64,14 @@ export default class QueryPermission {
    * assets does not. Which kind a column is, is the related model's to say,
    * and a label read by more roles than its own read lets in is so for a
    * reason written down (RelationReadsNoWiderThanTheColumn).
+   *
+   * A column held to its own read is read on the related records the caller
+   * may read it on themselves - by their labels, owners and blocks - and
+   * left out of the others (RelatedRecordReach, #10472). Only a read that
+   * leaves it out per record does that (`options`
+   * .relatedColumnsWithheldPerRecord: DatabaseService's); any other read is
+   * refused such a column for a caller who reads it on some of the related
+   * records only, rather than handed it on all of them.
    */
   @CaptureSpan()
   public static checkRelationQueryPermission<TBaseModel extends BaseModel>(
@@ -69,6 +79,7 @@ export default class QueryPermission {
     query: Query<TBaseModel>,
     select: Select<TBaseModel>,
     props: DatabaseCommonInteractionProps,
+    options?: RecordScopeOptions | undefined,
   ): void {
     const model: BaseModel = new modelType();
 
@@ -215,6 +226,27 @@ export default class QueryPermission {
                     ),
                   }),
                 );
+              }
+
+              if (!options?.relatedColumnsWithheldPerRecord) {
+                const reach: RelatedReach | null = RelatedRecordReach.getReach(
+                  {
+                    relatedModelType: tableColumnMetadata.modelType,
+                    column: innerKey,
+                    props: props,
+                  },
+                );
+
+                if (reach) {
+                  throw new NotAuthorizedException(
+                    RelatedRecordReach.getSelectRefusal({
+                      reach: reach,
+                      column: innerKey,
+                      relationColumn: key,
+                      modelName: model.singularName || "",
+                    }),
+                  );
+                }
               }
 
               continue;
