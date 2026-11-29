@@ -1,8 +1,10 @@
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
   IndicatorMatchGroup,
+  LOOKUP_VALUES_MAX_BYTES,
   RANGE_CANDIDATES_PER_LOOKUP,
   StoredIndicatorVersion,
+  chunkLookupValues,
   getBestIndicatorByMatchedValue,
   getIndicatorMatchedValue,
   mergeIndicatorMatchGroups,
@@ -266,6 +268,158 @@ describe("ThreatIntelIndicatorService.findActiveIndicatorsByValues", () => {
         confidence: 85,
       },
     ]);
+  });
+
+  /*
+   * One lookup's values travel as one query parameter, and ClickHouse
+   * refuses one over 128 KiB ("Field value too long"): 5,000 host names,
+   * the enricher's chunk, failed the whole lookup, so no event of the
+   * batch was tagged. They are asked in lookups ClickHouse takes.
+   */
+  test("a batch of values larger than one parameter takes is asked in several lookups, every value once", async () => {
+    const values: Array<string> = [];
+
+    for (let index: number = 0; index < 5000; index++) {
+      values.push(`host-${index}.corp.example.com`);
+    }
+
+    const spy: Spy = stubExecuteQuery([]);
+
+    await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+      projectId: PROJECT_ID,
+      values,
+      now: NOW,
+    });
+
+    const lookups: Array<Array<string>> = spy.mock.calls.map(
+      (call: Array<unknown>): Array<string> => {
+        const params: Record<string, unknown> = (call[0] as Statement)
+          .query_params as Record<string, unknown>;
+
+        return Object.values(params).find((param: unknown): boolean => {
+          return Array.isArray(param);
+        }) as Array<string>;
+      },
+    );
+
+    // No address among them: the values' lookups alone.
+    expect(lookups.length).toBe(chunkLookupValues(values).length);
+    expect(lookups.length).toBeGreaterThan(1);
+    expect(lookups.flat()).toEqual(values);
+
+    for (const lookup of lookups) {
+      expect(JSON.stringify(lookup).length).toBeLessThanOrEqual(
+        LOOKUP_VALUES_MAX_BYTES,
+      );
+    }
+  });
+
+  test("each lookup's rows are the answer's, in the values' order", async () => {
+    const values: Array<string> = [];
+
+    for (let index: number = 0; index < 4000; index++) {
+      values.push(`host-${index}.corp.example.com`);
+    }
+
+    const rowOf: (value: string) => JSONObject = (
+      value: string,
+    ): JSONObject => {
+      return {
+        indicatorValue: value,
+        feedId: FEED_ID.toString(),
+        feedName: "Test Feed",
+        stixId: "list",
+        indicatorType: "domain-name",
+        indicatorName: "",
+        confidence: 70,
+      };
+    };
+    const chunks: Array<Array<string>> = chunkLookupValues(values);
+
+    getJestSpyOn(
+      ThreatIntelIndicatorService.database,
+      "getDatasourceOptions",
+    ).mockReturnValue({ database: DATABASE_NAME } as never);
+
+    let call: number = 0;
+
+    getJestSpyOn(
+      ThreatIntelIndicatorService,
+      "executeQuery",
+    ).mockImplementation((() => {
+      // The first value of each lookup is an indicator.
+      const rows: Array<JSONObject> = [rowOf(chunks[call++]![0]!)];
+
+      return Promise.resolve({
+        json: (): Promise<unknown> => {
+          return Promise.resolve({ data: rows });
+        },
+      } as unknown as Results);
+    }) as never);
+
+    const found: Array<ActiveIndicator> =
+      await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+        projectId: PROJECT_ID,
+        values,
+        now: NOW,
+      });
+
+    expect(
+      found.map((indicator: ActiveIndicator): string => {
+        return indicator.indicatorValue;
+      }),
+    ).toEqual(
+      chunks.map((chunk: Array<string>): string => {
+        return chunk[0]!;
+      }),
+    );
+  });
+});
+
+describe("chunkLookupValues", () => {
+  test("keeps every value, in order, each lookup within the bytes given", () => {
+    expect(chunkLookupValues([])).toEqual([]);
+    // In brackets, each value quoted and separated: 2 bytes, and 3 more than each value.
+    expect(chunkLookupValues(["aaaa", "bbbb", "cccc"], 16)).toEqual([
+      ["aaaa", "bbbb"],
+      ["cccc"],
+    ]);
+    expect(chunkLookupValues(["aaaa", "bbbb", "cccc"], 23)).toEqual([
+      ["aaaa", "bbbb", "cccc"],
+    ]);
+  });
+
+  test("counts a value's bytes as UTF-8, and its escaped quotes and backslashes", () => {
+    // "é" is two bytes; a quote is escaped with one more.
+    expect(chunkLookupValues(["éé", "x"], 12)).toEqual([["éé"], ["x"]]);
+    expect(chunkLookupValues(["éé", "x"], 13)).toEqual([["éé", "x"]]);
+    expect(chunkLookupValues(["o'neil", "x"], 15)).toEqual([["o'neil"], ["x"]]);
+    expect(chunkLookupValues(["o'neil", "x"], 16)).toEqual([["o'neil", "x"]]);
+  });
+
+  test("a value longer than a lookup takes is a lookup of its own", () => {
+    const long: string = "x".repeat(100);
+
+    expect(chunkLookupValues(["a", long, "b"], 50)).toEqual([
+      ["a"],
+      [long],
+      ["b"],
+    ]);
+  });
+
+  test("5,000 of a batch's host names make lookups well inside ClickHouse's 128 KiB", () => {
+    const values: Array<string> = [];
+
+    for (let index: number = 0; index < 5000; index++) {
+      values.push(`host-${index}.corp.example.com`);
+    }
+
+    // As one parameter they passed the limit, which is why they failed.
+    expect(JSON.stringify(values).length).toBeGreaterThan(128 * 1024);
+
+    for (const chunk of chunkLookupValues(values)) {
+      expect(JSON.stringify(chunk).length).toBeLessThan(128 * 1024);
+    }
   });
 });
 

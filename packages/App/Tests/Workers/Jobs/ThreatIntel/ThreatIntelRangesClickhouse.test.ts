@@ -388,13 +388,11 @@ integration("threat intel address ranges against ClickHouse (#11518)", () => {
         projectRetentionInDays: 15,
       } as unknown as TelemetryServiceMetadata as never);
     // Postgres and Redis: what a check's cases and risk write; each test that reads them says so.
-    jest
-      .spyOn(SecurityCaseIngest, "recordDetections")
-      .mockResolvedValue({
-        casesOpened: 0,
-        detectionsAdded: 0,
-        detectionsRepeated: 0,
-      } as never);
+    jest.spyOn(SecurityCaseIngest, "recordDetections").mockResolvedValue({
+      casesOpened: 0,
+      detectionsAdded: 0,
+      detectionsRepeated: 0,
+    } as never);
     jest
       .spyOn(SecurityEntityRiskRecorder, "record")
       .mockResolvedValue({ entitiesUpdated: 0, riskCasesRaised: 0 } as never);
@@ -463,10 +461,15 @@ integration("threat intel address ranges against ClickHouse (#11518)", () => {
       now = OneUptimeDate.getCurrentDate();
 
       const inWindow: Date = new Date(now.getTime() - 5 * MINUTE);
-      const event: (observables: Array<string>, message: string) => JSONObject =
-        (observables: Array<string>, message: string): JSONObject => {
-          return eventRow({ projectId, time: inWindow, observables, message });
-        };
+      const event: (
+        observables: Array<string>,
+        message: string,
+      ) => JSONObject = (
+        observables: Array<string>,
+        message: string,
+      ): JSONObject => {
+        return eventRow({ projectId, time: inWindow, observables, message });
+      };
 
       await connection.client.insert({
         table: `${database}.${new SecurityEvent().tableName}`,
@@ -613,6 +616,41 @@ integration("threat intel address ranges against ClickHouse (#11518)", () => {
       );
     });
 
+    /*
+     * As many values as the enricher asks at once: as one parameter they
+     * were more than ClickHouse takes ("Field value too long"), and the
+     * whole batch went untagged.
+     */
+    test("a lookup of 5,000 values, as the enricher asks them, is answered", async () => {
+      const values: Array<string> = [];
+
+      for (let index: number = 0; values.length < 4998; index++) {
+        values.push(`host-${index}.corp.example.com`);
+      }
+
+      values.push("198.51.100.200", LIST_ADDRESS);
+
+      const active: Array<ActiveIndicator> =
+        await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+          projectId,
+          values,
+          now: OneUptimeDate.getCurrentDate(),
+        });
+
+      expect(
+        active
+          .map((indicator: ActiveIndicator): string => {
+            return `${String(indicator.matchedValue ?? indicator.indicatorValue)} in ${indicator.indicatorValue}`;
+          })
+          .sort(),
+      ).toEqual(
+        [
+          `198.51.100.200 in ${LIST_RANGE_V4}`,
+          `${LIST_ADDRESS} in ${LIST_ADDRESS}`,
+        ].sort(),
+      );
+    });
+
     test("an event arriving inside a range is tagged with it, the narrower of two", async () => {
       const events: Array<NormalizedSecurityEvent> = [
         { observables: ["web-01", "198.51.100.200"], attributes: {} },
@@ -745,9 +783,11 @@ integration("threat intel address ranges against ClickHouse (#11518)", () => {
       );
       // A value's own events are kept as they always were.
       expect(
-        kept.get(LIST_ADDRESS)!.events.map((event: SecurityDetectionMatchedEvent): string => {
-          return event.message;
-        }),
+        kept
+          .get(LIST_ADDRESS)!
+          .events.map((event: SecurityDetectionMatchedEvent): string => {
+            return event.message;
+          }),
       ).toEqual(["the list's address"]);
     });
 
@@ -799,16 +839,16 @@ integration("threat intel address ranges against ClickHouse (#11518)", () => {
       feed.lastEvaluatedAt = new Date(now.getTime() - 30 * MINUTE);
 
       const signals: Array<SecurityDetectionSignal> = [];
-      jest
-        .spyOn(SecurityCaseIngest, "recordDetections")
-        .mockImplementation(((recorded: Array<SecurityDetectionSignal>) => {
-          signals.push(...recorded);
-          return Promise.resolve({
-            casesOpened: recorded.length,
-            detectionsAdded: recorded.length,
-            detectionsRepeated: 0,
-          });
-        }) as never);
+      jest.spyOn(SecurityCaseIngest, "recordDetections").mockImplementation(((
+        recorded: Array<SecurityDetectionSignal>,
+      ) => {
+        signals.push(...recorded);
+        return Promise.resolve({
+          casesOpened: recorded.length,
+          detectionsAdded: recorded.length,
+          detectionsRepeated: 0,
+        });
+      }) as never);
 
       const risks: Array<SecurityRiskFinding> = [];
       jest.spyOn(SecurityEntityRiskRecorder, "record").mockImplementation(((
@@ -965,10 +1005,19 @@ integration("a million threat intel ranges against ClickHouse (#11518)", () => {
     clickhouse = new ClickhouseDatabase(options);
     client = await clickhouse.connect(options);
 
-    await createTable(client, clickhouse, ThreatIntelIndicator, millionDatabase);
+    await createTable(
+      client,
+      clickhouse,
+      ThreatIntelIndicator,
+      millionDatabase,
+    );
     await createTable(client, clickhouse, SecurityEvent, millionDatabase);
 
-    connections.push({ name: "the current analyzer", database: clickhouse, client });
+    connections.push({
+      name: "the current analyzer",
+      database: clickhouse,
+      client,
+    });
 
     const [setting] = await readJson<{ name: string }>(
       client,
@@ -1004,16 +1053,36 @@ integration("a million threat intel ranges against ClickHouse (#11518)", () => {
     // Each block of ranges: how many, their type, and their text from the row's number.
     const blocks: Array<[number, string, string]> = [
       // 700,000 /24s from 1.0.0.0, 100,000 /20s from 20.0.0.0, 30,000 /16s from 45.0.0.0.
-      [700000, "ipv4-addr", "concat(IPv4NumToString(toUInt32(16777216 + number * 256)), '/24')"],
-      [100000, "ipv4-addr", "concat(IPv4NumToString(toUInt32(335544320 + number * 4096)), '/20')"],
-      [30000, "ipv4-addr", "concat(IPv4NumToString(toUInt32(754974720 + number * 65536)), '/16')"],
+      [
+        700000,
+        "ipv4-addr",
+        "concat(IPv4NumToString(toUInt32(16777216 + number * 256)), '/24')",
+      ],
+      [
+        100000,
+        "ipv4-addr",
+        "concat(IPv4NumToString(toUInt32(335544320 + number * 4096)), '/20')",
+      ],
+      [
+        30000,
+        "ipv4-addr",
+        "concat(IPv4NumToString(toUInt32(754974720 + number * 65536)), '/16')",
+      ],
       /*
        * 120,000 /64s under 2600::/16 and 49,998 /48s under 2a00::/16, each
        * written the one way a feed's ranges are kept (RFC 5952: no leading
        * zeros, the zeros at the end as "::"), as the lookups find them.
        */
-      [120000, "ipv6-addr", "concat('2600:', toString(intDiv(number, 60000)), ':', replaceRegexpOne(lower(hex(toUInt16(1 + number % 60000))), '^0+', ''), '::/64')"],
-      [49998, "ipv6-addr", "concat('2a00:0:', replaceRegexpOne(lower(hex(toUInt16(1 + number))), '^0+', ''), '::/48')"],
+      [
+        120000,
+        "ipv6-addr",
+        "concat('2600:', toString(intDiv(number, 60000)), ':', replaceRegexpOne(lower(hex(toUInt16(1 + number % 60000))), '^0+', ''), '::/64')",
+      ],
+      [
+        49998,
+        "ipv6-addr",
+        "concat('2a00:0:', replaceRegexpOne(lower(hex(toUInt16(1 + number))), '^0+', ''), '::/48')",
+      ],
     ];
 
     for (const [count, type, value] of blocks) {
@@ -1026,26 +1095,28 @@ integration("a million threat intel ranges against ClickHouse (#11518)", () => {
     await client.insert({
       table: indicators,
       format: "JSONEachRow",
-      values: [LIST_RANGE_V4, LIST_RANGE_V6].map((value: string): JSONObject => {
-        return {
-          _id: ObjectID.generate().toString(),
-          createdAt: OneUptimeDate.toClickhouseDateTime(now),
-          projectId: project,
-          feedId: feed,
-          feedName: "A million ranges",
-          stixId: "list",
-          indicatorType: value.includes(":") ? "ipv6-addr" : "ipv4-addr",
-          indicatorValue: value,
-          indicatorName: "",
-          confidence: 90,
-          stixLabels: [],
-          validFrom: "2026-01-01 00:00:00.000000000",
-          validUntil: "2099-01-01 00:00:00.000000000",
-          revoked: false,
-          version: 1,
-          retentionDate: "2099-01-02 00:00:00",
-        };
-      }),
+      values: [LIST_RANGE_V4, LIST_RANGE_V6].map(
+        (value: string): JSONObject => {
+          return {
+            _id: ObjectID.generate().toString(),
+            createdAt: OneUptimeDate.toClickhouseDateTime(now),
+            projectId: project,
+            feedId: feed,
+            feedName: "A million ranges",
+            stixId: "list",
+            indicatorType: value.includes(":") ? "ipv6-addr" : "ipv4-addr",
+            indicatorValue: value,
+            indicatorName: "",
+            confidence: 90,
+            stixLabels: [],
+            validFrom: "2026-01-01 00:00:00.000000000",
+            validUntil: "2099-01-01 00:00:00.000000000",
+            revoked: false,
+            version: 1,
+            retentionDate: "2099-01-02 00:00:00",
+          };
+        },
+      ),
       clickhouse_settings: { wait_for_async_insert: 1 },
     });
 
@@ -1072,7 +1143,10 @@ integration("a million threat intel ranges against ClickHouse (#11518)", () => {
         ["198.51.100.0", "the planted range's first address"],
         ["198.51.100.255", "the planted range's last address"],
         ["198.51.99.255", "just below the planted range"],
-        ["2001:db8:abcd:ffff:ffff:ffff:ffff:ffff", "the planted IPv6 range's last address"],
+        [
+          "2001:db8:abcd:ffff:ffff:ffff:ffff:ffff",
+          "the planted IPv6 range's last address",
+        ],
         ["2001:db8:abce::", "just above the planted IPv6 range"],
       ].map(([address, message]: Array<string>): JSONObject => {
         // After the bulk traffic: a window of their own reads them alone.
@@ -1132,7 +1206,9 @@ integration("a million threat intel ranges against ClickHouse (#11518)", () => {
         });
       const elapsed: number = Date.now() - started;
 
-      timings.push(`a check, ${name}: ${elapsed} ms for ${matches.length} ranges matched`);
+      timings.push(
+        `a check, ${name}: ${elapsed} ms for ${matches.length} ranges matched`,
+      );
 
       // More than half the random addresses are inside a range: the check reads its bound's worth.
       expect(matches.length).toBe(10001);
@@ -1168,7 +1244,11 @@ integration("a million threat intel ranges against ClickHouse (#11518)", () => {
       useConnection(connections[position]!);
       ThreatIntelEnricher.clearCaches();
 
-      const addresses: Array<string> = ["198.51.100.77", "2001:db8:abcd:1::1", "198.51.99.255"];
+      const addresses: Array<string> = [
+        "198.51.100.77",
+        "2001:db8:abcd:1::1",
+        "198.51.99.255",
+      ];
 
       for (let index: number = 0; addresses.length < 1000; index++) {
         // Inside the /24s, the /20s and the /16s, and IPv6 under 2600::/16.
@@ -1192,7 +1272,9 @@ integration("a million threat intel ranges against ClickHouse (#11518)", () => {
         });
       const elapsed: number = Date.now() - started;
 
-      timings.push(`a lookup of 1,000 addresses, ${name}: ${elapsed} ms for ${found.length} ranges found`);
+      timings.push(
+        `a lookup of 1,000 addresses, ${name}: ${elapsed} ms for ${found.length} ranges found`,
+      );
 
       const answers: Map<string, Array<string>> = new Map();
 
@@ -1200,7 +1282,10 @@ integration("a million threat intel ranges against ClickHouse (#11518)", () => {
         const value: string = String(
           (indicator as unknown as Record<string, unknown>)["matchedValue"],
         );
-        answers.set(value, [...(answers.get(value) || []), indicator.indicatorValue]);
+        answers.set(value, [
+          ...(answers.get(value) || []),
+          indicator.indicatorValue,
+        ]);
       }
 
       expect(answers.get("198.51.100.77")).toEqual([LIST_RANGE_V4]);

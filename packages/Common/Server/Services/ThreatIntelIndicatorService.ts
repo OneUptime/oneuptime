@@ -102,6 +102,59 @@ export const RANGE_ADDRESSES_PER_MATCH: number = 20;
  */
 export const RANGE_CANDIDATES_PER_LOOKUP: number = 1000;
 
+/*
+ * The most one lookup's values may take, written as the query parameter
+ * they travel in writes them. ClickHouse refuses a parameter over 128 KiB
+ * (http_max_field_value_size: "Field value too long"), which 5,000 host
+ * names of a batch of events (ThreatIntelEnricher's chunk) passed: the
+ * whole lookup failed, and no event of the batch was tagged. Half the
+ * limit leaves room for what the client adds.
+ */
+export const LOOKUP_VALUES_MAX_BYTES: number = 64 * 1024;
+
+// What a parameter escapes in a value, each taking one more byte.
+const ESCAPED_IN_PARAMETER_PATTERN: RegExp = /['\\]/g;
+
+// A lookup's list, before any value: its brackets.
+const EMPTY_LOOKUP_BYTES: number = 2;
+
+/*
+ * Values cut into lookups of at most `maxBytes` each, in their order, as
+ * the list is written: in brackets, each value quoted, its quotes and
+ * backslashes escaped, and separated. A value longer than that alone is a
+ * lookup of its own.
+ */
+export function chunkLookupValues(
+  values: Array<string>,
+  maxBytes: number = LOOKUP_VALUES_MAX_BYTES,
+): Array<Array<string>> {
+  const chunks: Array<Array<string>> = [];
+  let chunk: Array<string> = [];
+  let bytes: number = EMPTY_LOOKUP_BYTES;
+
+  for (const value of values) {
+    const size: number =
+      Buffer.byteLength(value, "utf8") +
+      (value.match(ESCAPED_IN_PARAMETER_PATTERN)?.length || 0) +
+      3;
+
+    if (chunk.length > 0 && bytes + size > maxBytes) {
+      chunks.push(chunk);
+      chunk = [];
+      bytes = EMPTY_LOOKUP_BYTES;
+    }
+
+    chunk.push(value);
+    bytes += size;
+  }
+
+  if (chunk.length > 0) {
+    chunks.push(chunk);
+  }
+
+  return chunks;
+}
+
 // How long a project's range lengths are remembered between lookups.
 export const RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS: number = 60 * 1000;
 
@@ -566,8 +619,32 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
     return lengths;
   }
 
-  // The active indicators whose own values are among `values`: the exact lookup.
+  /*
+   * The active indicators whose own values are among `values`: the exact
+   * lookup, in lookups ClickHouse takes (chunkLookupValues). Each answers
+   * for its own values alone, so their rows are the whole answer's.
+   */
   private async findActiveByOwnValues(data: {
+    projectId: ObjectID;
+    values: Array<string>;
+    now: Date;
+  }): Promise<Array<ActiveIndicator>> {
+    const found: Array<ActiveIndicator> = [];
+
+    for (const values of chunkLookupValues(data.values)) {
+      found.push(
+        ...(await this.findActiveByOwnValuesAtOnce({
+          projectId: data.projectId,
+          values,
+          now: data.now,
+        })),
+      );
+    }
+
+    return found;
+  }
+
+  private async findActiveByOwnValuesAtOnce(data: {
     projectId: ObjectID;
     values: Array<string>;
     now: Date;
