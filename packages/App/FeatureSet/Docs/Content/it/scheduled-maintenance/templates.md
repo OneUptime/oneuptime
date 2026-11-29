@@ -35,7 +35,7 @@ Andate in **Manutenzione programmata → Impostazioni → Modelli di manutenzion
 
 ### Dare un nome al modello
 
-In **Informazioni del modello**, dategli un **Nome del modello** e una **Descrizione del modello**, così il vostro team sa quando usarlo. Sono entrambi obbligatori.
+In **Informazioni del modello**, dategli un **Nome del modello** e, facoltativamente, una **Descrizione del modello**, così il vostro team sa quando usarlo.
 
 ### Descrivere l'evento
 
@@ -50,7 +50,7 @@ In **Risorse interessate**, scegliete i **Monitor**, il **Cambia lo stato del mo
 In **Ricorrente**, lasciate **Evento ricorrente** disattivato per un modello che usate a mano, oppure attivatelo, scegliete ogni quanto si ripete e il suo **Fuso orario**, e fissate gli orari del primo evento in **Primo evento**. Fate clic su **Avanti** per controllare il riepilogo, poi create il modello.
 :::
 
-Un modello chiede **Cambia lo stato del monitor in** anche quando non nomina alcun monitor: lo stato vale anche per i monitor che aggiungete quando pianificate un evento da esso. In **Altre risorse interessate**, un modello accetta host, cluster Kubernetes, host Docker, host Podman e servizi.
+Un modello chiede **Cambia lo stato del monitor in** anche quando non nomina alcun monitor: lo stato vale anche per i monitor che aggiungete quando pianificate un evento da esso. In **Altre risorse interessate**, un modello accetta le stesse risorse di un evento di manutenzione: host, cluster, database, risorse cloud, siti di rete, servizi e altro.
 
 ## Cosa compila un modello
 
@@ -142,7 +142,7 @@ Aprite il modello e controllate il suo **Fuso orario**: i suoi eventi mantengono
 :::
 
 :::details A un evento creato da un modello manca una risorsa che avevo scelto
-In **Altre risorse interessate**, un modello accetta host, cluster Kubernetes, host Docker, host Podman e servizi. Aggiungete gli altri tipi di risorse all'evento stesso, con **Modifica** sulla sua scheda **Risorse interessate**.
+In **Altre risorse interessate**, un modello accetta gli stessi tipi di risorse di un evento di manutenzione. Potete anche modificarle sull'evento stesso con **Modifica** sulla sua scheda **Risorse interessate**.
 :::
 
 ## Passi successivi

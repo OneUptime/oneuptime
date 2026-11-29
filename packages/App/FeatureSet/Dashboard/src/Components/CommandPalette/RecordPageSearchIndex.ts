@@ -694,16 +694,6 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         title: "Owners",
       },
       {
-        page: PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS,
-        section: "Notifications",
-        title: "Notification Logs",
-      },
-      {
-        page: PageMap.SCHEDULED_MAINTENANCE_VIEW_AI_LOGS,
-        section: "Notifications",
-        title: "AI Logs",
-      },
-      {
         page: PageMap.SCHEDULED_MAINTENANCE_INTERNAL_NOTE,
         section: "Notes",
         title: "Private Notes",
@@ -722,6 +712,11 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         page: PageMap.SCHEDULED_MAINTENANCE_VIEW_SETTINGS,
         section: "Advanced",
         title: "Settings",
+      },
+      {
+        page: PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS,
+        section: "Advanced",
+        title: "Notification Logs",
       },
       {
         page: PageMap.SCHEDULED_MAINTENANCE_VIEW_AUDIT_LOGS,

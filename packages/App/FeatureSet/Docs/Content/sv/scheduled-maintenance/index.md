@@ -88,10 +88,9 @@ Medan en händelse pågår behandlar OneUptime avbrottet den planerar som vänta
 | Avsnitt i sidomenyn | Sidor                                                                                       |
 | ----------------- | --------------------------------------------------------------------------------------------- |
 | **Översikt** | **Översikt**, **Tillståndstidslinje**, **Beskrivning**, **Runbooks**, **Ägare** |
-| **Aviseringar**        | **Aviseringsloggar** och **AI-loggar**: varje meddelande som skickats om händelsen, och vad AI har gjort för den |
 | **Anteckningar**  | **Privata anteckningar** och **Offentliga anteckningar**                                       |
 | **Utvecklare**    | **Terraform**, **Crossplane**, **API**, **CLI** och **AI-assistenter**: händelsen styrd från kod               |
-| **Avancerad**     | **Anpassade fält**, **Inställningar**, **Granskningsloggar**, **Ta bort underhållshändelse**             |
+| **Avancerad**     | **Anpassade fält**, **Inställningar**, **Aviseringsloggar**, **Granskningsloggar**, **Ta bort underhållshändelse**             |
 
 **Översikt** och **Anteckningar** är öppna; de andra avsnitten förblir hopfällda tills du klickar på dem.
 

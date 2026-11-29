@@ -88,10 +88,9 @@ Abre un evento desde la lista para ver sus páginas. Su menú lateral contiene:
 | Sección del menú lateral | Páginas                                                                                |
 | ----------------- | --------------------------------------------------------------------------------------------- |
 | **Vista general** | **Vista general**, **Cronología de estados**, **Descripción**, **Runbooks**, **Propietarios** |
-| **Notificaciones**     | **Registros de notificación** y **Registros de IA**: cada mensaje enviado sobre el evento y lo que la IA hizo por él |
 | **Notas**         | **Notas privadas** y **Notas públicas**                                                        |
 | **Desarrolladores** | **Terraform**, **Crossplane**, **API**, **CLI** y **Asistentes de IA**: el evento gestionado desde código   |
-| **Avanzado**      | **Campos personalizados**, **Ajustes**, **Registros de auditoría**, **Eliminar evento de mantenimiento**        |
+| **Avanzado**      | **Campos personalizados**, **Ajustes**, **Registros de notificación**, **Registros de auditoría**, **Eliminar evento de mantenimiento**        |
 
 **Vista general** y **Notas** están abiertas; las demás secciones empiezan plegadas hasta que haces clic en ellas.
 
