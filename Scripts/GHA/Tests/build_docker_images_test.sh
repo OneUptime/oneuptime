@@ -24,36 +24,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 # The push retry waits minutes between attempts in production.
 export RETRY_WITH_BACKOFF_DELAYS="0 0 0"
 
-PASS=0
-FAIL=0
-
-pass() {
-	PASS=$(( PASS + 1 ))
-	echo "  ✅ $1"
-}
-
-fail() {
-	FAIL=$(( FAIL + 1 ))
-	echo "  ❌ $1" >&2
-}
-
-assert_eq() {
-	local expected="$1" actual="$2" what="$3"
-	if [[ "$expected" == "$actual" ]]; then
-		pass "$what"
-	else
-		fail "$what — expected '${expected}', got '${actual}'"
-	fi
-}
-
-assert_contains() {
-	local haystack="$1" needle="$2" what="$3"
-	if [[ "$haystack" == *"$needle"* ]]; then
-		pass "$what"
-	else
-		fail "$what — '${needle}' not found in output"
-	fi
-}
+# shellcheck source=Scripts/GHA/Tests/lib/assertions.sh
+source "${SCRIPT_DIR}/lib/assertions.sh"
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
