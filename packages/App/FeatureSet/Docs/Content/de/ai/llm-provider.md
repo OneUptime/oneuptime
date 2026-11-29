@@ -282,7 +282,7 @@ Siehe die [vLLM-Anleitung des Helm-Charts](https://github.com/OneUptime/oneuptim
 - **Benennen Sie Anbieter eindeutig**, etwa "Production OpenAI" oder "Development Ollama", damit Teammitglieder wissen, welcher welcher ist.
 - **Bewahren Sie Schlüssel im Feld API-Schlüssel auf.** API-Schlüssel werden im Ruhezustand verschlüsselt, und nur Projektinhaber und Projektadministratoren lesen sie.
 - **Testen Sie nach jeder Änderung**, mit **Testen** beim Anbieter.
-- **Behalten Sie die KI-Kosten im Blick.** Jeder Aufruf wird mit seinen Tokens und Kosten unter **Projekteinstellungen → KI → KI-Protokolle** aufgeführt.
+- **Behalten Sie die KI-Kosten im Blick.** Jeder Aufruf wird mit seinen Tokens und Kosten unter **Projekteinstellungen → KI → KI-Aktivität** aufgeführt.
 
 ## Fehlerbehebung
 

@@ -2716,25 +2716,36 @@ describe("MCP Server", () => {
   });
 
   /*
-   * MCP is the first entry of Advanced: its one-entry "AI" section went
-   * (#9216). The menu's JSX comments are dropped before reading the order.
+   * MCP is a tab on Sharing & Reports in Advanced (its one-entry "AI" section
+   * went in #9216, and Reports / Embedded Status / MCP consolidated into
+   * Sharing & Reports). The menu's JSX comments are dropped before reading.
    */
-  it("turns a status page's MCP access off on its MCP page, first in the Advanced section of its menu", () => {
+  it("turns a status page's MCP access off on the MCP tab of Sharing & Reports in the Advanced section of its menu", () => {
     const menu: string = flat(
       dashboardSource("Pages/StatusPages/View/SideMenu.tsx").replace(
         /\{\/\*[\s\S]*?\*\/\}/g,
         "",
       ),
     );
+    const sharingAndReports: string = dashboardSource(
+      "Pages/StatusPages/View/SharingAndReports.tsx",
+    );
+    const tabs: string = dashboardSource(
+      "Components/StatusPage/StatusPageViewTabs.ts",
+    );
     const mcp: string = dashboardSource("Pages/StatusPages/View/Mcp.tsx");
 
-    expect(menu).toContain(
-      '<SideMenuSection title="Advanced"> <SideMenuItem link={{ title: "MCP",',
-    );
+    expect(menu).toContain('<SideMenuSection title="Advanced">');
+    expect(menu).toContain('title: "Sharing & Reports",');
     expect(menu).not.toContain('<SideMenuSection title="AI">');
+    expect(tabs).toContain(
+      '[StatusPageSharingReportsTab.Mcp]: translationKey("MCP")',
+    );
+    expect(sharingAndReports).toContain("StatusPageSharingReportsTab.Mcp");
+    expect(sharingAndReports).toContain("<StatusPageMcp");
     expect(mcp).toContain('title="Enable MCP Server"');
     expect(flat(englishPage(MCP_SERVER))).toContain(
-      `open ${bold("MCP")} in the ${bold("Advanced")} section of its side menu and switch off ${bold("Enable MCP Server")}`,
+      `open ${bold("Sharing & Reports")} in the ${bold("Advanced")} section of its side menu, open the ${bold("MCP")} tab, and switch off ${bold("Enable MCP Server")}`,
     );
   });
 

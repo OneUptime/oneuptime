@@ -282,7 +282,7 @@ Se [Helm-chartets vLLM-veiledning](https://github.com/OneUptime/oneuptime/blob/m
 - **Gi leverandørene tydelige navn**, for eksempel "Production OpenAI" eller "Development Ollama", så en kollega vet hvilken som er hvilken.
 - **Hold nøkler i feltet API-nøkkel.** API-nøkler krypteres ved lagring, og bare Prosjekteiere og Prosjektadministratorer leser dem.
 - **Test etter hver endring**, med leverandørens **Test**.
-- **Følg med på hva AI koster.** Hvert kall står med sine tokens og sin kostnad under **Prosjektinnstillinger → KI → AI-logger**.
+- **Følg med på hva AI koster.** Hvert kall står med sine tokens og sin kostnad under **Prosjektinnstillinger → KI → KI-aktivitet**.
 
 ## Feilsøking
 

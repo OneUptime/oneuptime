@@ -295,7 +295,7 @@ La réponse, abrégée :
 ```
 :::
 
-Les requêtes de OneUptime lui-même contiennent davantage : ses instructions, la conversation, les outils que le modèle peut appeler et une limite de tokens. Dans la réponse, il lit le texte, les appels d'outils, la raison de l'arrêt du modèle et la consommation de tokens, que **Paramètres du projet** > **IA** > **Journaux IA** liste pour chaque requête. Les **Paramètres supplémentaires** du fournisseur sont ajoutés à chaque requête.
+Les requêtes de OneUptime lui-même contiennent davantage : ses instructions, la conversation, les outils que le modèle peut appeler et une limite de tokens. Dans la réponse, il lit le texte, les appels d'outils, la raison de l'arrêt du modèle et la consommation de tokens, que **Paramètres du projet** > **IA** > **Activité IA** liste pour chaque requête. Les **Paramètres supplémentaires** du fournisseur sont ajoutés à chaque requête.
 
 ## Microsoft Entra ID et ressources sans clé
 

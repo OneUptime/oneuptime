@@ -295,7 +295,7 @@ Svaret, forkortet:
 ```
 :::
 
-OneUptimes egne anmodninger indeholder mere: dets instruktioner, samtalen, de værktøjer, modellen må kalde, og en tokengrænse. Fra svaret læser det teksten, værktøjskaldene, hvorfor modellen stoppede, og tokenforbruget, som **Projektindstillinger** > **AI** > **AI-logs** viser for hver anmodning. Udbyderens **Yderligere parametre** føjes til hver anmodning.
+OneUptimes egne anmodninger indeholder mere: dets instruktioner, samtalen, de værktøjer, modellen må kalde, og en tokengrænse. Fra svaret læser det teksten, værktøjskaldene, hvorfor modellen stoppede, og tokenforbruget, som **Projektindstillinger** > **AI** > **AI-aktivitet** viser for hver anmodning. Udbyderens **Yderligere parametre** føjes til hver anmodning.
 
 ## Microsoft Entra ID og ressourcer uden nøgler
 

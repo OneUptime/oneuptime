@@ -282,7 +282,7 @@ Zie de [vLLM-handleiding van de Helm-chart](https://github.com/OneUptime/oneupti
 - **Geef providers duidelijke namen**, zoals "Production OpenAI" of "Development Ollama", zodat een teamgenoot weet welke welke is.
 - **Bewaar sleutels in het veld API-sleutel.** API-sleutels worden versleuteld opgeslagen, en alleen Projecteigenaren en Projectbeheerders lezen ze.
 - **Test na elke wijziging**, met **Testen** bij de provider.
-- **Houd in de gaten wat AI kost.** Elke aanroep staat met zijn tokens en kosten onder **Projectinstellingen → AI → AI-logboeken**.
+- **Houd in de gaten wat AI kost.** Elke aanroep staat met zijn tokens en kosten onder **Projectinstellingen → AI → AI-activiteit**.
 
 ## Problemen oplossen
 

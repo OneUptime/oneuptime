@@ -282,7 +282,7 @@ Voir le [guide vLLM du chart Helm](https://github.com/OneUptime/oneuptime/blob/m
 - **Nommez clairement les fournisseurs**, comme "Production OpenAI" ou "Development Ollama", pour qu'un collègue sache lequel est lequel.
 - **Gardez les clés dans le champ Clé API.** Les clés API sont chiffrées au repos, et seuls les Propriétaires du projet et les Administrateurs du projet les lisent.
 - **Testez après chaque modification**, avec **Tester** sur le fournisseur.
-- **Surveillez ce que coûte l'IA.** Chaque appel est listé avec ses jetons et son coût sous **Paramètres du projet → IA → Journaux IA**.
+- **Surveillez ce que coûte l'IA.** Chaque appel est listé avec ses jetons et son coût sous **Paramètres du projet → IA → Activité IA**.
 
 ## Dépannage
 
