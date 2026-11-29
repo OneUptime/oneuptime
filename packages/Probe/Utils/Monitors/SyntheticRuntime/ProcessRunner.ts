@@ -68,7 +68,7 @@ const PROCESS_TABLE_MAX_BYTES: number = 5 * 1024 * 1024;
 const PROCESS_TABLE_TIMEOUT_IN_MS: number = 1000;
 const MAXIMUM_EXECUTION_TIMEOUT_IN_MS: number = 2_147_483_647;
 const DEFAULT_MAX_PROCESS_TREE_RSS_BYTES: number = 1536 * 1024 * 1024;
-const DEFAULT_RSS_POLL_INTERVAL_IN_MS: number = 250;
+const DEFAULT_RSS_POLL_INTERVAL_IN_MS: number = 500;
 /*
  * A tree read by PSS is not read again for this long unless its summed VmRSS
  * grows by more than it then had to spare. Each reading walks the page tables
@@ -99,7 +99,7 @@ const INCOMPLETE_READING_RETRY_DELAY_IN_MS: number = 1000;
 const INCOMPLETE_READING_WARNING_INTERVAL_IN_MS: number = 60 * 1000;
 const DEFAULT_MAX_DISK_BYTES: number = 256 * 1024 * 1024;
 const DEFAULT_MAX_DISK_ENTRIES: number = 10_000;
-const DEFAULT_DISK_POLL_INTERVAL_IN_MS: number = 250;
+const DEFAULT_DISK_POLL_INTERVAL_IN_MS: number = 500;
 const FILE_SYSTEM_BLOCK_SIZE_IN_BYTES: number = 512;
 
 const ALLOWED_CHILD_ENVIRONMENT_KEYS: ReadonlyArray<string> = [
@@ -1648,6 +1648,7 @@ export default class ProcessRunner {
 
     const callerRecord: ProcessRecord | null = this.readLinuxProcessRecord(
       process.pid,
+      false,
     );
     if (records.size === 0) {
       return null;
@@ -1658,6 +1659,193 @@ export default class ProcessRunner {
       callerProcessGroupId: callerRecord?.processGroupId ?? null,
       isFromProcFileSystem: true,
     };
+  }
+
+  private async getProcessTreeSnapshotAsync(
+    seedPids: ReadonlySet<number>,
+  ): Promise<ProcessTreeSnapshot> {
+    if (process.platform === "linux") {
+      const linuxSnapshot: ProcessTreeSnapshot | null =
+        await this.getLinuxProcessTreeSnapshotAsync(seedPids);
+      if (linuxSnapshot) {
+        return linuxSnapshot;
+      }
+    }
+
+    return this.getPortableProcessTreeSnapshot(seedPids);
+  }
+
+  /*
+   * Non-blocking /proc traversal used by the periodic memory watchdog so
+   * inspecting Chromium's multi-process/multi-thread tree does not stall the
+   * Probe event loop with synchronous fs syscalls on every poll tick.
+   */
+  private async getLinuxProcessTreeSnapshotAsync(
+    seedPids: ReadonlySet<number>,
+  ): Promise<ProcessTreeSnapshot | null> {
+    if (!fs.existsSync("/proc/self/stat")) {
+      return null;
+    }
+
+    const records: Map<number, ProcessRecord> = new Map<
+      number,
+      ProcessRecord
+    >();
+    let wavePids: number[] = [...seedPids];
+    const visitedPids: Set<number> = new Set<number>();
+
+    while (wavePids.length > 0) {
+      const batchPids: number[] = [];
+      for (const pid of wavePids) {
+        if (pid && !visitedPids.has(pid)) {
+          visitedPids.add(pid);
+          batchPids.push(pid);
+        }
+      }
+      wavePids = [];
+
+      if (batchPids.length === 0) {
+        break;
+      }
+
+      const waveResults: Array<{
+        pid: number;
+        record: ProcessRecord | null;
+        children: number[];
+      }> = await Promise.all(
+        batchPids.map(async (pid: number) => {
+          const [record, children]: [ProcessRecord | null, number[]] =
+            await Promise.all([
+              this.readLinuxProcessRecordAsync(pid, true),
+              this.readLinuxDirectChildPidsAsync(pid),
+            ]);
+          return { pid, record, children };
+        }),
+      );
+
+      for (const entry of waveResults) {
+        if (!entry.record) {
+          continue;
+        }
+        records.set(entry.pid, entry.record);
+        for (const childPid of entry.children) {
+          if (!visitedPids.has(childPid)) {
+            wavePids.push(childPid);
+          }
+        }
+      }
+    }
+
+    const callerRecord: ProcessRecord | null =
+      await this.readLinuxProcessRecordAsync(process.pid, false);
+    if (records.size === 0) {
+      return null;
+    }
+
+    return {
+      records,
+      callerProcessGroupId: callerRecord?.processGroupId ?? null,
+      isFromProcFileSystem: true,
+    };
+  }
+
+  private async readLinuxDirectChildPidsAsync(pid: number): Promise<number[]> {
+    const childPids: Set<number> = new Set<number>();
+
+    try {
+      const taskDirectory: string = `/proc/${pid}/task`;
+      const taskIds: string[] = await fs.promises.readdir(taskDirectory);
+      const numericTaskIds: string[] = taskIds.filter((taskId: string) => {
+        // eslint-disable-next-line wrap-regex -- Parentheses conflict with Prettier.
+        return /^\d+$/.test(taskId);
+      });
+
+      const contentsList: Array<string | null> = await Promise.all(
+        numericTaskIds.map(async (taskId: string): Promise<string | null> => {
+          try {
+            return await fs.promises.readFile(
+              path.join(taskDirectory, taskId, "children"),
+              "utf8",
+            );
+          } catch {
+            // A thread or child can exit while /proc is being traversed.
+            return null;
+          }
+        }),
+      );
+
+      for (const contents of contentsList) {
+        if (!contents) {
+          continue;
+        }
+        for (const value of contents.trim().split(/\s+/)) {
+          const childPid: number = Number(value);
+          if (Number.isSafeInteger(childPid) && childPid > 1) {
+            childPids.add(childPid);
+          }
+        }
+      }
+    } catch {
+      // The process can exit before its task directory is read.
+    }
+
+    return [...childPids];
+  }
+
+  private parseLinuxStatFields(
+    pid: number,
+    stat: string,
+  ): { parentPid: number; processGroupId: number } | null {
+    const commandEndIndex: number = stat.lastIndexOf(")");
+    if (commandEndIndex < 0) {
+      return null;
+    }
+
+    const fields: string[] = stat
+      .substring(commandEndIndex + 1)
+      .trim()
+      .split(/\s+/);
+    const parentPid: number = Number(fields[1]);
+    const processGroupId: number = Number(fields[2]);
+    if (
+      !Number.isSafeInteger(parentPid) ||
+      parentPid < 0 ||
+      !Number.isSafeInteger(processGroupId) ||
+      processGroupId < 1
+    ) {
+      return null;
+    }
+
+    void pid;
+    return { parentPid, processGroupId };
+  }
+
+  private async readLinuxProcessRecordAsync(
+    pid: number,
+    includeRss: boolean = true,
+  ): Promise<ProcessRecord | null> {
+    try {
+      const stat: string = await fs.promises.readFile(
+        `/proc/${pid}/stat`,
+        "utf8",
+      );
+      const parsed: { parentPid: number; processGroupId: number } | null =
+        this.parseLinuxStatFields(pid, stat);
+      if (!parsed) {
+        return null;
+      }
+
+      return {
+        pid,
+        parentPid: parsed.parentPid,
+        processGroupId: parsed.processGroupId,
+        rssBytes: includeRss
+          ? await ProcessTreeMemory.readResidentBytesAsync(pid)
+          : null,
+      };
+    } catch {
+      return null;
+    }
   }
 
   private readLinuxDirectChildPids(pid: number): number[] {
@@ -1695,34 +1883,23 @@ export default class ProcessRunner {
     return [...childPids];
   }
 
-  private readLinuxProcessRecord(pid: number): ProcessRecord | null {
+  private readLinuxProcessRecord(
+    pid: number,
+    includeRss: boolean = true,
+  ): ProcessRecord | null {
     try {
       const stat: string = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-      const commandEndIndex: number = stat.lastIndexOf(")");
-      if (commandEndIndex < 0) {
-        return null;
-      }
-
-      const fields: string[] = stat
-        .substring(commandEndIndex + 1)
-        .trim()
-        .split(/\s+/);
-      const parentPid: number = Number(fields[1]);
-      const processGroupId: number = Number(fields[2]);
-      if (
-        !Number.isSafeInteger(parentPid) ||
-        parentPid < 0 ||
-        !Number.isSafeInteger(processGroupId) ||
-        processGroupId < 1
-      ) {
+      const parsed: { parentPid: number; processGroupId: number } | null =
+        this.parseLinuxStatFields(pid, stat);
+      if (!parsed) {
         return null;
       }
 
       return {
         pid,
-        parentPid,
-        processGroupId,
-        rssBytes: this.readLinuxRssBytes(pid),
+        parentPid: parsed.parentPid,
+        processGroupId: parsed.processGroupId,
+        rssBytes: includeRss ? this.readLinuxRssBytes(pid) : null,
       };
     } catch {
       return null;
@@ -1918,22 +2095,11 @@ export default class ProcessRunner {
       scheduleNextPoll();
     };
 
-    const poll: () => void = (): void => {
+    const evaluateSnapshot: (snapshot: ProcessTreeSnapshot | null) => void = (
+      snapshot: ProcessTreeSnapshot | null,
+    ): void => {
       if (isStopped) {
         return;
-      }
-
-      let snapshot: ProcessTreeSnapshot | null = null;
-      try {
-        snapshot = this.getProcessTreeMemorySnapshot(
-          data.rootPid,
-          data.trackedTree,
-        );
-      } catch {
-        /*
-         * Process enumeration is best effort. A later poll can recover after a
-         * transient /proc or process-table read failure.
-         */
       }
 
       const observedRssBytes: number | null = snapshot
@@ -1991,7 +2157,45 @@ export default class ProcessRunner {
       });
     };
 
-    poll();
+    const poll: () => void = (): void => {
+      if (isStopped) {
+        return;
+      }
+
+      void (async (): Promise<void> => {
+        let snapshot: ProcessTreeSnapshot | null = null;
+        try {
+          snapshot = await this.getProcessTreeMemorySnapshotAsync(
+            data.rootPid,
+            data.trackedTree,
+          );
+        } catch {
+          /*
+           * Process enumeration is best effort. A later poll can recover after a
+           * transient /proc or process-table read failure.
+           */
+        }
+
+        evaluateSnapshot(snapshot);
+      })();
+    };
+
+    /*
+     * Run the initial t=0 check synchronously before work is sent to the
+     * child (only the single freshly-forked worker PID exists at this point);
+     * all subsequent periodic polls while Chromium is running use the
+     * non-blocking async /proc reader above.
+     */
+    let initialSnapshot: ProcessTreeSnapshot | null = null;
+    try {
+      initialSnapshot = this.getProcessTreeMemorySnapshot(
+        data.rootPid,
+        data.trackedTree,
+      );
+    } catch {
+      // Process enumeration is best effort.
+    }
+    evaluateSnapshot(initialSnapshot);
 
     return (): void => {
       if (isStopped) {
@@ -2062,7 +2266,7 @@ export default class ProcessRunner {
       }
 
       try {
-        snapshot = this.getProcessTreeMemorySnapshot(
+        snapshot = await this.getProcessTreeMemorySnapshotAsync(
           data.rootPid,
           data.trackedTree,
         );
@@ -2142,6 +2346,18 @@ export default class ProcessRunner {
     const snapshot: ProcessTreeSnapshot = this.getProcessTreeSnapshot(
       new Set<number>([rootPid, ...trackedTree.descendantPids]),
     );
+    this.mergeProcessTreeSnapshot(rootPid, trackedTree, snapshot);
+    return snapshot;
+  }
+
+  private async getProcessTreeMemorySnapshotAsync(
+    rootPid: number,
+    trackedTree: TrackedProcessTree,
+  ): Promise<ProcessTreeSnapshot> {
+    const snapshot: ProcessTreeSnapshot =
+      await this.getProcessTreeSnapshotAsync(
+        new Set<number>([rootPid, ...trackedTree.descendantPids]),
+      );
     this.mergeProcessTreeSnapshot(rootPid, trackedTree, snapshot);
     return snapshot;
   }

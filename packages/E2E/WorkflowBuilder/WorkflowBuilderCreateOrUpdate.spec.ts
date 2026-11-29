@@ -1,4 +1,5 @@
 import { expect, Locator, Page, test } from "@playwright/test";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * On Create or Update in the real workflow builder: one trigger that runs
@@ -230,8 +231,10 @@ test.describe("Workflow builder: On Create or Update", () => {
     await expect(panel.getByTestId("run-what-happened")).toBeVisible();
 
     // Above the incident's search, whose list opens under it.
-    const question: Box = await boxOf(panel.getByTestId("run-what-happened"));
-    const record: Box = await boxOf(panel.getByTestId("run-record-field"));
+    const [question, record] = (await boxesInOneFrame([
+      panel.getByTestId("run-what-happened"),
+      panel.getByTestId("run-record-field"),
+    ])) as [FrameBox, FrameBox];
 
     expect(question.y + question.height).toBeLessThanOrEqual(record.y);
     await expect(answer(panel, "Just created")).toBeChecked();
@@ -459,8 +462,10 @@ test.describe("Workflow builder: On Create or Update", () => {
       .toBe(true);
 
     // Both answers on screen, one under the other, each a full row.
-    const created: Box = await boxOf(answer(panel, "Just created"));
-    const updated: Box = await boxOf(answer(panel, "Just updated"));
+    const [created, updated] = (await boxesInOneFrame([
+      answer(panel, "Just created"),
+      answer(panel, "Just updated"),
+    ])) as [FrameBox, FrameBox];
 
     expect(updated.y).toBeGreaterThan(created.y);
 

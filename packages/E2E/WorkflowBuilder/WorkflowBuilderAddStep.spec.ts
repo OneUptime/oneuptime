@@ -1,4 +1,5 @@
 import { expect, Locator, Page, test } from "@playwright/test";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Adding a step to a workflow, in the real builder canvas.
@@ -161,8 +162,10 @@ test.describe("Workflow builder: adding a step", () => {
     // Let the canvas finish gliding to it.
     await page.waitForTimeout(500);
 
-    const card: Box = await boxOf(added);
-    const canvas: Box = await boxOf(page.locator(".react-flow"));
+    const [card, canvas] = (await boxesInOneFrame([
+      added,
+      page.locator(".react-flow"),
+    ])) as [FrameBox, FrameBox];
 
     expect(card.x).toBeGreaterThanOrEqual(canvas.x);
     expect(card.y).toBeGreaterThanOrEqual(canvas.y);

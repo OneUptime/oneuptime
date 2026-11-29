@@ -25,6 +25,7 @@ import {
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { boxesInOneFrame, FrameBox } from "../../SuiteHelpers/Frames";
 
 /*
  * Exercise the actual browser WebAuthn implementation, server verification,
@@ -188,16 +189,6 @@ test.describe("Passkey account lifecycle", () => {
     ).toMatchObject({ httpOnly: true });
   };
 
-  type Box = { x: number; y: number; width: number; height: number };
-
-  const boxOf: (locator: Locator) => Promise<Box> = async (
-    locator: Locator,
-  ): Promise<Box> => {
-    const bounds: Box | null = await locator.boundingBox();
-    expect(bounds).not.toBeNull();
-    return bounds as Box;
-  };
-
   // Single sign-on, the first of the other ways in.
   const ssoOption: () => Locator = (): Locator => {
     return page.getByRole("link", { name: "Sign in with SSO", exact: true });
@@ -229,11 +220,13 @@ test.describe("Passkey account lifecycle", () => {
   const expectFormFirstThenOtherWaysIn: () => Promise<void> =
     async (): Promise<void> => {
       const passkeyOption: Locator = page.getByTestId("passkey-login");
-      const email: Box = await boxOf(page.getByTestId("email"));
-      const signIn: Box = await boxOf(page.getByTestId("Sign in"));
-      const more: Box = await boxOf(page.getByTestId("more-ways-to-sign-in"));
-      const sso: Box = await boxOf(ssoOption());
-      const passkey: Box = await boxOf(passkeyOption);
+      const [email, signIn, more, sso, passkey] = (await boxesInOneFrame([
+        page.getByTestId("email"),
+        page.getByTestId("Sign in"),
+        page.getByTestId("more-ways-to-sign-in"),
+        ssoOption(),
+        passkeyOption,
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
 
       expect(email.y).toBeLessThan(signIn.y);
       expect(signIn.y + signIn.height).toBeLessThanOrEqual(more.y);

@@ -100,13 +100,38 @@ export const hasFilterValues: (
 ) => boolean = (
   filterData: { [key: string]: unknown } | undefined,
 ): boolean => {
+  return countFilterValues(filterData) > 0;
+};
+
+/*
+ * How many filter fields currently narrow the list. Used for the active-count
+ * badge on the primary toolbar Filter button.
+ */
+export const countFilterValues: (
+  filterData: { [key: string]: unknown } | undefined,
+) => number = (filterData: { [key: string]: unknown } | undefined): number => {
   if (!filterData) {
-    return false;
+    return 0;
   }
 
-  return Object.keys(filterData).some((key: string): boolean => {
-    return isFilterValueSet(filterData[key]);
-  });
+  return Object.keys(filterData).filter((key: string): boolean => {
+    const value: unknown = filterData[key];
+
+    if (!isFilterValueSet(value)) {
+      return false;
+    }
+
+    if (
+      typeof value === "object" &&
+      value !== null &&
+      Object.getPrototypeOf(value) === Object.prototype &&
+      Object.keys(value as Record<string, unknown>).length === 0
+    ) {
+      return false;
+    }
+
+    return true;
+  }).length;
 };
 
 export interface LoadErrorStateOptions {

@@ -12,6 +12,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Custom roles on API keys, in a browser, against the offline fixture
@@ -101,13 +102,6 @@ interface FixtureLog {
   updates: Array<RecordedWrite>;
   deletes: Array<RecordedDelete>;
   listRequests: Array<RecordedList>;
-}
-
-interface Box {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
 }
 
 /*
@@ -287,12 +281,6 @@ async function submitDialog(page: Page): Promise<void> {
   await dialog(page).getByTestId("modal-footer-submit-button").click();
 }
 
-async function boxOf(locator: Locator): Promise<Box> {
-  const box: Box | null = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  return box!;
-}
-
 // The cards Add Custom Role offers, by role id, in order.
 async function offeredRoleIds(page: Page): Promise<Array<string>> {
   return (
@@ -346,9 +334,12 @@ test.describe("an API key's page", () => {
 
     // Below what the key was given directly.
     const permissions: Locator = card(page, "Permissions");
-    expect((await boxOf(roles)).y).toBeGreaterThan(
-      (await boxOf(permissions)).y,
-    );
+    const [rolesBox, permissionsBox] = (await boxesInOneFrame([
+      roles,
+      permissions,
+    ])) as [FrameBox, FrameBox];
+
+    expect(rolesBox.y).toBeGreaterThan(permissionsBox.y);
 
     // The key's own permission only: never the copies its roles keep.
     await expect(permissions.locator("tbody tr")).toHaveCount(1);
@@ -600,9 +591,12 @@ test.describe("a role's page", () => {
     );
 
     // Below the teams given it.
-    expect((await boxOf(page.getByTestId("custom-role-teams"))).y).toBeLessThan(
-      (await boxOf(keys)).y,
-    );
+    const [teamsBox, keysBox] = (await boxesInOneFrame([
+      page.getByTestId("custom-role-teams"),
+      keys,
+    ])) as [FrameBox, FrameBox];
+
+    expect(teamsBox.y).toBeLessThan(keysBox.y);
 
     await screenshot(page, "role-page-api-keys");
 
@@ -890,8 +884,10 @@ test.describe("on a phone and in dark mode", () => {
     await expectNoSidewaysScroll(page);
 
     // The name breaks inside the card, not past its edge.
-    const cardBox: Box = await boxOf(roles);
-    const nameBox: Box = await boxOf(name);
+    const [cardBox, nameBox] = (await boxesInOneFrame([roles, name])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(
       cardBox.x + cardBox.width,
     );

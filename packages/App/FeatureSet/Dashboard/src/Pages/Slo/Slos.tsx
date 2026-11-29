@@ -621,6 +621,7 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
         isEditable={false}
         isCreateable={true}
+        showDuplicateButton={true}
         isViewable={true}
         showRefreshButton={true}
         name="SLOs"

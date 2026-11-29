@@ -147,11 +147,17 @@ wait_for() {
 }
 
 # says <file> <text>...: what a log or a script's output has to hold, word for word.
+# An empty text fails, and so does being given none (#11526): grep finds the
+# empty string in any file, so a text read from a variable that came out empty
+# (a container's name) checked nothing.
 says() {
   local file="$1" needle
   shift
+  [ "$#" -gt 0 ] || fail "says $(basename "$file"): no text to look for"
   for needle in "$@"; do
-    if grep -qF -- "$needle" "$file"; then
+    if [ -z "$needle" ]; then
+      fail "$(basename "$file"): the text to look for is empty, which any text holds"
+    elif grep -qF -- "$needle" "$file"; then
       pass "$(basename "$file") says: $needle"
     else
       fail "$(basename "$file") does not say: $needle"
@@ -162,8 +168,11 @@ says() {
 never_says() {
   local file="$1" needle
   shift
+  [ "$#" -gt 0 ] || fail "never_says $(basename "$file"): no text to look for"
   for needle in "$@"; do
-    if grep -qF -- "$needle" "$file"; then
+    if [ -z "$needle" ]; then
+      fail "$(basename "$file"): the text to look for is empty, which any text holds"
+    elif grep -qF -- "$needle" "$file"; then
       fail "$(basename "$file") says what it must not: $needle"
     else
       pass "$(basename "$file") does not say: $needle"

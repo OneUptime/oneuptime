@@ -11,8 +11,8 @@ export default class QueueRunbook {
         runbookExecutionId: data.runbookExecutionId.toString(),
       },
       {
-        removeOnComplete: { age: 60 * 60 * 24 },
-        removeOnFail: { age: 60 * 60 * 24 * 7 },
+        removeOnComplete: { age: 60 * 60 * 24, count: 500 },
+        removeOnFail: { age: 60 * 60 * 24 * 7, count: 200 },
         attempts: 1,
       },
     );

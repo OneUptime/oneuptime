@@ -2,6 +2,7 @@
 
 import "@testing-library/jest-dom";
 import {
+  afterAll,
   afterEach,
   beforeAll,
   beforeEach,
@@ -184,6 +185,10 @@ import RangeStartAndEndDateTime from "../../../Types/Time/RangeStartAndEndDateTi
 import TimeRange from "../../../Types/Time/TimeRange";
 import { dashboardTranslator } from "../../Helpers/DashboardLocales";
 import { isolated, withoutIsolateMarks } from "../../Helpers/IsolateMarks";
+import {
+  PERSIAN_DAY_PERIODS_OF_CLDR_48,
+  pinDayPeriods,
+} from "../../Helpers/PinnedDayPeriods";
 
 const LOCALES_DIR: string = path.resolve(
   __dirname,
@@ -286,7 +291,24 @@ function linesOf(block: HTMLElement): Array<string> {
   );
 }
 
+/*
+ * Persian's halves of the day as CLDR 48 writes them, whatever CLDR this
+ * Node has (#11277): its morning "ق.ظ." ends in a full stop of its own,
+ * which the 12-hour test below is about. Before CLDR 48 it is "قبل‌ازظهر",
+ * so a Node 23 or older, or a Mac's Homebrew Node, wrote no such stop and
+ * failed that test. Pinned before anything here writes a Persian time.
+ */
+let unpinDayPeriods: () => void = (): void => {
+  // Pinned in beforeAll.
+};
+
+afterAll(() => {
+  unpinDayPeriods();
+});
+
 beforeAll(async () => {
+  unpinDayPeriods = pinDayPeriods(PERSIAN_DAY_PERIODS_OF_CLDR_48);
+
   const resources: Record<string, { translation: Record<string, string> }> = {};
 
   for (const [language, values] of Object.entries(LOCALES)) {
@@ -675,6 +697,7 @@ describe("the explorer's time range sentence, with the shipped locale files", ()
     expect(drawn).not.toContain("08:00");
   });
 
+  // Persian's morning is CLDR 48's here on every Node (pinDayPeriods above).
   test("Persian, on a 12-hour clock: the window's ق.ظ. ends the sentence, with one full stop", async () => {
     jest
       .spyOn(OneUptimeDate, "getUserPrefers12HourFormat")

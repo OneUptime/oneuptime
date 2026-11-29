@@ -132,7 +132,7 @@ function run(command, args, options = {}) {
  * path passed to a program is ever read as part of one.
  */
 function runStepScript(script, options = {}) {
-  const result = spawnSync("bash", ["-e", "-c", script], {
+  const result = spawnSync("bash", ["--norc", "-e", "-c", script], {
     encoding: "utf8",
     timeout: 120000,
     ...options,

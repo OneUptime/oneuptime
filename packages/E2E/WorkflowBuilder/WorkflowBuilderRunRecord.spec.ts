@@ -64,6 +64,16 @@ function options(panel: Locator): Locator {
   return panel.getByTestId(`${FIELD}-option`);
 }
 
+/*
+ * The list's six rows, in the order it draws them: as the panel opens, the
+ * fixture lists its six newest incidents.
+ */
+function rowsOf(panel: Locator): Array<Locator> {
+  return [0, 1, 2, 3, 4, 5].map((index: number): Locator => {
+    return options(panel).nth(index);
+  });
+}
+
 // What each listed record was found by, in the order the list draws them.
 async function listed(panel: Locator): Promise<Array<string>> {
   return options(panel).evaluateAll((rows: Array<Element>): Array<string> => {
@@ -672,9 +682,13 @@ test.describe("Workflow builder: Run Workflow for a record trigger", () => {
     await expect(searchBox(panel)).toHaveAttribute("aria-invalid", "true");
     // ...and the incidents to pick from are listed, the message under them.
     await expect(options(panel)).toHaveCount(6);
-    expect((await boxOf(error)).y).toBeGreaterThanOrEqual(
-      (await boxOf(searchBox(panel))).y +
-        (await boxOf(searchBox(panel))).height,
+    const [errorBox, searchBoxBox] = (await boxesInOneFrame([
+      error,
+      searchBox(panel),
+    ])) as [FrameBox, FrameBox];
+
+    expect(errorBox.y).toBeGreaterThanOrEqual(
+      searchBoxBox.y + searchBoxBox.height,
     );
 
     // One pick, and the panel goes on to ask whether to run.
@@ -919,8 +933,10 @@ test.describe("Workflow builder: Run Workflow for a record trigger", () => {
     await expect(options(panel)).toHaveCount(1);
 
     const clear: Locator = panel.getByRole("button", { name: "Clear" });
-    const clearBox: Box = await boxOf(clear);
-    const searchBoxBox: Box = await boxOf(searchBox(panel));
+    const [clearBox, searchBoxBox] = (await boxesInOneFrame([
+      clear,
+      searchBox(panel),
+    ])) as [FrameBox, FrameBox];
 
     expect(clearBox.width).toBeGreaterThanOrEqual(24);
     expect(clearBox.height).toBeGreaterThanOrEqual(24);
@@ -972,24 +988,30 @@ test.describe("Workflow builder: Run Workflow for a record trigger", () => {
     await expect(options(panel)).toHaveCount(6);
 
     const long: Locator = options(panel).nth(3);
-    const plain: Locator = options(panel).nth(1);
 
     await expect(long).toContainText("Database replica is lagging");
+
+    /*
+     * The list, the field and every row, in one frame: the long title's row
+     * is held to a plain one's height, each row to the list's edges, and the
+     * list to the field's.
+     */
+    const [list, field, ...rows] = (await boxesInOneFrame([
+      panel.getByTestId(`${FIELD}-list`),
+      panel.getByTestId(FIELD),
+      ...rowsOf(panel),
+    ])) as [FrameBox, FrameBox, ...Array<FrameBox>];
+    const plainRow: FrameBox = rows[1]!;
+    const longRow: FrameBox = rows[3]!;
+
     // One line, like every other row, with the whole title a hover away.
-    expect(
-      Math.abs((await boxOf(long)).height - (await boxOf(plain)).height),
-    ).toBeLessThan(1.5);
+    expect(Math.abs(longRow.height - plainRow.height)).toBeLessThan(1.5);
     await expect(long.locator("[title]").first()).toHaveAttribute(
       "title",
       "Database replica is lagging behind the primary by several minutes and reports are stale",
     );
 
-    const list: Box = await boxOf(panel.getByTestId(`${FIELD}-list`));
-    const field: Box = await boxOf(panel.getByTestId(FIELD));
-
-    for (let index: number = 0; index < 6; index++) {
-      const row: Box = await boxOf(options(panel).nth(index));
-
+    for (const row of rows) {
       expect(row.x).toBeGreaterThanOrEqual(list.x);
       expect(row.x + row.width).toBeLessThanOrEqual(list.x + list.width + 0.5);
     }
@@ -1003,10 +1025,10 @@ test.describe("Workflow builder: Run Workflow for a record trigger", () => {
     // Picked, the long title is cut short beside Change, which stays whole.
     await long.click();
 
-    const picked: Box = await boxOf(panel.getByTestId(`${FIELD}-picked`));
-    const change: Box = await boxOf(
+    const [picked, change] = (await boxesInOneFrame([
+      panel.getByTestId(`${FIELD}-picked`),
       panel.getByRole("button", { name: "Change" }),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(change.x + change.width).toBeLessThanOrEqual(
       picked.x + picked.width,
@@ -1028,9 +1050,7 @@ test.describe("Workflow builder: Run Workflow for a record trigger", () => {
     await searchBox(panel).click();
     await expect(options(panel)).toHaveCount(6);
 
-    for (let index: number = 0; index < 6; index++) {
-      const row: Box = await boxOf(options(panel).nth(index));
-
+    for (const row of await boxesInOneFrame(rowsOf(panel))) {
       expect(row.height).toBeGreaterThanOrEqual(36);
     }
 
@@ -1057,9 +1077,12 @@ test.describe("Workflow builder: Run Workflow for a record trigger", () => {
     );
 
     await expect(note).toBeVisible();
-    expect((await boxOf(note)).y).toBeLessThan(
-      (await boxOf(panel.getByTestId(FIELD))).y,
-    );
+    const [noteBox, fieldBox] = (await boxesInOneFrame([
+      note,
+      panel.getByTestId(FIELD),
+    ])) as [FrameBox, FrameBox];
+
+    expect(noteBox.y).toBeLessThan(fieldBox.y);
 
     // On, there is no such note.
     const on: Locator = await openRunPanel(page);

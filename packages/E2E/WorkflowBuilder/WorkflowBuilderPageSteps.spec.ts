@@ -1,5 +1,6 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The Page steps in the real workflow builder.
@@ -407,11 +408,11 @@ test.describe("Workflow builder: the Page steps", () => {
     await expect(valueChips.first()).not.toContainText("{{");
 
     // After the picks, before { }: one row, in one order.
-    const lastPick: Box = await boxOf(picks(users).last());
-    const chip: Box = await boxOf(valueChips.first());
-    const insert: Box = await boxOf(
+    const [lastPick, chip, insert] = (await boxesInOneFrame([
+      picks(users).last(),
+      valueChips.first(),
       users.getByTestId("workflow-argument-users-insert-value"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(
       chip.y > lastPick.y + 1 || chip.x >= lastPick.x + lastPick.width - 0.5,

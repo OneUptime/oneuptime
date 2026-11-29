@@ -1,7 +1,7 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
@@ -925,10 +925,10 @@ test.describe("an Inventory item's page: its Security card", () => {
       expect(
         await staysInside(card.getByTestId("resource-security-case"), card),
       ).toBe(true);
-      const cardBox: { x: number; width: number } = (await card.boundingBox())!;
-      const caseBox: { x: number; width: number } = (await card
-        .getByTestId("resource-security-case")
-        .boundingBox())!;
+      const [cardBox, caseBox] = (await boxesInOneFrame([
+        card,
+        card.getByTestId("resource-security-case"),
+      ])) as [FrameBox, FrameBox];
       expect(caseBox.x).toBeGreaterThanOrEqual(cardBox.x - 1);
 
       // The case's number first, its gap between it and the title.

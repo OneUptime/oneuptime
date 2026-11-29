@@ -6007,6 +6007,29 @@ jobs:
           Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres.test.ts
           --forceExit
 
+      # #11653: a member who has not signed in with the SSO their project
+      # requires, in a request across projects, through the real routes with
+      # the projects' sign-in rules read from the table. On the code before,
+      # the project's settings were read; now it answers its id, name, slug
+      # and sign-in rules, as the mobile app's project list reads them, and
+      # every other column, filter and sort leaves it out. The Dashboard's
+      # project list names it for the picker alone; after the SSO sign-in,
+      # in a project without the requirement, and for the project's API
+      # keys, everything reads as before. About 20 seconds, in shard 9 with
+      # the other select suite.
+      - name: Test what a member who has not signed in with their project's SSO reads across projects, on migrated Postgres
+        if: matrix.shard == 9
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
+          PICKER_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PICKER_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PICKER_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts
+          --forceExit
+
       # #11012 and #11013: required cloud tags and the host a VM is, on
       # copies of the migrated tables. "Carries the tag" as SQL over a
       # resource's jsonb tags means what it means in code, edge by edge; a

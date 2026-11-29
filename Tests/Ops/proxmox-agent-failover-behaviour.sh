@@ -183,13 +183,28 @@ PVE_API_TOKEN_SECRET=${TOKEN_SECRET}
 EOF
 
 # ---- Waiting for what the containers say ------------------------------------
+# pve-api-failover's log, read whole first: grep -q stops reading at its first
+# match, and under pipefail the pipe it matched in then fails, as compose dies
+# writing the rest - in a log past a pipe's 64 KiB, a match read as none.
+failover_log() {
+  compose logs --no-log-prefix pve-api-failover 2>/dev/null || true
+}
+
+# pve-api-failover's log holds $1, word for word. An empty text fails the run
+# (#11526): grep finds the empty string in any log.
 failover_says() {
-  compose logs --no-log-prefix pve-api-failover 2>/dev/null | grep -qF "$1"
+  [ -n "$1" ] || fail "failover_says: the text to look for is empty, which any log holds"
+  local log
+  log="$(failover_log)"
+  grep -qF -- "$1" <<<"${log}"
 }
 
 # A line of pve-api-failover's matching the extended regular expression $1.
 failover_matches() {
-  compose logs --no-log-prefix pve-api-failover 2>/dev/null | grep -qE "$1"
+  [ -n "$1" ] || fail "failover_matches: the pattern to look for is empty, which any log matches"
+  local log
+  log="$(failover_log)"
+  grep -qE -- "$1" <<<"${log}"
 }
 
 scrape_count() {
@@ -212,7 +227,9 @@ node_scrapes_at_every_node() {
 }
 
 otlp_received() {
-  compose logs --no-log-prefix otlp-sink 2>/dev/null | grep -q '^OTLP POST /otlp/v1/metrics'
+  local log
+  log="$(compose logs --no-log-prefix otlp-sink 2>/dev/null || true)"
+  grep -q '^OTLP POST /otlp/v1/metrics' <<<"${log}"
 }
 
 failover_last_line_is() {
@@ -286,10 +303,14 @@ only_cluster_scrapes_at "${mark}" pve1 || fail "the collector still scrapes the 
 echo "ok: every cluster scrape since is at pve1"
 
 echo "==> 5. the token never left curl's stdin"
-if compose logs --no-log-prefix pve-api-failover 2>/dev/null | grep -qF "${TOKEN_SECRET}"; then
+# Read whole, as failover_says does: through a pipe, a secret early in a long
+# log failed the pipe and read as no secret at all.
+if failover_says "${TOKEN_SECRET}"; then
   fail "pve-api-failover logged the token secret"
 fi
-if docker inspect -f '{{json .Config.Cmd}}' "${RUN_ID}-failover" | grep -qF "${TOKEN_SECRET}"; then
+command_line="$(docker inspect -f '{{json .Config.Cmd}}' "${RUN_ID}-failover")" \
+  || fail "could not read pve-api-failover's command line"
+if grep -qF -- "${TOKEN_SECRET}" <<<"${command_line}"; then
   fail "the token secret is on pve-api-failover's command line"
 fi
 echo "ok: the token secret is in no log and on no command line"

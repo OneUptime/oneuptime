@@ -476,8 +476,12 @@ fi
 if grep -q 'UNKNOWN' <<<"${fake_log}"; then
   fail "the exporter asked the stand-in for something it does not answer"
 fi
+# Each log read whole first: through a pipe, grep -q stops at its first match,
+# compose dies writing the rest, and under pipefail a password early in a log
+# past a pipe's 64 KiB read as no password at all.
 for service in powerstore-exporter oneuptime-storage-array-agent powerstore-syslog; do
-  if compose logs --no-log-prefix "${service}" 2>&1 | grep -qF "${PASSWORD}"; then
+  service_log="$(compose logs --no-log-prefix "${service}" 2>&1 || true)"
+  if grep -qF -- "${PASSWORD}" <<<"${service_log}"; then
     fail "${service} logged the password"
   fi
 done

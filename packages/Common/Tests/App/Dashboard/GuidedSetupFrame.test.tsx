@@ -546,6 +546,9 @@ describe("what the setup sets up, beside its steps", () => {
     expect(GUIDED_SETUP_COLUMNS_CLASS_NAME).toContain(
       "xl:grid-cols-[minmax(0,1fr)_25rem]",
     );
+    expect(GUIDED_SETUP_COLUMNS_CLASS_NAME).toContain(
+      "2xl:grid-cols-[minmax(0,1fr)_28rem]",
+    );
     expect(columns.lastElementChild).toBe(
       screen.getByTestId(GUIDED_SETUP_ASIDE_TEST_ID),
     );
@@ -554,15 +557,16 @@ describe("what the setup sets up, beside its steps", () => {
     );
   });
 
-  test("a setup's page is centred and only as wide as its steps and panel need (#10276)", () => {
+  test("a setup's page takes the full page width so breadcrumbs and title align with the rest of the Dashboard", () => {
     /*
-     * A 2,500-pixel screen drew the steps in its left third and nothing
-     * beside them: the page is centred now, with its breadcrumbs and title
-     * lined up over the steps.
+     * Every guided setup uses the same full-width page container as the rest
+     * of the Dashboard — never mx-auto / max-w-7xl, which centred the
+     * breadcrumbs and title awkwardly on wide monitors.
      */
-    expect(GUIDED_SETUP_PAGE_CLASS_NAME).toContain("mx-auto");
-    expect(GUIDED_SETUP_PAGE_CLASS_NAME).toContain("max-w-7xl");
     expect(GUIDED_SETUP_PAGE_CLASS_NAME).toContain("w-full");
+    expect(GUIDED_SETUP_PAGE_CLASS_NAME).toContain("max-w-full");
+    expect(GUIDED_SETUP_PAGE_CLASS_NAME).not.toContain("mx-auto");
+    expect(GUIDED_SETUP_PAGE_CLASS_NAME).not.toContain("max-w-7xl");
     // The Page's own padding, kept: a phone's 16px gutter.
     expect(GUIDED_SETUP_PAGE_CLASS_NAME).toContain("px-4");
 

@@ -46,6 +46,7 @@ const MonitorLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
       isDeleteable={true}
       isEditable={true}
       isCreateable={true}
+      showDuplicateButton={true}
       createEditModalWidth={ModalWidth.Large}
       cardProps={{
         title: "Monitor Label Rules",

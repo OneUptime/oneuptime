@@ -3,6 +3,7 @@ import Select from "./Select";
 import BaseModel, {
   DatabaseBaseModelType,
 } from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import { getCanonicalModelByType } from "../../../Types/Database/CanonicalModelInstance";
 import { JSONObject } from "../../../Types/JSON";
 import Typeof from "../../../Types/Typeof";
 
@@ -15,7 +16,8 @@ export default class SelectUtil {
     select: Select<TBaseModel>;
     relationSelect: RelationSelect<TBaseModel>;
   } {
-    const model: BaseModel = new modelType();
+    const model: BaseModel =
+      getCanonicalModelByType(modelType) || new modelType();
     const relationSelect: RelationSelect<TBaseModel> = {};
 
     for (const key in select) {

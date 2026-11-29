@@ -8,6 +8,7 @@ import {
   headerValueToString,
 } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
+import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger, {
   getLogAttributesFromRequest,
 } from "Common/Server/Utils/Logger";
@@ -102,7 +103,7 @@ export default class OpenTelemetryRequestMiddleware {
           resolve: (value: Buffer | null) => void,
           reject: (err: Error) => void,
         ) => {
-          const chunks: Array<Uint8Array> = [];
+          const chunks: Array<Buffer> = [];
           let receivedBytes: number = 0;
           let rejected: boolean = false;
 
@@ -140,7 +141,7 @@ export default class OpenTelemetryRequestMiddleware {
               return;
             }
 
-            chunks.push(new Uint8Array(asBuffer));
+            chunks.push(asBuffer);
           };
 
           req.on("data", onData);
@@ -150,7 +151,7 @@ export default class OpenTelemetryRequestMiddleware {
               return;
             }
 
-            resolve(Buffer.concat(chunks));
+            resolve(chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks));
           });
 
           req.on("error", (err: Error) => {
@@ -288,22 +289,20 @@ export default class OpenTelemetryRequestMiddleware {
 
       (req as TelemetryRequest).productType = productType;
 
-      const contentType: string | undefined = headerValueToString(
-        req.headers["content-type"],
-      );
-      const isProtobuf: boolean =
-        !contentType ||
-        contentType.includes("application/x-protobuf") ||
-        contentType.includes("application/protobuf");
+      if (logger.isLevelEnabled(ConfigLogLevel.DEBUG)) {
+        const contentType: string | undefined = headerValueToString(
+          req.headers["content-type"],
+        );
+        const isProtobuf: boolean =
+          !contentType ||
+          contentType.includes("application/x-protobuf") ||
+          contentType.includes("application/protobuf");
 
-      logger.debug(
-        "Product Type: " + productType,
-        getLogAttributesFromRequest(req as any),
-      );
-      logger.debug(
-        "Is Protobuf: " + isProtobuf,
-        getLogAttributesFromRequest(req as any),
-      );
+        const logAttributes: ReturnType<typeof getLogAttributesFromRequest> =
+          getLogAttributesFromRequest(req as any);
+        logger.debug("Product Type: " + productType, logAttributes);
+        logger.debug("Is Protobuf: " + isProtobuf, logAttributes);
+      }
 
       next();
     } catch (err) {

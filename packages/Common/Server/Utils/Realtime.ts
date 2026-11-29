@@ -1,3 +1,4 @@
+import { ReceivesIngressTraffic } from "../EnvironmentConfig";
 import IO, { Socket, SocketServer } from "../Infrastructure/SocketIO";
 import logger, { LogAttributes } from "./Logger";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -215,9 +216,12 @@ export default abstract class Realtime {
       /*
        * Access changes made on other servers - a sign-out, a block, a
        * permission taken away - reach the sockets of this one at once.
-       * Never throws; without the channel they arrive as entries run out.
+       * Non-ingress pods (Workers, TelemetryWriters) never hold browser sockets,
+       * so skipping the subscription saves a Valkey subscriber connection per pod.
        */
-      void RealtimeAccessChanges.listen();
+      if (ReceivesIngressTraffic) {
+        void RealtimeAccessChanges.listen();
+      }
 
       /*
        * A project's sign-in rules changed (it now requires SSO, or another

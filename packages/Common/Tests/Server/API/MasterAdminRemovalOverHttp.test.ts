@@ -1149,7 +1149,9 @@ describe("in a request across their projects", () => {
     await listLabelsAcrossProjects(formerSession);
 
     const signedOut: Array<string> = namesOf(
-      UserPermissionUtil.getDefaultUserTenantAccessPermission(THEIR_PROJECT_ID),
+      UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(
+        THEIR_PROJECT_ID,
+      ),
     );
 
     expect(signedOut).not.toContain(Permission.ProjectAdmin);
