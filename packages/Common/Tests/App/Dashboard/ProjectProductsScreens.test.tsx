@@ -27,34 +27,53 @@ import { HIDDEN_PRODUCTS_CHOOSE_LINK_TEST_ID } from "../../../../App/FeatureSet/
 import ExploreProducts, {
   HOME_EXPLORE_HIDDEN_NOTE_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/ExploreProducts";
+import { getBellItemsOnServer } from "../../../../App/FeatureSet/Dashboard/src/Components/Header/BellItemsOnServer";
+import { NOTIFICATION_SETUP_NUDGE_ITEM_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Header/NotificationSetupNudge";
+import OverviewStats from "../../../../App/FeatureSet/Dashboard/src/Components/Home/OverviewStats";
+import { HomeCounts } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
 import ProjectResources from "../../../../App/FeatureSet/Dashboard/src/Components/Home/ProjectResources";
 import HiddenProductsWithData from "../../../../App/FeatureSet/Dashboard/src/Components/ProjectProducts/HiddenProductsWithData";
 import ProductsSettings from "../../../../App/FeatureSet/Dashboard/src/Components/ProjectProducts/ProductsSettings";
 import {
   HIDDEN_PRODUCTS_WITH_DATA_TEST_ID,
+  HIDE_UNUSED_PRODUCTS_TEST_ID,
   MONITORS_WITH_GROUPS_TEST_ID,
   PRODUCTS_SETTINGS_TEST_ID,
   SHOW_EVERY_PRODUCT_TEST_ID,
+  getCategorySwitchTestId,
   getProductSwitchTestId,
+  getProjectPresetTestId,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ProjectProducts/ProjectProductsCopy";
 import { MONITOR_GROUPS_SWITCH_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupsSwitchCopy";
 import englishLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import useDashboardNavigationItems, {
+  DashboardNavigationItems,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/NavigationItems";
 import { getListedDashboardGoToShortcuts } from "../../../../App/FeatureSet/Dashboard/src/Utils/KeyboardShortcuts";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 import * as ProjectProductsApi from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsApi";
 import { ProductEventName } from "../../../Types/Analytics/ProductEvent";
 import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
+import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import ProductKey from "../../../Types/Product/ProductKey";
 import { ProductUsage } from "../../../Types/Product/ProductUsage";
-import { ProjectProductsChosenBy } from "../../../Types/Product/ProjectProducts";
+import {
+  PROJECT_PRODUCTS_PRESETS,
+  ProjectProductsChosenBy,
+  ProjectProductsPreset,
+  getHiddenByProjectProductsPreset,
+} from "../../../Types/Product/ProjectProducts";
 import { ServerProductOffReason } from "../../../Types/Product/ServerProducts";
 import {
   ProjectProductsAnswer,
   getEmptyProjectProductsAnswer,
 } from "../../../Types/Product/ProjectProductsAnswer";
-import { NAVBAR_PINNED_ITEM_TEST_ID } from "../../../UI/Components/Navbar/NavBar";
+import {
+  MoreMenuItem,
+  NAVBAR_PINNED_ITEM_TEST_ID,
+} from "../../../UI/Components/Navbar/NavBar";
 import { PRODUCT_PIN_BUTTON_TEST_ID } from "../../../UI/Components/Navbar/NavBarMenuModal";
 import Project from "../../../Models/DatabaseModels/Project";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
@@ -598,6 +617,230 @@ describe("Project Settings > Products", () => {
         `${getProductSwitchTestId(ProductKey.Workflows)}-plan`,
       ),
     ).toHaveTextContent("Growth Plan");
+  });
+
+  test("workspace presets apply in one batched request and highlight the active preset (#11666)", async () => {
+    given({ canChooseProducts: true });
+
+    const presetHidden: Array<ProductKey> = getHiddenByProjectProductsPreset(
+      ProjectProductsPreset.UptimeAndStatusPages,
+    );
+    const applyPresetSpy: SpyInstance<
+      typeof ProjectProductsApi.postProjectProductsPreset
+    > = jest
+      .spyOn(ProjectProductsApi, "postProjectProductsPreset")
+      .mockResolvedValue(
+        answer({
+          hidden: presetHidden,
+          chosenBy: ProjectProductsChosenBy.Member,
+          canChooseProducts: true,
+        }),
+      );
+
+    render(wrap(<ProductsSettings />));
+
+    for (const preset of PROJECT_PRODUCTS_PRESETS) {
+      expect(
+        screen.getByTestId(getProjectPresetTestId(preset)),
+      ).toBeInTheDocument();
+    }
+
+    expect(
+      screen.getByTestId(
+        `${getProjectPresetTestId(ProjectProductsPreset.Everything)}-current`,
+      ),
+    ).toHaveTextContent("Current");
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByTestId(
+          `${getProjectPresetTestId(ProjectProductsPreset.UptimeAndStatusPages)}-apply`,
+        ),
+      );
+    });
+
+    expect(applyPresetSpy).toHaveBeenCalledTimes(1);
+    expect(applyPresetSpy).toHaveBeenCalledWith(
+      ProjectProductsPreset.UptimeAndStatusPages,
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(
+          `${getProjectPresetTestId(ProjectProductsPreset.UptimeAndStatusPages)}-current`,
+        ),
+      ).toHaveTextContent("Current");
+    });
+  });
+
+  test("flipping a category toggle hides every hideable product in that category in one request (#11666)", async () => {
+    given({ canChooseProducts: true });
+    const postMany: SpyInstance<typeof ProjectProductsApi.postProductsShown> =
+      jest.spyOn(ProjectProductsApi, "postProductsShown").mockResolvedValue(
+        answer({
+          hidden: [ProductKey.SecurityEvents, ProductKey.DataSecurity],
+          chosenBy: ProjectProductsChosenBy.Member,
+          canChooseProducts: true,
+        }),
+      );
+
+    render(wrap(<ProductsSettings />));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(getCategorySwitchTestId("security")));
+    });
+
+    expect(postMany).toHaveBeenCalledTimes(1);
+    expect(postMany).toHaveBeenCalledWith({
+      products: [ProductKey.SecurityEvents, ProductKey.DataSecurity],
+      isShown: false,
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`${getCategorySwitchTestId("security")}-status`),
+      ).toHaveTextContent("Saved");
+    });
+    expect(
+      screen.getByTestId(getCategorySwitchTestId("security")),
+    ).toHaveAttribute("aria-checked", "false");
+  });
+
+  test("Hide Unused Products hides unused non-Essential products in one request (#11666)", async () => {
+    given({
+      canChooseProducts: true,
+      usage: {
+        [ProductKey.Monitors]: ProductUsage.NotSetUp,
+        [ProductKey.Logs]: ProductUsage.InUse,
+        [ProductKey.Traces]: ProductUsage.NotSetUp,
+        [ProductKey.Kubernetes]: ProductUsage.NotSetUp,
+      },
+    });
+    const postMany: SpyInstance<typeof ProjectProductsApi.postProductsShown> =
+      jest.spyOn(ProjectProductsApi, "postProductsShown").mockResolvedValue(
+        answer({
+          hidden: [ProductKey.Traces, ProductKey.Kubernetes],
+          chosenBy: ProjectProductsChosenBy.Member,
+          canChooseProducts: true,
+        }),
+      );
+
+    render(wrap(<ProductsSettings />));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(HIDE_UNUSED_PRODUCTS_TEST_ID));
+    });
+
+    expect(postMany).toHaveBeenCalledTimes(1);
+    expect(postMany).toHaveBeenCalledWith({
+      products: [ProductKey.Traces, ProductKey.Kubernetes],
+      isShown: false,
+    });
+  });
+});
+
+describe("Home and Header Bell honor hidden products (#11666)", () => {
+  const SAMPLE_COUNTS: HomeCounts = {
+    activeIncidents: 1,
+    activeAlerts: 2,
+    notOperationalMonitors: 1,
+    totalMonitors: 5,
+    ongoingMaintenance: 1,
+    slosNeedingAttention: 1,
+    totalSlos: 2,
+  };
+
+  test("OverviewStats leaves hidden products' tiles out and renders nothing if all five are hidden", () => {
+    given({ hidden: [ProductKey.Alerts, ProductKey.Slos] });
+
+    const { rerender } = render(
+      wrapInRouter(<OverviewStats counts={SAMPLE_COUNTS} isLoading={false} />),
+    );
+
+    expect(
+      screen.getByTestId("home-stat-active-incidents-tile"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("home-stat-active-alerts-tile")).toBeNull();
+    expect(
+      screen.queryByTestId("home-stat-slos-needing-attention-tile"),
+    ).toBeNull();
+
+    act(() => {
+      given({
+        hidden: [
+          ProductKey.Incidents,
+          ProductKey.Alerts,
+          ProductKey.Monitors,
+          ProductKey.ScheduledMaintenance,
+          ProductKey.Slos,
+        ],
+      });
+    });
+    rerender(
+      wrapInRouter(<OverviewStats counts={SAMPLE_COUNTS} isLoading={false} />),
+    );
+
+    expect(screen.queryByTestId("home-overview-stats")).toBeNull();
+  });
+
+  test("Header bell excludes items belonging to hidden products while keeping non-product items", () => {
+    const items: Array<{ id: string }> = [
+      { id: "incidents" },
+      { id: "incidentEpisodes" },
+      { id: "alerts" },
+      { id: "alertEpisodes" },
+      { id: "oncall" },
+      { id: NOTIFICATION_SETUP_NUDGE_ITEM_ID },
+      { id: "invitations" },
+      { id: "trial" },
+    ];
+
+    const filtered: Array<{ id: string }> = getBellItemsOnServer(items, {}, [
+      ProductKey.Alerts,
+      ProductKey.OnCall,
+    ]);
+
+    expect(
+      filtered.map((item: { id: string }): string => {
+        return item.id;
+      }),
+    ).toEqual(["incidents", "incidentEpisodes", "invitations", "trial"]);
+  });
+
+  test("every product in the Dashboard Products menu wears a unique icon (#11666)", () => {
+    interface ProductIconEntry {
+      key?: string | undefined;
+      icon: IconProp;
+    }
+
+    let iconsByProduct: Array<ProductIconEntry> = [];
+
+    const Probe: React.FunctionComponent = (): React.ReactElement => {
+      const nav: DashboardNavigationItems = useDashboardNavigationItems();
+      iconsByProduct = nav.moreMenuItems.map(
+        (item: MoreMenuItem): ProductIconEntry => {
+          return { key: item.key, icon: item.icon };
+        },
+      );
+      return <></>;
+    };
+
+    render(wrap(<Probe />));
+
+    const icons: Array<IconProp> = iconsByProduct.map(
+      (entry: ProductIconEntry): IconProp => {
+        return entry.icon;
+      },
+    );
+    expect(new Set(icons).size).toBe(icons.length);
+    expect(
+      iconsByProduct.find((entry: ProductIconEntry): boolean => {
+        return entry.key === ProductKey.OpenStack;
+      })?.icon,
+    ).toBe(IconProp.ServerStack);
+    expect(
+      iconsByProduct.find((entry: ProductIconEntry): boolean => {
+        return entry.key === ProductKey.Workflows;
+      })?.icon,
+    ).toBe(IconProp.Workflow);
   });
 });
 
