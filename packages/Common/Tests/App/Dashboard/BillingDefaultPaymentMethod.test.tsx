@@ -468,7 +468,7 @@ describe("Billing page: choosing the payment method autopay charges", () => {
   });
 
   describe("Set as Default", () => {
-    it("is offered on every non-default card, and the default one offers the re-sync instead", async () => {
+    it("is offered on every non-default card, and no manual Re-sync Autopay button is shown on the default card", async () => {
       tableRows = [
         makeCard({ id: NEW_CARD_ID, last4: "4242", isDefault: true }),
         makeCard({ id: OLD_CARD_ID, last4: "1111", isDefault: false }),
@@ -483,10 +483,10 @@ describe("Billing page: choosing the payment method autopay charges", () => {
         }),
       ).not.toBeInTheDocument();
       expect(
-        within(row(NEW_CARD_ID)).getByRole("button", {
+        within(row(NEW_CARD_ID)).queryByRole("button", {
           name: "Re-sync Autopay",
         }),
-      ).toBeInTheDocument();
+      ).not.toBeInTheDocument();
       expect(
         within(row(OLD_CARD_ID)).getByRole("button", {
           name: "Set as Default",
@@ -645,95 +645,26 @@ describe("Billing page: choosing the payment method autopay charges", () => {
     });
   });
 
-  /*
-   * The state the affected project is actually in, once the Sep-12 invoice has gone away:
-   * the new card IS the customer default, so nothing on this page looks wrong,
-   * while the subscription is still pinned to the old India-issued card and every
-   * renewal keeps going to it. isDefault cannot see that pin - it is derived
-   * from the customer default alone - so the row that looks correct is exactly
-   * the row that needs the repair. Every other trigger (set another card as
-   * default, delete a card, add a card) asks the customer to change something
-   * they do not want to change.
-   */
-  describe("Re-sync Autopay, on the card that already is the default", () => {
-    it("posts the default card to set-default and lets the table re-list itself", async () => {
+  describe("More settings fold on the Billing page", () => {
+    it("starts folded and opens automatically when opened at #business-details-billing-address", async () => {
       renderBilling();
       await screen.findByTestId("payment-methods-table");
-      expect(refreshToggle()).toBe("0");
 
-      await userEvent.click(
-        within(row(NEW_CARD_ID)).getByRole("button", {
-          name: "Re-sync Autopay",
-        }),
-      );
-
-      await waitFor(() => {
-        expect(refreshToggle()).toBe("1");
-      });
-      expect(setDefaultPostMock).toHaveBeenCalledTimes(1);
-      expectSetDefaultRequest(NEW_CARD_ID);
-      expect(completeActionMock).toHaveBeenCalledTimes(1);
-      expect(tableErrorMock).not.toHaveBeenCalled();
-      expect(
-        screen.queryByTestId("confirm-modal-description"),
-      ).not.toBeInTheDocument();
+      const foldedToggle: HTMLElement = within(
+        screen.getByTestId("billing-more-settings"),
+      ).getByRole("button", { name: /More settings/i });
+      expect(foldedToggle).toHaveAttribute("aria-expanded", "false");
     });
 
-    it("shows the server's reason and releases the row button when the re-sync fails", async () => {
-      setDefaultPostMock.mockResolvedValueOnce(
-        errorResponse(
-          "Could not reach the payment provider to update your default payment method. Please try again.",
-        ),
-      );
+    it("opens automatically when the address names #business-details-billing-address", async () => {
+      window.history.replaceState(null, "", "#business-details-billing-address");
       renderBilling();
       await screen.findByTestId("payment-methods-table");
 
-      await userEvent.click(
-        within(row(NEW_CARD_ID)).getByRole("button", {
-          name: "Re-sync Autopay",
-        }),
-      );
-
-      expect(
-        await screen.findByTestId("confirm-modal-description"),
-      ).toHaveTextContent("Could not reach the payment provider");
-      expect(completeActionMock).toHaveBeenCalledTimes(1);
-      expect(refreshToggle()).toBe("0");
-    });
-
-    it("is not offered on a default row that carries no provider payment method id", async () => {
-      tableRows = [makeCard({ last4: "9999", isDefault: true })];
-      renderBilling();
-      await screen.findByTestId("payment-methods-table");
-
-      expect(
-        within(row("no-id")).queryByRole("button", {
-          name: "Re-sync Autopay",
-        }),
-      ).not.toBeInTheDocument();
-    });
-
-    it("offers the repair on the default row even when it is the only card", async () => {
-      /*
-       * Deleting or adding a card is the only other trigger, and the only
-       * card a customer has cannot be deleted at all.
-       */
-      tableRows = [
-        makeCard({ id: NEW_CARD_ID, last4: "4242", isDefault: true }),
-      ];
-      renderBilling();
-      await screen.findByTestId("payment-methods-table");
-
-      await userEvent.click(
-        within(row(NEW_CARD_ID)).getByRole("button", {
-          name: "Re-sync Autopay",
-        }),
-      );
-
-      await waitFor(() => {
-        expect(setDefaultPostMock).toHaveBeenCalledTimes(1);
-      });
-      expectSetDefaultRequest(NEW_CARD_ID);
+      const openToggle: HTMLElement = within(
+        screen.getByTestId("billing-more-settings"),
+      ).getByRole("button", { name: /More settings/i });
+      expect(openToggle).toHaveAttribute("aria-expanded", "true");
     });
   });
 

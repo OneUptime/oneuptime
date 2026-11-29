@@ -234,7 +234,7 @@ const WorkspaceNotificationRulesPage: FunctionComponent<
     return (
       <Fragment>
         <Card
-          title="Edit Workspace Notification Rules"
+          title="Workspace Notification Rules"
           description="Create, edit, test, or delete rules for the selected workspace and event type."
           buttons={[
             {

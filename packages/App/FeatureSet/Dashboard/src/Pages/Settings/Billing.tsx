@@ -45,6 +45,8 @@ import Email from "Common/Types/Email";
 import Text from "Common/Types/Text";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import ButtonType from "Common/UI/Components/Button/ButtonTypes";
+import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
+import { foldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
 import Card from "Common/UI/Components/Card/Card";
 import MarketplaceUsageCard from "../../Components/Billing/MarketplaceUsageCard";
 import ProjectPaymentMethods from "../../Utils/ProjectPaymentMethods";
@@ -136,6 +138,7 @@ const Settings: FunctionComponent<ComponentProps> = (
     useState<CloudMarketplace | null>(null);
 
   const [balance, setBalance] = useState<number>(0);
+  const [hasBusinessDetails, setHasBusinessDetails] = useState<boolean>(false);
 
   const [paymentMethodsCount, setPaymentMethodsCount] = useState<number | null>(
     null,
@@ -1179,34 +1182,6 @@ const Settings: FunctionComponent<ComponentProps> = (
                   },
                   onClick: makeRowTheDefaultPaymentMethod,
                 },
-                {
-                  /*
-                   * The card that already is the default needs this too, and it
-                   * is the row where it is easiest to leave out.
-                   *
-                   * isDefault says only that the card is the customer's default
-                   * at Stripe. A subscription carrying its own pinned card is
-                   * charged ahead of that default, and that is the incident
-                   * state: the right card is the customer default, every
-                   * renewal still goes to the card it replaced. This route
-                   * clears those pins, and it is idempotent - writing the same
-                   * default again changes nothing. Without a button here the
-                   * only way to reach the repair would be to make some other
-                   * card the default, or to delete one.
-                   */
-                  title: "Re-sync Autopay",
-                  buttonStyleType: ButtonStyleType.NORMAL,
-                  icon: IconProp.Refresh,
-                  disabled: Boolean(setDefaultLockedReason),
-                  tooltip: setDefaultLockedReason,
-                  isVisible: (item: BillingPaymentMethod): boolean => {
-                    return (
-                      Boolean(item.isDefault) &&
-                      Boolean(item.paymentProviderPaymentMethodId)
-                    );
-                  },
-                  onClick: makeRowTheDefaultPaymentMethod,
-                },
               ]}
               cardProps={{
                 buttons: [
@@ -1289,13 +1264,7 @@ const Settings: FunctionComponent<ComponentProps> = (
                           <Pill
                             text="Default"
                             color={Green}
-                            /*
-                             * Deliberately not a promise that autopay charges
-                             * this card: a subscription can still carry a card
-                             * of its own, which the payment provider charges
-                             * first. "Re-sync Autopay" on this row clears that.
-                             */
-                            tooltip="New invoices are charged to this payment method. If a renewal still charges an older card, use Re-sync Autopay."
+                            tooltip="New invoices and subscription renewals are charged automatically to this payment method."
                           />
                         ) : (
                           <></>
@@ -1431,142 +1400,180 @@ const Settings: FunctionComponent<ComponentProps> = (
             <></>
           )}
 
-          <CardModelDetail<Project>
-            name="Business Details"
-            cardProps={{
-              title: "Business Details / Billing Address",
-              description:
-                "Enter your business legal name, address and optional tax info. This will appear on your invoices.",
-            }}
-            isEditable={true}
-            editButtonText={"Update"}
-            formSteps={[
-              { title: "Billing Address", id: "billing-address" },
-              { title: "Invoices", id: "invoices" },
+          <AdvancedPageSection
+            description="Billing address, invoice delivery email, and account balance."
+            items={[
+              foldedSectionItem("Business Details / Billing Address", {
+                isSet: hasBusinessDetails,
+              }),
+              ...(balance < 0 && !billingMarketplace
+                ? [
+                    foldedSectionItem("Customer Balance", {
+                      isSet: true,
+                      value: `$${balance * -1}`,
+                    }),
+                  ]
+                : []),
             ]}
-            formFields={[
-              {
-                field: {
-                  businessDetails: true,
-                },
+            dataTestId="billing-more-settings"
+          >
+            <CardModelDetail<Project>
+              name="Business Details"
+              cardProps={{
                 title: "Business Details / Billing Address",
-                stepId: "billing-address",
                 description:
-                  "This information will appear on invoices. Include company legal name, address, and tax / VAT ID if applicable.",
-                required: false,
-                fieldType: FormFieldSchemaType.LongText,
-                validation: {
-                  maxLength: 10000,
-                },
-              },
-              {
-                field: {
-                  businessDetailsCountry: true,
-                },
-                title: "Country",
-                stepId: "billing-address",
-                description: "Required by Stripe. Select your billing country.",
-                required: false,
-                placeholder: "Select Country",
-                fieldType: FormFieldSchemaType.Dropdown,
-                dropdownOptions: Countries,
-              },
-              {
-                field: {
-                  financeAccountingEmail: true,
-                },
-                title: "Finance / Accounting Email",
-                stepId: "invoices",
-                description:
-                  "Invoices, receipts and billing notifications will be sent here (optional). Separate multiple emails with a comma.",
-                required: false,
-                placeholder:
-                  "finance@yourcompany.com, accounting@yourcompany.com",
-                fieldType: FormFieldSchemaType.Text,
-                validation: {
-                  minLength: 3,
-                  maxLength: 500,
-                },
-                customValidation: (
-                  values: FormValues<Project>,
-                ): string | null => {
-                  const raw: string =
-                    typeof values.financeAccountingEmail === "string"
-                      ? values.financeAccountingEmail
-                      : "";
-                  if (!raw.trim()) {
-                    return null;
-                  }
-                  if (!Email.isValidList(raw)) {
-                    return translator.translateTemplate(
-                      "Enter one or more valid emails separated by a comma.",
-                    );
-                  }
-                  return null;
-                },
-              },
-              {
-                field: {
-                  sendInvoicesByEmail: true,
-                },
-                title: "Send Invoices by Email",
-                stepId: "invoices",
-                description:
-                  "When enabled, invoices will be automatically sent to the finance/accounting email when they are generated.",
-                required: false,
-                fieldType: FormFieldSchemaType.Toggle,
-              },
-            ]}
-            modelDetailProps={{
-              modelType: Project,
-              id: "model-detail-project-business-details",
-              fields: [
+                  "Enter your business legal name, address and optional tax info. This will appear on your invoices.",
+              }}
+              isEditable={true}
+              editButtonText={"Update"}
+              onSaveSuccess={(project: Project) => {
+                setHasBusinessDetails(
+                  Boolean(
+                    project.businessDetails ||
+                      project.businessDetailsCountry ||
+                      project.financeAccountingEmail,
+                  ),
+                );
+              }}
+              formSteps={[
+                { title: "Billing Address", id: "billing-address" },
+                { title: "Invoices", id: "invoices" },
+              ]}
+              formFields={[
                 {
                   field: {
                     businessDetails: true,
                   },
                   title: "Business Details / Billing Address",
-                  placeholder: "No business details added yet.",
-                  fieldType: FieldType.LongText,
+                  stepId: "billing-address",
+                  description:
+                    "This information will appear on invoices. Include company legal name, address, and tax / VAT ID if applicable.",
+                  required: false,
+                  fieldType: FormFieldSchemaType.LongText,
+                  validation: {
+                    maxLength: 10000,
+                  },
                 },
                 {
                   field: {
                     businessDetailsCountry: true,
                   },
                   title: "Country",
-                  placeholder: "No country details added yet.",
-                  fieldType: FieldType.Text,
+                  stepId: "billing-address",
+                  description: "Required by Stripe. Select your billing country.",
+                  required: false,
+                  placeholder: "Select Country",
+                  fieldType: FormFieldSchemaType.Dropdown,
+                  dropdownOptions: Countries,
                 },
                 {
                   field: {
                     financeAccountingEmail: true,
                   },
                   title: "Finance / Accounting Email",
-                  placeholder: "No finance / accounting email added yet.",
-                  fieldType: FieldType.Text,
+                  stepId: "invoices",
+                  description:
+                    "Invoices, receipts and billing notifications will be sent here (optional). Separate multiple emails with a comma.",
+                  required: false,
+                  placeholder:
+                    "finance@yourcompany.com, accounting@yourcompany.com",
+                  fieldType: FormFieldSchemaType.Text,
+                  validation: {
+                    minLength: 3,
+                    maxLength: 500,
+                  },
+                  customValidation: (
+                    values: FormValues<Project>,
+                  ): string | null => {
+                    const raw: string =
+                      typeof values.financeAccountingEmail === "string"
+                        ? values.financeAccountingEmail
+                        : "";
+                    if (!raw.trim()) {
+                      return null;
+                    }
+                    if (!Email.isValidList(raw)) {
+                      return translator.translateTemplate(
+                        "Enter one or more valid emails separated by a comma.",
+                      );
+                    }
+                    return null;
+                  },
                 },
                 {
                   field: {
                     sendInvoicesByEmail: true,
                   },
                   title: "Send Invoices by Email",
-                  placeholder: "Disabled",
-                  fieldType: FieldType.Boolean,
+                  stepId: "invoices",
+                  description:
+                    "When enabled, invoices will be automatically sent to the finance/accounting email when they are generated.",
+                  required: false,
+                  fieldType: FormFieldSchemaType.Toggle,
                 },
-              ],
-              modelId: ProjectUtil.getCurrentProjectId()!,
-            }}
-          />
-
-          {balance < 0 && !billingMarketplace && (
-            <Card
-              title="Customer Balance"
-              description={translator.translateTemplate(
-                "Your current customer balance is ${{balance}}. This balance will be applied to your next invoice.",
-                { balance: balance * -1 },
-              )}
+              ]}
+              modelDetailProps={{
+                modelType: Project,
+                id: "model-detail-project-business-details",
+                onItemLoaded: (project: Project) => {
+                  setHasBusinessDetails(
+                    Boolean(
+                      project.businessDetails ||
+                        project.businessDetailsCountry ||
+                        project.financeAccountingEmail,
+                    ),
+                  );
+                },
+                fields: [
+                  {
+                    field: {
+                      businessDetails: true,
+                    },
+                    title: "Business Details / Billing Address",
+                    placeholder: "No business details added yet.",
+                    fieldType: FieldType.LongText,
+                  },
+                  {
+                    field: {
+                      businessDetailsCountry: true,
+                    },
+                    title: "Country",
+                    placeholder: "No country details added yet.",
+                    fieldType: FieldType.Text,
+                  },
+                  {
+                    field: {
+                      financeAccountingEmail: true,
+                    },
+                    title: "Finance / Accounting Email",
+                    placeholder: "No finance / accounting email added yet.",
+                    fieldType: FieldType.Text,
+                  },
+                  {
+                    field: {
+                      sendInvoicesByEmail: true,
+                    },
+                    title: "Send Invoices by Email",
+                    placeholder: "Disabled",
+                    fieldType: FieldType.Boolean,
+                  },
+                ],
+                modelId: ProjectUtil.getCurrentProjectId()!,
+              }}
             />
-          )}
+
+            {balance < 0 && !billingMarketplace ? (
+              <Card
+                title="Customer Balance"
+                description={translator.translateTemplate(
+                  "Your current customer balance is ${{balance}}. This balance will be applied to your next invoice.",
+                  { balance: balance * -1 },
+                )}
+              />
+            ) : (
+              <></>
+            )}
+          </AdvancedPageSection>
 
           {billingMarketplace && (
             <Card

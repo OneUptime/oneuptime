@@ -54,8 +54,6 @@ import SettingsVideoCalls from "../Pages/Settings/VideoCalls";
 import SettingsMobileApps from "../Pages/Settings/MobileApps";
 
 import SettingsAuditLogs from "../Pages/Settings/AuditLogs";
-import SettingsAuditLogsSettings from "../Pages/Settings/AuditLogsSettings";
-import SettingsAuditLogExport from "../Pages/Settings/AuditLogExport";
 
 import SettingsLlmProviders from "../Pages/Settings/LlmProviders";
 
@@ -201,6 +199,7 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
           element={
             <SettingsAuditLogs
               {...props}
+              initialTab="logs"
               pageRoute={RouteMap[PageMap.SETTINGS_AUDIT_LOGS] as Route}
             />
           }
@@ -211,8 +210,9 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             2,
           )}
           element={
-            <SettingsAuditLogsSettings
+            <SettingsAuditLogs
               {...props}
+              initialTab="settings"
               pageRoute={
                 RouteMap[PageMap.SETTINGS_AUDIT_LOGS_SETTINGS] as Route
               }
@@ -225,8 +225,9 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             2,
           )}
           element={
-            <SettingsAuditLogExport
+            <SettingsAuditLogs
               {...props}
+              initialTab="export"
               pageRoute={RouteMap[PageMap.SETTINGS_AUDIT_LOGS_EXPORT] as Route}
             />
           }

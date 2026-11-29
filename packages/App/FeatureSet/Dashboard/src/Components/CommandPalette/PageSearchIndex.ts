@@ -1112,11 +1112,6 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "SCIM User Provisioning",
             ],
           },
-        ],
-      },
-      {
-        title: "Audit Logs",
-        pages: [
           {
             page: PageMap.SETTINGS_AUDIT_LOGS,
             title: "Audit Logs",
@@ -1125,14 +1120,13 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           },
           {
             page: PageMap.SETTINGS_AUDIT_LOGS_SETTINGS,
-            title: "Settings",
+            title: "Audit Logs Settings",
             icon: IconProp.Settings,
             keywords: ["audit log settings", "audit log retention"],
-            settings: ["Audit Logs Settings"],
           },
           {
             page: PageMap.SETTINGS_AUDIT_LOGS_EXPORT,
-            title: "Export",
+            title: "Audit Log Export",
             icon: IconProp.DocumentArrowUp,
             keywords: [
               "export audit logs",
@@ -5190,6 +5184,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "stop asking",
               "12-hour clock",
               "24-hour clock",
+              "My Notifications & On-Call",
             ],
             settings: [
               "Basic Info",

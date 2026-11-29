@@ -153,7 +153,6 @@ describe("project Settings: only Basic starts open", () => {
       { title: "AI", expanded: false },
       { title: "Advanced", expanded: false },
       { title: "Security", expanded: false },
-      { title: "Audit Logs", expanded: false },
       { title: "Danger Zone", expanded: false },
     ]);
     expect(sectionBody("Telemetry & APM")).toHaveClass(
@@ -163,7 +162,7 @@ describe("project Settings: only Basic starts open", () => {
     );
   });
 
-  test("with billing on, Billing and Invoices is folded too", async () => {
+  test("with billing on, Billing and Invoices sits before Security and is folded too", async () => {
     billingEnabledForTest = true;
     await renderSettingsMenuAt(PageMap.SETTINGS);
 
@@ -174,9 +173,8 @@ describe("project Settings: only Basic starts open", () => {
       { title: "Notifications", expanded: false },
       { title: "AI", expanded: false },
       { title: "Advanced", expanded: false },
-      { title: "Security", expanded: false },
       { title: "Billing and Invoices", expanded: false },
-      { title: "Audit Logs", expanded: false },
+      { title: "Security", expanded: false },
       { title: "Danger Zone", expanded: false },
     ]);
   });
@@ -210,7 +208,9 @@ describe("project Settings: only Basic starts open", () => {
     [PageMap.SETTINGS_APIKEYS, "Advanced", "API Keys"],
     [PageMap.SETTINGS_IMPORT_FROM_TOOL, "Advanced", "Import from another tool"],
     [PageMap.SETTINGS_SSO, "Security", "SSO"],
-    [PageMap.SETTINGS_AUDIT_LOGS, "Audit Logs", "Audit Logs"],
+    [PageMap.SETTINGS_AUDIT_LOGS, "Security", "Audit Logs"],
+    [PageMap.SETTINGS_AUDIT_LOGS_SETTINGS, "Security", "Audit Logs"],
+    [PageMap.SETTINGS_AUDIT_LOGS_EXPORT, "Security", "Audit Logs"],
     [PageMap.SETTINGS_DANGERZONE, "Danger Zone", "Delete Project"],
   ])(
     "the %s page opens %s and marks %s",
@@ -270,15 +270,19 @@ describe("project Settings: only Basic starts open", () => {
      * Products (#6814) is a choice about the whole project, so it sits with
      * the project itself, between Project and Labels.
      */
-    test("Basic holds the project, its products and its labels, each with its icon, and nothing else", async () => {
+    test("Basic holds the project, its products, its labels, and Connect Data Sources, each with its icon", async () => {
       await renderSettingsMenuAt(PageMap.SETTINGS);
 
       expect(linksIn("Basic")).toEqual([
         { title: "Project", href: routeFor(PageMap.SETTINGS) },
         { title: "Products", href: routeFor(PageMap.SETTINGS_PRODUCTS) },
         { title: "Labels", href: routeFor(PageMap.SETTINGS_LABELS) },
+        {
+          title: "Connect Data Sources",
+          href: routeFor(PageMap.SETTINGS_CONNECT),
+        },
       ]);
-      expect(iconCountIn("Basic")).toBe(3);
+      expect(iconCountIn("Basic")).toBe(4);
     });
 
     test("on the Project page it is folded away in Advanced, and a click on Advanced shows it last", async () => {
@@ -339,11 +343,10 @@ describe("project Settings: only Basic starts open", () => {
           { title: "Notifications", expanded: false },
           { title: "AI", expanded: false },
           { title: "Advanced", expanded: true },
-          { title: "Security", expanded: false },
           ...(billingEnabled
             ? [{ title: "Billing and Invoices", expanded: false }]
             : []),
-          { title: "Audit Logs", expanded: false },
+          { title: "Security", expanded: false },
           { title: "Danger Zone", expanded: false },
         ]);
         expect(activeLinkTitles()).toEqual(["Import from another tool"]);

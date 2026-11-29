@@ -165,6 +165,10 @@ const COVERED: Record<string, Coverage> = {
     suites: [MORE_SETTINGS_ONE_CARD, "ApiKeyViewCommunityCustomRoles.test.tsx"],
     drawnBy: "Pages/Settings/APIKeyView",
   },
+  "packages/App/FeatureSet/Dashboard/src/Pages/Settings/Billing.tsx": {
+    suites: ["BillingDefaultPaymentMethod.test.tsx"],
+    drawnBy: "Pages/Settings/Billing",
+  },
   "packages/App/FeatureSet/Dashboard/src/Pages/Settings/NotificationSettings.tsx":
     {
       suites: [

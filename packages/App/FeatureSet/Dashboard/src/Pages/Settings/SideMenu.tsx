@@ -339,11 +339,11 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           },
           icon: IconProp.Refresh,
         },
-      ],
-    },
-    {
-      title: "Audit Logs",
-      items: [
+        /*
+         * Audit Logs, its retention settings, and its export streams share one
+         * tabbed page under Security while keeping all three URLs as tab deep
+         * links.
+         */
         {
           link: {
             title: "Audit Logs",
@@ -351,25 +351,15 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
-        },
-        {
-          link: {
-            title: "Settings",
-            to: RouteUtil.populateRouteParams(
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_AUDIT_LOGS_SETTINGS] as Route,
             ),
-          },
-          icon: IconProp.Settings,
-        },
-        {
-          link: {
-            title: "Export",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_AUDIT_LOGS_EXPORT] as Route,
             ),
-          },
-          icon: IconProp.DocumentArrowUp,
+          ],
+          icon: IconProp.List,
         },
       ],
     },
@@ -396,10 +386,17 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
     },
   ];
 
-  // Conditionally add Billing section
+  // Conditionally add Billing section directly before Security.
   if (BILLING_ENABLED) {
-    // Insert Billing section before Security (second to last)
-    sections.splice(-2, 0, {
+    const securityIndex: number = sections.findIndex(
+      (section: SideMenuSectionProps): boolean => {
+        return section.title === "Security";
+      },
+    );
+    const insertIndex: number =
+      securityIndex >= 0 ? securityIndex : Math.max(sections.length - 1, 0);
+
+    sections.splice(insertIndex, 0, {
       title: "Billing and Invoices",
       defaultCollapsed: true,
       items: [
