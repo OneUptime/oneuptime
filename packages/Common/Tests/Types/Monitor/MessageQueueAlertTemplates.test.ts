@@ -4578,7 +4578,9 @@ describe("MessageQueueAlertTemplates — the metric engine's folds (CloudWatch S
     const distribution: string =
       "isNotNull(count) AND isNotNull(coalesce(sum, value))";
     const total: string = `sum(multiIf(${distribution}, toFloat64(coalesce(sum, value)), isNotNull(value), toFloat64(value), 0))`;
-    const observations: string = `sum(multiIf(${distribution}, toFloat64(count), isNotNull(value), 1, 0))`;
+    const totalled: string = `sum(multiIf(${distribution}, toFloat64(count), isNotNull(value), 1, 0))`;
+    const observations: string =
+      "sum(multiIf(isNotNull(count), toFloat64(count), isNotNull(value), 1, 0))";
     const mean: string = "toFloat64(coalesce(sum, value)) / toFloat64(count)";
 
     /*
@@ -4588,7 +4590,7 @@ describe("MessageQueueAlertTemplates — the metric engine's folds (CloudWatch S
     expect(engineExpression(MetricsAggregationType.Sum)).toBe(total);
     expect(engineExpression(MetricsAggregationType.Count)).toBe(observations);
     expect(engineExpression(MetricsAggregationType.Avg)).toBe(
-      `if(${observations} = 0, 0, ${total} / ${observations})`,
+      `if(${totalled} = 0, 0, ${total} / ${totalled})`,
     );
     expect(engineExpression(MetricsAggregationType.Min)).toBe(
       `min(multiIf(isNotNull(min), toFloat64(min), ${distribution} AND count > 0, ${mean}, isNotNull(value), toFloat64(value), NULL))`,
