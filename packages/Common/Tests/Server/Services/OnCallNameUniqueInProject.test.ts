@@ -229,7 +229,16 @@ describe.each([POLICY, SCHEDULE])("$title", (kind: Kind) => {
           create(kind, { name: "  primary ", projectId: PROJECT_ID }),
         ),
       ).toBe(kind.takenRefusal("primary"));
-      expect(finds).toHaveLength(1);
+
+      /*
+       * Found as OneUptime, then read once more, by its id, with the
+       * member's own props: named to them only where they may read it
+       * (#11397).
+       */
+      expect(finds).toHaveLength(2);
+      expect(finds[0]!.props).toEqual({ isRoot: true });
+      expect(finds[1]!.query).toEqual({ _id: CLASHING_RECORD_ID.toString() });
+      expect(finds[1]!.props).toBe(MEMBER_PROPS);
     });
 
     test("is compared in its own project, as it reads, as OneUptime", async () => {

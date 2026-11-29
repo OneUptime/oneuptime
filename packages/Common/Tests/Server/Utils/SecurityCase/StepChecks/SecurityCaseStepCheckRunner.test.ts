@@ -37,7 +37,7 @@ import {
   StepCheck,
   StepCheckEvidence,
 } from "../../../../../Server/Utils/SecurityCase/StepChecks/StepCheck";
-import { STEP_CHECKS } from "../../../../../Server/Utils/SecurityCase/StepChecks/StepCheckRegistry";
+import { getStepChecks } from "../../../../../Server/Utils/SecurityCase/StepChecks/StepCheckRegistry";
 import {
   ProductContainment,
   ProductContainmentHow,
@@ -853,6 +853,6 @@ describe("the every-minute run over the due cases", () => {
      * file and an address blocked on every machine - and #10603's account
      * changes undone.
      */
-    expect(STEP_CHECKS.length).toBe(13);
+    expect(getStepChecks().length).toBe(13);
   });
 });

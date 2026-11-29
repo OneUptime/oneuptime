@@ -73,6 +73,12 @@
  * its 600 monitor probes took all its missed minutes, up to four each. Now
  * a place moves under 2 s, and every monitor probe takes its turn.
  *
+ * #11508 RUNS ONE MORE: the probe whose round passes the next minute, its
+ * workers moving their moments as FetchList now does
+ * (ProbeFetchMomentKeeper): its first round runs past the minute, as
+ * before, and brings its moment earlier, and from then on no monitor misses
+ * a minute and no tick is skipped.
+ *
  * Opt in with RUN_POSTGRES_PROBE_RESULTS_BURST_TESTS=true against a Postgres
  * migrated to head, e.g. the Postgres Schema Drift workflow's database:
  *
@@ -158,7 +164,9 @@ import MonitorType from "../../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../../Types/ObjectID";
 import ProbeApiIngestResponse from "../../../../Types/Probe/ProbeApiIngestResponse";
 import ProbeMonitorResponse from "../../../../Types/Probe/ProbeMonitorResponse";
-import ProbeFetchMoments from "../../../../Utils/Probe/ProbeFetchMoments";
+import ProbeFetchMoments, {
+  ProbeFetchMomentKeeper,
+} from "../../../../Utils/Probe/ProbeFetchMoments";
 import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 import {
   afterAll,
@@ -211,6 +219,11 @@ const GAP_SLACK_MS: number = 2 * SECOND_MS;
  */
 const CLAIM_ORDER_RUN_MS: number = 5 * MINUTE_MS;
 const FALLING_BEHIND_RUN_MS: number = 9 * MINUTE_MS;
+/*
+ * #11508's run: the first round past the minute, the minute it runs into,
+ * and four rounds after it.
+ */
+const MOMENT_EARLIER_RUN_MS: number = 6 * MINUTE_MS;
 const CLAIM_ORDER_RUN_TIMEOUT_MS: number = 8 * MINUTE_MS;
 
 /*
@@ -307,6 +320,12 @@ interface ProbeFleetSettings {
   ticksLikeTheCron?: boolean | undefined;
   // How long the run lasts, from its first whole minute (RUN_FOR_MS).
   runForMs?: number | undefined;
+  /*
+   * With ticksLikeTheCron: a round that runs past the next minute brings
+   * the probe's moments earlier, as FetchList does since #11508
+   * (ProbeFetchMomentKeeper, one a probe).
+   */
+  movesMomentsEarlier?: boolean | undefined;
 }
 
 // How the probes' claims went, over a run (#11386).
@@ -937,12 +956,15 @@ describePostgres(
         slots: CheckSlots;
         checks: Set<Promise<void>>;
         minute: number;
-      }) => Promise<void> = async (data: {
+      }) => Promise<number> = async (data: {
         probeId: ObjectID;
         slots: CheckSlots;
         checks: Set<Promise<void>>;
         minute: number;
-      }): Promise<void> => {
+      }): Promise<number> => {
+        // The monitor probes the round handed out.
+        let roundHandedOut: number = 0;
+
         for (;;) {
           const room: number = await data.slots.reserve(
             FETCH_LIMIT,
@@ -960,6 +982,7 @@ describePostgres(
           });
           const claimedAt: number = Date.now();
           claims++;
+          roundHandedOut += claimed.length;
           claimTimes.push({
             tookMs: claimedAt - sentAt,
             handedOut: claimed.length,
@@ -1016,7 +1039,7 @@ describePostgres(
 
           // A short batch: nothing more is due for this probe.
           if (claimed.length < room) {
-            return;
+            return roundHandedOut;
           }
         }
       };
@@ -1027,10 +1050,16 @@ describePostgres(
         slots: CheckSlots;
         // Its moment of the minute, when it asks at its own (#11333).
         offsetMs: number;
+        // Which of its probe's workers, from 1.
+        workerNumber: number;
+        // Its probe's moments, when they move (#11508).
+        moments: ProbeFetchMomentKeeper | null;
       }) => Promise<void> = async (data: {
         probeId: ObjectID;
         slots: CheckSlots;
         offsetMs: number;
+        workerNumber: number;
+        moments: ProbeFetchMomentKeeper | null;
       }): Promise<void> => {
         const checks: Set<Promise<void>> = new Set();
 
@@ -1049,12 +1078,27 @@ describePostgres(
             tick: number,
           ): Promise<void> => {
             try {
-              await sleepUntil(tick + data.offsetMs);
-              await runRound({
+              const offsetMs: number = data.moments
+                ? data.moments.getOffsetMs(data.workerNumber)
+                : data.offsetMs;
+
+              await sleepUntil(tick + offsetMs);
+
+              const askedAt: number = Date.now();
+              const roundHandedOut: number = await runRound({
                 probeId: data.probeId,
                 slots: data.slots,
                 checks: checks,
                 minute: tick,
+              });
+
+              // As FetchList notes a round that ended with a short batch.
+              data.moments?.noteRound({
+                workerNumber: data.workerNumber,
+                minuteStartMs: tick,
+                offsetMs: offsetMs,
+                roundMs: Date.now() - askedAt,
+                handedOut: roundHandedOut,
               });
             } finally {
               worker.fetching = null;
@@ -1129,6 +1173,12 @@ describePostgres(
                     })
                   : []);
 
+              // One a probe, shared by its workers, as FetchList keeps it.
+              const moments: ProbeFetchMomentKeeper | null =
+                settings.movesMomentsEarlier && offsetsMs.length > 0
+                  ? new ProbeFetchMomentKeeper(offsetsMs)
+                  : null;
+
               return Array.from(
                 { length: settings.workers },
                 (_value: unknown, worker: number) => {
@@ -1136,6 +1186,8 @@ describePostgres(
                     probeId,
                     slots,
                     offsetMs: offsetsMs[worker] ?? 0,
+                    workerNumber: worker + 1,
+                    moments: moments,
                   });
                 },
               );
@@ -1931,6 +1983,46 @@ describePostgres(
         expect(report.skips.inARow).toBe(0);
       },
       CLAIM_ORDER_RUN_TIMEOUT_MS * 2,
+    );
+
+    /*
+     * #11508: THE SAME PROBES, BRINGING THEIR MOMENTS EARLIER. Each asks at
+     * 47 s and takes about 16 s, as above, but its workers move their
+     * moments as FetchList does: the first round still runs past the
+     * minute - nothing could know how long it would be - and skips the
+     * next tick, and brings the moment earlier by its overrun and a margin.
+     * Every round after it ends in its minute, so no monitor probe misses
+     * one by when it was handed out, and no tick is skipped again.
+     */
+    test(
+      "#11508: a probe whose round passes the next minute brings its moment earlier - no minute missed, and no tick skipped after its first round",
+      async () => {
+        const report: BurstMeasured = await runFleet(
+          "#11508 a round past the minute, its moment brought earlier",
+          {
+            workers: 1,
+            staggerMaxMs: STAGGER_MAX_MS,
+            atOwnMoment: false,
+            askAtOwnMoment: true,
+            ticksLikeTheCron: true,
+            movesMomentsEarlier: true,
+            offsetsMs: [[47 * SECOND_MS], [47 * SECOND_MS]],
+            runForMs: MOMENT_EARLIER_RUN_MS,
+          },
+          11508,
+        );
+
+        // Only each probe's first round runs past the minute.
+        expect(report.ticksSkipped).toBeLessThanOrEqual(PROBES);
+        // Handed out in every minute of the run, every monitor probe.
+        expect(report.skipsHandedOut.total).toBe(0);
+        expect(report.longestRoundMs).toBeGreaterThan(10 * SECOND_MS);
+        // A minute apart, but for the checks the first round handed out twice.
+        expect(
+          Math.abs(report.betweenChecks.p50Ms - MINUTE_MS),
+        ).toBeLessThanOrEqual(PLACE_SLACK_MS);
+      },
+      CLAIM_ORDER_RUN_TIMEOUT_MS,
     );
   },
 );

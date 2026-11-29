@@ -266,6 +266,8 @@ I tillegg til meldingen inneholder hvert slikt avslag en `refusalCode` som sier 
 - `"refusalCode": "name_taken"`: en post i drift har det. Ingenting ble skrevet, så den samme forespørselen kan sendes på nytt så snart den posten gir fra seg navnet: Terraform-provideren spør på nytt i opptil 30 sekunder.
 - `"refusalCode": "name_taken_by_archived"`: bare en arkivert post har det. Fjern den posten fra arkivet, eller velg et annet navn: å sende forespørselen på nytt hjelper ikke, og Terraform-provideren gjør det ikke.
 
+Hvert slikt avslag har også `takenById`, ID-en til posten som har navnet, når nøkkelen din kan lese den, slik at et program kan åpne den posten, eller importere den til Terraform, i stedet for å lete etter den. Om en post nøkkelen din ikke kan lese, sier avslaget bare at navnet er tatt.
+
 En oppdatering som sender en posts eget navn på nytt, med store eller små bokstaver, er ikke et navnebytte, så poster som delte et navn før, kan fortsatt endres og få hvert sitt navn, men aldri navnet til en annen post. For team, etiketter, vaktpolicyer og vaktplaner svarer `GET /api/shared-names/team` (eller `label`, `on-call-policy`, `on-call-schedule`) på hvilke som deler et navn: `{"groups": [["<id>", "<id>"]]}`, der hver gruppe er ID-ene nøkkelen din kan lese, for postene med navn som leses likt. Arkiverte etiketter og vaktpolicyer er utelatt.
 
 Et prosjekt som krever unike navn, slik et nytt prosjekt gjør, holder de fleste andre slag du gir navn til samme regel, blant dem monitorer, monitorgrupper, sonder, maler, API-nøkler og pipelines, med de samme kodene. Prosjektets `requireUniqueNames` sier om det gjør det, og en Prosjekteier eller Prosjektadministrator endrer det under prosjektinnstillingene i dashbordet:
@@ -274,7 +276,7 @@ Et prosjekt som krever unike navn, slik et nytt prosjekt gjør, holder de fleste
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-En slik avvisning har også `takenById`, ID-en til posten som har navnet, når nøkkelen din kan lese den. Poster som delte et navn før prosjektet krevde unike navn, beholder det til de får nytt navn, og én oppdatering kan ikke gi flere poster av samme slag samme navn. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` svarer på om et navn er tatt før du sender det, og `GET /api/unique-names/duplicates` viser navnene prosjektet har mer enn én gang, slag for slag. `GET /api/shared-names/Monitor`, eller tabellnavnet til et hvilket som helst annet slag innstillingen gjelder for, svarer på hvilke av postene som deler et navn, slik dashbordets lister merker dem: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, der hver gruppe er to eller flere poster nøkkelen din kan lese, med når hver ble laget. Arkiverte poster grupperes for seg, atskilt fra postene i drift.
+Poster som delte et navn før prosjektet krevde unike navn, beholder det til de får nytt navn, og én oppdatering kan ikke gi flere poster av samme slag samme navn. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` svarer på om et navn er tatt før du sender det, og `GET /api/unique-names/duplicates` viser navnene prosjektet har mer enn én gang, slag for slag. `GET /api/shared-names/Monitor`, eller tabellnavnet til et hvilket som helst annet slag innstillingen gjelder for, svarer på hvilke av postene som deler et navn, slik dashbordets lister merker dem: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, der hver gruppe er to eller flere poster nøkkelen din kan lese, med når hver ble laget. Arkiverte poster grupperes for seg, atskilt fra postene i drift.
 
 #### Verdier som en annen post allerede har
 
@@ -315,6 +317,12 @@ En verdi blir også tatt på ordet. Det ukentlige tidsrommet til et lag har vakt
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+`workingHours` til en vaktregel og `activeHours` til et monitorkriterium inneholder ukentlige tidsrom av samme form og bindes til dagene sine på samme måte: i regelens `workingHoursTimezone` eller kriteriets `activeHoursTimezone`. Et kriteriums avvisning nevner kriteriet først. En regels lyder:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Hvor et prosjekt ble kjøpt

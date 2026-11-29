@@ -266,6 +266,8 @@ Accanto al messaggio, ognuno di questi rifiuti contiene un `refusalCode` che dic
 - `"refusalCode": "name_taken"`: lo ha un record in servizio. Non è stato scritto nulla, quindi la stessa richiesta si può inviare di nuovo appena quel record lascia il nome: il provider Terraform riprova fino a 30 secondi.
 - `"refusalCode": "name_taken_by_archived"`: lo ha solo un record archiviato. Annulla l'archiviazione di quel record, o scegli un altro nome: inviare di nuovo la richiesta non serve, e il provider Terraform non lo fa.
 
+Ognuno di questi rifiuti contiene anche `takenById`, l'ID del record che ha il nome, quando la tua chiave può leggerlo, così che un programma possa aprire quel record, o importarlo in Terraform, invece di cercarlo. Se la tua chiave non può leggere il record, il rifiuto dice solo che il nome è già preso.
+
 Un aggiornamento che invia di nuovo a un record il suo stesso nome, in maiuscolo o minuscolo, non è una ridenominazione, quindi i record che prima condividevano un nome si possono ancora modificare, e rinominare per distinguerli, ma mai con il nome di un altro record. Per team, etichette, policy di reperibilità e pianificazioni di reperibilità, `GET /api/shared-names/team` (o `label`, `on-call-policy`, `on-call-schedule`) risponde quali condividono un nome: `{"groups": [["<id>", "<id>"]]}`, ogni gruppo con gli ID, che la tua chiave può leggere, dei record i cui nomi si leggono allo stesso modo. Le etichette e le policy di reperibilità archiviate sono escluse.
 
 Un progetto che richiede nomi univoci, come fa un nuovo progetto, applica la stessa regola alla maggior parte degli altri tipi a cui dai un nome, tra cui monitor, gruppi di monitor, sonde, modelli, chiavi API e pipeline, con gli stessi codici. Il `requireUniqueNames` del progetto dice se lo fa, e un Proprietario del progetto o un Amministratore del progetto lo modifica nelle impostazioni del progetto, nella dashboard:
@@ -274,7 +276,7 @@ Un progetto che richiede nomi univoci, come fa un nuovo progetto, applica la ste
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-Un rifiuto del genere contiene anche `takenById`, l'ID del record che ha il nome, quando la tua chiave può leggerlo. I record che condividevano un nome prima che il progetto richiedesse nomi univoci lo mantengono finché non vengono rinominati, e un solo aggiornamento non può dare lo stesso nome a più record dello stesso tipo. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` risponde se un nome è già preso prima che tu lo invii, e `GET /api/unique-names/duplicates` elenca i nomi che il progetto ha più di una volta, tipo per tipo. `GET /api/shared-names/Monitor`, o il nome della tabella di qualunque altro tipo coperto dall'impostazione, risponde quali dei suoi record condividono un nome, come li contrassegnano gli elenchi della dashboard: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, ogni gruppo con due o più record che la tua chiave può leggere, con il momento in cui ciascuno è stato creato. I record archiviati sono raggruppati a parte rispetto a quelli in servizio.
+I record che condividevano un nome prima che il progetto richiedesse nomi univoci lo mantengono finché non vengono rinominati, e un solo aggiornamento non può dare lo stesso nome a più record dello stesso tipo. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` risponde se un nome è già preso prima che tu lo invii, e `GET /api/unique-names/duplicates` elenca i nomi che il progetto ha più di una volta, tipo per tipo. `GET /api/shared-names/Monitor`, o il nome della tabella di qualunque altro tipo coperto dall'impostazione, risponde quali dei suoi record condividono un nome, come li contrassegnano gli elenchi della dashboard: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, ogni gruppo con due o più record che la tua chiave può leggere, con il momento in cui ciascuno è stato creato. I record archiviati sono raggruppati a parte rispetto a quelli in servizio.
 
 #### Valori che un altro record ha già
 
@@ -315,6 +317,12 @@ Un valore viene anche preso in parola. La fascia settimanale di un livello è re
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+I `workingHours` di una regola di reperibilità e gli `activeHours` del criterio di un monitor contengono fasce settimanali della stessa forma, e sono vincolati ai loro giorni allo stesso modo: nel `workingHoursTimezone` della regola, o nell'`activeHoursTimezone` del criterio. Il rifiuto di un criterio indica per primo il criterio. Quello di una regola dice:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Dove è stato acquistato un progetto

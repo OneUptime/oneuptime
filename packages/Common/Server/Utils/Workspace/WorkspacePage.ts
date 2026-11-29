@@ -1,3 +1,8 @@
+/*
+ * First, before the services below: modules they load read it while this
+ * file is still loading them (WorkspacePageTargetKind says why).
+ */
+import { WorkspacePageTargetKind } from "./WorkspacePageTargetKind";
 import OnCallPageAs from "../../../Types/OnCallDutyPolicy/OnCallPageAs";
 import {
   ON_CALL_OBSERVERS_NEED_A_RECORD_MESSAGE,
@@ -127,12 +132,7 @@ import { getNameKey } from "../../../Types/Database/UniqueName";
  */
 
 // The kinds of thing a page names, as a form's choice spells them.
-export enum WorkspacePageTargetKind {
-  Schedule = "schedule",
-  Person = "user",
-  Team = "team",
-  Policy = "policy",
-}
+export { WorkspacePageTargetKind };
 
 // One thing a form offers to page.
 export interface WorkspacePageChoice {

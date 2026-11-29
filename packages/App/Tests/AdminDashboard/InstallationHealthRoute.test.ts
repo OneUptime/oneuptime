@@ -56,6 +56,7 @@ import Probe, {
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { ProbeBehindWork } from "Common/Types/Probe/ProbeBehind";
+import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import {
   ServerProductsPreset,
   getOffByPreset,
@@ -154,6 +155,9 @@ const readers: (
       Array<InstallationHealthProbeBehind>
     > => {
       return [];
+    },
+    probeWorkRefusals: async (): Promise<ProbeWorkRefusals | null> => {
+      return { replicas: [], replicasReporting: 2 };
     },
     ...overrides,
   };
@@ -413,6 +417,100 @@ describe("the facts", () => {
       `${InstallationHealthFindingId.GlobalProbeDevicesBehind}-33333333-3333-4333-8333-333333333333`,
       `${InstallationHealthFindingId.GlobalProbeBehind}-44444444-4444-4444-8444-444444444444`,
     ]);
+  });
+
+  test("App replicas that refuse the probes their work are a finding to fix, naming them, and a behind global probe is then not told to be resized (#11322, #11323)", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalProbesBehind: async (): Promise<
+          Array<InstallationHealthProbeBehind>
+        > => {
+          return [
+            {
+              id: "11111111-1111-4111-8111-111111111111",
+              name: "Probe-1",
+              since: "2026-11-27T04:10:00.000Z",
+              work: ProbeBehindWork.MonitorChecks,
+              behindByMs: 11 * 60 * 60 * 1000 + 50 * 60 * 1000,
+            },
+          ];
+        },
+        probeWorkRefusals: async (): Promise<ProbeWorkRefusals | null> => {
+          return {
+            replicas: [
+              {
+                replica: "oneuptime-app-7f9c5d8b4-x2kqp:1",
+                since: "2026-11-27T04:09:46.000Z",
+                lastRefusingAt: "2026-11-27T16:00:00.000Z",
+                isRefusingNow: true,
+                asked: 90000,
+                refused: 89990,
+                probes: 57,
+              },
+            ],
+            replicasReporting: 2,
+          };
+        },
+      }),
+    );
+
+    const findings: Array<{
+      id: string;
+      level: InstallationHealthLevel;
+      sentence: string;
+      fixSentence: string | null;
+    }> = InstallationHealthUtil.evaluate(facts);
+
+    expect(
+      findings.map((finding: { id: string; sentence: string }): string => {
+        return `${finding.id}: ${finding.sentence}`;
+      }),
+    ).toEqual([
+      "probe-work-refused: Since 2026-11-27 04:09 UTC, most of the probes' requests for work have been answered busy by oneuptime-app-7f9c5d8b4-x2kqp:1, which refused 57 probes their work: their monitors are checked late, or not at all.",
+      `${InstallationHealthFindingId.GlobalProbeBehind}-11111111-1111-4111-8111-111111111111: Probe-1 is behind by 11 hours: since 2026-11-27 04:10 UTC, its monitors have waited more than a minute past their check time, so they are checked less often than set.`,
+    ]);
+    expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
+    expect(findings[1]!.fixSentence).toBe(
+      "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
+    );
+  });
+
+  test("whether the App replicas hand out the probes' work is read only while Valkey answers, and a failed read is none", async () => {
+    let asked: boolean = false;
+    const down: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isValkeyConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        probeWorkRefusals: async (): Promise<ProbeWorkRefusals | null> => {
+          asked = true;
+          return { replicas: [], replicasReporting: 1 };
+        },
+      }),
+    );
+
+    expect(asked).toBe(false);
+    expect(down.probeWorkRefusals).toBe(null);
+
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        probeWorkRefusals: async (): Promise<ProbeWorkRefusals | null> => {
+          throw new Error("Valkey is unreachable");
+        },
+      }),
+    );
+
+    expect(failed.probeWorkRefusals).toBe(null);
+    expect(logger.error).toHaveBeenCalled();
+    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+
+    const healthy: InstallationHealthFacts =
+      await getInstallationHealthFacts(readers());
+
+    expect(healthy.probeWorkRefusals).toEqual({
+      replicas: [],
+      replicasReporting: 2,
+    });
   });
 
   test("PostgreSQL down: what needs it is not asked, and the rest still is", async () => {

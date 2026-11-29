@@ -234,13 +234,15 @@ En un servidor autoalojado, **Ajustes > Notificaciones > Correos** del Admin Das
 
 ## Recibir un aviso cuando el correo o las sondas se detienen
 
-Cuando el correo del servidor deja de funcionar, ninguna sonda global informa o una sonda global se retrasa (sus monitores se comprueban, o sus dispositivos de red se sondean, con menos frecuencia de la configurada), OneUptime avisa a los administradores maestros, y una vez más cuando todo vuelve a estar bien. Elige dónde en la tarjeta **Avisos de caídas** de la misma página:
+Cuando el correo del servidor deja de funcionar, ninguna sonda global informa, una sonda global se retrasa (sus monitores se comprueban, o sus dispositivos de red se sondean, con menos frecuencia de la configurada) o las réplicas de App dejan de dar a las sondas su trabajo (rechazan la mayoría de sus solicitudes de trabajo durante minutos), OneUptime avisa a los administradores maestros, y una vez más cuando todo vuelve a estar bien. Un servidor cuyas sondas son todas personalizadas también recibe el aviso de las réplicas de App. Elige dónde en la tarjeta **Avisos de caídas** de la misma página:
 
 - **Push a los dispositivos de los administradores maestros** envía una notificación push a cada dispositivo en el que un administrador maestro inició sesión en la app de OneUptime. Está activado hasta que lo desactives.
 - **Enviar SMS a este número** envía un SMS con los ajustes de SMS del propio servidor.
 - El **Correo de notificación admin** también recibe el aviso de las sondas.
 
 Un aviso nunca va por el canal que se detuvo, así que un aviso sobre el correo nunca va por correo, ni por un canal por el que el servidor no puede enviar ahora mismo. Solo se avisa de un cambio, como mucho una vez por hora para cada uno, y nunca se avisa a los miembros de los proyectos.
+
+Un aviso sobre las réplicas de App las nombra, dice desde hace cuánto rechazan el trabajo de las sondas y a cuántas sondas. Solo se avisa de que vuelven a repartir el trabajo cuando ninguna ha rechazado durante media hora, así que una réplica que se detiene y arranca una y otra vez se avisa una sola vez. Estado de OneUptime en el Panel de administración las muestra en **Reparto de trabajo a las sondas**, con cuándo empezó, en tu zona horaria y con tu formato de hora.
 
 ## Solución de problemas
 

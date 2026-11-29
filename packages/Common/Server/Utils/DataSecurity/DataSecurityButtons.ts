@@ -1,4 +1,3 @@
-import DataSecurityAiProposal from "../../../Models/DatabaseModels/DataSecurityAiProposal";
 import DataSecurityIssue from "../../../Models/DatabaseModels/DataSecurityIssue";
 import DataStore from "../../../Models/DatabaseModels/DataStore";
 import DataStoreFinding from "../../../Models/DatabaseModels/DataStoreFinding";
@@ -21,7 +20,14 @@ import {
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
-import Permission from "../../../Types/Permission";
+import {
+  DATA_SECURITY_READ_PERMISSIONS,
+  DATA_SECURITY_OPERATE_PERMISSIONS,
+  DATA_SECURITY_SCRUB_PERMISSIONS,
+  DATA_SECURITY_ISSUE_PERMISSIONS,
+  DATA_SECURITY_AI_PROPOSAL_PERMISSIONS,
+  DATA_SECURITY_APPLY_TO_SIMILAR_PERMISSIONS,
+} from "./DataSecurityButtonPermissions";
 import DataSecurityIssueService from "../../Services/DataSecurityIssueService";
 import DataStoreFindingService from "../../Services/DataStoreFindingService";
 import DataStoreService from "../../Services/DataStoreService";
@@ -56,9 +62,9 @@ import {
  * rest call the utility their route calls (DataSecurityAiProposals,
  * FindingApplyToSimilar).
  *
- * The lists below are who may press each button: the route's permission
- * list, and the action's - the toolbox asks for them before it runs one
- * (AIToolbox.refuseByGates), so both refuse the same people.
+ * Who may press each button is DataSecurityButtonPermissions': the route's
+ * permission list, and the action's - the toolbox asks for them before it
+ * runs one (AIToolbox.refuseByGates), so both refuse the same people.
  *
  * Each reads the record it acts on as the caller first: a record they may
  * not read is not found, by the button and by the action alike - before,
@@ -66,67 +72,18 @@ import {
  * role whose reach is held to some labels act on a store outside them.
  */
 
-// Reads Data Security: the Overview, compliance, which response actions a store can take.
-export const DATA_SECURITY_READ_PERMISSIONS: Array<Permission> = [
-  Permission.ProjectOwner,
-  Permission.ProjectAdmin,
-  Permission.SecurityAdmin,
-  Permission.SecurityMember,
-  Permission.SecurityViewer,
-  Permission.ReadDataStore,
-];
-
-// Changes a store: Scan Now, Check Now, a response action.
-export const DATA_SECURITY_OPERATE_PERMISSIONS: Array<Permission> = [
-  Permission.ProjectOwner,
-  Permission.ProjectAdmin,
-  Permission.SecurityAdmin,
-  Permission.SecurityMember,
-  Permission.EditDataStore,
-];
-
 /*
- * Who may make a scrub rule of any signal - a log or trace scrub rule, or
- * the metric pipeline rule that redacts a metric's attribute; the rule
- * itself is made with the person's own permissions, so a log rule still
- * needs the log permission, a trace rule the trace one and a metric rule
- * the metric pipeline rule one.
+ * Who may press each button: DataSecurityButtonPermissions' lists, which
+ * says why they are a file of their own.
  */
-export const DATA_SECURITY_SCRUB_PERMISSIONS: Array<Permission> = [
-  Permission.ProjectOwner,
-  Permission.ProjectAdmin,
-  Permission.CreateProjectLogScrubRule,
-  Permission.CreateProjectTraceScrubRule,
-  Permission.CreateProjectMetricPipelineRule,
-];
-
-// Changes an issue: Fix with AI, and its fix plan.
-export const DATA_SECURITY_ISSUE_PERMISSIONS: Array<Permission> = [
-  Permission.ProjectOwner,
-  Permission.ProjectAdmin,
-  Permission.SecurityAdmin,
-  Permission.SecurityMember,
-  Permission.EditDataSecurityIssue,
-];
-
-/*
- * Who may press on a proposal of OneUptime AI's (#10364): who may read it,
- * the issue's readers. Each press then takes the change's own permission
- * (DataSecurityAiProposals), so a reader who may make no change is refused
- * with what it takes.
- */
-export const DATA_SECURITY_AI_PROPOSAL_PERMISSIONS: Array<Permission> = [
-  ...new DataSecurityAiProposal().readRecordPermissions,
-];
-
-/*
- * Who may apply a decision to the findings like one (#10372): who may
- * change findings. Each finding is then read and changed with the
- * person's own permissions, store by store.
- */
-export const DATA_SECURITY_APPLY_TO_SIMILAR_PERMISSIONS: Array<Permission> = [
-  ...new DataStoreFinding().updateRecordPermissions,
-];
+export {
+  DATA_SECURITY_READ_PERMISSIONS,
+  DATA_SECURITY_OPERATE_PERMISSIONS,
+  DATA_SECURITY_SCRUB_PERMISSIONS,
+  DATA_SECURITY_ISSUE_PERMISSIONS,
+  DATA_SECURITY_AI_PROPOSAL_PERMISSIONS,
+  DATA_SECURITY_APPLY_TO_SIMILAR_PERMISSIONS,
+};
 
 // What Fix with AI answers while the issue's fix is on its way.
 export const ISSUE_FIX_ON_ITS_WAY_MESSAGE: string =

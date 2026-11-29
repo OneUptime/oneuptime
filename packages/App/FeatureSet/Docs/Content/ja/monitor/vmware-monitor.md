@@ -4,7 +4,7 @@ VMware モニターは 1 つの vCenter (データセンター、クラスター
 
 :::cards
 - [モニターを作成する](#vmware-モニターを作成する): ダッシュボードでの六つのステップ。
-- [テンプレート](#組み込みのアラートテンプレート): 二十五個の組み込みアラート。ホスト、VM、データストアごとに一つのインシデント。
+- [テンプレート](#組み込みのアラートテンプレート): 二十六個の組み込みアラート。ホスト、VM、データストアごとに一つのインシデント。
 - [識別属性](#識別属性): 1 つのホスト、VM、データストアを対象にする方法。
 - [メトリクス](#収集されるメトリクス): モニターがアラートを出せるすべての `vcenter.*` シリーズ。
 :::
@@ -106,7 +106,7 @@ vCenter は収集間隔 (デフォルトは 2 分) ごとに 1 回読み取ら�
 
 ## 組み込みのアラートテンプレート
 
-OneUptime には VMware のよくある問題向けに 25 個のテンプレートがあり、**アラートの対象** の一覧はそのすべてを提示します。各テンプレートは完全なモニターを作ります。メトリクスのクエリ、その属性フィルター、オブジェクト自身の識別属性によるグループ化、発火する条件と回復する条件です。しきい値は編集できる出発点です。
+OneUptime には VMware のよくある問題向けに 26 個のテンプレートがあり、**アラートの対象** の一覧はそのすべてを提示します。各テンプレートは完全なモニターを作ります。メトリクスのクエリ、その属性フィルター、オブジェクト自身の識別属性によるグループ化、発火する条件と回復する条件です。しきい値は編集できる出発点です。
 
 テンプレートは、表に別の記載がない限り過去 5 分を読み取ります。条件は、ウィンドウ内のすべての分で条件が成り立つときだけ発火し、しきい値の条件はしきい値から 10% 離れたところで回復するため、しきい値付近を行き来する値で状態がばたつくことはありません。
 
@@ -123,7 +123,8 @@ OneUptime には VMware のよくある問題向けに 25 個のテンプレー�
 | VM CPU Ready Contention | 仮想マシン | 警告 | `vcenter.vm.cpu.readiness`、VM ごとに Avg | 10% を超える: VM は実行可能だったが、ホストに割り当てられる物理コアがなかった。ゲストの内部からは見えない | 9% 以下 |
 | VM Memory Saturation | 仮想マシン | 警告 | `vcenter.vm.memory.utilization`、VM ごとに Avg | メモリの 90% を超える: ゲストがページングを始める寸前 | 81% 以下 |
 | VM Memory Ballooning | 仮想マシン | 警告 | `vcenter.vm.memory.ballooned`、VM ごとに Max | 0 を超える: ホストのメモリが不足し、このゲストからメモリを取り戻している | 0 に戻る |
-| VM Memory Swapping | 仮想マシン | 重大 | `vcenter.vm.memory.swapped`、VM ごとに Max | 0 を超える: VM のメモリの一部がホストのスワップファイルにある。今スワップアウトされたものか、以前のメモリの逼迫から残ったもので、ESXi は VM がアクセスするまでそれを保持する。vCenter の概要は両者を区別する。[スワップ済みのメモリはスワップ中ではない](/docs/telemetry/vmware#スワップ済みのメモリはスワップ中ではない) を参照 | 0 に戻る |
+| VM Memory Swapping | 仮想マシン | 重大 | `oneuptime.vmware.vm.memory.swap_out.rate`、VM ごとに Max | 0 を超える: ホストが今 VM のメモリをディスクへスワップアウトしている。以前のメモリの逼迫からスワップファイルに残っているメモリでは発報しない。[スワップ済みのメモリはスワップ中ではない](/docs/telemetry/vmware#スワップ済みのメモリはスワップ中ではない) を参照 | 0 に戻る、または VM が報告を停止する |
+| VM Swapped Memory High | 仮想マシン | 警告 | `vcenter.vm.memory.swapped`、VM ごとに Max | 1024 MiB を超える: VM のメモリのうち 1 GiB を超える量がホストのスワップファイルにある。今スワップしているわけではないが、それだけの量を読み戻すゲストはその間停止する | 921.6 MiB 以下 |
 | VM Disk Latency High | 仮想マシン | 警告 | `vcenter.vm.disk.latency.max`、VM ごとに Max | 50 ms を超える: ゲスト内のアプリケーションで I/O がタイムアウトする | 45 ms 以下 |
 | VM Disk Usage High | 仮想マシン | 警告 | `vcenter.vm.disk.utilization`、VM ごとに Avg | プロビジョニングしたストレージの 90% を超えて使用: シンプロビジョニングの VM が全サイズを確保しようとしている | 81% 以下 |
 | Datastore Capacity Warning | データストア | 警告 | `vcenter.datastore.disk.utilization`、`resource.vcenter.datastore.name` ごとに Avg | 80% を超える: シンディスクとスナップショットが残りをすぐに使い切るため、早めの警告 | 72% 以下 |
@@ -136,7 +137,7 @@ OneUptime には VMware のよくある問題向けに 25 個のテンプレー�
 | Datacenter Clusters Unhealthy | データセンター | 重大 | `vcenter.datacenter.cluster.count` を `status = red` に絞り込み、データセンターごとに Max | 0 を超える: クラスターに重大なアラームがある (HA フェイルオーバーのリソース不足、HA 選出の失敗、vSAN の重大なヘルスチェックなど) | 0 に戻る |
 | vSAN Latency High | vSAN | 警告 | `vcenter.cluster.vsan.latency.avg`、クラスターごとに Avg、**過去 15 分** | 20 000 µs (20 ms) を超える: vSAN データストア上のすべての VM でストレージが遅くなる。vSAN のないクラスターでは発火しない | 18 000 µs 以下 |
 | vSAN Congestion | vSAN | 警告 | `vcenter.cluster.vsan.congestions`、クラスターごとに Max、**過去 15 分** | 0 を超える: ディスクグループが追いつかず、vSAN がクライアントの I/O を遅くしている | 0 に戻る |
-| Resource Pool Memory Swapped | クラスター | 警告 | `vcenter.resource_pool.memory.swapped`、`resource.vcenter.resource_pool.inventory_path` ごとに Max | 0 を超える: プールの VM がホストのスワップからメモリを得ている。たいていはプールのメモリの制限やシェアが低すぎるため | 0 に戻る |
+| Resource Pool Memory Swapping | クラスター | 警告 | `oneuptime.vmware.resource_pool.memory.swap_out.rate`、`resource.vcenter.resource_pool.inventory_path` ごとに Max | 0 を超える: ホストが今プールの VM のメモリをディスクへスワップアウトしている。たいていはプールのメモリの制限やシェアが低すぎるため | 0 に戻る、またはプールが報告を停止する |
 
 **重大度** はピッカーが表示するラベルです。テンプレートが作成するインシデントとアラートは、プロジェクトで最も重大なインシデントとアラートの重大度から始まります。条件の中で変更してください。
 
@@ -146,11 +147,16 @@ OneUptime には VMware のよくある問題向けに 25 個のテンプレー�
 - **Host Not Responding は Max を使い、0 で発火します**。稼働中の ESXi ホストは必ずメモリを使うので、使用中のメモリを報告する 1 回の収集は応答しているホストであり、どの収集も報告しなかった時間枠だけが発火させます。
 - **すべてのテンプレートは、オブジェクト自身の識別属性でグループ化します**。そのため、影響を受けたオブジェクトごとに一つのインシデントが発火し、インシデントはそのオブジェクトの名前を示します。例外は **vCenter Stopped Reporting** で、vCenter 全体を監視します。データが途絶えると、ほかのテンプレートは比較するものがなくなって最後のステータスを保ったままになるため、それを知らせてくれるのはこのテンプレートです。
 - **データセンターのカウントテンプレートは系列が消えると回復します:** レシーバーは存在する状態についてのみカウントを記録するため、最後の赤いホストが緑になると系列は残らず、回復の条件は存在しない系列を 0 と数えます。どのデータセンターにも系列が残っていない場合は、同じウィンドウ内に `vcenter.datacenter.cpu.limit` が届いたときにだけ回復するので、報告を止めた vCenter は何も閉じません。
-- **しきい値は単位に固定されています** (`%`、`ms`、`us`)。そのため、グラフがどの単位で表示しても意味が変わりません。
+- **しきい値は単位に固定されています** (`%`、`ms`、`us`、`MiBy`)。そのため、グラフがどの単位で表示しても意味が変わりません。
+- **スワップのテンプレートはスワップアウトの速度を読み取ります**。`oneuptime.vmware.vm.memory.swap_out.rate` と `oneuptime.vmware.resource_pool.memory.swap_out.rate` です。OneUptime はこれらを報告ごとに書き込みます。プローブが vCenter を収集する場合は vSphere 独自の速度、それ以外はスワップされたメモリから算出した速度です。`source` 属性がどちらかを示します (`vsphere` または `derived`)。
+
+### スワップアウトの速度より前に作成されたモニター
+
+VM Memory Swapping と Resource Pool Memory Swapped は、以前はスワップされたメモリが少しでもあれば発報していたため (`vcenter.vm.memory.swapped` または `vcenter.resource_pool.memory.swapped` が 0 を超える)、メモリの逼迫が解消した後も何週間も呼び出しを行っていました。どちらかから作成したモニターは自動では変更されません。その **概要** と **条件** のページには、何で発報するかが表示され、**「現在のスワップ」に更新** が提示されます。これを使うと、代わりにスワップアウトの速度を読み取るようになり、しきい値、インシデント、アラート、通知先はそのまま保たれます。**推奨事項** はそれをテンプレートとして数えるため、テンプレートが二重に提示されることはありません。
 
 ## 収集されるメトリクス
 
-以下のメトリクスは、モニターのフォームが提示するカタログです。単位はレシーバー自身のもので、`MHz`、`%`、`MiBy` (メビバイト)、`By` (バイト)、`KiBy`、`ms`、`us` (マイクロ秒)、`{KiBy/s}`、`By/s`、そして件数です。_デフォルトでオフ_ と記載されたメトリクスは、エージェントの `otel-collector-config.yaml` でオンにするまで収集されません。同梱の設定では、すでに `vcenter.host.memory.capacity` がオンになっています。
+以下のメトリクスは、モニターのフォームが提示するカタログです。レシーバーの `vcenter.*` 系列と、OneUptime が `oneuptime.vmware.*` として書き込むスワップの速度です。単位はレシーバー自身のもので、`MHz`、`%`、`MiBy` (メビバイト)、`By` (バイト)、`KiBy`、`ms`、`us` (マイクロ秒)、`{KiBy/s}`、`By/s`、そして件数です。_デフォルトでオフ_ と記載されたメトリクスは、エージェントの `otel-collector-config.yaml` でオンにするまで収集されません。同梱の設定では、すでに `vcenter.host.memory.capacity` がオンになっています。
 
 ### データセンター
 
@@ -198,6 +204,8 @@ OneUptime には VMware のよくある問題向けに 25 個のテンプレー�
 | `vcenter.host.network.packet.rate` | `{packets/s}` | 各物理 NIC で送受信された 1 秒あたりのパケット数。`direction` と `object` ごとです |
 | `vcenter.host.network.throughput` | `{KiBy/s}` | ホストが送受信した 1 秒あたりのキロバイト数。`direction` と `object` ごとです |
 | `vcenter.host.network.usage` | `{KiBy/s}` | ホストの NIC 全体での送信と受信を合わせたレート (`object` ごと) |
+| `vcenter.host.memory.swap_in.rate` | `By/s` | ホストがスワップファイルからスワップされたメモリを読み戻す速度。vSphere の `mem.swapinRate` を前回の収集以降で平均したもの。プローブのみが送信し、エージェントのレシーバーは読み取りません |
+| `vcenter.host.memory.swap_out.rate` | `By/s` | ホストがメモリをスワップファイルへスワップアウトする速度。vSphere の `mem.swapoutRate` を前回の収集以降で平均したもの。プローブのみが送信します |
 
 ### 仮想マシン
 
@@ -214,7 +222,7 @@ OneUptime には VMware のよくある問題向けに 25 個のテンプレー�
 | `vcenter.vm.disk.utilization` | `%` | VM のプロビジョニングしたストレージのうち、データストア上で使用済みの割合 (0–100)。100% に近づいたシンプロビジョニングの VM は、全サイズを確保しようとしています |
 | `vcenter.vm.memory.ballooned` | `MiBy` | バルーンドライバー (VMware Tools) が VM から回収したゲストメモリ。0 を超えると、ESXi ホストのメモリが不足しています |
 | `vcenter.vm.memory.granted` | `MiBy` | ホストが VM に割り当てたマシンメモリ。_デフォルトでオフ_: `vcenter.vm.memory.granted` をオンにしてください |
-| `vcenter.vm.memory.swapped` | `MiBy` | ホストのスワップファイルから VM に割り当てられたメモリ。バルーニングと圧縮の後の最後の手段です。ESXi はスワップしたページを VM がアクセスするまで保持するため、0 を超える値は以前のメモリの逼迫から残っているだけのこともあります |
+| `vcenter.vm.memory.swapped` | `MiBy` | ホストのスワップファイルから VM に割り当てられたメモリ。バルーニングと圧縮の後の最後の手段です。ESXi はスワップしたページを VM がアクセスするまで保持するため、0 を超える値は以前のメモリの逼迫から残っているだけのこともあります。ホストが今スワップしているかどうかは `oneuptime.vmware.vm.memory.swap_out.rate` でわかります |
 | `vcenter.vm.memory.swapped_ssd` | `KiBy` | ホストのフラッシュのスワップキャッシュにスワップされた VM のメモリ。スワップファイルほど痛手ではありませんが、メモリの逼迫に変わりはありません |
 | `vcenter.vm.memory.usage` | `MiBy` | VM のゲストが実際に使っているメモリ。電源オンと電源オフの VM の両方で送信されます (オフのときは 0) |
 | `vcenter.vm.memory.utilization` | `%` | VM のメモリ使用率。設定されたメモリに対するパーセンテージ (0–100) |
@@ -224,6 +232,8 @@ OneUptime には VMware のよくある問題向けに 25 個のテンプレー�
 | `vcenter.vm.network.packet.rate` | `{packets/s}` | 各 vNIC が送受信した 1 秒あたりのパケット数。`direction` と `object` ごとです |
 | `vcenter.vm.network.throughput` | `By/s` | VM のネットワークで送受信された 1 秒あたりのバイト数。`direction` と `object` ごとです |
 | `vcenter.vm.network.usage` | `{KiBy/s}` | VM の送信と受信を合わせたレート (`object` ごと) |
+| `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | ホストが今 VM のメモリをディスクへスワップアウトしている速度。プローブが vCenter を収集する場合は vSphere の `mem.swapoutRate`、それ以外は 2 回の報告の間の `vcenter.vm.memory.swapped` の増加から算出。OneUptime が書き込み、`source` 属性 (`vsphere` または `derived`) を持ちます |
+| `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | VM がスワップされたメモリを読み戻す速度。vSphere の `mem.swapinRate`、それ以外はスワップされたメモリの減少から算出。OneUptime が書き込み、`source` 属性を持ちます |
 
 ### データストア
 
@@ -243,6 +253,8 @@ OneUptime には VMware のよくある問題向けに 25 個のテンプレー�
 | `vcenter.resource_pool.memory.shares` | `{shares}` | プールに設定されたメモリのシェア |
 | `vcenter.resource_pool.memory.swapped` | `MiBy` | ESXi ホストのスワップ領域からプールの VM に割り当てられたメモリ。0 を超える値は、プール内の少なくとも 1 つの VM のメモリが、今または以前からホストのスワップにあることを意味します |
 | `vcenter.resource_pool.memory.usage` | `MiBy` | プールが使うメモリ。最近のコレクターのビルドでは `type` (`guest` / `host` / `overhead`) ごとに分かれ、古いビルドは種類のない 1 つのシリーズを送信します。`type = guest` で絞り込みます |
+| `oneuptime.vmware.resource_pool.memory.swap_out.rate` | `By/s` | ホストが今プールの VM のメモリをディスクへスワップアウトしている速度。2 回の報告の間の `vcenter.resource_pool.memory.swapped` の増加から算出します。vSphere にはリソースプールのスワップの速度がないためです。OneUptime が書き込みます |
+| `oneuptime.vmware.resource_pool.memory.swap_in.rate` | `By/s` | プールの VM がスワップされたメモリを読み戻す速度。プールのスワップされたメモリの減少から算出。OneUptime が書き込みます |
 
 ### vSAN
 
@@ -288,7 +300,7 @@ vSAN のあるクラスター、その中のホスト、vSAN データストア�
 - **データストアがいっぱいになりつつある:** `vcenter.datastore.disk.utilization`、平均、`resource.vcenter.datastore.name` でグループ化、**より大きい** `80`。
 - **クラスターがホストを失った:** `vcenter.cluster.host.count` を `effective = false` に絞り込み、最大、`resource.vcenter.cluster.name` でグループ化、**より大きい** `0`。
 - **実行中の VM が想定より少ない:** `vcenter.cluster.vm.count` を `power_state = on` と `resource.vcenter.cluster.name = Production` に絞り込み、合計、**より小さい** 想定している数。
-- **VM がホストのスワップに多くのメモリを抱えている:** `vcenter.vm.memory.swapped`、最大、`resource.vcenter.vm.name` でグループ化、**より大きい** `1024`。メモリの逼迫が解消してからも数 MiB が長く残ることがあるため、0 より大きいしきい値にしておくと、以前から残っているメモリで発報しません。
+- **VM がホストのスワップに多くのメモリを抱えている:** `vcenter.vm.memory.swapped`、最大、`resource.vcenter.vm.name` でグループ化、**より大きい** `1024`。**VM Swapped Memory High** テンプレートと同じです。メモリの逼迫が解消してからも数 MiB が長く残ることがあるため、0 より大きいしきい値にしておくと、以前から残っているメモリで発報しません。
 
 ### デフォルトの条件
 

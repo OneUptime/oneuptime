@@ -4691,5 +4691,17 @@
   "Behind by {{count}} hours": "{{count}} Stunden im Rückstand",
   "Behind by {{count}} hours_one": "{{count}} Stunde im Rückstand",
   "Behind by {{count}} days": "{{count}} Tage im Rückstand",
-  "Behind by {{count}} days_one": "{{count}} Tag im Rückstand"
+  "Behind by {{count}} days_one": "{{count}} Tag im Rückstand",
+  "{{probe}} is behind by {{behindBy}}: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.": "{{probe}} ist um {{behindBy}} im Rückstand: Seit {{time}} warten ihre Monitore mehr als eine Minute über ihre Prüfzeit hinaus, daher werden sie seltener geprüft als eingestellt.",
+  "{{probe}} is behind on its network devices by {{behindBy}}: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.": "{{probe}} ist mit ihren Netzwerkgeräten um {{behindBy}} im Rückstand: Seit {{time}} warten sie mehr als eine Minute über ihre Abfragezeit hinaus, daher werden sie seltener abgefragt als eingestellt.",
+  "{{count}} hours_one": "{{count}} Stunde",
+  "{{count}} probes": "{{count}} Sonden",
+  "{{count}} probes_one": "{{count}} Sonde",
+  "Probe scheduling": "Arbeitsverteilung an Sonden",
+  "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "Seit {{time}} werden die meisten Arbeitsanfragen der Sonden von {{replicas}} als ausgelastet abgelehnt. Ohne Arbeit: {{probes}}, deren Monitore verspätet oder gar nicht geprüft werden.",
+  "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "Starten Sie die genannten App-Replikate neu und suchen Sie in ihrem Log nach den Alarmzeilen zu den Sonden. Fehlen ihnen nur Slots, erhöhen Sie PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling zeigt, wie jedes Replikat Arbeit an die Sonden verteilt.",
+  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "An der Sonde muss nichts geändert werden: Die App-Replikate übergeben ihr ihre Arbeit nicht (siehe Arbeitsverteilung an Sonden oben), und sie holt auf, sobald sie es wieder tun.",
+  "Rename": "Umbenennen",
+  "Rename {{itemName}}": "{{itemName}} umbenennen",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Auswahllisten zeigen jeden Datensatz vom Typ {{kind}} nur mit seinem Namen an. Geben Sie diesem Datensatz einen Namen, den kein anderer Datensatz vom Typ {{kind}} in diesem Projekt hat."
 }

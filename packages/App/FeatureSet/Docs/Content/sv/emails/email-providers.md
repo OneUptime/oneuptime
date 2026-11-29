@@ -234,13 +234,15 @@ På en egenvärdad server slutar **Inställningar > Notifieringar > E-post** i A
 
 ## Få veta när e-post eller sonderna slutar fungera
 
-När serverns e-post slutar fungera, ingen global sond rapporterar längre, eller en global sond hamnar efter (dess monitorer kontrolleras, eller dess nätverksenheter avfrågas, mer sällan än inställt), meddelar OneUptime huvudadministratörerna, och en gång till när allt är i ordning. Välj vart i kortet **Aviseringar om avbrott** på samma sida:
+När serverns e-post slutar fungera, ingen global sond rapporterar längre, en global sond hamnar efter (dess monitorer kontrolleras, eller dess nätverksenheter avfrågas, mer sällan än inställt), eller App-replikerna slutar ge sonderna deras arbete (de avvisar de flesta av deras förfrågningar om arbete i flera minuter), meddelar OneUptime huvudadministratörerna, och en gång till när allt är i ordning. En server vars sonder alla är anpassade meddelas också om App-replikerna. Välj vart i kortet **Aviseringar om avbrott** på samma sida:
 
 - **Push till huvudadministratörernas enheter** skickar en push-avisering till varje enhet där en huvudadministratör har loggat in i OneUptime-appen. Den är på tills du stänger av den.
 - **Skicka sms till det här numret** skickar ett sms via serverns egna sms-inställningar.
 - **Admin-notifierings-e-post** får också veta om sonderna.
 
 Ett meddelande går aldrig via kanalen som slutade fungera, så ett meddelande om e-post skickas aldrig med e-post, och aldrig via en kanal som servern inte kan skicka genom just nu. Bara en ändring meddelas, högst en gång i timmen för var och en, och projektmedlemmar meddelas aldrig.
+
+Ett meddelande om App-replikerna nämner dem, säger hur länge de har avvisat sondernas arbete, och hur många sonder. Att de delar ut arbetet igen meddelas först när ingen har avvisat på en halvtimme, så en replik som om och om igen stannar och startar meddelas bara en gång. OneUptime-hälsa i Administratörspanelen visar dem under **Arbetsfördelning till sonder**, med när det började, i din tidszon och i ditt tidsformat.
 
 ## Felsökning
 

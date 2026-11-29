@@ -234,13 +234,15 @@ På en selvhostet server slutter **Indstillinger > Notifikationer > E-mails** i 
 
 ## Få besked, når e-mail eller sonderne stopper
 
-Når serverens e-mail holder op med at virke, alle globale sonder holder op med at rapportere, eller en global sonde kommer bagud (dens monitorer tjekkes, eller dens netværksenheder polles, sjældnere end indstillet), giver OneUptime masteradministratorerne besked, og igen når alt er i orden. Vælg hvor i kortet **Besked om nedbrud** på samme side:
+Når serverens e-mail holder op med at virke, alle globale sonder holder op med at rapportere, en global sonde kommer bagud (dens monitorer tjekkes, eller dens netværksenheder polles, sjældnere end indstillet), eller App-replikaerne holder op med at give sonderne deres arbejde (de afviser de fleste af deres anmodninger om arbejde i flere minutter), giver OneUptime masteradministratorerne besked, og igen når alt er i orden. En server, hvis sonder alle er brugerdefinerede, får også besked om App-replikaerne. Vælg hvor i kortet **Besked om nedbrud** på samme side:
 
 - **Push til hovedadministratorernes enheder** sender en push-notifikation til alle enheder, hvor en masteradministrator er logget ind i OneUptime-appen. Den er slået til, indtil du slår den fra.
 - **Send sms til dette nummer** sender en sms gennem serverens egne sms-indstillinger.
 - **Admin-notifikations-e-mail** får også besked om sonderne.
 
 En besked går aldrig gennem den kanal, der stoppede, så en besked om e-mail sendes aldrig som e-mail, og aldrig gennem en kanal, serveren ikke kan sende gennem lige nu. Kun en ændring meldes, højst én gang i timen for hver, og projektmedlemmer får aldrig besked.
+
+En besked om App-replikaerne nævner dem, siger, hvor længe de har afvist sondernes arbejde, og hvor mange sonder. At de deler arbejdet ud igen, meldes først, når ingen har afvist i en halv time, så en replika, der bliver ved med at stoppe og starte, kun meldes én gang. OneUptime-tilstand i Admin-dashboardet viser dem under **Arbejdsfordeling til sonder**, med hvornår det begyndte, i din tidszone og i dit tidsformat.
 
 ## Fejlfinding
 

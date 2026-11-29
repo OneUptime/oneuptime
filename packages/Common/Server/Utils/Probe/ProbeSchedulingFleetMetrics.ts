@@ -6,7 +6,12 @@ import ProbeSchedulingMetricsInstance, {
   ProbeSchedulingLaneMetrics,
   ProbeSchedulingMetrics,
   ProbeSchedulingMetricsSnapshot,
+  ProbeSchedulingRefusalEpisodeSnapshot,
 } from "./ProbeSchedulingMetrics";
+import {
+  ProbeWorkRefusal,
+  ProbeWorkRefusals,
+} from "../../../Types/Probe/ProbeWorkRefusals";
 
 /*
  * EVERY APP REPLICA'S PROBE SCHEDULING, FROM ANY ONE OF THEM (issue #10819).
@@ -25,6 +30,13 @@ import ProbeSchedulingMetricsInstance, {
  * Metrics must never break serving: with Valkey unreachable a read answers
  * with this replica's view alone (fleetWide: false), and a failed write is
  * dropped.
+ *
+ * The same views say which replicas are in an episode of refusing the
+ * probes most of their work (ProbeSchedulingRefusalAlarm, issues #11322
+ * and #11323). readWorkRefusals reads those, by the replicas' names, for
+ * a probe's page (never by name there), the master admins' Outage
+ * Notifications and OneUptime Health. /metrics/probe-scheduling, which is
+ * not signed in to, never answers with them.
  */
 
 export const PROBE_SCHEDULING_METRICS_KEY: string = "probe-scheduling-metrics";
@@ -122,6 +134,81 @@ function isSnapshot(value: unknown): value is ProbeSchedulingMetricsSnapshot {
       candidate.dispatchLagSeconds &&
       candidate.monitorTestWaitSeconds,
   );
+}
+
+const isCount: (value: unknown) => value is number = (
+  value: unknown,
+): value is number => {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+};
+
+/*
+ * The work lane's refusal episode in a replica's view, read strictly: a
+ * view an older replica wrote, or anything else, has none.
+ */
+export function getWorkRefusal(
+  snapshot: ProbeSchedulingMetricsSnapshot,
+): ProbeWorkRefusal | null {
+  const episodes: unknown = snapshot.refusalEpisodes;
+
+  if (!Array.isArray(episodes)) {
+    return null;
+  }
+
+  for (const value of episodes as Array<unknown>) {
+    const episode: Partial<ProbeSchedulingRefusalEpisodeSnapshot> | null =
+      value && typeof value === "object"
+        ? (value as Partial<ProbeSchedulingRefusalEpisodeSnapshot>)
+        : null;
+
+    if (
+      !episode ||
+      episode.lane !== ProbeSchedulingLane.Work ||
+      !isCount(episode.since) ||
+      !isCount(episode.lastRefusingAt) ||
+      !isCount(episode.asked) ||
+      !isCount(episode.refused) ||
+      !isCount(episode.probes)
+    ) {
+      continue;
+    }
+
+    return {
+      replica: snapshot.replica,
+      since: new Date(episode.since).toISOString(),
+      lastRefusingAt: new Date(episode.lastRefusingAt).toISOString(),
+      isRefusingNow: episode.isRefusingNow === true,
+      asked: episode.asked,
+      refused: episode.refused,
+      probes: episode.probes,
+    };
+  }
+
+  return null;
+}
+
+/*
+ * Which replicas of `snapshots` are in an episode of refusing the probes
+ * their work, the one that began first first.
+ */
+export function getWorkRefusals(
+  snapshots: Array<ProbeSchedulingMetricsSnapshot>,
+): ProbeWorkRefusals {
+  const replicas: Array<ProbeWorkRefusal> = [];
+
+  for (const snapshot of snapshots) {
+    const refusal: ProbeWorkRefusal | null = getWorkRefusal(snapshot);
+
+    if (refusal) {
+      replicas.push(refusal);
+    }
+  }
+
+  replicas.sort((a: ProbeWorkRefusal, b: ProbeWorkRefusal): number => {
+    return Date.parse(a.since) - Date.parse(b.since);
+  });
+
+  return { replicas: replicas, replicasReporting: snapshots.length };
 }
 
 // Adds up replicas' views (see the comment at the top).
@@ -335,13 +422,45 @@ export class ProbeSchedulingFleetMetrics {
    * throws: with Valkey unreachable, this replica's view alone.
    */
   public async read(): Promise<ProbeSchedulingFleetView> {
+    const read: {
+      snapshots: Array<ProbeSchedulingMetricsSnapshot>;
+      fleetWide: boolean;
+    } = await this.readSnapshots();
+
+    return aggregateProbeScheduling(read.snapshots, read.fleetWide);
+  }
+
+  /*
+   * Which App replicas are in an episode of refusing the probes most of
+   * their work, by name (see the comment at the top), with this replica's
+   * taken live. Null when Valkey cannot be read: one replica's view says
+   * nothing of the others. Never throws.
+   */
+  public async readWorkRefusals(): Promise<ProbeWorkRefusals | null> {
+    const read: {
+      snapshots: Array<ProbeSchedulingMetricsSnapshot>;
+      fleetWide: boolean;
+    } = await this.readSnapshots();
+
+    return read.fleetWide ? getWorkRefusals(read.snapshots) : null;
+  }
+
+  /*
+   * This replica's view, live, and every other replica's written in the
+   * last STALE_AFTER_MS; this replica's alone when Valkey cannot be read
+   * (fleetWide: false). Never throws.
+   */
+  private async readSnapshots(): Promise<{
+    snapshots: Array<ProbeSchedulingMetricsSnapshot>;
+    fleetWide: boolean;
+  }> {
     const own: ProbeSchedulingMetricsSnapshot = this.metrics.snapshot();
 
     try {
       const client: ProbeSchedulingFleetClient | null = this.client();
 
       if (!client) {
-        return aggregateProbeScheduling([own], false);
+        return { snapshots: [own], fleetWide: false };
       }
 
       const written: Record<string, string> =
@@ -381,13 +500,13 @@ export class ProbeSchedulingFleetMetrics {
           });
       }
 
-      return aggregateProbeScheduling(snapshots, true);
+      return { snapshots: snapshots, fleetWide: true };
     } catch (error) {
       logger.debug(
         "Could not read the App replicas' probe scheduling metrics.",
       );
       logger.debug(error);
-      return aggregateProbeScheduling([own], false);
+      return { snapshots: [own], fleetWide: false };
     }
   }
 }
