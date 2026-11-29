@@ -200,7 +200,7 @@ const PRODUCT_LEVEL_FALLBACK_METADATA: Readonly<
     category: "Essentials",
   },
   [ProductKey.Llm]: {
-    title: "LLM Observability",
+    title: "AI / LLM Observability",
     icon: IconProp.Sparkles,
     category: "Observability",
   },
@@ -235,7 +235,7 @@ const PRODUCT_LEVEL_FALLBACK_METADATA: Readonly<
     category: "Resources",
   },
   [ProductKey.Rum]: {
-    title: "RUM",
+    title: "Real User Monitoring",
     icon: IconProp.Globe,
     category: "Resources",
   },
