@@ -19,8 +19,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "将 `my-cluster` 替换为此集群的名称，例如 `prod-us-east-1`。集群在 OneUptime 中就以此名称显示，所以请保持不变：新名称会注册一个新集群。",
   "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
     "`--set aiAgent.enabled=true` 会开启 **AI 调查**，与 chart 的默认设置一致：OneUptime AI 通过 Kubernetes AI 代理，使用只读 kubectl 调查此集群上的事件和警报。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中选择一个摄取密钥，以填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中选择一个摄取密钥，以填入 `<YOUR_INGESTION_KEY>`。",
   "You should see:": "你应该会看到：",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "收集器和 Kubernetes AI 代理，外加每个节点上各一个 `-logs` 和 `-ebpf` Pod。它们变为 `Running` 后，集群会自动出现在 **Kubernetes** 部分，通常在一两分钟内。",

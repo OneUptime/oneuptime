@@ -144,7 +144,7 @@ describe("shellQuote", () => {
     expect(shellQuote("two words")).toBe("'two words'");
     expect(shellQuote("$HOME")).toBe("'$HOME'");
     expect(shellQuote("a;b")).toBe("'a;b'");
-    expect(shellQuote("<YOUR_API_KEY>")).toBe("'<YOUR_API_KEY>'");
+    expect(shellQuote("<YOUR_INGESTION_KEY>")).toBe("'<YOUR_INGESTION_KEY>'");
     expect(shellQuote("")).toBe("''");
   });
 

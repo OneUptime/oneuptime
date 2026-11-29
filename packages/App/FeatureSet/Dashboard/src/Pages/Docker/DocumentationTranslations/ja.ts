@@ -18,16 +18,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "次に、同じ URL、キー、ホスト名で OneUptime AI エージェントを横に起動します。**AI 調査は既定でオンです**: OneUptime AI がこのホストのインシデントやアラートを調査する間、AI エージェント経由で読み取り専用の `docker` コマンドを実行し、修正を許可しない限り何も変更しません。詳しくは 詳細 の **OneUptime AI エージェント** を参照してください。AI 調査なしでコレクターを実行するには、このコマンドを省略します。",
   "Replace `my-docker-host` with a name for this host, such as `prod-docker-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "`my-docker-host` をこのホストの名前 (例: `prod-docker-01`) に置き換えます。OneUptime ではこの名前でホストが表示されるので、変えないでください。新しい名前は新しいホストとして登録されます。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_API_KEY>` に入ります。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_INGESTION_KEY>` に入ります。",
   "Look for this line in the logs:": "ログでこの行を探します:",
   "Once the agent connects, the host appears automatically in the **Docker** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
     "エージェントが接続すると、ホストは **Docker** セクションに自動で表示されます。通常は 1 分ほどです。OneUptime AI エージェントは、ホストの **AI → AI エージェント** ページと **概要** の下部に 接続済み と表示されます。",
   "| Variable | Required | Description |": "| 変数 | 必須 | 説明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | はい | OneUptime インスタンスの URL (例: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | はい | ステップ 1 のテレメトリ取り込みキー |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | はい | ステップ 1 のテレメトリ取り込みキー |",
   "| `DOCKER_HOST_NAME` | No | Friendly name for this host. Defaults to `docker-host` |":
     "| `DOCKER_HOST_NAME` | いいえ | このホストのわかりやすい名前。既定値は `docker-host` |",
   "| `DOCKER_API_VERSION` | No | Docker Engine API version the agent speaks. Empty by default: the agent negotiates it with the daemon, so any Docker Engine from 20.10 on works. Set it only to pin a version (see Troubleshooting) |":

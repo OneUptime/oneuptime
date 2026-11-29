@@ -275,16 +275,19 @@ describe("the compose snippet", () => {
       );
       // One key the collector already has.
       expect(
-        ["ONEUPTIME_SERVICE_TOKEN", "ONEUPTIME_TELEMETRY_INGESTION_KEY"].filter(
-          (key: string): boolean => {
-            return key in environment;
-          },
-        ),
-      ).toHaveLength(1);
+        [
+          "ONEUPTIME_INGESTION_KEY",
+          "ONEUPTIME_SERVICE_TOKEN",
+          "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+        ].filter((key: string): boolean => {
+          return key in environment;
+        }).length,
+      ).toBeGreaterThanOrEqual(1);
+      expect(environment).toHaveProperty("ONEUPTIME_INGESTION_KEY");
       // Never a credential value typed into the page.
       for (const [name, value] of Object.entries(environment)) {
         if (SECRET_NAME_REGEX.test(name)) {
-          expect(value).toMatch(/^\$\{[A-Z_]+(:-)?\}$/);
+          expect(value).toMatch(/^\$\{[A-Z_]+(:-(?:\$\{[A-Z_]+:-\})?)?\}$/);
         }
       }
     },
@@ -965,7 +968,7 @@ describe("what the installer asks for, and needs", () => {
     });
 
     expect(install.prerequisites).toEqual([
-      "Put ONEUPTIME_URL and ONEUPTIME_TELEMETRY_INGESTION_KEY (your project's telemetry ingestion key) in a .env next to the file.",
+      "Put ONEUPTIME_URL and ONEUPTIME_INGESTION_KEY (your project's telemetry ingestion key) in a .env next to the file.",
     ]);
     expect(install.prerequisites).not.toContain(PRIVILEGED);
   });

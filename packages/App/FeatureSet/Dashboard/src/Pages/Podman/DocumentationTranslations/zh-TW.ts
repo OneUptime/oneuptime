@@ -18,8 +18,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "接著在旁邊用相同的 URL、金鑰和主機名稱啟動 OneUptime AI 代理程式。**AI 調查預設為開啟**：OneUptime AI 調查此主機上的事件或警示時，會透過 AI 代理程式對 Podman 的 Docker 相容通訊端執行唯讀的 `docker` 指令，除非你允許修正，否則不會做任何變更——請參閱 進階 中的 **OneUptime AI 代理程式**。略過此指令即可在沒有 AI 調查的情況下執行收集器。",
   "Replace `my-podman-host` with a name for this host, such as `prod-podman-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "將 `my-podman-host` 換成此主機的名稱，例如 `prod-podman-01`。主機在 OneUptime 中就以這個名稱顯示，所以請保持不變：新名稱會註冊為新主機。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步選擇一個擷取金鑰，即可填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步選擇一個擷取金鑰，即可填入 `<YOUR_INGESTION_KEY>`。",
   "Look for this line in the logs:": "在日誌中尋找這一行：",
   "Once the agent connects, the host appears automatically in the **Podman** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
     "代理程式連線後，主機會自動出現在 **Podman** 區段，通常在一分鐘左右。OneUptime AI 代理程式會在主機的 **人工智慧 → AI 代理程式** 頁面和其 **概覽** 底部顯示為 已連線。",
@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 變數 | 必填 | 說明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 是 | 你的 OneUptime 執行個體的 URL（例如 `<YOUR_ONEUPTIME_URL>`） |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | 是 | 第 1 步中的遙測擷取金鑰 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 是 | 第 1 步中的遙測擷取金鑰 |",
   "| `PODMAN_HOST_NAME` | No | Friendly name for this host. Defaults to `podman-host` |":
     "| `PODMAN_HOST_NAME` | 否 | 此主機的易記名稱。預設為 `podman-host` |",
   "| `DOCKER_API_VERSION` | No | Docker API version the agent speaks to the Podman socket. Empty by default: the agent negotiates it with the socket. Set it only to pin a version (see Troubleshooting) |":

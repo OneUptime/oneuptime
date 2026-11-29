@@ -19,8 +19,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Remplacez `my-cluster` par un nom pour ce cluster, par exemple `prod-us-east-1`. C'est sous ce nom que le cluster apparaît dans OneUptime : gardez-le donc stable, car un nouveau nom enregistre un nouveau cluster.",
   "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
     "`--set aiAgent.enabled=true` active les **enquêtes IA**, comme le fait le chart par défaut : OneUptime AI enquête sur les incidents et les alertes de ce cluster avec kubectl en lecture seule, via l'agent IA Kubernetes.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Choisissez une clé d'ingestion à l'étape 1 pour remplir `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Choisissez une clé d'ingestion à l'étape 1 pour remplir `<YOUR_INGESTION_KEY>`.",
   "You should see:": "Vous devriez voir :",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "Le collecteur et l'agent IA Kubernetes, plus un pod `-logs` et un pod `-ebpf` sur chaque nœud. Une fois qu'ils sont `Running`, le cluster apparaît automatiquement dans la section **Kubernetes**, généralement en une ou deux minutes.",

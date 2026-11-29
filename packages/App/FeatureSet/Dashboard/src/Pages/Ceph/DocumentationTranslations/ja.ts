@@ -38,8 +38,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 変数 | 必須 | 説明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | はい | OneUptime インスタンスの URL (例: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | テレメトリ取り込みキー (ステップ 1 で選んだもの) |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | はい | テレメトリ取り込みキー (ステップ 1 で選んだもの) |",
   "| `CEPH_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `ceph.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `ceph`) |":
     "| `CEPH_CLUSTER_NAME` | はい | OneUptime に表示されるクラスターの識別子。すべてのメトリクスにリソース属性 `ceph.cluster.name` として付きます。変えないでください。変更すると新しいクラスターとして登録されます (既定値: `ceph`) |",
   "| `CEPH_MGR_ENDPOINTS` | Yes | Comma-separated `host:port` list of **all** mgr daemons, wrapped in square brackets, e.g. `[ceph-mon-1:9283,ceph-mon-2:9283]`. The install script adds the brackets for you |":
@@ -139,8 +139,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- List **every** mgr daemon in `CEPH_MGR_ENDPOINTS`, comma-separated and wrapped in square brackets — without the brackets the collector reads the whole list as one invalid target.":
     "- `CEPH_MGR_ENDPOINTS` に **すべて** の mgr デーモンを、カンマ区切りで角かっこに囲んで列挙します。角かっこがないと、コレクターはリスト全体を 1 つの無効なターゲットとして読みます。",
   "Start the agent:": "エージェントを起動します:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_API_KEY>` に入ります。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_INGESTION_KEY>` に入ります。",
   "Docker Compose also starts **`oneuptime-ceph-ai-agent`**, the OneUptime AI agent. It waits for a Ceph client of its own — see **OneUptime AI agent** under Advanced, or delete its service from `docker-compose.yml` if you do not use OneUptime AI.":
     "Docker Compose は OneUptime AI エージェントである **`oneuptime-ceph-ai-agent`** も起動します。専用の Ceph クライアントを待ちます。「詳細」の **OneUptime AI エージェント** を参照するか、OneUptime AI を使わない場合は `docker-compose.yml` からそのサービスを削除してください。",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":

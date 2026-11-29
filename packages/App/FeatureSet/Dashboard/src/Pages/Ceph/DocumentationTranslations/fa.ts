@@ -38,8 +38,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| متغیر | الزامی | توضیح |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | بله | نشانی نمونه OneUptime شما (مثلاً `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده تله‌متری، همانی که در مرحله 1 انتخاب شد |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده تله‌متری، همانی که در مرحله 1 انتخاب شد |",
   "| `CEPH_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `ceph.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `ceph`) |":
     "| `CEPH_CLUSTER_NAME` | بله | شناسه خوشه که در OneUptime نشان داده می‌شود. روی هر متریک به‌عنوان ویژگی منبع `ceph.cluster.name` زده می‌شود. آن را ثابت نگه دارید: تغییرش یک خوشه تازه ثبت می‌کند (پیش‌فرض: `ceph`) |",
   "| `CEPH_MGR_ENDPOINTS` | Yes | Comma-separated `host:port` list of **all** mgr daemons, wrapped in square brackets, e.g. `[ceph-mon-1:9283,ceph-mon-2:9283]`. The install script adds the brackets for you |":
@@ -139,8 +139,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- List **every** mgr daemon in `CEPH_MGR_ENDPOINTS`, comma-separated and wrapped in square brackets — without the brackets the collector reads the whole list as one invalid target.":
     "- **هر** دیمن mgr را در `CEPH_MGR_ENDPOINTS` فهرست کنید، جداشده با ویرگول و درون کروشه: بدون کروشه‌ها کالکتور کل فهرست را یک هدف نامعتبر می‌خواند.",
   "Start the agent:": "عامل را راه بیندازید:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "برای پر شدن `<YOUR_API_KEY>`، در مرحله 1 یک کلید دریافت داده انتخاب کنید.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "برای پر شدن `<YOUR_INGESTION_KEY>`، در مرحله 1 یک کلید دریافت داده انتخاب کنید.",
   "Docker Compose also starts **`oneuptime-ceph-ai-agent`**, the OneUptime AI agent. It waits for a Ceph client of its own — see **OneUptime AI agent** under Advanced, or delete its service from `docker-compose.yml` if you do not use OneUptime AI.":
     "Docker Compose همچنین **`oneuptime-ceph-ai-agent`**، یعنی عامل هوش مصنوعی OneUptime، را راه می‌اندازد. منتظر کلاینت Ceph خودش می‌ماند؛ **عامل هوش مصنوعی OneUptime** را در پیشرفته ببینید، یا اگر از هوش مصنوعی OneUptime استفاده نمی‌کنید، سرویس آن را از `docker-compose.yml` حذف کنید.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":

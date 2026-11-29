@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Acceso de red desde el host a tu instancia de OneUptime",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "Guarda esto como `config.yaml` en el directorio desde el que ejecutarás `docker run`: el paso 3 lo monta en el contenedor.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Elige una clave de ingesta en el paso 1 para rellenar `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Elige una clave de ingesta en el paso 1 para rellenar `<YOUR_INGESTION_KEY>`.",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`, `--pid host` y el montaje `/hostfs` permiten que los scrapers `hostmetrics` y `process` lean la información de CPU, memoria, disco y de cada proceso del kernel del host en lugar del contenedor. Sin ellos, solo verías métricas del propio contenedor del collector.",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":

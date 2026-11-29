@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Nätverksåtkomst från värden till din OneUptime-instans",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "Spara detta som `config.yaml` i den katalog som du kör `docker run` från — steg 3 monterar den i containern.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_INGESTION_KEY>`.",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`, `--pid host` och bindmonteringen `/hostfs` låter skraporna `hostmetrics` och `process` läsa CPU-, minnes-, disk- och processdata från värdens kärna i stället för containerns. Utan dem skulle du bara se mätvärden för själva insamlarens container.",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":

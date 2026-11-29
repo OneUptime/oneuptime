@@ -249,7 +249,7 @@ export function getDockerSwarmEnvFile(data: {
   clusterName: string;
 }): string {
   return `ONEUPTIME_URL=${data.oneuptimeUrl}
-ONEUPTIME_SERVICE_TOKEN=${data.apiKey}
+ONEUPTIME_INGESTION_KEY=${data.apiKey}
 DOCKER_SWARM_CLUSTER_NAME=${data.clusterName}`;
 }
 
@@ -414,7 +414,7 @@ ${codeBlock(
       markdown: `| Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${data.oneuptimeUrl}\`) |
-| \`ONEUPTIME_SERVICE_TOKEN\` | Yes | The telemetry ingestion key from step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | The telemetry ingestion key from step 1 |
 | \`DOCKER_SWARM_CLUSTER_NAME\` | Yes | The cluster's name in OneUptime, and its join key: stamped on every signal as the \`docker.swarm.cluster.name\` resource attribute. Defaults to \`${DOCKER_SWARM_DEFAULT_CLUSTER_NAME}\` |
 | \`DOCKER_SWARM_NODE_NAME\` | No | This node's name, stamped on its containers' metrics and logs as \`docker.swarm.node.name\` — what a Docker Swarm monitor's **Node Name** filter matches. ${
         script
@@ -505,7 +505,7 @@ function getTroubleshootingTopics(data: GuideData): Array<SetupGuideTopic> {
 
 ${codeBlock("bash", getTroubleshootScriptCommand(data))}
 
-Otherwise, check the collector's logs (\`docker compose logs ${DOCKER_SWARM_COLLECTOR_CONTAINER_NAME}\` in ${getAgentFolderName(data)}), that \`ONEUPTIME_SERVICE_TOKEN\` and \`ONEUPTIME_URL\` in ${envFile} are correct, and that the manager can reach your OneUptime instance.`,
+Otherwise, check the collector's logs (\`docker compose logs ${DOCKER_SWARM_COLLECTOR_CONTAINER_NAME}\` in ${getAgentFolderName(data)}), that \`ONEUPTIME_INGESTION_KEY\` and \`ONEUPTIME_URL\` in ${envFile} are correct, and that the manager can reach your OneUptime instance.`,
     },
     {
       title: "No inventory appears",

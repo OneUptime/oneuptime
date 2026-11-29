@@ -261,8 +261,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 變數 | 必填 | 說明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 是 | 你的 OneUptime 執行個體的 URL（例如 `<YOUR_ONEUPTIME_URL>`） |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 遙測擷取金鑰：在步驟 1 中選擇的那個 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 是 | 遙測擷取金鑰：在步驟 1 中選擇的那個 |",
   "| `OPENSTACK_CLOUD_NAME` | Yes | The cloud's name in OneUptime, stamped on every metric as the `openstack.cloud.name` resource attribute. Keep it stable: changing it registers a new cloud |":
     "| `OPENSTACK_CLOUD_NAME` | 是 | 雲端在 OneUptime 中的名稱，作為資源屬性 `openstack.cloud.name` 加到每個指標上。請保持不變：變更它會註冊一個新的雲端 |",
   "| `OPENSTACK_EXPORTER_CLOUDS` | Yes | The `clouds.yaml` entries to read, one per region and named for the region, in square brackets: `[RegionOne,RegionTwo]` |":
@@ -429,8 +429,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent` 會啟動用 `clouds.yaml` 讀取雲端的內建匯出器，以及在 OneUptime AI 調查時用同一個檔案讀取雲端的 OneUptime AI 代理程式。",
   "Both files hold secrets, so keep them to their owner. The exporter runs as uid 65532, and must be the one account that can read `clouds.yaml`. Then start the agent:":
     "這兩個檔案都含有機密，所以只讓其擁有者存取。匯出器以 uid 65532 執行，並且必須是唯一能讀取 `clouds.yaml` 的帳號。然後啟動代理程式：",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在步驟 1 中選擇擷取金鑰即可填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在步驟 1 中選擇擷取金鑰即可填入 `<YOUR_INGESTION_KEY>`。",
   "A cloud is one Keystone, however many regions it has, and one agent reads them all. Add one `clouds.yaml` entry per region, and list them all in `OPENSTACK_EXPORTER_CLOUDS`. Each entry must be named for its region: the collector stamps that name on the exporter's series as `openstack.region.name`, because the series do not say which region they are from. Every list in OneUptime then filters by region.":
     "一個雲端就是一個 Keystone，不論它有多少個地區，一個代理程式就能讀取所有地區。每個地區加入一個 `clouds.yaml` 項目，並把它們都列在 `OPENSTACK_EXPORTER_CLOUDS` 中。每個項目都必須以其地區命名：由於序列本身不說明來自哪個地區，收集器會把這個名稱作為 `openstack.region.name` 加到匯出器的序列上。之後 OneUptime 中的每個清單都能依地區篩選。",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":

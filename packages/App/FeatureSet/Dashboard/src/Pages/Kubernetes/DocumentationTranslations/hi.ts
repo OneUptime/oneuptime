@@ -19,8 +19,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`my-cluster` को इस क्लस्टर के किसी नाम से बदलें, जैसे `prod-us-east-1`। OneUptime में क्लस्टर इसी नाम से दिखता है, इसलिए इसे स्थिर रखें: नया नाम एक नया क्लस्टर रजिस्टर करता है।",
   "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
     "`--set aiAgent.enabled=true` **एआई जाँच** चालू करता है, जैसा chart डिफ़ॉल्ट रूप से करता है: OneUptime AI, Kubernetes AI एजेंट के ज़रिए केवल-पढ़ने वाले kubectl से इस क्लस्टर की घटनाओं और अलर्ट की जाँच करता है।",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "`<YOUR_API_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "`<YOUR_INGESTION_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
   "You should see:": "आपको यह दिखना चाहिए:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "कलेक्टर और Kubernetes AI एजेंट, साथ ही हर नोड पर एक `-logs` और एक `-ebpf` पॉड। उनके `Running` होते ही क्लस्टर अपने-आप **Kubernetes** सेक्शन में दिखता है, आमतौर पर एक-दो मिनट के भीतर।",

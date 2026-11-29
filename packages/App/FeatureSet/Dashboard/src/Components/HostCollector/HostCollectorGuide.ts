@@ -168,7 +168,7 @@ function getRunStepDescription(options: HostAddGuideOptions): string {
  * so the placeholder is written out in it.
  */
 export const HOST_ADD_PLACEHOLDER_NOTE: string = translationKey(
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.",
 );
 
 function getLabelFlag(option: HostAddOption): string {

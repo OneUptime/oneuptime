@@ -748,7 +748,7 @@ describe("the install script", () => {
       [
         `curl -fsSL ${SERVED} -o install.sh`,
         `ONEUPTIME_URL=${URL} \\`,
-        `  ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} \\`,
+        `  ONEUPTIME_INGESTION_KEY=${KEY} \\`,
         "  bash install.sh",
       ].join("\n"),
     );
@@ -770,9 +770,7 @@ describe("the install script", () => {
       apiKey: "key with space",
       hasApiKey: true,
     });
-    expect(command).toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY='key with space'",
-    );
+    expect(command).toContain("ONEUPTIME_INGESTION_KEY='key with space'");
   });
 
   test("never puts the placeholder key into the script's environment", () => {
@@ -802,7 +800,7 @@ describe("the install script", () => {
       hasApiKey: true,
     });
     expect(command).not.toContain("ONEUPTIME_URL=");
-    expect(command).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
+    expect(command).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
   });
 
   test("names the Xen Orchestra only when the guide knows it, quoted for the shell", () => {
@@ -1061,7 +1059,7 @@ describe("the Docker Compose install", () => {
     expect(envFileOf(guide)).toBe(
       [
         `ONEUPTIME_URL=${URL}`,
-        `ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`,
+        `ONEUPTIME_INGESTION_KEY=${KEY}`,
         "XO_SCHEME=https",
         `XO_ADDRESS=${XCP_NG_EXAMPLE_XO_ADDRESS}`,
         "XO_OPENMETRICS_SECRET='your-plugin-secret'",
@@ -1152,7 +1150,7 @@ describe("the Docker Compose install", () => {
   test("shows the placeholder, and where to pick a key, until one is picked", () => {
     const noKey: SetupGuideContent = noKeyGuideFor("docker-compose");
     expect(envFileOf(noKey)).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
+      `ONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
     );
     expect(installStep(noKey)).toContain(
       `Pick an ingestion key in step 1 to fill in \`${SETUP_GUIDE_API_KEY_PLACEHOLDER}\`.`,
@@ -1270,9 +1268,13 @@ describe("the environment variables table", () => {
     const rows: Map<string, { required: string; description: string }> =
       envTableRows(guideFor("docker-compose"));
     for (const [name, fallback] of composeVariables()) {
+      // ONEUPTIME_INGESTION_KEY falls back only to its legacy alias (still required).
+      const isLegacyAliasOnly: boolean =
+        name === "ONEUPTIME_INGESTION_KEY" &&
+        fallback === "${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}";
       expect({ name, required: rows.get(name)!.required }).toEqual({
         name,
-        required: fallback === null ? "Yes" : "No",
+        required: fallback === null || isLegacyAliasOnly ? "Yes" : "No",
       });
     }
     // The defaults the table states are the compose file's.
@@ -1474,7 +1476,7 @@ describe("drift guards against agents/XcpNgAgent", () => {
     const script: string = readAgentFile("install.sh");
     for (const name of [
       "ONEUPTIME_URL",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "XO_NAME",
     ]) {
       expect(script).toMatch(

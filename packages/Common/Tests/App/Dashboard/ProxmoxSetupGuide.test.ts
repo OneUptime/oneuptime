@@ -801,7 +801,7 @@ describe("the install script", () => {
       [
         `curl -fsSL ${SERVED} -o install.sh`,
         `ONEUPTIME_URL=${URL} \\`,
-        `  ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} \\`,
+        `  ONEUPTIME_INGESTION_KEY=${KEY} \\`,
         "  bash install.sh",
       ].join("\n"),
     );
@@ -823,9 +823,7 @@ describe("the install script", () => {
       apiKey: "key with space",
       hasApiKey: true,
     });
-    expect(command).toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY='key with space'",
-    );
+    expect(command).toContain("ONEUPTIME_INGESTION_KEY='key with space'");
   });
 
   test("never puts the placeholder key into the script's environment", () => {
@@ -847,7 +845,7 @@ describe("the install script", () => {
       hasApiKey: true,
     });
     expect(command).not.toContain("ONEUPTIME_URL=");
-    expect(command).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
+    expect(command).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
   });
 
   test("before a key is picked, says the script asks for the URL and key", () => {
@@ -1018,7 +1016,7 @@ describe("the Docker Compose install", () => {
     expect(envFileOf(guide)).toBe(
       [
         `ONEUPTIME_URL=${URL}`,
-        `ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`,
+        `ONEUPTIME_INGESTION_KEY=${KEY}`,
         `PROXMOX_CLUSTER_NAME=${PROXMOX_EXAMPLE_CLUSTER_NAME}`,
         "PVE_HOST=192.168.1.10",
         `PVE_NODES=${PROXMOX_EXAMPLE_NODES}`,
@@ -1032,7 +1030,7 @@ describe("the Docker Compose install", () => {
   test("shows the placeholder, and where to pick a key, until one is picked", () => {
     const noKey: SetupGuideContent = noKeyGuideFor("docker-compose");
     expect(envFileOf(noKey)).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
+      `ONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
     );
     expect(installStep(noKey)).toContain("Pick an ingestion key in step 1");
     expect(install).not.toContain("Pick an ingestion key in step 1");
@@ -1077,11 +1075,9 @@ describe("the Docker Compose install", () => {
     expect(withKey).toMatch(/ONEUPTIME_URL=http/);
     expect(withKey).toContain("PROXMOX_CLUSTER_NAME=my-proxmox-cluster");
     expect(withKey).toContain("docker compose up -d");
-    expect(withKey).not.toContain("<YOUR_API_KEY>");
+    expect(withKey).not.toContain("<YOUR_INGESTION_KEY>");
     expect(
-      withKey.match(
-        /ONEUPTIME_TELEMETRY_INGESTION_KEY=([0-9a-fA-F-]{36})/,
-      )?.[1],
+      withKey.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)?.[1],
     ).toBe(UUID_KEY);
 
     const byDefault: string = getSetupGuideMarkdown(
@@ -1091,9 +1087,7 @@ describe("the Docker Compose install", () => {
       }),
     );
     expect(
-      byDefault.match(
-        /ONEUPTIME_TELEMETRY_INGESTION_KEY=([0-9a-fA-F-]{36})/,
-      )?.[1],
+      byDefault.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)?.[1],
     ).toBe(UUID_KEY);
   });
 });
@@ -1799,7 +1793,7 @@ describe("drift guards against agents/ProxmoxAgent", () => {
 
   test("the install script honours a preset URL and key, which prefilling relies on", () => {
     const script: string = readAgentFile("install.sh");
-    for (const name of ["ONEUPTIME_URL", "ONEUPTIME_TELEMETRY_INGESTION_KEY"]) {
+    for (const name of ["ONEUPTIME_URL", "ONEUPTIME_INGESTION_KEY"]) {
       expect(script).toMatch(
         new RegExp(`if \\[ -z "\\$${name}" \\]; then\\s*\\n\\s*read -rp`),
       );

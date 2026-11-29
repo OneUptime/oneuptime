@@ -531,7 +531,7 @@ export function getVMwareNativeEnvFile(data: {
   vcenterName: string;
 }): string {
   return `ONEUPTIME_URL=${data.oneuptimeUrl}
-ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}
+ONEUPTIME_INGESTION_KEY=${data.apiKey}
 VMWARE_VCENTER_NAME=${systemdEnvQuote(data.vcenterName)}
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -610,9 +610,7 @@ export function getVMwareInstallScriptCommand(data: {
     if (data.oneuptimeUrl !== SETUP_GUIDE_URL_PLACEHOLDER) {
       environment.push(`ONEUPTIME_URL=${shellQuote(data.oneuptimeUrl)}`);
     }
-    environment.push(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-    );
+    environment.push(`ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`);
   }
 
   return [
@@ -676,7 +674,7 @@ export function getVMwareEnvFile(data: {
   vcenterName: string;
 }): string {
   return `ONEUPTIME_URL=${data.oneuptimeUrl}
-ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}
+ONEUPTIME_INGESTION_KEY=${data.apiKey}
 VMWARE_VCENTER_NAME=${shellQuote(data.vcenterName)}
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
@@ -1004,7 +1002,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
 | Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${context.oneuptimeUrl}\`) |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
 | \`VMWARE_VCENTER_NAME\` | Yes | The name this vCenter registers under in OneUptime. Stamped on every metric as the \`vmware.vcenter.name\` resource attribute. Keep it stable — changing it registers a new vCenter (default: \`vmware-vcenter\`) |
 | \`VCENTER_ENDPOINT\` | Yes | Scheme + host of vCenter Server or a standalone ESXi host, **without** \`/sdk\`, e.g. \`https://vcsa.example.com\` |
 | \`VCENTER_USERNAME\` | Yes | vSphere user with the Read-Only role, e.g. \`oneuptime@vsphere.local\` (or \`DOMAIN\\user\` for an Active Directory identity source)${userQuoting} |

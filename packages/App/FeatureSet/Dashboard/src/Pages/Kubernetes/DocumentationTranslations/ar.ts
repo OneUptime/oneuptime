@@ -19,8 +19,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "استبدل `my-cluster` باسم لهذا العنقود، مثل `prod-us-east-1`. بهذا الاسم يظهر العنقود في OneUptime، لذا أبقه ثابتًا: الاسم الجديد يسجّل عنقودًا جديدًا.",
   "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
     "يفعّل `--set aiAgent.enabled=true` **تحقيقات الذكاء الاصطناعي** كما يفعل الـ chart افتراضيًا: يحقق الذكاء الاصطناعي من OneUptime في حوادث هذا العنقود وتنبيهاته باستخدام kubectl للقراءة فقط، عبر وكيل الذكاء الاصطناعي في Kubernetes.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "اختر مفتاح استيعاب في الخطوة 1 لملء `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "اختر مفتاح استيعاب في الخطوة 1 لملء `<YOUR_INGESTION_KEY>`.",
   "You should see:": "يُفترض أن ترى:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "المجمّع ووكيل الذكاء الاصطناعي في Kubernetes، إضافةً إلى Pod واحد من `-logs` وPod واحد من `-ebpf` على كل عقدة. حين تصبح في حالة `Running` يظهر العنقود تلقائيًا في قسم **Kubernetes**، عادةً خلال دقيقة أو دقيقتين.",

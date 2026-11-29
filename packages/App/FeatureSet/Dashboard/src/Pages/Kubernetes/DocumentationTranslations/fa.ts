@@ -19,8 +19,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`my-cluster` را با نامی برای این خوشه جایگزین کنید، مثلاً `prod-us-east-1`. خوشه با همین نام در OneUptime نشان داده می‌شود، پس آن را ثابت نگه دارید: نام تازه یک خوشه تازه ثبت می‌کند.",
   "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
     "`--set aiAgent.enabled=true` همان‌طور که chart به‌طور پیش‌فرض انجام می‌دهد، **بررسی‌های هوش مصنوعی** را روشن می‌کند: هوش مصنوعی OneUptime از طریق عامل هوش مصنوعی Kubernetes و با kubectl فقط‌خواندنی، رخدادها و هشدارهای این خوشه را بررسی می‌کند.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "برای پر شدن `<YOUR_API_KEY>`، در مرحله 1 یک کلید دریافت داده انتخاب کنید.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "برای پر شدن `<YOUR_INGESTION_KEY>`، در مرحله 1 یک کلید دریافت داده انتخاب کنید.",
   "You should see:": "باید این را ببینید:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "کالکتور و عامل هوش مصنوعی Kubernetes، به‌علاوه یک پاد `-logs` و یک پاد `-ebpf` روی هر گره. وقتی همه `Running` شوند، خوشه خودکار در بخش **Kubernetes** نمایان می‌شود، معمولاً ظرف یکی دو دقیقه.",

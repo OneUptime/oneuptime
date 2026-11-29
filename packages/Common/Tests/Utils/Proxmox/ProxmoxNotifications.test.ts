@@ -347,12 +347,12 @@ describe("ProxmoxNotifications - the setup commands", () => {
       buildProxmoxNotificationSetupCommands({
         oneUptimeUrl: "https://oneuptime.com",
         clusterName: "my-proxmox-cluster",
-        ingestionKey: "<YOUR_API_KEY>",
+        ingestionKey: "<YOUR_INGESTION_KEY>",
       }),
     ) as [Array<string>];
     expect(valuesOf(target, "--secret").map(decodeProperty)[0]).toEqual({
       name: "token",
-      value: "<YOUR_API_KEY>",
+      value: "<YOUR_INGESTION_KEY>",
     });
   });
 

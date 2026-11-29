@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 변수 | 필수 | 설명 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 예 | OneUptime 인스턴스의 URL(예: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | 예 | 1단계의 텔레메트리 수집 키 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 예 | 1단계의 텔레메트리 수집 키 |",
   "| `DOCKER_SWARM_CLUSTER_NAME` | Yes | The cluster's name in OneUptime, and its join key: stamped on every signal as the `docker.swarm.cluster.name` resource attribute. Defaults to `docker-swarm` |":
     "| `DOCKER_SWARM_CLUSTER_NAME` | 예 | OneUptime에서의 클러스터 이름이자 연결 키입니다. 모든 신호에 리소스 속성 `docker.swarm.cluster.name`으로 붙습니다. 기본값은 `docker-swarm` |",
   "| `DOCKER_SWARM_NODE_NAME` | No | This node's name, stamped on its containers' metrics and logs as `docker.swarm.node.name` — what a Docker Swarm monitor's **Node Name** filter matches. The install script sets it to the node's hostname, the name `docker node ls` shows. Empty: no node name is stamped |":
@@ -80,8 +80,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "각 작업의 메트릭에는 그 컨테이너(`container.name`, `container.image.name`, 그리고 `docker_stats` 리시버가 붙이는 `container.runtime=docker`), 서비스(`docker.swarm.service.name`), 노드(`docker.swarm.node.id`, 그리고 `DOCKER_SWARM_NODE_NAME`에서 오는 `docker.swarm.node.name`)가 붙습니다. 에이전트는 모든 것에 `docker.swarm.cluster.name`을 붙이고 `host.name`은 절대 붙이지 않으므로, OneUptime은 각 노드를 독립된 호스트나 Docker 호스트로 등록하지 않고 텔레메트리를 이 swarm 클러스터에 귀속시킵니다.",
   "Run the diagnostic script on the manager node. It checks the containers, that the inventory poller is on a manager, the snapshot file, the cluster name and the key — and asks OneUptime directly whether it accepts the ingestion key. A rejected key (`401` or `422`) otherwise shows only as an easy-to-miss `Exporting failed` line in the collector's logs.":
     "manager 노드에서 진단 스크립트를 실행합니다. 컨테이너, 인벤토리 폴러가 manager에 있는지, 스냅샷 파일, 클러스터 이름과 키를 확인하고, 수집 키를 받아들이는지 OneUptime에 직접 묻습니다. 그러지 않으면 거부된 키(`401` 또는 `422`)는 컬렉터 로그의 놓치기 쉬운 `Exporting failed` 줄로만 드러납니다.",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
-    "그 밖에는 컬렉터의 로그(`/opt/oneuptime-docker-swarm-agent`에서 `docker compose logs oneuptime-docker-swarm-agent`), `/opt/oneuptime-docker-swarm-agent/.env`의 `ONEUPTIME_SERVICE_TOKEN`과 `ONEUPTIME_URL`이 올바른지, manager가 OneUptime 인스턴스에 연결할 수 있는지 확인하세요.",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
+    "그 밖에는 컬렉터의 로그(`/opt/oneuptime-docker-swarm-agent`에서 `docker compose logs oneuptime-docker-swarm-agent`), `/opt/oneuptime-docker-swarm-agent/.env`의 `ONEUPTIME_INGESTION_KEY`과 `ONEUPTIME_URL`이 올바른지, manager가 OneUptime 인스턴스에 연결할 수 있는지 확인하세요.",
   "Confirm the poller runs on a manager: `docker node ls` must succeed there. Then look for `failed to emit ...` lines in its logs:":
     "폴러가 manager에서 실행되는지 확인합니다. 거기서 `docker node ls`가 성공해야 합니다. 그런 다음 로그에서 `failed to emit ...` 줄을 찾습니다:",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in `/opt/oneuptime-docker-swarm-agent` shows it.":
@@ -99,8 +99,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "물어보면 1단계에 표시된 OneUptime URL과 수집 키를 입력하고, 클러스터 이름에는 **`swarm-1`** 값을 정확히 그대로 입력합니다. 다르면 데이터가 새 클러스터로 등록됩니다.",
   "Replace `my-swarm` with a name for this cluster, such as `prod-swarm`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "`my-swarm`을 이 클러스터의 이름(예: `prod-swarm`)으로 바꿉니다. OneUptime에서 클러스터가 이 이름으로 표시되므로 바꾸지 마세요. 새 이름은 새 클러스터로 등록됩니다.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "Add this node's name to it. The collector puts it on the node's container metrics, and a Docker Swarm monitor's **Node Name** filter matches it:":
     "여기에 이 노드의 이름을 추가합니다. 컬렉터는 이를 노드의 컨테이너 메트릭에 붙이고, Docker Swarm 모니터의 **노드 이름** 필터가 이것과 일치합니다:",
   "Then start it:": "그런 다음 시작합니다:",
@@ -117,8 +117,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "**Upgrade** — the collector image is pinned in docker-compose.yml and its config is a file next to it, so pulling alone does not move the agent forward. Download the three files again (the commands in step 2 — then re-apply any change you made to docker-compose.yml), and in the agent's folder:":
     "**업그레이드**: 컬렉터 이미지는 docker-compose.yml에 고정되어 있고 설정은 옆에 있는 파일이므로, 이미지를 받기만 해서는 에이전트가 새로워지지 않습니다. 세 파일을 다시 내려받고(2단계의 명령. 그런 다음 docker-compose.yml에 했던 변경을 다시 적용합니다) 에이전트 폴더에서:",
   "**Uninstall** — in the agent's folder:": "**제거**: 에이전트 폴더에서:",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
-    "그 밖에는 컬렉터의 로그(에이전트 폴더에서 `docker compose logs oneuptime-docker-swarm-agent`), docker-compose.yml 옆의 `.env`에 있는 `ONEUPTIME_SERVICE_TOKEN`과 `ONEUPTIME_URL`이 올바른지, manager가 OneUptime 인스턴스에 연결할 수 있는지 확인하세요.",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
+    "그 밖에는 컬렉터의 로그(에이전트 폴더에서 `docker compose logs oneuptime-docker-swarm-agent`), docker-compose.yml 옆의 `.env`에 있는 `ONEUPTIME_INGESTION_KEY`과 `ONEUPTIME_URL`이 올바른지, manager가 OneUptime 인스턴스에 연결할 수 있는지 확인하세요.",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in the agent's folder shows it.":
     "텔레메트리가 15분 동안 없으면 클러스터는 연결 끊김으로 표시됩니다. 컬렉터 컨테이너(`oneuptime-docker-swarm-agent`)가 계속 실행되는지 확인하세요. 에이전트 폴더에서 `docker compose ps`를 실행하면 보입니다.",
   "The daemon refuses a client newer than its own maximum, the collector exits with it, and the container restart-loops. The collector pins a version only when `DOCKER_API_VERSION` names one, and older agent files pinned `1.44`, which Docker Engine 20.10 to 24 refuse. Download the agent's files again (step 2), which leave the version empty. Then take any `DOCKER_API_VERSION=` line with a version out of the `.env` next to docker-compose.yml, or set it empty — `DOCKER_API_VERSION=` — and run `docker compose up -d` in the agent's folder, on every node the collector runs on. The collector then negotiates the version with the daemon.":

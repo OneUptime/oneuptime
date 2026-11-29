@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "主機能透過網路連到你的 OneUptime 執行個體",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "將其儲存為 `config.yaml`，放在你將要執行 `docker run` 的目錄中——第 3 步會把它掛載到容器裡。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_INGESTION_KEY>`。",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`、`--pid host` 與 `/hostfs` 繫結掛載讓 `hostmetrics` 與 `process` 擷取器從主機核心而不是容器讀取 CPU、記憶體、磁碟以及每個處理程序的資訊。沒有這些，你只會看到收集器容器本身的指標。",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":
