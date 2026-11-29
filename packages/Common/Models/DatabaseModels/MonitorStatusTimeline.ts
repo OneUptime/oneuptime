@@ -32,6 +32,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @TenantColumn("projectId")
 @Index(["monitorId", "projectId", "startsAt"]) // Composite index for efficient timeline queries
 @Index(["monitorId", "startsAt"]) // Alternative index for monitor-specific timeline queries
+/*
+ * Open status timeline rows (endsAt IS NULL): boot/daily reconciler and live
+ * monitor status lookups read only the single open row per monitor instead of
+ * scanning the full historical timeline (#11747).
+ */
+@Index(["monitorId", "startsAt"], {
+  where: '"endsAt" IS NULL AND "deletedAt" IS NULL',
+})
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -79,7 +87,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Entity({
   name: "MonitorStatusTimeline",
 })
-@Index(["monitorId", "startsAt"])
 @TableMetadata({
   tableName: "MonitorStatusTimeline",
   singularName: "Monitor Status Event",

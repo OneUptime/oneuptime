@@ -30,6 +30,26 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Entity({
   name: "RunnerJob",
 })
+/*
+ * Partial pending-job indexes for agent/runner polling (`claimNextJob` and
+ * `claimNextGlobalJob`, #11747). Only Pending live rows are indexed so
+ * completed jobs add zero index bloat while claims run as index scans.
+ */
+@Index(["targetAgentId", "createdAt"], {
+  where: `"status" = 'Pending' AND "deletedAt" IS NULL`,
+})
+@Index(["targetKubernetesAiAgentId", "createdAt"], {
+  where: `"status" = 'Pending' AND "deletedAt" IS NULL`,
+})
+@Index(["targetResourceAiAgentId", "createdAt"], {
+  where: `"status" = 'Pending' AND "deletedAt" IS NULL`,
+})
+@Index(["projectId", "createdAt"], {
+  where: `"status" = 'Pending' AND "deletedAt" IS NULL`,
+})
+@Index(["createdAt"], {
+  where: `"runsOnGlobalRunner" = true AND "targetAgentId" IS NULL AND "status" = 'Pending' AND "deletedAt" IS NULL`,
+})
 @TableMetadata({
   tableName: "RunnerJob",
   singularName: "Runner Job",

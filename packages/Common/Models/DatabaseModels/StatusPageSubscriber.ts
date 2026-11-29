@@ -95,6 +95,7 @@ import StatusPageEventType from "../../Types/StatusPage/StatusPageEventType";
 })
 @Index(["statusPageId", "subscriberEmail"]) // Dedupe lookup on email subscribe
 @Index(["statusPageId", "subscriberPhone"]) // Dedupe lookup on phone subscribe
+@Index(["statusPageId", "createdAt"]) // Paginated subscribers list per status page (#11747)
 export default class StatusPageSubscriber extends BaseModel {
   @ColumnAccessControl({
     create: [

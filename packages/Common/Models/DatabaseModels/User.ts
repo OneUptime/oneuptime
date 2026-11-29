@@ -45,6 +45,9 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Entity({
   name: "User",
 })
+@Index(["isMasterAdmin"], {
+  where: '"isMasterAdmin" = true',
+})
 @TableMetadata({
   tableName: "User",
   singularName: "User",
