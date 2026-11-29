@@ -44,6 +44,7 @@ Haz clic en **Editar Usuario** y cambia lo que necesites:
 - **Correo electrónico**: la dirección con la que inicias sesión. Si la cambias, OneUptime envía un enlace a la nueva dirección, y tu dirección cambia cuando lo abres. Hasta entonces inicias sesión con la actual, y **Cancelar cambio** detiene el cambio. La dirección propia de un administrador principal cambia de inmediato. Si el enlace caduca, **Volver a enviar el enlace** envía uno nuevo. Cada vez que cambia tu dirección, OneUptime envía un correo a la dirección que tenías.
 - **Nombre completo**: el nombre que tu equipo ve en todo OneUptime.
 - **Zona horaria**: la zona horaria en la que el panel muestra y lee las horas, y la de las horas de las notificaciones que se te envían.
+- **Formato de hora**: **12 horas** (5:14 PM) o **24 horas** (17:14), para todas las horas que muestra el panel, también en sus gráficos, y para las horas de las notificaciones que se te envían. **Automático (según tu navegador)**, el valor predeterminado, sigue a tu navegador en el panel, y las notificaciones usan entonces 12 horas.
 - **Idioma**: el idioma del panel en cada navegador en el que inicies sesión, y el de tus avisos de guardia. Sin definir, tus avisos están en inglés y el panel sigue a tu navegador.
 
 Haz clic en **Guardar cambios**.

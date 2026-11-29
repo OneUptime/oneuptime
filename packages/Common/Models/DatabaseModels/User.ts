@@ -27,6 +27,7 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
 import Timezone from "../../Types/Timezone";
+import { ClockFormat } from "../../Types/UserClock";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation({
@@ -587,6 +588,34 @@ class User extends UserModel {
     unique: false,
   })
   public language?: string = undefined;
+
+  /*
+   * The 12- or 24-hour clock OneUptime writes this person's times on
+   * (Types/UserClock): "12-hour", "24-hour", or empty for Automatic - the
+   * browser's clock in the Dashboard and 12-hour in what OneUptime sends
+   * them, as before. Their own to set, on User Profile's Time Format, beside
+   * their time zone and language.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [Permission.CurrentUser],
+    update: [Permission.CurrentUser],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Time Format",
+    description:
+      'The clock OneUptime writes this person\'s times on: "12-hour" or "24-hour". Empty means Automatic: the browser\'s clock in the Dashboard, and 12-hour in emails and messages.',
+    example: "24-hour",
+    allowedValues: Object.values(ClockFormat),
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+    unique: false,
+  })
+  public clockFormat?: string = undefined;
 
   @ColumnAccessControl({
     create: [],
