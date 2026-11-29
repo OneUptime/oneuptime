@@ -61,6 +61,7 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
 });
 
 import CloudConnectionsTable from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Connect/CloudConnectionsTable";
+import { LinkedConnectionState } from "../../../../App/FeatureSet/Dashboard/src/Components/Connections/LinkedConnection";
 import { CLOUD_STREAM_COMMAND_MAX_HEIGHT } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Connect/CloudStreamParts";
 import {
   READ_NOW_GIVE_UP_MS,
@@ -209,12 +210,14 @@ async function tick(milliseconds: number): Promise<void> {
 function renderTable(
   updateGate: PermissionGateResult = { isAllowed: true },
   onEdit: MockFunction = getJestMockFunction(),
+  linkedConnection?: LinkedConnectionState | undefined,
 ): void {
   render(
     <MemoryRouter>
       <CloudConnectionsTable
         refreshToggle="0"
         updateGate={updateGate}
+        linkedConnection={linkedConnection}
         resourcesRoute={RESOURCES_ROUTE}
         onEdit={onEdit}
         onConnectionsLoaded={getJestMockFunction()}
@@ -296,6 +299,78 @@ describe("what the list reads", () => {
         },
       ),
     ).toEqual(["Account", "Status", "Resources"]);
+  });
+});
+
+/*
+ * #11553: a security case's link names the AWS connection it means. For a
+ * reader who may only see connections, the page opens the list on it: the
+ * list reads that one connection, and says which it is, with the way back
+ * to all of them.
+ */
+describe("a list opened on the connection a link names (#11553)", () => {
+  const LINKED_ID: string = "5d0c2a7e-0000-4000-8000-00000000c0de";
+
+  function linked(
+    connection: LinkedConnectionState["connection"],
+    showAll: MockFunction = getJestMockFunction(),
+  ): LinkedConnectionState {
+    return {
+      filterId: LINKED_ID,
+      connection,
+      showAll: showAll as unknown as () => void,
+    };
+  }
+
+  test("reads that one connection of this project, and names it above its row, with Show all connections", () => {
+    const showAll: MockFunction = getJestMockFunction();
+
+    renderTable(
+      { isAllowed: false, disabledReason: "Read only." },
+      getJestMockFunction(),
+      linked({ id: LINKED_ID, name: "Production" }, showAll),
+    );
+
+    const query: JSONObject = tableProps()["query"] as JSONObject;
+
+    expect(query["projectId"]?.toString()).toBe(PROJECT_ID);
+    expect(query["_id"]).toBe(LINKED_ID);
+
+    const { container } = render(
+      <MemoryRouter>
+        {tableProps()["topContent"] as React.ReactElement}
+      </MemoryRouter>,
+    );
+    const notice: HTMLElement = within(container).getByTestId(
+      "cloud-connections-linked-connection",
+    );
+
+    expect(notice).toHaveTextContent(
+      "Showing Production, the connection a security case links to.",
+    );
+    expect(notice).toHaveTextContent("Show all connections");
+
+    fireEvent.click(within(notice).getByRole("button"));
+
+    expect(showAll).toHaveBeenCalledTimes(1);
+  });
+
+  test("while its name is read the list is on it already, and says nothing yet", () => {
+    renderTable(
+      { isAllowed: false, disabledReason: "Read only." },
+      getJestMockFunction(),
+      linked(null),
+    );
+
+    expect((tableProps()["query"] as JSONObject)["_id"]).toBe(LINKED_ID);
+    expect(tableProps()["topContent"]).toBeUndefined();
+  });
+
+  test("with no link, every connection of the project, and no notice", () => {
+    renderTable();
+
+    expect(tableProps()["query"] as JSONObject).not.toHaveProperty("_id");
+    expect(tableProps()["topContent"]).toBeUndefined();
   });
 });
 
