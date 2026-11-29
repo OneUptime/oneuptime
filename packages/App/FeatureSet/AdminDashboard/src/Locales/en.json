@@ -4700,5 +4700,8 @@
   "Probe scheduling": "Probe scheduling",
   "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.",
   "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.",
-  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do."
+  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
+  "Rename": "Rename",
+  "Rename {{itemName}}": "Rename {{itemName}}",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has."
 }

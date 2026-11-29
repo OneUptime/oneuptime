@@ -4700,5 +4700,8 @@
   "Probe scheduling": "프로브 작업 분배",
   "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "{{time}}부터 프로브의 작업 요청 대부분에 {{replicas}}이(가) 사용 중이라고 응답하고 있어, {{probes}}가 작업을 받지 못하고 있습니다. 이 프로브들의 모니터는 늦게 확인되거나 전혀 확인되지 않습니다.",
   "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "이름이 나온 App 레플리카를 다시 시작하고, 로그에서 프로브 경보 줄을 확인하세요. 슬롯이 부족할 뿐이라면 PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS를 높이세요. /metrics/probe-scheduling에서 각 레플리카가 프로브에 작업을 어떻게 나눠 주는지 볼 수 있습니다.",
-  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "프로브에서 바꿀 것은 없습니다. App 레플리카가 이 프로브에 작업을 넘기지 않고 있으며(위의 프로브 작업 분배 참고), 다시 넘기면 곧 따라잡습니다."
+  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "프로브에서 바꿀 것은 없습니다. App 레플리카가 이 프로브에 작업을 넘기지 않고 있으며(위의 프로브 작업 분배 참고), 다시 넘기면 곧 따라잡습니다.",
+  "Rename": "이름 바꾸기",
+  "Rename {{itemName}}": "{{itemName}} 이름 바꾸기",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "선택기에는 각 항목({{kind}})이 이름으로만 표시됩니다. 이 항목에는 이 프로젝트의 다른 어떤 항목({{kind}})도 쓰지 않는 이름을 붙이세요."
 }

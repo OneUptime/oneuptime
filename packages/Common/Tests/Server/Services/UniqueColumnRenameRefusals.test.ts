@@ -33,6 +33,7 @@ import NameTakenException, {
   NAME_TAKEN_BY_ARCHIVED_REFUSAL_CODE,
   NAME_TAKEN_REFUSAL_CODE,
   REFUSAL_CODE_FIELD,
+  TAKEN_BY_ID_FIELD,
 } from "../../../Types/Exception/NameTakenException";
 import ValueTakenException, {
   TAKEN_FIELD_DETAIL,
@@ -101,6 +102,10 @@ jest.mock("../../../Server/Utils/Logger");
  *     is matched to by name, incident custom fields, runbook and workflow
  *     variables, watchlists, labels) refuses it once, in its own words,
  *     with the code.
+ *
+ * A refused name names the record that has it, by its id (takenById), to
+ * the owner who may read it, so Terraform can say which record to import
+ * (#11397).
  *
  * Records that already share a name - from before this rule - stay as they
  * are: each can still be edited and renamed apart, never onto another's
@@ -439,12 +444,23 @@ async function refusalOf(write: Promise<unknown>): Promise<unknown> {
   throw new Error("Expected the write to be refused.");
 }
 
-function expectNameTaken(error: unknown, code: string): void {
+/*
+ * The refusal's code, and the record that has the name by its id: the
+ * caller here may read it (#11397).
+ */
+function expectNameTaken(
+  error: unknown,
+  code: string,
+  takenById: string = HOLDER_ID,
+): void {
   expect(error).toBeInstanceOf(NameTakenException);
   // Still bad data, at 400, for everything that reads it as such.
   expect(error).toBeInstanceOf(BadDataException);
   expect((error as NameTakenException).code).toBe(400);
-  expect(getErrorDetails(error)).toEqual({ [REFUSAL_CODE_FIELD]: code });
+  expect(getErrorDetails(error)).toEqual({
+    [REFUSAL_CODE_FIELD]: code,
+    [TAKEN_BY_ID_FIELD]: takenById,
+  });
 }
 
 // What a create of the kind is refused with when a record in service has the name.
@@ -807,10 +823,14 @@ describe("a rename, through the API's own PUT route", () => {
         NAME_TAKEN_REFUSAL_CODE,
       );
 
+      // The record that has the name, which the owner may read (#11397).
+      expect(answer.bodies[0]![TAKEN_BY_ID_FIELD]).toBe(HOLDER_ID);
+
       if (!kind.isCheckedByService) {
         expect(answer.bodies[0]).toEqual({
           error: createRefusal(kind),
           [REFUSAL_CODE_FIELD]: NAME_TAKEN_REFUSAL_CODE,
+          [TAKEN_BY_ID_FIELD]: HOLDER_ID,
         });
       }
 
@@ -924,9 +944,11 @@ describe("records that already share a name", () => {
   test("a third record renamed onto the twins' name is refused, and the twins keep it", async () => {
     const table: InMemoryTable = twinsTable();
 
+    // One of the twins, in service, by its id.
     expectNameTaken(
       await refusalOf(rename(severities, "Critical", { id: HOLDER_ID })),
       NAME_TAKEN_REFUSAL_CODE,
+      RENAMED_ID,
     );
     expect(table.updates).toEqual([]);
     expect(table.get(RENAMED_ID)!["name"]).toBe("Critical");
@@ -974,6 +996,7 @@ describe("one update of several records", () => {
     expectNameTaken(
       await refusalOf(renameAll(severities, "major")),
       NAME_TAKEN_REFUSAL_CODE,
+      RENAMED_ID,
     );
     expect(table.updates).toEqual([]);
   });
@@ -1021,6 +1044,7 @@ describe("one update of several records", () => {
         }),
       ),
       NAME_TAKEN_REFUSAL_CODE,
+      TWIN_ID,
     );
     expect(table.updates).toEqual([]);
   });

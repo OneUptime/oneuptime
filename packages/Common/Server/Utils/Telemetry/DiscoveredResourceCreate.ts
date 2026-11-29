@@ -4,6 +4,7 @@ import Query from "../../Types/Database/Query";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import Select from "../../Types/Database/Select";
 import Sort from "../../Types/Database/Sort";
+import NameTakenBy from "../Database/NameTakenBy";
 import CaptureSpan from "./CaptureSpan";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import NameTakenException, {
@@ -308,9 +309,13 @@ export default class DiscoveredResourceCreate {
       });
 
       if (sameName) {
-        const holder: NameHolder = {
+        // Its id beside it, where the caller may read it (NameTakenBy, #11397).
+        const holder: NameHolder = await NameTakenBy.getHolder({
+          service: data.service,
+          record: sameName,
           isArchived: readColumn(sameName, "isArchived") === true,
-        };
+          props: data.createBy.props,
+        });
 
         // With the code a program tells a taken name by (#10065).
         throw new NameTakenException(

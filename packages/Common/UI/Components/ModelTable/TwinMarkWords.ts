@@ -53,6 +53,20 @@ export const TWIN_MARKS_NOTE: PluralTemplate = {
 // Beside the pill: "Created Nov 5, 2026", the words the pickers use (#10064).
 export const TWIN_MARK_CREATED: string = SHARED_NAME_CREATED_DETAIL;
 
+/*
+ * A marked row's Rename (#11398): the row's button - short, as the row
+ * names its record - and its title in the ⋯ menu, which is its dialog's
+ * title and button too ("Rename Monitor", translateNamedAction), with what
+ * the dialog says under its title.
+ */
+export const TWIN_RENAME_BUTTON: string = translationKey("Rename");
+
+export const TWIN_RENAME_ACTION: string = translationKey("Rename {{itemName}}");
+
+export const TWIN_RENAME_DESCRIPTION: string = translationKey(
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.",
+);
+
 // The marks' test ids: the pill and the note are the four kinds' (#9746).
 export const TWIN_MARK_PILL_TEST_ID: string = "shared-name-pill";
 export const TWIN_MARKS_NOTE_TEST_ID: string = "shared-names-note";

@@ -68732,6 +68732,8 @@
   "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英国和加拿大的邮政编码，以及 zip 等词旁边或 address.zip 等键下的美国 ZIP 码。",
   "Enter the email address to send the test email to.": "请输入要接收测试电子邮件的邮箱地址。",
   "Microsoft Graph did not take the test email. Check that the app has the Mail.Send application permission with admin consent, that OAuth Scope is https://graph.microsoft.com/.default, and that From Email is a licensed mailbox in your tenant.": "Microsoft Graph 未接收测试电子邮件。请检查应用是否拥有经管理员同意的 Mail.Send 应用程序权限、OAuth 范围是否为 https://graph.microsoft.com/.default，以及发件人邮箱是否为租户中已获许可的邮箱。",
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "选择器仅按名称显示每个 {{kind}}。请为它取一个与此项目中其他 {{kind}} 都不同的名称。",
+  "Rename {{itemName}}": "重命名 {{itemName}}",
   "That plan is not one this server offers, so nothing was changed or charged. Choose one of these plans: {{plans}}.": "此服务器不提供该套餐，因此未做任何更改，也未收取任何费用。请从以下套餐中选择一个：{{plans}}。",
   "The OAuth sign-in to the mail server failed, so the test email was not sent. Check the OAuth Client ID, OAuth Client Secret, OAuth Token URL and OAuth Scope, and that admin consent was granted. If your Microsoft 365 tenant has SMTP AUTH turned off, set Transport to Microsoft Graph.": "通过 OAuth 登录邮件服务器失败，因此未发送测试电子邮件。请检查 OAuth 客户端 ID、OAuth 客户端密钥、OAuth 令牌 URL 和 OAuth 范围，以及是否已授予管理员同意。如果您的 Microsoft 365 租户关闭了 SMTP AUTH，请将传输设置为 Microsoft Graph。",
   "The SMTP server did not take the test email. Check the Hostname, Port, Username and Password. If your server does not offer TLS, turn Require TLS off under More fields, then send the test again.": "SMTP 服务器未接收测试电子邮件。请检查主机名、端口、用户名和密码。如果您的服务器不提供 TLS，请在更多字段中关闭要求 TLS，然后重新发送测试。",

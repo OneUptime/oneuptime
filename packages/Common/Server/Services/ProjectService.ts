@@ -18,6 +18,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import logger, { LogAttributes } from "../Utils/Logger";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
@@ -1559,22 +1560,26 @@ export class ProjectService extends ProjectReferencesService<Model> {
     // check if the user has the project with the same name. If yes, reject.
 
     let existingProjectWithSameNameCount: number = 0;
+
+    // The caller's own projects with the name, as the check reads them.
+    const ownProjectWithSameName: Query<Model> = {
+      _id: QueryHelper.any(
+        data.props.userGlobalAccessPermission?.projectIds.map(
+          (item: ObjectID) => {
+            return item.toString();
+          },
+        ) || [],
+      ),
+      name: QueryHelper.findWithSameText(data.data.name!),
+    };
+
     if (
       data.props.userGlobalAccessPermission &&
       data.props.userGlobalAccessPermission?.projectIds.length > 0
     ) {
       existingProjectWithSameNameCount = (
         await this.countBy({
-          query: {
-            _id: QueryHelper.any(
-              data.props.userGlobalAccessPermission?.projectIds.map(
-                (item: ObjectID) => {
-                  return item.toString();
-                },
-              ) || [],
-            ),
-            name: QueryHelper.findWithSameText(data.data.name!),
-          },
+          query: ownProjectWithSameName,
           props: {
             isRoot: true,
           },
@@ -1582,10 +1587,26 @@ export class ProjectService extends ProjectReferencesService<Model> {
       ).toNumber();
     }
 
-    // With the code a program tells a taken name by (#10065).
+    /*
+     * With the code a program tells a taken name by (#10065), and the
+     * project that has it, by its id (NameTakenBy, #11397). It is one of the
+     * person's own: the check's query holds it to the projects their access
+     * says they belong to, and every member reads their project (Project
+     * User, which membership itself grants, is one of its reads). A new
+     * project is asked for outside any project, so the props of the request
+     * hold no permission in that one: it is read as OneUptime, by that
+     * query alone.
+     */
     if (existingProjectWithSameNameCount > 0) {
       throw new NameTakenException(
         "You already have a project with the same name. Choose another name.",
+        await NameTakenBy.find({
+          service: this,
+          query: ownProjectWithSameName,
+          props: {
+            isRoot: true,
+          },
+        }),
       );
     }
 

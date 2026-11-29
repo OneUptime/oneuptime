@@ -266,6 +266,8 @@ Incident Severity with the same name already exists.
 - `"refusalCode": "name_taken"`：一筆正在使用的記錄占用了該名稱。由於沒有寫入任何內容，一旦這筆記錄讓出該名稱，就可以再次傳送同一請求：Terraform 提供者會在最多 30 秒內再次請求。
 - `"refusalCode": "name_taken_by_archived"`：只有一筆已封存的記錄占用了該名稱。請取消封存這筆記錄，或另選一個名稱：再次傳送請求無濟於事，Terraform 提供者也不會再次傳送。
 
+每個這類拒絕還包含 `takenById`，即占用該名稱的記錄的 ID，前提是你的金鑰可以讀取該記錄，這樣程式就可以直接開啟該記錄，或將其匯入 Terraform，而不必去尋找它。對於你的金鑰無法讀取的記錄，拒絕只會說明該名稱已被占用。
+
 以任意大小寫再次傳送記錄自身名稱的更新不算重新命名，因此先前同名的記錄仍然可以修改，也可以重新命名以區分開來，但絕不能改成其他記錄的名稱。對於團隊、標籤、待命策略和待命排程，`GET /api/shared-names/team`（或 `label`、`on-call-policy`、`on-call-schedule`）會回答哪些記錄同名：`{"groups": [["<id>", "<id>"]]}`，每個群組是名稱讀起來相同的記錄中你的金鑰可以讀取的那些記錄的 ID。已封存的標籤和待命策略不計在內。
 
 要求名稱唯一的專案（新專案預設如此）會以相同的代碼對你命名的大多數其他類型執行同樣的規則，包括監測器、監測器群組、探測器、範本、API 金鑰和管道。專案的 `requireUniqueNames` 說明是否如此，專案擁有者或專案管理員可以在儀表板的專案設定中變更它：
@@ -274,7 +276,7 @@ Incident Severity with the same name already exists.
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-這類拒絕還包含 `takenById`，即占用該名稱的記錄的 ID，前提是你的金鑰可以讀取該記錄。在專案要求名稱唯一之前就已同名的記錄會保留名稱，直到被重新命名；一次更新也不能為多筆同類記錄設定同一個名稱。`GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` 會在你傳送之前回答名稱是否已被占用，`GET /api/unique-names/duplicates` 依類型列出專案中被多次使用的名稱。`GET /api/shared-names/Monitor`（或該設定涵蓋的任何其他類型的資料表名稱）會像儀表板中的清單標示它們那樣，回答該類型的哪些記錄同名：`{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`，每個群組是你的金鑰可以讀取的兩筆或更多記錄，並附有每筆記錄的建立時間。已封存的記錄與正在使用的記錄分開分組。
+在專案要求名稱唯一之前就已同名的記錄會保留名稱，直到被重新命名；一次更新也不能為多筆同類記錄設定同一個名稱。`GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` 會在你傳送之前回答名稱是否已被占用，`GET /api/unique-names/duplicates` 依類型列出專案中被多次使用的名稱。`GET /api/shared-names/Monitor`（或該設定涵蓋的任何其他類型的資料表名稱）會像儀表板中的清單標示它們那樣，回答該類型的哪些記錄同名：`{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`，每個群組是你的金鑰可以讀取的兩筆或更多記錄，並附有每筆記錄的建立時間。已封存的記錄與正在使用的記錄分開分組。
 
 #### 其他記錄已在使用的值
 
