@@ -35,6 +35,7 @@ import {
 } from "./XenOrchestraCollector";
 import { VSphereCertificateError } from "../VMware/VSphereTls";
 import { AppVersion } from "Common/Server/EnvironmentConfig";
+import { JSONArray } from "Common/Types/JSON";
 import XcpNgCollectionErrorCode from "Common/Types/XcpNg/XcpNgCollectionError";
 import XcpNgConnectionType from "Common/Types/XcpNg/XcpNgConnectionType";
 import {
@@ -148,15 +149,55 @@ interface OpenedSession {
   session: string;
 }
 
-// The series served without a timestamp at the last read, per connection.
-const untimedSeriesByConnection: Map<
-  string,
-  Map<string, OpenMetricsSample>
-> = new Map();
+/*
+ * What each connection's last good read sent without a timestamp, and the
+ * master it was read from (server.address and server.port on its
+ * resources): the next read marks stale one that is gone, and a read that
+ * fails marks every one of them (#11318).
+ */
+interface XapiLastRead {
+  untimedSeries: Map<string, OpenMetricsSample>;
+  target: { host: string; port: number };
+}
+
+const lastReadByConnection: Map<string, XapiLastRead> = new Map();
 
 // Exported for tests.
 export function resetXapiCollectorState(): void {
-  untimedSeriesByConnection.clear();
+  lastReadByConnection.clear();
+}
+
+/*
+ * A failed read's stale markers (#11318): the series the connection's last
+ * good read served without a timestamp, each marked stale at the moment the
+ * failed read began, as the agent's prometheus receiver marks a failed
+ * scrape's (XcpNgOtlpBuilder.buildStaleMarkers) - then forgotten: a read
+ * that fails again sends nothing, and the next good read sends them with
+ * their values. Null when there is nothing to mark.
+ */
+export function takeXapiStaleMarkersOfLastRead(data: {
+  connectionId: string;
+  failedAt: Date;
+  scopeVersion: string;
+}): JSONArray | null {
+  const lastRead: XapiLastRead | undefined = lastReadByConnection.get(
+    data.connectionId,
+  );
+
+  lastReadByConnection.delete(data.connectionId);
+
+  if (!lastRead || lastRead.untimedSeries.size === 0) {
+    return null;
+  }
+
+  const stale: XcpNgOtlpBuildResult = XcpNgOtlpBuilder.buildStaleMarkers({
+    previousUntimedSeries: lastRead.untimedSeries,
+    scrapeTimeMs: data.failedAt.getTime(),
+    target: lastRead.target,
+    scopeVersion: data.scopeVersion,
+  });
+
+  return stale.resourceCount > 0 ? stale.resourceMetrics : null;
 }
 
 function keyOf(address: XcpNgAddress): string {
@@ -1010,9 +1051,37 @@ async function readMessages(data: {
 }
 
 export default class XapiCollector {
+  /*
+   * One read, reported: whatever it found, or why it failed - with the
+   * series its last good read sent marked stale, when it failed (#11318).
+   */
   public static async collect(
     job: XcpNgCollectionJob,
     dependencies: XapiCollectorDependencies = DEFAULT_XAPI_DEPENDENCIES,
+  ): Promise<XcpNgCollectionReport> {
+    const report: XcpNgCollectionReport = await XapiCollector.read(
+      job,
+      dependencies,
+    );
+
+    if (report.status === "Failed") {
+      const staleMarkers: JSONArray | null = takeXapiStaleMarkersOfLastRead({
+        connectionId: job.xcpNgConnectionId,
+        failedAt: new Date(report.collectedAt),
+        scopeVersion: dependencies.scopeVersion,
+      });
+
+      if (staleMarkers) {
+        report.resourceMetrics = staleMarkers;
+      }
+    }
+
+    return report;
+  }
+
+  private static async read(
+    job: XcpNgCollectionJob,
+    dependencies: XapiCollectorDependencies,
   ): Promise<XcpNgCollectionReport> {
     const startedAt: Date = dependencies.now();
     const report: XcpNgCollectionReport = {
@@ -1050,6 +1119,12 @@ export default class XapiCollector {
       dependencies.maxPayloadBytes ?? XCP_NG_COLLECTION_MAX_PAYLOAD_BYTES;
     let opened: OpenedSession | null = null;
     let reachedAddress: XcpNgAddress = entered;
+    /*
+     * Set once the read is reported failed - its deadline passed, or it
+     * threw: a read still running past its deadline then writes nothing,
+     * neither the report already sent nor what the next read compares with.
+     */
+    let isAbandoned: boolean = false;
 
     try {
       await withDeadline(
@@ -1144,9 +1219,9 @@ export default class XapiCollector {
               scrapeTimeMs: scrapeTimeMs,
               target: { host: reachedAddress.host, port: reachedAddress.port },
               scopeVersion: dependencies.scopeVersion,
-              previousUntimedSeries: untimedSeriesByConnection.get(
+              previousUntimedSeries: lastReadByConnection.get(
                 job.xcpNgConnectionId,
-              ),
+              )?.untimedSeries,
             });
 
             const payloadBytes: number = Buffer.byteLength(
@@ -1164,10 +1239,15 @@ export default class XapiCollector {
               );
             }
 
-            untimedSeriesByConnection.set(
-              job.xcpNgConnectionId,
-              built.untimedSeries,
-            );
+            // Reported failed at its deadline already: nothing of it is kept.
+            if (isAbandoned) {
+              return;
+            }
+
+            lastReadByConnection.set(job.xcpNgConnectionId, {
+              untimedSeries: built.untimedSeries,
+              target: { host: reachedAddress.host, port: reachedAddress.port },
+            });
 
             const master: XapiHostRecord | undefined =
               records.snapshot.hosts[pool.master];
@@ -1222,6 +1302,7 @@ export default class XapiCollector {
         )} seconds. Collect it less often, or check the pool master's load.`,
       );
     } catch (error) {
+      isAbandoned = true;
       XapiCollector.fail(
         report,
         error,
