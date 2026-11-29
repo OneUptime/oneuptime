@@ -103,12 +103,14 @@ export const RANGE_ADDRESSES_PER_MATCH: number = 20;
 export const RANGE_CANDIDATES_PER_LOOKUP: number = 1000;
 
 /*
- * The most one lookup's values may take, written as the query parameter
- * they travel in writes them. ClickHouse refuses a parameter over 128 KiB
- * (http_max_field_value_size: "Field value too long"), which 5,000 host
- * names of a batch of events (ThreatIntelEnricher's chunk) passed: the
- * whole lookup failed, and no event of the batch was tagged. Half the
- * limit leaves room for what the client adds.
+ * The most one lookup's values may take, written as the list they travel
+ * in. They travel in the request's URL, kept out of ClickHouse's records
+ * (#11623): hex encoded, twice their size, in pieces of at most 100 KiB
+ * (Statement). ClickHouse refuses a URL over 1 MiB (http_max_uri_size),
+ * and refused any one parameter over 128 KiB ("Field value too long")
+ * before the values went in pieces: 5,000 host names of a batch of events,
+ * ThreatIntelEnricher's chunk, failed the whole lookup, and no event of the
+ * batch was tagged. 64 KiB of values is 128 KiB of the URL, far inside.
  */
 export const LOOKUP_VALUES_MAX_BYTES: number = 64 * 1024;
 

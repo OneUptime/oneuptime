@@ -353,7 +353,10 @@ describe("a case's What matched for a range", () => {
   test("reads the events naming the range, or an address inside it", () => {
     const condition: Statement = indicatorCondition("198.51.100.0/24");
 
-    expect(condition.query).toContain("(hasAny(observables, {p");
+    // The range itself among the observables, kept out of ClickHouse's records (#11623).
+    expect(condition.query).toContain(
+      "(hasAny(observables, (SELECT CAST(unhex(identity({p",
+    );
     expect(condition.query).toContain(" OR arrayExists(__range_observable -> ");
     // The range's length in IPv6's 128 bits: an IPv4 /24 is the mapped /120.
     expect(condition.query).toContain(", 120).1");
@@ -382,7 +385,11 @@ describe("a case's What matched for a range", () => {
     for (const value of ["203.0.113.7", "evil.example", "0.0.0.0/0"]) {
       const condition: Statement = indicatorCondition(value);
 
-      expect(condition.query.startsWith("hasAny(observables, {p")).toBe(true);
+      expect(
+        condition.query.startsWith(
+          "hasAny(observables, (SELECT CAST(unhex(identity({p",
+        ),
+      ).toBe(true);
       expect(condition.query).not.toContain("arrayExists");
     }
   });
