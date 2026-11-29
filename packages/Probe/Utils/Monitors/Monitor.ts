@@ -1,6 +1,7 @@
 import { PROBE_INGEST_URL, PROBE_MONITOR_RETRY_LIMIT } from "../../Config";
 import ProbeUtil from "../Probe";
 import ProbeAPIRequest from "../ProbeAPIRequest";
+import ProbeResponseBatcher from "./ProbeResponseBatcher";
 import ApiMonitor, { APIResponse } from "./MonitorTypes/ApiMonitor";
 import CustomCodeMonitor from "./MonitorTypes/CustomCodeMonitor";
 import NetworkPathMonitor from "./MonitorTypes/NetworkPathMonitor";
@@ -399,11 +400,8 @@ export default class MonitorUtil {
       }
 
       if (result) {
-        // report this back to Probe API.
-        await MonitorUtil.reportResult({
-          url: URL.fromString(PROBE_INGEST_URL.toString()).addRoute(
-            "/probe/response/ingest",
-          ),
+        // Batch periodic monitor results into POST /probe/response/ingest-batch (#11744).
+        await ProbeResponseBatcher.enqueue({
           result: result,
           what: `monitor ${monitor.id?.toString()}`,
         });
