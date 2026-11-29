@@ -641,10 +641,11 @@ const LocalTime: FunctionComponent<{ isoValue: string }> = ({
     );
   }
 
+  // On the clock the reader chose, else 12-hour, as it always read.
   const localFormatted: string = OneUptimeDate.getDateAsLocalFormattedString(
     parsed,
     false,
-    true,
+    OneUptimeDate.getChosen12HourFormatOr(true),
     true,
   );
 

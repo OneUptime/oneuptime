@@ -4252,6 +4252,7 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
           email: true,
           name: true,
           timezone: true,
+          clockFormat: true,
         } as Select<User>,
       },
 

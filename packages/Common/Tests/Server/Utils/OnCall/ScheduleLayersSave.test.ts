@@ -598,6 +598,7 @@ beforeEach(() => {
     .spyOn(OnCallDutyPolicyEscalationRuleScheduleService, "findOneBy")
     .mockResolvedValue(null);
   jest.spyOn(UserService, "getTimezoneForUser").mockResolvedValue(null);
+  jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue(null);
   jest
     .spyOn(UserService, "getUserMarkdownString")
     .mockImplementation((async (data: { userId: ObjectID }) => {

@@ -19,6 +19,7 @@ import MailService from "../Services/MailService";
 import UserTwoFactorBackupCodeService from "../Services/UserTwoFactorBackupCodeService";
 import ProductBrandingText from "./ProductBrandingText";
 import RequestOriginUtil, {
+  DEFAULT_EMAIL_TIMEZONE,
   RequestOriginEmailVars,
   UNKNOWN_DEVICE,
 } from "./RequestOrigin/RequestOriginUtil";
@@ -108,6 +109,7 @@ export default class TwoFactorBackupCodeNotification {
       select: {
         email: true,
         timezone: true,
+        clockFormat: true,
       },
       props: {
         isRoot: true,
@@ -127,7 +129,15 @@ export default class TwoFactorBackupCodeNotification {
       isSubjectLiteral: true,
       templateType: EmailTemplateType.TwoFactorBackupCodesCreated,
       vars: {
-        generatedAt: OneUptimeDate.getCurrentDateAsFormattedString(),
+        /*
+         * In the account's own zone and on its own clock (#10304), as the
+         * request's time beside it: the server's zone said another hour.
+         */
+        generatedAt: OneUptimeDate.getDateAsFormattedStringInTimezone({
+          date: OneUptimeDate.getCurrentDate(),
+          timezone: user.timezone || DEFAULT_EMAIL_TIMEZONE,
+          use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
+        }),
         newCodeCount: data.codeCount.toString(),
         twoFactorAuthUrl: new URL(
           httpProtocol,
@@ -144,6 +154,7 @@ export default class TwoFactorBackupCodeNotification {
         ...RequestOriginUtil.getEmailVars({
           origin: data.origin,
           timezone: user.timezone,
+          clockFormat: user.clockFormat,
         }),
       },
     });
@@ -203,6 +214,7 @@ export default class TwoFactorBackupCodeNotification {
           _id: true,
           email: true,
           timezone: true,
+          clockFormat: true,
           language: true,
         },
         props: {
@@ -229,6 +241,7 @@ export default class TwoFactorBackupCodeNotification {
                 origin: event.origin,
                 at: event.at,
                 timezone: user.timezone,
+                clockFormat: user.clockFormat,
               });
 
             return {
