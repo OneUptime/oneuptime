@@ -87,6 +87,8 @@ interface LoadedSeries {
   labels: PromQLLabels;
   timestampsMs: Float64Array;
   values: Float64Array;
+  // When it was marked stale (PromQLSeries.staleTimestampsMs), or null.
+  staleTimestampsMs: Float64Array | null;
 }
 
 interface SelectorWindow {
@@ -388,6 +390,23 @@ class PromQLEvaluation {
       // The lookback window is open at its start, as in Prometheus 3.
       if (timestampMs <= referenceMs - this.lookbackDeltaMs) {
         continue;
+      }
+
+      /*
+       * Marked stale after its latest sample and by the reference time: the
+       * series ended there (#11647), as Prometheus reads a staleness marker,
+       * however recent the sample before it.
+       */
+      if (loaded.staleTimestampsMs) {
+        const staleIndex: number =
+          upperBound(loaded.staleTimestampsMs, referenceMs) - 1;
+
+        if (
+          staleIndex >= 0 &&
+          loaded.staleTimestampsMs[staleIndex]! >= timestampMs
+        ) {
+          continue;
+        }
       }
 
       samples.push({
@@ -1588,6 +1607,10 @@ export default class PromQLEngine {
           labels: series.labels,
           timestampsMs: toFloat64Array(series.timestampsMs),
           values: toFloat64Array(series.values),
+          staleTimestampsMs:
+            series.staleTimestampsMs && series.staleTimestampsMs.length > 0
+              ? toFloat64Array(series.staleTimestampsMs)
+              : null,
         });
       }
 
