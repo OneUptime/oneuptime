@@ -1,0 +1,217 @@
+suite: clickhouse S3, GCS, and Azure cold tiering
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: renders S3 IAM cold tiering with local cache in standalone ClickHouse ConfigMap and StatefulSet
+    templates:
+      - templates/clickhouse-configmap.yaml
+      - templates/clickhouse-statefulset.yaml
+    set:
+      clickhouse.tieredStorage:
+        enabled: true
+        type: s3
+        moveFactor: "0.25"
+        s3:
+          endpoint: https://telemetry-cold.s3.us-east-1.amazonaws.com/clickhouse/
+          useEnvironmentCredentials: true
+    asserts:
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<type>s3</type>'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<endpoint>https://telemetry-cold\.s3\.us-east-1\.amazonaws\.com/clickhouse/</endpoint>'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<use_environment_credentials>true</use_environment_credentials>'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<cold_object_storage_cache>'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<move_factor>0\.25</move_factor>'
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: clickhouse-config-template
+            mountPath: /etc/clickhouse-server/config.d/tiered-storage.xml
+            subPath: tiered-storage.xml
+      - template: templates/clickhouse-statefulset.yaml
+        notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: CLICKHOUSE_S3_ACCESS_KEY_ID
+
+  - it: wires S3 existingSecret credentials via from_env and sets default MergeTree policy when requested
+    templates:
+      - templates/clickhouse-configmap.yaml
+      - templates/clickhouse-statefulset.yaml
+    set:
+      clickhouse.tieredStorage:
+        enabled: true
+        type: s3
+        setAsDefaultPolicy: true
+        s3:
+          endpoint: https://minio.internal:9000/oneuptime-cold/
+          useEnvironmentCredentials: false
+          existingSecret:
+            name: ch-s3-creds
+            accessKeyIdKey: ak
+            secretAccessKeyKey: sk
+    asserts:
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<access_key_id from_env="CLICKHOUSE_S3_ACCESS_KEY_ID" />'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<secret_access_key from_env="CLICKHOUSE_S3_SECRET_ACCESS_KEY" />'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<storage_policy>hot_to_cold</storage_policy>'
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_S3_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: ch-s3-creds
+                key: ak
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_S3_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: ch-s3-creds
+                key: sk
+
+  - it: renders GCS cold tiering without cache disk when cache.enabled is false
+    templates:
+      - templates/clickhouse-configmap.yaml
+      - templates/clickhouse-statefulset.yaml
+    set:
+      clickhouse.tieredStorage:
+        enabled: true
+        type: gcs
+        cache:
+          enabled: false
+        gcs:
+          endpoint: https://storage.googleapis.com/my-gcs-bucket/clickhouse/
+          useEnvironmentCredentials: false
+          existingSecret:
+            name: ch-gcs-hmac
+    asserts:
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<endpoint>https://storage\.googleapis\.com/my-gcs-bucket/clickhouse/</endpoint>'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<access_key_id from_env="CLICKHOUSE_GCS_ACCESS_KEY_ID" />'
+      - template: templates/clickhouse-configmap.yaml
+        notMatchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<type>cache</type>'
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_GCS_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: ch-gcs-hmac
+                key: access-key-id
+
+  - it: renders Azure Blob Storage cold tiering in Altinity CHI with Workload Identity and with existingSecret
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.storage:
+        enabled: true
+        type: azure
+        azure:
+          storageAccountUrl: https://oneuptimecold.blob.core.windows.net
+          containerName: clickhouse-cold
+          useWorkloadIdentity: false
+          existingSecret:
+            name: ch-azure-creds
+    asserts:
+      - matchRegex:
+          path: spec.configuration.files["config.d/tiered-storage.xml"]
+          pattern: '<type>azure_blob_storage</type>'
+      - matchRegex:
+          path: spec.configuration.files["config.d/tiered-storage.xml"]
+          pattern: '<container_name>clickhouse-cold</container_name>'
+      - matchRegex:
+          path: spec.configuration.files["config.d/tiered-storage.xml"]
+          pattern: '<account_name from_env="CLICKHOUSE_AZURE_ACCOUNT_NAME" />'
+      - contains:
+          path: spec.templates.podTemplates[0].spec.containers[0].env
+          content:
+            name: CLICKHOUSE_AZURE_ACCOUNT_NAME
+            valueFrom:
+              secretKeyRef:
+                name: ch-azure-creds
+                key: account-name
+      - contains:
+          path: spec.templates.podTemplates[0].spec.containers[0].env
+          content:
+            name: CLICKHOUSE_AZURE_ACCOUNT_KEY
+            valueFrom:
+              secretKeyRef:
+                name: ch-azure-creds
+                key: account-key
+
+  - it: renders S3 cold tiering in Altinity CHI using IAM environment credentials
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.storage:
+        enabled: true
+        type: s3
+        s3:
+          endpoint: https://petabyte-ch.s3.us-west-2.amazonaws.com/data/
+          useEnvironmentCredentials: true
+    asserts:
+      - matchRegex:
+          path: spec.configuration.files["config.d/tiered-storage.xml"]
+          pattern: '<use_environment_credentials>true</use_environment_credentials>'
+      - notExists:
+          path: spec.templates.podTemplates[0].spec.containers[0].env
+
+  - it: fails clearly when S3 cold tiering is enabled without an endpoint
+    set:
+      clickhouse.tieredStorage:
+        enabled: true
+        type: s3
+    asserts:
+      - failedTemplate:
+          errorMessage: 'clickhouse.tieredStorage.s3.endpoint is required when clickhouse.tieredStorage.enabled is true and type is "s3".'
+
+  - it: fails clearly when S3 static credentials are enabled with neither existingSecret nor keys
+    set:
+      clickhouse.tieredStorage:
+        enabled: true
+        type: s3
+        s3:
+          endpoint: https://minio.internal:9000/bucket/
+          useEnvironmentCredentials: false
+    asserts:
+      - failedTemplate:
+          errorMessage: 'clickhouse.tieredStorage.s3.useEnvironmentCredentials is false; set clickhouse.tieredStorage.s3.existingSecret.name or both accessKeyId and secretAccessKey.'

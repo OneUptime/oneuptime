@@ -48,7 +48,7 @@ tests:
       - matchRegexRaw:
           pattern: '\n  kubectl get svc --namespace oneuptime ou-nginx\n'
       - matchRegexRaw:
-          pattern: '\n  helm upgrade ou oneuptime/oneuptime --namespace oneuptime --reuse-values --set host=<that address>\n?'
+          pattern: '\n  helm upgrade ou oneuptime/oneuptime --namespace oneuptime --reset-then-reuse-values --set host=<that address>\n?'
 
   - it: 127.0.0.1 and LOCALHOST are this computer too
     set:
