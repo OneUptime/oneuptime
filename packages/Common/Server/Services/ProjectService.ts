@@ -251,7 +251,9 @@ import DatabaseConfig from "../DatabaseConfig";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PositiveNumber from "../../Types/PositiveNumber";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
+import Redis from "../Infrastructure/Redis";
 import ActiveMonitorLimitUtil from "../../Types/Monitor/ActiveMonitorLimit";
 import AiFirstResponder from "../Utils/AI/FirstResponder/AiFirstResponder";
 import PublicNoteApprovalPolicy from "../Utils/Notes/PublicNoteApprovalPolicy";
@@ -564,9 +566,16 @@ function loadSecurityCaseAiHold(): typeof import("../Utils/SecurityCase/Security
 
 export class ProjectService extends ProjectReferencesService<Model> {
   /*
-   * Suppresses repeated `lastActive` UPDATEs from a single API node. 60s of
-   * staleness on "last seen" is acceptable; an UPDATE per request is not.
+   * Suppresses repeated `lastActive` UPDATEs locally and across API pods.
+   * Five minutes of staleness on "last seen" is acceptable; repeated full-hook
+   * UPDATEs on the hot Project row are not.
    */
+  private static readonly LAST_ACTIVE_THROTTLE_SECONDS: number = 300;
+  private static readonly LAST_ACTIVE_THROTTLE_MS: number =
+    ProjectService.LAST_ACTIVE_THROTTLE_SECONDS * 1_000;
+  private static readonly LAST_ACTIVE_CACHE_NAMESPACE: string =
+    "project-last-active";
+
   private lastActiveCache: InMemoryTTLCache<true> = new InMemoryTTLCache(
     10_000,
   );
@@ -5141,37 +5150,81 @@ export class ProjectService extends ProjectReferencesService<Model> {
     return createdItem;
   }
 
+  public clearLastActiveCache(): void {
+    this.lastActiveCache.clear();
+  }
+
   @CaptureSpan()
   public async updateLastActive(projectId: ObjectID): Promise<void> {
-    const key: string = projectId.toString();
+    const key: string = projectId.toString().toLowerCase();
     if (this.lastActiveCache.has(key)) {
       return;
     }
     /*
-     * Set BEFORE the await so a burst of concurrent requests collapses to one
-     * UPDATE per node per 60s window instead of all firing in parallel.
+     * Claim the local fast memo synchronously BEFORE any await so a burst of
+     * concurrent requests on this pod collapses to one check per 5-minute window.
      */
-    this.lastActiveCache.set(key, true, 60_000);
+    this.lastActiveCache.set(key, true, ProjectService.LAST_ACTIVE_THROTTLE_MS);
+
+    let claimedInGlobalCache: boolean = false;
+
+    if (Redis.isConnected()) {
+      try {
+        const acquired: boolean = await GlobalCache.setStringIfNotExists(
+          ProjectService.LAST_ACTIVE_CACHE_NAMESPACE,
+          key,
+          "1",
+          {
+            expiresInSeconds: ProjectService.LAST_ACTIVE_THROTTLE_SECONDS,
+          },
+        );
+
+        if (!acquired) {
+          return;
+        }
+
+        claimedInGlobalCache = true;
+      } catch (err) {
+        logger.error(
+          `Failed to check Redis throttle for Project.lastActive (${key}): ${(err as Error).message}`,
+        );
+      }
+    }
 
     /*
-     * Fire-and-forget — `lastActive` is a soft-real-time field and the
-     * caller (auth middleware) shouldn't pay a Postgres round-trip for it.
+     * Hook-free single-statement UPDATE matching ProbeService.updateLastAlive:
+     * skips hooks, pre-read, version bump, and updatedAt churn on the hot
+     * Project row.
      */
-    void this.updateOneById({
-      id: projectId,
-      data: {
-        lastActive: OneUptimeDate.getCurrentDate(),
-      },
-      props: {
-        isRoot: true,
-      },
-    }).catch((err: Error) => {
-      // Drop the cache entry so a retry can fire within the same TTL window.
+    try {
+      await this.updateColumnsByIdWithoutHooks({
+        id: projectId,
+        data: {
+          lastActive: OneUptimeDate.getCurrentDate(),
+        },
+        skipUpdateDateColumn: true,
+      });
+    } catch (err) {
+      // Drop both throttle entries so a retry can fire within the same TTL window.
       this.lastActiveCache.delete(key);
+
+      if (claimedInGlobalCache && Redis.isConnected()) {
+        try {
+          await GlobalCache.deleteKey(
+            ProjectService.LAST_ACTIVE_CACHE_NAMESPACE,
+            key,
+          );
+        } catch (clearErr) {
+          logger.error(
+            `Failed to clear Redis throttle for Project.lastActive (${key}): ${(clearErr as Error).message}`,
+          );
+        }
+      }
+
       logger.error(
-        `Failed to update Project.lastActive for ${key}: ${err.message}`,
+        `Failed to update Project.lastActive for ${key}: ${(err as Error).message}`,
       );
-    });
+    }
   }
 
   /**
