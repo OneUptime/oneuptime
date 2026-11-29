@@ -37,7 +37,7 @@ Skabelonerne, efter den kategori, vælgeren viser dem under:
 
 | Kategori | Skabeloner |
 | --- | --- |
-| Overvågning og APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Overvågning og APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Hændelseshåndtering | Incident Dashboard, Alert Dashboard |
 | Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ Klik på den. Widgetten lander på det første ledige sted i gitteret, hvor den 
 
 ### Angiv, hvad den viser
 
-Indstillingsdialogen viser en **Live Preview** af widgetten over dens indstillinger, og forhåndsvisningen følger hver ændring, du laver. Vælg, hvad widgetten læser (en metrikforespørgsel, et filter, en tekst), og hvordan den ser ud, og klik så på **Færdig**.
+Indstillingsdialogen viser en **Live Preview** af widgetten over dens indstillinger, og forhåndsvisningen følger hver ændring, du laver. Vælg, hvad widgetten læser (en metrikforespørgsel, et filter, en tekst), og hvordan den ser ud, og klik så på **Anvend** for at beholde dine ændringer eller **Annuller** for at kassere redigeringer af den widget.
 
 ### Sæt den på plads
 

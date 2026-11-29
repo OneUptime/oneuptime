@@ -37,7 +37,7 @@
 
 | カテゴリ | テンプレート |
 | --- | --- |
-| 監視と APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 監視と APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | インシデント対応 | Incident Dashboard, Alert Dashboard |
 | インフラストラクチャ | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ### 表示する内容を設定する
 
-設定ダイアログでは、設定の上にウィジェットの **ライブプレビュー** が表示され、変更のたびにプレビューが追従します。ウィジェットが読み取る内容（メトリクスのクエリ、フィルター、テキスト）と見た目を選び、**完了** をクリックします。
+設定ダイアログでは、設定の上にウィジェットの **ライブプレビュー** が表示され、変更のたびにプレビューが追従します。ウィジェットが読み取る内容（メトリクスのクエリ、フィルター、テキスト）と見た目を選び、**適用** をクリックして変更を保持するか、**キャンセル** をクリックしてそのウィジェットの編集を破棄します。
 
 ### 配置する
 
