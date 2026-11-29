@@ -142,7 +142,7 @@ async function start(
 }
 
 describe("what starts a run", () => {
-  test("names seven triggers, the two that need nobody there among them", () => {
+  test("names eight triggers, the two that need nobody there among them", () => {
     expect(RUNBOOK_TRIGGER_TYPES).toEqual([
       "Manual",
       "Rule",
@@ -152,6 +152,8 @@ describe("what starts a run", () => {
       "Webhook",
       // A security playbook's Run a runbook step: a rule the project set up, like Rule.
       "SecurityPlaybook",
+      // A workflow's Run Runbook step.
+      "Workflow",
     ]);
     expect(UNATTENDED_RUNBOOK_TRIGGER_TYPES).toEqual(["Schedule", "Webhook"]);
     expect(isRunbookTriggerType("Webhook")).toBe(true);
@@ -634,6 +636,7 @@ describe("while Runbooks is switched off on the server", () => {
     RunbookTriggerType.AutoRemediation,
     RunbookTriggerType.AI,
     RunbookTriggerType.SecurityPlaybook,
+    RunbookTriggerType.Workflow,
   ])(
     "a start from inside OneUptime (%s) is refused, and nothing is written or queued",
     async (trigger: RunbookTriggerType) => {
@@ -682,6 +685,7 @@ describe("while Runbooks is switched off on the server", () => {
         RunbookTriggerType.AutoRemediation,
         RunbookTriggerType.AI,
         RunbookTriggerType.SecurityPlaybook,
+        RunbookTriggerType.Workflow,
       ].sort(),
     );
   });

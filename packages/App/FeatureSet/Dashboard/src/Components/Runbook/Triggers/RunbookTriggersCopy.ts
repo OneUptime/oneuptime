@@ -675,6 +675,7 @@ export const TRIGGER_NAMES: Readonly<Record<RunbookTriggerType, string>> = {
   [RunbookTriggerType.Schedule]: translationKey("Schedule"),
   [RunbookTriggerType.Webhook]: translationKey("Webhook"),
   [RunbookTriggerType.SecurityPlaybook]: translationKey("Security playbook"),
+  [RunbookTriggerType.Workflow]: translationKey("Workflow"),
 };
 
 export const TriggerDetailCopy: {
@@ -684,9 +685,11 @@ export const TriggerDetailCopy: {
   readonly fromAddress: string;
   readonly forSecurityCase: string;
   readonly byPlaybook: string;
+  readonly byWorkflow: string;
   readonly inputsCardTitle: string;
   readonly inputsCardDescription: string;
   readonly playbookInputsCardDescription: string;
+  readonly workflowInputsCardDescription: string;
   readonly copyInputsTitle: string;
 } = {
   scheduledFor: translationKey("Due at {{time}}"),
@@ -695,6 +698,7 @@ export const TriggerDetailCopy: {
   fromAddress: translationKey("From {{address}}"),
   forSecurityCase: translationKey("For security case {{caseNumber}}"),
   byPlaybook: translationKey("Playbook {{playbookName}}"),
+  byWorkflow: translationKey("Workflow {{workflowId}}"),
   inputsCardTitle: translationKey("Inputs"),
   // {{bash}} and {{javascript}} are drawn as code.
   inputsCardDescription: translationKey(
@@ -703,6 +707,10 @@ export const TriggerDetailCopy: {
   // {{bash}} and {{javascript}} are drawn as code.
   playbookInputsCardDescription: translationKey(
     "The security case the playbook ran it for. The steps read it as data: a Bash step as environment variables such as {{bash}}, a JavaScript step as {{javascript}}.",
+  ),
+  // {{bash}} and {{javascript}} are drawn as code.
+  workflowInputsCardDescription: translationKey(
+    "The values the workflow passed in. The steps read them as data: a Bash step as environment variables such as {{bash}}, a JavaScript step as {{javascript}}.",
   ),
   copyInputsTitle: translationKey("Copy the inputs"),
 };

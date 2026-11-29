@@ -28,7 +28,7 @@ export const GLOBAL_VARIABLES_TITLE: string =
  * own.
  */
 export const GLOBAL_VARIABLES_DESCRIPTION: string = translationKey(
-  "Values every runbook in this project can use: hosts and URLs, or secrets such as SSH keys, passwords, tokens and kubeconfigs. Write one in a step as {{reference}}.",
+  "Values every runbook and workflow in this project can use: hosts and URLs, or secrets such as SSH keys, passwords, tokens and kubeconfigs. Write one in a step as {{reference}}.",
 );
 
 export const RUNBOOK_VARIABLES_TITLE: string = translationKey("Variables");

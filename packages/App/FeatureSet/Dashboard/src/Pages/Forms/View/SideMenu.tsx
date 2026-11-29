@@ -60,6 +60,24 @@ const FormViewSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
+            title: "Submissions",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.FORM_VIEW_SUBMISSIONS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.InboxStack}
+        />
+      </SideMenuSection>
+
+      {/*
+       * Share link, Custom Domains, Private Users, and Single Sign-On govern
+       * how the form is published and accessed via its public link, matching
+       * Dashboards' folded Public Link section.
+       */}
+      <SideMenuSection title="Public Link" defaultCollapsed={true}>
+        <SideMenuItem
+          link={{
             title: "Share",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.FORM_VIEW_SHARE] as Route,
@@ -101,16 +119,6 @@ const FormViewSideMenu: FunctionComponent<ComponentProps> = (
             ),
           }}
           icon={IconProp.Lock}
-        />
-        <SideMenuItem
-          link={{
-            title: "Submissions",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.FORM_VIEW_SUBMISSIONS] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.InboxStack}
         />
       </SideMenuSection>
 

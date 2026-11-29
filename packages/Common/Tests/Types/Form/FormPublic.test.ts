@@ -4,6 +4,7 @@ import {
   FORM_TEXT_ANSWER_MAX_LENGTH,
   FormField,
   FormFieldSource,
+  FormFieldVisibilityOperator,
   FormSubmitterField,
   createSubmitterField,
   getDefaultFormFields,
@@ -1281,6 +1282,68 @@ describe("cleaning answers", () => {
     expect(isBlankFormAnswer("\u0000\n", true)).toBe(true);
     expect(isBlankFormAnswer("    code", true)).toBe(false);
     expect(isBlankFormAnswer(" x ", false)).toBe(false);
+  });
+});
+
+describe("conditional field visibility on public submissions", () => {
+  const conditionalFields: Array<PublicFormField> = [
+    {
+      id: "env",
+      label: "Environment",
+      type: PublicFormFieldType.Dropdown,
+      isRequired: true,
+      options: [
+        { value: "prod", label: "Production" },
+        { value: "dev", label: "Development" },
+      ],
+    },
+    {
+      id: "customerImpact",
+      label: "Customer impact",
+      type: PublicFormFieldType.Text,
+      isRequired: true,
+      visibleWhen: {
+        fieldId: "env",
+        operator: FormFieldVisibilityOperator.Equals,
+        value: "prod",
+      },
+    },
+  ];
+
+  test("skips required check and drops answers for hidden conditional fields", () => {
+    const result: FormSubmissionValidationResult = validateFormSubmission({
+      fields: conditionalFields,
+      data: {
+        answers: {
+          env: "dev",
+          customerImpact: "should be ignored",
+        },
+      },
+    });
+
+    expect(result.isValid).toBe(true);
+    expect(result.answers).toEqual({ env: "dev" });
+  });
+
+  test("enforces required check when conditional field is visible", () => {
+    const missing: FormSubmissionValidationResult = validateFormSubmission({
+      fields: conditionalFields,
+      data: { answers: { env: "prod" } },
+    });
+    expect(missing.isValid).toBe(false);
+    expect(missing.errors).toEqual(["Customer impact is required."]);
+
+    const provided: FormSubmissionValidationResult = validateFormSubmission({
+      fields: conditionalFields,
+      data: {
+        answers: { env: "prod", customerImpact: "Checkout slow" },
+      },
+    });
+    expect(provided.isValid).toBe(true);
+    expect(provided.answers).toEqual({
+      env: "prod",
+      customerImpact: "Checkout slow",
+    });
   });
 });
 

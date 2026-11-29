@@ -1,5 +1,9 @@
 import ComponentCode, { RunOptions, RunReturnType } from "../../ComponentCode";
 import { getChatMessageNotSent } from "../OtherSystemSaidNothing";
+import { executeWithStepRetry } from "../RetryHelper";
+import WorkspaceProjectAuthToken, {
+  SlackMiscData,
+} from "../../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import HTTPErrorResponse from "../../../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../../../Types/API/HTTPResponse";
 import URL from "../../../../../Types/API/URL";
@@ -11,8 +15,16 @@ import ComponentMetadata, {
 } from "../../../../../Types/Workflow/Component";
 import ComponentID from "../../../../../Types/Workflow/ComponentID";
 import SlackComponents from "../../../../../Types/Workflow/Components/Slack";
+import WorkspaceMessagePayload, {
+  WorkspacePayloadMarkdown,
+} from "../../../../../Types/Workspace/WorkspaceMessagePayload";
+import WorkspaceType from "../../../../../Types/Workspace/WorkspaceType";
+import WorkspaceProjectAuthTokenService from "../../../../Services/WorkspaceProjectAuthTokenService";
+import { WorkspaceSendMessageResponse } from "../../../../Utils/Workspace/WorkspaceBase";
 import SlackUtil from "../../../../Utils/Workspace/Slack/Slack";
 import CaptureSpan from "../../../../Utils/Telemetry/CaptureSpan";
+
+const SLACK_CHANNEL_ID_PATTERN: RegExp = /^[CGD][A-Z0-9]{7,}$/i;
 
 export default class SendMessageToChannel extends ComponentCode {
   public constructor() {
@@ -60,9 +72,27 @@ export default class SendMessageToChannel extends ComponentCode {
       throw options.onError(new BadDataException("Slack message not found"));
     }
 
+    const messageText: string = args["text"].toString();
+    const connectedChannel: string = args["channel-name"]
+      ? args["channel-name"].toString().trim()
+      : "";
+
+    if (connectedChannel) {
+      return await this.sendViaConnectedWorkspace({
+        channelTarget: connectedChannel,
+        messageText,
+        args,
+        options,
+        successPort,
+        errorPort,
+      });
+    }
+
     if (!args["webhook-url"]) {
       throw options.onError(
-        new BadDataException("Slack Webhook URL not found"),
+        new BadDataException(
+          "Provide either a Connected Slack Channel or a Slack Webhook URL.",
+        ),
       );
     }
 
@@ -83,7 +113,7 @@ export default class SendMessageToChannel extends ComponentCode {
       );
     }
 
-    args["webhook-url"] = URL.fromString(
+    const webhookUrl: URL = URL.fromString(
       args["webhook-url"]?.toString() as string,
     );
 
@@ -91,11 +121,20 @@ export default class SendMessageToChannel extends ComponentCode {
 
     try {
       // https://api.slack.com/messaging/webhooks#advanced_message_formatting
-      apiResult = await SlackUtil.sendMessageToChannelViaIncomingWebhook({
-        url: args["webhook-url"] as URL,
-        text: args["text"] as string,
-        // The workflow's own request, not a notification: not counted.
-        isNotification: false,
+      apiResult = await executeWithStepRetry({
+        args,
+        options,
+        operationName: "Slack webhook",
+        execute: async (): Promise<
+          HTTPResponse<JSONObject> | HTTPErrorResponse
+        > => {
+          return await SlackUtil.sendMessageToChannelViaIncomingWebhook({
+            url: webhookUrl,
+            text: messageText,
+            // The workflow's own request, not a notification: not counted.
+            isNotification: false,
+          });
+        },
       });
 
       if (apiResult instanceof HTTPErrorResponse) {
@@ -121,6 +160,107 @@ export default class SendMessageToChannel extends ComponentCode {
       }
 
       throw options.onError(new APIException("Something wrong happened."));
+    }
+  }
+
+  private async sendViaConnectedWorkspace(data: {
+    channelTarget: string;
+    messageText: string;
+    args: JSONObject;
+    options: RunOptions;
+    successPort: Port;
+    errorPort: Port;
+  }): Promise<RunReturnType> {
+    const projectAuth: WorkspaceProjectAuthToken | null =
+      await WorkspaceProjectAuthTokenService.getProjectAuth({
+        projectId: data.options.projectId,
+        workspaceType: WorkspaceType.Slack,
+      });
+
+    if (!projectAuth || !projectAuth.authToken) {
+      return {
+        returnValues: {
+          error:
+            "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL.",
+        },
+        executePort: data.errorPort,
+      };
+    }
+
+    const strippedChannel: string = data.channelTarget.replace(/^#/, "").trim();
+
+    if (!strippedChannel) {
+      return {
+        returnValues: {
+          error: "Connected Slack Channel cannot be empty.",
+        },
+        executePort: data.errorPort,
+      };
+    }
+
+    const isChannelId: boolean = SLACK_CHANNEL_ID_PATTERN.test(strippedChannel);
+    const miscData: SlackMiscData | undefined = projectAuth.miscData as
+      | SlackMiscData
+      | undefined;
+
+    const payload: WorkspaceMessagePayload = {
+      _type: "WorkspaceMessagePayload",
+      workspaceType: WorkspaceType.Slack,
+      channelNames: isChannelId ? [] : [strippedChannel],
+      channelIds: isChannelId ? [strippedChannel] : [],
+      text: data.messageText,
+      messageBlocks: [
+        {
+          _type: "WorkspacePayloadMarkdown",
+          text: data.messageText,
+        } as WorkspacePayloadMarkdown,
+      ],
+    };
+
+    try {
+      const response: WorkspaceSendMessageResponse = await executeWithStepRetry(
+        {
+          args: data.args,
+          options: data.options,
+          operationName: "Slack connected channel",
+          execute: async (): Promise<WorkspaceSendMessageResponse> => {
+            return await SlackUtil.sendMessage({
+              workspaceMessagePayload: payload,
+              authToken: projectAuth.authToken!,
+              userId: miscData?.botUserId || "",
+              projectId: data.options.projectId,
+            });
+          },
+        },
+      );
+
+      if (
+        response.errors &&
+        response.errors.length > 0 &&
+        (!response.threads || response.threads.length === 0)
+      ) {
+        return {
+          returnValues: {
+            error: response.errors[0]!.error || getChatMessageNotSent("Slack"),
+          },
+          executePort: data.errorPort,
+        };
+      }
+
+      return {
+        returnValues: {},
+        executePort: data.successPort,
+      };
+    } catch (err: unknown) {
+      const message: string =
+        err instanceof Error ? err.message : getChatMessageNotSent("Slack");
+
+      return {
+        returnValues: {
+          error: message,
+        },
+        executePort: data.errorPort,
+      };
     }
   }
 }

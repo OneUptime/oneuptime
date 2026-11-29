@@ -578,7 +578,7 @@ describe("lintWorkflowGraph — references", () => {
     expect(issue?.message).toMatch(/respones-body/);
   });
 
-  test("reports a space inside the braces, which silently never resolves", () => {
+  test("warns on extra spaces inside braces and still checks the trimmed path", () => {
     const result: WorkflowLintResult = lintWorkflowGraph(
       buildPair("{{ local.components.api-get-1.returnValues.response-body }}"),
     );
@@ -589,8 +589,19 @@ describe("lintWorkflowGraph — references", () => {
       },
     );
 
-    expect(issue?.severity).toBe(WorkflowLintSeverity.Error);
+    expect(issue?.severity).toBe(WorkflowLintSeverity.Warning);
     expect(issue?.message).toMatch(/space/);
+
+    const badPathResult: WorkflowLintResult = lintWorkflowGraph(
+      buildPair("{{ local.componets.api-get-1.returnValues.response-body }}"),
+    );
+
+    expect(rulesOf(badPathResult)).toContain(
+      WorkflowLintRule.ReferenceHasWhitespace,
+    );
+    expect(rulesOf(badPathResult)).toContain(
+      WorkflowLintRule.UnknownReferenceRoot,
+    );
   });
 
   test("reports a step referring to its own results", () => {

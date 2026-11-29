@@ -13,6 +13,7 @@ import {
   FORM_SUBMITTER_FIELD_DEFINITIONS,
   FormField,
   FormFieldSource,
+  FormFieldVisibilityOperator,
   FormSubmitterField,
   convertFormFieldsForTarget,
   createCustomFieldField,
@@ -20,6 +21,7 @@ import {
   createSubmitterField,
   createTargetField,
   describeFormField,
+  isFormFieldVisible,
   findCustomFieldField,
   findSubmitterField,
   findTargetField,
@@ -1764,6 +1766,133 @@ describe("hidden questions", () => {
 
     // A title has a default on both targets: it may stay hidden.
     expect(converted[0]!.isHidden).toBe(true);
+  });
+});
+
+describe("conditional visibility (visibleWhen)", () => {
+  test("accepts valid visibleWhen rules and preserves them in readFormFields", () => {
+    const fields: Array<Record<string, unknown>> = [
+      question({ id: "env", label: "Environment" }),
+      question({
+        id: "region",
+        label: "Region",
+        visibleWhen: {
+          fieldId: "env",
+          operator: FormFieldVisibilityOperator.Equals,
+          value: "prod",
+        },
+      }),
+    ];
+
+    expect(validate(fields)).toBeNull();
+    const read: Array<FormField> = readFormFields(fields);
+    expect(read[1]?.visibleWhen).toEqual({
+      fieldId: "env",
+      operator: FormFieldVisibilityOperator.Equals,
+      value: "prod",
+    });
+  });
+
+  test("rejects self-referencing, unknown-field, or locked-field visibleWhen rules", () => {
+    expect(
+      validate([
+        question({
+          id: "q1",
+          visibleWhen: {
+            fieldId: "q1",
+            operator: FormFieldVisibilityOperator.IsNotEmpty,
+          },
+        }),
+      ]),
+    ).toContain("a question cannot depend on its own answer");
+
+    expect(
+      validate([
+        question({
+          id: "q1",
+          visibleWhen: {
+            fieldId: "missing",
+            operator: FormFieldVisibilityOperator.IsNotEmpty,
+          },
+        }),
+      ]),
+    ).toContain("must reference another question on this form");
+
+    expect(
+      validate(
+        [
+          question({ id: "env" }),
+          {
+            id: "starts",
+            source: FormFieldSource.TargetField,
+            targetField: "startsAt",
+            label: "Starts At",
+            isRequired: true,
+            visibleWhen: {
+              fieldId: "env",
+              operator: FormFieldVisibilityOperator.IsNotEmpty,
+            },
+          },
+          {
+            id: "ends",
+            source: FormFieldSource.TargetField,
+            targetField: "endsAt",
+            label: "Ends At",
+            isRequired: true,
+          },
+        ],
+        FormTargetType.ScheduledMaintenance,
+      ),
+    ).toContain("cannot be conditional");
+  });
+
+  test("isFormFieldVisible handles all 4 operators", () => {
+    expect(
+      isFormFieldVisible(
+        {
+          visibleWhen: {
+            fieldId: "env",
+            operator: FormFieldVisibilityOperator.Equals,
+            value: "prod",
+          },
+        },
+        { env: "PROD" },
+      ),
+    ).toBe(true);
+    expect(
+      isFormFieldVisible(
+        {
+          visibleWhen: {
+            fieldId: "env",
+            operator: FormFieldVisibilityOperator.NotEquals,
+            value: "prod",
+          },
+        },
+        { env: "staging" },
+      ),
+    ).toBe(true);
+    expect(
+      isFormFieldVisible(
+        {
+          visibleWhen: {
+            fieldId: "tags",
+            operator: FormFieldVisibilityOperator.IsNotEmpty,
+          },
+        },
+        { tags: ["eu"] },
+      ),
+    ).toBe(true);
+    expect(
+      isFormFieldVisible(
+        {
+          visibleWhen: {
+            fieldId: "notes",
+            operator: FormFieldVisibilityOperator.IsEmpty,
+          },
+        },
+        { notes: "   " },
+      ),
+    ).toBe(true);
   });
 });
 
