@@ -237,18 +237,14 @@ const ResourceItem: FunctionComponent<{
             />
           )}
         </div>
-        {row.name || row.route ? (
+        {row.name ? (
           <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-            {row.name ? (
-              <p
-                className="min-w-0 break-words text-sm text-gray-700"
-                data-testid={`guided-setup-resource-${row.key}-name`}
-              >
-                {row.name}
-              </p>
-            ) : (
-              <span />
-            )}
+            <p
+              className="min-w-0 break-words text-sm text-gray-700"
+              data-testid={`guided-setup-resource-${row.key}-name`}
+            >
+              {row.name}
+            </p>
             {row.route ? (
               /*
                * In a new tab, as the setup's other links to the records
@@ -274,13 +270,36 @@ const ResourceItem: FunctionComponent<{
         ) : (
           <></>
         )}
-        {row.detail ? (
-          <p
-            className="mt-0.5 break-words text-xs text-gray-500"
-            data-testid={`guided-setup-resource-${row.key}-detail`}
-          >
-            {row.detail}
-          </p>
+        {row.detail || (!row.name && row.route) ? (
+          <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+            {row.detail ? (
+              <p
+                className="min-w-0 flex-1 break-words text-xs text-gray-500"
+                data-testid={`guided-setup-resource-${row.key}-detail`}
+              >
+                {row.detail}
+              </p>
+            ) : (
+              <></>
+            )}
+            {!row.name && row.route ? (
+              <a
+                href={row.route.toString()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`flex-none ${linkClassName}`}
+                data-testid={`guided-setup-resource-${row.key}-open`}
+              >
+                {translator.translateText(GUIDED_SETUP_PANEL_COPY.open)}
+                <Icon
+                  icon={IconProp.ExternalLink}
+                  className="h-3.5 w-3.5 flex-shrink-0"
+                />
+              </a>
+            ) : (
+              <></>
+            )}
+          </div>
         ) : (
           <></>
         )}
