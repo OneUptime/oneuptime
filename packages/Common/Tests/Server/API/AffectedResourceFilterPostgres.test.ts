@@ -1,6 +1,7 @@
 import { mockRouter } from "./Helpers";
 import PostgresListRouteHarness, {
   ListedPage,
+  ListRequest,
   valuesOf,
 } from "./PostgresListRouteHarness";
 import BaseAPI from "../../../Server/API/BaseAPI";
@@ -30,6 +31,7 @@ import { ResourceFacet } from "../../../../App/FeatureSet/Dashboard/src/Componen
 import {
   afterAll,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   jest,
@@ -487,6 +489,11 @@ describePostgres(
       await insertAlert({ title: "W", monitorId: apiMonitorId });
     }, 600_000);
 
+    beforeEach(() => {
+      // Each test's reader: the browser keeps what the server last told it, and no more.
+      harness.forgetReaderPermissions();
+    });
+
     afterAll(async () => {
       await harness.tearDown();
     });
@@ -686,7 +693,22 @@ describePostgres(
     });
 
     test("the chip's saved picks are read by their ids: one archived is marked, one deleted is gone", async () => {
-      harness.routeModelAPIReads({ userId: memberId, projectId: projectId });
+      /*
+       * A member reads a host's archive switch: the server says so. The
+       * chip asks for the switch only when the reader's permission snapshot
+       * says they may read it (ArchiveSwitchSelect, #11561), as a page does
+       * once its first answer has landed.
+       */
+      await harness.keepReaderPermissions({
+        path: "/host",
+        userId: memberId,
+        projectId: projectId,
+      });
+
+      const reads: Array<ListRequest> = harness.routeModelAPIReads({
+        userId: memberId,
+        projectId: projectId,
+      });
 
       const options: Array<FilterChipDropdownOption> =
         await incidentFacet.resolveOptions!(projectId, [
@@ -708,6 +730,19 @@ describePostgres(
         [`host:${archivedHostId.toString()}`, "old-web", true],
         [`host:${deletedHostId.toString()}`, "gone", false],
       ]);
+
+      // The hosts were read by the ids picked, their archive switch with them.
+      const hostReads: Array<ListRequest> = reads.filter(
+        (request: ListRequest): boolean => {
+          return request.path === "/host";
+        },
+      );
+
+      expect(hostReads.length).toBeGreaterThan(0);
+
+      for (const hostRead of hostReads) {
+        expect(hostRead.select["isArchived"]).toBe(true);
+      }
     });
   },
 );

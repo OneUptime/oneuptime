@@ -147,6 +147,40 @@ export const IncomingCallVoiceMessagesCopy: {
 export const INCOMING_CALL_DEFAULT_MESSAGE_PILL_TEST_ID: string =
   "incoming-call-default-message";
 
+/*
+ * THE LANGUAGE THE MESSAGES ARE WRITTEN IN (#11549), folded under More
+ * fields in the card's dialog: most teams write English, which is what a
+ * policy says until its team says otherwise. The card names the language,
+ * and the voice that speaks it with the policy's Twilio config - or, for a
+ * config that keeps its default voice, that the call is spoken in English.
+ */
+export const IncomingCallGreetingLanguageCopy: {
+  title: string;
+  description: string;
+  // What the picker shows while it holds no language: English.
+  placeholder: string;
+  // The voice that speaks the messages: "Spoken by Vicki · Amazon Polly."
+  spokenBy: string;
+  // A language through a config that keeps its default voice.
+  spokenInEnglish: string;
+} = {
+  title: translationKey("Language"),
+  description: translationKey(
+    "The language your messages are written in. Callers hear them, and OneUptime's own words, in a voice of it.",
+  ),
+  placeholder: translationKey("English"),
+  spokenBy: translationKey("Spoken by {{voice}}."),
+  spokenInEnglish: translationKey(
+    "Spoken in English: the policy's Twilio config keeps its default voice, which speaks English only. Choose a call voice for the config to speak this language.",
+  ),
+};
+
+// The data-testids of the language and the voice line under it.
+export const INCOMING_CALL_GREETING_LANGUAGE_TEST_ID: string =
+  "incoming-call-greeting-language";
+export const INCOMING_CALL_GREETING_VOICE_TEST_ID: string =
+  "incoming-call-greeting-voice";
+
 // The three messages, in the order the card lists them.
 export const INCOMING_CALL_VOICE_MESSAGES: ReadonlyArray<IncomingCallVoiceMessageCopy> =
   [

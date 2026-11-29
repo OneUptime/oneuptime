@@ -832,4 +832,96 @@ describe("TwilioCallProvider voice response generation", () => {
       voice: "alice",
     });
   });
+
+  /*
+   * #11549: a policy whose greetings are in another language speaks them
+   * with that language's voice of the kind the config's is - and says the
+   * language the words it is handed must be in.
+   */
+  test("a policy's greetings in German: German's voice of the config's kind, in German", () => {
+    const woman: TwilioCallProvider = new TwilioCallProvider({
+      ...CONFIG,
+      callVoice: "Polly.Joanna-Neural",
+    });
+    const man: TwilioCallProvider = new TwilioCallProvider({
+      ...CONFIG,
+      callVoice: "Polly.Matthew-Neural",
+    });
+
+    expect(woman.getGreetingSayAttributes("de")).toEqual({
+      voice: "Polly.Vicki-Neural",
+      language: "de-DE",
+    });
+    expect(man.getGreetingSayAttributes("de")).toEqual({
+      voice: "Polly.Daniel-Neural",
+      language: "de-DE",
+    });
+    expect(woman.getGreetingLanguage("de")).toBe("de");
+
+    woman.generateGreetingResponse("Willkommen", "de");
+    woman.generateEscalationResponse(
+      "Sie werden verbunden.",
+      {
+        toPhoneNumber: "+14155551002",
+        fromPhoneNumber: "+14155550103",
+        timeoutSeconds: 30,
+        statusCallbackUrl: "https://oneuptime.example/dial-status/next",
+      },
+      "de",
+    );
+    woman.generateHangupResponse("Auf Wiederhören.", "de");
+
+    for (const [index, words] of [
+      "Willkommen",
+      "Sie werden verbunden.",
+      "Auf Wiederhören.",
+    ].entries()) {
+      expect(voiceResponses[index]?.say).toHaveBeenCalledWith(
+        { voice: "Polly.Vicki-Neural", language: "de-DE" },
+        words,
+      );
+    }
+  });
+
+  test("a policy's greetings in English, or in none, speak as before", () => {
+    const amy: TwilioCallProvider = new TwilioCallProvider({
+      ...CONFIG,
+      callVoice: "Polly.Amy-Neural",
+    });
+
+    for (const greetingLanguage of [undefined, null, "", "en"]) {
+      expect(amy.getGreetingSayAttributes(greetingLanguage)).toEqual({
+        voice: "Polly.Amy-Neural",
+        language: "en-GB",
+      });
+      expect(amy.getGreetingLanguage(greetingLanguage)).toBe("en");
+      expect(newProvider().getGreetingSayAttributes(greetingLanguage)).toEqual({
+        voice: "alice",
+      });
+    }
+  });
+
+  test("a config that keeps its default voice speaks every policy's greetings in alice, in English", () => {
+    for (const greetingLanguage of ["de", "ja", "ar", "zh-TW"]) {
+      expect(newProvider().getGreetingSayAttributes(greetingLanguage)).toEqual({
+        voice: INCOMING_CALL_DEFAULT_VOICE,
+      });
+      expect(newProvider().getGreetingLanguage(greetingLanguage)).toBe("en");
+    }
+  });
+
+  test("a language no call is spoken in is English, in the config's voice", () => {
+    const joanna: TwilioCallProvider = new TwilioCallProvider({
+      ...CONFIG,
+      callVoice: "Polly.Joanna-Neural",
+    });
+
+    for (const greetingLanguage of ["fa", "xx", "DE"]) {
+      expect(joanna.getGreetingSayAttributes(greetingLanguage)).toEqual({
+        voice: "Polly.Joanna-Neural",
+        language: "en-US",
+      });
+      expect(joanna.getGreetingLanguage(greetingLanguage)).toBe("en");
+    }
+  });
 });

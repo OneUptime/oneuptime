@@ -11,6 +11,7 @@ import {
 import { DropdownOption, DropdownOptionGroup } from "../../Dropdown/Dropdown";
 import type { DropdownChange } from "../../Dropdown/DropdownChange";
 import { BulkAddedLabel } from "../../EntityDropdown/EntityDropdown";
+import type { EntityQuickCreateConfig } from "../../EntityDropdown/QuickCreateConfig";
 import { RadioButton } from "../../RadioButtons/GroupRadioButtons";
 import FormFieldSchemaType from "./FormFieldSchemaType";
 import type { FilePickerHint } from "../../FilePicker/FilePickerLayout";
@@ -305,6 +306,14 @@ export default interface Field<TEntity> {
     heldValueQuery?: Record<string, unknown> | undefined;
     searchFields?: Array<string> | undefined;
     descriptionField?: string | undefined;
+    /*
+     * Allow creating a new related record inline from the dropdown menu
+     * without abandoning the form. Enabled automatically on high-frequency
+     * models (Label, Team, MonitorGroup, OnCallDutyPolicy) when the user has
+     * create permission and no query narrows the list; pass false to opt out
+     * or true / EntityQuickCreateConfig to enable or customize it on any model.
+     */
+    allowQuickCreate?: boolean | EntityQuickCreateConfig | undefined;
   };
   /*
    * Entity dropdowns can bulk-add every entry carrying a label. That is a

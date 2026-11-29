@@ -90,6 +90,62 @@ export const TWILIO_ERROR_CODE_MEANINGS: Readonly<Record<string, string>> = {
   ),
 };
 
+/*
+ * WHAT TO DO ABOUT EACH OF THOSE CODES, in one plain line (#11524): what a
+ * page's reader - an incident's responder, a test page's sender - can do
+ * about the message that failed, after what its code means. Each is a key
+ * of the Dashboard's locales, and follows what Twilio's page for the code
+ * says to do; the link opens it, with every cause.
+ */
+export const TWILIO_ERROR_CODE_ACTIONS: Readonly<Record<string, string>> = {
+  "20003": translationKey(
+    "Check the Account SID and Auth Token of the Twilio account it went out on.",
+  ),
+  "21211": translationKey(
+    "Check the number, with its country code, in their notification methods.",
+  ),
+  "21408": translationKey(
+    "Allow SMS to this country in the Twilio account's geographic permissions.",
+  ),
+  "21606": translationKey(
+    "Send from a number of the Twilio account that can send SMS.",
+  ),
+  "21608": translationKey(
+    "Verify the number in the Twilio account, or upgrade the account.",
+  ),
+  "21610": translationKey(
+    "They can reply START to the sending number to get SMS from it again.",
+  ),
+  "21612": translationKey(
+    "Send from a number that can reach this one, such as one of its own country.",
+  ),
+  "21614": translationKey(
+    "Use a mobile number for SMS, or reach them by phone call.",
+  ),
+  "30001": translationKey("Try again shortly, or send fewer SMS at a time."),
+  "30002": translationKey("Ask Twilio to restore the account."),
+  "30003": translationKey(
+    "Reach them another way, or try again once the phone is back on.",
+  ),
+  "30004": translationKey(
+    "Ask them to unblock the sending number, or reach them another way.",
+  ),
+  "30005": translationKey("Check the number in their notification methods."),
+  "30006": translationKey(
+    "Use a mobile number for SMS, or reach them by phone call.",
+  ),
+  "30007": translationKey(
+    "Register the sending number with Twilio for the country it sends to, so carriers trust it.",
+  ),
+  "30008": translationKey(
+    "Try again. If it keeps failing, contact Twilio's support.",
+  ),
+  "30032": translationKey("Verify the toll-free number in the Twilio Console."),
+  "30034": translationKey(
+    "Register the sending number for A2P 10DLC in the Twilio Console.",
+  ),
+};
+
 // The code as the log keeps it, without the space or the line end a write may leave.
 function readCode(code: string | null | undefined): string {
   return (code || "").trim();
@@ -118,4 +174,15 @@ export function getTwilioErrorCodeMeaning(
   }
 
   return TWILIO_ERROR_CODE_MEANINGS[readCode(code)] || null;
+}
+
+// What to do about a Twilio code, in one plain line (a key), or null for any other code.
+export function getTwilioErrorCodeAction(
+  code: string | null | undefined,
+): string | null {
+  if (!isTwilioErrorCode(code)) {
+    return null;
+  }
+
+  return TWILIO_ERROR_CODE_ACTIONS[readCode(code)] || null;
 }

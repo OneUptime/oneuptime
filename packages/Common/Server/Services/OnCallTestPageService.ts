@@ -1756,7 +1756,7 @@ export class OnCallTestPageService extends BaseService {
         },
       });
 
-    const deliveryLogs: Map<string, NotificationLogStatusReading> =
+    const deliveryLogs: DeliveryLogReadings =
       await this.readDeliveryLogs(deliveries);
 
     const severityName: string = await this.readSeverityNameOf(run);
@@ -2040,11 +2040,12 @@ export class OnCallTestPageService extends BaseService {
    */
   private async readDeliveryLogs(
     deliveries: Array<UserOnCallLogTimeline>,
-  ): Promise<Map<string, NotificationLogStatusReading>> {
+  ): Promise<DeliveryLogReadings> {
     const readings: Map<string, NotificationLogStatusReading> = new Map<
       string,
       NotificationLogStatusReading
     >();
+    const errorCodes: Map<string, string> = new Map<string, string>();
 
     const idsBy: (
       method: "userSmsId" | "userCallId" | "userWhatsAppId",
@@ -2071,7 +2072,8 @@ export class OnCallTestPageService extends BaseService {
         read: (ids: Array<ObjectID>): Promise<Array<DeliveryLogRow>> => {
           return SmsLogService.findBy({
             query: { userOnCallLogTimelineId: QueryHelper.any(ids) },
-            select: DELIVERY_LOG_SELECT,
+            // Its Error Code too: why it failed, which the result says (#11524).
+            select: { ...DELIVERY_LOG_SELECT, errorCode: true },
             sort: { createdAt: SortOrder.Descending },
             skip: 0,
             limit: LIMIT_PER_PROJECT,
@@ -2134,13 +2136,19 @@ export class OnCallTestPageService extends BaseService {
               statusMessage: row.statusMessage,
             }),
           );
+
+          const errorCode: string = row.errorCode?.toString().trim() || "";
+
+          if (errorCode) {
+            errorCodes.set(id, errorCode);
+          }
         }
       } catch (err) {
         logger.error(err as Error);
       }
     }
 
-    return readings;
+    return { readings: readings, errorCodes: errorCodes };
   }
 
   // One line of the chain, with its messages.
@@ -2148,7 +2156,7 @@ export class OnCallTestPageService extends BaseService {
     line: OnCallDutyPolicyExecutionLogTimeline;
     deliveries: Array<UserOnCallLogTimeline>;
     // What each SMS, call and WhatsApp message says in its own log (#11416).
-    deliveryLogs: Map<string, NotificationLogStatusReading>;
+    deliveryLogs: DeliveryLogReadings;
     // Who of its people is only invited to the project (#9823).
     withheld: Map<string, WithheldProfile>;
   }): OnCallTestPageStep {
@@ -2160,9 +2168,12 @@ export class OnCallTestPageService extends BaseService {
       statusMessage: line.statusMessage || "",
       deliveries: data.deliveries.map(
         (delivery: UserOnCallLogTimeline): OnCallTestPageDelivery => {
+          const id: string = delivery.id?.toString() || "";
+
           return toDelivery({
             delivery: delivery,
-            log: data.deliveryLogs.get(delivery.id?.toString() || ""),
+            log: data.deliveryLogs.readings.get(id),
+            errorCode: data.deliveryLogs.errorCodes.get(id),
           });
         },
       ),
@@ -2365,6 +2376,15 @@ interface DeliveryLogRow {
   userOnCallLogTimelineId?: ObjectID | undefined;
   status?: string | undefined;
   statusMessage?: string | undefined;
+  // An SMS's: why it failed, by Twilio's code or the gateway's HTTP status.
+  errorCode?: string | undefined;
+}
+
+// What the messages' own logs say, by the id of the notification each was sent for.
+interface DeliveryLogReadings {
+  readings: Map<string, NotificationLogStatusReading>;
+  // The code an SMS's log keeps of why it failed (#11524).
+  errorCodes: Map<string, string>;
 }
 
 /*
@@ -2398,6 +2418,8 @@ export function toDeliveryLogReading(data: {
 export function toDelivery(data: {
   delivery: UserOnCallLogTimeline;
   log?: NotificationLogStatusReading | undefined;
+  // The code its SMS's log keeps of why it failed (#11524).
+  errorCode?: string | undefined;
 }): OnCallTestPageDelivery {
   const delivery: UserOnCallLogTimeline = data.delivery;
   const channel: OnCallPageChannel | null =
@@ -2452,6 +2474,18 @@ export function toDelivery(data: {
 
   if (line) {
     result.statusMessageCode = line;
+  }
+
+  /*
+   * Why a message that did not go out failed, by the code its log keeps:
+   * the result says what Twilio's means, and what to do (#11524).
+   */
+  if (
+    status === OnCallTestPageDeliveryStatus.Failed &&
+    data.errorCode &&
+    data.errorCode.trim()
+  ) {
+    result.errorCode = data.errorCode.trim();
   }
 
   if (

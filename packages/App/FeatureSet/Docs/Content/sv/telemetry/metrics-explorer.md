@@ -90,6 +90,8 @@ En variabel kan skrivas med eller utan sitt `$`, med stora eller små bokstäver
 
 En fråga som räknar det som hände, summan eller antalet av en räknare eller ett histogram, har ingen datapunkt i ett steg där inget hände, så en formel läser den som 0 där: `$b / $a * 100` ritar 0 i ett steg utan misslyckanden. En mätare, ett medelvärde eller en percentil utan datapunkt är okänd, och formeln utelämnar det steget. Den utelämnar också ett steg där ingen av dess frågor har en datapunkt, och ett som slutade för mindre än en minut sedan, vars sista datapunkter fortfarande kan vara på väg.
 
+En serie som en collector har markerat som inaktuell, eftersom skrapningen misslyckades eller serien har försvunnit, har ingen datapunkt från det ögonblicket fram till nästa värde. Ett diagram visar en lucka där, aldrig en 0, och ett medelvärde, ett minimum eller ett antal för steget läser bara de verkliga värdena.
+
 ## Utforska runt ett diagram
 
 Knapparna ovanför diagrammen arbetar med tidsintervallet du tittar på:

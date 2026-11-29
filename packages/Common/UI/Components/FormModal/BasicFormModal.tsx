@@ -60,6 +60,11 @@ export interface ComponentProps<T extends GenericObject> {
    * it shows: its fields wait for it.
    */
   isSubmitting?: boolean | undefined;
+  /*
+   * Override whether dirty dialogs ask before discarding edits (Modal).
+   * Defaults to true.
+   */
+  confirmCloseWhenDirty?: boolean | undefined;
 }
 
 const BasicFormModal: <T extends GenericObject>(
@@ -68,15 +73,16 @@ const BasicFormModal: <T extends GenericObject>(
   props: ComponentProps<T>,
 ): ReactElement => {
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(props.isLoading));
+  const [isFormDirty, setIsFormDirty] = useState<boolean>(false);
   const formRef: React.MutableRefObject<BasicFormHandle | null> =
     useRef<BasicFormHandle | null>(null);
 
   /*
-   * A stepped form walks with a plain Next and offers the dialog's action
-   * ("Change State", "Add Subscribers") on its last step only, as its one
-   * primary button (Forms/Utils/SteppedFormFooter.ts). Like ModelFormModal,
-   * a stepped dialog is also widened to fit the step list beside the
-   * fields.
+   * A stepped form walks with a plain Next (and a plain Back on steps 2+) and
+   * offers the dialog's action ("Change State", "Add Subscribers") on its last
+   * step only, as its one primary button (Forms/Utils/SteppedFormFooter.ts).
+   * Like ModelFormModal, a stepped dialog is also widened to fit the step list
+   * beside the fields.
    */
   const hasSteps: boolean = Boolean(
     props.formProps.steps && props.formProps.steps.length > 0,
@@ -84,6 +90,7 @@ const BasicFormModal: <T extends GenericObject>(
 
   // Starts on Next: the form reports where it is once its first step opens.
   const [isOnLastFormStep, setIsOnLastFormStep] = useState<boolean>(!hasSteps);
+  const [isOnFirstFormStep, setIsOnFirstFormStep] = useState<boolean>(true);
 
   /*
    * Without a submitButtonText the dialog's own default ("Save") is the
@@ -92,11 +99,16 @@ const BasicFormModal: <T extends GenericObject>(
   const footer: SteppedModalFooter = getSteppedModalFooter({
     hasSteps: hasSteps,
     isOnLastStep: isOnLastFormStep,
+    isOnFirstStep: isOnFirstFormStep,
+    isEditingExistingRecord: props.formProps.isEditingExistingRecord,
     onAction: () => {
       formRef.current?.submitAllSteps();
     },
     onNext: () => {
       formRef.current?.goToNextStep();
+    },
+    onBack: () => {
+      formRef.current?.goToPreviousStep();
     },
   });
 
@@ -122,7 +134,10 @@ const BasicFormModal: <T extends GenericObject>(
       })}
       submitButtonType={ButtonType.Submit}
       isLoading={isLoading || Boolean(props.isSubmitting)}
+      isDirty={isFormDirty}
+      confirmCloseWhenDirty={props.confirmCloseWhenDirty}
       onSubmit={footer.onSubmit}
+      backButton={footer.backButton}
       secondaryButton={footer.secondaryButton}
     >
       <OpenFormSectionsContext.Provider
@@ -156,6 +171,14 @@ const BasicFormModal: <T extends GenericObject>(
             onIsLastFormStep={(isLastFormStep: boolean) => {
               setIsOnLastFormStep(isLastFormStep);
               props.formProps.onIsLastFormStep?.(isLastFormStep);
+            }}
+            onIsFirstFormStep={(isFirstFormStep: boolean) => {
+              setIsOnFirstFormStep(isFirstFormStep);
+              props.formProps.onIsFirstFormStep?.(isFirstFormStep);
+            }}
+            onDirtyChange={(isDirty: boolean) => {
+              setIsFormDirty(isDirty);
+              props.formProps.onDirtyChange?.(isDirty);
             }}
             ref={formRef}
             onLoadingChange={(isFormLoading: boolean) => {

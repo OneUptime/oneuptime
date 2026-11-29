@@ -145,7 +145,26 @@ export interface ComponentProps {
   closeButtonText?: string | undefined;
   leftFooterElement?: ReactElement | undefined;
   disableCloseOnBackdropClick?: boolean | undefined;
+  /*
+   * A plain Back button drawn between Cancel and secondaryButton (Next) on
+   * steps 2+ of a stepped form.
+   */
+  backButton?: ModalSecondaryButton | undefined;
   secondaryButton?: ModalSecondaryButton | undefined;
+  /*
+   * Whether the dialog holds unsaved user edits. When true (and
+   * confirmCloseWhenDirty is not false), clicking the backdrop, pressing
+   * Escape, or clicking X / Cancel asks for confirmation via a lightweight
+   * inline bar ("Discard unsaved changes?" -> Keep Editing / Discard) instead
+   * of silently destroying user input. Untouched (clean) dialogs close
+   * immediately.
+   */
+  isDirty?: boolean | undefined;
+  /*
+   * Whether dirty dialogs show the inline discard confirmation before closing.
+   * Defaults to true whenever isDirty is true.
+   */
+  confirmCloseWhenDirty?: boolean | undefined;
   /*
    * Starts the focus on the dialog itself, not on its button: for a dialog
    * whose one button stops something already running - a bulk action's
@@ -401,6 +420,43 @@ const Modal: FunctionComponent<ComponentProps> = (
     Boolean(props.isCloseDisabled),
   );
   isCloseDisabledRef.current = Boolean(props.isCloseDisabled);
+  const shouldConfirmClose: boolean =
+    Boolean(props.isDirty) && props.confirmCloseWhenDirty !== false;
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState<boolean>(false);
+  const shouldConfirmCloseRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(shouldConfirmClose);
+  shouldConfirmCloseRef.current = shouldConfirmClose;
+  const showDiscardConfirmRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(showDiscardConfirm);
+  showDiscardConfirmRef.current = showDiscardConfirm;
+
+  useEffect(() => {
+    if (!shouldConfirmClose && showDiscardConfirm) {
+      setShowDiscardConfirm(false);
+    }
+  }, [shouldConfirmClose, showDiscardConfirm]);
+
+  const handleDismissRequest: () => void = useCallback((): void => {
+    if (!onCloseRef.current || isCloseDisabledRef.current) {
+      return;
+    }
+
+    if (shouldConfirmCloseRef.current) {
+      setShowDiscardConfirm(true);
+      return;
+    }
+
+    onCloseRef.current();
+  }, []);
+
+  const handleKeepEditing: () => void = useCallback((): void => {
+    setShowDiscardConfirm(false);
+  }, []);
+
+  const handleConfirmDiscard: () => void = useCallback((): void => {
+    setShowDiscardConfirm(false);
+    onCloseRef.current?.();
+  }, []);
   isSubmitDestructiveRef.current =
     submitButtonStyleType === ButtonStyleType.DANGER ||
     submitButtonStyleType === ButtonStyleType.DANGER_OUTLINE;
@@ -739,9 +795,22 @@ const Modal: FunctionComponent<ComponentProps> = (
         event.preventDefault();
 
         // What the dialog started is still running: it stays (isCloseDisabled).
-        if (!isCloseDisabledRef.current) {
-          onCloseRef.current();
+        if (isCloseDisabledRef.current) {
+          return;
         }
+
+        // Pressing Escape while the discard confirmation is open returns to editing.
+        if (showDiscardConfirmRef.current) {
+          setShowDiscardConfirm(false);
+          return;
+        }
+
+        if (shouldConfirmCloseRef.current) {
+          setShowDiscardConfirm(true);
+          return;
+        }
+
+        onCloseRef.current();
 
         return;
       }
@@ -888,7 +957,7 @@ const Modal: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    props.onClose();
+    handleDismissRequest();
   };
 
   let modalWidthClassName: string = "sm:max-w-lg md:max-w-lg";
@@ -988,7 +1057,7 @@ const Modal: FunctionComponent<ComponentProps> = (
                   title={translatedCloseLabel}
                   aria-label={translatedCloseLabel}
                   data-testid="close-button"
-                  onClick={props.onClose}
+                  onClick={handleDismissRequest}
                   // Locked while what the dialog started runs (isCloseDisabled).
                   disabled={Boolean(props.isCloseDisabled)}
                   className={`-mr-1.5 -mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${getHandDrawnButtonStateClassName(
@@ -1081,7 +1150,7 @@ const Modal: FunctionComponent<ComponentProps> = (
                   : translateString("Cancel") || "Cancel"
               }
               onSubmit={props.onSubmit}
-              onClose={props.onClose ? props.onClose : undefined}
+              onClose={props.onClose ? handleDismissRequest : undefined}
               isCloseDisabled={props.isCloseDisabled}
               isLoading={props.isLoading || false}
               disableSubmitButton={
@@ -1089,6 +1158,31 @@ const Modal: FunctionComponent<ComponentProps> = (
               }
               leftFooterElement={props.leftFooterElement}
               hasContentHiddenBelow={isContentHiddenBelow}
+              showDiscardConfirm={showDiscardConfirm}
+              onKeepEditing={handleKeepEditing}
+              onConfirmDiscard={handleConfirmDiscard}
+              discardConfirmMessage={
+                translateString("Discard unsaved changes?") ||
+                "Discard unsaved changes?"
+              }
+              keepEditingButtonText={
+                translateString("Keep Editing") || "Keep Editing"
+              }
+              discardButtonText={translateString("Discard") || "Discard"}
+              backButton={
+                props.backButton
+                  ? {
+                      ...props.backButton,
+                      title:
+                        translateString(props.backButton.title) ||
+                        props.backButton.title,
+                      disabled:
+                        props.isLoading ||
+                        props.isBodyLoading ||
+                        props.backButton.disabled,
+                    }
+                  : undefined
+              }
               secondaryButton={
                 props.secondaryButton
                   ? {

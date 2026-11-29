@@ -2,6 +2,7 @@ import {
   ExtractedString,
   scanSourceText,
 } from "../../FeatureSet/Dashboard/scripts/i18n/ExtractStrings";
+import { hasNoLetters } from "../../FeatureSet/Dashboard/scripts/i18n/LocaleStatus";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -130,10 +131,16 @@ describe("a queue's Broker health section", () => {
         ["da", "no"].includes(language) ? ["Sum"] : [],
       );
 
+      /*
+       * English with no letters of its own ("{{title}} ({{unit}})", a
+       * joining template since #11625) is never untranslated, as
+       * i18n:check reads it; JoiningMarksInReadersLanguage holds its marks.
+       */
       const english: Array<string> = SECTION_STRINGS.filter(
         (text: string): boolean => {
           return (
             typeof ENGLISH[text] === "string" &&
+            !hasNoLetters(String(ENGLISH[text])) &&
             words[text] === ENGLISH[text] &&
             !kept.has(String(ENGLISH[text])) &&
             !sameWord.has(text)

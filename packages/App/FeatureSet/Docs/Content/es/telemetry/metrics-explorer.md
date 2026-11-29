@@ -90,6 +90,8 @@ Una variable se puede escribir con o sin su `$`, en mayúsculas o minúsculas. U
 
 Una consulta que cuenta lo que ocurrió, la suma o el recuento de un contador o un histograma, no tiene ningún punto de datos en un paso en el que no ocurrió nada, así que una fórmula la lee como 0 ahí: `$b / $a * 100` dibuja 0 en un paso sin fallos. Un indicador, un promedio o un percentil sin punto de datos es desconocido, y la fórmula omite ese paso. También omite un paso en el que ninguna de sus consultas tiene un punto de datos, y uno que terminó hace menos de un minuto, cuyos últimos puntos de datos aún pueden estar llegando.
 
+Una serie que un collector marcó como obsoleta, porque su recopilación falló o la serie ha desaparecido, no tiene ningún punto de datos desde ese momento hasta su siguiente valor. Un gráfico muestra un hueco ahí, nunca un 0, y un promedio, un mínimo o un recuento del paso solo lee los valores reales.
+
 ## Explorar alrededor de un gráfico
 
 Los botones encima de los gráficos trabajan sobre el intervalo de tiempo que está viendo:

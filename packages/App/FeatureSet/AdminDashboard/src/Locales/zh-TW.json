@@ -4718,5 +4718,9 @@
   "Remove this filter": "移除此篩選",
   "Remove {{filter}} filter": "移除{{filter}}篩選",
   "Filter: {{count}} applied": "篩選器：已套用 {{count}} 個",
-  "Filter: {{count}} applied_one": "篩選器：已套用 {{count}} 個"
+  "Filter: {{count}} applied_one": "篩選器：已套用 {{count}} 個",
+  "Discard unsaved changes?": "捨棄未儲存的變更？",
+  "Keep Editing": "繼續編輯",
+  "{{label}}: {{identifier}}": "{{label}}：{{identifier}}",
+  "{{label}}:": "{{label}}："
 }

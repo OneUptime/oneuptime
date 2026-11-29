@@ -22,6 +22,7 @@ import {
   CALL_RANG_OUT_MESSAGE,
   CALL_VOICEMAIL_MESSAGE_LEFT_MESSAGE,
   getCallAnsweredAndLastedMessage,
+  getCallAwaitingOutcomeMessage,
   getCallIdStatusMessage,
   getCallOutcomeMessage,
   getMessageIdStatusMessage,
@@ -571,7 +572,7 @@ describe("what a page's own notification says of its log, for certain", () => {
     });
   });
 
-  test("an SMS or a WhatsApp message on its way or delivered, a call ringing: its own log says which, not the notification", () => {
+  test("an SMS or a WhatsApp message on its way, a call that names only its id: its own log says which, not the notification", () => {
     expect(
       reading(
         OnCallPageChannel.SMS,
@@ -579,6 +580,11 @@ describe("what a page's own notification says of its log, for certain", () => {
         getMessageIdStatusMessage(SMS_SID),
       ),
     ).toBeNull();
+    /*
+     * A call's id alone: written before #11525, when a ringing call said
+     * nothing more, or placed from a server Twilio cannot call back, whose
+     * log says Success at once.
+     */
     expect(
       reading(
         OnCallPageChannel.Call,
@@ -589,11 +595,154 @@ describe("what a page's own notification says of its log, for certain", () => {
     expect(
       reading(OnCallPageChannel.WhatsApp, UserNotificationStatus.Sent),
     ).toBeNull();
+    expect(
+      reading(
+        OnCallPageChannel.WhatsApp,
+        UserNotificationStatus.Sent,
+        getMessageIdStatusMessage("wamid.HBgLMTU1NTU1NTAxNDI"),
+      ),
+    ).toBeNull();
     // A custom channel keeps no log.
     expect(
       reading(OnCallPageChannel.CustomChannel, UserNotificationStatus.Sent),
     ).toBeNull();
     expect(reading(null, UserNotificationStatus.Sent)).toBeNull();
+  });
+
+  /*
+   * #11525: the delivery reports write their line on the notification as a
+   * failure's does, and a call placed with its status callback says it is
+   * still ringing, so the notification says these for certain.
+   */
+  test("an SMS its carrier delivered: Delivered, as its log says", () => {
+    expect(
+      reading(
+        OnCallPageChannel.SMS,
+        UserNotificationStatus.Sent,
+        getProviderDeliveryStatusMessage({
+          status: SmsStatus.Delivered,
+          messageId: SMS_SID,
+        }),
+      ),
+    ).toEqual({ kind: NotificationLogKind.SMS, status: SmsStatus.Delivered });
+  });
+
+  test("a WhatsApp message delivered, or read: as its log says", () => {
+    for (const status of [WhatsAppStatus.Delivered, WhatsAppStatus.Read]) {
+      expect(
+        reading(
+          OnCallPageChannel.WhatsApp,
+          UserNotificationStatus.Sent,
+          getProviderDeliveryStatusMessage({
+            status: status,
+            messageId: "wamid.HBgLMTU1NTU1NTAxNDI",
+          }),
+        ),
+      ).toEqual({ kind: NotificationLogKind.WhatsApp, status: status });
+    }
+  });
+
+  test("a call still ringing, placed with its status callback: Calling, as its log says", () => {
+    expect(
+      reading(
+        OnCallPageChannel.Call,
+        UserNotificationStatus.Sent,
+        getCallAwaitingOutcomeMessage(CALL_SID),
+      ),
+    ).toEqual({ kind: NotificationLogKind.Call, status: CallStatus.Calling });
+  });
+
+  test("a report of any other status, or on another channel, says nothing for certain", () => {
+    // The carrier only accepted it: Sent, as the notification says already.
+    expect(
+      reading(
+        OnCallPageChannel.SMS,
+        UserNotificationStatus.Sent,
+        TWILIO_SENT_LINE,
+      ),
+    ).toBeNull();
+
+    for (const status of [
+      WhatsAppStatus.Sent,
+      WhatsAppStatus.Warning,
+      WhatsAppStatus.Failed,
+      WhatsAppStatus.Deleted,
+    ]) {
+      expect(
+        reading(
+          OnCallPageChannel.WhatsApp,
+          UserNotificationStatus.Sent,
+          getProviderDeliveryStatusMessage({
+            status: status,
+            messageId: "wamid.HBgLMTU1NTU1NTAxNDI",
+          }),
+        ),
+      ).toBeNull();
+    }
+
+    // An SMS's Read is no status an SMS log holds.
+    expect(
+      reading(
+        OnCallPageChannel.SMS,
+        UserNotificationStatus.Sent,
+        getProviderDeliveryStatusMessage({
+          status: WhatsAppStatus.Read,
+          messageId: SMS_SID,
+        }),
+      ),
+    ).toBeNull();
+
+    // The lines of one channel are no other channel's.
+    const delivered: string = getProviderDeliveryStatusMessage({
+      status: SmsStatus.Delivered,
+      messageId: SMS_SID,
+    });
+
+    for (const channel of [
+      OnCallPageChannel.Call,
+      OnCallPageChannel.CustomChannel,
+    ]) {
+      expect(
+        reading(channel, UserNotificationStatus.Sent, delivered),
+      ).toBeNull();
+    }
+
+    for (const channel of [
+      OnCallPageChannel.SMS,
+      OnCallPageChannel.WhatsApp,
+      OnCallPageChannel.CustomChannel,
+    ]) {
+      expect(
+        reading(
+          channel,
+          UserNotificationStatus.Sent,
+          getCallAwaitingOutcomeMessage(CALL_SID),
+        ),
+      ).toBeNull();
+    }
+  });
+
+  test("a delivery report on a notification its person answered or escalated from says nothing for certain: the notification says more", () => {
+    const delivered: string = getProviderDeliveryStatusMessage({
+      status: SmsStatus.Delivered,
+      messageId: SMS_SID,
+    });
+
+    for (const status of [
+      UserNotificationStatus.Acknowledged,
+      UserNotificationStatus.PassedOn,
+      UserNotificationStatus.Error,
+      UserNotificationStatus.Sending,
+    ]) {
+      expect(reading(OnCallPageChannel.SMS, status, delivered)).toBeNull();
+      expect(
+        reading(
+          OnCallPageChannel.Call,
+          status,
+          getCallAwaitingOutcomeMessage(CALL_SID),
+        ),
+      ).toBeNull();
+    }
   });
 
   test("a notification that did not go out, or that the person answered or escalated from, says more than its log", () => {
@@ -619,7 +768,20 @@ describe("what a page's own notification says of its log, for certain", () => {
 
   test("whatever it reads is a status its log can hold", () => {
     for (const channel of Object.values(OnCallPageChannel)) {
-      for (const statusMessage of [GATEWAY_SENT_LINE, ANSWERED_LINE, ""]) {
+      for (const statusMessage of [
+        GATEWAY_SENT_LINE,
+        ANSWERED_LINE,
+        "",
+        getProviderDeliveryStatusMessage({
+          status: SmsStatus.Delivered,
+          messageId: SMS_SID,
+        }),
+        getProviderDeliveryStatusMessage({
+          status: WhatsAppStatus.Read,
+          messageId: "wamid.HBgLMTU1NTU1NTAxNDI",
+        }),
+        getCallAwaitingOutcomeMessage(CALL_SID),
+      ]) {
         const log: NotificationLogStatusReading | null = reading(
           channel,
           UserNotificationStatus.Sent,

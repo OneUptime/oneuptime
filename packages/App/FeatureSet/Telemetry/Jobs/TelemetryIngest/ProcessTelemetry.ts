@@ -32,7 +32,6 @@ import { processTelemetryMonitorEvaluationFromQueue } from "../../../Workers/Job
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import logger from "Common/Server/Utils/Logger";
 import { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
-import { runWithInsertDedup } from "Common/Server/Services/AnalyticsDatabaseService";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import UnknownQueueJob from "Common/Server/Infrastructure/UnknownQueueJob";
 import { DisableQueueWorkers } from "Common/Server/EnvironmentConfig";
@@ -434,99 +433,46 @@ export async function settleIngestionBudgetCharge(data: {
 }
 
 /*
- * Which telemetry types run their job inside a runWithInsertDedup scope —
- * and why the high-volume OTLP signals (traces / logs / metrics) do NOT.
+ * INSERTS MERGE ACROSS JOBS, FOR EVERY TELEMETRY TYPE (#11545).
  *
- * Inside the scope, every fan-in submission captures a deterministic
- * "<jobId>:<table>:<chunk>" token and TelemetryFanInWriter inserts each
- * tokened submission INDIVIDUALLY — one ClickHouse statement per submission.
- * That was meant to preserve per-job retry idempotence (a retry re-issues
- * the same tokens, for ClickHouse to drop what a prior attempt already
- * landed - which through a Distributed table it did only for a token that
- * led its flush, see below, so the tokens no longer reach ClickHouse,
- * #11536), and it pins the statement rate to the job arrival rate: a token
- * belongs to the whole INSERT, so cross-job batching
- * can never merge differently-tokened rows, and at high trace/log/metric
- * volume ClickHouse saturates on per-statement overhead (gunzip + parse +
- * async-insert bookkeeping per statement) while the merged-insert machinery
- * sits unused.
+ * No job runs in a scope of its own. The fan-in writer (TelemetryFanInWriter)
+ * gathers the submissions of every job to a table, of whatever type, and
+ * inserts them as one INSERT a batch: for the low-volume signals - profiles,
+ * syslog, fluent logs, security events, Kubernetes cost - as for traces,
+ * logs and metrics, the reason the writer exists. One statement per job is
+ * what saturated ClickHouse: 50,000 rows as 400 INSERTs took 11 to 17 times
+ * the CPU of one merged INSERT (#11441). On ClickHouse 26.7, 20,000 jobs of
+ * ten log rows through the writer, a hundred at a time, took 20,000 INSERTs,
+ * 47 parts, 22 s of ClickHouse CPU and 36 s as a statement each; merged, 250
+ * INSERTs, 4 parts, 2.2 s and 3 s.
  *
- * So the high-volume signals — the reason the fan-in writer exists — run
- * OUTSIDE the scope: their submissions are untokened, and the writer merges
- * a whole flush window into ONE INSERT per table under a minted per-batch
- * token (still stable across the writer's own retries, so transient-failure
- * retries of the SAME batch never double-write).
+ * The low-volume types used to run inside a runWithInsertDedup scope, which
+ * gave each of their submissions a "<jobId>:<table>:<chunk>" token and an
+ * INSERT of its own, for ClickHouse to drop a BullMQ retry of it. Since
+ * #11536 no async insert carries a token - through the Distributed table
+ * OneUptime inserts into, ClickHouse dedups an async flush under its first
+ * entry's token alone, and a retry under a token that had led an earlier
+ * flush dropped other jobs' rows - so the scope only split their
+ * statements. It is gone.
  *
- * The accepted trade: a job that fails AFTER one of its merged inserts was
- * accepted (multi-table job failing on a later table, stalled-job recovery
- * after acks) re-processes into a differently-composed batch under the next
- * batch's token, so those rows can land twice.
- *
- * Re-checked on ClickHouse 26.7 for #11441 (App's
- * InsertDedupTokensAsyncClickhouse holds it), per-job tokens must not come
- * back, for two reasons:
- *
- *   - they would not dedup: ClickHouse leaves the token out of the key async
- *     inserts are buffered by, so jobs under tokens of their own share a
- *     flush and a part, and through the Distributed table OneUptime inserts
- *     into, a flush is deduplicated under its first entry's token alone. A
- *     retried job lands again unless its token led the flush, and a flush
- *     led by a retry of a stored token is dropped whole, other jobs' rows
- *     with it (#11536);
- *   - they would cost a statement each: 50,000 rows as 400 tokened INSERTs
- *     of 125 rows took ClickHouse 11 to 17 times the CPU of one merged
- *     INSERT (3.1 to 4.5 s against 0.27 s), and the writer 7 to 13 times as
- *     long, in four slots or one - the one-statement-per-job pattern that
- *     saturated ClickHouse.
- *
- * Profiles / syslog / fluent-logs / Kubernetes-cost still run in the scope,
- * so the fan-in writer still inserts each of their submissions on its own -
- * but no longer under its token: every fan-in insert is async, and an
- * async insert is sent without one (#11536), the hazard above. Their
- * retries may land twice, as every signal's may; merging their submissions
- * as well would spare the statements (#11545).
- *
- * The probe / server-monitor / incoming-request types (a request of its
- * own, and a monitor's waiting requests) are excluded
- * deliberately: their inserts go through shared cross-job buffers
- * (MonitorLogUtil / monitor metrics), where a flushed batch can mix
- * rows from several jobs — a retry would then reuse a token for a
- * differently-composed block and ClickHouse would drop it (tokens
- * dedup by token, not content), losing other jobs' rows.
- *
- * SessionReplay is excluded for a different reason again, and must
- * stay excluded: TelemetryFanInWriter.dispatchInsert inserts TOKENED
- * submissions individually, one statement each, so adding replay here
- * would produce one INSERT per chunk on the fattest table in the
- * system. Untokened submissions merge into one batch per flush window
- * instead. Replay gets its idempotency from the chunk table being a
- * ReplacingMergeTree keyed on (projectId, sessionId, tabId,
- * chunkIndex) plus LIMIT 1 BY chunkIndex at read time, so a
- * re-delivered chunk collapses at merge rather than double-writing.
- *
- * ProductAnalyticsEvents stays out for the replay reason: its events
- * come from every page of every session, recorded or not, so a token
- * would make one INSERT per job. Its retries are idempotent another
- * way - ProductAnalyticsEventIngestService remembers by batch id that a
- * job's events landed, so a retry never files them again - and its
- * metric points go out untokened with the other metrics.
+ * What a retry must not do twice is kept without it:
+ *   - an insert ClickHouse refuses stores none of its rows, and fails every
+ *     job in its batch, so their retries store each job's rows once;
+ *   - no insert carries a token, so a retry never takes another job's rows
+ *     with it, merged or not;
+ *   - a Kubernetes cost job skips a window whose chunk of its shipment is
+ *     already stored (KubernetesCostIngestService.isWindowAlreadyIngested),
+ *     so its spend is never counted twice;
+ *   - a product analytics job remembers by batch id that its events landed
+ *     (ProductAnalyticsEventIngestService), and a session replay chunk
+ *     collapses by its key in its ReplacingMergeTree;
+ *   - an ingestion budget charge is settled on the first attempt alone
+ *     (isFirstAttempt below).
+ * Rows an attempt did store are another matter: a job that fails on its
+ * second table after its first was stored, one a stalled-job recovery runs
+ * again after its acks, an insert that timed out after it landed - those
+ * rows may land twice, as they may for every signal (#11441, #11536).
  */
-/*
- * Every fan-in telemetry signal now merges across jobs into batched
- * ClickHouse INSERTs (#11545). Since #11536 stopped sending
- * insert_deduplication_token on async inserts (to prevent Distributed
- * flush-wide drops), per-job dedup tokens no longer dedup anything on
- * ClickHouse while still forcing TelemetryFanInWriter to emit one INSERT
- * statement per job. Leaving this empty lets Profiles, Syslog, FluentLogs,
- * SecurityEvents, and KubernetesCostIngest batch across jobs alongside
- * Traces, Logs, and Metrics.
- */
-const INSERT_DEDUP_TYPES: Array<TelemetryType> = [];
-
-// Exported for tests.
-export function shouldUseInsertDedup(telemetryType: TelemetryType): boolean {
-  return INSERT_DEDUP_TYPES.includes(telemetryType);
-}
 
 /*
  * Per-pod cap on how many replay jobs may be DECODING AND SCRUBBING at once.
@@ -656,29 +602,16 @@ if (DisableQueueWorkers) {
         });
       }
 
-      /*
-       * Whether this job's ClickHouse writes carry deterministic per-job
-       * insert_deduplication_tokens (inserted one statement per submission)
-       * or stay untokened so TelemetryFanInWriter merges them into fat
-       * cross-job INSERTs — see the policy comment on shouldUseInsertDedup
-       * above.
-       */
-      const useInsertDedup: boolean = shouldUseInsertDedup(jobData.type);
-
       // A retry must not settle an ingestion budget charge a second time.
       const isFirstAttempt: boolean = !job.attemptsMade;
 
-      const dedupTokenBase: string = String(
-        job.id ?? jobData.bodyKey ?? job.name,
-      );
-
-      const runJob: (fn: () => Promise<void>) => Promise<void> = (
-        fn: () => Promise<void>,
-      ): Promise<void> => {
-        return useInsertDedup ? runWithInsertDedup(dedupTokenBase, fn) : fn();
-      };
-
-      await runJob(async (): Promise<void> => {
+      /*
+       * The job itself. Every type's fan-in submissions are merged with
+       * other jobs' into one INSERT a batch (see INSERTS MERGE ACROSS JOBS
+       * above). A non-actionable failure returns from it, so the body below
+       * is still reclaimed.
+       */
+      const processJob: () => Promise<void> = async (): Promise<void> => {
         try {
           // Process based on telemetry type
           switch (jobData.type) {
@@ -956,10 +889,12 @@ if (DisableQueueWorkers) {
           logger.error(error);
           throw error;
         }
-      });
+      };
+
+      await processJob();
 
       /*
-       * The job succeeded (runJob re-throws on failure, so we only get here
+       * The job succeeded (processJob re-throws on failure, so we only get here
        * on success or a deliberately-swallowed non-actionable case). The
        * out-of-band OTLP body is now fully consumed, so reclaim it — it is
        * deliberately NOT deleted at read time (see TelemetryBodyStore.readBody)

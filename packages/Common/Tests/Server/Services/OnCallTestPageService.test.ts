@@ -2995,14 +2995,18 @@ describe("#11416: each message of a test, as its log says it", () => {
       });
     });
 
-    test("each log is read once, by the messages sent on it, for its status alone", async () => {
+    /*
+     * And an SMS log's error code (#11524): a test page's result says why an
+     * SMS that Twilio refused as it was sent failed, from its code.
+     */
+    test("each log is read once, by the messages sent on it, for its status alone - and an SMS's error code", async () => {
       await readResult();
 
-      for (const [spy, ids] of [
-        [smsLogs, [SMS_ROW]],
-        [callLogs, [CALL_ROW]],
-        [whatsAppLogs, [WHATSAPP_ROW]],
-      ] as Array<[jest.SpyInstance, Array<string>]>) {
+      for (const [spy, ids, extra] of [
+        [smsLogs, [SMS_ROW], ["errorCode"]],
+        [callLogs, [CALL_ROW], []],
+        [whatsAppLogs, [WHATSAPP_ROW], []],
+      ] as Array<[jest.SpyInstance, Array<string>, Array<string>]>) {
         expect(spy).toHaveBeenCalledTimes(1);
 
         const read: {
@@ -3014,12 +3018,15 @@ describe("#11416: each message of a test, as its log says it", () => {
         expect(JSON.stringify(read.query.userOnCallLogTimelineId)).toContain(
           ids[0]!,
         );
-        expect(Object.keys(read.select).sort()).toEqual([
-          "createdAt",
-          "status",
-          "statusMessage",
-          "userOnCallLogTimelineId",
-        ]);
+        expect(Object.keys(read.select).sort()).toEqual(
+          [
+            "createdAt",
+            "status",
+            "statusMessage",
+            "userOnCallLogTimelineId",
+            ...extra,
+          ].sort(),
+        );
         expect(read.props.isRoot).toBe(true);
       }
     });

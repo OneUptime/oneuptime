@@ -31,8 +31,15 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Translator, translationKey } from "../../Utils/TranslateTemplate";
+import {
+  translateNamedAction,
+  Translator,
+  translationKey,
+} from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import PermissionGate, { ModelAction } from "../../Utils/PermissionGate";
+import EntityQuickCreateModal from "./EntityQuickCreateModal";
+import type { EntityQuickCreateConfig } from "./QuickCreateConfig";
 import joinAriaIds from "../../Utils/AriaIds";
 import {
   canPickByLabel,
@@ -269,6 +276,12 @@ export interface EntityDropdownProps {
    * condition switched from a policy's name to the policies it names).
    */
   autoFocus?: boolean | undefined;
+  /*
+   * Allow creating a new related record directly from the open dropdown menu
+   * without abandoning the form. Newly created records are added to the
+   * options cache and automatically selected.
+   */
+  allowQuickCreate?: boolean | EntityQuickCreateConfig | undefined;
 }
 
 const SEARCH_DEBOUNCE_MS: number = 250;
@@ -742,6 +755,54 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
   const [activeTab, setActiveTab] = useState<"options" | "labels">("options");
+  const [isQuickCreateOpen, setIsQuickCreateOpen] = useState<boolean>(false);
+  const [quickCreateInitialSearch, setQuickCreateInitialSearch] =
+    useState<string>("");
+  const [createdOptions, setCreatedOptions] = useState<Array<DropdownOption>>(
+    [],
+  );
+
+  const quickCreateConfig: EntityQuickCreateConfig | undefined =
+    typeof props.allowQuickCreate === "object"
+      ? props.allowQuickCreate
+      : undefined;
+
+  const quickCreateModelMeta: {
+    canCreate: boolean;
+    singularName: string;
+  } = useMemo(() => {
+    if (
+      !props.allowQuickCreate ||
+      props.disabled ||
+      !modelType ||
+      valueField !== "_id"
+    ) {
+      return { canCreate: false, singularName: "Item" };
+    }
+
+    try {
+      const tempModel: BaseModel = new modelType();
+      const canCreate: boolean = PermissionGate.check(
+        tempModel,
+        ModelAction.Create,
+      ).isAllowed;
+
+      return {
+        canCreate,
+        singularName: tempModel.singularName?.trim() || "Item",
+      };
+    } catch {
+      return { canCreate: false, singularName: "Item" };
+    }
+  }, [props.allowQuickCreate, props.disabled, modelType, valueField]);
+
+  const quickCreateButtonLabel: string = quickCreateConfig?.buttonText
+    ? translator.translateText(quickCreateConfig.buttonText) ||
+      quickCreateConfig.buttonText
+    : translateNamedAction(translator, {
+        template: "Create New {{itemName}}",
+        itemName: quickCreateModelMeta.singularName,
+      });
 
   // Labels tab state.
   const [selectedLabelIds, setSelectedLabelIds] = useState<Array<string>>([]);
@@ -1299,6 +1360,14 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     };
     const seen: Map<string, number> = new Map();
     const out: Array<DropdownOption> = [];
+    for (const opt of createdOptions) {
+      const key: string = valueKey(opt.value);
+      if (seen.has(key) || !matches(opt)) {
+        continue;
+      }
+      seen.set(key, out.length);
+      out.push(opt);
+    }
     for (const opt of initialFlat) {
       const key: string = valueKey(opt.value);
       if (seen.has(key) || !matches(opt)) {
@@ -1334,6 +1403,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     return out;
   }, [
     modelType,
+    createdOptions,
     searchResults,
     searchResultsQuery,
     searchQuery,
@@ -1452,6 +1522,57 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
   const clearAll: () => void = (): void => {
     setSelectedKeys([]);
     notify([], selectedKeys);
+  };
+
+  const closeQuickCreateModal: () => void = (): void => {
+    keepMenuClosedOnFocusRef.current = true;
+    setIsQuickCreateOpen(false);
+    window.setTimeout(() => {
+      keepMenuClosedOnFocusRef.current = false;
+    }, 0);
+  };
+
+  const handleQuickCreated: (createdModel: BaseModel) => void = (
+    createdModel: BaseModel,
+  ): void => {
+    const newOption: DropdownOption | null = modelToOption(createdModel);
+
+    closeQuickCreateModal();
+
+    if (!newOption) {
+      return;
+    }
+
+    const enrichedOption: DropdownOption = {
+      ...newOption,
+      isUserContent: isRecordNameAsWritten(tableName, newOption.label),
+    };
+    const key: string = valueKey(enrichedOption.value);
+
+    optionsCacheRef.current.set(key, enrichedOption);
+    setCreatedOptions((prev: Array<DropdownOption>): Array<DropdownOption> => {
+      const filtered: Array<DropdownOption> = prev.filter(
+        (existing: DropdownOption): boolean => {
+          return valueKey(existing.value) !== key;
+        },
+      );
+
+      return [enrichedOption, ...filtered];
+    });
+
+    if (isMulti) {
+      if (!selectedKeys.includes(key)) {
+        const next: Array<string> = [...selectedKeys, key];
+        setSelectedKeys(next);
+        notify(next, selectedKeys);
+      }
+      setSearchQuery("");
+      return;
+    }
+
+    setSelectedKeys([key]);
+    notify([key], selectedKeys);
+    setSearchQuery("");
   };
 
   /*
@@ -2492,6 +2613,29 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
             </div>
           )}
 
+          {activeTab === "options" && quickCreateModelMeta.canCreate && (
+            <div className="flex flex-shrink-0 items-center border-t border-gray-100 bg-gray-50/70 px-1.5 py-1.5">
+              <button
+                type="button"
+                data-testid="entity-dropdown-quick-create-button"
+                onMouseDown={(
+                  event: React.MouseEvent<HTMLButtonElement>,
+                ): void => {
+                  event.preventDefault();
+                }}
+                onClick={(): void => {
+                  setQuickCreateInitialSearch(searchQuery.trim());
+                  setIsOpen(false);
+                  setIsQuickCreateOpen(true);
+                }}
+                className="flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-start text-sm font-medium text-indigo-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                <Icon icon={IconProp.Add} className="h-4 w-4 shrink-0" />
+                <span className="truncate">{quickCreateButtonLabel}</span>
+              </button>
+            </div>
+          )}
+
           {activeTab === "labels" && (
             <div className="flex-1 overflow-auto py-1">
               {labelSearch.isLoading && (
@@ -2825,6 +2969,18 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
             </div>
           )}
         </div>
+      )}
+
+      {isQuickCreateOpen && modelType && (
+        <EntityQuickCreateModal
+          modelType={modelType}
+          modelAPI={modelAPI}
+          labelField={labelField}
+          initialSearchText={quickCreateInitialSearch}
+          config={quickCreateConfig}
+          onClose={closeQuickCreateModal}
+          onCreated={handleQuickCreated}
+        />
       )}
 
       {props.error && <FieldError id={errorId} message={props.error} />}

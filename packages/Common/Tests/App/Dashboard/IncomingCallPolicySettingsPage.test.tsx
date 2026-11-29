@@ -53,6 +53,10 @@ const POLICY_ID: string = "7b000000-0000-4000-8000-0000000000c1";
 
 let stored: JSONObject = {};
 let saved: Array<{ via: string; data: JSONObject }> = [];
+// A reader who may read the policy and not its Twilio config (#11549).
+let isConfigReadRefused: boolean = false;
+// The policy's Twilio config, which a card reads its voice from (#11549).
+const CONFIG_ID: string = "7b000000-0000-4000-8000-0000000000c2";
 
 function plain(model: Record<string, unknown>): JSONObject {
   const json: JSONObject = {};
@@ -78,8 +82,15 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     __esModule: true,
     default: {
       getItem: async (data: {
-        modelType: { new (): unknown };
+        modelType: { new (): unknown; name: string };
       }): Promise<unknown> => {
+        if (
+          data.modelType.name === "ProjectCallSMSConfig" &&
+          isConfigReadRefused
+        ) {
+          throw new Error("You do not have permission to read this config.");
+        }
+
         return Object.assign(
           new data.modelType() as Record<string, unknown>,
           { _id: POLICY_ID },
@@ -152,13 +163,21 @@ import IncomingCallPolicySettings, {
 import {
   INCOMING_CALL_ANSWER_CALLS_TEST_ID,
   INCOMING_CALL_DEFAULT_MESSAGE_PILL_TEST_ID,
+  INCOMING_CALL_GREETING_LANGUAGE_TEST_ID,
+  INCOMING_CALL_GREETING_VOICE_TEST_ID,
   IncomingCallAnswerCallsCopy,
+  IncomingCallGreetingLanguageCopy,
   IncomingCallVoiceMessagesCopy,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/IncomingCallPolicy/IncomingCallPolicySettingsCopy";
+import { INCOMING_CALL_GREETING_LANGUAGE_OPTIONS } from "../../../../App/FeatureSet/Dashboard/src/Components/IncomingCallPolicy/IncomingCallGreetingLanguage";
 import {
+  DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
   DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
   DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+  STORED_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
 } from "../../../Types/IncomingCall/IncomingCallMessages";
+import { CALL_VOICE_READER_LANGUAGES } from "../../../Types/Call/CallVoice";
+import { DropdownOption } from "../../../UI/Components/Dropdown/Dropdown";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import Route from "../../../Types/API/Route";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
@@ -179,6 +198,7 @@ const STORED_POLICY: JSONObject = {
 beforeEach(() => {
   stored = { ...STORED_POLICY };
   saved = [];
+  isConfigReadRefused = false;
   window.history.pushState(
     {},
     "",
@@ -525,6 +545,274 @@ describe("Voice Messages", () => {
     expect(saved[0]!.via).toBe("dialog");
     expect(saved[0]!.data).toEqual(
       expect.objectContaining({
+        greetingMessage: "Thanks for calling Acme. Connecting you now.",
+      }),
+    );
+  });
+});
+
+/*
+ * #11549: THE LANGUAGE THE MESSAGES ARE WRITTEN IN, AND THE VOICE THAT
+ * SPEAKS THEM. A policy says English until its team chooses another, under
+ * More fields in the dialog; the card names the language, in its own words,
+ * and the voice of the policy's Twilio config that speaks it.
+ */
+describe("the language the messages are written in", () => {
+  function languageRow(): HTMLElement {
+    return screen
+      .getByTestId(INCOMING_CALL_GREETING_LANGUAGE_TEST_ID)
+      .closest("[data-testid='detail-field']") as HTMLElement;
+  }
+
+  test("a policy that says none reads English, and names no voice where none is known", async () => {
+    await renderPage();
+
+    await screen.findByText(IncomingCallVoiceMessagesCopy.cardTitle);
+
+    expect(
+      screen.getByTestId(INCOMING_CALL_GREETING_LANGUAGE_TEST_ID),
+    ).toHaveTextContent(/^English$/);
+    expect(
+      screen.getByTestId(INCOMING_CALL_GREETING_LANGUAGE_TEST_ID),
+    ).not.toHaveAttribute("lang");
+    expect(languageRow()).toHaveTextContent(
+      IncomingCallGreetingLanguageCopy.title,
+    );
+    expect(languageRow()).toHaveTextContent(
+      IncomingCallGreetingLanguageCopy.description,
+    );
+    expect(
+      screen.queryByTestId(INCOMING_CALL_GREETING_VOICE_TEST_ID),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a German policy names German in its own words, and the voice its config speaks it with", async () => {
+    stored = {
+      ...STORED_POLICY,
+      greetingLanguage: "de",
+      projectCallSMSConfigId: CONFIG_ID,
+      // The config's own read answers with its voice.
+      twilioCallVoice: "Polly.Joanna-Neural",
+    };
+
+    await renderPage();
+
+    const language: HTMLElement = await screen.findByTestId(
+      INCOMING_CALL_GREETING_LANGUAGE_TEST_ID,
+    );
+
+    expect(language).toHaveTextContent("Deutsch (German)");
+    expect(language).toHaveAttribute("lang", "de");
+    expect(language).toHaveAttribute("dir", "ltr");
+    expect(
+      screen.getByTestId(INCOMING_CALL_GREETING_VOICE_TEST_ID),
+    ).toHaveTextContent("Spoken by Vicki · Amazon Polly.");
+  });
+
+  test("an Arabic policy's language reads from the right, in its own words", async () => {
+    stored = {
+      ...STORED_POLICY,
+      greetingLanguage: "ar",
+      projectCallSMSConfigId: CONFIG_ID,
+      twilioCallVoice: "Polly.Matthew-Neural",
+    };
+
+    await renderPage();
+
+    const language: HTMLElement = await screen.findByTestId(
+      INCOMING_CALL_GREETING_LANGUAGE_TEST_ID,
+    );
+
+    expect(language).toHaveAttribute("lang", "ar");
+    expect(language).toHaveAttribute("dir", "rtl");
+    expect(
+      screen.getByTestId(INCOMING_CALL_GREETING_VOICE_TEST_ID),
+    ).toHaveTextContent("Spoken by Wavenet-B · Google.");
+  });
+
+  test("a German policy through a config that keeps its default voice says it is spoken in English, and what changes that", async () => {
+    stored = {
+      ...STORED_POLICY,
+      greetingLanguage: "de",
+      projectCallSMSConfigId: CONFIG_ID,
+      twilioCallVoice: null,
+    };
+
+    await renderPage();
+
+    expect(
+      await screen.findByTestId(INCOMING_CALL_GREETING_VOICE_TEST_ID),
+    ).toHaveTextContent(IncomingCallGreetingLanguageCopy.spokenInEnglish);
+  });
+
+  test("an English policy names its config's voice; in the default voice, nothing more", async () => {
+    stored = {
+      ...STORED_POLICY,
+      projectCallSMSConfigId: CONFIG_ID,
+      twilioCallVoice: "Polly.Amy-Neural",
+    };
+
+    await renderPage();
+
+    expect(
+      await screen.findByTestId(INCOMING_CALL_GREETING_VOICE_TEST_ID),
+    ).toHaveTextContent("Spoken by Amy · Amazon Polly.");
+
+    cleanup();
+    stored = {
+      ...STORED_POLICY,
+      greetingLanguage: "en",
+      projectCallSMSConfigId: CONFIG_ID,
+      twilioCallVoice: null,
+    };
+
+    await renderPage();
+
+    await screen.findByTestId(INCOMING_CALL_GREETING_LANGUAGE_TEST_ID);
+    expect(
+      screen.queryByTestId(INCOMING_CALL_GREETING_VOICE_TEST_ID),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a reader who may not read the policy's Twilio config is told the language alone", async () => {
+    isConfigReadRefused = true;
+    stored = {
+      ...STORED_POLICY,
+      greetingLanguage: "de",
+      projectCallSMSConfigId: CONFIG_ID,
+      twilioCallVoice: "Polly.Joanna-Neural",
+    };
+
+    await renderPage();
+
+    expect(
+      await screen.findByTestId(INCOMING_CALL_GREETING_LANGUAGE_TEST_ID),
+    ).toHaveTextContent("Deutsch (German)");
+    await settle();
+    expect(
+      screen.queryByTestId(INCOMING_CALL_GREETING_VOICE_TEST_ID),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a policy with no Twilio config yet names no voice", async () => {
+    stored = { ...STORED_POLICY, greetingLanguage: "de" };
+
+    await renderPage();
+
+    await screen.findByTestId(INCOMING_CALL_GREETING_LANGUAGE_TEST_ID);
+    await settle();
+    expect(
+      screen.queryByTestId(INCOMING_CALL_GREETING_VOICE_TEST_ID),
+    ).not.toBeInTheDocument();
+  });
+
+  test("messages kept as a new policy is stored with them are OneUptime's: marked Default, as an emptied one is", async () => {
+    stored = {
+      ...STORED_POLICY,
+      greetingMessage: DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
+      noAnswerMessage: DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
+      noOneAvailableMessage: STORED_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+    };
+
+    await renderPage();
+
+    await screen.findByText(IncomingCallVoiceMessagesCopy.cardTitle);
+
+    const pills: Array<HTMLElement> = screen.getAllByTestId(
+      INCOMING_CALL_DEFAULT_MESSAGE_PILL_TEST_ID,
+    );
+
+    expect(pills).toHaveLength(3);
+    // The words it is stored with, not the shorter one an emptied message says.
+    expect(pills[2]!.parentElement).toHaveTextContent(
+      STORED_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+    );
+  });
+
+  test("the picker offers every language a call can be spoken in besides English, each in its own words", () => {
+    expect(
+      INCOMING_CALL_GREETING_LANGUAGE_OPTIONS.map(
+        (option: DropdownOption): string => {
+          return String(option.value);
+        },
+      ),
+    ).toEqual([...CALL_VOICE_READER_LANGUAGES]);
+
+    for (const option of INCOMING_CALL_GREETING_LANGUAGE_OPTIONS) {
+      // Drawn as written: a language's own name is never looked up.
+      expect(option.isUserContent).toBe(true);
+    }
+
+    expect(
+      INCOMING_CALL_GREETING_LANGUAGE_OPTIONS.find(
+        (option: DropdownOption): boolean => {
+          return option.value === "ja";
+        },
+      )!.label,
+    ).toBe("日本語 (Japanese)");
+    expect(
+      INCOMING_CALL_GREETING_LANGUAGE_OPTIONS.map(
+        (option: DropdownOption): string => {
+          return String(option.value);
+        },
+      ),
+    ).not.toContain("fa");
+  });
+
+  test("the dialog folds Language under More fields, English as its placeholder, and saves the language chosen", async () => {
+    await renderPage();
+
+    await act(async () => {
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Edit Messages" }),
+      );
+    });
+    await settle();
+
+    const dialog: HTMLElement = await screen.findByTestId("modal");
+    const fold: HTMLElement = within(dialog).getByRole("button", {
+      name: /More fields/,
+    });
+
+    // Folded, its line names what it holds.
+    expect(fold).toHaveTextContent(IncomingCallGreetingLanguageCopy.title);
+    expect(
+      within(dialog).queryByText(IncomingCallGreetingLanguageCopy.description),
+    ).not.toBeVisible();
+
+    await act(async () => {
+      fireEvent.click(fold);
+    });
+    await settle();
+
+    expect(
+      within(dialog).getByText(IncomingCallGreetingLanguageCopy.description),
+    ).toBeVisible();
+    expect(dialog).toHaveTextContent(
+      IncomingCallGreetingLanguageCopy.placeholder,
+    );
+
+    const picker: HTMLElement = within(dialog).getByRole("combobox");
+
+    await act(async () => {
+      fireEvent.keyDown(picker, { key: "ArrowDown", code: 40, keyCode: 40 });
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option", { name: "Deutsch (German)" }));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+    });
+    await settle();
+
+    await waitFor(() => {
+      expect(saved).toHaveLength(1);
+    });
+    expect(saved[0]!.data).toEqual(
+      expect.objectContaining({
+        greetingLanguage: "de",
         greetingMessage: "Thanks for calling Acme. Connecting you now.",
       }),
     );

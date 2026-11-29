@@ -360,10 +360,10 @@ export default class XcpNgOtlpBuilder {
    * Without them the last good values stood: xcp_pool_connected, the one
    * series Xen Orchestra and the XAPI mapping serve without a timestamp,
    * read 1 for a pool that could not be read. Marking the timestamped
-   * series stale too would part from the agent - every host's, VM's and
+   * series stale too would part from the agent: every host's, VM's and
    * storage repository's series would get a marker no pool the agent reads
-   * ever gets - and a marker is stored as a reading with no value, which a
-   * monitor's criteria compare as 0 in a window that holds nothing else.
+   * ever gets. OneUptime reads a marker as the end of its series, never as
+   * a reading (#11647, MetricRecordedValue).
    *
    * `target` is the address the series were read from at the last good
    * read: their resources carry it (server.address, server.port), so a

@@ -142,6 +142,13 @@ export interface ComponentProps<T extends GenericObject> {
   recordActivity?: RecordActivity | null | undefined;
   // The record's history page, for a reader who may read it (RecordHistoryContext).
   recordHistoryRoute?: Route | null | undefined;
+  /*
+   * Optional wrapper around each rendered field value, used by
+   * CardModelDetail's opt-in inline scalar edit.
+   */
+  renderFieldValue?:
+    | ((field: Field<T>, renderedValue: ReactElement) => ReactElement)
+    | undefined;
 }
 
 type DetailFunction = <T extends GenericObject>(
@@ -706,7 +713,12 @@ const Detail: DetailFunction = <T extends GenericObject>(
           className={`mt-1 text-sm text-gray-900 ${alignClassName}`}
           data-testid="detail-value"
         >
-          {getFieldValueContent(field, data, copyText)}
+          {props.renderFieldValue
+            ? props.renderFieldValue(
+                field,
+                getFieldValueContent(field, data, copyText),
+              )
+            : getFieldValueContent(field, data, copyText)}
         </div>
       </div>
     );
@@ -1218,7 +1230,12 @@ const Detail: DetailFunction = <T extends GenericObject>(
             className={`${DETAIL_VALUE_CLASS_NAME} ${alignClassName}`}
             data-testid="detail-value"
           >
-            {getFieldValueContent(field, data, copyText)}
+            {props.renderFieldValue
+              ? props.renderFieldValue(
+                  field,
+                  getFieldValueContent(field, data, copyText),
+                )
+              : getFieldValueContent(field, data, copyText)}
           </div>
         </div>
       );

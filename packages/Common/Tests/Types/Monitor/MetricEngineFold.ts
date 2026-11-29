@@ -73,14 +73,23 @@ export function engineFold(
   };
 
   let total: number = 0;
+  // The observations whose total is known: what Avg divides by.
+  let totalled: number = 0;
+  // Every observation: a histogram's count too when it sends no sum.
   let observations: number = 0;
 
   for (const point of points) {
     if (isDistribution(point)) {
       total += observationTotal(point)!;
-      observations += point.count!;
+      totalled += point.count!;
     } else if (isPresent(point.value)) {
       total += point.value;
+      totalled += 1;
+    }
+
+    if (isPresent(point.count)) {
+      observations += point.count;
+    } else if (isPresent(point.value)) {
       observations += 1;
     }
   }
@@ -105,7 +114,7 @@ export function engineFold(
     case MetricsAggregationType.Count:
       return observations;
     case MetricsAggregationType.Avg:
-      return observations === 0 ? 0 : total / observations;
+      return totalled === 0 ? 0 : total / totalled;
     case MetricsAggregationType.Min: {
       const values: Array<number> = bounds(
         (point: StoredPoint): number | null => {

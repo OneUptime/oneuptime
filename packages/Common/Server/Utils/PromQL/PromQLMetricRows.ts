@@ -110,9 +110,24 @@ interface SeriesBuilder {
   labels: PromQLLabels;
   timestampsMs: Array<number>;
   values: Array<number>;
+  // When it was marked stale, ascending (PromQLSeries.staleTimestampsMs).
+  staleTimestampsMs: Array<number>;
   // The running total of a delta series.
   total: number;
 }
+
+/*
+ * A stale marker's row: no value and no count (MetricRecordedValue,
+ * #11647). Its series ended at its time, so every series it would have
+ * given a sample - a gauge's or sum's, a histogram's buckets, count and sum,
+ * a summary's quantiles, count and sum - is marked stale there, as
+ * Prometheus marks each series a failed scrape had.
+ */
+const isStaleMarkerRow: (row: PromQLMetricRow) => boolean = (
+  row: PromQLMetricRow,
+): boolean => {
+  return row.value === undefined && row.count === undefined;
+};
 
 const isDelta: (row: PromQLMetricRow) => boolean = (
   row: PromQLMetricRow,
@@ -201,6 +216,58 @@ export const promQLSeriesFromRows: (data: {
   // Label sets already checked against the matchers, by key.
   const accepted: Map<string, boolean> = new Map();
 
+  // The series a row's labels name, or null when the matchers drop it.
+  const builderFor: (
+    seriesName: string,
+    baseLabels: PromQLLabels,
+    extraLabels: PromQLLabels,
+  ) => SeriesBuilder | null = (
+    seriesName: string,
+    baseLabels: PromQLLabels,
+    extraLabels: PromQLLabels,
+  ): SeriesBuilder | null => {
+    // Own keys: a row's attribute may be a label named __proto__.
+    const labels: PromQLLabels = assignOwnValues<string>(
+      {},
+      baseLabels,
+      extraLabels,
+    );
+    labels[PROMQL_METRIC_NAME_LABEL] = seriesName;
+    const key: string = promQLLabelsKey(labels);
+    let isAccepted: boolean | undefined = accepted.get(key);
+
+    if (isAccepted === undefined) {
+      isAccepted = accepts(labels);
+      accepted.set(key, isAccepted);
+    }
+
+    if (!isAccepted) {
+      return null;
+    }
+
+    let builder: SeriesBuilder | undefined = builders.get(key);
+
+    if (!builder) {
+      builder = {
+        labels,
+        timestampsMs: [],
+        values: [],
+        staleTimestampsMs: [],
+        total: 0,
+      };
+      builders.set(key, builder);
+    }
+
+    return builder;
+  };
+
+  // Whether a time is one a series keeps: after the window's start, up to its end.
+  const isInWindow: (timestampMs: number) => boolean = (
+    timestampMs: number,
+  ): boolean => {
+    return timestampMs > data.startTimeMs && timestampMs <= data.endTimeMs;
+  };
+
   /*
    * One sample of a series. Whether the matchers keep the series, which a
    * row's labels are recorded for (labelOrigins) - whatever its time.
@@ -220,30 +287,14 @@ export const promQLSeriesFromRows: (data: {
     value: number,
     accumulate: boolean,
   ): boolean => {
-    // Own keys: a row's attribute may be a label named __proto__.
-    const labels: PromQLLabels = assignOwnValues<string>(
-      {},
+    const builder: SeriesBuilder | null = builderFor(
+      seriesName,
       baseLabels,
       extraLabels,
     );
-    labels[PROMQL_METRIC_NAME_LABEL] = seriesName;
-    const key: string = promQLLabelsKey(labels);
-    let isAccepted: boolean | undefined = accepted.get(key);
-
-    if (isAccepted === undefined) {
-      isAccepted = accepts(labels);
-      accepted.set(key, isAccepted);
-    }
-
-    if (!isAccepted) {
-      return false;
-    }
-
-    let builder: SeriesBuilder | undefined = builders.get(key);
 
     if (!builder) {
-      builder = { labels, timestampsMs: [], values: [], total: 0 };
-      builders.set(key, builder);
+      return false;
     }
 
     let sampleValue: number = value;
@@ -254,8 +305,18 @@ export const promQLSeriesFromRows: (data: {
     }
 
     // A window's edges bound what is kept, after delta totals have added up.
-    if (timestampMs <= data.startTimeMs || timestampMs > data.endTimeMs) {
+    if (!isInWindow(timestampMs)) {
       return true;
+    }
+
+    const lastStale: number = builder.staleTimestampsMs.length - 1;
+
+    // A marker at this time came first: the later row, this sample, wins.
+    if (
+      lastStale >= 0 &&
+      builder.staleTimestampsMs[lastStale] === timestampMs
+    ) {
+      builder.staleTimestampsMs.pop();
     }
 
     const last: number = builder.timestampsMs.length - 1;
@@ -269,6 +330,135 @@ export const promQLSeriesFromRows: (data: {
     builder.timestampsMs.push(timestampMs);
     builder.values.push(sampleValue);
     return true;
+  };
+
+  /*
+   * A series marked stale at a time (isStaleMarkerRow): it has no value
+   * from then until its next sample. A delta series' total is left as it
+   * was, for the samples after it to add to.
+   */
+  const markStale: (
+    seriesName: string,
+    baseLabels: PromQLLabels,
+    extraLabels: PromQLLabels,
+    timestampMs: number,
+  ) => boolean = (
+    seriesName: string,
+    baseLabels: PromQLLabels,
+    extraLabels: PromQLLabels,
+    timestampMs: number,
+  ): boolean => {
+    const builder: SeriesBuilder | null = builderFor(
+      seriesName,
+      baseLabels,
+      extraLabels,
+    );
+
+    if (!builder) {
+      return false;
+    }
+
+    if (!isInWindow(timestampMs)) {
+      return true;
+    }
+
+    const last: number = builder.timestampsMs.length - 1;
+
+    // A sample at this time came first: the later row, the marker, wins.
+    if (last >= 0 && builder.timestampsMs[last] === timestampMs) {
+      builder.timestampsMs.pop();
+      builder.values.pop();
+    }
+
+    const lastStale: number = builder.staleTimestampsMs.length - 1;
+
+    if (lastStale < 0 || builder.staleTimestampsMs[lastStale] !== timestampMs) {
+      builder.staleTimestampsMs.push(timestampMs);
+    }
+
+    return true;
+  };
+
+  /*
+   * Every series a stale marker's row would have given a sample, for each
+   * request, marked stale at its time.
+   */
+  const markRowStale: (
+    row: PromQLMetricRow,
+    requests: Array<PromQLMetricRequest>,
+    baseLabels: PromQLLabels,
+    pointType: string,
+  ) => boolean = (
+    row: PromQLMetricRow,
+    requests: Array<PromQLMetricRequest>,
+    baseLabels: PromQLLabels,
+    pointType: string,
+  ): boolean => {
+    const isDistribution: boolean =
+      pointType === "Histogram" ||
+      pointType === "ExponentialHistogram" ||
+      pointType === "Summary";
+    let isKept: boolean = false;
+
+    for (const request of requests) {
+      switch (request.kind) {
+        case PromQLSeriesKind.Value: {
+          if (pointType === "Gauge" || pointType === "Sum") {
+            isKept =
+              markStale(
+                request.seriesName,
+                baseLabels,
+                ownSeriesLabels(row),
+                row.timestampMs,
+              ) || isKept;
+          } else if (pointType === "Summary") {
+            for (const quantile of row.summaryQuantiles) {
+              isKept =
+                markStale(
+                  request.seriesName,
+                  baseLabels,
+                  { quantile: formatPromQLValue(quantile) },
+                  row.timestampMs,
+                ) || isKept;
+            }
+          }
+          break;
+        }
+        case PromQLSeriesKind.Bucket: {
+          if (pointType !== "Histogram") {
+            break;
+          }
+
+          const bounds: Array<string> = row.explicitBounds.map(
+            (bound: number): string => {
+              return formatPromQLValue(bound);
+            },
+          );
+
+          for (const le of [...bounds, "+Inf"]) {
+            isKept =
+              markStale(
+                request.seriesName,
+                baseLabels,
+                { le },
+                row.timestampMs,
+              ) || isKept;
+          }
+          break;
+        }
+        case PromQLSeriesKind.Count:
+        case PromQLSeriesKind.Sum: {
+          if (isDistribution) {
+            isKept =
+              markStale(request.seriesName, baseLabels, {}, row.timestampMs) ||
+              isKept;
+          }
+          break;
+        }
+      }
+    }
+
+    return isKept;
   };
 
   for (const row of rows) {
@@ -290,6 +480,17 @@ export const promQLSeriesFromRows: (data: {
     const pointType: string = row.metricPointType || "Gauge";
     const delta: boolean = isDelta(row);
     let isKept: boolean = false;
+
+    if (isStaleMarkerRow(row)) {
+      isKept = markRowStale(row, requests, baseLabels, pointType);
+
+      // Only the rows of series the selector keeps: what the expression read.
+      if (withOrigins && isKept) {
+        data.labelOrigins!.record(withOrigins);
+      }
+
+      continue;
+    }
 
     for (const request of requests) {
       switch (request.kind) {
@@ -428,11 +629,15 @@ export const promQLSeriesFromRows: (data: {
   const series: Array<PromQLSeries> = [];
 
   for (const builder of builders.values()) {
+    // A series the window holds only markers of has nothing to read.
     if (builder.values.length > 0) {
       series.push({
         labels: builder.labels,
         timestampsMs: builder.timestampsMs,
         values: builder.values,
+        ...(builder.staleTimestampsMs.length > 0
+          ? { staleTimestampsMs: builder.staleTimestampsMs }
+          : {}),
       });
     }
   }

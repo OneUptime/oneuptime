@@ -25,7 +25,7 @@ flowchart TB
     ack["Vous prenez en compte"] -.->|"arrête le reste"| third
 ```
 
-La plupart des messages peuvent prendre en compte l'alerte : les e-mails, les SMS et les messages WhatsApp, Telegram, Slack, Microsoft Teams et Mattermost contiennent un lien de prise en compte, et un appel vous demande d'appuyer sur 1. Si vous ne pouvez pas prendre une alerte, les mêmes messages vous permettent de l'escalader, et un appel vous demande d'appuyer sur 2 : la politique alerte tout de suite son niveau suivant, et vous n'êtes plus alerté à ce sujet. Voir [Escalader une alerte](/docs/on-call/escalation-rules#escalader-une-alerte). Chaque alerte reçue figure dans **Paramètres utilisateur → Journaux d'astreinte**, où **Voir la chronologie** montre chaque message envoyé et s'il a été livré.
+La plupart des messages peuvent prendre en compte l'alerte : les e-mails, les SMS et les messages WhatsApp, Telegram, Slack, Microsoft Teams et Mattermost contiennent un lien de prise en compte, et un appel vous demande d'appuyer sur 1. Si vous ne pouvez pas prendre une alerte, les mêmes messages vous permettent de l'escalader, et un appel vous demande d'appuyer sur 2 : la politique alerte tout de suite son niveau suivant, et vous n'êtes plus alerté à ce sujet. Voir [Escalader une alerte](/docs/on-call/escalation-rules#escalader-une-alerte). Chaque alerte reçue figure dans **Paramètres utilisateur → Journaux d'astreinte**, où **Voir la chronologie** montre chaque message envoyé et ce qu'il est devenu, tel que son journal de notification le dit : **Livrés** pour un SMS que son opérateur a livré, **Lu** pour un message WhatsApp que vous avez ouvert, et **Appel en cours** tant qu'un appel sonne encore.
 
 ### Ce que dit un appel
 
@@ -50,7 +50,7 @@ L'appel nomme votre projet. Un appel qui ne concerne aucun projet, comme un code
 
 Un appel est dans la langue dans laquelle vous utilisez OneUptime quand le compte Twilio par lequel il passe parle avec l'une des voix de OneUptime : tout ce qu'il dit, y compris les réponses à vos touches, avec une voix de votre langue, une voix de femme si la voix du compte est une voix de femme, et une voix d'homme si c'est une voix d'homme. Les touches restent les mêmes : 1 pour prendre en compte, 2 pour escalader. Un appel passé par un compte qui garde sa voix par défaut est en anglais, tout comme un appel vers quelqu'un qui utilise OneUptime en persan, qu'aucune voix ne parle : voir [La voix avec laquelle parlent les appels](/docs/self-hosted/twilio-integration#la-voix-avec-laquelle-parlent-les-appels).
 
-L'appel qui vérifie votre numéro de téléphone est lui aussi dans votre langue : il dit son code chiffre par chiffre, avec une pause entre les chiffres, trois fois. Un appel passé par la [Passerelle SMS et appels](/docs/self-hosted/sms-and-call-gateway) propre à votre installation reçoit ses mots dans votre langue, et la passerelle choisit la voix.
+L'appel qui vérifie votre numéro de téléphone est lui aussi dans votre langue : il dit son code chiffre par chiffre, avec une pause entre les chiffres, trois fois. Le SMS qui contient votre code de vérification est lui aussi dans votre langue, avec le code à la fin en chiffres simples, et tient en un seul SMS quelle que soit votre langue. Un appel passé par la [Passerelle SMS et appels](/docs/self-hosted/sms-and-call-gateway) propre à votre installation reçoit ses mots dans votre langue, et la passerelle choisit la voix.
 
 ## Une seule séquence pour tout
 

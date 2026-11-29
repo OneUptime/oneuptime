@@ -106,7 +106,7 @@ const TRANSLATION: SetupGuideTranslation = {
   "Start-on-boot and replication come from the exporter's node collectors, which read only the node the exporter asks: a node missing from `PVE_NODES` has neither.":
     "부팅 시 시작과 복제는 익스포터의 노드 컬렉터에서 오며, 노드 컬렉터는 익스포터가 질의한 노드만 읽습니다. `PVE_NODES`에 없는 노드에는 둘 다 없습니다.",
   "The collector also splits the `id` label into three equality-filterable datapoint attributes (the `transform/pve-identity` processor) — monitor criteria and dashboard filters match on these:":
-    "컬렉터는 `id` 레이블을 동등 비교로 필터링할 수 있는 데이터 포인트 속성 세 개로도 나눕니다(`transform/pve-identity` 프로세서). 모니터 조건과 대시보드 필터는 이 속성으로 일치시킵니다:",
+    "컬렉터는 `id` 레이블을 동등 비교로 필터링할 수 있는 데이터 포인트 속성 세 개로도 나눕니다(`transform/pve-identity` 프로세서). 모니터 기준과 대시보드 필터는 이 속성으로 일치시킵니다:",
   "| Attribute | Values | Example for `qemu/100` |":
     "| 속성 | 값 | `qemu/100`의 예 |",
   "| `pve.scope` | `node`, `guest`, `storage`, `cluster` (`qemu` and `lxc` both map to `guest`) | `guest` |":

@@ -14,9 +14,14 @@ import {
   INCOMING_CALL_ANSWER_CALLS_COLUMN,
   INCOMING_CALL_ANSWER_CALLS_TEST_ID,
   IncomingCallAnswerCallsCopy,
+  IncomingCallGreetingLanguageCopy,
   IncomingCallVoiceMessagesCopy,
 } from "../../../Components/IncomingCallPolicy/IncomingCallPolicySettingsCopy";
 import IncomingCallVoiceMessage from "../../../Components/IncomingCallPolicy/IncomingCallVoiceMessage";
+import IncomingCallGreetingLanguage, {
+  INCOMING_CALL_GREETING_LANGUAGE_OPTIONS,
+} from "../../../Components/IncomingCallPolicy/IncomingCallGreetingLanguage";
+import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 
 /*
  * Turning calls away asks first: it is the one press here that silences a
@@ -119,11 +124,31 @@ const IncomingCallPolicySettings: FunctionComponent<
               required: false,
               autoGrow: true,
             },
+            /*
+             * The language the messages are in (#11549): most teams write
+             * English, which an empty choice is, so it folds away.
+             */
+            {
+              field: {
+                greetingLanguage: true,
+              },
+              title: IncomingCallGreetingLanguageCopy.title,
+              description: IncomingCallGreetingLanguageCopy.description,
+              fieldType: FormFieldSchemaType.Dropdown,
+              dropdownOptions: INCOMING_CALL_GREETING_LANGUAGE_OPTIONS,
+              placeholder: IncomingCallGreetingLanguageCopy.placeholder,
+              required: false,
+              collapsibleSection: getAdvancedFormSection<IncomingCallPolicy>(),
+            },
           ]}
           modelDetailProps={{
             showDetailsInNumberOfColumns: 1,
             modelType: IncomingCallPolicy,
             id: "model-detail-incoming-call-policy-messages",
+            // The Twilio config whose voice speaks them, read on its own.
+            selectMoreFields: {
+              projectCallSMSConfigId: true,
+            },
             fields: [
               {
                 field: {
@@ -176,6 +201,16 @@ const IncomingCallPolicySettings: FunctionComponent<
                       }
                     />
                   );
+                },
+              },
+              {
+                field: {
+                  greetingLanguage: true,
+                },
+                title: IncomingCallGreetingLanguageCopy.title,
+                description: IncomingCallGreetingLanguageCopy.description,
+                getElement: (item: IncomingCallPolicy): ReactElement => {
+                  return <IncomingCallGreetingLanguage policy={item} />;
                 },
               },
             ],

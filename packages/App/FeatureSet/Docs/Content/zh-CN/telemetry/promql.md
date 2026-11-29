@@ -77,6 +77,7 @@ OneUptime 以 OpenTelemetry 的方式存储指标。PromQL 按照 Prometheus 自
 - **单位是名称的一部分**，与 Prometheus 3 和 OpenTelemetry Collector 的写法相同：`s` 加上 `_seconds`，`By` 加上 `_bytes`，`By/s` 加上 `_bytes_per_second`，`%` 加上 `_percent`；单位为 `1` 的仪表以 `_ratio` 结尾，计数器以 `_total` 结尾，而像 `{request}` 这样写在花括号里的单位什么也不加。不带单位的名称同样能找到指标，**添加指标名称** 会列出带单位的每个指标。
 - **Delta 计数器会从查询时间范围的起点开始累加**，因此 `rate()` 和 `increase()` 会像读取其他任何计数器一样读取它们。
 - **指数直方图** 有 `_count` 和 `_sum`，但没有桶。
+- **序列在被标记为陈旧之处结束**，与 Prometheus 相同。当 Collector 的 Prometheus 接收器因抓取失败或序列消失而发送陈旧标记时，从那一刻起直到该序列的下一个样本，选择器都找不到该序列的任何数据。它的最后一个值不会在选择器回溯的 5 分钟内继续代表该序列。范围、`rate()` 和 `_over_time` 函数只读取样本。
 
 ## 连接 Grafana
 
