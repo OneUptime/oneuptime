@@ -177,9 +177,11 @@ export function isSettledAsStuck(notification: {
  * holds the stuck check's verdict, at the version read. With
  * `acknowledgedAt`, it is written as acknowledged then, in the same
  * statement: the notification's update hook acknowledges the page
- * (UserOnCallLogTimelineService). Whether it was written: false when the
- * notification is gone, says something else, or kept changing under every
- * try. A failure to read or write it throws.
+ * (UserOnCallLogTimelineService). With `unlessItSays`, a notification whose
+ * message it is true of is left - a later report written already. Whether
+ * it was written: false when the notification is gone, says something
+ * else, or kept changing under every try. A failure to read or write it
+ * throws.
  */
 export async function writeNotificationStatusWhileStill(data: {
   userOnCallLogTimelineId: ObjectID;
@@ -188,6 +190,7 @@ export async function writeNotificationStatusWhileStill(data: {
   statusMessage: string;
   orSettledAsStuck?: boolean | undefined;
   acknowledgedAt?: Date | undefined;
+  unlessItSays?: ((statusMessage: string | undefined) => boolean) | undefined;
 }): Promise<boolean> {
   for (
     let attempt: number = 0;
@@ -201,8 +204,13 @@ export async function writeNotificationStatusWhileStill(data: {
           _id: true,
           status: true,
           version: true,
-          // The stuck check's verdict is told by its message.
-          ...(data.orSettledAsStuck ? { statusMessage: true } : {}),
+          /*
+           * The stuck check's verdict is told by its message, and so is a
+           * report a writer must leave.
+           */
+          ...(data.orSettledAsStuck || data.unlessItSays
+            ? { statusMessage: true }
+            : {}),
         },
         props: {
           isRoot: true,
@@ -227,6 +235,14 @@ export async function writeNotificationStatusWhileStill(data: {
       );
 
     if (!mayMoveOn) {
+      return false;
+    }
+
+    /*
+     * Read at the version the write names: a report landing after this read
+     * moves the version on, and is read - and left - on the next try.
+     */
+    if (data.unlessItSays && data.unlessItSays(notification.statusMessage)) {
       return false;
     }
 
@@ -284,19 +300,24 @@ export async function recordSendResult(data: {
 /*
  * What the provider reported later: an SMS or a WhatsApp message that did
  * not reach the person is an Error, a call not answered Not Answered - or,
- * with no status, only the message says how it went (a call answered). Over
- * Sent or Sending only.
+ * with no status, only the message says how it went (a call answered, an
+ * SMS or a WhatsApp message delivered, one read). Over Sent or Sending
+ * only, and - with `unlessItSays` - never over a report that came after it:
+ * a WhatsApp message's delivery over its read, which Meta can report in
+ * the same webhook, handled at once.
  */
 export async function recordProviderReport(data: {
   userOnCallLogTimelineId: ObjectID;
   status?: UserNotificationStatus | undefined;
   statusMessage: string;
+  unlessItSays?: ((statusMessage: string | undefined) => boolean) | undefined;
 }): Promise<boolean> {
   return await writeNotificationStatusWhileStill({
     userOnCallLogTimelineId: data.userOnCallLogTimelineId,
     from: PROVIDER_REPORT_MOVES_ON_FROM,
     status: data.status,
     statusMessage: data.statusMessage,
+    ...(data.unlessItSays ? { unlessItSays: data.unlessItSays } : {}),
   });
 }
 

@@ -428,6 +428,82 @@ describe("a notification read without its version", () => {
   });
 });
 
+/*
+ * A report that must leave one that came after it (#11525): a WhatsApp
+ * message's delivery, which Meta can report in the webhook that says it
+ * was read, never takes the page's read back.
+ */
+describe("a provider's report that leaves a later one (unlessItSays)", () => {
+  const DELIVERED: string = "Delivery status: Delivered. Message ID: wamid.1.";
+  const READ: string = "Delivery status: Read. Message ID: wamid.1.";
+
+  const saysRead: (statusMessage: string | undefined) => boolean = (
+    statusMessage: string | undefined,
+  ): boolean => {
+    return statusMessage === READ;
+  };
+
+  test("a notification that says it already: left, and nothing written", async () => {
+    notification().status = UserNotificationStatus.Sent;
+    notification().statusMessage = READ;
+
+    await expect(
+      recordProviderReport({
+        userOnCallLogTimelineId: NOTIFICATION_ID,
+        status: UserNotificationStatus.Sent,
+        statusMessage: DELIVERED,
+        unlessItSays: saysRead,
+      }),
+    ).resolves.toBe(false);
+
+    expect(write).not.toHaveBeenCalled();
+    expect(notification().statusMessage).toBe(READ);
+  });
+
+  test("one that does not: written, its message read to decide", async () => {
+    notification().status = UserNotificationStatus.Sent;
+    notification().statusMessage = "Message ID: wamid.1";
+
+    await expect(
+      recordProviderReport({
+        userOnCallLogTimelineId: NOTIFICATION_ID,
+        status: UserNotificationStatus.Sent,
+        statusMessage: DELIVERED,
+        unlessItSays: saysRead,
+      }),
+    ).resolves.toBe(true);
+
+    expect(notification().statusMessage).toBe(DELIVERED);
+    expect(read).toHaveBeenCalledWith({
+      id: NOTIFICATION_ID,
+      select: { _id: true, status: true, version: true, statusMessage: true },
+      props: { isRoot: true },
+    });
+  });
+
+  test("the later report landing between the read and the write: read again, and left", async () => {
+    notification().status = UserNotificationStatus.Sent;
+    notification().statusMessage = "Message ID: wamid.1";
+
+    timeline.whenRead((row: StoredOnCallNotification) => {
+      row.statusMessage = READ;
+    });
+
+    await expect(
+      recordProviderReport({
+        userOnCallLogTimelineId: NOTIFICATION_ID,
+        status: UserNotificationStatus.Sent,
+        statusMessage: DELIVERED,
+        unlessItSays: saysRead,
+      }),
+    ).resolves.toBe(false);
+
+    expect(notification().statusMessage).toBe(READ);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(timeline.writes).toEqual([]);
+  });
+});
+
 describe("the provider's report reads only what it decides by", () => {
   test("its status and version, as root", async () => {
     notification().status = UserNotificationStatus.Sent;

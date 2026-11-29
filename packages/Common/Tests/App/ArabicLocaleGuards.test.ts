@@ -271,6 +271,13 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "{{size}} MB",
     "{{time}} (UTC)",
     "⌘ / Ctrl + ↵",
+    /*
+     * A label before its value, as the shared tables join them (#11625):
+     * Arabic's colon is the same, and it writes only its comma its own way
+     * (JoiningMarksInReadersLanguage).
+     */
+    "{{label}}:",
+    "{{label}}: {{identifier}}",
   ],
 };
 

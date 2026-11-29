@@ -30,10 +30,29 @@ import { APP_API_URL, BILLING_ENABLED, getAllEnvVars } from "Common/UI/Config";
 import Navigation from "Common/UI/Utils/Navigation";
 import User from "Common/UI/Utils/User";
 import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
+import AIInsight from "Common/Models/DatabaseModels/AIInsight";
+import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
 import Project from "Common/Models/DatabaseModels/Project";
+import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
+import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
+import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
+import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
+import Includes from "Common/Types/BaseDatabase/Includes";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
+import DataSecurityIssueStatus from "Common/Types/DataSecurity/DataSecurityIssueStatus";
+import ObjectID from "Common/Types/ObjectID";
+import ProductKey from "Common/Types/Product/ProductKey";
+import { ProductUsage } from "Common/Types/Product/ProductUsage";
+import SecurityPlaybookRunStatus from "Common/Types/SecurityPlaybook/SecurityPlaybookRunStatus";
+import SecurityCaseStatuses from "Common/Utils/SecurityCase/SecurityCaseStatuses";
+import DataObservabilityApi from "../DataObservability/DataObservabilityApi";
+import {
+  getSecurityCaseValues,
+  SecurityCaseValueLists,
+} from "../SecurityCase/SecurityCaseValues";
 import React, {
   FunctionComponent,
   MutableRefObject,
@@ -129,6 +148,16 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   const [alertEpisodesCount, setAlertEpisodesCount] = useState<number>(0);
   const [incidentEpisodesCount, setIncidentEpisodesCount] = useState<number>(0);
   const [invitationsCount, setInvitationsCount] = useState<number>(0);
+  const [securityCasesCount, setSecurityCasesCount] = useState<number>(0);
+  const [securityApprovalsCount, setSecurityApprovalsCount] =
+    useState<number>(0);
+  const [dataSecurityIssuesCount, setDataSecurityIssuesCount] =
+    useState<number>(0);
+  const [dataObservabilityIssuesCount, setDataObservabilityIssuesCount] =
+    useState<number>(0);
+  const [unresolvedExceptionsCount, setUnresolvedExceptionsCount] =
+    useState<number>(0);
+  const [aiInsightsCount, setAiInsightsCount] = useState<number>(0);
 
   const [showCurrentOnCallPolicyModal, setShowCurrentOnCallPolicyModal] =
     useState<boolean>(false);
@@ -408,6 +437,207 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   const currentProjectId: string | undefined =
     ProjectUtil.getCurrentProjectId()?.toString();
 
+  /*
+   * Product-gated bell counts (#11668): only queried when the product is
+   * actively in use in the current project AND neither hidden nor switched
+   * off on the server, so simple projects incur zero extra bell requests.
+   */
+  const isBellProductActive: (product: ProductKey) => boolean = (
+    product: ProductKey,
+  ): boolean => {
+    return Boolean(
+      currentProjectId &&
+        products.answer.usage[product] === ProductUsage.InUse &&
+        !(products.answer.offOnServer || {})[product] &&
+        !products.answer.hidden.includes(product),
+    );
+  };
+
+  const isSecurityEventsBellActive: boolean = isBellProductActive(
+    ProductKey.SecurityEvents,
+  );
+  const isDataSecurityBellActive: boolean = isBellProductActive(
+    ProductKey.DataSecurity,
+  );
+  const isDataObservabilityBellActive: boolean = isBellProductActive(
+    ProductKey.DataObservability,
+  );
+  const isExceptionsBellActive: boolean = isBellProductActive(
+    ProductKey.Exceptions,
+  );
+  const isAiInsightsBellActive: boolean = isBellProductActive(
+    ProductKey.AIInsights,
+  );
+
+  useEffect(() => {
+    let isCancelled: boolean = false;
+
+    if (!currentProjectId) {
+      setSecurityCasesCount(0);
+      setSecurityApprovalsCount(0);
+      setDataSecurityIssuesCount(0);
+      setDataObservabilityIssuesCount(0);
+      setUnresolvedExceptionsCount(0);
+      setAiInsightsCount(0);
+      return undefined;
+    }
+
+    const projectId: ObjectID = new ObjectID(currentProjectId);
+
+    if (isSecurityEventsBellActive) {
+      getSecurityCaseValues(projectId)
+        .then(async (values: SecurityCaseValueLists): Promise<number> => {
+          const openStatusIds: Array<ObjectID> =
+            SecurityCaseStatuses.getOpenStatusIds(values.statuses).map(
+              (id: string): ObjectID => {
+                return new ObjectID(id);
+              },
+            );
+
+          if (openStatusIds.length === 0) {
+            return 0;
+          }
+
+          return await ModelAPI.count<SecurityCase>({
+            modelType: SecurityCase,
+            query: {
+              projectId: projectId,
+              securityCaseStatusId: new Includes(openStatusIds),
+            },
+          });
+        })
+        .then((count: number): void => {
+          if (!isCancelled) {
+            setSecurityCasesCount(count);
+          }
+        })
+        .catch(() => {
+          if (!isCancelled) {
+            setSecurityCasesCount(0);
+          }
+        });
+
+      ModelAPI.count<SecurityPlaybookRun>({
+        modelType: SecurityPlaybookRun,
+        query: {
+          projectId: projectId,
+          status: SecurityPlaybookRunStatus.WaitingForApproval,
+        },
+      })
+        .then((count: number): void => {
+          if (!isCancelled) {
+            setSecurityApprovalsCount(count);
+          }
+        })
+        .catch(() => {
+          if (!isCancelled) {
+            setSecurityApprovalsCount(0);
+          }
+        });
+    } else {
+      setSecurityCasesCount(0);
+      setSecurityApprovalsCount(0);
+    }
+
+    if (isDataSecurityBellActive) {
+      ModelAPI.count<DataSecurityIssue>({
+        modelType: DataSecurityIssue,
+        query: {
+          projectId: projectId,
+          status: DataSecurityIssueStatus.Open,
+        },
+      })
+        .then((count: number): void => {
+          if (!isCancelled) {
+            setDataSecurityIssuesCount(count);
+          }
+        })
+        .catch(() => {
+          if (!isCancelled) {
+            setDataSecurityIssuesCount(0);
+          }
+        });
+    } else {
+      setDataSecurityIssuesCount(0);
+    }
+
+    if (isDataObservabilityBellActive) {
+      DataObservabilityApi.getAttentionCount()
+        .then((count: number): void => {
+          if (!isCancelled) {
+            setDataObservabilityIssuesCount(count);
+          }
+        })
+        .catch(() => {
+          if (!isCancelled) {
+            setDataObservabilityIssuesCount(0);
+          }
+        });
+    } else {
+      setDataObservabilityIssuesCount(0);
+    }
+
+    if (isExceptionsBellActive) {
+      ModelAPI.count<TelemetryException>({
+        modelType: TelemetryException,
+        query: {
+          projectId: projectId,
+          isResolved: false,
+          isArchived: false,
+          mergedIntoTelemetryExceptionId: new IsNull(),
+        },
+      })
+        .then((count: number): void => {
+          if (!isCancelled) {
+            setUnresolvedExceptionsCount(count);
+          }
+        })
+        .catch(() => {
+          if (!isCancelled) {
+            setUnresolvedExceptionsCount(0);
+          }
+        });
+    } else {
+      setUnresolvedExceptionsCount(0);
+    }
+
+    if (isAiInsightsBellActive) {
+      ModelAPI.count<AIInsight>({
+        modelType: AIInsight,
+        query: {
+          projectId: projectId,
+          status: new Includes([
+            AIInsightStatus.ActionRequired,
+            AIInsightStatus.Detected,
+          ]),
+        },
+      })
+        .then((count: number): void => {
+          if (!isCancelled) {
+            setAiInsightsCount(count);
+          }
+        })
+        .catch(() => {
+          if (!isCancelled) {
+            setAiInsightsCount(0);
+          }
+        });
+    } else {
+      setAiInsightsCount(0);
+    }
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [
+    currentProjectId,
+    isSecurityEventsBellActive,
+    isDataSecurityBellActive,
+    isDataObservabilityBellActive,
+    isExceptionsBellActive,
+    isAiInsightsBellActive,
+  ]);
+
   const translator: Translator = useTranslator();
 
   /*
@@ -675,6 +905,103 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         tooltip: t("header.incidentEpisodesTooltip"),
       });
 
+      // Product-gated attention signals (#11668)
+      if (securityCasesCount > 0) {
+        items.push({
+          id: "securityCases",
+          icon: IconProp.ShieldExclamation,
+          title: t(
+            securityCasesCount === 1
+              ? "header.securityCasesOpenOne"
+              : "header.securityCasesOpenOther",
+            { count: securityCasesCount },
+          ),
+          count: securityCasesCount,
+          alertType: HeaderAlertType.ERROR,
+          tooltip: t("header.securityCasesTooltip"),
+        });
+      }
+
+      if (securityApprovalsCount > 0) {
+        items.push({
+          id: "securityApprovals",
+          icon: IconProp.PauseCircle,
+          title: t(
+            securityApprovalsCount === 1
+              ? "header.securityApprovalsPendingOne"
+              : "header.securityApprovalsPendingOther",
+            { count: securityApprovalsCount },
+          ),
+          count: securityApprovalsCount,
+          alertType: HeaderAlertType.WARNING,
+          tooltip: t("header.securityApprovalsTooltip"),
+        });
+      }
+
+      if (dataSecurityIssuesCount > 0) {
+        items.push({
+          id: "dataSecurityIssues",
+          icon: IconProp.ShieldCheck,
+          title: t(
+            dataSecurityIssuesCount === 1
+              ? "header.dataSecurityIssuesOpenOne"
+              : "header.dataSecurityIssuesOpenOther",
+            { count: dataSecurityIssuesCount },
+          ),
+          count: dataSecurityIssuesCount,
+          alertType: HeaderAlertType.ERROR,
+          tooltip: t("header.dataSecurityIssuesTooltip"),
+        });
+      }
+
+      if (dataObservabilityIssuesCount > 0) {
+        items.push({
+          id: "dataObservabilityIssues",
+          icon: IconProp.TableCells,
+          title: t(
+            dataObservabilityIssuesCount === 1
+              ? "header.dataObservabilityIssuesOpenOne"
+              : "header.dataObservabilityIssuesOpenOther",
+            { count: dataObservabilityIssuesCount },
+          ),
+          count: dataObservabilityIssuesCount,
+          alertType: HeaderAlertType.WARNING,
+          tooltip: t("header.dataObservabilityIssuesTooltip"),
+        });
+      }
+
+      if (unresolvedExceptionsCount > 0) {
+        items.push({
+          id: "unresolvedExceptions",
+          icon: IconProp.Bug,
+          title: t(
+            unresolvedExceptionsCount === 1
+              ? "header.unresolvedExceptionsOne"
+              : "header.unresolvedExceptionsOther",
+            { count: unresolvedExceptionsCount },
+          ),
+          count: unresolvedExceptionsCount,
+          alertType: HeaderAlertType.WARNING,
+          tooltip: t("header.unresolvedExceptionsTooltip"),
+        });
+      }
+
+      if (aiInsightsCount > 0) {
+        items.push({
+          id: "aiInsights",
+          icon: IconProp.LightBulb,
+          title: t(
+            aiInsightsCount === 1
+              ? "header.aiInsightsNewOne"
+              : "header.aiInsightsNewOther",
+            { count: aiInsightsCount },
+          ),
+          count: aiInsightsCount,
+          alertType: HeaderAlertType.INFO,
+          tooltip: t("header.aiInsightsTooltip"),
+        });
+      }
+
       // On-Call Policies - SUCCESS type
       if (props.selectedProject && currentOnCallPolicies.length > 0) {
         items.push({
@@ -795,6 +1122,44 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           RouteUtil.populateRouteParams(
             RouteMap[PageMap.ACTIVE_INCIDENT_EPISODES]!,
           ),
+        );
+        break;
+      case "securityCases":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(RouteMap[PageMap.SECURITY_CASES]!),
+        );
+        break;
+      case "securityApprovals":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.SECURITY_PLAYBOOK_RUNS_WAITING_FOR_APPROVAL]!,
+          ),
+        );
+        break;
+      case "dataSecurityIssues":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.DATA_SECURITY_ISSUES]!,
+          ),
+        );
+        break;
+      case "dataObservabilityIssues":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.DATA_OBSERVABILITY_ISSUES]!,
+          ),
+        );
+        break;
+      case "unresolvedExceptions":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.EXCEPTIONS_UNRESOLVED]!,
+          ),
+        );
+        break;
+      case "aiInsights":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(RouteMap[PageMap.AI_INSIGHTS]!),
         );
         break;
       case "invitations":

@@ -795,5 +795,7 @@
     "note": "注記",
     "tip": "ヒント",
     "warning": "警告"
-  }
+  },
+  "Show password": "パスワードを表示",
+  "Hide password": "パスワードを非表示"
 }

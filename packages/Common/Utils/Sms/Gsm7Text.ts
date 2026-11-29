@@ -704,3 +704,22 @@ export const isGsm7OutsideLinks: (text: string) => boolean = (
 
   return isGsm7Word();
 };
+
+/*
+ * A WHOLE MESSAGE AS ONEUPTIME WRITES ITS OWN TEXT MESSAGES (a status
+ * page's to its subscribers, SubscriberSms; the one that verifies a phone
+ * number, VerificationCodeSms): in GSM-7's characters wherever a character
+ * has a look-alike (toGsm7Message), when that leaves none GSM-7 lacks
+ * outside its links - German, French or Spanish words lose only the marks
+ * GSM-7 has no letter for. A text in another script - Cyrillic, Japanese,
+ * Persian - goes out in UCS-2 whatever its punctuation, so it keeps every
+ * character as written (toUcs2Message): there a look-alike costs as much
+ * and only reads worse. No space at either end.
+ */
+export const writeSmsMessage: (text: string) => string = (
+  text: string,
+): string => {
+  const gsm7: string = toGsm7Message(text).trim();
+
+  return isGsm7OutsideLinks(gsm7) ? gsm7 : toUcs2Message(text).trim();
+};

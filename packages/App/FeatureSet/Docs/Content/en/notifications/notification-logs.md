@@ -25,7 +25,7 @@ Each status is a pill whose colour says where the message is:
 
 Point at a status, tap it, or move to it with the Tab key, and it says what it means and what comes next. **View Status Message**, in the row's menu, shows what the provider said, such as the message's ID or why it failed. Each tab's **Status** filter lists every status the tab can show, in the order a message moves through them.
 
-**Who Was Told**, on an incident's or an alert's overview, and a test page's result show each message's status the same way, in the same colours: a call that is still ringing reads **Calling** there too, never **Sent**.
+**Who Was Told**, on an incident's or an alert's overview, a test page's result and your **On-Call Logs** show each message's status the same way, in the same colours: a call that is still ringing reads **Calling** there too, never **Sent**, an SMS its carrier delivered reads **Delivered**, and a WhatsApp message that was opened reads **Read**. Under a message that failed or was not answered, Who Was Told and a test page's result say why in your language: what its error code means and what to do, with the code linked to Twilio's page, or how the call ended.
 
 ## SMS
 
@@ -54,28 +54,28 @@ Twilio reports each change to OneUptime as it happens, signed with the auth toke
 
 ### Error codes
 
-Each code under **Error Code** opens Twilio's page for it, which lists what can cause it. Under the codes an SMS most often fails with, the log says in one line what they mean:
+Each code under **Error Code** opens Twilio's page for it, which lists what can cause it. Under the codes an SMS most often fails with, the log says in one line what they mean, and Who Was Told and a test page's result say what to do too:
 
-| Code | What it means |
-| --- | --- |
-| `20003` | Twilio did not accept the account's credentials. |
-| `21211` | The number is not a valid phone number. |
-| `21408` | The Twilio account is not allowed to send SMS to this country. |
-| `21606` | The sending number cannot send SMS for this Twilio account. |
-| `21608` | A trial Twilio account can send only to numbers verified in it. |
-| `21610` | The recipient replied STOP, so Twilio no longer sends them SMS from this number. |
-| `21612` | The sending number cannot reach this number. |
-| `21614` | The number is not a mobile number, for example a landline. |
-| `30001` | Too many SMS were sent at once, and Twilio's queue overflowed. |
-| `30002` | The Twilio account was suspended before the SMS went out. |
-| `30003` | The phone is off or out of reach. |
-| `30004` | The number is blocked from receiving the SMS. |
-| `30005` | The number is unknown and may no longer exist. |
-| `30006` | The number cannot receive SMS, for example a landline. |
-| `30007` | Twilio or the carrier filtered the SMS as spam. |
-| `30008` | The carrier could not deliver the SMS and did not say why. |
-| `30032` | The toll-free sending number is not verified yet. |
-| `30034` | The sending number is not registered for A2P 10DLC, which US carriers require. |
+| Code | What it means | What to do |
+| --- | --- | --- |
+| `20003` | Twilio did not accept the account's credentials. | Check the Account SID and Auth Token of the Twilio account it went out on. |
+| `21211` | The number is not a valid phone number. | Check the number, with its country code, in their notification methods. |
+| `21408` | The Twilio account is not allowed to send SMS to this country. | Allow SMS to this country in the Twilio account's geographic permissions. |
+| `21606` | The sending number cannot send SMS for this Twilio account. | Send from a number of the Twilio account that can send SMS. |
+| `21608` | A trial Twilio account can send only to numbers verified in it. | Verify the number in the Twilio account, or upgrade the account. |
+| `21610` | The recipient replied STOP, so Twilio no longer sends them SMS from this number. | They can reply START to the sending number to get SMS from it again. |
+| `21612` | The sending number cannot reach this number. | Send from a number that can reach this one, such as one of its own country. |
+| `21614` | The number is not a mobile number, for example a landline. | Use a mobile number for SMS, or reach them by phone call. |
+| `30001` | Too many SMS were sent at once, and Twilio's queue overflowed. | Try again shortly, or send fewer SMS at a time. |
+| `30002` | The Twilio account was suspended before the SMS went out. | Ask Twilio to restore the account. |
+| `30003` | The phone is off or out of reach. | Reach them another way, or try again once the phone is back on. |
+| `30004` | The number is blocked from receiving the SMS. | Ask them to unblock the sending number, or reach them another way. |
+| `30005` | The number is unknown and may no longer exist. | Check the number in their notification methods. |
+| `30006` | The number cannot receive SMS, for example a landline. | Use a mobile number for SMS, or reach them by phone call. |
+| `30007` | Twilio or the carrier filtered the SMS as spam. | Register the sending number with Twilio for the country it sends to, so carriers trust it. |
+| `30008` | The carrier could not deliver the SMS and did not say why. | Try again. If it keeps failing, contact Twilio's support. |
+| `30032` | The toll-free sending number is not verified yet. | Verify the toll-free number in the Twilio Console. |
+| `30034` | The sending number is not registered for A2P 10DLC, which US carriers require. | Register the sending number for A2P 10DLC in the Twilio Console. |
 
 A code that is not Twilio's, such as the HTTP status your SMS and call gateway answered, is shown as it is.
 

@@ -1,4 +1,7 @@
-import { getCallIdStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import {
+  getCallAwaitingOutcomeMessage,
+  getCallIdStatusMessage,
+} from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
 import {
   CallDefaultCostInCentsPerMinute,
   CallHighRiskCostInCentsPerMinute,
@@ -494,6 +497,11 @@ export default class CallService {
      */
     let isServersOwnCall: boolean = false;
     let hasReachedProvider: boolean = false;
+    /*
+     * What the page's notification is told of the call, when it is not
+     * what the call's log says: a call still ringing (#11525).
+     */
+    let notificationStatusMessage: string | null = null;
 
     try {
       logger.debug("Call Request received.");
@@ -1055,6 +1063,17 @@ export default class CallService {
           : CallStatus.Success;
         callLog.statusMessage = getCallIdStatusMessage(twillioCall.sid);
 
+        /*
+         * Its notification says it is still ringing, as its log says
+         * Calling (#11525): a person's On-Call Logs draw it so, until the
+         * status callback writes how it ended over it. One that nothing
+         * will tell the end of keeps the call's id alone, as before.
+         */
+        notificationStatusMessage =
+          callLog.status === CallStatus.Calling
+            ? getCallAwaitingOutcomeMessage(twillioCall.sid)
+            : null;
+
         logger.debug("Call ID: " + twillioCall.sid);
       }
 
@@ -1135,7 +1154,10 @@ export default class CallService {
         isSent:
           callLog.status === CallStatus.Calling ||
           callLog.status === CallStatus.Success,
-        statusMessage: callLog.statusMessage!,
+        statusMessage:
+          callLog.status === CallStatus.Calling && notificationStatusMessage
+            ? notificationStatusMessage
+            : callLog.statusMessage!,
       });
     }
 

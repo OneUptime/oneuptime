@@ -137,7 +137,16 @@
     "declaredAtTime": "Declared at {{time}}",
     "report": "Incident Report",
     "notFound": "Check the link, or open this page's Incidents tab.",
-    "notFoundTitle": "Incident not found"
+    "notFoundTitle": "Incident not found",
+    "searchLabel": "Search incidents",
+    "searchPlaceholder": "Search incidents",
+    "filterByResourceLabel": "Filter by resource",
+    "allResources": "All resources",
+    "clearFilters": "Clear filters",
+    "noMatchingTitle": "No matching incidents",
+    "noMatchingDescription": "Try adjusting your search or resource filter.",
+    "loadOlder": "Load older incidents",
+    "showingCount": "Showing {{shown}} of {{total}}"
   },
   "announcements": {
     "title": "Announcements",
@@ -199,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "Subscribe by Email",
@@ -250,7 +260,9 @@
       "description": "All of our updates will be sent as JSON POST requests to this webhook URL.",
       "webhookUrl": "Webhook URL",
       "webhookUrlDescription": "A JSON POST request will be sent to this URL on each status page event.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "Please enter the webhook URL you have subscribed with",
+      "manageDescription": "We will send a manage subscription link to this webhook URL."
     },
     "resources": {
       "all": "Subscribe to All Resources",
@@ -279,7 +291,10 @@
       "title": "Confirm Subscription",
       "success": "Subscription confirmed successfully",
       "linkNotValid": "This link to confirm your subscription has expired or is not valid. A link works for 24 hours after it is sent. To get a new one, subscribe again.",
-      "subscribeAgain": "Subscribe again"
+      "subscribeAgain": "Subscribe again",
+      "successTitle": "Subscription confirmed",
+      "returnToStatusPage": "Return to Status Page",
+      "managePreferences": "Manage Preferences"
     },
     "unsubscribe": {
       "title": "Unsubscribe",
@@ -418,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "Powered by OneUptime"
+    "poweredBy": "Powered by OneUptime",
+    "rssFeed": "RSS Feed"
   },
   "statusNames": {
     "identified": "Identified",

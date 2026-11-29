@@ -271,7 +271,7 @@ const XcpNgPoolDataCollectionCard: FunctionComponent<ComponentProps> = (
       {isPicking ? (
         <Modal
           title="Collect With a Probe"
-          description="Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it: OneUptime leaves out what the agent sends for this pool from then on."
+          description="Pick the connection to read this pool. Once it does, the XCP-ng Agent's data for this pool is left out: stop the agent if nothing else needs it."
           modalWidth={ModalWidth.Medium}
           submitButtonText="Collect With a Probe"
           disableSubmitButton={!pickedId || isSaving}

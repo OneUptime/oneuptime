@@ -57,6 +57,8 @@ import ExceptionUtil, {
 } from "../../../FeatureSet/Telemetry/Utils/Exception";
 import TraceScrubRuleService from "../../../FeatureSet/Telemetry/Services/TraceScrubRuleService";
 import SessionReplayScrubService from "../../../FeatureSet/Telemetry/Services/SessionReplayScrubService";
+import { SessionReplayFormFieldNames } from "../../../FeatureSet/Telemetry/Utils/SessionReplayFormFields";
+import { compileScrubRule } from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
 import TelemetryIngest, {
   getEffectiveRequestsPerMinuteLimit,
 } from "Common/Server/Middleware/TelemetryIngest";
@@ -2994,9 +2996,11 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
       "4111%201111%201111%201111",
       "4111+1111+1111+1111",
       "/pay?card=4111+1111+1111+1111",
+      "next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111",
       "４１１１－１１１１－１１１１－１１１１",
       "ー",
       "4111–1111–1111–1111",
+      '{"payment": {"ref": 4111111111111111}}',
     ]);
     // Apart by another dash, read as a hyphen between two digits (#11385).
     expect(item).toContain(
@@ -3033,6 +3037,29 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
     expect(scrubbedBody("/pay?card=4111+1111+1111+1111", redact)).toBe(
       "/pay?card=[REDACTED]",
     );
+    // In a query string written inside another's, its plus signs escaped (#11341).
+    expect(scrubbedBody(`/login?${inlineCodes(item)[4]}`, redact)).toBe(
+      "/login?next=%2Fpay%3Fcard%3D[REDACTED]",
+    );
+    // Sent as a number, as JSON writes one, under a key that names nothing (#11565).
+    expect(
+      LogScrubRuleService.scrubLog(
+        { body: "", attributes: JSON.parse(inlineCodes(item)[8]!) },
+        redact as never,
+      )["attributes"],
+    ).toEqual({ payment: { ref: "[REDACTED]" } });
+    expect(item).toContain(
+      "while a number that is no card, such as a timestamp or an id that fails a card's check digit, is kept",
+    );
+    expect(
+      LogScrubRuleService.scrubLog(
+        {
+          body: "",
+          attributes: { payment: { at: 1795000000000, ref: 4111111111111112 } },
+        },
+        redact as never,
+      )["attributes"],
+    ).toEqual({ payment: { at: 1795000000000, ref: 4111111111111112 } });
     expect(
       scrubbedBody("4111+1111+1111+1111", [
         scrubRule(LogScrubPatternType.CreditCard, LogScrubAction.Mask),
@@ -3117,6 +3144,50 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
     expect(item).toContain(
       "The **Custom Regex** rules **Scrub It** makes for other data types, such as a GitHub token or an IBAN, read a value the same ways, so an IBAN typed into a form, such as `DE44+5001+0517+5407+3249+31`, or typed in fullwidth letters, such as `ＤＥ４４　５００１　０５１７　５４０７　３２４９　３１`, is hidden whole.",
     );
+
+    /*
+     * Scrub It's rule for a data type hides a number of that type sent as a
+     * number, under any key, where Data Security finds the type in it; a
+     * pattern a person wrote keeps the number (#11565).
+     */
+    expect(item).toContain(
+      "Such a rule also hides a number of its data type sent as a number, under any key, where Data Security finds the type in it, such as a PESEL or a CPF",
+    );
+    expect(item).toContain(
+      "A **Custom Regex** rule you wrote keeps a number sent as a number.",
+    );
+
+    const peselRule: ReturnType<typeof compileScrubRule> = compileScrubRule({
+      _id: "0192f1a0-0000-7000-8000-000000115652",
+      projectId: new ObjectID("0192f1a0-0000-7000-8000-000000115650"),
+      patternType: LogScrubPatternType.Custom,
+      customRegex: buildScrubPatternForDataType("pl-pesel")!,
+      scrubAction: LogScrubAction.Redact,
+      fieldsToScrub: LogScrubField.Both,
+    } as never);
+    const ownRule: ReturnType<typeof compileScrubRule> = compileScrubRule({
+      _id: "0192f1a0-0000-7000-8000-000000115653",
+      projectId: new ObjectID("0192f1a0-0000-7000-8000-000000115650"),
+      patternType: LogScrubPatternType.Custom,
+      customRegex: "\\b\\d{11}\\b",
+      scrubAction: LogScrubAction.Redact,
+      fieldsToScrub: LogScrubField.Both,
+    } as never);
+    // A PESEL of 1990-07-12 with its check digit, sent as a number.
+    const pesel: number = 90071234561;
+
+    expect(
+      LogScrubRuleService.scrubLog(
+        { body: "", attributes: { "payment.ref": pesel } },
+        [peselRule] as never,
+      )["attributes"],
+    ).toEqual({ "payment.ref": "[REDACTED]" });
+    expect(
+      LogScrubRuleService.scrubLog(
+        { body: "", attributes: { "payment.ref": pesel } },
+        [ownRule] as never,
+      )["attributes"],
+    ).toEqual({ "payment.ref": pesel });
 
     // Scrub It's IBAN rule hides the IBAN a form wrote whole, the rest of the URL kept (#11199).
     const ibanPattern: string = buildScrubPatternForDataType("iban")!;
@@ -3748,8 +3819,29 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
       )["attributes"],
     ).toEqual(scrubbedAttributes(attributes(), LogScrubPatternType.Email));
     expect(page).toContain(
-      "- **Lists and nested values are read too.** A rule reads every text inside a list, a list of lists or a key-value list, such as the values of an HTTP header, and keeps the value's shape: numbers and true or false stay as they are, but for a number a pattern rule finds its data type in, such as a phone number sent as a number beside the key that names it, which is written as the rule's text. A **Sensitive Attribute Keys** rule also reads the keys inside a value, so the `password` inside a key-value list is hidden too.",
+      "- **Lists and nested values are read too.** A rule reads every text inside a list, a list of lists or a key-value list, such as the values of an HTTP header, and keeps the value's shape: numbers and true or false stay as they are, but for a number a pattern rule finds its data type in, such as a phone number sent as a number beside the key that names it, which is written as the rule's text. A **Sensitive Attribute Keys** rule also reads the keys inside a value, so the `password` inside a key-value list is hidden too, and hides a number under such a key where Data Security finds data in it, such as a card or an SSN sent as a number, `{\"card_number\": 4111111111111111}`, while a count, a time or an AI call's token counts under one stay numbers.",
     );
+
+    // A number under a key that looks secret, hidden where Data Security finds data in it (#11565).
+    expect(
+      LogScrubRuleService.scrubLog(
+        {
+          body: "",
+          attributes: {
+            ...(JSON.parse('{"card_number": 4111111111111111}') as JSONObject),
+            ssn: 536221234,
+            "gen_ai.usage.input_tokens": 1234,
+          },
+        },
+        [
+          scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+        ] as never,
+      )["attributes"],
+    ).toEqual({
+      card_number: "[REDACTED]",
+      ssn: "[REDACTED]",
+      "gen_ai.usage.input_tokens": 1234,
+    });
 
     // A number the rule finds its type in is written as its text; one it finds nothing in stays a number (#11500).
     expect(
@@ -4158,6 +4250,94 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
     expect((events[3]!["data"] as JSONObject)["payload"]).toEqual({
       phone: "[REDACTED]",
     });
+  });
+
+  /*
+   * #11563: a recording reaches OneUptime in parts, cut by the recorder's
+   * timer, and a field's names are remembered for the session: what is
+   * typed into a field one part serialized is read under them in a later
+   * part. #11565: a card a custom event sends as a number, under any key.
+   */
+  it("reads what is typed into a field one part of a recording showed under its names in every part after it, as the list item says", async () => {
+    const item: string = listItemOf(page, "Session replays are scrubbed too.");
+
+    expect(item).toContain(
+      "A recording reaches OneUptime in parts, and a field's names are remembered for the session, so what is typed into a field that one part showed is read under them in every part after it.",
+    );
+    expect(item).toContain("and so is a card sent as a number under any key");
+
+    const rules: unknown = [
+      scrubRule(LogScrubPatternType.PhoneNumber, LogScrubAction.Redact),
+      scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+      scrubRule(LogScrubPatternType.CreditCard, LogScrubAction.Redact),
+    ];
+    const firstPart: Array<JSONObject> = [
+      {
+        type: 2,
+        data: {
+          node: {
+            type: 0,
+            id: 1,
+            childNodes: [
+              {
+                type: 2,
+                tagName: "input",
+                id: 10,
+                attributes: { name: "phone" },
+                childNodes: [],
+              },
+              {
+                type: 2,
+                tagName: "input",
+                id: 11,
+                attributes: { type: "password" },
+                childNodes: [],
+              },
+            ],
+          },
+        },
+      },
+    ];
+    const laterPart: () => Array<JSONObject> = (): Array<JSONObject> => {
+      return [
+        { type: 3, data: { source: 5, id: 10, text: "020 3123 4567" } },
+        { type: 3, data: { source: 5, id: 11, text: "hunter2!" } },
+        {
+          type: 5,
+          data: { tag: "checkout", payload: { ref: 4111111111111111 } },
+        },
+      ];
+    };
+    const textsOf: (events: Array<JSONObject>) => Array<unknown> = (
+      events: Array<JSONObject>,
+    ): Array<unknown> => {
+      return [
+        (events[0]!["data"] as JSONObject)["text"],
+        (events[1]!["data"] as JSONObject)["text"],
+        ((events[2]!["data"] as JSONObject)["payload"] as JSONObject)["ref"],
+      ];
+    };
+
+    // The session's fields, as ingest carries them from one part to the next.
+    const session: SessionReplayFormFieldNames =
+      new SessionReplayFormFieldNames();
+    const later: Array<JSONObject> = laterPart();
+
+    await SessionReplayScrubService.scrubEvents(
+      firstPart,
+      rules as never,
+      session,
+    );
+    await SessionReplayScrubService.scrubEvents(later, rules as never, session);
+
+    expect(textsOf(later)).toEqual(["[REDACTED]", "[REDACTED]", "[REDACTED]"]);
+
+    // A part read with no session's fields knows no field's names: what was typed in it stays.
+    const alone: Array<JSONObject> = laterPart();
+
+    await SessionReplayScrubService.scrubEvents(alone, rules as never);
+
+    expect(textsOf(alone)).toEqual(["020 3123 4567", "hunter2!", "[REDACTED]"]);
   });
 
   // Issue #10433: a rule for one service, and what a rule would break.

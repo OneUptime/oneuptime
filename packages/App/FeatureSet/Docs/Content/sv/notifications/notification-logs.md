@@ -25,7 +25,7 @@ Varje status är en etikett vars färg visar var meddelandet är:
 
 Peka på en status, tryck på den eller gå till den med Tabb-tangenten, så säger den vad den betyder och vad som kommer sedan. **Visa statusmeddelande** i radens meny visar vad leverantören svarade, som meddelandets ID eller varför det misslyckades. Filtret **Status** på varje flik listar varje status som fliken kan visa, i den ordning ett meddelande går igenom dem.
 
-Kortet **Vem som fick besked** i översikten för en incident eller ett larm och resultatet av ett testlarm visar varje meddelandes status på samma sätt, i samma färger: ett samtal som fortfarande ringer står som **Ringer** även där, aldrig som **Skickat**.
+Kortet **Vem som fick besked** i översikten för en incident eller ett larm, resultatet av ett testlarm och dina **Jourloggar** visar varje meddelandes status på samma sätt, i samma färger: ett samtal som fortfarande ringer står som **Ringer** även där, aldrig som **Skickat**, ett sms som operatören har levererat står som **Levererade**, och ett WhatsApp-meddelande som har öppnats står som **Läst**. Under ett meddelande som misslyckades eller inte besvarades säger kortet "Vem som fick besked" och resultatet av ett testlarm på ditt språk varför: vad felkoden betyder och vad du kan göra, med koden länkad till Twilios sida, eller hur samtalet slutade.
 
 ## Sms
 
@@ -54,28 +54,28 @@ Twilio rapporterar varje ändring till OneUptime så snart den sker, signerad me
 
 ### Felkoder
 
-Varje kod under **Felkod** öppnar Twilios sida om koden, som listar vad som kan orsaka den. Under de koder som ett sms oftast misslyckas med säger loggen på en rad vad de betyder:
+Varje kod under **Felkod** öppnar Twilios sida om koden, som listar vad som kan orsaka den. Under de koder som ett sms oftast misslyckas med säger loggen på en rad vad de betyder, och kortet "Vem som fick besked" och resultatet av ett testlarm säger också vad du kan göra:
 
-| Kod | Vad det betyder |
-| --- | --- |
-| `20003` | Twilio godtog inte kontots inloggningsuppgifter. |
-| `21211` | Numret är inte ett giltigt telefonnummer. |
-| `21408` | Twilio-kontot får inte skicka sms till det här landet. |
-| `21606` | Avsändarnumret kan inte skicka sms för det här Twilio-kontot. |
-| `21608` | Ett Twilio-provkonto kan bara skicka till nummer som är verifierade i det. |
-| `21610` | Mottagaren svarade STOP, så Twilio skickar inte längre sms till hen från det här numret. |
-| `21612` | Avsändarnumret kan inte nå det här numret. |
-| `21614` | Numret är inte ett mobilnummer, utan till exempel en fast telefon. |
-| `30001` | För många sms skickades på en gång, och Twilios kö svämmade över. |
-| `30002` | Twilio-kontot stängdes av innan sms:et gick ut. |
-| `30003` | Telefonen är avstängd eller utom räckhåll. |
-| `30004` | Numret är blockerat från att ta emot sms:et. |
-| `30005` | Numret är okänt och finns kanske inte längre. |
-| `30006` | Numret kan inte ta emot sms, till exempel för att det är en fast telefon. |
-| `30007` | Twilio eller operatören filtrerade sms:et som spam. |
-| `30008` | Operatören kunde inte leverera sms:et och sa inte varför. |
-| `30032` | Det avgiftsfria avsändarnumret är inte verifierat än. |
-| `30034` | Avsändarnumret är inte registrerat för A2P 10DLC, vilket operatörer i USA kräver. |
+| Kod | Vad det betyder | Vad du kan göra |
+| --- | --- | --- |
+| `20003` | Twilio godtog inte kontots inloggningsuppgifter. | Kontrollera konto-SID och autentiseringstoken för Twilio-kontot som användes för utskicket. |
+| `21211` | Numret är inte ett giltigt telefonnummer. | Kontrollera numret, med landsnummer, bland mottagarens aviseringsmetoder. |
+| `21408` | Twilio-kontot får inte skicka sms till det här landet. | Tillåt sms till det här landet i Twilio-kontots geografiska behörigheter. |
+| `21606` | Avsändarnumret kan inte skicka sms för det här Twilio-kontot. | Skicka från ett nummer i Twilio-kontot som kan skicka sms. |
+| `21608` | Ett Twilio-provkonto kan bara skicka till nummer som är verifierade i det. | Verifiera numret i Twilio-kontot, eller uppgradera kontot. |
+| `21610` | Mottagaren svarade STOP, så Twilio skickar inte längre sms till hen från det här numret. | Mottagaren kan svara START till avsändarnumret för att få sms från det igen. |
+| `21612` | Avsändarnumret kan inte nå det här numret. | Skicka från ett nummer som kan nå det här numret, till exempel ett från samma land. |
+| `21614` | Numret är inte ett mobilnummer, utan till exempel en fast telefon. | Använd ett mobilnummer för sms, eller ring mottagaren. |
+| `30001` | För många sms skickades på en gång, och Twilios kö svämmade över. | Försök igen om en stund, eller skicka färre sms åt gången. |
+| `30002` | Twilio-kontot stängdes av innan sms:et gick ut. | Be Twilio att återställa kontot. |
+| `30003` | Telefonen är avstängd eller utom räckhåll. | Nå mottagaren på annat sätt, eller försök igen när telefonen är på igen. |
+| `30004` | Numret är blockerat från att ta emot sms:et. | Be mottagaren att avblockera avsändarnumret, eller nå hen på annat sätt. |
+| `30005` | Numret är okänt och finns kanske inte längre. | Kontrollera numret bland mottagarens aviseringsmetoder. |
+| `30006` | Numret kan inte ta emot sms, till exempel för att det är en fast telefon. | Använd ett mobilnummer för sms, eller ring mottagaren. |
+| `30007` | Twilio eller operatören filtrerade sms:et som spam. | Registrera avsändarnumret hos Twilio för landet det skickar till, så att operatörerna litar på det. |
+| `30008` | Operatören kunde inte leverera sms:et och sa inte varför. | Försök igen. Om det fortsätter att misslyckas, kontakta Twilio-support. |
+| `30032` | Det avgiftsfria avsändarnumret är inte verifierat än. | Verifiera det avgiftsfria numret i Twilio-konsolen. |
+| `30034` | Avsändarnumret är inte registrerat för A2P 10DLC, vilket operatörer i USA kräver. | Registrera avsändarnumret för A2P 10DLC i Twilio-konsolen. |
 
 En kod som inte är Twilios, som HTTP-statusen som din sms- och samtalsgateway svarade med, visas som den är.
 

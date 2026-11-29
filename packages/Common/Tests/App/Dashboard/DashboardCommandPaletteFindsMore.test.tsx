@@ -21,8 +21,18 @@ import URL from "../../../Types/API/URL";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import { ProductEventName } from "../../../Types/Analytics/ProductEvent";
+import CloudAccount from "../../../Models/DatabaseModels/CloudAccount";
+import DatabaseServer from "../../../Models/DatabaseModels/DatabaseServer";
+import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import Project from "../../../Models/DatabaseModels/Project";
+import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
 import Service from "../../../Models/DatabaseModels/Service";
+import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import ProductKey from "../../../Types/Product/ProductKey";
+import { ProductUsage } from "../../../Types/Product/ProductUsage";
+import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
+import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
+import { CORE_ENTITY_SEARCH_KIND_IDS } from "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPaletteHelpers";
 import { DOCS_URL } from "../../../UI/Config";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import { clearGlossaryReads } from "../../../UI/Utils/Glossary";
@@ -466,7 +476,11 @@ describe("the kinds of record Search finds (#6816)", () => {
     });
   };
 
-  test("someone who may read everything searches thirteen kinds, in one round of requests, five rows each", async () => {
+  afterEach(() => {
+    ProjectProducts.reset();
+  });
+
+  test("before usage arrives, someone who may read everything searches the 13 core kinds, five rows each, while 49 kinds are wired (#11668)", async () => {
     isMasterAdminMock.mockReturnValue(true);
     render(<DashboardCommandPalette />);
     openPalette();
@@ -485,12 +499,150 @@ describe("the kinds of record Search finds (#6816)", () => {
     });
     await settle();
 
-    expect(getListMock).toHaveBeenCalledTimes(ENTITY_SEARCH_KINDS.length);
-    expect(ENTITY_SEARCH_KINDS).toHaveLength(13);
+    expect(ENTITY_SEARCH_KINDS).toHaveLength(49);
+    expect(getListMock).toHaveBeenCalledTimes(
+      CORE_ENTITY_SEARCH_KIND_IDS.length,
+    );
     for (const call of getListMock.mock.calls) {
       expect((call[0] as { limit: number }).limit).toBe(5);
     }
     expect(new Set(searchedModels()).size).toBe(13);
+  });
+
+  test("once product usage is loaded, live search fans out ONLY to in-use products (plus Teams/Custom Roles) and finds SLOs, Security Cases, Kubernetes Clusters, Databases, and Cloud Accounts (#11668)", async () => {
+    isMasterAdminMock.mockReturnValue(true);
+    ProjectProducts.setAnswer(PROJECT_A, {
+      ...getEmptyProjectProductsAnswer(),
+      usage: {
+        [ProductKey.Slos]: ProductUsage.InUse,
+        [ProductKey.SecurityEvents]: ProductUsage.InUse,
+        [ProductKey.Kubernetes]: ProductUsage.InUse,
+        [ProductKey.Databases]: ProductUsage.InUse,
+        [ProductKey.Cloud]: ProductUsage.InUse,
+        [ProductKey.Monitors]: ProductUsage.NotSetUp,
+        [ProductKey.Hosts]: ProductUsage.NotSetUp,
+      },
+    });
+
+    getListMock.mockImplementation((data: unknown): Promise<unknown> => {
+      const modelType: { new (): unknown } = (
+        data as { modelType: { new (): unknown } }
+      ).modelType;
+
+      if (modelType === ServiceLevelObjective) {
+        return Promise.resolve({
+          data: [
+            {
+              _id: "11111111-1111-4111-8111-111111111111",
+              name: "Checkout API Availability SLO",
+            },
+          ],
+          count: 1,
+        });
+      }
+
+      if (modelType === SecurityCase) {
+        return Promise.resolve({
+          data: [
+            {
+              _id: "22222222-2222-4222-8222-222222222222",
+              title: "Suspicious prod-k8s token",
+              caseNumber: 12,
+              caseNumberWithPrefix: "SEC-12",
+            },
+          ],
+          count: 1,
+        });
+      }
+
+      if (modelType === KubernetesCluster) {
+        return Promise.resolve({
+          data: [
+            {
+              _id: "33333333-3333-4333-8333-333333333333",
+              name: "prod-k8s-us-east",
+            },
+          ],
+          count: 1,
+        });
+      }
+
+      if (modelType === DatabaseServer) {
+        return Promise.resolve({
+          data: [
+            {
+              _id: "44444444-4444-4444-8444-444444444444",
+              name: "prod-k8s-postgres",
+            },
+          ],
+          count: 1,
+        });
+      }
+
+      if (modelType === CloudAccount) {
+        return Promise.resolve({
+          data: [
+            {
+              _id: "55555555-5555-4555-8555-555555555555",
+              name: "AWS Production Account",
+            },
+          ],
+          count: 1,
+        });
+      }
+
+      return Promise.resolve({ data: [], count: 0 });
+    });
+
+    render(<DashboardCommandPalette />);
+    openPalette();
+    await search("prod");
+
+    const tables: Array<string> = searchedModels();
+    // Unused products (Monitor, Host) must NOT be queried!
+    expect(tables).not.toContain("Monitor");
+    expect(tables).not.toContain("Host");
+    // In-use products ARE queried!
+    expect(tables).toContain(new ServiceLevelObjective().tableName);
+    expect(tables).toContain(new SecurityCase().tableName);
+    expect(tables).toContain(new KubernetesCluster().tableName);
+    expect(tables).toContain(new DatabaseServer().tableName);
+    expect(tables).toContain(new CloudAccount().tableName);
+
+    // Every new record result renders under its section with proper title / prefix.
+    expect(
+      option("slos-slos-11111111-1111-4111-8111-111111111111"),
+    ).toHaveTextContent("Checkout API Availability SLO");
+    expect(
+      option(
+        "security-cases-security-cases-22222222-2222-4222-8222-222222222222",
+      ),
+    ).toHaveTextContent("SEC-12 Suspicious prod-k8s token");
+    expect(
+      option(
+        "kubernetes-clusters-kubernetes-clusters-33333333-3333-4333-8333-333333333333",
+      ),
+    ).toHaveTextContent("prod-k8s-us-east");
+    expect(
+      option(
+        "database-servers-database-servers-44444444-4444-4444-8444-444444444444",
+      ),
+    ).toHaveTextContent("prod-k8s-postgres");
+    expect(
+      option(
+        "cloud-accounts-cloud-accounts-55555555-5555-4555-8555-555555555555",
+      ),
+    ).toHaveTextContent("AWS Production Account");
+
+    // Clicking the Kubernetes cluster navigates straight to its view page.
+    fireEvent.click(
+      option(
+        "kubernetes-clusters-kubernetes-clusters-33333333-3333-4333-8333-333333333333",
+      )!,
+    );
+    expect(String(navigateMock.mock.calls[0]![0])).toBe(
+      `/dashboard/${PROJECT_A}/kubernetes/33333333-3333-4333-8333-333333333333`,
+    );
   });
 
   test("a service is found by name, and opens on its page", async () => {

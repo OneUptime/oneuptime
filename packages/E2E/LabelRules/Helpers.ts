@@ -138,7 +138,6 @@ export const registerAndCreateProject: (data: {
   await data.page.getByTestId("email").fill(email);
   await data.page.getByTestId("name").fill("Label Transfer Test");
   await data.page.getByTestId("password").fill(E2E_SIGNUP_PASSWORD);
-  await data.page.getByTestId("confirmPassword").fill(E2E_SIGNUP_PASSWORD);
   // Checks the response, and follows the welcome link on a hosted stack.
   await submitSignup({
     page: data.page,
@@ -148,12 +147,11 @@ export const registerAndCreateProject: (data: {
   await expect(data.page).toHaveURL(/\/dashboard\/welcome/, {
     timeout: 120000,
   });
-  await data.page.getByTestId("create-new-project-button").click();
   await data.page
     .locator("#create-project-from input[type='text']")
     .first()
     .fill(`${data.projectNamePrefix} ${unique}`);
-  await data.page.getByTestId("modal-footer-submit-button").click();
+  await data.page.locator("#create-project-from-submit-button").click();
   await expect(data.page).toHaveURL(
     /\/dashboard\/([a-f0-9-]+)(?:\/home\/?)?$/,
     { timeout: 120000 },

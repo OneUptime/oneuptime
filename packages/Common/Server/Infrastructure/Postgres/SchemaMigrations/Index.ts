@@ -1242,6 +1242,7 @@ import { AddMonitorReleasedFromNetworkAlertPolicy1809188021541 } from "./1809188
 import { AddVMwareSwapRateSource1809188031468 } from "./1809188031468-AddVMwareSwapRateSource";
 import { AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469 } from "./1809188031469-AddVMwareHealthRuleOverridesAndEvaluationPeriods";
 import { AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499 } from "./1809188111499-AddProjectSecurityPrivateAddressesNoticeDismissedAt";
+import { AddIncomingCallPolicyGreetingLanguage1809188121549 } from "./1809188121549-AddIncomingCallPolicyGreetingLanguage";
 
 export default [
   InitialMigration,
@@ -2488,4 +2489,5 @@ export default [
   AddVMwareSwapRateSource1809188031468,
   AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469,
   AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499,
+  AddIncomingCallPolicyGreetingLanguage1809188121549,
 ];

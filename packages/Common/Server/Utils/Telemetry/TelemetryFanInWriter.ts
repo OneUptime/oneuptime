@@ -4,7 +4,6 @@ import UUID from "../../../Utils/UUID";
 import { JSONObject } from "../../../Types/JSON";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import Telemetry from "../Telemetry";
-import { nextInsertDedupToken } from "../AnalyticsDatabase/InsertDedupContext";
 import TelemetryInsertBackpressure from "./TelemetryInsertBackpressure";
 import TelemetryMilestones, {
   PendingTelemetryMilestones,
@@ -46,7 +45,7 @@ export { type ClickHouseSettings } from "@clickhouse/client";
  * OTLP batches a second at TELEMETRY_CONCURRENCY 100, its CPU half idle
  * (#6086).
  *
- * Delivery semantics — ack-after-accept with per-job retry idempotence:
+ * Delivery semantics — ack-after-accept:
  * - submit() resolves with a `flushed` promise that settles only when
  *   ClickHouse has ACCEPTED the rows (or the insert definitively failed).
  *   What "accepted" means follows TELEMETRY_WAIT_FOR_ASYNC_INSERT
@@ -56,12 +55,12 @@ export { type ClickHouseSettings } from "@clickhouse/client";
  *   and a crash before flush loses the buffer); when set to true, the ack
  *   waits for the durable flush. Either way jobs await it before
  *   completing, so BullMQ retries any payload ClickHouse never accepted.
- * - submit() captures a deterministic token from the ambient
- *   runWithInsertDedup context AT SUBMIT TIME (still inside the job's
- *   scope). Tokened submissions are inserted individually under that token
- *   — "<jobId>:<table>:<chunkIndex>" — and submissions arriving outside any
- *   dedup scope are merged into one insert under a minted per-batch token,
- *   reused only across the writer's own in-place retries of it.
+ * - Every job's submissions to a table are merged into one insert a batch,
+ *   under a minted per-batch token reused only across the writer's own
+ *   in-place retries of it - whatever kind of telemetry the job is
+ *   (ProcessTelemetry, #11545). A submission that names a token of its own
+ *   - the writer tier's, which hands on the token each worker's group came
+ *   with - is inserted on its own under it.
  * - The tokens group and label the inserts - and ride the transport's hop
  *   to the writer tier - but ClickHouse never sees them: every insert here
  *   is async, and an async insert is sent without its token (#11536).
@@ -138,6 +137,14 @@ export type FanInInsertTransport = (
   options: {
     dedupToken: string;
     clickhouseSettings: ClickHouseSettings | undefined;
+    /*
+     * How many rows each submission of the group holds, in order: the rows
+     * are theirs, one after another. A transport that must split the group
+     * splits it between submissions, so each job's rows still go out
+     * together, stored together or not at all (a Kubernetes cost job's
+     * retry skips the windows it finds stored, #11545).
+     */
+    submissionRowCounts?: Array<number> | undefined;
   },
 ) => Promise<void>;
 
@@ -203,8 +210,9 @@ export interface FanInWriterOptions {
  * Marker for transient failures raised by a pluggable insert transport
  * (e.g. the remote telemetry-writer client): overload shedding (HTTP 429),
  * writer-tier unavailability (503), or an ambiguous network failure. The
- * writer retries these with the SAME dedup token, so an ambiguous failure
- * whose rows actually landed never double-writes.
+ * writer retries these with the SAME token, which labels the group on the
+ * writer tier; ClickHouse never sees it on an async insert (#11536), so an
+ * ambiguous failure whose rows actually landed may land them twice.
  */
 export class TransientInsertError extends Error {
   public constructor(message: string) {
@@ -244,12 +252,10 @@ type PendingSubmission = {
   estimatedBytes: number;
   clickhouseSettings: ClickHouseSettings | undefined;
   /*
-   * Deterministic per-job dedup token captured at submit time from the
-   * ambient runWithInsertDedup context ("<jobId>:<table>:<chunkIndex>"),
-   * or undefined when submitted outside any job scope. Tokened submissions
-   * are inserted individually under their token so a BullMQ job retry
-   * re-issues byte-identical tokens and ClickHouse drops already-landed
-   * rows; untokened ones are merged under a minted per-batch token.
+   * The token the submission named (submit's options.dedupToken): the
+   * writer tier's, handed on with a worker's group. Such a submission is
+   * inserted on its own under it; every other one - every telemetry job's -
+   * is merged with the rest of its batch under a minted per-batch token.
    */
   dedupToken: string | undefined;
   resolveAck: () => void;
@@ -353,9 +359,11 @@ type CapacityWaiter = {
 
 /*
  * ClickHouse server error codes that indicate transient overload or an
- * ambiguous outcome. All are safe to retry here because every insert
- * carries a dedup token that is stable across the writer's retries: a
- * retry of a block that actually landed is dropped server-side.
+ * ambiguous outcome, retried in place. An overload refusal stored nothing,
+ * so its retry stores the rows once; after an ambiguous outcome whose rows
+ * had landed (209, 210, 319) the retry stores them again - no token reaches
+ * ClickHouse on an async insert to drop it (#11536) - which every signal
+ * accepts rather than losing the rows.
  *   202 TOO_MANY_SIMULTANEOUS_QUERIES, 209 SOCKET_TIMEOUT,
  *   210 NETWORK_ERROR, 241 MEMORY_LIMIT_EXCEEDED, 252 TOO_MANY_PARTS,
  *   319 UNKNOWN_STATUS_OF_INSERT
@@ -659,10 +667,10 @@ export class TelemetryFanInWriter {
     options?: {
       clickhouseSettings?: ClickHouseSettings | undefined;
       /*
-       * Explicit dedup token for rows whose token was already captured
-       * elsewhere — the telemetry-writer endpoint passes through the token
-       * the worker-side writer minted/captured, since no ambient
-       * runWithInsertDedup scope exists in an HTTP handler.
+       * A token the rows already carry - the telemetry-writer endpoint
+       * passes through the token the worker-side writer minted for its
+       * group. Inserted on its own under it. Telemetry jobs pass none, so
+       * their rows merge across jobs (#11545).
        */
       dedupToken?: string | undefined;
       /*
@@ -682,15 +690,7 @@ export class TelemetryFanInWriter {
 
     const tableName: string = target.model.tableName;
 
-    /*
-     * Capture the deterministic per-job dedup token NOW, synchronously in
-     * the caller's flow: submit() runs inside the job's runWithInsertDedup
-     * scope, while the dispatch that eventually inserts these rows runs on
-     * a timer with no ambient context. Capturing before any await also
-     * keeps token order deterministic across retries of the same payload.
-     */
-    const dedupToken: string | undefined =
-      options?.dedupToken ?? nextInsertDedupToken(tableName);
+    const dedupToken: string | undefined = options?.dedupToken;
 
     /*
      * Which projects' first telemetry of this kind the rows may be (issue
@@ -1097,21 +1097,18 @@ export class TelemetryFanInWriter {
   }
 
   /*
-   * Insert one batch while holding a single insert slot. Submissions that
-   * carry a deterministic per-job dedup token are inserted INDIVIDUALLY
-   * under their own token; untokened submissions are merged into one
-   * insert under a minted per-batch token. ClickHouse sees neither token:
-   * the inserts are async, and an async insert is sent without one
-   * (#11536) - a token there dedups a whole Distributed flush under its
-   * first entry's, which is how a reused token could silently drop other
-   * jobs' rows.
+   * Insert one batch while holding a single insert slot. Untokened
+   * submissions - every telemetry job's - are merged into one insert under
+   * a minted per-batch token; a submission that names a token of its own
+   * (the writer tier's) is inserted INDIVIDUALLY under it. ClickHouse sees
+   * neither token: the inserts are async, and an async insert is sent
+   * without one (#11536) - a token there dedups a whole Distributed flush
+   * under its first entry's, which is how a reused token could silently
+   * drop other jobs' rows.
    *
    * The tokened inserts run sequentially within this one slot, so the
    * per-pod concurrency cap — the property that fixes the
-   * max_concurrent_queries incident — is unaffected; only the statement
-   * count returns to master's per-chunk granularity, and ClickHouse's
-   * async-insert coalescing (async_insert=1) still assembles fat parts
-   * server-side.
+   * max_concurrent_queries incident — is unaffected.
    *
    * Never rejects — outcomes are routed to the submissions' acks.
    */
@@ -1288,6 +1285,11 @@ export class TelemetryFanInWriter {
           await this.insertTransport(target, rows, {
             dedupToken,
             clickhouseSettings,
+            submissionRowCounts: group.map(
+              (submission: PendingSubmission): number => {
+                return submission.rows.length;
+              },
+            ),
           });
         } else {
           await target.insertJsonRows(rows, {

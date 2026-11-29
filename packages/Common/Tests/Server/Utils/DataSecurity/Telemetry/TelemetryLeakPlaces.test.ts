@@ -598,7 +598,25 @@ describe("a place read from one record (#11098)", () => {
     );
   });
 
+  // In a language no vocabulary holds: German's words are the code's since #11339.
   test("a line read aligned whose words none are the code's still names its file and line", () => {
+    const places: Array<TelemetryLeakPlace> = placesOf(
+      TelemetrySampleSource.Logs,
+      ["jdoe", "asmith"].map((user: string) => {
+        return {
+          readFile1: "/app/src/ko/payment.js",
+          readLine1: "3",
+          readBody: `결제 거부: ${user}`,
+        };
+      }),
+    );
+
+    expect(places).toEqual([
+      { recordCount: 2, filePath: "src/ko/payment.js", lineNumber: 3 },
+    ]);
+  });
+
+  test("a line read aligned in a language a vocabulary holds keeps the code's words of it (#11339)", () => {
     const places: Array<TelemetryLeakPlace> = placesOf(
       TelemetrySampleSource.Logs,
       ["jdoe", "asmith"].map((user: string) => {
@@ -611,7 +629,12 @@ describe("a place read from one record (#11098)", () => {
     );
 
     expect(places).toEqual([
-      { recordCount: 2, filePath: "src/de/zahlung.js", lineNumber: 3 },
+      {
+        recordCount: 2,
+        filePath: "src/de/zahlung.js",
+        lineNumber: 3,
+        template: "Zahlung abgelehnt für <value>",
+      },
     ]);
   });
 

@@ -326,9 +326,14 @@ describe("MetricService aggregate statement generation", () => {
       expect(query).toContain("__classic_buckets[i - 1].1 * 1.5");
       // The explicit-bucket fanout is not the one read.
       expect(query).not.toContain("metricPointType = 'Histogram'");
-      // The query's own filters stay on the raw table, before the grouping.
+      /*
+       * The query's own filters stay on the raw table, before the grouping,
+       * and so does the condition that leaves a stale marker - a bucket
+       * series' row with no value, once read as a bucket of 0 - out
+       * (#11647).
+       */
       expect(query).toMatch(
-        /FROM \S+\.MetricItemV3 WHERE TRUE AND \{p\d+:Identifier\} = \{p\d+:String\}.* AND retentionDate >= now\(\) AND NOT isNaN/s,
+        /FROM \S+\.MetricItemV3 WHERE TRUE AND \{p\d+:Identifier\} = \{p\d+:String\}.* AND retentionDate >= now\(\) AND \(isNotNull\(MetricItemV3\.value\) OR isNotNull\(MetricItemV3\.count\)\) AND NOT isNaN/s,
       );
     });
 

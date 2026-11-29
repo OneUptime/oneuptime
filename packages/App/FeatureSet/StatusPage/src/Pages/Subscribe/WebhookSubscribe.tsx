@@ -16,6 +16,7 @@ import {
   isSubscribeChannelMenuShown,
 } from "./SubscribePageUtils";
 import Route from "Common/Types/API/Route";
+import Tabs from "Common/UI/Components/Tabs/Tabs";
 import URL from "Common/Types/API/URL";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -47,6 +48,13 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const { t } = useTranslation();
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
+  /*
+   * The manage tab gets its own flag: the server answers a manage request the
+   * same way whether or not anything matched, so it must not reuse the
+   * subscribe tab's success copy.
+   */
+  const [isManageLinkRequested, setIsManageLinkRequested] =
+    useState<boolean>(false);
   /*
    * Start in the loading state when the effect below is actually going to
    * fetch. Starting at false rendered the whole form, then swapped it for a
@@ -170,6 +178,46 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
       );
     };
 
+  const getManageExistingSubscriptionContentElement: GetReactElementFunction =
+    (): ReactElement => {
+      return (
+        <ModelForm<StatusPageSubscriber>
+          modelType={StatusPageSubscriber}
+          modelAPI={StatusPageModelAPI}
+          id="webhook-manage-form"
+          name="Status Page > Manage Webhook Subscription"
+          fields={[
+            {
+              field: {
+                subscriberWebhook: true,
+              },
+              title: t("subscribe.webhook.managePrompt"),
+              description: t("subscribe.webhook.manageDescription"),
+              fieldType: FormFieldSchemaType.URL,
+              required: true,
+              placeholder: t("subscribe.webhook.webhookUrlPlaceholder"),
+              isPlaceholderTranslated: true,
+            },
+          ]}
+          createOrUpdateApiUrl={URL.fromString(
+            STATUS_PAGE_API_URL.toString(),
+          ).addRoute(`/manage-subscription/${id.toString()}`)}
+          requestHeaders={API.getDefaultHeaders()}
+          formType={FormType.Create}
+          submitButtonText={t("subscribe.sendManagementLink")}
+          onBeforeCreate={async (item: StatusPageSubscriber) => {
+            // The page the request goes to: the one this form was drawn for.
+            item.statusPageId = id;
+            return item;
+          }}
+          onSuccess={() => {
+            setIsManageLinkRequested(true);
+          }}
+          maxPrimaryButtonWidth={true}
+        />
+      );
+    };
+
   return (
     <Page
       title={t("subscribe.title")}
@@ -228,13 +276,34 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
               />
             )}
 
-            {!isSuccess ? (
+            {isManageLinkRequested && (
+              <SubscribeConfirmation
+                message={t("subscribe.manageLinkSent")}
+                icon={IconProp.Link}
+                tone={SubscribeConfirmationTone.NextStep}
+              />
+            )}
+
+            {!isSuccess && !isManageLinkRequested ? (
               <div className="">
                 <Card
                   title={t("subscribe.webhook.title")}
                   description={t("subscribe.webhook.description")}
                 >
-                  {getNewSubscriptionContentElement()}
+                  <Tabs
+                    label={t("subscribe.webhook.title")}
+                    tabs={[
+                      {
+                        name: t("subscribe.newSubscription"),
+                        children: getNewSubscriptionContentElement(),
+                      },
+                      {
+                        name: t("subscribe.manageExisting"),
+                        children: getManageExistingSubscriptionContentElement(),
+                      },
+                    ]}
+                    onTabChange={() => {}}
+                  />
                 </Card>
               </div>
             ) : (

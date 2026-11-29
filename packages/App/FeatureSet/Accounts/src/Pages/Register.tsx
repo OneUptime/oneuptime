@@ -1,10 +1,7 @@
 import { SIGNUP_API_URL } from "../Utils/ApiPaths";
 import AuthPageSkeleton from "Common/UI/Components/AuthPage/AuthPageSkeleton";
 import { fetchIsAwaitingFirstAccount } from "../Utils/FirstAccount";
-import {
-  isInvitedSignUp,
-  shouldAskForCompanyDetails,
-} from "../Utils/InvitedSignUp";
+import { isInvitedSignUp } from "../Utils/InvitedSignUp";
 import VerifyEmailPending from "../Components/VerifyEmailPending/VerifyEmailPending";
 import InvitedSignUpHeader from "../Components/InvitedSignUpHeader/InvitedSignUpHeader";
 import InvitedSsoSignIn from "../Components/InvitedSsoSignIn/InvitedSsoSignIn";
@@ -26,7 +23,6 @@ import {
   RevenueEventName,
   RevenueFunnelStage,
 } from "Common/Types/Analytics/RevenueEvent";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import ModelForm, {
   FormType,
   ModelField,
@@ -53,23 +49,13 @@ import GoogleSignInButton from "../Components/GoogleSignInButton/GoogleSignInBut
 import MicrosoftSignInButton from "../Components/MicrosoftSignInButton/MicrosoftSignInButton";
 import LabelledDivider from "Common/UI/Components/Divider/LabelledDivider";
 import ProductLogo from "Common/UI/Components/ProductLogo/ProductLogo";
-import BaseAPI from "Common/UI/Utils/API/API";
 import UiAnalytics from "Common/UI/Utils/Analytics";
 import LocalStorage from "Common/UI/Utils/LocalStorage";
 import LoginUtil from "Common/UI/Utils/Login";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import UserUtil from "Common/UI/Utils/User";
-import Reseller from "Common/Models/DatabaseModels/Reseller";
 import User from "Common/Models/DatabaseModels/User";
-import React, {
-  ComponentType,
-  lazy,
-  Suspense,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import React, { ComponentType, lazy, Suspense, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import useAsyncEffect from "use-async-effect";
 import { SSO_REQUIRED_SIGN_UP_MESSAGE } from "Common/Types/SSO/SignInMethods";
@@ -134,14 +120,6 @@ const RegisterPage: () => JSX.Element = () => {
   const identifiedEmail: React.MutableRefObject<string | null> = useRef<
     string | null
   >(null);
-
-  const [error, setError] = useState<string>("");
-
-  const [isLoading, setIsLoading] = React.useState<boolean>(false);
-
-  const [reseller, setResller] = React.useState<Reseller | undefined>(
-    undefined,
-  );
 
   /*
    * A self-hosted server that has no account yet: the account this page
@@ -351,38 +329,6 @@ const RegisterPage: () => JSX.Element = () => {
     }
   }, []);
 
-  type FetchResellerFunction = (resellerId: string) => Promise<void>;
-
-  const fetchReseller: FetchResellerFunction = async (
-    resellerId: string,
-  ): Promise<void> => {
-    setIsLoading(true);
-
-    try {
-      const reseller: ListResult<Reseller> = await ModelAPI.getList<Reseller>({
-        modelType: Reseller,
-        query: {
-          resellerId: resellerId,
-        },
-        limit: 1,
-        skip: 0,
-        select: {
-          hidePhoneNumberOnSignup: true,
-        },
-        sort: {},
-        requestOptions: {},
-      });
-
-      if (reseller.data.length > 0) {
-        setResller(reseller.data[0]);
-      }
-    } catch (err) {
-      setError(BaseAPI.getFriendlyMessage(err));
-    }
-
-    setIsLoading(false);
-  };
-
   useAsyncEffect(async () => {
     // if promo code is found, please save it in localstorage.
     if (Navigation.getQueryStringByName("promoCode")) {
@@ -401,20 +347,20 @@ const RegisterPage: () => JSX.Element = () => {
       });
       setIsEmailLocked(true);
     }
-
-    // if promo code is found, please save it in localstorage.
-    if (Navigation.getQueryStringByName("partnerId")) {
-      await fetchReseller(Navigation.getQueryStringByName("partnerId")!);
-    }
   }, []);
 
+  /*
+   * Keep sign-up focused on the essentials: Email, Full Name and Password
+   * (with a visibility toggle in place of a second confirmation input).
+   * Company and phone details are not required to create an account and can
+   * be added later where they are actually used.
+   */
   let formFields: Array<ModelField<User>> = [
     {
       field: {
         email: true,
       },
       fieldType: FormFieldSchemaType.Email,
-      sectionTitle: t("Account details"),
       placeholder: "jeff@example.com",
       required: true,
       disabled: isEmailLocked,
@@ -435,92 +381,15 @@ const RegisterPage: () => JSX.Element = () => {
     },
   ];
 
-  /*
-   * Somebody who was invited is asked for their name and a password only
-   * (InvitedSignUp): their project has a company, and a phone number is
-   * asked for where it is used, as a notification method.
-   */
-  const asksForCompanyDetails: boolean = shouldAskForCompanyDetails({
-    isInvitedSignUp: isInvitedSignUp({
-      email: Navigation.getQueryStringByName("email"),
-      token: Navigation.getQueryStringByName("token"),
-    }),
-  });
-
-  if (BILLING_ENABLED && asksForCompanyDetails) {
-    formFields = formFields.concat([
-      {
-        field: {
-          companyName: true,
-        },
-        fieldType: FormFieldSchemaType.Text,
-        placeholder: "Acme, Inc.",
-        required: true,
-        title: t("common.companyName"),
-        dataTestId: "companyName",
-        disableSpellCheck: true,
-      },
-    ]);
-
-    // If reseller wants to hide phone number on sign up, we hide it.
-    if (!reseller || !reseller.hidePhoneNumberOnSignup) {
-      formFields.push({
-        field: {
-          companyPhoneNumber: true,
-        },
-        fieldType: FormFieldSchemaType.Phone,
-        required: true,
-        placeholder: "+11234567890",
-        title: t("common.phoneNumber"),
-        dataTestId: "companyPhoneNumber",
-      });
-    }
-  }
-
-  if (!BILLING_ENABLED && asksForCompanyDetails) {
-    formFields = formFields.concat([
-      {
-        overrideField: {
-          selfHostedCompanyName: true,
-        },
-        overrideFieldKey: "selfHostedCompanyName",
-        fieldType: FormFieldSchemaType.Text,
-        placeholder: "Acme, Inc.",
-        required: false,
-        title: t("common.companyName"),
-        dataTestId: "selfHostedCompanyName",
-        showEvenIfPermissionDoesNotExist: true,
-        disableSpellCheck: true,
-      },
-      {
-        overrideField: {
-          selfHostedPhoneNumber: true,
-        },
-        overrideFieldKey: "selfHostedPhoneNumber",
-        fieldType: FormFieldSchemaType.Phone,
-        required: false,
-        placeholder: "+11234567890",
-        title: t("common.phoneNumber"),
-        dataTestId: "selfHostedPhoneNumber",
-        showEvenIfPermissionDoesNotExist: true,
-      },
-    ]);
-  }
-
   formFields = formFields.concat(
     getNewPasswordFields<User>({
       translator: translator,
       requirementsId: passwordRequirementsId,
       passwordTitle: t("common.password"),
-      confirmPasswordTitle: t("common.confirmPassword"),
+      includeConfirmation: false,
+      showPasswordToggle: true,
       passwordField: {
-        sectionTitle: t("Secure your account"),
-        spanFullRow: true,
         dataTestId: "password",
-      },
-      confirmPasswordField: {
-        spanFullRow: true,
-        dataTestId: "confirmPassword",
       },
     }) as Array<ModelField<User>>,
   );
@@ -595,12 +464,8 @@ const RegisterPage: () => JSX.Element = () => {
     );
   }
 
-  if (error) {
-    return <ErrorMessage message={error} />;
-  }
-
   // The form's own header and links wait for the first-account answer too.
-  if (isLoading || isReadingFirstAccount || isReadingInvitation) {
+  if (isReadingFirstAccount || isReadingInvitation) {
     return <AuthPageSkeleton fields={3} />;
   }
 
@@ -645,7 +510,7 @@ const RegisterPage: () => JSX.Element = () => {
 
   return (
     <div className="flex min-h-full flex-col justify-center px-4 py-8 sm:px-6 sm:py-12 lg:px-8">
-      <div className="w-full max-w-md mx-auto lg:max-w-2xl">
+      <div className="mx-auto w-full max-w-md">
         <ProductLogo />
         {/*
          * Opened from an invitation the server could read: which project,
@@ -678,12 +543,46 @@ const RegisterPage: () => JSX.Element = () => {
         )}
       </div>
 
-      <div className="mt-6 sm:mt-8 w-full max-w-md mx-auto lg:max-w-2xl">
+      <div className="mx-auto mt-6 w-full max-w-md sm:mt-8">
         <div className="rounded-xl border border-gray-200 bg-white px-4 py-6 shadow-sm sm:px-8 sm:py-8">
+          {/*
+           * One-click sign-up options sit above the email form, matching
+           * Login's hierarchy. Pressing one starts a sign-up, as the form's
+           * first submit does; the account is made on the way back.
+           */}
+          {GoogleSignInClientId || MicrosoftSignInClientId ? (
+            <div data-testid="sign-up-options">
+              <div className="space-y-3">
+                {GoogleSignInClientId ? (
+                  <GoogleSignInButton
+                    title={t("common.continueWithGoogle")}
+                    onPress={captureSignupStart}
+                  />
+                ) : (
+                  <></>
+                )}
+                {MicrosoftSignInClientId ? (
+                  <MicrosoftSignInButton
+                    title={t("register.signUpWithMicrosoft")}
+                    onPress={captureSignupStart}
+                  />
+                ) : (
+                  <></>
+                )}
+              </div>
+              <LabelledDivider
+                label={t("common.or")}
+                className="my-5"
+                dataTestId="sign-up-options-divider"
+              />
+            </div>
+          ) : (
+            <></>
+          )}
           <ModelForm<User>
             modelType={User}
             id="register-form"
-            showAsColumns={reseller ? 1 : 2}
+            showAsColumns={1}
             name="Register"
             initialValues={initialValues}
             maxPrimaryButtonWidth={true}
@@ -699,22 +598,11 @@ const RegisterPage: () => JSX.Element = () => {
 
               /*
                * Plain strings, so the form can be prefilled with them later.
-               * Never password, confirmPassword or captchaToken -- see
-               * lastSubmittedValues.
+               * Never password or captchaToken -- see lastSubmittedValues.
                */
               const valuesToKeep: Array<[string, string | undefined]> = [
                 ["email", item.email?.toString()],
                 ["name", item.name?.toString()],
-                ["companyName", item.companyName?.toString()],
-                ["companyPhoneNumber", item.companyPhoneNumber?.toString()],
-                [
-                  "selfHostedCompanyName",
-                  miscDataProps["selfHostedCompanyName"]?.toString(),
-                ],
-                [
-                  "selfHostedPhoneNumber",
-                  miscDataProps["selfHostedPhoneNumber"]?.toString(),
-                ],
               ];
 
               const keptValues: JSONObject = {};
@@ -918,41 +806,6 @@ const RegisterPage: () => JSX.Element = () => {
               });
             }}
           />
-          {/*
-           * The other ways to sign up, where this server offers them -
-           * Google, then Microsoft: under "or", drawn as the sign-in page
-           * draws its other ways in. Pressing one starts a sign-up, as the
-           * form's first submit does; the account is made on the way back.
-           */}
-          {GoogleSignInClientId || MicrosoftSignInClientId ? (
-            <div data-testid="sign-up-options">
-              <LabelledDivider
-                label={t("common.or")}
-                className="my-5"
-                dataTestId="sign-up-options-divider"
-              />
-              <div className="space-y-3">
-                {GoogleSignInClientId ? (
-                  <GoogleSignInButton
-                    title={t("common.continueWithGoogle")}
-                    onPress={captureSignupStart}
-                  />
-                ) : (
-                  <></>
-                )}
-                {MicrosoftSignInClientId ? (
-                  <MicrosoftSignInButton
-                    title={t("register.signUpWithMicrosoft")}
-                    onPress={captureSignupStart}
-                  />
-                ) : (
-                  <></>
-                )}
-              </div>
-            </div>
-          ) : (
-            <></>
-          )}
           {/* Only OneUptime Cloud takes payment: a self-hosted server never asks for a card. */}
           {BILLING_ENABLED ? (
             <p

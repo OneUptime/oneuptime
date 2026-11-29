@@ -6,7 +6,6 @@ import ClickhouseDatabase, {
   ClickhouseClient,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import MetricService from "Common/Server/Services/MetricService";
-import { runWithInsertDedup } from "Common/Server/Utils/AnalyticsDatabase/InsertDedupContext";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
 import {
@@ -40,8 +39,9 @@ import {
  *     synchronous, so its retry is dropped alone, whatever else is being
  *     inserted at the same moment;
  *   - the fan-in writer's inserts are async and carry no token: a job's
- *     retry, in its own scope or out of one, may land twice, and every
- *     other job's rows are stored;
+ *     retry after its rows landed may land them twice, and every other
+ *     job's rows are stored (no telemetry job has a token of its own since
+ *     #11545);
  *   - a telemetry job's direct insert stays async and untokened, so its
  *     retry takes no other job's rows either.
  *
@@ -326,34 +326,30 @@ integration("OneUptime's inserts keep every job's rows", () => {
       }
     });
 
-    test("a job retried in its dedup scope, leading a flush of other jobs, takes none of their rows with it", async () => {
+    test("a job retried after its rows landed, leading a flush of other jobs, takes none of their rows with it", async () => {
       const writer: TelemetryFanInWriter = newWriter();
       const target: FanInInsertTarget =
         MetricService as unknown as FanInInsertTarget;
-      const submitInScope: (job: number) => Promise<void> = async (
+      // A job's rows, as every telemetry job hands them over (#11545).
+      const submitJob: (job: number) => Promise<void> = async (
         job: number,
       ): Promise<void> => {
-        await runWithInsertDedup(
-          `${RUN}:${testNumber}:job-${job}`,
-          async (): Promise<void> => {
-            const submitted: FanInSubmitResult = await writer.submit(
-              target,
-              jobRows(job),
-            );
-            await submitted.flushed;
-          },
+        const submitted: FanInSubmitResult = await writer.submit(
+          target,
+          jobRows(job),
         );
+        await submitted.flushed;
       };
 
-      await submitInScope(1);
+      await submitJob(1);
       await flushed();
 
       // Job 1's retry first, then three other jobs, in one ClickHouse flush.
-      const sends: Array<Promise<void>> = [submitInScope(1)];
+      const sends: Array<Promise<void>> = [submitJob(1)];
 
       for (const job of [5, 6, 7]) {
         await wait(STAGGER_MS);
-        sends.push(submitInScope(job));
+        sends.push(submitJob(job));
       }
 
       await Promise.all(sends);
@@ -406,29 +402,24 @@ integration("OneUptime's inserts keep every job's rows", () => {
       }
     });
 
-    test("a job's direct inserts in its dedup scope carry no token: its retry, leading a flush, takes no other job's rows", async () => {
-      const insertInScope: (job: number) => Promise<void> = (
+    test("a job's direct inserts carry no token: its retry, leading a flush, takes no other job's rows", async () => {
+      const insertDirectly: (job: number) => Promise<void> = (
         job: number,
       ): Promise<void> => {
-        return runWithInsertDedup(
-          `${RUN}:${testNumber}:job-${job}`,
-          async (): Promise<void> => {
-            await MetricService.insertJsonRows(jobRows(job), {
-              clickhouseSettings: BUFFER_SETTINGS as never,
-            });
-          },
-        );
+        return MetricService.insertJsonRows(jobRows(job), {
+          clickhouseSettings: BUFFER_SETTINGS as never,
+        });
       };
 
-      await insertInScope(2);
+      await insertDirectly(2);
       await flushed();
 
       // Job 2's retry first, then two other jobs' inserts, in one flush.
-      const sends: Array<Promise<void>> = [insertInScope(2)];
+      const sends: Array<Promise<void>> = [insertDirectly(2)];
 
       for (const job of [8, 9]) {
         await wait(STAGGER_MS);
-        sends.push(insertInScope(job));
+        sends.push(insertDirectly(job));
       }
 
       await Promise.all(sends);

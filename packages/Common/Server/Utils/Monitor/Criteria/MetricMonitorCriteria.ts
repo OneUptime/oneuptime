@@ -917,8 +917,18 @@ export default class MetricMonitorCriteria {
 
     metricContext.unit = displayUnit || null;
 
-    const samples: Array<AggregateModel> =
-      (aggregatedResult && aggregatedResult.data) || [];
+    /*
+     * A bucket with no value is no data point of the window (#11647): a Min
+     * or Max of points that carry nothing to take it from. Compared, it was
+     * read as 0. Left out, a window of only such buckets is no data, and the
+     * no-data policy below decides what that means.
+     */
+    const samples: Array<AggregateModel> = (
+      (aggregatedResult && aggregatedResult.data) ||
+      []
+    ).filter((sample: AggregateModel): boolean => {
+      return CompareCriteria.isReading(sample.value);
+    });
 
     /*
      * Respect the configured no-data policy. Without this guard, the
@@ -1987,8 +1997,13 @@ export default class MetricMonitorCriteria {
       return noBreach();
     }
 
-    const samples: Array<AggregateModel> =
-      (input.aggregatedResult && input.aggregatedResult.data) || [];
+    // A bucket with no value is no data point, as on a threshold (#11647).
+    const samples: Array<AggregateModel> = (
+      (input.aggregatedResult && input.aggregatedResult.data) ||
+      []
+    ).filter((sample: AggregateModel): boolean => {
+      return CompareCriteria.isReading(sample.value);
+    });
     if (samples.length === 0) {
       const policy: NoDataPolicy =
         criteriaFilter.metricMonitorOptions?.onNoDataPolicy ||

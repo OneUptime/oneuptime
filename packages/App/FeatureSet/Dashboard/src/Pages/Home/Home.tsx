@@ -14,6 +14,7 @@ import {
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
 import ProductKey from "Common/Types/Product/ProductKey";
+import { getProductsInUse } from "Common/Types/Product/ProductUsage";
 import { getUnlistedProducts } from "Common/Types/Product/ProjectProducts";
 import NeedsAttention from "../../Components/Home/NeedsAttention";
 import {
@@ -205,19 +206,31 @@ const Home: FunctionComponent<ComponentProps> = (
     return currentProjectIdString ? new ObjectID(currentProjectIdString) : null;
   }, [currentProjectIdString]);
 
-  const overview: UseHomeOverviewResult = useHomeOverview(currentProjectId);
-
   /*
-   * What Home shows of it in this project (#7478, #11666): a product switched
-   * off on the server or hidden for this project has no rows in Needs
+   * What Home shows of it in this project (#7478, #11666, #11668): a product
+   * switched off on the server or hidden for this project has no rows in Needs
    * attention and no number in the headline, as its cell is gone from the
-   * strip and its resources from the sidebar.
+   * strip and its resources from the sidebar. Active/in-use products drive
+   * both product-gated attention signals and the health verdict when the
+   * project has zero synthetic monitors.
    */
   const products: ProjectProductsState = useProjectProducts();
   const unlistedProducts: Array<ProductKey> = getUnlistedProducts({
     hidden: products.answer.hidden,
     offOnServer: products.answer.offOnServer,
   });
+  const activeProducts: Array<ProductKey> = getProductsInUse(
+    products.answer.usage,
+  ).filter((product: ProductKey): boolean => {
+    return !unlistedProducts.includes(product);
+  });
+  const activeProductsCount: number = activeProducts.length;
+
+  const overview: UseHomeOverviewResult = useHomeOverview(
+    currentProjectId,
+    activeProducts,
+  );
+
   const data: HomeOverviewData | null = overview.data
     ? getHomeOverviewOnServer(overview.data, unlistedProducts)
     : null;
@@ -281,7 +294,9 @@ const Home: FunctionComponent<ComponentProps> = (
     });
   };
 
-  const counts: HomeCounts | null = data ? getHomeCounts(data) : null;
+  const counts: HomeCounts | null = data
+    ? getHomeCounts(data, activeProductsCount)
+    : null;
 
   const commandBar: ReactElement = (
     <HomeCommandBar projectId={currentProjectIdString} gates={gates} />
@@ -403,6 +418,7 @@ const Home: FunctionComponent<ComponentProps> = (
                 isLoading={overview.isLoading}
                 now={now}
                 setupHealthCount={setupHealthCount}
+                activeProductsCount={activeProductsCount}
               />
             </div>
             <div

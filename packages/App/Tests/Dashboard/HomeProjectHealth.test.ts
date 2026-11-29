@@ -8,6 +8,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import { HomeCounts } from "../../FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
 import {
+  ACTIVE_PRODUCTS_OPERATIONAL_SUMMARY,
   getIssuesNeedingAttentionCount,
   getProjectHealth,
   INCIDENTS_HEADLINE,
@@ -198,6 +199,67 @@ describe("the verdict", () => {
     expect(health.kind).toBe(ProjectHealthKind.NotSetUp);
   });
 
+  test("zero synthetic monitors with active in-use products is operational, never NotSetUp (#11668)", () => {
+    const health: ProjectHealth = getProjectHealth(
+      counts({ totalMonitors: 0, activeProductsCount: 2 }),
+    );
+
+    expect(health.kind).toBe(ProjectHealthKind.Operational);
+    expect(health.tone).toBe(ProjectHealthTone.Success);
+    expect(health.icon).toBe(IconProp.CheckCircle);
+    expect(words(health.headline)).toBe(OPERATIONAL_HEADLINE);
+    expect(words(health.summary)).toBe(
+      "2 active products are running, and there are no open incidents, alerts, or issues.",
+    );
+  });
+
+  test("one active product with zero synthetic monitors reads in the singular", () => {
+    const health: ProjectHealth = getProjectHealth(
+      counts({ totalMonitors: 0, activeProductsCount: 1 }),
+    );
+
+    expect(health.kind).toBe(ProjectHealthKind.Operational);
+    expect(words(health.summary)).toBe(
+      "1 active product is running, and there are no open incidents, alerts, or issues.",
+    );
+  });
+
+  test.each([
+    ["an open security case", { openSecurityCases: 1 }],
+    ["a pending playbook approval", { pendingSecurityApprovals: 1 }],
+    ["an open data security issue", { openDataSecurityIssues: 1 }],
+    ["a data observability issue", { openDataObservabilityIssues: 1 }],
+    ["an unresolved exception", { unresolvedExceptions: 1 }],
+    ["a new AI insight", { newAiInsights: 1 }],
+  ])(
+    "%s triggers NeedsAttention even with zero synthetic monitors (#11668)",
+    (_name: string, overrides: Partial<HomeCounts>) => {
+      const health: ProjectHealth = getProjectHealth(
+        counts({ totalMonitors: 0, activeProductsCount: 1, ...overrides }),
+      );
+
+      expect(health.kind).toBe(ProjectHealthKind.NeedsAttention);
+      expect(health.tone).toBe(ProjectHealthTone.Warning);
+      expect(words(health.headline)).toBe("1 issue needs attention");
+    },
+  );
+
+  test("non-monitor attention counts add up with alerts, monitors, and SLOs", () => {
+    expect(
+      getIssuesNeedingAttentionCount(
+        counts({
+          activeAlerts: 1,
+          openSecurityCases: 2,
+          pendingSecurityApprovals: 1,
+          openDataSecurityIssues: 3,
+          openDataObservabilityIssues: 1,
+          unresolvedExceptions: 4,
+          newAiInsights: 2,
+        }),
+      ),
+    ).toBe(14);
+  });
+
   test("a count read as negative is treated as none", () => {
     const health: ProjectHealth = getProjectHealth(
       counts({
@@ -270,6 +332,10 @@ describe("the copy", () => {
     ["NEEDS_ATTENTION_HEADLINE", NEEDS_ATTENTION_HEADLINE],
     ["MAINTENANCE_HEADLINE", MAINTENANCE_HEADLINE],
     ["OPERATIONAL_SUMMARY", OPERATIONAL_SUMMARY],
+    [
+      "ACTIVE_PRODUCTS_OPERATIONAL_SUMMARY",
+      ACTIVE_PRODUCTS_OPERATIONAL_SUMMARY,
+    ],
   ];
 
   test.each(PLURALS)(

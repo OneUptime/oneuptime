@@ -188,7 +188,7 @@ Et vagtopkald til en, der bruger OneUptime på et andet sprog, er på det sprog,
 | Arabisk | `Google.ar-XA-Wavenet-A` | `Google.ar-XA-Wavenet-B` |
 | Persisk | Ingen: opkald er på engelsk | Ingen: opkald er på engelsk |
 
-Hverken Amazon Polly eller Google har en persisk stemme, så et opkald til en, der bruger OneUptime på persisk, er på engelsk, ligesom alle opkald gennem en konto, der beholder sin standardstemme, som kun taler engelsk. Et opkalds log gemmer, hvad opkaldet sagde, på det sprog, det sagde det på. Opkaldet, der bekræfter et telefonnummer, er også på sproget hos den person, nummeret tilhører: det siger sin kode ét ciffer ad gangen, med en pause mellem cifrene, tre gange. Det samme gælder **Send testopkald** og testopkaldet på **Admin Dashboard > Indstillinger > Opkald og SMS**, på sproget hos den person, der sender dem. Velkomstbeskederne i en politik for indgående opkald er på engelsk. Gennem din egen [SMS- og opkaldsgateway](/docs/self-hosted/sms-and-call-gateway) får et opkald sine ord på engelsk og på personens sprog, persisk medregnet, og din gateway vælger stemmen.
+Hverken Amazon Polly eller Google har en persisk stemme, så et opkald til en, der bruger OneUptime på persisk, er på engelsk, ligesom alle opkald gennem en konto, der beholder sin standardstemme, som kun taler engelsk. Et opkalds log gemmer, hvad opkaldet sagde, på det sprog, det sagde det på. Opkaldet, der bekræfter et telefonnummer, er også på sproget hos den person, nummeret tilhører: det siger sin kode ét ciffer ad gangen, med en pause mellem cifrene, tre gange. Det samme gælder **Send testopkald** og testopkaldet på **Admin Dashboard > Indstillinger > Opkald og SMS**, på sproget hos den person, der sender dem. Velkomstbeskederne i en politik for indgående opkald tales på det sprog, som dens team siger, de er skrevet på, af sprogets stemme af samme slags som kontoens: se [Beskeder på dit sprog](/docs/on-call/incoming-call-policy#beskeder-på-dit-sprog). Gennem din egen [SMS- og opkaldsgateway](/docs/self-hosted/sms-and-call-gateway) får et opkald sine ord på engelsk og på personens sprog, persisk medregnet, og din gateway vælger stemmen.
 
 #### Projekter, der vælger deres egen stemme
 
@@ -292,6 +292,8 @@ Når du tilføjer et telefonnummer til SMS eller opkald, sendes dets bekræftels
 Når der ikke kan sendes en kode, fortæller dialogen hvorfor i stedet for at påstå, at en kode er sendt: for eksempel at der ikke er konfigureret en Twilio-konto, så længe der hverken findes en standardkonfiguration for projektet eller konfigurationen for hele installationen ovenfor. Et nummer, hvis første kode ikke kan sendes, tilføjes ikke, og formularen viser årsagen, for eksempel at Twilio afviser et destinationsland.
 
 Et nummer, der er bekræftet til SMS, er også bekræftet til opkald, uden en ny kode. Bekræftelse via opkald bekræfter ikke SMS, fordi et nummer, der tager imod opkald, som en fastnettelefon, ikke altid kan modtage sms'er. Hvis Twilio accepterer en kode, der aldrig når frem, viser projektets SMS-log dens leveringsstatus.
+
+SMS'en med koden er på det sprog, personen bruger OneUptime på, ligesom opkaldet, med koden til sidst som almindelige cifre. Den fylder én SMS på alle sprog: en, der er skrevet med latinske bogstaver, sendes i GSM-7-alfabetet, så nogle få accenter, som spansks ó, udelades, og en på en anden skrift, som russisk eller japansk, i Unicode.
 
 ## Næste trin
 

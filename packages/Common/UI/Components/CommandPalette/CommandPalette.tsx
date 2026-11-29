@@ -60,6 +60,10 @@ export interface ComponentProps {
   onClose: () => void;
   /** When set, selected command ids are persisted here and surface as "Recent". */
   recentStorageKey?: string | undefined;
+  /** Initial text to prefill the search input with when the palette opens. */
+  initialQuery?: string | undefined;
+  /** Concise hint shown under the browse list while the query is empty. */
+  browseHint?: string | undefined;
   /*
    * A search that found nothing (issue #6830): called with the words once
    * the list has stayed empty, with nothing still searching, for
@@ -168,6 +172,8 @@ interface PanelProps {
   searchProviders: Array<PaletteSearchProvider>;
   onClose: () => void;
   recentStorageKey?: string | undefined;
+  initialQuery?: string | undefined;
+  browseHint?: string | undefined;
   onSearchFoundNothing?: ((query: string) => void) | undefined;
   getFallbackCommands?: ((query: string) => Array<PaletteCommand>) | undefined;
 }
@@ -178,8 +184,14 @@ export const SEARCH_FOUND_NOTHING_SETTLE_MS: number = 1000;
 const CommandPalettePanel: FunctionComponent<PanelProps> = (
   props: PanelProps,
 ): ReactElement => {
-  const [query, setQuery] = useState<string>("");
+  const [query, setQuery] = useState<string>(props.initialQuery || "");
   const [activeIndex, setActiveIndex] = useState<number>(0);
+
+  useEffect(() => {
+    if (props.initialQuery) {
+      setQuery(props.initialQuery);
+    }
+  }, [props.initialQuery]);
 
   /*
    * The panel mounts in its closed state and is flipped open one frame later
@@ -899,6 +911,16 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
               )}
             </div>
 
+            {/* Concise hint in empty-query browse mode */}
+            {!trimmedQuery && props.browseHint && (
+              <div
+                data-testid="command-palette-browse-hint"
+                className="border-t border-gray-100 bg-gray-50 px-4 py-2 text-xs text-gray-500"
+              >
+                {props.browseHint}
+              </div>
+            )}
+
             {/*
              * Keyboard hints. Each hint is one piece that never breaks (its
              * keys and its words), and the row wraps between hints: in
@@ -967,6 +989,8 @@ const CommandPalette: FunctionComponent<ComponentProps> = (
       searchProviders={props.searchProviders || EMPTY_PROVIDERS}
       onClose={props.onClose}
       recentStorageKey={props.recentStorageKey}
+      initialQuery={props.initialQuery}
+      browseHint={props.browseHint}
       onSearchFoundNothing={props.onSearchFoundNothing}
       getFallbackCommands={props.getFallbackCommands}
     />,

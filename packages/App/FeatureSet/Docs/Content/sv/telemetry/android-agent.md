@@ -122,7 +122,7 @@ adb shell pm grant com.oneuptime.androidagent android.permission.READ_DROPBOX_DA
 adb shell appops set com.oneuptime.androidagent GET_USAGE_STATS allow
 ```
 
-Det första kommandot gäller Android 15 och senare; åtkomst till användningsdata kan också slås på i enhetens **Inställningar → Åtkomst till användningsdata**. En enhetspolicy kan inte bevilja dessa, och agentens skärm listar de kommandon som återstår att köra. Med dem har varje krasch i **Undantag** hela sin stack trace, en native krasch sin signal och biblioteket den kraschade i, en ANR sin huvudtråds stack, och en omstart i **Loggar** den orsak som Android anger för den. Kortnummer, e-postadresser, token och lösenord i det som agenten läser ersätts med `[card number]`, `[email]`, `[token]` och `[redacted]` innan det skickas.
+Det första kommandot gäller Android 15 och senare; åtkomst till användningsdata kan också slås på i enhetens **Inställningar → Åtkomst till användningsdata**. En enhetspolicy kan inte bevilja dessa, och agentens skärm listar de kommandon som återstår att köra. Med dem har varje krasch i **Undantag** hela sin stack trace, en native krasch sin signal och biblioteket den kraschade i, en ANR sin huvudtråds stack, och en omstart i **Loggar** den orsak som Android anger för den. Kortnummer, e-postadresser, token och lösenord i det som agenten läser ersätts med `[card number]`, `[email]`, `[token]` och `[redacted]` innan det skickas, även ett kortnummer i en URL som en app loggar, med grupperna sammanfogade med `+`, `%20` eller `%2B`, till exempel `4111+1111+1111+1111`.
 
 ### Bevilja dem på hela flottan
 

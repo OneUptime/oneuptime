@@ -109,14 +109,26 @@ import ProjectResources, {
   ProjectResourceDefinition,
   ProjectResourceKey,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/ProjectResources";
+import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
+import CloudAccount from "../../../Models/DatabaseModels/CloudAccount";
+import CodeRepository from "../../../Models/DatabaseModels/CodeRepository";
 import Dashboard from "../../../Models/DatabaseModels/Dashboard";
+import DatabaseServer from "../../../Models/DatabaseModels/DatabaseServer";
+import Host from "../../../Models/DatabaseModels/Host";
+import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
+import RumApplication from "../../../Models/DatabaseModels/RumApplication";
+import Runbook from "../../../Models/DatabaseModels/Runbook";
 import Service from "../../../Models/DatabaseModels/Service";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import ObjectID from "../../../Types/ObjectID";
+import ProductKey from "../../../Types/Product/ProductKey";
+import { ProductUsage } from "../../../Types/Product/ProductUsage";
+import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
+import { ServerProductOffReason } from "../../../Types/Product/ServerProducts";
 
 const PROJECT_ID: string = "65f00000000000000000cccc";
 let currentProjectId: ObjectID | null = new ObjectID(PROJECT_ID);
@@ -206,6 +218,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  ProjectProducts.reset();
   countMock.mockReset();
   analyticsMock.mockReset();
 });
@@ -422,5 +435,60 @@ describe("in German", () => {
     expect(
       screen.getByTestId("home-resource-workflows-set-up"),
     ).toHaveTextContent(DE["Set up"] as string);
+  });
+});
+
+describe("dynamic in-use resources (#11668)", () => {
+  test("surfaces active non-essential products with counts or Active badge, while respecting hidden and offOnServer", async () => {
+    counts.set(Host, 14);
+    counts.set(KubernetesCluster, 3);
+    counts.set(CloudAccount, 2);
+    counts.set(DatabaseServer, 5);
+    counts.set(RumApplication, 1);
+    counts.set(Runbook, 6);
+    counts.set(CodeRepository, 4);
+
+    ProjectProducts.setAnswer(PROJECT_ID, {
+      ...getEmptyProjectProductsAnswer(),
+      usage: {
+        [ProductKey.Hosts]: ProductUsage.InUse,
+        [ProductKey.Kubernetes]: ProductUsage.InUse,
+        [ProductKey.Cloud]: ProductUsage.InUse,
+        [ProductKey.Databases]: ProductUsage.InUse,
+        [ProductKey.Rum]: ProductUsage.InUse,
+        [ProductKey.Runbooks]: ProductUsage.InUse,
+        [ProductKey.Code]: ProductUsage.InUse,
+        [ProductKey.SecurityEvents]: ProductUsage.InUse,
+        [ProductKey.DataObservability]: ProductUsage.InUse,
+        [ProductKey.Logs]: ProductUsage.InUse,
+      },
+      hidden: [ProductKey.Cloud],
+      offOnServer: {
+        [ProductKey.Code]: ServerProductOffReason.SwitchedOff,
+      },
+    });
+
+    await renderCard({ totalMonitors: 0, totalSlos: 0 });
+
+    expect(row(ProjectResourceKey.Hosts)).toHaveTextContent("Hosts14");
+    expect(row(ProjectResourceKey.Kubernetes)).toHaveTextContent("Kubernetes3");
+    expect(row(ProjectResourceKey.Databases)).toHaveTextContent("Databases5");
+    expect(row(ProjectResourceKey.Rum)).toHaveTextContent(
+      "Real User Monitoring1",
+    );
+    expect(row(ProjectResourceKey.Runbooks)).toHaveTextContent("Runbooks6");
+    expect(
+      screen.getByTestId("home-resource-security-events-active"),
+    ).toHaveTextContent("Active");
+    expect(
+      screen.getByTestId("home-resource-data-observability-active"),
+    ).toHaveTextContent("Active");
+    expect(screen.getByTestId("home-resource-logs-active")).toHaveTextContent(
+      "Active",
+    );
+
+    // Hidden and offOnServer products are excluded even when in use.
+    expect(screen.queryByTestId("home-resource-cloud")).toBeNull();
+    expect(screen.queryByTestId("home-resource-code")).toBeNull();
   });
 });

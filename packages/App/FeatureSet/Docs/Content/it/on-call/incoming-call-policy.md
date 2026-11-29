@@ -156,7 +156,7 @@ Una regola fa squillare una persona sul numero che ha verificato per le chiamate
 :::steps
 1. Apri **Impostazioni utente** > **Reperibilità e chiamate** > **Numeri di telefono in entrata**. **Reperibilità e chiamate** è una sezione del menu laterale che parte chiusa.
 2. Nella scheda **Numeri di telefono per l'instradamento delle chiamate in entrata**, fai clic su **Aggiungi: Numero di telefono per l'instradamento delle chiamate in entrata** e inserisci il numero con il prefisso internazionale, ad esempio `+15551234567`.
-3. Inserisci il codice a 6 cifre che OneUptime invia al numero via SMS in **Codice di verifica**, e fai clic su **Verifica**. **Invia un nuovo codice** ne invia un altro.
+3. Inserisci il codice a 6 cifre che OneUptime invia al numero via SMS, nella lingua in cui usi OneUptime, in **Codice di verifica**, e fai clic su **Verifica**. **Invia un nuovo codice** ne invia un altro.
 :::
 
 Ogni persona può avere un numero verificato per progetto. Per cambiarlo, elimina prima il vecchio numero. Questi numeri sono separati dai numeri di telefono in **Metodi di notifica**, usati dagli avvisi di reperibilità. Vedi [Metodi di notifica](/docs/notifications/notification-methods).
@@ -169,17 +169,24 @@ Apri la policy e scegli **Impostazioni** in **Avanzato** nel suo menu laterale. 
 
 - **Rispondi alle chiamate**: **Rispondi alle chiamate ai numeri di questa policy** si salva appena lo cambi. Disattivato, chi chiama sente che la linea non è disponibile e nessuno viene chiamato; i suoi numeri, le regole e i log chiamate vengono conservati. Prima di disattivarlo viene chiesta conferma, con **Smetti di rispondere alle chiamate**. Finché è disattivato, la **Panoramica** della policy lo indica, con **Riprendi a rispondere alle chiamate** per riattivarlo.
 - **Criterio di ripetizione**: cosa succede quando nessuno risponde dopo l'ultima regola. **Modifica** chiede **Se nessuno risponde dopo l'ultima regola**: **Termina la chiamata**, oppure **Squilla di nuovo dalla prima regola** e **Quante volte ancora?**.
-- **Messaggi vocali**: cosa sente chi chiama. **Modifica messaggi** li cambia.
+- **Messaggi vocali**: cosa sente chi chiama, e la lingua in cui sono scritti. **Modifica messaggi** li cambia.
 
 | Impostazione | Che cosa fa | Per una nuova policy |
 | --- | --- | --- |
 | **Messaggio di benvenuto** | Letto quando qualcuno chiama, prima che venga chiamato chiunque. | "Please wait while we connect you to the on-call engineer." |
 | **Messaggio di mancata risposta** | Letto quando ogni regola ha squillato e nessuno ha risposto, prima che la chiamata termini. | "No one is available. Please try again later." |
 | **Messaggio di nessuno disponibile** | Letto quando non si può chiamare nessuno, per esempio quando nessuno è reperibile. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Lingua** | La lingua in cui sono scritti i messaggi, nella quale chi chiama li sente. In **Altri campi** di **Modifica messaggi**. | Inglese |
 | **Rispondi alle chiamate ai numeri di questa policy** | Disattivato, ogni chiamante sente "Sorry, this service is currently disabled." e la chiamata termina. | Attivo |
 | **Se nessuno risponde dopo l'ultima regola** | **Termina la chiamata**, oppure **Squilla di nuovo dalla prima regola**. | **Termina la chiamata** |
 
-Twilio legge i messaggi con una voce sintetica, quindi scrivili come vuoi che suonino. Un messaggio lasciato vuoto viene letto con le parole di OneUptime, che la scheda mostra al suo posto.
+Twilio legge i messaggi con una voce sintetica, quindi scrivili come vuoi che suonino. Un messaggio lasciato vuoto viene letto con le parole di OneUptime, che la scheda mostra al suo posto. Quelle parole, e un messaggio che non hai cambiato da quando la policy è stata creata, sono contrassegnati come **Predefinito**.
+
+### Messaggi nella tua lingua
+
+Scrivi i messaggi nella lingua del tuo team e sceglila in **Lingua**: chi chiama li sente con una voce di quella lingua, femminile se la configurazione Twilio della policy parla con una voce femminile e maschile se parla con una maschile. Anche le parole di OneUptime nella chiamata vengono dette in quella lingua: un messaggio lasciato vuoto, «La stiamo mettendo in contatto con il prossimo ingegnere disponibile.» prima che squilli la persona successiva, e la frase di una policy che non risponde alle chiamate. Sotto la lingua, la scheda nomina la voce che la parla, per esempio **Letto da Vicki · Amazon Polly.**
+
+Una configurazione Twilio che mantiene la voce predefinita del suo account parla solo inglese, quindi le sue chiamate sono in inglese qualunque sia la lingua, e la scheda lo dice. Scegli una voce per essa in **Voce delle chiamate**: vedi [La voce con cui parlano le chiamate](/docs/self-hosted/twilio-integration#la-voce-con-cui-parlano-le-chiamate). Viene offerta ogni lingua in cui una chiamata può essere pronunciata; il persiano no, perché nessuna voce lo parla. Una policy la cui lingua è l'inglese, come ogni policy finché non ne scegli un'altra, suona come ha sempre fatto.
 
 ## Log chiamate
 
@@ -241,6 +248,8 @@ Un blocco di team senza etichette su uno di questi permessi lo toglie. Per chiun
 | Log chiamate, sola lettura | `/api/incoming-call-log` |
 
 Una regola creata tramite l'API senza `escalateAfterSeconds` squilla per 20 secondi, come una che Terraform crea senza `escalate_after_seconds`.
+
+I messaggi di una policy sono i suoi `greetingMessage`, `noAnswerMessage` e `noOneAvailableMessage`, e la loro lingua è il suo `greetingLanguage`: `de`, `ja`, `zh-TW` o un'altra lingua in cui una chiamata può essere pronunciata, oppure vuoto per l'inglese. Una lingua in cui nessuna chiamata può essere pronunciata viene rifiutata.
 
 ### Impostazioni di una regola di escalation
 

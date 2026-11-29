@@ -137,7 +137,16 @@
     "declaredAtTime": "宣告於 {{time}}",
     "report": "事件報告",
     "notFound": "請檢查連結，或開啟此頁面的「事件」分頁。",
-    "notFoundTitle": "找不到事件"
+    "notFoundTitle": "找不到事件",
+    "searchLabel": "搜尋事件",
+    "searchPlaceholder": "搜尋事件",
+    "filterByResourceLabel": "依資源篩選",
+    "allResources": "所有資源",
+    "clearFilters": "清除篩選",
+    "noMatchingTitle": "沒有符合的事件",
+    "noMatchingDescription": "請嘗試調整搜尋關鍵字或資源篩選條件。",
+    "loadOlder": "載入較早的事件",
+    "showingCount": "顯示 {{shown}} / {{total}} 筆"
   },
   "announcements": {
     "title": "公告",
@@ -199,7 +208,8 @@
       "sms": "簡訊",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhook"
+      "webhooks": "Webhook",
+      "rss": "RSS"
     },
     "email": {
       "title": "透過電子郵件訂閱",
@@ -250,7 +260,9 @@
       "description": "我們所有的更新都將作為 JSON POST 請求傳送到此 Webhook URL。",
       "webhookUrl": "Webhook URL",
       "webhookUrlDescription": "每次狀態頁事件發生時，都會向此 URL 傳送 JSON POST 請求。",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "請輸入您用於訂閱的 Webhook URL",
+      "manageDescription": "我們將寄送訂閱管理連結到此 Webhook URL。"
     },
     "resources": {
       "all": "訂閱所有資源",
@@ -279,7 +291,10 @@
       "title": "確認訂閱",
       "success": "訂閱確認成功",
       "linkNotValid": "此訂閱確認連結已過期或無效。連結在寄出後 24 小時內有效。若要取得新連結，請重新訂閱。",
-      "subscribeAgain": "重新訂閱"
+      "subscribeAgain": "重新訂閱",
+      "successTitle": "已確認訂閱",
+      "returnToStatusPage": "返回狀態頁面",
+      "managePreferences": "管理偏好設定"
     },
     "unsubscribe": {
       "title": "取消訂閱",
@@ -418,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "由 OneUptime 提供"
+    "poweredBy": "由 OneUptime 提供",
+    "rssFeed": "RSS 訂閱源"
   },
   "statusNames": {
     "identified": "已識別",
