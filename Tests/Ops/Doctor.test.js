@@ -3124,7 +3124,9 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       ["probe-1"],
       [running("probe-1", { State: "restarting" })],
       () => {
-        return ["Error: listen EADDRINUSE: address already in use 0.0.0.0:5140"];
+        return [
+          "Error: listen EADDRINUSE: address already in use 0.0.0.0:5140",
+        ];
       },
     );
 
@@ -3194,8 +3196,12 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     });
 
     expect(result.code).toBe(0);
-    expect(result.output).toContain("Fixed: Generated values for LETS_ENCRYPT_ACCOUNT_KEY");
-    expect(result.output).toContain("Fixed: Cleared unexpanded ${DATABASE_PASSWORD}");
+    expect(result.output).toContain(
+      "Fixed: Generated values for LETS_ENCRYPT_ACCOUNT_KEY",
+    );
+    expect(result.output).toContain(
+      "Fixed: Cleared unexpanded ${DATABASE_PASSWORD}",
+    );
     expect(result.output).toContain("Fixed: Updated STATUS_PAGE_CNAME_RECORD");
     expect(result.output).toContain("Everything looks right.");
   });

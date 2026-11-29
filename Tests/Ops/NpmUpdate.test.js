@@ -516,7 +516,10 @@ describe("safe upgrade guards (#11687)", () => {
         JSON.stringify({ version: "14.0.108" }),
       );
       fs.writeFileSync(path.join(directory, "config.example.env"), TEMPLATE);
-      fs.writeFileSync(path.join(directory, "config.env"), "HOST=example.com\n");
+      fs.writeFileSync(
+        path.join(directory, "config.env"),
+        "HOST=example.com\n",
+      );
 
       const simulateMajorPull = (args) => {
         if (args[0] === "symbolic-ref") {

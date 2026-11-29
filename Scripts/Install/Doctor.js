@@ -268,9 +268,7 @@ const PROBE_PASSIVE_PORT_PATTERN =
 
 const isUnexpandedDatabasePassword = (value) => {
   const trimmed = String(value || "").trim();
-  return (
-    trimmed === "${DATABASE_PASSWORD}" || trimmed === "$DATABASE_PASSWORD"
-  );
+  return trimmed === "${DATABASE_PASSWORD}" || trimmed === "$DATABASE_PASSWORD";
 };
 
 /*

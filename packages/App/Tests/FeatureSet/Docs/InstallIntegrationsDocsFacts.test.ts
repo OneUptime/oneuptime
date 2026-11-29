@@ -1844,7 +1844,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(job).toContain("if (!ProvisionSsl) {");
     expect(job).toContain("if (!Domain.isValidDomain(hostnameOnly)) {");
-    expect(job).toMatch(/logger\.error\(\s*`\$\{JOB_NAME\}: failed to provision SSL/);
+    expect(job).toMatch(
+      /logger\.error\(\s*`\$\{JOB_NAME\}: failed to provision SSL/,
+    );
     expect(Domain.isValidDomain("localhost")).toBe(false);
     expect(Domain.isValidDomain("203.0.113.10")).toBe(false);
     expect(Domain.isValidDomain("oneuptime.example.com")).toBe(true);
