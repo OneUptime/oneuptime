@@ -60,6 +60,20 @@ on:
       release_run_id:
         type: string
         required: false
+      # Optional pre-generated Terraform/ artifact from release.yml so this
+      # workflow does not regenerate the Terraform provider a second time.
+      provider_artifact:
+        type: string
+        required: false
+        default: ""
+      # When true (set by release.yml), also build the arm64 package and upload
+      # both .xpkg packages as an artifact after E2E passes so
+      # publish-crossplane-provider can verify and publish them without
+      # regenerating and rebuilding everything from scratch.
+      upload_packages:
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   crossplane-e2e:
@@ -75,6 +89,9 @@ jobs:
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
       APP_TAG: latest
+      # Consistent across generator, vet/test, and build-package.sh so Go
+      # reuses compiled packages from GOCACHE instead of recompiling from scratch.
+      CGO_ENABLED: "0"
       # Go's soft memory limit: both generations, the test and the build
       # compile the Terraform provider. A guard rail: as one package, one
       # compile of it alone took ~15 GB of the runner's 16 without it; split
@@ -168,7 +185,15 @@ jobs:
       # Before the OneUptime stack starts: generation loads the whole codebase
       # through ts-node and builds a large Go program, and overlapping that
       # with the running services is more than a runner's memory.
+      - name: Download pre-generated Terraform provider
+        if: ${{ inputs.provider_artifact != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.provider_artifact }}
+          path: Terraform
+
       - name: Generate Terraform provider
+        if: ${{ inputs.provider_artifact == '' }}
         run: npm run generate-terraform-provider
 
       - name: Generate Crossplane provider
@@ -179,9 +204,10 @@ jobs:
         run: |
           set -euo pipefail
           go vet ./...
-          go test ./...
+          go test -trimpath ./...
 
-      # The runner's platform only: the release builds both (release.yml).
+      # The runner's platform only: the release builds arm64 below when
+      # upload_packages is enabled.
       - name: Build the provider's package
         run: |
           set -euo pipefail
@@ -193,6 +219,17 @@ jobs:
       # fails in a second, not after the stack is up.
       - name: Check the provider's package
         run: bash ./Scripts/CrossplaneProvider/check-package.sh --platforms linux/${{ matrix.arch }} --run
+
+      # When called by release.yml, also build the arm64 package while the Go
+      # build cache is warm and before the OneUptime stack starts (keeping
+      # peak memory well under 16 GB). publish-crossplane-provider then checks
+      # both packages under QEMU and publishes them without regenerating.
+      - name: Build the arm64 provider package for release publishing
+        if: ${{ inputs.upload_packages && matrix.arch == 'amd64' }}
+        run: |
+          set -euo pipefail
+          bash ./Scripts/CrossplaneProvider/build-package.sh \
+            --version "$(head -n 1 VERSION)" --platforms linux/arm64
 
       # The pinned, cached gomplate, so prerun's configure.sh does not download
       # it (see .github/actions/setup-gomplate).
@@ -236,6 +273,16 @@ jobs:
           # ONEUPTIME_URL and ONEUPTIME_API_KEY, from "Set up test account".
           source ./packages/E2E/Terraform/e2e-tests/test-env.sh
           bash ./packages/E2E/Crossplane/e2e-tests/scripts/run-tests.sh
+
+      - name: Upload built Crossplane packages for release publishing
+        if: ${{ inputs.upload_packages && matrix.arch == 'amd64' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: crossplane-provider-packages-${{ inputs.release_run_id }}
+          path: Crossplane/packages/provider-oneuptime-*.xpkg
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
       - name: Dump container logs on failure
         if: failure()
