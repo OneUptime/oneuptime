@@ -1096,6 +1096,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         formerTitles: ["Block Permissions"],
       },
       {
+        page: PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS,
+        section: "Members & Access",
+        title: "Effective Permissions",
+        keywords: ["access", "resolved permissions", "blocks", "roles"],
+      },
+      {
         page: PageMap.TEAM_VIEW_CUSTOM_FIELDS,
         section: "Settings",
         title: "Custom Fields",
@@ -1144,6 +1150,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
     pages: [
       { page: PageMap.USER_VIEW, section: "Overview", title: "Profile" },
       { page: PageMap.USER_VIEW_TEAMS, section: "Overview", title: "Teams" },
+      {
+        page: PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS,
+        section: "Overview",
+        title: "Effective Permissions",
+        keywords: ["permissions", "access", "roles", "blocks"],
+      },
       {
         page: PageMap.USER_VIEW_DELETE,
         section: "Settings",
