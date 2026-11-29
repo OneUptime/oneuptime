@@ -6,6 +6,8 @@ import "./Jobs/HardDelete/HardDeleteItemsInDatabase";
 import "./Jobs/PresentedKeys/ProtectAtRest";
 // The credentials the upgrade left as written: encrypted in place a day later (#9266).
 import "./Jobs/CredentialsAtRest/EncryptInPlace";
+// The images shown by records a server of the release before saved while the upgrade rolled out: recorded a day later (#11554).
+import "./Jobs/ShownImages/RecordMissedDuringUpgrade";
 // Incidents
 import "./Jobs/Incident/SendNotificationToSubscribers";
 import "./Jobs/Incident/SendPostmortemNotificationToSubscribers";
