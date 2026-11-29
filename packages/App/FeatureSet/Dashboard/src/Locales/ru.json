@@ -68393,7 +68393,6 @@
   "Send a test alert": "Отправьте тестовое оповещение",
   "Send alerts": "Отправить оповещения",
   "Send alerts: {{name}}": "Отправить оповещения: {{name}}",
-  "Send your profiles' alerts to it": "Направьте оповещения ваших профилей в это уведомление",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Создание оповещения пропущено, так как «{{criteria}}», указанный перед этим критерием, проверяет то же самое и тоже совпал. Два уровня одной проверки открывают одно оповещение — от первого.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Создание оповещения для этого ряда ({{series}}) пропущено, так как «{{criteria}}», указанный перед этим критерием, проверяет то же самое и тоже с ним совпал. Ряд, попавший в два уровня одной проверки, получает одно оповещение — от первого.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Создание инцидента пропущено, так как «{{criteria}}», указанный перед этим критерием, проверяет то же самое и тоже совпал. Два уровня одной проверки открывают один инцидент — от первого.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "То, что создали импорт, правило автоимпорта или политика оповещений, больше никогда не создаётся заново.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "То, что создали импорт, правило автоимпорта или политика оповещений, больше никогда не создаётся заново.",
   "Unlinked, and its criteria cleared.": "Отвязан, критерии удалены.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Шаблон может обслуживать одну политику и не может одновременно использоваться правилом автоматического импорта. Если указать для политики другой шаблон, её мониторы переносятся туда вместе с историей.",
   "A trial Twilio account can send only to numbers verified in it.": "Пробный аккаунт Twilio может отправлять сообщения только на номера, подтверждённые в нём.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "{{templateName}}: удаление критериев шаблона из его мониторов — готово {{done}} из {{count}}.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "{{templateName}}: удаление критериев шаблона из его мониторов — готово {{done}} из {{count}}.",
@@ -68724,5 +68722,7 @@
   "Postal Code": "Почтовый индекс",
   "Scrub coordinates": "Очистка координат",
   "Scrub postal codes": "Очистка почтовых индексов",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Почтовые индексы Великобритании и Канады, а также американские индексы ZIP рядом со словом вроде zip или под ключом вроде address.zip."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Почтовые индексы Великобритании и Канады, а также американские индексы ZIP рядом со словом вроде zip или под ключом вроде address.zip.",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Шаблон обслуживает одну политику и ни одного правила автоматического импорта. Если указать для политики другой шаблон, её мониторы переносятся туда вместе с историей.",
+  "Send your profiles' alerts to this notification": "Направьте оповещения ваших профилей в это уведомление"
 }

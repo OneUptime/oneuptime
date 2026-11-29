@@ -68393,7 +68393,6 @@
   "Send a test alert": "傳送測試警示",
   "Send alerts": "傳送警示",
   "Send alerts: {{name}}": "傳送警示：{{name}}",
-  "Send your profiles' alerts to it": "將你的 profile 的警示傳送到此通知",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "已略過建立警示，因為排在此條件之前的「{{criteria}}」檢查的是同一項內容，也同樣相符。同一檢查的兩個級別只會開啟一則警示，來自第一個級別。",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "已略過為此序列（{{series}}）建立警示，因為排在此條件之前的「{{criteria}}」檢查的是同一項內容，也與它相符。處於同一檢查兩個級別的序列只會收到一則警示，來自第一個級別。",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "已略過建立事件，因為排在此條件之前的「{{criteria}}」檢查的是同一項內容，也同樣相符。同一檢查的兩個級別只會開啟一個事件，來自第一個級別。",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "由匯入、自動匯入規則或警示原則建立的監測器不會再次被建立。",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "由匯入、自動匯入規則或警示原則建立的監測器不會再次被建立。",
   "Unlinked, and its criteria cleared.": "已取消連結，並已清除其條件。",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "一個範本只能用於一個原則，也不能同時被自動匯入規則使用。將原則指向另一個範本時，其監測器會連同歷程記錄一起移至該範本。",
   "A trial Twilio account can send only to numbers verified in it.": "Twilio 試用帳戶只能傳送到在該帳戶中驗證過的號碼。",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "正在從 {{templateName}} 的監測器清除其條件：已完成 {{done}}/{{count}} 個監測器。",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "正在從 {{templateName}} 的監測器清除其條件：已完成 {{done}}/{{count}} 個監測器。",
@@ -68724,5 +68722,7 @@
   "Postal Code": "郵遞區號",
   "Scrub coordinates": "清除座標",
   "Scrub postal codes": "清除郵遞區號",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英國與加拿大的郵遞區號，以及 zip 等字詞旁或 address.zip 等鍵下的美國 ZIP 碼。"
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英國與加拿大的郵遞區號，以及 zip 等字詞旁或 address.zip 等鍵下的美國 ZIP 碼。",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "一個範本只用於一個原則，不用於任何自動匯入規則。將原則指向另一個範本時，其監測器會連同歷程記錄一起移至該範本。",
+  "Send your profiles' alerts to this notification": "將你的 profile 的警示傳送到此通知"
 }

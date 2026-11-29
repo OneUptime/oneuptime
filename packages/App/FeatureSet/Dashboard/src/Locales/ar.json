@@ -68393,7 +68393,6 @@
   "Send a test alert": "أرسل تنبيهًا تجريبيًا",
   "Send alerts": "إرسال التنبيهات",
   "Send alerts: {{name}}": "إرسال التنبيهات: {{name}}",
-  "Send your profiles' alerts to it": "أرسل تنبيهات ملفات التعريف لديك إلى هذا الإشعار",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "تم تخطي إنشاء تنبيه لأن «{{criteria}}»، المُدرج قبل هذا المعيار، يفحص الشيء نفسه وتطابق أيضًا. مستويان من الفحص نفسه يفتحان تنبيهًا واحدًا، من المستوى الأول.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "تم تخطي إنشاء تنبيه لهذه السلسلة ({{series}}) لأن «{{criteria}}»، المُدرج قبل هذا المعيار، يفحص الشيء نفسه وتطابق معها أيضًا. السلسلة التي تقع في مستويين من الفحص نفسه تحصل على تنبيه واحد، من المستوى الأول.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "تم تخطي إنشاء حادثة لأن «{{criteria}}»، المُدرج قبل هذا المعيار، يفحص الشيء نفسه وتطابق أيضًا. مستويان من الفحص نفسه يفتحان حادثة واحدة، من المستوى الأول.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "لا يُعاد أبدًا إنشاء ما أنشأه استيراد أو قاعدة استيراد تلقائي أو سياسة تنبيه.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "إذا كان استيراد أو قاعدة استيراد تلقائي أو سياسة تنبيه قد أنشأها، فلن يُعاد إنشاؤها أبدًا.",
   "Unlinked, and its criteria cleared.": "أُلغي الربط ومُسحت معاييرها.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "يمكن أن يدعم القالب سياسة واحدة، ولا يمكن أن تستخدمه أيضًا قاعدة استيراد تلقائي. وتوجيه السياسة إلى قالب آخر ينقل مراقباتها إليه مع سجلها.",
   "A trial Twilio account can send only to numbers verified in it.": "لا يمكن لحساب Twilio التجريبي الإرسال إلا إلى الأرقام المُتحقَّق منها فيه.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "{{templateName}}: جارٍ مسح معاييره من مراقباته. المراقبات المنجزة: {{done}} من {{count}}.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "{{templateName}}: جارٍ مسح معاييره من مراقباته. اكتملت {{done}} من أصل {{count}} مراقبة.",
@@ -68724,5 +68722,7 @@
   "Postal Code": "الرمز البريدي",
   "Scrub coordinates": "تنقية الإحداثيات",
   "Scrub postal codes": "تنقية الرموز البريدية",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "الرموز البريدية في المملكة المتحدة وكندا، ورموز ZIP الأمريكية بجوار كلمة مثل zip أو تحت مفتاح مثل address.zip."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "الرموز البريدية في المملكة المتحدة وكندا، ورموز ZIP الأمريكية بجوار كلمة مثل zip أو تحت مفتاح مثل address.zip.",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "يدعم القالب سياسة واحدة ولا يدعم أي قاعدة استيراد تلقائي. وتوجيه السياسة إلى قالب آخر ينقل مراقباتها إليه مع سجلها.",
+  "Send your profiles' alerts to this notification": "أرسل تنبيهات ملفات التعريف لديك إلى هذا الإشعار"
 }

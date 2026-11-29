@@ -68393,7 +68393,6 @@
   "Send a test alert": "Envie um alerta de teste",
   "Send alerts": "Enviar alertas",
   "Send alerts: {{name}}": "Enviar alertas: {{name}}",
-  "Send your profiles' alerts to it": "Envie os alertas dos seus perfis para esta notificação",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Criação de um alerta ignorada porque \"{{criteria}}\", listado antes deste critério, verifica a mesma coisa e também correspondeu. Dois níveis da mesma verificação abrem um único alerta, do primeiro.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Criação de um alerta ignorada para esta série ({{series}}) porque \"{{criteria}}\", listado antes deste critério, verifica a mesma coisa e também correspondeu a ela. Uma série em dois níveis da mesma verificação recebe um único alerta, do primeiro.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Criação de um incidente ignorada porque \"{{criteria}}\", listado antes deste critério, verifica a mesma coisa e também correspondeu. Dois níveis da mesma verificação abrem um único incidente, do primeiro.",
@@ -68486,7 +68485,6 @@
   "Those that an import, an auto import rule or an alert policy made are never made again.": "Os que uma importação, uma regra de importação automática ou uma política de alerta criou nunca são criados novamente.",
   "Those that an import, an auto import rule or an alert policy made are never made again._one": "Se uma importação, uma regra de importação automática ou uma política de alerta o criou, ele nunca é criado novamente.",
   "Unlinked, and its criteria cleared.": "Desvinculado, e os critérios dele foram removidos.",
-  "A template can back one policy, and cannot also be used by an auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Um modelo pode atender a uma política e não pode ser usado também por uma regra de importação automática. Apontar a política para outro modelo move os monitores dela para lá, com o histórico deles.",
   "A trial Twilio account can send only to numbers verified in it.": "Uma conta de teste do Twilio só pode enviar para números verificados nela.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done.": "Removendo os critérios de {{templateName}} dos seus monitores: {{done}} de {{count}} monitores concluídos.",
   "Clearing {{templateName}}'s criteria from its monitors: {{done}} of {{count}} monitors done._one": "Removendo os critérios de {{templateName}} dos seus monitores: {{done}} de {{count}} monitor concluído.",
@@ -68724,5 +68722,7 @@
   "Postal Code": "Código postal",
   "Scrub coordinates": "Limpar coordenadas",
   "Scrub postal codes": "Limpar códigos postais",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Códigos postais do Reino Unido e do Canadá, e códigos ZIP dos EUA junto a uma palavra como zip ou sob uma chave como address.zip."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Códigos postais do Reino Unido e do Canadá, e códigos ZIP dos EUA junto a uma palavra como zip ou sob uma chave como address.zip.",
+  "A template backs one policy and no auto import rule. Pointing the policy at another template moves its monitors there, with their history.": "Um modelo atende a uma política e a nenhuma regra de importação automática. Apontar a política para outro modelo move os monitores dela para lá, com o histórico deles.",
+  "Send your profiles' alerts to this notification": "Envie os alertas dos seus perfis para esta notificação"
 }
