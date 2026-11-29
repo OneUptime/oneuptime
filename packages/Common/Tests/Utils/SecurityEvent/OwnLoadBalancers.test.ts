@@ -3,6 +3,7 @@ import { CloudRelationshipKind } from "../../../Types/Cloud/CloudInventory";
 import {
   AWS_CLASSIC_LOAD_BALANCER_TYPE,
   AWS_ELBV2_LOAD_BALANCER_TYPE,
+  AZURE_APPLICATION_GATEWAY_TYPE,
   AZURE_PUBLIC_IP_ADDRESS_TYPE,
   GCP_FORWARDING_RULE_TYPE,
   OWN_LOAD_BALANCER_PRODUCT_NAMES,
@@ -109,6 +110,8 @@ describe("an AWS ELBv2 load balancer", () => {
       name: "web",
       addresses: [],
       hostNames: [ALB_DNS],
+      // A record read before its network interfaces were (#11492): they are said to be unread.
+      arePrivateAddressesUnread: true,
     });
   });
 
@@ -423,12 +426,14 @@ describe("what is never a proxy", () => {
     }
   });
 
-  test("the types read are exactly the four a load balancer that forwards clients is listed under", () => {
+  test("the types read are exactly the five a load balancer that forwards clients is listed under", () => {
     expect([...OWN_LOAD_BALANCER_RESOURCE_TYPES].sort()).toEqual(
       [
         AWS_CLASSIC_LOAD_BALANCER_TYPE,
         AWS_ELBV2_LOAD_BALANCER_TYPE,
         AZURE_PUBLIC_IP_ADDRESS_TYPE,
+        // The gateway itself, whose subnet is its own (#11494).
+        AZURE_APPLICATION_GATEWAY_TYPE,
         GCP_FORWARDING_RULE_TYPE,
       ].sort(),
     );
@@ -480,6 +485,8 @@ describe("the kinds", () => {
         "Azure Application Gateway",
       [OwnLoadBalancerKind.GoogleCloudProxyOnlySubnet]:
         "Google Cloud proxy-only subnet",
+      [OwnLoadBalancerKind.AzureApplicationGatewaySubnet]:
+        "Azure Application Gateway subnet",
     });
   });
 
