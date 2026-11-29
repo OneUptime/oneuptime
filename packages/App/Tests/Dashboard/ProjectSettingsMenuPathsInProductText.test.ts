@@ -160,7 +160,6 @@ describe("the menu the paths are held to, read from its source", () => {
       "AI (folded)",
       "Advanced (folded)",
       "Security (folded)",
-      "Audit Logs (folded)",
       "Danger Zone (folded)",
       // Added where billing is on, which is where texts send people to it.
       "Billing and Invoices (folded)",
@@ -168,14 +167,26 @@ describe("the menu the paths are held to, read from its source", () => {
   });
 
   test.each([
-    // Products: the products the project shows (#6814).
-    ["Basic", ["Project", "Products", "Labels"]],
-    ["Workspace", ["Slack", "Microsoft Teams", "Mattermost", "Video Calls"]],
+    // Products: the products the project shows (#6814); Connect Data Sources (#11670).
+    ["Basic", ["Project", "Products", "Labels", "Connect Data Sources"]],
+    [
+      "Workspace",
+      [
+        "Slack",
+        "Microsoft Teams",
+        "Mattermost",
+        "Notification Rules",
+        "Video Calls",
+      ],
+    ],
     /*
      * Usage is on every install, billing on or off: it was Billing and
      * Invoices > Usage History, shown only with billing (issue #5916).
      */
-    ["Telemetry & APM", ["Ingestion Keys", "Data Retention", "Usage"]],
+    [
+      "Telemetry & APM",
+      ["Ingestion Keys", "Data Retention", "Privacy & Scrubbing", "Usage"],
+    ],
     [
       "Notifications",
       ["Notification Channels", "Notification Logs", "Mobile Apps"],
@@ -208,8 +219,8 @@ describe("the menu the paths are held to, read from its source", () => {
      * under Monitors (#7324).
      */
     ["Advanced", ["Domains", "API Keys", "Import from another tool"]],
-    // SSO holds the project's SAML and OpenID Connect providers.
-    ["Security", ["SSO", "SCIM"]],
+    // SSO holds the project's SAML and OpenID Connect providers; Audit Logs lives under Security.
+    ["Security", ["SSO", "SCIM", "Audit Logs"]],
     ["Billing and Invoices", ["Billing", "Invoices"]],
   ])(
     "%s holds the pages the texts name",
@@ -521,9 +532,9 @@ describe("a written Project Settings path, as a reader follows it", () => {
       ["Project Settings > Advanced > Import from another tool"],
     ],
     [
-      // A section whose page has its name is named once.
-      "Every change is listed in OneUptime Dashboard > Project Settings > Audit Logs.",
-      ["Project Settings > Audit Logs"],
+      // Audit Logs sits under the folded Security section.
+      "Every change is listed in OneUptime Dashboard > Project Settings > Security > Audit Logs.",
+      ["Project Settings > Security > Audit Logs"],
     ],
     [
       "Connect it again in Project Settings > Workspace > {value}.",
@@ -778,11 +789,11 @@ describe("every Project Settings path OneUptime writes is one a reader can follo
     expect(
       toolbox.some((found: FoundText): boolean => {
         return found.text.includes(
-          "Add one in Incidents > Settings > Incident Severity first.",
+          "Add one in Incidents > Settings > States & Severities first.",
         );
       }),
     ).toBe(true);
-    expect(incidents).toContain('title: "Incident Severity"');
+    expect(incidents).toContain('title: "States & Severities"');
     expect(
       pathsIn("Common/Server/Utils/AI/Toolbox/IncidentWriteTools.ts"),
     ).toEqual([]);

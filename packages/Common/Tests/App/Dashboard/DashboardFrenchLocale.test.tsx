@@ -75,7 +75,7 @@ const PRODUCTS_MENU_FRENCH: Array<[string, string]> = [
     "navbar.items.networkDescription",
     "Surveillez les équipements réseau via SNMP et regroupez-les par sites.",
   ],
-  ["navbar.items.llmObservabilityTitle", "IA / LLM"],
+  ["navbar.items.llmObservabilityTitle", "Observabilité LLM"],
 ];
 
 const SHORTCUTS_FRENCH: Array<[string, string]> = [

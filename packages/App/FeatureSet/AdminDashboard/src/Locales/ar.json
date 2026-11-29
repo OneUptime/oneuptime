@@ -4736,5 +4736,6 @@
   "Commands": "الأوامر",
   "to navigate": "للتنقل",
   "to select": "للتحديد",
-  "to close": "للإغلاق"
+  "to close": "للإغلاق",
+  "LLM Observability": "قابلية ملاحظة LLM"
 }

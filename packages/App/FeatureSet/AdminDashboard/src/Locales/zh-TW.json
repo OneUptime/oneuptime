@@ -4736,5 +4736,6 @@
   "Commands": "指令",
   "to navigate": "移動",
   "to select": "選取",
-  "to close": "關閉"
+  "to close": "關閉",
+  "LLM Observability": "LLM 可觀測性"
 }

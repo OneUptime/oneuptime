@@ -4736,5 +4736,6 @@
   "Commands": "Befehle",
   "to navigate": "zum Navigieren",
   "to select": "zum Auswählen",
-  "to close": "zum Schließen"
+  "to close": "zum Schließen",
+  "LLM Observability": "LLM-Observability"
 }

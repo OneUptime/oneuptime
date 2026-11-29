@@ -438,7 +438,7 @@ describe("Products menu sections", () => {
         "Traces",
         "Profiles",
         "Exceptions",
-        "AI / LLM",
+        "LLM Observability",
         "Data Observability",
         "Topology",
       ],

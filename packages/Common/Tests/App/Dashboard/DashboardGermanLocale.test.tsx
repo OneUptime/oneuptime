@@ -74,7 +74,7 @@ const PRODUCTS_MENU_GERMAN: Array<[string, string]> = [
     "navbar.items.networkDescription",
     "Überwachen Sie Netzwerkgeräte per SNMP und gruppieren Sie sie nach Standorten.",
   ],
-  ["navbar.items.llmObservabilityTitle", "KI / LLM"],
+  ["navbar.items.llmObservabilityTitle", "LLM-Observability"],
 ];
 
 const SHORTCUTS_GERMAN: Array<[string, string]> = [

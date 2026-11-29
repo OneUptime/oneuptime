@@ -76,7 +76,7 @@ const PRODUCTS_MENU_SPANISH: Array<[string, string]> = [
     "navbar.items.networkDescription",
     "Monitorea dispositivos de red mediante SNMP y agrúpalos en sitios.",
   ],
-  ["navbar.items.llmObservabilityTitle", "IA / LLM"],
+  ["navbar.items.llmObservabilityTitle", "Observabilidad de LLM"],
   ["navbar.items.logsDescription", "Busca y analiza registros."],
 ];
 

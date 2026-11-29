@@ -4736,5 +4736,6 @@
   "Commands": "دستورها",
   "to navigate": "برای جابه‌جایی",
   "to select": "برای انتخاب",
-  "to close": "برای بستن"
+  "to close": "برای بستن",
+  "LLM Observability": "مشاهده‌پذیری LLM"
 }

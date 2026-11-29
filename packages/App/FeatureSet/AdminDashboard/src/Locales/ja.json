@@ -4736,5 +4736,6 @@
   "Commands": "コマンド",
   "to navigate": "で移動",
   "to select": "で選択",
-  "to close": "で閉じる"
+  "to close": "で閉じる",
+  "LLM Observability": "LLM オブザーバビリティ"
 }
