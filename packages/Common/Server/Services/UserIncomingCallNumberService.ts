@@ -5,6 +5,7 @@ import DatabaseService from "./DatabaseService";
 import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import ProjectService from "./ProjectService";
 import SmsService from "./SmsService";
+import UserCallService from "./UserCallService";
 import TwilioConfig from "../../Types/CallAndSMS/TwilioConfig";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
@@ -15,6 +16,7 @@ import ChannelVerification, {
 } from "../Utils/ChannelVerification";
 import TwilioAccountAvailability from "../Utils/TwilioAccountAvailability";
 import Project from "../../Models/DatabaseModels/Project";
+import UserCall from "../../Models/DatabaseModels/UserCall";
 import Model from "../../Models/DatabaseModels/UserIncomingCallNumber";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { INCOMING_CALL_NUMBER_SMS_OFF_MESSAGE } from "../../Utils/Project/NotificationChannels";
@@ -39,7 +41,48 @@ export class Service extends DatabaseService<Model> {
       throw new BadDataException("isVerified cannot be set to true");
     }
 
-    // Check if SMS notifications are enabled for this project
+    /*
+     * Whose number this is: the user the write names under either name, or
+     * - when it names nobody - the person adding it, whom CreatePermission
+     * stamps as the owner after this hook.
+     */
+    const userId: ObjectID | undefined =
+      RelationIdUtil.readConsistent(
+        createBy.data as unknown as Record<string, unknown>,
+        ["userId", "user"],
+        "User",
+      ) || createBy.props.userId;
+
+    /*
+     * If this user already verified the exact same phone number for Call
+     * notifications in this project (UserCall), reuse that verification so
+     * they do not have to verify the same number a second time via SMS
+     * (issue #11675). Carry this forward to onCreateSuccess where isVerified
+     * is stamped as root (since isVerified is non-creatable by end users).
+     */
+    let verifiedByUserCall: boolean = false;
+
+    if (userId && createBy.data.projectId && createBy.data.phone) {
+      const matchingVerifiedCallNumber: UserCall | null =
+        await UserCallService.findOneBy({
+          query: {
+            userId: userId,
+            projectId: createBy.data.projectId,
+            phone: createBy.data.phone,
+            isVerified: true,
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      verifiedByUserCall = Boolean(matchingVerifiedCallNumber);
+    }
+
+    // Check if project exists (and SMS readiness when a new verification SMS is required)
     const project: Project | null = await ProjectService.findOneById({
       id: createBy.data.projectId!,
       props: {
@@ -55,42 +98,37 @@ export class Service extends DatabaseService<Model> {
       throw new BadDataException("Project not found");
     }
 
-    if (!project.enableSmsNotifications) {
-      throw new BadDataException(INCOMING_CALL_NUMBER_SMS_OFF_MESSAGE);
+    if (!verifiedByUserCall) {
+      if (!project.enableSmsNotifications) {
+        throw new BadDataException(INCOMING_CALL_NUMBER_SMS_OFF_MESSAGE);
+      }
+
+      /*
+       * If the project has its own default Twilio config for SMS, OneUptime
+       * does not charge the project's SMS balance, so the low-balance check
+       * does not apply. A project whose only default is used for calls only
+       * sends its SMS through OneUptime: they are paid from the balance, as
+       * without a config.
+       */
+      const projectTwilioConfig: TwilioConfig | undefined =
+        await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
+          createBy.data.projectId!,
+          TwilioMessageKind.SMS,
+        );
+
+      if (
+        !TwilioPhoneNumbers.canSend(
+          projectTwilioConfig,
+          TwilioMessageKind.SMS,
+        ) &&
+        (project.smsOrCallCurrentBalanceInUSDCents as number) <= 100 &&
+        IsBillingEnabled
+      ) {
+        throw new BadDataException(
+          INCOMING_CALL_NUMBER_BALANCE_TOO_LOW_MESSAGE,
+        );
+      }
     }
-
-    /*
-     * If the project has its own default Twilio config for SMS, OneUptime
-     * does not charge the project's SMS balance, so the low-balance check
-     * does not apply. A project whose only default is used for calls only
-     * sends its SMS through OneUptime: they are paid from the balance, as
-     * without a config.
-     */
-    const projectTwilioConfig: TwilioConfig | undefined =
-      await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
-        createBy.data.projectId!,
-        TwilioMessageKind.SMS,
-      );
-
-    if (
-      !TwilioPhoneNumbers.canSend(projectTwilioConfig, TwilioMessageKind.SMS) &&
-      (project.smsOrCallCurrentBalanceInUSDCents as number) <= 100 &&
-      IsBillingEnabled
-    ) {
-      throw new BadDataException(INCOMING_CALL_NUMBER_BALANCE_TOO_LOW_MESSAGE);
-    }
-
-    /*
-     * Whose number this is: the user the write names under either name, or
-     * - when it names nobody - the person adding it, whom CreatePermission
-     * stamps as the owner after this hook.
-     */
-    const userId: ObjectID | undefined =
-      RelationIdUtil.readConsistent(
-        createBy.data as unknown as Record<string, unknown>,
-        ["userId", "user"],
-        "User",
-      ) || createBy.props.userId;
 
     // Check if user already has a verified phone number for this project
     const existingVerifiedNumber: Model | null = await this.findOneBy({
@@ -113,14 +151,35 @@ export class Service extends DatabaseService<Model> {
       );
     }
 
-    return { carryForward: null, createBy };
+    return {
+      carryForward: verifiedByUserCall ? { verifiedByUserCall: true } : null,
+      createBy,
+    };
   }
 
   @CaptureSpan()
   protected override async onCreateSuccess(
-    _onCreate: OnCreate<Model>,
+    onCreate: OnCreate<Model>,
     createdItem: Model,
   ): Promise<Model> {
+    const carryForward: Record<string, unknown> | null | undefined =
+      onCreate.carryForward as Record<string, unknown> | null | undefined;
+
+    if (carryForward?.["verifiedByUserCall"] && createdItem.id) {
+      await this.updateOneById({
+        id: createdItem.id,
+        data: {
+          isVerified: true,
+        },
+        props: {
+          isRoot: true,
+          ignoreHooks: true,
+        },
+      });
+      createdItem.isVerified = true;
+      return createdItem;
+    }
+
     if (!createdItem.isVerified) {
       /*
        * The first code, or no number: one whose code could not be sent is

@@ -43,6 +43,7 @@ import ObjectID from "Common/Types/ObjectID";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import IncomingCallPolicy from "Common/Models/DatabaseModels/IncomingCallPolicy";
 import Project from "Common/Models/DatabaseModels/Project";
+import UserCall from "Common/Models/DatabaseModels/UserCall";
 import ProjectUserProfile from "Common/Models/DatabaseModels/ProjectUserProfile";
 import TeamMemberCustomField from "Common/Models/DatabaseModels/TeamMemberCustomField";
 import UserIncomingCallNumber from "Common/Models/DatabaseModels/UserIncomingCallNumber";
@@ -626,10 +627,31 @@ const loadIncomingCallProbe: LoadIncomingCallFunction = async (params: {
       },
     });
 
+  if (verifiedNumberCount > 0) {
+    return {
+      isKnown: true,
+      hasPolicyInProject: true,
+      hasVerifiedNumber: true,
+    };
+  }
+
+  /*
+   * Incoming call routing also falls back to an already-verified Call
+   * notification phone number for this user in this project (issue #11675).
+   */
+  const verifiedCallCount: number = await ModelAPI.count<UserCall>({
+    modelType: UserCall,
+    query: {
+      projectId: params.projectId,
+      userId: params.userId,
+      isVerified: true,
+    },
+  });
+
   return {
     isKnown: true,
     hasPolicyInProject: true,
-    hasVerifiedNumber: verifiedNumberCount > 0,
+    hasVerifiedNumber: verifiedCallCount > 0,
   };
 };
 

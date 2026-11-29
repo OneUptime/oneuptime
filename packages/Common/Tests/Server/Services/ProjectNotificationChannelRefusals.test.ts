@@ -285,6 +285,7 @@ describe("adding a number for incoming calls", () => {
 
   test("needs SMS on, because the number is verified by text - and says who can turn it on", async () => {
     readsProject(projectWithOff(ProjectNotificationChannel.SMS));
+    getJestSpyOn(UserCallService, "findOneBy").mockResolvedValue(null);
 
     const message: string = await refusalOf(
       hooksOf<UserIncomingCallNumber>(
@@ -295,6 +296,23 @@ describe("adding a number for incoming calls", () => {
     expect(message).toBe(INCOMING_CALL_NUMBER_SMS_OFF_MESSAGE);
     expect(message).toContain("verified by SMS");
     expectSaysWhoCan(message);
+  });
+
+  test("reusing an already-verified Call number succeeds even when SMS is off, without sending SMS", async () => {
+    readsProject(projectWithOff(ProjectNotificationChannel.SMS));
+    getJestSpyOn(UserCallService, "findOneBy").mockResolvedValue({
+      _id: ITEM_ID.toString(),
+    } as UserCall);
+    getJestSpyOn(UserIncomingCallNumberService, "findOneBy").mockResolvedValue(
+      null,
+    );
+
+    const result: { carryForward: unknown } =
+      (await hooksOf<UserIncomingCallNumber>(
+        UserIncomingCallNumberService,
+      ).onBeforeCreate(createBy(incoming()))) as { carryForward: unknown };
+
+    expect(result.carryForward).toEqual({ verifiedByUserCall: true });
   });
 
   test("sending its code again is refused the same way", async () => {

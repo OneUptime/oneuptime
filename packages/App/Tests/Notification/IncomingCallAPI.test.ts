@@ -6,6 +6,7 @@ import IncomingCallPolicyEscalationRuleService from "Common/Server/Services/Inco
 import IncomingCallPolicyPhoneNumberService from "Common/Server/Services/IncomingCallPolicyPhoneNumberService";
 import IncomingCallPolicyService from "Common/Server/Services/IncomingCallPolicyService";
 import OnCallDutyPolicyScheduleService from "Common/Server/Services/OnCallDutyPolicyScheduleService";
+import UserCallService from "Common/Server/Services/UserCallService";
 import UserIncomingCallNumberService from "Common/Server/Services/UserIncomingCallNumberService";
 import UserService from "Common/Server/Services/UserService";
 import {
@@ -21,6 +22,7 @@ import IncomingCallPolicy from "Common/Models/DatabaseModels/IncomingCallPolicy"
 import IncomingCallPolicyEscalationRule from "Common/Models/DatabaseModels/IncomingCallPolicyEscalationRule";
 import IncomingCallPolicyPhoneNumber from "Common/Models/DatabaseModels/IncomingCallPolicyPhoneNumber";
 import User from "Common/Models/DatabaseModels/User";
+import UserCall from "Common/Models/DatabaseModels/UserCall";
 import UserIncomingCallNumber from "Common/Models/DatabaseModels/UserIncomingCallNumber";
 import { ICallProvider } from "Common/Types/Call/CallProvider";
 import IncomingCallStatus from "Common/Types/IncomingCall/IncomingCallStatus";
@@ -121,6 +123,13 @@ jest.mock("Common/Server/Services/OnCallDutyPolicyScheduleService", () => {
   return {
     __esModule: true,
     default: { getCurrentOnCallInSchedule: jest.fn() },
+  };
+});
+
+jest.mock("Common/Server/Services/UserCallService", () => {
+  return {
+    __esModule: true,
+    default: { findOneBy: jest.fn() },
   };
 });
 
@@ -316,6 +325,9 @@ const scheduleService: { getCurrentOnCallInSchedule: JestMock } =
   OnCallDutyPolicyScheduleService as unknown as {
     getCurrentOnCallInSchedule: JestMock;
   };
+const userCallService: { findOneBy: JestMock } = UserCallService as unknown as {
+  findOneBy: JestMock;
+};
 const incomingNumberService: { findOneBy: JestMock } =
   UserIncomingCallNumberService as unknown as { findOneBy: JestMock };
 const userService: { findOneById: JestMock } = UserService as unknown as {
@@ -624,6 +636,7 @@ function configureUserAndRuleDefaults(): void {
   incomingNumberService.findOneBy.mockResolvedValue(
     makeVerifiedNumber(USER_1, USER_1_NUMBER),
   );
+  userCallService.findOneBy.mockResolvedValue(null);
   userService.findOneById.mockResolvedValue(makeUser(USER_1));
   scheduleService.getCurrentOnCallInSchedule.mockResolvedValue({
     userId: USER_1,
@@ -2240,5 +2253,67 @@ describe("incoming call answered by", () => {
       },
       props: { isRoot: true },
     });
+  });
+});
+
+describe("reusing verified Call notification phone numbers (issue #11675)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    configureProviderDefaults();
+    configureUserAndRuleDefaults();
+    configureLogDefaults();
+    numberService.findOneBy.mockResolvedValue(makeAttachedNumber());
+    policyService.findOneById.mockResolvedValue(makePolicy());
+    policyService.findOneBy.mockResolvedValue(null);
+  });
+
+  test("falls back to a verified UserCall number when no UserIncomingCallNumber exists", async () => {
+    incomingNumberService.findOneBy.mockResolvedValue(null);
+    const verifiedCall: UserCall = new UserCall();
+    verifiedCall.projectId = PROJECT_ID;
+    verifiedCall.userId = USER_1;
+    verifiedCall.phone = new Phone(USER_1_NUMBER);
+    verifiedCall.isVerified = true;
+    userCallService.findOneBy.mockResolvedValue(verifiedCall);
+
+    await invoke("/voice", { body: voiceBody() });
+
+    expect(userCallService.findOneBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: expect.objectContaining({
+          projectId: PROJECT_ID,
+          isVerified: true,
+        }),
+        select: { phone: true },
+        sort: { createdAt: SortOrder.Ascending },
+        props: { isRoot: true },
+      }),
+    );
+    expect(provider.generateEscalationResponse).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        toPhoneNumber: USER_1_NUMBER,
+      }),
+    );
+  });
+
+  test("does not route to a former member's verified UserCall number", async () => {
+    membersExcept(USER_1);
+    incomingNumberService.findOneBy.mockResolvedValue(null);
+    userCallService.findOneBy.mockImplementation(
+      async (arg: { query: { userId: unknown } }) => {
+        if (isNotAMember(arg.query.userId)) {
+          return null;
+        }
+        const verifiedCall: UserCall = new UserCall();
+        verifiedCall.phone = new Phone(USER_1_NUMBER);
+        return verifiedCall;
+      },
+    );
+
+    await invoke("/voice", { body: voiceBody() });
+
+    expect(provider.generateEscalationResponse).not.toHaveBeenCalled();
+    expect(provider.generateHangupResponse).toHaveBeenCalled();
   });
 });
