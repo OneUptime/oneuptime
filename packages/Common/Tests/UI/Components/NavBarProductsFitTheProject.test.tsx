@@ -30,10 +30,12 @@ import {
 } from "../../../UI/Components/Navbar/NavBarMenuCatalog";
 import NavBarMenuModal, {
   PRODUCT_PIN_BUTTON_TEST_ID,
+  PRODUCT_PIN_SLOT_TEST_ID,
 } from "../../../UI/Components/Navbar/NavBarMenuModal";
 import NavBarMobileMenu, {
   MOBILE_MENU_PINNED_TEST_ID,
   MOBILE_MENU_RECENT_TEST_ID,
+  MOBILE_PRODUCT_PIN_BUTTON_TEST_ID,
 } from "../../../UI/Components/Navbar/NavBarMobileMenu";
 import { RECENT_PRODUCTS_STORAGE_KEY } from "../../../UI/Components/Navbar/NavBarRecentProducts";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -396,6 +398,27 @@ describe("pinning from the products menu", () => {
 
     expect(screen.getAllByTestId(PRODUCT_PIN_BUTTON_TEST_ID)).toHaveLength(1);
   });
+
+  test("pins are keyboard-focusable and Escape closes the modal from a focused pin (#11666)", () => {
+    const close: Mock = jest.fn();
+
+    renderMenu({
+      onTogglePin: () => {},
+      onClose: close as unknown as () => void,
+      canPinMore: true,
+    });
+
+    const pin: HTMLElement = pinOf("Incidents");
+    expect(pin).not.toHaveAttribute("tabindex", "-1");
+    expect(
+      pin.closest(`[data-testid="${PRODUCT_PIN_SLOT_TEST_ID}"]`),
+    ).toHaveClass("focus-within:opacity-100");
+
+    pin.focus();
+    fireEvent.keyDown(pin, { key: "Escape" });
+
+    expect(close).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("what a product is to the project", () => {
@@ -533,6 +556,62 @@ describe("the phone's menu", () => {
     expect(screen.getByTestId("navbar-mobile-not-set-up")).toHaveTextContent(
       "Not set up",
     );
+  });
+
+  test("mobile product rows render accessible sibling pin toggles that pin without navigating (#11666)", () => {
+    const toggle: Mock = jest.fn();
+    const navigate: Mock = jest.fn();
+
+    renderPhoneMenu({
+      pinnedItems: [INCIDENTS],
+      onTogglePin: toggle as unknown as (item: MoreMenuItem) => void,
+      canPinMore: true,
+      onNavigate: navigate as unknown as () => void,
+    });
+
+    const pinButtons: Array<HTMLElement> = screen.getAllByTestId(
+      MOBILE_PRODUCT_PIN_BUTTON_TEST_ID,
+    );
+    expect(pinButtons.length).toBeGreaterThanOrEqual(2);
+
+    const pinMonitors: HTMLElement = screen.getByRole("button", {
+      name: "Pin Monitors",
+    });
+    expect(pinMonitors).toHaveAttribute("aria-pressed", "false");
+    expect(pinMonitors.closest("a")).toBeNull();
+
+    fireEvent.click(pinMonitors);
+
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect((toggle.mock.calls[0]![0] as MoreMenuItem).key).toBe("monitors");
+    expect(navigate).not.toHaveBeenCalled();
+
+    const unpinIncidents: Array<HTMLElement> = screen.getAllByRole("button", {
+      name: "Unpin Incidents",
+    });
+    expect(unpinIncidents[0]).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("mobile pin toggles disable unpinned rows when the pin limit is reached (#11666)", () => {
+    renderPhoneMenu({
+      pinnedItems: [INCIDENTS],
+      onTogglePin: () => {},
+      canPinMore: false,
+    });
+
+    const pinMonitors: HTMLElement = screen.getByRole("button", {
+      name: "Pin Monitors",
+    });
+    expect(pinMonitors).toBeDisabled();
+    expect(pinMonitors).toHaveAttribute(
+      "title",
+      "You can pin up to 5 products. Unpin one first.",
+    );
+
+    const unpinIncidents: Array<HTMLElement> = screen.getAllByRole("button", {
+      name: "Unpin Incidents",
+    });
+    expect(unpinIncidents[0]).not.toBeDisabled();
   });
 });
 
