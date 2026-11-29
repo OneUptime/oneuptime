@@ -15,10 +15,12 @@
  * the page's IP allowlist and sign-in judge the reader, not the server.
  */
 
+import StatusPageAPI from "Common/Server/API/StatusPageAPI";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
 import API, { APIRequestOptions } from "Common/Utils/API";
 import { handleRSS as handleFrontendRSS } from "../../FeatureSet/Frontend/Utils/StatusPage";
 import { handleRSS as handleStandaloneRSS } from "../../FeatureSet/StatusPage/src/Server/API/RSS";
@@ -91,22 +93,97 @@ function dateTime(iso: string): JSONObject {
 }
 
 let readOptions: Array<APIRequestOptions> = [];
+let inProcessRssRequests: Array<{
+  req: ExpressRequest;
+  statusPageId: ObjectID | string;
+}> = [];
 
 function mockStatusPage(data: { isPrivate?: boolean } = {}): void {
   readOptions = [];
+  inProcessRssRequests = [];
 
-  jest.spyOn(API, "get").mockResolvedValue(
-    new HTTPResponse<JSONObject>(
-      200,
-      {
-        _id: STATUS_PAGE_ID,
-        title: "Acme",
-        description: "Acme's status",
-        enableSearchEngineIndexing: true,
+  const seoPayload: JSONObject = {
+    _id: STATUS_PAGE_ID,
+    title: "Acme",
+    description: "Acme's status",
+    enableSearchEngineIndexing: true,
+  };
+
+  const incidents: Array<JSONObject> = [
+    {
+      _id: "incident-1",
+      title: "Slow checkouts",
+      description: "Payments take long.",
+      createdAt: dateTime("2026-10-23T10:05:00.000Z"),
+      declaredAt: dateTime("2026-10-23T09:40:00.000Z"),
+    },
+  ];
+
+  const announcements: Array<JSONObject> = [
+    {
+      _id: "announcement-1",
+      title: "New region",
+      description: "Frankfurt is live.",
+      createdAt: dateTime("2026-10-01T08:00:00.000Z"),
+      showAnnouncementAt: dateTime("2026-10-20T08:00:00.000Z"),
+    },
+  ];
+
+  const scheduledMaintenanceEvents: Array<JSONObject> = [
+    {
+      _id: "event-1",
+      title: "Database upgrade",
+      description: "Writes pause for a few minutes.",
+      createdAt: dateTime("2026-10-18T09:00:00.000Z"),
+      startsAt: dateTime("2026-10-25T02:00:00.000Z"),
+      endsAt: dateTime("2026-10-25T04:30:00.000Z"),
+    },
+  ];
+
+  jest.spyOn(StatusPageAPI, "getSeoByIdOrDomain").mockResolvedValue({
+    status: "ok",
+    data: seoPayload,
+    statusPageId: new ObjectID(STATUS_PAGE_ID),
+  });
+
+  jest
+    .spyOn(StatusPageAPI, "getRssShownLists")
+    .mockImplementation(
+      async (params: {
+        req: ExpressRequest;
+        statusPageId: ObjectID | string;
+      }) => {
+        inProcessRssRequests.push(params);
+
+        if (data.isPrivate) {
+          return {
+            lists: {
+              incidents: [],
+              episodes: [],
+              announcements: [],
+              scheduledMaintenanceEvents: [],
+            },
+            isPublicCacheable: false,
+          };
+        }
+
+        return {
+          lists: {
+            incidents,
+            episodes: [],
+            announcements,
+            scheduledMaintenanceEvents,
+          },
+          isPublicCacheable: false,
+        };
       },
-      {},
-    ) as never,
-  );
+    );
+
+  jest
+    .spyOn(API, "get")
+    .mockResolvedValue(
+      new HTTPResponse<JSONObject>(200, seoPayload, {}) as never,
+    );
 
   jest
     .spyOn(API, "post")
@@ -130,55 +207,16 @@ function mockStatusPage(data: { isPrivate?: boolean } = {}): void {
         const url: string = options.url.toString();
 
         if (url.includes("/incidents/")) {
-          return new HTTPResponse<JSONObject>(
-            200,
-            {
-              incidents: [
-                {
-                  _id: "incident-1",
-                  title: "Slow checkouts",
-                  description: "Payments take long.",
-                  createdAt: dateTime("2026-10-23T10:05:00.000Z"),
-                  declaredAt: dateTime("2026-10-23T09:40:00.000Z"),
-                },
-              ],
-            },
-            {},
-          );
+          return new HTTPResponse<JSONObject>(200, { incidents }, {});
         }
 
         if (url.includes("/announcements/")) {
-          return new HTTPResponse<JSONObject>(
-            200,
-            {
-              announcements: [
-                {
-                  _id: "announcement-1",
-                  title: "New region",
-                  description: "Frankfurt is live.",
-                  createdAt: dateTime("2026-10-01T08:00:00.000Z"),
-                  showAnnouncementAt: dateTime("2026-10-20T08:00:00.000Z"),
-                },
-              ],
-            },
-            {},
-          );
+          return new HTTPResponse<JSONObject>(200, { announcements }, {});
         }
 
         return new HTTPResponse<JSONObject>(
           200,
-          {
-            scheduledMaintenanceEvents: [
-              {
-                _id: "event-1",
-                title: "Database upgrade",
-                description: "Writes pause for a few minutes.",
-                createdAt: dateTime("2026-10-18T09:00:00.000Z"),
-                startsAt: dateTime("2026-10-25T02:00:00.000Z"),
-                endsAt: dateTime("2026-10-25T04:30:00.000Z"),
-              },
-            ],
-          },
+          { scheduledMaintenanceEvents },
           {},
         );
       },
@@ -310,15 +348,30 @@ describe.each(RSS_HANDLERS)(
         }),
       );
 
-      // Incidents, episodes (#10767), announcements and scheduled maintenance.
-      expect(readOptions).toHaveLength(4);
+      if (handler === handleFrontendRSS) {
+        // Combined App container reads directly in-process with zero HTTP self-loopback.
+        expect(readOptions).toHaveLength(0);
+        expect(inProcessRssRequests).toHaveLength(1);
+        expect(inProcessRssRequests[0]!.statusPageId.toString()).toBe(
+          STATUS_PAGE_ID,
+        );
+        expect(inProcessRssRequests[0]!.req.headers["x-forwarded-for"]).toBe(
+          "198.51.100.7",
+        );
+        expect(inProcessRssRequests[0]!.req.headers["cookie"]).toBe(
+          "status-page-session=abc",
+        );
+      } else {
+        // Incidents, episodes (#10767), announcements and scheduled maintenance.
+        expect(readOptions).toHaveLength(4);
 
-      for (const options of readOptions) {
-        expect(options.headers).toEqual({
-          "status-page-id": STATUS_PAGE_ID,
-          "x-forwarded-for": "198.51.100.7",
-          cookie: "status-page-session=abc",
-        });
+        for (const options of readOptions) {
+          expect(options.headers).toEqual({
+            "status-page-id": STATUS_PAGE_ID,
+            "x-forwarded-for": "198.51.100.7",
+            cookie: "status-page-session=abc",
+          });
+        }
       }
     });
 

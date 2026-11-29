@@ -1,11 +1,22 @@
+import CephCluster from "Common/Models/DatabaseModels/CephCluster";
+import CloudResource from "Common/Models/DatabaseModels/CloudResource";
+import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
+import DockerHost from "Common/Models/DatabaseModels/DockerHost";
+import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
 import Host from "Common/Models/DatabaseModels/Host";
+import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
+import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
+import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
+import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
+import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceTemplate from "Common/Models/DatabaseModels/ScheduledMaintenanceTemplate";
-import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Service from "Common/Models/DatabaseModels/Service";
-import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
-import DockerHost from "Common/Models/DatabaseModels/DockerHost";
-import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
+import StorageArray from "Common/Models/DatabaseModels/StorageArray";
+import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
 import Recurring from "Common/Types/Events/Recurring";
@@ -137,6 +148,50 @@ jest.mock("Common/Server/Services/PodmanHostService", () => {
   return { __esModule: true, default: { name: "PodmanHostService" } };
 });
 
+jest.mock("Common/Server/Services/ProxmoxClusterService", () => {
+  return { __esModule: true, default: { name: "ProxmoxClusterService" } };
+});
+
+jest.mock("Common/Server/Services/OpenStackCloudService", () => {
+  return { __esModule: true, default: { name: "OpenStackCloudService" } };
+});
+
+jest.mock("Common/Server/Services/VMwareVCenterService", () => {
+  return { __esModule: true, default: { name: "VMwareVCenterService" } };
+});
+
+jest.mock("Common/Server/Services/XcpNgPoolService", () => {
+  return { __esModule: true, default: { name: "XcpNgPoolService" } };
+});
+
+jest.mock("Common/Server/Services/CephClusterService", () => {
+  return { __esModule: true, default: { name: "CephClusterService" } };
+});
+
+jest.mock("Common/Server/Services/StorageArrayService", () => {
+  return { __esModule: true, default: { name: "StorageArrayService" } };
+});
+
+jest.mock("Common/Server/Services/DockerSwarmClusterService", () => {
+  return { __esModule: true, default: { name: "DockerSwarmClusterService" } };
+});
+
+jest.mock("Common/Server/Services/IoTFleetService", () => {
+  return { __esModule: true, default: { name: "IoTFleetService" } };
+});
+
+jest.mock("Common/Server/Services/DatabaseServerService", () => {
+  return { __esModule: true, default: { name: "DatabaseServerService" } };
+});
+
+jest.mock("Common/Server/Services/CloudResourceService", () => {
+  return { __esModule: true, default: { name: "CloudResourceService" } };
+});
+
+jest.mock("Common/Server/Services/NetworkSiteService", () => {
+  return { __esModule: true, default: { name: "NetworkSiteService" } };
+});
+
 jest.mock("Common/Server/Services/ServiceService", () => {
   return { __esModule: true, default: { name: "ServiceService" } };
 });
@@ -178,6 +233,17 @@ import HostService from "Common/Server/Services/HostService";
 import KubernetesClusterService from "Common/Server/Services/KubernetesClusterService";
 import DockerHostService from "Common/Server/Services/DockerHostService";
 import PodmanHostService from "Common/Server/Services/PodmanHostService";
+import ProxmoxClusterService from "Common/Server/Services/ProxmoxClusterService";
+import OpenStackCloudService from "Common/Server/Services/OpenStackCloudService";
+import VMwareVCenterService from "Common/Server/Services/VMwareVCenterService";
+import XcpNgPoolService from "Common/Server/Services/XcpNgPoolService";
+import CephClusterService from "Common/Server/Services/CephClusterService";
+import StorageArrayService from "Common/Server/Services/StorageArrayService";
+import DockerSwarmClusterService from "Common/Server/Services/DockerSwarmClusterService";
+import IoTFleetService from "Common/Server/Services/IoTFleetService";
+import DatabaseServerService from "Common/Server/Services/DatabaseServerService";
+import CloudResourceService from "Common/Server/Services/CloudResourceService";
+import NetworkSiteService from "Common/Server/Services/NetworkSiteService";
 import ServiceService from "Common/Server/Services/ServiceService";
 import ProjectScopedReferenceValidator, {
   ProjectScopedReferenceException,
@@ -225,6 +291,17 @@ function recurringTemplate(): ScheduledMaintenanceTemplate {
   template.kubernetesClusters = [stub(KubernetesCluster, "k8s-1")];
   template.dockerHosts = [stub(DockerHost, "docker-1")];
   template.podmanHosts = [stub(PodmanHost, "podman-1")];
+  template.proxmoxClusters = [stub(ProxmoxCluster, "proxmox-1")];
+  template.openStackClouds = [stub(OpenStackCloud, "openstack-1")];
+  template.vmwareVCenters = [stub(VMwareVCenter, "vcenter-1")];
+  template.xcpNgPools = [stub(XcpNgPool, "xcpng-1")];
+  template.cephClusters = [stub(CephCluster, "ceph-1")];
+  template.storageArrays = [stub(StorageArray, "storage-1")];
+  template.dockerSwarmClusters = [stub(DockerSwarmCluster, "swarm-1")];
+  template.iotFleets = [stub(IoTFleet, "iot-1")];
+  template.databaseServers = [stub(DatabaseServer, "db-1")];
+  template.cloudResources = [stub(CloudResource, "cloud-1")];
+  template.networkSites = [stub(NetworkSite, "site-1")];
   template.services = [stub(Service, "service-1")];
 
   const now: Date = OneUptimeDate.getCurrentDate();
@@ -315,6 +392,17 @@ describe("ScheduledMaintenance:ScheduleRecurringEvents", () => {
     expect(idsOn(event.kubernetesClusters)).toEqual(["k8s-1"]);
     expect(idsOn(event.dockerHosts)).toEqual(["docker-1"]);
     expect(idsOn(event.podmanHosts)).toEqual(["podman-1"]);
+    expect(idsOn(event.proxmoxClusters)).toEqual(["proxmox-1"]);
+    expect(idsOn(event.openStackClouds)).toEqual(["openstack-1"]);
+    expect(idsOn(event.vmwareVCenters)).toEqual(["vcenter-1"]);
+    expect(idsOn(event.xcpNgPools)).toEqual(["xcpng-1"]);
+    expect(idsOn(event.cephClusters)).toEqual(["ceph-1"]);
+    expect(idsOn(event.storageArrays)).toEqual(["storage-1"]);
+    expect(idsOn(event.dockerSwarmClusters)).toEqual(["swarm-1"]);
+    expect(idsOn(event.iotFleets)).toEqual(["iot-1"]);
+    expect(idsOn(event.databaseServers)).toEqual(["db-1"]);
+    expect(idsOn(event.cloudResources)).toEqual(["cloud-1"]);
+    expect(idsOn(event.networkSites)).toEqual(["site-1"]);
     expect(idsOn(event.services)).toEqual(["service-1"]);
   });
 
@@ -345,6 +433,17 @@ describe("ScheduledMaintenance:ScheduleRecurringEvents", () => {
       "kubernetesClusters",
       "dockerHosts",
       "podmanHosts",
+      "proxmoxClusters",
+      "openStackClouds",
+      "vmwareVCenters",
+      "xcpNgPools",
+      "cephClusters",
+      "storageArrays",
+      "dockerSwarmClusters",
+      "iotFleets",
+      "databaseServers",
+      "cloudResources",
+      "networkSites",
       "services",
     ]) {
       expect(findAllByArgs.select[relation]).toBe(true);
@@ -510,6 +609,17 @@ describe("ScheduledMaintenance:ScheduleRecurringEvents", () => {
         },
         { ids: ["docker-1", "foreign-docker"], service: DockerHostService },
         { ids: ["podman-1", "foreign-podman"], service: PodmanHostService },
+        { ids: ["proxmox-1"], service: ProxmoxClusterService },
+        { ids: ["openstack-1"], service: OpenStackCloudService },
+        { ids: ["vcenter-1"], service: VMwareVCenterService },
+        { ids: ["xcpng-1"], service: XcpNgPoolService },
+        { ids: ["ceph-1"], service: CephClusterService },
+        { ids: ["storage-1"], service: StorageArrayService },
+        { ids: ["swarm-1"], service: DockerSwarmClusterService },
+        { ids: ["iot-1"], service: IoTFleetService },
+        { ids: ["db-1"], service: DatabaseServerService },
+        { ids: ["cloud-1"], service: CloudResourceService },
+        { ids: ["site-1"], service: NetworkSiteService },
         { ids: ["service-1", "foreign-service"], service: ServiceService },
         {
           ids: ["status-page-1", "foreign-status-page"],

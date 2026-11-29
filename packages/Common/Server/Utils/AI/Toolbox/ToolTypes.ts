@@ -432,6 +432,27 @@ export class ToolArgs {
     return Math.min(options.max, Math.max(options.min, Math.floor(parsed)));
   }
 
+  public static getOptionalNumber(
+    args: JSONObject,
+    key: string,
+  ): number | undefined {
+    const value: unknown = args[key];
+
+    if (value === undefined || value === null || value === "") {
+      return undefined;
+    }
+
+    if (typeof value === "number") {
+      return value;
+    }
+
+    if (typeof value === "string" && value.trim().length > 0) {
+      return Number(value);
+    }
+
+    return NaN;
+  }
+
   public static getBoolean(args: JSONObject, key: string): boolean | undefined {
     const value: unknown = args[key];
     if (typeof value === "boolean") {

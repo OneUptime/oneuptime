@@ -122,6 +122,72 @@ const AllComponents: Dictionary<ComponentMetadata> = loadAllComponentMetadata();
 
 export { WORKFLOW_LOG_REDACTED_VALUE };
 
+/*
+ * Hard upper bounds on WorkflowLog TEXT/JSONB columns so runaway loops or
+ * huge HTTP responses cannot bloat Postgres TOAST tables or OOM workers.
+ */
+export const DEFAULT_MAX_WORKFLOW_LOG_CHARS: number = 512 * 1024;
+export const DEFAULT_MAX_WORKFLOW_RESUME_DATA_BYTES: number = 1024 * 1024;
+
+export function getMaxWorkflowLogChars(): number {
+  const raw: string | undefined = process.env["WORKFLOW_MAX_LOG_CHARS"];
+  if (!raw) {
+    return DEFAULT_MAX_WORKFLOW_LOG_CHARS;
+  }
+  const parsed: number = parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1024) {
+    return DEFAULT_MAX_WORKFLOW_LOG_CHARS;
+  }
+  return parsed;
+}
+
+export function getMaxWorkflowResumeDataBytes(): number {
+  const raw: string | undefined = process.env["WORKFLOW_MAX_RESUME_DATA_BYTES"];
+  if (!raw) {
+    return DEFAULT_MAX_WORKFLOW_RESUME_DATA_BYTES;
+  }
+  const parsed: number = parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1024) {
+    return DEFAULT_MAX_WORKFLOW_RESUME_DATA_BYTES;
+  }
+  return parsed;
+}
+
+export function capWorkflowLogsText(
+  logsText: string,
+  maxChars: number = getMaxWorkflowLogChars(),
+): string {
+  if (logsText.length <= maxChars) {
+    return logsText;
+  }
+
+  const omitted: number = logsText.length - maxChars;
+  const marker: string = `\n... [truncated ${omitted} characters to fit workflow log size limit] ...\n`;
+  if (maxChars <= marker.length + 16) {
+    return logsText.slice(0, maxChars);
+  }
+
+  const available: number = maxChars - marker.length;
+  const headChars: number = Math.floor(available / 2);
+  const tailChars: number = available - headChars;
+
+  return `${logsText.slice(0, headChars)}${marker}${logsText.slice(logsText.length - tailChars)}`;
+}
+
+export function assertResumeDataWithinLimit(
+  resumeData: JSONObject,
+  maxBytes: number = getMaxWorkflowResumeDataBytes(),
+): void {
+  const serialized: string = JSON.stringify(resumeData);
+  const byteLength: number = Buffer.byteLength(serialized, "utf8");
+
+  if (byteLength > maxBytes) {
+    throw new BadDataException(
+      `Workflow resume state is too large to suspend (${byteLength} bytes exceeds limit of ${maxBytes} bytes). Reduce large outputs stored before the Sleep step.`,
+    );
+  }
+}
+
 type SensitiveWorkflowField =
   | Pick<Argument, "id" | "isSensitive">
   | Pick<ReturnValue, "id" | "isSensitive">;
@@ -601,7 +667,7 @@ export default class RunWorkflow {
         id: runProps.workflowLogId,
         data: {
           workflowStatus: WorkflowStatus.Error,
-          logs: this.logs.join("\n"),
+          logs: this.formatLogsForPersistence(),
           completedAt: OneUptimeDate.getCurrentDate(),
         },
       });
@@ -658,7 +724,7 @@ export default class RunWorkflow {
       id: runProps.workflowLogId,
       data: {
         workflowStatus: WorkflowStatus.Error,
-        logs: this.logs.join("\n"),
+        logs: this.formatLogsForPersistence(),
         completedAt: OneUptimeDate.getCurrentDate(),
         resumeData: null!,
         resumeAt: null!,
@@ -823,7 +889,7 @@ export default class RunWorkflow {
             id: runProps.workflowLogId,
             data: {
               workflowStatus: WorkflowStatus.Error,
-              logs: this.logs.join("\n"),
+              logs: this.formatLogsForPersistence(),
               completedAt: OneUptimeDate.getCurrentDate(),
               resumeData: null!,
               resumeAt: null!,
@@ -847,7 +913,7 @@ export default class RunWorkflow {
             id: runProps.workflowLogId,
             data: {
               workflowStatus: WorkflowStatus.Error,
-              logs: this.logs.join("\n"),
+              logs: this.formatLogsForPersistence(),
               completedAt: OneUptimeDate.getCurrentDate(),
               resumeData: null!,
               resumeAt: null!,
@@ -883,10 +949,11 @@ export default class RunWorkflow {
         return;
       }
 
+      let createdRunLogNow: boolean = false;
       if (!runProps.workflowLogId) {
         /*
-         * create a new workflow log here.
-         * if the workflow is to be run immediately.
+         * Create the workflow log already in Running state with startedAt and
+         * default runAs so scheduled runs do not need separate startup UPDATEs.
          */
         const runAgain: RunAgainColumns = getRunAgainColumns({
           returnValues: runProps.arguments,
@@ -896,7 +963,9 @@ export default class RunWorkflow {
         const runLog: WorkflowLog = new WorkflowLog();
         runLog.workflowId = runProps.workflowId;
         runLog.projectId = workflow.projectId!;
-        runLog.workflowStatus = WorkflowStatus.Scheduled;
+        runLog.workflowStatus = WorkflowStatus.Running;
+        runLog.startedAt = OneUptimeDate.getCurrentDate();
+        runLog.runAs = WorkflowRunAs.Default;
         runLog.canRunAgain = runAgain.canRunAgain;
 
         if (runAgain.triggerValues) {
@@ -916,19 +985,8 @@ export default class RunWorkflow {
             },
           })
         ).id!;
+        createdRunLogNow = true;
       }
-
-      // update workflow log.
-      await WorkflowLogService.updateColumnsByIdWithoutHooks({
-        id: runProps.workflowLogId,
-        data: {
-          workflowStatus: WorkflowStatus.Running,
-          // Preserve the original start time across suspend/resume cycles.
-          ...(runProps.isResume
-            ? {}
-            : { startedAt: OneUptimeDate.getCurrentDate() }),
-        },
-      });
 
       /*
        * What the steps act as (#9695): the workflow's Run As as it is now -
@@ -948,7 +1006,16 @@ export default class RunWorkflow {
         givenByApiKeyId: workflow.runAsGivenByApiKeyId,
       });
 
-      await this.recordRunAs(runProps.workflowLogId);
+      /*
+       * Coalesce Running status, startedAt, and Run As columns into a single
+       * startup DB write (or skip entirely for newly-created Default scheduled
+       * runs that already persisted those exact values on insert).
+       */
+      await this.recordStartupAndRunAs({
+        workflowLogId: runProps.workflowLogId,
+        isResume: runProps.isResume === true,
+        createdRunLogNow: createdRunLogNow,
+      });
 
       // form a run stack.
 
@@ -1401,7 +1468,7 @@ export default class RunWorkflow {
           workflowStatus: hasUnhandledFailure
             ? WorkflowStatus.Error
             : WorkflowStatus.Success,
-          logs: this.logs.join("\n"),
+          logs: this.formatLogsForPersistence(),
           stepTrace: this.stepTrace as any,
           completedAt: OneUptimeDate.getCurrentDate(),
           // Run finished — drop any leftover suspend state.
@@ -1428,7 +1495,7 @@ export default class RunWorkflow {
           id: runProps.workflowLogId,
           data: {
             workflowStatus: WorkflowStatus.Timeout,
-            logs: this.logs.join("\n"),
+            logs: this.formatLogsForPersistence(),
             stepTrace: this.stepTrace as any,
             completedAt: OneUptimeDate.getCurrentDate(),
             resumeData: null!,
@@ -1441,7 +1508,7 @@ export default class RunWorkflow {
           id: runProps.workflowLogId,
           data: {
             workflowStatus: WorkflowStatus.Error,
-            logs: this.logs.join("\n"),
+            logs: this.formatLogsForPersistence(),
             stepTrace: this.stepTrace as any,
             completedAt: OneUptimeDate.getCurrentDate(),
             resumeData: null!,
@@ -1505,11 +1572,13 @@ export default class RunWorkflow {
       unhandledStepFailures: this.unhandledStepFailures,
     } as unknown as JSONObject;
 
+    assertResumeDataWithinLimit(resumeData);
+
     await WorkflowLogService.updateColumnsByIdWithoutHooks({
       id: workflowLogId,
       data: {
         workflowStatus: WorkflowStatus.Waiting,
-        logs: this.logs.join("\n"),
+        logs: this.formatLogsForPersistence(),
         /*
          * Written on suspend as well as on completion: a parked run should be
          * readable while it waits, and the steps it already took are exactly
@@ -2454,10 +2523,15 @@ export default class RunWorkflow {
    * API key's, by its name now (#9765). Every run says it; a run as Default
    * leaves its log as it always was.
    */
-  private async recordRunAs(workflowLogId: ObjectID): Promise<void> {
+  private async recordStartupAndRunAs(params: {
+    workflowLogId: ObjectID;
+    isResume: boolean;
+    createdRunLogNow: boolean;
+  }): Promise<void> {
     const isGivenByApiKey: boolean = Boolean(this.runAs.givenByApiKeyId);
+    const isRaised: boolean = WorkflowPrincipal.isRaised(this.runAs.runAs);
 
-    if (WorkflowPrincipal.isRaised(this.runAs.runAs)) {
+    if (isRaised) {
       this.log(
         getWorkflowRunAsRunLogLine({
           choice: {
@@ -2470,20 +2544,39 @@ export default class RunWorkflow {
       );
     }
 
+    if (params.createdRunLogNow && !isRaised) {
+      // Newly inserted scheduled log already has Running, startedAt, and Default runAs.
+      return;
+    }
+
+    const updateData: Record<string, unknown> = {
+      runAs: this.runAs.runAs,
+      runAsCustomRoleName: this.runAs.customRoleName || null,
+      runAsGivenByUserId: isGivenByApiKey
+        ? null
+        : this.runAs.givenByUserId || null,
+      runAsGivenByApiKeyId: this.runAs.givenByApiKeyId || null,
+      runAsGivenByApiKeyName: isGivenByApiKey
+        ? this.runAs.givenByName || null
+        : null,
+    };
+
+    if (!params.createdRunLogNow) {
+      updateData["workflowStatus"] = WorkflowStatus.Running;
+      // Preserve the original start time across suspend/resume cycles.
+      if (!params.isResume) {
+        updateData["startedAt"] = OneUptimeDate.getCurrentDate();
+      }
+    }
+
     await WorkflowLogService.updateColumnsByIdWithoutHooks({
-      id: workflowLogId,
-      data: {
-        runAs: this.runAs.runAs,
-        runAsCustomRoleName: this.runAs.customRoleName || null,
-        runAsGivenByUserId: isGivenByApiKey
-          ? null
-          : this.runAs.givenByUserId || null,
-        runAsGivenByApiKeyId: this.runAs.givenByApiKeyId || null,
-        runAsGivenByApiKeyName: isGivenByApiKey
-          ? this.runAs.givenByName || null
-          : null,
-      } as any,
+      id: params.workflowLogId,
+      data: updateData as any,
     });
+  }
+
+  private formatLogsForPersistence(): string {
+    return capWorkflowLogsText(this.logs.join("\n"));
   }
 
   public async getVariables(
@@ -2688,6 +2781,17 @@ export default class RunWorkflow {
         ": " +
         line,
     );
+
+    const maxChars: number = getMaxWorkflowLogChars();
+    if (this.logs.length > 64) {
+      let totalChars: number = 0;
+      for (const entry of this.logs) {
+        totalChars += entry.length + 1;
+      }
+      if (totalChars > maxChars * 2) {
+        this.logs = [capWorkflowLogsText(this.logs.join("\n"), maxChars)];
+      }
+    }
   }
 
   /**

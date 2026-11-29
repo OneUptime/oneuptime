@@ -3,9 +3,13 @@ import {
   PROBE_MONITOR_CHECK_TIMEOUT_IN_MS,
   PROBE_MONITOR_FETCH_LIMIT,
   PROBE_MONITORING_WORKERS,
+  PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
 } from "../../Config";
 import MonitorUtil from "../../Utils/Monitors/Monitor";
-import MonitorCheckSlots from "../../Utils/Monitors/MonitorCheckSlots";
+import MonitorCheckSlots, {
+  MonitorCheckLane,
+  SplitMonitorCheckSlots,
+} from "../../Utils/Monitors/MonitorCheckSlots";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
 import ServerBusy from "../../Utils/ServerBusy";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -133,9 +137,14 @@ export function getWorkerFetchOffsetMs(workerNumber: number): number {
   return fetchMoments.getOffsetMs(workerNumber);
 }
 
-const monitorCheckSlots: MonitorCheckSlots = new MonitorCheckSlots(
-  MONITOR_CHECKS_AT_ONCE,
-);
+const splitMonitorCheckSlots: SplitMonitorCheckSlots =
+  new SplitMonitorCheckSlots({
+    lightweightCapacity: MONITOR_CHECKS_AT_ONCE,
+    syntheticCapacity: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
+  });
+
+const monitorCheckSlots: MonitorCheckSlots = splitMonitorCheckSlots.lightweight;
+const syntheticCheckSlots: MonitorCheckSlots = splitMonitorCheckSlots.synthetic;
 
 // The checks running now: what a test waits for.
 const checksInProgress: Set<Promise<void>> = new Set<Promise<void>>();
@@ -161,15 +170,20 @@ const workerRunsInProgress: Set<number> = new Set<number>();
 // Exported for tests: lets each case start with an idle probe.
 export function resetProbeWorkerRunState(): void {
   workerRunsInProgress.clear();
-  monitorCheckSlots.reset();
+  splitMonitorCheckSlots.reset();
   checksInProgress.clear();
   lastWaitWarningAt = null;
   fetchMoments.reset();
 }
 
-// Exported for tests: the probe's check slots.
+// Exported for tests: the probe's lightweight check slots.
 export function getMonitorCheckSlots(): MonitorCheckSlots {
   return monitorCheckSlots;
+}
+
+// Exported for tests: the probe's isolated synthetic check slots (#11745).
+export function getSyntheticCheckSlots(): MonitorCheckSlots {
+  return syntheticCheckSlots;
 }
 
 // Exported for tests: how many workers the cron has fetching now.
@@ -544,6 +558,41 @@ export class FetchListAndProbe {
     }
 
     for (const monitor of monitors) {
+      const lane: MonitorCheckLane = SplitMonitorCheckSlots.laneForMonitorType(
+        monitor.monitorType,
+      );
+
+      if (lane === MonitorCheckLane.Synthetic) {
+        /*
+         * Synthetic (Playwright) checks move immediately to their own isolated
+         * slot lane so slow browser executions never starve lightweight
+         * HTTP/API/Ping/TCP/DNS workers (#11745).
+         */
+        monitorCheckSlots.release(1);
+
+        const syntheticCheck: Promise<void> = syntheticCheckSlots
+          .reserve(1, 1)
+          .then(async (taken: number): Promise<void> => {
+            if (taken <= 0) {
+              return;
+            }
+            try {
+              await this.probeAndLogMonitor(monitor);
+            } finally {
+              syntheticCheckSlots.release(taken);
+            }
+          })
+          .catch((err: unknown) => {
+            logger.error(err);
+          })
+          .finally(() => {
+            checksInProgress.delete(syntheticCheck);
+          });
+
+        checksInProgress.add(syntheticCheck);
+        continue;
+      }
+
       /*
        * Every check carries its own deadline (probeMonitorWithDeadline).
        * Without one, a single monitor implementation that never settles

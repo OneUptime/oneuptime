@@ -204,7 +204,7 @@ const XcpNgPoolSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.XCP_NG_POOL_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },

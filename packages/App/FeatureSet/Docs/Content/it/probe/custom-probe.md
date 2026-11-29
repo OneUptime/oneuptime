@@ -333,8 +333,8 @@ La sonda legge le sue impostazioni dal proprio ambiente all'avvio: modificane un
 
 | Variabile | Predefinito | Cosa fa |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Quanti lotti di monitor la sonda controlla contemporaneamente. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Quanti monitor contiene un lotto. |
+| `PROBE_MONITORING_WORKERS` | `10` | Quanti lotti di monitor la sonda controlla contemporaneamente. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Quanti monitor contiene un lotto. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nuovi tentativi dopo il primo tentativo di un controllo fallito, usati quando un passaggio non imposta il proprio numero, quindi fino a 4 tentativi. `0` disattiva i nuovi tentativi. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Scadenza per controllare un monitor, dopo la quale il controllo viene abbandonato e ripetuto al ciclo successivo. Il valore predefinito cresce quando si alza il timeout degli script sintetici, così uno script non viene mai interrotto. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Timeout degli script dei monitor sintetici, in millisecondi. |
@@ -354,6 +354,9 @@ I limiti entro cui gira un monitor sintetico (quanti contemporaneamente, la loro
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Scadenza di ogni richiesta che la sonda invia a OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Registrare un avviso per le richieste a OneUptime più lente di così. |
 | `PROBE_HOST_IP_ADDRESSES` | nessuno | Gli indirizzi IP dell'host, separati da virgole, per una sonda senza la rete dell'host: elencati accanto a quelli della sonda ogni volta che comunica. Vedi [Avviare la sonda](#avviare-la-sonda). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Numero massimo di risultati di controllo che la sonda raggruppa in una richiesta batch verso OneUptime, da 1 a 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Attesa massima in millisecondi prima che la sonda invii un batch parziale di risultati, da 0 a 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Numero massimo di risultati non inviati tenuti in memoria sulla sonda mentre OneUptime è occupato, da 1 a 50000. |
 
 ### Rilevamento della rete
 

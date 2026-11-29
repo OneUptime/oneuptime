@@ -88,7 +88,7 @@ A continuación, más o menos por orden de utilidad:
 
 ## Dónde vive cada cosa
 
-Una vez abierta una página de estado, su propio menú lateral izquierdo se agrupa en ocho secciones. Úsalo como mapa para el resto de esta parte de la documentación.
+Una vez abierta una página de estado, su propio menú lateral izquierdo se agrupa en siete secciones. Úsalo como mapa para el resto de esta parte de la documentación.
 
 | Sección | Qué contiene |
 | --- | --- |
@@ -96,10 +96,9 @@ Una vez abierta una página de estado, su propio menú lateral izquierdo se agru
 | **Recursos** | Una sola pantalla **Recursos** (los grupos a la izquierda, los monitores del grupo seleccionado a la derecha). |
 | **Reglas** | **Reglas de monitores**: reglas que añaden a la página cada monitor que coincida, ahora y más adelante. |
 | **Suscriptores** | **Suscriptores** (una sola página, con una pestaña para cada canal: Correo electrónico, SMS, Slack, Microsoft Teams y Webhook), **Ajustes de suscriptores**, **Registros de notificación**: lo que se envió a los suscriptores. |
-| **Marca** | **Marca** (logotipo, título, favicon, enlaces, pie de página, colores e idiomas, en una sola página), **Dominios personalizados**, **HTML, CSS y JavaScript**. |
-| **Seguridad** | **Acceso** (quién puede ver la página), **Usuarios privados**, **Inicio de sesión único** (una pestaña para SAML y otra para OIDC), **SCIM**. |
+| **Marca** | **Apariencia** (logotipo, título, favicon, enlaces, pie de página, colores, idiomas y HTML, CSS y JavaScript personalizados con vista previa en vivo), **Dominios personalizados**. |
 | **Desarrolladores** | **Terraform**, **Crossplane**, **API**, **CLI**, **Asistentes de IA**: la página como código. |
-| **Avanzado** | **MCP**, **Estado incrustado**, **Informes**, **Campos personalizados**, **Ajustes**, **Registros de auditoría**, **Eliminar página de estado**. |
+| **Avanzado** | **Acceso y seguridad** (quién puede ver la página, usuarios privados, inicio de sesión único SAML y OIDC, y SCIM), **Uso compartido e informes** (informes por correo, insignia de estado incrustada y MCP), **Campos personalizados**, **Ajustes**, **Registros de auditoría**, **Eliminar página de estado**. |
 
 Solo **Vista general** y **Recursos**, lo que muestra la página, empiezan abiertas. Todas las demás secciones empiezan plegadas, como las secciones poco usadas de todos los menús de OneUptime: haz clic en el título de una sección para mostrar sus páginas. Una sección se abre sola cuando estás en una de sus páginas, como **Ajustes** o **Suscriptores**.
 

@@ -6,8 +6,11 @@ import DockerResourceService, {
   DockerHostInventoryCounts,
 } from "Common/Server/Services/DockerResourceService";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * ------------------------------------------------------------------
@@ -34,7 +37,7 @@ import ObjectID from "Common/Types/ObjectID";
 RunCron(
   "Docker:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
       try {
         await DockerHostService.markDisconnectedHosts();
@@ -44,87 +47,102 @@ RunCron(
         );
       }
 
-      const connectedHosts: Array<DockerHost> = await DockerHostService.findBy({
-        query: {
-          otelCollectorStatus: "connected",
-        },
-        select: {
-          _id: true,
-          projectId: true,
-          lastSeenAt: true,
-        },
-        skip: 0,
-        limit: LIMIT_MAX,
-        props: { isRoot: true },
-      });
-
-      if (connectedHosts.length === 0) {
-        return;
-      }
-
       let totalDeleted: number = 0;
-      for (const host of connectedHosts) {
-        if (!host._id || !host.projectId) {
-          continue;
-        }
+      let totalHosts: number = 0;
+      let afterId: string | null = null;
 
-        const hostId: ObjectID = new ObjectID(host._id.toString());
-        const projectId: ObjectID = new ObjectID(host.projectId.toString());
-
-        /*
-         * Anchor the prune cutoff to the host's own lastSeenAt, not
-         * wall-clock now. Inventory rows refresh on the snapshot clock
-         * while host.lastSeenAt is fence-gated telemetry, so at agent
-         * death the rows are staler than the host record. With the
-         * disconnect threshold (15 min) equal to the prune threshold,
-         * a wall-clock cutoff would let a cron run late in an outage
-         * wipe the last-known inventory (and zero the cached container
-         * counts) of a still-"connected" host. Anchoring to lastSeenAt
-         * freezes the cutoff during an outage.
-         */
-        const cutoff: Date = DockerResourceService.getStaleThresholdDate(
-          host.lastSeenAt || undefined,
-        );
-
-        try {
-          const deleted: number =
-            await DockerResourceService.deleteStaleForHost({
-              dockerHostId: hostId,
-              olderThan: cutoff,
-            });
-          totalDeleted += deleted;
-        } catch (err) {
-          logger.error(
-            `Docker:CleanupStaleResources: deleteStaleForHost failed for host ${host._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-
-        try {
-          const counts: DockerHostInventoryCounts =
-            await DockerResourceService.getContainerCountsForHost({
-              projectId,
-              dockerHostId: hostId,
-            });
-
-          await DockerHostService.updateOneById({
-            id: hostId,
-            data: {
-              containersRunning: counts.containersRunning,
-              containersStopped: counts.containersStopped,
-              containersPaused: counts.containersPaused,
+      while (!deadline.hasPassed()) {
+        const connectedHosts: Array<DockerHost> =
+          await DockerHostService.findBy({
+            query: {
+              otelCollectorStatus: "connected",
+              ...(afterId
+                ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+                : {}),
             },
+            select: {
+              _id: true,
+              projectId: true,
+              lastSeenAt: true,
+            },
+            sort: {
+              _id: SortOrder.Ascending,
+            },
+            skip: 0,
+            limit: LIMIT_MAX,
             props: { isRoot: true },
           });
-        } catch (err) {
-          logger.error(
-            `Docker:CleanupStaleResources: cached count refresh failed for host ${host._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+
+        if (connectedHosts.length === 0) {
+          break;
         }
+
+        totalHosts += connectedHosts.length;
+
+        for (const host of connectedHosts) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          if (!host._id || !host.projectId) {
+            continue;
+          }
+
+          const hostId: ObjectID = new ObjectID(host._id.toString());
+          const projectId: ObjectID = new ObjectID(host.projectId.toString());
+          const cutoff: Date = DockerResourceService.getStaleThresholdDate(
+            host.lastSeenAt || undefined,
+          );
+
+          try {
+            const deleted: number =
+              await DockerResourceService.deleteStaleForHost({
+                dockerHostId: hostId,
+                olderThan: cutoff,
+              });
+            totalDeleted += deleted;
+          } catch (err) {
+            logger.error(
+              `Docker:CleanupStaleResources: deleteStaleForHost failed for host ${host._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+
+          try {
+            const counts: DockerHostInventoryCounts =
+              await DockerResourceService.getContainerCountsForHost({
+                projectId,
+                dockerHostId: hostId,
+              });
+
+            await DockerHostService.updateOneById({
+              id: hostId,
+              data: {
+                containersRunning: counts.containersRunning,
+                containersStopped: counts.containersStopped,
+                containersPaused: counts.containersPaused,
+              },
+              props: { isRoot: true },
+            });
+          } catch (err) {
+            logger.error(
+              `Docker:CleanupStaleResources: cached count refresh failed for host ${host._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+
+        const lastId: string | undefined =
+          connectedHosts[connectedHosts.length - 1]?._id?.toString();
+
+        if (connectedHosts.length < LIMIT_MAX || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
       }
 
       if (totalDeleted > 0) {
         logger.debug(
-          `Docker:CleanupStaleResources: pruned ${totalDeleted} stale DockerResource row(s) across ${connectedHosts.length} host(s)`,
+          `Docker:CleanupStaleResources: pruned ${totalDeleted} stale DockerResource row(s) across ${totalHosts} host(s)`,
         );
       }
     } catch (err) {

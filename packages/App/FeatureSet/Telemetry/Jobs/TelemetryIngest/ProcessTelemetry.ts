@@ -30,6 +30,7 @@ import {
   processPendingIncomingRequestsFromQueue,
 } from "../IncomingRequestIngest/ProcessIncomingRequestIngest";
 import { processTelemetryMonitorEvaluationFromQueue } from "../../../Workers/Jobs/TelemetryMonitor/MonitorTelemetryMonitor";
+import { processMonitorSweepEvaluationFromQueue } from "../../../Workers/Utils/ProcessMonitorSweepEvaluation";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import logger from "Common/Server/Utils/Logger";
 import { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
@@ -818,6 +819,14 @@ export function createTelemetryJobHandler(
                 jobData.probeIngest.jobType === "probe-response-batch"
               ) {
                 await processProbeBatchFromQueue(jobData.probeIngest);
+              } else if (
+                jobData.probeIngest.jobType === "monitor-sweep-evaluation"
+              ) {
+                if (jobData.probeIngest.monitorSweepEvaluation) {
+                  await processMonitorSweepEvaluationFromQueue(
+                    jobData.probeIngest.monitorSweepEvaluation,
+                  );
+                }
               } else {
                 await processProbeFromQueue(jobData.probeIngest);
               }

@@ -51,6 +51,10 @@ import {
   LLMToolDefinition,
 } from "../../LLM/LLMService";
 import AIToolbox, { ToolCallOutcome } from "../Toolbox/Index";
+import {
+  extractToolSubsetSignalsFromMessages,
+  selectRelevantToolsForTurn,
+} from "../Toolbox/ToolSubsetter";
 import { readArgumentsTheSchemaTakes } from "../Toolbox/SetupActionRunner";
 import {
   ObservabilityTool,
@@ -1104,6 +1108,7 @@ export default class ChatAgentRunner {
   ): Promise<ChatTurnRequest> {
     const withPager: ChatTurnRequest = {
       ...request,
+      ...(pageContext !== undefined ? { pageContext } : {}),
       outputPager: request.outputPager || new ToolOutputPager(),
     };
 
@@ -1344,7 +1349,9 @@ export default class ChatAgentRunner {
         llmProviderId: request.llmProviderId,
         feature: request.feature || OBSERVABILITY_CHAT_FEATURE,
         messages: messages,
-        tools: mustAnswer ? undefined : this.getToolDefinitions(request),
+        tools: mustAnswer
+          ? undefined
+          : this.getToolDefinitions(request, { messages }),
         maxTokens: MAX_OUTPUT_TOKENS,
         temperature: TEMPERATURE,
         /*
@@ -1902,11 +1909,34 @@ export default class ChatAgentRunner {
    * have been offered them, described with this turn's resources.
    */
   public static getToolDefinitions(
-    request: Pick<ChatTurnRequest, "permissionMode" | "extraTools">,
+    request: Pick<
+      ChatTurnRequest,
+      "permissionMode" | "extraTools" | "pageContext"
+    >,
+    options?: {
+      messages?: ReadonlyArray<LLMMessage> | undefined;
+    },
   ): Array<LLMToolDefinition> {
-    const definitions: Array<LLMToolDefinition> = [
-      ...AIToolbox.getLlmToolDefinitions(request.permissionMode),
-    ];
+    const allToolboxDefinitions: ReadonlyArray<LLMToolDefinition> =
+      AIToolbox.getLlmToolDefinitions(request.permissionMode);
+
+    const signals: {
+      prompt?: string | undefined;
+      recentPrompts?: Array<string> | undefined;
+      recentlyUsedToolNames?: Array<string> | undefined;
+    } = options?.messages
+      ? extractToolSubsetSignalsFromMessages(options.messages)
+      : {};
+
+    const definitions: Array<LLMToolDefinition> = selectRelevantToolsForTurn(
+      allToolboxDefinitions,
+      {
+        pageContext: request.pageContext,
+        prompt: signals.prompt,
+        recentPrompts: signals.recentPrompts,
+        recentlyUsedToolNames: signals.recentlyUsedToolNames,
+      },
+    );
     const names: Set<string> = new Set(
       definitions.map((definition: LLMToolDefinition): string => {
         return definition.name;
@@ -1914,7 +1944,10 @@ export default class ChatAgentRunner {
     );
 
     for (const extraTool of request.extraTools || []) {
-      if (names.has(extraTool.definition.name)) {
+      if (
+        names.has(extraTool.definition.name) ||
+        AIToolbox.getToolByName(extraTool.definition.name)
+      ) {
         continue;
       }
 

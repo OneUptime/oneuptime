@@ -214,9 +214,10 @@ describe("the monitor claim reads only what it hands out", () => {
     expect(sql).toContain(
       'RETURNING mp."_id", c."dueAt", c."lastHandedOutAt", c."monitoringInterval"',
     );
-    // With each claimed row's monitor, as the probe is handed it (#11120).
+    // With each claimed row's lightweight monitor metadata; TOASTed monitorSteps is read outside the row lock (#11746).
+    expect(readOf(sql)).not.toContain('"monitorSteps"');
     expect(sql).toMatch(
-      /SELECT c\."_id", c\."dueAt", c\."monitoringInterval", c\."scheduled", c\."monitorId", c\."monitorProjectId", c\."monitorType", c\."monitorSteps", f\."steppedOver" FROM "flags" f LEFT JOIN "claimed" c ON true ORDER BY c\."dueAt" ASC NULLS FIRST, c\."lastHandedOutAt" ASC$/,
+      /SELECT c\."_id", c\."dueAt", c\."monitoringInterval", c\."scheduled", c\."monitorId", c\."monitorProjectId", c\."monitorType", f\."steppedOver" FROM "flags" f LEFT JOIN "claimed" c ON true ORDER BY c\."dueAt" ASC NULLS FIRST, c\."lastHandedOutAt" ASC$/,
     );
   });
 

@@ -49,6 +49,23 @@ export interface NavItem {
   description?: string | undefined;
 }
 
+export interface MoreMenuHub {
+  /*
+   * Stable identifier for a cohesive product hub within a category (for
+   * example "containers-and-clusters" inside Infrastructure), so sibling
+   * platforms group cleanly without altering individual routes or ProductKeys.
+   */
+  id: string;
+  // In English, looked up where it is drawn unless isTitleTranslated is true.
+  title: string;
+  isTitleTranslated?: boolean | undefined;
+  // Short plain-English explanation of what this hub groups.
+  description?: string | undefined;
+  isDescriptionTranslated?: boolean | undefined;
+  icon?: IconProp | undefined;
+  iconColor?: string | undefined;
+}
+
 export interface MoreMenuItem {
   /*
    * In English, looked up where it is drawn: the bar, its breadcrumb, a
@@ -98,6 +115,13 @@ export interface MoreMenuItem {
    * up" beside its name in the products menu.
    */
   isNotSetUp?: boolean | undefined;
+  /*
+   * Optional hub this product belongs to inside its category (e.g. Containers
+   * & Clusters inside Infrastructure). When idle, categories with hubs render
+   * cohesive hub cards instead of a flat wall of peer cards while keeping
+   * every product's direct route, pin button, and search aliases intact.
+   */
+  hub?: MoreMenuHub | undefined;
   /*
    * The plan that can use it, where the project's plan cannot: "Growth"
    * draws "Growth Plan" beside its name, before anyone opens it.

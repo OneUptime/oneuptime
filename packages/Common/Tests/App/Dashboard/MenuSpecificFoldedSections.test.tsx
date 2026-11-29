@@ -557,18 +557,18 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
     );
   }
 
-  test("on the cluster's overview, AI, Scaling and Observability are folded", async () => {
+  test("on the cluster's overview, Basic and Workloads stay open while secondary sections fold", async () => {
     await renderClusterMenuAt(PageMap.KUBERNETES_CLUSTER_VIEW);
 
     expect(sectionStates()).toEqual([
       { title: "Basic", expanded: true },
       { title: "AI", expanded: false },
-      { title: "Telemetry", expanded: true },
+      { title: "Telemetry", expanded: false },
       { title: "Workloads", expanded: true },
-      { title: "Infrastructure", expanded: true },
+      { title: "Infrastructure", expanded: false },
       { title: "Scaling", expanded: false },
       { title: "Observability", expanded: false },
-      { title: "Activity", expanded: true },
+      { title: "Activity", expanded: false },
       { title: "Developer", expanded: false },
       { title: "Advanced", expanded: false },
     ]);
@@ -615,10 +615,10 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
    * cluster starts (issue #5179): open from the overview on, right after
    * Logs, not folded into Observability.
    */
-  test("Events is in sight under Telemetry, right after Logs", async () => {
+  test("Events sits under Telemetry, right after Logs, and opens Telemetry on visit", async () => {
     await renderClusterMenuAt(PageMap.KUBERNETES_CLUSTER_VIEW);
 
-    expect(isExpanded("Telemetry")).toBe(true);
+    expect(isExpanded("Telemetry")).toBe(false);
     expect(hrefsIn("Telemetry")).toEqual([
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_METRICS),
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_TRACES),
@@ -626,6 +626,11 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_EVENTS),
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_PROFILES),
     ]);
+
+    cleanup();
+    await renderClusterMenuAt(PageMap.KUBERNETES_CLUSTER_VIEW_EVENTS);
+    expect(isExpanded("Telemetry")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Events"]);
   });
 });
 
@@ -640,25 +645,23 @@ describe("other resource pages that fold a section of their own", () => {
       { title: "Rules", expanded: false },
       { title: "Subscribers", expanded: false },
       { title: "Branding", expanded: false },
-      { title: "Security", expanded: false },
       { title: "Developer", expanded: false },
       { title: "Advanced", expanded: false },
     ]);
   });
 
   /*
-   * MCP had an "AI" section of its own, for that one entry; it leads
-   * Advanced now (#9216).
+   * Access & Security and Sharing & Reports lead Advanced on a status page.
    */
-  test("a status page's MCP page opens Advanced, where it sits first", async () => {
-    goTo(viewRoute(PageMap.STATUS_PAGE_VIEW_MCP));
+  test("a status page's Access & Security page opens Advanced, where it sits first", async () => {
+    goTo(viewRoute(PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS));
     await renderMenu(<StatusPageSideMenu modelId={new ObjectID(MODEL_ID)} />);
 
     expect(isExpanded("Advanced")).toBe(true);
-    expect(activeLinkTitles()).toEqual(["MCP"]);
+    expect(activeLinkTitles()).toEqual(["Access & Security"]);
     expect(linksIn("Advanced")[0]).toEqual({
-      title: "MCP",
-      href: viewRoute(PageMap.STATUS_PAGE_VIEW_MCP),
+      title: "Access & Security",
+      href: viewRoute(PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS),
     });
     expect(isExpanded("Branding")).toBe(false);
   });

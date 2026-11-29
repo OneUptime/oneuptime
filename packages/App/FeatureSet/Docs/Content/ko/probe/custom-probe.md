@@ -333,8 +333,8 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 
 | 변수 | 기본값 | 하는 일 |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | 프로브가 동시에 확인하는 모니터 묶음의 수. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | 한 묶음에 들어가는 모니터의 수. |
+| `PROBE_MONITORING_WORKERS` | `10` | 프로브가 동시에 확인하는 모니터 묶음의 수. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | 한 묶음에 들어가는 모니터의 수. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 실패한 모니터 확인의 첫 시도 뒤 재시도 횟수로, 단계가 자체 횟수를 정하지 않을 때 쓰이며 최대 4번 시도합니다. `0`이면 재시도를 끕니다. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 모니터 하나를 확인하는 기한으로, 지나면 확인을 포기하고 다음 주기에 다시 시도합니다. 합성 스크립트 제한 시간을 늘리면 기본값도 늘어나므로 스크립트가 중간에 끊기지 않습니다. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 합성 모니터 스크립트의 제한 시간(밀리초). |
@@ -354,6 +354,9 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | 프로브가 OneUptime에 보내는 각 요청의 기한. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | OneUptime에 보낸 요청이 이보다 느리면 경고를 기록합니다. |
 | `PROBE_HOST_IP_ADDRESSES` | 없음 | 호스트 네트워크를 쓰지 않는 프로브를 위한 호스트의 IP 주소로, 쉼표로 구분합니다. 체크인할 때마다 프로브 자신의 주소와 함께 나열됩니다. [프로브 실행](#프로브-실행)을 참조하세요. |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | 프로브가 OneUptime으로 보내는 단일 배치 요청에 묶는 최대 점검 결과 수, 1에서 200까지. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 프로브가 부분 배치를 전송하기 전에 기다리는 최대 시간(밀리초), 0에서 10000까지. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 점검 결과의 최대 수, 1에서 50000까지. |
 
 ### 네트워크 검색
 

@@ -4717,6 +4717,207 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     return AnalyticsBaseModel.fromJSONArray<Metric>(rows, Metric);
   }
 
+  /**
+   * Computes over-time window aggregates directly in ClickHouse SQL
+   * (`count`, `avg`, `sum`, `min`, `max`, `quantileExactInclusive`, `countIf`,
+   * `min(time)`, `max(time)`) instead of transferring up to 10,000 raw rows
+   * into Node.js (#10823, #11746).
+   *
+   * Scans the table's sort key in PREWHERE (projectId, name, primaryEntityId,
+   * time), uses the `monitorStepId` column when filtering only by step so the
+   * wide `attributes` map is never decoded, and returns a single aggregated
+   * row covering the ENTIRE window regardless of sample count.
+   */
+  public async aggregateMonitorWindow(data: {
+    projectId: ObjectID;
+    monitorId: ObjectID;
+    metricName: string;
+    windowStart: Date;
+    windowEnd: Date;
+    attributes?: MonitorCheckAttributeFilter | undefined;
+    /*
+     * Optional percentile in [0, 100] (e.g. 95 for P95). When provided,
+     * ClickHouse computes `quantileExactInclusive(level)(assumeNotNull(value))`
+     * matching CompareCriteria.getPercentileOf's linear rank interpolation.
+     */
+    percentile?: number | undefined;
+    /*
+     * Optional comparison condition for `countIf(...)` (used by AnyValue /
+     * AllValues equality / inequality checks such as `statusCode != 200`).
+     */
+    condition?: MonitorCheckCondition | undefined;
+    /*
+     * When true (rare: AllValues on a monitor with no monitoringInterval),
+     * also computes the widest consecutive timestamp gap in milliseconds inside
+     * ClickHouse so cadence inference never needs raw rows.
+     */
+    includeWidestGap?: boolean | undefined;
+  }): Promise<MonitorWindowAggregate> {
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string = this.database.getDatasourceOptions().database!;
+
+    let quantileLevel: number | null = null;
+    if (data.percentile !== undefined) {
+      const clamped: number =
+        Number.isFinite(data.percentile) &&
+        data.percentile > 0 &&
+        data.percentile < 100
+          ? data.percentile
+          : 95;
+      quantileLevel = clamped / 100;
+    }
+
+    let conditionOperator: string | null = null;
+    if (data.condition) {
+      const op: string | undefined =
+        MONITOR_CHECK_CONDITION_OPERATORS[data.condition.comparison];
+      if (!op || !Number.isFinite(data.condition.threshold)) {
+        throw new BadDataException(
+          "A window condition must compare against a finite number.",
+        );
+      }
+      conditionOperator = op;
+    }
+
+    const toStatement: (readsStepColumn: boolean) => Statement = (
+      readsStepColumn: boolean,
+    ): Statement => {
+      const statement: Statement = SQL`SELECT count() AS sampleCount, avg(assumeNotNull(value)) AS avgValue, sum(assumeNotNull(value)) AS sumValue, min(assumeNotNull(value)) AS minValue, max(assumeNotNull(value)) AS maxValue, min(time) AS firstAt, max(time) AS lastAt`;
+
+      if (quantileLevel !== null) {
+        statement.append(
+          `, quantileExactInclusive(${quantileLevel})(assumeNotNull(value)) AS quantileValue`,
+        );
+      }
+
+      if (conditionOperator !== null && data.condition) {
+        const thresholdParam: { value: number; type: TableColumnType } = {
+          value: data.condition.threshold,
+          type: TableColumnType.Decimal,
+        };
+        statement
+          .append(`, countIf(assumeNotNull(value) ${conditionOperator} `)
+          .append(SQL`${thresholdParam}) AS matchCount`)
+          .append(
+            `, minIf(assumeNotNull(value), assumeNotNull(value) ${conditionOperator} `,
+          )
+          .append(SQL`${thresholdParam}) AS matchMinValue`)
+          .append(
+            `, maxIf(assumeNotNull(value), assumeNotNull(value) ${conditionOperator} `,
+          )
+          .append(SQL`${thresholdParam}) AS matchMaxValue`);
+      }
+
+      if (data.includeWidestGap) {
+        statement.append(
+          `, if(count() >= 2, arrayMax(arrayDifference(arraySort(groupArray(toUnixTimestamp64Milli(time))))), NULL) AS widestGapMs`,
+        );
+      }
+
+      statement
+        .append(` FROM ${databaseName}.${this.model.tableName}`)
+        .append(
+          SQL` PREWHERE projectId = ${{
+            value: data.projectId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND name = ${{
+            value: data.metricName,
+            type: TableColumnType.Text,
+          }} AND primaryEntityId = ${{
+            value: data.monitorId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND time >= ${{
+            value: data.windowStart,
+            type: TableColumnType.DateTime64,
+          }} AND time <= ${{
+            value: data.windowEnd,
+            type: TableColumnType.DateTime64,
+          }}`,
+        )
+        .append(` WHERE isNotNull(value)`);
+
+      MetricService.appendMonitorCheckAttributeFilter({
+        statement: statement,
+        attributes: data.attributes,
+        readsStepColumn: readsStepColumn,
+      });
+
+      return statement
+        .append(this.getRetentionReadFilter())
+        .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    };
+
+    const rows: Array<JSONObject> = await this.readMonitorCheckRows({
+      attributes: data.attributes,
+      readAttributeKeys: [],
+      toStatement: toStatement,
+    });
+
+    const row: JSONObject | undefined = rows[0];
+    const sampleCount: number = Number(row?.["sampleCount"] || 0);
+
+    if (!row || !Number.isFinite(sampleCount) || sampleCount <= 0) {
+      return {
+        sampleCount: 0,
+        avgValue: null,
+        sumValue: null,
+        minValue: null,
+        maxValue: null,
+        quantileValue: null,
+        matchCount: conditionOperator !== null ? 0 : null,
+        matchMinValue: null,
+        matchMaxValue: null,
+        firstAt: null,
+        lastAt: null,
+        widestGapMs: null,
+      };
+    }
+
+    const toFiniteNumberOrNull: (raw: unknown) => number | null = (
+      raw: unknown,
+    ): number | null => {
+      if (raw === undefined || raw === null || raw === "") {
+        return null;
+      }
+      const parsed: number = Number(raw);
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+
+    const matchCount: number | null =
+      conditionOperator !== null
+        ? toFiniteNumberOrNull(row["matchCount"])
+        : null;
+
+    return {
+      sampleCount: sampleCount,
+      avgValue: toFiniteNumberOrNull(row["avgValue"]),
+      sumValue: toFiniteNumberOrNull(row["sumValue"]),
+      minValue: toFiniteNumberOrNull(row["minValue"]),
+      maxValue: toFiniteNumberOrNull(row["maxValue"]),
+      quantileValue:
+        quantileLevel !== null
+          ? toFiniteNumberOrNull(row["quantileValue"])
+          : null,
+      matchCount: matchCount,
+      matchMinValue:
+        matchCount !== null && matchCount > 0
+          ? toFiniteNumberOrNull(row["matchMinValue"])
+          : null,
+      matchMaxValue:
+        matchCount !== null && matchCount > 0
+          ? toFiniteNumberOrNull(row["matchMaxValue"])
+          : null,
+      firstAt: MetricService.readSummaryTime(row["firstAt"]),
+      lastAt: MetricService.readSummaryTime(row["lastAt"]),
+      widestGapMs: data.includeWidestGap
+        ? toFiniteNumberOrNull(row["widestGapMs"])
+        : null,
+    };
+  }
+
   /*
    * The rows of a monitor check read - readMonitorWindowRows,
    * summarizeMonitorChecks, readPreviousMonitorChecks - with its step
@@ -4919,6 +5120,22 @@ export interface MonitorPreviousCheckRow {
    * (textAttributeKey): a DNS answer beside its fingerprint.
    */
   text?: string | undefined;
+}
+
+// Aggregated statistics of one monitor series over a window (aggregateMonitorWindow).
+export interface MonitorWindowAggregate {
+  sampleCount: number;
+  avgValue: number | null;
+  sumValue: number | null;
+  minValue: number | null;
+  maxValue: number | null;
+  quantileValue: number | null;
+  matchCount: number | null;
+  matchMinValue?: number | null | undefined;
+  matchMaxValue?: number | null | undefined;
+  firstAt: Date | null;
+  lastAt: Date | null;
+  widestGapMs: number | null;
 }
 
 export default new MetricService();

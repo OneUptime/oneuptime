@@ -1051,6 +1051,9 @@ export const AI_TOOL_CITATIONS: {
   incidentStatusUpdate: string;
   incidentSeverityChanged: string;
   setUpMonitor: string;
+  setUpSlo: string;
+  turnedOnNotificationChannel: string;
+  createdOnCallRule: string;
   createdOnCallPolicy: string;
   publishedStatusPage: string;
   addedMonitorsToStatusPage: string;
@@ -1256,6 +1259,11 @@ export const AI_TOOL_CITATIONS: {
   ),
   // {{name}} is the monitor's, the policy's, the page's or the workflow's name.
   setUpMonitor: translationKey('Set up monitor "{{name}}"'),
+  setUpSlo: translationKey('Created SLO "{{name}}"'),
+  turnedOnNotificationChannel: translationKey(
+    "Turned on {{channel}} notifications",
+  ),
+  createdOnCallRule: translationKey('Created on-call rule for "{{policy}}"'),
   createdOnCallPolicy: translationKey('Created on-call policy "{{name}}"'),
   publishedStatusPage: translationKey('Published status page "{{name}}"'),
   addedMonitorsToStatusPage: translationKey(

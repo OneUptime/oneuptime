@@ -1,11 +1,34 @@
-let concurrency: string | number = process.env["WORKER_CONCURRENCY"] || 100;
+const parseConcurrency: (envName: string, fallback: number) => number = (
+  envName: string,
+  fallback: number,
+): number => {
+  const parsed: number = parseInt(process.env[envName] || "", 10);
+  return !isNaN(parsed) && parsed > 0 ? parsed : fallback;
+};
 
-if (typeof concurrency === "string") {
-  const parsed: number = parseInt(concurrency, 10);
-  concurrency = !isNaN(parsed) && parsed > 0 ? parsed : 100;
-}
+export const WORKER_CONCURRENCY: number = parseConcurrency(
+  "WORKER_CONCURRENCY",
+  100,
+);
 
-export const WORKER_CONCURRENCY: number = concurrency as number;
+/*
+ * Isolated concurrency pool for life-critical crons (on-call paging,
+ * heartbeats, escalations, SLA checks) so batch crons or subscriber bursts
+ * never delay paging (#11749).
+ */
+export const WORKER_CRITICAL_CONCURRENCY: number = parseConcurrency(
+  "WORKER_CRITICAL_CONCURRENCY",
+  50,
+);
+
+/*
+ * Isolated concurrency pool for StatusPage subscriber fan-outs, reports, and
+ * notification rollups (#11749).
+ */
+export const WORKER_NOTIFICATIONS_CONCURRENCY: number = parseConcurrency(
+  "WORKER_NOTIFICATIONS_CONCURRENCY",
+  50,
+);
 
 /*
  * How many AI investigations (AIInvestigationQueue) one worker-role server
@@ -13,12 +36,7 @@ export const WORKER_CONCURRENCY: number = concurrency as number;
  * in memory while it does. More wait in the queue, incident and alert
  * investigations first.
  */
-const aiInvestigationConcurrency: number = parseInt(
-  process.env["AI_INVESTIGATION_CONCURRENCY"] || "",
+export const AI_INVESTIGATION_CONCURRENCY: number = parseConcurrency(
+  "AI_INVESTIGATION_CONCURRENCY",
   10,
 );
-
-export const AI_INVESTIGATION_CONCURRENCY: number =
-  !isNaN(aiInvestigationConcurrency) && aiInvestigationConcurrency > 0
-    ? aiInvestigationConcurrency
-    : 10;

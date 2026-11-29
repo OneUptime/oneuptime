@@ -21,6 +21,13 @@ const REFERENCE_DOMAINS: Array<string> = [
  */
 export const ONLINE_CHECK_MAX_SHARING_AGE_IN_MS: number = 5 * 60 * 1000;
 
+/*
+ * Cache positive (online) connectivity verdicts per protocol for 15 seconds so
+ * failing monitors do not trigger thousands of outbound reference checks/sec
+ * against google.com (#11745). Offline verdicts and rejections are never cached.
+ */
+export const ONLINE_CHECK_POSITIVE_TTL_IN_MS: number = 15 * 1000;
+
 interface InProgressCheck {
   promise: Promise<boolean>;
   startedAt: number;
@@ -35,11 +42,17 @@ export default class OnlineCheck {
    * same connectivity verdict: share the reference checks already in flight
    * instead of starting up to five extra network requests per failed monitor.
    * Keep protocols independent, since HTTP connectivity does not prove that
-   * ICMP or TCP checks work. Settled results are immediately released so the
-   * next monitor checks current connectivity, including after recovery.
+   * ICMP or TCP checks work. Positive results are cached for
+   * ONLINE_CHECK_POSITIVE_TTL_IN_MS; negative results and rejections are never
+   * cached so recovery is detected immediately.
    */
   private static checksInProgress: Map<OnlineCheckProtocol, InProgressCheck> =
     new Map();
+  private static lastOnlineAt: Map<OnlineCheckProtocol, number> = new Map();
+
+  public static clearCache(): void {
+    OnlineCheck.lastOnlineAt.clear();
+  }
 
   public static canProbeMonitorWebsiteMonitors(): Promise<boolean> {
     return OnlineCheck.checkOnline("website", (domain: string) => {
@@ -75,6 +88,20 @@ export default class OnlineCheck {
     }
 
     const now: number = Date.now();
+    const cachedOnlineAt: number | undefined =
+      OnlineCheck.lastOnlineAt.get(protocol);
+
+    if (cachedOnlineAt !== undefined) {
+      if (
+        now >= cachedOnlineAt &&
+        now - cachedOnlineAt < ONLINE_CHECK_POSITIVE_TTL_IN_MS
+      ) {
+        return Promise.resolve(true);
+      }
+
+      OnlineCheck.lastOnlineAt.delete(protocol);
+    }
+
     const inProgress: InProgressCheck | undefined =
       OnlineCheck.checksInProgress.get(protocol);
 
@@ -94,10 +121,16 @@ export default class OnlineCheck {
       .then(async (): Promise<boolean> => {
         for (const domain of REFERENCE_DOMAINS) {
           if ((await probe(domain))?.isOnline) {
+            if (OnlineCheck.checksInProgress.get(protocol)?.promise === check) {
+              OnlineCheck.lastOnlineAt.set(protocol, Date.now());
+            }
             return true;
           }
         }
 
+        if (OnlineCheck.checksInProgress.get(protocol)?.promise === check) {
+          OnlineCheck.lastOnlineAt.delete(protocol);
+        }
         return false;
       })
       .finally(() => {

@@ -316,19 +316,21 @@ describe("the Products menu's titles", () => {
   });
 
   /*
-   * The menu's AI section and its AI / LLM product say AI the same way: the
-   * section read "AI" in German, French, Italian, Portuguese and Russian
-   * over a product named KI / IA / ИИ (UI review of #5512).
+   * LLM Observability reads identically in the Products menu and on its own
+   * pages/breadcrumbs in every language, and never collides with the AI
+   * category title (#11669).
    */
   test.each(LANGUAGES)(
-    "the AI section says AI as the AI / LLM product beside it does in %s",
+    "LLM Observability matches its page title and stays distinct from the AI section in %s",
     (code: string) => {
-      const navbar: Record<string, Record<string, string>> = readLocale(code)[
+      const locale: Locale = readLocale(code);
+      const navbar: Record<string, Record<string, string>> = locale[
         "navbar"
       ] as Record<string, Record<string, string>>;
       const product: string = navbar["items"]!["llmObservabilityTitle"]!;
 
-      expect(navbar["categories"]!["ai"]).toBe(product.split(" / ")[0]);
+      expect(product).toBe(locale["LLM Observability"]);
+      expect(product).not.toBe(navbar["categories"]!["ai"]);
     },
   );
 });

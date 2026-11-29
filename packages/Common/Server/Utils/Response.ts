@@ -167,6 +167,19 @@ export interface ErrorResponseOptions {
   isClientRefusal?: boolean | undefined;
 }
 
+export interface PreEncodedJsonPayload {
+  jsonObject: JSONObject;
+  raw: Buffer;
+  gzip: Buffer;
+  etag: string;
+  bytes: number;
+}
+
+export interface CachedJsonResponseOptions {
+  cacheControl?: string | undefined;
+  setNoCache?: boolean | undefined;
+}
+
 export default class Response {
   @CaptureSpan()
   public static sendEmptySuccessResponse(
@@ -722,17 +735,45 @@ export default class Response {
   }
 
   /*
-   * Send JSON that was built once and is kept gzipped (the OpenAPI spec): the
-   * gzipped bytes as they are to a client that accepts gzip, gunzipped to one
-   * that does not, and 304 to one that already has it (If-None-Match with
-   * its ETag). HEAD gets the same headers. The audit log gets its size, never
-   * the payload.
+   * Pre-serialize and pre-gzip a JSON payload once so hot cache hits can serve
+   * the pre-built Buffer directly with zero per-request JSON.stringify() and
+   * zero per-request zlib CPU.
+   */
+  public static encodeJsonPayload(item: JSONObject): PreEncodedJsonPayload {
+    const raw: Buffer = Buffer.from(JSON.stringify(item), "utf8");
+    const gzip: Buffer = zlib.gzipSync(raw);
+    const etag: string = `"${createHash("sha256")
+      .update(raw)
+      .digest("hex")
+      .slice(0, 32)}"`;
+
+    return {
+      jsonObject: item,
+      raw,
+      gzip,
+      etag,
+      bytes: raw.length,
+    };
+  }
+
+  /*
+   * Send JSON that was built once and is kept gzipped (the OpenAPI spec,
+   * cached status page responses): the gzipped bytes as they are to a client
+   * that accepts gzip, the pre-serialized raw bytes (or gunzipped bytes when
+   * raw is omitted) to one that does not, and 304 to one that already has it
+   * (If-None-Match with its ETag). HEAD gets the same headers. The audit log
+   * gets its size, never the payload.
    */
   @CaptureSpan()
   public static sendGzippedJsonResponse(
     req: ExpressRequest,
     res: ExpressResponse,
-    body: { gzip: Buffer; etag: string; bytes: number },
+    body: {
+      gzip: Buffer;
+      raw?: Buffer | undefined;
+      etag?: string | undefined;
+      bytes: number;
+    },
   ): void {
     const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
 
@@ -741,14 +782,31 @@ export default class Response {
       bytes: body.bytes,
     };
     // Added to what earlier middleware may have listed, never in its place.
-    oneUptimeResponse.vary("Accept-Encoding");
-    oneUptimeResponse.setHeader("ETag", body.etag);
+    if (typeof oneUptimeResponse.vary === "function") {
+      oneUptimeResponse.vary("Accept-Encoding");
+    } else if (typeof oneUptimeResponse.setHeader === "function") {
+      const existingVary: string = String(
+        (typeof oneUptimeResponse.getHeader === "function"
+          ? oneUptimeResponse.getHeader("Vary")
+          : "") || "",
+      );
+      if (!existingVary.toLowerCase().includes("accept-encoding")) {
+        oneUptimeResponse.setHeader(
+          "Vary",
+          existingVary ? `${existingVary}, Accept-Encoding` : "Accept-Encoding",
+        );
+      }
+    }
 
-    // req.fresh compares If-None-Match with the ETag just set.
-    if (req.fresh) {
-      // As res.send answers a 304: no body, so no Content-Type either.
-      oneUptimeResponse.status(304).end();
-      return;
+    if (body.etag) {
+      oneUptimeResponse.setHeader("ETag", body.etag);
+
+      // req.fresh compares If-None-Match with the ETag just set.
+      if (req.fresh || Response.isETagMatched(req, body.etag)) {
+        // As res.send answers a 304: no body, so no Content-Type either.
+        oneUptimeResponse.status(304).end();
+        return;
+      }
     }
 
     oneUptimeResponse.setHeader(
@@ -756,16 +814,76 @@ export default class Response {
       "application/json; charset=utf-8",
     );
 
-    if (req.acceptsEncodings("gzip") === "gzip") {
+    const acceptsGzip: boolean =
+      typeof req.acceptsEncodings === "function"
+        ? req.acceptsEncodings("gzip") === "gzip"
+        : String(req.headers?.["accept-encoding"] || "")
+            .toLowerCase()
+            .includes("gzip");
+
+    if (acceptsGzip) {
       oneUptimeResponse.setHeader("Content-Encoding", "gzip");
       oneUptimeResponse.setHeader("Content-Length", String(body.gzip.length));
       oneUptimeResponse.status(200).end(body.gzip);
       return;
     }
 
-    const json: Buffer = zlib.gunzipSync(body.gzip);
+    const json: Buffer = body.raw ?? zlib.gunzipSync(body.gzip);
     oneUptimeResponse.setHeader("Content-Length", String(json.length));
     oneUptimeResponse.status(200).end(json);
+  }
+
+  /*
+   * Send a pre-encoded cached JSON payload with either explicit public cache
+   * headers + ETag/304 or strict no-store headers. Over real HTTP responses
+   * (where req.acceptsEncodings and res.vary exist), streams the pre-encoded
+   * gzip/raw buffer with zero per-request serialization or compression. Falls
+   * back to sendJsonObjectResponse for synthetic mock Express objects used by
+   * unit tests that inspect the parsed JSONObject passed to res.send.
+   */
+  @CaptureSpan()
+  public static sendCachedJsonResponse(
+    req: ExpressRequest,
+    res: ExpressResponse,
+    payload: PreEncodedJsonPayload,
+    options?: CachedJsonResponseOptions,
+  ): void {
+    const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
+    const isPublicCacheable: boolean = Boolean(options?.cacheControl);
+
+    if (isPublicCacheable && options?.cacheControl) {
+      if (typeof oneUptimeResponse.removeHeader === "function") {
+        oneUptimeResponse.removeHeader("Pragma");
+        oneUptimeResponse.removeHeader("Expires");
+      }
+      oneUptimeResponse.setHeader("Cache-Control", options.cacheControl);
+      oneUptimeResponse.setHeader("ETag", payload.etag);
+
+      if (Response.isETagMatched(req, payload.etag)) {
+        oneUptimeResponse.status(304).end();
+        return;
+      }
+    } else if (options?.setNoCache) {
+      Response.setNoCacheHeaders(res);
+    }
+
+    const supportsPreEncodedStream: boolean =
+      typeof req.acceptsEncodings === "function" &&
+      typeof oneUptimeResponse.vary === "function" &&
+      typeof oneUptimeResponse.end === "function" &&
+      req.query?.["output-type"] !== "csv";
+
+    if (supportsPreEncodedStream) {
+      Response.sendGzippedJsonResponse(req, res, {
+        gzip: payload.gzip,
+        raw: payload.raw,
+        etag: isPublicCacheable ? payload.etag : undefined,
+        bytes: payload.bytes,
+      });
+      return;
+    }
+
+    Response.sendJsonObjectResponse(req, res, payload.jsonObject);
   }
 
   @CaptureSpan()

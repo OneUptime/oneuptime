@@ -88,6 +88,13 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import LogSeverity from "Common/Types/Log/LogSeverity";
 import LogSavedView from "Common/Models/DatabaseModels/LogSavedView";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import AddTelemetryToDashboardModal, {
+  buildLogChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import API from "Common/UI/Utils/API/API";
 import LocalStorage from "Common/UI/Utils/LocalStorage";
 import { readLegacySerializedArray } from "Common/Utils/LegacySerializedArray";
@@ -195,6 +202,7 @@ import {
 import {
   getLogsFilterLinkQuery,
   getTelemetryMonitorLinkParams,
+  TelemetryMonitorLinkQuery,
 } from "../../Utils/Form/Monitor/TelemetryRule/TelemetryMonitorLink";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorType from "Common/Types/Monitor/MonitorType";
@@ -2931,6 +2939,17 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
   }, []);
 
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
   const navigateToCreateMonitor: () => void = useCallback((): void => {
     navigateToExplorer(
       PageMap.MONITOR_CREATE,
@@ -2942,6 +2961,90 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       }),
     );
   }, [filterOptions, navigateToExplorer]);
+
+  const navigateToDeclareIncident: () => void = useCallback((): void => {
+    const query: TelemetryMonitorLinkQuery = getLogsFilterLinkQuery(
+      filterOptions as unknown as Dictionary<unknown>,
+    );
+    const singleServiceId: string | undefined =
+      query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+    const singleServiceName: string | undefined = singleServiceId
+      ? entityNameMap[singleServiceId]?.name
+      : undefined;
+
+    const summaryLines: Array<string> = [];
+    if (query.severityTexts && query.severityTexts.length > 0) {
+      summaryLines.push(`**Severities:** ${query.severityTexts.join(", ")}`);
+    }
+    if (query.messageContains) {
+      summaryLines.push(`**Search:** \`${query.messageContains}\``);
+    }
+    if (query.attributes && Object.keys(query.attributes).length > 0) {
+      const pairs: string = Object.entries(query.attributes)
+        .map(([k, v]: [string, string]): string => {
+          return `${k}=${v}`;
+        })
+        .join(", ");
+      summaryLines.push(`**Attributes:** \`${pairs}\``);
+    }
+
+    const titleParts: Array<string> = ["Log issue"];
+    if (query.severityTexts && query.severityTexts.length > 0) {
+      titleParts[0] = `${query.severityTexts.join("/")} logs`;
+    }
+    if (singleServiceName) {
+      titleParts.push(`in ${singleServiceName}`);
+    }
+    if (query.messageContains) {
+      titleParts.push(`matching "${query.messageContains}"`);
+    }
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "logs",
+        title: titleParts.join(" "),
+        serviceId: singleServiceId,
+        serviceName: singleServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
+
+    Navigation.navigate(targetUrl);
+  }, [filterOptions, entityNameMap]);
+
+  const buildLogsDashboardComponent: () => DashboardBaseComponent =
+    useCallback((): DashboardBaseComponent => {
+      const query: TelemetryMonitorLinkQuery = getLogsFilterLinkQuery(
+        filterOptions as unknown as Dictionary<unknown>,
+      );
+      const singleServiceId: string | undefined =
+        query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+      const singleServiceName: string | undefined = singleServiceId
+        ? entityNameMap[singleServiceId]?.name
+        : undefined;
+
+      const attributeFilters: Record<string, string | number | boolean> = {
+        ...(query.attributes || {}),
+      };
+      if (singleServiceName && !attributeFilters["resource.service.name"]) {
+        attributeFilters["resource.service.name"] = singleServiceName;
+      }
+
+      const title: string = singleServiceName
+        ? `Logs · ${singleServiceName}`
+        : query.messageContains
+          ? `Logs · ${query.messageContains}`
+          : "Logs";
+
+      return buildLogChartWidget({
+        title,
+        severityFilters: query.severityTexts,
+        bodyContains: query.messageContains,
+        attributeFilters,
+      });
+    }, [filterOptions, entityNameMap]);
 
   /*
    * Made again when the language changes, not when the translator does: a
@@ -3489,6 +3592,18 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
               ? navigateToCreateMonitor
               : undefined
           }
+          onAddToDashboard={
+            props.offersCreateMonitor && canAddToDashboard
+              ? () => {
+                  setShowAddToDashboardModal(true);
+                }
+              : undefined
+          }
+          onDeclareIncident={
+            props.offersCreateMonitor && canDeclareIncident
+              ? navigateToDeclareIncident
+              : undefined
+          }
           lockedFilterSignal="logs"
           histogramBuckets={histogram.buckets}
           histogramLoading={histogram.isLoading}
@@ -3610,6 +3725,15 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           }}
         />
       </div>
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={buildLogsDashboardComponent}
+          defaultNewDashboardName="Logs Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
     </>
   );
 };

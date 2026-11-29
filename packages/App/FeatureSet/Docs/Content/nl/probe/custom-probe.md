@@ -333,8 +333,8 @@ De sonde leest zijn instellingen bij het starten uit zijn omgeving: wijzig er ee
 
 | Variabele | Standaard | Wat hij doet |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Hoeveel batches monitors de sonde tegelijk controleert. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Hoeveel monitors er in een batch zitten. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hoeveel batches monitors de sonde tegelijk controleert. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hoeveel monitors er in een batch zitten. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Herhalingen na de eerste poging van een mislukte monitorcontrole, gebruikt als een stap geen eigen aantal instelt, dus tot 4 pogingen. `0` zet herhalingen uit. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Termijn voor het controleren van één monitor, waarna de controle wordt opgegeven en de volgende cyclus opnieuw wordt geprobeerd. De standaard groeit wanneer de time-out voor synthetische scripts wordt verhoogd, zodat een script nooit wordt afgebroken. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Time-out voor scripts van synthetische monitors, in milliseconden. |
@@ -354,6 +354,9 @@ De limieten waarbinnen een synthetische monitor draait (hoeveel tegelijk, hun ge
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Termijn voor elk verzoek dat de sonde naar OneUptime stuurt. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Een waarschuwing loggen voor verzoeken aan OneUptime die langzamer zijn dan dit. |
 | `PROBE_HOST_IP_ADDRESSES` | geen | De IP-adressen van de host, gescheiden door komma's, voor een sonde zonder hostnetwerk: bij elke melding naast die van de sonde opgesomd. Zie [De sonde starten](#de-sonde-starten). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maximaal aantal controleresultaten dat de probe groepeert in één batchverzoek naar OneUptime, van 1 tot 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximale wachttijd in milliseconden voordat de probe een onvolledige batch verstuurt, van 0 tot 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximaal aantal niet-verzonden controleresultaten in het geheugen van de probe wanneer OneUptime druk is, van 1 tot 50000. |
 
 ### Netwerk-discovery
 

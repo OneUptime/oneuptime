@@ -333,8 +333,8 @@ A sonda lê suas configurações do próprio ambiente ao iniciar: altere uma e r
 
 | Variável | Padrão | O que faz |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Quantos lotes de monitores a sonda verifica ao mesmo tempo. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Quantos monitores há em um lote. |
+| `PROBE_MONITORING_WORKERS` | `10` | Quantos lotes de monitores a sonda verifica ao mesmo tempo. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Quantos monitores há em um lote. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Novas tentativas depois da primeira tentativa de uma verificação que falhou, usadas quando uma etapa não define o próprio número, ou seja, até 4 tentativas. `0` desativa as novas tentativas. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Prazo para verificar um monitor, após o qual a verificação é abandonada e repetida no próximo ciclo. O padrão aumenta quando o tempo limite dos scripts sintéticos é elevado, para que um script nunca seja interrompido. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tempo limite dos scripts de monitores sintéticos, em milissegundos. |
@@ -354,6 +354,9 @@ Os limites dentro dos quais um monitor sintético roda (quantos ao mesmo tempo, 
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Prazo de cada requisição que a sonda envia ao OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Registrar um aviso para as requisições ao OneUptime mais lentas que isso. |
 | `PROBE_HOST_IP_ADDRESSES` | nenhum | Os endereços IP do host, separados por vírgulas, para uma sonda sem a rede do host: listados ao lado dos da sonda cada vez que ela se comunica. Veja [Executar a sonda](#executar-a-sonda). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Número máximo de resultados de verificação agrupados pela sonda em uma solicitação em lote para o OneUptime, de 1 a 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Espera máxima em milissegundos antes de a sonda enviar um lote parcial de resultados, de 0 a 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Número máximo de resultados não enviados mantidos em memória na sonda enquanto o OneUptime está ocupado, de 1 a 50000. |
 
 ### Descoberta de rede
 

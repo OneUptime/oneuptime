@@ -88,7 +88,7 @@ Deretter, omtrent i rekkefølge etter nytte:
 
 ## Hvor alt ligger
 
-Når du har åpnet en statusside, er den egne venstremenyen delt inn i åtte seksjoner. Bruk den som kart for resten av denne delen av dokumentasjonen.
+Når du har åpnet en statusside, er den egne venstremenyen delt inn i syv seksjoner. Bruk den som kart for resten av denne delen av dokumentasjonen.
 
 | Seksjon | Hva den inneholder |
 | --- | --- |
@@ -96,10 +96,9 @@ Når du har åpnet en statusside, er den egne venstremenyen delt inn i åtte sek
 | **Ressurser** | Én skjerm **Ressurser** (gruppene til venstre, monitorene i den valgte gruppen til høyre). |
 | **Regler** | **Monitorregler**: regler som legger til hver monitor som samsvarer på siden, nå og senere. |
 | **Abonnenter** | **Abonnenter** (én side, med en fane for hver kanal: E-post, SMS, Slack, Microsoft Teams og Webhook), **Abonnentsinnstillinger**, **Varslingslogger**: hva som er sendt til abonnentene. |
-| **Merkevare** | **Merkevare** (logo, tittel, favicon, lenker, bunntekst, farger og språk, på én side), **Egendefinerte domener**, **HTML, CSS og JavaScript**. |
-| **Sikkerhet** | **Tilgang** (hvem som kan se siden), **Private brukere**, **Enkel pålogging** (én fane for SAML og én for OIDC), **SCIM**. |
+| **Merkevare** | **Utseende** (logo, tittel, favicon, lenker, bunntekst, farger, språk samt egendefinert HTML, CSS og JavaScript med forhåndsvisning i sanntid), **Egendefinerte domener**. |
 | **Utvikler** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter**: siden som kode. |
-| **Avansert** | **MCP**, **Innebygd status**, **Rapporter**, **Egendefinerte felt**, **Innstillinger**, **Revisjonslogger**, **Slett statusside**. |
+| **Avansert** | **Tilgang og sikkerhet** (hvem som kan se siden, private brukere, enkel pålogging for SAML og OIDC, og SCIM), **Deling og rapporter** (e-postrapporter, innebygd statusmerke og MCP), **Egendefinerte felt**, **Innstillinger**, **Revisjonslogger**, **Slett statusside**. |
 
 Bare **Oversikt** og **Ressurser**, det siden viser, starter åpne. Alle andre seksjoner starter sammenslått, slik som de lite brukte seksjonene i alle OneUptimes menyer: klikk på tittelen til en seksjon for å vise sidene i den. En seksjon åpner seg selv når du er på en av sidene i den, for eksempel **Innstillinger** eller **Abonnenter**.
 

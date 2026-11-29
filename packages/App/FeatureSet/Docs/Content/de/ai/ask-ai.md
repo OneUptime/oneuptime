@@ -3,7 +3,7 @@
 KI fragen ist der Chat von OneUptime über die Daten Ihres Projekts. Fragen Sie nach Logs, Traces, Metriken, Ausnahmen, Vorfällen, Warnungen, Monitoren, Bereitschaft, Statusseiten, SLOs, Runbooks oder Workflows: Der Chat fragt Ihr Projekt live ab, belegt jede Aussage mit einer Quelle und handelt für Sie, wenn Sie es erlauben.
 
 :::cards
-- [KI fragen öffnen](#ki-fragen-öffnen): Aus der Kopfzeile, per Tastatur, aus einem Diagramm oder über das Produktmenü.
+- [KI fragen öffnen](#ki-fragen-öffnen): Aus der Kopfzeile, per Tastatur, aus einem Diagramm oder über einen Unterhaltungslink.
 - [Was KI fragen sehen kann](#was-ki-fragen-sehen-kann): Die Daten, die der Chat für seine Antworten liest.
 - [Aktionen und Berechtigungsmodi](#aktionen-und-berechtigungsmodi): Legen Sie fest, ob er handeln darf und wann er vorher fragt.
 - [Aktionen erfolgen in Ihrem Namen](#aktionen-erfolgen-in-ihrem-namen): Ihre Berechtigungen, Ihr Name an jeder Änderung.
@@ -39,7 +39,7 @@ Eine Antwort auf „Wie mache ich …?“ endet mit einer Schaltfläche, die die
 | Auf jeder Seite | Klicken Sie in der Kopfzeile auf **KI fragen** oder drücken Sie `Ctrl` + `I` (`Cmd` + `I` auf einem Mac). Während Sie in ein Textfeld oder einen Editor tippen, bleibt die Tastenkombination die Kursiv-Taste des Editors. |
 | Die Befehlspalette | Drücken Sie `Ctrl` + `K` (`Cmd` + `K` auf einem Mac) und wählen Sie **KI fragen**. |
 | Ein Fehlermuster in den Logs oder die Befunde eines Diagramms | Klicken Sie auf **Mit KI erklären**: KI fragen öffnet sich mit den Belegen als Frage, die Sie vor dem Senden bearbeiten können. |
-| Das Produktmenü | Öffnen Sie **Produkte → KI → KI fragen**. KI fragen öffnet sich neben der Seite, auf der Sie waren. Jede Unterhaltung hat eine eigene Adresse, sodass Sie sie als Lesezeichen speichern und später wieder aufrufen können. |
+| Ein Unterhaltungslink | Öffnen Sie eine gespeicherte Unterhaltungsadresse (`/ai/chat`). KI fragen öffnet sich neben der Seite, auf der Sie waren. Jede Unterhaltung hat eine eigene Adresse, sodass Sie sie als Lesezeichen speichern und später wieder aufrufen können. |
 
 KI fragen öffnet sich am Rand des Fensters, und die Seite macht dafür Platz: Nichts wird dahinter verdeckt, sodass Sie auf der Seite weiterarbeiten, zu anderen Seiten wechseln und erneut fragen können. Ziehen Sie den Rand, um den Bereich breiter oder schmaler zu machen. Drücken Sie darin `Esc` oder klicken Sie erneut auf **KI fragen**, um der Seite das ganze Fenster zurückzugeben. Ist der Bereich offen, springt `Ctrl` + `I` (`Cmd` + `I` auf einem Mac) von der Seite in das Eingabefeld und schließt ihn von dort aus. Die Unterhaltung bleibt, wo Sie sie verlassen haben: Öffnen Sie KI fragen erneut, um weiterzumachen. Schließen Sie den Chat, während er noch antwortet, sagt ein Hinweis in der Ecke, wann die Antwort fertig ist, und öffnet sie. Auf einem Tablet oder Telefon, wo für beides kein Platz ist, öffnet er sich über der Seite und füllt auf einem Telefon den ganzen Bildschirm.
 

@@ -127,7 +127,7 @@ describe("Home Page & Shortcuts explains the products menu", () => {
     );
     expect(namesMissingOrOutOfOrder(SECTION, folded)).toEqual([]);
     expect(SECTION).toContain(
-      "Every other group (Observability, Security, AI, Code, Resources, Infrastructure, Cloud, Dashboards & Automation and Settings)",
+      "Every other group (Observability, Security, AI & Code, Resources, Infrastructure, Cloud, Dashboards & Automation and Settings)",
     );
   });
 

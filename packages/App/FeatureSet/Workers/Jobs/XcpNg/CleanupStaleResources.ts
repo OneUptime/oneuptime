@@ -4,8 +4,11 @@ import logger from "Common/Server/Utils/Logger";
 import XcpNgPoolService from "Common/Server/Services/XcpNgPoolService";
 import XcpNgResourceService from "Common/Server/Services/XcpNgResourceService";
 import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * ------------------------------------------------------------------
@@ -33,7 +36,7 @@ import ObjectID from "Common/Types/ObjectID";
 RunCron(
   "XcpNg:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
       try {
         await XcpNgPoolService.markDisconnectedPools();
@@ -43,46 +46,76 @@ RunCron(
         );
       }
 
-      const connectedPools: Array<XcpNgPool> = await XcpNgPoolService.findBy({
-        query: {
-          otelCollectorStatus: "connected",
-        },
-        select: {
-          _id: true,
-          projectId: true,
-          lastSeenAt: true,
-        },
-        skip: 0,
-        limit: LIMIT_MAX,
-        props: { isRoot: true },
-      });
-
       let totalDeleted: number = 0;
-      for (const pool of connectedPools) {
-        if (!pool._id || !pool.projectId) {
-          continue;
+      let totalPools: number = 0;
+      let afterId: string | null = null;
+
+      while (!deadline.hasPassed()) {
+        const connectedPools: Array<XcpNgPool> = await XcpNgPoolService.findBy({
+          query: {
+            otelCollectorStatus: "connected",
+            ...(afterId
+              ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+              : {}),
+          },
+          select: {
+            _id: true,
+            projectId: true,
+            lastSeenAt: true,
+          },
+          sort: {
+            _id: SortOrder.Ascending,
+          },
+          skip: 0,
+          limit: LIMIT_MAX,
+          props: { isRoot: true },
+        });
+
+        if (connectedPools.length === 0) {
+          break;
         }
 
-        const cutoff: Date = XcpNgResourceService.getStaleThresholdDate(
-          pool.lastSeenAt || undefined,
-        );
+        totalPools += connectedPools.length;
 
-        try {
-          totalDeleted += await XcpNgResourceService.deleteStaleForPool({
-            projectId: pool.projectId,
-            xcpNgPoolId: new ObjectID(pool._id.toString()),
-            olderThan: cutoff,
-          });
-        } catch (err) {
-          logger.error(
-            `XcpNg:CleanupStaleResources: stale inventory delete failed for XCP-ng pool ${pool._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+        for (const pool of connectedPools) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          if (!pool._id || !pool.projectId) {
+            continue;
+          }
+
+          const cutoff: Date = XcpNgResourceService.getStaleThresholdDate(
+            pool.lastSeenAt || undefined,
           );
+
+          try {
+            totalDeleted += await XcpNgResourceService.deleteStaleForPool({
+              projectId: pool.projectId,
+              xcpNgPoolId: new ObjectID(pool._id.toString()),
+              olderThan: cutoff,
+            });
+          } catch (err) {
+            logger.error(
+              `XcpNg:CleanupStaleResources: stale inventory delete failed for XCP-ng pool ${pool._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
+
+        const lastId: string | undefined =
+          connectedPools[connectedPools.length - 1]?._id?.toString();
+
+        if (connectedPools.length < LIMIT_MAX || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
       }
 
       if (totalDeleted > 0) {
         logger.debug(
-          `XcpNg:CleanupStaleResources: pruned ${totalDeleted} stale XcpNgResource row(s) across ${connectedPools.length} pool(s)`,
+          `XcpNg:CleanupStaleResources: pruned ${totalDeleted} stale XcpNgResource row(s) across ${totalPools} pool(s)`,
         );
       }
     } catch (err) {

@@ -141,7 +141,7 @@ What is logged:
 
 - The run's log hides the block's **System Instructions**, **Prompt**, **Context** and **Response**. Later blocks can still use them during the run, and a block you insert one into logs it by its own rules, so inserting one is a choice to show it.
 - The provider, model, token counts, **LLM Log ID** and a safe error message stay visible, for operations and billing. A provider's raw error is kept out of every log, because a provider can repeat the request in it.
-- Each call is listed under **Project Settings → AI → AI Logs** with its provider, model, status, tokens, cost and billing, without the prompt, the response or the raw error.
+- Each call is listed under **Project Settings → AI → AI Activity** with its provider, model, status, tokens, cost and billing, without the prompt, the response or the raw error.
 
 What it needs, and what it costs:
 

@@ -6,6 +6,8 @@ import React, {
 } from "react";
 import Card from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Link from "Common/UI/Components/Link/Link";
+import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import {
@@ -59,6 +61,10 @@ export interface ComponentProps {
    * means some frames stay minified for a reason an operator can fix.
    */
   skippedSourceMapCount?: number | undefined;
+  /** Route to Source Maps management, surfaced beside minified stack frames (#11684). */
+  sourceMapsRoute?: Route | undefined;
+  /** Release string (service.version) associated with this exception occurrence. */
+  release?: string | undefined;
 }
 
 type StackTraceTab = "frames" | "raw";
@@ -159,6 +165,7 @@ export const SourceSnippetBlock: FunctionComponent<SourceSnippetProps> = ({
 
 interface FrameDetailPanelProps {
   frame: ResolvedStackFrame;
+  sourceMapsRoute?: Route | undefined;
 }
 
 interface FrameDetailRow {
@@ -170,6 +177,7 @@ interface FrameDetailRow {
 
 const FrameDetailPanel: FunctionComponent<FrameDetailPanelProps> = ({
   frame,
+  sourceMapsRoute,
 }: FrameDetailPanelProps): ReactElement => {
   const translator: Translator = useTranslator();
   const location: FrameDisplayLocation = getFrameDisplayLocation(frame);
@@ -276,6 +284,22 @@ const FrameDetailPanel: FunctionComponent<FrameDetailPanelProps> = ({
           fileName={location.fileName}
         />
       )}
+
+      {!frame.resolved && sourceMapsRoute && (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs text-gray-700">
+          <span>
+            {translator.translateText("This frame is not source mapped yet.")}
+          </span>
+          <Link
+            to={sourceMapsRoute}
+            dataTestId="stack-frame-detail-upload-source-map"
+            className="inline-flex flex-none items-center gap-1 font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+          >
+            <Icon icon={IconProp.Code} className="h-3.5 w-3.5" />
+            <span>{translator.translateText("Upload source map")}</span>
+          </Link>
+        </div>
+      )}
     </div>
   );
 };
@@ -288,6 +312,7 @@ interface FrameRowProps {
   isExpanded: boolean;
   isTopAppFrame: boolean;
   onToggle: () => void;
+  sourceMapsRoute?: Route | undefined;
 }
 
 const FrameRow: FunctionComponent<FrameRowProps> = ({
@@ -296,6 +321,7 @@ const FrameRow: FunctionComponent<FrameRowProps> = ({
   isExpanded,
   isTopAppFrame,
   onToggle,
+  sourceMapsRoute,
 }: FrameRowProps): ReactElement => {
   const translator: Translator = useTranslator();
   const displayLocation: FrameDisplayLocation = getFrameDisplayLocation(frame);
@@ -410,7 +436,9 @@ const FrameRow: FunctionComponent<FrameRowProps> = ({
         </span>
       </button>
 
-      {isExpanded && <FrameDetailPanel frame={frame} />}
+      {isExpanded && (
+        <FrameDetailPanel frame={frame} sourceMapsRoute={sourceMapsRoute} />
+      )}
     </li>
   );
 };
@@ -868,6 +896,34 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
           </div>
         )}
 
+        {hasFrames &&
+          resolvedFrameCount < frames.length &&
+          props.sourceMapsRoute && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs text-gray-700"
+              data-testid="stack-trace-upload-source-map-banner"
+            >
+              <span>
+                {props.release
+                  ? translator.translateTemplate(
+                      "Some stack frames are minified. Upload source maps for release {{release}} to see original source code.",
+                      { release: props.release },
+                    )
+                  : translator.translateText(
+                      "Some stack frames are minified. Upload source maps to see original source code.",
+                    )}
+              </span>
+              <Link
+                to={props.sourceMapsRoute}
+                dataTestId="stack-frame-upload-source-map"
+                className="inline-flex flex-none items-center gap-1 font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+              >
+                <Icon icon={IconProp.Code} className="h-3.5 w-3.5" />
+                <span>{translator.translateText("Upload source map")}</span>
+              </Link>
+            </div>
+          )}
+
         {activeTab === "frames" && hasFrames && (
           <div className="-mx-5 border-y border-gray-100 md:-mx-6">
             {(headline || crashLocation) && (
@@ -964,6 +1020,7 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
                       originalIndex={item.originalIndex}
                       isExpanded={openFrames.has(item.originalIndex)}
                       isTopAppFrame={item.isTopAppFrame}
+                      sourceMapsRoute={props.sourceMapsRoute}
                       onToggle={() => {
                         toggleFrame(item.originalIndex);
                       }}

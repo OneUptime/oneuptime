@@ -132,6 +132,15 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/App/FeatureSet/Runbook/API/Runbook.ts": {
     "advanceStep RunbookExecution": Why.Recorded,
   },
+  /*
+   * Per-step progress updates written by OneUptime as a runbook executes
+   * (#11749): the run itself records what each step did, and terminal
+   * transitions still go through updateOneById.
+   */
+  "packages/App/FeatureSet/Runbook/Services/RunRunbook.ts": {
+    "RunRunbook.persistStepExecutions RunbookExecution": Why.Automation,
+    "RunRunbook.runExecution RunbookExecution": Why.Automation,
+  },
   "packages/App/FeatureSet/Telemetry/API/ProbeIngest/DataSecurity.ts": {
     "(module) DataStore": Why.Reported,
   },
@@ -139,8 +148,7 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     "processIncomingEmailFromQueue Monitor": Why.Reported,
   },
   "packages/App/FeatureSet/Telemetry/Utils/Exception.ts": {
-    "ExceptionUtil.saveOrUpdateTelemetryExceptionsBatch TelemetryException":
-      Why.Reported,
+    "ExceptionUtil.upsertAggregatedRows TelemetryException": Why.Reported,
   },
   // The monitors measured before firstMeasuredAt was kept, stamped (#8899).
   "packages/App/FeatureSet/Workers/DataMigrations/BackfillMonitorFirstMeasuredAt.ts":
@@ -226,10 +234,12 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     },
   "packages/App/FeatureSet/Workers/Jobs/IncomingEmailMonitor/CheckOnlineStatus.ts":
     {
+      "checkOnlineStatusPage Monitor": Why.Bookkeeping,
       "stampStatusCheckedAt Monitor": Why.Bookkeeping,
     },
   "packages/App/FeatureSet/Workers/Jobs/IncomingRequestMonitor/CheckHeartbeat.ts":
     {
+      "checkHeartbeatPage Monitor": Why.Bookkeeping,
       "stampStatusCheckedAt Monitor": Why.Bookkeeping,
     },
   /*
@@ -405,6 +415,16 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
      * moved monitors need different stamps.
      */
     "Service.keepWhatTheTemplateChangeLeaves Monitor": Why.FollowOn,
+    /*
+     * Recomputes derived probe-connection flags (isAllProbesDisconnectedFromThisMonitor,
+     * isNoProbeEnabledOnThisMonitor) in set-based batches when a probe changes status (#11746).
+     */
+    "Service.syncProbeMonitorsSetBased Monitor": Why.Derived,
+    /*
+     * Cache-invalidation pass-through wrapper around DatabaseService.updateColumnsByIdWithoutHooks
+     * (#11746); every caller of MonitorService.updateColumnsByIdWithoutHooks is decided on its own.
+     */
+    "Service.updateColumnsByIdWithoutHooks *": Why.Bookkeeping,
   },
   "packages/Common/Server/Services/MonitorTestService.ts": {
     "Service.claimMonitorTestsForProbing MonitorTest": Why.Bookkeeping,

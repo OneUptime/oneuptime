@@ -1,13 +1,9 @@
-import { DashboardApiInternalUrl } from "Common/Server/EnvironmentConfig";
+import DashboardAPI from "Common/Server/API/DashboardAPI";
 import { PublicDashboardApiRoute } from "Common/ServiceRoute";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
-import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
-import HTTPResponse from "Common/Types/API/HTTPResponse";
-import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
-import API from "Common/Utils/API";
 import applyPublicPageNotFound, {
   PUBLIC_PAGE_NOT_FOUND,
   PublicPageNotFound,
@@ -84,41 +80,34 @@ export const getPublicDashboardData: (
     let description: string = "View dashboard metrics and insights.";
 
     /*
-     * The /seo API resolves an id or a custom domain, so preview URLs
-     * (/public-dashboard/:dashboardId) go through it too: for the
-     * dashboard's title and description, and to learn whether its link
-     * answers at all.
+     * Direct in-process cached SEO lookup via DashboardAPI (eliminating HTTP
+     * self-loopback inside the combined App container). Resolves an id or a
+     * custom domain through the same PublicDashboardAccessPolicy and
+     * DashboardReadCache path as /api/dashboard/seo.
      */
     logger.debug(
-      `Pinging the API with dashboardIdOrDomain: ${dashboardIdOrDomain}`,
+      `Reading public dashboard SEO in-process for dashboardIdOrDomain: ${dashboardIdOrDomain}`,
       { service: "frontend" },
     );
-    const response: HTTPErrorResponse | HTTPResponse<JSONObject> =
-      await API.get({
-        url: URL.fromString(DashboardApiInternalUrl.toString()).addRoute(
-          `/seo/${dashboardIdOrDomain}`,
-        ),
-      });
+
+    let seoData: JSONObject | null = null;
+
+    const seoResult:
+      | { status: "ok"; data: JSONObject; isOpenToEveryone: boolean }
+      | { status: "not_found" }
+      | { status: "error" } =
+      await DashboardAPI.getSeoByIdOrDomain(dashboardIdOrDomain);
 
     // Not found is an answer, not a failed lookup.
-    if (response instanceof HTTPErrorResponse && response.statusCode === 404) {
+    if (seoResult.status === "not_found") {
       logger.debug("The dashboard API knows no such public dashboard", {
         service: "frontend",
       });
       return PUBLIC_PAGE_NOT_FOUND;
     }
 
-    let seoData: JSONObject | null = null;
-
-    if (response instanceof HTTPErrorResponse) {
-      logger.debug(`Received error response from API: ${response}`, {
-        service: "frontend",
-      });
-    } else {
-      logger.debug("Successfully received response from API", {
-        service: "frontend",
-      });
-      seoData = response.data || null;
+    if (seoResult.status === "ok") {
+      seoData = seoResult.data || null;
     }
 
     if (isPreview) {

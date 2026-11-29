@@ -6,6 +6,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ProductKey from "Common/Types/Product/ProductKey";
 import {
   HOME_NAV_BAR_ITEM_ID,
+  MoreMenuHub,
   NavItem,
   MoreMenuItem,
 } from "Common/UI/Components/Navbar/NavBar";
@@ -60,8 +61,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
    * systems with.
    */
   const securityCategory: string = t("navbar.categories.security", "Security");
-  const aiCategory: string = t("navbar.categories.ai", "AI");
-  const codeCategory: string = t("navbar.categories.code", "Code");
+  const aiCategory: string = t("navbar.categories.ai", "AI & Code");
   const resourcesCategory: string = t("navbar.categories.resources");
   const infrastructureCategory: string = t(
     "navbar.categories.infrastructure",
@@ -77,6 +77,75 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
     "navbar.categories.analyticsAutomation",
   );
   const settingsCategory: string = t("navbar.categories.settings");
+
+  /*
+   * Cohesive hubs for the 13 Infrastructure and 3 Cloud platforms so people
+   * scan 5 clear hubs instead of 16 fragmented peer cards, while every
+   * individual product keeps its own route, ProductKey and Search aliases.
+   */
+  const hostsAndNetworkHub: MoreMenuHub = {
+    id: "hosts-and-network",
+    title: t("navbar.hubs.hostsAndNetworkTitle", "Hosts & Network"),
+    isTitleTranslated: true,
+    description: t(
+      "navbar.hubs.hostsAndNetworkDescription",
+      "Servers, network devices and IoT fleets.",
+    ),
+    isDescriptionTranslated: true,
+    icon: IconProp.Server,
+    iconColor: "slate",
+  };
+  const containersAndClustersHub: MoreMenuHub = {
+    id: "containers-and-clusters",
+    title: t("navbar.hubs.containersAndClustersTitle", "Containers & Clusters"),
+    isTitleTranslated: true,
+    description: t(
+      "navbar.hubs.containersAndClustersDescription",
+      "Kubernetes, Docker, Docker Swarm and Podman.",
+    ),
+    isDescriptionTranslated: true,
+    icon: IconProp.Kubernetes,
+    iconColor: "blue",
+  };
+  const virtualizationHub: MoreMenuHub = {
+    id: "virtualization-and-private-cloud",
+    title: t(
+      "navbar.hubs.virtualizationTitle",
+      "Virtualization & Private Cloud",
+    ),
+    isTitleTranslated: true,
+    description: t(
+      "navbar.hubs.virtualizationDescription",
+      "Proxmox, OpenStack, VMware and XCP-ng.",
+    ),
+    isDescriptionTranslated: true,
+    icon: IconProp.ServerStack,
+    iconColor: "blue",
+  };
+  const storageHub: MoreMenuHub = {
+    id: "storage",
+    title: t("navbar.hubs.storageTitle", "Storage"),
+    isTitleTranslated: true,
+    description: t(
+      "navbar.hubs.storageDescription",
+      "Ceph clusters and enterprise storage arrays.",
+    ),
+    isDescriptionTranslated: true,
+    icon: IconProp.StorageArray,
+    iconColor: "blue",
+  };
+  const cloudHub: MoreMenuHub = {
+    id: "cloud",
+    title: t("navbar.hubs.cloudTitle", "Cloud"),
+    isTitleTranslated: true,
+    description: t(
+      "navbar.hubs.cloudDescription",
+      "Cloud accounts, managed app platforms and serverless functions.",
+    ),
+    isDescriptionTranslated: true,
+    icon: IconProp.Cloud,
+    iconColor: "blue",
+  };
 
   // Build the main navigation items - only Home now
   const navItems: NavItem[] = [
@@ -361,9 +430,13 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
     },
     {
       key: ProductKey.Llm,
-      title: t("navbar.items.llmObservabilityTitle", "AI / LLM"),
+      title: t("navbar.items.llmObservabilityTitle", "LLM Observability"),
       isTitleTranslated: true,
       keywords: [
+        // Its name before it became LLM Observability (#11669).
+        "ai / llm",
+        "ai/llm",
+        "ai llm",
         "large language models",
         "generative ai",
         "genai",
@@ -378,10 +451,10 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       ),
       isDescriptionTranslated: true,
       route: RouteUtil.populateRouteParams(RouteMap[PageMap.LLM] as Route),
-      // Every AI / LLM tab, not only the one the product opens on.
+      // Every LLM Observability tab, not only the one the product opens on.
       activeRoute: new Route(`/dashboard/${RouteParams.ProjectID}/llm`),
-      icon: IconProp.Sparkles,
-      iconColor: "violet",
+      icon: IconProp.CPUChip,
+      iconColor: "teal",
       category: observabilityCategory,
       isCategoryTranslated: true,
     },
@@ -455,7 +528,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       ],
       description: t(
         "navbar.items.securityEventsDescription",
-        "Detect threats in your security events, work them as cases, and respond with playbooks.",
+        "Detect threats in your security events, work them as cases, and automate your response.",
       ),
       isDescriptionTranslated: true,
       // The overview opens the product; every Security Events page keeps it lit.
@@ -500,31 +573,11 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       isCategoryTranslated: true,
     },
     /*
-     * AI. Ask AI opens the Ask AI panel, as the header's button does: the
-     * menu said "Chat", so a person looked for a Chat page and found the
-     * panel over Home (#7474). Chat stays a keyword, and the glossary's
-     * "Also called".
-     */
-    {
-      key: ProductKey.AIChat,
-      title: t("navbar.items.aiChatTitle", "Ask AI"),
-      isTitleTranslated: true,
-      keywords: ["chat", "ai chat", "copilot", "assistant", "ask ai"],
-      description: t(
-        "navbar.items.aiChatDescription",
-        "Chat with AI — it answers from your logs, traces, metrics, incidents, alerts and monitors, and cites every query.",
-      ),
-      isDescriptionTranslated: true,
-      route: RouteUtil.populateRouteParams(
-        RouteMap[PageMap.AI_COPILOT] as Route,
-      ),
-      activeRoute: RouteMap[PageMap.AI_COPILOT],
-      icon: IconProp.ChatBubbleLeftRight,
-      iconColor: "violet",
-      category: aiCategory,
-      isCategoryTranslated: true,
-    },
-    /*
+     * AI & Code. Ask AI lives permanently in the header (and Ctrl/Cmd + I
+     * and the command palette) rather than as a Products menu redirect stub;
+     * /ai/chat remains routed for bookmarks. AI Insights and Code sit here
+     * together instead of putting Code in a one-item top-level category.
+     *
      * AI Insights, as its page and its trail name it: the menu said
      * "Insights" over a page titled AI Insights (#7474). Insights stays a
      * keyword, and the glossary's "Also called".
@@ -593,7 +646,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       activeRoute: RouteMap[PageMap.CODE],
       icon: IconProp.Code,
       iconColor: "violet",
-      category: codeCategory,
+      category: aiCategory,
       isCategoryTranslated: true,
     },
     // Resources — the catalogs that span every kind of infrastructure
@@ -740,10 +793,18 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
         "frontend",
         "front end",
         "web vitals",
+        "product analytics",
+        "analytics",
+        "funnels",
+        "retention",
+        "user flows",
         "session replay",
         "user experience",
       ],
-      description: t("navbar.items.rumDescription"),
+      description: t(
+        "navbar.items.rumDescription",
+        "Real User Monitoring, Product Analytics and Session Replay for your web and mobile apps.",
+      ),
       isDescriptionTranslated: true,
       route: RouteUtil.populateRouteParams(
         RouteMap[PageMap.RUM_APPLICATIONS] as Route,
@@ -754,7 +815,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       category: resourcesCategory,
       isCategoryTranslated: true,
     },
-    // Infrastructure — one product per platform, most common first
+    // Infrastructure — grouped into 4 cohesive hubs, preserving every platform's route & search alias
     {
       key: ProductKey.Hosts,
       title: t("navbar.items.hostsTitle"),
@@ -768,6 +829,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "slate",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: hostsAndNetworkHub,
     },
     {
       key: ProductKey.Kubernetes,
@@ -784,6 +846,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: containersAndClustersHub,
     },
     {
       key: ProductKey.Docker,
@@ -800,6 +863,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: containersAndClustersHub,
     },
     {
       key: ProductKey.DockerSwarm,
@@ -819,6 +883,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: containersAndClustersHub,
     },
     {
       key: ProductKey.Podman,
@@ -835,6 +900,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: containersAndClustersHub,
     },
     {
       key: ProductKey.Proxmox,
@@ -860,6 +926,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: virtualizationHub,
     },
     {
       key: ProductKey.OpenStack,
@@ -888,6 +955,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: virtualizationHub,
     },
     {
       key: ProductKey.VMware,
@@ -914,6 +982,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: virtualizationHub,
     },
     {
       key: ProductKey.XcpNg,
@@ -945,6 +1014,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: virtualizationHub,
     },
     {
       key: ProductKey.Ceph,
@@ -964,6 +1034,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: storageHub,
     },
     {
       key: ProductKey.StorageArrays,
@@ -992,6 +1063,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: storageHub,
     },
     {
       key: ProductKey.Network,
@@ -1020,6 +1092,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "indigo",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: hostsAndNetworkHub,
     },
     {
       key: ProductKey.IoT,
@@ -1039,6 +1112,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: infrastructureCategory,
       isCategoryTranslated: true,
+      hub: hostsAndNetworkHub,
     },
     // Cloud: the accounts, the apps on the clouds' platforms, their functions.
     /*
@@ -1088,6 +1162,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: cloudCategory,
       isCategoryTranslated: true,
+      hub: cloudHub,
     },
     /*
      * The apps a managed app or container platform runs for you, found in
@@ -1135,6 +1210,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: cloudCategory,
       isCategoryTranslated: true,
+      hub: cloudHub,
     },
     {
       key: ProductKey.Serverless,
@@ -1157,6 +1233,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       iconColor: "blue",
       category: cloudCategory,
       isCategoryTranslated: true,
+      hub: cloudHub,
     },
     // Dashboards & Automation
     {

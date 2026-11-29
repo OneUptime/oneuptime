@@ -28,6 +28,11 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Telemetry Settings",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES, [
+      "Project",
+      "Settings",
+      "Privacy & Scrubbing",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_SCIM, [
       "Project",
       "Settings",
@@ -124,7 +129,7 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_AI_LOGS, [
       "Project",
       "Settings",
-      "AI Logs",
+      "AI Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_MCP_SERVER, [
       "Project",

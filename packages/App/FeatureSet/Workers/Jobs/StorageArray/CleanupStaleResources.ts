@@ -4,8 +4,11 @@ import logger from "Common/Server/Utils/Logger";
 import StorageArrayService from "Common/Server/Services/StorageArrayService";
 import StorageArrayResourceService from "Common/Server/Services/StorageArrayResourceService";
 import StorageArray from "Common/Models/DatabaseModels/StorageArray";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * ------------------------------------------------------------------
@@ -54,13 +57,8 @@ const JOB_NAME: string = "StorageArray:CleanupStaleResources";
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (): Promise<void> => {
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     try {
-      /*
-       * Step 1: flip stale arrays to disconnected so step 2 skips them.
-       * Its own try block — a failure here must not stop the prune, and
-       * vice versa.
-       */
       try {
         await StorageArrayService.markDisconnectedArrays();
       } catch (err) {
@@ -69,60 +67,81 @@ RunCron(
         );
       }
 
-      /*
-       * Step 2: prune stale inventory rows for arrays that are still
-       * believed to be connected.
-       */
-      const connectedArrays: Array<StorageArray> =
-        await StorageArrayService.findBy({
-          query: {
-            otelCollectorStatus: "connected",
-          },
-          select: {
-            _id: true,
-            projectId: true,
-            lastSeenAt: true,
-          },
-          skip: 0,
-          limit: LIMIT_MAX,
-          props: { isRoot: true },
-        });
-
-      if (connectedArrays.length === 0) {
-        return;
-      }
-
       let totalDeleted: number = 0;
-      for (const array of connectedArrays) {
-        if (!array._id) {
-          continue;
+      let totalArrays: number = 0;
+      let afterId: string | null = null;
+
+      while (!deadline.hasPassed()) {
+        const connectedArrays: Array<StorageArray> =
+          await StorageArrayService.findBy({
+            query: {
+              otelCollectorStatus: "connected",
+              ...(afterId
+                ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+                : {}),
+            },
+            select: {
+              _id: true,
+              projectId: true,
+              lastSeenAt: true,
+            },
+            sort: {
+              _id: SortOrder.Ascending,
+            },
+            skip: 0,
+            limit: LIMIT_MAX,
+            props: { isRoot: true },
+          });
+
+        if (connectedArrays.length === 0) {
+          break;
         }
 
-        // Anchor both cutoffs to this array's lastSeenAt (see header).
-        const anchor: Date | undefined = array.lastSeenAt || undefined;
-        const olderThan: Date =
-          StorageArrayResourceService.getStaleThresholdDate(anchor);
-        const slowScrapeOlderThan: Date =
-          StorageArrayResourceService.getSlowScrapeStaleThresholdDate(anchor);
+        totalArrays += connectedArrays.length;
 
-        try {
-          const deleted: number =
-            await StorageArrayResourceService.deleteStaleForArray({
-              storageArrayId: new ObjectID(array._id.toString()),
-              olderThan: olderThan,
-              slowScrapeOlderThan: slowScrapeOlderThan,
-            });
-          totalDeleted += deleted;
-        } catch (err) {
-          logger.error(
-            `${JOB_NAME}: deleteStaleForArray failed for storage array ${array._id.toString()} (project ${array.projectId?.toString() || "unknown"}): ${err instanceof Error ? err.message : String(err)}`,
-          );
+        for (const array of connectedArrays) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          if (!array._id) {
+            continue;
+          }
+
+          const anchor: Date | undefined = array.lastSeenAt || undefined;
+          const olderThan: Date =
+            StorageArrayResourceService.getStaleThresholdDate(anchor);
+          const slowScrapeOlderThan: Date =
+            StorageArrayResourceService.getSlowScrapeStaleThresholdDate(anchor);
+
+          try {
+            const deleted: number =
+              await StorageArrayResourceService.deleteStaleForArray({
+                storageArrayId: new ObjectID(array._id.toString()),
+                olderThan: olderThan,
+                slowScrapeOlderThan: slowScrapeOlderThan,
+              });
+            totalDeleted += deleted;
+          } catch (err) {
+            logger.error(
+              `${JOB_NAME}: deleteStaleForArray failed for storage array ${array._id.toString()} (project ${array.projectId?.toString() || "unknown"}): ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
+
+        const lastId: string | undefined =
+          connectedArrays[connectedArrays.length - 1]?._id?.toString();
+
+        if (connectedArrays.length < LIMIT_MAX || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
       }
 
       if (totalDeleted > 0) {
         logger.debug(
-          `${JOB_NAME}: pruned ${totalDeleted} stale StorageArrayResource row(s) across ${connectedArrays.length} connected storage array(s)`,
+          `${JOB_NAME}: pruned ${totalDeleted} stale StorageArrayResource row(s) across ${totalArrays} connected storage array(s)`,
         );
       }
     } catch (err) {

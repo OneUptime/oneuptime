@@ -1247,6 +1247,7 @@ import { AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499 } from
 import { AddIncomingCallPolicyGreetingLanguage1809188121549 } from "./1809188121549-AddIncomingCallPolicyGreetingLanguage";
 import { AddServiceCatalogMetadataAndCustomFields1809188140000 } from "./1809188140000-AddServiceCatalogMetadataAndCustomFields";
 import { AddServiceCatalogIndexesAndForeignKeyOnline1809188140001 } from "./1809188140001-AddServiceCatalogIndexesAndForeignKeyOnline";
+import { AddScheduledMaintenanceTemplateAffectedResources1809188140002 } from "./1809188140002-AddScheduledMaintenanceTemplateAffectedResources";
 import { AddApiKeyIsEnabledAndLastUsedAt1809188150000 } from "./1809188150000-AddApiKeyIsEnabledAndLastUsedAt";
 
 export default [
@@ -2499,5 +2500,6 @@ export default [
   AddShortRetentionLogBrinIndexes1809188131748,
   AddServiceCatalogMetadataAndCustomFields1809188140000,
   AddServiceCatalogIndexesAndForeignKeyOnline1809188140001,
+  AddScheduledMaintenanceTemplateAffectedResources1809188140002,
   AddApiKeyIsEnabledAndLastUsedAt1809188150000,
 ];

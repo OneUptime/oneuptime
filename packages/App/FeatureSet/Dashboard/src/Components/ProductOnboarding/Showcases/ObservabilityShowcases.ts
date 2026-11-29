@@ -282,8 +282,8 @@ export const EXCEPTIONS_SHOWCASE: ResourceShowcase = {
 };
 
 export const LLM_SHOWCASE: ResourceShowcase = {
-  icon: IconProp.Sparkles,
-  eyebrow: translationKey("AI / LLM"),
+  icon: IconProp.CPUChip,
+  eyebrow: translationKey("LLM Observability"),
   title: translationKey("See what your AI features say, and what they cost"),
   description: translationKey(
     "Send your LLM calls as OpenTelemetry traces. See every conversation with its tokens, cost and latency, and the calls that failed.",

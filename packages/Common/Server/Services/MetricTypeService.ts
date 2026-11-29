@@ -14,10 +14,18 @@ import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
 import CountBy from "../Types/Database/CountBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import FindBy from "../Types/Database/FindBy";
-import { OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
+import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
+import QueryHelper from "../Types/Database/QueryHelper";
 import QueryUtil from "../Types/Database/QueryUtil";
 import ReadPermission from "../Types/Database/Permissions/ReadPermission";
 import UpdateBy from "../Types/Database/UpdateBy";
+import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
+import { AggregationTemporality } from "../../Models/AnalyticsModels/Metric";
+import CacheGenerations from "../Infrastructure/CacheGenerations";
+import GlobalCache from "../Infrastructure/GlobalCache";
+import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
+import Redis from "../Infrastructure/Redis";
+import logger from "../Utils/Logger";
 import TelemetryReadScopeUtil, {
   TelemetryReadScope,
 } from "../Utils/Telemetry/TelemetryReadScope";
@@ -25,9 +33,329 @@ import { combineWithPrivacyClause } from "../Utils/PrivacyFilterUtil";
 import PerProjectReadScope from "../Utils/Telemetry/PerProjectReadScope";
 import { Raw } from "typeorm";
 
+interface CachedMetricTypeCatalogEntry {
+  name: string;
+  unit?: string | undefined;
+  isMonotonic?: boolean | undefined;
+  aggregationTemporality?: AggregationTemporality | undefined;
+}
+
+const METRIC_TYPE_CATALOG_CACHE_MAX_ENTRIES: number = 50000;
+const METRIC_TYPE_CATALOG_CACHE_TTL_MS: number = 5 * 60 * 1000;
+const METRIC_TYPE_CATALOG_CACHE_TTL_SECONDS: number = 300;
+const METRIC_TYPE_CATALOG_REDIS_NAMESPACE: string = "metric-type-catalog";
+const METRIC_TYPE_CATALOG_MISSING_MARKER: string = "__MISSING__";
+
 export class Service extends ProjectReferencesService<Model> {
+  /*
+   * Bounded L1 + Redis L2 cache for metric catalog metadata
+   * (unit, isMonotonic, aggregationTemporality) per (projectId, name).
+   * Eliminates repeated Postgres reads during 1M-scale telemetry monitor
+   * evaluations (#11746). Generation-keyed per project via CacheGenerations
+   * so any MetricType write invalidates all pods cleanly.
+   */
+  private catalogCache: InMemoryTTLCache<CachedMetricTypeCatalogEntry | null> =
+    new InMemoryTTLCache<CachedMetricTypeCatalogEntry | null>(
+      METRIC_TYPE_CATALOG_CACHE_MAX_ENTRIES,
+    );
+
+  private generations: CacheGenerations = new CacheGenerations({
+    namespace: "metric-type-catalog-generation",
+    ttlSeconds: 24 * 60 * 60,
+    maxKeys: 20000,
+    description: "metric type catalog",
+  });
+
   public constructor() {
     super(Model);
+  }
+
+  public clearCatalogCache(): void {
+    this.catalogCache.clear();
+    this.generations.clear();
+  }
+
+  public async invalidateCatalogCacheForProjects(
+    projectIds: Array<ObjectID | string | null | undefined>,
+  ): Promise<void> {
+    const keys: Array<string> = projectIds
+      .map((projectId: ObjectID | string | null | undefined): string => {
+        return projectId ? projectId.toString().toLowerCase() : "";
+      })
+      .filter((key: string): boolean => {
+        return Boolean(key);
+      });
+
+    if (keys.length === 0) {
+      return;
+    }
+
+    await this.generations.bump(keys);
+  }
+
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    _onCreate: OnCreate<Model>,
+    createdItem: Model,
+  ): Promise<Model> {
+    if (createdItem.projectId) {
+      await this.invalidateCatalogCacheForProjects([createdItem.projectId]);
+    }
+    return createdItem;
+  }
+
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    _updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    const projectIds: Array<ObjectID | string | null | undefined> = [];
+    if (onUpdate.updateBy.props?.tenantId) {
+      projectIds.push(onUpdate.updateBy.props.tenantId);
+    }
+    const queryProjectId: unknown = (
+      onUpdate.updateBy.query as Record<string, unknown> | undefined
+    )?.["projectId"];
+    if (
+      queryProjectId instanceof ObjectID ||
+      typeof queryProjectId === "string"
+    ) {
+      projectIds.push(queryProjectId);
+    }
+    if (projectIds.length > 0) {
+      await this.invalidateCatalogCacheForProjects(projectIds);
+    }
+    return onUpdate;
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    _itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    const projectIds: Array<ObjectID | string | null | undefined> = [];
+    if (onDelete.deleteBy.props?.tenantId) {
+      projectIds.push(onDelete.deleteBy.props.tenantId);
+    }
+    const queryProjectId: unknown = (
+      onDelete.deleteBy.query as Record<string, unknown> | undefined
+    )?.["projectId"];
+    if (
+      queryProjectId instanceof ObjectID ||
+      typeof queryProjectId === "string"
+    ) {
+      projectIds.push(queryProjectId);
+    }
+    if (projectIds.length > 0) {
+      await this.invalidateCatalogCacheForProjects(projectIds);
+    }
+    return onDelete;
+  }
+
+  private static toCatalogModel(entry: CachedMetricTypeCatalogEntry): Model {
+    const model: Model = new Model();
+    model.name = entry.name;
+    if (entry.unit !== undefined) {
+      model.unit = entry.unit;
+    }
+    if (entry.isMonotonic !== undefined) {
+      model.isMonotonic = entry.isMonotonic;
+    }
+    if (entry.aggregationTemporality !== undefined) {
+      model.aggregationTemporality = entry.aggregationTemporality;
+    }
+    return model;
+  }
+
+  /**
+   * Read catalog metadata (`name`, `unit`, `isMonotonic`, `aggregationTemporality`)
+   * for a set of metric names in one project, backed by a bounded L1 + Redis L2
+   * cache invalidated on MetricType writes (#11746).
+   *
+   * Bypasses caching when Redis is disconnected so cross-pod invalidations are
+   * never silently skipped (and non-Redis unit tests stay deterministic).
+   */
+  @CaptureSpan()
+  public async getCatalogByNames(data: {
+    projectId: ObjectID;
+    names: Array<string>;
+  }): Promise<Array<Model>> {
+    const uniqueNames: Array<string> = Array.from(
+      new Set(
+        data.names.filter((name: string): boolean => {
+          return Boolean(name);
+        }),
+      ),
+    );
+
+    if (uniqueNames.length === 0) {
+      return [];
+    }
+
+    if (!Redis.isConnected()) {
+      return await this.findBy({
+        query: {
+          projectId: data.projectId,
+          name: QueryHelper.any(uniqueNames),
+        },
+        select: {
+          name: true,
+          unit: true,
+          isMonotonic: true,
+          aggregationTemporality: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+    }
+
+    const projectIdStr: string = data.projectId.toString().toLowerCase();
+    const generation: string = await this.generations.get(projectIdStr);
+    const cacheKeyFor: (name: string) => string = (name: string): string => {
+      return `${projectIdStr}:${generation}:${name}`;
+    };
+
+    const resolved: Map<string, CachedMetricTypeCatalogEntry | null> =
+      new Map();
+    const l1MissNames: Array<string> = [];
+
+    for (const name of uniqueNames) {
+      const hit: CachedMetricTypeCatalogEntry | null | undefined =
+        this.catalogCache.get(cacheKeyFor(name));
+      if (hit !== undefined) {
+        resolved.set(name, hit);
+      } else {
+        l1MissNames.push(name);
+      }
+    }
+
+    const dbMissNames: Array<string> = [];
+
+    if (l1MissNames.length > 0) {
+      try {
+        const redisKeys: Array<string> = l1MissNames.map(cacheKeyFor);
+        const redisValues: Array<string | null> = await GlobalCache.getStrings(
+          METRIC_TYPE_CATALOG_REDIS_NAMESPACE,
+          redisKeys,
+        );
+
+        l1MissNames.forEach((name: string, index: number): void => {
+          const raw: string | null | undefined = redisValues[index];
+          if (raw === null || raw === undefined) {
+            dbMissNames.push(name);
+            return;
+          }
+
+          if (raw === METRIC_TYPE_CATALOG_MISSING_MARKER) {
+            this.catalogCache.set(
+              cacheKeyFor(name),
+              null,
+              METRIC_TYPE_CATALOG_CACHE_TTL_MS,
+            );
+            resolved.set(name, null);
+            return;
+          }
+
+          try {
+            const parsed: CachedMetricTypeCatalogEntry = JSON.parse(
+              raw,
+            ) as CachedMetricTypeCatalogEntry;
+            this.catalogCache.set(
+              cacheKeyFor(name),
+              parsed,
+              METRIC_TYPE_CATALOG_CACHE_TTL_MS,
+            );
+            resolved.set(name, parsed);
+          } catch {
+            dbMissNames.push(name);
+          }
+        });
+      } catch (err) {
+        logger.debug(
+          "MetricType catalog Redis read failed; falling back to DB",
+        );
+        logger.debug(err);
+        dbMissNames.push(...l1MissNames);
+      }
+    }
+
+    if (dbMissNames.length > 0) {
+      const dbRows: Array<Model> = await this.findBy({
+        query: {
+          projectId: data.projectId,
+          name: QueryHelper.any(dbMissNames),
+        },
+        select: {
+          name: true,
+          unit: true,
+          isMonotonic: true,
+          aggregationTemporality: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      const foundByName: Map<string, CachedMetricTypeCatalogEntry> = new Map();
+      for (const row of dbRows) {
+        if (!row.name) {
+          continue;
+        }
+        foundByName.set(row.name, {
+          name: row.name,
+          unit: row.unit,
+          isMonotonic: row.isMonotonic,
+          aggregationTemporality: row.aggregationTemporality,
+        });
+      }
+
+      const redisWrites: Array<{ key: string; value: string }> = [];
+      for (const name of dbMissNames) {
+        const entry: CachedMetricTypeCatalogEntry | null =
+          foundByName.get(name) ?? null;
+        const key: string = cacheKeyFor(name);
+        this.catalogCache.set(key, entry, METRIC_TYPE_CATALOG_CACHE_TTL_MS);
+        resolved.set(name, entry);
+        redisWrites.push({
+          key: key,
+          value:
+            entry === null
+              ? METRIC_TYPE_CATALOG_MISSING_MARKER
+              : JSON.stringify(entry),
+        });
+      }
+
+      if (redisWrites.length > 0) {
+        try {
+          await GlobalCache.setStrings(
+            METRIC_TYPE_CATALOG_REDIS_NAMESPACE,
+            redisWrites,
+            {
+              expiresInSeconds: METRIC_TYPE_CATALOG_CACHE_TTL_SECONDS,
+            },
+          );
+        } catch (err) {
+          logger.debug("MetricType catalog Redis write failed");
+          logger.debug(err);
+        }
+      }
+    }
+
+    const models: Array<Model> = [];
+    for (const name of uniqueNames) {
+      const entry: CachedMetricTypeCatalogEntry | null | undefined =
+        resolved.get(name);
+      if (entry) {
+        models.push(Service.toCatalogModel(entry));
+      }
+    }
+
+    return models;
   }
 
   /*

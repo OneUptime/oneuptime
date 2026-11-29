@@ -13,9 +13,11 @@
  * their own copy of the handler.
  */
 
+import StatusPageAPI from "Common/Server/API/StatusPageAPI";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
 import API, { APIRequestOptions } from "Common/Utils/API";
 import { handleRSS as handleFrontendRSS } from "../../FeatureSet/Frontend/Utils/StatusPage";
 import { handleRSS as handleStandaloneRSS } from "../../FeatureSet/StatusPage/src/Server/API/RSS";
@@ -90,17 +92,31 @@ function feedItem(id: string, title: string): JSONObject {
  * with HOSTILE in every title and description.
  */
 function mockHostileStatusPage(): void {
+  const seoPayload: JSONObject = {
+    _id: STATUS_PAGE_ID,
+    title: `Page ${HOSTILE}`,
+    description: `About ${HOSTILE}`,
+    enableSearchEngineIndexing: true,
+  };
+
+  jest.spyOn(StatusPageAPI, "getSeoByIdOrDomain").mockResolvedValue({
+    status: "ok",
+    data: seoPayload,
+    statusPageId: new ObjectID(STATUS_PAGE_ID),
+  });
+
+  jest.spyOn(StatusPageAPI, "getRssShownLists").mockResolvedValue({
+    lists: {
+      incidents: [feedItem("incident-1", "Outage")],
+      episodes: [],
+      announcements: [feedItem("announcement-1", "News")],
+      scheduledMaintenanceEvents: [feedItem("event-1", "Upgrade")],
+    },
+    isPublicCacheable: false,
+  });
+
   (jest.spyOn(API, "get") as unknown as SpiedApi).mockResolvedValue(
-    new HTTPResponse<JSONObject>(
-      200,
-      {
-        _id: STATUS_PAGE_ID,
-        title: `Page ${HOSTILE}`,
-        description: `About ${HOSTILE}`,
-        enableSearchEngineIndexing: true,
-      },
-      {},
-    ),
+    new HTTPResponse<JSONObject>(200, seoPayload, {}),
   );
 
   (jest.spyOn(API, "post") as unknown as SpiedApi).mockImplementation(

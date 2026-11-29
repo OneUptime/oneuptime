@@ -13,6 +13,10 @@ import {
   NextFunction,
 } from "../Utils/Express";
 import Response from "../Utils/Response";
+import DashboardReadCache, {
+  CachedDashboardImage,
+} from "../Utils/Dashboard/DashboardReadCache";
+import File from "../../Models/DatabaseModels/File";
 import BaseAPI from "./BaseAPI";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
@@ -47,7 +51,7 @@ import TelemetryAttributeService from "../Services/TelemetryAttributeService";
 import PublicDashboardResourceScopes from "../Utils/Dashboard/PublicDashboardResourceScopes";
 import { DashboardResourceScope } from "../../Types/Dashboard/DashboardResourceScope";
 import TelemetryType from "../../Types/Telemetry/TelemetryType";
-import { JSONObject } from "../../Types/JSON";
+import { JSONArray, JSONObject } from "../../Types/JSON";
 import AggregateBy from "../Types/AnalyticsDatabase/AggregateBy";
 import AggregatedResult from "../../Types/BaseDatabase/AggregatedResult";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
@@ -57,8 +61,12 @@ import MetricType from "../../Models/DatabaseModels/MetricType";
 import MetricService from "../Services/MetricService";
 import MetricTypeService from "../Services/MetricTypeService";
 import PositiveNumber from "../../Types/PositiveNumber";
-import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import AnalyticsDataModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
+import BaseModel, {
+  DatabaseBaseModelType,
+} from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import AnalyticsDataModel, {
+  AnalyticsBaseModelType,
+} from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import Incident from "../../Models/DatabaseModels/Incident";
 import Alert from "../../Models/DatabaseModels/Alert";
 import Monitor from "../../Models/DatabaseModels/Monitor";
@@ -505,10 +513,252 @@ const resolveDashboardIdOrThrow: ResolveDashboardIdOrThrowFunction = async (
   return getPublicDashboardIdOrThrow(dashboardIdOrDomain);
 };
 
+type DashboardImageRelation = "faviconFile" | "logoFile" | "darkThemeLogoFile";
+
+const DASHBOARD_IMAGE_MAX_AGE_SECONDS: number = 300;
+
 export default class DashboardAPI extends BaseAPI<
   Dashboard,
   DashboardServiceType
 > {
+  /*
+   * Direct in-process SEO lookup for the combined App container's Frontend
+   * server (eliminating HTTP self-loopback to /api/dashboard/seo/:id) and
+   * shared with the HTTP GET /seo/:dashboardIdOrDomain route.
+   */
+  public static async getSeoByIdOrDomain(
+    dashboardIdOrDomain: string,
+  ): Promise<
+    | { status: "ok"; data: JSONObject; isOpenToEveryone: boolean }
+    | { status: "not_found" }
+  > {
+    let dashboardId: ObjectID;
+
+    try {
+      dashboardId = await resolveDashboardIdOrThrow(dashboardIdOrDomain);
+    } catch (err) {
+      if (err instanceof NotFoundException) {
+        return { status: "not_found" };
+      }
+      throw err;
+    }
+
+    const access: PublicDashboardAccessResult =
+      await DashboardService.getPublicAccessForEveryone({
+        dashboardId,
+      });
+
+    if (access.access === PublicDashboardAccess.NotFound) {
+      return { status: "not_found" };
+    }
+
+    if (access.access === PublicDashboardAccess.Forbidden) {
+      return {
+        status: "ok",
+        isOpenToEveryone: false,
+        data: {
+          _id: dashboardId.toString(),
+          title: PUBLIC_DASHBOARD_DEFAULT_TITLE,
+          description: PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION,
+        },
+      };
+    }
+
+    const isOpenToEveryone: boolean =
+      access.access === PublicDashboardAccess.Granted;
+
+    const seo: JSONObject | null = await DashboardReadCache.getOrReadSeo({
+      dashboardId,
+      variant: isOpenToEveryone ? "open" : "locked",
+      read: async (): Promise<JSONObject | null> => {
+        const dashboard: Dashboard | null = await DashboardService.findOneById({
+          id: dashboardId,
+          select: isOpenToEveryone
+            ? {
+                _id: true,
+                name: true,
+                pageTitle: true,
+                description: true,
+                pageDescription: true,
+                theme: true,
+              }
+            : {
+                _id: true,
+                name: true,
+                pageTitle: true,
+                theme: true,
+              },
+          props: {
+            isRoot: true,
+          },
+        });
+
+        if (!dashboard) {
+          return null;
+        }
+
+        return {
+          _id: dashboard._id?.toString() || "",
+          title:
+            dashboard.pageTitle ||
+            dashboard.name ||
+            PUBLIC_DASHBOARD_DEFAULT_TITLE,
+          description:
+            (isOpenToEveryone
+              ? dashboard.pageDescription || dashboard.description
+              : "") || PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION,
+          /*
+           * Light, Dark or System, for the theme the page's HTML is sent
+           * with, so a dark dashboard - and its password prompt - is dark
+           * before the first paint. Read here the way the app reads it,
+           * so the two servers that render the page never decide what an
+           * empty column means. An IP allowlist's refusal above names
+           * none: Access Denied shows nothing of the dashboard, and
+           * follows the visitor.
+           */
+          [DASHBOARD_THEME_COLUMN]: parseDashboardTheme(dashboard.theme),
+        };
+      },
+    });
+
+    if (!seo) {
+      return { status: "not_found" };
+    }
+
+    return {
+      status: "ok",
+      isOpenToEveryone,
+      data: seo,
+    };
+  }
+
+  private static async readCachedDashboardViewConfig(
+    dashboardId: ObjectID,
+  ): Promise<Dashboard | null> {
+    return await DashboardReadCache.getOrReadViewConfig({
+      dashboardId,
+      read: async (): Promise<Dashboard | null> => {
+        return await DashboardService.findOneById({
+          id: dashboardId,
+          select: {
+            _id: true,
+            projectId: true,
+            dashboardViewConfig: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+    });
+  }
+
+  private static async readDashboardImage(
+    dashboardId: ObjectID,
+    relation: DashboardImageRelation,
+  ): Promise<{
+    bytes: Buffer;
+    fileType: string | undefined;
+    name: string | undefined;
+  } | null> {
+    const dashboard: Dashboard | null = await DashboardService.findOneById({
+      id: dashboardId,
+      select: {
+        _id: true,
+        projectId: true,
+        [relation]: SERVED_IMAGE_SELECT,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!dashboard) {
+      return null;
+    }
+
+    const owned: File | undefined = FileOwnership.keepProjectFile(
+      dashboard[relation],
+      dashboard.projectId,
+    );
+
+    if (!owned || !owned.file) {
+      return null;
+    }
+
+    let bytes: Buffer | null = null;
+    const rawFile: unknown = owned.file;
+
+    if (Buffer.isBuffer(rawFile)) {
+      bytes = rawFile;
+    } else if (
+      rawFile &&
+      typeof rawFile === "object" &&
+      (rawFile as { value?: { data?: unknown } }).value &&
+      Array.isArray((rawFile as { value: { data: unknown } }).value.data)
+    ) {
+      bytes = Buffer.from(
+        (rawFile as { value: { data: Array<number> } }).value.data,
+      );
+    } else if (typeof rawFile === "string") {
+      bytes = Buffer.from(rawFile, "base64");
+    }
+
+    if (!bytes || bytes.length === 0) {
+      return null;
+    }
+
+    return {
+      bytes,
+      fileType: owned.fileType?.toString(),
+      name: owned.name?.toString(),
+    };
+  }
+
+  private static async serveDashboardImage(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    relation: DashboardImageRelation;
+  }): Promise<void> {
+    const dashboardId: ObjectID = await resolveDashboardIdOrThrow(
+      data.req.params["dashboardIdOrDomain"] as string,
+    );
+
+    const accessResult: {
+      hasReadAccess: boolean;
+      isOpenToEveryone?: boolean | undefined;
+      error?: NotAuthenticatedException | ForbiddenException;
+    } = await DashboardService.hasReadAccess({
+      dashboardId,
+      req: data.req,
+    });
+
+    if (!accessResult.hasReadAccess) {
+      throw (
+        accessResult.error ||
+        new BadDataException("Access denied to this dashboard.")
+      );
+    }
+
+    const image: CachedDashboardImage | null =
+      await DashboardReadCache.getOrReadImage({
+        dashboardId,
+        relation: data.relation,
+        read: () => {
+          return DashboardAPI.readDashboardImage(dashboardId, data.relation);
+        },
+      });
+
+    if (!image) {
+      throw new NotFoundException("Dashboard image not found");
+    }
+
+    const cacheControl: string = `${
+      accessResult.isOpenToEveryone ? "public" : "private"
+    }, max-age=${DASHBOARD_IMAGE_MAX_AGE_SECONDS}`;
+
+    Response.sendCachedFileResponse(data.req, data.res, image, cacheControl);
+  }
   public constructor() {
     super(Dashboard, DashboardService);
 
@@ -643,83 +893,61 @@ export default class DashboardAPI extends BaseAPI<
       UserMiddleware.getPublicRouteUserMiddleware,
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
-          const dashboardId: ObjectID = await resolveDashboardIdOrThrow(
+          const result:
+            | { status: "ok"; data: JSONObject; isOpenToEveryone: boolean }
+            | { status: "not_found" } = await DashboardAPI.getSeoByIdOrDomain(
             req.params["dashboardIdOrDomain"] as string,
           );
 
-          const access: PublicDashboardAccessResult =
-            await DashboardService.getPublicAccessForEveryone({
-              dashboardId,
-            });
-
-          if (access.access === PublicDashboardAccess.NotFound) {
+          if (result.status === "not_found") {
             throw new NotFoundException(PUBLIC_DASHBOARD_NOT_FOUND_MESSAGE);
           }
 
-          if (access.access === PublicDashboardAccess.Forbidden) {
-            return Response.sendJsonObjectResponse(req, res, {
-              _id: dashboardId.toString(),
-              title: PUBLIC_DASHBOARD_DEFAULT_TITLE,
-              description: PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION,
-            });
-          }
-
-          const isOpenToEveryone: boolean =
-            access.access === PublicDashboardAccess.Granted;
-
-          const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: isOpenToEveryone
-                ? {
-                    _id: true,
-                    name: true,
-                    pageTitle: true,
-                    description: true,
-                    pageDescription: true,
-                    theme: true,
-                  }
-                : {
-                    _id: true,
-                    name: true,
-                    pageTitle: true,
-                    theme: true,
-                  },
-              props: {
-                isRoot: true,
-              },
-            });
-
-          if (!dashboard) {
-            throw new NotFoundException(PUBLIC_DASHBOARD_NOT_FOUND_MESSAGE);
-          }
-
-          return Response.sendJsonObjectResponse(req, res, {
-            _id: dashboard._id?.toString() || "",
-            title:
-              dashboard.pageTitle ||
-              dashboard.name ||
-              PUBLIC_DASHBOARD_DEFAULT_TITLE,
-            description:
-              (isOpenToEveryone
-                ? dashboard.pageDescription || dashboard.description
-                : "") || PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION,
-            /*
-             * Light, Dark or System, for the theme the page's HTML is sent
-             * with, so a dark dashboard - and its password prompt - is dark
-             * before the first paint. Read here the way the app reads it,
-             * so the two servers that render the page never decide what an
-             * empty column means. An IP allowlist's refusal above names
-             * none: Access Denied shows nothing of the dashboard, and
-             * follows the visitor.
-             */
-            [DASHBOARD_THEME_COLUMN]: parseDashboardTheme(dashboard.theme),
-          });
+          return Response.sendJsonObjectResponse(req, res, result.data);
         } catch (err) {
           next(err);
         }
       },
     );
+
+    /*
+     * Dedicated ETag-cached binary image routes for public dashboards
+     * (favicon, logo, dark-theme logo). Protected by the same public rate
+     * limiter, read-access check, and project-ownership guard as the other
+     * public dashboard routes so browsers/CDNs can cache images by ETag
+     * instead of re-fetching base64 blobs on every load.
+     */
+    const registerDashboardImageRoute: (
+      segment: string,
+      relation: DashboardImageRelation,
+    ) => void = (segment: string, relation: DashboardImageRelation): void => {
+      this.router.get(
+        `${new this.entityType()
+          .getCrudApiPath()
+          ?.toString()}/${segment}/:dashboardIdOrDomain`,
+        publicDashboardRateLimit,
+        UserMiddleware.getPublicRouteUserMiddleware,
+        async (
+          req: ExpressRequest,
+          res: ExpressResponse,
+          next: NextFunction,
+        ) => {
+          try {
+            await DashboardAPI.serveDashboardImage({
+              req,
+              res,
+              relation,
+            });
+          } catch (err) {
+            next(err);
+          }
+        },
+      );
+    };
+
+    registerDashboardImageRoute("favicon", "faviconFile");
+    registerDashboardImageRoute("logo", "logoFile");
+    registerDashboardImageRoute("dark-theme-logo", "darkThemeLogoFile");
 
     /*
      * Shared handler for the public overview endpoint. Registered for both
@@ -758,60 +986,75 @@ export default class DashboardAPI extends BaseAPI<
           );
         }
 
-        const dashboard: Dashboard | null = await DashboardService.findOneById({
-          id: dashboardId,
-          select: {
-            _id: true,
-            name: true,
-            description: true,
-            pageTitle: true,
-            pageDescription: true,
-            dashboardViewConfig: true,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+        const overview: JSONObject | null =
+          await DashboardReadCache.getOrReadOverview({
+            dashboardId,
+            read: async (): Promise<JSONObject | null> => {
+              const dashboard: Dashboard | null =
+                await DashboardService.findOneById({
+                  id: dashboardId,
+                  select: {
+                    _id: true,
+                    name: true,
+                    description: true,
+                    pageTitle: true,
+                    pageDescription: true,
+                    dashboardViewConfig: true,
+                  },
+                  props: {
+                    isRoot: true,
+                  },
+                });
 
-        if (!dashboard) {
+              if (!dashboard) {
+                return null;
+              }
+
+              /*
+               * Everything below is derived from columns the public /metadata and
+               * /view-config endpoints already serve to anonymous viewers — the
+               * overview only reshapes them into a single GET-able document, and
+               * applies the same external-Data-Source strip /view-config does.
+               */
+              const publicViewConfig: DashboardViewConfig | null =
+                PublicDashboardViewConfig.sanitize(
+                  dashboard.dashboardViewConfig,
+                );
+
+              /*
+               * The widgets are summarised as the public page draws them, in
+               * every shape they can be stored in (issue #6297), and the metrics
+               * listed are exactly those the public metric routes serve.
+               */
+              const drawnViewConfig: DashboardViewConfig =
+                DashboardAPI.getDrawnViewConfig(dashboard);
+
+              return {
+                _id: dashboard._id?.toString() || "",
+                name: dashboard.name || "Dashboard",
+                description: dashboard.description || "",
+                pageTitle: dashboard.pageTitle || "",
+                pageDescription: dashboard.pageDescription || "",
+                components:
+                  DashboardAPI.buildPublicComponentSummaries(drawnViewConfig),
+                metricsUsed: Array.from(
+                  DashboardAPI.collectDashboardMetricNames(
+                    DashboardAPI.getPublicMetricSources(drawnViewConfig)
+                      .metricWidgetSettings,
+                  ),
+                ).sort(),
+                dashboardViewConfig: publicViewConfig
+                  ? JSONFunctions.serialize(publicViewConfig as any)
+                  : null,
+              };
+            },
+          });
+
+        if (!overview) {
           throw new NotFoundException("Dashboard not found");
         }
 
-        /*
-         * Everything below is derived from columns the public /metadata and
-         * /view-config endpoints already serve to anonymous viewers — the
-         * overview only reshapes them into a single GET-able document, and
-         * applies the same external-Data-Source strip /view-config does.
-         */
-        const publicViewConfig: DashboardViewConfig | null =
-          PublicDashboardViewConfig.sanitize(dashboard.dashboardViewConfig);
-
-        /*
-         * The widgets are summarised as the public page draws them, in
-         * every shape they can be stored in (issue #6297), and the metrics
-         * listed are exactly those the public metric routes serve.
-         */
-        const drawnViewConfig: DashboardViewConfig =
-          DashboardAPI.getDrawnViewConfig(dashboard);
-
-        return Response.sendJsonObjectResponse(req, res, {
-          _id: dashboard._id?.toString() || "",
-          name: dashboard.name || "Dashboard",
-          description: dashboard.description || "",
-          pageTitle: dashboard.pageTitle || "",
-          pageDescription: dashboard.pageDescription || "",
-          components:
-            DashboardAPI.buildPublicComponentSummaries(drawnViewConfig),
-          metricsUsed: Array.from(
-            DashboardAPI.collectDashboardMetricNames(
-              DashboardAPI.getPublicMetricSources(drawnViewConfig)
-                .metricWidgetSettings,
-            ),
-          ).sort(),
-          dashboardViewConfig: publicViewConfig
-            ? JSONFunctions.serialize(publicViewConfig as any)
-            : null,
-        });
+        return Response.sendJsonObjectResponse(req, res, overview);
       } catch (err) {
         next(err);
       }
@@ -1194,17 +1437,7 @@ export default class DashboardAPI extends BaseAPI<
           }
 
           const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: {
-                _id: true,
-                projectId: true,
-                dashboardViewConfig: true,
-              },
-              props: {
-                isRoot: true,
-              },
-            });
+            await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
           if (!dashboard || !dashboard.projectId) {
             throw new NotFoundException("Dashboard not found");
@@ -1301,17 +1534,7 @@ export default class DashboardAPI extends BaseAPI<
           }
 
           const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: {
-                _id: true,
-                projectId: true,
-                dashboardViewConfig: true,
-              },
-              props: {
-                isRoot: true,
-              },
-            });
+            await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
           if (!dashboard || !dashboard.projectId) {
             throw new NotFoundException("Dashboard not found");
@@ -1423,17 +1646,7 @@ export default class DashboardAPI extends BaseAPI<
           }
 
           const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: {
-                _id: true,
-                projectId: true,
-                dashboardViewConfig: true,
-              },
-              props: {
-                isRoot: true,
-              },
-            });
+            await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
           if (!dashboard || !dashboard.projectId) {
             throw new NotFoundException("Dashboard not found");
@@ -1678,12 +1891,34 @@ export default class DashboardAPI extends BaseAPI<
             projectId: dashboard.projectId,
           } as unknown as typeof aggregateBy.query;
 
-          const aggregateResult: AggregatedResult =
-            await MetricService.aggregateBy(aggregateBy);
+          const responseBody: JSONObject =
+            await DashboardReadCache.getOrQuery<JSONObject>({
+              dashboardId,
+              endpoint: "metrics-aggregate",
+              keyPayload: {
+                query: aggregateBy.query,
+                aggregationType: aggregateBy.aggregationType,
+                aggregateColumnName: aggregateBy.aggregateColumnName,
+                aggregationTimestampColumnName:
+                  aggregateBy.aggregationTimestampColumnName,
+                aggregationInterval: aggregateBy.aggregationInterval,
+                startTimestamp: aggregateBy.startTimestamp,
+                endTimestamp: aggregateBy.endTimestamp,
+                groupBy: aggregateBy.groupBy,
+                sort: aggregateBy.sort,
+                limit: aggregateBy.limit,
+                skip: aggregateBy.skip,
+                timezone: aggregateBy.timezone,
+              },
+              read: async (): Promise<JSONObject> => {
+                const aggregateResult: AggregatedResult =
+                  await MetricService.aggregateBy(aggregateBy);
 
-          const responseBody: JSONObject = {
-            ...(aggregateResult as unknown as JSONObject),
-          };
+                return {
+                  ...(aggregateResult as unknown as JSONObject),
+                };
+              },
+            });
 
           return Response.sendJsonObjectResponse(req, res, responseBody);
         } catch (err) {
@@ -1774,17 +2009,7 @@ export default class DashboardAPI extends BaseAPI<
           }
 
           const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: {
-                _id: true,
-                projectId: true,
-                dashboardViewConfig: true,
-              },
-              props: {
-                isRoot: true,
-              },
-            });
+            await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
           if (!dashboard || !dashboard.projectId) {
             throw new NotFoundException("Dashboard not found");
@@ -1833,56 +2058,75 @@ export default class DashboardAPI extends BaseAPI<
               target: policy.target,
             });
 
-          const aggregateResult: AggregatedResult =
-            await SloHistoryService.aggregateBy({
-              /*
-               * Narrow the assertion to `query` alone. Everything else in
-               * this literal is typed against SloHistory — the column names
-               * below are `keyof SloHistory` — so asserting the whole object
-               * would turn off exactly the check that catches a typo or a
-               * renamed column at compile time instead of at runtime.
-               */
-              query: {
+          const responseBody: JSONObject =
+            await DashboardReadCache.getOrQuery<JSONObject>({
+              dashboardId,
+              endpoint: "slo-history-aggregate",
+              keyPayload: {
                 projectId: dashboard.projectId,
                 sloId: serviceLevelObjectiveId,
                 metricName: policy.metricName,
-                bucketStart: new InBetween<Date>(
-                  policy.startDate,
-                  policy.endDate,
-                ),
-              } as unknown as AggregateBy<SloHistory>["query"],
-              /*
-               * All three SLO series are instantaneous gauges, so averaging
-               * the raw buckets that fall inside one chart point is the only
-               * roll-up that means anything — same as the authenticated
-               * widget and the SLO detail page.
-               */
-              aggregationType: AggregationType.Avg,
-              aggregateColumnName: "value",
-              aggregationTimestampColumnName: "bucketStart",
-              aggregationInterval: policy.aggregationInterval,
-              timezone: policy.timezone,
-              startTimestamp: policy.startDate,
-              endTimestamp: policy.endDate,
-              // Oldest -> newest so the line renders left to right.
-              sort: {
-                bucketStart: SortOrder.Ascending,
+                startDate: policy.startDate,
+                endDate: policy.endDate,
+                aggregationInterval: policy.aggregationInterval,
+                timezone: policy.timezone,
+                limit: policy.limit,
               },
-              limit: policy.limit,
-              skip: 0,
-              /*
-               * Run as root: authorization is already enforced by
-               * hasReadAccess above and the project scope is pinned in the
-               * query.
-               */
-              props: {
-                isRoot: true,
+              read: async (): Promise<JSONObject> => {
+                const aggregateResult: AggregatedResult =
+                  await SloHistoryService.aggregateBy({
+                    /*
+                     * Narrow the assertion to `query` alone. Everything else in
+                     * this literal is typed against SloHistory — the column names
+                     * below are `keyof SloHistory` — so asserting the whole object
+                     * would turn off exactly the check that catches a typo or a
+                     * renamed column at compile time instead of at runtime.
+                     */
+                    query: {
+                      projectId: dashboard.projectId,
+                      sloId: serviceLevelObjectiveId,
+                      metricName: policy.metricName,
+                      bucketStart: new InBetween<Date>(
+                        policy.startDate,
+                        policy.endDate,
+                      ),
+                    } as unknown as AggregateBy<SloHistory>["query"],
+                    /*
+                     * All three SLO series are instantaneous gauges, so averaging
+                     * the raw buckets that fall inside one chart point is the only
+                     * roll-up that means anything — same as the authenticated
+                     * widget and the SLO detail page.
+                     */
+                    aggregationType: AggregationType.Avg,
+                    aggregateColumnName: "value",
+                    aggregationTimestampColumnName: "bucketStart",
+                    aggregationInterval: policy.aggregationInterval,
+                    timezone: policy.timezone,
+                    startTimestamp: policy.startDate,
+                    endTimestamp: policy.endDate,
+                    // Oldest -> newest so the line renders left to right.
+                    sort: {
+                      bucketStart: SortOrder.Ascending,
+                    },
+                    limit: policy.limit,
+                    skip: 0,
+                    /*
+                     * Run as root: authorization is already enforced by
+                     * hasReadAccess above and the project scope is pinned in the
+                     * query.
+                     */
+                    props: {
+                      isRoot: true,
+                    },
+                  });
+
+                return {
+                  ...(aggregateResult as unknown as JSONObject),
+                };
               },
             });
 
-          return Response.sendJsonObjectResponse(req, res, {
-            ...(aggregateResult as unknown as JSONObject),
-          });
+          return Response.sendJsonObjectResponse(req, res, responseBody);
         } catch (err) {
           next(err);
         }
@@ -1933,17 +2177,7 @@ export default class DashboardAPI extends BaseAPI<
           }
 
           const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: {
-                _id: true,
-                projectId: true,
-                dashboardViewConfig: true,
-              },
-              props: {
-                isRoot: true,
-              },
-            });
+            await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
           if (!dashboard || !dashboard.projectId) {
             throw new NotFoundException(PUBLIC_DASHBOARD_NOT_FOUND_MESSAGE);
@@ -1963,34 +2197,53 @@ export default class DashboardAPI extends BaseAPI<
               body: req.body,
             });
 
+          const requestedSort: unknown = req.body
+            ? req.body[DASHBOARD_WIDGET_SORT_REQUEST_FIELD]
+            : undefined;
+
           /*
            * This dashboard's project, every service its query matches - as
            * a metric chart saved without services reads them - by the
            * engine and the limits of the authenticated route.
            */
-          const answer: ProjectMetricsQueryAnswer =
-            await runPromQLOverProjectMetrics({
-              projectId: dashboard.projectId,
-              serviceFilter: {},
-              query: plan.queryText,
-              resultKind: plan.resultKind,
-              startDate: plan.startDate,
-              endDate: plan.endDate,
+          const responseBody: JSONObject =
+            await DashboardReadCache.getOrQuery<JSONObject>({
+              dashboardId,
+              endpoint: "promql-query",
+              keyPayload: {
+                projectId: dashboard.projectId,
+                query: plan.queryText,
+                resultKind: plan.resultKind,
+                startDate: plan.startDate,
+                endDate: plan.endDate,
+                requestedSort,
+              },
+              read: async (): Promise<JSONObject> => {
+                const answer: ProjectMetricsQueryAnswer =
+                  await runPromQLOverProjectMetrics({
+                    projectId: dashboard.projectId!,
+                    serviceFilter: {},
+                    query: plan.queryText,
+                    resultKind: plan.resultKind,
+                    startDate: plan.startDate,
+                    endDate: plan.endDate,
+                  });
+
+                const shaped: ProjectMetricsQueryAnswer =
+                  PublicDashboardPromQLPolicy.shapeAnswer({
+                    plan,
+                    answer,
+                    requestedSort,
+                  });
+
+                return {
+                  resultKind: shaped.resultKind,
+                  result: shaped.result as unknown as JSONObject,
+                };
+              },
             });
 
-          const shaped: ProjectMetricsQueryAnswer =
-            PublicDashboardPromQLPolicy.shapeAnswer({
-              plan,
-              answer,
-              requestedSort: req.body
-                ? req.body[DASHBOARD_WIDGET_SORT_REQUEST_FIELD]
-                : undefined,
-            });
-
-          return Response.sendJsonObjectResponse(req, res, {
-            resultKind: shaped.resultKind,
-            result: shaped.result as unknown as JSONObject,
-          });
+          return Response.sendJsonObjectResponse(req, res, responseBody);
         } catch (err) {
           next(err);
         }
@@ -2572,17 +2825,8 @@ export default class DashboardAPI extends BaseAPI<
       );
     }
 
-    const dashboard: Dashboard | null = await DashboardService.findOneById({
-      id: dashboardId,
-      select: {
-        _id: true,
-        projectId: true,
-        dashboardViewConfig: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
+    const dashboard: Dashboard | null =
+      await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
     if (!dashboard || !dashboard.projectId) {
       throw new NotFoundException("Dashboard not found");
@@ -2693,24 +2937,68 @@ export default class DashboardAPI extends BaseAPI<
         })
       : [{ query, sort: policy.sort }];
 
+    const sampleModel: BaseModel | AnalyticsDataModel = new config.modelType();
+    const isDatabaseModel: boolean = sampleModel instanceof BaseModel;
+
     const list: Array<BaseModel | AnalyticsDataModel> =
-      await readDashboardWidgetListInSteps<BaseModel | AnalyticsDataModel>({
-        steps,
-        limit: policy.limit,
-        read: (
-          step: DashboardWidgetListReadStep,
-          limit: number,
-        ): Promise<Array<BaseModel | AnalyticsDataModel>> => {
-          return config.service.findBy({
-            query: { ...step.query, projectId: dashboard.projectId },
-            select: policy.select,
-            sort: step.sort,
-            limit: limit,
-            skip: 0,
-            props: {
-              isRoot: true,
+      await DashboardReadCache.getOrQuery<
+        Array<BaseModel | AnalyticsDataModel>
+      >({
+        dashboardId,
+        endpoint: `resource-list:${requestedResourceType}`,
+        keyPayload: {
+          projectId: dashboard.projectId,
+          steps,
+          select: policy.select,
+          limit: policy.limit,
+        },
+        read: (): Promise<Array<BaseModel | AnalyticsDataModel>> => {
+          return readDashboardWidgetListInSteps<BaseModel | AnalyticsDataModel>(
+            {
+              steps,
+              limit: policy.limit,
+              read: (
+                step: DashboardWidgetListReadStep,
+                limit: number,
+              ): Promise<Array<BaseModel | AnalyticsDataModel>> => {
+                return config.service.findBy({
+                  query: { ...step.query, projectId: dashboard.projectId },
+                  select: policy.select,
+                  sort: step.sort,
+                  limit: limit,
+                  skip: 0,
+                  props: {
+                    isRoot: true,
+                  },
+                });
+              },
             },
-          });
+          );
+        },
+        toRedis: (items: Array<BaseModel | AnalyticsDataModel>): JSONArray => {
+          return isDatabaseModel
+            ? BaseModel.toJSONArray(
+                items as Array<BaseModel>,
+                config.modelType as DatabaseBaseModelType,
+              )
+            : AnalyticsDataModel.toJSONArray(
+                items as Array<AnalyticsDataModel>,
+                config.modelType as AnalyticsBaseModelType,
+              );
+        },
+        fromRedis: (raw: unknown): Array<BaseModel | AnalyticsDataModel> => {
+          if (!Array.isArray(raw)) {
+            throw new BadDataException("Invalid cached resource list");
+          }
+          return isDatabaseModel
+            ? (BaseModel.fromJSONArray(
+                raw as JSONArray,
+                config.modelType as DatabaseBaseModelType,
+              ) as Array<BaseModel>)
+            : (AnalyticsDataModel.fromJSONArray(
+                raw as JSONArray,
+                config.modelType as AnalyticsBaseModelType,
+              ) as Array<AnalyticsDataModel>);
         },
       });
 

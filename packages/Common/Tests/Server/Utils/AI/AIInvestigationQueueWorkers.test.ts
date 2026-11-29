@@ -355,7 +355,11 @@ describe("AIInvestigationQueue — the workers' queue", () => {
     expect(getWorker).toHaveBeenCalledWith(
       QueueName.AIInvestigation,
       expect.any(Function),
-      { concurrency: 7 },
+      {
+        concurrency: 7,
+        drainDelay: 15,
+        lockDuration: AIInvestigationQueue.WORKER_LOCK_DURATION_MS,
+      },
     );
     expect(registerHandler).toHaveBeenCalledWith(
       "AIInvestigationQueue:HandBackRunsInFlight",

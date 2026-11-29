@@ -5,8 +5,11 @@ import KubernetesClusterService from "Common/Server/Services/KubernetesClusterSe
 import KubernetesResourceService from "Common/Server/Services/KubernetesResourceService";
 import KubernetesContainerService from "Common/Server/Services/KubernetesContainerService";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * ------------------------------------------------------------------
@@ -31,13 +34,8 @@ import ObjectID from "Common/Types/ObjectID";
 RunCron(
   "Kubernetes:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
-      /*
-       * Step 1: flip stale clusters to disconnected so step 2 skips
-       * them. This was previously dormant — this cron is the first
-       * scheduled caller.
-       */
       try {
         await KubernetesClusterService.markDisconnectedClusters();
       } catch (err) {
@@ -46,82 +44,92 @@ RunCron(
         );
       }
 
-      /*
-       * Step 2: prune stale resource rows for clusters that are still
-       * believed to be connected.
-       */
-      const connectedClusters: Array<KubernetesCluster> =
-        await KubernetesClusterService.findBy({
-          query: {
-            otelCollectorStatus: "connected",
-          },
-          select: {
-            _id: true,
-            lastSeenAt: true,
-          },
-          skip: 0,
-          limit: LIMIT_MAX,
-          props: { isRoot: true },
-        });
-
-      if (connectedClusters.length === 0) {
-        return;
-      }
-
       let totalDeleted: number = 0;
       let totalContainersDeleted: number = 0;
-      for (const cluster of connectedClusters) {
-        if (!cluster._id) {
-          continue;
+      let totalClusters: number = 0;
+      let afterId: string | null = null;
+
+      while (!deadline.hasPassed()) {
+        const connectedClusters: Array<KubernetesCluster> =
+          await KubernetesClusterService.findBy({
+            query: {
+              otelCollectorStatus: "connected",
+              ...(afterId
+                ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+                : {}),
+            },
+            select: {
+              _id: true,
+              lastSeenAt: true,
+            },
+            sort: {
+              _id: SortOrder.Ascending,
+            },
+            skip: 0,
+            limit: LIMIT_MAX,
+            props: { isRoot: true },
+          });
+
+        if (connectedClusters.length === 0) {
+          break;
         }
 
-        const clusterId: ObjectID = new ObjectID(cluster._id.toString());
+        totalClusters += connectedClusters.length;
 
-        /*
-         * Anchor the prune cutoff to the cluster's own lastSeenAt, not
-         * wall-clock now. Resource rows refresh on the 5-minute
-         * snapshot clock while cluster.lastSeenAt is fence-gated
-         * telemetry, so at agent death the rows are ~5 minutes staler
-         * than the cluster record. With the disconnect threshold
-         * (15 min) equal to the prune threshold, a wall-clock cutoff
-         * would let a cron run during minutes ~10-15 of an outage wipe
-         * the last-known inventory of a still-"connected" cluster.
-         * Anchoring to lastSeenAt freezes the cutoff during an outage.
-         */
-        const cutoff: Date = KubernetesResourceService.getStaleThresholdDate(
-          cluster.lastSeenAt || undefined,
-        );
+        for (const cluster of connectedClusters) {
+          if (deadline.hasPassed()) {
+            break;
+          }
 
-        try {
-          const deleted: number =
-            await KubernetesResourceService.deleteStaleForCluster({
-              kubernetesClusterId: clusterId,
-              olderThan: cutoff,
-            });
-          totalDeleted += deleted;
-        } catch (err) {
-          logger.error(
-            `CleanupStaleResources: deleteStaleForCluster failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+          if (!cluster._id) {
+            continue;
+          }
+
+          const clusterId: ObjectID = new ObjectID(cluster._id.toString());
+          const cutoff: Date = KubernetesResourceService.getStaleThresholdDate(
+            cluster.lastSeenAt || undefined,
           );
+
+          try {
+            const deleted: number =
+              await KubernetesResourceService.deleteStaleForCluster({
+                kubernetesClusterId: clusterId,
+                olderThan: cutoff,
+              });
+            totalDeleted += deleted;
+          } catch (err) {
+            logger.error(
+              `CleanupStaleResources: deleteStaleForCluster failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+
+          try {
+            const deletedContainers: number =
+              await KubernetesContainerService.deleteStaleForCluster({
+                kubernetesClusterId: clusterId,
+                olderThan: cutoff,
+              });
+            totalContainersDeleted += deletedContainers;
+          } catch (err) {
+            logger.error(
+              `CleanupStaleResources: container deleteStaleForCluster failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
 
-        try {
-          const deletedContainers: number =
-            await KubernetesContainerService.deleteStaleForCluster({
-              kubernetesClusterId: clusterId,
-              olderThan: cutoff,
-            });
-          totalContainersDeleted += deletedContainers;
-        } catch (err) {
-          logger.error(
-            `CleanupStaleResources: container deleteStaleForCluster failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+        const lastId: string | undefined =
+          connectedClusters[connectedClusters.length - 1]?._id?.toString();
+
+        if (connectedClusters.length < LIMIT_MAX || !lastId) {
+          break;
         }
+
+        afterId = lastId;
       }
 
       if (totalDeleted > 0 || totalContainersDeleted > 0) {
         logger.debug(
-          `CleanupStaleResources: pruned ${totalDeleted} stale KubernetesResource row(s) and ${totalContainersDeleted} KubernetesContainer row(s) across ${connectedClusters.length} cluster(s)`,
+          `CleanupStaleResources: pruned ${totalDeleted} stale KubernetesResource row(s) and ${totalContainersDeleted} KubernetesContainer row(s) across ${totalClusters} cluster(s)`,
         );
       }
     } catch (err) {

@@ -45,6 +45,14 @@ const GENERATION_CACHES: ReadonlyArray<string> = [
   "Server/Services/IoTDeviceCredentialService.ts",
   // Each project's rules, for every incident and alert created (#6085).
   "Server/Utils/Rules/RuleSetCache.ts",
+  // Public dashboard access rules, view config, SEO, overview, images, and snapped widget queries (#11750).
+  "Server/Utils/Dashboard/DashboardReadCache.ts",
+  // MetricType catalog metadata per project, used by telemetry monitor evaluations (#11746).
+  "Server/Services/MetricTypeService.ts",
+  // Monitor evaluation configuration snapshot per monitor, invalidated on config edits (#11746).
+  "Server/Utils/Monitor/MonitorEvaluationConfigCache.ts",
+  // Active scheduled maintenance windows per project for monitor suppression checks (#11746).
+  "Server/Utils/Monitor/MonitorMaintenanceSuppression.ts",
 ];
 
 /*

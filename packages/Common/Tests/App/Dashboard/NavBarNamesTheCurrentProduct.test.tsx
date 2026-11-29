@@ -228,6 +228,9 @@ const PAGES_OF_NO_PRODUCT: Array<string> = [
   PageMap.PROJECT_SSO,
   PageMap.HOME,
   PageMap.HOME_SETUP_HEALTH,
+  // Ask AI opens the header side drawer and bounces back; it is not a Products menu page.
+  PageMap.AI_COPILOT,
+  PageMap.AI_COPILOT_CONVERSATION,
   PageMap.AUTOMATION_SCRIPTS,
   PageMap.REPORTS,
   PageMap.ERROR_TRACKER,

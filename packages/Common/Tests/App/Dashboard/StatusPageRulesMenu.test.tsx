@@ -159,7 +159,6 @@ describe("a status page's Rules section: where it is and what it holds", () => {
       "Rules",
       "Subscribers",
       "Branding",
-      "Security",
       "Developer",
       "Advanced",
     ]);
@@ -308,7 +307,7 @@ describe("a status page's Rules section: folded by default", () => {
       page: PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS,
     },
     {
-      entry: "Branding",
+      entry: "Appearance",
       section: "Branding",
       page: PageMap.STATUS_PAGE_VIEW_BRANDING,
     },

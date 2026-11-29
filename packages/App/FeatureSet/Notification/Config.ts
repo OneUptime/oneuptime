@@ -47,6 +47,153 @@ interface ServerEmailSettingsRead {
   problem: string | null;
 }
 
+const DEFAULT_GLOBAL_CONFIG_CACHE_TTL_MS: number = 60 * 1000;
+
+/*
+ * Superset of all GlobalConfig columns read by notification channel getters
+ * (email, SendGrid, HTTP mail providers, Twilio, Meta WhatsApp, Telegram).
+ * Fetching this superset once per TTL window eliminates 2-3 redundant
+ * Postgres SELECTs per email/SMS/call/WhatsApp/Telegram dispatch.
+ */
+const NOTIFICATION_GLOBAL_CONFIG_SELECT: Select<GlobalConfig> = {
+  emailServerType: true,
+  smtpFromEmail: true,
+  smtpHost: true,
+  smtpPort: true,
+  smtpUsername: true,
+  smtpPassword: true,
+  isSMTPSecure: true,
+  smtpFromName: true,
+  smtpTransportType: true,
+  smtpAuthType: true,
+  smtpClientId: true,
+  smtpClientSecret: true,
+  smtpTokenUrl: true,
+  smtpScope: true,
+  smtpOAuthProviderType: true,
+  amazonSesAuthenticationType: true,
+  amazonSesAccessKeyId: true,
+  amazonSesSecretAccessKey: true,
+  amazonSesRegion: true,
+  amazonSesFromEmail: true,
+  amazonSesFromName: true,
+  mailgunApiKey: true,
+  mailgunDomain: true,
+  mailgunRegion: true,
+  mailgunFromEmail: true,
+  mailgunFromName: true,
+  postmarkServerToken: true,
+  postmarkFromEmail: true,
+  postmarkFromName: true,
+  resendApiKey: true,
+  resendFromEmail: true,
+  resendFromName: true,
+  sendgridApiKey: true,
+  sendgridFromEmail: true,
+  sendgridFromName: true,
+  ...GLOBAL_TWILIO_CONFIG_SELECT,
+  metaWhatsAppAccessToken: true,
+  metaWhatsAppPhoneNumberId: true,
+  metaWhatsAppBusinessAccountId: true,
+  metaWhatsAppAppId: true,
+  metaWhatsAppAppSecret: true,
+  telegramBotToken: true,
+  telegramBotUsername: true,
+  telegramWebhookSecretToken: true,
+};
+
+interface GlobalConfigCacheEntry {
+  value: GlobalConfig | null;
+  expiresAt: number;
+}
+
+let cachedGlobalConfig: GlobalConfigCacheEntry | null = null;
+let inflightGlobalConfigRead: Promise<GlobalConfig | null> | null = null;
+
+function getGlobalConfigCacheTtlMs(): number {
+  const configured: string | undefined =
+    process.env["NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS"];
+
+  if (configured !== undefined && configured.trim() !== "") {
+    const parsed: number = Number.parseInt(configured, 10);
+
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+
+  /*
+   * Under NODE_ENV=test many suites mutate mocked GlobalConfigService rows
+   * between calls without clearing this cache; default to 0ms in tests unless
+   * explicitly enabled via NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS.
+   */
+  if (process.env["NODE_ENV"] === "test") {
+    return 0;
+  }
+
+  return DEFAULT_GLOBAL_CONFIG_CACHE_TTL_MS;
+}
+
+export function invalidateGlobalConfigCache(): void {
+  cachedGlobalConfig = null;
+  inflightGlobalConfigRead = null;
+}
+
+async function readGlobalConfigRow(
+  select: Select<GlobalConfig>,
+): Promise<GlobalConfig | null> {
+  const ttlMs: number = getGlobalConfigCacheTtlMs();
+
+  if (ttlMs <= 0) {
+    return await GlobalConfigService.findOneBy({
+      query: {
+        _id: ObjectID.getZeroObjectID().toString(),
+      },
+      props: {
+        isRoot: true,
+      },
+      select: select,
+    });
+  }
+
+  const now: number = Date.now();
+
+  if (cachedGlobalConfig && now < cachedGlobalConfig.expiresAt) {
+    return cachedGlobalConfig.value;
+  }
+
+  if (inflightGlobalConfigRead) {
+    return await inflightGlobalConfigRead;
+  }
+
+  const readPromise: Promise<GlobalConfig | null> =
+    GlobalConfigService.findOneBy({
+      query: {
+        _id: ObjectID.getZeroObjectID().toString(),
+      },
+      props: {
+        isRoot: true,
+      },
+      select: NOTIFICATION_GLOBAL_CONFIG_SELECT,
+    }).then((row: GlobalConfig | null): GlobalConfig | null => {
+      cachedGlobalConfig = {
+        value: row,
+        expiresAt: Date.now() + ttlMs,
+      };
+      return row;
+    });
+
+  inflightGlobalConfigRead = readPromise;
+
+  try {
+    return await readPromise;
+  } finally {
+    if (inflightGlobalConfigRead === readPromise) {
+      inflightGlobalConfigRead = null;
+    }
+  }
+}
+
 /*
  * The server's email settings, as every getter below reads them: those the
  * GLOBAL_EMAIL_ environment variables set (#7738) - read again on every
@@ -70,17 +217,7 @@ const readServerEmailSettings: (
     };
   }
 
-  const globalConfig: GlobalConfig | null = await GlobalConfigService.findOneBy(
-    {
-      query: {
-        _id: ObjectID.getZeroObjectID().toString(),
-      },
-      props: {
-        isRoot: true,
-      },
-      select: select,
-    },
-  );
+  const globalConfig: GlobalConfig | null = await readGlobalConfigRow(select);
 
   return { settings: globalConfig, problem: null };
 };
@@ -539,17 +676,9 @@ type GetTwilioConfigFunction = (
 export const getTwilioConfig: GetTwilioConfigFunction = async (
   kind?: TwilioMessageKind | undefined,
 ): Promise<TwilioConfig | null> => {
-  const globalConfig: GlobalConfig | null = await GlobalConfigService.findOneBy(
-    {
-      query: {
-        _id: ObjectID.getZeroObjectID().toString(),
-      },
-      props: {
-        isRoot: true,
-      },
-      // Its SMS numbers too: SMS go out from them when they are set.
-      select: GLOBAL_TWILIO_CONFIG_SELECT,
-    },
+  // Its SMS numbers too: SMS go out from them when they are set.
+  const globalConfig: GlobalConfig | null = await readGlobalConfigRow(
+    GLOBAL_TWILIO_CONFIG_SELECT,
   );
 
   if (!globalConfig) {
@@ -610,22 +739,13 @@ type GetMetaWhatsAppConfigFunction = () => Promise<MetaWhatsAppConfig>;
 
 export const getMetaWhatsAppConfig: GetMetaWhatsAppConfigFunction =
   async (): Promise<MetaWhatsAppConfig> => {
-    const globalConfig: GlobalConfig | null =
-      await GlobalConfigService.findOneBy({
-        query: {
-          _id: ObjectID.getZeroObjectID().toString(),
-        },
-        props: {
-          isRoot: true,
-        },
-        select: {
-          metaWhatsAppAccessToken: true,
-          metaWhatsAppPhoneNumberId: true,
-          metaWhatsAppBusinessAccountId: true,
-          metaWhatsAppAppId: true,
-          metaWhatsAppAppSecret: true,
-        },
-      });
+    const globalConfig: GlobalConfig | null = await readGlobalConfigRow({
+      metaWhatsAppAccessToken: true,
+      metaWhatsAppPhoneNumberId: true,
+      metaWhatsAppBusinessAccountId: true,
+      metaWhatsAppAppId: true,
+      metaWhatsAppAppSecret: true,
+    });
 
     if (!globalConfig) {
       throw new BadDataException("Global Config not found");
@@ -684,20 +804,11 @@ type GetTelegramConfigFunction = () => Promise<TelegramConfig>;
 
 export const getTelegramConfig: GetTelegramConfigFunction =
   async (): Promise<TelegramConfig> => {
-    const globalConfig: GlobalConfig | null =
-      await GlobalConfigService.findOneBy({
-        query: {
-          _id: ObjectID.getZeroObjectID().toString(),
-        },
-        props: {
-          isRoot: true,
-        },
-        select: {
-          telegramBotToken: true,
-          telegramBotUsername: true,
-          telegramWebhookSecretToken: true,
-        },
-      });
+    const globalConfig: GlobalConfig | null = await readGlobalConfigRow({
+      telegramBotToken: true,
+      telegramBotUsername: true,
+      telegramWebhookSecretToken: true,
+    });
 
     if (!globalConfig) {
       throw new BadDataException("Global Config not found");

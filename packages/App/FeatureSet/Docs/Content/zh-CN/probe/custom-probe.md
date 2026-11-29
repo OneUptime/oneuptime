@@ -333,8 +333,8 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 
 | 变量 | 默认值 | 作用 |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | 探测器同时检查的监视器批次数。 |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | 一个批次中的监视器数量。 |
+| `PROBE_MONITORING_WORKERS` | `10` | 探测器同时检查的监视器批次数。 |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | 一个批次中的监视器数量。 |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 监视器检查首次失败后的重试次数，在步骤没有设置自己的重试次数时使用，因此最多尝试 4 次。`0` 关闭重试。 |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 检查一个监视器的期限，超过后放弃本次检查并在下一个周期重试。提高合成脚本超时时，默认值也会随之增大，因此脚本永远不会被中途截断。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成监视器脚本的超时时间，单位为毫秒。 |
@@ -354,6 +354,9 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | 探测器发往 OneUptime 的每个请求的期限。 |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | 发往 OneUptime 的请求慢于此值时记录警告。 |
 | `PROBE_HOST_IP_ADDRESSES` | 无 | 不使用主机网络的探测器的主机 IP 地址，以逗号分隔：每次上报时与探测器自身的地址一起列出。参见 [运行探测器](#运行探测器)。 |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | 探针在单次批量请求中发送给 OneUptime 的最大检查结果数，范围 1 到 200。 |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 探针发送未满批次检查结果前的最长等待时间（毫秒），范围 0 到 10000。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 繁忙时探针在内存中缓存的最大未发送检查结果数，范围 1 到 50000。 |
 
 ### 网络发现
 

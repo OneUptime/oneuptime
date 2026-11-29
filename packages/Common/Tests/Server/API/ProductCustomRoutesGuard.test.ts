@@ -1609,6 +1609,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/Common/Server/API/AffectedResourceSearchAPI.ts": 1,
         "packages/Common/Server/API/AIReadinessAPI.ts": 1,
         "packages/Common/Server/API/AIDailyUsageAPI.ts": 1,
+        "packages/Common/Server/API/DashboardHeaderCountsAPI.ts": 1,
         "packages/App/FeatureSet/BaseAPI/API/ReceivingGaps.ts": 1,
       },
     ),

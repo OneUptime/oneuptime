@@ -1,6 +1,8 @@
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/WorkflowLog";
+import ObjectID from "../../Types/ObjectID";
+import WorkflowStatus from "../../Types/Workflow/WorkflowStatus";
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -8,6 +10,44 @@ export class Service extends DatabaseService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+  }
+
+  /*
+   * Atomically mark a timed-out WorkflowLog as Error and append a single line
+   * to `logs` in Postgres without selecting potentially multi-megabyte `logs`
+   * TEXT blobs into worker memory.
+   */
+  public async markTimedOutWithoutSelectingLogs(data: {
+    id: ObjectID;
+    logLine: string;
+    completedAt?: Date | undefined;
+    clearResumeState?: boolean | undefined;
+  }): Promise<void> {
+    const setValues: Record<string, unknown> = {
+      workflowStatus: WorkflowStatus.Error,
+      logs: (): string => {
+        return `COALESCE("logs", '') || :logSuffix`;
+      },
+    };
+
+    if (data.completedAt) {
+      setValues["completedAt"] = data.completedAt;
+    }
+
+    if (data.clearResumeState) {
+      setValues["resumeData"] = null;
+      setValues["resumeAt"] = null;
+    }
+
+    await this.getRepository()
+      .createQueryBuilder()
+      .update(Model)
+      .set(setValues as never)
+      .where("_id = :id", {
+        id: data.id.toString(),
+        logSuffix: data.logLine,
+      })
+      .execute();
   }
 }
 export default new Service();

@@ -4,8 +4,11 @@ import logger from "Common/Server/Utils/Logger";
 import VMwareVCenterService from "Common/Server/Services/VMwareVCenterService";
 import VMwareResourceService from "Common/Server/Services/VMwareResourceService";
 import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * ------------------------------------------------------------------
@@ -63,13 +66,8 @@ const JOB_NAME: string = "VMware:CleanupStaleResources";
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (): Promise<void> => {
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     try {
-      /*
-       * Step 1: flip stale vCenters to disconnected so step 2 skips
-       * them. Its own try block — a failure here must not stop the
-       * prune, and vice versa.
-       */
       try {
         await VMwareVCenterService.markDisconnectedVCenters();
       } catch (err) {
@@ -78,57 +76,78 @@ RunCron(
         );
       }
 
-      /*
-       * Step 2: prune stale inventory rows for vCenters that are
-       * still believed to be connected.
-       */
-      const connectedVCenters: Array<VMwareVCenter> =
-        await VMwareVCenterService.findBy({
-          query: {
-            otelCollectorStatus: "connected",
-          },
-          select: {
-            _id: true,
-            projectId: true,
-            lastSeenAt: true,
-          },
-          skip: 0,
-          limit: LIMIT_MAX,
-          props: { isRoot: true },
-        });
-
-      if (connectedVCenters.length === 0) {
-        return;
-      }
-
       let totalDeleted: number = 0;
-      for (const vcenter of connectedVCenters) {
-        if (!vcenter._id) {
-          continue;
+      let totalVCenters: number = 0;
+      let afterId: string | null = null;
+
+      while (!deadline.hasPassed()) {
+        const connectedVCenters: Array<VMwareVCenter> =
+          await VMwareVCenterService.findBy({
+            query: {
+              otelCollectorStatus: "connected",
+              ...(afterId
+                ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+                : {}),
+            },
+            select: {
+              _id: true,
+              projectId: true,
+              lastSeenAt: true,
+            },
+            sort: {
+              _id: SortOrder.Ascending,
+            },
+            skip: 0,
+            limit: LIMIT_MAX,
+            props: { isRoot: true },
+          });
+
+        if (connectedVCenters.length === 0) {
+          break;
         }
 
-        // Anchor the cutoff to this vCenter's lastSeenAt (see header).
-        const cutoff: Date = VMwareResourceService.getStaleThresholdDate(
-          vcenter.lastSeenAt || undefined,
-        );
+        totalVCenters += connectedVCenters.length;
 
-        try {
-          const deleted: number =
-            await VMwareResourceService.deleteStaleForVCenter({
-              vmwareVCenterId: new ObjectID(vcenter._id.toString()),
-              olderThan: cutoff,
-            });
-          totalDeleted += deleted;
-        } catch (err) {
-          logger.error(
-            `${JOB_NAME}: deleteStaleForVCenter failed for vCenter ${vcenter._id.toString()} (project ${vcenter.projectId?.toString() || "unknown"}): ${err instanceof Error ? err.message : String(err)}`,
+        for (const vcenter of connectedVCenters) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          if (!vcenter._id) {
+            continue;
+          }
+
+          const cutoff: Date = VMwareResourceService.getStaleThresholdDate(
+            vcenter.lastSeenAt || undefined,
           );
+
+          try {
+            const deleted: number =
+              await VMwareResourceService.deleteStaleForVCenter({
+                vmwareVCenterId: new ObjectID(vcenter._id.toString()),
+                olderThan: cutoff,
+              });
+            totalDeleted += deleted;
+          } catch (err) {
+            logger.error(
+              `${JOB_NAME}: deleteStaleForVCenter failed for vCenter ${vcenter._id.toString()} (project ${vcenter.projectId?.toString() || "unknown"}): ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
+
+        const lastId: string | undefined =
+          connectedVCenters[connectedVCenters.length - 1]?._id?.toString();
+
+        if (connectedVCenters.length < LIMIT_MAX || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
       }
 
       if (totalDeleted > 0) {
         logger.debug(
-          `${JOB_NAME}: pruned ${totalDeleted} stale VMwareResource row(s) across ${connectedVCenters.length} connected vCenter(s)`,
+          `${JOB_NAME}: pruned ${totalDeleted} stale VMwareResource row(s) across ${totalVCenters} connected vCenter(s)`,
         );
       }
     } catch (err) {

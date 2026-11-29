@@ -515,17 +515,6 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     // Add default routes to the app
     await App.addDefaultRoutes();
 
-    /*
-     * Build the OpenAPI spec GET /api/openapi/spec serves (about ten seconds
-     * of CPU), before requests come in — only on ingress-serving pods that
-     * mount the base API, so worker, ingest, and telemetry-writer scale-outs
-     * do not burn 10s of CPU and 40 MB of startup heap for a route they never
-     * serve.
-     */
-    if (ReceivesIngressTraffic && isFeatureSetEnabled("base-api")) {
-      OpenAPIUtil.getOpenAPISpecResponse();
-    }
-
     // Every route is mounted: serve requests, and say so to readiness.
     StartupGate.open();
 
@@ -559,6 +548,31 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * monitor is marked down for it (issue #2825).
      */
     InstanceReceivingHeartbeat.start();
+
+    /*
+     * Pre-warm the gzipped OpenAPI spec GET /api/openapi/spec serves (~10s of
+     * CPU) asynchronously AFTER StartupGate.open() so ingress pod boots and
+     * emergency HPA scale-outs become ready immediately instead of stalling
+     * readiness probes for 10 seconds. Only runs on ingress-serving pods that
+     * mount the base API; if /api/openapi/spec is hit before the timer fires,
+     * OpenAPIUtil.getOpenAPISpecResponse() builds and caches it lazily on demand.
+     */
+    if (ReceivesIngressTraffic && isFeatureSetEnabled("base-api")) {
+      const openApiPrewarmTimer: ReturnType<typeof setTimeout> = setTimeout(
+        () => {
+          try {
+            OpenAPIUtil.getOpenAPISpecResponse();
+          } catch (openApiErr) {
+            logger.error("Failed to pre-warm OpenAPI spec response:", {
+              service: "api",
+            });
+            logger.error(openApiErr, { service: "api" });
+          }
+        },
+        5000,
+      );
+      openApiPrewarmTimer.unref();
+    }
   } catch (err) {
     logger.error("App Init Failed:", { service: "api" });
     logger.error(err, { service: "api" });

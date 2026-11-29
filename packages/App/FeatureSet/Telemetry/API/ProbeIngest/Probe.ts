@@ -38,6 +38,11 @@ import ProbeReportIdentity, {
 import ProbeInterfaceAddressesUtil, {
   PROBE_INTERFACE_ADDRESSES_FIELD,
 } from "Common/Types/Probe/ProbeInterfaceAddresses";
+import {
+  PROBE_PENDING_WORK_FIELD,
+  ProbePendingWorkFlags,
+} from "Common/Types/Probe/ProbePendingWork";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -170,6 +175,25 @@ router.post(
        * never awaited.
        */
       recordInterfaceAddresses(req as ProbeExpressRequest);
+
+      /*
+       * Optionally include lightweight Redis-cached pendingWork hints so idle
+       * probes can skip redundant 10s auxiliary feature polls (#11745). Zero
+       * Postgres queries: returns null when Redis has no hints or is
+       * unreachable, preserving an empty `{}` response for older probes.
+       */
+      const probeId: ObjectID | null = ProbeRequest.getProbeId(
+        req as ProbeExpressRequest,
+      );
+      const pendingWork: ProbePendingWorkFlags | null = probeId
+        ? await ProbePendingWorkHints.getHintsForProbe(probeId)
+        : null;
+
+      if (pendingWork) {
+        return Response.sendJsonObjectResponse(req, res, {
+          [PROBE_PENDING_WORK_FIELD]: pendingWork as unknown as JSONObject,
+        });
+      }
 
       return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {

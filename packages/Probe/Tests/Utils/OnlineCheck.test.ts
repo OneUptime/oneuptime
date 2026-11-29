@@ -1,5 +1,6 @@
 import OnlineCheck, {
   ONLINE_CHECK_MAX_SHARING_AGE_IN_MS,
+  ONLINE_CHECK_POSITIVE_TTL_IN_MS,
 } from "../../Utils/OnlineCheck";
 import WebsiteMonitor from "../../Utils/Monitors/MonitorTypes/WebsiteMonitor";
 import PingMonitor from "../../Utils/Monitors/MonitorTypes/PingMonitor";
@@ -124,6 +125,7 @@ function getCalledTargets(probe: ReferenceMock): Array<string> {
 }
 
 beforeEach(() => {
+  OnlineCheck.clearCache();
   mockEnvironment.billingEnabled = true;
   for (const protocol of protocolCases) {
     protocol.probe.mockReset();
@@ -252,20 +254,37 @@ for (const protocol of protocolCases) {
       expect(protocol.probe).toHaveBeenCalledTimes(2);
     });
 
-    it.each([true, false])(
-      "rechecks immediately after a completed %s result",
-      async (online: boolean) => {
-        protocol.probe.mockResolvedValue({ isOnline: online });
-        expect(await protocol.run()).toBe(online);
-        const completedCallCount: number = protocol.probe.mock.calls.length;
-        protocol.probe.mockResolvedValue({ isOnline: !online });
+    it("caches positive (online) results for 15s and rechecks once the TTL expires", async () => {
+      let currentTimeInMs: number = 100_000;
+      jest.spyOn(Date, "now").mockImplementation(() => {
+        return currentTimeInMs;
+      });
 
-        expect(await protocol.run()).toBe(!online);
-        expect(protocol.probe.mock.calls.length).toBe(
-          completedCallCount + (online ? 5 : 1),
-        );
-      },
-    );
+      protocol.probe.mockResolvedValue({ isOnline: true });
+      expect(await protocol.run()).toBe(true);
+      expect(protocol.probe).toHaveBeenCalledTimes(1);
+
+      // Within 15s TTL: cached true with zero outbound reference probes.
+      currentTimeInMs += ONLINE_CHECK_POSITIVE_TTL_IN_MS - 1;
+      protocol.probe.mockResolvedValue({ isOnline: false });
+      expect(await protocol.run()).toBe(true);
+      expect(protocol.probe).toHaveBeenCalledTimes(1);
+
+      // Once 15s TTL expires: rechecks live connectivity.
+      currentTimeInMs += 1;
+      expect(await protocol.run()).toBe(false);
+      expect(protocol.probe).toHaveBeenCalledTimes(6);
+    });
+
+    it("never caches negative (offline) results so recovery is detected immediately", async () => {
+      protocol.probe.mockResolvedValue({ isOnline: false });
+      expect(await protocol.run()).toBe(false);
+      const completedCallCount: number = protocol.probe.mock.calls.length;
+      protocol.probe.mockResolvedValue({ isOnline: true });
+
+      expect(await protocol.run()).toBe(true);
+      expect(protocol.probe.mock.calls.length).toBe(completedCallCount + 1);
+    });
 
     it("releases the shared operation after an asynchronous rejection", async () => {
       const reference: DeferredReference = deferReference();
@@ -392,8 +411,14 @@ for (const protocol of protocolCases) {
       expect(await original).toBe(true);
     });
 
-    it("handles repeated outage and recovery bursts without retaining verdicts", async () => {
+    it("handles repeated outage and recovery bursts once positive TTL expires", async () => {
+      let currentTimeInMs: number = 1_000_000;
+      jest.spyOn(Date, "now").mockImplementation(() => {
+        return currentTimeInMs;
+      });
+
       for (let cycle: number = 0; cycle < 20; cycle++) {
+        currentTimeInMs += ONLINE_CHECK_POSITIVE_TTL_IN_MS + 1;
         const online: boolean = cycle % 2 === 0;
         const previousCallCount: number = protocol.probe.mock.calls.length;
         protocol.probe.mockResolvedValue({ isOnline: online });

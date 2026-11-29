@@ -155,6 +155,8 @@ export interface PageSearchPage {
   // The page's key in RouteMap: a PageMap key, or a generated Developer page.
   page: PageMap | string;
   title: string;
+  // Former menu titles kept for Search so renamed pages are still found (#11669).
+  formerTitles?: Array<string> | undefined;
   icon?: IconProp | undefined;
   keywords?: Array<string> | undefined;
   /*
@@ -185,6 +187,8 @@ export interface PageSearchArea {
    * is the name when the products menu has none.
    */
   title: string;
+  // Former product titles kept for Search so renamed products are still found (#11669).
+  formerTitles?: Array<string> | undefined;
   productPage?: PageMap | undefined;
   icon: IconProp;
   iconColor: string;
@@ -411,7 +415,8 @@ const telemetryAiSection: (pages: {
       },
       {
         page: pages.logs,
-        title: pages.logsTitle || "Logs",
+        title: pages.logsTitle || "Activity",
+        formerTitles: ["Logs"],
         icon: IconProp.QueueList,
         keywords: pages.keywords.logs,
       },
@@ -460,7 +465,8 @@ const incidentAlertAiSection: (pages: {
       },
       {
         page: pages.logs,
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
         icon: IconProp.QueueList,
         keywords: [
           "ai logs",
@@ -722,6 +728,21 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               },
             ],
           },
+          {
+            page: PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES,
+            title: "Privacy & Scrubbing",
+            icon: IconProp.ShieldCheck,
+            keywords: [
+              "scrub rules",
+              "scrubbing rules",
+              "privacy",
+              "pii",
+              "redact",
+              "mask sensitive data",
+              "drop rules",
+              "telemetry privacy",
+            ],
+          },
           /*
            * On every install, billing on or off. It was Billing and Invoices
            * > Usage History: still found by that name.
@@ -931,25 +952,38 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             settings: ["Global LLM Providers"],
           },
           {
-            page: PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS,
-            title: "External MCP Servers",
-            icon: IconProp.PuzzlePiece,
-            keywords: [
-              "mcp tools",
-              "model context protocol",
-              "aws",
-              "azure",
-              "github",
-              "ai tools",
-            ],
-          },
-          {
             page: PageMap.SETTINGS_AI_CREDITS,
             title: "AI Credits",
             icon: IconProp.Billing,
             gate: PageSearchGate.Billing,
             keywords: ["buy ai credits", "ai usage"],
             settings: ["Current Balance", "Auto Recharge"],
+          },
+          {
+            page: PageMap.SETTINGS_MCP_SERVER,
+            title: "MCP Server",
+            icon: IconProp.Terminal,
+            keywords: [
+              "model context protocol",
+              "inbound mcp",
+              "cursor",
+              "ai assistant",
+            ],
+            settings: ["Connected MCP Clients", "What agents can do"],
+          },
+          {
+            page: PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS,
+            title: "External MCP Servers",
+            icon: IconProp.PuzzlePiece,
+            keywords: [
+              "mcp tools",
+              "outbound mcp",
+              "model context protocol",
+              "aws",
+              "azure",
+              "github",
+              "ai tools",
+            ],
           },
           {
             page: PageMap.SETTINGS_AI_RESULTS,
@@ -965,16 +999,10 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           },
           {
             page: PageMap.SETTINGS_AI_LOGS,
-            title: "AI Logs",
-            icon: IconProp.Logs,
-            keywords: ["llm logs", "ai usage"],
-          },
-          {
-            page: PageMap.SETTINGS_MCP_SERVER,
-            title: "MCP Server",
-            icon: IconProp.Terminal,
-            keywords: ["model context protocol", "cursor", "ai assistant"],
-            settings: ["Connected MCP Clients", "What agents can do"],
+            title: "AI Activity",
+            formerTitles: ["AI Logs"],
+            icon: IconProp.QueueList,
+            keywords: ["ai logs", "llm logs", "ai usage"],
           },
         ],
       },
@@ -2316,13 +2344,24 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.LOGS_SETTINGS_DROP_FILTERS,
             title: "Drop Filters",
             icon: IconProp.Filter,
-            keywords: ["drop logs", "reduce log volume"],
+            keywords: [
+              "drop logs",
+              "reduce log volume",
+              "drop & sampling",
+              "sampling",
+            ],
           },
           {
             page: PageMap.LOGS_SETTINGS_SCRUB_RULES,
             title: "Scrub Rules",
             icon: IconProp.ShieldCheck,
-            keywords: ["pii", "redact", "mask sensitive data"],
+            keywords: [
+              "pii",
+              "redact",
+              "mask sensitive data",
+              "scrubbing rules",
+              "privacy",
+            ],
           },
           {
             page: PageMap.LOGS_SETTINGS_RECORDING_RULES,
@@ -2399,7 +2438,14 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.METRICS_SETTINGS_PIPELINE_RULES,
             title: "Pipeline Rules",
             icon: IconProp.Filter,
-            keywords: ["metric pipelines", "drop metrics"],
+            keywords: [
+              "metric pipelines",
+              "drop metrics",
+              "drop & sampling",
+              "scrubbing rules",
+              "privacy",
+              "pii",
+            ],
           },
           {
             page: PageMap.METRICS_SETTINGS_RECORDING_RULES,
@@ -2469,13 +2515,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.TRACES_SETTINGS_DROP_FILTERS,
             title: "Drop Filters",
             icon: IconProp.Filter,
-            keywords: ["drop spans", "sampling"],
+            keywords: ["drop spans", "sampling", "drop & sampling"],
           },
           {
             page: PageMap.TRACES_SETTINGS_SCRUB_RULES,
             title: "Scrub Rules",
             icon: IconProp.ShieldCheck,
-            keywords: ["pii", "redact", "mask sensitive data"],
+            keywords: [
+              "pii",
+              "redact",
+              "mask sensitive data",
+              "scrubbing rules",
+              "privacy",
+            ],
           },
           {
             page: PageMap.TRACES_SETTINGS_RECORDING_RULES,
@@ -2595,6 +2647,18 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             icon: IconProp.ChartBar,
             keywords: ["error trends", "top errors"],
           },
+          {
+            page: PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS,
+            title: "Source Maps",
+            icon: IconProp.Code,
+            keywords: [
+              "sourcemaps",
+              "unminify",
+              "stack trace",
+              "minified",
+              "settings",
+            ],
+          },
           setupGuide(PageMap.EXCEPTIONS_DOCUMENTATION),
         ],
       },
@@ -2623,10 +2687,11 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
   },
   {
     id: "llm",
-    title: "AI / LLM",
+    title: "LLM Observability",
+    formerTitles: ["AI / LLM", "AI/LLM"],
     productPage: PageMap.LLM,
-    icon: IconProp.Sparkles,
-    iconColor: "violet",
+    icon: IconProp.CPUChip,
+    iconColor: "teal",
     sections: [
       {
         pages: [

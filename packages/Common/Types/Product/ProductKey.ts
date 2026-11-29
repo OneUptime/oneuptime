@@ -1,11 +1,12 @@
 /*
- * EVERY ENTRY OF THE PRODUCTS MENU, BY A NAME THAT NEVER CHANGES (#6814).
+ * EVERY PRODUCT KEY, BY A NAME THAT NEVER CHANGES (#6814).
  *
- * The products menu (the Dashboard's Utils/NavigationItems) lists 48
- * entries: 44 products, Chat (Ask AI) and the three entries of Settings.
- * Each carries one of these values as its `key`, so the menu, Search, Home,
- * Project Settings > Products and the server name a product the same way in
- * every language - a title is translated, a key is not.
+ * The Dashboard defines 48 keys: 44 onboarded products, Ask AI (which lives
+ * permanently in the header and Cmd/Ctrl+I rather than as a Products menu
+ * redirect stub) and the three entries of Settings. Each carries one of these
+ * values as its `key`, so the menu, Search, Home, Project Settings > Products
+ * and the server name a product the same way in every language - a title is
+ * translated, a key is not.
  *
  * A key is stored - in Project.productSettings (the products a project
  * hides) and UserProjectPreference.pinnedProducts (the products a person
@@ -15,7 +16,7 @@
  *
  * The first 44 are the products that explain themselves
  * (Components/ProductOnboarding, ONBOARDED_PRODUCT_KEYS): the same values
- * the "How it works" registry always used. Chat, Users, Teams and Project
+ * the "How it works" registry always used. Ask AI, Users, Teams and Project
  * Settings have no first page to explain.
  *
  * Pure: the server, the Dashboard and their tests read it.
@@ -41,10 +42,9 @@ enum ProductKey {
   // Security.
   SecurityEvents = "security-events",
   DataSecurity = "data-security",
-  // AI.
+  // AI & Code.
   AIChat = "ai-chat",
   AIInsights = "ai-insights",
-  // Code.
   Code = "code",
   // Resources.
   Inventory = "inventory",
@@ -136,8 +136,24 @@ export const PRODUCT_KEYS: ReadonlyArray<ProductKey> = [
 ];
 
 /*
+ * Products controlled by server/project switches that open permanently from
+ * the header and keyboard shortcut rather than as a Products menu entry:
+ * Ask AI opens the side drawer from the header (or Ctrl/Cmd + I) and from the
+ * command palette, while /ai/chat remains routed for bookmarks.
+ */
+export const HEADER_ONLY_PRODUCT_KEYS: ReadonlyArray<ProductKey> = [
+  ProductKey.AIChat,
+];
+
+// Every product listed in the Dashboard's Products menu, in its order.
+export const PRODUCTS_MENU_KEYS: ReadonlyArray<ProductKey> =
+  PRODUCT_KEYS.filter((key: ProductKey): boolean => {
+    return !HEADER_ONLY_PRODUCT_KEYS.includes(key);
+  });
+
+/*
  * The menu's entries that are not products with a first page of their own
- * to explain: Chat opens the Ask AI panel, and Users, Teams and Project
+ * to explain: Ask AI opens the side panel, and Users, Teams and Project
  * Settings are the project's settings.
  */
 export type NotOnboardedProductKey =

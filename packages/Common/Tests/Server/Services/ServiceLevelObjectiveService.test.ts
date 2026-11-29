@@ -3114,3 +3114,104 @@ describe("ServiceLevelObjectiveService - applying the label and owner rules", ()
     expect(ownerRulesSpy).not.toHaveBeenCalled();
   });
 });
+
+describe("ServiceLevelObjectiveService - optional on-call duty policies on create", () => {
+  const POLICY_ID: ObjectID = new ObjectID(
+    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  );
+  const FOREIGN_POLICY_ID: ObjectID = new ObjectID(
+    "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+  );
+  let burnRateRuleCreateSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.spyOn(MonitorStatusService, "findBy").mockResolvedValue([]);
+    jest
+      .spyOn(ServiceLevelObjectiveService, "updateOneById")
+      .mockResolvedValue(1);
+    jest
+      .spyOn(AlertSeverityService, "findBy")
+      .mockResolvedValue([makeSeverity(SEVERITY_ID, "Critical", 1)]);
+    burnRateRuleCreateSpy = jest
+      .spyOn(ServiceLevelObjectiveBurnRateRuleService, "create")
+      .mockResolvedValue(makeBurnRateRule(RULE_ID));
+    stubProjectDirectory({
+      projectId: PROJECT_ID,
+      records: {
+        OnCallDutyPolicy: [POLICY_ID.toString()],
+      },
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("attaches chosen on-call policies to seeded Fast burn and Slow burn rules, leaving Slow leak as a ticket", async () => {
+    const createBy: CreateBy<ServiceLevelObjective> = {
+      ...makeCreateBy({
+        projectId: PROJECT_ID,
+        targetPercentage: 99.9,
+        windowType: SloWindowType.Rolling,
+        windowDays: 30,
+      }),
+      miscDataProps: {
+        onCallDutyPolicies: [POLICY_ID.toString()],
+      },
+    };
+
+    const onCreate: OnCreate<ServiceLevelObjective> = (await callHook(
+      "onBeforeCreate",
+      createBy,
+    )) as OnCreate<ServiceLevelObjective>;
+
+    const createdItem: ServiceLevelObjective = makeSlo({
+      _id: SLO_ID.toString(),
+      id: SLO_ID,
+      projectId: PROJECT_ID,
+      windowType: SloWindowType.Rolling,
+      windowDays: 30,
+    });
+
+    await callHook("onCreateSuccess", onCreate, createdItem);
+
+    const seeded: Array<ServiceLevelObjectiveBurnRateRule> =
+      burnRateRuleCreateSpy.mock.calls.map((call: Array<unknown>) => {
+        return (call[0] as CreateBy<ServiceLevelObjectiveBurnRateRule>).data;
+      });
+
+    expect(seeded).toHaveLength(3);
+    expect(seeded[0]!.name).toBe("Fast burn");
+    expect(
+      seeded[0]!.onCallDutyPolicies?.map((policy: { id?: ObjectID }) => {
+        return policy.id?.toString();
+      }),
+    ).toEqual([POLICY_ID.toString()]);
+
+    expect(seeded[1]!.name).toBe("Slow burn");
+    expect(
+      seeded[1]!.onCallDutyPolicies?.map((policy: { id?: ObjectID }) => {
+        return policy.id?.toString();
+      }),
+    ).toEqual([POLICY_ID.toString()]);
+
+    expect(seeded[2]!.name).toBe("Slow leak");
+    expect(seeded[2]!.onCallDutyPolicies).toBeUndefined();
+  });
+
+  it("rejects on-call duty policies that do not belong to the SLO's project", async () => {
+    const createBy: CreateBy<ServiceLevelObjective> = {
+      ...makeCreateBy({
+        projectId: PROJECT_ID,
+        targetPercentage: 99.9,
+      }),
+      miscDataProps: {
+        onCallDutyPolicies: [FOREIGN_POLICY_ID.toString()],
+      },
+    };
+
+    await expect(callHook("onBeforeCreate", createBy)).rejects.toThrow(
+      BadDataException,
+    );
+  });
+});

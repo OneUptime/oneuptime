@@ -24,6 +24,7 @@ import Route from "../../../Types/API/Route";
 import Link from "../../../Types/Link";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import SideMenuItem from "../../../UI/Components/SideMenu/SideMenuItem";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -321,6 +322,7 @@ async function readRecordPageLinks(): Promise<Array<RecordPageLink>> {
       <MenuComponent
         modelId={MODEL_ID}
         monitorType={MonitorType.Website}
+        sliType={SliType.MonitorUptime}
         project={{ isFeatureFlagMonitorGroupsEnabled: true }}
       />,
     );
@@ -669,8 +671,8 @@ describe("on a record's page, Search finds its other pages by their names", () =
     };
 
     for (const [query, key] of [
-      ["sso", PageMap.STATUS_PAGE_VIEW_SSO],
-      ["oidc", PageMap.STATUS_PAGE_VIEW_SSO],
+      ["sso", PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS],
+      ["oidc", PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS],
       ["advanced settings", PageMap.STATUS_PAGE_VIEW_SETTINGS],
       ["sms subscribers", PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS],
       ["logo", PageMap.STATUS_PAGE_VIEW_BRANDING],
@@ -696,7 +698,7 @@ describe("on a record's page, Search finds its other pages by their names", () =
 
       expect(navigate).toHaveBeenCalledTimes(1);
       expect(navigate.mock.calls[0]![0]!.toString()).toBe(
-        `/dashboard/${PROJECT_ID}/status-pages/${RECORD_ID}/sso`,
+        `/dashboard/${PROJECT_ID}/status-pages/${RECORD_ID}/authentication-settings`,
       );
     } finally {
       navigate.mockRestore();
@@ -716,19 +718,19 @@ describe("on a record's page, Search finds its other pages by their names", () =
 });
 
 describe("anywhere, a page's name with a record's finds it for the matching records", () => {
-  test("status page sso: each status page's Single Sign-On, under the record", async () => {
+  test("status page sso: each status page's Access & Security, under the record", async () => {
     openPaletteAt(`/dashboard/${PROJECT_ID}/home`);
     listRequests.length = 0;
 
     const shown: Array<string> = await searchRecords("status page sso");
     const optionId: string = recordPagesOptionId(
       "status-pages",
-      PageMap.STATUS_PAGE_VIEW_SSO,
+      PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
     );
 
     expect(shown).toContain(optionId);
     expect(screen.getByTestId(optionId).textContent).toContain(
-      "Single Sign-On",
+      "Access & Security",
     );
     expect(screen.getByTestId(`${optionId}-breadcrumb`).textContent).toContain(
       "Acme Record",
@@ -763,7 +765,10 @@ describe("anywhere, a page's name with a record's finds it for the matching reco
       recordPagesOptionId("status-pages", PageMap.STATUS_PAGE_VIEW_SETTINGS),
     );
     expect(await searchRecords("status page oidc")).toContain(
-      recordPagesOptionId("status-pages", PageMap.STATUS_PAGE_VIEW_SSO),
+      recordPagesOptionId(
+        "status-pages",
+        PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
+      ),
     );
     expect(await searchRecords("dashboard delete")).toContain(
       recordPagesOptionId("dashboards", PageMap.DASHBOARD_VIEW_DELETE),

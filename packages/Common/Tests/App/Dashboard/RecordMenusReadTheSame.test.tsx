@@ -165,13 +165,16 @@ const RECORD_MENUS: ReadonlyArray<RecordMenu> = [
     /*
      * An event is planned, not investigated: no Investigation section, so its
      * Description and Runbooks are under Overview. Its Owners were a Team
-     * section of their own until #9216.
+     * section of their own until #9216, and it has no AI rules or remediation
+     * so AI Logs was removed and Notification Logs sits in Advanced rather
+     * than in a one-entry Notifications section (#11676).
      */
-    sections: ["Overview", "Notifications", "Notes", "Developer", "Advanced"],
+    sections: ["Overview", "Notes", "Developer", "Advanced"],
     movedPages: {
       Description: "Overview",
       Runbooks: "Overview",
       Owners: "Overview",
+      "Notification Logs": "Advanced",
     },
   },
   {
@@ -473,6 +476,37 @@ describe("pages they share are named the same", () => {
         href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_PUBLIC_NOTE),
       },
     ]);
+    expect(linksIn("Advanced")).toEqual([
+      {
+        title: "Custom Fields",
+        href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_CUSTOM_FIELDS),
+      },
+      {
+        title: "Settings",
+        href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_SETTINGS),
+      },
+      {
+        title: "Notification Logs",
+        href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS),
+      },
+      {
+        title: "Audit Logs",
+        href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_AUDIT_LOGS),
+      },
+      {
+        title: "Delete Maintenance Event",
+        href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_DELETE),
+      },
+    ]);
+    // Scheduled maintenance has no AI rules or remediation (#11676).
+    const allTitles: Array<string> = sectionTitlesInOrder().flatMap(
+      (section: string): Array<string> => {
+        return linksIn(section).map((link: MenuLink): string => {
+          return link.title;
+        });
+      },
+    );
+    expect(allTitles).not.toContain("AI Logs");
   });
 });
 
@@ -503,7 +537,7 @@ describe("a page opens the section it is in", () => {
       "a maintenance event's Notification Logs",
       PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS,
       <ScheduledMaintenanceSideMenu key="maintenance" modelId={MODEL_ID} />,
-      "Notifications",
+      "Advanced",
       "Notification Logs",
     ],
   ] as Array<[string, PageMap, ReactElement, string, string]>)(

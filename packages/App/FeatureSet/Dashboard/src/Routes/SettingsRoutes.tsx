@@ -26,6 +26,7 @@ import SettingsIngestionKeys from "../Pages/Settings/TelemetryIngestionKeys";
 import SettingsIngestionKeyView from "../Pages/Settings/TelemetryIngestionKeyView";
 
 import SettingsTelemetrySettings from "../Pages/Settings/TelemetrySettings";
+import SettingsTelemetryPrivacyRules from "../Pages/Settings/TelemetryPrivacyRules";
 
 import SettingLabels from "../Pages/Settings/Labels";
 
@@ -519,6 +520,20 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             <SettingsTelemetrySettings
               {...props}
               pageRoute={RouteMap[PageMap.SETTINGS_TELEMETRY_SETTINGS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES,
+          )}
+          element={
+            <SettingsTelemetryPrivacyRules
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES] as Route
+              }
             />
           }
         />

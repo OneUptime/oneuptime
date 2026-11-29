@@ -2,8 +2,11 @@ import DatabaseMonitorCriteria from "../../../../../Server/Utils/Monitor/Criteri
 import EvaluateOverTime, {
   OverTimeCriteriaValue,
 } from "../../../../../Server/Utils/Monitor/Criteria/EvaluateOverTime";
-import MetricService from "../../../../../Server/Services/MetricService";
+import MetricService, {
+  MonitorWindowAggregate,
+} from "../../../../../Server/Services/MetricService";
 import Metric from "../../../../../Models/AnalyticsModels/Metric";
+import { aggregateSamplesInMemory } from "./MonitorWindowAggregateTestHelper";
 import {
   CheckOn,
   CriteriaFilter,
@@ -711,10 +714,16 @@ describe("DatabaseMonitorCriteria.isMonitorInstanceCriteriaFilterMet", () => {
       windowSamples = [];
 
       jest
-        .spyOn(MetricService, "readMonitorWindowRows")
-        .mockImplementation((): Promise<Array<Metric>> => {
-          return Promise.resolve(windowSamples);
-        });
+        .spyOn(MetricService, "aggregateMonitorWindow")
+        .mockImplementation(
+          (
+            input: Parameters<typeof MetricService.aggregateMonitorWindow>[0],
+          ): Promise<MonitorWindowAggregate> => {
+            return Promise.resolve(
+              aggregateSamplesInMemory(windowSamples, input),
+            );
+          },
+        );
     });
 
     afterEach(() => {

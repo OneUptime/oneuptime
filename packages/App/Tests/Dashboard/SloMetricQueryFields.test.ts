@@ -13,15 +13,20 @@ import {
   SloMetricQueryPart,
 } from "Common/Utils/Slo/SloMetricSli";
 import {
+  appendSloAttributeFilterSuggestion,
   getSloMetricFields,
   getSloMetricPartProblem,
   guessSloMetricKind,
   isMetricForm,
+  PartitionedSloMetricNames,
+  partitionSloMetricNames,
   readSloMetricConfigInForm,
   SLO_METRIC_FIELD_KEYS,
   SLO_METRIC_FIELD_TITLES,
+  SLO_REQUEST_FILTER_ATTRIBUTE_SUGGESTIONS,
   withSloMetricPart,
 } from "../../FeatureSet/Dashboard/src/Pages/Slo/SloMetricQueryFields";
+import { MetricPointType } from "Common/Models/AnalyticsModels/Metric";
 import {
   getSloFormFields,
   pickSloFormFields,
@@ -198,6 +203,74 @@ describe("the Metric SLO form's helpers", () => {
       ),
     ).toBe(
       "Choose the metric this SLO counts, such as http.server.request.duration.",
+    );
+  });
+
+  test("filters out incompatible Gauge and Summary metrics before selection while keeping countable and unknown metrics", () => {
+    const pointTypes: Record<string, string> = {
+      http_requests_total: MetricPointType.Sum,
+      "http.server.request.duration": MetricPointType.Histogram,
+      "system.cpu.utilization": MetricPointType.Gauge,
+      "cloud.memory.usage": MetricPointType.Gauge,
+      "legacy.rpc.summary": MetricPointType.Summary,
+    };
+
+    const partitioned: PartitionedSloMetricNames = partitionSloMetricNames({
+      names: [
+        "http_requests_total",
+        "system.cpu.utilization",
+        "http.server.request.duration",
+        "cloud.memory.usage",
+        "legacy.rpc.summary",
+        "unseen.metric.name",
+      ],
+      pointTypesByName: pointTypes,
+    });
+
+    expect(partitioned.selectableNames).toEqual([
+      "http_requests_total",
+      "http.server.request.duration",
+      "unseen.metric.name",
+    ]);
+    expect(partitioned.excludedGaugeCount).toBe(2);
+    expect(partitioned.excludedUncountableCount).toBe(1);
+
+    // A previously saved Gauge metric remains visible so the user sees what is stored.
+    const withCurrentGauge: PartitionedSloMetricNames = partitionSloMetricNames(
+      {
+        names: ["http_requests_total", "system.cpu.utilization"],
+        pointTypesByName: pointTypes,
+        currentValue: "system.cpu.utilization",
+      },
+    );
+
+    expect(withCurrentGauge.selectableNames).toEqual([
+      "http_requests_total",
+      "system.cpu.utilization",
+    ]);
+    expect(withCurrentGauge.excludedGaugeCount).toBe(0);
+    expect(withCurrentGauge.excludedUncountableCount).toBe(0);
+  });
+
+  test("appends attribute-key filter suggestions cleanly and exposes request span suggestions", () => {
+    expect(
+      appendSloAttributeFilterSuggestion("", "http.response.status_code"),
+    ).toBe("@http.response.status_code:");
+    expect(
+      appendSloAttributeFilterSuggestion(
+        "@http.route:/checkout*",
+        "http.request.method",
+      ),
+    ).toBe("@http.route:/checkout* @http.request.method:");
+    expect(
+      appendSloAttributeFilterSuggestion("@http.route:/checkout*", "  "),
+    ).toBe("@http.route:/checkout*");
+    expect(SLO_REQUEST_FILTER_ATTRIBUTE_SUGGESTIONS).toEqual(
+      expect.arrayContaining([
+        "http.route",
+        "http.request.method",
+        "http.response.status_code",
+      ]),
     );
   });
 });

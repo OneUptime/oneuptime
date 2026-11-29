@@ -78,6 +78,14 @@ import {
   getSpanTiming,
 } from "../../../Utils/TraceDetailPresentation";
 import { getPodNameFromSpanAttributes } from "../../../Utils/TracePodLogs";
+import {
+  TraceInfrastructureCues,
+  TraceInfrastructureKind,
+  TraceInfrastructureLink,
+  TraceInfrastructureResolution,
+  extractInfrastructureCuesFromAttributes,
+  resolveTraceOwningInfrastructure,
+} from "../../../Utils/TraceOwningInfrastructure";
 import { SpanSubtreeIds, WaterfallSpan } from "../../../Utils/TraceWaterfall";
 import { makeSpanSignalId } from "../../SessionReplay/Rail/ReplaySignalTypes";
 import LlmSpanPanel from "../LlmSpanPanel";
@@ -121,6 +129,12 @@ const LOG_LIMIT: number = 200;
 const EXCEPTION_LIMIT: number = 50;
 const ATTRIBUTE_FILTER_THRESHOLD: number = 8;
 
+const OPEN_INFRA_LABELS: Readonly<Record<TraceInfrastructureKind, string>> = {
+  pod: translationKey("Open Kubernetes Pod"),
+  host: translationKey("Open Host"),
+  database: translationKey("Open Database"),
+};
+
 /*
  * Everything about one span, docked beside the waterfall: timing against the
  * trace, its place in the tree, and tabs for attributes, events, logs,
@@ -153,6 +167,9 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
 
   const [profileSampleCount, setProfileSampleCount] = useState<number>(0);
   const [replayRoute, setReplayRoute] = useState<Route | null>(null);
+  const [spanInfraLinks, setSpanInfraLinks] = useState<
+    Array<TraceInfrastructureLink>
+  >([]);
 
   const profileSpanIdsKey: string = props.subtree.spanIds.join(",");
 
@@ -183,6 +200,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
     setExceptionsError(null);
     setProfileSampleCount(0);
     setReplayRoute(null);
+    setSpanInfraLinks([]);
   }, [spanId]);
 
   useEffect(() => {
@@ -276,6 +294,53 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
   }, [props.traceId, spanId, profileSpanIdsKey]);
 
   const sessionId: string = fullSpan?.sessionId?.toString() || "";
+
+  // Resolve owning Kubernetes Pod, Host, or Database links for span attributes (#11684).
+  useEffect(() => {
+    const attrs: JSONObject | undefined = fullSpan?.attributes as
+      | JSONObject
+      | undefined;
+    if (!attrs) {
+      return;
+    }
+
+    const cues: TraceInfrastructureCues =
+      extractInfrastructureCuesFromAttributes(attrs);
+    if (
+      cues.pods.length === 0 &&
+      cues.hosts.length === 0 &&
+      cues.databases.length === 0
+    ) {
+      return;
+    }
+
+    let cancelled: boolean = false;
+    void resolveTraceOwningInfrastructure({
+      podEntityKeys: span.k8sPodEntityKey ? [span.k8sPodEntityKey] : undefined,
+      attributesList: [attrs],
+    }).then((resolution: TraceInfrastructureResolution) => {
+      if (!cancelled) {
+        setSpanInfraLinks(resolution.links);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fullSpan, span.k8sPodEntityKey]);
+
+  const infraLinkByAttributeKey: Map<string, TraceInfrastructureLink> =
+    useMemo(() => {
+      const map: Map<string, TraceInfrastructureLink> = new Map();
+      for (const link of spanInfraLinks) {
+        for (const attrKey of link.attributeKeys) {
+          if (!map.has(attrKey)) {
+            map.set(attrKey, link);
+          }
+        }
+      }
+      return map;
+    }, [spanInfraLinks]);
 
   // "Watch session at this span" for spans recorded inside a RUM session.
   useEffect(() => {
@@ -758,6 +823,8 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
               >
                 {filteredAttributes.map(
                   (entry: AttributeEntry): ReactElement => {
+                    const infraLink: TraceInfrastructureLink | undefined =
+                      infraLinkByAttributeKey.get(entry.key);
                     return (
                       <div
                         key={entry.key}
@@ -767,9 +834,29 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                           {entry.key}
                         </dt>
                         <dd className="flex min-w-0 items-start justify-between gap-2">
-                          <span className="min-w-0 break-words font-mono text-gray-900">
-                            {entry.value}
-                          </span>
+                          {infraLink ? (
+                            <Link
+                              to={infraLink.route}
+                              dataTestId={`span-attr-infra-link-${infraLink.kind}`}
+                              className="inline-flex min-w-0 items-center gap-1 break-words font-mono text-indigo-600 hover:text-indigo-800 hover:underline"
+                              title={translator.translateText(
+                                OPEN_INFRA_LABELS[infraLink.kind],
+                              )}
+                              isTitleTranslated={true}
+                            >
+                              <span className="min-w-0 break-words">
+                                {entry.value}
+                              </span>
+                              <Icon
+                                icon={IconProp.ExternalLink}
+                                className="h-3 w-3 flex-none"
+                              />
+                            </Link>
+                          ) : (
+                            <span className="min-w-0 break-words font-mono text-gray-900">
+                              {entry.value}
+                            </span>
+                          )}
                           <span className="flex flex-none items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
                             <CopyTextButton
                               textToBeCopied={entry.value}

@@ -263,6 +263,14 @@ const useSloOverviewData: (options: {
               shortWindowInMinutes: true,
               shouldCreateAlert: true,
               shouldCreateIncident: true,
+              onCallDutyPolicies: {
+                _id: true,
+                name: true,
+              },
+              incidentOnCallDutyPolicies: {
+                _id: true,
+                name: true,
+              },
             },
             limit: LIMIT_PER_PROJECT,
             skip: 0,

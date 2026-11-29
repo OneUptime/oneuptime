@@ -333,8 +333,8 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 
 | 変数 | デフォルト | 役割 |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | プローブが同時にチェックするモニターのバッチ数。 |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | 1 つのバッチに含まれるモニターの数。 |
+| `PROBE_MONITORING_WORKERS` | `10` | プローブが同時にチェックするモニターのバッチ数。 |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | 1 つのバッチに含まれるモニターの数。 |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 失敗したモニターチェックの最初の試行の後の再試行回数。ステップが独自の回数を設定していないときに使われ、最大 4 回の試行になります。 `0` で再試行をオフにします。 |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 1 つのモニターをチェックする期限。過ぎるとチェックは打ち切られ、次のサイクルで再試行されます。合成スクリプトのタイムアウトを上げるとデフォルトも伸びるので、スクリプトが途中で切られることはありません。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成モニターのスクリプトのタイムアウト (ミリ秒)。 |
@@ -354,6 +354,9 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | プローブが OneUptime に送る各リクエストの期限。 |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | OneUptime へのリクエストがこれより遅いと警告をログに出します。 |
 | `PROBE_HOST_IP_ADDRESSES` | なし | ホストのネットワークを使わないプローブのための、カンマ区切りのホストの IP アドレス。チェックインのたびにプローブ自身のアドレスと並べて送られます。 [プローブを実行する](#プローブを実行する) を参照してください。 |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | プローブが1回のバッチリクエストでOneUptimeにまとめて送信するチェック結果の最大件数（1〜200）。 |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | プローブが途中バッチを送信するまでの最大待機時間（ミリ秒、0〜10000）。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信チェック結果の最大件数（1〜50000）。 |
 
 ### ネットワーク検出
 

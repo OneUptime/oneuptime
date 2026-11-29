@@ -471,9 +471,12 @@ describe("the setup actions, together", () => {
       "invite_people",
       SET_UP_PAGING_TOOL_NAME,
       "add_to_on_call_policy",
+      "apply_setup_health_fix",
       "set_how_to_reach_me",
       SET_UP_WEBSITE_MONITORING_TOOL_NAME,
+      "set_up_monitor",
       "set_up_service_monitor",
+      "set_up_slo",
       PUBLISH_STATUS_PAGE_TOOL_NAME,
       ADD_MONITORS_TO_STATUS_PAGE_TOOL_NAME,
     ]);

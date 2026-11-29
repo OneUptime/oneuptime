@@ -337,11 +337,10 @@ describe("the old branding screens' URLs", () => {
 });
 
 describe("the pages beside it", () => {
-  test("Branding, Custom Domains and HTML, CSS & JavaScript open as themselves", () => {
+  test("Appearance, Custom Domains and Settings open as themselves, and Custom Code forwards to its Appearance tab", () => {
     for (const [segment, name] of [
       ["branding", "Branding"],
       ["domains", "Domains"],
-      ["custom-code", "CustomHtmlCss"],
       ["settings", "StatusPageSettings"],
     ] as Array<[string, string]>) {
       visit(`${BASE}/${STATUS_PAGE_ID}/${segment}`);
@@ -349,6 +348,20 @@ describe("the pages beside it", () => {
       expect(pageName()).toBe(name);
       expect(landedOn()).toBe(`${BASE}/${STATUS_PAGE_ID}/${segment}`);
       expect(screen.getByTestId("navigation-type")).toHaveTextContent("POP");
+
+      cleanup();
+    }
+
+    for (const customCodePath of ["custom-code", "custom-html-css"]) {
+      visit(`${BASE}/${STATUS_PAGE_ID}/${customCodePath}`);
+
+      expect(pageName()).toBe("Branding");
+      expect(landedOn()).toBe(
+        `${BASE}/${STATUS_PAGE_ID}/branding?tab=custom-code`,
+      );
+      expect(screen.getByTestId("navigation-type")).toHaveTextContent(
+        "REPLACE",
+      );
 
       cleanup();
     }

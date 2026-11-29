@@ -254,6 +254,7 @@ function secretsFindBy(call: FindByCall): Array<MonitorSecret> {
 }
 
 beforeEach(() => {
+  MonitorSecretService.clearSecretCache();
   monitorRows = [
     { id: MONITOR_A1, projectId: PROJECT_A, labelIds: [LABEL_A_PROD] },
     { id: MONITOR_A2, projectId: PROJECT_A, labelIds: [] },
@@ -984,6 +985,7 @@ describe("MonitorSecretService.getSecretsForMonitors", () => {
 
   test("the number of queries does not grow with the batch", async () => {
     for (const count of [1, 25, 250]) {
+      MonitorSecretService.clearSecretCache();
       monitorRows = [];
       monitorFindByCalls = [];
       secretFindByCalls = [];
@@ -1129,5 +1131,150 @@ describe("MonitorSecretService.getSecretsForUnsavedMonitor", () => {
         projectId: new ObjectID(PROJECT_A),
       }),
     ).resolves.toEqual([]);
+  });
+});
+
+describe("MonitorSecretService secret caching, invalidation, and pagination (#11745)", () => {
+  async function loadSecrets(
+    ids: Array<string>,
+  ): Promise<Map<string, Array<MonitorSecret>>> {
+    return await MonitorSecretService.getSecretsForMonitors({
+      monitorIds: ids.map((id: string): ObjectID => {
+        return new ObjectID(id);
+      }),
+    });
+  }
+
+  test("serves repeated lookups from 30s cache without extra DB queries and refreshes after TTL", async () => {
+    jest.useFakeTimers({ now: new Date("2026-11-29T10:00:00.000Z") });
+
+    try {
+      secretRows = [
+        secretRow({
+          name: "apiKey",
+          secretValue: "v1",
+          monitorAccess: MonitorSecretAccess.AllMonitors,
+        }),
+      ];
+
+      const first: Map<string, Array<MonitorSecret>> = await loadSecrets([
+        MONITOR_A1,
+      ]);
+      expect(first.get(MONITOR_A1)![0]!.secretValue).toBe("v1");
+      expect(secretFindByCalls).toHaveLength(3);
+
+      // Rotate underlying DB row while cache is still warm (<30s).
+      secretRows[0]!.secretValue = "v2";
+      secretFindByCalls = [];
+
+      const second: Map<string, Array<MonitorSecret>> = await loadSecrets([
+        MONITOR_A1,
+      ]);
+      expect(second.get(MONITOR_A1)![0]!.secretValue).toBe("v1");
+      expect(secretFindByCalls).toHaveLength(0);
+
+      // Advance past 30s TTL: cache expires and reloads rotated value.
+      jest.advanceTimersByTime(31 * 1000);
+
+      const third: Map<string, Array<MonitorSecret>> = await loadSecrets([
+        MONITOR_A1,
+      ]);
+      expect(third.get(MONITOR_A1)![0]!.secretValue).toBe("v2");
+      expect(secretFindByCalls).toHaveLength(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("invalidates cached secrets immediately on update and delete hooks", async () => {
+    const row: SecretRow = secretRow({
+      name: "apiKey",
+      secretValue: "initial",
+      monitorAccess: MonitorSecretAccess.AllMonitors,
+    });
+    secretRows = [row];
+
+    await loadSecrets([MONITOR_A1]);
+    secretFindByCalls = [];
+
+    // Warm cache serves with 0 DB queries.
+    await loadSecrets([MONITOR_A1]);
+    expect(secretFindByCalls).toHaveLength(0);
+
+    // Update hook for PROJECT_A evicts cached entry immediately.
+    row.secretValue = "rotated";
+    await (
+      MonitorSecretService as unknown as {
+        onUpdateSuccess: (
+          onUpdate: { updateBy: { props: { tenantId?: ObjectID } } },
+          updatedItemIds: Array<ObjectID>,
+        ) => Promise<unknown>;
+      }
+    ).onUpdateSuccess(
+      { updateBy: { props: { tenantId: new ObjectID(PROJECT_A) } } },
+      [new ObjectID(row.id)],
+    );
+
+    const afterUpdate: Map<string, Array<MonitorSecret>> = await loadSecrets([
+      MONITOR_A1,
+    ]);
+    expect(afterUpdate.get(MONITOR_A1)![0]!.secretValue).toBe("rotated");
+    expect(secretFindByCalls).toHaveLength(3);
+
+    // Delete hook by secretId (without tenantId) evicts cached entry immediately.
+    secretRows = [];
+    secretFindByCalls = [];
+    await (
+      MonitorSecretService as unknown as {
+        onDeleteSuccess: (
+          onDelete: { deleteBy: { props: { tenantId?: ObjectID } } },
+          itemIdsBeforeDelete: Array<ObjectID>,
+        ) => Promise<unknown>;
+      }
+    ).onDeleteSuccess({ deleteBy: { props: {} } }, [new ObjectID(row.id)]);
+
+    const afterDelete: Map<string, Array<MonitorSecret>> = await loadSecrets([
+      MONITOR_A1,
+    ]);
+    expect(afterDelete.get(MONITOR_A1)).toBeUndefined();
+    expect(secretFindByCalls).toHaveLength(3);
+  });
+
+  test("paginates findSecretsForAccess beyond LIMIT_PER_PROJECT without truncating multi-tenant batches", async () => {
+    const totalSecrets: number = 105; // > LIMIT_PER_PROJECT (100)
+    const rows: Array<SecretRow> = [];
+
+    for (let i: number = 0; i < totalSecrets; i++) {
+      rows.push(
+        secretRow({
+          name: `secret-${String(i).padStart(3, "0")}`,
+          projectId: i % 2 === 0 ? PROJECT_A : PROJECT_B,
+          monitorAccess: MonitorSecretAccess.AllMonitors,
+        }),
+      );
+    }
+
+    secretRows = rows;
+
+    // Make the findBy stub honor limit and skip for pagination testing.
+    jest.spyOn(MonitorSecretService, "findBy").mockImplementation(((
+      call: FindByCall & { limit?: number; skip?: number },
+    ): Promise<Array<MonitorSecret>> => {
+      secretFindByCalls.push(call);
+      const allMatches: Array<MonitorSecret> = secretsFindBy(call);
+      const start: number = call.skip || 0;
+      const limit: number = call.limit || allMatches.length;
+      return Promise.resolve(allMatches.slice(start, start + limit));
+    }) as never);
+
+    const result: Map<string, Array<MonitorSecret>> = await loadSecrets([
+      MONITOR_A1,
+      MONITOR_B1,
+    ]);
+
+    const totalResolved: number =
+      (result.get(MONITOR_A1)?.length || 0) +
+      (result.get(MONITOR_B1)?.length || 0);
+    expect(totalResolved).toBe(totalSecrets);
   });
 });

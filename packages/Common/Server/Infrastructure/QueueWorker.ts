@@ -111,6 +111,30 @@ export default class QueueWorker {
     });
   }
 
+  /*
+   * Default BullMQ lock duration per queue when a caller does not specify one.
+   * BullMQ's own default (30s) is far shorter than our 2-10 minute worker,
+   * workflow, runbook, and AI investigation timeouts, causing spurious stall
+   * redeliveries whenever a GC pause or heavy batch briefly delays renewal
+   * (#11749).
+   */
+  public static getDefaultLockDurationMs(queueName: QueueName): number {
+    switch (queueName) {
+      case QueueName.Worker:
+      case QueueName.WorkerNotifications:
+        return 5 * 60 * 1000;
+      case QueueName.WorkerCritical:
+      case QueueName.Runbook:
+        return 2 * 60 * 1000;
+      case QueueName.Workflow:
+        return 3 * 60 * 1000;
+      case QueueName.AIInvestigation:
+        return 10 * 60 * 1000;
+      default:
+        return 60 * 1000;
+    }
+  }
+
   @CaptureSpan()
   public static getWorker(
     queueName: QueueName,
@@ -305,11 +329,10 @@ export default class QueueWorker {
       typeof Redis.getBullMQConnection === "function"
         ? Redis.getBullMQConnection()
         : Redis.getRedisOptions();
+    const lockDuration: number =
+      options.lockDuration ?? QueueWorker.getDefaultLockDurationMs(queueName);
     const stalledInterval: number =
-      options.stalledInterval ??
-      (options.lockDuration && options.lockDuration >= 120_000
-        ? 120_000
-        : 60_000);
+      options.stalledInterval ?? (lockDuration >= 120_000 ? 120_000 : 60_000);
 
     const worker: Worker = context.with(ROOT_CONTEXT, () => {
       return new Worker(queueName, instrumentedJobHandler, {
@@ -318,8 +341,7 @@ export default class QueueWorker {
         // Started by runWorker, never by the constructor (see the top).
         autorun: false,
         stalledInterval,
-        // Only set these values if provided so we do not override BullMQ defaults
-        ...(options.lockDuration ? { lockDuration: options.lockDuration } : {}),
+        lockDuration,
         ...(options.maxStalledCount !== undefined
           ? { maxStalledCount: options.maxStalledCount }
           : {}),

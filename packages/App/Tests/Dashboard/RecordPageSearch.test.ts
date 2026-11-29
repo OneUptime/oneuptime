@@ -95,9 +95,9 @@ describe("the record page index is sound", () => {
     ).toEqual(
       expect.arrayContaining([
         "Settings",
-        "Single Sign-On",
+        "Access & Security",
         "Subscribers",
-        "Branding",
+        "Appearance",
       ]),
     );
   });
@@ -238,14 +238,14 @@ describe("a query asks for a record's page", () => {
   test("the issue's example: status page SSO", () => {
     expect(only("status page SSO")).toEqual({
       kind: "status-pages",
-      pages: [PageMap.STATUS_PAGE_VIEW_SSO],
+      pages: [PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS],
       recordText: "",
     });
   });
 
   test("a page by its menu title, either way round", () => {
     expect(only("Single Sign-On status page").pages).toEqual([
-      PageMap.STATUS_PAGE_VIEW_SSO,
+      PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
     ]);
     expect(only("status pages branding").pages).toEqual([
       PageMap.STATUS_PAGE_VIEW_BRANDING,
@@ -273,7 +273,7 @@ describe("a query asks for a record's page", () => {
       PageMap.STATUS_PAGE_VIEW_SETTINGS,
     ]);
     expect(only("status page oidc").pages).toEqual([
-      PageMap.STATUS_PAGE_VIEW_SSO,
+      PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
     ]);
     // The five subscriber pages are one, with a tab per channel (#9125).
     expect(only("status page email subscribers").pages).toEqual([
@@ -381,11 +381,11 @@ describe("a query asks for a record's page", () => {
     };
 
     expect(only("Statusseite Einmalanmeldung", inLanguage("de")).pages).toEqual(
-      [PageMap.STATUS_PAGE_VIEW_SSO],
+      [PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS],
     );
     expect(
       only("صفحة الحالة تسجيل الدخول الموحد", inLanguage("ar")).pages,
-    ).toEqual([PageMap.STATUS_PAGE_VIEW_SSO]);
+    ).toEqual([PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS]);
     expect(only("صفحه وضعیت مشترکان", inLanguage("fa")).pages).toEqual([
       PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS,
     ]);
@@ -429,8 +429,8 @@ describe("the record whose page is open", () => {
   // A route table for the tests, as RouteMap writes them.
   const TEMPLATES: Record<string, string> = {
     [PageMap.STATUS_PAGE_VIEW]: "/dashboard/:projectId/status-pages/:id",
-    [PageMap.STATUS_PAGE_VIEW_SSO]:
-      "/dashboard/:projectId/status-pages/:id/sso",
+    [PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS]:
+      "/dashboard/:projectId/status-pages/:id/authentication-settings",
     [PageMap.ANNOUNCEMENT_VIEW]:
       "/dashboard/:projectId/status-pages/announcements/:id",
     [PageMap.MONITOR_VIEW]: "/dashboard/:projectId/monitors/:id",
@@ -449,7 +449,9 @@ describe("the record whose page is open", () => {
   };
 
   test("any page of a record's menu says which record it is", () => {
-    expect(open(`/dashboard/p1/status-pages/${ID}/sso`)).toEqual({
+    expect(
+      open(`/dashboard/p1/status-pages/${ID}/authentication-settings`),
+    ).toEqual({
       kind: expect.objectContaining({ id: "status-pages" }),
       modelId: ID,
     });
@@ -499,7 +501,7 @@ describe("the docs' examples for a record's pages work", () => {
     expect(line).toContain("*advanced settings*");
 
     expect(only("status page sso").pages).toEqual([
-      PageMap.STATUS_PAGE_VIEW_SSO,
+      PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
     ]);
     expect(only("acme subscribers")).toEqual({
       kind: "status-pages",

@@ -94,7 +94,7 @@ export function getDockerSwarmBreadcrumbs(
       "Docker Swarm",
       "View Cluster",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.DOCKER_SWARM_CLUSTER_VIEW_AI_AGENT,

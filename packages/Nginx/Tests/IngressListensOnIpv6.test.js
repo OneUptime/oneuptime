@@ -71,7 +71,7 @@ const scriptSkipReason = hasShellAndEnvsubst
  * `nginx -t` and live runs need the shipped image's nginx or newer: the
  * config uses `http2 on;`, which nginx before 1.25.1 refuses.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 27, 4];
 
 function localNginxVersion() {
   const probe = spawnSync("nginx", ["-v"], { encoding: "utf8" });

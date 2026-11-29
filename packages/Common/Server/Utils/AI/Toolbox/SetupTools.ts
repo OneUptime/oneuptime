@@ -47,11 +47,14 @@ import { createTranslator, Translator } from "../../../../Types/Translator";
 import {
   ADD_MONITORS_TO_STATUS_PAGE_TOOL_NAME,
   ADD_TO_ON_CALL_POLICY_TOOL_NAME,
+  APPLY_SETUP_HEALTH_FIX_TOOL_NAME,
   INVITE_PEOPLE_TOOL_NAME,
   PUBLISH_STATUS_PAGE_TOOL_NAME,
   SET_HOW_TO_REACH_ME_TOOL_NAME,
+  SET_UP_MONITOR_TOOL_NAME,
   SET_UP_PAGING_TOOL_NAME,
   SET_UP_SERVICE_MONITOR_TOOL_NAME,
+  SET_UP_SLO_TOOL_NAME,
   SET_UP_WEBSITE_MONITORING_TOOL_NAME,
 } from "../../../../Types/AI/AISetupActions";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
@@ -155,9 +158,12 @@ import {
   readWebsiteMonitors,
 } from "./SetupPlan";
 import { SETUP_PLAN_ORDER } from "./SetupPlanOrder";
+import { ApplySetupHealthFixTool } from "./SetupHealthFixTools";
 import { InvitePeopleTool, readInviteEmails } from "./SetupInviteTools";
 import { SetHowToReachMeTool } from "./SetupLadderTools";
+import { SetUpMonitorTool } from "./SetupMonitorTools";
 import { SetUpServiceMonitorTool } from "./SetupServiceMonitorTools";
+import { SetUpSloTool } from "./SetupSloTools";
 import {
   ObservabilityTool,
   PlannedToolCall,
@@ -4643,9 +4649,12 @@ export function getSetupTools(): ReadonlyArray<ObservabilityTool> {
       InvitePeopleTool,
       SetUpPagingTool,
       AddToOnCallPolicyTool,
+      ApplySetupHealthFixTool,
       SetHowToReachMeTool,
       SetUpWebsiteMonitoringTool,
+      SetUpMonitorTool,
       SetUpServiceMonitorTool,
+      SetUpSloTool,
       PublishStatusPageTool,
       AddMonitorsToStatusPageTool,
     ];
@@ -4662,12 +4671,22 @@ export const SETUP_TOOL_NAMES: ReadonlyArray<string> = [
   INVITE_PEOPLE_TOOL_NAME,
   SET_UP_PAGING_TOOL_NAME,
   ADD_TO_ON_CALL_POLICY_TOOL_NAME,
+  APPLY_SETUP_HEALTH_FIX_TOOL_NAME,
   SET_HOW_TO_REACH_ME_TOOL_NAME,
   SET_UP_WEBSITE_MONITORING_TOOL_NAME,
+  SET_UP_MONITOR_TOOL_NAME,
   SET_UP_SERVICE_MONITOR_TOOL_NAME,
+  SET_UP_SLO_TOOL_NAME,
   PUBLISH_STATUS_PAGE_TOOL_NAME,
   ADD_MONITORS_TO_STATUS_PAGE_TOOL_NAME,
 ];
 
 // The setup actions of their own files, from here too: one place lists them all.
-export { InvitePeopleTool, SetHowToReachMeTool, SetUpServiceMonitorTool };
+export {
+  ApplySetupHealthFixTool,
+  InvitePeopleTool,
+  SetHowToReachMeTool,
+  SetUpMonitorTool,
+  SetUpServiceMonitorTool,
+  SetUpSloTool,
+};

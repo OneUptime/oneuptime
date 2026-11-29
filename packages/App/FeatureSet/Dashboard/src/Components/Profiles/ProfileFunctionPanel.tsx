@@ -6,12 +6,16 @@ import React, {
   useState,
 } from "react";
 import Route from "Common/Types/API/Route";
+import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
+import Incident from "Common/Models/DatabaseModels/Incident";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import SideOver from "Common/UI/Components/SideOver/SideOver";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import Navigation from "Common/UI/Utils/Navigation";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getArrowBack } from "Common/Types/DirectionArrow";
@@ -37,8 +41,10 @@ import {
   formatProfileShare,
   formatProfileValue,
 } from "Common/Utils/Profiles/ProfileTypes";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import ProfileUtil from "../../Utils/ProfileUtil";
 import {
+  PROFILE_KIND_LABELS,
   ProfileKindChoice,
   ProfilesWindowPair,
   buildProfileMonitorRoute,
@@ -106,6 +112,7 @@ export interface ComponentProps {
   fileName: string;
   // One service (its fix and its monitor), or null for every service.
   serviceId: string | null;
+  serviceName?: string | null | undefined;
   kind: ProfileKindChoice;
   startTime: Date;
   endTime: Date;
@@ -116,6 +123,8 @@ export interface ComponentProps {
   sourceLinks: Array<ProfileSourceLink>;
   isHighlighted: boolean;
   onHighlight: () => void;
+  tracesPivotRoute?: Route | undefined;
+  logsPivotRoute?: Route | undefined;
   onOpenFunction: (row: { functionName: string; fileName: string }) => void;
   onClose: () => void;
 }
@@ -268,6 +277,44 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
     profileType: props.kind.selection,
     threshold: suggestFunctionShareThreshold(totalShare),
   });
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const handleDeclareIncident: () => void = (): void => {
+    const kindLabel: string =
+      translator.translateText(PROFILE_KIND_LABELS[props.kind.category]) ||
+      props.kind.selection;
+    const summaryLines: Array<string> = [
+      `**Function:** \`${props.functionName}\``,
+      `**Profile type:** ${kindLabel}`,
+      `**Self share:** ${formatProfileShare(selfShare)} · **Total share:** ${formatProfileShare(totalShare)}`,
+    ];
+
+    if (props.fileName) {
+      summaryLines.push(`**File:** \`${props.fileName}\``);
+    }
+
+    const title: string = props.serviceName
+      ? `${props.serviceName}: ${getShortProfileFunctionName(props.functionName)} (${kindLabel})`
+      : `${getShortProfileFunctionName(props.functionName)} (${kindLabel})`;
+
+    const currentUrl: URL = Navigation.getCurrentURL();
+    Navigation.navigate(
+      buildTelemetryIncidentUrl({
+        currentUrl,
+        context: {
+          signal: "profiles",
+          title,
+          serviceId: props.serviceId,
+          serviceName: props.serviceName,
+          summaryLines,
+          explorerUrl: currentUrl.toString(),
+        },
+      }),
+    );
+  };
 
   const where: string = props.fileName
     ? `${ProfileUtil.formatFileName(props.fileName, 96)}${
@@ -539,6 +586,47 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
               })}
             </>
           </Link>
+          {props.tracesPivotRoute ? (
+            <Link
+              to={props.tracesPivotRoute}
+              className="inline-flex items-center gap-1.5 rounded-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              dataTestId="profiles-panel-view-traces"
+            >
+              <>
+                <Icon icon={IconProp.RectangleStack} className="h-4 w-4" />
+                {translator.translateText("View Traces in this window")}
+              </>
+            </Link>
+          ) : (
+            <></>
+          )}
+          {props.logsPivotRoute ? (
+            <Link
+              to={props.logsPivotRoute}
+              className="inline-flex items-center gap-1.5 rounded-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              dataTestId="profiles-panel-view-logs"
+            >
+              <>
+                <Icon icon={IconProp.Terminal} className="h-4 w-4" />
+                {translator.translateText("View Logs for this service")}
+              </>
+            </Link>
+          ) : (
+            <></>
+          )}
+          {canDeclareIncident ? (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-sm font-medium text-red-700 hover:text-red-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+              data-testid="profiles-panel-declare-incident"
+              onClick={handleDeclareIncident}
+            >
+              <Icon icon={IconProp.Alert} className="h-4 w-4" />
+              {translator.translateText("Declare incident")}
+            </button>
+          ) : (
+            <></>
+          )}
         </div>
 
         <section data-testid="profiles-panel-callers">

@@ -181,20 +181,21 @@ describe("the menu the paths are held to, read from its source", () => {
       ["Notification Channels", "Notification Logs", "Mobile Apps"],
     ],
     /*
-     * External MCP Servers - the servers OneUptime AI uses - beside LLM
-     * Providers; MCP Server, OneUptime's own, stays last. AI Results - what
-     * came of OneUptime AI's work (#6800) - before AI Logs, the runs behind it.
+     * Grouped into four sub-sections (#11669): General & Guardrails (AI Features),
+     * Models & Credits (LLM Providers, AI Credits), MCP: Inbound & Outbound
+     * (MCP Server, External MCP Servers), and Outcomes & Activity (AI Results,
+     * AI Activity).
      */
     [
       "AI",
       [
         "AI Features",
         "LLM Providers",
-        "External MCP Servers",
         "AI Credits",
-        "AI Results",
-        "AI Logs",
         "MCP Server",
+        "External MCP Servers",
+        "AI Results",
+        "AI Activity",
       ],
     ],
     /*
