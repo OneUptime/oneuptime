@@ -68839,5 +68839,10 @@
   "Which One": "أي عنصر",
   "Whole vCenter": "vCenter بأكمله",
   "Worked out from the last two reports": "محسوب من آخر تقريرين",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "Create your workspace": "أنشئ مساحة عملك",
+  "Follow short guided steps that confirm real checks and test notifications.": "اتبع خطوات إرشادية قصيرة تؤكد الفحوصات الفعلية وإشعارات الاختبار.",
+  "Give your team, product, or environment a dedicated project.": "خصّص مشروعًا لفريقك أو منتجك أو بيئتك.",
+  "Pick what you want to set up first, from uptime checks to on-call alerts.": "اختر ما تريد إعداده أولًا، من فحوصات وقت التشغيل إلى تنبيهات المناوبة.",
+  "Verify it works": "تحقق من أنه يعمل"
 }

@@ -68839,5 +68839,10 @@
   "Which One": "Hvilket objekt",
   "Whole vCenter": "Hele vCenteren",
   "Worked out from the last two reports": "Regnet ut fra de to siste rapportene",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "Create your workspace": "Opprett arbeidsområdet ditt",
+  "Follow short guided steps that confirm real checks and test notifications.": "Følg korte veiledede trinn som bekrefter ekte sjekker og testvarsler.",
+  "Give your team, product, or environment a dedicated project.": "Gi teamet, produktet eller miljøet ditt et eget prosjekt.",
+  "Pick what you want to set up first, from uptime checks to on-call alerts.": "Velg hva du vil sette opp først, fra oppetidssjekker til vaktvarsler.",
+  "Verify it works": "Bekreft at det fungerer"
 }

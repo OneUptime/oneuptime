@@ -68839,5 +68839,10 @@
   "Which One": "対象のオブジェクト",
   "Whole vCenter": "vCenter 全体",
   "Worked out from the last two reports": "直近 2 回の報告から算出",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "Create your workspace": "ワークスペースを作成",
+  "Follow short guided steps that confirm real checks and test notifications.": "短いガイド手順に沿って、実際の監視チェックとテスト通知を確認します。",
+  "Give your team, product, or environment a dedicated project.": "チーム、製品、または環境ごとに専用のプロジェクトを用意します。",
+  "Pick what you want to set up first, from uptime checks to on-call alerts.": "稼働監視からオンコール通知まで、最初に設定したい項目を選びます。",
+  "Verify it works": "動作を確認"
 }

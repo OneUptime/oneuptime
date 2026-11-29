@@ -68839,5 +68839,10 @@
   "Which One": "Welk object",
   "Whole vCenter": "Hele vCenter",
   "Worked out from the last two reports": "Berekend uit de laatste twee rapporten",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "Create your workspace": "Maak uw werkruimte aan",
+  "Follow short guided steps that confirm real checks and test notifications.": "Volg korte begeleide stappen die echte controles en testmeldingen bevestigen.",
+  "Give your team, product, or environment a dedicated project.": "Geef uw team, product of omgeving een eigen project.",
+  "Pick what you want to set up first, from uptime checks to on-call alerts.": "Kies wat u eerst wilt instellen, van beschikbaarheidscontroles tot oproepwaarschuwingen.",
+  "Verify it works": "Controleer of het werkt"
 }

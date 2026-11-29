@@ -68839,5 +68839,10 @@
   "Which One": "대상 객체",
   "Whole vCenter": "vCenter 전체",
   "Worked out from the last two reports": "최근 두 보고로 계산됨",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "Create your workspace": "워크스페이스 만들기",
+  "Follow short guided steps that confirm real checks and test notifications.": "짧은 안내 단계를 따라 실제 점검과 테스트 알림을 확인하세요.",
+  "Give your team, product, or environment a dedicated project.": "팀, 제품 또는 환경에 전용 프로젝트를 지정하세요.",
+  "Pick what you want to set up first, from uptime checks to on-call alerts.": "가동 시간 확인부터 온콜 알림까지 먼저 설정할 항목을 선택하세요.",
+  "Verify it works": "정상 작동 확인"
 }

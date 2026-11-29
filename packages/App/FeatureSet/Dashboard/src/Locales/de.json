@@ -68839,5 +68839,10 @@
   "Which One": "Welches Objekt",
   "Whole vCenter": "Gesamtes vCenter",
   "Worked out from the last two reports": "Aus den letzten zwei Meldungen errechnet",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "Create your workspace": "Arbeitsbereich erstellen",
+  "Follow short guided steps that confirm real checks and test notifications.": "Folgen Sie kurzen geführten Schritten, die echte Prüfungen und Testbenachrichtigungen bestätigen.",
+  "Give your team, product, or environment a dedicated project.": "Geben Sie Ihrem Team, Produkt oder Ihrer Umgebung ein eigenes Projekt.",
+  "Pick what you want to set up first, from uptime checks to on-call alerts.": "Wählen Sie aus, was Sie zuerst einrichten möchten – von Verfügbarkeitsprüfungen bis zu Bereitschaftsalarmen.",
+  "Verify it works": "Funktion prüfen"
 }

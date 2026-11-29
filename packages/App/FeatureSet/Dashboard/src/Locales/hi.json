@@ -68839,5 +68839,10 @@
   "Which One": "कौन-सा",
   "Whole vCenter": "पूरा vCenter",
   "Worked out from the last two reports": "पिछली दो रिपोर्टों से निकाला गया",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "Create your workspace": "अपना कार्यक्षेत्र बनाएँ",
+  "Follow short guided steps that confirm real checks and test notifications.": "छोटे मार्गदर्शित चरणों का पालन करें जो वास्तविक जाँच और परीक्षण सूचनाओं की पुष्टि करते हैं।",
+  "Give your team, product, or environment a dedicated project.": "अपनी टीम, उत्पाद या वातावरण के लिए एक समर्पित प्रोजेक्ट बनाएँ।",
+  "Pick what you want to set up first, from uptime checks to on-call alerts.": "चुनें कि आप पहले क्या सेट अप करना चाहते हैं, अपटाइम जाँच से लेकर ऑन-कॉल अलर्ट तक।",
+  "Verify it works": "जाँचें कि यह काम करता है"
 }

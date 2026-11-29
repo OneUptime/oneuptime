@@ -68839,5 +68839,10 @@
   "Which One": "Какой объект",
   "Whole vCenter": "Весь vCenter",
   "Worked out from the last two reports": "Вычислено по двум последним отчётам",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "Create your workspace": "Создайте рабочее пространство",
+  "Follow short guided steps that confirm real checks and test notifications.": "Пройдите короткие пошаговые инструкции, чтобы подтвердить реальные проверки и тестовые уведомления.",
+  "Give your team, product, or environment a dedicated project.": "Выделите отдельный проект для вашей команды, продукта или среды.",
+  "Pick what you want to set up first, from uptime checks to on-call alerts.": "Выберите, что настроить в первую очередь — от проверок доступности до дежурных оповещений.",
+  "Verify it works": "Проверьте работу"
 }

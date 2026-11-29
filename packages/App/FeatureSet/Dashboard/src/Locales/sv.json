@@ -68839,5 +68839,10 @@
   "Which One": "Vilket objekt",
   "Whole vCenter": "Hela vCentern",
   "Worked out from the last two reports": "Uträknad utifrån de två senaste rapporterna",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "Create your workspace": "Skapa din arbetsyta",
+  "Follow short guided steps that confirm real checks and test notifications.": "Följ korta guidade steg som bekräftar riktiga kontroller och testaviseringar.",
+  "Give your team, product, or environment a dedicated project.": "Ge ditt team, din produkt eller din miljö ett eget projekt.",
+  "Pick what you want to set up first, from uptime checks to on-call alerts.": "Välj vad du vill ställa in först, från drifttidskontroller till jourlarm.",
+  "Verify it works": "Verifiera att det fungerar"
 }
