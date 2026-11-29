@@ -1,14 +1,19 @@
 import PageComponentProps from "../PageComponentProps";
+import { ONBOARDING_PAGE_CLASS_NAME } from "../../Components/GuidedSetup/OnboardingPage";
 import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
 import RouteParams from "../../Utils/RouteParams";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
-import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import EmptyState, {
   EmptyStateSize,
 } from "Common/UI/Components/EmptyState/EmptyState";
+import Icon from "Common/UI/Components/Icon/Icon";
 import Page from "Common/UI/Components/Page/Page";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import PendingProjectInvitations from "Common/UI/Components/ProjectInvitations/PendingProjectInvitations";
@@ -42,6 +47,37 @@ export const WELCOME_CARD_LINE: string = translationKey(
 export const WELCOME_PAGE_TITLE: string = translationKey(
   "Welcome to OneUptime",
 );
+
+// The three-stage roadmap shown on the first-run card so newcomers know what follows.
+export interface WelcomeRoadmapStep {
+  key: string;
+  title: string;
+  description: string;
+}
+
+export const WELCOME_ROADMAP_STEPS: ReadonlyArray<WelcomeRoadmapStep> = [
+  {
+    key: "create-project",
+    title: translationKey("Create your workspace"),
+    description: translationKey(
+      "Give your team, product, or environment a dedicated project.",
+    ),
+  },
+  {
+    key: "choose-goals",
+    title: translationKey("Choose your goals"),
+    description: translationKey(
+      "Pick what you want to set up first, from uptime checks to on-call alerts.",
+    ),
+  },
+  {
+    key: "verify",
+    title: translationKey("Verify it works"),
+    description: translationKey(
+      "Follow short guided steps that confirm real checks and test notifications.",
+    ),
+  },
+];
 
 export interface ComponentProps extends PageComponentProps {
   onClickShowProjectModal: () => void;
@@ -125,10 +161,10 @@ const Welcome: FunctionComponent<ComponentProps> = (
 
         return (
           <div
-            className="mx-auto w-full max-w-3xl text-center"
+            className="mx-auto w-full max-w-3xl rounded-2xl border border-gray-200 bg-white px-6 py-5 text-center shadow-sm"
             id="create-project-alternative"
           >
-            <p className="text-sm text-gray-500">
+            <p className="text-sm text-gray-600">
               {translator.translateText("Or start a project of your own.")}
             </p>
             <div className="mt-3 flex justify-center">
@@ -172,16 +208,25 @@ const Welcome: FunctionComponent<ComponentProps> = (
       /*
        * Someone who has just signed up does not know what a project is, and
        * this page is all they see. Say it - in the words the create project
-       * dialog uses - rather than only that they have none.
+       * dialog uses - rather than only that they have none, and show the
+       * three short stages that follow so the first click feels natural.
        */
       return (
-        <EmptyState
-          size={EmptyStateSize.Page}
+        <section
           id="empty-state-no-projects"
-          icon={IconProp.AddFolder}
-          title={"No projects yet"}
-          description={
-            <>
+          className="mx-auto my-8 w-full max-w-3xl overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm"
+        >
+          <div className="px-6 py-10 text-center sm:px-10 sm:py-12">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 ring-1 ring-inset ring-indigo-200">
+              <Icon
+                icon={IconProp.RocketLaunch}
+                className="h-7 w-7 text-indigo-600"
+              />
+            </div>
+            <h2 className="mt-5 text-2xl font-semibold tracking-tight text-gray-900">
+              {translator.translateText("No projects yet")}
+            </h2>
+            <p className="mx-auto mt-2.5 max-w-xl text-sm leading-6 text-gray-600">
               {translator.translateText(
                 "A project holds your monitors, incidents, status pages and team.",
               )}{" "}
@@ -194,20 +239,60 @@ const Welcome: FunctionComponent<ComponentProps> = (
               {BILLING_ENABLED && (
                 <span>{translator.translateText(WELCOME_CARD_LINE)}</span>
               )}
-            </>
-          }
-          footer={
-            <Button
-              icon={IconProp.Add}
-              title={"Create Project"}
-              buttonStyle={ButtonStyleType.PRIMARY}
-              onClick={() => {
-                props.onClickShowProjectModal();
-              }}
-              dataTestId="create-new-project-button"
-            />
-          }
-        />
+            </p>
+            <div className="mt-6 flex justify-center">
+              <Button
+                icon={IconProp.Add}
+                title={"Create Project"}
+                buttonStyle={ButtonStyleType.PRIMARY}
+                buttonSize={ButtonSize.Large}
+                onClick={() => {
+                  props.onClickShowProjectModal();
+                }}
+                dataTestId="create-new-project-button"
+              />
+            </div>
+          </div>
+          <div className="border-t border-gray-200 bg-gray-50 px-6 py-6 sm:px-10">
+            <ol
+              data-testid="welcome-roadmap"
+              className="grid grid-cols-1 gap-5 sm:grid-cols-3"
+            >
+              {WELCOME_ROADMAP_STEPS.map(
+                (step: WelcomeRoadmapStep, index: number): ReactElement => {
+                  const isFirst: boolean = index === 0;
+
+                  return (
+                    <li
+                      key={step.key}
+                      data-testid={`welcome-roadmap-${step.key}`}
+                      className="flex items-start gap-3 text-start sm:flex-col sm:gap-2"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-semibold ${
+                          isFirst
+                            ? "bg-indigo-600 text-white"
+                            : "border border-gray-300 bg-white text-gray-600"
+                        }`}
+                      >
+                        {translator.formatNumber(index + 1)}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-gray-900">
+                          {translator.translateText(step.title)}
+                        </p>
+                        <p className="mt-0.5 text-xs leading-5 text-gray-600">
+                          {translator.translateText(step.description)}
+                        </p>
+                      </div>
+                    </li>
+                  );
+                },
+              )}
+            </ol>
+          </div>
+        </section>
       );
     };
 
@@ -228,6 +313,7 @@ const Welcome: FunctionComponent<ComponentProps> = (
    */
   return (
     <Page
+      className={ONBOARDING_PAGE_CLASS_NAME}
       title={WELCOME_PAGE_TITLE}
       breadcrumbLinks={[
         {
@@ -237,7 +323,7 @@ const Welcome: FunctionComponent<ComponentProps> = (
       ]}
     >
       <PendingProjectInvitations
-        className="mt-16 mb-8 mx-auto w-full max-w-3xl"
+        className="mt-10 mb-6 mx-auto w-full max-w-3xl"
         onInvitationAccepted={onInvitationAccepted}
         onInvitationsLoaded={(count: number) => {
           setInvitationCount(count);
