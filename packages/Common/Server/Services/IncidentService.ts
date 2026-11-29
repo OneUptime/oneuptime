@@ -5380,6 +5380,7 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
         props: {

@@ -409,6 +409,22 @@ export interface SeriesResourceRefs {
 
 export default class SeriesResourceLabels {
   /*
+   * What a series is read by for the resources it is about: the attributes
+   * its labels came from, when it says them, else its labels. A PromQL
+   * series' labels spell its attributes the way PromQL does - the host is
+   * `resource_host_name`, which no key above is - so it says the attributes
+   * they came from (PerSeriesCriteriaMatch.attributes, #10559); every other
+   * series' labels are its attributes' keys. The same object each time, for
+   * a reader that keys what it resolved by it (SeriesResourcesOfEvaluation).
+   */
+  public static identityOf(series: {
+    labels?: JSONObject | undefined;
+    attributes?: JSONObject | undefined;
+  }): JSONObject | undefined {
+    return series.attributes !== undefined ? series.attributes : series.labels;
+  }
+
+  /*
    * Collect every non-empty string value held at any of `keys` in the
    * series labels, flattening multi-valued (array) labels. Returns a
    * deduped list.

@@ -19,12 +19,32 @@ import {
  * dump (the server's version, the database's size and encoding, whether
  * the user may create databases), and what a restore does on the server's
  * maintenance database (create the database it restores into, then switch
- * the two over by renaming them, which no connection to either may watch).
+ * the two over by renaming them, which no connection to either may watch);
+ * and a statement that may run longer than the pool lets one: the
+ * ShownImages:RecordMissedDuringUpgrade job's read of a whole table
+ * (Utils/File/ShownImagesMissedDuringUpgrade), which the pool's client
+ * would give up on after DATABASE_QUERY_TIMEOUT_MS.
  *
  * The same host, port, user, password and TLS settings as the app's pool
  * (DATABASE_*), so it reaches exactly the server the app does. It is never
  * pooled: every use opens one connection and closes it.
  */
+
+// How a use names its connection to Postgres, and how long it waits for a statement.
+export interface PostgresAdminConnectionOptions {
+  // The connection's application_name: "oneuptime-backup" when not given.
+  applicationName?: string | undefined;
+  /*
+   * How long the client waits for a statement's answer before it gives up,
+   * in ms: a backstop for a connection that has gone silent, longer than the
+   * statement timeout the use sets on Postgres. Unset: it waits as long as
+   * the statement takes.
+   */
+  queryTimeoutInMs?: number | undefined;
+}
+
+// How a connection names itself when its use does not say.
+export const DEFAULT_APPLICATION_NAME: string = "oneuptime-backup";
 
 export interface PostgresConnectionTarget {
   host: string;
@@ -89,19 +109,9 @@ export default class PostgresAdminConnection {
   public static async withClient<T>(
     target: PostgresConnectionTarget,
     run: (client: PostgresAdminClient) => Promise<T>,
+    options?: PostgresAdminConnectionOptions,
   ): Promise<T> {
-    const config: ClientConfig = {
-      host: target.host,
-      port: target.port,
-      user: target.user,
-      password: target.password,
-      database: target.database,
-      application_name: "oneuptime-backup",
-      connectionTimeoutMillis: CONNECT_TIMEOUT_IN_MS,
-      ...(target.ssl ? { ssl: target.ssl } : {}),
-    };
-
-    const client: Client = new Client(config);
+    const client: Client = new Client(this.getClientConfig(target, options));
 
     // A connection the server drops while idle must not crash the process.
     client.on("error", () => {
@@ -129,6 +139,34 @@ export default class PostgresAdminConnection {
         // Already closed.
       });
     }
+  }
+
+  /*
+   * How a connection to `target` is opened: named as its use says
+   * ("oneuptime-backup" by default), and, when the use sets one, with the
+   * client's own wait for each statement.
+   */
+  public static getClientConfig(
+    target: PostgresConnectionTarget,
+    options?: PostgresAdminConnectionOptions,
+  ): ClientConfig {
+    const queryTimeoutInMs: number | undefined = options?.queryTimeoutInMs;
+
+    return {
+      host: target.host,
+      port: target.port,
+      user: target.user,
+      password: target.password,
+      database: target.database,
+      application_name: options?.applicationName || DEFAULT_APPLICATION_NAME,
+      connectionTimeoutMillis: CONNECT_TIMEOUT_IN_MS,
+      ...(queryTimeoutInMs !== undefined &&
+      Number.isFinite(queryTimeoutInMs) &&
+      queryTimeoutInMs > 0
+        ? { query_timeout: Math.floor(queryTimeoutInMs) }
+        : {}),
+      ...(target.ssl ? { ssl: target.ssl } : {}),
+    };
   }
 
   // A PostgreSQL identifier, double-quoted: a database's name in a statement.

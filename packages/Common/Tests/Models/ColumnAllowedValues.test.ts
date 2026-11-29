@@ -13,6 +13,7 @@ import Monitor from "../../Models/DatabaseModels/Monitor";
 import TraceDropFilter from "../../Models/DatabaseModels/TraceDropFilter";
 import TracePipelineProcessor from "../../Models/DatabaseModels/TracePipelineProcessor";
 import TraceScrubRule from "../../Models/DatabaseModels/TraceScrubRule";
+import User from "../../Models/DatabaseModels/User";
 import { CloudProvider } from "../../Types/Cloud/CloudPlatform";
 import CustomFieldType from "../../Types/CustomField/CustomFieldType";
 import {
@@ -30,6 +31,7 @@ import TraceDropFilterAction from "../../Types/Trace/TraceDropFilterAction";
 import TracePipelineProcessorType from "../../Types/Trace/TracePipelineProcessorType";
 import TraceScrubAction from "../../Types/Trace/TraceScrubAction";
 import TraceScrubPatternType from "../../Types/Trace/TraceScrubPatternType";
+import { ClockFormat } from "../../Types/UserClock";
 import { ModelSchema } from "../../Utils/Schema/ModelSchema";
 import { getSchemaFields, SchemaField } from "../../Utils/Schema/SchemaFields";
 
@@ -822,6 +824,17 @@ const STRING_COLUMNS_OF_AN_ENUM: Array<{
     modelType: TraceScrubRule,
     column: "scrubAction",
     values: Object.values(TraceScrubAction),
+  },
+  /*
+   * A person's clock (#10304): typed `string` and read with
+   * Types/UserClock's toClockFormat, so a value saved before - or one the
+   * service refuses - never breaks a page; the clocks it takes are said.
+   */
+  {
+    label: "User.clockFormat",
+    modelType: User,
+    column: "clockFormat",
+    values: Object.values(ClockFormat),
   },
 ];
 

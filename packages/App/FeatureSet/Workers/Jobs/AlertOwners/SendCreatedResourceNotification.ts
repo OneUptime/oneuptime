@@ -506,6 +506,7 @@ async function notifyOwnersOfAlert(
           declaredAt: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
             date: alertIdentifiedDate,
             timezones: user.timezone ? [user.timezone] : [],
+            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
           }),
           declaredBy: declaredBy,
           remediationNotes: remediationNotesHtml,

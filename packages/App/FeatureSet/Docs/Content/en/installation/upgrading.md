@@ -218,8 +218,8 @@ you are still on 16, do 16 → 17 first.
 
 These change how OneUptime behaves after the upgrade. Read them if a
 synthetic monitor checks a private address, people sign in with OpenID
-Connect, or API keys, Terraform or workflows write runbooks, code
-repositories, Runners or the project's secrets.
+Connect or paste images into records, or API keys, Terraform or workflows
+write runbooks, code repositories, Runners or the project's secrets.
 
 :::details Read the other changes in 18
 - **A synthetic monitor's browser reaches a private address only on a probe
@@ -282,6 +282,33 @@ repositories, Runners or the project's secrets.
   `ONEUPTIME_RUNNER_` settings. An API key or a Terraform configuration that
   sets these needs one of those permissions now. See
   [Code](/docs/ai/ai-agent).
+- **A private image pasted into a record opens only for the person who added
+  it and the people who may read a record that shows it.** The address of an
+  image pasted into an incident, a note, a template, a custom field or a
+  monitor's incident settings opened it for every member of the project. From
+  18.1.0 it opens for the person who added it, and for the members who may
+  read a record of the project that shows it, as their role and labels let
+  them read that record: a member whose role reads only monitors no longer
+  opens an incident's screenshot from its address, and anyone else gets the
+  answer an image that does not exist gets. An image no record shows any
+  more, edited out or its record deleted, opens only for the person who added
+  it. Images your status pages show are shown to everyone, as before. See
+  [Attachments on notes](/docs/incidents/notes-owners-and-feed#attachments-on-notes).
+- **From the release after 18.1.0, an image pasted while the upgrade rolls out
+  opens for the people who may read its record a day later.** A server of the
+  release before, still running while the upgrade rolls out (on Kubernetes
+  the old pods serve until each is replaced), does not record which records
+  show the images it saves. So a record it saves with a newly pasted image
+  shows that image only to the person who pasted it; on 18.1.0, until someone
+  saves the record again. From the release after 18.1.0, a day after its
+  Workers first start, Workers read again every record saved since shortly
+  before 18.1.0, each kind of record once, and record the images each shows.
+  From then on those images open for the people who may read the record,
+  including what a server of the release before saved while an earlier
+  upgrade to 18.1.0 rolled out. Nothing needs doing, but replace every server
+  of the release before within that day: a record one saves after Workers
+  have read its kind shows a newly pasted image only to the person who pasted
+  it, until it is saved again.
 :::
 
 ## Upgrading from OneUptime 16 → 17

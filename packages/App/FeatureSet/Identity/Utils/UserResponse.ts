@@ -31,6 +31,8 @@ const USER_RESPONSE_COLUMNS: ReadonlyArray<keyof User> = [
   "name",
   "email",
   "timezone",
+  // The person's 12- or 24-hour clock (Types/UserClock), kept beside the zone.
+  "clockFormat",
   "isMasterAdmin",
   "profilePictureId",
   "isEmailVerified",
