@@ -66,7 +66,7 @@ Varje steg bockar av sig självt när saken fungerar, inte när en post finns, o
 | --- | --- | --- |
 | **Importera från ditt nuvarande verktyg** | En import från ett annat verktyg är slutförd. | **Importera från ett annat verktyg** |
 | **Skapa din första monitor** | Den första kontrollen kommer in. | Den guidade installationen **Veta när min webbplats eller mitt API ligger nere**, eller listan **Monitorer** för den som inte får skapa monitorer. |
-| **Anslut en server eller ett kluster** | De första mätvärdena kommer in. | **Värdar** |
+| **Anslut en server eller ett kluster** | De första mätvärdena kommer in. | Den guidade installationen **Anslut dina servrar, Kubernetes eller moln** |
 | **Skicka dina första loggar, mätvärden eller spår** | Projektets första loggar, mätvärden, spår, undantag eller profiler kommer in. | Den guidade installationen **Skicka loggar, mätvärden och spår och få sedan larm** |
 | **Konfigurera en jourpolicy** | Ett testlarm kvitteras, ett larm når någon, eller en jourregel eller en monitor kör en policy som kan nå någon. | Den guidade installationen **Larma rätt person när något går sönder** |
 | **Publicera en statussida** | En statussida visar en monitor. | Den guidade installationen **Publicera en statussida**, eller listan **Statussidor** för den som inte får skapa statussidor. |

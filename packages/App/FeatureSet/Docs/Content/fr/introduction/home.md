@@ -66,7 +66,7 @@ Chaque étape se coche d'elle-même quand la chose fonctionne, pas quand un enre
 | --- | --- | --- |
 | **Importer depuis votre outil actuel** | Une importation depuis un autre outil se termine. | **Importer depuis un autre outil** |
 | **Créez votre premier moniteur** | Sa première vérification arrive. | La configuration guidée **Savoir quand mon site web ou mon API est en panne**, ou la liste **Moniteurs** pour quelqu'un qui ne peut pas créer de moniteurs. |
-| **Connecter un serveur ou un cluster** | Ses premières métriques arrivent. | **Hôtes** |
+| **Connecter un serveur ou un cluster** | Ses premières métriques arrivent. | La configuration guidée **Connecter vos serveurs, Kubernetes ou le cloud** |
 | **Envoyer vos premiers logs, métriques ou traces** | Les premiers logs, métriques, traces, exceptions ou profils du projet arrivent. | La configuration guidée **Envoyer des journaux, des métriques et des traces, puis être alerté** |
 | **Configurez une politique d'astreinte** | Une alerte de test est acquittée, une alerte joint quelqu'un, ou une règle d'astreinte ou un moniteur exécute une politique qui peut joindre quelqu'un. | La configuration guidée **Alerter la bonne personne quand quelque chose tombe en panne** |
 | **Publiez une page de statut** | Une page de statut affiche un moniteur. | La configuration guidée **Publiez une page de statut**, ou la liste **Pages de statut** pour quelqu'un qui ne peut pas créer de pages de statut. |

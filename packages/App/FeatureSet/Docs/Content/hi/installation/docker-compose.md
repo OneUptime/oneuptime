@@ -97,6 +97,19 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+### स्टैंडअलोन त्वरित शुरुआत (न क्लोन, न Node.js)
+
+यदि आपके पास पहले से Compose v2 प्लगइन के साथ Docker है और आप रिपॉज़िटरी क्लोन किए बिना या होस्ट पर Node.js इंस्टॉल किए बिना OneUptime शुरू करना चाहते हैं, तो स्टैंडअलोन `compose.quickstart.yml` फ़ाइल डाउनलोड करें और सीधे चलाएँ:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/OneUptime/oneuptime/release/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+पहली बार शुरू होने पर, `init-secrets` स्थायी Docker वॉल्यूम में रैंडम 256-बिट सीक्रेट बनाता है ताकि रीस्टार्ट उन्हें अपने-आप दोबारा इस्तेमाल करें, और ClickHouse कॉन्फ़िगरेशन सीधे Compose फ़ाइल के भीतर जुड़ा है। कस्टम `HOST`, HTTPS, पोर्ट या अपने सीक्रेट सेट करने के लिए `compose.quickstart.yml` के साथ एक मानक `.env` फ़ाइल रखें और `docker compose -f compose.quickstart.yml up -d` फिर से चलाएँ।
+
+### पूर्ण रिपॉज़िटरी इंस्टॉल
+
 :::steps
 ### release ब्रांच क्लोन करें
 
@@ -442,7 +455,10 @@ services:
 `10.0.0.5` की जगह सर्वर का अपना निजी पता लिखें, कभी कोई सार्वजनिक पता नहीं, और पहले PostgreSQL को उसका अपना पासवर्ड दें (देखें [डेटाबेस पासवर्ड बदलें](#डेटाबेस-पासवर्ड-बदलें))। फिर `npm start` चलाएँ, और PostgreSQL उस पते के पोर्ट 5401 पर भी जवाब देगा।
 :::
 
-ClickHouse आपकी टेलीमेट्री को Docker वॉल्यूम `oneuptime_clickhouse` में रखता है, और कोई स्क्रिप्ट उसका बैकअप नहीं लेती। अगर वह टेलीमेट्री रखनी है, तो [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) जैसे ClickHouse टूल से वॉल्यूम का बैकअप लें, या OneUptime रुके रहने पर उसे कॉपी करें।
+ClickHouse आपकी टेलीमेट्री को Docker वॉल्यूम `oneuptime_clickhouse` में रखता है। PostgreSQL के साथ ClickHouse का बैकअप लेने के लिए:
+
+- **छोटे इंस्टेंस**: प्रत्येक ClickHouse टेबल को `Backups/clickhouse-<day>/` में एक्सपोर्ट करने के लिए `--with-clickhouse` पास करें (`npm run backup -- --with-clickhouse`, या `config.env` में `BACKUP_CLICKHOUSE=true` सेट करें)।
+- **बड़े टेलीमेट्री वॉल्यूम (नेटिव `BACKUP DATABASE`)**: `config.env` में `CLICKHOUSE_BACKUP_DESTINATION` को `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` या `Disk('backups', 'clickhouse-{DAY}')` जैसे ClickHouse बैकअप लक्ष्य पर सेट करें, और `npm run backup -- --clickhouse-native-backup` चलाएँ (या `CLICKHOUSE_NATIVE_BACKUP=true` सेट करें)। ClickHouse बिना stdout के ज़रिये पंक्तियाँ स्ट्रीम किए सीधे ऑब्जेक्ट स्टोरेज या बैकअप डिस्क पर लिखता है; `{DAY}` और `{TIMESTAMP}` प्लेसहोल्डर अपने-आप भर जाते हैं।
 
 PostgreSQL रीस्टोर करने के लिए PostgreSQL चालू रखें, `config.env` में `DATABASE_RESTORE_*` सेट करें (`DATABASE_RESTORE_PASSWORD` खाली छोड़ने पर `DATABASE_PASSWORD` उपयोग होता है), और `DATABASE_RESTORE_FILENAME` को रीस्टोर किए जाने वाले बैकअप पर सेट करें, जैसे `db-31.backup`। फिर `npm run restore` (या `bash restore.sh`) चलाएँ। जिस डेटाबेस में यह रीस्टोर करता है, वह पहले से मौजूद होना चाहिए; चल रहे इंस्टॉलेशन में वह होता है।
 
@@ -500,6 +516,36 @@ MQTT_INGEST_ENABLED=false
 तो यह प्रोफ़ाइल 4 CPU कोर और 6 GB मेमोरी वाले सर्वर पर चलती है, और सिस्टम, Docker और एक अपडेट के लिए जगह भी बचती है। `ingress` में nginx हर कोर के लिए एक worker शुरू करता है, इसलिए ज़्यादा कोर वाले सर्वर पर वह ज़्यादा इस्तेमाल करता है: 32 कोर पर लगभग 510 MiB।
 
 अपनी डिफ़ॉल्ट सेटिंग्स के साथ एक प्रोब एक साथ ज़्यादा से ज़्यादा 50 मॉनिटर जाँचता है: 5 worker (`GLOBAL_PROBE_1_MONITORING_WORKERS`), हर एक में 10 मॉनिटर (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`)। वह जगह मिलते ही और माँगता है, जिससे वह एक मिनट में 50 मॉनिटर तक सीमित नहीं रहता: हर मिनट जाँचे जाने वाले 252 वेबसाइट, API और पोर्ट मॉनिटरों के साथ मापने पर, उसने उनमें से हर एक को हर मिनट जाँचा। रिलीज़ 15.0.0 का प्रोब मिनट में सिर्फ़ एक बार माँगता था, इसलिए एक मिनट में ज़्यादा से ज़्यादा 50 मॉनिटर जाँचता था: 100 मॉनिटर हर मिनट जाँचे जाएँ, इसके लिए ऊपर के माप में `config.env` में `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` सेट किया गया। पीछे रह जाने वाला प्रोब एडमिन डैशबोर्ड के OneUptime स्वास्थ्य में यह बताता है: `config.env` में दोनों में से कोई भी सेटिंग बढ़ाएँ, ताकि वह एक साथ ज़्यादा जाँचे।
+
+## कम-RAM और स्केल प्रोफ़ाइल
+
+बेस फ़ाइल को बदले बिना सीमित होस्ट या मल्टी-कोर सर्वर के हिसाब से OneUptime का आकार तय करने के लिए `docker-compose.yml` के साथ दो Compose ओवरले फ़ाइलें आती हैं।
+
+### कम-RAM ओवरले (4–8 GB सर्वर)
+
+कंटेनर मेमोरी सीमित करने, PostgreSQL ट्यून करने (`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), Valkey (`VALKEY_MAX_MEMORY=256mb`) और ClickHouse मार्क कैश (`64 MiB` / `32 MiB`) सीमित करने, टेलीमेट्री इंजेशन बंद करने और `global-runner` छोड़ने के लिए `docker-compose.low-ram.yml` जोड़ें:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### स्केल ओवरले और वैकल्पिक प्रोफ़ाइल (16+ GB सर्वर)
+
+PostgreSQL, ClickHouse और Valkey की मेमोरी सीमा बढ़ाने और Docker Compose प्रोफ़ाइल से समर्पित `worker`, `telemetry-writer` और `pgbouncer` लेयर अलग करने के लिए `docker-compose.scale.yml` जोड़ें:
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| प्रोफ़ाइल | यह क्या जोड़ती है | संबंधित `config.env` सेटिंग्स |
+| --- | --- | --- |
+| `worker` | समर्पित BullMQ क्यू वर्कर (`WORKER_REPLICAS`, डिफ़ॉल्ट `2`)। | `DISABLE_QUEUE_WORKERS=true` सेट करें ताकि `app` केवल API/UI/इंजेशन सँभाले। |
+| `telemetry-writer` | निश्चित आकार की ClickHouse फैन-इन राइटर लेयर (`TELEMETRY_WRITER_REPLICAS`, डिफ़ॉल्ट `2`)। | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` सेट करें। |
+| `pgbouncer` | आंतरिक पोर्ट `6432` पर PgBouncer ट्रांज़ैक्शन कनेक्शन पूलर। | `DATABASE_HOST=pgbouncer` और `DATABASE_PORT=6432` सेट करें। |
+
+आप `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` और `VALKEY_MAX_MEMORY` के ज़रिये सीधे `config.env` में भी डेटास्टोर सीमाएँ ट्यून कर सकते हैं।
 
 ## OneUptime अपडेट करें
 

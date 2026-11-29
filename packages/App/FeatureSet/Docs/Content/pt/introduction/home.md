@@ -66,7 +66,7 @@ Cada etapa se marca sozinha quando a coisa funciona, não quando um registro exi
 | --- | --- | --- |
 | **Importe da sua ferramenta atual** | Uma importação de outra ferramenta termina. | **Importar de outra ferramenta** |
 | **Crie seu primeiro monitor** | Chega a primeira verificação. | A configuração guiada **Saber quando meu site ou API cair**, ou a lista **Monitores** para quem não pode criar monitores. |
-| **Conecte um servidor ou cluster** | Chegam as primeiras métricas. | **Hosts** |
+| **Conecte um servidor ou cluster** | Chegam as primeiras métricas. | A configuração guiada **Conecte seus servidores, Kubernetes ou nuvem** |
 | **Envie seus primeiros logs, métricas ou traces** | Chegam os primeiros logs, métricas, traces, exceções ou perfis do projeto. | A configuração guiada **Enviar registros, métricas e traços e receber alertas** |
 | **Configure uma política de plantão** | Um acionamento de teste é reconhecido, um acionamento alcança alguém, ou uma regra de plantão ou um monitor executa uma política que pode alcançar alguém. | A configuração guiada **Acionar a pessoa certa quando algo quebrar** |
 | **Publique uma página de status** | Uma página de status mostra um monitor. | A configuração guiada **Publique uma página de status**, ou a lista **Páginas de status** para quem não pode criar páginas de status. |

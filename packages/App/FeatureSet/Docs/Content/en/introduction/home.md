@@ -66,7 +66,7 @@ Each step ticks itself off when the thing works, not when a record exists, and e
 | --- | --- | --- |
 | **Import from your current tool** | An import from another tool finishes. | **Import from another tool** |
 | **Create your first monitor** | Its first check comes in. | The guided setup **Know when my website or API is down**, or the **Monitors** list for someone who may not create monitors. |
-| **Connect a server or cluster** | Its first metrics arrive. | **Hosts** |
+| **Connect a server or cluster** | Its first metrics arrive. | The guided setup **Connect your servers, Kubernetes or cloud** |
 | **Send your first logs, metrics or traces** | The project's first logs, metrics, traces, exceptions or profiles arrive. | The guided setup **Send logs, metrics and traces, then get alerted** |
 | **Set up an on-call policy** | A test page is acknowledged, a page reaches someone, or an on-call rule or a monitor runs a policy that can reach someone. | The guided setup **Page the right person when something breaks** |
 | **Publish a status page** | A status page shows a monitor. | The guided setup **Publish a status page**, or the **Status Pages** list for someone who may not create status pages. |
