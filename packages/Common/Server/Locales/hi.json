@@ -564,6 +564,8 @@
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "यह लिंक 24 घंटे में समाप्त हो जाएगा। यदि आपने सदस्यता नहीं ली है, तो इस ईमेल को अनदेखा करें; आपकी सदस्यता नहीं होगी।",
   "This link works for {{count}} hours, and only once.": "यह लिंक {{count}} घंटे तक और केवल एक बार काम करता है।",
   "This link works for {{count}} hours, and only once._one": "यह लिंक {{count}} घंटे तक और केवल एक बार काम करता है।",
+  "This message is from {{product}}. Your verification code for incoming call routing is {{code}}": "यह संदेश {{product}} से है। इनकमिंग कॉल का सत्यापन कोड: {{code}}",
+  "This message is from {{product}}. Your verification code is {{code}}": "यह संदेश {{product}} से है। आपका सत्यापन कोड: {{code}}",
   "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye.": "यह बुलावा अभी स्वीकार नहीं किया जा सका। कृपया इसे डैशबोर्ड से स्वीकार करें। नमस्ते।",
   "This page is over: the on-call policy has stopped paging.": "यह सूचना समाप्त हो चुकी है: ऑन-कॉल नीति ने सूचित करना बंद कर दिया है।",
   "This report is sent to this address from {{project}} on OneUptime. Ask the person who sends it to take the address off.": "यह रिपोर्ट OneUptime पर {{project}} से इस पते पर भेजी जाती है। पता हटवाने के लिए भेजने वाले व्यक्ति से कहें।",

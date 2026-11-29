@@ -186,6 +186,12 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
   "packages/Common/Utils/Call/VerificationCodeCall.ts",
   "packages/Common/Utils/Call/TestCall.ts",
   /*
+   * The text that verifies a phone number (#11548): for pages, and for an
+   * incoming call policy's routing, in the language of the person whose
+   * number it is.
+   */
+  "packages/Common/Utils/Sms/VerificationCodeSms.ts",
+  /*
    * The email that tells a person their sign-in settings were cleared
    * (#9818, #9820), in the language on their account.
    */

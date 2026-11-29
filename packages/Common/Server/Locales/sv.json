@@ -564,6 +564,8 @@
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "Den här länken upphör att gälla om 24 timmar. Om du inte har prenumererat kan du ignorera det här e-postmeddelandet, så prenumererar du inte.",
   "This link works for {{count}} hours, and only once.": "Den här länken fungerar i {{count}} timmar och bara en gång.",
   "This link works for {{count}} hours, and only once._one": "Den här länken fungerar i {{count}} timme och bara en gång.",
+  "This message is from {{product}}. Your verification code for incoming call routing is {{code}}": "Det här meddelandet är från {{product}}. Din verifieringskod för inkommande samtalsroutning är {{code}}",
+  "This message is from {{product}}. Your verification code is {{code}}": "Det här meddelandet är från {{product}}. Din verifieringskod är {{code}}",
   "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye.": "Den här larmningen kunde inte bekräftas just nu. Bekräfta den från instrumentpanelen. Hej då.",
   "This page is over: the on-call policy has stopped paging.": "Det här larmet är över: jourpolicyn har slutat larma.",
   "This report is sent to this address from {{project}} on OneUptime. Ask the person who sends it to take the address off.": "Den här rapporten skickas till den här adressen från {{project}} på OneUptime. Be personen som skickar den att ta bort adressen.",

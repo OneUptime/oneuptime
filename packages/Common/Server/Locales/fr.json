@@ -564,6 +564,8 @@
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "Ce lien expire dans 24 heures. Si vous ne vous êtes pas abonné, ignorez cet e-mail : vous ne serez pas abonné.",
   "This link works for {{count}} hours, and only once.": "Ce lien fonctionne pendant {{count}} heures, et une seule fois.",
   "This link works for {{count}} hours, and only once._one": "Ce lien fonctionne pendant {{count}} heure, et une seule fois.",
+  "This message is from {{product}}. Your verification code for incoming call routing is {{code}}": "Ce message provient de {{product}}. Votre code de vérification pour le routage des appels entrants est {{code}}",
+  "This message is from {{product}}. Your verification code is {{code}}": "Ce message provient de {{product}}. Votre code de vérification est {{code}}",
   "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye.": "Cet appel n'a pas pu être pris en compte pour le moment. Veuillez le prendre en compte depuis le tableau de bord. Au revoir.",
   "This page is over: the on-call policy has stopped paging.": "Cette alerte est terminée : la politique d'astreinte a cessé d'alerter.",
   "This report is sent to this address from {{project}} on OneUptime. Ask the person who sends it to take the address off.": "Ce rapport est envoyé à cette adresse depuis {{project}} sur OneUptime. Demandez à la personne qui l'envoie de retirer l'adresse.",

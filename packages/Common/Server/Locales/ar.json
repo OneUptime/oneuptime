@@ -564,6 +564,8 @@
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "تنتهي صلاحية هذا الرابط بعد 24 ساعة. إذا لم تشترك، يمكنك تجاهل هذه الرسالة ولن تُشترك.",
   "This link works for {{count}} hours, and only once.": "يعمل هذا الرابط لمدة {{count}} س، ولمرة واحدة فقط.",
   "This link works for {{count}} hours, and only once._one": "يعمل هذا الرابط لمدة {{count}} ساعة، ولمرة واحدة فقط.",
+  "This message is from {{product}}. Your verification code for incoming call routing is {{code}}": "رسالة من {{product}}. رمز التحقق لتوجيه المكالمات الواردة: {{code}}",
+  "This message is from {{product}}. Your verification code is {{code}}": "رسالة من {{product}}. رمز التحقق الخاص بك: {{code}}",
   "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye.": "تعذّر الإقرار بهذا الاستدعاء الآن. يُرجى الإقرار به من لوحة التحكم. مع السلامة.",
   "This page is over: the on-call policy has stopped paging.": "انتهى هذا الاستدعاء: توقفت سياسة المناوبة عن الاستدعاء.",
   "This report is sent to this address from {{project}} on OneUptime. Ask the person who sends it to take the address off.": "يُرسل هذا التقرير إلى هذا العنوان من {{project}} على OneUptime. اطلب ممن يرسله إزالة العنوان.",

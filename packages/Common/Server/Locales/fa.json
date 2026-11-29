@@ -564,6 +564,8 @@
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "این پیوند تا ۲۴ ساعت دیگر منقضی می‌شود. اگر عضو نشده‌اید، این ایمیل را نادیده بگیرید؛ عضو نخواهید شد.",
   "This link works for {{count}} hours, and only once.": "این پیوند {{count}} ساعت و فقط یک بار کار می‌کند.",
   "This link works for {{count}} hours, and only once._one": "این پیوند {{count}} ساعت و فقط یک بار کار می‌کند.",
+  "This message is from {{product}}. Your verification code for incoming call routing is {{code}}": "این پیام از {{product}} است. کد تأیید تماس‌های ورودی: {{code}}",
+  "This message is from {{product}}. Your verification code is {{code}}": "این پیام از {{product}} است. کد تأیید شما: {{code}}",
   "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye.": "این فراخوان همین حالا تأیید نشد. لطفاً آن را از داشبورد تأیید کنید. خداحافظ.",
   "This page is over: the on-call policy has stopped paging.": "این هشدار تمام شده است: سیاست آنکال دیگر خبر نمی‌دهد.",
   "This report is sent to this address from {{project}} on OneUptime. Ask the person who sends it to take the address off.": "این گزارش از {{project}} در OneUptime به این نشانی ارسال می‌شود. از فرستنده بخواهید این نشانی را حذف کند.",

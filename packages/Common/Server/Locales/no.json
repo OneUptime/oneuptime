@@ -564,6 +564,8 @@
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "Denne lenken utløper om 24 timer. Hvis du ikke har abonnert, kan du ignorere denne e-posten, så blir du ikke abonnent.",
   "This link works for {{count}} hours, and only once.": "Denne lenken virker i {{count}} timer og bare én gang.",
   "This link works for {{count}} hours, and only once._one": "Denne lenken virker i {{count}} time og bare én gang.",
+  "This message is from {{product}}. Your verification code for incoming call routing is {{code}}": "Denne meldingen er fra {{product}}. Bekreftelseskoden din for innkommende anropsruting er {{code}}",
+  "This message is from {{product}}. Your verification code is {{code}}": "Denne meldingen er fra {{product}}. Bekreftelseskoden din er {{code}}",
   "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye.": "Dette oppkallet kunne ikke bekreftes akkurat nå. Bekreft det fra dashbordet. Ha det bra.",
   "This page is over: the on-call policy has stopped paging.": "Dette varselet er over: vaktpolicyen varsler ikke lenger.",
   "This report is sent to this address from {{project}} on OneUptime. Ask the person who sends it to take the address off.": "Denne rapporten sendes til denne adressen fra {{project}} på OneUptime. Be personen som sender den, om å fjerne adressen.",

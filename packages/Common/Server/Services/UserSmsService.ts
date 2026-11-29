@@ -33,6 +33,9 @@ import {
   TwilioMessageKind,
 } from "../../Utils/Project/TwilioAccount";
 import TwilioPhoneNumbers from "../../Types/CallAndSMS/TwilioPhoneNumbers";
+import { getVerificationCodeSms } from "../../Utils/Sms/VerificationCodeSms";
+import UserLanguage from "../Utils/Notification/UserLanguage";
+import { getCodeTextTranslator } from "../Utils/ServerTranslation";
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -373,6 +376,12 @@ export class Service extends DatabaseService<Model> {
    * refused - was still announced as sent. failIfNotSent makes an SMS the
    * project deliberately does not send (SMS off, too little balance) an
    * answer of its own too, rather than a quiet success.
+   *
+   * In the language the person reads OneUptime in (#11548), as the call
+   * that verifies a number is (UserCallService): English for one who reads
+   * English, and for a read of their language that fails - the text still
+   * goes out (UserLanguage). Utils/Sms/VerificationCodeSms says how its
+   * code stays unmistakable, in one part of an SMS in every language.
    */
   public async sendVerificationCode(item: Model, code: string): Promise<void> {
     /*
@@ -386,12 +395,18 @@ export class Service extends DatabaseService<Model> {
         TwilioMessageKind.SMS,
       );
 
+    const message: string = getVerificationCodeSms({
+      code: code,
+      translator: getCodeTextTranslator(
+        await UserLanguage.getLanguage(item.userId),
+      ),
+    });
+
     ChannelVerification.throwIfNotSent(
       await SmsService.sendSms(
         {
           to: item.phone!,
-          message:
-            "This message is from OneUptime. Your verification code is " + code,
+          message: message,
         },
         {
           projectId: item.projectId,

@@ -564,6 +564,8 @@
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "此链接将在 24 小时后失效。如果您没有订阅，可以忽略此邮件，您将不会被订阅。",
   "This link works for {{count}} hours, and only once.": "此链接在 {{count}} 小时内有效，且只能使用一次。",
   "This link works for {{count}} hours, and only once._one": "此链接在 {{count}} 小时内有效，且只能使用一次。",
+  "This message is from {{product}}. Your verification code for incoming call routing is {{code}}": "此消息来自 {{product}}。您的来电路由验证码：{{code}}",
+  "This message is from {{product}}. Your verification code is {{code}}": "此消息来自 {{product}}。您的验证码：{{code}}",
   "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye.": "此呼叫暂时无法确认。请在仪表板中确认。再见。",
   "This page is over: the on-call policy has stopped paging.": "此通知已结束：值班策略已停止通知。",
   "This report is sent to this address from {{project}} on OneUptime. Ask the person who sends it to take the address off.": "此报告由 OneUptime 上的 {{project}} 发送到此地址。如需移除地址，请联系发送者。",
