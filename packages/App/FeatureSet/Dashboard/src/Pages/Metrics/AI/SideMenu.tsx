@@ -31,7 +31,7 @@ const MetricsAISideMenu: FunctionComponent = (): ReactElement => {
         },
         {
           link: {
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.METRICS_AI_LOGS] as Route,
             ),

@@ -23,8 +23,13 @@ import {
   useGitHubConnect,
   UseGitHubConnect,
 } from "../../Components/Code/GitHubConnect";
+import {
+  CODE_HANDOFF_QUERY_PARAM,
+  readCodeHandoffPromptFromQuery,
+} from "../../Components/AIChat/AskAiCodeHandoff";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import API from "Common/UI/Utils/API/API";
+import Navigation from "Common/UI/Utils/Navigation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -319,6 +324,9 @@ const CodePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
           isLarge={true}
           showExamples={taskCount === 0}
           connectGitHub={getConnectGitHubFix(connection)}
+          initialPrompt={readCodeHandoffPromptFromQuery(
+            Navigation.getQueryStringByName(CODE_HANDOFF_QUERY_PARAM),
+          )}
         />
 
         {renderTasks()}

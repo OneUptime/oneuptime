@@ -188,7 +188,7 @@ const VMwareVCenterSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.VMWARE_VCENTER_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },

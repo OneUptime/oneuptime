@@ -35,12 +35,15 @@
 import {
   ADD_MONITORS_TO_STATUS_PAGE_TOOL_NAME,
   ADD_TO_ON_CALL_POLICY_TOOL_NAME,
+  APPLY_SETUP_HEALTH_FIX_TOOL_NAME,
   INVITE_PEOPLE_TOOL_NAME,
   PUBLISH_STATUS_PAGE_TOOL_NAME,
   SETUP_ACTION_RUN_ROUTE,
   SET_HOW_TO_REACH_ME_TOOL_NAME,
+  SET_UP_MONITOR_TOOL_NAME,
   SET_UP_PAGING_TOOL_NAME,
   SET_UP_SERVICE_MONITOR_TOOL_NAME,
+  SET_UP_SLO_TOOL_NAME,
   SET_UP_WEBSITE_MONITORING_TOOL_NAME,
   WHO_IS_TOLD_TOOL_NAME,
   getSetupActionApiKeyRefusal,
@@ -145,6 +148,81 @@ export const SETUP_TOOL_DEFINITIONS: ReadonlyArray<SetupToolDefinition> = [
     pointsOutside: true,
   },
   {
+    name: SET_UP_MONITOR_TOOL_NAME,
+    title: "Set Up Monitor",
+    description: `Create an SSL, TCP Port, Ping, Metric, or Log monitor with default criteria. A second identical call creates a uniquely numbered monitor if the name is taken. ${FREE_PLAN_MONITOR_PRICE} ${AS_THE_PERSON}`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: {
+          type: "string",
+          enum: ["ssl", "port", "ping", "metric", "log"],
+          description: "Monitor kind.",
+        },
+        name: {
+          type: "string",
+          description: "Monitor name.",
+        },
+        address: {
+          type: "string",
+          description: "Domain, URL, host, or IP (ssl, port, ping).",
+        },
+        port: {
+          type: "number",
+          description: "TCP port 1-65535 (port).",
+        },
+        warningDays: {
+          type: "number",
+          description: "Days before expiry to warn, 1-365 (ssl, default 14).",
+        },
+        metricName: {
+          type: "string",
+          description: "Metric name (metric).",
+        },
+        threshold: {
+          type: "number",
+          description: "Threshold value (metric) or log count (log).",
+        },
+        operator: {
+          type: "string",
+          enum: [
+            "greater_than",
+            "greater_than_or_equal",
+            "less_than",
+            "less_than_or_equal",
+          ],
+          description: "Metric threshold operator (default greater_than).",
+        },
+        logSeverity: {
+          type: "string",
+          enum: ["Error", "Fatal", "Warning", "Information", "Debug", "Trace"],
+          description: "Log severity (log).",
+        },
+        logContains: {
+          type: "string",
+          description: "Log body substring (log).",
+        },
+        service: {
+          type: "string",
+          description: "Telemetry service name (metric, log).",
+        },
+        checkEveryMinutes: {
+          type: "number",
+          description: "1, 2, 5, 10, 15, 30 or 60 (default 60 ssl, 5 other).",
+        },
+        openIncident: {
+          type: "boolean",
+          description: "Open an incident instead of an alert (metric, log).",
+        },
+      },
+      required: ["kind"],
+      additionalProperties: false,
+    },
+    readOnly: false,
+    published: false,
+    pointsOutside: true,
+  },
+  {
     name: SET_UP_SERVICE_MONITOR_TOOL_NAME,
     title: "Set Up Service Monitor",
     description: `Create one of the monitors the telemetry guided setup recommends for a service that sends telemetry, as its Recommendations tab makes it: errors (failing requests), slow_requests (p95 latency), exceptions (unhandled exceptions) or error_logs (a spike in error logs). It opens an alert for the team, never an incident on a status page. Call it once for each monitor. One that reads data the project does not send yet is refused, and so is one the service has already: a second identical call makes none. ${FREE_PLAN_MONITOR_PRICE} ${AS_THE_PERSON}`,
@@ -162,6 +240,92 @@ export const SETUP_TOOL_DEFINITIONS: ReadonlyArray<SetupToolDefinition> = [
         },
       },
       required: ["service", "monitor"],
+      additionalProperties: false,
+    },
+    readOnly: false,
+    published: false,
+  },
+  {
+    name: SET_UP_SLO_TOOL_NAME,
+    title: "Set Up SLO",
+    description: `Create an SLO with a target percentage and rolling window. A second identical call creates a uniquely numbered SLO if the name is taken. ${AS_THE_PERSON}`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: {
+          type: "string",
+          description: "SLO name.",
+        },
+        sliType: {
+          type: "string",
+          enum: ["monitor_uptime", "request_success", "request_latency"],
+          description: "SLI type.",
+        },
+        targetPercentage: {
+          type: "number",
+          description: "Target %, > 0 and <= 100 (default 99.9).",
+        },
+        windowDays: {
+          type: "number",
+          description: "Rolling window days, 1-365 (default 30).",
+        },
+        monitors: {
+          type: "array",
+          items: { type: "string" },
+          description: "Monitor names or addresses (monitor_uptime).",
+        },
+        services: {
+          type: "array",
+          items: { type: "string" },
+          description: "Service names (request_success, request_latency).",
+        },
+        latencyThresholdMs: {
+          type: "number",
+          description: "Latency threshold ms, 1-3600000 (request_latency).",
+        },
+        description: {
+          type: "string",
+          description: "Short description.",
+        },
+      },
+      additionalProperties: false,
+    },
+    readOnly: false,
+    published: false,
+  },
+  {
+    name: APPLY_SETUP_HEALTH_FIX_TOOL_NAME,
+    title: "Apply Setup Health Fix",
+    description: `Apply a Setup Health fix: turn_on_channel enables project SMS, Call, WhatsApp, or Telegram notifications; create_on_call_rule creates an Incident/Alert On-Call Rule for a policy. A second identical call is refused when already enabled or covered. ${AS_THE_PERSON}`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        fix: {
+          type: "string",
+          enum: ["turn_on_channel", "create_on_call_rule"],
+          description: "Fix kind.",
+        },
+        channel: {
+          type: "string",
+          enum: ["sms", "call", "whatsapp", "telegram"],
+          description: "Channel to enable (turn_on_channel).",
+        },
+        policy: {
+          type: "string",
+          description: "Active on-call policy name (create_on_call_rule).",
+        },
+        target: {
+          type: "string",
+          enum: ["incident", "alert", "both"],
+          description: "Rule target (default both).",
+        },
+        monitors: {
+          type: "array",
+          items: { type: "string" },
+          description: "Monitor names to scope the rule.",
+        },
+      },
+      required: ["fix"],
       additionalProperties: false,
     },
     readOnly: false,

@@ -44,13 +44,13 @@ describe("Exceptions AI side menu", () => {
     cleanup();
   });
 
-  test("one AI section: Insights, Logs and Settings, under Exceptions", async () => {
+  test("one AI section: Insights, Activity and Settings, under Exceptions", async () => {
     await renderExceptionsAiMenu();
 
     expect(sectionTitlesInOrder()).toEqual(["AI"]);
     expect(linksIn("AI")).toEqual([
       { title: "Insights", href: routeFor(PageMap.EXCEPTIONS_AI_INSIGHTS) },
-      { title: "Logs", href: routeFor(PageMap.EXCEPTIONS_AI_LOGS) },
+      { title: "Activity", href: routeFor(PageMap.EXCEPTIONS_AI_LOGS) },
       { title: "Settings", href: routeFor(PageMap.EXCEPTIONS_AI_SETTINGS) },
     ]);
   });
@@ -72,7 +72,7 @@ describe("Exceptions AI side menu", () => {
 
   test.each([
     [PageMap.EXCEPTIONS_AI_INSIGHTS, "Insights"],
-    [PageMap.EXCEPTIONS_AI_LOGS, "Logs"],
+    [PageMap.EXCEPTIONS_AI_LOGS, "Activity"],
     [PageMap.EXCEPTIONS_AI_SETTINGS, "Settings"],
   ])("open on %s, with its page lit", async (page: PageMap, title: string) => {
     goTo(routeFor(page));

@@ -159,7 +159,7 @@ describe("the rest of the prompt agrees", () => {
     "the %s prompt lists setting things up among its actions",
     (permissionMode: AIChatPermissionMode) => {
       expect(promptFor({ permissionMode })).toContain(
-        "and set things up - a website or API monitor, who is paged, a status page and the monitors on it (set_up_website_monitoring, set_up_paging, publish_status_page, add_monitors_to_status_page)",
+        "and set things up - a website, API, SSL, port, ping, metric, or log monitor (set_up_website_monitoring, set_up_monitor), an SLO (set_up_slo), Setup Health fixes (apply_setup_health_fix), who is paged, a status page and the monitors on it (set_up_paging, publish_status_page, add_monitors_to_status_page)",
       );
     },
   );
@@ -183,9 +183,9 @@ describe("the rest of the prompt agrees", () => {
     );
   });
 
-  test("a monitor of any condition but a website or API, or a service's recommended ones, is still one a person creates", () => {
+  test("a monitor of any specialized kind beyond website/API, SSL/port/ping/metric/log, or service recommendations is still one a person creates", () => {
     expect(INCIDENTS_ALERTS_AND_MONITORS_SECTION).toContain(
-      "The monitors a tool here sets up watch a website or API address (set_up_website_monitoring), and a service that sends telemetry, with the monitors its Recommendations recommend - failing requests, slow requests, unhandled exceptions, a spike in error logs (set_up_service_monitor)",
+      "The monitors a tool here sets up watch a website or API address (set_up_website_monitoring), an SSL certificate, TCP port, ping target, metric threshold, or log filter (set_up_monitor), and a service that sends telemetry, with the monitors its Recommendations recommend - failing requests, slow requests, unhandled exceptions, a spike in error logs (set_up_service_monitor)",
     );
     expect(INCIDENTS_ALERTS_AND_MONITORS_SECTION).toContain(
       "A person creates the monitor under Monitors → Create Monitor",

@@ -87,7 +87,7 @@ export function getXcpNgBreadcrumbs(path: string): Array<Link> | undefined {
       "XCP-ng",
       "View Pool",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.XCP_NG_POOL_VIEW_AI_AGENT, [
       "Project",

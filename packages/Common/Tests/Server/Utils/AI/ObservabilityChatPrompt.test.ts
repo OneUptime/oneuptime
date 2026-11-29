@@ -1476,16 +1476,16 @@ describe("raising an alert, and what an alert rule is (issue #5301)", () => {
       expect(prompt).toContain(
         "An incident or an alert is created once, now, and watches nothing.",
       );
-      // A service's recommended monitors are set up too since #9953 (#7243).
+      // Website/API, SSL/Port/Ping/Metric/Log (#11669), and service monitors (#7243).
       expect(prompt).toContain(
-        "A request to be alerted when or whenever something happens asks for a monitor. The monitors a tool here sets up watch a website or API address (set_up_website_monitoring), and a service that sends telemetry, with the monitors its Recommendations recommend",
+        "A request to be alerted when or whenever something happens asks for a monitor. The monitors a tool here sets up watch a website or API address (set_up_website_monitoring), an SSL certificate, TCP port, ping target, metric threshold, or log filter (set_up_monitor), and a service that sends telemetry, with the monitors its Recommendations recommend",
       );
       expect(prompt).toContain("(set_up_service_monitor)");
       expect(prompt).toContain(
-        'For any other condition ("alert me when memory goes above 75%") no tool here creates one',
+        "For any other specialized monitor type (such as Synthetic, Host, Kubernetes, or DNS) no tool here creates one",
       );
       expect(prompt).toContain(
-        "say so plainly, read the condition now with the metric tools, and if it holds now, offer to raise an alert about it",
+        "say so plainly, read the condition now with the relevant telemetry tools, and if it holds now, offer to raise an alert about it",
       );
       expect(prompt).toContain(
         "A person creates the monitor under Monitors → Create Monitor",
@@ -1510,7 +1510,7 @@ describe("raising an alert, and what an alert rule is (issue #5301)", () => {
    * telemetry guided setup's for a service, so the claim that no tool
    * creates any other kind holds.
    */
-  test("the claim of which monitors a tool sets up holds: the toolbox's monitor writers are set_up_website_monitoring and set_up_service_monitor", () => {
+  test("the claim of which monitors a tool sets up holds: the toolbox's monitor writers are set_up_website_monitoring, set_up_monitor, and set_up_service_monitor", () => {
     const monitorWriters: Array<string> = AIToolbox.getTools()
       .filter((tool: ObservabilityTool): boolean => {
         return (
@@ -1526,6 +1526,7 @@ describe("raising an alert, and what an alert rule is (issue #5301)", () => {
 
     expect(monitorWriters).toEqual([
       "set_up_website_monitoring",
+      "set_up_monitor",
       "set_up_service_monitor",
     ]);
     expect(AIToolbox.getToolByName("create_monitor")).toBeUndefined();

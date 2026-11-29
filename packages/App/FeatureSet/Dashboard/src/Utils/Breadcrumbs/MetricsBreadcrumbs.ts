@@ -56,7 +56,7 @@ export function getMetricsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Metrics",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.METRICS_AI_SETTINGS, [
       "Project",

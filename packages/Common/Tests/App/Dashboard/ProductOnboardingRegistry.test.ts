@@ -572,17 +572,38 @@ describe("each explanation is complete", () => {
       expect(showcase.preview.rows.length).toBeGreaterThanOrEqual(3);
       expect(showcase.preview.rows.length).toBeLessThanOrEqual(4);
 
-      // The documentation: a page of the docs, in its navigation and on disk.
-      const docsPath: string = onboarding.docsRoute.toString();
+      // The documentation: a page of the docs, in its navigation and on disk (optional #anchor verified in heading).
+      const docsPathWithAnchor: string = onboarding.docsRoute.toString();
+      const [docsPath, docsAnchor]: [string, string | undefined] =
+        docsPathWithAnchor.split("#") as [string, string | undefined];
       expect(docsPath.startsWith("/docs/")).toBe(true);
       expect(
         fs.readFileSync(path.join(DOCS, "Utils/Nav.ts"), "utf8"),
       ).toContain(`url: "${docsPath}"`);
-      expect(
-        fs.existsSync(
-          path.join(DOCS, "Content/en", `${docsPath.replace("/docs/", "")}.md`),
-        ),
-      ).toBe(true);
+      const markdownFile: string = path.join(
+        DOCS,
+        "Content/en",
+        `${docsPath.replace("/docs/", "")}.md`,
+      );
+      expect(fs.existsSync(markdownFile)).toBe(true);
+      if (docsAnchor) {
+        const md: string = fs.readFileSync(markdownFile, "utf8");
+        const headingPattern: RegExp = /^#{1,6}\s+/;
+        const headingSlugs: Array<string> = md
+          .split("\n")
+          .filter((line: string): boolean => {
+            return headingPattern.test(line);
+          })
+          .map((line: string): string => {
+            return line
+              .replace(headingPattern, "")
+              .toLowerCase()
+              .replace(/[^a-z0-9\s-]/g, "")
+              .trim()
+              .replace(/\s+/g, "-");
+          });
+        expect(headingSlugs).toContain(docsAnchor);
+      }
     },
   );
 

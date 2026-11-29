@@ -66,7 +66,10 @@ type ApiCallSpy = jest.SpyInstance;
 
 const WRITES: Array<string> = [
   "set_up_website_monitoring",
+  "set_up_monitor",
   "set_up_service_monitor",
+  "set_up_slo",
+  "apply_setup_health_fix",
   "set_up_paging",
   "add_to_on_call_policy",
   "invite_people",
@@ -292,9 +295,10 @@ describe("the setup tools are listed", () => {
   });
 
   // What the card on OneUptime Cloud's Free plan says before it is approved (#9995).
-  it("the two that make a monitor say what it costs on the Free plan, at the guided setup's price", () => {
+  it("the tools that make a monitor say what it costs on the Free plan, at the guided setup's price", () => {
     for (const name of [
       "set_up_website_monitoring",
+      "set_up_monitor",
       "set_up_service_monitor",
     ]) {
       expect([name, listed(name).description]).toEqual([

@@ -273,11 +273,14 @@ describe("AIToolbox contract", () => {
         "set_up_website_monitoring",
         "publish_status_page",
         "add_monitors_to_status_page",
-        // #7242, #7244, #7454, #7243.
+        // #7242, #7244, #7454, #7243, #11669.
         "invite_people",
         "add_to_on_call_policy",
+        "apply_setup_health_fix",
         "set_how_to_reach_me",
+        "set_up_monitor",
         "set_up_service_monitor",
+        "set_up_slo",
         /*
          * Data Security's buttons, pressed as the person (#10378): some ask
          * in every mode, Auto-run included (AIToolbox.asksInEveryMode).
