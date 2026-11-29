@@ -238,6 +238,8 @@ Räknings- och kapacitetsmätvärden fördelas över **datapunktsattribut**, som
 
 Enheterna är mottagarens egna OTLP-enheter, som OneUptime skalar för visning: `MHz` för CPU-användning och -kapacitet, `%` för utnyttjande och CPU ready, `MiBy` för minne i värdar, VM:ar och resurspooler, `By` för minne i kluster och datacenter och allt diskutrymme, `ms` för disklatens i värdar och VM:ar och `us` (mikrosekunder) för vSAN-latens. I monitorkriterier får identitetsattributen prefixet `resource.` (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), medan datapunktsattribut står utan prefix (`disk_state`, `power_state`, `status`).
 
+OneUptime skriver också de swaphastigheter som varje VM och resurspool bedöms efter, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` och `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, utifrån det som mottagaren skickar: se [Swappat minne betyder inte att något swappas](#swappat-minne-betyder-inte-att-något-swappas).
+
 `vcenter.host.memory.capacity` är avstängd som standard uppströms; den medföljande konfigurationen slår på den, eftersom OneUptime dividerar med den för värdarnas minnesutnyttjande. En kommentar i `otel-collector-config.yaml` listar de andra valfria mätvärdena (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): Slå på vilket som helst av dem på samma sätt.
 
 ### VM:ars strömtillstånd
@@ -272,20 +274,22 @@ vCenter rapporterar en värds CPU- och minnesanvändning bara medan värden är 
 
 `vcenter.vm.memory.swapped` är hur mycket av en VM:s minne som ligger i dess värds swapfil. ESXi låter en swappad sida ligga kvar där tills VM:en använder den igen, så en VM kan ha några MiB swappade i veckor efter att minnestrycket som lade dem där har gått över. Minne som finns kvar sedan tidigare är inget problem i sig: att värden swappar ut minne just nu är det.
 
-Varken agentens `vcenter`-mottagare eller en sond skickar en swaphastighet, så OneUptime räknar ut den från hur en VM:s swappade minne ändras mellan två rapporter. En VM:s sida visar under **Swappning nu** åt vilket håll det rör sig. Med standardreglerna:
+Där en sond samlar in vCenter läser den vSpheres egna swaphastigheter, `mem.swapoutRate` och `mem.swapinRate`, i genomsnitt sedan föregående insamling: de fångar också minne som swappats ut och lästs tillbaka mellan två rapporter. Agentens `vcenter`-mottagare skickar ingen swaphastighet, så för en vCenter som agenten samlar in räknar OneUptime ut hastigheten från hur en VM:s swappade minne ändras mellan två rapporter. En VM:s sida visar under **Swappning nu** åt vilket håll dess minne rör sig, och varifrån hastigheten kom: **Mätt av vSphere** eller **Uträknad utifrån de två senaste rapporterna**. Med standardreglerna:
 
 | En VM:s swappade minne | Vad Kräver uppmärksamhet säger |
 | --- | --- |
-| Växer: värden swappar ut det just nu | Kritisk |
-| Krymper snabbare än 1 MiB/s: VM:en läser tillbaka swappat minne | Behöver en titt |
+| Värden swappar ut det just nu | Kritisk |
+| VM:en läser tillbaka swappat minne snabbare än 1 MiB/s | Behöver en titt |
 | Står still, mer än 1 GiB | Behöver en titt, som swappat tidigare |
 | Står still, 1 GiB eller mindre | Inget |
 
-En hastighet kräver två rapporter med mindre än 15 minuters mellanrum, så en VM:s första rapport, eller en efter ett uppehåll, säger bara hur mycket som är swappat. En resurspool behöver en titt bara medan dess minne swappas ut.
+En uträknad hastighet kräver två rapporter med mindre än 15 minuters mellanrum, så en VM:s första rapport, eller en efter ett uppehåll, säger bara hur mycket som är swappat. En resurspool behöver en titt bara medan dess minne swappas ut; vSphere har ingen egen swaphastighet för en pool, så dess hastighet räknas alltid ut.
+
+Den hastighet som VM:ar och pooler bedöms efter skriver OneUptime som egna mätvärden, `oneuptime.vmware.vm.memory.swap_out.rate` och `oneuptime.vmware.resource_pool.memory.swap_out.rate` (och deras `swap_in`-motsvarigheter), oavsett om en sond eller agenten samlar in vCenter. [Larmmallarna](/docs/monitor/vmware-monitor#färdiga-larmmallar) **VM Memory Swapping** och **Resource Pool Memory Swapping** läser dem.
 
 ### Hälsoregler
 
-Varje tröskel ovan är en regel som ditt projekt kan ändra: Öppna **Produkter → Infrastruktur → VMware** och sedan **Inställningar → Hälsoregler**. Reglerna gäller för varje vCenter i projektet: **Kräver uppmärksamhet**, varje objekts sida, listornas Status-kolumn och staplar, och Topologi. De rutor i Översikt som tar genomsnittet över värdar eller VM:ar har egna trösklar. Lämna en tröskel tom för att stänga av dess regel. Det som saknar tröskel visas alltid: en värd som vCenter inte når, ett kluster utan minnet för att förlora en värd, och de larm som vCenter räknar.
+Varje tröskel ovan är en regel som ditt projekt kan ändra: Öppna **Produkter → Infrastruktur → VMware** och sedan **Inställningar → Hälsoregler**. Reglerna gäller för varje vCenter i projektet, om den inte har [egna regler](#regler-för-en-vcenter-ett-kluster-en-värd-eller-en-vm): **Kräver uppmärksamhet**, varje objekts sida, listornas Status-kolumn och staplar, och Topologi. De rutor i Översikt som tar genomsnittet över värdar eller VM:ar har egna trösklar. Lämna en tröskel tom för att stänga av dess regel. Det som saknar tröskel visas alltid: en värd som vCenter inte når, ett kluster utan minnet för att förlora en värd, och de larm som vCenter räknar.
 
 | Kort | Regel | Standard |
 | --- | --- | --- |
@@ -297,7 +301,15 @@ Varje tröskel ovan är en regel som ditt projekt kan ändra: Öppna **Produkter
 | **Ballooning och CPU Ready för VM:ar** | Minne som tagits tillbaka med ballooning, CPU ready | En varning över 0 MiB (all ballooning), över 10 % |
 | **Swappning i resurspooler** | Swappar ut nu | En varning över 0 KiB/s: all utswappning |
 
-Standardvärdena är de trösklar som [larmmallarna](/docs/monitor/vmware-monitor#färdiga-larmmallar) utlöses vid, utom för swappning: mallen VM Memory Swapping utlöses av allt swappat minne. Att ändra en regel ändrar vad sidorna markerar, inte dina monitorer, som behåller sina egna kriterier.
+Standardvärdena är de trösklar som [larmmallarna](/docs/monitor/vmware-monitor#färdiga-larmmallar) utlöses vid: VM Memory Swapping utlöses medan värden swappar ut en VM:s minne, och VM Swapped Memory High vid mer än 1 GiB kvar i swapfilen. Att ändra en regel ändrar vad sidorna markerar, inte dina monitorer, som behåller sina egna kriterier.
+
+**Minsta varaktighet.** Varje kort kan vänta innan det markerar ett objekt: Öppna **Fler fält** på kortet och ange **Minsta varaktighet (minuter)**. Ett objekt markeras då först när varje rapport under så lång tid har legat över tröskeln, så att en värd som är belastad i en rapport inte flaggas som en som har varit belastad hela tiden. 0, standardvärdet, bedömer bara den senaste rapporten; den längsta väntetiden är 30 minuter. **Kräver uppmärksamhet** visar när en regel som väntade började gälla.
+
+#### Regler för en vCenter, ett kluster, en värd eller en VM
+
+Under **Åsidosättningar**, längst ned på samma sida, ger **Lägg till åsidosättning** en vCenter, ett kluster, en ESXi-värd eller en VM egna regler: en labb-vCenter som aldrig ska larma någon, eller ett kluster av batchvärdar som är tänkt att köras under hög belastning. Välj var de gäller och sedan de regler de ändrar; varje regel visar vad den ersätter. Regler som en åsidosättning inte innehåller förblir som de är.
+
+Regel för regel har den mest specifika åsidosättningen företräde: en VM:s före dess värds, en värds före dess klusters, ett klusters före dess vCenters, och en vCenters före projektets. Ett klusters regler bedömer också dess värdar, deras VM:ar och dess resurspooler, och en värds regler bedömer dess VM:ar; ett datalager följer sin vCenters regler. Varje rad under **Åsidosättningar** visar vad den gäller för, i vilken vCenter, och vad den ändrar. Ta bort en för att lämna tillbaka objektet till de bredare reglerna.
 
 ### ESXi-värdar
 
@@ -320,7 +332,7 @@ De sex värdlarmen (en värd som inte svarar, CPU- och minnesmättnad, hög disk
 
 Avstängda virtuella maskiner och mallar listas också. vCenter rapporterar CPU-räknare bara för påslagna VM:ar, så deras CPU-kolumner visar N/A i stället för en missvisande nolla.
 
-En VM:s sida säger vad den gör (**Körs**, **Avstängd**, **Mall**, eller **Frånkopplad** medan vCenter inte når dess värd) och var den körs, med dess värd och kluster ett steg bort. Dess **Översikt** har **Kräver uppmärksamhet** för VM:en, dess CPU, CPU ready, minne och disk, de incidenter och larm som är öppna på den, vilka av de sju VM-larmen som är påslagna, och dess detaljer, med hur mycket av dess minne som är swappat och om värden flyttar det just nu (**Swappning nu**). **Mätvärden** har dess diagram.
+En VM:s sida säger vad den gör (**Körs**, **Avstängd**, **Mall**, eller **Frånkopplad** medan vCenter inte når dess värd) och var den körs, med dess värd och kluster ett steg bort. Dess **Översikt** har **Kräver uppmärksamhet** för VM:en, dess CPU, CPU ready, minne och disk, de incidenter och larm som är öppna på den, vilka av de åtta VM-larmen som är påslagna, och dess detaljer, med hur mycket av dess minne som är swappat och om värden flyttar det just nu (**Swappning nu**). **Mätvärden** har dess diagram.
 
 ### Datalager
 

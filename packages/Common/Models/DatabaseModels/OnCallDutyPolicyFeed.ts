@@ -48,6 +48,13 @@ export enum OnCallDutyPolicyFeedEventType {
    * schedule's page and looking.
    */
   CoverageGapStarted = "CoverageGapStarted",
+  /*
+   * An on-call rule that pages this policy changed when it pages, without
+   * anyone editing it: upgrading OneUptime moved its working hours onto the
+   * days they name (#11522). Said here because the rule has no feed of its
+   * own, and this policy's people are the ones it pages at other times now.
+   */
+  OnCallRuleChanged = "OnCallRuleChanged",
 }
 
 @EnableDocumentation()

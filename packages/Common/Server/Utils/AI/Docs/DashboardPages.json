@@ -8290,7 +8290,11 @@
       "swapped memory",
       "memory swapping",
       "cpu ready",
-      "ballooning"
+      "ballooning",
+      "health rule overrides",
+      "cluster thresholds",
+      "host thresholds",
+      "evaluation period"
     ],
     "path": "/dashboard/:projectId/vmware/settings/health-rules",
     "kind": "page"
@@ -8337,6 +8341,16 @@
   },
   {
     "title": "Resource Pool Swapping",
+    "where": [
+      "VMware",
+      "Settings",
+      "Health Rules"
+    ],
+    "path": "/dashboard/:projectId/vmware/settings/health-rules",
+    "kind": "setting"
+  },
+  {
+    "title": "Overrides",
     "where": [
       "VMware",
       "Settings",
@@ -10508,7 +10522,9 @@
       "my email",
       "feedback",
       "survey",
-      "stop asking"
+      "stop asking",
+      "12-hour clock",
+      "24-hour clock"
     ],
     "path": "/dashboard/user-profile/overview",
     "kind": "page"
@@ -10535,6 +10551,16 @@
   },
   {
     "title": "Timezone",
+    "where": [
+      "User Profile",
+      "Basic",
+      "Overview"
+    ],
+    "path": "/dashboard/user-profile/overview",
+    "kind": "setting"
+  },
+  {
+    "title": "Time Format",
     "where": [
       "User Profile",
       "Basic",

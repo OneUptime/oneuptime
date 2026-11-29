@@ -83,6 +83,13 @@ export const AZURE_INVENTORY_PROPERTIES: ReadonlyArray<string> = [
    * how big it is (#9648): one more column of the same query, no call.
    */
   "diskSizeGB",
+  /*
+   * How many TCP and TLS listeners an application gateway has (#11494): 0
+   * for one that forwards HTTP alone, which Security Events trusts by its
+   * subnet - nothing else can be in it - and more for one that is a layer
+   * 4 proxy too, which passes on what a client wrote and is never trusted.
+   */
+  "layer4ListenerCount",
 ];
 
 // The fields a resource's host names are read from, as the query names them.
@@ -206,6 +213,13 @@ export function buildAzureInventoryQuery(): KqlText {
     // A network security group's own rules; a cluster's node resource group.
     kql`  securityRules = iff(type =~ 'microsoft.network/networksecuritygroups', properties.securityRules, dynamic(null)),`,
     kql`  nodeResourceGroup = tostring(properties.nodeResourceGroup),`,
+    /*
+     * How many TCP and TLS listeners an application gateway has (#11494):
+     * its listeners, which hold those alone - its HTTP and HTTPS ones are
+     * its httpListeners. Through one it is a layer 4 proxy, which adds
+     * nobody to X-Forwarded-For.
+     */
+    kql`  layer4ListenerCount = iff(type =~ 'microsoft.network/applicationgateways', coalesce(array_length(properties.listeners), 0), long(null)),`,
     // A managed disk's size; nothing for any other type.
     kql`  diskSizeGB = iff(type =~ 'microsoft.compute/disks', tolong(properties.diskSizeGB), long(null))`,
   ]);

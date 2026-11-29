@@ -5,6 +5,7 @@ import QueryHelper from "../../Types/Database/QueryHelper";
 import Select from "../../Types/Database/Select";
 import Sort from "../../Types/Database/Sort";
 import UpdateBy from "../../Types/Database/UpdateBy";
+import NameTakenBy from "./NameTakenBy";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import NameTakenException from "../../../Types/Exception/NameTakenException";
@@ -46,7 +47,9 @@ import {
  * The other record is looked for as OneUptime (isRoot): one the caller may
  * not read - kept from them by labels or ownership - holds its name all the
  * same, and a count that could not see it would let the clash through. The
- * refusal never says anything of it but that the name is taken.
+ * refusal carries its id (takenById) only to a caller who may read it
+ * (NameTakenBy, #11397); of one they may not, it says nothing but that the
+ * name is taken.
  *
  * OneUptime's own writes are trusted, as ArchivableValueGuard trusts them:
  * SCIM's groups, which the identity provider names and matches by name, and
@@ -135,6 +138,7 @@ export default class UniqueNameInProject {
       projectId: projectId,
       name: name as string,
       exceptId: null,
+      props: data.createBy.props,
     });
   }
 
@@ -194,6 +198,7 @@ export default class UniqueNameInProject {
       projectId: projectId,
       name: name as string,
       exceptId: row.id || null,
+      props: data.updateBy.props,
     });
   }
 
@@ -289,6 +294,8 @@ export default class UniqueNameInProject {
     projectId: ObjectID;
     name: string;
     exceptId: ObjectID | null;
+    // The caller's: the other record is named to them only where they may read it.
+    props: DatabaseCommonInteractionProps;
   }): Promise<void> {
     const query: JSONObject = {
       projectId: data.projectId,
@@ -338,11 +345,18 @@ export default class UniqueNameInProject {
      * written, so a client may ask again once the other record gives the
      * name up, as the Terraform provider does inside one apply (#9855). An
      * archived one never does in an apply, and its code says so (#10065):
-     * the provider answers at once with where to unarchive it.
+     * the provider answers at once with where to unarchive it. The other
+     * record's id goes beside them where the caller may read it, so the
+     * provider names the record to import (NameTakenBy, #11397).
      */
     throw new NameTakenException(
       described || getNameTakenRefusalText(data.rules.takenRefusal, data.name),
-      { isArchived: isArchivedValue(clash) },
+      await NameTakenBy.getHolder({
+        service: data.rules.service,
+        record: clash,
+        isArchived: isArchivedValue(clash),
+        props: data.props,
+      }),
     );
   }
 }

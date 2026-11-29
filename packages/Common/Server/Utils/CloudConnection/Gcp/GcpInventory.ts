@@ -753,8 +753,20 @@ export const GCP_INVENTORY_TYPES: ReadonlyArray<GcpInventoryType> = [
   },
   {
     assetType: GCP_SUBNETWORK_TYPE,
+    /*
+     * A dual-stack subnet's IPv6 range too (#11497): a proxy-only subnet's
+     * comes from its network's internal (ULA) range, internalIpv6Prefix,
+     * and Google also writes it as ipv6CidrRange. Security Events trusts a
+     * proxy-only subnet's ranges as its Application Load Balancers' own, or
+     * never trusts them while a proxy Network Load Balancer connects from
+     * them (Utils/SecurityEvent/PassOnLoadBalancers
+     * .readGoogleProxyOnlySubnet): without its IPv6 range, a connection the
+     * proxies make to an IPv6 backend was neither.
+     */
     properties: [
       "ipCidrRange",
+      "ipv6CidrRange",
+      "internalIpv6Prefix",
       "gatewayAddress",
       "purpose",
       "stackType",

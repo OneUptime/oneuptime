@@ -1010,8 +1010,23 @@ describe("OneUptime API Reference: a request and its answer", () => {
     expect(section).toContain(
       "The project's `requireUniqueNames` says whether it does",
     );
+    /*
+     * #11397: every refusal of a taken name carries the id, not a project
+     * that requires unique names alone: it is said once, beside the codes,
+     * before the setting's paragraph.
+     */
+    expect(section).not.toContain("Such a refusal also carries");
+    const everyRefusal: number = section.indexOf(
+      `Every such refusal also carries \`${TAKEN_BY_ID_FIELD}\`, the ID of the record that has the name, when your key may read it`,
+    );
+    expect(everyRefusal).toBeGreaterThan(-1);
+    expect(everyRefusal).toBeLessThan(
+      section.indexOf(
+        "A project that requires unique names, as a new project does",
+      ),
+    );
     expect(section).toContain(
-      `Such a refusal also carries \`${TAKEN_BY_ID_FIELD}\`, the ID of the record that has the name, when your key may read it.`,
+      "Of a record your key may not read, the refusal says only that the name is taken.",
     );
     // The answer carries it beside the code, when the server may say it.
     expect(

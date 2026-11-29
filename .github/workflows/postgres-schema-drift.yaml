@@ -134,12 +134,14 @@ jobs:
           Tests/Server/Services/AIInvestigationDecisionPostgres.test.ts --forceExit
 
       # #11157: whether the host is swapping a VM's memory now, or only holds
-      # what it swapped before. No collector sends a swap rate, so the
-      # latest-metric UPDATE works both out from the swapped amount in the
-      # same statement, on a copy of the migrated VMwareResource table: growth
-      # is swapping out, shrinking is reading back, the same amount is memory
-      # left from earlier, and reports too far apart, delivered twice or late
-      # say nothing new.
+      # what it swapped before. The latest-metric UPDATE works both out from
+      # the swapped amount in the same statement, on a copy of the migrated
+      # VMwareResource table: growth is swapping out, shrinking is reading
+      # back, the same amount is memory left from earlier, and reports too far
+      # apart, delivered twice or late say nothing new. #11468: vSphere's own
+      # rates, which a probe sends, are kept as sent and win, and the row says
+      # where its rates came from. #11469: each part's last readings, kept
+      # for the health rules' waits.
       - name: Test VMware swap rates on migrated Postgres
         if: matrix.shard == 4
         working-directory: packages/Common
@@ -2816,7 +2818,8 @@ jobs:
           --forceExit
 
       # The inventory's overview and status facets, its security patch
-      # (#9965) and agent permissions (#9967) facets, and the host an Esper
+      # (#9965) and agent permissions (#9967) facets, its cluster, host and
+      # datacenter facets past 10,000 items (#11470), and the host an Esper
       # device's serial number finds when telemetry names the device another
       # way (#9586).
       - name: Test the inventory overview, status facets and hosts by serial number on migrated Postgres
@@ -2833,6 +2836,7 @@ jobs:
           Tests/Server/Types/Database/InventoryStatusPostgres.test.ts
           Tests/Server/Types/Database/InventorySecurityPatchPostgres.test.ts
           Tests/Server/Types/Database/InventoryAgentPermissionsPostgres.test.ts
+          Tests/Server/Types/Database/InventoryPlacementPostgres.test.ts
           Tests/Server/Services/InventoryHostsBySerialNumberPostgres.test.ts
           --forceExit
 
@@ -5037,7 +5041,10 @@ jobs:
       # vCenter's, not the datacenter's), renames rows the old rule named on
       # their next report and keeps a name a person typed; and two reports
       # tell a VM the host is swapping out from one holding 4 MiB left from
-      # earlier, as the Overview's rules then judge them.
+      # earlier, as the Overview's rules then judge them. #11468: the same
+      # export with the swap rate counters a probe adds keeps vSphere's rates
+      # as sent; without them the rates are worked out; either way the flush
+      # writes the rate it judges by as OneUptime's own metric.
       - name: Test a vCenter's ingest into Inventory and its swap rates, on migrated Postgres
         if: matrix.shard == 3
         working-directory: packages/App
@@ -5939,6 +5946,32 @@ jobs:
           Tests/Server/API/MonitorRecommendationCoveragePostgres.test.ts
           Tests/Server/API/ListFiltersPastTheCapPostgres.test.ts
           Tests/Server/API/CloudAccountRecommendationsPostgres.test.ts
+          --forceExit
+
+      # #11615, #11628: every reader the select guard
+      # (SelectedColumnsEveryReaderReads) weighs, read through the real
+      # get-item and list routes as a person whose one team holds that
+      # role. The project's billing roles and Security Admin are answered
+      # each of the 34 reads of the project's settings the guard once
+      # listed as refused - the Security product's own risk settings
+      # through its page's hook, a map's default layout through its read.
+      # Every reader of the project, of a video call connection and of a
+      # Cloud budget is answered the columns the guard says they read and
+      # refused the rest, column by column. A video call connection's old
+      # selects are refused to a member in the server's words, and the
+      # Dashboard's reads now name the connections; and every reader of a
+      # budget reads the thresholds it passed this period.
+      - name: Test that every reader the select guard weighs reads as the server answers, on migrated Postgres
+        if: matrix.shard == 9
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
+          PICKER_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PICKER_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PICKER_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres.test.ts
           --forceExit
 
       # #11012 and #11013: required cloud tags and the host a VM is, on

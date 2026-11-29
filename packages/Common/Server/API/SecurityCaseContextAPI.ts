@@ -21,7 +21,11 @@ import Express, {
   ExpressRouter,
   NextFunction,
 } from "../Utils/Express";
+import logger from "../Utils/Logger";
 import Response from "../Utils/Response";
+import SecurityTrustedProxies from "../Utils/SecurityEvent/SecurityTrustedProxies";
+import { TrustedProxies } from "../../Utils/SecurityEvent/ClientAddressTrust";
+import { readCaseUnvouchedAddresses } from "../../Utils/SecurityCase/CaseClaimedClientAddress";
 import SecurityCaseImpact from "../Utils/SecurityCase/Context/SecurityCaseImpact";
 import SecurityCaseMatches from "../Utils/SecurityCase/Context/SecurityCaseMatches";
 import SecurityCaseStory from "../Utils/SecurityCase/Context/SecurityCaseStory";
@@ -33,9 +37,12 @@ import CommonAPI from "./CommonAPI";
  *
  *   POST /security-case-context/story    { caseId }  what happened, in order
  *   POST /security-case-context/impact   { caseId }  what the case puts at risk
- *   POST /security-case-context/matches  { caseId }  why it was opened, and
- *                                                     the events its
- *                                                     detections matched
+ *   POST /security-case-context/matches  { caseId }  why it was opened, the
+ *                                                     events its detections
+ *                                                     matched, and which of
+ *                                                     its addresses came
+ *                                                     through a proxy nothing
+ *                                                     vouches for (#11498)
  *
  * Each takes the right to read security events - a case's detections and
  * events are what both are told from - and reads everything else with the
@@ -69,6 +76,39 @@ export function assertCanReadSecurityEvents(
     errorMessage:
       "Reading security events takes a Security role, or Project Owner or Project Admin.",
   });
+}
+
+/*
+ * The matches, with the case's addresses that came through a proxy nothing
+ * vouches for (#11498): read with the project's trusted proxies as they
+ * are now - as OneUptime, since a proxy is trusted whoever reads the case -
+ * so the Response Plan says, beside the address's block, through which
+ * proxy it came, why the project does not vouch for it and how to. A read
+ * that fails says nothing of them, never that an address is vouched for.
+ */
+export async function withUnvouchedAddresses(data: {
+  projectId: ObjectID;
+  matches: SecurityCaseMatchesJson;
+}): Promise<SecurityCaseMatchesJson> {
+  try {
+    const proxies: TrustedProxies = await SecurityTrustedProxies.getForProject(
+      data.projectId,
+    );
+
+    return {
+      ...data.matches,
+      unvouchedAddresses: readCaseUnvouchedAddresses({
+        matches: data.matches,
+        proxies,
+      }),
+    };
+  } catch (error) {
+    logger.warn(
+      `SecurityCaseContextAPI: could not read the trusted proxies of project ${data.projectId.toString()} to say which of a case's addresses came through a proxy nothing vouches for. ${String(error)}`,
+    );
+
+    return data.matches;
+  }
 }
 
 export default class SecurityCaseContextAPI {
@@ -172,7 +212,10 @@ export default class SecurityCaseContextAPI {
           return Response.sendJsonObjectResponse(
             req,
             res,
-            matches as unknown as JSONObject,
+            (await withUnvouchedAddresses({
+              projectId,
+              matches,
+            })) as unknown as JSONObject,
           );
         } catch (error) {
           next(error);
