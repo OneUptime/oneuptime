@@ -4,7 +4,10 @@ import URL from "Common/Types/API/URL";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
-import { WhoIsToldResult } from "Common/Types/Monitor/WhoIsTold";
+import {
+  WhoIsToldMonitorGroupResult,
+  WhoIsToldResult,
+} from "Common/Types/Monitor/WhoIsTold";
 import ObjectID from "Common/Types/ObjectID";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
@@ -23,6 +26,21 @@ export function getWhoIsToldUrl(data: {
 }): URL {
   const url: URL = URL.fromString(APP_API_URL.toString()).addRoute(
     `${WHO_IS_TOLD_API_PATH}/monitor/${data.monitorId.toString()}`,
+  );
+
+  if (data.refresh) {
+    url.addQueryParam("refresh", "true");
+  }
+
+  return url;
+}
+
+export function getWhoIsToldMonitorGroupUrl(data: {
+  monitorGroupId: ObjectID;
+  refresh?: boolean | undefined;
+}): URL {
+  const url: URL = URL.fromString(APP_API_URL.toString()).addRoute(
+    `${WHO_IS_TOLD_API_PATH}/monitor-group/${data.monitorGroupId.toString()}`,
   );
 
   if (data.refresh) {
@@ -120,6 +138,32 @@ export default class WhoIsToldApi {
       }),
     );
   }
+
+  public static async getForMonitorGroup(data: {
+    monitorGroupId: ObjectID;
+    refresh?: boolean | undefined;
+  }): Promise<WhoIsToldMonitorGroupResult> {
+    const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+      await API.get<JSONObject>({
+        url: getWhoIsToldMonitorGroupUrl(data),
+        headers: { ...ModelAPI.getCommonHeaders() },
+      });
+
+    if (response instanceof HTTPErrorResponse) {
+      throw new WhoIsToldApiError(
+        API.getFriendlyMessage(response),
+        response.statusCode,
+      );
+    }
+
+    const body: JSONValue = response.data as JSONValue;
+
+    if (!isWhoIsToldMonitorGroupResult(body)) {
+      throw new WhoIsToldApiError("Couldn't read who is told.");
+    }
+
+    return body;
+  }
 }
 
 /*
@@ -139,6 +183,24 @@ export function isWhoIsToldResult(body: unknown): body is WhoIsToldResult {
     Array.isArray(result.breaks) &&
     Boolean(result.channels) &&
     typeof result.channels === "object" &&
+    typeof result.checkedAt === "string"
+  );
+}
+
+export function isWhoIsToldMonitorGroupResult(
+  body: unknown,
+): body is WhoIsToldMonitorGroupResult {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return false;
+  }
+
+  const result: Partial<WhoIsToldMonitorGroupResult> =
+    body as Partial<WhoIsToldMonitorGroupResult>;
+
+  return (
+    typeof result.monitorGroupId === "string" &&
+    Array.isArray(result.monitors) &&
+    typeof result.monitorCount === "number" &&
     typeof result.checkedAt === "string"
   );
 }
