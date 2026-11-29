@@ -217,7 +217,25 @@
     "trialEndsOther": "トライアルはあと {{count}} 日で終了",
     "trialTooltip": "トライアルがまもなく終了します。サービスを継続して使用するには、カードの詳細を追加してください。",
     "addCardDetails": "カードの詳細を追加",
-    "addCardTooltip": "サービスを継続して使用するには、お支払いカードの詳細を追加してください。"
+    "addCardTooltip": "サービスを継続して使用するには、お支払いカードの詳細を追加してください。",
+    "securityCasesOpenOne": "{{count}} 件の未解決セキュリティケース",
+    "securityCasesOpenOther": "{{count}} 件の未解決セキュリティケース",
+    "securityCasesTooltip": "未解決のセキュリティケースを表示",
+    "securityApprovalsPendingOne": "{{count}} 件の承認待ちプレイブック",
+    "securityApprovalsPendingOther": "{{count}} 件の承認待ちプレイブック",
+    "securityApprovalsTooltip": "承認待ちのセキュリティプレイブック実行を確認",
+    "dataSecurityIssuesOpenOne": "{{count}} 件の未解決データセキュリティ問題",
+    "dataSecurityIssuesOpenOther": "{{count}} 件の未解決データセキュリティ問題",
+    "dataSecurityIssuesTooltip": "未解決のデータセキュリティ問題を表示",
+    "dataObservabilityIssuesOpenOne": "{{count}} 件のデータオブザーバビリティ問題",
+    "dataObservabilityIssuesOpenOther": "{{count}} 件のデータオブザーバビリティ問題",
+    "dataObservabilityIssuesTooltip": "データオブザーバビリティ問題を表示",
+    "unresolvedExceptionsOne": "{{count}} 件の未解決例外",
+    "unresolvedExceptionsOther": "{{count}} 件の未解決例外",
+    "unresolvedExceptionsTooltip": "未解決の例外を表示",
+    "aiInsightsNewOne": "{{count}} 件の新しい AI インサイト",
+    "aiInsightsNewOther": "{{count}} 件の新しい AI インサイト",
+    "aiInsightsTooltip": "新しい AI インサイトを表示"
   },
   "commandPalette": {
     "actions": {
@@ -69003,5 +69021,17 @@
   "Workspace Presets": "ワークスペースプリセット",
   "Workspace updated to {{preset}}.": "ワークスペースを「{{preset}}」に更新しました。",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "{{count}}件の未使用製品を非表示にしました。すべて「その他の製品」と検索から引き続き利用できます。",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}}件の未使用製品を非表示にしました。すべて「その他の製品」と検索から引き続き利用できます。"
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}}件の未使用製品を非表示にしました。すべて「その他の製品」と検索から引き続き利用できます。",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "{{count}} 件のアクティブな製品が稼働中で、未解決のインシデント、アラート、または問題はありません。",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}} 件のアクティブな製品が稼働中で、未解決のインシデント、アラート、または問題はありません。",
+  "There are no open incidents, alerts, or issues across your active products.": "アクティブな製品全体に未解決のインシデント、アラート、または問題はありません。",
+  "Open security cases": "未解決のセキュリティケース",
+  "Pending playbook approvals": "承認待ちのプレイブック",
+  "Open data security issues": "未解決のデータセキュリティの問題",
+  "Data observability issues": "データオブザーバビリティの問題",
+  "Unresolved exceptions": "未解決の例外",
+  "New AI insights": "新しい AI インサイト",
+  "Type to search all {{count}} products, settings, and records": "入力して {{count}} 件の製品、設定、レコードをすべて検索",
+  "App Platform Environments": "アプリプラットフォーム環境",
+  "Search all pages, settings & records for \"{{query}}\"": "すべてのページ、設定、レコードから「{{query}}」を検索"
 }

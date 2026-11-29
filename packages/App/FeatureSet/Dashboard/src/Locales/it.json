@@ -217,7 +217,25 @@
     "trialEndsOther": "La prova termina tra {{count}} giorni",
     "trialTooltip": "La tua prova sta per terminare. Aggiungi i dettagli della carta per continuare a usare il servizio.",
     "addCardDetails": "Aggiungi dettagli carta",
-    "addCardTooltip": "Aggiungi i dettagli della tua carta di pagamento per continuare a usare il servizio."
+    "addCardTooltip": "Aggiungi i dettagli della tua carta di pagamento per continuare a usare il servizio.",
+    "securityCasesOpenOne": "{{count}} Caso di sicurezza aperto",
+    "securityCasesOpenOther": "{{count}} Casi di sicurezza aperti",
+    "securityCasesTooltip": "Visualizza i casi di sicurezza aperti",
+    "securityApprovalsPendingOne": "{{count}} Approvazione playbook in sospeso",
+    "securityApprovalsPendingOther": "{{count}} Approvazioni playbook in sospeso",
+    "securityApprovalsTooltip": "Esamina le esecuzioni di playbook di sicurezza in attesa di approvazione",
+    "dataSecurityIssuesOpenOne": "{{count}} Problema di sicurezza dei dati aperto",
+    "dataSecurityIssuesOpenOther": "{{count}} Problemi di sicurezza dei dati aperti",
+    "dataSecurityIssuesTooltip": "Visualizza i problemi di sicurezza dei dati aperti",
+    "dataObservabilityIssuesOpenOne": "{{count}} Problema di osservabilità dei dati",
+    "dataObservabilityIssuesOpenOther": "{{count}} Problemi di osservabilità dei dati",
+    "dataObservabilityIssuesTooltip": "Visualizza i problemi di osservabilità dei dati",
+    "unresolvedExceptionsOne": "{{count}} Eccezione non risolta",
+    "unresolvedExceptionsOther": "{{count}} Eccezioni non risolte",
+    "unresolvedExceptionsTooltip": "Visualizza le eccezioni non risolte",
+    "aiInsightsNewOne": "{{count}} Nuovo insight IA",
+    "aiInsightsNewOther": "{{count}} Nuovi insight IA",
+    "aiInsightsTooltip": "Visualizza i nuovi insight IA"
   },
   "commandPalette": {
     "actions": {
@@ -69003,5 +69021,17 @@
   "Workspace Presets": "Preimpostazioni area di lavoro",
   "Workspace updated to {{preset}}.": "Area di lavoro aggiornata a {{preset}}.",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "{{count}} prodotti inutilizzati nascosti. Tutto rimane in «Altri prodotti» e Cerca.",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} prodotto inutilizzato nascosto. Tutto rimane in «Altri prodotti» e Cerca."
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} prodotto inutilizzato nascosto. Tutto rimane in «Altri prodotti» e Cerca.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "{{count}} prodotti attivi sono in esecuzione e non ci sono incidenti, avvisi o problemi aperti.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}} prodotto attivo è in esecuzione e non ci sono incidenti, avvisi o problemi aperti.",
+  "There are no open incidents, alerts, or issues across your active products.": "Non ci sono incidenti, avvisi o problemi aperti nei tuoi prodotti attivi.",
+  "Open security cases": "Casi di sicurezza aperti",
+  "Pending playbook approvals": "Approvazioni playbook in sospeso",
+  "Open data security issues": "Problemi di sicurezza dei dati aperti",
+  "Data observability issues": "Problemi di osservabilità dei dati",
+  "Unresolved exceptions": "Eccezioni non risolte",
+  "New AI insights": "Nuovi insight IA",
+  "Type to search all {{count}} products, settings, and records": "Digita per cercare tra tutti i {{count}} prodotti, impostazioni e record",
+  "App Platform Environments": "Ambienti delle piattaforme applicative",
+  "Search all pages, settings & records for \"{{query}}\"": "Cerca \"{{query}}\" in tutte le pagine, impostazioni e record"
 }

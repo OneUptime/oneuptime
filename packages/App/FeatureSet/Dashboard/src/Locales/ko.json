@@ -217,7 +217,25 @@
     "trialEndsOther": "체험 기간 {{count}}일 후 종료",
     "trialTooltip": "체험 기간이 곧 종료됩니다. 서비스를 계속 사용하려면 카드 세부 정보를 추가하세요.",
     "addCardDetails": "카드 세부 정보 추가",
-    "addCardTooltip": "서비스를 계속 사용하려면 결제 카드 세부 정보를 추가하세요."
+    "addCardTooltip": "서비스를 계속 사용하려면 결제 카드 세부 정보를 추가하세요.",
+    "securityCasesOpenOne": "{{count}}개의 열린 보안 케이스",
+    "securityCasesOpenOther": "{{count}}개의 열린 보안 케이스",
+    "securityCasesTooltip": "열린 보안 케이스 보기",
+    "securityApprovalsPendingOne": "{{count}}개의 승인 대기 플레이북",
+    "securityApprovalsPendingOther": "{{count}}개의 승인 대기 플레이북",
+    "securityApprovalsTooltip": "승인 대기 중인 보안 플레이북 실행 검토",
+    "dataSecurityIssuesOpenOne": "{{count}}개의 열린 데이터 보안 문제",
+    "dataSecurityIssuesOpenOther": "{{count}}개의 열린 데이터 보안 문제",
+    "dataSecurityIssuesTooltip": "열린 데이터 보안 문제 보기",
+    "dataObservabilityIssuesOpenOne": "{{count}}개의 데이터 관측 가능성 문제",
+    "dataObservabilityIssuesOpenOther": "{{count}}개의 데이터 관측 가능성 문제",
+    "dataObservabilityIssuesTooltip": "데이터 관측 가능성 문제 보기",
+    "unresolvedExceptionsOne": "{{count}}개의 미해결 예외",
+    "unresolvedExceptionsOther": "{{count}}개의 미해결 예외",
+    "unresolvedExceptionsTooltip": "미해결 예외 보기",
+    "aiInsightsNewOne": "{{count}}개의 새로운 AI 인사이트",
+    "aiInsightsNewOther": "{{count}}개의 새로운 AI 인사이트",
+    "aiInsightsTooltip": "새로운 AI 인사이트 보기"
   },
   "commandPalette": {
     "actions": {
@@ -69003,5 +69021,17 @@
   "Workspace Presets": "워크스페이스 프리셋",
   "Workspace updated to {{preset}}.": "워크스페이스가 {{preset}}(으)로 업데이트되었습니다.",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "사용하지 않는 제품 {{count}}개를 숨겼습니다. 모든 제품은 ‘더 많은 제품’과 검색에 그대로 남아 있습니다.",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "사용하지 않는 제품 {{count}}개를 숨겼습니다. 모든 제품은 ‘더 많은 제품’과 검색에 그대로 남아 있습니다."
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "사용하지 않는 제품 {{count}}개를 숨겼습니다. 모든 제품은 ‘더 많은 제품’과 검색에 그대로 남아 있습니다.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "{{count}}개의 활성 제품이 실행 중이며 열린 인시던트, 경고 또는 문제가 없습니다.",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}}개의 활성 제품이 실행 중이며 열린 인시던트, 경고 또는 문제가 없습니다.",
+  "There are no open incidents, alerts, or issues across your active products.": "활성 제품 전반에 열린 인시던트, 경고 또는 문제가 없습니다.",
+  "Open security cases": "열린 보안 케이스",
+  "Pending playbook approvals": "승인 대기 중인 플레이북",
+  "Open data security issues": "열린 데이터 보안 문제",
+  "Data observability issues": "데이터 관측 가능성 문제",
+  "Unresolved exceptions": "미해결 예외",
+  "New AI insights": "새로운 AI 인사이트",
+  "Type to search all {{count}} products, settings, and records": "입력하여 {{count}}개의 제품, 설정 및 레코드를 모두 검색",
+  "App Platform Environments": "앱 플랫폼 환경",
+  "Search all pages, settings & records for \"{{query}}\"": "모든 페이지, 설정 및 레코드에서 \"{{query}}\" 검색"
 }

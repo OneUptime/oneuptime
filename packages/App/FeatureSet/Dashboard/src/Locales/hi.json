@@ -217,7 +217,25 @@
     "trialEndsOther": "परीक्षण {{count}} दिनों में समाप्त हो रहा है",
     "trialTooltip": "आपका परीक्षण जल्द ही समाप्त हो रहा है। सेवा का उपयोग जारी रखने के लिए कार्ड विवरण जोड़ें।",
     "addCardDetails": "कार्ड विवरण जोड़ें",
-    "addCardTooltip": "सेवा का उपयोग जारी रखने के लिए अपने भुगतान कार्ड विवरण जोड़ें।"
+    "addCardTooltip": "सेवा का उपयोग जारी रखने के लिए अपने भुगतान कार्ड विवरण जोड़ें।",
+    "securityCasesOpenOne": "{{count}} खुला सुरक्षा केस",
+    "securityCasesOpenOther": "{{count}} खुले सुरक्षा केस",
+    "securityCasesTooltip": "खुले सुरक्षा केस देखें",
+    "securityApprovalsPendingOne": "{{count}} लंबित प्लेबुक स्वीकृति",
+    "securityApprovalsPendingOther": "{{count}} लंबित प्लेबुक स्वीकृतियाँ",
+    "securityApprovalsTooltip": "स्वीकृति की प्रतीक्षा कर रहे सुरक्षा प्लेबुक रन की समीक्षा करें",
+    "dataSecurityIssuesOpenOne": "{{count}} खुली डेटा सुरक्षा समस्या",
+    "dataSecurityIssuesOpenOther": "{{count}} खुली डेटा सुरक्षा समस्याएँ",
+    "dataSecurityIssuesTooltip": "खुली डेटा सुरक्षा समस्याएँ देखें",
+    "dataObservabilityIssuesOpenOne": "{{count}} डेटा अवलोकनीयता समस्या",
+    "dataObservabilityIssuesOpenOther": "{{count}} डेटा अवलोकनीयता समस्याएँ",
+    "dataObservabilityIssuesTooltip": "डेटा अवलोकनीयता समस्याएँ देखें",
+    "unresolvedExceptionsOne": "{{count}} अनसुलझा अपवाद",
+    "unresolvedExceptionsOther": "{{count}} अनसुलझे अपवाद",
+    "unresolvedExceptionsTooltip": "अनसुलझे अपवाद देखें",
+    "aiInsightsNewOne": "{{count}} नया एआई इनसाइट",
+    "aiInsightsNewOther": "{{count}} नए एआई इनसाइट्स",
+    "aiInsightsTooltip": "नए एआई इनसाइट्स देखें"
   },
   "commandPalette": {
     "actions": {
@@ -69003,5 +69021,17 @@
   "Workspace Presets": "कार्यक्षेत्र प्रीसेट",
   "Workspace updated to {{preset}}.": "कार्यक्षेत्र को {{preset}} पर अपडेट किया गया।",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "{{count}} अनुपयोगी उत्पाद छिपाए गए। सब कुछ “और उत्पाद” और खोज में बना रहता है।",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} अनुपयोगी उत्पाद छिपाया गया। सब कुछ “और उत्पाद” और खोज में बना रहता है।"
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "{{count}} अनुपयोगी उत्पाद छिपाया गया। सब कुछ “और उत्पाद” और खोज में बना रहता है।",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "{{count}} सक्रिय उत्पाद चल रहे हैं, और कोई खुली घटना, अलर्ट या समस्या नहीं है।",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}} सक्रिय उत्पाद चल रहा है, और कोई खुली घटना, अलर्ट या समस्या नहीं है।",
+  "There are no open incidents, alerts, or issues across your active products.": "आपके सक्रिय उत्पादों में कोई खुली घटना, अलर्ट या समस्या नहीं है।",
+  "Open security cases": "खुले सुरक्षा केस",
+  "Pending playbook approvals": "लंबित प्लेबुक स्वीकृतियाँ",
+  "Open data security issues": "खुली डेटा सुरक्षा समस्याएँ",
+  "Data observability issues": "डेटा अवलोकनीयता समस्याएँ",
+  "Unresolved exceptions": "अनसुलझे अपवाद",
+  "New AI insights": "नए एआई इनसाइट्स",
+  "Type to search all {{count}} products, settings, and records": "सभी {{count}} उत्पादों, सेटिंग्स और रिकॉर्ड में खोजने के लिए टाइप करें",
+  "App Platform Environments": "ऐप प्लेटफ़ॉर्म वातावरण",
+  "Search all pages, settings & records for \"{{query}}\"": "\"{{query}}\" के लिए सभी पृष्ठ, सेटिंग्स और रिकॉर्ड खोजें"
 }

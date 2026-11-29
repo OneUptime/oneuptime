@@ -217,7 +217,25 @@
     "trialEndsOther": "試用期 {{count}} 天後結束",
     "trialTooltip": "您的試用期即將結束。請新增信用卡詳細資訊以繼續使用服務。",
     "addCardDetails": "新增信用卡詳細資訊",
-    "addCardTooltip": "新增您的付款信用卡詳細資訊以繼續使用服務。"
+    "addCardTooltip": "新增您的付款信用卡詳細資訊以繼續使用服務。",
+    "securityCasesOpenOne": "{{count}} 個開啟中的安全案例",
+    "securityCasesOpenOther": "{{count}} 個開啟中的安全案例",
+    "securityCasesTooltip": "檢視開啟中的安全案例",
+    "securityApprovalsPendingOne": "{{count}} 個待核准的劇本執行",
+    "securityApprovalsPendingOther": "{{count}} 個待核准的劇本執行",
+    "securityApprovalsTooltip": "檢閱等待核准的安全劇本執行",
+    "dataSecurityIssuesOpenOne": "{{count}} 個未解決的資料安全問題",
+    "dataSecurityIssuesOpenOther": "{{count}} 個未解決的資料安全問題",
+    "dataSecurityIssuesTooltip": "檢視未解決的資料安全問題",
+    "dataObservabilityIssuesOpenOne": "{{count}} 個資料可觀測性問題",
+    "dataObservabilityIssuesOpenOther": "{{count}} 個資料可觀測性問題",
+    "dataObservabilityIssuesTooltip": "檢視資料可觀測性問題",
+    "unresolvedExceptionsOne": "{{count}} 個未解決的例外",
+    "unresolvedExceptionsOther": "{{count}} 個未解決的例外",
+    "unresolvedExceptionsTooltip": "檢視未解決的例外",
+    "aiInsightsNewOne": "{{count}} 則新的 AI 洞察",
+    "aiInsightsNewOther": "{{count}} 則新的 AI 洞察",
+    "aiInsightsTooltip": "檢視新的 AI 洞察"
   },
   "commandPalette": {
     "actions": {
@@ -69003,5 +69021,17 @@
   "Workspace Presets": "工作區預設配置",
   "Workspace updated to {{preset}}.": "工作區已更新為「{{preset}}」。",
   "{{count}} unused products hidden. Everything stays under More products and Search.": "已隱藏 {{count}} 個未使用的產品。所有產品仍保留在「更多產品」與搜尋中。",
-  "{{count}} unused products hidden. Everything stays under More products and Search._one": "已隱藏 {{count}} 個未使用的產品。所有產品仍保留在「更多產品」與搜尋中。"
+  "{{count}} unused products hidden. Everything stays under More products and Search._one": "已隱藏 {{count}} 個未使用的產品。所有產品仍保留在「更多產品」與搜尋中。",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues.": "{{count}} 個使用中產品正在執行，且沒有未解決的事件、警報或問題。",
+  "{{count}} active products are running, and there are no open incidents, alerts, or issues._one": "{{count}} 個使用中產品正在執行，且沒有未解決的事件、警報或問題。",
+  "There are no open incidents, alerts, or issues across your active products.": "您的使用中產品中沒有未解決的事件、警報或問題。",
+  "Open security cases": "開啟中的安全案例",
+  "Pending playbook approvals": "待核准的劇本執行",
+  "Open data security issues": "未解決的資料安全問題",
+  "Data observability issues": "資料可觀測性問題",
+  "Unresolved exceptions": "未解決的例外",
+  "New AI insights": "新的 AI 洞察",
+  "Type to search all {{count}} products, settings, and records": "輸入以搜尋全部 {{count}} 個產品、設定與記錄",
+  "App Platform Environments": "應用程式平台環境",
+  "Search all pages, settings & records for \"{{query}}\"": "在所有頁面、設定與記錄中搜尋「{{query}}」"
 }
