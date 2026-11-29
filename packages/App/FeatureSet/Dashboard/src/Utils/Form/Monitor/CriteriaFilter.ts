@@ -1840,6 +1840,16 @@ export default class CriteriaFilterUtil {
       });
     }
 
+    if (monitorType === MonitorType.CronJob) {
+      options = options.filter((i: DropdownOption) => {
+        return (
+          i.value === CheckOn.CronJobRunMissed ||
+          i.value === CheckOn.CronJobRunFailed ||
+          i.value === CheckOn.CronJobRunTooLong
+        );
+      });
+    }
+
     if (monitorType === MonitorType.IncomingEmail) {
       options = options.filter((i: DropdownOption) => {
         return (
@@ -2466,7 +2476,13 @@ export default class CriteriaFilterUtil {
       });
     }
 
-    if (checkOn === CheckOn.IsOnline || checkOn === CheckOn.IsRequestTimeout) {
+    if (
+      checkOn === CheckOn.IsOnline ||
+      checkOn === CheckOn.IsRequestTimeout ||
+      checkOn === CheckOn.CronJobRunMissed ||
+      checkOn === CheckOn.CronJobRunFailed ||
+      checkOn === CheckOn.CronJobRunTooLong
+    ) {
       options = options.filter((i: DropdownOption) => {
         return i.value === FilterType.True || i.value === FilterType.False;
       });
