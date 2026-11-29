@@ -26,6 +26,9 @@ import {
   getIngestionStamp,
   getRetentionDateDb,
 } from "Common/Server/Utils/Telemetry/IngestionTimestamp";
+import ActiveTelemetryProjects from "Common/Server/Utils/Telemetry/ActiveTelemetryProjects";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+import TelemetryUsageIngestTracker from "Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker";
 import BadRequestException from "Common/Types/Exception/BadRequestException";
 import {
   ExpressRequest,
@@ -293,6 +296,18 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
         SpanService,
         batch,
       );
+      void submission.flushed.then(
+        () => {
+          TelemetryUsageIngestTracker.recordRows({
+            tableName: AnalyticsTableName.Span,
+            rows: batch,
+            timestampColumn: "startTime",
+          });
+        },
+        () => {
+          // Do not meter rows whose ClickHouse flush failed.
+        },
+      );
       pushObservedAck(pendingAcks, submission.flushed, (error: Error) => {
         return new TraceStorageFlushError(error);
       });
@@ -323,6 +338,18 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
       const submission: FanInSubmitResult = await TelemetryFanInWriter.submit(
         ExceptionInstanceService,
         batch,
+      );
+      void submission.flushed.then(
+        () => {
+          TelemetryUsageIngestTracker.recordRows({
+            tableName: AnalyticsTableName.ExceptionInstance,
+            rows: batch,
+            timestampColumn: "time",
+          });
+        },
+        () => {
+          // Do not meter rows whose ClickHouse flush failed.
+        },
       );
       pushObservedAck(pendingAcks, submission.flushed, (error: Error) => {
         return new TraceStorageFlushError(error);
@@ -1358,6 +1385,10 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
           logger.error(err);
         }),
       ]);
+
+      if (totalSpansProcessed > 0) {
+        ActiveTelemetryProjects.markActive(projectId);
+      }
 
       // The spans are stored: their hashed addresses and users go to the vaults, on their own.
       addressVault?.write();
