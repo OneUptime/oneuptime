@@ -621,14 +621,20 @@ describe("the profile menu", () => {
     "utf8",
   );
 
-  test("its entries are User Profile, the Admin Dashboard and Sign Out, never Profile or Admin Settings", () => {
+  test("its entries are User Profile, My Notifications & On-Call, the Admin Dashboard and Sign Out, never Profile or Admin Settings", () => {
     const keys: Array<string> = Array.from(
       userProfile.matchAll(/t\("userProfile\.(\w+)"\)/g),
     ).map((match: RegExpMatchArray): string => {
       return match[1] as string;
     });
 
-    expect(keys).toEqual(["label", "profile", "adminDashboard", "signOut"]);
+    expect(keys).toEqual([
+      "label",
+      "profile",
+      "userSettings",
+      "adminDashboard",
+      "signOut",
+    ]);
     expect(userProfile).not.toContain("adminSettings");
   });
 

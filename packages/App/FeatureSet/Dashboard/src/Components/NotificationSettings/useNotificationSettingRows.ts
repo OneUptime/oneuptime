@@ -80,6 +80,17 @@ export interface NotificationSettingRows {
    * event of a card. Rejects, with the reason, when a write is refused.
    */
   setChannel: (request: SetChannelRequest) => Promise<void>;
+  /*
+   * Applies a multi-event, multi-channel preset plan in batches (1 write per
+   * changed event; events with no row that want all channels off are skipped).
+   * Returns the number of events written.
+   */
+  applyBatch: (
+    plan: ReadonlyMap<
+      NotificationSettingEventType,
+      Readonly<Record<NotificationChannelKey, boolean>>
+    >,
+  ) => Promise<number>;
   // New security case's lowest priority that notifies.
   setPriority: (
     eventType: NotificationSettingEventType,
@@ -442,6 +453,152 @@ const useNotificationSettingRows: (data: {
     }
   };
 
+  const applyBatch: (
+    plan: ReadonlyMap<
+      NotificationSettingEventType,
+      Readonly<Record<NotificationChannelKey, boolean>>
+    >,
+  ) => Promise<number> = async (
+    plan: ReadonlyMap<
+      NotificationSettingEventType,
+      Readonly<Record<NotificationChannelKey, boolean>>
+    >,
+  ): Promise<number> => {
+    interface PendingEventWrite {
+      eventType: NotificationSettingEventType;
+      previous: Record<NotificationChannelKey, boolean>;
+      desired: Readonly<Record<NotificationChannelKey, boolean>>;
+      changedColumns: Array<NotificationChannelKey>;
+    }
+
+    const writes: Array<PendingEventWrite> = [];
+
+    for (const [eventType, desired] of plan.entries()) {
+      const existing: UserNotificationSetting | undefined =
+        rowsRef.current.get(eventType);
+      const previous: Partial<Record<NotificationChannelKey, boolean>> = {};
+      const changedColumns: Array<NotificationChannelKey> = [];
+      let anyDesiredOn: boolean = false;
+
+      for (const channel of NOTIFICATION_SETTING_CHANNEL_COLUMNS) {
+        const prevVal: boolean = isChannelOn(existing, channel);
+        const nextVal: boolean = Boolean(desired[channel]);
+        previous[channel] = prevVal;
+
+        if (nextVal) {
+          anyDesiredOn = true;
+        }
+
+        if (prevVal !== nextVal) {
+          changedColumns.push(channel);
+        }
+      }
+
+      if (changedColumns.length === 0) {
+        continue;
+      }
+
+      // Missing row already means every channel off — no need to create one.
+      if (!existing?._id && !anyDesiredOn) {
+        continue;
+      }
+
+      writes.push({
+        eventType: eventType,
+        previous: previous as Record<NotificationChannelKey, boolean>,
+        desired: desired,
+        changedColumns: changedColumns,
+      });
+    }
+
+    if (writes.length === 0) {
+      return 0;
+    }
+
+    // Optimistic update across all changed events at once.
+    for (const item of writes) {
+      updateRow(item.eventType, (row: UserNotificationSetting): void => {
+        for (const channel of item.changedColumns) {
+          (row as unknown as Record<string, boolean>)[channel] = Boolean(
+            item.desired[channel],
+          );
+        }
+      });
+    }
+
+    const BATCH_SIZE: number = 8;
+    let failure: unknown = null;
+
+    for (let i: number = 0; i < writes.length; i += BATCH_SIZE) {
+      const batch: Array<PendingEventWrite> = writes.slice(i, i + BATCH_SIZE);
+
+      const results: Array<PromiseSettledResult<void>> =
+        await Promise.allSettled(
+          batch.map((item: PendingEventWrite): Promise<void> => {
+            return enqueue(item.eventType, async (): Promise<void> => {
+              const row: UserNotificationSetting | undefined =
+                rowsRef.current.get(item.eventType);
+
+              if (row?._id) {
+                const data: JSONObject = {};
+                for (const channel of item.changedColumns) {
+                  data[channel] = Boolean(item.desired[channel]);
+                }
+
+                await ModelAPI.updateById<UserNotificationSetting>({
+                  modelType: UserNotificationSetting,
+                  id: new ObjectID(row._id.toString()),
+                  data: data,
+                });
+                return;
+              }
+
+              const model: UserNotificationSetting =
+                new UserNotificationSetting();
+              model.projectId = new ObjectID(projectKey);
+              model.userId = new ObjectID(userKey);
+              model.eventType = item.eventType;
+
+              for (const channel of NOTIFICATION_SETTING_CHANNEL_COLUMNS) {
+                (model as unknown as Record<string, boolean>)[channel] =
+                  Boolean(item.desired[channel]);
+              }
+
+              await createRow(item.eventType, model);
+            });
+          }),
+        );
+
+      results.forEach(
+        (result: PromiseSettledResult<void>, idx: number): void => {
+          if (result.status === "fulfilled") {
+            return;
+          }
+
+          failure = failure || result.reason;
+          const failedItem: PendingEventWrite = batch[idx]!;
+
+          // Roll back only the failed event's changed columns.
+          updateRow(
+            failedItem.eventType,
+            (row: UserNotificationSetting): void => {
+              for (const channel of failedItem.changedColumns) {
+                (row as unknown as Record<string, boolean>)[channel] =
+                  failedItem.previous[channel];
+              }
+            },
+          );
+        },
+      );
+    }
+
+    if (failure) {
+      throw new Error(API.getFriendlyMessage(failure));
+    }
+
+    return writes.length;
+  };
+
   const setPriority: (
     eventType: NotificationSettingEventType,
     priorityId: string,
@@ -512,6 +669,7 @@ const useNotificationSettingRows: (data: {
     loadError: loadError,
     reload: reload,
     setChannel: setChannel,
+    applyBatch: applyBatch,
     setPriority: setPriority,
   };
 };
