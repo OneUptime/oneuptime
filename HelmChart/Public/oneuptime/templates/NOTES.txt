@@ -18,7 +18,7 @@ Then open {{ $.Values.httpProtocol | default "http" }}://{{ $.Values.host }} and
 host is {{ $.Values.host }}, so only this computer can open OneUptime. To open it from other computers, set host to the address people will use: a domain name that points at the nginx service, or the service's external IP address, which this shows once it has one:
 
   kubectl get svc --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-nginx
-  helm upgrade {{ $.Release.Name }} oneuptime/oneuptime --namespace {{ $.Release.Namespace }} --reuse-values --set host=<that address>
+  helm upgrade {{ $.Release.Name }} oneuptime/oneuptime --namespace {{ $.Release.Namespace }} --reset-then-reuse-values --set host=<that address>
 {{- end }}
 {{- $legacyCacheKeys := list }}
 {{- if .Values.redis }}{{- $legacyCacheKeys = append $legacyCacheKeys "redis" }}{{- end }}

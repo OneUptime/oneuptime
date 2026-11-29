@@ -1,17 +1,11 @@
 # Precedence between the chart-wide extraEnv / extraVolumes / extraVolumeMounts
 # and a service's own copy of them.
 #
-# A service's list REPLACES the chart-wide one; the two are not merged. That is
-# the precedence the chart already uses for hostAliases, nodeSelector and the
-# security contexts, and for volumes it is the only safe one: concatenating the
-# two lists would emit two entries with the same `name` the moment an operator
-# narrowed a chart-wide volume for one service, and the API server rejects a pod
-# with duplicate volume names outright.
-#
-# The cost of that choice is the case in "falls back ... when the service's list
-# is empty": a service cannot opt OUT of a chart-wide list by setting `[]`,
-# because Helm's `default` treats an empty list as absent. Nothing here depends
-# on being able to, but the behaviour is pinned so it cannot change silently.
+# A service's list is MERGED with the chart-wide one: distinct entries from
+# both lists are kept so adding a per-service variable or mount never drops a
+# chart-wide CA bundle or NODE_EXTRA_CA_CERTS. When both lists define an entry
+# with the same key (`name` for env/volumes, `mountPath` for volumeMounts),
+# the per-service entry wins and no duplicate is emitted.
 suite: extra env and volume precedence
 release:
   name: oneuptime
@@ -66,7 +60,7 @@ tests:
             name: SOURCE
             value: chart-wide
 
-  - it: replaces the chart-wide volumes and mounts, rather than adding to them
+  - it: merges distinct chart-wide and per-service volumes and mounts without duplicates
     templates:
       - templates/app.yaml
     documentSelector:
@@ -91,6 +85,50 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
+          count: 2
+      - lengthEqual:
+          path: spec.template.spec.containers[0].volumeMounts
+          count: 2
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: chart-wide-ca
+            configMap:
+              name: chart-wide-ca
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: app-ca
+            configMap:
+              name: app-ca
+
+  - it: deduplicates same-name volume and mountPath overrides with per-service winning
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      extraVolumes:
+        - name: internal-ca
+          configMap:
+            name: chart-wide-ca
+      extraVolumeMounts:
+        - name: internal-ca
+          mountPath: /etc/ssl/internal
+          readOnly: true
+      app:
+        extraVolumes:
+          - name: internal-ca
+            configMap:
+              name: app-specific-ca
+        extraVolumeMounts:
+          - name: internal-ca
+            mountPath: /etc/ssl/internal
+            readOnly: false
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.volumes
           count: 1
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
@@ -98,13 +136,13 @@ tests:
       - contains:
           path: spec.template.spec.volumes
           content:
-            name: app-ca
+            name: internal-ca
             configMap:
-              name: app-ca
+              name: app-specific-ca
       - notContains:
           path: spec.template.spec.volumes
           content:
-            name: chart-wide-ca
+            name: internal-ca
             configMap:
               name: chart-wide-ca
 

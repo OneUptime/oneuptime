@@ -1,0 +1,465 @@
+suite: one-flag scale profiles and shipped sizing profiles
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # ---------------------------------------------------------------------------
+  # 1. scale: small
+  # ---------------------------------------------------------------------------
+  - it: enables worker and telemetryWriter, disables app queue workers, and sizes Postgres under scale=small
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/pgbouncer.yaml
+      - templates/postgresql-primary-configmap.yaml
+      - templates/valkey-statefulset.yaml
+    set:
+      scale: small
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DISABLE_QUEUE_WORKERS
+            value: "true"
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_URL
+            value: http://ou-telemetry-writer.oneuptime.svc.cluster.local:3002
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 2Gi
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 1
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 1
+      - template: templates/ingest.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/pgbouncer.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/postgresql-primary-configmap.yaml
+        matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^shared_buffers = 512MB$'
+      - template: templates/postgresql-primary-configmap.yaml
+        matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^effective_cache_size = 1228MB$'
+      - template: templates/valkey-statefulset.yaml
+        notExists:
+          path: spec.template.spec.containers[0].resources.limits.cpu
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 1Gi
+
+  # ---------------------------------------------------------------------------
+  # 2. scale: medium (production HA)
+  # ---------------------------------------------------------------------------
+  - it: enables HA replicas, PgBouncer pool math, PDBs, HPAs, Postgres 25%/60% RAM tuning, and ClickHouse caches under scale=medium
+    templates:
+      - templates/app.yaml
+      - templates/pgbouncer.yaml
+      - templates/postgresql-primary-configmap.yaml
+      - templates/postgresql-statefulset.yaml
+      - templates/clickhouse-configmap.yaml
+      - templates/valkey-configmap.yaml
+    set:
+      scale: medium
+    asserts:
+      # HPA is enabled under medium, so spec.replicas is omitted on Deployment
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+        equal:
+          path: spec.minReplicas
+          value: 2
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+        equal:
+          path: spec.maxReplicas
+          value: 20
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: PodDisruptionBudget
+        equal:
+          path: spec.maxUnavailable
+          value: 1
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_HOST
+            value: ou-pgbouncer.oneuptime.svc.cluster.local
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_MAX_OPEN_CONNECTIONS
+            value: "25"
+      # PgBouncer: 2 replicas x max_db_connections=200 = 400 < max_connections=500
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 2
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^default_pool_size = 180$'
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^max_db_connections = 200$'
+      # Postgres: 8Gi -> shared_buffers=2GB, effective_cache_size=4915MB, dshm=3Gi
+      - template: templates/postgresql-primary-configmap.yaml
+        matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^shared_buffers = 2GB$'
+      - template: templates/postgresql-primary-configmap.yaml
+        matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^effective_cache_size = 4915MB$'
+      - template: templates/postgresql-statefulset.yaml
+        contains:
+          path: spec.template.spec.volumes
+          content:
+            name: dshm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 3Gi
+      - template: templates/postgresql-statefulset.yaml
+        equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 100Gi
+      # ClickHouse mark caches raised for medium
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["config.xml"]
+          pattern: '<mark_cache_size>2147483648</mark_cache_size>'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["config.xml"]
+          pattern: '<index_mark_cache_size>536870912</index_mark_cache_size>'
+      # Valkey I/O threads enabled for medium
+      - template: templates/valkey-configmap.yaml
+        matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^io-threads 2$'
+
+  # ---------------------------------------------------------------------------
+  # 3. scale: large & petabyte (ingest tier, high Postgres/CH caches, NODE_MAX_HEAP_MB)
+  # ---------------------------------------------------------------------------
+  - it: enables dedicated ingest tier and scales Postgres/PgBouncer/ClickHouse under scale=large
+    templates:
+      - templates/ingest.yaml
+      - templates/pgbouncer.yaml
+      - templates/postgresql-primary-configmap.yaml
+      - templates/postgresql-statefulset.yaml
+      - templates/clickhouse-configmap.yaml
+      - templates/clickhouse-statefulset.yaml
+    set:
+      scale: large
+    asserts:
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: ingest
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 3
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^max_db_connections = 280$'
+      - template: templates/postgresql-primary-configmap.yaml
+        matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^max_connections = 1000$'
+      - template: templates/postgresql-primary-configmap.yaml
+        matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^shared_buffers = 8GB$'
+      - template: templates/postgresql-statefulset.yaml
+        contains:
+          path: spec.template.spec.volumes
+          content:
+            name: dshm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 10Gi
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["config.xml"]
+          pattern: '<mark_cache_size>5368709120</mark_cache_size>'
+      - template: templates/clickhouse-statefulset.yaml
+        equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 1Ti
+
+  - it: lifts NODE_MAX_HEAP_MB above 8096 on 16Gi pods and scales datastores under scale=petabyte
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/pgbouncer.yaml
+      - templates/postgresql-primary-configmap.yaml
+      - templates/clickhouse-configmap.yaml
+    set:
+      scale: petabyte
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 16Gi
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_MAX_HEAP_MB
+            value: "12288"
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_MAX_HEAP_MB
+            value: "12288"
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 4
+      - template: templates/postgresql-primary-configmap.yaml
+        matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^max_connections = 1500$'
+      - template: templates/postgresql-primary-configmap.yaml
+        matchRegex:
+          path: data["postgresql.conf"]
+          pattern: '(?m)^shared_buffers = 16GB$'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["config.xml"]
+          pattern: '<mark_cache_size>10737418240</mark_cache_size>'
+
+  # ---------------------------------------------------------------------------
+  # 4. Explicit user overrides ALWAYS beat scale:
+  # ---------------------------------------------------------------------------
+  - it: lets explicit per-service replicaCount, resources, autoscaling, ingest.enabled, and nodeMaxHeapMb override scale
+    templates:
+      - templates/app.yaml
+      - templates/ingest.yaml
+      - templates/postgresql-cnpg-cluster.yaml
+    set:
+      scale: large
+      ingest.enabled: false
+      app.autoscaling.enabled: false
+      app.replicaCount: 7
+      app.resources.limits.memory: 12Gi
+      app.nodeMaxHeapMb: 9500
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.parameters.shared_buffers: "4GB"
+    asserts:
+      - template: templates/ingest.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 7
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 12Gi
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 4Gi
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_MAX_HEAP_MB
+            value: "9500"
+      - template: templates/postgresql-cnpg-cluster.yaml
+        equal:
+          path: spec.postgresql.parameters.shared_buffers
+          value: "4GB"
+      - template: templates/postgresql-cnpg-cluster.yaml
+        equal:
+          path: spec.postgresql.parameters.max_connections
+          value: "1000"
+
+  - it: rejects an unsupported scale profile name
+    templates:
+      - templates/app.yaml
+    set:
+      scale: xlarge
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/scale': value must be one of '', 'small', 'medium', 'large', 'petabyte', <nil>
+
+  # ---------------------------------------------------------------------------
+  # 5. Fixed shipped profiles/small.yaml & profiles/production.yaml
+  # ---------------------------------------------------------------------------
+  - it: profiles/small.yaml actually enables worker and telemetryWriter and omits Valkey CPU limit
+    values:
+      - ../profiles/small.yaml
+    templates:
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/valkey-statefulset.yaml
+    asserts:
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 1
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 1
+      - template: templates/valkey-statefulset.yaml
+        notExists:
+          path: spec.template.spec.containers[0].resources.limits.cpu
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 1Gi
+
+  - it: profiles/production.yaml enables worker and telemetryWriter, fixes PgBouncer pool math, and removes Valkey CPU limit
+    values:
+      - ../profiles/production.yaml
+    templates:
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/pgbouncer.yaml
+      - templates/valkey-statefulset.yaml
+    asserts:
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 2
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 2
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^default_pool_size = 180$'
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^max_db_connections = 200$'
+      - template: templates/valkey-statefulset.yaml
+        notExists:
+          path: spec.template.spec.containers[0].resources.limits.cpu
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 4Gi

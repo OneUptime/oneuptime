@@ -1,4 +1,9 @@
 {{- if and $.Values.nginx.enabled (not $.Values.deployment.disableDeployments) }}
+{{- $nginxEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "nginx" "Configured" $.Values.nginx.resources) | fromYaml }}
+{{- $nginxExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.nginx.extraVolumes) }}
+{{- $nginxExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.nginx.extraVolumeMounts) }}
+{{- $nginxExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.nginx.extraEnv) }}
+{{- $nginxHpaActive := and (not $.Values.nginx.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.nginx.autoscaling)) "true") }}
 
 # OneUptime nginx Deployment
 apiVersion: apps/v1
@@ -18,12 +23,8 @@ spec:
   selector:
     matchLabels:
       app: {{ printf "%s-%s" $.Release.Name "nginx"  }}
-  {{- if $.Values.nginx.replicaCount }}
-  replicas: {{ $.Values.nginx.replicaCount }}
-  {{- else }}
-  {{- if or (not (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.nginx.autoscaling)) "true")) ($.Values.nginx.disableAutoscaler) }}
-  replicas: {{ $.Values.deployment.replicaCount }}
-  {{- end }}
+  {{- if not $nginxHpaActive }}
+  replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" $.Values "Service" "nginx" "Configured" $.Values.nginx.replicaCount "StockDefault" 1 "Fallback" $.Values.deployment.replicaCount) }}
   {{- end }}
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   template:
@@ -35,6 +36,7 @@ spec:
         {{- end }}
         appname: oneuptime
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.nginx.terminationGracePeriodSeconds "Default" ($.Values.deployment.terminationGracePeriodSeconds | default 60)) }}
       volumes:
         - name: status-page-certs
           emptyDir:
@@ -51,8 +53,8 @@ spec:
         - name: run
           emptyDir:
             sizeLimit: "1Gi"
-        {{- with (default $.Values.extraVolumes $.Values.nginx.extraVolumes) }}
-        {{- toYaml . | nindent 8 }}
+        {{- if $nginxExtraVolumes }}
+        {{- $nginxExtraVolumes | nindent 8 }}
         {{- end }}
       {{- if $.Values.nginx.podSecurityContext }}
       securityContext:
@@ -124,6 +126,7 @@ spec:
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "nginx") }}
           name: {{ printf "%s-%s" $.Release.Name "nginx"  }}
+          {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" $.Values.nginx.preStopSleepSeconds "DefaultSeconds" ($.Values.deployment.preStopSleepSeconds | default 10)) | nindent 10 }}
           {{- if $.Values.startupProbe.enabled }}
           # Startup probe
           startupProbe:
@@ -131,6 +134,7 @@ spec:
               path: /status/live
               port: 7851
             periodSeconds: {{ $.Values.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.startupProbe.timeoutSeconds | default 5 }}
             failureThreshold: {{ $.Values.startupProbe.failureThreshold }}
           {{- end }}
           {{- if $.Values.livenessProbe.enabled }}
@@ -142,9 +146,10 @@ spec:
             periodSeconds: {{ $.Values.livenessProbe.periodSeconds }}
             timeoutSeconds: {{ $.Values.livenessProbe.timeoutSeconds }}
             initialDelaySeconds: {{ $.Values.livenessProbe.initialDelaySeconds }}
+            failureThreshold: {{ $.Values.livenessProbe.failureThreshold | default 3 }}
           {{- end }}
           {{- if $.Values.readinessProbe.enabled }}
-          # Readyness Probe
+          # Readiness Probe
           readinessProbe:
             httpGet:
               path: /status/ready
@@ -152,6 +157,7 @@ spec:
             periodSeconds: {{ $.Values.readinessProbe.periodSeconds }}
             initialDelaySeconds: {{ $.Values.readinessProbe.initialDelaySeconds }}
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
           volumeMounts:
             - name: status-page-certs
@@ -164,8 +170,8 @@ spec:
               mountPath: /etc/nginx/conf.d
             - name: run
               mountPath: /var/run
-            {{- with (default $.Values.extraVolumeMounts $.Values.nginx.extraVolumeMounts) }}
-            {{- toYaml . | nindent 12 }}
+            {{- if $nginxExtraVolumeMounts }}
+            {{- $nginxExtraVolumeMounts | nindent 12 }}
             {{- end }}
           {{- if $.Values.nginx.containerSecurityContext }}
           securityContext:
@@ -177,7 +183,7 @@ spec:
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" ($.Values.nginx.databaseMaxOpenConnections | default $.Values.deployment.databaseMaxOpenConnections)) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.nginx.databaseMaxOpenConnections))) | nindent 12 }}
             - name: NGINX_LISTEN_ADDRESS
               value: {{ $.Values.nginx.listenAddress | quote }}
             - name: NGINX_LISTEN_OPTIONS
@@ -212,8 +218,9 @@ spec:
               value: "7851" # Port for the nodejs server for live and ready status
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.nginx.disableTelemetryCollection | quote }}
-            {{- with (default $.Values.extraEnv $.Values.nginx.extraEnv) }}
-            {{- toYaml . | nindent 12 }}
+            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.nginx.nodeMaxHeapMb "Resources" $nginxEffResources) | nindent 12 }}
+            {{- if $nginxExtraEnv }}
+            {{- $nginxExtraEnv | nindent 12 }}
             {{- end }}
           ports:
             - containerPort: 7849
@@ -223,9 +230,9 @@ spec:
             - containerPort: 7850
               protocol: TCP
               name: statuspage-ssl
-          {{- if $.Values.nginx.resources }}
+          {{- if $nginxEffResources }}
           resources:
-            {{- toYaml $.Values.nginx.resources | nindent 12 }}
+            {{- toYaml $nginxEffResources | nindent 12 }}
           {{- end }}
       restartPolicy: {{ $.Values.image.restartPolicy }}
 

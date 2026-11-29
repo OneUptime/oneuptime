@@ -39,6 +39,7 @@ spec:
       {{- if ne ((.Values.clickhouse.serviceAccount).create) false }}
       serviceAccountName: {{ .Release.Name }}-clickhouse
       {{- end }}
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" .Values.clickhouse.terminationGracePeriodSeconds "Default" 120) }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" .Values.clickhouse.nodeSelector | nindent 8 }}
       {{- with .Values.clickhouse.affinity }}
@@ -166,6 +167,9 @@ spec:
               {{- end }}
         - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
           value: "1"
+        {{- if (.Values.clickhouse.tieredStorage).enabled }}
+        {{- include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" .Values.clickhouse.tieredStorage) | nindent 8 }}
+        {{- end }}
         # ClickHouse can be slow to answer /ping while it loads a large number of
         # data parts at startup, or replays/cleans up merges that were interrupted
         # by a previous restart. The startupProbe grants a generous window (default
@@ -206,9 +210,10 @@ spec:
           periodSeconds: {{ $rp.periodSeconds | default 10 }}
           timeoutSeconds: {{ $rp.timeoutSeconds | default 5 }}
           failureThreshold: {{ $rp.failureThreshold | default 3 }}
-        {{- with .Values.clickhouse.resources }}
+        {{- $chEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "clickhouse" "Configured" .Values.clickhouse.resources) | fromYaml }}
+        {{- if $chEffResources }}
         resources:
-          {{- toYaml . | nindent 10 }}
+          {{- toYaml $chEffResources | nindent 10 }}
         {{- end }}
         volumeMounts:
         - name: data
@@ -224,6 +229,11 @@ spec:
         - name: clickhouse-config-template
           mountPath: /etc/clickhouse-server/users.d/distributed-insert-tuning.xml
           subPath: distributed-insert-tuning.xml
+        {{- if (.Values.clickhouse.tieredStorage).enabled }}
+        - name: clickhouse-config-template
+          mountPath: /etc/clickhouse-server/config.d/tiered-storage.xml
+          subPath: tiered-storage.xml
+        {{- end }}
         - name: clickhouse-initdb
           mountPath: /docker-entrypoint-initdb.d
       volumes:
@@ -232,9 +242,11 @@ spec:
           name: {{ .Release.Name }}-clickhouse-config
       - name: clickhouse-config
         emptyDir: {}
+      {{- if not .Values.clickhouse.auth.existingSecret.name }}
       - name: clickhouse-secrets
         secret:
           secretName: {{ .Release.Name }}-clickhouse
+      {{- end }}
       - name: clickhouse-initdb
         emptyDir: {}
   volumeClaimTemplates:
@@ -259,5 +271,5 @@ spec:
       {{- end }}
       resources:
         requests:
-          storage: {{ .Values.clickhouse.persistence.size }}
+          storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "clickhouse" "Configured" .Values.clickhouse.persistence.size "StockDefault" "25Gi") }}
 {{- end }}
