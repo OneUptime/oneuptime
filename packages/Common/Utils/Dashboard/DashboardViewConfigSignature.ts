@@ -30,14 +30,18 @@ export const getDashboardViewConfigSignature: (
   );
   const board: unknown = asSent === undefined ? null : JSON.parse(asSent);
 
-  if (
-    board &&
-    typeof board === "object" &&
-    !Array.isArray(board) &&
-    Array.isArray((board as { variables?: unknown }).variables) &&
-    (board as { variables: Array<unknown> }).variables.length === 0
-  ) {
-    delete (board as { variables?: unknown }).variables;
+  if (board && typeof board === "object" && !Array.isArray(board)) {
+    if (
+      Array.isArray((board as { variables?: unknown }).variables) &&
+      (board as { variables: Array<unknown> }).variables.length === 0
+    ) {
+      delete (board as { variables?: unknown }).variables;
+    }
+
+    // Version snapshots are save-time metadata, never part of the edited board state.
+    if ("versionHistory" in (board as Record<string, unknown>)) {
+      delete (board as { versionHistory?: unknown }).versionHistory;
+    }
   }
 
   return stableStringify(board);
