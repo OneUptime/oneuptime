@@ -27,7 +27,9 @@ import { SECURITY_SCAN_WORDS } from "../../../../Utils/SecurityEvent/SecuritySca
 import {
   CLICKHOUSE_VERSION,
   clickHouseErrorLogLine,
+  clickHousePlanLogLines,
   echoStatement,
+  echoStatementAsPlanned,
   echoStatementAsWritten,
   readStatementValues,
   statementUrlQuery,
@@ -47,12 +49,30 @@ import { logLine } from "../../../Utils/SecurityEvent/LogParsers/LogParserFixtur
  * log scan reads a line:
  *
  *   - no scan word is in the echo, the query or the URL as written;
+ *   - nor in the condition as ClickHouse's planner prints it, constants
+ *     folded, at Trace or Debug (issue #10571: 24.8 as it moves it to
+ *     PREWHERE, 25.8 and 26.3 in the query condition cache's line);
  *   - no parser makes an event of any of those lines;
  *   - the values the query computes are still the words.
  *
  * The same query with the words sent as written is the control: it would
- * read as an attack again.
+ * read as an attack again. So is the log scan's read with its hex left for
+ * ClickHouse to fold, as it was sent before #10571: its plan spells them.
  */
+
+/*
+ * A statement with every text kept out of the plan sent foldable again, as
+ * hex alone sent it before #10571: the control for the planned echo.
+ */
+function foldedAsBefore(statement: Statement): Statement {
+  return {
+    query: statement.query.replace(
+      /unhex\(identity\((\{p\d+(?:_\d+)?:String\})\)\)/g,
+      "unhex($1)",
+    ),
+    query_params: statement.query_params,
+  } as Statement;
+}
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "0192f1a0-0000-7000-8000-000000006419",
@@ -99,6 +119,7 @@ function eventsOf(line: string): Array<NormalizedSecurityEvent> {
 function expectReadsBackAsNothing(name: string, statement: Statement): void {
   const echo: string = echoStatement(statement);
   const url: string = statementUrlQuery(statement);
+  const planned: string = echoStatementAsPlanned(statement);
 
   expect({ name, words: wordsIn(echo) }).toEqual({ name, words: [] });
   expect({ name, words: wordsIn(statement.query) }).toEqual({
@@ -110,8 +131,20 @@ function expectReadsBackAsNothing(name: string, statement: Statement): void {
     name,
     words: [],
   });
+  expect({ name, plannedWords: wordsIn(planned) }).toEqual({
+    name,
+    plannedWords: [],
+  });
 
-  for (const [form, line] of Object.entries(linesOf(echo, url))) {
+  const lines: Record<string, string> = linesOf(echo, url);
+
+  clickHousePlanLogLines(planned).forEach(
+    (line: string, index: number): void => {
+      lines[`clickHousePlanLine${index}`] = line;
+    },
+  );
+
+  for (const [form, line] of Object.entries(lines)) {
     const events: Array<NormalizedSecurityEvent> = eventsOf(line);
 
     expect({ name, form, events: events.length }).toEqual({
@@ -158,27 +191,36 @@ describe("the log scan's query, written down, reads as nothing", () => {
     );
   });
 
-  test("every word of the prefilter goes in hex, a group's words too", () => {
+  test("every word of the prefilter goes in hex, kept out of the plan, a group's words too", () => {
     const query: string = LogServiceClass.buildSecurityLogPrefilter().query;
     const withoutHex: string = query
-      .split(/unhex\(\{p\d+(?:_\d+)?:String\}\)/)
+      .split(/unhex\(identity\(\{p\d+(?:_\d+)?:String\}\)\)/)
       .join("");
 
-    expect(query).toContain("unhex({p");
+    expect(query).toContain("unhex(identity({p");
     expect(withoutHex).not.toContain(":String}");
     expect(withoutHex).not.toContain(":Array(String)}");
 
     /*
-     * The echo quotes no group's word either: 'audit.k8s.io/', '4625'. (A
-     * short id like 4697 can turn up inside a hex string by chance, so a
-     * word is looked for as the quoted literal a plain parameter would be.)
+     * Neither the echo nor the planned condition quotes a group's word:
+     * 'audit.k8s.io/', '4625'. (A short id like 4697 can turn up inside a
+     * hex string by chance, so a word is looked for as the quoted literal
+     * a plain parameter, or a folded constant, would be.)
      */
-    const echo: string = echoStatement(
-      LogServiceClass.buildSecurityLogPrefilter(),
-    ).toLowerCase();
+    const prefilter: Statement = LogServiceClass.buildSecurityLogPrefilter();
+    const forms: Record<string, string> = {
+      echo: echoStatement(prefilter).toLowerCase(),
+      planned: echoStatementAsPlanned(prefilter).toLowerCase(),
+    };
 
     for (const group of SECURITY_LOG_PREFILTER.groups) {
-      for (const word of [group.requires, ...group.anyOf]) {
+      for (const word of [
+        group.requires,
+        ...(group.requiresAnyOf || []),
+        ...group.anyOf,
+        ...(group.noneOf || []),
+        ...(group.unlessAnyOf || []),
+      ]) {
         const literal: string = `'${word
           .toLowerCase()
           .split("\\")
@@ -186,11 +228,32 @@ describe("the log scan's query, written down, reads as nothing", () => {
           .split("'")
           .join("\\'")}'`;
 
-        expect({ word, inEcho: echo.includes(literal) }).toEqual({
-          word,
-          inEcho: false,
-        });
+        for (const [form, text] of Object.entries(forms)) {
+          expect({ word, form, found: text.includes(literal) }).toEqual({
+            word,
+            form,
+            found: false,
+          });
+        }
       }
+    }
+  });
+
+  test("control: its hex left for ClickHouse to fold, as before #10571, the plan spells every group's words", () => {
+    const planned: string = echoStatementAsPlanned(
+      foldedAsBefore(LogServiceClass.buildSecurityLogPrefilter()),
+    ).toLowerCase();
+
+    expect(wordsIn(planned)).toEqual(
+      expect.arrayContaining(["${jndi:", "%24%7bjndi", "union select"]),
+    );
+    expect(planned).toContain("'audit.k8s.io/'");
+
+    // Every line that prints the plan carries them.
+    for (const line of clickHousePlanLogLines(planned)) {
+      expect(wordsIn(line)).toEqual(
+        expect.arrayContaining(["${jndi:", "union select"]),
+      );
     }
   });
 
@@ -207,7 +270,9 @@ describe("the log scan's query, written down, reads as nothing", () => {
     );
 
     expect(line).toContain(`(version ${CLICKHOUSE_VERSION} (official build))`);
-    expect(line).toContain("multiSearchAnyCaseInsensitive(body, CAST(unhex('");
+    expect(line).toContain(
+      "multiSearchAnyCaseInsensitive(body, CAST(unhex(identity('",
+    );
     expect(line.toLowerCase()).not.toContain("${jndi:");
     expect(line.toLowerCase()).not.toContain("%24%7bjndi");
     expect(eventsOf(line)).toEqual([]);
