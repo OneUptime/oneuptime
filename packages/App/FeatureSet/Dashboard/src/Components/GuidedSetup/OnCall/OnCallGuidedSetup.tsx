@@ -1,3 +1,7 @@
+import GuidedSetupSummaryCard, {
+  GuidedSetupSummaryDetailRow,
+  GuidedSetupSummaryNextLink,
+} from "../GuidedSetupSummaryCard";
 import OnCallSetupApi, {
   MyReach,
   PolicyChoice,
@@ -903,9 +907,31 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
     await readReach(true);
   };
 
+  const phoneOffBreaks: Array<WhoIsToldBreak> = phoneBreaks.filter(
+    (brk: WhoIsToldBreak): boolean => {
+      return brk.kind === WhoIsToldBreakKind.ChannelOff;
+    },
+  );
+  const hasNoTwilio: boolean = isServerWithoutTwilio(channelFacts);
+  const hasLowPhoneBalance: boolean = isPhoneBalanceTooLow(channelFacts);
+  const hasPhoneWarning: boolean =
+    hasNoTwilio || phoneOffBreaks.length > 0 || hasLowPhoneBalance;
+  const showsBalanceAction: boolean =
+    hasLowPhoneBalance &&
+    canAddProjectBalance(ProjectBalanceType.SmsOrCall) &&
+    !getCurrentProjectBillingMarketplace();
+  const showsPhoneActionRow: boolean = showsBalanceAction || mayTurnOnPhone;
+
   const smsAndCallProblems: ReactElement = (
-    <div className="space-y-2" data-testid="on-call-setup-phone-problems">
-      {isServerWithoutTwilio(channelFacts) ? (
+    <div
+      className={
+        hasPhoneWarning
+          ? "space-y-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4"
+          : "space-y-2"
+      }
+      data-testid="on-call-setup-phone-problems"
+    >
+      {hasNoTwilio ? (
         <div data-testid="on-call-setup-no-twilio">
           <p className="text-sm text-amber-700">
             {translator.translateText(
@@ -935,21 +961,17 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
       ) : (
         <></>
       )}
-      {phoneBreaks
-        .filter((brk: WhoIsToldBreak): boolean => {
-          return brk.kind === WhoIsToldBreakKind.ChannelOff;
-        })
-        .map((brk: WhoIsToldBreak) => {
-          return (
-            <p
-              key={`${brk.kind}-${brk.channel}`}
-              className="text-sm text-amber-700"
-              data-testid={`on-call-setup-break-${brk.kind}-${brk.channel}`}
-            >
-              {getBreakSentence(brk, translator)}
-            </p>
-          );
-        })}
+      {phoneOffBreaks.map((brk: WhoIsToldBreak) => {
+        return (
+          <p
+            key={`${brk.kind}-${brk.channel}`}
+            className="text-sm text-amber-700"
+            data-testid={`on-call-setup-break-${brk.kind}-${brk.channel}`}
+          >
+            {getBreakSentence(brk, translator)}
+          </p>
+        );
+      })}
       {channelsOff.length > 0 &&
       !mayTurnOnPhone &&
       isKnownNotToChangeProjectNotificationChannels(channelsOff) ? (
@@ -971,9 +993,7 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
       {BILLING_ENABLED && phoneFacts.balanceInUSDCents !== null ? (
         <p
           className={`text-sm ${
-            isPhoneBalanceTooLow(channelFacts)
-              ? "text-amber-700"
-              : "text-gray-500"
+            hasLowPhoneBalance ? "text-amber-700" : "text-gray-500"
           }`}
           data-testid="on-call-setup-balance"
         >
@@ -985,63 +1005,67 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
       ) : (
         <></>
       )}
-      {isPhoneBalanceTooLow(channelFacts) ? (
-        canAddProjectBalance(ProjectBalanceType.SmsOrCall) ? (
-          getCurrentProjectBillingMarketplace() ? (
-            // A marketplace bills the recharge: Notification Settings says how.
-            <AppLink
-              to={routeOf(PageMap.SETTINGS_NOTIFICATION_SETTINGS)}
-              className={linkClassName}
-              dataTestId="on-call-setup-add-balance-link"
-            >
-              {translator.translateText(ON_CALL_SETUP_COPY.addBalance) || ""}
-            </AppLink>
-          ) : (
-            <div className={ACTIONS_CLASS_NAME}>
-              <Button
-                title={ON_CALL_SETUP_COPY.addBalance}
-                buttonStyle={ButtonStyleType.NORMAL}
-                dataTestId="on-call-setup-add-balance"
-                onClick={() => {
-                  // No payment method yet: say so before asking for an amount.
-                  if (
-                    isPaymentMethodNeededFirst({
-                      paymentMethods: paymentMethods,
-                      marketplace: getCurrentProjectBillingMarketplace(),
-                    })
-                  ) {
-                    setShowAddPaymentMethodFirst(true);
-                    return;
-                  }
-
-                  setRechargeError("");
-                  setShowRecharge(true);
-                }}
-              />
-            </div>
-          )
-        ) : (
-          <p
-            className="text-sm text-gray-700"
-            data-testid="on-call-setup-who-can-add-balance"
-          >
-            {translator.translateText(ON_CALL_SETUP_COPY.whoCanAddBalance)}
-          </p>
-        )
+      {hasLowPhoneBalance &&
+      canAddProjectBalance(ProjectBalanceType.SmsOrCall) &&
+      getCurrentProjectBillingMarketplace() ? (
+        // A marketplace bills the recharge: Notification Settings says how.
+        <AppLink
+          to={routeOf(PageMap.SETTINGS_NOTIFICATION_SETTINGS)}
+          className={linkClassName}
+          dataTestId="on-call-setup-add-balance-link"
+        >
+          {translator.translateText(ON_CALL_SETUP_COPY.addBalance) || ""}
+        </AppLink>
+      ) : hasLowPhoneBalance &&
+        !canAddProjectBalance(ProjectBalanceType.SmsOrCall) ? (
+        <p
+          className="text-sm text-gray-700"
+          data-testid="on-call-setup-who-can-add-balance"
+        >
+          {translator.translateText(ON_CALL_SETUP_COPY.whoCanAddBalance)}
+        </p>
       ) : (
         <></>
       )}
-      {mayTurnOnPhone ? (
-        <div className={ACTIONS_CLASS_NAME}>
-          <Button
-            title={ON_CALL_SETUP_COPY.turnOnSmsAndCalls}
-            buttonStyle={ButtonStyleType.NORMAL}
-            isLoading={isSaving}
-            dataTestId="on-call-setup-turn-on-phone"
-            onClick={() => {
-              void turnOnPhone();
-            }}
-          />
+      {showsPhoneActionRow ? (
+        <div className={`pt-1 ${ACTIONS_CLASS_NAME}`}>
+          {showsBalanceAction ? (
+            <Button
+              title={ON_CALL_SETUP_COPY.addBalance}
+              buttonStyle={ButtonStyleType.NORMAL}
+              dataTestId="on-call-setup-add-balance"
+              onClick={() => {
+                // No payment method yet: say so before asking for an amount.
+                if (
+                  isPaymentMethodNeededFirst({
+                    paymentMethods: paymentMethods,
+                    marketplace: getCurrentProjectBillingMarketplace(),
+                  })
+                ) {
+                  setShowAddPaymentMethodFirst(true);
+                  return;
+                }
+
+                setRechargeError("");
+                setShowRecharge(true);
+              }}
+            />
+          ) : (
+            <></>
+          )}
+          {mayTurnOnPhone ? (
+            <Button
+              title={ON_CALL_SETUP_COPY.turnOnSmsAndCalls}
+              buttonStyle={ButtonStyleType.NORMAL}
+              isLoading={isSaving}
+              dataTestId="on-call-setup-turn-on-phone"
+              onClick={() => {
+                void turnOnPhone();
+              }}
+            />
+          ) : (
+            <></>
+          )}
         </div>
       ) : (
         <></>
@@ -3052,105 +3076,84 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
   const isFreeCloudPlan: boolean =
     BILLING_ENABLED && ProjectUtil.getCurrentPlan() === PlanType.Free;
 
-  const summary: ReactElement = (
-    <div className="rounded-lg border border-gray-200 bg-white p-5">
-      <h2 className="text-lg font-semibold text-gray-900">
-        {translator.translateText(ON_CALL_SETUP_COPY.summaryTitle)}
-      </h2>
-      <dl className="mt-4 divide-y divide-gray-100">
-        {summaryRows.map((row: OnCallSummaryRow) => {
-          return (
-            <div
-              key={row.key}
-              className="py-3 sm:grid sm:grid-cols-4 sm:gap-4"
-              data-testid={`on-call-setup-summary-${row.key}`}
-            >
-              <dt className="text-sm font-medium text-gray-900">{row.label}</dt>
-              <dd className="mt-1 text-sm text-gray-700 sm:col-span-3 sm:mt-0">
-                {row.text}
-              </dd>
-            </div>
-          );
-        })}
-        {policyBreaks.length > 0 ? (
-          <div
-            className="py-3 sm:grid sm:grid-cols-4 sm:gap-4"
-            data-testid="on-call-setup-summary-breaks"
-          >
-            <dt className="text-sm font-medium text-gray-900">
-              {translator.translateText(
+  const summaryDetailRows: Array<GuidedSetupSummaryDetailRow> = [
+    ...summaryRows.map(
+      (row: OnCallSummaryRow): GuidedSetupSummaryDetailRow => {
+        return {
+          key: row.key,
+          label: row.label,
+          value: row.text,
+          dataTestId: `on-call-setup-summary-${row.key}`,
+        };
+      },
+    ),
+    ...(policyBreaks.length > 0
+      ? [
+          {
+            key: "breaks",
+            label:
+              translator.translateText(
                 ON_CALL_SETUP_COPY.summaryNeedsAttention,
-              )}
-            </dt>
-            <dd className="mt-1 sm:col-span-3 sm:mt-0">
-              {breakLines(policyBreaks, "on-call-setup-summary-break")}
-            </dd>
-          </div>
-        ) : (
-          <></>
-        )}
-      </dl>
-      <h3 className="mt-5 text-sm font-semibold text-gray-900">
-        {translator.translateText(ON_CALL_SETUP_COPY.summaryNext)}
-      </h3>
-      <ul className="mt-2 space-y-1">
-        <li>
-          <AppLink
-            to={routeOf(PageMap.ON_CALL_DUTY_SCHEDULES)}
-            className={linkClassName}
-            dataTestId="on-call-setup-next-schedule"
-          >
-            {isFreeCloudPlan
-              ? translator.translateTemplate(
-                  ON_CALL_SETUP_COPY.nextScheduleNeedsPlan,
-                  { plan: PlanType.Growth },
-                )
-              : translator.translateText(ON_CALL_SETUP_COPY.nextSchedule) || ""}
-          </AppLink>
-        </li>
-        <li>
-          <AppLink
-            to={routeOf(PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTIONS)}
-            className={linkClassName}
-          >
-            {translator.translateText(ON_CALL_SETUP_COPY.nextChat) || ""}
-          </AppLink>
-        </li>
-        <li>
-          <AppLink
-            to={routeOf(PageMap.INCIDENTS_SETTINGS_ON_CALL_RULES)}
-            className={linkClassName}
-          >
-            {translator.translateText(ON_CALL_SETUP_COPY.nextWorkingHours) ||
-              ""}
-          </AppLink>
-        </li>
-        <li>
-          <AppLink
-            to={routeOf(PageMap.ON_CALL_DUTY_READINESS)}
-            className={linkClassName}
-          >
-            {translator.translateText(ON_CALL_SETUP_COPY.nextReadiness) || ""}
-          </AppLink>
-        </li>
-        {policy ? (
-          <li>
-            <AppLink
-              to={routeOf(
-                PageMap.ON_CALL_DUTY_POLICY_VIEW_ESCALATION,
-                policy.id,
-              )}
-              className={linkClassName}
-              dataTestId="on-call-setup-open-policy"
-            >
-              {translator.translateText(ON_CALL_SETUP_COPY.openPolicy) || ""}
-            </AppLink>
-          </li>
-        ) : (
-          <></>
-        )}
-      </ul>
-      <div className={`mt-5 ${ACTIONS_CLASS_NAME}`}>
+              ) || "",
+            value: breakLines(policyBreaks, "on-call-setup-summary-break"),
+            dataTestId: "on-call-setup-summary-breaks",
+          },
+        ]
+      : []),
+  ];
+
+  const summaryNextLinks: Array<GuidedSetupSummaryNextLink> = [
+    {
+      key: "schedule",
+      label: isFreeCloudPlan
+        ? translator.translateTemplate(
+            ON_CALL_SETUP_COPY.nextScheduleNeedsPlan,
+            { plan: PlanType.Growth },
+          )
+        : translator.translateText(ON_CALL_SETUP_COPY.nextSchedule) || "",
+      to: routeOf(PageMap.ON_CALL_DUTY_SCHEDULES),
+      dataTestId: "on-call-setup-next-schedule",
+    },
+    {
+      key: "chat",
+      label: translator.translateText(ON_CALL_SETUP_COPY.nextChat) || "",
+      to: routeOf(PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTIONS),
+    },
+    {
+      key: "working-hours",
+      label:
+        translator.translateText(ON_CALL_SETUP_COPY.nextWorkingHours) || "",
+      to: routeOf(PageMap.INCIDENTS_SETTINGS_ON_CALL_RULES),
+    },
+    {
+      key: "readiness",
+      label: translator.translateText(ON_CALL_SETUP_COPY.nextReadiness) || "",
+      to: routeOf(PageMap.ON_CALL_DUTY_READINESS),
+    },
+    ...(policy
+      ? [
+          {
+            key: "open-policy",
+            label:
+              translator.translateText(ON_CALL_SETUP_COPY.openPolicy) || "",
+            to: routeOf(
+              PageMap.ON_CALL_DUTY_POLICY_VIEW_ESCALATION,
+              policy.id,
+            ),
+            dataTestId: "on-call-setup-open-policy",
+          },
+        ]
+      : []),
+  ];
+
+  const summary: ReactElement = (
+    <GuidedSetupSummaryCard
+      title={translator.translateText(ON_CALL_SETUP_COPY.summaryTitle) || ""}
+      rows={summaryDetailRows}
+      nextTitle={translator.translateText(ON_CALL_SETUP_COPY.summaryNext) || ""}
+      nextLinks={summaryNextLinks}
+      backToSetupRoute={routeOf(PageMap.HOME)}
+      actions={
         <Button
           title={ON_CALL_SETUP_COPY.startOver}
           buttonStyle={ButtonStyleType.NORMAL}
@@ -3191,8 +3194,8 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
               });
           }}
         />
-      </div>
-    </div>
+      }
+    />
   );
 
   return (
