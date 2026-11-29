@@ -844,44 +844,100 @@ const Overview: FunctionComponent<PageComponentProps> = (
   };
 
   useEffect(() => {
+    let isActive: boolean = true;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let targetDelayInMs: number =
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs();
+
+    const clearPendingTimeout: () => void = (): void => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    };
+
+    const scheduleNextCheck: (delayOverrideMs?: number) => void = (
+      delayOverrideMs?: number,
+    ): void => {
+      if (
+        !isActive ||
+        (typeof document !== "undefined" &&
+          document.visibilityState === "hidden")
+      ) {
+        return;
+      }
+
+      clearPendingTimeout();
+
+      const remainingMs: number =
+        delayOverrideMs !== undefined
+          ? delayOverrideMs
+          : Math.max(
+              1000,
+              targetDelayInMs -
+                Math.max(
+                  0,
+                  OneUptimeDate.getCurrentDate().getTime() -
+                    lastRefreshedAtRef.current.getTime(),
+                ),
+            );
+
+      timeoutId = setTimeout(() => {
+        timeoutId = null;
+        considerRefreshing();
+      }, remainingMs);
+    };
+
     const considerRefreshing: () => void = (): void => {
+      if (!isActive) {
+        return;
+      }
+
+      /*
+       * document.visibilityState is absent in some embedded webviews;
+       * treat "cannot tell" as visible rather than as a page that never
+       * updates.
+       */
+      const isDocumentVisible: boolean =
+        typeof document === "undefined" ||
+        document.visibilityState !== "hidden";
+
+      if (!isDocumentVisible) {
+        clearPendingTimeout();
+        return;
+      }
+
       const shouldRefresh: boolean = StatusPageLiveRefreshUtil.shouldRefreshNow(
         {
           secondsSinceLastRefresh: StatusPageLiveRefreshUtil.getSecondsSince({
             from: lastRefreshedAtRef.current,
             now: OneUptimeDate.getCurrentDate(),
           }),
-          /*
-           * document.visibilityState is absent in some embedded webviews;
-           * treat "cannot tell" as visible rather than as a page that never
-           * updates.
-           */
-          isDocumentVisible:
-            typeof document === "undefined" ||
-            document.visibilityState !== "hidden",
+          isDocumentVisible,
           isAlreadyRefreshing: isBusyRef.current,
+          intervalInSeconds: Math.floor(targetDelayInMs / 1000),
         },
       );
 
       if (shouldRefresh) {
+        // Re-roll jitter each cycle so large outage crowds stay spread out.
+        targetDelayInMs =
+          StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs();
         refreshNow({ isSilent: true });
+        scheduleNextCheck(targetDelayInMs);
+        return;
       }
+
+      scheduleNextCheck();
     };
 
-    /*
-     * Checked more often than the interval it enforces, so that a tab brought
-     * back after ten minutes refreshes on the way in rather than up to a
-     * minute later, and so that the readout is never a whole interval stale.
-     */
-    const timer: ReturnType<typeof setInterval> = setInterval(
-      considerRefreshing,
-      15 * 1000,
-    );
+    scheduleNextCheck();
 
     document.addEventListener("visibilitychange", considerRefreshing);
 
     return () => {
-      clearInterval(timer);
+      isActive = false;
+      clearPendingTimeout();
       document.removeEventListener("visibilitychange", considerRefreshing);
     };
   }, []);

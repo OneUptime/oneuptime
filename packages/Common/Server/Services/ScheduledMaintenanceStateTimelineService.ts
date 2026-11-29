@@ -5,6 +5,7 @@ import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
 import ProjectReferencesService from "./ProjectReferencesService";
 import MonitorService from "./MonitorService";
+import MonitorMaintenanceSuppression from "../Utils/Monitor/MonitorMaintenanceSuppression";
 import MonitorStatusService from "./MonitorStatusService";
 import MonitorStatusTimelineService from "./MonitorStatusTimelineService";
 import ScheduledMaintenancePublicNoteService from "./ScheduledMaintenancePublicNoteService";
@@ -527,6 +528,12 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
         },
         props: StateChangeFollowOn.getEventWriteProps(onCreate.createBy.props),
       });
+    }
+
+    if (createdItem.projectId) {
+      await MonitorMaintenanceSuppression.invalidateProject(
+        createdItem.projectId,
+      );
     }
 
     await StateChangeLock.giveBackFor(onCreate, {
@@ -2311,6 +2318,12 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
             isRoot: true,
           },
         });
+
+        if (scheduledMaintenanceEvent?.projectId) {
+          await MonitorMaintenanceSuppression.invalidateProject(
+            scheduledMaintenanceEvent.projectId,
+          );
+        }
 
         /*
          * Deleting the entry of the state the event is in moves it back to

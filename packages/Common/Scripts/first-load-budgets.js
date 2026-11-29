@@ -116,7 +116,7 @@ const PAGES = [
   {
     frontend: "StatusPage",
     page: "a status page",
-    route: "src/Pages/AllPages.tsx",
+    route: "src/Pages/Overview/Overview.tsx",
     // 2026-11-03: 1,362,136 bytes.
     // 2026-11-03: 1,271,934 bytes, loading the reader's language only (#5614).
     // 2026-11-03: 1,101,030 bytes, loading what it does not draw with where it is used (#5619).

@@ -32,6 +32,8 @@ import MonitorFeedService from "./MonitorFeedService";
 import { MonitorFeedEventType } from "../../Models/DatabaseModels/MonitorFeed";
 import MonitorStatus from "../../Models/DatabaseModels/MonitorStatus";
 import MonitorStatusService from "./MonitorStatusService";
+import DataMigrationService from "./DataMigrationService";
+import DataMigration from "../../Models/DatabaseModels/DataMigration";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import ServerException from "../../Types/Exception/ServerException";
 import {
@@ -254,6 +256,67 @@ export interface StatusEventDeleteCarryForward {
 }
 
 export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
+  /*
+   * Once BackfillMonitorFirstMeasuredAtForUptimeHistory has executed on this
+   * deployment, it stays executed forever. Latching the boolean in process
+   * memory eliminates the per-query `NOT EXISTS (SELECT 1 FROM "DataMigrations"
+   * ...)` lookup inside every uptime SQL statement (#11746).
+   */
+  private static firstMeasuredAtMigrationComplete: boolean = false;
+  private static firstMeasuredAtMigrationLastCheckedAtMs: number = 0;
+  private static readonly FIRST_MEASURED_AT_MIGRATION_RECHECK_MS: number =
+    30 * 1000;
+
+  public static resetFirstMeasuredAtMigrationCache(): void {
+    Service.firstMeasuredAtMigrationComplete = false;
+    Service.firstMeasuredAtMigrationLastCheckedAtMs = 0;
+  }
+
+  public async isFirstMeasuredAtUptimeHistoryMigrationComplete(): Promise<boolean> {
+    if (Service.firstMeasuredAtMigrationComplete) {
+      return true;
+    }
+
+    const nowMs: number = Date.now();
+    if (
+      Service.firstMeasuredAtMigrationLastCheckedAtMs > 0 &&
+      nowMs - Service.firstMeasuredAtMigrationLastCheckedAtMs <
+        Service.FIRST_MEASURED_AT_MIGRATION_RECHECK_MS
+    ) {
+      return false;
+    }
+
+    Service.firstMeasuredAtMigrationLastCheckedAtMs = nowMs;
+
+    try {
+      const migration: DataMigration | null =
+        await DataMigrationService.findOneBy({
+          query: {
+            name: FIRST_MEASURED_AT_UPTIME_HISTORY_MIGRATION_NAME,
+            executed: true,
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      if (migration) {
+        Service.firstMeasuredAtMigrationComplete = true;
+        return true;
+      }
+    } catch (err) {
+      logger.debug(
+        "Could not check BackfillMonitorFirstMeasuredAtForUptimeHistory migration state; falling back to inline SQL check.",
+      );
+      logger.debug(err);
+    }
+
+    return false;
+  }
+
   public constructor() {
     super(MonitorStatusTimeline);
 
@@ -397,9 +460,14 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       timezone: data.timezone || "UTC",
     });
 
+    const migrationComplete: boolean =
+      await this.isFirstMeasuredAtUptimeHistoryMigrationComplete();
+
     const rows: Array<UptimeDailyAggregateRow> =
       await this.getRepository().manager.query(
-        Service.getDailyUptimeAggregateSql(),
+        Service.getDailyUptimeAggregateSql({
+          migrationComplete: migrationComplete,
+        }),
         [
           data.monitorIds.map((id: ObjectID) => {
             return id.toString();
@@ -445,7 +513,9 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
    * nothing of it overlapped is one row with no status and no seconds, so a
    * no-data day is never mistaken for a day spent up.
    */
-  public static getDailyUptimeAggregateSql(): string {
+  public static getDailyUptimeAggregateSql(options?: {
+    migrationComplete?: boolean | undefined;
+  }): string {
     return `
       WITH params AS (
         SELECT $2::timestamptz AS win_start,
@@ -455,7 +525,10 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       mons AS (
         SELECT DISTINCT UNNEST($1::uuid[]) AS monitor_id
       ),
-      ${Service.getTimelineSourceCtes({ monitorIds: "$1::uuid[]" })},
+      ${Service.getTimelineSourceCtes({
+        monitorIds: "$1::uuid[]",
+        migrationComplete: options?.migrationComplete,
+      })},
       periods AS (
         SELECT src.monitor_id,
                CASE WHEN src.is_off THEN NULL ELSE src.status_id END
@@ -610,8 +683,14 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
    * the monitor's first check, which for a monitor that has been checked is
    * its first period at most, so a flapping monitor's rows cost no lookup.
    */
-  public static getTimelineSourceCtes(data: { monitorIds: string }): string {
-    return `${Service.getMeasuredFromCte({ monitorIds: data.monitorIds })},
+  public static getTimelineSourceCtes(data: {
+    monitorIds: string;
+    migrationComplete?: boolean | undefined;
+  }): string {
+    return `${Service.getMeasuredFromCte({
+      monitorIds: data.monitorIds,
+      migrationComplete: data.migrationComplete,
+    })},
       src AS (
         SELECT t."monitorId" AS monitor_id,
                t."monitorStatusId" AS status_id,
@@ -661,7 +740,24 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
    * install's monitors read as they always did (one lookup, made once per
    * statement), so no history reads as no data while it is put right.
    */
-  public static getMeasuredFromCte(data: { monitorIds: string }): string {
+  public static getMeasuredFromCte(data: {
+    monitorIds: string;
+    migrationComplete?: boolean | undefined;
+  }): string {
+    if (data.migrationComplete) {
+      return `measured AS (
+        SELECT m."_id" AS monitor_id,
+               CASE
+                 WHEN m."monitorType" IS NULL
+                   OR m."monitorType" = '${MonitorType.Manual}'
+                   THEN '-infinity'::timestamptz
+                 ELSE COALESCE(m."firstMeasuredAt", 'infinity'::timestamptz)
+               END AS measured_from
+        FROM "Monitor" m
+        WHERE m."_id" = ANY(${data.monitorIds})
+      )`;
+    }
+
     return `measured AS (
         SELECT m."_id" AS monitor_id,
                CASE
@@ -923,8 +1019,12 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
         return id.toString();
       });
 
+    const migrationComplete: boolean =
+      await this.isFirstMeasuredAtUptimeHistoryMigrationComplete();
+
     const sql: string = Service.getMonitorGroupDailyUptimeAggregateSql({
       levelCount: rankedMonitorStatusIds.length,
+      migrationComplete: migrationComplete,
     });
 
     // The visitor's midnights, with OneUptime's tz data (issue #10039).
@@ -1001,6 +1101,7 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
    */
   public static getMonitorGroupDailyUptimeAggregateSql(data: {
     levelCount: number;
+    migrationComplete?: boolean | undefined;
   }): string {
     const levelCount: number = Math.max(1, Math.floor(data.levelCount) || 0);
 
@@ -1038,7 +1139,10 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
         SELECT r.status_id, r.status_rank::int AS status_rank
         FROM UNNEST($6::uuid[]) WITH ORDINALITY AS r(status_id, status_rank)
       ),
-      ${Service.getTimelineSourceCtes({ monitorIds: "$2::uuid[]" })},
+      ${Service.getTimelineSourceCtes({
+        monitorIds: "$2::uuid[]",
+        migrationComplete: data.migrationComplete,
+      })},
       periods AS (
         SELECT mb.group_key,
                CASE
@@ -1354,12 +1458,18 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       };
     }
 
+    const migrationComplete: boolean =
+      await this.isFirstMeasuredAtUptimeHistoryMigrationComplete();
+
     const sql: string = `
       WITH params AS (
         SELECT $2::timestamptz AS win_start,
                LEAST($3::timestamptz, now()) AS eff_end
       ),
-      ${Service.getTimelineSourceCtes({ monitorIds: "$1::uuid[]" })},
+      ${Service.getTimelineSourceCtes({
+        monitorIds: "$1::uuid[]",
+        migrationComplete: migrationComplete,
+      })},
       periods AS (
         SELECT s,
                e,
@@ -1517,6 +1627,9 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       return [];
     }
 
+    const migrationComplete: boolean =
+      await this.isFirstMeasuredAtUptimeHistoryMigrationComplete();
+
     const sql: string = `
       WITH params AS (
         SELECT LEAST($2::timestamptz, now()) AS eff_end
@@ -1542,7 +1655,10 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
                ) AS starts_from
         FROM widest wd
       ),
-      ${Service.getMeasuredFromCte({ monitorIds: "ARRAY[$1::uuid]" })},
+      ${Service.getMeasuredFromCte({
+        monitorIds: "ARRAY[$1::uuid]",
+        migrationComplete: migrationComplete,
+      })},
       src_rows AS (
         SELECT t."monitorStatusId" AS status_id,
                t."isMonitoringOff" IS TRUE AS is_off,

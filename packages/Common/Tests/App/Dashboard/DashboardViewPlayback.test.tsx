@@ -319,19 +319,21 @@ describe("a dashboard played in a playlist", () => {
     });
     window.localStorage.setItem(AUTO_REFRESH_KEY, "off");
 
-    const setIntervalSpy: SpyInstance<
+    const setTimeoutSpy: SpyInstance<
       (
         callback: (...args: Array<any>) => void,
         delay?: number,
         ...args: Array<any>
       ) => NodeJS.Timeout
-    > = jest.spyOn(window, "setInterval");
+    > = jest.spyOn(window, "setTimeout");
 
     await renderBoard(true);
 
     expect(
-      setIntervalSpy.mock.calls.some((call: Array<unknown>) => {
-        return call[1] === 60000;
+      setTimeoutSpy.mock.calls.some((call: Array<unknown>) => {
+        return (
+          typeof call[1] === "number" && call[1] >= 54000 && call[1] <= 66000
+        );
       }),
     ).toBe(true);
   });

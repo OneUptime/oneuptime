@@ -128,6 +128,11 @@ import MonitorProbeLastResults, {
   MonitorProbeOfResult,
   MonitorProbesOfResult,
 } from "./MonitorProbeLastResults";
+import MonitorEvaluationConfigCache from "./MonitorEvaluationConfigCache";
+import MonitorProbeVerdictStore, {
+  CompactProbeVerdict,
+} from "./MonitorProbeVerdictStore";
+import LazyPlatformResourceBreakdownLoader from "./LazyPlatformResourceBreakdownLoader";
 import MonitorProbeResultOrder from "./MonitorProbeResultOrder";
 import SeriesBehindStatus from "./SeriesBehindStatus";
 import { SeriesBehindStatusReader } from "./GroupedMonitorRecovery";
@@ -767,69 +772,78 @@ export default class MonitorResourceUtil {
 
       logger.debug("Fetching Monitor...");
 
-      // fetch monitor
-      const monitor: Monitor | null = await MonitorService.findOneById({
-        id: dataToProcess.monitorId,
-        select: {
-          monitorSteps: true,
-          monitorType: true,
-          projectId: true,
-          ...MONITOR_PAUSE_FLAGS_SELECT,
-          currentMonitorStatusId: true,
-          _id: true,
-          name: true,
-          minimumProbeAgreement: true,
-          /*
-           * Whether the incidents and alerts this check opens keep its
-           * response content (MonitorRecordEvidence).
-           */
-          keepResponseContent: true,
-          /*
-           * How often this monitor is checked. Over-time criteria filters need
-           * it to work out how many samples a fully covered evaluation window
-           * should hold - without it a monitor that has only just started
-           * looks the same as one whose whole window is breaching.
-           */
-          monitoringInterval: true,
-          /*
-           * Recorded as oneuptime.label.* / oneuptime.customField.* attributes on
-           * every monitor metric this result produces, so response time and
-           * uptime are groupable by a project's own taxonomy. Selected here
-           * rather than re-read inside MonitorMetricUtil: this is the hottest
-           * Postgres path in the product and it already loads the monitor.
-           */
-          labels: {
-            _id: true,
-            name: true,
+      // fetch monitor (cached in L1 with CacheGenerations invalidation when Redis is connected)
+      const monitor: Monitor | null =
+        await MonitorEvaluationConfigCache.getOrLoad({
+          monitorId: dataToProcess.monitorId,
+          scopeKey: options?.secretKey?.column || "base",
+          read: (): Promise<Monitor | null> => {
+            return MonitorService.findOneById({
+              id: dataToProcess.monitorId,
+              select: {
+                monitorSteps: true,
+                monitorType: true,
+                projectId: true,
+                ...MONITOR_PAUSE_FLAGS_SELECT,
+                currentMonitorStatusId: true,
+                _id: true,
+                name: true,
+                minimumProbeAgreement: true,
+                /*
+                 * Whether the incidents and alerts this check opens keep its
+                 * response content (MonitorRecordEvidence).
+                 */
+                keepResponseContent: true,
+                /*
+                 * How often this monitor is checked. Over-time criteria filters need
+                 * it to work out how many samples a fully covered evaluation window
+                 * should hold - without it a monitor that has only just started
+                 * looks the same as one whose whole window is breaching.
+                 */
+                monitoringInterval: true,
+                /*
+                 * Recorded as oneuptime.label.* / oneuptime.customField.* attributes on
+                 * every monitor metric this result produces, so response time and
+                 * uptime are groupable by a project's own taxonomy. Selected here
+                 * rather than re-read inside MonitorMetricUtil: this is the hottest
+                 * Postgres path in the product and it already loads the monitor.
+                 */
+                labels: {
+                  _id: true,
+                  name: true,
+                },
+                customFields: true,
+                /*
+                 * Alert-dependency suppression inputs. Selected here for the same
+                 * reason as labels: this query already loads the monitor on the
+                 * hottest path, and both lists are empty for the overwhelming
+                 * majority of monitors, in which case suppression costs nothing.
+                 * Ids only — names are fetched by the suppression util's own
+                 * parents query, so selecting them here would just duplicate the
+                 * joined row payload on every evaluation.
+                 */
+                dependsOnMonitors: {
+                  _id: true,
+                },
+                suppressAlertsWhenParentMonitorStatuses: {
+                  _id: true,
+                },
+                // A key resolved from a cache is checked against the monitor's own.
+                ...(options?.secretKey
+                  ? { [options.secretKey.column]: true }
+                  : {}),
+                /*
+                 * Whether anything has measured it yet: the first result that
+                 * does stamps it (MonitorFirstMeasured, issue #8899).
+                 */
+                ...MonitorFirstMeasured.SELECT,
+              },
+              props: {
+                isRoot: true,
+              },
+            });
           },
-          customFields: true,
-          /*
-           * Alert-dependency suppression inputs. Selected here for the same
-           * reason as labels: this query already loads the monitor on the
-           * hottest path, and both lists are empty for the overwhelming
-           * majority of monitors, in which case suppression costs nothing.
-           * Ids only — names are fetched by the suppression util's own
-           * parents query, so selecting them here would just duplicate the
-           * joined row payload on every evaluation.
-           */
-          dependsOnMonitors: {
-            _id: true,
-          },
-          suppressAlertsWhenParentMonitorStatuses: {
-            _id: true,
-          },
-          // A key resolved from a cache is checked against the monitor's own.
-          ...(options?.secretKey ? { [options.secretKey.column]: true } : {}),
-          /*
-           * Whether anything has measured it yet: the first result that
-           * does stamps it (MonitorFirstMeasured, issue #8899).
-           */
-          ...MonitorFirstMeasured.SELECT,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
+        });
 
       logger.debug("Monitor found");
       logger.debug("Monitor ID: " + dataToProcess.monitorId);
@@ -1063,6 +1077,17 @@ export default class MonitorResourceUtil {
        * function.
        */
       let monitorProbesForMonitor: Array<MonitorProbe> | null = null;
+      let probeLogsSkippedForVerdictCache: boolean = false;
+      let peerProbesHaveAnyLog: Map<string, boolean> | undefined = undefined;
+      let wasLastMonitoringLogWriteThrottled: boolean = false;
+      let throttledLastMonitoringLogWrite:
+        | {
+            reportingProbeId: ObjectID;
+            reportedStepId: string;
+            result: JSONObject;
+            stateFingerprint: string;
+          }
+        | undefined = undefined;
 
       /*
        * SNMP trap responses are event-driven, not check results. They are
@@ -1149,12 +1174,33 @@ export default class MonitorResourceUtil {
            * this result is judged against. A trap is not judged by
            * agreement.
            */
-          const judgedStepId: string | undefined = isSnmpTrapEvent
+          const judgedStep: MonitorStep | undefined = isSnmpTrapEvent
             ? undefined
             : MonitorResourceUtil.findStepToJudge({
                 monitorSteps: monitor.monitorSteps,
                 dataToProcess: dataToProcess,
-              })?.id.toString();
+              });
+
+          const judgedStepId: string | undefined = judgedStep?.id.toString();
+
+          /*
+           * When Redis verdict caching is enabled and the step's criteria are
+           * purely per-response (no evaluateOverTime / recovery / activeHours),
+           * skip detoasting peer probes' lastMonitoringLog blobs and throttle
+           * identical steady-state TOAST JSONB rewrites in Postgres (#11746).
+           */
+          const canUseVerdictCacheForStep: boolean = Boolean(
+            judgedStep &&
+              judgedStepId &&
+              judgedStepId === reportedStepId &&
+              MonitorProbeVerdictStore.isEnabled() &&
+              MonitorProbeVerdictStore.canReuseCompactVerdict(judgedStep),
+          );
+
+          const probeStateFingerprint: string | undefined =
+            storedResult && canUseVerdictCacheForStep
+              ? MonitorProbeLastResults.computeStateFingerprint(storedResult)
+              : undefined;
 
           let probesOfResult: MonitorProbesOfResult;
 
@@ -1166,6 +1212,12 @@ export default class MonitorResourceUtil {
                 reportedStepId: reportedStepId,
                 judgedStepId: judgedStepId,
                 result: storedResult as unknown as JSONObject | undefined,
+                ...(canUseVerdictCacheForStep
+                  ? { skipReadOtherLogs: true }
+                  : {}),
+                ...(probeStateFingerprint
+                  ? { throttleStateFingerprint: probeStateFingerprint }
+                  : {}),
               });
           } catch (err) {
             /*
@@ -1199,7 +1251,37 @@ export default class MonitorResourceUtil {
                 reportedStepId: reportedStepId,
                 judgedStepId: judgedStepId,
                 result: undefined,
+                ...(canUseVerdictCacheForStep
+                  ? { skipReadOtherLogs: true }
+                  : {}),
               });
+          }
+
+          if (canUseVerdictCacheForStep) {
+            probeLogsSkippedForVerdictCache = true;
+            peerProbesHaveAnyLog = new Map<string, boolean>();
+            for (const probe of probesOfResult.probes) {
+              if (probe.hasAnyMonitoringLog !== undefined) {
+                peerProbesHaveAnyLog.set(
+                  probe.probeId.toString().toLowerCase(),
+                  probe.hasAnyMonitoringLog,
+                );
+              }
+            }
+          }
+
+          if (
+            probesOfResult.wasWriteThrottled &&
+            storedResult &&
+            probeStateFingerprint
+          ) {
+            wasLastMonitoringLogWriteThrottled = true;
+            throttledLastMonitoringLogWrite = {
+              reportingProbeId: probeResult.probeId!,
+              reportedStepId: reportedStepId,
+              result: storedResult as unknown as JSONObject,
+              stateFingerprint: probeStateFingerprint,
+            };
           }
 
           const reportingProbe: MonitorProbeOfResult | undefined =
@@ -1726,6 +1808,91 @@ export default class MonitorResourceUtil {
          */
         !isSnmpTrapEvent
       ) {
+        const currentProbeIdForVerdict: ObjectID | undefined = (
+          dataToProcess as ProbeMonitorResponse
+        ).probeId;
+
+        if (
+          currentProbeIdForVerdict &&
+          MonitorProbeVerdictStore.isEnabled() &&
+          MonitorProbeVerdictStore.canReuseCompactVerdict(monitorStep)
+        ) {
+          const criteriaHash: string =
+            MonitorProbeVerdictStore.getCriteriaHash(monitorStep);
+          const stepIdStr: string = monitorStep.id.toString();
+
+          /*
+           * If the steady-state TOAST write was throttled before evaluation
+           * but the evaluated verdict changed (e.g. response body changed
+           * while HTTP status stayed 200), flush lastMonitoringLog to Postgres
+           * now so Postgres always captures verdict transitions immediately.
+           */
+          if (
+            wasLastMonitoringLogWriteThrottled &&
+            throttledLastMonitoringLogWrite
+          ) {
+            const previousVerdict: CompactProbeVerdict | null =
+              await MonitorProbeVerdictStore.getVerdict({
+                monitorId: monitor.id!,
+                stepId: stepIdStr,
+                probeId: currentProbeIdForVerdict,
+                expectedCriteriaHash: criteriaHash,
+              });
+
+            const verdictChanged: boolean =
+              !previousVerdict ||
+              !previousVerdict.hasResult ||
+              previousVerdict.criteriaMetId !==
+                (response.criteriaMetId || null) ||
+              previousVerdict.statusCriteriaId !==
+                (response.statusCriteriaId || null);
+
+            if (verdictChanged) {
+              try {
+                await MonitorProbeLastResults.persistResult({
+                  monitorId: monitor.id!,
+                  reportingProbeId:
+                    throttledLastMonitoringLogWrite.reportingProbeId,
+                  reportedStepId:
+                    throttledLastMonitoringLogWrite.reportedStepId,
+                  result: throttledLastMonitoringLogWrite.result,
+                  stateFingerprint:
+                    throttledLastMonitoringLogWrite.stateFingerprint,
+                });
+              } catch (err) {
+                if (!isPostgresLockContentionError(err)) {
+                  logger.error(
+                    `${monitor.id?.toString()} - failed to flush verdict-changed lastMonitoringLog for probe ${currentProbeIdForVerdict.toString()}`,
+                  );
+                  logger.error(err);
+                }
+              }
+            }
+          }
+
+          const monitoredAtRaw: Date | string | undefined = (
+            dataToProcess as ProbeMonitorResponse
+          ).monitoredAt;
+          const monitoredAtMs: number = monitoredAtRaw
+            ? OneUptimeDate.fromString(monitoredAtRaw).getTime()
+            : Date.now();
+
+          await MonitorProbeVerdictStore.setVerdict({
+            probeId: currentProbeIdForVerdict.toString().toLowerCase(),
+            monitorId: monitor.id!.toString().toLowerCase(),
+            stepId: stepIdStr,
+            criteriaHash: criteriaHash,
+            hasResult: true,
+            criteriaMetId: response.criteriaMetId || null,
+            statusCriteriaId: response.statusCriteriaId || null,
+            rootCause: response.rootCause || null,
+            statusRootCause: response.statusRootCause || null,
+            checkedAt: Number.isFinite(monitoredAtMs)
+              ? monitoredAtMs
+              : Date.now(),
+          });
+        }
+
         const probeAgreementResult: ProbeAgreementResult =
           await MonitorResourceUtil.checkProbeAgreement({
             monitor: monitor,
@@ -1734,11 +1901,17 @@ export default class MonitorResourceUtil {
             currentRootCause: response.rootCause || null,
             currentStatusCriteriaId: response.statusCriteriaId || null,
             currentStatusRootCause: response.statusRootCause || null,
-            currentProbeId: (dataToProcess as ProbeMonitorResponse).probeId,
+            currentProbeId: currentProbeIdForVerdict,
             monitorProbes: monitorProbesForMonitor || undefined,
             matchHistoryReads: matchHistoryReads,
             seriesBehindStatus: seriesBehindStatus,
             criteriaInEffect: criteriaInEffect,
+            ...(probeLogsSkippedForVerdictCache
+              ? {
+                  logsWereSkipped: true,
+                  peerProbesHaveAnyLog: peerProbesHaveAnyLog,
+                }
+              : {}),
           });
 
         /*
@@ -2244,6 +2417,34 @@ export default class MonitorResourceUtil {
         }
 
         /*
+         * Gate scheduled-maintenance and alert-dependency suppression strictly
+         * behind matched criteria that actually create incidents or alerts
+         * (#11746). Healthy / status-only criteria create neither, and
+         * OpenStack's `isEveryBreachUnderMaintenance` status hold also requires
+         * incident/alert-creating criteria. Skipping suppression checks on
+         * healthy evaluations avoids maintenance & parent-monitor queries on
+         * the 99%+ healthy hot path.
+         */
+        const hasIncidentOrAlertCreatingCriteria: boolean = criteriaFanOut.some(
+          (matched: MatchedCriteriaResult): boolean => {
+            const incidentCriteria: MonitorCriteriaInstance | undefined =
+              criteriaInstanceMap[matched.criteriaId];
+            const alertCriteria: MonitorCriteriaInstance | undefined =
+              criteriaInstanceAlertMap[matched.criteriaId];
+
+            return Boolean(
+              incidentCriteria?.data?.createIncidents ||
+                incidentCriteria?.data?.createAlerts ||
+                alertCriteria?.data?.createAlerts,
+            );
+          },
+        );
+
+        if (hasIncidentOrAlertCreatingCriteria) {
+          await LazyPlatformResourceBreakdownLoader.ensureLoaded(dataToProcess);
+        }
+
+        /*
          * Scheduled-maintenance suppression, computed once and shared by
          * both the incident and alert paths:
          *
@@ -2256,20 +2457,31 @@ export default class MonitorResourceUtil {
          *     every recommended database monitor is ungrouped, so it has no
          *     series for the first half to match. Creation is skipped in the
          *     loop below.
-         *
-         * Cheap on the common path: a monitor with no per-series matches
-         * that names no database costs nothing, and no ongoing maintenance
-         * costs one query.
          */
         const maintenanceSuppression: MonitorMaintenanceSuppressionResult =
-          await MonitorMaintenanceSuppression.getMaintenanceSuppression({
-            monitor: monitor,
-            matchesPerSeries: isPerSeriesEvaluation
-              ? criteriaFanOut.flatMap((matched: MatchedCriteriaResult) => {
-                  return matched.perSeriesMatches;
-                })
-              : undefined,
-          });
+          hasIncidentOrAlertCreatingCriteria
+            ? await MonitorMaintenanceSuppression.getMaintenanceSuppression({
+                monitor: monitor,
+                matchesPerSeries: isPerSeriesEvaluation
+                  ? criteriaFanOut.flatMap((matched: MatchedCriteriaResult) => {
+                      const incidentCriteria:
+                        | MonitorCriteriaInstance
+                        | undefined = criteriaInstanceMap[matched.criteriaId];
+                      const alertCriteria: MonitorCriteriaInstance | undefined =
+                        criteriaInstanceAlertMap[matched.criteriaId];
+
+                      return incidentCriteria?.data?.createIncidents ||
+                        incidentCriteria?.data?.createAlerts ||
+                        alertCriteria?.data?.createAlerts
+                        ? matched.perSeriesMatches
+                        : [];
+                    })
+                  : undefined,
+              })
+            : {
+                suppressedSeriesFingerprints: new Set<string>(),
+                suppressingDatabaseServerIds: [],
+              };
 
         const suppressedSeriesFingerprints: Set<string> =
           maintenanceSuppression.suppressedSeriesFingerprints;
@@ -2304,28 +2516,31 @@ export default class MonitorResourceUtil {
               isSnmpTrapEvent: isSnmpTrapEvent,
               telemetryQuery: telemetryQuery,
               seriesActedOn: allBreachingSeriesFingerprints,
-              isEveryBreachUnderMaintenance:
-                MonitorMaintenanceSuppression.isEveryBreachUnderMaintenance({
-                  monitor: monitor,
-                  isPerSeriesEvaluation: isPerSeriesEvaluation,
-                  criteriaInstance: statusCriteriaInstance,
-                  breachingFingerprints: new Set<string>(
-                    criteriaFanOut.flatMap((matched: MatchedCriteriaResult) => {
-                      const criteria: MonitorCriteriaInstance | undefined =
-                        criteriaInstanceMap[matched.criteriaId];
+              isEveryBreachUnderMaintenance: hasIncidentOrAlertCreatingCriteria
+                ? MonitorMaintenanceSuppression.isEveryBreachUnderMaintenance({
+                    monitor: monitor,
+                    isPerSeriesEvaluation: isPerSeriesEvaluation,
+                    criteriaInstance: statusCriteriaInstance,
+                    breachingFingerprints: new Set<string>(
+                      criteriaFanOut.flatMap(
+                        (matched: MatchedCriteriaResult) => {
+                          const criteria: MonitorCriteriaInstance | undefined =
+                            criteriaInstanceMap[matched.criteriaId];
 
-                      return criteria?.data?.createIncidents ||
-                        criteria?.data?.createAlerts
-                        ? matched.perSeriesMatches.map(
-                            (series: PerSeriesCriteriaMatch): string => {
-                              return series.fingerprint;
-                            },
-                          )
-                        : [];
-                    }),
-                  ),
-                  suppressedFingerprints: suppressedSeriesFingerprints,
-                }),
+                          return criteria?.data?.createIncidents ||
+                            criteria?.data?.createAlerts
+                            ? matched.perSeriesMatches.map(
+                                (series: PerSeriesCriteriaMatch): string => {
+                                  return series.fingerprint;
+                                },
+                              )
+                            : [];
+                        },
+                      ),
+                    ),
+                    suppressedFingerprints: suppressedSeriesFingerprints,
+                  })
+                : false,
               getMonitorStatusName: getMonitorStatusName,
               keepEvaluationLock: keepEvaluationLock,
             });
@@ -2347,17 +2562,22 @@ export default class MonitorResourceUtil {
          * the child's own status must keep tracking reality (status pages,
          * transitive dependency checks); only the redundant paging is
          * silenced. The resolve path for already-open incidents/alerts is
-         * likewise untouched. Zero queries when the monitor has no
-         * dependencies configured.
+         * likewise untouched. Gated behind incident/alert-creating criteria
+         * so healthy checks pay zero queries.
          */
         const dependencySuppression: DependencySuppressionResult =
-          await OpenStackDependencySuppression.forEvaluation({
-            monitor: monitor,
-            suppression:
-              await MonitorDependencySuppression.getDependencySuppression({
+          hasIncidentOrAlertCreatingCriteria
+            ? await OpenStackDependencySuppression.forEvaluation({
                 monitor: monitor,
-              }),
-          });
+                suppression:
+                  await MonitorDependencySuppression.getDependencySuppression({
+                    monitor: monitor,
+                  }),
+              })
+            : {
+                isSuppressed: false,
+                suppressingParents: [],
+              };
 
         /*
          * Freeze the Monitor Summary as it stands right now, before any
@@ -4307,6 +4527,14 @@ export default class MonitorResourceUtil {
      * probe's check as on the result being handled (#10355).
      */
     criteriaInEffect?: CriteriaInEffect | undefined;
+    /*
+     * True when storeResultAndReadProbes skipped detoasting peer probes'
+     * lastMonitoringLog because compact verdicts are cached in Redis (#11746).
+     * Any peer missing from Redis whose row has a non-null lastMonitoringLog
+     * triggers a one-time fallback read via MonitorProbeLastResults.readProbes.
+     */
+    logsWereSkipped?: boolean | undefined;
+    peerProbesHaveAnyLog?: Map<string, boolean> | undefined;
   }): Promise<ProbeAgreementResult> {
     const { monitor, monitorStep, currentCriteriaMetId, currentRootCause } =
       input;
@@ -4422,15 +4650,185 @@ export default class MonitorResourceUtil {
 
     const stepId: string = monitorStep.id.toString();
 
+    /*
+     * O(P) compact probe agreement (#11746): batch-fetch peer probes' cached
+     * compact verdicts in a single Redis MGET instead of re-evaluating all
+     * P-1 other probes' raw lastMonitoringLog payloads from scratch. Falls
+     * back seamlessly to raw re-evaluation whenever a verdict is absent or
+     * stale (criteria changed, Redis cold/disconnected, or time-dependent
+     * criteria).
+     */
+    const canReuseVerdicts: boolean =
+      MonitorProbeVerdictStore.isEnabled() &&
+      MonitorProbeVerdictStore.canReuseCompactVerdict(monitorStep);
+    const criteriaHash: string | null = canReuseVerdicts
+      ? MonitorProbeVerdictStore.getCriteriaHash(monitorStep)
+      : null;
+
+    const currentProbeIdLower: string | null = input.currentProbeId
+      ? input.currentProbeId.toString().toLowerCase()
+      : null;
+
+    let cachedPeerVerdicts: Map<string, CompactProbeVerdict> = new Map<
+      string,
+      CompactProbeVerdict
+    >();
+
+    if (canReuseVerdicts && criteriaHash) {
+      const peerProbeIds: Array<string> = activeProbes
+        .map((mp: MonitorProbe): string => {
+          return mp.probeId?.toString().toLowerCase() || "";
+        })
+        .filter((id: string): boolean => {
+          return Boolean(id) && id !== currentProbeIdLower;
+        });
+
+      if (peerProbeIds.length > 0) {
+        cachedPeerVerdicts = await MonitorProbeVerdictStore.getVerdicts({
+          monitorId: monitor.id!,
+          stepId: stepId,
+          probeIds: peerProbeIds,
+          expectedCriteriaHash: criteriaHash,
+        });
+      }
+    }
+
+    /*
+     * If peer lastMonitoringLog JSONB blobs were skipped on the initial read
+     * and any active peer probe missed the Redis verdict cache (while having a
+     * non-null lastMonitoringLog column in Postgres), perform a one-time
+     * fallback read so those peers can be evaluated and backfilled into Redis.
+     */
+    if (input.logsWereSkipped) {
+      const missingPeersNeedingLog: Array<MonitorProbe> = activeProbes.filter(
+        (mp: MonitorProbe): boolean => {
+          const probeIdLower: string =
+            mp.probeId?.toString().toLowerCase() || "";
+
+          if (!probeIdLower || probeIdLower === currentProbeIdLower) {
+            return false;
+          }
+
+          if (cachedPeerVerdicts.has(probeIdLower)) {
+            return false;
+          }
+
+          if (input.peerProbesHaveAnyLog?.get(probeIdLower) === false) {
+            return false;
+          }
+
+          return !mp.lastMonitoringLog?.[stepId];
+        },
+      );
+
+      if (missingPeersNeedingLog.length > 0) {
+        const fetchedProbes: Array<MonitorProbeOfResult> =
+          await MonitorProbeLastResults.readProbes({
+            monitorId: monitor.id!,
+            judgedStepId: stepId,
+          });
+
+        const fetchedByProbeId: Map<string, ProbeMonitorResponse> = new Map<
+          string,
+          ProbeMonitorResponse
+        >();
+
+        for (const fetched of fetchedProbes) {
+          if (fetched.resultForJudgedStep) {
+            fetchedByProbeId.set(
+              fetched.probeId.toString().toLowerCase(),
+              fetched.resultForJudgedStep,
+            );
+          }
+        }
+
+        for (const mp of missingPeersNeedingLog) {
+          const probeIdLower: string =
+            mp.probeId?.toString().toLowerCase() || "";
+          const fetchedResult: ProbeMonitorResponse | undefined =
+            fetchedByProbeId.get(probeIdLower);
+
+          if (fetchedResult) {
+            mp.lastMonitoringLog = {
+              ...(mp.lastMonitoringLog || {}),
+              [stepId]: fetchedResult,
+            };
+          }
+        }
+      }
+    }
+
+    const verdictsToBackfill: Array<CompactProbeVerdict> = [];
+
     for (const monitorProbe of activeProbes) {
+      const probeIdLower: string =
+        monitorProbe.probeId?.toString().toLowerCase() || "";
+      const isCurrentProbe: boolean = Boolean(
+        currentProbeIdLower && probeIdLower === currentProbeIdLower,
+      );
+
+      let cachedVerdict: CompactProbeVerdict | undefined =
+        !isCurrentProbe && canReuseVerdicts
+          ? cachedPeerVerdicts.get(probeIdLower)
+          : undefined;
+
       const probeResponse: ProbeMonitorResponse | undefined =
         monitorProbe.lastMonitoringLog?.[stepId];
 
-      if (!probeResponse) {
+      /*
+       * If a fresh raw probeResponse was provided directly (e.g. non-skipped
+       * read) and its monitoredAt is strictly newer than the cached verdict,
+       * ignore the stale verdict and re-evaluate.
+       */
+      if (
+        cachedVerdict &&
+        !input.logsWereSkipped &&
+        probeResponse?.monitoredAt
+      ) {
+        const responseMs: number = OneUptimeDate.fromString(
+          probeResponse.monitoredAt,
+        ).getTime();
+
+        if (
+          Number.isFinite(responseMs) &&
+          responseMs > cachedVerdict.checkedAt
+        ) {
+          cachedVerdict = undefined;
+        }
+      }
+
+      if (cachedVerdict) {
+        if (!cachedVerdict.hasResult) {
+          logger.debug(
+            `${monitor.id?.toString()} - Probe ${monitorProbe.probeId?.toString()} has no response for step ${stepId} (cached). Skipping.`,
+          );
+          continue;
+        }
+      } else if (!probeResponse) {
         // No response yet for this step from this probe - skip
         logger.debug(
           `${monitor.id?.toString()} - Probe ${monitorProbe.probeId?.toString()} has no response for step ${stepId}. Skipping.`,
         );
+
+        if (
+          !isCurrentProbe &&
+          canReuseVerdicts &&
+          criteriaHash &&
+          probeIdLower
+        ) {
+          verdictsToBackfill.push({
+            probeId: probeIdLower,
+            monitorId: monitor.id!.toString().toLowerCase(),
+            stepId: stepId,
+            criteriaHash: criteriaHash,
+            hasResult: false,
+            criteriaMetId: null,
+            statusCriteriaId: null,
+            rootCause: null,
+            statusRootCause: null,
+            checkedAt: Date.now(),
+          });
+        }
         continue;
       }
 
@@ -4438,11 +4836,6 @@ export default class MonitorResourceUtil {
       let evaluatedRootCause: string | null = null;
       let evaluatedStatusCriteriaId: string | undefined = undefined;
       let evaluatedStatusRootCause: string | null = null;
-
-      const isCurrentProbe: boolean = Boolean(
-        input.currentProbeId &&
-          monitorProbe.probeId?.toString() === input.currentProbeId.toString(),
-      );
 
       if (isCurrentProbe) {
         /*
@@ -4459,6 +4852,11 @@ export default class MonitorResourceUtil {
         evaluatedRootCause = currentRootCause;
         evaluatedStatusCriteriaId = currentStatusCriteriaId || undefined;
         evaluatedStatusRootCause = currentStatusRootCause;
+      } else if (cachedVerdict) {
+        evaluatedCriteriaMetId = cachedVerdict.criteriaMetId || undefined;
+        evaluatedRootCause = cachedVerdict.rootCause;
+        evaluatedStatusCriteriaId = cachedVerdict.statusCriteriaId || undefined;
+        evaluatedStatusRootCause = cachedVerdict.statusRootCause;
       } else {
         // Evaluate this probe's response against criteria
         const tempResponse: ProbeApiIngestResponse = {
@@ -4476,7 +4874,7 @@ export default class MonitorResourceUtil {
         const evaluatedResponse: ProbeApiIngestResponse =
           await MonitorCriteriaEvaluator.processMonitorStep({
             dataToProcess: MonitorResourceUtil.hydrateStoredProbeResponse(
-              probeResponse,
+              probeResponse!,
             ) as DataToProcess,
             monitorStep: monitorStep,
             monitor: monitor,
@@ -4500,6 +4898,25 @@ export default class MonitorResourceUtil {
           evaluatedStatusCriteriaId === evaluatedCriteriaMetId
             ? evaluatedRootCause
             : null);
+
+        if (canReuseVerdicts && criteriaHash && probeIdLower) {
+          const responseMs: number = probeResponse?.monitoredAt
+            ? OneUptimeDate.fromString(probeResponse.monitoredAt).getTime()
+            : Date.now();
+
+          verdictsToBackfill.push({
+            probeId: probeIdLower,
+            monitorId: monitor.id!.toString().toLowerCase(),
+            stepId: stepId,
+            criteriaHash: criteriaHash,
+            hasResult: true,
+            criteriaMetId: evaluatedCriteriaMetId || null,
+            statusCriteriaId: evaluatedStatusCriteriaId || null,
+            rootCause: evaluatedRootCause || null,
+            statusRootCause: evaluatedStatusRootCause || null,
+            checkedAt: Number.isFinite(responseMs) ? responseMs : Date.now(),
+          });
+        }
       }
 
       if (
@@ -4525,6 +4942,10 @@ export default class MonitorResourceUtil {
         rootCause: evaluatedStatusRootCause,
         probeName: probeName,
       });
+    }
+
+    if (verdictsToBackfill.length > 0) {
+      await MonitorProbeVerdictStore.setVerdicts(verdictsToBackfill);
     }
 
     // Find the criteria with the most agreement

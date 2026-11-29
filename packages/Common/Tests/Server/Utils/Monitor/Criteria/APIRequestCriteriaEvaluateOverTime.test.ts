@@ -1,6 +1,9 @@
 import APIRequestCriteria from "../../../../../Server/Utils/Monitor/Criteria/APIRequestCriteria";
-import MetricService from "../../../../../Server/Services/MetricService";
+import MetricService, {
+  MonitorWindowAggregate,
+} from "../../../../../Server/Services/MetricService";
 import Metric from "../../../../../Models/AnalyticsModels/Metric";
+import { aggregateSamplesInMemory } from "./MonitorWindowAggregateTestHelper";
 import {
   CheckOn,
   CriteriaFilter,
@@ -90,10 +93,16 @@ describe("APIRequestCriteria evaluate over time", () => {
     windowSamples = [];
 
     jest
-      .spyOn(MetricService, "readMonitorWindowRows")
-      .mockImplementation((): Promise<Array<Metric>> => {
-        return Promise.resolve(windowSamples);
-      });
+      .spyOn(MetricService, "aggregateMonitorWindow")
+      .mockImplementation(
+        (
+          input: Parameters<typeof MetricService.aggregateMonitorWindow>[0],
+        ): Promise<MonitorWindowAggregate> => {
+          return Promise.resolve(
+            aggregateSamplesInMemory(windowSamples, input),
+          );
+        },
+      );
   });
 
   afterEach(() => {
@@ -416,7 +425,7 @@ describe("APIRequestCriteria evaluate over time", () => {
 
       const findBySpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
         MetricService,
-        "readMonitorWindowRows",
+        "aggregateMonitorWindow",
       );
 
       const result: string | null = await evaluate({
@@ -462,7 +471,7 @@ describe("APIRequestCriteria evaluate over time", () => {
     test("the metric store is never read for them", async () => {
       const findBySpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
         MetricService,
-        "readMonitorWindowRows",
+        "aggregateMonitorWindow",
       );
 
       await evaluate({

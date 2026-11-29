@@ -1,17 +1,28 @@
 import RunCron from "../../Utils/Cron";
-import runMonitorSweep from "../../Utils/MonitorSweep";
+import runMonitorSweep, {
+  MONITOR_SWEEP_CONCURRENCY,
+  shouldDispatchSweepToQueue,
+} from "../../Utils/MonitorSweep";
+import { forEachWithConcurrency } from "../../Utils/BatchedWork";
+import TelemetryQueueService, {
+  MonitorSweepEvaluationJobData,
+} from "../../../Telemetry/Services/Queue/TelemetryQueueService";
 import OneUptimeDate from "Common/Types/Date";
+import { JSONObject } from "Common/Types/JSON";
 import { CheckOn } from "Common/Types/Monitor/CriteriaFilter";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ServerMonitorResponse from "Common/Types/Monitor/ServerMonitor/ServerMonitorResponse";
+import ObjectID from "Common/Types/ObjectID";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import MonitorService from "Common/Server/Services/MonitorService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import logger from "Common/Server/Utils/Logger";
+import MonitorHeartbeatState from "Common/Server/Utils/Monitor/MonitorHeartbeatState";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ProjectService from "Common/Server/Services/ProjectService";
+
 RunCron(
   "ServerMonitor:CheckOnlineStatus",
   { schedule: EVERY_MINUTE, runOnStartup: false },
@@ -32,86 +43,159 @@ RunCron(
             },
           },
         ],
+        /*
+         * Fetch every field needed to construct ServerMonitorResponse on the
+         * sweep page itself — eliminating the per-monitor Postgres `findOneBy`
+         * triple-fetch (#11746). Freshness since the sweep is verified via one
+         * pipelined Redis `MonitorHeartbeatState.getLatestArrivals` MGET per
+         * page instead of N point SELECTs.
+         */
         select: {
           _id: true,
+          projectId: true,
           monitorSteps: true,
+          serverMonitorRequestReceivedAt: true,
+          createdAt: true,
+          serverMonitorResponse: true,
         },
-        processMonitor: async (monitor: Monitor): Promise<void> => {
-          if (!monitor.monitorSteps) {
+        onPage: async (
+          monitors: Array<Monitor>,
+          context: { isAcquired: () => boolean },
+        ): Promise<void> => {
+          const candidates: Array<Monitor> = monitors.filter(
+            (monitor: Monitor): boolean => {
+              if (!monitor.id || !monitor.monitorSteps) {
+                return false;
+              }
+              return shouldProcessRequest(monitor);
+            },
+          );
+
+          if (candidates.length === 0 || !context.isAcquired()) {
             return;
           }
 
           /*
-           * The sweep already selected monitorSteps, so filter out monitors
-           * with no Is Online criteria here — before paying a per-monitor
-           * re-fetch query for monitors that would be skipped anyway.
+           * One pipelined Redis MGET for the entire page: skips monitors whose
+           * agent reported a fresher heartbeat within the last 3 minutes
+           * (whose Postgres write may still be fenced by MonitorHeartbeatState).
            */
-          if (!shouldProcessRequest(monitor)) {
-            return;
-          }
+          const latestArrivals: Map<string, Date> =
+            await MonitorHeartbeatState.getLatestArrivals({
+              kind: "server-report",
+              monitorIds: candidates.map((monitor: Monitor): ObjectID => {
+                return monitor.id!;
+              }),
+            });
 
-          try {
-            /*
-             * Re-check freshness right before processing: the monitor may
-             * have received a response since the sweep. monitorSteps is
-             * deliberately not re-selected — the Is Online filter already
-             * ran on the sweep row above.
-             */
-            const serverMonitor: Monitor | null =
-              await MonitorService.findOneBy({
-                query: {
-                  _id: monitor.id!,
-                  serverMonitorRequestReceivedAt:
-                    QueryHelper.lessThanEqualToOrNull(threeMinsAgo),
-                },
-                props: {
-                  isRoot: true,
-                },
-                select: {
-                  _id: true,
-                  projectId: true,
-                  serverMonitorRequestReceivedAt: true,
-                  createdAt: true,
-                  serverMonitorResponse: true,
-                },
-              });
+          const cutoffMs: number = threeMinsAgo.getTime();
+          const now: Date = OneUptimeDate.getCurrentDate();
+          const duePayloads: Array<{
+            monitor: Monitor;
+            response: ServerMonitorResponse;
+          }> = [];
 
-            if (!serverMonitor) {
-              // server monitor may have receievd a response in the last 2 minutes
-              return;
+          for (const monitor of candidates) {
+            const monitorIdStr: string = monitor.id!.toString().toLowerCase();
+            const liveArrival: Date | undefined =
+              latestArrivals.get(monitorIdStr);
+
+            if (liveArrival && liveArrival.getTime() > cutoffMs) {
+              // Server monitor received a fresher report in Redis since cutoff.
+              continue;
             }
 
-            if (!serverMonitor.projectId) {
+            if (!monitor.projectId) {
               logger.error(
-                `Server monitor ${serverMonitor.id} does not have a projectId. Skipping.`,
+                `Server monitor ${monitor.id} does not have a projectId. Skipping.`,
               );
-              return;
+              continue;
             }
 
             const serverMonitorResponse: ServerMonitorResponse = {
-              monitorId: serverMonitor.id!,
+              monitorId: monitor.id!,
               onlyCheckRequestReceivedAt: true,
-              projectId: serverMonitor.projectId,
+              projectId: monitor.projectId,
               requestReceivedAt:
-                serverMonitor.serverMonitorRequestReceivedAt ||
-                serverMonitor.serverMonitorResponse?.requestReceivedAt ||
-                serverMonitor.createdAt!,
-              hostname: serverMonitor.serverMonitorResponse?.hostname || "",
-              timeNow: OneUptimeDate.getCurrentDate(),
+                liveArrival ||
+                monitor.serverMonitorRequestReceivedAt ||
+                monitor.serverMonitorResponse?.requestReceivedAt ||
+                monitor.createdAt!,
+              hostname: monitor.serverMonitorResponse?.hostname || "",
+              timeNow: now,
             };
 
-            await MonitorResourceUtil.monitorResource(serverMonitorResponse);
-          } catch (error) {
-            /*
-             * A monitor paused, archived or disabled since the sweep read
-             * it is refused, as expected: logged at debug, and the sweep
-             * goes on (logMonitorEvaluationError, issue #8069).
-             */
-            logMonitorEvaluationError({
-              error: error,
-              message: `Error in ServerMonitor:CheckOnlineStatus for monitorId: ${monitor.id}`,
+            duePayloads.push({
+              monitor: monitor,
+              response: serverMonitorResponse,
             });
           }
+
+          if (duePayloads.length === 0 || !context.isAcquired()) {
+            return;
+          }
+
+          if (shouldDispatchSweepToQueue()) {
+            try {
+              const bulkJobs: Array<MonitorSweepEvaluationJobData> =
+                duePayloads.map(
+                  (entry: {
+                    monitor: Monitor;
+                    response: ServerMonitorResponse;
+                  }): MonitorSweepEvaluationJobData => {
+                    return {
+                      kind: "server-monitor",
+                      monitorId: entry.monitor.id!.toString(),
+                      projectId: entry.monitor.projectId!.toString(),
+                      payload: entry.response as unknown as JSONObject,
+                    };
+                  },
+                );
+              await TelemetryQueueService.addMonitorSweepEvaluationJobsBulk(
+                bulkJobs,
+              );
+              return;
+            } catch (error) {
+              logger.error(
+                `ServerMonitor:CheckOnlineStatus failed to bulk-enqueue ${duePayloads.length} monitor evaluations; falling back to inline evaluation.`,
+              );
+              logger.error(error);
+            }
+          }
+
+          await forEachWithConcurrency<{
+            monitor: Monitor;
+            response: ServerMonitorResponse;
+          }>({
+            items: duePayloads,
+            concurrency: MONITOR_SWEEP_CONCURRENCY,
+            work: async (entry: {
+              monitor: Monitor;
+              response: ServerMonitorResponse;
+            }): Promise<void> => {
+              if (!context.isAcquired()) {
+                return;
+              }
+              await MonitorResourceUtil.monitorResource(entry.response);
+            },
+            onError: (
+              entry: {
+                monitor: Monitor;
+                response: ServerMonitorResponse;
+              },
+              error: unknown,
+            ): void => {
+              /*
+               * A monitor paused, archived or disabled since the sweep read
+               * it is refused, as expected: logged at debug, and the sweep
+               * goes on (logMonitorEvaluationError, issue #8069).
+               */
+              logMonitorEvaluationError({
+                error: error,
+                message: `Error in ServerMonitor:CheckOnlineStatus for monitorId: ${entry.monitor.id}`,
+              });
+            },
+          });
         },
       });
     } catch (error) {

@@ -587,6 +587,7 @@ let navigateSpy: ReturnType<typeof jest.spyOn>;
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
   jest.setSystemTime(NOW);
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.localStorage.clear();
 
   chartsRenders.length = 0;

@@ -4,7 +4,10 @@ import EvaluateOverTime, {
   OverTimeWindowReads,
 } from "../../../../../Server/Utils/Monitor/Criteria/EvaluateOverTime";
 import { CriteriaFilterMatchHistoryReads } from "../../../../../Server/Utils/Monitor/Criteria/CriteriaFilterMatchHistory";
-import MetricService from "../../../../../Server/Services/MetricService";
+import MetricService, {
+  MonitorWindowAggregate,
+} from "../../../../../Server/Services/MetricService";
+import { aggregateSamplesInMemory } from "./MonitorWindowAggregateTestHelper";
 import logger from "../../../../../Server/Utils/Logger";
 import Metric from "../../../../../Models/AnalyticsModels/Metric";
 import {
@@ -58,9 +61,11 @@ const ONE_STEP: MonitorStepSeriesScope = {
   readsRowsWithoutStep: true,
 };
 
-type WindowRead = Parameters<typeof MetricService.readMonitorWindowRows>[0];
+type WindowRead = Parameters<typeof MetricService.aggregateMonitorWindow>[0];
+type RowRead = Parameters<typeof MetricService.readMonitorWindowRows>[0];
 
 let reads: Array<WindowRead> = [];
+let rowReads: Array<RowRead> = [];
 let readError: Error | null = null;
 
 function overTime(input: {
@@ -115,12 +120,27 @@ describe("OverTimeWindowReads", () => {
     jest.setSystemTime(NOW);
 
     reads = [];
+    rowReads = [];
     readError = null;
 
     jest
+      .spyOn(MetricService, "aggregateMonitorWindow")
+      .mockImplementation(
+        async (read: WindowRead): Promise<MonitorWindowAggregate> => {
+          reads.push(read);
+
+          if (readError) {
+            throw readError;
+          }
+
+          return aggregateSamplesInMemory(lastFiveMinutes(1200), read);
+        },
+      );
+
+    jest
       .spyOn(MetricService, "readMonitorWindowRows")
-      .mockImplementation(async (read: WindowRead): Promise<Array<Metric>> => {
-        reads.push(read);
+      .mockImplementation(async (read: RowRead): Promise<Array<Metric>> => {
+        rowReads.push(read);
 
         if (readError) {
           throw readError;
@@ -160,7 +180,8 @@ describe("OverTimeWindowReads", () => {
 
     expect(reads).toHaveLength(1);
     expect(allValues.status).toBe(OverTimeEvaluationStatus.Evaluated);
-    expect(allValues.value).toEqual([1200, 1200, 1200, 1200, 1200]);
+    expect(allValues.value).toEqual([1200]);
+    expect(allValues.sampleCount).toBe(5);
     expect(average.status).toBe(OverTimeEvaluationStatus.Evaluated);
     expect(average.value).toBe(1200);
   });
@@ -301,7 +322,7 @@ describe("OverTimeWindowReads", () => {
       attributes: { monitorStepId: [STEP_A], diskPath: "/" },
     });
 
-    expect(reads).toHaveLength(1);
+    expect(rowReads).toHaveLength(1);
   });
 
   test("every window ends at the moment the reads were made, however long judging takes", async () => {

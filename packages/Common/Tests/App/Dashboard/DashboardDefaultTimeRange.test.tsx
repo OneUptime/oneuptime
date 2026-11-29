@@ -333,13 +333,13 @@ describe("what the dashboard opens on", () => {
         refreshInterval: AutoRefreshInterval.ONE_MINUTE,
       }),
     );
-    const setIntervalSpy: SpyInstance<
+    const setTimeoutSpy: SpyInstance<
       (
         callback: (...args: Array<any>) => void,
         delay?: number,
         ...args: Array<any>
       ) => NodeJS.Timeout
-    > = jest.spyOn(window, "setInterval");
+    > = jest.spyOn(window, "setTimeout");
 
     await renderDashboard();
 
@@ -347,10 +347,12 @@ describe("what the dashboard opens on", () => {
     expect(
       screen.getByRole("button", { name: "Past 1 Day" }),
     ).toBeInTheDocument();
-    // The auto-refresh runs at the dashboard's interval: every minute.
+    // The auto-refresh runs at the dashboard's jittered interval: ~1 minute (±10%).
     expect(
-      setIntervalSpy.mock.calls.some((call: Array<unknown>) => {
-        return call[1] === 60000;
+      setTimeoutSpy.mock.calls.some((call: Array<unknown>) => {
+        return (
+          typeof call[1] === "number" && call[1] >= 54000 && call[1] <= 66000
+        );
       }),
     ).toBe(true);
     expect(screen.getByTitle("Auto-refresh settings")).toHaveTextContent("1m");

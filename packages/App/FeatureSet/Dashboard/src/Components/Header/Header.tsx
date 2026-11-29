@@ -42,6 +42,7 @@ import TelemetryException from "Common/Models/DatabaseModels/TelemetryException"
 import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
+import { DASHBOARD_HEADER_COUNTS_ROUTE } from "Common/Types/Dashboard/DashboardHeaderCounts";
 import DataSecurityIssueStatus from "Common/Types/DataSecurity/DataSecurityIssueStatus";
 import ObjectID from "Common/Types/ObjectID";
 import ProductKey from "Common/Types/Product/ProductKey";
@@ -136,6 +137,14 @@ export const FROM_TABLET_WIDTH_CLASS_NAME: string =
   "max-md:hidden items-center md:flex";
 export const FROM_LAPTOP_WIDTH_CLASS_NAME: string =
   "max-lg:hidden items-center lg:flex";
+
+const readNonNegativeCount: (value: unknown) => number = (
+  value: unknown,
+): number => {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+};
 
 const DashboardHeader: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -313,23 +322,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
 
     countRefreshesRef.current = refreshes;
 
-    // Initial fetch of counts
-    fetchIncidentsCount().catch(() => {
-      // ignore
-    });
-    fetchAlertsCount().catch(() => {
-      // ignore
-    });
-    fetchAlertEpisodesCount().catch(() => {
-      // ignore
-    });
-    fetchIncidentEpisodesCount().catch(() => {
-      // ignore
-    });
-    fetchInvitationsCount().catch(() => {
-      // ignore
-    });
-
     return () => {
       countRefreshesRef.current = null;
       refreshes.incidents.stop();
@@ -342,7 +334,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     fetchAlertsCount,
     fetchAlertEpisodesCount,
     fetchIncidentEpisodesCount,
-    fetchInvitationsCount,
   ]);
 
   /*
@@ -469,162 +460,275 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     ProductKey.AIInsights,
   );
 
+  const hasLoadedBaselineFallbackRef: MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
   useEffect(() => {
     let isCancelled: boolean = false;
 
-    if (!currentProjectId) {
-      setSecurityCasesCount(0);
-      setSecurityApprovalsCount(0);
-      setDataSecurityIssuesCount(0);
-      setDataObservabilityIssuesCount(0);
-      setUnresolvedExceptionsCount(0);
-      setAiInsightsCount(0);
-      return undefined;
-    }
+    const runFallbackCounts: () => void = (): void => {
+      if (!hasLoadedBaselineFallbackRef.current) {
+        hasLoadedBaselineFallbackRef.current = true;
+        fetchIncidentsCount().catch(() => {
+          // ignore
+        });
+        fetchAlertsCount().catch(() => {
+          // ignore
+        });
+        fetchAlertEpisodesCount().catch(() => {
+          // ignore
+        });
+        fetchIncidentEpisodesCount().catch(() => {
+          // ignore
+        });
+        fetchInvitationsCount().catch(() => {
+          // ignore
+        });
+      }
 
-    const projectId: ObjectID = new ObjectID(currentProjectId);
+      if (!currentProjectId) {
+        setSecurityCasesCount(0);
+        setSecurityApprovalsCount(0);
+        setDataSecurityIssuesCount(0);
+        setDataObservabilityIssuesCount(0);
+        setUnresolvedExceptionsCount(0);
+        setAiInsightsCount(0);
+        return;
+      }
 
-    if (isSecurityEventsBellActive) {
-      getSecurityCaseValues(projectId)
-        .then(async (values: SecurityCaseValueLists): Promise<number> => {
-          const openStatusIds: Array<ObjectID> =
-            SecurityCaseStatuses.getOpenStatusIds(values.statuses).map(
-              (id: string): ObjectID => {
-                return new ObjectID(id);
+      const projectId: ObjectID = new ObjectID(currentProjectId);
+
+      if (isSecurityEventsBellActive) {
+        getSecurityCaseValues(projectId)
+          .then(async (values: SecurityCaseValueLists): Promise<number> => {
+            const openStatusIds: Array<ObjectID> =
+              SecurityCaseStatuses.getOpenStatusIds(values.statuses).map(
+                (id: string): ObjectID => {
+                  return new ObjectID(id);
+                },
+              );
+
+            if (openStatusIds.length === 0) {
+              return 0;
+            }
+
+            return await ModelAPI.count<SecurityCase>({
+              modelType: SecurityCase,
+              query: {
+                projectId: projectId,
+                securityCaseStatusId: new Includes(openStatusIds),
               },
-            );
-
-          if (openStatusIds.length === 0) {
-            return 0;
-          }
-
-          return await ModelAPI.count<SecurityCase>({
-            modelType: SecurityCase,
-            query: {
-              projectId: projectId,
-              securityCaseStatusId: new Includes(openStatusIds),
-            },
+            });
+          })
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setSecurityCasesCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setSecurityCasesCount(0);
+            }
           });
-        })
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setSecurityCasesCount(count);
-          }
-        })
-        .catch(() => {
-          if (!isCancelled) {
-            setSecurityCasesCount(0);
-          }
-        });
 
-      ModelAPI.count<SecurityPlaybookRun>({
-        modelType: SecurityPlaybookRun,
-        query: {
-          projectId: projectId,
-          status: SecurityPlaybookRunStatus.WaitingForApproval,
-        },
-      })
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setSecurityApprovalsCount(count);
-          }
+        ModelAPI.count<SecurityPlaybookRun>({
+          modelType: SecurityPlaybookRun,
+          query: {
+            projectId: projectId,
+            status: SecurityPlaybookRunStatus.WaitingForApproval,
+          },
         })
-        .catch(() => {
-          if (!isCancelled) {
-            setSecurityApprovalsCount(0);
-          }
-        });
-    } else {
-      setSecurityCasesCount(0);
-      setSecurityApprovalsCount(0);
-    }
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setSecurityApprovalsCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setSecurityApprovalsCount(0);
+            }
+          });
+      } else {
+        setSecurityCasesCount(0);
+        setSecurityApprovalsCount(0);
+      }
 
-    if (isDataSecurityBellActive) {
-      ModelAPI.count<DataSecurityIssue>({
-        modelType: DataSecurityIssue,
-        query: {
-          projectId: projectId,
-          status: DataSecurityIssueStatus.Open,
-        },
-      })
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setDataSecurityIssuesCount(count);
-          }
+      if (isDataSecurityBellActive) {
+        ModelAPI.count<DataSecurityIssue>({
+          modelType: DataSecurityIssue,
+          query: {
+            projectId: projectId,
+            status: DataSecurityIssueStatus.Open,
+          },
         })
-        .catch(() => {
-          if (!isCancelled) {
-            setDataSecurityIssuesCount(0);
-          }
-        });
-    } else {
-      setDataSecurityIssuesCount(0);
-    }
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setDataSecurityIssuesCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setDataSecurityIssuesCount(0);
+            }
+          });
+      } else {
+        setDataSecurityIssuesCount(0);
+      }
 
-    if (isDataObservabilityBellActive) {
-      DataObservabilityApi.getAttentionCount()
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setDataObservabilityIssuesCount(count);
-          }
-        })
-        .catch(() => {
-          if (!isCancelled) {
-            setDataObservabilityIssuesCount(0);
-          }
-        });
-    } else {
-      setDataObservabilityIssuesCount(0);
-    }
+      if (isDataObservabilityBellActive) {
+        DataObservabilityApi.getAttentionCount()
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setDataObservabilityIssuesCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setDataObservabilityIssuesCount(0);
+            }
+          });
+      } else {
+        setDataObservabilityIssuesCount(0);
+      }
 
-    if (isExceptionsBellActive) {
-      ModelAPI.count<TelemetryException>({
-        modelType: TelemetryException,
-        query: {
-          projectId: projectId,
-          isResolved: false,
-          isArchived: false,
-          mergedIntoTelemetryExceptionId: new IsNull(),
-        },
-      })
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setUnresolvedExceptionsCount(count);
-          }
+      if (isExceptionsBellActive) {
+        ModelAPI.count<TelemetryException>({
+          modelType: TelemetryException,
+          query: {
+            projectId: projectId,
+            isResolved: false,
+            isArchived: false,
+            mergedIntoTelemetryExceptionId: new IsNull(),
+          },
         })
-        .catch(() => {
-          if (!isCancelled) {
-            setUnresolvedExceptionsCount(0);
-          }
-        });
-    } else {
-      setUnresolvedExceptionsCount(0);
-    }
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setUnresolvedExceptionsCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setUnresolvedExceptionsCount(0);
+            }
+          });
+      } else {
+        setUnresolvedExceptionsCount(0);
+      }
 
-    if (isAiInsightsBellActive) {
-      ModelAPI.count<AIInsight>({
-        modelType: AIInsight,
-        query: {
-          projectId: projectId,
-          status: new Includes([
-            AIInsightStatus.ActionRequired,
-            AIInsightStatus.Detected,
-          ]),
-        },
-      })
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setAiInsightsCount(count);
-          }
+      if (isAiInsightsBellActive) {
+        ModelAPI.count<AIInsight>({
+          modelType: AIInsight,
+          query: {
+            projectId: projectId,
+            status: new Includes([
+              AIInsightStatus.ActionRequired,
+              AIInsightStatus.Detected,
+            ]),
+          },
         })
-        .catch(() => {
-          if (!isCancelled) {
-            setAiInsightsCount(0);
-          }
-        });
-    } else {
-      setAiInsightsCount(0);
-    }
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setAiInsightsCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setAiInsightsCount(0);
+            }
+          });
+      } else {
+        setAiInsightsCount(0);
+      }
+    };
+
+    /*
+     * Fetch all notification-bell counts in one batched request (#11751),
+     * falling back gracefully to individual ModelAPI.count() calls on 404
+     * during rolling upgrades or if the batched endpoint is unavailable.
+     */
+    const fetchBatchedCounts: PromiseVoidFunction = async (): Promise<void> => {
+      if (typeof API.post !== "function") {
+        runFallbackCounts();
+        return;
+      }
+
+      try {
+        const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+          await API.post<JSONObject>({
+            url: URL.fromString(APP_API_URL.toString()).addRoute(
+              DASHBOARD_HEADER_COUNTS_ROUTE,
+            ),
+            data: {
+              includeSecurityEvents: isSecurityEventsBellActive,
+              includeDataSecurity: isDataSecurityBellActive,
+              includeDataObservability: isDataObservabilityBellActive,
+              includeExceptions: isExceptionsBellActive,
+              includeAiInsights: isAiInsightsBellActive,
+            },
+            headers: ModelAPI.getCommonHeaders(),
+          });
+
+        if (isCancelled) {
+          return;
+        }
+
+        if (
+          !response ||
+          response instanceof HTTPErrorResponse ||
+          response.isFailure()
+        ) {
+          runFallbackCounts();
+          return;
+        }
+
+        const counts: JSONObject = (response.data || {}) as JSONObject;
+        setIncidentsCount(readNonNegativeCount(counts["incidentsCount"]));
+        setAlertsCount(readNonNegativeCount(counts["alertsCount"]));
+        setAlertEpisodesCount(
+          readNonNegativeCount(counts["alertEpisodesCount"]),
+        );
+        setIncidentEpisodesCount(
+          readNonNegativeCount(counts["incidentEpisodesCount"]),
+        );
+        setInvitationsCount(readNonNegativeCount(counts["invitationsCount"]));
+        setSecurityCasesCount(
+          isSecurityEventsBellActive
+            ? readNonNegativeCount(counts["securityCasesCount"])
+            : 0,
+        );
+        setSecurityApprovalsCount(
+          isSecurityEventsBellActive
+            ? readNonNegativeCount(counts["securityApprovalsCount"])
+            : 0,
+        );
+        setDataSecurityIssuesCount(
+          isDataSecurityBellActive
+            ? readNonNegativeCount(counts["dataSecurityIssuesCount"])
+            : 0,
+        );
+        setDataObservabilityIssuesCount(
+          isDataObservabilityBellActive
+            ? readNonNegativeCount(counts["dataObservabilityIssuesCount"])
+            : 0,
+        );
+        setUnresolvedExceptionsCount(
+          isExceptionsBellActive
+            ? readNonNegativeCount(counts["unresolvedExceptionsCount"])
+            : 0,
+        );
+        setAiInsightsCount(
+          isAiInsightsBellActive
+            ? readNonNegativeCount(counts["aiInsightsCount"])
+            : 0,
+        );
+      } catch {
+        if (!isCancelled) {
+          runFallbackCounts();
+        }
+      }
+    };
+
+    void fetchBatchedCounts();
 
     return () => {
       isCancelled = true;
@@ -636,6 +740,11 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     isDataObservabilityBellActive,
     isExceptionsBellActive,
     isAiInsightsBellActive,
+    fetchIncidentsCount,
+    fetchAlertsCount,
+    fetchAlertEpisodesCount,
+    fetchIncidentEpisodesCount,
+    fetchInvitationsCount,
   ]);
 
   const translator: Translator = useTranslator();

@@ -296,6 +296,7 @@ function drag(from: string, to: string): void {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
   jest.setSystemTime(NOW);
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.localStorage.clear();
   heldLists.length = 0;
   heldHistograms.length = 0;
@@ -339,6 +340,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
   jest.useRealTimers();
   window.history.replaceState({}, "", "/");
 });

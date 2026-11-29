@@ -1,5 +1,7 @@
 import RunCron from "../../Utils/Cron";
+import { forEachWithConcurrency } from "../../Utils/BatchedWork";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import PartialEntity from "Common/Types/Database/PartialEntity";
 import OneUptimeDate from "Common/Types/Date";
@@ -11,12 +13,17 @@ import ProbeBehindUtil, {
 import MonitorProbeService from "Common/Server/Services/MonitorProbeService";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
 import ProbeService from "Common/Server/Services/ProbeService";
+import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import Select from "Common/Server/Types/Database/Select";
 import ProbeStatusMonitorEvaluator from "Common/Server/Utils/Monitor/ProbeStatusMonitorEvaluator";
 import logger from "Common/Server/Utils/Logger";
 import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
+
+const PROBE_BEHIND_WRITE_CONCURRENCY: number = 10;
+const PROBE_BEHIND_BULK_CHUNK_SIZE: number = 500;
 
 /*
  * SAYING WHEN A PROBE IS BEHIND: ITS MONITORS CHECKED, OR ITS NETWORK
@@ -122,6 +129,239 @@ const writeLateWork: (data: {
   });
 };
 
+interface PendingProbeLateWorkUpdate {
+  probeId: ObjectID;
+  lateChecks?: ProbeLateChecks | undefined;
+  latePolls?: ProbeLateDevicePolls | undefined;
+  notifyWatchers?: boolean | undefined;
+}
+
+const getProbeRawQueryRunner: () =>
+  | ((sql: string, params?: Array<unknown>) => Promise<unknown>)
+  | null = ():
+  | ((sql: string, params?: Array<unknown>) => Promise<unknown>)
+  | null => {
+  try {
+    if (typeof ProbeService.getRepository === "function") {
+      const repo: ReturnType<typeof ProbeService.getRepository> =
+        ProbeService.getRepository();
+      if (repo?.manager && typeof repo.manager.query === "function") {
+        return repo.manager.query.bind(repo.manager);
+      }
+    }
+  } catch {
+    // Database not connected (e.g., unit tests mocking updateColumnsByIdWithoutHooks).
+  }
+
+  return null;
+};
+
+/*
+ * Bulk-writes changed Probe late-work columns in a single SQL UPDATE FROM
+ * unnest(...) per chunk (zero hooks, preserving updatedAt) instead of N
+ * sequential per-probe UPDATE statements (#11746). Falls back cleanly to
+ * bounded-concurrency per-probe writes when a raw query runner is unavailable
+ * or the bulk write fails, preserving per-probe failure isolation.
+ */
+const writeLateWorkBatch: (data: {
+  updates: Array<PendingProbeLateWorkUpdate>;
+  errorVerb: "keep" | "clear";
+}) => Promise<Set<string>> = async (data: {
+  updates: Array<PendingProbeLateWorkUpdate>;
+  errorVerb: "keep" | "clear";
+}): Promise<Set<string>> => {
+  const succeededIds: Set<string> = new Set<string>();
+
+  if (data.updates.length === 0) {
+    return succeededIds;
+  }
+
+  const queryRunner:
+    | ((sql: string, params?: Array<unknown>) => Promise<unknown>)
+    | null = getProbeRawQueryRunner();
+
+  if (queryRunner) {
+    try {
+      for (
+        let start: number = 0;
+        start < data.updates.length;
+        start += PROBE_BEHIND_BULK_CHUNK_SIZE
+      ) {
+        const chunk: Array<PendingProbeLateWorkUpdate> = data.updates.slice(
+          start,
+          start + PROBE_BEHIND_BULK_CHUNK_SIZE,
+        );
+
+        const ids: Array<string> = [];
+        const updateChecks: Array<boolean> = [];
+        const checksLateSince: Array<Date | null> = [];
+        const checksLastLateAt: Array<Date | null> = [];
+        const checksLastLateDueAt: Array<Date | null> = [];
+        const updatePolls: Array<boolean> = [];
+        const devicePollsLateSince: Array<Date | null> = [];
+        const devicePollsLastLateAt: Array<Date | null> = [];
+        const devicePollsLastLateDueAt: Array<Date | null> = [];
+
+        for (const item of chunk) {
+          ids.push(item.probeId.toString());
+          updateChecks.push(Boolean(item.lateChecks));
+          checksLateSince.push(item.lateChecks?.checksLateSince ?? null);
+          checksLastLateAt.push(item.lateChecks?.checksLastLateAt ?? null);
+          checksLastLateDueAt.push(
+            item.lateChecks?.checksLastLateDueAt ?? null,
+          );
+          updatePolls.push(Boolean(item.latePolls));
+          devicePollsLateSince.push(
+            item.latePolls?.devicePollsLateSince ?? null,
+          );
+          devicePollsLastLateAt.push(
+            item.latePolls?.devicePollsLastLateAt ?? null,
+          );
+          devicePollsLastLateDueAt.push(
+            item.latePolls?.devicePollsLastLateDueAt ?? null,
+          );
+        }
+
+        await queryRunner(
+          `UPDATE "Probe" AS p
+           SET "checksLateSince" = CASE WHEN u."updateChecks" THEN u."checksLateSince" ELSE p."checksLateSince" END,
+               "checksLastLateAt" = CASE WHEN u."updateChecks" THEN u."checksLastLateAt" ELSE p."checksLastLateAt" END,
+               "checksLastLateDueAt" = CASE WHEN u."updateChecks" THEN u."checksLastLateDueAt" ELSE p."checksLastLateDueAt" END,
+               "devicePollsLateSince" = CASE WHEN u."updatePolls" THEN u."devicePollsLateSince" ELSE p."devicePollsLateSince" END,
+               "devicePollsLastLateAt" = CASE WHEN u."updatePolls" THEN u."devicePollsLastLateAt" ELSE p."devicePollsLastLateAt" END,
+               "devicePollsLastLateDueAt" = CASE WHEN u."updatePolls" THEN u."devicePollsLastLateDueAt" ELSE p."devicePollsLastLateDueAt" END
+           FROM unnest(
+             $1::uuid[],
+             $2::boolean[],
+             $3::timestamptz[],
+             $4::timestamptz[],
+             $5::timestamptz[],
+             $6::boolean[],
+             $7::timestamptz[],
+             $8::timestamptz[],
+             $9::timestamptz[]
+           ) AS u(
+             "_id",
+             "updateChecks",
+             "checksLateSince",
+             "checksLastLateAt",
+             "checksLastLateDueAt",
+             "updatePolls",
+             "devicePollsLateSince",
+             "devicePollsLastLateAt",
+             "devicePollsLastLateDueAt"
+           )
+           WHERE p."_id" = u."_id"
+             AND p."deletedAt" IS NULL`,
+          [
+            ids,
+            updateChecks,
+            checksLateSince,
+            checksLastLateAt,
+            checksLastLateDueAt,
+            updatePolls,
+            devicePollsLateSince,
+            devicePollsLastLateAt,
+            devicePollsLastLateDueAt,
+          ],
+        );
+
+        for (const item of chunk) {
+          succeededIds.add(item.probeId.toString());
+        }
+      }
+
+      return succeededIds;
+    } catch (err) {
+      logger.error(
+        `${PROBE_BEHIND_JOB_NAME}: bulk update failed while attempting to ${data.errorVerb} probe behind status; falling back to per-probe updates.`,
+      );
+      logger.error(err);
+    }
+  }
+
+  const remaining: Array<PendingProbeLateWorkUpdate> = data.updates.filter(
+    (item: PendingProbeLateWorkUpdate): boolean => {
+      return !succeededIds.has(item.probeId.toString());
+    },
+  );
+
+  await forEachWithConcurrency<PendingProbeLateWorkUpdate>({
+    items: remaining,
+    concurrency: PROBE_BEHIND_WRITE_CONCURRENCY,
+    work: async (item: PendingProbeLateWorkUpdate): Promise<void> => {
+      await writeLateWork({
+        probeId: item.probeId,
+        lateChecks: item.lateChecks,
+        latePolls: item.latePolls,
+      });
+      succeededIds.add(item.probeId.toString());
+    },
+    onError: (item: PendingProbeLateWorkUpdate, err: unknown): void => {
+      logger.error(
+        `${PROBE_BEHIND_JOB_NAME}: could not ${data.errorVerb} whether probe ${item.probeId.toString()} is behind; the next reading tries again.`,
+      );
+      logger.error(err);
+    },
+  });
+
+  return succeededIds;
+};
+
+/*
+ * Keyset-paginate Probe rows past LIMIT_MAX so deployments with >1,000 probes
+ * never drop trailing probes (#11746).
+ */
+const forEachProbePage: (data: {
+  baseQuery: Query<Probe>;
+  select: Select<Probe>;
+  onPage: (probes: Array<ProbeWithLateWork>) => Promise<void>;
+}) => Promise<void> = async (data: {
+  baseQuery: Query<Probe>;
+  select: Select<Probe>;
+  onPage: (probes: Array<ProbeWithLateWork>) => Promise<void>;
+}): Promise<void> => {
+  let cursor: ObjectID | null = null;
+
+  for (;;) {
+    const query: Query<Probe> = cursor
+      ? {
+          ...data.baseQuery,
+          _id: QueryHelper.greaterThan(cursor),
+        }
+      : data.baseQuery;
+
+    const page: Array<ProbeWithLateWork> = await ProbeService.findBy({
+      query: query,
+      select: data.select,
+      sort: {
+        _id: SortOrder.Ascending,
+      },
+      skip: 0,
+      limit: LIMIT_MAX,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (page.length === 0) {
+      break;
+    }
+
+    await data.onPage(page);
+
+    if (page.length < LIMIT_MAX) {
+      break;
+    }
+
+    const lastId: ObjectID | null | undefined = page[page.length - 1]?.id;
+    if (!lastId || (cursor && lastId.toString() <= cursor.toString())) {
+      break;
+    }
+    cursor = lastId;
+  }
+};
+
 export const updateProbesBehind: (options?: {
   now?: Date | undefined;
 }) => Promise<void> = async (options?: {
@@ -129,8 +369,8 @@ export const updateProbesBehind: (options?: {
 }): Promise<void> => {
   const now: Date = options?.now || OneUptimeDate.getCurrentDate();
 
-  const connected: Array<ProbeWithLateWork> = await ProbeService.findBy({
-    query: {
+  await forEachProbePage({
+    baseQuery: {
       connectionStatus: ProbeConnectionStatus.Connected,
     },
     select: {
@@ -142,127 +382,142 @@ export const updateProbesBehind: (options?: {
       devicePollsLastLateAt: true,
       devicePollsLastLateDueAt: true,
     },
-    skip: 0,
-    limit: LIMIT_MAX,
-    props: {
-      isRoot: true,
+    onPage: async (connected: Array<ProbeWithLateWork>): Promise<void> => {
+      const probeIds: Array<ObjectID> = connected
+        .map((probe: ProbeWithLateWork): ObjectID | undefined => {
+          return probe.id || undefined;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        });
+
+      const oldestCheckDueAt: Map<string, Date | null> | null =
+        probeIds.length > 0
+          ? await readOldestDueAt({
+              work: "monitor checks",
+              read: (): Promise<Map<string, Date | null>> => {
+                return MonitorProbeService.getOldestWaitingCheckDueAt({
+                  probeIds: probeIds,
+                  dueAt: now,
+                });
+              },
+            })
+          : new Map<string, Date | null>();
+
+      const oldestPollDueAt: Map<string, Date | null> | null =
+        probeIds.length > 0
+          ? await readOldestDueAt({
+              work: "network device polls",
+              read: (): Promise<Map<string, Date | null>> => {
+                return NetworkDeviceService.getOldestWaitingPollDueAt({
+                  probeIds: probeIds,
+                  dueAt: now,
+                });
+              },
+            })
+          : new Map<string, Date | null>();
+
+      const pendingUpdates: Array<PendingProbeLateWorkUpdate> = [];
+
+      for (const probe of connected) {
+        if (!probe.id) {
+          continue;
+        }
+
+        const probeId: string = probe.id.toString();
+
+        const lateChecks: ProbeLateChecks | undefined = oldestCheckDueAt
+          ? ProbeBehindUtil.next({
+              state: probe,
+              isLate: ProbeBehindUtil.isCheckLate({
+                oldestDueAt: oldestCheckDueAt.get(probeId),
+                now: now,
+              }),
+              now: now,
+              oldestDueAt: oldestCheckDueAt.get(probeId),
+            })
+          : undefined;
+
+        const latePolls: ProbeLateDevicePolls | undefined = oldestPollDueAt
+          ? ProbeBehindUtil.lateChecksAsDevicePolls(
+              ProbeBehindUtil.next({
+                state: ProbeBehindUtil.devicePollsAsLateChecks(probe),
+                isLate: ProbeBehindUtil.isCheckLate({
+                  oldestDueAt: oldestPollDueAt.get(probeId),
+                  now: now,
+                }),
+                now: now,
+                oldestDueAt: oldestPollDueAt.get(probeId),
+              }),
+            )
+          : undefined;
+
+        const haveChecksChanged: boolean = Boolean(
+          lateChecks && ProbeBehindUtil.hasChanged(probe, lateChecks),
+        );
+        const havePollsChanged: boolean = Boolean(
+          latePolls && ProbeBehindUtil.hasDevicePollsChanged(probe, latePolls),
+        );
+
+        if (!haveChecksChanged && !havePollsChanged) {
+          continue;
+        }
+
+        const wasBehind: boolean = ProbeBehindUtil.isProbeBehind(probe);
+        const isBehind: boolean = ProbeBehindUtil.isProbeBehind({
+          ...probe,
+          ...(haveChecksChanged ? lateChecks : {}),
+          ...(havePollsChanged ? latePolls : {}),
+        });
+
+        pendingUpdates.push({
+          probeId: probe.id,
+          lateChecks: haveChecksChanged ? lateChecks : undefined,
+          latePolls: havePollsChanged ? latePolls : undefined,
+          notifyWatchers: wasBehind !== isBehind,
+        });
+      }
+
+      const succeededIds: Set<string> = await writeLateWorkBatch({
+        updates: pendingUpdates,
+        errorVerb: "keep",
+      });
+
+      const watchersToNotify: Array<ObjectID> = pendingUpdates
+        .filter((item: PendingProbeLateWorkUpdate): boolean => {
+          return (
+            Boolean(item.notifyWatchers) &&
+            succeededIds.has(item.probeId.toString())
+          );
+        })
+        .map((item: PendingProbeLateWorkUpdate): ObjectID => {
+          return item.probeId;
+        });
+
+      /*
+       * Fell behind, or caught up: the Probe Status monitors watching it are
+       * judged now, not up to a minute from now (never throws).
+       */
+      if (watchersToNotify.length > 0) {
+        await forEachWithConcurrency<ObjectID>({
+          items: watchersToNotify,
+          concurrency: PROBE_BEHIND_WRITE_CONCURRENCY,
+          work: async (probeId: ObjectID): Promise<void> => {
+            await ProbeStatusMonitorEvaluator.evaluateMonitorsWatchingProbe(
+              probeId,
+            );
+          },
+        });
+      }
     },
   });
-
-  const probeIds: Array<ObjectID> = connected
-    .map((probe: ProbeWithLateWork): ObjectID | undefined => {
-      return probe.id || undefined;
-    })
-    .filter((id: ObjectID | undefined): id is ObjectID => {
-      return Boolean(id);
-    });
-
-  const oldestCheckDueAt: Map<string, Date | null> | null =
-    probeIds.length > 0
-      ? await readOldestDueAt({
-          work: "monitor checks",
-          read: (): Promise<Map<string, Date | null>> => {
-            return MonitorProbeService.getOldestWaitingCheckDueAt({
-              probeIds: probeIds,
-              dueAt: now,
-            });
-          },
-        })
-      : new Map<string, Date | null>();
-
-  const oldestPollDueAt: Map<string, Date | null> | null =
-    probeIds.length > 0
-      ? await readOldestDueAt({
-          work: "network device polls",
-          read: (): Promise<Map<string, Date | null>> => {
-            return NetworkDeviceService.getOldestWaitingPollDueAt({
-              probeIds: probeIds,
-              dueAt: now,
-            });
-          },
-        })
-      : new Map<string, Date | null>();
-
-  for (const probe of connected) {
-    if (!probe.id) {
-      continue;
-    }
-
-    const probeId: string = probe.id.toString();
-
-    const lateChecks: ProbeLateChecks | undefined = oldestCheckDueAt
-      ? ProbeBehindUtil.next({
-          state: probe,
-          isLate: ProbeBehindUtil.isCheckLate({
-            oldestDueAt: oldestCheckDueAt.get(probeId),
-            now: now,
-          }),
-          now: now,
-          oldestDueAt: oldestCheckDueAt.get(probeId),
-        })
-      : undefined;
-
-    const latePolls: ProbeLateDevicePolls | undefined = oldestPollDueAt
-      ? ProbeBehindUtil.lateChecksAsDevicePolls(
-          ProbeBehindUtil.next({
-            state: ProbeBehindUtil.devicePollsAsLateChecks(probe),
-            isLate: ProbeBehindUtil.isCheckLate({
-              oldestDueAt: oldestPollDueAt.get(probeId),
-              now: now,
-            }),
-            now: now,
-            oldestDueAt: oldestPollDueAt.get(probeId),
-          }),
-        )
-      : undefined;
-
-    const haveChecksChanged: boolean = Boolean(
-      lateChecks && ProbeBehindUtil.hasChanged(probe, lateChecks),
-    );
-    const havePollsChanged: boolean = Boolean(
-      latePolls && ProbeBehindUtil.hasDevicePollsChanged(probe, latePolls),
-    );
-
-    if (!haveChecksChanged && !havePollsChanged) {
-      continue;
-    }
-
-    try {
-      await writeLateWork({
-        probeId: probe.id,
-        lateChecks: haveChecksChanged ? lateChecks : undefined,
-        latePolls: havePollsChanged ? latePolls : undefined,
-      });
-    } catch (err) {
-      logger.error(
-        `${PROBE_BEHIND_JOB_NAME}: could not keep whether probe ${probeId} is behind; the next reading tries again.`,
-      );
-      logger.error(err);
-      continue;
-    }
-
-    const wasBehind: boolean = ProbeBehindUtil.isProbeBehind(probe);
-    const isBehind: boolean = ProbeBehindUtil.isProbeBehind({
-      ...probe,
-      ...(haveChecksChanged ? lateChecks : {}),
-      ...(havePollsChanged ? latePolls : {}),
-    });
-
-    /*
-     * Fell behind, or caught up: the Probe Status monitors watching it are
-     * judged now, not up to a minute from now (never throws).
-     */
-    if (wasBehind !== isBehind) {
-      await ProbeStatusMonitorEvaluator.evaluateMonitorsWatchingProbe(probe.id);
-    }
-  }
 
   // Not connected: nothing kept, of either.
   const disconnected: Map<string, ObjectID> = new Map<string, ObjectID>();
 
   for (const column of ["checksLateSince", "devicePollsLateSince"] as const) {
-    const probes: Array<ProbeWithLateWork> = await ProbeService.findBy({
-      query: {
+    await forEachProbePage({
+      baseQuery: {
         connectionStatus: QueryHelper.notInOrNull([
           ProbeConnectionStatus.Connected,
         ]),
@@ -271,33 +526,31 @@ export const updateProbesBehind: (options?: {
       select: {
         _id: true,
       },
-      skip: 0,
-      limit: LIMIT_MAX,
-      props: {
-        isRoot: true,
+      onPage: async (probes: Array<ProbeWithLateWork>): Promise<void> => {
+        for (const probe of probes) {
+          if (probe.id) {
+            disconnected.set(probe.id.toString(), probe.id);
+          }
+        }
       },
     });
-
-    for (const probe of probes) {
-      if (probe.id) {
-        disconnected.set(probe.id.toString(), probe.id);
-      }
-    }
   }
 
-  for (const probeId of disconnected.values()) {
-    try {
-      await writeLateWork({
+  if (disconnected.size > 0) {
+    const clearUpdates: Array<PendingProbeLateWorkUpdate> = Array.from(
+      disconnected.values(),
+    ).map((probeId: ObjectID): PendingProbeLateWorkUpdate => {
+      return {
         probeId: probeId,
         lateChecks: ProbeBehindUtil.cleared(),
         latePolls: ProbeBehindUtil.clearedDevicePolls(),
-      });
-    } catch (err) {
-      logger.error(
-        `${PROBE_BEHIND_JOB_NAME}: could not clear whether probe ${probeId.toString()} is behind; the next reading tries again.`,
-      );
-      logger.error(err);
-    }
+      };
+    });
+
+    await writeLateWorkBatch({
+      updates: clearUpdates,
+      errorVerb: "clear",
+    });
   }
 };
 
