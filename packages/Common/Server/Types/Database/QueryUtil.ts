@@ -2,6 +2,7 @@ import Query from "./Query";
 import QueryHelper, { ManyToManyRelatedTable } from "./QueryHelper";
 import UUIDColumnFilter from "./UUIDColumnFilter";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import { getCanonicalModelByType } from "../../../Types/Database/CanonicalModelInstance";
 import EqualToOrNull from "../../../Types/BaseDatabase/EqualToOrNull";
 import GreaterThan from "../../../Types/BaseDatabase/GreaterThan";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
@@ -226,7 +227,8 @@ export default class QueryUtil {
     modelType: { new (): TBaseModel },
     filter: Record<string, unknown>,
   ): void {
-    const model: BaseModel = new modelType();
+    const model: BaseModel =
+      getCanonicalModelByType(modelType) || new modelType();
     const rewritten: Record<string, unknown> = {};
 
     for (const key of Object.keys(filter)) {
@@ -367,7 +369,8 @@ export default class QueryUtil {
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
   ): Query<TBaseModel> {
-    const model: BaseModel = new modelType();
+    const model: BaseModel =
+      getCanonicalModelByType(modelType) || new modelType();
 
     query = query as Query<TBaseModel>;
     const groupedRelationFilters: Array<FindOperator<unknown>> = [];
@@ -1226,7 +1229,9 @@ export default class QueryUtil {
     propertyPath: string,
     labelIds: Array<string | ObjectID>,
   ): FindOperator<unknown> | null {
-    if (propertyPath !== new modelType().getAccessControlColumn()) {
+    const model: BaseModel =
+      getCanonicalModelByType(modelType) || new modelType();
+    if (propertyPath !== model.getAccessControlColumn()) {
       return null;
     }
 
@@ -1247,7 +1252,8 @@ export default class QueryUtil {
     modelType: { new (): TBaseModel },
     linkedTo: LinkedTo,
   ): FindOperator<unknown> {
-    const model: BaseModel = new modelType();
+    const model: BaseModel =
+      getCanonicalModelByType(modelType) || new modelType();
     const isAnyOf: boolean = linkedTo.match === LinkedToMatch.AnyOf;
     const conditions: Array<{
       columnName?: string | undefined;
@@ -1368,7 +1374,8 @@ export default class QueryUtil {
     modelType: { new (): TBaseModel },
     filterGroups: FilterGroups,
   ): FindOperator<unknown> {
-    const model: BaseModel = new modelType();
+    const model: BaseModel =
+      getCanonicalModelByType(modelType) || new modelType();
 
     const groupConditions: Array<{ condition: FindWhereProperty<any> }> =
       filterGroups.groups.map(

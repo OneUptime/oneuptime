@@ -46,15 +46,63 @@ export type RecordValue =
 
 export type Record = Array<RecordValue | Record>;
 
+const FAST_CLONE_ALLOWED_KEYS: ReadonlySet<string> = new Set<string>([
+  "data",
+  "_tableColumns",
+  "_tableColumnsByKey",
+  "_tenantColumn",
+  "_columnAccessControlMap",
+  "_enableWorkflowOn",
+  "_accessControl",
+  "_tableEngine",
+  "_enableRealtimeEventsOn",
+  "_primaryKeys",
+  "_partitionKey",
+  "_shardingKey",
+  "_tableSettings",
+  "_sortKeys",
+  "_defaultSortColumn",
+  "_singularName",
+  "_pluralName",
+  "_tableBillingAccessControl",
+  "_allowAccessIfSubscriptionIsUnpaid",
+  "_tableName",
+  "_crudApiPath",
+  "_enableDocumentation",
+  "_tableDescription",
+  "_isMasterAdminApiDocs",
+  "_projections",
+  "_materializedViews",
+  "_enableMCP",
+  "_ttlExpression",
+]);
+
+const fastTemplateCache: WeakMap<{ new (): CommonModel }, CommonModel | null> =
+  new WeakMap();
+
 export default class CommonModel {
+  protected static readonly FAST_CLONE_SYMBOL: unique symbol = Symbol(
+    "CommonModelFastClone",
+  );
+
   protected data: JSONObject = {};
 
   private _tableColumns: Array<AnalyticsTableColumn> = [];
+  protected _tableColumnsByKey: Map<string, AnalyticsTableColumn> | null = null;
   public get tableColumns(): Array<AnalyticsTableColumn> {
     return this._tableColumns;
   }
   public set tableColumns(v: Array<AnalyticsTableColumn>) {
     this._tableColumns = v;
+    this._tableColumnsByKey = null;
+  }
+
+  protected setTableColumnsWithIndex(
+    columns: Array<AnalyticsTableColumn>,
+    columnsByKey: Map<string, AnalyticsTableColumn>,
+  ): void {
+    this._tableColumns = columns;
+    this._tableColumnsByKey = columnsByKey;
   }
 
   public setColumnValue(
@@ -142,21 +190,70 @@ export default class CommonModel {
   }
 
   public getTableColumn(name: string): AnalyticsTableColumn | null {
-    const column: AnalyticsTableColumn | undefined = this.tableColumns.find(
-      (column: AnalyticsTableColumn) => {
-        return column.key === name;
-      },
-    );
+    if (!this._tableColumnsByKey) {
+      const map: Map<string, AnalyticsTableColumn> = new Map<
+        string,
+        AnalyticsTableColumn
+      >();
 
-    if (!column) {
-      return null;
+      for (const col of this._tableColumns) {
+        if (!map.has(col.key)) {
+          map.set(col.key, col);
+        }
+      }
+
+      this._tableColumnsByKey = map;
     }
 
-    return column;
+    return this._tableColumnsByKey.get(name) || null;
   }
 
   public getTableColumns(): Array<AnalyticsTableColumn> {
     return this.tableColumns;
+  }
+
+  protected static instantiateModel<T extends CommonModel>(modelType: {
+    new (): T;
+  }): T {
+    if (
+      modelType.length === 0 &&
+      (modelType.prototype as Record<symbol, unknown>)[
+        CommonModel.FAST_CLONE_SYMBOL
+      ] === true
+    ) {
+      let template: CommonModel | null | undefined =
+        fastTemplateCache.get(modelType);
+
+      if (template === undefined) {
+        const candidate: T = new modelType();
+        const ownKeys: Array<string> = Object.keys(candidate);
+        const isSafeToClone: boolean = ownKeys.every((key: string): boolean => {
+          return FAST_CLONE_ALLOWED_KEYS.has(key);
+        });
+
+        if (isSafeToClone) {
+          // Ensure the column lookup map is prebuilt on the shared template.
+          if (!candidate._tableColumnsByKey) {
+            candidate.getTableColumn("_id");
+          }
+
+          template = candidate;
+        } else {
+          template = null;
+        }
+
+        fastTemplateCache.set(modelType, template);
+      }
+
+      if (template) {
+        const instance: T = Object.create(modelType.prototype) as T;
+        Object.assign(instance, template);
+        instance.data = {};
+        return instance;
+      }
+    }
+
+    return new modelType();
   }
 
   public static fromJSON<T extends CommonModel>(
@@ -172,7 +269,7 @@ export default class CommonModel {
           continue;
         }
 
-        arr.push(new type().fromJSON(item) as T);
+        arr.push(CommonModel.instantiateModel(type).fromJSON(item) as T);
       }
 
       return arr;
@@ -182,7 +279,7 @@ export default class CommonModel {
       return json as T;
     }
 
-    return new type().fromJSON(json) as T;
+    return CommonModel.instantiateModel(type).fromJSON(json) as T;
   }
 
   public static toJSON<T extends CommonModel>(
@@ -203,18 +300,18 @@ export default class CommonModel {
   public toJSON(): JSONObject {
     const json: JSONObject = {};
 
-    this.tableColumns.forEach((column: AnalyticsTableColumn) => {
-      const recordValue: RecordValue | undefined = this.getColumnValue(
-        column.key,
-      );
+    for (const column of this._tableColumns) {
+      const recordValue: RecordValue | undefined = this.data[column.key] as
+        | RecordValue
+        | undefined;
 
       if (recordValue instanceof CommonModel) {
         json[column.key] = recordValue.toJSON();
-        return;
+        continue;
       }
 
       json[column.key] = recordValue;
-    });
+    }
 
     return JSONFunctions.serialize(json);
   }
@@ -231,7 +328,7 @@ export default class CommonModel {
         continue;
       }
 
-      const model: CommonModel = new modelType();
+      const model: CommonModel = CommonModel.instantiateModel(modelType);
       model.fromJSON(json);
       models.push(model);
     }

@@ -260,6 +260,15 @@ export const getTableColumn: GetTableColumnFunction = <T extends BaseModel>(
   target: T,
   propertyKey: string,
 ): TableColumnMetadata => {
+  const result: {
+    dictionary: Dictionary<TableColumnMetadata>;
+    isClassCache: boolean;
+  } = readTableColumns(target);
+
+  if (result.isClassCache) {
+    return result.dictionary[propertyKey] as TableColumnMetadata;
+  }
+
   return resolveModelType(
     Reflect.getMetadata(
       tableColumn,
@@ -267,6 +276,22 @@ export const getTableColumn: GetTableColumnFunction = <T extends BaseModel>(
       propertyKey,
     ) as TableColumnMetadata,
   ) as TableColumnMetadata;
+};
+
+type GetTableColumnsReadonlyFunction = <T extends BaseModel>(
+  target: T,
+) => Readonly<Dictionary<TableColumnMetadata>>;
+
+/*
+ * Read-only view of the class's column metadata dictionary, without copying.
+ * Callers MUST NOT mutate the returned object.
+ */
+export const getTableColumnsReadonly: GetTableColumnsReadonlyFunction = <
+  T extends BaseModel,
+>(
+  target: T,
+): Readonly<Dictionary<TableColumnMetadata>> => {
+  return readTableColumns(target).dictionary;
 };
 
 type GetTableColumnsFunction = <T extends BaseModel>(
