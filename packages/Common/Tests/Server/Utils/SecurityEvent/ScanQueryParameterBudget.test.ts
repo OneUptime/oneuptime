@@ -298,7 +298,10 @@ describe("the telemetry scans' reads fit one request", () => {
       limit: 50,
     });
 
-    expect(statement.query).toContain("srcIp IN (CAST(unhex({p");
+    // Kept out of ClickHouse's records (#11623): a set built from a subquery.
+    expect(statement.query).toContain(
+      "srcIp IN ((SELECT arrayJoin(CAST(unhex(identity({p",
+    );
     expectWithinBudget("buildFlowsOfAddressesStatement", statement);
     expect(readStatementValues(statement)).toEqual(
       expect.arrayContaining([addresses]),

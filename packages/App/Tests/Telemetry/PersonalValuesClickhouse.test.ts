@@ -1,5 +1,6 @@
 import Log from "Common/Models/AnalyticsModels/Log";
 import Metric from "Common/Models/AnalyticsModels/Metric";
+import NetworkFlow from "Common/Models/AnalyticsModels/NetworkFlow";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import Span from "Common/Models/AnalyticsModels/Span";
 import ThreatIntelIndicator from "Common/Models/AnalyticsModels/ThreatIntelIndicator";
@@ -8,6 +9,7 @@ import ClickhouseDatabase, {
   ClickhouseClient,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import { Results } from "Common/Server/Services/AnalyticsDatabaseService";
+import NetworkTrafficAggregationService from "Common/Server/Services/NetworkTrafficAggregationService";
 import ThreatIntelIndicatorService from "Common/Server/Services/ThreatIntelIndicatorService";
 import { appendAttributeFilters } from "Common/Server/Utils/AnalyticsDatabase/AttributeFilterStatement";
 import { getClickhouseDatabaseName } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
@@ -46,6 +48,7 @@ import {
   buildSecurityTelemetryMentionsStatement,
 } from "Common/Server/Utils/SecurityEvent/Connections/SecurityTelemetryStatements";
 import { buildTextMatchesValue } from "Common/Server/Utils/SecurityEvent/SecurityValueMatch";
+import { buildFlowsOfAddressesStatement } from "Common/Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanStatements";
 import { buildWatchlistTextMatch } from "Common/Server/Utils/SecurityEvent/Watchlists/SecurityWatchlistMatch";
 import HashedAddressSearch, {
   HashedAddressTokens,
@@ -86,10 +89,11 @@ import {
  * down in turn, every constant the initiator folded spelled as its text. So
  * an address a person searched for, beside the project's keyed token for it
  * (the mapping the address vault keeps), a case's emails and addresses, an
- * event's observables, a metric named after a user, a project's own
- * detector pattern and a watchlist's entries all stayed in ClickHouse's
- * records - 6 hours on OneUptime's own server, 30 days under the Altinity
- * operator, forever on a stock one.
+ * event's observables, the addresses a network's flows are read for, a
+ * metric named after a user, a project's own detector pattern and a
+ * watchlist's entries all stayed in ClickHouse's records - 6 hours on
+ * OneUptime's own server, 30 days under the Altinity operator, forever on
+ * a stock one.
  *
  * Each read below is built by the code that sends it, and run beside the
  * same read as it was sent before (statementAsSentBefore): both must read
@@ -173,6 +177,7 @@ const TABLES: Record<string, string> = {
   event: new SecurityEvent().tableName,
   indicator: new ThreatIntelIndicator().tableName,
   metric: new Metric().tableName,
+  flow: new NetworkFlow().tableName,
 };
 
 // One line or row of what ClickHouse wrote down about a query.
@@ -530,6 +535,7 @@ integration(
         new SecurityEvent(),
         new ThreatIntelIndicator(),
         new Metric(),
+        new NetworkFlow(),
       ]) {
         const columns: Statement = new StatementGenerator<typeof model>({
           modelType: model.constructor as never,
@@ -732,6 +738,42 @@ integration(
             };
           },
         ),
+        format: "JSONEachRow",
+      });
+
+      // Network flows: a host's traffic with the address, both ways, and traffic of another.
+      await client.insert({
+        table: `${database}.${TABLES["flow"]!}`,
+        values: [
+          ["10.0.0.5", ADDRESS, 443],
+          [ADDRESS, "10.0.0.5", 22],
+          ["10.0.0.6", "198.51.100.50", 443],
+        ].map((flow: Array<string | number>, index: number): JSONObject => {
+          const [srcIp, dstIp, dstPort] = flow as [string, string, number];
+
+          return {
+            projectId: PROJECT.toString(),
+            networkDeviceId: SERVICE,
+            exporterIp: "10.0.0.1",
+            srcIp,
+            dstIp,
+            srcPort: 40000 + index,
+            dstPort,
+            protocol: 6,
+            octets: 2048,
+            packets: 10,
+            flowStartAt: at(index + 1),
+            flowEndAt: at(index + 1),
+            ingestedAt: at(index + 1),
+            flowFormat: "IPFIX",
+            samplingRate: 1,
+            flowCount: 1,
+            srcName: "",
+            dstName: "",
+            _id: `flow-${index}`,
+            createdAt: at(index + 1),
+          };
+        }),
         format: "JSONEachRow",
       });
 
@@ -1199,6 +1241,40 @@ integration(
             since: null,
             recentSince: SINCE,
           });
+        },
+        values: [ADDRESS],
+        findsRows: true,
+      },
+      {
+        name: "the flow scan: the traffic of the addresses a feed knows",
+        issue: "#11623",
+        statement: (): Statement => {
+          return buildFlowsOfAddressesStatement({
+            projectId: PROJECT,
+            arrivedAfter: SINCE,
+            arrivedUntil: UNTIL,
+            happenedAfter: SINCE,
+            addresses: [ADDRESS, "192.0.2.99"],
+            limit: 100,
+          });
+        },
+        values: [ADDRESS, "192.0.2.99"],
+        findsRows: true,
+      },
+      {
+        name: "Network Traffic: the traffic of the addresses a name was found for",
+        issue: "#11623",
+        statement: (): Statement => {
+          return NetworkTrafficAggregationService.buildAddressTrafficStatement(
+            {
+              projectId: PROJECT,
+              startTime: SINCE,
+              endTime: UNTIL,
+              devices: {},
+              filters: {},
+            },
+            [ADDRESS],
+          );
         },
         values: [ADDRESS],
         findsRows: true,
