@@ -45,6 +45,7 @@ import LIMIT_MAX, { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import BadDataException from "../../Types/Exception/BadDataException";
 import MonitorStepLimit from "../../Types/Monitor/MonitorStepLimit";
 import MonitoringIntervalValidator from "../Utils/Monitor/MonitoringIntervalValidator";
+import MonitorEvaluationConfigCache from "../Utils/Monitor/MonitorEvaluationConfigCache";
 import TelemetryMonitorSchedule from "../Utils/Monitor/TelemetryMonitorSchedule";
 import { JSONObject, JSONValue } from "../../Types/JSON";
 import MonitorType, {
@@ -826,8 +827,13 @@ export class Service extends ProjectReferencesService<Model> {
   @CaptureSpan()
   protected override async onDeleteSuccess(
     onDelete: OnDelete<Model>,
-    _itemIdsBeforeDelete: ObjectID[],
+    itemIdsBeforeDelete: ObjectID[],
   ): Promise<OnDelete<Model>> {
+    if (itemIdsBeforeDelete.length > 0) {
+      await MonitorEvaluationConfigCache.invalidateMonitors(
+        itemIdsBeforeDelete,
+      );
+    }
     /*
      * The monitor has already been deleted from the database at this point.
      * Any failure in the post-delete side effects below (e.g. billing
@@ -2456,10 +2462,33 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   @CaptureSpan()
+  public override async updateColumnsByIdWithoutHooks(input: {
+    id: ObjectID;
+    data: PartialEntity<Model>;
+    expectedData?: PartialEntity<Model>;
+    skipUpdateDateColumn?: boolean;
+    moveVersionOn?: boolean;
+  }): Promise<void> {
+    await super.updateColumnsByIdWithoutHooks(input);
+
+    if (
+      input.data &&
+      MonitorEvaluationConfigCache.touchesCachedColumn(
+        input.data as unknown as Record<string, unknown>,
+      )
+    ) {
+      await MonitorEvaluationConfigCache.invalidateMonitor(input.id);
+    }
+  }
+
+  @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    if (updatedItemIds.length > 0) {
+      await MonitorEvaluationConfigCache.invalidateMonitors(updatedItemIds);
+    }
     /*
      * The status the update wrote, under either of its names: onBeforeUpdate
      * refused two that disagree, so this reads one value.
