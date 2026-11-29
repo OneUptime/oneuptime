@@ -1396,13 +1396,18 @@ export default class AccountChangeReadBack {
       return facts(AccountChangeState.Undone);
     }
 
-    // Each written document whole, where one was cut short (#11551).
-    const written: Array<string> = (
-      await AccountChangeReadBack.readWholePolicyDocuments({
-        session: data.session,
-        change,
-      })
-    ).policyDocuments;
+    /*
+     * Each written document whole, where one was cut short (#11551): worth
+     * reading only when IAM's is a policy to compare them with.
+     */
+    const written: Array<string> = readAwsPolicyDocument(document)
+      ? (
+          await AccountChangeReadBack.readWholePolicyDocuments({
+            session: data.session,
+            change,
+          })
+        ).policyDocuments
+      : change.policyDocuments;
     const reading: AccountChangePolicyDocument = compareInlinePolicyDocument({
       now: document,
       written,

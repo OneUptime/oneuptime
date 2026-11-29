@@ -1021,6 +1021,17 @@ describe("what it asks of AWS", () => {
     expect(requests.lookups).toEqual([]);
   });
 
+  test("nothing is looked up when what IAM holds is no policy: there is nothing to compare it with", async () => {
+    const requests: FakeRequests = newRequests();
+
+    expect(
+      await readBack(changeOf(ATTACK_WRITE), deployRole("not a policy"), {
+        requests,
+      }),
+    ).toEqual(CANNOT_COMPARE);
+    expect(requests.lookups).toEqual([]);
+  });
+
   test("nothing is looked up for a policy that is gone: its list says so", async () => {
     const requests: FakeRequests = newRequests();
 
