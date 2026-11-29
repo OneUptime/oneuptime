@@ -8,6 +8,10 @@ import ModelType from "../Types/ModelType";
 import { OneUptimeToolCallArgs } from "../Types/McpTypes";
 import McpCredentialUtil, { McpCredentialInput } from "../Types/McpCredential";
 import { generateAllFieldsSelect } from "./SelectFieldGenerator";
+import {
+  normalizeQueryValues,
+  normalizeRecordWriteData,
+} from "../Utils/InputNormalizer";
 import MCPLogger from "../Utils/MCPLogger";
 import API from "Common/Utils/API";
 import URL from "Common/Types/API/URL";
@@ -181,9 +185,10 @@ export default class OneUptimeApiService {
    * compose multiple API operations.
    */
   public static async makeAuthenticatedApiCall(data: {
-    method: "POST" | "PUT" | "DELETE";
+    method: "GET" | "POST" | "PUT" | "DELETE";
     path: string;
     body?: JSONObject | undefined;
+    params?: Record<string, string> | undefined;
     credential: McpCredentialInput;
     // The tool the agent called, as a refusal names it.
     toolName?: string | undefined;
@@ -196,11 +201,14 @@ export default class OneUptimeApiService {
      * a generated tool's is: a write that makes a change OneUptime asks a
      * person before is refused before it is sent (Tools/AlwaysAskWrites).
      */
-    const recordWrite: RecordWrite | null = readRecordWriteOfRequest({
-      method: data.method,
-      path: data.path,
-      body: data.body,
-    });
+    const recordWrite: RecordWrite | null =
+      data.method === "GET"
+        ? null
+        : readRecordWriteOfRequest({
+            method: data.method,
+            path: data.path,
+            body: data.body,
+          });
 
     if (recordWrite) {
       await refuseWriteThatAsksAPerson({
@@ -214,14 +222,23 @@ export default class OneUptimeApiService {
     const route: Route = new Route(data.path);
     const headers: Headers = this.buildHeaders(data.credential);
     const url: URL = new URL(this.api.protocol, this.api.hostname, route);
-    const options: { url: URL; headers: Headers; data?: JSONObject } = {
+    const options: {
+      url: URL;
+      headers: Headers;
+      data?: JSONObject;
+      params?: Record<string, string>;
+    } = {
       url,
       headers,
       ...(data.body ? { data: data.body } : {}),
+      ...(data.params ? { params: data.params } : {}),
     };
 
     let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
     switch (data.method) {
+      case "GET":
+        response = await API.get(options);
+        break;
       case "PUT":
         response = await API.put(options);
         break;
@@ -425,7 +442,7 @@ export default class OneUptimeApiService {
         return this.buildCreateData(args, tableName);
 
       case OneUptimeOperation.Update:
-        return this.buildUpdateData(args);
+        return this.buildUpdateData(args, tableName);
 
       case OneUptimeOperation.List:
       case OneUptimeOperation.Count:
@@ -512,10 +529,15 @@ export default class OneUptimeApiService {
       createData[key] = value as JSONValue;
     }
 
+    const normalizedCreateData: JSONObject = normalizeRecordWriteData(
+      tableName,
+      createData,
+    );
+
     return (
       Object.keys(miscDataProps).length > 0
-        ? { data: createData, miscDataProps: miscDataProps }
-        : { data: createData }
+        ? { data: normalizedCreateData, miscDataProps: miscDataProps }
+        : { data: normalizedCreateData }
     ) as JSONObject;
   }
 
@@ -555,7 +577,10 @@ export default class OneUptimeApiService {
     return ids;
   }
 
-  private static buildUpdateData(args: OneUptimeToolCallArgs): JSONObject {
+  private static buildUpdateData(
+    args: OneUptimeToolCallArgs,
+    tableName: string,
+  ): JSONObject {
     const updateData: JSONObject = {};
     const reservedFields: string[] = [
       "id",
@@ -572,7 +597,9 @@ export default class OneUptimeApiService {
       }
     }
 
-    return { data: updateData } as JSONObject;
+    return {
+      data: normalizeRecordWriteData(tableName, updateData),
+    } as JSONObject;
   }
 
   /**
@@ -611,8 +638,14 @@ export default class OneUptimeApiService {
     tableName: string,
     modelType: ModelType,
   ): JSONObject {
+    const normalizedQuery: JSONObject = normalizeQueryValues(
+      tableName,
+      modelType,
+      args.query || {},
+    );
+
     const requestData: JSONObject = {
-      query: args.query || {},
+      query: normalizedQuery,
       select: this.resolveSelect(args.select, tableName, modelType),
       skip: args.skip,
       limit: args.limit,
