@@ -59,6 +59,7 @@ import ScreenSizeType from "Common/Types/ScreenSizeType";
 import API from "Common/Utils/API";
 import MonitorRequestBody from "Common/Utils/Monitor/MonitorRequestBody";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
+import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger from "Common/Server/Utils/Logger";
 import LogSecretValues from "Common/Server/Utils/LogSecretValues";
 import MonitorSecretValueRedaction, {
@@ -243,10 +244,17 @@ export default class MonitorUtil {
 
       /*
        * Its result as the debug log writes it, as a monitor's is: the
-       * values of the secrets filled into the step hidden.
+       * values of the secrets filled into the step hidden. Skip formatting
+       * (and cloning/redacting large response bodies or screenshots) when
+       * DEBUG logging is disabled.
        */
-      logger.debug("Probed monitor test step:");
-      logger.debug(this.writeResultForLog(result, monitorStep));
+      if (
+        typeof logger.isLevelEnabled !== "function" ||
+        logger.isLevelEnabled(ConfigLogLevel.DEBUG)
+      ) {
+        logger.debug("Probed monitor test step:");
+        logger.debug(this.writeResultForLog(result, monitorStep));
+      }
 
       results.push(result);
     }
@@ -405,9 +413,15 @@ export default class MonitorUtil {
        * The response has already been ingested. Log it now and release it
        * before the next step, rather than keeping every body/screenshot in
        * an array until the slowest monitor in the worker's batch finishes.
+       * Skip deep redaction/cloning when DEBUG logging is disabled.
        */
-      logger.debug("Probed monitor step:");
-      logger.debug(this.writeResultForLog(result, monitorStep));
+      if (
+        typeof logger.isLevelEnabled !== "function" ||
+        logger.isLevelEnabled(ConfigLogLevel.DEBUG)
+      ) {
+        logger.debug("Probed monitor step:");
+        logger.debug(this.writeResultForLog(result, monitorStep));
+      }
     }
   }
 
