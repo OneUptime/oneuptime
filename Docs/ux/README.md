@@ -648,7 +648,10 @@ work out, starts from a default for everything else, and folds what most people 
   counts them. The shared table does it for every kind Require Unique Names holds
   (`@UniqueNameWhenRequired`), so a new kind is marked without a line of its own; a list drawn by hand
   marks them with `useTwinMarks`. A mark never says that a record the reader may not read has the
-  name (#11021). Enforced by
+  name (#11021). A marked row offers Rename as its button, a dialog with the name alone, to a reader
+  who may change the kind's name, and to nobody else: a locked Rename would be the row's one button. A
+  list's own action marked Primary keeps the row's button, and Rename sits in its menu (#11398).
+  Enforced by
   [ListsMarkTwinNamesGuard](../../packages/Common/Tests/App/Dashboard/ListsMarkTwinNamesGuard.test.ts).
 - **A column earns its place.** A column that tells the reader nothing they act on goes, as the Type
   column of workflow variables did. Enforced by

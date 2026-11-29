@@ -218,6 +218,11 @@ import {
 import useLiveRows from "./UseLiveRows";
 import useTwinMarks, { TwinMarks, markTwinsInColumn } from "./TwinMarks";
 import {
+  TWIN_RENAME_ACTION,
+  TWIN_RENAME_BUTTON,
+  TWIN_RENAME_DESCRIPTION,
+} from "./TwinMarkWords";
+import {
   EMPTY_LIST_COUNT,
   ListCountState,
   getListCountUpTo,
@@ -440,6 +445,21 @@ export interface BaseTableCallbacks<
     // The Edit dialog's own title for the row it edits (editFormTitle).
     editFormTitle?: string | undefined;
   }) => ReactElement;
+  /*
+   * The dialog that renames one row: the kind's name alone, a taken name
+   * said under the field (a marked row's Rename, TwinMarks, #11398). The
+   * title and description are in the reader's words already. ModelTable
+   * passes it; a table without it offers no Rename.
+   */
+  showRenameModal?:
+    | ((data: {
+        modelIdToEdit: ObjectID;
+        title: string;
+        description: string;
+        onSuccess: (item: TBaseModel) => void;
+        onClose: () => void;
+      }) => ReactElement)
+    | undefined;
 }
 
 export enum ModalTableBulkDefaultActions {
@@ -1909,6 +1929,80 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   });
 
   /*
+   * A MARKED ROW'S RENAME (#11398). The mark asks for a rename, so the row
+   * offers it, as the lists of teams, labels, on-call policies and
+   * schedules do (#9746): Rename, the row's button on a marked row, opens
+   * the kind's name alone (callbacks.showRenameModal), where a taken name
+   * is said under the field, and the list reads its rows - and who shares a
+   * name - again once it is saved.
+   *
+   *   - Only for a reader who may change the kind's name (its column's
+   *     update permission), and only on a row they may change
+   *     (getEditDisabledReason): a locked Rename would be the row's one
+   *     button, and the thing they may do, View, would be in the menu.
+   *   - Every list of a held kind offers it, isEditable or not: most open
+   *     the record to edit it, where it could be renamed too, a click and a
+   *     form away from the mark.
+   *   - A list's own action marked Primary stays the row's button: its
+   *     actions come first, and Rename goes in the ⋯ menu beside them.
+   *   - A list with no twin draws as it always did: no Actions column for
+   *     it, no action on any row.
+   */
+  const [twinBeingRenamed, setTwinBeingRenamed] = useState<TBaseModel | null>(
+    null,
+  );
+
+  const twinRenameKind: string = props.singularName || model.singularName || "";
+
+  const isTwinRenameOffered: boolean =
+    twinMarks.isOn &&
+    Boolean(twinMarks.column) &&
+    model instanceof BaseModel &&
+    Boolean(props.callbacks.showRenameModal) &&
+    PermissionGate.checkColumnUpdate(
+      model as unknown as Parameters<
+        typeof PermissionGate.checkColumnUpdate
+      >[0],
+      twinMarks.column || "",
+      withPrivateRecordGateOptions(
+        { singularName: twinRenameKind || undefined },
+        privateRecordOptions,
+      ),
+    ).isAllowed;
+
+  // A twin is on the list: its Rename needs the Actions column to sit in.
+  const isTwinRenameShown: boolean = isTwinRenameOffered && twinMarks.count > 0;
+
+  const getTwinRenameAction: () => ActionButtonSchema<TBaseModel> | null =
+    (): ActionButtonSchema<TBaseModel> | null => {
+      if (!isTwinRenameShown) {
+        return null;
+      }
+
+      return {
+        title: translateNamedAction(translator, {
+          template: TWIN_RENAME_ACTION,
+          itemName: twinRenameKind,
+        }),
+        rowButtonTitle: tx(TWIN_RENAME_BUTTON),
+        icon: IconProp.Edit,
+        buttonStyleType: ButtonStyleType.NORMAL,
+        // A marked row's button: renaming is what the mark asks for.
+        placement: ActionButtonPlacement.Primary,
+        isVisible: (item: TBaseModel): boolean => {
+          return (
+            twinMarks.isTwin(getRecordIdText(item["_id"])) &&
+            !props.getEditDisabledReason?.(item)
+          );
+        },
+        onClick: (item: TBaseModel, onCompleteAction: VoidFunction): void => {
+          setTwinBeingRenamed(item);
+          onCompleteAction();
+        },
+      };
+    };
+
+  /*
    * Ids are derived over the *whole* declared set, so a column dropping out
    * for lack of permission can never renumber the ones that remain.
    */
@@ -3224,7 +3318,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         (props.isEditable && getActionGate(ModelAction.Update).show) ||
         isViewActionShown ||
         (props.actionButtons && props.actionButtons.length > 0) ||
-        props.showViewIdButton,
+        props.showViewIdButton ||
+        // A marked row's Rename, while a record shares its name (TwinMarks).
+        isTwinRenameShown,
     );
 
     if (showActionsColumn) {
@@ -4778,6 +4874,17 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   const setActionSchema: VoidFunction = () => {
     const actionsSchema: Array<ActionButtonSchema<TBaseModel>> = [];
+
+    /*
+     * A marked row's Rename, ahead of View: the row's button where the mark
+     * is (getTwinRenameAction). The list's own actions still come first.
+     */
+    const twinRename: ActionButtonSchema<TBaseModel> | null =
+      getTwinRenameAction();
+
+    if (twinRename) {
+      actionsSchema.push(twinRename);
+    }
 
     if (props.showViewIdButton) {
       actionsSchema.push({
@@ -7459,6 +7566,40 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               ? new ObjectID(getRecordIdText(currentEditableItem["_id"]))
               : undefined,
           existingItems: modalType === ModalType.Create ? data : undefined,
+        })
+      ) : (
+        <></>
+      )}
+
+      {/*
+       * A marked row's Rename (#11398): the name alone. Saved, the list
+       * reads its rows again, and with them who still shares a name.
+       */}
+      {twinBeingRenamed && props.callbacks.showRenameModal ? (
+        props.callbacks.showRenameModal({
+          modelIdToEdit: new ObjectID(getRecordIdText(twinBeingRenamed["_id"])),
+          title: translateNamedAction(translator, {
+            template: TWIN_RENAME_ACTION,
+            itemName: twinRenameKind,
+          }),
+          description: translator.translateTemplate(TWIN_RENAME_DESCRIPTION, {
+            kind: translatableTerm(twinRenameKind, { inSentence: true }),
+          }),
+          onClose: (): void => {
+            setTwinBeingRenamed(null);
+          },
+          onSuccess: async (): Promise<void> => {
+            setTwinBeingRenamed(null);
+
+            if (!props.hideChangeToasts) {
+              Toast.success(
+                translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
+              );
+            }
+
+            refreshSideMenuCounts();
+            await fetchItems();
+          },
         })
       ) : (
         <></>
