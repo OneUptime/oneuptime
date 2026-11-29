@@ -156,6 +156,7 @@ spec:
         app.kubernetes.io/part-of: oneuptime
         app.kubernetes.io/managed-by: Helm
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $keeper.terminationGracePeriodSeconds "Default" 60) }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" $keeper.nodeSelector | nindent 8 }}
       {{- if $keeper.affinity }}

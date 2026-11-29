@@ -26,7 +26,12 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/component: valkey
         appname: oneuptime
+      annotations:
+        # Roll the Valkey pod whenever valkey.conf.template inputs change (e.g.
+        # maxmemory, io-threads, persistence, resources limit, commonConfiguration).
+        checksum/config: {{ printf "%s|%s|%s|%v|%s|%s" (toString ($valkey.maxmemory | default "")) (toString ($valkey.maxmemoryPercentOfMemoryLimit | default "")) (include "oneuptime.valkey.ioThreads" .) ((($valkey.master).persistence).enabled | default false) (include "oneuptime.valkey.resources" .) (toString ($valkey.commonConfiguration | default "")) | sha256sum }}
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $valkey.master.terminationGracePeriodSeconds "Default" 90) }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" $valkey.master.nodeSelector | nindent 8 }}
       {{- with $valkey.master.affinity }}
@@ -111,6 +116,16 @@ spec:
               name: {{ .Release.Name }}-valkey
               key: valkey-password
               {{- end }}
+        {{- $vkSp := $valkey.startupProbe | default dict }}
+        {{- if ne $vkSp.enabled false }}
+        startupProbe:
+          tcpSocket:
+            port: valkey
+          initialDelaySeconds: {{ $vkSp.initialDelaySeconds | default 5 }}
+          timeoutSeconds: {{ $vkSp.timeoutSeconds | default 5 }}
+          periodSeconds: {{ $vkSp.periodSeconds | default 5 }}
+          failureThreshold: {{ $vkSp.failureThreshold | default 60 }}
+        {{- end }}
         {{- if $valkey.livenessProbe.enabled }}
         {{- /*
           A TCP connect, not a PING. A PING waits its turn behind every command
@@ -186,6 +201,6 @@ spec:
       {{- end }}
       resources:
         requests:
-          storage: {{ $valkey.master.persistence.size }}
+          storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "valkey" "Configured" $valkey.master.persistence.size "StockDefault" "8Gi") }}
   {{- end }}
 {{- end }}

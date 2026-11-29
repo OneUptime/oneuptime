@@ -177,8 +177,9 @@ spec:
               key: api-key
               {{- end }}
         {{- end }}
-        {{- with (default $.Values.extraEnv $.Values.vllm.extraEnv) }}
-        {{- toYaml . | nindent 8 }}
+        {{- $vllmExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.vllm.extraEnv) }}
+        {{- if $vllmExtraEnv }}
+        {{- $vllmExtraEnv | nindent 8 }}
         {{- end }}
         {{- if .Values.vllm.startupProbe.enabled }}
         # The HTTP server only starts listening after model download + load +
@@ -228,8 +229,9 @@ spec:
           mountPath: /data
         - name: shm
           mountPath: /dev/shm
-        {{- with (default $.Values.extraVolumeMounts $.Values.vllm.extraVolumeMounts) }}
-        {{- toYaml . | nindent 8 }}
+        {{- $vllmExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.vllm.extraVolumeMounts) }}
+        {{- if $vllmExtraVolumeMounts }}
+        {{- $vllmExtraVolumeMounts | nindent 8 }}
         {{- end }}
       volumes:
       # vLLM's multiprocess engine uses /dev/shm for shared-memory IPC (and
@@ -244,8 +246,9 @@ spec:
         emptyDir:
           sizeLimit: {{ .Values.vllm.persistence.size }}
       {{- end }}
-      {{- with (default $.Values.extraVolumes $.Values.vllm.extraVolumes) }}
-      {{- toYaml . | nindent 6 }}
+      {{- $vllmExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.vllm.extraVolumes) }}
+      {{- if $vllmExtraVolumes }}
+      {{- $vllmExtraVolumes | nindent 6 }}
       {{- end }}
   {{- if .Values.vllm.persistence.enabled }}
   volumeClaimTemplates:

@@ -1,6 +1,12 @@
-{{- if .Values.pgbouncer.enabled }}
+{{- if eq (include "oneuptime.pgbouncer.enabled" .) "true" }}
 {{- $isExternal := and (not .Values.postgresql.enabled) (not .Values.postgresOperator.cnpg.enabled) }}
 {{- $externalSsl := and $isExternal .Values.externalPostgres.ssl.enabled }}
+{{- $pgbEffPoolSize := include "oneuptime.pgbouncer.effectiveDefaultPoolSize" . | int }}
+{{- $pgbEffMaxDbConn := include "oneuptime.pgbouncer.effectiveMaxDbConnections" . | int }}
+{{- $pgbEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "pgbouncer" "Configured" .Values.pgbouncer.resources) | fromYaml }}
+{{- $pgbExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" .Values.extraEnv "Service" .Values.pgbouncer.extraEnv) }}
+{{- $pgbExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" .Values.extraVolumes "Service" .Values.pgbouncer.extraVolumes) }}
+{{- $pgbExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" .Values.extraVolumeMounts "Service" .Values.pgbouncer.extraVolumeMounts) }}
 # =============================================================================
 # PgBouncer connection pooler (opt-in: pgbouncer.enabled).
 #
@@ -42,10 +48,10 @@ data:
     auth_file = /tmp/userlist.txt
     pool_mode = {{ .Values.pgbouncer.poolMode }}
     max_client_conn = {{ .Values.pgbouncer.maxClientConn | int }}
-    default_pool_size = {{ .Values.pgbouncer.defaultPoolSize | int }}
+    default_pool_size = {{ $pgbEffPoolSize }}
     min_pool_size = {{ .Values.pgbouncer.minPoolSize | int }}
-    {{- if gt (int .Values.pgbouncer.maxDbConnections) 0 }}
-    max_db_connections = {{ .Values.pgbouncer.maxDbConnections | int }}
+    {{- if gt $pgbEffMaxDbConn 0 }}
+    max_db_connections = {{ $pgbEffMaxDbConn }}
     {{- end }}
     server_idle_timeout = {{ .Values.pgbouncer.serverIdleTimeoutSeconds | int }}
     # A statement waits at most this long for a server connection, then is
@@ -85,7 +91,7 @@ metadata:
     app.kubernetes.io/component: pgbouncer
     appname: oneuptime
 spec:
-  replicas: {{ .Values.pgbouncer.replicaCount | default 1 }}
+  replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" .Values "Service" "pgbouncer" "Configured" .Values.pgbouncer.replicaCount "StockDefault" 1) }}
   selector:
     matchLabels:
       app: {{ .Release.Name }}-pgbouncer
@@ -100,13 +106,12 @@ spec:
         appname: oneuptime
       annotations:
         # Roll the pods when the rendered pgbouncer.ini (its inputs) changes.
-        {{- /* extraEnv/extraVolumes/extraVolumeMounts and topologySpreadConstraints are
-               omitted on purpose: they are pod-spec inputs, not pgbouncer.ini inputs, so
-               setting one already changes the pod template and rolls the pods on its own.
-               Leaving them in the hash would instead roll the pooler on the upgrade that
-               merely INTRODUCED the keys, for every install, without the ini changing. */}}
-        checksum/config: {{ printf "%s|%s|%s|%s" (toYaml (omit .Values.pgbouncer "extraEnv" "extraVolumes" "extraVolumeMounts" "topologySpreadConstraints")) (include "oneuptime.postgres.backendHost" .) (include "oneuptime.postgres.backendPort" .) (include "oneuptime.postgres.backendUser" .) | sha256sum }}
+        {{- /* extraEnv/extraVolumes/extraVolumeMounts, topologySpreadConstraints,
+               terminationGracePeriodSeconds and preStopSleepSeconds are omitted
+               on purpose: they are pod-spec inputs, not pgbouncer.ini inputs. */}}
+        checksum/config: {{ printf "%s|%d|%d|%s|%s|%s" (toYaml (omit .Values.pgbouncer "extraEnv" "extraVolumes" "extraVolumeMounts" "topologySpreadConstraints" "terminationGracePeriodSeconds" "preStopSleepSeconds")) $pgbEffPoolSize $pgbEffMaxDbConn (include "oneuptime.postgres.backendHost" .) (include "oneuptime.postgres.backendPort" .) (include "oneuptime.postgres.backendUser" .) | sha256sum }}
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" .Values.pgbouncer.terminationGracePeriodSeconds "Default" (.Values.deployment.terminationGracePeriodSeconds | default 60)) }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -137,6 +142,7 @@ spec:
       - name: pgbouncer
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "pgbouncer" "Default" (printf "%s:%s" .Values.pgbouncer.image.repository (toString .Values.pgbouncer.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.pgbouncer.image.pullPolicy }}
+        {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" .Values.pgbouncer.preStopSleepSeconds "DefaultSeconds" (.Values.deployment.preStopSleepSeconds | default 10)) | nindent 8 }}
         {{- if .Values.pgbouncer.containerSecurityContext }}
         securityContext:
           {{- with .Values.pgbouncer.containerSecurityContext }}
@@ -162,8 +168,8 @@ spec:
         - name: PGB_DB_USER
           value: {{ include "oneuptime.postgres.backendUser" . | quote }}
         {{- include "oneuptime.postgres.backendPasswordEnv" . | nindent 8 }}
-        {{- with (default $.Values.extraEnv $.Values.pgbouncer.extraEnv) }}
-        {{- toYaml . | nindent 8 }}
+        {{- if $pgbExtraEnv }}
+        {{- $pgbExtraEnv | nindent 8 }}
         {{- end }}
         ports:
         - name: pgbouncer
@@ -183,9 +189,9 @@ spec:
           timeoutSeconds: 3
           periodSeconds: 10
           failureThreshold: 5
-        {{- with .Values.pgbouncer.resources }}
+        {{- if $pgbEffResources }}
         resources:
-          {{- toYaml . | nindent 10 }}
+          {{- toYaml $pgbEffResources | nindent 10 }}
         {{- end }}
         volumeMounts:
         - name: config
@@ -198,8 +204,8 @@ spec:
           mountPath: /etc/pgbouncer/tls
           readOnly: true
         {{- end }}
-        {{- with (default $.Values.extraVolumeMounts $.Values.pgbouncer.extraVolumeMounts) }}
-        {{- toYaml . | nindent 8 }}
+        {{- if $pgbExtraVolumeMounts }}
+        {{- $pgbExtraVolumeMounts | nindent 8 }}
         {{- end }}
       volumes:
       - name: config
@@ -215,8 +221,8 @@ spec:
           - key: ssl-ca
             path: server-ca.crt
       {{- end }}
-      {{- with (default $.Values.extraVolumes $.Values.pgbouncer.extraVolumes) }}
-      {{- toYaml . | nindent 6 }}
+      {{- if $pgbExtraVolumes }}
+      {{- $pgbExtraVolumes | nindent 6 }}
       {{- end }}
 ---
 apiVersion: v1

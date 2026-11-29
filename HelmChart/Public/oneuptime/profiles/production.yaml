@@ -60,6 +60,7 @@ home:
       memory: 512Mi
 
 worker:
+  enabled: true
   replicaCount: 2
   resources:
     requests:
@@ -70,6 +71,7 @@ worker:
       memory: 3Gi
 
 telemetryWriter:
+  enabled: true
   replicaCount: 2
   resources:
     requests:
@@ -112,6 +114,11 @@ migrate:
 pgbouncer:
   enabled: true
   replicaCount: 2
+  # Divided cleanly across 2 replicas so 2 x maxDbConnections (400) stays
+  # safely under PostgreSQL's max_connections (500), leaving 100 connections
+  # for replication, superuser, and migrations.
+  defaultPoolSize: 180
+  maxDbConnections: 200
   resources:
     requests:
       cpu: 100m
@@ -145,6 +152,8 @@ clickhouse:
       memory: 16Gi
 
 valkey:
+  # 2gb <= 60% of 4Gi, leaving 40% fork/COW headroom for AOF persistence rewrites.
+  # No CPU limit: Valkey runs commands on one thread and CPU limits cause stalls.
   maxmemory: 2gb
   master:
     persistence:
@@ -155,5 +164,4 @@ valkey:
         cpu: 250m
         memory: 1Gi
       limits:
-        cpu: "1"
-        memory: 3Gi
+        memory: 4Gi
