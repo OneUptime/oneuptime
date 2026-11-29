@@ -1286,7 +1286,9 @@ describe("an address a proxy nothing vouches for forwarded", () => {
       expect(howTo(line)).toBe(
         text(
           translator.translateTemplate(UNVOUCHED_PROXY_LIST_IT, {
-            trustedProxies: translator.translateText(TRUSTED_PROXIES_TITLE),
+            trustedProxies:
+              translator.translateText(TRUSTED_PROXIES_TITLE) ||
+              TRUSTED_PROXIES_TITLE,
           }),
         ),
       );

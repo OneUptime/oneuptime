@@ -153,7 +153,7 @@ const english: Translator = {
 } as unknown as Translator;
 
 function filled(template: string, values: Record<string, string>): string {
-  return english.translateTemplate(template, values as JSONObject);
+  return english.translateTemplate(template, values);
 }
 
 beforeEach(() => {
