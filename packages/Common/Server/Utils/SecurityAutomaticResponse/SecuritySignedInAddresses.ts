@@ -349,11 +349,14 @@ function appendAddressCondition(data: {
     return;
   }
 
+  // Each address's spellings, and its tokens when the project hashes them.
+  const addresses: Array<string> = data.match.values;
+
   data.statement.append(data.expression);
   data.statement.append(
     SQL` IN ${{
       type: TableColumnType.Text,
-      value: new Includes(data.match.values),
+      value: new Includes(addresses),
       keepOutOfPlan: true,
     }}`,
   );

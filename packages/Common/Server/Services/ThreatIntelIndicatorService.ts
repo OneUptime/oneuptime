@@ -222,6 +222,8 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
      * primary key and the bloom filter over indicatorValue prune by as by
      * the list itself.
      */
+    const observables: Array<string> = data.values;
+
     this.appendPerIdentityActiveSubquery(statement, {
       databaseName,
       whereClause: SQL` WHERE projectId = ${{
@@ -229,7 +231,7 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
         value: data.projectId,
       }} AND indicatorValue IN ${{
         type: TableColumnType.Text,
-        value: new Includes(data.values),
+        value: new Includes(observables),
         keepOutOfPlan: true,
       }}`,
       groupByFeedId: true,

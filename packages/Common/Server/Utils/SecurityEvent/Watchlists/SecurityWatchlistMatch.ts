@@ -303,13 +303,15 @@ export function buildWatchlistTextMatch(
 ): Statement {
   const parts: Array<Statement> = [];
 
-  for (const values of splitWatchlistValueParameters(watchlist.exactValues)) {
+  for (const exactValues of splitWatchlistValueParameters(
+    watchlist.exactValues,
+  )) {
     const part: Statement = SQL`lowerUTF8(`;
     part.append(expression);
     part.append(
       SQL`) IN ${{
         type: TableColumnType.Text,
-        value: new Includes(values),
+        value: new Includes(exactValues),
         keepOutOfPlan: true,
       }}`,
     );
