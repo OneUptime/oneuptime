@@ -430,7 +430,8 @@ describe("OTelIngestService service-resolution cache", () => {
       });
 
     expect(create).toHaveBeenCalledTimes(1);
-    expect(findOneBy).toHaveBeenCalledTimes(1);
+    // Cold miss checks telemetryServiceName then falls back to legacy name, then caches.
+    expect(findOneBy).toHaveBeenCalledTimes(2);
     expect(second.primaryEntityId.toString()).toBe(
       first.primaryEntityId.toString(),
     );
@@ -445,7 +446,11 @@ describe("OTelIngestService service-resolution cache", () => {
     const projectId: ObjectID = ObjectID.generate();
     const winner: Service = buildService();
 
-    findOneBy.mockResolvedValueOnce(null).mockResolvedValueOnce(winner);
+    // Cold miss (telemetryServiceName + legacy name fallback), then refetch after create race.
+    findOneBy
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(winner);
     create.mockRejectedValue(new Error("duplicate key value violates unique"));
 
     const first: { primaryEntityId: ObjectID } =
@@ -459,19 +464,23 @@ describe("OTelIngestService service-resolution cache", () => {
         projectId,
       });
 
+    expect(create).toHaveBeenCalledTimes(1);
     expect(first.primaryEntityId.toString()).toBe(winner._id);
     expect(second.primaryEntityId.toString()).toBe(winner._id);
-    // Cold read + refetch, then nothing further.
-    expect(findOneBy).toHaveBeenCalledTimes(2);
+    // Cold read (telemetryServiceName + legacy fallback) + refetch, then nothing further.
+    expect(findOneBy).toHaveBeenCalledTimes(3);
   });
 
   test("does not cache a failure — a later call can still resolve", async () => {
     const projectId: ObjectID = ObjectID.generate();
     const service: Service = buildService();
 
-    findOneBy.mockResolvedValueOnce(null);
+    findOneBy
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null);
     create.mockRejectedValueOnce(new Error("boom"));
-    findOneBy.mockResolvedValueOnce(null);
 
     await expect(
       OTelIngestService.telemetryServiceFromName({
@@ -489,6 +498,43 @@ describe("OTelIngestService service-resolution cache", () => {
       });
 
     expect(recovered.primaryEntityId.toString()).toBe(service._id);
+  });
+
+  /*
+   * Issue #11677: newly ingested services persist both `name` and
+   * `telemetryServiceName`, and lookups match `telemetryServiceName` first
+   * (falling back to legacy rows with `telemetryServiceName IS NULL`), so
+   * renaming a service's display name never spawns a duplicate service.
+   */
+  test("creates new services with telemetryServiceName populated and matches renamed services by telemetryServiceName", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+    const created: Service = buildService();
+    findOneBy.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    create.mockResolvedValueOnce(created);
+
+    await OTelIngestService.telemetryServiceFromName({
+      serviceName: "checkout-api",
+      projectId,
+    });
+
+    expect(create).toHaveBeenCalledTimes(1);
+    const createdModel: Service = (
+      (create.mock.calls[0] as Array<unknown>)[0] as { data: Service }
+    ).data;
+    expect(createdModel.name).toBe("checkout-api");
+    expect(createdModel.telemetryServiceName).toBe("checkout-api");
+
+    // Verify first cold-path query targets telemetryServiceName, fallback targets legacy NULL + name.
+    const firstQuery: JSONObject = (
+      (findOneBy.mock.calls[0] as Array<unknown>)[0] as { query: JSONObject }
+    ).query;
+    const fallbackQuery: JSONObject = (
+      (findOneBy.mock.calls[1] as Array<unknown>)[0] as { query: JSONObject }
+    ).query;
+    expect(firstQuery["telemetryServiceName"]).toBeDefined();
+    expect(firstQuery["name"]).toBeUndefined();
+    expect(fallbackQuery["telemetryServiceName"]).toBeDefined();
+    expect(fallbackQuery["name"]).toBeDefined();
   });
 
   /*

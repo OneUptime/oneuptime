@@ -776,6 +776,58 @@ export default class OTelIngestService {
     };
   }
 
+  private static async findServiceByTelemetryName(data: {
+    serviceName: string;
+    projectId: ObjectID;
+  }): Promise<Service | null> {
+    /*
+     * Match by the dedicated `telemetryServiceName` column first (#11677) so
+     * renaming a service's human Display Name never breaks OTel ingestion or
+     * spawns a duplicate service. Fall back to legacy rows whose
+     * `telemetryServiceName` is still NULL by matching `name`.
+     */
+    const byTelemetryName: Service | null = await ServiceService.findOneBy({
+      query: {
+        projectId: data.projectId,
+        telemetryServiceName: QueryHelper.findWithSameText(data.serviceName),
+      },
+      select: {
+        _id: true,
+        retainTelemetryDataForDays: true,
+        telemetryRetentionConfig: true,
+      },
+      sort: {
+        createdAt: SortOrder.Ascending,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (byTelemetryName) {
+      return byTelemetryName;
+    }
+
+    return await ServiceService.findOneBy({
+      query: {
+        projectId: data.projectId,
+        telemetryServiceName: QueryHelper.isNull(),
+        name: QueryHelper.findWithSameText(data.serviceName),
+      },
+      select: {
+        _id: true,
+        retainTelemetryDataForDays: true,
+        telemetryRetentionConfig: true,
+      },
+      sort: {
+        createdAt: SortOrder.Ascending,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
   @CaptureSpan()
   private static async findOrCreateTelemetryService(data: {
     serviceName: string;
@@ -807,22 +859,9 @@ export default class OTelIngestService {
       await this.getCachedServiceResolution(resolutionCacheKey);
 
     if (!resolution) {
-      const service: Service | null = await ServiceService.findOneBy({
-        query: {
-          projectId: data.projectId,
-          name: QueryHelper.findWithSameText(data.serviceName),
-        },
-        select: {
-          _id: true,
-          retainTelemetryDataForDays: true,
-          telemetryRetentionConfig: true,
-        },
-        sort: {
-          createdAt: SortOrder.Ascending,
-        },
-        props: {
-          isRoot: true,
-        },
+      const service: Service | null = await this.findServiceByTelemetryName({
+        serviceName: data.serviceName,
+        projectId: data.projectId,
       });
 
       if (service) {
@@ -880,6 +919,7 @@ export default class OTelIngestService {
         const newService: Service = new Service();
         newService.projectId = data.projectId;
         newService.name = data.serviceName;
+        newService.telemetryServiceName = data.serviceName;
         newService.description = data.serviceName;
 
         const createdService: Service = await ServiceService.create({
@@ -907,23 +947,11 @@ export default class OTelIngestService {
          * here matters as much as caching it there. A first-contact stampede
          * on a brand-new service.name is exactly when this branch runs hot.
          */
-        const existingService: Service | null = await ServiceService.findOneBy({
-          query: {
+        const existingService: Service | null =
+          await this.findServiceByTelemetryName({
+            serviceName: data.serviceName,
             projectId: data.projectId,
-            name: QueryHelper.findWithSameText(data.serviceName),
-          },
-          select: {
-            _id: true,
-            retainTelemetryDataForDays: true,
-            telemetryRetentionConfig: true,
-          },
-          sort: {
-            createdAt: SortOrder.Ascending,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+          });
 
         if (existingService) {
           const existingResolution: ServiceResolution =

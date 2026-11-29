@@ -266,6 +266,10 @@ import InventoryItemCustomField from "Common/Models/DatabaseModels/InventoryItem
 import InventoryItemCustomFieldServiceInstance, {
   Service as InventoryItemCustomFieldServiceType,
 } from "Common/Server/Services/InventoryItemCustomFieldService";
+import ServiceCustomField from "Common/Models/DatabaseModels/ServiceCustomField";
+import ServiceCustomFieldServiceInstance, {
+  Service as ServiceCustomFieldServiceType,
+} from "Common/Server/Services/ServiceCustomFieldService";
 import InventoryItemRelationshipServiceInstance, {
   InventoryItemRelationshipService as InventoryItemRelationshipServiceType,
 } from "Common/Server/Services/InventoryItemRelationshipService";
@@ -2675,6 +2679,14 @@ const BaseAPIFeatureSet: FeatureSet = {
         InventoryItemCustomField,
         InventoryItemCustomFieldServiceInstance,
       ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CustomFieldDefinitionAPI<
+        ServiceCustomField,
+        ServiceCustomFieldServiceType
+      >(ServiceCustomField, ServiceCustomFieldServiceInstance).getRouter(),
     );
 
     /*
