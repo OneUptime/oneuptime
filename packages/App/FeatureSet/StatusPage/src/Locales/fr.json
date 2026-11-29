@@ -137,7 +137,16 @@
     "declaredAtTime": "Déclaré le {{time}}",
     "report": "Rapport d'incident",
     "notFound": "Vérifiez le lien ou ouvrez l'onglet Incidents de cette page.",
-    "notFoundTitle": "Incident introuvable"
+    "notFoundTitle": "Incident introuvable",
+    "searchLabel": "Rechercher des incidents",
+    "searchPlaceholder": "Rechercher des incidents",
+    "filterByResourceLabel": "Filtrer par ressource",
+    "allResources": "Toutes les ressources",
+    "clearFilters": "Effacer les filtres",
+    "noMatchingTitle": "Aucun incident correspondant",
+    "noMatchingDescription": "Essayez de modifier votre recherche ou votre filtre de ressources.",
+    "loadOlder": "Charger les incidents plus anciens",
+    "showingCount": "Affichage de {{shown}} sur {{total}}"
   },
   "announcements": {
     "title": "Annonces",
@@ -199,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "S'abonner par e-mail",
@@ -250,7 +260,9 @@
       "description": "Toutes nos mises à jour seront envoyées sous forme de requêtes JSON POST à cette URL de webhook.",
       "webhookUrl": "URL du webhook",
       "webhookUrlDescription": "Une requête JSON POST sera envoyée à cette URL à chaque événement de la page de statut.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "Veuillez saisir l’URL de webhook utilisée pour votre abonnement",
+      "manageDescription": "Nous enverrons un lien de gestion d’abonnement à cette URL de webhook."
     },
     "resources": {
       "all": "S'abonner à toutes les ressources",
@@ -279,7 +291,10 @@
       "title": "Confirmer l'abonnement",
       "success": "Abonnement confirmé avec succès",
       "linkNotValid": "Ce lien de confirmation de votre abonnement a expiré ou n'est pas valide. Un lien fonctionne pendant 24 heures après son envoi. Pour en obtenir un nouveau, abonnez-vous à nouveau.",
-      "subscribeAgain": "S'abonner à nouveau"
+      "subscribeAgain": "S'abonner à nouveau",
+      "successTitle": "Abonnement confirmé",
+      "returnToStatusPage": "Retourner à la page de statut",
+      "managePreferences": "Gérer les préférences"
     },
     "unsubscribe": {
       "title": "Se désabonner",
@@ -418,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "Propulsé par OneUptime"
+    "poweredBy": "Propulsé par OneUptime",
+    "rssFeed": "Flux RSS"
   },
   "statusNames": {
     "identified": "Identifié",

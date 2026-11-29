@@ -70,6 +70,7 @@ import {
   STATUS_PAGE_THEME_COLUMN,
 } from "../../Types/StatusPage/StatusPageTheme";
 import Response from "../Utils/Response";
+import StatusPageSubscriberWebhookUtil from "../Utils/StatusPageSubscriberWebhook";
 import BaseAPI from "./BaseAPI";
 import CommonAPI from "./CommonAPI";
 import TestSendAccess from "./TestSendAccess";
@@ -1559,44 +1560,47 @@ export default class StatusPageAPI extends BaseAPI<
             req: req,
           });
 
-          const resources: Array<StatusPageResource> =
-            await StatusPageResourceService.findBy({
-              query: {
-                statusPageId: statusPageId,
-              },
-              select: {
-                _id: true,
-                displayName: true,
-                order: true,
-                statusPageGroup: {
-                  _id: true,
-                  name: true,
-                  order: true,
-                },
-                monitor: {
-                  _id: true,
-                  isArchived: true,
-                },
-              },
-              limit: LIMIT_PER_PROJECT,
-              skip: 0,
-              props: {
-                isRoot: true,
-              },
-            });
-
-          /*
-           * A subscriber cannot pick a resource the page does not show. The
-           * monitor was only read to decide that, so it is not sent. A
-           * resource whose monitor has its monitoring off is still on the
-           * page (as Not monitored), so it can still be picked.
-           */
           const subscribableResources: Array<StatusPageResource> =
-            FrozenMonitorResources.withoutArchivedMonitors(resources);
+            await this.getSubscribableResources(statusPageId);
 
-          for (const resource of subscribableResources) {
-            delete resource.monitor;
-          }
+          return Response.sendEntityArrayResponse(
+            req,
+            res,
+            subscribableResources,
+            new PositiveNumber(subscribableResources.length),
+            StatusPageResource,
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * Token-authenticated resources list for the manage subscription page:
+     * lets a subscriber on a private status page pick resources using their
+     * manage link token without signing in.
+     */
+    this.router.post(
+      `${new this.entityType()
+        .getCrudApiPath()
+        ?.toString()}/resources/:statusPageId/:subscriberId/:token`,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const statusPageId: ObjectID = new ObjectID(
+            req.params["statusPageId"] as string,
+          );
+
+          await this.findSubscriberForManageLink({
+            statusPageId: statusPageId,
+            req: req,
+          });
+
+          const subscribableResources: Array<StatusPageResource> =
+            await this.getSubscribableResources(statusPageId);
+
+          Response.setNoCacheHeaders(res);
 
           return Response.sendEntityArrayResponse(
             req,
@@ -3408,22 +3412,36 @@ export default class StatusPageAPI extends BaseAPI<
       throw new BadDataException(SMS_SIGN_UP_UNAVAILABLE_MESSAGE);
     }
 
+    if (
+      req.body.data["subscriberWebhook"] &&
+      !statusPage.enableWebhookSubscribers
+    ) {
+      logger.debug(
+        `Webhook subscribers not enabled for status page with ID: ${statusPageId}`,
+        getLogAttributesFromRequest(req as any),
+      );
+      throw new BadDataException(
+        "Webhook subscribers not enabled for this status page.",
+      );
+    }
+
     const identifiers: Array<unknown> = [
       req.body.data["subscriberEmail"],
       req.body.data["subscriberPhone"],
       req.body.data["slackWorkspaceName"],
       req.body.data["microsoftTeamsWorkspaceName"],
+      req.body.data["subscriberWebhook"],
     ].filter(Boolean);
 
     const identifierCount: number = identifiers.length;
 
     if (identifierCount === 0) {
       logger.debug(
-        `No email, phone, Slack workspace name or Microsoft Teams workspace name provided to manage a subscription on status page with ID: ${statusPageId}`,
+        `No email, phone, Slack workspace name, Microsoft Teams workspace name or webhook URL provided to manage a subscription on status page with ID: ${statusPageId}`,
         getLogAttributesFromRequest(req as any),
       );
       throw new BadDataException(
-        "Email, phone, Slack workspace name or Microsoft Teams workspace name is required to manage your subscription.",
+        "Email, phone, Slack workspace name, Microsoft Teams workspace name or webhook URL is required to manage your subscription.",
       );
     }
 
@@ -3435,14 +3453,14 @@ export default class StatusPageAPI extends BaseAPI<
      */
     if (identifierCount > 1) {
       throw new BadDataException(
-        "Please provide only one of email, phone, Slack workspace name or Microsoft Teams workspace name.",
+        "Please provide only one of email, phone, Slack workspace name, Microsoft Teams workspace name or webhook URL.",
       );
     }
 
     // The identifier goes straight into the subscriber query, so only plain text is accepted.
     if (typeof identifiers[0] !== "string") {
       throw new BadDataException(
-        "Email, phone, Slack workspace name or Microsoft Teams workspace name must be text.",
+        "Email, phone, Slack workspace name, Microsoft Teams workspace name or webhook URL must be text.",
       );
     }
 
@@ -3466,6 +3484,12 @@ export default class StatusPageAPI extends BaseAPI<
       ? (req.body.data["microsoftTeamsWorkspaceName"] as string)
       : undefined;
 
+    const subscriberWebhookUrl: URL | undefined = req.body.data[
+      "subscriberWebhook"
+    ]
+      ? URL.fromString(req.body.data["subscriberWebhook"] as string)
+      : undefined;
+
     /*
      * Every request for a link is counted, against the caller and against
      * the contact it names (PublicMessageRateLimit), before anything is
@@ -3484,11 +3508,16 @@ export default class StatusPageAPI extends BaseAPI<
         statusPageId,
         slackWorkspaceName,
       );
-    } else {
+    } else if (microsoftTeamsWorkspaceName) {
       contact = PublicMessageRateLimit.forWorkspace(
         PublicMessageChannel.MicrosoftTeams,
         statusPageId,
-        microsoftTeamsWorkspaceName!,
+        microsoftTeamsWorkspaceName,
+      );
+    } else {
+      contact = PublicMessageRateLimit.forWebhook(
+        PublicMessageChannel.Webhook,
+        subscriberWebhookUrl!,
       );
     }
 
@@ -3542,9 +3571,9 @@ export default class StatusPageAPI extends BaseAPI<
         // The language each is written to in (SubscriberLanguage).
         language: true,
       };
-    } else {
+    } else if (microsoftTeamsWorkspaceName) {
       lookupQuery = {
-        microsoftTeamsWorkspaceName: microsoftTeamsWorkspaceName!,
+        microsoftTeamsWorkspaceName: microsoftTeamsWorkspaceName,
       };
       lookupSelect = {
         _id: true,
@@ -3553,19 +3582,31 @@ export default class StatusPageAPI extends BaseAPI<
         // The language each is written to in (SubscriberLanguage).
         language: true,
       };
+    } else {
+      lookupQuery = {
+        subscriberWebhook: subscriberWebhookUrl!,
+      };
+      lookupSelect = {
+        _id: true,
+        subscriberWebhook: true,
+        isAddedByTeam: true,
+        unsubscribeToken: true,
+        // The language each is written to in (SubscriberLanguage).
+        language: true,
+      };
     }
 
     logger.debug(
-      `Looking up subscribers by email: ${email}, phone: ${phone}, Slack workspace: ${slackWorkspaceName}, or Microsoft Teams workspace: ${microsoftTeamsWorkspaceName}`,
+      `Looking up subscribers by email: ${email}, phone: ${phone}, Slack workspace: ${slackWorkspaceName}, Microsoft Teams workspace: ${microsoftTeamsWorkspaceName}, or webhook`,
       getLogAttributesFromRequest(req as any),
     );
 
     /*
-     * An email or phone number is subscribed at most once per status page,
-     * so it is sent one link - that of its oldest subscription, should a
-     * number subscribed under two spellings before the page took each line
-     * once have two. Several channels of one Slack or Teams workspace can be
-     * subscribed under the same workspace name, so every match gets its own
+     * An email, phone number or webhook URL is subscribed at most once per
+     * status page, so it is sent one link - that of its oldest subscription,
+     * should a number subscribed under two spellings before the page took each
+     * line once have two. Several channels of one Slack or Teams workspace can
+     * be subscribed under the same workspace name, so every match gets its own
      * link on its own webhook. Oldest first, so subscriptions added later
      * under the same name cannot push an existing one past the limit.
      */
@@ -3580,7 +3621,9 @@ export default class StatusPageAPI extends BaseAPI<
           createdAt: SortOrder.Ascending,
         },
         limit:
-          email || phone ? 1 : MAX_SUBSCRIBERS_PER_MANAGE_SUBSCRIPTION_REQUEST,
+          email || phone || subscriberWebhookUrl
+            ? 1
+            : MAX_SUBSCRIBERS_PER_MANAGE_SUBSCRIPTION_REQUEST,
         skip: 0,
         props: {
           isRoot: true,
@@ -3692,35 +3735,33 @@ export default class StatusPageAPI extends BaseAPI<
           ),
         ]);
 
-      for (const statusPageSubscriber of subscribers) {
+      for (const subscriber of subscribers) {
         // Only ever the contacts stored on the subscriber, never ones from the request.
-        const subscriberEmail: Email | undefined =
-          statusPageSubscriber.subscriberEmail;
-        const subscriberPhone: Phone | undefined =
-          statusPageSubscriber.subscriberPhone;
+        const subscriberEmail: Email | undefined = subscriber.subscriberEmail;
+        const subscriberPhone: Phone | undefined = subscriber.subscriberPhone;
         const slackIncomingWebhookUrl: URL | undefined =
-          statusPageSubscriber.slackIncomingWebhookUrl;
+          subscriber.slackIncomingWebhookUrl;
         const microsoftTeamsIncomingWebhookUrl: URL | undefined =
-          statusPageSubscriber.microsoftTeamsIncomingWebhookUrl;
+          subscriber.microsoftTeamsIncomingWebhookUrl;
+        const subscriberWebhook: URL | undefined = subscriber.subscriberWebhook;
 
         /*
          * The visitor asked to manage their subscription, so the message
          * links to its Update Subscription page - with the subscription's
          * token, which that page asks for, so only this message's recipient
          * can open it. It also hands templates the unsubscribe link every
-         * other sender passes as unsubscribeUrl: that one works without
-         * signing in, which the manage page on a private status page does not.
+         * other sender passes as unsubscribeUrl.
          */
         const manageUrlink: string =
           StatusPageSubscriberService.getManageSubscriptionLink(
             URL.fromString(statusPageURL),
-            statusPageSubscriber,
+            subscriber,
           ).toString();
 
         const unsubscribeUrl: string =
           StatusPageSubscriberService.getUnsubscribeLink(
             URL.fromString(statusPageURL),
-            statusPageSubscriber,
+            subscriber,
           ).toString();
 
         const manageTemplateVariables: Record<string, string> = {
@@ -3733,7 +3774,7 @@ export default class StatusPageAPI extends BaseAPI<
         const language: string =
           requestLanguage ||
           SubscriberLanguage.getLanguage({
-            subscriber: statusPageSubscriber,
+            subscriber: subscriber,
             statusPage: statusPage,
           });
 
@@ -3906,8 +3947,28 @@ export default class StatusPageAPI extends BaseAPI<
           });
         }
 
+        if (subscriberWebhook) {
+          StatusPageSubscriberWebhookUtil.sendWebhookNotification({
+            webhookUrl: URL.fromString(subscriberWebhook.toString()),
+            isAddedByTeam: subscriber.isAddedByTeam,
+            payload: {
+              eventType: "SubscriberManageSubscription",
+              statusPageId: statusPage.id!.toString(),
+              statusPageName: statusPageNameStr,
+              statusPageUrl: statusPageURL,
+              unsubscribeUrl: unsubscribeUrl,
+              data: {
+                manageSubscriptionUrl: manageUrlink,
+                message: defaultChatMessage,
+              },
+            },
+          }).catch((err: Error) => {
+            logger.error(err, getLogAttributesFromRequest(req as any));
+          });
+        }
+
         logger.debug(
-          `Subscription management link sent to subscriber with ID: ${statusPageSubscriber.id}`,
+          `Subscription management link sent to subscriber with ID: ${subscriber.id}`,
           getLogAttributesFromRequest(req as any),
         );
       }
@@ -3985,15 +4046,33 @@ export default class StatusPageAPI extends BaseAPI<
       req.params["statusPageId"] as string,
     );
 
+    const isUpdateRequest: boolean = Boolean(req.params["subscriberId"]);
+
     logger.debug(
       `Subscribing to status page with ID: ${objectId}`,
       getLogAttributesFromRequest(req as any),
     );
 
-    await this.checkHasReadAccess({
-      statusPageId: objectId,
-      req: req,
-    });
+    /*
+     * A new sign-up on a private status page requires signing in to the page.
+     * Updating an existing subscription through the manage link authorizes via
+     * the subscription's own token (matching /unsubscribe), so a private-page
+     * subscriber can adjust preferences or cancel without signing in, and an
+     * invalid token is refused before reading any page settings.
+     */
+    let verifiedSubscriberForUpdate: StatusPageSubscriber | null = null;
+
+    if (isUpdateRequest) {
+      verifiedSubscriberForUpdate = await this.findSubscriberForManageLink({
+        statusPageId: objectId,
+        req: req,
+      });
+    } else {
+      await this.checkHasReadAccess({
+        statusPageId: objectId,
+        req: req,
+      });
+    }
 
     const statusPage: StatusPage | null = await StatusPageService.findOneBy({
       query: {
@@ -4178,7 +4257,7 @@ export default class StatusPageAPI extends BaseAPI<
 
     let isUpdate: boolean = false;
 
-    if (!req.params["subscriberId"]) {
+    if (!isUpdateRequest) {
       logger.debug(
         `Creating new subscriber for status page with ID: ${objectId}`,
         getLogAttributesFromRequest(req as any),
@@ -4190,10 +4269,7 @@ export default class StatusPageAPI extends BaseAPI<
         getLogAttributesFromRequest(req as any),
       );
 
-      statusPageSubscriber = await this.findSubscriberForManageLink({
-        statusPageId: objectId,
-        req: req,
-      });
+      statusPageSubscriber = verifiedSubscriberForUpdate!;
 
       isUpdate = true;
     }
@@ -4520,6 +4596,51 @@ export default class StatusPageAPI extends BaseAPI<
     return contacts;
   }
 
+  private async getSubscribableResources(
+    statusPageId: ObjectID,
+  ): Promise<Array<StatusPageResource>> {
+    const resources: Array<StatusPageResource> =
+      await StatusPageResourceService.findBy({
+        query: {
+          statusPageId: statusPageId,
+        },
+        select: {
+          _id: true,
+          displayName: true,
+          order: true,
+          statusPageGroup: {
+            _id: true,
+            name: true,
+            order: true,
+          },
+          monitor: {
+            _id: true,
+            isArchived: true,
+          },
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    /*
+     * A subscriber cannot pick a resource the page does not show. The
+     * monitor was only read to decide that, so it is not sent. A
+     * resource whose monitor has its monitoring off is still on the
+     * page (as Not monitored), so it can still be picked.
+     */
+    const subscribableResources: Array<StatusPageResource> =
+      FrozenMonitorResources.withoutArchivedMonitors(resources);
+
+    for (const resource of subscribableResources) {
+      delete resource.monitor;
+    }
+
+    return subscribableResources;
+  }
+
   @CaptureSpan()
   public async getSubscriber(
     req: ExpressRequest,
@@ -4528,30 +4649,16 @@ export default class StatusPageAPI extends BaseAPI<
       req.params["statusPageId"] as string,
     );
 
-    await this.checkHasReadAccess({
-      statusPageId: objectId,
-      req: req,
-    });
-
-    const statusPage: StatusPage | null = await StatusPageService.findOneBy({
-      query: {
-        _id: objectId.toString(),
-      },
-      select: {
-        _id: true,
-        projectId: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (!statusPage) {
-      throw new BadDataException("Status Page not found");
-    }
-
+    /*
+     * Deliberately no checkHasReadAccess: a private status page's subscribers
+     * can manage preferences with their subscription token without signing in
+     * (matching /unsubscribe). BlockedProjectStatusPages guards blocked
+     * projects at the router level, and findSubscriberForManageLink requires
+     * the subscription's constant-time verified token before returning only
+     * that subscription's own contact and choices.
+     */
     return await this.findSubscriberForManageLink({
-      statusPageId: statusPage.id!,
+      statusPageId: objectId,
       req: req,
     });
   }

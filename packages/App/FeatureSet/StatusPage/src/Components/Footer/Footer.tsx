@@ -1,3 +1,4 @@
+import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import Link from "Common/Types/Link";
 import Footer, { FooterLink } from "Common/UI/Components/Footer/Footer";
@@ -6,6 +7,8 @@ import React, { FunctionComponent, ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import LanguageSwitcher from "../LanguageSwitcher/LanguageSwitcher";
 import ThemeSwitch from "../ThemeSwitch/ThemeSwitch";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { useStatusPageTheme } from "../../Utils/StatusPageTheme";
 import { doesStatusPageThemeFollowDevice } from "Common/Types/StatusPage/StatusPageTheme";
 
@@ -23,6 +26,8 @@ export interface ComponentProps {
   copyrightClassName?: string | undefined;
   hidePoweredByOneUptimeBranding?: boolean | undefined;
   enabledLanguages?: Array<string> | null | undefined;
+  isPrivateStatusPage?: boolean | undefined;
+  isPreview?: boolean | undefined;
 }
 
 const StatusPageFooter: FunctionComponent<ComponentProps> = (
@@ -31,6 +36,19 @@ const StatusPageFooter: FunctionComponent<ComponentProps> = (
   const { t } = useTranslation();
   const { theme } = useStatusPageTheme();
   const links: Array<FooterLink> = [...props.links];
+
+  if (!props.isPrivateStatusPage) {
+    const rssRoute: Route = RouteUtil.populateRouteParams(
+      props.isPreview
+        ? (RouteMap[PageMap.PREVIEW_RSS] as Route)
+        : (RouteMap[PageMap.RSS] as Route),
+    );
+    links.push({
+      title: t("footer.rssFeed"),
+      to: rssRoute,
+      openInNewTab: true,
+    });
+  }
 
   if (!props.hidePoweredByOneUptimeBranding) {
     /*
