@@ -1,7 +1,6 @@
 import Email from "../../Types/Email";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject } from "../../Types/JSON";
-import JSONFunctions from "../../Types/JSONFunctions";
 import JSONWebTokenData from "../../Types/JsonWebTokenData";
 import JsonWebTokenPurpose from "../../Types/JsonWebTokenPurpose";
 import Name from "../../Types/Name";
@@ -496,17 +495,28 @@ class JSONWebToken {
     token: string,
     options?: DecodeOptions,
   ): JSONObject {
-    // The key object jsonwebtoken would make of the key (see signJsonPayload).
-    const decodedToken: string = JSON.stringify(
-      jwt.verify(
-        token,
-        JsonWebTokenKeys.forVerifying(TokenSigningKey.get()) as jwt.Secret,
-        options?.acceptExpired ? { ignoreExpiration: true } : undefined,
-      ) as string,
+    /*
+     * The key object jsonwebtoken would make of the key (see signJsonPayload).
+     * jwt.verify() already parses JSON object claims directly; validate the
+     * shape without an extra JSON.stringify + JSON.parse round-trip.
+     */
+    const verified: unknown = jwt.verify(
+      token,
+      JsonWebTokenKeys.forVerifying(TokenSigningKey.get()) as jwt.Secret,
+      options?.acceptExpired ? { ignoreExpiration: true } : undefined,
     );
-    const decoded: JSONObject = JSONFunctions.parseJSONObject(decodedToken);
 
-    return decoded;
+    if (Array.isArray(verified)) {
+      throw new Error("Expected JSONObject, but got JSONArray");
+    }
+
+    if (verified === null || typeof verified !== "object") {
+      throw new Error(
+        `Expected JSONObject, but got ${verified === null ? "null" : typeof verified}`,
+      );
+    }
+
+    return verified as JSONObject;
   }
 
   /*

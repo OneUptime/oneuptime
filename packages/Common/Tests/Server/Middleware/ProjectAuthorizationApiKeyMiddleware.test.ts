@@ -115,6 +115,7 @@ describe("ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware", () => {
    * lookups it actually wants to succeed, so nothing passes by accident.
    */
   beforeEach(() => {
+    ProjectMiddleware.clearMasterApiKeyCache();
     jest.clearAllMocks();
     // Not a blocked project: that refusal has suites of its own (BlockedProject*).
     jest.spyOn(ProjectService, "isProjectBlocked").mockResolvedValue(false);

@@ -1,4 +1,5 @@
 import DatabaseService from "./DatabaseService";
+import ProjectMiddleware from "../Middleware/ProjectAuthorization";
 import { StatementContext } from "../Utils/Database/StatementOutcome";
 import Model from "../../Models/DatabaseModels/GlobalConfig";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
@@ -1648,6 +1649,8 @@ export class Service extends DatabaseService<Model> {
       );
     }
 
+    ProjectMiddleware.forgetMasterApiKeyConfig();
+
     return masterApiKey;
   }
 
@@ -2541,6 +2544,21 @@ export class Service extends DatabaseService<Model> {
 
     if (masterApiKeySwitch) {
       logger.info(masterApiKeySwitch);
+    }
+
+    const updatedMasterApiKeyFields: {
+      masterApiKey?: unknown;
+      isMasterApiKeyEnabled?: unknown;
+    } = onUpdate.updateBy.data as {
+      masterApiKey?: unknown;
+      isMasterApiKeyEnabled?: unknown;
+    };
+
+    if (
+      updatedMasterApiKeyFields.masterApiKey !== undefined ||
+      updatedMasterApiKeyFields.isMasterApiKeyEnabled !== undefined
+    ) {
+      ProjectMiddleware.forgetMasterApiKeyConfig();
     }
 
     if (

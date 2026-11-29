@@ -99,6 +99,7 @@ import Timezone from "../../Types/Timezone";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
 import Redis from "../Infrastructure/Redis";
+import ProjectMiddleware from "../Middleware/ProjectAuthorization";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
 import { MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
 import EmailChangeConfirmation, {
@@ -358,6 +359,7 @@ export class Service extends DatabaseService<Model> {
 
     this.accountStandingCache.delete(key);
     this.accountStandingLookups.delete(key);
+    ProjectMiddleware.forgetMasterAdminUser();
   }
 
   /*
@@ -618,6 +620,9 @@ export class Service extends DatabaseService<Model> {
     _onCreate: OnCreate<Model>,
     createdItem: Model,
   ): Promise<Model> {
+    if (createdItem.isMasterAdmin === true) {
+      ProjectMiddleware.forgetMasterAdminUser();
+    }
     /*
      * The operator's Slack channel hears of every new user
      * (OperatorSlackNotice), in the background: the signup waits on no
@@ -1599,6 +1604,15 @@ export class Service extends DatabaseService<Model> {
       for (const userId of updatedItemIds) {
         this.forgetAccountStanding(userId);
       }
+    }
+
+    if (
+      onUpdate &&
+      (onUpdate.updateBy.data.isMasterAdmin !== undefined ||
+        onUpdate.updateBy.data.email !== undefined ||
+        onUpdate.updateBy.data.name !== undefined)
+    ) {
+      ProjectMiddleware.forgetMasterAdminUser();
     }
 
     /*
