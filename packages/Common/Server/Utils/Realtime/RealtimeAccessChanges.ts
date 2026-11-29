@@ -4,6 +4,7 @@ import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import logger from "../Logger";
 import RealtimeReaders from "./RealtimeReaders";
 import RealtimeSessions from "./RealtimeSessions";
+import UserPermissionUtil from "../UserPermission/UserPermission";
 import type { Service as GlobalConfigServiceType } from "../../Services/GlobalConfigService";
 import type { ProjectService as ProjectServiceType } from "../../Services/ProjectService";
 import type { TeamMemberService as TeamMemberServiceType } from "../../Services/TeamMemberService";
@@ -477,6 +478,10 @@ export default class RealtimeAccessChanges {
         case RealtimeAccessChangeKind.PermissionsChanged: {
           if (change.userId) {
             RealtimeReaders.forgetUser(change.userId, change.projectId);
+            UserPermissionUtil.forgetCachedPermissionsForUser(
+              change.userId,
+              change.projectId,
+            );
 
             // Their teams, for the Owned scope: in the project, or in every one.
             RealtimeAccessChanges.getTeamMemberService().forgetTeamIdsForUser(
@@ -485,6 +490,9 @@ export default class RealtimeAccessChanges {
             );
           } else if (change.projectId) {
             RealtimeReaders.forgetProject(change.projectId);
+            UserPermissionUtil.forgetCachedPermissionsForProject(
+              change.projectId,
+            );
           }
 
           return;

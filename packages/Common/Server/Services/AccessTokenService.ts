@@ -72,9 +72,8 @@ export class AccessTokenService extends BaseService {
       this.buildUserGlobalAccessPermission(memberships.projectIds);
 
     await Promise.all([
-      GlobalCache.setJSON(
-        "user",
-        userId.toString(),
+      UserPermissionUtil.cacheUserGlobalAccessPermission(
+        userId,
         userGlobalAccessPermission,
       ),
       ...memberships.projectIds.map(
@@ -91,6 +90,7 @@ export class AccessTokenService extends BaseService {
            * refreshUserTenantAccessPermission clears a non-member's.
            */
           if (!permission) {
+            UserPermissionUtil.forgetCachedTenantPermission(userId, projectId);
             await GlobalCache.deleteKey(
               PermissionNamespace.ProjectPermission,
               cacheKey,
@@ -391,7 +391,10 @@ export class AccessTokenService extends BaseService {
     const permissionToStore: UserGlobalAccessPermission =
       this.buildUserGlobalAccessPermission(memberships.projectIds);
 
-    await GlobalCache.setJSON("user", userId.toString(), permissionToStore);
+    await UserPermissionUtil.cacheUserGlobalAccessPermission(
+      userId,
+      permissionToStore,
+    );
 
     /*
      * The person's open live updates read their projects again, on every
@@ -478,6 +481,7 @@ export class AccessTokenService extends BaseService {
        * until it expired, 30 days later.
        */
       if (options?.clearCacheIfNotMember !== false) {
+        UserPermissionUtil.forgetCachedTenantPermission(userId, projectId);
         await GlobalCache.deleteKey(
           PermissionNamespace.ProjectPermission,
           UserPermissionUtil.buildTenantPermissionCacheKey(userId, projectId),
@@ -779,6 +783,7 @@ export class AccessTokenService extends BaseService {
          * was cached, nothing is written.
          */
         if (unlisted.has(key)) {
+          UserPermissionUtil.forgetCachedTenantPermission(userId, projectId);
           await GlobalCache.deleteKey(
             PermissionNamespace.ProjectPermission,
             cacheKey,
@@ -807,6 +812,9 @@ export class AccessTokenService extends BaseService {
     userId: ObjectID,
     projectId: ObjectID,
   ): Promise<void> {
+    UserPermissionUtil.forgetCachedGlobalPermission(userId);
+    UserPermissionUtil.forgetCachedTenantPermission(userId, projectId);
+
     await Promise.all([
       GlobalCache.deleteKey("user", userId.toString()),
       GlobalCache.deleteKey(
@@ -893,6 +901,10 @@ export class AccessTokenService extends BaseService {
             userId: ObjectID;
             projectId: ObjectID;
           }): Promise<void> => {
+            UserPermissionUtil.forgetCachedTenantPermission(
+              target.userId,
+              target.projectId,
+            );
             try {
               await GlobalCache.deleteKey(
                 PermissionNamespace.ProjectPermission,

@@ -243,6 +243,7 @@ type SeedStoreFunction = (key: string, value: JSONObject) => void;
 
 const seedStore: SeedStoreFunction = (key: string, value: JSONObject): void => {
   mockStore.set(key, JSON.stringify(JSONFunctions.serialize(value)));
+  UserPermissionUtil.clearL1Cache();
 };
 
 type PermissionNamesFunction = (
@@ -279,6 +280,7 @@ const countReads: CountReadsFunction = (namespace: string): number => {
 
 describe("AccessTokenService - a user removed from a project loses access", () => {
   beforeEach(() => {
+    UserPermissionUtil.clearL1Cache();
     mockMemberships.length = 0;
     mockTeamPermissions.clear();
     mockStore.clear();
@@ -724,6 +726,7 @@ describe("AccessTokenService - a user removed from a project loses access", () =
     test("it is refused even if the global entry has expired in the meantime", async () => {
       await leaveStaleEntry();
       mockStore.delete(globalKey(userId));
+      UserPermissionUtil.forgetCachedGlobalPermission(userId);
 
       expect(
         await AccessTokenService.getUserTenantAccessPermission(
@@ -791,6 +794,7 @@ describe("AccessTokenService - a user removed from a project loses access", () =
       addMembership({ teamId: membersTeamId });
       await refreshTokens();
       mockStore.delete(globalKey(userId));
+      UserPermissionUtil.forgetCachedGlobalPermission(userId);
 
       expect(
         permissionNames(
