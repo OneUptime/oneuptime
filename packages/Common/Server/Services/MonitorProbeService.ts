@@ -50,6 +50,19 @@ import ClaimedMonitor, {
  */
 export const MAX_MONITOR_PROBES_PER_CLAIM: number = 5000;
 
+// Lightweight non-TOAST monitor columns selected under FOR NO KEY UPDATE OF mp (#11746).
+const CLAIMABLE_MONITOR_COLUMNS: ReadonlyArray<string> = [
+  `m."_id" AS "monitorId"`,
+  `m."projectId" AS "monitorProjectId"`,
+  `m."monitorType"`,
+];
+
+const CLAIMED_MONITOR_COLUMNS: ReadonlyArray<string> = [
+  `c."monitorId"`,
+  `c."monitorProjectId"`,
+  `c."monitorType"`,
+];
+
 // A row the claim's statement answers with.
 interface ClaimedMonitorProbeRow extends ClaimedMonitorRow {
   // Null on the one row answered when nothing was claimed.
@@ -406,11 +419,18 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     const known: KnownSchedules =
       this.schedules.knownSchedules(fallbackNextPing);
 
+    /*
+     * Claim only lightweight scalar columns under FOR NO KEY UPDATE OF mp SKIP
+     * LOCKED (fetching TOASTed m."monitorSteps" in a separate lock-free read
+     * below so row locks are never held across TOAST detoasting), and short-
+     * circuit the expensive "flags" CTE whenever the claim filled the full
+     * requested batch ((SELECT count(*) FROM "claimable") < $3) (#11746).
+     */
     const claimQuery: string = `
         WITH "claimable" AS (
           SELECT mp."_id", mp."nextPingAt" AS "dueAt",
             mp."lastPingAt" AS "lastHandedOutAt", m."monitoringInterval",
-            ${ClaimedMonitor.COLUMNS.join(", ")}
+            ${CLAIMABLE_MONITOR_COLUMNS.join(", ")}
           FROM "MonitorProbe" mp
           INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
           INNER JOIN "Project" p ON mp."projectId" = p."_id"
@@ -437,50 +457,53 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
           RETURNING mp."_id", c."dueAt", c."lastHandedOutAt",
             c."monitoringInterval",
             (s."nextPingAt" IS NOT NULL) AS "scheduled",
-            ${ClaimedMonitor.COLUMNS_OF_CLAIMED.join(", ")}
+            ${CLAIMED_MONITOR_COLUMNS.join(", ")}
         ),
         "flags" AS (
           SELECT (
-            EXISTS (
-              SELECT 1
-              FROM (
-                SELECT mp."monitorId", mp."projectId", mp."deletedAt"
+            (SELECT count(*) FROM "claimable") < $3
+            AND (
+              EXISTS (
+                SELECT 1
+                FROM (
+                  SELECT mp."monitorId", mp."projectId", mp."deletedAt"
+                  FROM "MonitorProbe" mp
+                  WHERE mp."probeId" = $1
+                    AND mp."isEnabled" = true
+                    AND mp."nextPingAt" <= $2
+                    AND mp."nextPingAt" < COALESCE(
+                      (SELECT min("dueAt") FROM "claimable"),
+                      $2 + INTERVAL '1 millisecond'
+                    )
+                  ORDER BY mp."nextPingAt" ASC
+                  LIMIT $8
+                ) mp
+                LEFT JOIN LATERAL (
+                  SELECT * FROM "Monitor" m
+                  WHERE m."_id" = mp."monitorId"
+                  LIMIT 1
+                ) m ON true
+                LEFT JOIN LATERAL (
+                  SELECT * FROM "Project" p
+                  WHERE p."_id" = mp."projectId"
+                  LIMIT 1
+                ) p ON true
+                WHERE (
+                  ${Service.getProbeableSql("$4")}
+                ) IS NOT TRUE
+              )
+              OR EXISTS (
+                SELECT 1
                 FROM "MonitorProbe" mp
                 WHERE mp."probeId" = $1
                   AND mp."isEnabled" = true
-                  AND mp."nextPingAt" <= $2
-                  AND mp."nextPingAt" < COALESCE(
-                    (SELECT min("dueAt") FROM "claimable"),
-                    $2 + INTERVAL '1 millisecond'
-                  )
-                ORDER BY mp."nextPingAt" ASC
-                LIMIT $8
-              ) mp
-              LEFT JOIN LATERAL (
-                SELECT * FROM "Monitor" m
-                WHERE m."_id" = mp."monitorId"
-                LIMIT 1
-              ) m ON true
-              LEFT JOIN LATERAL (
-                SELECT * FROM "Project" p
-                WHERE p."_id" = mp."projectId"
-                LIMIT 1
-              ) p ON true
-              WHERE (
-                ${Service.getProbeableSql("$4")}
-              ) IS NOT TRUE
-            )
-            OR EXISTS (
-              SELECT 1
-              FROM "MonitorProbe" mp
-              WHERE mp."probeId" = $1
-                AND mp."isEnabled" = true
-                AND mp."nextPingAt" IS NULL
+                  AND mp."nextPingAt" IS NULL
+              )
             )
           ) AS "steppedOver"
         )
         SELECT c."_id", c."dueAt", c."monitoringInterval", c."scheduled",
-          ${ClaimedMonitor.COLUMNS_OF_CLAIMED.join(", ")},
+          ${CLAIMED_MONITOR_COLUMNS.join(", ")},
           f."steppedOver"
         FROM "flags" f
         LEFT JOIN "claimed" c ON true
@@ -493,12 +516,13 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
      * [rows, rowCount] instead. One row with no _id when nothing was
      * claimed, for the flag.
      */
+    const claimLimitValue: number = Service.claimLimit(data.limit);
     const answer: unknown = await this.getRepository().manager.query(
       claimQuery,
       [
         data.probeId.toString(),
         currentDate,
-        Service.claimLimit(data.limit),
+        claimLimitValue,
         SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
         known.intervals,
         known.nextPingAts,
@@ -515,6 +539,13 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
         return Boolean(row._id);
       },
     );
+
+    /*
+     * Fetch TOASTed m."monitorSteps" in a separate lock-free read after the
+     * claim UPDATE has committed and released FOR NO KEY UPDATE locks on
+     * MonitorProbe (#11746).
+     */
+    await this.attachMonitorStepsToClaimedRows(claimed);
 
     await this.scheduleNewIntervals({
       claimed: claimed,
@@ -534,11 +565,11 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       }),
     });
 
-    const steppedOver: boolean = rows.some(
-      (row: ClaimedMonitorProbeRow): boolean => {
+    const steppedOver: boolean =
+      claimed.length < claimLimitValue &&
+      rows.some((row: ClaimedMonitorProbeRow): boolean => {
         return row.steppedOver === true;
-      },
-    );
+      });
 
     if (steppedOver) {
       /*
@@ -563,6 +594,65 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
         monitor: ClaimedMonitor.fromRow(row),
       };
     });
+  }
+
+  /*
+   * Lock-free batched fetch of TOASTed m."monitorSteps" for claimed monitors
+   * after the FOR NO KEY UPDATE claim statement has already committed (#11746).
+   */
+  private async attachMonitorStepsToClaimedRows(
+    claimed: Array<ClaimedMonitorProbeRow>,
+  ): Promise<void> {
+    const monitorIdsNeedingSteps: Array<string> = Array.from(
+      new Set(
+        claimed
+          .filter((row: ClaimedMonitorProbeRow): boolean => {
+            return Boolean(row.monitorId) && row.monitorSteps === undefined;
+          })
+          .map((row: ClaimedMonitorProbeRow): string => {
+            return row.monitorId!;
+          }),
+      ),
+    );
+
+    if (monitorIdsNeedingSteps.length === 0) {
+      return;
+    }
+
+    const answer: unknown = await this.getRepository().manager.query(
+      `SELECT m."_id" AS "monitorId", m."monitorSteps" FROM "Monitor" m WHERE m."_id" = ANY($1::uuid[])`,
+      [monitorIdsNeedingSteps],
+    );
+
+    if (!Array.isArray(answer)) {
+      return;
+    }
+
+    const stepsByMonitorId: Map<string, unknown> = new Map<string, unknown>();
+
+    for (const row of answer as Array<{
+      monitorId?: string | null;
+      monitorSteps?: unknown;
+    }>) {
+      if (row.monitorId) {
+        stepsByMonitorId.set(
+          String(row.monitorId).toLowerCase(),
+          row.monitorSteps,
+        );
+      }
+    }
+
+    for (const row of claimed) {
+      if (row.monitorId && row.monitorSteps === undefined) {
+        const steps: unknown = stepsByMonitorId.get(
+          row.monitorId.toLowerCase(),
+        );
+
+        if (steps !== undefined) {
+          row.monitorSteps = steps;
+        }
+      }
+    }
   }
 
   /*
