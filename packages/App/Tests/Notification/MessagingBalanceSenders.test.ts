@@ -669,6 +669,34 @@ describe("the log of each message records what it cost, in whole cents", () => {
       ProjectService.deductSmsOrCallBalanceInUSDCents,
     ).toHaveBeenCalledWith({ projectId: PROJECT_ID, amountInUSDCents: 14 });
   });
+
+  /*
+   * As Twilio counts and bills the parts (SmsSegments): an SMS of another
+   * script goes out in UCS-2, 70 characters in one part and 67 in each of
+   * several, and a long GSM-7 one in parts of 153. Counted at 160 a part,
+   * both were paid for one part short.
+   */
+  test.each([
+    // 100 Cyrillic letters: two parts of UCS-2, where 160 a part made one.
+    ["a Russian SMS of 100 characters", "я".repeat(100), 14],
+    // 70 of them still fit in one.
+    ["a Russian SMS of 70 characters", "я".repeat(70), 7],
+    // 310 GSM-7 characters: three parts of 153, where 160 a part made two.
+    ["an English SMS of 310 characters", "x".repeat(310), 21],
+    ["an English SMS of 160 characters", "x".repeat(160), 7],
+  ])(
+    "%s pays for the parts Twilio bills",
+    async (_name: string, message: string, cents: number) => {
+      await SmsService.sendSms(TO, message, { projectId: PROJECT_ID });
+
+      expect(
+        ProjectService.deductSmsOrCallBalanceInUSDCents,
+      ).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        amountInUSDCents: cents,
+      });
+    },
+  );
 });
 
 describe("a paging storm that finds the balance low", () => {

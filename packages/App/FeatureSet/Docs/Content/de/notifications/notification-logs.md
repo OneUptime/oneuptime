@@ -25,7 +25,7 @@ Jeder Status ist eine Pille, deren Farbe zeigt, wo die Nachricht ist:
 
 Zeigen Sie auf einen Status, tippen Sie ihn an oder gehen Sie mit der Tabulatortaste zu ihm, und er sagt, was er bedeutet und was als Nächstes kommt. **Statusmeldung anzeigen** im Menü der Zeile zeigt, was der Anbieter gesagt hat, etwa die ID der Nachricht oder warum sie fehlschlug. Der Filter **Status** jedes Tabs listet jeden Status auf, den der Tab zeigen kann, in der Reihenfolge, in der eine Nachricht sie durchläuft.
 
-Die Karte **Wer benachrichtigt wurde** in der Übersicht eines Vorfalls oder einer Warnung und das Ergebnis einer Test-Alarmierung zeigen den Status jeder Nachricht auf dieselbe Weise, in denselben Farben: Ein Anruf, bei dem es noch klingelt, zeigt auch dort **Wird angerufen**, nie **Gesendet**.
+Die Karte **Wer benachrichtigt wurde** in der Übersicht eines Vorfalls oder einer Warnung, das Ergebnis einer Test-Alarmierung und Ihre **Bereitschaftsprotokolle** zeigen den Status jeder Nachricht auf dieselbe Weise, in denselben Farben: Ein Anruf, bei dem es noch klingelt, zeigt auch dort **Wird angerufen**, nie **Gesendet**, eine SMS, die ihr Netzbetreiber zugestellt hat, zeigt **Zugestellt**, und eine WhatsApp-Nachricht, die geöffnet wurde, zeigt **Gelesen**. Unter einer Nachricht, die fehlschlug oder nicht angenommen wurde, sagen die Karte „Wer benachrichtigt wurde“ und das Ergebnis einer Test-Alarmierung in Ihrer Sprache, warum: was ihr Fehlercode bedeutet und was zu tun ist, mit dem Code als Link zur Seite von Twilio, oder wie der Anruf endete.
 
 ## SMS
 
@@ -54,28 +54,28 @@ Twilio meldet OneUptime jede Änderung, sobald sie geschieht, signiert mit dem A
 
 ### Fehlercodes
 
-Jeder Code unter **Fehlercode** öffnet die Seite von Twilio zu diesem Code, die auflistet, was ihn verursachen kann. Unter den Codes, mit denen eine SMS am häufigsten fehlschlägt, sagt das Protokoll in einer Zeile, was sie bedeuten:
+Jeder Code unter **Fehlercode** öffnet die Seite von Twilio zu diesem Code, die auflistet, was ihn verursachen kann. Unter den Codes, mit denen eine SMS am häufigsten fehlschlägt, sagt das Protokoll in einer Zeile, was sie bedeuten, und die Karte „Wer benachrichtigt wurde“ und das Ergebnis einer Test-Alarmierung sagen auch, was zu tun ist:
 
-| Code | Was er bedeutet |
-| --- | --- |
-| `20003` | Twilio hat die Anmeldedaten des Kontos nicht akzeptiert. |
-| `21211` | Die Nummer ist keine gültige Telefonnummer. |
-| `21408` | Das Twilio-Konto darf keine SMS in dieses Land senden. |
-| `21606` | Die Absendernummer kann für dieses Twilio-Konto keine SMS senden. |
-| `21608` | Ein Twilio-Testkonto kann nur an Nummern senden, die darin verifiziert sind. |
-| `21610` | Der Empfänger hat mit STOP geantwortet, daher sendet Twilio ihm von dieser Nummer keine SMS mehr. |
-| `21612` | Die Absendernummer kann diese Nummer nicht erreichen. |
-| `21614` | Die Nummer ist keine Mobilfunknummer, sondern zum Beispiel ein Festnetzanschluss. |
-| `30001` | Es wurden zu viele SMS auf einmal gesendet, und die Warteschlange von Twilio ist übergelaufen. |
-| `30002` | Das Twilio-Konto wurde gesperrt, bevor die SMS hinausging. |
-| `30003` | Das Telefon ist ausgeschaltet oder nicht erreichbar. |
-| `30004` | Die Nummer ist für den Empfang der SMS gesperrt. |
-| `30005` | Die Nummer ist unbekannt und existiert möglicherweise nicht mehr. |
-| `30006` | Die Nummer kann keine SMS empfangen, zum Beispiel bei einem Festnetzanschluss. |
-| `30007` | Twilio oder der Netzbetreiber hat die SMS als Spam gefiltert. |
-| `30008` | Der Netzbetreiber konnte die SMS nicht zustellen und hat keinen Grund genannt. |
-| `30032` | Die gebührenfreie Absendernummer ist noch nicht verifiziert. |
-| `30034` | Die Absendernummer ist nicht für A2P 10DLC registriert, was Netzbetreiber in den USA verlangen. |
+| Code | Was er bedeutet | Was zu tun ist |
+| --- | --- | --- |
+| `20003` | Twilio hat die Anmeldedaten des Kontos nicht akzeptiert. | Prüfen Sie Account SID und Auth Token des für den Versand verwendeten Twilio-Kontos. |
+| `21211` | Die Nummer ist keine gültige Telefonnummer. | Prüfen Sie die Nummer samt Ländervorwahl in den Benachrichtigungsmethoden des Empfängers. |
+| `21408` | Das Twilio-Konto darf keine SMS in dieses Land senden. | Erlauben Sie SMS in dieses Land in den geografischen Berechtigungen des Twilio-Kontos. |
+| `21606` | Die Absendernummer kann für dieses Twilio-Konto keine SMS senden. | Senden Sie von einer Nummer des Twilio-Kontos, die SMS senden kann. |
+| `21608` | Ein Twilio-Testkonto kann nur an Nummern senden, die darin verifiziert sind. | Verifizieren Sie die Nummer im Twilio-Konto oder führen Sie ein Upgrade des Kontos durch. |
+| `21610` | Der Empfänger hat mit STOP geantwortet, daher sendet Twilio ihm von dieser Nummer keine SMS mehr. | Der Empfänger kann der Absendernummer mit START antworten, um wieder SMS von ihr zu erhalten. |
+| `21612` | Die Absendernummer kann diese Nummer nicht erreichen. | Senden Sie von einer Nummer, die diese Nummer erreichen kann, etwa von einer aus demselben Land. |
+| `21614` | Die Nummer ist keine Mobilfunknummer, sondern zum Beispiel ein Festnetzanschluss. | Verwenden Sie für SMS eine Mobilfunknummer oder erreichen Sie den Empfänger per Anruf. |
+| `30001` | Es wurden zu viele SMS auf einmal gesendet, und die Warteschlange von Twilio ist übergelaufen. | Versuchen Sie es in Kürze erneut oder senden Sie weniger SMS auf einmal. |
+| `30002` | Das Twilio-Konto wurde gesperrt, bevor die SMS hinausging. | Bitten Sie Twilio, das Konto wiederherzustellen. |
+| `30003` | Das Telefon ist ausgeschaltet oder nicht erreichbar. | Erreichen Sie den Empfänger auf anderem Weg oder versuchen Sie es erneut, sobald das Telefon wieder an ist. |
+| `30004` | Die Nummer ist für den Empfang der SMS gesperrt. | Bitten Sie den Empfänger, die Absendernummer zu entsperren, oder erreichen Sie ihn auf anderem Weg. |
+| `30005` | Die Nummer ist unbekannt und existiert möglicherweise nicht mehr. | Prüfen Sie die Nummer in den Benachrichtigungsmethoden des Empfängers. |
+| `30006` | Die Nummer kann keine SMS empfangen, zum Beispiel bei einem Festnetzanschluss. | Verwenden Sie für SMS eine Mobilfunknummer oder erreichen Sie den Empfänger per Anruf. |
+| `30007` | Twilio oder der Netzbetreiber hat die SMS als Spam gefiltert. | Registrieren Sie die Absendernummer bei Twilio für das Zielland, damit Netzbetreiber ihr vertrauen. |
+| `30008` | Der Netzbetreiber konnte die SMS nicht zustellen und hat keinen Grund genannt. | Versuchen Sie es erneut. Wenn es weiter fehlschlägt, wenden Sie sich an den Twilio-Support. |
+| `30032` | Die gebührenfreie Absendernummer ist noch nicht verifiziert. | Verifizieren Sie die gebührenfreie Nummer in der Twilio-Konsole. |
+| `30034` | Die Absendernummer ist nicht für A2P 10DLC registriert, was Netzbetreiber in den USA verlangen. | Registrieren Sie die Absendernummer in der Twilio-Konsole für A2P 10DLC. |
 
 Ein Code, der nicht von Twilio stammt, etwa der HTTP-Status, mit dem Ihr SMS- und Anruf-Gateway geantwortet hat, wird so angezeigt, wie er ist.
 

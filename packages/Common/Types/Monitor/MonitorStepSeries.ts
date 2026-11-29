@@ -2,6 +2,7 @@ import Includes from "../BaseDatabase/Includes";
 import { JSONObject } from "../JSON";
 import ObjectID from "../ObjectID";
 import MonitorStep from "./MonitorStep";
+import { MONITOR_STEP_ID_ATTRIBUTE } from "./MonitorStepIdColumn";
 import MonitorSteps from "./MonitorSteps";
 
 /**
@@ -28,8 +29,12 @@ import MonitorSteps from "./MonitorSteps";
  *
  * A step keeps its id when Terraform or the API writes the steps again
  * (MonitorStepsIdentityUtil), so its rows stay its own across a write.
+ *
+ * The attribute's name is kept in MonitorStepIdColumn, beside the column of
+ * the metric table that holds the same step, which the reads filter by
+ * (#11581).
  */
-export const MONITOR_STEP_ID_ATTRIBUTE: string = "monitorStepId";
+export { MONITOR_STEP_ID_ATTRIBUTE };
 
 // The rows of a monitor's series a window of one step reads.
 export interface MonitorStepSeriesScope {

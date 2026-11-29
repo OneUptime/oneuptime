@@ -11,6 +11,9 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import SmsStatus from "Common/Types/SmsStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
+import NotificationLogKind from "Common/Types/Notification/NotificationLogKind";
+import { readPageNotificationLogStatus } from "Common/Types/Notification/NotificationLogStatus";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   afterEach,
   beforeEach,
@@ -1078,7 +1081,8 @@ describe("the on-call page an SMS was not delivered for", () => {
     );
   });
 
-  test.each(["delivered", "sent", "queued"])(
+  // A delivered SMS says so on its page too (#11525): see below.
+  test.each(["sent", "queued"])(
     "'%s' changes no page",
     async (twilioStatus: string) => {
       await callback(twilio(twilioStatus));
@@ -1112,6 +1116,146 @@ describe("the on-call page an SMS was not delivered for", () => {
     const answer: Answer = await callback(twilio("failed"));
 
     expect(onlyDelivery()["outcome"]).toBe("failed");
+    expect(answer.next).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * #11525: a delivered SMS says so on its page's notification, as a failure
+ * does, so the person's On-Call Logs draw it Delivered, as its log does.
+ */
+describe("the on-call page an SMS was delivered for", () => {
+  const DELIVERED_LINE: string = `Delivery status: ${SmsStatus.Delivered}. Message ID: ${MESSAGE_SID}.`;
+
+  test("says so: Sent, with the carrier's report in place of the message's id, after the SMS is counted", async () => {
+    await callback(twilio("delivered"));
+
+    expect(onlyDelivery()["outcome"]).toBe("delivered");
+    expect(timeline.writes).toEqual([
+      {
+        id: TIMELINE_ID.toString(),
+        data: {
+          status: UserNotificationStatus.Sent,
+          statusMessage: DELIVERED_LINE,
+        },
+      },
+    ]);
+  });
+
+  test("so the person's On-Call Logs read it Delivered", async () => {
+    await callback(twilio("delivered"));
+
+    expect(
+      readPageNotificationLogStatus({
+        channel: OnCallPageChannel.SMS,
+        status: timeline.get(TIMELINE_ID)!.status,
+        statusMessage: timeline.get(TIMELINE_ID)!.statusMessage,
+      }),
+    ).toEqual({ kind: NotificationLogKind.SMS, status: SmsStatus.Delivered });
+  });
+
+  test("written only while the page still says what was read: at its status and version", async () => {
+    await callback(twilio("delivered"));
+
+    expect(updateTimeline).toHaveBeenCalledTimes(1);
+    expect(updateTimeline.mock.calls[0]![0]).toEqual({
+      query: {
+        _id: TIMELINE_ID.toString(),
+        status: UserNotificationStatus.Sent,
+        version: 1,
+      },
+      data: {
+        status: UserNotificationStatus.Sent,
+        statusMessage: DELIVERED_LINE,
+      },
+      props: { isRoot: true },
+    });
+  });
+
+  test("a page still going out (Sending) is told too, and is Sent: the send's own write, over Sending only, leaves it", async () => {
+    timeline.get(TIMELINE_ID)!.status = UserNotificationStatus.Sending;
+
+    await callback(twilio("delivered"));
+
+    expect(timeline.get(TIMELINE_ID)).toMatchObject({
+      status: UserNotificationStatus.Sent,
+      statusMessage: DELIVERED_LINE,
+    });
+  });
+
+  test.each([
+    UserNotificationStatus.Acknowledged,
+    UserNotificationStatus.Skipped,
+    UserNotificationStatus.PassedOn,
+    UserNotificationStatus.Error,
+  ])(
+    "a page that is %s is never written over",
+    async (status: UserNotificationStatus) => {
+      timeline.get(TIMELINE_ID)!.status = status;
+
+      await callback(twilio("delivered"));
+
+      expect(onlyDelivery()["outcome"]).toBe("delivered");
+      expect(updateTimeline).not.toHaveBeenCalled();
+      expect(timeline.get(TIMELINE_ID)!.status).toBe(status);
+    },
+  );
+
+  test("a page acknowledged between the read and the write stays acknowledged", async () => {
+    timeline.whenRead((row: StoredOnCallNotification) => {
+      row.status = UserNotificationStatus.Acknowledged;
+    });
+
+    await callback(twilio("delivered"));
+
+    expect(timeline.writes).toEqual([]);
+    expect(timeline.get(TIMELINE_ID)!.status).toBe(
+      UserNotificationStatus.Acknowledged,
+    );
+  });
+
+  test("Twilio's delivered callback sent twice: counted once, and the page ends saying it was delivered", async () => {
+    await callback(twilio("delivered"));
+    await callback(twilio("delivered"));
+
+    expect(onlyDelivery()["outcome"]).toBe("delivered");
+    expect(timeline.get(TIMELINE_ID)).toMatchObject({
+      status: UserNotificationStatus.Sent,
+      statusMessage: DELIVERED_LINE,
+    });
+  });
+
+  test("sent, then delivered: only the delivery is told", async () => {
+    await callback(twilio("sent"));
+    await callback(twilio("delivered"));
+
+    expect(timeline.writes).toHaveLength(1);
+    expect(timeline.get(TIMELINE_ID)!.statusMessage).toBe(DELIVERED_LINE);
+  });
+
+  test("out of order - delivered, then sent: the late 'sent' changes nothing", async () => {
+    await callback(twilio("delivered"));
+    await callback(twilio("sent"));
+
+    expect(timeline.writes).toHaveLength(1);
+    expect(timeline.get(TIMELINE_ID)!.statusMessage).toBe(DELIVERED_LINE);
+  });
+
+  test("an SMS of no page touches no notification", async () => {
+    delete stored!.userOnCallLogTimelineId;
+
+    await callback(twilio("delivered"));
+
+    expect(onlyDelivery()["notification.on_call_page"]).toBe("false");
+    expect(findTimeline).not.toHaveBeenCalled();
+  });
+
+  test("a page that cannot be written fails the callback after the SMS is counted, for Twilio to send it again", async () => {
+    updateTimeline.mockRejectedValue(new Error("connection reset") as never);
+
+    const answer: Answer = await callback(twilio("delivered"));
+
+    expect(onlyDelivery()["outcome"]).toBe("delivered");
     expect(answer.next).toHaveBeenCalledTimes(1);
   });
 });

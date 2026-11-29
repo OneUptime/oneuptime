@@ -4719,6 +4719,8 @@
   "Remove {{filter}} filter": "حذف فیلتر {{filter}}",
   "Filter: {{count}} applied": "فیلتر: {{count}} اعمال‌شده",
   "Filter: {{count}} applied_one": "فیلتر: {{count}} اعمال‌شده",
+  "Discard unsaved changes?": "تغییرهای ذخیره‌نشده را نادیده می‌گیرید؟",
+  "Keep Editing": "ادامه ویرایش",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
   "{{label}}:": "{{label}}:"
 }

@@ -739,8 +739,10 @@ export default class Queue {
       /**
        * Total number of times BullMQ runs the job before marking it
        * failed (1 = no retries). Defaults to 3 for the Telemetry queue
-       * (consumers there are idempotent via insert dedup tokens) and 1
-       * everywhere else, preserving prior behavior.
+       * (a job there fails when ClickHouse refused its rows, which stored
+       * none of them, so its retry stores them once; what else a retry
+       * may repeat is said in ProcessTelemetry) and 1 everywhere else,
+       * preserving prior behavior.
        */
       attempts?: number | undefined;
       /**

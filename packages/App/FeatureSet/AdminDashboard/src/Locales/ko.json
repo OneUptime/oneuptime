@@ -4719,6 +4719,8 @@
   "Remove {{filter}} filter": "{{filter}} 필터 제거",
   "Filter: {{count}} applied": "필터: {{count}}개 적용됨",
   "Filter: {{count}} applied_one": "필터: {{count}}개 적용됨",
+  "Discard unsaved changes?": "저장되지 않은 변경 사항을 취소하시겠습니까?",
+  "Keep Editing": "계속 편집",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
   "{{label}}:": "{{label}}:"
 }

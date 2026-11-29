@@ -4719,6 +4719,8 @@
   "Remove {{filter}} filter": "Ta bort filtret för {{filter}}",
   "Filter: {{count}} applied": "Filter: {{count}} tillämpade",
   "Filter: {{count}} applied_one": "Filter: {{count}} tillämpat",
+  "Discard unsaved changes?": "Kasta osparade ändringar?",
+  "Keep Editing": "Fortsätt redigera",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
   "{{label}}:": "{{label}}:"
 }

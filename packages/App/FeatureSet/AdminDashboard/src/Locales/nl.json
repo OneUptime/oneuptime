@@ -4719,6 +4719,8 @@
   "Remove {{filter}} filter": "Filter {{filter}} verwijderen",
   "Filter: {{count}} applied": "Filter: {{count}} toegepast",
   "Filter: {{count}} applied_one": "Filter: {{count}} toegepast",
+  "Discard unsaved changes?": "Niet-opgeslagen wijzigingen verwerpen?",
+  "Keep Editing": "Doorgaan met bewerken",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
   "{{label}}:": "{{label}}:"
 }

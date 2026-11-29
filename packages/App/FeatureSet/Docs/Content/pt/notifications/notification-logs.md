@@ -25,7 +25,7 @@ Cada status é uma etiqueta cuja cor diz onde a mensagem está:
 
 Aponte para um status, toque nele ou chegue até ele com a tecla Tab, e ele diz o que significa e o que vem depois. **Ver mensagem de status**, no menu da linha, mostra o que o provedor respondeu, como o ID da mensagem ou o motivo da falha. O filtro **Status** de cada aba lista todos os status que a aba pode mostrar, na ordem em que uma mensagem passa por eles.
 
-O cartão **Quem foi avisado**, na visão geral de um incidente ou de um alerta, e o resultado de uma chamada de teste mostram o status de cada mensagem da mesma forma, nas mesmas cores: uma chamada que ainda está tocando aparece como **Chamando** lá também, nunca como **Enviado**.
+O cartão **Quem foi avisado**, na visão geral de um incidente ou de um alerta, o resultado de uma chamada de teste e os seus **Registros de plantão** mostram o status de cada mensagem da mesma forma, nas mesmas cores: uma chamada que ainda está tocando aparece como **Chamando** lá também, nunca como **Enviado**, um SMS que a operadora entregou aparece como **Entregues**, e uma mensagem do WhatsApp que foi aberta aparece como **Lido**. Abaixo de uma mensagem que falhou ou não foi atendida, o cartão "Quem foi avisado" e o resultado de uma chamada de teste dizem por quê no seu idioma: o que o código de erro significa e o que fazer, com o código vinculado à página do Twilio, ou como a chamada terminou.
 
 ## SMS
 
@@ -54,28 +54,28 @@ O Twilio informa ao OneUptime cada mudança assim que ela acontece, assinada com
 
 ### Códigos de erro
 
-Cada código em **Código de erro** abre a página do Twilio sobre ele, que lista o que pode causá-lo. Abaixo dos códigos com que um SMS mais falha, o log diz em uma linha o que eles significam:
+Cada código em **Código de erro** abre a página do Twilio sobre ele, que lista o que pode causá-lo. Abaixo dos códigos com que um SMS mais falha, o log diz em uma linha o que eles significam, e o cartão "Quem foi avisado" e o resultado de uma chamada de teste dizem também o que fazer:
 
-| Código | O que significa |
-| --- | --- |
-| `20003` | O Twilio não aceitou as credenciais da conta. |
-| `21211` | O número não é um número de telefone válido. |
-| `21408` | A conta Twilio não tem permissão para enviar SMS para este país. |
-| `21606` | O número de envio não pode enviar SMS por esta conta Twilio. |
-| `21608` | Uma conta de teste do Twilio só pode enviar para números verificados nela. |
-| `21610` | O destinatário respondeu STOP, então o Twilio não envia mais SMS para ele a partir deste número. |
-| `21612` | O número de envio não consegue alcançar este número. |
-| `21614` | O número não é um número de celular, e sim, por exemplo, um telefone fixo. |
-| `30001` | Foram enviados SMS demais de uma vez, e a fila do Twilio transbordou. |
-| `30002` | A conta Twilio foi suspensa antes de o SMS sair. |
-| `30003` | O telefone está desligado ou fora de alcance. |
-| `30004` | O número está bloqueado para receber o SMS. |
-| `30005` | O número é desconhecido e pode não existir mais. |
-| `30006` | O número não pode receber SMS, por exemplo por ser um telefone fixo. |
-| `30007` | O Twilio ou a operadora filtrou o SMS como spam. |
-| `30008` | A operadora não conseguiu entregar o SMS e não disse o motivo. |
-| `30032` | O número gratuito de envio ainda não foi verificado. |
-| `30034` | O número de envio não está registrado no A2P 10DLC, que as operadoras dos EUA exigem. |
+| Código | O que significa | O que fazer |
+| --- | --- | --- |
+| `20003` | O Twilio não aceitou as credenciais da conta. | Confira o SID da conta e o token de autenticação da conta Twilio usada no envio. |
+| `21211` | O número não é um número de telefone válido. | Confira o número, com o código do país, nos métodos de notificação do destinatário. |
+| `21408` | A conta Twilio não tem permissão para enviar SMS para este país. | Permita SMS para este país nas permissões geográficas da conta Twilio. |
+| `21606` | O número de envio não pode enviar SMS por esta conta Twilio. | Envie de um número da conta Twilio que possa enviar SMS. |
+| `21608` | Uma conta de teste do Twilio só pode enviar para números verificados nela. | Verifique o número na conta Twilio ou faça upgrade da conta. |
+| `21610` | O destinatário respondeu STOP, então o Twilio não envia mais SMS para ele a partir deste número. | O destinatário pode responder START ao número de envio para voltar a receber SMS dele. |
+| `21612` | O número de envio não consegue alcançar este número. | Envie de um número que consiga alcançar este, como um do mesmo país. |
+| `21614` | O número não é um número de celular, e sim, por exemplo, um telefone fixo. | Use um número de celular para SMS ou ligue para o destinatário. |
+| `30001` | Foram enviados SMS demais de uma vez, e a fila do Twilio transbordou. | Tente novamente em instantes ou envie menos SMS de uma vez. |
+| `30002` | A conta Twilio foi suspensa antes de o SMS sair. | Peça ao Twilio para restaurar a conta. |
+| `30003` | O telefone está desligado ou fora de alcance. | Contate o destinatário de outra forma ou tente novamente quando o telefone estiver ligado de novo. |
+| `30004` | O número está bloqueado para receber o SMS. | Peça ao destinatário para desbloquear o número de envio ou contate-o de outra forma. |
+| `30005` | O número é desconhecido e pode não existir mais. | Confira o número nos métodos de notificação do destinatário. |
+| `30006` | O número não pode receber SMS, por exemplo por ser um telefone fixo. | Use um número de celular para SMS ou ligue para o destinatário. |
+| `30007` | O Twilio ou a operadora filtrou o SMS como spam. | Registre o número de envio no Twilio para o país de destino, para que as operadoras confiem nele. |
+| `30008` | A operadora não conseguiu entregar o SMS e não disse o motivo. | Tente novamente. Se continuar falhando, entre em contato com o suporte do Twilio. |
+| `30032` | O número gratuito de envio ainda não foi verificado. | Verifique o número gratuito no console do Twilio. |
+| `30034` | O número de envio não está registrado no A2P 10DLC, que as operadoras dos EUA exigem. | Registre o número de envio no A2P 10DLC pelo console do Twilio. |
 
 Um código que não é do Twilio, como o status HTTP com que o seu gateway de SMS e chamadas respondeu, é mostrado como está.
 

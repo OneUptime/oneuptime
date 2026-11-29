@@ -895,18 +895,34 @@ describe("a data type's expression", () => {
     ).toBe(false);
   });
 
+  /*
+   * A project's own type reads a value as written alone; every built-in
+   * type reads its escapes too since #11340, so its expression takes a text
+   * holding one: a MAC address's colons escaped, a wallet's address after
+   * an escaped "=".
+   */
   test("a type whose detectors read only what is written takes no escape alone", () => {
+    const badge: ScanDetector | null = compileCustomDataType({
+      dataTypeId: "custom:badge",
+      pattern: "BADGE-[0-9]{6}",
+      ignoreCase: false,
+    });
+    const own: string = getDataTypePrefilter({
+      dataTypeId: "custom:badge",
+      customDetectors: [badge!],
+    })!;
+
+    expect(own.includes(PERCENT_ESCAPE_PREFILTER)).toBe(false);
+    expect(asJavaScript(own).test("a%20b%3Ac")).toBe(false);
+
     for (const dataTypeId of ["mac-address", "bitcoin-address"]) {
       const expression: string = getDataTypePrefilter({ dataTypeId })!;
 
       expect([
         dataTypeId,
         expression.includes(PERCENT_ESCAPE_PREFILTER),
-      ]).toEqual([dataTypeId, false]);
-      expect([dataTypeId, asJavaScript(expression).test("a%20b%3Ac")]).toEqual([
-        dataTypeId,
-        false,
-      ]);
+        asJavaScript(expression).test("a%20b%3Ac"),
+      ]).toEqual([dataTypeId, true, true]);
     }
   });
 
@@ -950,5 +966,97 @@ describe("a data type's expression", () => {
         ],
       }),
     ).toBe(null);
+  });
+});
+
+/*
+ * #11340: every type found by its value reads a value as a URL writes it,
+ * and the search still narrows. Each type's expression takes its value with
+ * its separators escaped, after an escaped "=", and with its words' spaces
+ * written "+" - so the scan's search hands over every record the detectors
+ * find a value in - and still refuses a plain log line, a timestamp's
+ * offset (+00:00) among its words, which most records hold.
+ */
+describe("every type found by its value, read as a URL writes it (#11340)", () => {
+  const PLAIN: ReadonlyArray<string> = [
+    "GET /health returned 200 in 12ms for the checkout service",
+    "2026-10-27T10:15:02+00:00 GET /health returned 200 in 12ms",
+  ];
+
+  test.each([
+    ["mac-address", "mac=00%3A1a%3A2b%3A3c%3A4d%3A5e"],
+    ["geolocation", "ll=37.77490%2C-122.41940"],
+    ["geolocation", "ll=37.77490%2C+-122.41940"],
+    [
+      "vehicle-identification-number",
+      "next=%2Fgarage%3Fvin%3D5YJ3E1EA1JF123456",
+    ],
+    [
+      "ethereum-address",
+      "next=%2Fpay%3Fto%3D0x7a3f91c0d24e58b6a1c09f3e6d72b4a8e5c1d903",
+    ],
+    // Lower case: the case is RE2's (?i:...), held above; JavaScript's reading of it is no part of this.
+    ["confidential-document", "label=strictly+confidential"],
+    ["internal-document", "banner=Internal%20Use%20Only"],
+    ["privileged-document", "doc=attorney-client+privileged"],
+    ["medical-record-number", "medical+record+number=48213377"],
+    ["advertising-id", "idfa%3D7b1e94d2-3c6a-4f85-b0d9-2e47a8c15f63"],
+  ])("%s takes %s", (dataTypeId: string, text: string) => {
+    const expression: string | null = getDataTypePrefilter({ dataTypeId });
+
+    expect(expression).not.toBeNull();
+    expect(asJavaScript(expression!).test(text)).toBe(true);
+  });
+
+  test.each([
+    "mac-address",
+    "geolocation",
+    "vehicle-identification-number",
+    "ethereum-address",
+    "bitcoin-address",
+    "advertising-id",
+    "confidential-document",
+    "internal-document",
+    "privileged-document",
+    "email-address",
+    "github-token",
+    "aws-access-key-id",
+    "private-key",
+    "authorization-header",
+  ])(
+    "%s still narrows past a plain line and a timestamp's offset",
+    (dataTypeId: string) => {
+      const expression: string | null = getDataTypePrefilter({ dataTypeId });
+
+      expect(expression).not.toBeNull();
+
+      for (const text of PLAIN) {
+        expect([
+          dataTypeId,
+          text,
+          asJavaScript(expression!).test(text),
+        ]).toEqual([dataTypeId, text, false]);
+      }
+    },
+  );
+
+  test("an email address's own expression holds as a query string reads a text: the same, as its pattern takes no space", () => {
+    const unicode: DataTypeDetector | undefined = BUILT_IN_DETECTORS.find(
+      (detector: DataTypeDetector): boolean => {
+        return (
+          detector.dataTypeId === "email-address" && Boolean(detector.prefilter)
+        );
+      },
+    );
+
+    expect(unicode).toBeDefined();
+    expect(getDetectorPrefilter(unicode!, { plusAsSpace: true })).toBe(
+      unicode!.prefilter,
+    );
+    expect(
+      asJavaScript(getDataTypePrefilter({ dataTypeId: "email-address" })!).test(
+        "q=red+shoes&email=jos%C3%A9+news%40example.com",
+      ),
+    ).toBe(true);
   });
 });

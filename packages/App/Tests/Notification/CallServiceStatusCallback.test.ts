@@ -16,6 +16,13 @@ import Phone from "Common/Types/Phone";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import OnCallTimelineRows from "Common/Tests/Server/TestingUtils/OnCallTimelineRows";
 import { STUCK_NOTIFICATION_STATUS_MESSAGE } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
+import {
+  getCallAwaitingOutcomeMessage,
+  getCallIdStatusMessage,
+} from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import NotificationLogKind from "Common/Types/Notification/NotificationLogKind";
+import { readPageNotificationLogStatus } from "Common/Types/Notification/NotificationLogStatus";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import Twilio from "twilio";
 
@@ -287,6 +294,14 @@ describe("a project's call through Twilio", () => {
     // A call that is Calling went out: its page says Sent, never Error (#11138).
     expect(callLogs[0]!.status).toBe(CallStatus.Calling);
 
+    /*
+     * And that it is still ringing (#11525): Twilio will say how it ended,
+     * so a person's On-Call Logs draw it Calling, as its log does. The
+     * log's own message is the call's id, as before.
+     */
+    expect(callLogs[0]!.statusMessage).toBe(
+      getCallIdStatusMessage("CA0123456789abcdef0123456789abcdef"),
+    );
     expect(UserOnCallLogTimelineService.updateOneBy).toHaveBeenCalledWith({
       query: {
         _id: NOTIFICATION_ID.toString(),
@@ -295,13 +310,22 @@ describe("a project's call through Twilio", () => {
       },
       data: {
         status: UserNotificationStatus.Sent,
-        statusMessage: callLogs[0]!.statusMessage,
+        statusMessage: getCallAwaitingOutcomeMessage(
+          "CA0123456789abcdef0123456789abcdef",
+        ),
       },
       props: { isRoot: true },
     });
     expect(timeline.get(NOTIFICATION_ID)!.status).toBe(
       UserNotificationStatus.Sent,
     );
+    expect(
+      readPageNotificationLogStatus({
+        channel: OnCallPageChannel.Call,
+        status: timeline.get(NOTIFICATION_ID)!.status,
+        statusMessage: timeline.get(NOTIFICATION_ID)!.statusMessage,
+      }),
+    ).toEqual({ kind: NotificationLogKind.Call, status: CallStatus.Calling });
   });
 
   /*
@@ -474,6 +498,22 @@ describe("no callback is asked for", () => {
     expect(timeline.get(NOTIFICATION_ID)!.status).toBe(
       UserNotificationStatus.Sent,
     );
+
+    /*
+     * With the call's id alone, as before (#11525): nothing will say how it
+     * ended, so it never reads as a call still ringing - the notification's
+     * own Sent is drawn, and its log's Success says the rest.
+     */
+    expect(timeline.get(NOTIFICATION_ID)!.statusMessage).toBe(
+      getCallIdStatusMessage("CA0123456789abcdef0123456789abcdef"),
+    );
+    expect(
+      readPageNotificationLogStatus({
+        channel: OnCallPageChannel.Call,
+        status: timeline.get(NOTIFICATION_ID)!.status,
+        statusMessage: timeline.get(NOTIFICATION_ID)!.statusMessage,
+      }),
+    ).toBeNull();
   });
 
   test("for a call of no project, which keeps no log to tell", async () => {

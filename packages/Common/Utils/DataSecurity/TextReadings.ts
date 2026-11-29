@@ -75,6 +75,10 @@ export interface ReadingNeeds {
   readsPlusAsSpace?: boolean | undefined;
   readsFullwidthForms?: boolean | undefined;
   readsFullwidthLetters?: boolean | undefined;
+  // A "+" is the value's own (Detector.ts): a form's text is read with its escapes alone too.
+  readsPlusAsItsOwn?: boolean | undefined;
+  // A candidate glued to an escape's digits is taken as written (Detector.ts).
+  takesWhatIsGluedToAnEscape?: boolean | undefined;
 }
 
 function samePosition(position: number): number {
@@ -95,6 +99,10 @@ export class TextReadings {
   // Whether a form wrote the text: a "+" written in it is a space (PlusAsSpaceText).
   private isFormWritten: boolean = false;
   private plusAsSpaceDigitReadings: Array<TextReading> | undefined = undefined;
+  // A form's text with the URL inside it read as its own query string reads it (#11341).
+  private nestedPlusAsSpace: TextReading | null | undefined = undefined;
+  private nestedPlusAsSpaceDigitReadings: Array<TextReading> | undefined =
+    undefined;
   private digitReadings: Array<TextReading> | undefined = undefined;
   private decodedDigitReadings: Array<TextReading> | undefined = undefined;
   // Each reading's fullwidth reading (FullwidthForms), or null for none.
@@ -253,6 +261,37 @@ export class TextReadings {
   }
 
   /*
+   * A text a form wrote, the URL inside it read as its own query string
+   * reads it (PlusAsSpaceText.readNested, #11341): an escaped "+" of that
+   * query string - after an escaped "?" or "=" in a value of the form's
+   * own - read as the space it stands for, beside the form's reading of it
+   * as the "+" the form escaped: q=red+shoes&return=%2Fcheckout%3Fcard%3D
+   * 4111%2B1111%2B1111%2B1111 holds the card in groups. Null for a text no
+   * form wrote, one with no escape, or one with no such "+".
+   */
+  public getNestedPlusAsSpace(): TextReading | null {
+    if (this.nestedPlusAsSpace === undefined) {
+      const read: PlusAsSpaceText | null =
+        this.getPlusAsSpace() !== null &&
+        this.isFormWritten &&
+        this.written.text.indexOf("%") !== -1
+          ? PlusAsSpaceText.readNested(this.written.text)
+          : null;
+
+      this.nestedPlusAsSpace = read
+        ? {
+            text: read.readable,
+            toWritten: (position: number): number => {
+              return read.toWritten(position);
+            },
+          }
+        : null;
+    }
+
+    return this.nestedPlusAsSpace;
+  }
+
+  /*
    * The text with each script's digits read alone, then all of them
    * together: none when it holds no digit beyond ASCII. Each is as long as
    * the text, so a position is where it is written.
@@ -316,6 +355,28 @@ export class TextReadings {
   }
 
   /*
+   * The form's text with the URL inside it read as its own query string
+   * reads it, then each script's digits read (getNestedPlusAsSpace,
+   * #11341): none when there is no such reading, or it holds no digit
+   * beyond ASCII. Each placed as that reading places it.
+   */
+  public getDigitsOfEveryScriptNestedPlusAsSpace(): Array<TextReading> {
+    if (this.nestedPlusAsSpaceDigitReadings === undefined) {
+      const nested: TextReading | null = this.getNestedPlusAsSpace();
+
+      this.nestedPlusAsSpaceDigitReadings = nested
+        ? readDigitsOfEveryScript(nested.text).map(
+            (reading: string): TextReading => {
+              return { text: reading, toWritten: nested.toWritten };
+            },
+          )
+        : [];
+    }
+
+    return this.nestedPlusAsSpaceDigitReadings;
+  }
+
+  /*
    * The readings that read a text's words and signs differently, of those
    * a detector reads: as written, with its escapes read, as a query string
    * reads it.
@@ -336,6 +397,13 @@ export class TextReadings {
 
       if (spaced) {
         readings.push(spaced);
+      }
+
+      // And the URL inside a form's text as its own query string reads it (#11341).
+      const nested: TextReading | null = this.getNestedPlusAsSpace();
+
+      if (nested) {
+        readings.push(nested);
       }
     }
 
@@ -387,10 +455,34 @@ export class TextReadings {
   }
 
   /*
+   * Whether every script's digits of a base reading are read in its
+   * fullwidth forms' reading instead (#11340): for a detector that reads
+   * both, where the base holds a fullwidth form beside a digit. There the
+   * base's digits read alone leave each form as it is typed - T１３．D８V５８
+   * read T13．D8V58 - and a pattern's look-around takes a fullwidth full
+   * stop or hyphen for no part of a value, so it found T13 in a near miss
+   * whose ".D" says it is no diagnosis code. The forms' reading reads the
+   * same digits, its signs and separators as ASCII beside them, as the
+   * value is typed: T13.D8V58, refused as in ASCII.
+   */
+  private readsDigitsInFullwidthOf(
+    needs: ReadingNeeds,
+    base: TextReading | null,
+  ): boolean {
+    return (
+      Boolean(needs.readsFullwidthForms) &&
+      base !== null &&
+      this.getFullwidthFormsOf(base) !== null
+    );
+  }
+
+  /*
    * Every reading a detector reads, the text as written first, and the
    * fullwidth ones last - the fullwidth letters' last of all - so a
    * detector that does not read them reads what it always has, in the
-   * order it always has.
+   * order it always has. A base reading's every script's digits are read
+   * in its fullwidth forms' reading where that holds a form beside a digit
+   * (readsDigitsInFullwidthOf).
    */
   public readingsFor(needs: ReadingNeeds): Array<TextReading> {
     const readings: Array<TextReading> = this.baseReadingsFor(needs);
@@ -403,20 +495,41 @@ export class TextReadings {
       readings,
     );
 
-    if (needs.readsDigitsOfEveryScript) {
+    if (
+      needs.readsDigitsOfEveryScript &&
+      !this.readsDigitsInFullwidthOf(needs, this.written)
+    ) {
       for (const reading of this.getDigitsOfEveryScript()) {
         readings.push(reading);
       }
     }
 
-    if (needs.readsPercentEncoded && needs.readsDigitsOfEveryScript) {
+    if (
+      needs.readsPercentEncoded &&
+      needs.readsDigitsOfEveryScript &&
+      !this.readsDigitsInFullwidthOf(needs, this.getPercentDecoded())
+    ) {
       for (const reading of this.getDigitsOfEveryScriptPercentDecoded()) {
         readings.push(reading);
       }
     }
 
-    if (needs.readsPlusAsSpace && needs.readsDigitsOfEveryScript) {
+    if (
+      needs.readsPlusAsSpace &&
+      needs.readsDigitsOfEveryScript &&
+      !this.readsDigitsInFullwidthOf(needs, this.getPlusAsSpace())
+    ) {
       for (const reading of this.getDigitsOfEveryScriptPlusAsSpace()) {
+        readings.push(reading);
+      }
+    }
+
+    if (
+      needs.readsPlusAsSpace &&
+      needs.readsDigitsOfEveryScript &&
+      !this.readsDigitsInFullwidthOf(needs, this.getNestedPlusAsSpace())
+    ) {
+      for (const reading of this.getDigitsOfEveryScriptNestedPlusAsSpace()) {
         readings.push(reading);
       }
     }
@@ -452,13 +565,17 @@ export class TextReadings {
    * the "+" it is. The same holds of the escapes' reading with its
    * fullwidth forms read (#11115), and its digits. A rule's own pattern
    * still reads every reading (findInEveryReading), so it hides at least
-   * what a finding is.
+   * what a finding is. A detector of a value whose "+" is its own - an
+   * email address's, a base64 secret's (readsPlusAsItsOwn, #11340) - reads
+   * every reading still: jane+news%40example.com, escaped but for its "+",
+   * holds the address whole there alone.
    */
   public detectorReadingsFor(needs: ReadingNeeds): Array<TextReading> {
     const readings: Array<TextReading> = this.readingsFor(needs);
 
     if (
       !needs.readsPlusAsSpace ||
+      needs.readsPlusAsItsOwn ||
       this.getPlusAsSpace() === null ||
       !this.isFormWritten
     ) {
@@ -557,10 +674,10 @@ export function cutsAnEscape(
  * its escapes read holds the value without it, placed on the characters
  * it is written with, which the detector reads too. The scanner and the
  * rules built on the detectors (findDetectorRanges) both leave such a
- * candidate, so a finding and its rule agree. An IP address detector's,
- * which reads no query string's "+", is taken as it always was, and its
- * rule hides it too: 99%2001::1 may be a percent sign glued to an address
- * as much as an escape.
+ * candidate, so a finding and its rule agree. An IP address detector's
+ * is taken as it always was (takesWhatIsGluedToAnEscape), and its rule
+ * hides it too: 99%2001::1 may be a percent sign glued to an address as
+ * much as an escape.
  */
 export function isGluedToAnEscape(
   detector: ReadingNeeds,
@@ -568,7 +685,11 @@ export function isGluedToAnEscape(
   start: number,
   end: number,
 ): boolean {
-  return Boolean(detector.readsPlusAsSpace) && cutsAnEscape(text, start, end);
+  return (
+    Boolean(detector.readsPlusAsSpace) &&
+    !detector.takesWhatIsGluedToAnEscape &&
+    cutsAnEscape(text, start, end)
+  );
 }
 
 /*

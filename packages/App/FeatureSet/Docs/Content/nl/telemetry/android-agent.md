@@ -122,7 +122,7 @@ adb shell pm grant com.oneuptime.androidagent android.permission.READ_DROPBOX_DA
 adb shell appops set com.oneuptime.androidagent GET_USAGE_STATS allow
 ```
 
-De eerste opdracht is voor Android 15 en later; gebruikstoegang kun je ook aanzetten in **Instellingen → Gebruikstoegang** van het apparaat. Geen apparaatbeleid kan ze verlenen, en het scherm van de agent toont de opdrachten die je nog moet uitvoeren. Daarmee heeft elke crash in **Uitzonderingen** zijn volledige stacktrace, een native crash zijn signaal en de bibliotheek waarin hij crashte, een ANR de stack van zijn hoofdthread, en een herstart in **Logboeken** de reden die Android ervoor geeft. Kaartnummers, e-mailadressen, tokens en wachtwoorden in wat de agent leest, worden vervangen door `[card number]`, `[email]`, `[token]` en `[redacted]` voordat het wordt verstuurd.
+De eerste opdracht is voor Android 15 en later; gebruikstoegang kun je ook aanzetten in **Instellingen → Gebruikstoegang** van het apparaat. Geen apparaatbeleid kan ze verlenen, en het scherm van de agent toont de opdrachten die je nog moet uitvoeren. Daarmee heeft elke crash in **Uitzonderingen** zijn volledige stacktrace, een native crash zijn signaal en de bibliotheek waarin hij crashte, een ANR de stack van zijn hoofdthread, en een herstart in **Logboeken** de reden die Android ervoor geeft. Kaartnummers, e-mailadressen, tokens en wachtwoorden in wat de agent leest, worden vervangen door `[card number]`, `[email]`, `[token]` en `[redacted]` voordat het wordt verstuurd, ook een kaartnummer in een URL die een app logt, met de groepen verbonden door `+`, `%20` of `%2B`, zoals `4111+1111+1111+1111`.
 
 ### Ze op een hele vloot verlenen
 

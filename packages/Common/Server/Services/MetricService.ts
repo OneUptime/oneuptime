@@ -54,6 +54,7 @@ import MinuteRollupRange, {
 } from "../Utils/AnalyticsDatabase/MinuteRollupRange";
 import {
   METRIC_ROLLUP_BUCKET_FROM_RAW_ROWS,
+  METRIC_ROLLUP_ROWS_FROM_RAW_ROWS,
   METRIC_ROLLUP_STATE_COLUMNS,
   METRIC_ROLLUP_STATES_FROM_RAW_ROWS,
 } from "../Utils/AnalyticsDatabase/MetricRollupStates";
@@ -71,6 +72,12 @@ import ModelPermission, {
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { MetricSeriesArrivalAggregates } from "../../Utils/Metrics/MetricSeriesArrivalUtil";
 import { readOwnValue } from "../../Utils/LookupTable";
+import { getMetricRowHasRecordedValueSql } from "../../Types/AnalyticsDatabase/MetricRecordedValue";
+import MonitorStepColumnReads from "../Utils/Monitor/MonitorStepColumnReads";
+import {
+  MONITOR_STEP_ID_ATTRIBUTE,
+  MONITOR_STEP_ID_COLUMN,
+} from "../../Types/Monitor/MonitorStepIdColumn";
 
 const MAX_GROUP_BY_ATTRIBUTE_KEYS: number = 10;
 const MAX_GROUP_BY_ATTRIBUTE_KEY_LENGTH: number = 256;
@@ -158,6 +165,14 @@ export interface MetricSeriesArrivalRow {
 
 export class MetricService extends AnalyticsDatabaseService<Metric> {
   /*
+   * Whether a monitor's reads filter its step by the monitorStepId column
+   * now, or by the attributes map while a table refuses the column
+   * (MonitorStepColumnReads, #11581).
+   */
+  public readonly monitorStepColumn: MonitorStepColumnReads =
+    new MonitorStepColumnReads();
+
+  /*
    * (projectId|metricName) -> metricPointType, resolved lazily on the
    * aggregate path so scalar aggregations of distribution metrics can
    * skip the MVs (whose states collapse `value` — the histogram sum)
@@ -211,6 +226,22 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
   public constructor(clickhouseDatabase?: ClickhouseDatabase | undefined) {
     super({ modelType: Metric, database: clickhouseDatabase });
+  }
+
+  /*
+   * Every read of the raw table leaves a stale marker out, after the
+   * retention filter: a row with no value and no count ends its series and
+   * is no reading (#11647, MetricRecordedValue). So a bucket that holds only
+   * markers is no bucket, and a marker beside real values changes none of
+   * them: what a chart, a monitor, an export and the AI's tools read. A read
+   * of a rollup keeps the retention filter alone (buildRollupSource): its
+   * views roll no marker up. PromQL reads the markers on purpose, to end a
+   * series where Prometheus would (PromQLMetricSeriesSource).
+   */
+  protected override getReadFilter(): string {
+    return `${super.getReadFilter()} AND ${getMetricRowHasRecordedValueSql(
+      this.model.tableName,
+    )}`;
   }
 
   // Its resource's retention for metrics, as on ingest.
@@ -980,7 +1011,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
     );
     statement.append(whereStatement);
-    statement.append(this.getRetentionReadFilter());
+    statement.append(this.getReadFilter());
     statement.append(SQL`) `);
 
     if (input.attributeGroupKeys.length > 0) {
@@ -1215,7 +1246,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     statement.append(
       this.statementGenerator.toWhereStatement(data.aggregateBy.query),
     );
-    statement.append(this.getRetentionReadFilter());
+    statement.append(this.getReadFilter());
     statement.append(` GROUP BY `);
     this.appendRawGroupExpressionList(
       statement,
@@ -1264,7 +1295,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     statement.append(
       this.statementGenerator.toWhereStatement(data.aggregateBy.query),
     );
-    statement.append(this.getRetentionReadFilter());
+    statement.append(this.getReadFilter());
     statement.append(`) AS __total_groups`);
   }
 
@@ -1732,7 +1763,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       target: Statement,
     ): void => {
       target.append(whereStatement);
-      target.append(this.getRetentionReadFilter());
+      target.append(this.getReadFilter());
       if (percentileApplyTopK) {
         this.appendTopKGroupRestriction({
           statement: target,
@@ -2011,7 +2042,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
       );
       statement.append(whereStatement);
-      statement.append(this.getRetentionReadFilter());
+      statement.append(this.getReadFilter());
       if (scalarApplyTopK) {
         this.appendTopKGroupRestriction({
           statement,
@@ -2028,7 +2059,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
       );
       statement.append(whereStatement);
-      statement.append(this.getRetentionReadFilter());
+      statement.append(this.getReadFilter());
       if (scalarApplyTopK) {
         this.appendTopKGroupRestriction({
           statement,
@@ -3404,7 +3435,10 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
    * `filter` is what the read filters by beyond its time - its project and
    * metric, an entity's key - on columns the rollup and the raw table both
    * have, so the raw rows of an edge are the rows the rollup's view rolled
-   * up into that minute's bucket, and no others.
+   * up into that minute's bucket, and no others. The rows a view rolls up
+   * at all are held to them too (METRIC_ROLLUP_ROWS_FROM_RAW_ROWS): never a
+   * stale marker (#11647). The rollup's own rows keep the retention filter
+   * alone: it has no value to filter by, and its views left markers out.
    */
   private buildRollupSource(data: {
     aggregateBy: AggregateBy<Metric>;
@@ -3454,6 +3488,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         .append(` WHERE TRUE `)
         .append(edgeTime)
         .append(retention)
+        .append(` AND ${METRIC_ROLLUP_ROWS_FROM_RAW_ROWS}`)
         .append(data.filter)
         .append(` GROUP BY bucketTime`);
     }
@@ -3550,103 +3585,111 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       );
     };
 
-    const statement: Statement = SQL`SELECT `;
+    const toStatement: (readsStepColumn: boolean) => Statement = (
+      readsStepColumn: boolean,
+    ): Statement => {
+      const statement: Statement = SQL`SELECT `;
 
-    groupKeys.forEach((_key: string, index: number): void => {
-      statement.append(`g${index}, `);
-    });
+      groupKeys.forEach((_key: string, index: number): void => {
+        statement.append(`g${index}, `);
+      });
 
-    statement.append(
-      ` checkCount, matchCount, firstAt, lastAt, states[1] AS firstState, states[length(states)] AS lastState, arraySum(arrayMap((a, b) -> a != b, arrayPopBack(states), arrayPopFront(states))) AS changeCount FROM (SELECT `,
-    );
-
-    groupKeys.forEach((key: string, index: number): void => {
-      statement
-        .append(SQL`attributes[${{ value: key, type: TableColumnType.Text }}]`)
-        .append(` AS g${index}, `);
-    });
-
-    statement
-      .append(` count() AS checkCount, sum(`)
-      .append(conditionStatement())
-      .append(
-        ` ) AS matchCount, min(time) AS firstAt, max(time) AS lastAt, arrayMap(x -> x.2, arraySort(x -> x.1, groupArray((time, `,
-      )
-      .append(conditionStatement())
-      .append(`)))) AS states FROM ${databaseName}.${this.model.tableName}`)
-      /*
-       * The sort key in PREWHERE, the attributes after it: only this
-       * monitor's rows of the window go on to the WHERE, so the attributes
-       * map is read for them alone, not for the other series' rows the same
-       * granules hold (readMonitorWindowRows says more). On ClickHouse 26.7,
-       * 36 million rows, an hour's count of one step's checks: 146 ms of CPU
-       * and 145 MiB read with the four conditions in WHERE, 71 ms and 58 MiB
-       * here.
-       */
-      .append(
-        SQL` PREWHERE projectId = ${{
-          value: data.projectId.toString(),
-          type: TableColumnType.ObjectID,
-        }} AND name = ${{
-          value: data.metricName,
-          type: TableColumnType.Text,
-        }} AND primaryEntityId = ${{
-          value: data.monitorId.toString(),
-          type: TableColumnType.ObjectID,
-        }} AND time >= ${{
-          value: data.windowStart,
-          type: TableColumnType.DateTime64,
-        }} AND time <= ${{
-          value: data.windowEnd,
-          type: TableColumnType.DateTime64,
-        }} WHERE isNotNull(value)`,
-      );
-
-    MetricService.appendMonitorCheckAttributeFilter({
-      statement: statement,
-      attributes: data.attributes,
-    });
-
-    statement.append(this.getRetentionReadFilter());
-
-    if (groupKeys.length > 0) {
       statement.append(
-        ` GROUP BY ${groupKeys
-          .map((_key: string, index: number): string => {
-            return `g${index}`;
-          })
-          .join(", ")}`,
+        ` checkCount, matchCount, firstAt, lastAt, states[1] AS firstState, states[length(states)] AS lastState, arraySum(arrayMap((a, b) -> a != b, arrayPopBack(states), arrayPopFront(states))) AS changeCount FROM (SELECT `,
       );
-    }
 
-    statement
-      .append(`)`)
-      .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+      groupKeys.forEach((key: string, index: number): void => {
+        statement
+          .append(
+            SQL`attributes[${{ value: key, type: TableColumnType.Text }}]`,
+          )
+          .append(` AS g${index}, `);
+      });
 
-    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
-    const responseJSON: ResponseJSON<JSONObject> =
-      await dbResult.json<JSONObject>();
+      statement
+        .append(` count() AS checkCount, sum(`)
+        .append(conditionStatement())
+        .append(
+          ` ) AS matchCount, min(time) AS firstAt, max(time) AS lastAt, arrayMap(x -> x.2, arraySort(x -> x.1, groupArray((time, `,
+        )
+        .append(conditionStatement())
+        .append(`)))) AS states FROM ${databaseName}.${this.model.tableName}`)
+        /*
+         * The sort key in PREWHERE, the attributes after it: only this
+         * monitor's rows of the window go on to the WHERE, so the attributes
+         * map is read for them alone, not for the other series' rows the
+         * same granules hold (readMonitorWindowRows says more). On ClickHouse
+         * 26.7, 36 million rows, an hour's count of one step's checks: 146 ms
+         * of CPU and 145 MiB read with the four conditions in WHERE, 71 ms
+         * and 58 MiB here.
+         */
+        .append(
+          SQL` PREWHERE projectId = ${{
+            value: data.projectId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND name = ${{
+            value: data.metricName,
+            type: TableColumnType.Text,
+          }} AND primaryEntityId = ${{
+            value: data.monitorId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND time >= ${{
+            value: data.windowStart,
+            type: TableColumnType.DateTime64,
+          }} AND time <= ${{
+            value: data.windowEnd,
+            type: TableColumnType.DateTime64,
+          }} WHERE isNotNull(value)`,
+        );
 
-    return (responseJSON.data || []).map(
-      (row: JSONObject): MonitorCheckSummaryRow => {
-        const group: Record<string, string> = {};
+      MetricService.appendMonitorCheckAttributeFilter({
+        statement: statement,
+        attributes: data.attributes,
+        readsStepColumn: readsStepColumn,
+      });
 
-        groupKeys.forEach((key: string, index: number): void => {
-          group[key] = String(row[`g${index}`] ?? "");
-        });
+      statement.append(this.getRetentionReadFilter());
 
-        return {
-          group: group,
-          checkCount: Number(row["checkCount"] || 0),
-          matchCount: Number(row["matchCount"] || 0),
-          changeCount: Number(row["changeCount"] || 0),
-          firstAt: MetricService.readSummaryTime(row["firstAt"]),
-          lastAt: MetricService.readSummaryTime(row["lastAt"]),
-          firstMatched: Number(row["firstState"]) === 1,
-          lastMatched: Number(row["lastState"]) === 1,
-        };
-      },
-    );
+      if (groupKeys.length > 0) {
+        statement.append(
+          ` GROUP BY ${groupKeys
+            .map((_key: string, index: number): string => {
+              return `g${index}`;
+            })
+            .join(", ")}`,
+        );
+      }
+
+      return statement
+        .append(`)`)
+        .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    };
+
+    const rows: Array<JSONObject> = await this.readMonitorCheckRows({
+      attributes: data.attributes,
+      // Grouped by attributes of the map: the step is read from it too.
+      readAttributeKeys: groupKeys,
+      toStatement: toStatement,
+    });
+
+    return rows.map((row: JSONObject): MonitorCheckSummaryRow => {
+      const group: Record<string, string> = {};
+
+      groupKeys.forEach((key: string, index: number): void => {
+        group[key] = String(row[`g${index}`] ?? "");
+      });
+
+      return {
+        group: group,
+        checkCount: Number(row["checkCount"] || 0),
+        matchCount: Number(row["matchCount"] || 0),
+        changeCount: Number(row["changeCount"] || 0),
+        firstAt: MetricService.readSummaryTime(row["firstAt"]),
+        lastAt: MetricService.readSummaryTime(row["lastAt"]),
+        firstMatched: Number(row["firstState"]) === 1,
+        lastMatched: Number(row["lastState"]) === 1,
+      };
+    });
   }
 
   /**
@@ -3699,81 +3742,93 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       Math.floor(data.before.getTime() / 1000) * 1000,
     );
 
-    const statement: Statement = SQL`SELECT `;
+    const toStatement: (readsStepColumn: boolean) => Statement = (
+      readsStepColumn: boolean,
+    ): Statement => {
+      const statement: Statement = SQL`SELECT `;
 
-    groupKeys.forEach((key: string, index: number): void => {
-      statement
-        .append(SQL`attributes[${{ value: key, type: TableColumnType.Text }}]`)
-        .append(` AS g${index}, `);
-    });
+      groupKeys.forEach((key: string, index: number): void => {
+        statement
+          .append(
+            SQL`attributes[${{ value: key, type: TableColumnType.Text }}]`,
+          )
+          .append(` AS g${index}, `);
+      });
 
-    /*
-     * The value is Nullable, like each check's state in
-     * summarizeMonitorChecks: the WHERE keeps only checks with a value, so
-     * it is read as one.
-     */
-    // The newest row's own text, as its value is: of the same row.
-    if (data.textAttributeKey) {
+      /*
+       * The value is Nullable, like each check's state in
+       * summarizeMonitorChecks: the WHERE keeps only checks with a value, so
+       * it is read as one.
+       */
+      // The newest row's own text, as its value is: of the same row.
+      if (data.textAttributeKey) {
+        statement
+          .append(
+            SQL`argMax(attributes[${{
+              value: data.textAttributeKey,
+              type: TableColumnType.Text,
+            }}], time)`,
+          )
+          .append(` AS previousText, `);
+      }
+
       statement
         .append(
-          SQL`argMax(attributes[${{
-            value: data.textAttributeKey,
-            type: TableColumnType.Text,
-          }}], time)`,
+          ` argMax(assumeNotNull(value), time) AS previousValue, max(time) AS previousAt FROM ${databaseName}.${this.model.tableName}`,
         )
-        .append(` AS previousText, `);
-    }
+        // The sort key in PREWHERE, as summarizeMonitorChecks reads it.
+        .append(
+          SQL` PREWHERE projectId = ${{
+            value: data.projectId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND name = ${{
+            value: data.metricName,
+            type: TableColumnType.Text,
+          }} AND primaryEntityId = ${{
+            value: data.monitorId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND time >= ${{
+            value: data.windowStart,
+            type: TableColumnType.DateTime64,
+          }} AND time < ${{
+            value: before,
+            type: TableColumnType.DateTime64,
+          }} WHERE isNotNull(value)`,
+        );
 
-    statement
-      .append(
-        ` argMax(assumeNotNull(value), time) AS previousValue, max(time) AS previousAt FROM ${databaseName}.${this.model.tableName}`,
-      )
-      // The sort key in PREWHERE, as summarizeMonitorChecks reads it.
-      .append(
-        SQL` PREWHERE projectId = ${{
-          value: data.projectId.toString(),
-          type: TableColumnType.ObjectID,
-        }} AND name = ${{
-          value: data.metricName,
-          type: TableColumnType.Text,
-        }} AND primaryEntityId = ${{
-          value: data.monitorId.toString(),
-          type: TableColumnType.ObjectID,
-        }} AND time >= ${{
-          value: data.windowStart,
-          type: TableColumnType.DateTime64,
-        }} AND time < ${{
-          value: before,
-          type: TableColumnType.DateTime64,
-        }} WHERE isNotNull(value)`,
+      MetricService.appendMonitorCheckAttributeFilter({
+        statement: statement,
+        attributes: data.attributes,
+        readsStepColumn: readsStepColumn,
+      });
+
+      statement.append(this.getRetentionReadFilter());
+
+      if (groupKeys.length > 0) {
+        statement.append(
+          ` GROUP BY ${groupKeys
+            .map((_key: string, index: number): string => {
+              return `g${index}`;
+            })
+            .join(", ")}`,
+        );
+      }
+
+      return statement.append(
+        getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }),
       );
-
-    MetricService.appendMonitorCheckAttributeFilter({
-      statement: statement,
-      attributes: data.attributes,
-    });
-
-    statement.append(this.getRetentionReadFilter());
-
-    if (groupKeys.length > 0) {
-      statement.append(
-        ` GROUP BY ${groupKeys
-          .map((_key: string, index: number): string => {
-            return `g${index}`;
-          })
-          .join(", ")}`,
-      );
-    }
-
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
-
-    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
-    const responseJSON: ResponseJSON<JSONObject> =
-      await dbResult.json<JSONObject>();
+    };
 
     const rows: Array<MonitorPreviousCheckRow> = [];
 
-    for (const row of responseJSON.data || []) {
+    for (const row of await this.readMonitorCheckRows({
+      attributes: data.attributes,
+      // Grouped by attributes of the map, and its text read from it.
+      readAttributeKeys: data.textAttributeKey
+        ? [...groupKeys, data.textAttributeKey]
+        : groupKeys,
+      toStatement: toStatement,
+    })) {
       const value: number = Number(row["previousValue"]);
       const at: Date | null = MetricService.readSummaryTime(row["previousAt"]);
 
@@ -3821,11 +3876,14 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
    * (toSortKeyPageBound), none of which a window needs. On ClickHouse 26.7,
    * 36 million rows of telemetry and monitor checks, a ten-minute window of
    * one monitor's step: 352 ms of CPU and 170 MiB read through findBy, 108
-   * ms and 41 MiB here (Tests/Server/Services/MetricServiceMonitorWindow
+   * ms and 41 MiB with the step read from the map, 65 ms and 15 MiB with it
+   * read from the monitorStepId column (#11581) - what the read costs with
+   * no step filter at all (Tests/Server/Services/MetricServiceMonitorWindow
    * pins the statement).
    *
    * Each attribute filter is one of a fixed shape with its values bound
-   * (appendMonitorCheckAttributeFilter), as a counted window's is.
+   * (appendMonitorCheckAttributeFilter), as a counted window's is, the step
+   * by its column (readMonitorCheckRows).
    */
   public async readMonitorWindowRows(data: {
     projectId: ObjectID;
@@ -3858,84 +3916,138 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
     const readAttributeKeys: Array<string> = data.readAttributeKeys || [];
 
-    const statement: Statement = SQL`SELECT time, value`;
+    const toStatement: (readsStepColumn: boolean) => Statement = (
+      readsStepColumn: boolean,
+    ): Statement => {
+      const statement: Statement = SQL`SELECT time, value`;
 
-    readAttributeKeys.forEach((key: string, index: number): void => {
+      readAttributeKeys.forEach((key: string, index: number): void => {
+        statement
+          .append(
+            SQL`, attributes[${{ value: key, type: TableColumnType.Text }}]`,
+          )
+          .append(` AS attribute${index}`);
+      });
+
       statement
+        .append(` FROM ${databaseName}.${this.model.tableName}`)
         .append(
-          SQL`, attributes[${{ value: key, type: TableColumnType.Text }}]`,
+          SQL` PREWHERE projectId = ${{
+            value: data.projectId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND name = ${{
+            value: data.metricName,
+            type: TableColumnType.Text,
+          }} AND primaryEntityId = ${{
+            value: data.monitorId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND time >= ${{
+            value: data.windowStart,
+            type: TableColumnType.DateTime64,
+          }} AND time <= ${{
+            value: data.windowEnd,
+            type: TableColumnType.DateTime64,
+          }}`,
         )
-        .append(` AS attribute${index}`);
+        .append(` WHERE isNotNull(value)`);
+
+      MetricService.appendMonitorCheckAttributeFilter({
+        statement: statement,
+        attributes: data.attributes,
+        readsStepColumn: readsStepColumn,
+      });
+
+      return statement
+        .append(this.getRetentionReadFilter())
+        .append(
+          SQL` ORDER BY time DESC LIMIT ${{
+            value: limit,
+            type: TableColumnType.Number,
+          }}`,
+        )
+        .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    };
+
+    const rows: Array<JSONObject> = (
+      await this.readMonitorCheckRows({
+        attributes: data.attributes,
+        readAttributeKeys: readAttributeKeys,
+        toStatement: toStatement,
+      })
+    ).map((row: JSONObject): JSONObject => {
+      const item: JSONObject = {
+        time: row["time"],
+        value: row["value"],
+      };
+
+      if (readAttributeKeys.length > 0) {
+        const attributes: JSONObject = {};
+
+        readAttributeKeys.forEach((key: string, index: number): void => {
+          const value: unknown = row[`attribute${index}`];
+
+          // A map reads a missing key as "": the row has no such attribute.
+          if (value !== undefined && value !== null && value !== "") {
+            attributes[key] = String(value);
+          }
+        });
+
+        item["attributes"] = attributes;
+      }
+
+      return item;
     });
 
-    statement
-      .append(` FROM ${databaseName}.${this.model.tableName}`)
-      .append(
-        SQL` PREWHERE projectId = ${{
-          value: data.projectId.toString(),
-          type: TableColumnType.ObjectID,
-        }} AND name = ${{
-          value: data.metricName,
-          type: TableColumnType.Text,
-        }} AND primaryEntityId = ${{
-          value: data.monitorId.toString(),
-          type: TableColumnType.ObjectID,
-        }} AND time >= ${{
-          value: data.windowStart,
-          type: TableColumnType.DateTime64,
-        }} AND time <= ${{
-          value: data.windowEnd,
-          type: TableColumnType.DateTime64,
-        }}`,
-      )
-      .append(` WHERE isNotNull(value)`);
+    return AnalyticsBaseModel.fromJSONArray<Metric>(rows, Metric);
+  }
 
-    MetricService.appendMonitorCheckAttributeFilter({
-      statement: statement,
-      attributes: data.attributes,
-    });
+  /*
+   * The rows of a monitor check read - readMonitorWindowRows,
+   * summarizeMonitorChecks, readPreviousMonitorChecks - with its step
+   * filtered by the monitorStepId column (#11581) when the step is all the
+   * read takes from the attributes map (MonitorStepColumnReads
+   * .filtersOnlyByStep): an over-time window then reads no part of the map.
+   * A read that decodes the map anyway, for an attribute it filters by,
+   * groups by or hands back (`readAttributeKeys`), reads the step from it
+   * too, as before the column. When ClickHouse refuses the column, because a
+   * table the read goes through has not been given it yet, the read is sent
+   * again with the step read from the map, and so are the reads after it for
+   * a while. Both read the same rows: the column holds what the map holds
+   * under the step's key.
+   */
+  private async readMonitorCheckRows(data: {
+    attributes: MonitorCheckAttributeFilter | undefined;
+    readAttributeKeys: Array<string>;
+    toStatement: (readsStepColumn: boolean) => Statement;
+  }): Promise<Array<JSONObject>> {
+    const readsStepColumn: boolean =
+      MonitorStepColumnReads.filtersOnlyByStep({
+        attributes: data.attributes,
+        readAttributeKeys: data.readAttributeKeys,
+      }) && this.monitorStepColumn.readsColumn();
 
-    statement
-      .append(this.getRetentionReadFilter())
-      .append(
-        SQL` ORDER BY time DESC LIMIT ${{
-          value: limit,
-          type: TableColumnType.Number,
-        }}`,
-      )
-      .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    try {
+      return await this.readRowsOf(data.toStatement(readsStepColumn));
+    } catch (error) {
+      if (
+        !readsStepColumn ||
+        !MonitorStepColumnReads.isMissingColumnError(error)
+      ) {
+        throw error;
+      }
 
+      this.monitorStepColumn.markRefused(error);
+
+      return await this.readRowsOf(data.toStatement(false));
+    }
+  }
+
+  private async readRowsOf(statement: Statement): Promise<Array<JSONObject>> {
     const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
     const responseJSON: ResponseJSON<JSONObject> =
       await dbResult.json<JSONObject>();
 
-    const rows: Array<JSONObject> = (responseJSON.data || []).map(
-      (row: JSONObject): JSONObject => {
-        const item: JSONObject = {
-          time: row["time"],
-          value: row["value"],
-        };
-
-        if (readAttributeKeys.length > 0) {
-          const attributes: JSONObject = {};
-
-          readAttributeKeys.forEach((key: string, index: number): void => {
-            const value: unknown = row[`attribute${index}`];
-
-            // A map reads a missing key as "": the row has no such attribute.
-            if (value !== undefined && value !== null && value !== "") {
-              attributes[key] = String(value);
-            }
-          });
-
-          item["attributes"] = attributes;
-        }
-
-        return item;
-      },
-    );
-
-    return AnalyticsBaseModel.fromJSONArray<Metric>(rows, Metric);
+    return responseJSON.data || [];
   }
 
   /*
@@ -3943,12 +4055,23 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
    * its value, or to one of its values - "" for a row that does not have
    * the attribute, as a map reads a missing key. Every value a bound
    * parameter.
+   *
+   * With readsStepColumn, the step is read from the monitorStepId column
+   * instead of attributes['monitorStepId'] (#11581): what the map holds under
+   * the key, and "" where it holds nothing, read without the map - the
+   * table's widest column - for the monitor's rows. A part stored before the
+   * column was added reads it from the map, through its DEFAULT, until a
+   * merge writes it out.
    */
   public static appendMonitorCheckAttributeFilter(data: {
     statement: Statement;
     attributes: MonitorCheckAttributeFilter | undefined;
+    readsStepColumn?: boolean | undefined;
   }): void {
     for (const [key, value] of Object.entries(data.attributes || {})) {
+      const readsColumn: boolean =
+        Boolean(data.readsStepColumn) && key === MONITOR_STEP_ID_ATTRIBUTE;
+
       if (Array.isArray(value)) {
         /*
          * No value at all matches no row: never a filter left out, which
@@ -3956,6 +4079,17 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
          */
         if (value.length === 0) {
           data.statement.append(` AND 0`);
+          continue;
+        }
+
+        if (readsColumn) {
+          data.statement.append(` AND ${MONITOR_STEP_ID_COLUMN}`).append(
+            SQL` IN ${{
+              value: new Includes(value),
+              type: TableColumnType.Text,
+            }}`,
+          );
+
           continue;
         }
 
@@ -3968,6 +4102,14 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
             type: TableColumnType.Text,
           }}`,
         );
+
+        continue;
+      }
+
+      if (readsColumn) {
+        data.statement
+          .append(` AND ${MONITOR_STEP_ID_COLUMN}`)
+          .append(SQL` = ${{ value: value, type: TableColumnType.Text }}`);
 
         continue;
       }

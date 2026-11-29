@@ -90,6 +90,8 @@ Eine Variable lässt sich mit oder ohne ihr `$` schreiben, in beliebiger Groß- 
 
 Eine Abfrage, die zählt, was geschah, die Summe oder die Anzahl eines Zählers oder eines Histogramms, hat in einem Schritt, in dem nichts geschah, keinen Datenpunkt, also liest eine Formel sie dort als 0: `$b / $a * 100` zeichnet in einem Schritt ohne Fehlschlag 0. Ein Messwert, ein Durchschnitt oder ein Perzentil ohne Datenpunkt ist unbekannt, und die Formel lässt diesen Schritt aus. Sie lässt auch einen Schritt aus, in dem keine ihrer Abfragen einen Datenpunkt hat, und einen, der vor weniger als einer Minute endete und dessen letzte Datenpunkte noch unterwegs sein können.
 
+Eine Reihe, die ein Collector als veraltet markiert hat, weil der Scrape fehlschlug oder die Reihe verschwunden ist, hat von diesem Moment an bis zu ihrem nächsten Wert keinen Datenpunkt. Ein Diagramm zeigt dort eine Lücke, nie eine 0, und ein Durchschnitt, ein Minimum oder eine Anzahl des Schritts liest nur die echten Werte.
+
 ## Rund um ein Diagramm erkunden
 
 Die Schaltflächen über den Diagrammen arbeiten mit dem Zeitraum, den Sie gerade sehen:

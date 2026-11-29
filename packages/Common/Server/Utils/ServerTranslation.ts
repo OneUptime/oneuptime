@@ -297,7 +297,38 @@ export const getServerTranslator: (
   return translator;
 };
 
-const callTranslators: Map<string, Translator> = new Map<string, Translator>();
+const plainValueTranslators: Map<string, Translator> = new Map<
+  string,
+  Translator
+>();
+
+/*
+ * The translator for `language` that puts every value into its sentences as
+ * it is: never between the isolate marks above. English - for any language
+ * OneUptime does not write in too - looks nothing up.
+ */
+const getPlainValueTranslator: (
+  language?: string | null | undefined,
+) => Translator = (language?: string | null | undefined): Translator => {
+  const code: string = toReaderLanguage(language);
+  const cached: Translator | undefined = plainValueTranslators.get(code);
+
+  if (cached) {
+    return cached;
+  }
+
+  const dictionary: Readonly<Record<string, string>> | undefined =
+    SERVER_LOCALES[code];
+
+  const translator: Translator =
+    code === DEFAULT_READER_LANGUAGE || !dictionary
+      ? createTranslator(undefined, DEFAULT_READER_LANGUAGE)
+      : createTranslator(lookupIn(code, dictionary), code);
+
+  plainValueTranslators.set(code, translator);
+
+  return translator;
+};
 
 /*
  * THE WORDS OF A PHONE CALL, IN THE LANGUAGE OF THE PERSON IT CALLS (#11066).
@@ -316,24 +347,26 @@ const callTranslators: Map<string, Translator> = new Map<string, Translator>();
 export const getCallTranslator: (
   language?: string | null | undefined,
 ) => Translator = (language?: string | null | undefined): Translator => {
-  const code: string = toReaderLanguage(language);
-  const cached: Translator | undefined = callTranslators.get(code);
+  return getPlainValueTranslator(language);
+};
 
-  if (cached) {
-    return cached;
-  }
-
-  const dictionary: Readonly<Record<string, string>> | undefined =
-    SERVER_LOCALES[code];
-
-  const translator: Translator =
-    code === DEFAULT_READER_LANGUAGE || !dictionary
-      ? createTranslator(undefined, DEFAULT_READER_LANGUAGE)
-      : createTranslator(lookupIn(code, dictionary), code);
-
-  callTranslators.set(code, translator);
-
-  return translator;
+/*
+ * THE WORDS OF A TEXT MESSAGE THAT CARRIES A CODE TO TYPE BACK (#11548): the
+ * text that verifies a phone number, in the language of the person whose
+ * number it is.
+ *
+ * Worded as any text to a person is, but its values go in as they are,
+ * never between the isolate marks a language read from the right sets a
+ * value apart with (see above). A code is typed back, or copied from the
+ * text and pasted, and the marks are invisible characters a copied code
+ * would carry with it: "⁨482915⁩" is not the code. On a screen
+ * read from the right a code needs none: its digits read from the left on
+ * their own.
+ */
+export const getCodeTextTranslator: (
+  language?: string | null | undefined,
+) => Translator = (language?: string | null | undefined): Translator => {
+  return getPlainValueTranslator(language);
 };
 
 /*

@@ -4719,6 +4719,8 @@
   "Remove {{filter}} filter": "移除{{filter}}筛选",
   "Filter: {{count}} applied": "过滤器：已应用 {{count}} 个",
   "Filter: {{count}} applied_one": "过滤器：已应用 {{count}} 个",
+  "Discard unsaved changes?": "放弃未保存的更改？",
+  "Keep Editing": "继续编辑",
   "{{label}}: {{identifier}}": "{{label}}：{{identifier}}",
   "{{label}}:": "{{label}}："
 }

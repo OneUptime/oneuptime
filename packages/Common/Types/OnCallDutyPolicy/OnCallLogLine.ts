@@ -61,6 +61,7 @@ import {
   ProviderDeliveryStatus,
   PUSH_NOTIFICATION_SENT_MESSAGE,
   readEmailSentWithoutImagesMessage,
+  readCallAwaitingOutcomeMessage,
   readCallOutcomeMessage,
   readProviderDeliveryStatusMessage,
   readProviderIdStatusMessage,
@@ -164,6 +165,8 @@ export enum OnCallLogLineCode {
   EmailSentWithoutImages = "EmailSentWithoutImages",
   // A call that ended (#8576): how, how long, and its id.
   CallEnded = "CallEnded",
+  // A call Twilio placed and will say the end of (#11525): its id.
+  CallAwaitingOutcome = "CallAwaitingOutcome",
   /*
    * A person's page merged into their open page from another policy's run
    * (OnCallPageMerge): which policy is paging them - none, when the line
@@ -739,6 +742,12 @@ export function readOnCallLogLine(
       ...(call.seconds !== undefined ? { seconds: call.seconds } : {}),
       ...(call.callId ? { id: call.callId } : {}),
     };
+  }
+
+  const awaitedCallId: string | null = readCallAwaitingOutcomeMessage(message);
+
+  if (awaitedCallId) {
+    return { code: OnCallLogLineCode.CallAwaitingOutcome, id: awaitedCallId };
   }
 
   const providerId: { id: string; isCall: boolean } | null =

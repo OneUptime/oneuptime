@@ -351,6 +351,50 @@ export function getCallOutcomeMessage(data: {
     : data.sentence;
 }
 
+/*
+ * A CALL STILL RINGING (#11525): what a page's notification says of a call
+ * Twilio placed and will tell the end of - placed with its status callback,
+ * so its log says Calling: "Call ID: CA0123. Twilio placed the call, and
+ * will say how it ended." The callback writes how it ended over it
+ * (API/Call.ts). A call placed from a server Twilio has no address to call
+ * back on (no HOST), whose log says Success at once, keeps the call's id
+ * alone, as every call's notification did before - so that line says
+ * nothing for certain, and this one says Calling.
+ */
+export const CALL_AWAITING_OUTCOME_SENTENCE: string =
+  "Twilio placed the call, and will say how it ended.";
+
+export function getCallAwaitingOutcomeMessage(callId: string): string {
+  return getCallOutcomeMessage({
+    callId: callId,
+    sentence: CALL_AWAITING_OUTCOME_SENTENCE,
+  });
+}
+
+/*
+ * The call's id a "still ringing" line names, read back and checked against
+ * its builder; null for any other line - a call's id alone among them.
+ */
+export function readCallAwaitingOutcomeMessage(
+  statusMessage: string | null | undefined,
+): string | null {
+  const message: string = (statusMessage || "").trim();
+  const ending: string = `. ${CALL_AWAITING_OUTCOME_SENTENCE}`;
+
+  if (!message.endsWith(ending)) {
+    return null;
+  }
+
+  const placed: { id: string; isCall: boolean } | null =
+    readProviderIdStatusMessage(message.slice(0, -ending.length));
+
+  return placed &&
+    placed.isCall &&
+    getCallAwaitingOutcomeMessage(placed.id) === message
+    ? placed.id
+    : null;
+}
+
 const CALL_OUTCOME_WITH_ID: RegExp = /^Call ID: (\S+?)\. ([\s\S]+)$/;
 const ANSWERED_AND_LASTED: RegExp =
   /^The call was answered and lasted (\d+) seconds?\.$/;

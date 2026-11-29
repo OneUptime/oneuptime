@@ -4719,6 +4719,8 @@
   "Remove {{filter}} filter": "Fjern filteret for {{filter}}",
   "Filter: {{count}} applied": "Filter: {{count}} brukt",
   "Filter: {{count}} applied_one": "Filter: {{count}} brukt",
+  "Discard unsaved changes?": "Forkaste ulagrede endringer?",
+  "Keep Editing": "Fortsett å redigere",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
   "{{label}}:": "{{label}}:"
 }
