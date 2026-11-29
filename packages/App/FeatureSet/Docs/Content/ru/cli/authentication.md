@@ -20,14 +20,16 @@
 `oneuptime login` сохраняет API-ключ и адрес вашего OneUptime как контекст и делает его текущим контекстом:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Аргумент или параметр | Что это |
 | --- | --- |
-| `<api-key>` | API-ключ вашего проекта |
-| `<instance-url>` | Адрес вашего OneUptime: `https://oneuptime.com` или адрес вашего собственного сервера, например `https://oneuptime.example.com` |
+| `[api-key]` | API-ключ вашего проекта (пропустите для безопасного ввода, используйте `--api-key-stdin` или задайте `ONEUPTIME_API_KEY`) |
+| `[instance-url]` | Адрес вашего OneUptime: `https://oneuptime.com` или адрес вашего собственного сервера, например `https://oneuptime.example.com` |
 | `--context-name <name>` | Имя, под которым сохраняется контекст. По умолчанию: `default` |
+| `--api-key-stdin` | Прочитать API-ключ из стандартного ввода |
+| `--skip-verify` | Сохранить учетные данные без проверки в OneUptime |
 
 Например, контекст с именем `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Она отвечает `Logged in successfully. Context "production" is now active.` Косая черта в конце адреса удаляется, а повторный вход под тем же именем заменяет этот контекст.
 
 > [!NOTE]
-> `login` сохраняет ключ, ничего не спрашивая у OneUptime. Запустите `oneuptime whoami --check`, чтобы убедиться, что OneUptime его принимает.
+> `login` проверяет ключ в OneUptime перед сохранением, если не указан флаг `--skip-verify`. В терминале пропустите `[api-key]`, чтобы ввести его скрытно, или передайте через `--api-key-stdin`.
 
 ## Контексты
 

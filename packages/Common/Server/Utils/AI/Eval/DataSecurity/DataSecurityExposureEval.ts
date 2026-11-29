@@ -6,6 +6,7 @@ import {
   ExposureDraftSection,
   HeldExposureDrafts,
   holdExposureDraftsToFacts,
+  isExposureDraftPartOf,
 } from "../../../../../Types/DataSecurity/ExposureAssessment";
 import { AiComplianceFacts } from "../../DataSecurity/DataSecurityAiInput";
 import {
@@ -41,6 +42,27 @@ function lower(text: string): string {
   return text.toLowerCase();
 }
 
+/*
+ * The parts the product asks OneUptime AI for on an exposure (#11513):
+ * every part, but the notice to the data's owner only where a person said
+ * the organization holds the data for another.
+ */
+export function getExposureEvalParts(
+  testCase: ExposureAssessmentEvalCase,
+): Array<ExposureDraftPart> {
+  return EXPOSURE_DRAFT_PARTS.filter((part: ExposureDraftPart): boolean => {
+    return isExposureDraftPartOf(part, {
+      dataHeldFor:
+        testCase.exposure.holdsForAnother === undefined
+          ? undefined
+          : {
+              forAnother: testCase.exposure.holdsForAnother,
+              saidAt: testCase.exposure.now,
+            },
+    });
+  });
+}
+
 export function exposureAssessmentCall(
   testCase: ExposureAssessmentEvalCase,
 ): PaperworkEvalCall {
@@ -51,7 +73,8 @@ export function exposureAssessmentCall(
     messages: buildCaseExposurePrompt({
       feature: testCase.feature,
       built,
-      parts: [...EXPOSURE_DRAFT_PARTS],
+      // The parts the product asks for: the owner's notice only of a holder (#11513).
+      parts: getExposureEvalParts(testCase),
       dueFirst: view.mostUrgent?.ruleId,
       language: testCase.language || "en",
     }).messages,

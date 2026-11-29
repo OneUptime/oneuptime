@@ -286,7 +286,7 @@ check_no_deprecated_alias() {
   done
   docker rm -f "${container}" >/dev/null 2>&1 || true
 
-  if ! printf '%s\n' "${logs}" | grep -qE 'Everything is ready|cannot start pipelines'; then
+  if ! grep -qE 'Everything is ready|cannot start pipelines' <<<"${logs}"; then
     echo "    FAILED: ${label}: the collector built no component"
     printf '%s\n' "${logs}" | tail -10
     failures=$((failures + 1))
@@ -825,7 +825,9 @@ validate "kubernetes-agent / node collector DaemonSet, logs.extraOperators of ev
   "${WORK_DIR}/k8s-daemonset-extra-operators.yaml"
 
 # validate_refused <label> <config> <what the collector says>: the collector
-# must refuse the config, saying so.
+# must refuse the config, saying so. An empty text to say fails (#11526): grep
+# finds the empty string in any output, so the refusal was taken whatever it
+# said.
 validate_refused() {
   local label="$1"
   local config="$2"
@@ -833,6 +835,11 @@ validate_refused() {
   local output
 
   echo "==> ${label}"
+  if [ -z "${says}" ]; then
+    echo "    FAILED: ${label}: the text the collector must say is empty, which any text holds"
+    failures=$((failures + 1))
+    return
+  fi
   chmod 0644 "${config}"
   if output="$(docker run --rm \
     "${ENV_ARGS[@]}" \
@@ -842,7 +849,7 @@ validate_refused() {
     validate --config "/validate/$(basename "${config}")" 2>&1)"; then
     echo "    FAILED: ${label}: the collector took it"
     failures=$((failures + 1))
-  elif ! printf '%s\n' "${output}" | grep -qF -- "${says}"; then
+  elif ! grep -qF -- "${says}" <<<"${output}"; then
     echo "    FAILED: ${label}: the collector refused it, but did not say: ${says}"
     printf '%s\n' "${output}" | tail -n 3 | sed 's/^/      /'
     failures=$((failures + 1))
@@ -875,7 +882,8 @@ validate "kubernetes-agent / a user's operator named move1, as the chart takes" 
 # schema_refuses <label> <operators JSON> <pattern>: Helm refuses the value by
 # values.schema.json, with a message that matches the pattern, which says
 # where (Helm 3.18 on writes /logs/extraOperators/0/type, before it
-# logs.extraOperators.0.type).
+# logs.extraOperators.0.type). An empty pattern fails, as validate_refused's
+# empty text does.
 schema_refuses() {
   local label="$1"
   local operators="$2"
@@ -883,6 +891,11 @@ schema_refuses() {
   local output
 
   echo "==> logs.extraOperators: the schema refuses ${label}"
+  if [ -z "${pattern}" ]; then
+    echo "    FAILED: the pattern the schema's message must match is empty, which any message matches"
+    failures=$((failures + 1))
+    return
+  fi
   if output="$(helm template validate "${REPO_ROOT}/HelmChart/Public/kubernetes-agent" \
     --set clusterName=validate-only \
     --set oneuptime.url=https://oneuptime.example.com \
@@ -890,11 +903,11 @@ schema_refuses() {
     --set-json "logs.extraOperators=${operators}" 2>&1 >/dev/null)"; then
     echo "    FAILED: Helm took it"
     failures=$((failures + 1))
-  elif ! printf '%s\n' "${output}" | grep -q "don't meet the specifications of the schema"; then
+  elif ! grep -q "don't meet the specifications of the schema" <<<"${output}"; then
     echo "    FAILED: refused, but not by the schema:"
     printf '%s\n' "${output}" | sed 's/^/      /'
     failures=$((failures + 1))
-  elif ! printf '%s\n' "${output}" | grep -Eq -- "${pattern}"; then
+  elif ! grep -Eq -- "${pattern}" <<<"${output}"; then
     echo "    FAILED: the schema's message does not match ${pattern}:"
     printf '%s\n' "${output}" | sed 's/^/      /'
     failures=$((failures + 1))

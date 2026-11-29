@@ -1004,8 +1004,8 @@ describe("release.yml: the charts are published after the images they install", 
   const jobs = readYaml(RELEASE_WORKFLOW).jobs;
   const values = readYaml(CHART_VALUES);
 
-  test("the kubernetes-agent chart installs this image by default", () => {
-    expect(values.aiAgent.enabled).toBe(true);
+  test("the kubernetes-agent chart ships this image as an opt-in module", () => {
+    expect(values.aiAgent.enabled).toBe(false);
     expect(values.aiAgent.image.repository).toBe(`oneuptime/${IMAGE}`);
     // The server names the same image (docs, gap messages, status).
     expect(read(COMMON_AI_ACCESS_TYPES)).toMatch(

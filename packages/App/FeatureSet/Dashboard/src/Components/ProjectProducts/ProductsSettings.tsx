@@ -2,9 +2,14 @@ import ProductSwitchRow, { ProductSwitchSaveState } from "./ProductSwitchRow";
 import MonitorGroupsSwitchRow from "../MonitorGroup/MonitorGroupsSwitchRow";
 import Project from "Common/Models/DatabaseModels/Project";
 import {
+  getCategorySwitchTestId,
   getProductSwitchTestId,
+  getProjectPresetTestId,
+  HIDE_UNUSED_PRODUCTS_TEST_ID,
   MONITORS_WITH_GROUPS_TEST_ID,
   PRODUCTS_SETTINGS_TEST_ID,
+  PROJECT_PRESET_DESCRIPTIONS,
+  PROJECT_PRESET_LABELS,
   ProductsSettingsCopy,
   SHOW_EVERY_PRODUCT_TEST_ID,
 } from "./ProjectProductsCopy";
@@ -17,23 +22,42 @@ import ProjectProducts, {
 } from "../../Utils/ProjectProducts/ProjectProductsStore";
 import { useLoadedProjectProducts } from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
+import IconProp from "Common/Types/Icon/IconProp";
+import {
+  PRODUCT_CATEGORIES,
+  ProductCategory,
+} from "Common/Types/Product/ProductCatalog";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { ProductUsage } from "Common/Types/Product/ProductUsage";
-import { isHideableProduct } from "Common/Types/Product/ProjectProducts";
+import {
+  PROJECT_PRODUCTS_OF_PRESET,
+  PROJECT_PRODUCTS_PRESETS,
+  ProjectProductsPreset,
+  getProjectProductsPresetOf,
+  getUnusedShownProducts,
+  isHideableProduct,
+} from "Common/Types/Product/ProjectProducts";
 import { ProjectProductsAnswer } from "Common/Types/Product/ProjectProductsAnswer";
+import { getOffProducts } from "Common/Types/Product/ServerProducts";
 import { ServerProductOffCopy } from "../ServerProducts/ServerProductsCopy";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import Icon from "Common/UI/Components/Icon/Icon";
 import { MoreMenuItem } from "Common/UI/Components/Navbar/NavBar";
 import {
   groupItemsByCategory,
   MenuCategory,
 } from "Common/UI/Components/Navbar/NavBarMenuCatalog";
+import Toggle from "Common/UI/Components/Toggle/Toggle";
 import API from "Common/UI/Utils/API/API";
 import ProductEvents from "Common/UI/Utils/ProductEvents";
 import ProjectUtil from "Common/UI/Utils/Project";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import Toast from "Common/UI/Utils/Toast";
+import {
+  translatableTerm,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 
@@ -69,6 +93,32 @@ export interface ComponentProps {
   currentProject?: Project | null | undefined;
 }
 
+const getCategorySlug: (items: ReadonlyArray<MoreMenuItem>) => string = (
+  items: ReadonlyArray<MoreMenuItem>,
+): string => {
+  for (const item of items) {
+    const product: ProductKey | null = getItemProduct(item);
+
+    if (!product) {
+      continue;
+    }
+
+    const catalogCategory: ProductCategory | undefined =
+      PRODUCT_CATEGORIES.find((category: ProductCategory): boolean => {
+        return category.products.includes(product);
+      });
+
+    if (catalogCategory) {
+      return catalogCategory.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+    }
+  }
+
+  return "category";
+};
+
 const ProductsSettings: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -85,6 +135,15 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
     Partial<Record<ProductKey, ProductSwitchSaveState>>
   >({});
   const [errors, setErrors] = useState<Partial<Record<ProductKey, string>>>({});
+  const [categorySaveStates, setCategorySaveStates] = useState<
+    Record<string, ProductSwitchSaveState>
+  >({});
+  const [categoryErrors, setCategoryErrors] = useState<Record<string, string>>(
+    {},
+  );
+  const [savingPreset, setSavingPreset] =
+    useState<ProjectProductsPreset | null>(null);
+  const [isHidingUnused, setIsHidingUnused] = useState<boolean>(false);
   const [isShowingAll, setIsShowingAll] = useState<boolean>(false);
   const [showAllError, setShowAllError] = useState<string>("");
 
@@ -93,6 +152,23 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
   const lockedReason: string | undefined = canChoose
     ? undefined
     : ProductsSettingsCopy.lockedReason;
+
+  const offProducts: Array<ProductKey> = getOffProducts(
+    answer.offOnServer || {},
+  );
+  const activePreset: ProjectProductsPreset | null = getProjectProductsPresetOf(
+    {
+      hidden: answer.hidden,
+      offOnServer: offProducts,
+    },
+  );
+  const unusedShownProducts: Array<ProductKey> = getUnusedShownProducts({
+    usage: answer.usage,
+    hidden: answer.hidden,
+    offOnServer: answer.offOnServer,
+  });
+  const isBatchSaving: boolean =
+    isShowingAll || isHidingUnused || savingPreset !== null;
 
   const isShown: (product: ProductKey) => boolean = (
     product: ProductKey,
@@ -201,6 +277,217 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
     setIsShowingAll(false);
   };
 
+  const applyPreset: (preset: ProjectProductsPreset) => Promise<void> = async (
+    preset: ProjectProductsPreset,
+  ): Promise<void> => {
+    const hiddenCount: number = answer.hidden.length;
+
+    setSavingPreset(preset);
+    setShowAllError("");
+
+    try {
+      if (preset === ProjectProductsPreset.Everything) {
+        await ProjectProducts.showEveryProduct(projectId);
+        if (hiddenCount > 0) {
+          ProductEvents.send(ProductEventName.AllProductsShown, {
+            hidden_count: hiddenCount,
+          });
+        }
+      } else {
+        await ProjectProducts.applyPreset(projectId, preset);
+      }
+
+      Toast.success(
+        translator.translateTemplate(ProductsSettingsCopy.presetAppliedToast, {
+          preset: translatableTerm(PROJECT_PRESET_LABELS[preset]),
+        }),
+      );
+    } catch (err) {
+      setShowAllError(API.getFriendlyMessage(err));
+    }
+
+    setSavingPreset(null);
+  };
+
+  const hideUnusedProducts: () => Promise<void> = async (): Promise<void> => {
+    if (unusedShownProducts.length === 0) {
+      return;
+    }
+
+    const toHide: Array<ProductKey> = [...unusedShownProducts];
+
+    setIsHidingUnused(true);
+    setShowAllError("");
+
+    try {
+      await ProjectProducts.setProductsShown(projectId, {
+        products: toHide,
+        isShown: false,
+      });
+      Toast.success(
+        translator.translatePlural(
+          ProductsSettingsCopy.unusedHiddenToast,
+          toHide.length,
+        ),
+      );
+    } catch (err) {
+      setShowAllError(API.getFriendlyMessage(err));
+    }
+
+    setIsHidingUnused(false);
+  };
+
+  const changeCategory: (
+    categorySlug: string,
+    categoryProducts: Array<ProductKey>,
+    shown: boolean,
+  ) => Promise<void> = async (
+    categorySlug: string,
+    categoryProducts: Array<ProductKey>,
+    shown: boolean,
+  ): Promise<void> => {
+    if (categoryProducts.length === 0) {
+      return;
+    }
+
+    setPendingShown(
+      (
+        current: Partial<Record<ProductKey, boolean>>,
+      ): Partial<Record<ProductKey, boolean>> => {
+        const next: Partial<Record<ProductKey, boolean>> = { ...current };
+
+        for (const product of categoryProducts) {
+          next[product] = shown;
+        }
+
+        return next;
+      },
+    );
+    setCategorySaveStates(
+      (
+        current: Record<string, ProductSwitchSaveState>,
+      ): Record<string, ProductSwitchSaveState> => {
+        return { ...current, [categorySlug]: ProductSwitchSaveState.Saving };
+      },
+    );
+    setCategoryErrors(
+      (current: Record<string, string>): Record<string, string> => {
+        const next: Record<string, string> = { ...current };
+        delete next[categorySlug];
+        return next;
+      },
+    );
+
+    let saved: boolean = false;
+
+    try {
+      await ProjectProducts.setProductsShown(projectId, {
+        products: categoryProducts,
+        isShown: shown,
+      });
+      saved = true;
+    } catch (err) {
+      setCategoryErrors(
+        (current: Record<string, string>): Record<string, string> => {
+          return { ...current, [categorySlug]: API.getFriendlyMessage(err) };
+        },
+      );
+    }
+
+    setCategorySaveStates(
+      (
+        current: Record<string, ProductSwitchSaveState>,
+      ): Record<string, ProductSwitchSaveState> => {
+        return {
+          ...current,
+          [categorySlug]: saved
+            ? ProductSwitchSaveState.Saved
+            : ProductSwitchSaveState.Idle,
+        };
+      },
+    );
+    setPendingShown(
+      (
+        current: Partial<Record<ProductKey, boolean>>,
+      ): Partial<Record<ProductKey, boolean>> => {
+        const next: Partial<Record<ProductKey, boolean>> = { ...current };
+
+        for (const product of categoryProducts) {
+          delete next[product];
+        }
+
+        return next;
+      },
+    );
+  };
+
+  const renderPreset: (preset: ProjectProductsPreset) => ReactElement = (
+    preset: ProjectProductsPreset,
+  ): ReactElement => {
+    const isCurrent: boolean = activePreset === preset;
+    const availableCount: number = PROJECT_PRODUCTS_OF_PRESET[preset].filter(
+      (product: ProductKey): boolean => {
+        return !answer.offOnServer[product];
+      },
+    ).length;
+
+    return (
+      <div
+        key={preset}
+        data-testid={getProjectPresetTestId(preset)}
+        data-current={isCurrent ? "true" : "false"}
+        className={`flex flex-col justify-between gap-3 rounded-lg border p-4 ${
+          isCurrent
+            ? "border-indigo-500 bg-indigo-50 ring-1 ring-indigo-500"
+            : "border-gray-200 bg-white"
+        }`}
+      >
+        <div className="min-w-0">
+          <div className="flex items-start justify-between gap-2">
+            <h4 className="text-sm font-semibold text-gray-900">
+              {translator.translateText(PROJECT_PRESET_LABELS[preset])}
+            </h4>
+            <span className="flex-none text-xs text-gray-500">
+              {translator.translatePlural(
+                ProductsSettingsCopy.presetProductCount,
+                availableCount,
+              )}
+            </span>
+          </div>
+          <p className="mt-1 text-sm text-gray-600">
+            {translator.translateText(PROJECT_PRESET_DESCRIPTIONS[preset])}
+          </p>
+        </div>
+        <div>
+          {isCurrent ? (
+            <span
+              className="inline-flex items-center gap-1 text-sm font-medium text-indigo-700"
+              data-testid={`${getProjectPresetTestId(preset)}-current`}
+            >
+              <Icon icon={IconProp.Check} className="h-4 w-4" />
+              {translator.translateText(ProductsSettingsCopy.presetCurrent)}
+            </span>
+          ) : canChoose ? (
+            <Button
+              title={ProductsSettingsCopy.applyPreset}
+              buttonStyle={ButtonStyleType.OUTLINE}
+              isLoading={savingPreset === preset}
+              disabled={isBatchSaving}
+              dataTestId={`${getProjectPresetTestId(preset)}-apply`}
+              onClick={() => {
+                applyPreset(preset).catch(() => {
+                  // Said under the presets.
+                });
+              }}
+            />
+          ) : (
+            <></>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   const categories: Array<MenuCategory> = groupItemsByCategory(
     navigation.moreMenuItems,
   );
@@ -265,28 +552,54 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
     return row;
   };
 
+  const hasTopActions: boolean =
+    canChoose && (unusedShownProducts.length > 0 || answer.hidden.length > 0);
+
   return (
     <div data-testid={PRODUCTS_SETTINGS_TEST_ID}>
       <Card
         title="Products"
         description={ProductsSettingsCopy.cardDescription}
         rightElement={
-          canChoose && answer.hidden.length > 0 ? (
-            <Button
-              title={ProductsSettingsCopy.showEveryProduct}
-              buttonStyle={ButtonStyleType.NORMAL}
-              isLoading={isShowingAll}
-              dataTestId={SHOW_EVERY_PRODUCT_TEST_ID}
-              onClick={() => {
-                showEveryProduct().catch(() => {
-                  // Said under the card.
-                });
-              }}
-            />
+          hasTopActions ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {unusedShownProducts.length > 0 ? (
+                <Button
+                  title={ProductsSettingsCopy.hideUnusedProducts}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  isLoading={isHidingUnused}
+                  disabled={isBatchSaving}
+                  dataTestId={HIDE_UNUSED_PRODUCTS_TEST_ID}
+                  onClick={() => {
+                    hideUnusedProducts().catch(() => {
+                      // Said under the card.
+                    });
+                  }}
+                />
+              ) : (
+                <></>
+              )}
+              {answer.hidden.length > 0 ? (
+                <Button
+                  title={ProductsSettingsCopy.showEveryProduct}
+                  buttonStyle={ButtonStyleType.NORMAL}
+                  isLoading={isShowingAll}
+                  disabled={isBatchSaving}
+                  dataTestId={SHOW_EVERY_PRODUCT_TEST_ID}
+                  onClick={() => {
+                    showEveryProduct().catch(() => {
+                      // Said under the card.
+                    });
+                  }}
+                />
+              ) : (
+                <></>
+              )}
+            </div>
           ) : undefined
         }
       >
-        <div className="space-y-2 text-sm text-gray-600">
+        <div className="space-y-4 text-sm text-gray-600">
           <p>
             {translator.translateText(ProductsSettingsCopy.hiddenExplanation)}
           </p>
@@ -297,6 +610,24 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
           ) : (
             <></>
           )}
+          <div className="space-y-2 border-t border-gray-100 pt-4">
+            <div>
+              <h3 className="text-sm font-semibold text-gray-900">
+                {translator.translateText(ProductsSettingsCopy.presetsHeading)}
+              </h3>
+              <p className="mt-0.5 text-sm text-gray-600">
+                {translator.translateText(
+                  ProductsSettingsCopy.presetsDescription,
+                )}
+              </p>
+            </div>
+            <div
+              className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2 lg:grid-cols-3"
+              data-testid="products-settings-presets"
+            >
+              {PROJECT_PRODUCTS_PRESETS.map(renderPreset)}
+            </div>
+          </div>
           {showAllError ? <ErrorMessage message={showAllError} /> : <></>}
         </div>
       </Card>
@@ -312,6 +643,13 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
             );
           },
         );
+        const hideableProducts: Array<ProductKey> = hideable
+          .map((item: MoreMenuItem): ProductKey | null => {
+            return getItemProduct(item);
+          })
+          .filter((product: ProductKey | null): product is ProductKey => {
+            return Boolean(product);
+          });
         const isEveryProductOff: boolean =
           category.items.length > 0 &&
           category.items.every((item: MoreMenuItem): boolean => {
@@ -324,6 +662,10 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
             return Boolean(product && isShown(product));
           },
         ).length;
+        const categorySlug: string = getCategorySlug(category.items);
+        const categorySaveState: ProductSwitchSaveState =
+          categorySaveStates[categorySlug] || ProductSwitchSaveState.Idle;
+        const categoryError: string | undefined = categoryErrors[categorySlug];
 
         return (
           <Card
@@ -340,7 +682,64 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
                     )
                   : translator.translateText(ProductsSettingsCopy.alwaysShown)
             }
+            rightElement={
+              hideableProducts.length > 0 && !isEveryProductOff ? (
+                <div className="flex items-center gap-3">
+                  {categorySaveState === ProductSwitchSaveState.Saving ? (
+                    <span
+                      role="status"
+                      className="text-sm text-gray-500"
+                      data-testid={`${getCategorySwitchTestId(categorySlug)}-status`}
+                    >
+                      {translator.translateText("Saving…")}
+                    </span>
+                  ) : categorySaveState === ProductSwitchSaveState.Saved ? (
+                    <span
+                      role="status"
+                      className="inline-flex items-center gap-1 text-sm text-emerald-700"
+                      data-testid={`${getCategorySwitchTestId(categorySlug)}-status`}
+                    >
+                      <Icon icon={IconProp.Check} className="h-4 w-4" />
+                      {translator.translateText("Saved")}
+                    </span>
+                  ) : (
+                    <></>
+                  )}
+                  <Toggle
+                    ariaLabel={translator.translateTemplate(
+                      ProductsSettingsCopy.categoryToggleLabel,
+                      { category: category.title },
+                    )}
+                    isAriaLabelTranslated={true}
+                    value={shownCount > 0}
+                    disabled={
+                      !canChoose ||
+                      isBatchSaving ||
+                      categorySaveState === ProductSwitchSaveState.Saving
+                    }
+                    tooltip={lockedReason}
+                    dataTestId={getCategorySwitchTestId(categorySlug)}
+                    onChange={(shown: boolean) => {
+                      changeCategory(
+                        categorySlug,
+                        hideableProducts,
+                        shown,
+                      ).catch(() => {
+                        // Said on the card.
+                      });
+                    }}
+                  />
+                </div>
+              ) : undefined
+            }
           >
+            {categoryError ? (
+              <div className="mb-3">
+                <ErrorMessage message={categoryError} />
+              </div>
+            ) : (
+              <></>
+            )}
             <div className="divide-y divide-gray-100">
               {category.items.map(renderProduct)}
             </div>

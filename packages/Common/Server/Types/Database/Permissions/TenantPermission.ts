@@ -35,9 +35,9 @@ import ArrayUtil from "../../../../Utils/Array";
  * should not unlock cross-row access on models that scope by user.
  *
  * `Permission.ProjectUser` is auto-granted too (AccessTokenService adds it for
- * every project member) but is deliberately NOT listed here. These three are
+ * every project member) but is deliberately NOT listed here. These are
  * granted to callers a model never opted into: any logged-in user, anyone at
- * all, anyone mid-SSO. `ProjectUser` is different - a model only sees it if it
+ * all, anyone mid-SSO, any API key. `ProjectUser` is different - a model only sees it if it
  * wrote `Permission.ProjectUser` into its own access list, and that is an
  * explicit statement that the whole project may read the table, rows and all.
  * Treating it as auto-granted would silently re-narrow those tables to the
@@ -48,6 +48,12 @@ const AUTO_GRANTED_TENANT_PERMISSIONS: ReadonlyArray<Permission> = [
   Permission.CurrentUser,
   Permission.Public,
   Permission.UnAuthorizedSsoUser,
+  /*
+   * Every API key holds it in its project, whatever it was given
+   * (APIKeyAccessPermission): it stands where the SSO marker above stood
+   * for keys (#11653), so it signals no more authority than that did.
+   */
+  Permission.ProjectApiKey,
 ];
 
 export default class TenantPermission {

@@ -913,7 +913,7 @@ describePostgres(
       );
 
       test(
-        "each project is answered as its own lookups answer it: blocked left out, SSO not met the default set, members their sets",
+        "each project is answered as its own lookups answer it: blocked left out, SSO not met the SSO marker alone, members their sets",
         async () => {
           await AccessTokenService.refreshUserAllPermissions(personIn300);
           forgetEveryProject();
@@ -941,7 +941,7 @@ describePostgres(
             if (index % 37 === 36) {
               expect(rowsOf(result[projectId.toString()])).toEqual(
                 rowsOf(
-                  UserPermissionUtil.getDefaultUserTenantAccessPermission(
+                  UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(
                     projectId,
                   ),
                 ),

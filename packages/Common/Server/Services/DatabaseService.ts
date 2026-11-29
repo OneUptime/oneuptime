@@ -121,8 +121,10 @@ import Columns from "../../Types/Database/Columns";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import PartialEntity from "../../Types/Database/PartialEntity";
 import DatabaseProperty from "../../Types/Database/DatabaseProperty";
+import { getCanonicalModelByType } from "../../Types/Database/CanonicalModelInstance";
 import {
   TableColumnMetadata,
+  getTableColumnNames,
   getTableColumns,
 } from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -619,6 +621,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     column: string;
     model: BaseModel;
   }> | null = null;
+
+  private ownEncryptedColumns: ReadonlyArray<string> | null = null;
 
   /*
    * What encrypt() wrote to each encrypted column of a payload - a create's
@@ -2848,7 +2852,28 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * other way than through this service's reads - in a transaction of its
    * own, through the repository - is decrypted by handing it here.
    */
+  private hasAnyEncryptedColumns(): boolean {
+    if (this.ownEncryptedColumns === null) {
+      this.ownEncryptedColumns = getTableColumnNames(this.model).encrypted;
+    }
+
+    if (this.ownEncryptedColumns.length > 0) {
+      return true;
+    }
+
+    if (!this.relationsWithEncryptedColumns) {
+      this.relationsWithEncryptedColumns =
+        this.findRelationsWithEncryptedColumns();
+    }
+
+    return this.relationsWithEncryptedColumns.length > 0;
+  }
+
   protected async decrypt(data: TBaseModel): Promise<TBaseModel> {
+    if (!this.hasAnyEncryptedColumns()) {
+      return data;
+    }
+
     await DatabaseService.decryptColumns(
       data as unknown as Record<string, unknown>,
       this.model,
@@ -2870,7 +2895,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     record: Record<string, unknown>,
     model: BaseModel,
   ): Promise<void> {
-    for (const column of model.getEncryptedColumns().columns) {
+    const encryptedColumns: ReadonlyArray<string> =
+      getTableColumnNames(model).encrypted;
+
+    if (encryptedColumns.length === 0) {
+      return;
+    }
+
+    for (const column of encryptedColumns) {
       const stored: unknown = record[column];
 
       if (!stored) {
@@ -6719,16 +6751,17 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   }
 
   /*
-   * Whether deleting rows of this table sends delete events: only with the
-   * delete workflow trigger, which _deleteBy sends them alongside.
+   * Whether deleting rows of this table sends delete events: whenever it
+   * announces its deletes, in a project. They went only with the delete
+   * workflow trigger once, so a table that triggers no workflows - a pull
+   * request linked to a case or an issue, an Android device's log session -
+   * said nothing of a delete (#11290).
    */
   private sendsRealtimeDeleteEvents(
     props: DatabaseCommonInteractionProps,
   ): boolean {
     return Boolean(
       this.model.enableRealtimeEventsOn?.delete &&
-        this.getModel().enableWorkflowOn?.delete &&
-        this.getModel().enableWorkflowOn?.create &&
         (props.tenantId || this.getModel().getTenantColumn()),
     );
   }
@@ -10797,17 +10830,39 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
                 projectId: tenantId,
                 triggerType: "on-delete",
               });
-              await this.onTriggerRealtime(
-                item.id!,
-                tenantId,
-                ModelEventType.Delete,
-                {
-                  access:
-                    realtimeDeleteAccess.get(tenantId.toString()) ||
-                    NO_READER_ACCESS,
-                },
-              );
             }
+          }
+        }
+      }
+
+      /*
+       * Who could read each row before it went hears that it is gone
+       * (getRealtimeAccessBeforeDelete) - for a table that announces its
+       * deletes, whether or not it also triggers workflows: a colleague
+       * taking a pull request off a case or an issue reached no page open
+       * on it, since neither table triggers any (#11290).
+       */
+      if (this.sendsRealtimeDeleteEvents(deleteBy.props)) {
+        for (const item of items) {
+          let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
+
+          if (!tenantId && this.getModel().getTenantColumn()) {
+            tenantId = item.getValue<ObjectID>(
+              this.getModel().getTenantColumn()!,
+            );
+          }
+
+          if (tenantId) {
+            await this.onTriggerRealtime(
+              item.id!,
+              tenantId,
+              ModelEventType.Delete,
+              {
+                access:
+                  realtimeDeleteAccess.get(tenantId.toString()) ||
+                  NO_READER_ACCESS,
+              },
+            );
           }
         }
       }
@@ -12255,12 +12310,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * names one the caller does not see, by who asked (#9102). See
        * PrivateRecordReadFilter.checkRelationSortOfRows.
        */
+      const repository: Repository<TBaseModel> = this.getRepository();
+
       await PrivateRecordReadFilter.checkRelationSortOfRows({
         modelType: this.modelType,
         sort: onBeforeFind.sort,
         where: onBeforeFind.query,
         props: narrowed.asker,
-        repository: this.getRepository(),
+        repository,
         withDeleted: withDeleted || false,
       });
 
@@ -12289,7 +12346,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * them so, and where they fall must say no more than the rows do.
        */
       const items: Array<TBaseModel> = await PagedFind.find(
-        this.getRepository(),
+        repository,
         {
           skip: onBeforeFind.skip.toNumber(),
           take: onBeforeFind.limit.toNumber(),
@@ -12302,129 +12359,157 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         PendingInviteeProfiles.getOrderAdjuster(narrowed.asker),
       );
 
-      let decryptedItems: Array<TBaseModel> = [];
+      let decryptedItems: Array<TBaseModel>;
 
-      for (const item of items) {
-        this.applyRuleCriteriaEffectiveEnabledToItem(
-          item,
-          mapEffectiveEnabled,
-          removeInternallySelectedCriteria,
-        );
-        decryptedItems.push(await this.decrypt(item));
+      if (items.length === 0) {
+        decryptedItems = [];
+      } else if (this.hasAnyEncryptedColumns()) {
+        decryptedItems = [];
+
+        for (const item of items) {
+          this.applyRuleCriteriaEffectiveEnabledToItem(
+            item,
+            mapEffectiveEnabled,
+            removeInternallySelectedCriteria,
+          );
+          decryptedItems.push(await this.decrypt(item));
+        }
+      } else {
+        for (const item of items) {
+          this.applyRuleCriteriaEffectiveEnabledToItem(
+            item,
+            mapEffectiveEnabled,
+            removeInternallySelectedCriteria,
+          );
+        }
+        decryptedItems = items;
       }
 
-      decryptedItems = this.sanitizeFindByItems(decryptedItems, onBeforeFind);
+      if (decryptedItems.length > 0) {
+        decryptedItems = this.sanitizeFindByItems(decryptedItems, onBeforeFind);
 
-      /*
-       * A column the caller reads only on the records they or their teams
-       * own - a Runner's key - only on those; the others are read without
-       * it. See OwnedScopePermission.getColumnsKeptToOwners.
-       */
-      decryptedItems = await OwnedScopePermission.withholdColumnsKeptToOwners({
-        modelType: this.modelType,
-        rows: decryptedItems,
-        select: onBeforeFind.select,
-        props: onBeforeFind.props,
-      });
+        /*
+         * A column the caller reads only on the records they or their teams
+         * own - a Runner's key - only on those; the others are read without
+         * it. See OwnedScopePermission.getColumnsKeptToOwners.
+         */
+        decryptedItems = await OwnedScopePermission.withholdColumnsKeptToOwners(
+          {
+            modelType: this.modelType,
+            rows: decryptedItems,
+            select: onBeforeFind.select,
+            props: onBeforeFind.props,
+          },
+        );
 
-      /*
-       * A column the caller reads only on the records carrying some labels -
-       * a monitor's secret keys, for a Viewer who is a Project Member on one
-       * label - only on those; the others are read without it, before any
-       * hook sees them (#11259). See AccessControlPermission
-       * .getColumnsKeptToLabels.
-       */
-      decryptedItems =
-        await AccessControlPermission.withholdColumnsKeptToLabels({
+        /*
+         * A column the caller reads only on the records carrying some labels -
+         * a monitor's secret keys, for a Viewer who is a Project Member on one
+         * label - only on those; the others are read without it, before any
+         * hook sees them (#11259). See AccessControlPermission
+         * .getColumnsKeptToLabels.
+         */
+        decryptedItems =
+          await AccessControlPermission.withholdColumnsKeptToLabels({
+            modelType: this.modelType,
+            rows: decryptedItems,
+            kept: narrowed.columnsKeptToLabels,
+            props: onBeforeFind.props,
+            findIds: async (
+              query: Query<TBaseModel>,
+            ): Promise<Array<string>> => {
+              return await this.findIdsAsOneUptime(query, withDeleted || false);
+            },
+          });
+
+        /*
+         * A read across projects: each row's columns kept to labels in its own
+         * project, left out where that project's grant does not reach the row
+         * (#11438, AccessControlPermission.getColumnsKeptToLabelsByProject).
+         */
+        decryptedItems =
+          await AccessControlPermission.withholdColumnsKeptToLabelsByProject({
+            modelType: this.modelType,
+            rows: decryptedItems,
+            keptByProject: narrowed.keptElsewhere.byProject,
+            props: onBeforeFind.props,
+            findIds: async (
+              query: Query<TBaseModel>,
+            ): Promise<Array<string>> => {
+              return await this.findIdsAsOneUptime(query, withDeleted || false);
+            },
+          });
+
+        /*
+         * The columns of related records read through a relation that are
+         * held to their own read there, left out of the related records the
+         * caller's read of them does not reach - by their labels, owners and
+         * blocks (#11438, #10472, RelatedRecordReach.getRelatedColumnsKept).
+         */
+        decryptedItems = await RelatedRecordReach.withholdRelatedColumnsKept({
           modelType: this.modelType,
           rows: decryptedItems,
-          kept: narrowed.columnsKeptToLabels,
+          kept: narrowed.keptElsewhere.related,
+          keptByProject: narrowed.keptElsewhere.relatedByProject,
           props: onBeforeFind.props,
-          findIds: async (query: Query<TBaseModel>): Promise<Array<string>> => {
-            return await this.findIdsAsOneUptime(query, withDeleted || false);
+          findRelatedIds: async (
+            relatedModelType: { new (): BaseModel },
+            query: Query<BaseModel>,
+          ): Promise<Array<string>> => {
+            return await this.findRelatedIdsAsOneUptime(
+              relatedModelType,
+              query,
+            );
           },
         });
 
-      /*
-       * A read across projects: each row's columns kept to labels in its own
-       * project, left out where that project's grant does not reach the row
-       * (#11438, AccessControlPermission.getColumnsKeptToLabelsByProject).
-       */
-      decryptedItems =
-        await AccessControlPermission.withholdColumnsKeptToLabelsByProject({
-          modelType: this.modelType,
+        /*
+         * A record's files only for someone who may see them; anyone else
+         * gets the record without them. See RelatedFileAccess.
+         */
+        await RelatedFileAccess.keepReadableFiles({
+          model: this.model,
           rows: decryptedItems,
-          keptByProject: narrowed.keptElsewhere.byProject,
-          props: onBeforeFind.props,
-          findIds: async (query: Query<TBaseModel>): Promise<Array<string>> => {
-            return await this.findIdsAsOneUptime(query, withDeleted || false);
-          },
+          select: onBeforeFind.select,
+          reader: fileReader,
         });
 
-      /*
-       * The columns of related records read through a relation that are
-       * held to their own read there, left out of the related records the
-       * caller's read of them does not reach - by their labels, owners and
-       * blocks (#11438, #10472, RelatedRecordReach.getRelatedColumnsKept).
-       */
-      decryptedItems = await RelatedRecordReach.withholdRelatedColumnsKept({
-        modelType: this.modelType,
-        rows: decryptedItems,
-        kept: narrowed.keptElsewhere.related,
-        keptByProject: narrowed.keptElsewhere.relatedByProject,
-        props: onBeforeFind.props,
-        findRelatedIds: async (
-          relatedModelType: { new (): BaseModel },
-          query: Query<BaseModel>,
-        ): Promise<Array<string>> => {
-          return await this.findRelatedIdsAsOneUptime(relatedModelType, query);
-        },
-      });
+        /*
+         * A private incident, alert or episode, or a part of one, reached
+         * through a relation, only for someone who sees it - by who asked,
+         * as they asked; anyone else gets the row without it (#9102). See
+         * PrivateRecordReadFilter.keepSeenRelatedRecords.
+         */
+        await PrivateRecordReadFilter.keepSeenRelatedRecords({
+          modelType: this.modelType,
+          rows: decryptedItems,
+          select: onBeforeFind.select,
+          props: narrowed.asker,
+        });
 
-      /*
-       * A record's files only for someone who may see them; anyone else
-       * gets the record without them. See RelatedFileAccess.
-       */
-      await RelatedFileAccess.keepReadableFiles({
-        model: this.model,
-        rows: decryptedItems,
-        select: onBeforeFind.select,
-        reader: fileReader,
-      });
+        /*
+         * A person reached through a relation, only as the asker may see
+         * them: someone only invited to the asker's projects shows the name
+         * typed for them, not their own profile, and nobody's account dates
+         * are anyone else's to read (#9823). See PendingInviteeProfiles.
+         */
+        await PendingInviteeProfiles.withholdFromRows({
+          modelType: this.modelType,
+          rows: decryptedItems,
+          select: onBeforeFind.select,
+          props: narrowed.asker,
+        });
 
-      /*
-       * A private incident, alert or episode, or a part of one, reached
-       * through a relation, only for someone who sees it - by who asked,
-       * as they asked; anyone else gets the row without it (#9102). See
-       * PrivateRecordReadFilter.keepSeenRelatedRecords.
-       */
-      await PrivateRecordReadFilter.keepSeenRelatedRecords({
-        modelType: this.modelType,
-        rows: decryptedItems,
-        select: onBeforeFind.select,
-        props: narrowed.asker,
-      });
+        if (sortColumnsAddedToSelect.length > 0 || tenantColumnAddedToSelect) {
+          for (const item of decryptedItems) {
+            for (const sortColumn of sortColumnsAddedToSelect) {
+              delete (item as any)[sortColumn];
+            }
 
-      /*
-       * A person reached through a relation, only as the asker may see
-       * them: someone only invited to the asker's projects shows the name
-       * typed for them, not their own profile, and nobody's account dates
-       * are anyone else's to read (#9823). See PendingInviteeProfiles.
-       */
-      await PendingInviteeProfiles.withholdFromRows({
-        modelType: this.modelType,
-        rows: decryptedItems,
-        select: onBeforeFind.select,
-        props: narrowed.asker,
-      });
-
-      for (const item of decryptedItems) {
-        for (const sortColumn of sortColumnsAddedToSelect) {
-          delete (item as any)[sortColumn];
-        }
-
-        if (tenantColumnAddedToSelect) {
-          delete (item as any)[tenantColumnAddedToSelect];
+            if (tenantColumnAddedToSelect) {
+              delete (item as any)[tenantColumnAddedToSelect];
+            }
+          }
         }
       }
 
@@ -12535,14 +12620,15 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     items: Array<TBaseModel>,
     findBy: FindBy<TBaseModel>,
   ): Array<TBaseModel> {
-    // if there's no select then there's nothing to do.
-    if (!findBy.select) {
+    // if there's no select or no rows then there's nothing to do.
+    if (!findBy.select || items.length === 0) {
       return items;
     }
 
     for (const key in findBy.select) {
+      const selectValue: unknown = findBy.select[key];
       // for each key in select check if there's nested properties, this indicates there's a relation.
-      if (typeof findBy.select[key] === Typeof.Object) {
+      if (selectValue && typeof selectValue === Typeof.Object) {
         // get meta data to check if this column is an entity array.
         const tableColumnMetadata: TableColumnMetadata =
           this.model.getTableColumnMetadata(key);
@@ -12557,30 +12643,33 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           );
         }
 
-        const relatedModel: BaseModel = new tableColumnMetadata.modelType();
         if (tableColumnMetadata.type === TableColumnType.EntityArray) {
-          const tableColumns: Array<string> =
-            relatedModel.getTableColumns().columns;
-          const columnsToKeep: Array<string> = Object.keys(
-            (findBy.select as any)[key],
+          const relatedModel: BaseModel =
+            getCanonicalModelByType(tableColumnMetadata.modelType) ||
+            new tableColumnMetadata.modelType();
+          const columnsToKeep: ReadonlySet<string> = new Set(
+            Object.keys(selectValue as Record<string, unknown>),
           );
+          const columnsToClear: Array<string> = [];
+
+          for (const column of getTableColumnNames(relatedModel).all) {
+            if (!columnsToKeep.has(column)) {
+              columnsToClear.push(column);
+            }
+          }
+
+          if (columnsToClear.length === 0) {
+            continue;
+          }
 
           for (const item of items) {
-            if (item[key] && Array.isArray(item[key])) {
-              const relatedArray: Array<BaseModel> = item[key] as any;
-              const newArray: Array<BaseModel> = [];
-              // now we need to sanitize data.
-
-              for (const relatedArrayItem of relatedArray) {
-                for (const column of tableColumns) {
-                  if (!columnsToKeep.includes(column)) {
-                    (relatedArrayItem as any)[column] = undefined;
-                  }
+            const relatedArray: unknown = item[key];
+            if (relatedArray && Array.isArray(relatedArray)) {
+              for (const relatedArrayItem of relatedArray as Array<BaseModel>) {
+                for (const column of columnsToClear) {
+                  (relatedArrayItem as any)[column] = undefined;
                 }
-                newArray.push(relatedArrayItem);
               }
-
-              (item[key] as any) = newArray;
             }
           }
         }

@@ -2,6 +2,7 @@ import { expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Renders the real trace detail page against the offline fixture
@@ -1153,12 +1154,11 @@ test.describe("fix performance with AI", () => {
   }) => {
     await openLoaded(page, "report");
 
-    const strip: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-performance-suggestion").boundingBox())!;
-    const finding: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-performance-finding").boundingBox())!;
-    const button: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-fix-performance").boundingBox())!;
+    const [strip, finding, button] = (await boxesInOneFrame([
+      page.getByTestId("trace-performance-suggestion"),
+      page.getByTestId("trace-performance-finding"),
+      page.getByTestId("trace-fix-performance"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(button.x).toBeGreaterThan(finding.x + finding.width);
     expect(strip.x + strip.width - (button.x + button.width)).toBeLessThan(24);
@@ -1438,10 +1438,10 @@ test.describe("tablet", () => {
   }) => {
     await openLoaded(page, "report", "repo=none");
 
-    const finding: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-performance-finding").boundingBox())!;
-    const connect: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-fix-performance-connect").boundingBox())!;
+    const [finding, connect] = (await boxesInOneFrame([
+      page.getByTestId("trace-performance-finding"),
+      page.getByTestId("trace-fix-performance-connect"),
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.abs(connect.x - finding.x)).toBeLessThanOrEqual(1);
     expect(connect.y).toBeGreaterThan(finding.y + finding.height - 1);
@@ -1461,10 +1461,10 @@ test.describe("tablet", () => {
   }) => {
     await openLoaded(page, "report", "fix=running");
 
-    const finding: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-performance-finding").boundingBox())!;
-    const progress: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-fix-performance-progress").boundingBox())!;
+    const [finding, progress] = (await boxesInOneFrame([
+      page.getByTestId("trace-performance-finding"),
+      page.getByTestId("trace-fix-performance-progress"),
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.abs(progress.x - finding.x)).toBeLessThanOrEqual(1);
     expect(progress.y).toBeGreaterThan(finding.y + finding.height - 1);
@@ -1620,12 +1620,11 @@ test.describe("phone", () => {
     await expect(strip).toBeVisible();
     await expectNoSidewaysScroll(page, { tolerance: 1 });
 
-    const stripBox: { x: number; y: number; width: number; height: number } =
-      (await strip.boundingBox())!;
-    const button: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-fix-performance").boundingBox())!;
-    const finding: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-performance-finding").boundingBox())!;
+    const [stripBox, button, finding] = (await boxesInOneFrame([
+      strip,
+      page.getByTestId("trace-fix-performance"),
+      page.getByTestId("trace-performance-finding"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     /*
      * Below the words, as wide as the strip's content, its label on one
      * line: beside the clock it would break in two.
@@ -1654,10 +1653,10 @@ test.describe("phone", () => {
     ]) {
       await openLoaded(page, "report", query);
 
-      const finding: { x: number; y: number; width: number; height: number } =
-        (await page.getByTestId("trace-performance-finding").boundingBox())!;
-      const action: { x: number; y: number; width: number; height: number } =
-        (await page.getByTestId(testId!).boundingBox())!;
+      const [finding, action] = (await boxesInOneFrame([
+        page.getByTestId("trace-performance-finding"),
+        page.getByTestId(testId!),
+      ])) as [FrameBox, FrameBox];
 
       expect(Math.abs(action.x - finding.x)).toBeLessThanOrEqual(1);
       expect(action.y).toBeGreaterThan(finding.y + finding.height - 1);
@@ -1701,12 +1700,11 @@ test.describe("phone", () => {
     await expect(row(page, first)).toBeInViewport();
 
     // The search has the row to itself, its count and arrows inside it.
-    const section: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-spans").boundingBox())!;
-    const search: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-search").boundingBox())!;
-    const count: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-search-count").boundingBox())!;
+    const [section, search, count] = (await boxesInOneFrame([
+      page.getByTestId("trace-spans"),
+      page.getByTestId("trace-search"),
+      page.getByTestId("trace-search-count"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(search.x).toBeGreaterThanOrEqual(section.x);
     expect(search.width).toBeGreaterThan(section.width - 40);
     expect(count.x).toBeGreaterThan(search.x);

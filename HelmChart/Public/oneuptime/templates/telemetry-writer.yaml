@@ -146,6 +146,11 @@ spec:
             # that is what makes this pod insert into ClickHouse directly.)
             - name: DISABLE_QUEUE_WORKERS
               value: "true"
+            # No external ingress routes to this tier, so it never records
+            # receiving heartbeats, skips eager OpenAPI spec generation, and
+            # runs Socket.IO cluster messaging in emitter-only mode.
+            - name: RECEIVES_INGRESS_TRAFFIC
+              value: "false"
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.telemetryWriter.disableTelemetryCollection | quote }}
             - name: ENABLE_PROFILING

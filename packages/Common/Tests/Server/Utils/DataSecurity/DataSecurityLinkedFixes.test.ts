@@ -38,6 +38,9 @@ import LinkedPullRequestReader from "../../../../Server/Utils/CodeRepository/Lin
 import DataSecurityFixNotAppliedNotice from "../../../../Server/Utils/DataSecurity/DataSecurityFixNotAppliedNotice";
 import DataSecurityIssueAlerts from "../../../../Server/Utils/DataSecurity/DataSecurityIssueAlerts";
 import DataSecurityIssueResolutions from "../../../../Server/Utils/DataSecurity/DataSecurityIssueResolutions";
+import DataSecurityLinkedFixLive, {
+  LINKED_FIX_SHOWN_PRODUCTION_COLUMNS,
+} from "../../../../Server/Utils/DataSecurity/DataSecurityLinkedFixLive";
 import DataSecurityLinkedFixes, {
   DATA_SECURITY_ISSUE_PULL_REQUESTS,
   LINKED_FIX_SELECT,
@@ -62,6 +65,7 @@ import DataSecurityIssueStatus from "../../../../Types/DataSecurity/DataSecurity
 import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
+import ModelEventType from "../../../../Types/Realtime/ModelEventType";
 
 /*
  * A PERSON'S OWN FIX OF A DATA SECURITY ISSUE, FOLLOWED TO PRODUCTION
@@ -1088,5 +1092,295 @@ describe("the timeline's words for a linked fix", () => {
       ),
     ).toBe(ADDRESS);
     expect(getLinkedFixName(linkRow())).toBe("acme/checkout#482");
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * The issue's page hears each change as it happens (#11290)
+ * ---------------------------------------------------------------------------
+ *
+ * A link's merge, its close, its deploy and production's verdict are
+ * written without the hooks a person's change runs, so nothing told the
+ * issue's How to Fix card: a colleague's merge or deploy showed only after
+ * a reload. Each is now announced through the link's own service, so it
+ * reaches only those who may read the link (RealtimeAudience) - the
+ * follower's at once, a check's once the check is done, after the issue
+ * it resolves.
+ */
+
+describe("the issue's page hears each change of a linked fix as it happens (#11290)", () => {
+  let order: Array<string>;
+  let announced: jest.SpyInstance;
+
+  beforeEach(() => {
+    order = [];
+    jest
+      .spyOn(
+        DataSecurityIssuePullRequestService,
+        "updateColumnsByIdWithoutHooks",
+      )
+      .mockImplementation((async (data: {
+        id: ObjectID;
+        data: JSONObject;
+      }): Promise<void> => {
+        linkWrites.push({ id: data.id.toString(), ...data.data });
+        order.push(`write ${Object.keys(data.data).sort().join(",")}`);
+      }) as never);
+    announced = jest
+      .spyOn(DataSecurityIssuePullRequestService, "onTriggerRealtime")
+      .mockImplementation((async (): Promise<void> => {
+        order.push("announced");
+      }) as never);
+  });
+
+  test("merged: announced once, as the link's update, right after it is written and before the check it starts", async () => {
+    hostSays = {
+      state: PullRequestState.Merged,
+      mergeCommitSha: MERGE_SHA,
+      mergedAt: MERGED_AT,
+    };
+    jest
+      .spyOn(FixProductionVerifier, "verifyFix")
+      .mockImplementation(async (): Promise<void> => {
+        order.push("check");
+      });
+
+    await LinkedPullRequestFollower.followOne({
+      kind: DATA_SECURITY_ISSUE_PULL_REQUESTS,
+      row: linkRow({ productionBaseline: { telemetryLeak: BASELINE } }),
+      run: runAt(MERGED_AT),
+    });
+
+    expect(announced).toHaveBeenCalledTimes(1);
+    expect(announced.mock.calls[0]).toEqual([
+      LINK_ID,
+      PROJECT_ID,
+      ModelEventType.Update,
+    ]);
+    expect(order).toEqual([
+      expect.stringContaining("pullRequestState"),
+      "announced",
+      "check",
+    ]);
+  });
+
+  test("closed without merging: announced once", async () => {
+    hostSays = { state: PullRequestState.Closed };
+
+    await LinkedPullRequestFollower.followOne({
+      kind: DATA_SECURITY_ISSUE_PULL_REQUESTS,
+      row: linkRow(),
+      run: runAt(MERGED_AT),
+    });
+
+    expect(announced).toHaveBeenCalledTimes(1);
+  });
+
+  test("still open: only when it was followed is written, and nothing is announced", async () => {
+    await LinkedPullRequestFollower.followOne({
+      kind: DATA_SECURITY_ISSUE_PULL_REQUESTS,
+      row: linkRow(),
+      run: runAt(MERGED_AT),
+    });
+
+    expect(order).toEqual(["write followedAt"]);
+    expect(announced).not.toHaveBeenCalled();
+  });
+
+  test("its deploy, found by its check: announced once, when the check is done", async () => {
+    deploy = {
+      changeId: "change-1",
+      time: DEPLOYED_AT,
+      version: "2.4.1",
+      commitSha: MERGE_SHA,
+    };
+    const row: DataSecurityIssuePullRequest = linkRow({
+      pullRequestState: PullRequestState.Merged,
+      mergedAt: MERGED_AT,
+      mergeCommitSha: MERGE_SHA,
+      productionStatus: FixProductionStatus.AwaitingDeploy,
+      productionStatusAt: MERGED_AT,
+      productionBaseline: { telemetryLeak: BASELINE },
+    });
+
+    await FixProductionVerifier.verifyFix(
+      row,
+      runAt(new Date(DEPLOYED_AT.getTime() + 30 * 60 * 1000)),
+    );
+
+    expect(linkWrites[linkWrites.length - 1]).toMatchObject({
+      productionStatus: FixProductionStatus.Watching,
+      deployedVersion: "2.4.1",
+    });
+    expect(announced).toHaveBeenCalledTimes(1);
+    expect(order[order.length - 1]).toBe("announced");
+  });
+
+  test("production's verdict: announced once, after the issue it proves fixed is resolved", async () => {
+    jest
+      .spyOn(DataSecurityIssueResolutions, "markFixedInCode")
+      .mockImplementation(async (): Promise<Array<ObjectID>> => {
+        order.push("issue resolved");
+        return [ISSUE_ID];
+      });
+    const row: DataSecurityIssuePullRequest = linkRow({
+      pullRequestState: PullRequestState.Merged,
+      mergedAt: MERGED_AT,
+      mergeCommitSha: MERGE_SHA,
+      productionStatus: FixProductionStatus.Watching,
+      productionStatusAt: DEPLOYED_AT,
+      productionSummary: "still watching",
+      deployedAt: DEPLOYED_AT,
+      deployedVersion: "2.4.1",
+      productionBaseline: { telemetryLeak: BASELINE },
+    });
+
+    await FixProductionVerifier.verifyFix(
+      row,
+      runAt(new Date(DEPLOYED_AT.getTime() + GRACE + 25 * HOUR)),
+    );
+
+    expect(linkWrites[linkWrites.length - 1]).toMatchObject({
+      productionStatus: FixProductionStatus.Verified,
+    });
+    expect(announced).toHaveBeenCalledTimes(1);
+    expect(order.indexOf("issue resolved")).toBeGreaterThan(-1);
+    expect(order.indexOf("announced")).toBeGreaterThan(
+      order.indexOf("issue resolved"),
+    );
+  });
+
+  test("a check that writes nothing the page shows - no deploy yet, or only its baseline - announces nothing", async () => {
+    const waiting: DataSecurityIssuePullRequest = linkRow({
+      pullRequestState: PullRequestState.Merged,
+      mergedAt: MERGED_AT,
+      mergeCommitSha: MERGE_SHA,
+      productionStatus: FixProductionStatus.AwaitingDeploy,
+      productionStatusAt: MERGED_AT,
+      productionSummary:
+        "Merged. Waiting for a recorded deploy of the service that contains the fix.",
+      productionBaseline: { telemetryLeak: BASELINE },
+    });
+
+    await FixProductionVerifier.verifyFix(
+      waiting,
+      runAt(new Date(MERGED_AT.getTime() + HOUR)),
+    );
+
+    expect(announced).not.toHaveBeenCalled();
+
+    const row: DataSecurityIssuePullRequest = linkRow();
+
+    await FixProductionVerifier.saveBaseline(row, { telemetryLeak: BASELINE });
+
+    expect(DataSecurityLinkedFixLive.isWaitingToAnnounce(row)).toBe(false);
+
+    await FixProductionVerifier.writeFix(row, {
+      productionStatus: FixProductionStatus.Unverifiable,
+    });
+
+    expect(DataSecurityLinkedFixLive.isWaitingToAnnounce(row)).toBe(true);
+
+    await DataSecurityLinkedFixLive.announceIfWritten(row);
+    await DataSecurityLinkedFixLive.announceIfWritten(row);
+
+    // Once, however often it is asked.
+    expect(announced).toHaveBeenCalledTimes(1);
+    expect(DataSecurityLinkedFixLive.isWaitingToAnnounce(row)).toBe(false);
+  });
+
+  test("a check that fails part way still announces what it wrote before it failed", async () => {
+    jest
+      .spyOn(TelemetryLeakFixWatch, "verify")
+      .mockImplementation(async (fix: unknown, run: unknown) => {
+        await FixProductionVerifier.settle(
+          fix as DataSecurityIssuePullRequest,
+          run as VerifierRun,
+          {
+            status: FixProductionStatus.Watching,
+            summary: "Shipped in 2.4.1. Watching it.",
+          },
+        );
+        throw new Error("The telemetry read timed out.");
+      });
+    const row: DataSecurityIssuePullRequest = linkRow({
+      pullRequestState: PullRequestState.Merged,
+      productionStatus: FixProductionStatus.AwaitingDeploy,
+    });
+
+    await expect(
+      FixProductionVerifier.verifyFix(row, runAt(DEPLOYED_AT)),
+    ).rejects.toThrow("The telemetry read timed out.");
+    expect(announced).toHaveBeenCalledTimes(1);
+  });
+
+  test("an announcement that fails fails nothing: the merge stays written and its check still starts", async () => {
+    hostSays = {
+      state: PullRequestState.Merged,
+      mergeCommitSha: MERGE_SHA,
+      mergedAt: MERGED_AT,
+    };
+    announced.mockRejectedValue(
+      new Error("The socket server is restarting.") as never,
+    );
+    const verify: jest.SpyInstance = jest
+      .spyOn(FixProductionVerifier, "verifyFix")
+      .mockResolvedValue();
+
+    expect(
+      await LinkedPullRequestFollower.followOne({
+        kind: DATA_SECURITY_ISSUE_PULL_REQUESTS,
+        row: linkRow(),
+        run: runAt(MERGED_AT),
+      }),
+    ).toMatchObject({ isChanged: true, isMerged: true });
+    expect(linkWrites).toHaveLength(1);
+    expect(verify).toHaveBeenCalledTimes(1);
+    await expect(
+      DataSecurityLinkedFixLive.announce(linkRow()),
+    ).resolves.toBeUndefined();
+  });
+
+  test("OneUptime AI's own fix is never announced as a person's link", async () => {
+    const fix: AIAgentTaskPullRequest = Object.assign(
+      new AIAgentTaskPullRequest(new ObjectID(RUN_ID.toString())),
+      {
+        projectId: PROJECT_ID,
+        pullRequestState: PullRequestState.Merged,
+        productionCheck: FixProductionCheck.TelemetryLeak,
+        productionStatus: FixProductionStatus.AwaitingDeploy,
+      },
+    );
+
+    expect(isLinkedFix(fix)).toBe(false);
+
+    await FixProductionVerifier.writeFix(fix, {
+      productionStatus: FixProductionStatus.Unverifiable,
+    });
+
+    expect(aiWrites).toHaveLength(1);
+    expect(announced).not.toHaveBeenCalled();
+  });
+
+  test("a link with no id or no project is never announced", async () => {
+    await DataSecurityLinkedFixLive.announce({ projectId: PROJECT_ID });
+    await DataSecurityLinkedFixLive.announce({ id: LINK_ID });
+
+    expect(announced).not.toHaveBeenCalled();
+  });
+
+  test("the baseline is the only thing a check writes that the page never shows", () => {
+    expect(LINKED_FIX_SHOWN_PRODUCTION_COLUMNS).toEqual([
+      "productionStatus",
+      "productionSummary",
+      "productionStatusAt",
+      "deployedAt",
+      "deployedVersion",
+      "deployedCommitSha",
+    ]);
+    expect(LINKED_FIX_SHOWN_PRODUCTION_COLUMNS).not.toContain(
+      "productionBaseline",
+    );
   });
 });

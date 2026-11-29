@@ -2,6 +2,7 @@ import { expect, Locator, Page, test, TestInfo } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The Huntress Incident Report trigger in the real workflow builder.
@@ -375,8 +376,10 @@ test.describe("Workflow builder: the Huntress trigger", () => {
     await openBuilder(page);
 
     const trigger: Locator = stepCard(page, TRIGGER);
-    const canvas: Box = await boxOf(page.locator(".react-flow"));
-    const card: Box = await boxOf(trigger);
+    const [canvas, card] = (await boxesInOneFrame([
+      page.locator(".react-flow"),
+      trigger,
+    ])) as [FrameBox, FrameBox];
 
     expect(card.y).toBeGreaterThanOrEqual(canvas.y);
     expect(card.y + card.height).toBeLessThanOrEqual(canvas.y + canvas.height);
@@ -415,11 +418,11 @@ test.describe("Workflow builder: the Huntress trigger", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await openBuilder(page);
 
-    const canvas: Box = await boxOf(page.locator(".react-flow"));
-    const trigger: Box = await boxOf(stepCard(page, TRIGGER));
-    const record: Box = await boxOf(
+    const [canvas, trigger, record] = (await boxesInOneFrame([
+      page.locator(".react-flow"),
+      stepCard(page, TRIGGER),
       stepCard(page, "incident-from-another-tool-1"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // In view, at the top: the workflow reads down from it.
     expect(trigger.y).toBeGreaterThanOrEqual(canvas.y);
@@ -486,9 +489,12 @@ test.describe("Workflow builder: the Huntress trigger", () => {
     });
 
     await expect(moreFields).toBeVisible();
-    expect((await boxOf(moreFields)).y).toBeGreaterThan(
-      (await boxOf(panel(dialog))).y,
-    );
+    const [moreFieldsBox, panelBox] = (await boxesInOneFrame([
+      moreFields,
+      panel(dialog),
+    ])) as [FrameBox, FrameBox];
+
+    expect(moreFieldsBox.y).toBeGreaterThan(panelBox.y);
     await expect(
       dialog.getByRole("textbox", { name: /^Only These Organizations/ }),
     ).toHaveCount(0);
@@ -657,9 +663,12 @@ test.describe("Workflow builder: the Huntress trigger", () => {
     await expect(refusal).toContainText(
       "The request's signature does not match the signing secret. Copy the endpoint's signing secret from Huntress again.",
     );
-    expect((await boxOf(refusal)).y).toBeLessThan(
-      (await boxOf(panel(dialog).getByTestId("huntress-trigger-url"))).y,
-    );
+    const [refusalBox, urlBox] = (await boxesInOneFrame([
+      refusal,
+      panel(dialog).getByTestId("huntress-trigger-url"),
+    ])) as [FrameBox, FrameBox];
+
+    expect(refusalBox.y).toBeLessThan(urlBox.y);
 
     await screenshot(page, testInfo, "failing");
   });
@@ -692,10 +701,12 @@ test.describe("Workflow builder: the Huntress trigger", () => {
     await expect(refusal).toContainText(
       "no signing secret is saved for this workflow yet",
     );
-    expect((await boxOf(refusal)).y).toBeLessThan(
-      (await boxOf(panel(dialog).getByTestId("huntress-trigger-step-endpoint")))
-        .y,
-    );
+    const [refusalBox, endpointBox] = (await boxesInOneFrame([
+      refusal,
+      panel(dialog).getByTestId("huntress-trigger-step-endpoint"),
+    ])) as [FrameBox, FrameBox];
+
+    expect(refusalBox.y).toBeLessThan(endpointBox.y);
     await expect(
       panel(dialog).getByTestId("huntress-trigger-signing-secret-button"),
     ).toHaveText("Save Signing Secret");

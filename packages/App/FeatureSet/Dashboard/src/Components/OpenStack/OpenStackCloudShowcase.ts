@@ -7,7 +7,7 @@ import {
 
 // What OpenStack > All Clouds shows while the project has no cloud.
 const OPENSTACK_CLOUD_SHOWCASE: ResourceShowcase = {
-  icon: IconProp.Cloud,
+  icon: IconProp.ServerStack,
   eyebrow: translationKey("OpenStack monitoring"),
   title: translationKey(
     "See every service, hypervisor and instance in OpenStack",

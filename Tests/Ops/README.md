@@ -1620,11 +1620,52 @@ suite's and a test's own keys, but neither an assertion's nor a test's
   not a bare `failedTemplate: {}`, which passes for any failure; and not
   negated;
 - each is written so `HelmChart/Tests/suites/assertions-can-fail.sh` can plant
-  a wrong message in it, which that suite then requires to fail.
+  a wrong message in it, which that suite then requires to fail;
+- and each is read by that suite's probe reader,
+  `HelmChart/Tests/lib/probe-negated-assertions.awk`, as js-yaml reads it: its
+  type, `not`, `template` and `documentSelector`, which tests share an asserts
+  list, and which assertions get a probe. On 1.2.1 a negated assertion
+  (`notExists`, `notContains`, `not: true` and the rest) passes on a template
+  that renders no document, having checked nothing (#11511); the suite puts a
+  probe before each one that fails there. An assertion written another way (a
+  flow-style list or item, a template in a block scalar) would get no probe,
+  or one in the wrong place. The reader's type tables are held to this suite's
+  own.
 
 Its tables are read from helm-unittest's source at one version, and it fails
 when the harness pins another until they are read again. Planted mistakes, one
-of each kind, show it reporting them. It needs no `helm`.
+of each kind, show it reporting them. It needs no `helm`, and runs the reader
+with `awk`.
+
+### `BashCommandStringsReadNoRcFiles.test.js`
+
+A bash that runs a command string (`bash -c`) and is not interactive still
+reads `/etc/bash.bashrc` and `~/.bashrc` when it thinks sshd started it: its
+stdin a socket, as Node's piped stdin is, and no `SHLVL` in its environment, as
+a test that gives a child its own environment leaves it. Ubuntu's
+`/etc/bash.bashrc` then fails under `-u`, so the README's uninstall without
+Docker printed "PS1: unbound variable" on a development machine and passed in
+CI (#11299). Every bash an Ops test starts to run a command string passes
+`--norc` first (bash refuses it after a one-letter option); this reads each
+such spawn with TypeScript's parser and fails one without it. It also shows the
+mechanism where it runs: a `~/.bashrc` of its own is read by a plain `bash -c`
+with a socket stdin, and not with `--norc`.
+
+### `ShellChecksRefuseEmptyNeedles.test.js`
+
+`grep -qF -- ""` succeeds on any text, so a shell check that looks for a needle
+passed an empty one whatever the log held (#11526). The agent rigs' checks -
+the OpenStack install rig's `says` and `never_says`, the Proxmox failover
+rig's `failover_says` and `failover_matches`, the collector validation's
+`validate_refused` and `schema_refuses`, the NetApp rig's `log_has`,
+`prom_has` and `prom_lacks`, the XCP-ng rig's `fake_says` and
+`collector_says` - need a cloud, Docker or a stand-in stack, so each is taken
+out of its script as written and run with the rig around it stood in for: an
+empty needle fails, and a needle the text holds or lacks is scored as before.
+The Proxmox checks also read the log whole before searching it, which a match
+early in a log past a pipe's 64 KiB needs under `pipefail`.
+`Scripts/GHA/Tests/assertions_test.sh` does the same for the release scripts'
+shared assertions.
 
 ### `KubernetesAgentClusterName.test.js`
 
@@ -2225,9 +2266,13 @@ after the other come from two moments, and while the page moves (a panel
 sliding in, a dialog growing in, a table fitting its columns a frame after it
 paints) a gap or an alignment between them is off by however far things moved.
 `packages/E2E/SuiteHelpers/Frames.ts`'s `boxesInOneFrame` reads every box in one
-evaluate. The suite fails any spec under packages/E2E with two or more
-statements in a row that each await one locator's `boundingBox()`; a box read
-alone, or after an action, is left alone.
+evaluate. The suite fails any spec under packages/E2E that reads two or more
+boxes apart: statements in a row that each await one box, one statement that
+awaits two or more, or a `Promise.all` over two or more `boundingBox()` calls.
+A box is a locator's `boundingBox()`, or a call of a spec's own function that
+returns the box it reads (a `boxOf` that fails on a null box, #10880); a
+function that returns something else of a box, such as its top, is not one. A
+box read alone, or after an action, is left alone.
 
 ### `E2EConfigsPinTheirZone.test.js`
 

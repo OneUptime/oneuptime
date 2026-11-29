@@ -1036,14 +1036,14 @@ describe("UserMiddleware", () => {
       expect(spyGetProjectRequireSsoForLogin).not.toBeCalled();
     });
 
-    test("should return default tenant access permission, when project for a projectId is found, sso is required for login, but sso token does not exist for that projectId", async () => {
+    test("should return the SSO marker alone, when project for a projectId is found, sso is required for login, but sso token does not exist for that projectId (#11653)", async () => {
       spyIsSsoSatisfiedForProject.mockResolvedValueOnce(false);
       spyGetProjectRequireSsoForLogin.mockResolvedValueOnce(true);
 
       const spyGetDefaultUserTenantAccessPermission: jest.SpyInstance =
         getJestSpyOn(
           UserPermissionUtil,
-          "getDefaultUserTenantAccessPermission",
+          "getSsoSignInAwaitedTenantAccessPermission",
         ).mockReturnValueOnce(mockedUserTenantAccessPermission);
 
       const result: Dictionary<UserTenantAccessPermission> | null =

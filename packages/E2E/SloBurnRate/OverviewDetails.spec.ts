@@ -2,6 +2,7 @@ import { expect, Locator, Page, Route, test } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 const OVERVIEW_ROUTE: string =
   "/dashboard/10000000-0000-4000-8000-000000000001/slos/20000000-0000-4000-8000-000000000001";
@@ -30,6 +31,20 @@ async function bounds(locator: Locator): Promise<{
     await locator.boundingBox();
   expect(box).not.toBeNull();
   return box!;
+}
+
+/*
+ * The bounds of visible elements compared with one another, read in one
+ * frame (SuiteHelpers/Frames.ts): two read one after the other are two round
+ * trips, each of its own moment.
+ */
+async function boundsInOneFrame(
+  locators: Array<Locator>,
+): Promise<Array<FrameBox>> {
+  for (const locator of locators) {
+    await expect(locator).toBeVisible();
+  }
+  return boxesInOneFrame(locators);
 }
 
 async function openOverview(page: Page, query: string = ""): Promise<void> {
@@ -74,12 +89,13 @@ for (const width of [1440, 1280, 1024, 390]) {
     const events: Locator = card(page, "Open alerts & incidents");
     const budget: Locator = card(page, "Error budget burn-down");
     const activity: Locator = card(page, "Recent activity");
-    const detailsBox: Awaited<ReturnType<typeof bounds>> =
-      await bounds(details);
-    const eventsBox: Awaited<ReturnType<typeof bounds>> = await bounds(events);
-    const budgetBox: Awaited<ReturnType<typeof bounds>> = await bounds(budget);
-    const activityBox: Awaited<ReturnType<typeof bounds>> =
-      await bounds(activity);
+    const [detailsBox, eventsBox, budgetBox, activityBox] =
+      (await boundsInOneFrame([details, events, budget, activity])) as [
+        FrameBox,
+        FrameBox,
+        FrameBox,
+        FrameBox,
+      ];
 
     // The actual ModelPage and side menu participate in the available width.
     expect(Math.abs(eventsBox.x - detailsBox.x)).toBeLessThan(1);
@@ -335,10 +351,10 @@ test("the hero adds owners right there, from the Owners page's list", async ({
    * the two heroes read alike (UI review).
    */
   await expect(owners.getByText("No owners", { exact: true })).toBeVisible();
-  const noOwners: Awaited<ReturnType<typeof bounds>> = await bounds(
+  const [noOwners, addBox] = (await boundsInOneFrame([
     owners.getByText("No owners", { exact: true }),
-  );
-  const addBox: Awaited<ReturnType<typeof bounds>> = await bounds(add);
+    add,
+  ])) as [FrameBox, FrameBox];
   expect(addBox.x, "Add owners after No owners").toBeGreaterThan(
     noOwners.x + noOwners.width,
   );
@@ -360,8 +376,10 @@ test("the hero adds owners right there, from the Owners page's list", async ({
     /Checkout team/,
     /Major incident team/,
   ]);
-  const control: Awaited<ReturnType<typeof bounds>> = await bounds(add);
-  const popup: Awaited<ReturnType<typeof bounds>> = await bounds(list);
+  const [control, popup] = (await boundsInOneFrame([add, list])) as [
+    FrameBox,
+    FrameBox,
+  ];
   expect(popup.y).toBeGreaterThanOrEqual(control.y + control.height - 0.5);
 
   await list.getByRole("option", { name: /Checkout team/ }).click();

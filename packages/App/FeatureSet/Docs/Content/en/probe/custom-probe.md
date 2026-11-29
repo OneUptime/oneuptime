@@ -128,7 +128,7 @@ Monitors that probes do not check (Manual, Incoming Request, Incoming Email, Ser
 :::
 
 > [!TIP]
-> A probe that should check private addresses, such as `http://10.0.0.5/health`, needs `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Probes refuse private addresses until you allow them: see [Private Network Access](/docs/self-hosted/private-network-access).
+> A probe that should check private addresses, such as `http://10.0.0.5/health`, needs `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Probes refuse private addresses until you allow them: see [Private Network Access](/docs/self-hosted/private-network-access). If you do not need passive Syslog or flow collection on host ports, set `PROBE_SYSLOG_RECEIVER_ENABLED=false` and `PROBE_NETFLOW_RECEIVER_ENABLED=false` (or use your server's `/install/probe` script, which disables them by default).
 
 ## Update a probe
 

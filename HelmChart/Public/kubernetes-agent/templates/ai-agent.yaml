@@ -303,7 +303,7 @@ RoleBinding in a missing one with `namespaces "<ns>" not found`, and that
 fails the whole install or upgrade, collector included. The values, README,
 NOTES and docs tell operators to create it first or take it off the list.
 */}}
-{{- if $writeNamespaces }}
+{{- if $settings.writeNamespacesScoped }}
 {{- range $namespace := $writeNamespaces }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

@@ -44,6 +44,7 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  cost.enabled: auto
 tests:
   # --- Each engine, named by each of its Services -------------------------------
   - it: asks the agent where a Kubecost 2 named by its frontend serves its prices, never scraping the web page

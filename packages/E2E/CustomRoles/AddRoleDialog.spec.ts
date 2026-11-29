@@ -12,6 +12,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The Add a Role dialog, in a browser, on the real Teams pages of the
@@ -658,9 +659,11 @@ test.describe("Add a Role on a phone", () => {
     await openTeamPermissions(page);
     const form: Locator = await openAddRole(page);
 
-    const wholeProject: Box = await boxOf(reach(form, "WholeProject"));
-    const oneArea: Box = await boxOf(reach(form, "OneArea"));
-    const search: Box = await boxOf(form.getByTestId("role-picker-search"));
+    const [wholeProject, oneArea, search] = (await boxesInOneFrame([
+      reach(form, "WholeProject"),
+      reach(form, "OneArea"),
+      form.getByTestId("role-picker-search"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // Two equal halves of the row, the search box under them.
     expect(Math.abs(wholeProject.width - oneArea.width)).toBeLessThan(2);
@@ -672,19 +675,21 @@ test.describe("Add a Role on a phone", () => {
     await screenshot(page, "add-role-phone");
 
     await reach(form, "OneArea").click();
-    const first: Box = await boxOf(areaTile(form, "Incidents"));
-    const second: Box = await boxOf(areaTile(form, "Alerts"));
-    const third: Box = await boxOf(areaTile(form, "Monitors"));
+    const [first, second, third] = (await boxesInOneFrame([
+      areaTile(form, "Incidents"),
+      areaTile(form, "Alerts"),
+      areaTile(form, "Monitors"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(first.y - second.y)).toBeLessThan(1);
     expect(third.y).toBeGreaterThan(first.y + first.height);
     expect(Math.abs(first.x - third.x)).toBeLessThan(1);
 
     await areaTile(form, "Incidents").click();
-    const title: Box = await boxOf(
+    const [title, levels] = (await boxesInOneFrame([
       form.getByTestId("role-picker-picked-title"),
-    );
-    const levels: Box = await boxOf(form.getByTestId("role-picker-level"));
+      form.getByTestId("role-picker-level"),
+    ])) as [FrameBox, FrameBox];
 
     expect(levels.y).toBeGreaterThan(title.y + title.height);
     await expectNoSidewaysScroll(page);
@@ -882,8 +887,10 @@ test.describe("Add a Role never moves under the pointer", () => {
 
       // Where the dialog and its switch are, and how tall it is.
       const place: () => Promise<string> = async (): Promise<string> => {
-        const dialogBox: Box = await boxOf(form);
-        const switchBox: Box = await boxOf(switchOf);
+        const [dialogBox, switchBox] = (await boxesInOneFrame([
+          form,
+          switchOf,
+        ])) as [FrameBox, FrameBox];
 
         return `${Math.round(dialogBox.y)}/${Math.round(dialogBox.height)}/${Math.round(switchBox.y)}`;
       };
@@ -973,10 +980,10 @@ test.describe("Add a Role never moves under the pointer", () => {
     for (let step: number = 0; step < 8; step++) {
       await page.keyboard.press("ArrowDown");
 
-      const focusedRow: Box = await boxOf(
+      const [focusedRow, room] = (await boxesInOneFrame([
         form.locator("label:has(input:focus)"),
-      );
-      const room: Box = await boxOf(list);
+        list,
+      ])) as [FrameBox, FrameBox];
 
       // The whole row is on screen, above the list's faded foot.
       expect(focusedRow.y).toBeGreaterThanOrEqual(room.y - 1);

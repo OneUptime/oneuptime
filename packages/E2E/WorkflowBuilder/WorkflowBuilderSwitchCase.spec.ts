@@ -1,5 +1,6 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Switch / Case in the real workflow builder.
@@ -309,8 +310,10 @@ async function connect(page: Page, from: Locator, to: Locator): Promise<void> {
   await page.mouse.move(centerX(hover), hover.y + hover.height / 2);
   await page.waitForTimeout(300);
 
-  const start: Box = await boxOf(from);
-  const end: Box = await boxOf(to);
+  const [start, end] = (await boxesInOneFrame([from, to])) as [
+    FrameBox,
+    FrameBox,
+  ];
 
   await page.mouse.move(centerX(start), start.y + start.height / 2);
   await page.mouse.down();
@@ -396,9 +399,12 @@ test.describe("Workflow builder: Switch / Case", () => {
     ]);
 
     await expectDotsUnderNames(card, ["case-1", "case-2", "default"]);
-    expect((await boxOf(outputDot(card, "case-1"))).y).toBeGreaterThan(
-      (await boxOf(outputNames(card).first())).y,
-    );
+    const [caseDotBox, firstNameBox] = (await boxesInOneFrame([
+      outputDot(card, "case-1"),
+      outputNames(card).first(),
+    ])) as [FrameBox, FrameBox];
+
+    expect(caseDotBox.y).toBeGreaterThan(firstNameBox.y);
 
     await page.waitForTimeout(500);
     await expect(page.locator(SETTINGS_DIALOG)).toHaveCount(0);

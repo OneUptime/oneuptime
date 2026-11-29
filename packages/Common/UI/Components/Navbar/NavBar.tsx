@@ -603,6 +603,8 @@ const Navbar: FunctionComponent<ComponentProps> = (
                 hiddenTitle={props.moreMenuHiddenTitle}
                 pinnedItems={props.pinnedItems}
                 pinnedLabel={props.pinnedLabel}
+                onTogglePin={props.onTogglePin}
+                canPinMore={props.canPinMore}
                 onNavigate={closeMobileMenu}
               />
             </div>

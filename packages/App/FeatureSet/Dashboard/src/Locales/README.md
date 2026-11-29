@@ -70,6 +70,13 @@ a language, and the rules the guard test enforces.
   are keys of their own (`"{{first}}, {{second}} or {{third}}"`). A list with
   no "and" or "or", such as what a hint leaves out, goes through `formatList`,
   which writes each language's own separator ("a, b", "a、b").
+- **Values joined with marks.** A template with no words of its own that joins
+  its values with marks (`"{{label}}, {{maintenance}}"`, `"{{label}}:
+  {{value}}"`) is a key too, once a translation call asks for it: word its
+  marks as your language writes them, "{{label}}، {{maintenance}}" in Arabic
+  and Persian, "{{label}}，{{maintenance}}" and "{{label}}：{{value}}" in
+  Chinese, "{{label}} : {{value}}" in French. A template that is only values
+  and spaces (`"{{first}} {{second}}"`) is none.
 - **Numbers** in a plural `{{count}}` are written the reader's way (`1.234` in
   German). Pass your own `count` value to override.
 - **Dates, times and durations** are written in the reader's language too:

@@ -3,6 +3,7 @@ import { TelemetryBatch } from "Common/Server/Utils/PatternWorkScope";
 import { readDeploymentEnvironment } from "Common/Utils/Telemetry/DeploymentEnvironment";
 import { readSessionIdFromAttributes } from "Common/Utils/Telemetry/CorrelationIdAttributes";
 import {
+  ScalarEntityKeys,
   TelemetryServiceMetadata,
   getScalarEntityKeyColumns,
 } from "Common/Server/Services/OpenTelemetryIngestService";
@@ -507,41 +508,38 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
         ReturnType<typeof LogScrubRuleService.loadScrubRules>
       > = [];
       try {
-        loadedPipelines = await LogPipelineService.loadPipelines(projectId);
-        loadedDropFilters =
-          await LogDropFilterService.loadDropFilters(projectId);
-        loadedScrubRules = await LogScrubRuleService.loadScrubRules(projectId);
+        [loadedPipelines, loadedDropFilters, loadedScrubRules] =
+          await Promise.all([
+            LogPipelineService.loadPipelines(projectId),
+            LogDropFilterService.loadDropFilters(projectId),
+            LogScrubRuleService.loadScrubRules(projectId),
+          ]);
       } catch (loadError) {
         logger.error("Error loading pipelines/drop filters/scrub rules:");
         logger.error(loadError);
       }
 
       /*
-       * The addresses this batch's IP Address Hash rules hide, kept for
-       * Security Events' address vault when Security Events reads the
-       * project's logs (#10395): null - and nothing kept - otherwise.
-       * Written once, after the batch's logs are stored, never awaited: a
-       * log is stored with its token whatever the vault does.
+       * The addresses and users this batch's Hash rules hide, kept for
+       * Security Events' vaults when Security Events reads the project's
+       * logs (#10395, #10632): null - and nothing kept - otherwise.
+       * Both vault initializers are independent, so start them in parallel.
        */
-      const addressVault: SecurityAddressVaultBatch | null =
-        await SecurityAddressVaultWriter.startBatch({
+      const [addressVault, userVault]: [
+        SecurityAddressVaultBatch | null,
+        SecurityUserVaultBatch | null,
+      ] = await Promise.all([
+        SecurityAddressVaultWriter.startBatch({
           projectId: projectId,
           signal: "log",
           scrubRules: loadedScrubRules,
-        });
-
-      /*
-       * The users this batch's Hash rules hide where Security Events reads a
-       * user, kept for its user vault when Security Events reads the
-       * project's logs (#10632): null - and nothing kept - otherwise. Written
-       * after the batch's logs, never awaited, as the address vault is.
-       */
-      const userVault: SecurityUserVaultBatch | null =
-        await SecurityUserVaultWriter.startBatch({
+        }),
+        SecurityUserVaultWriter.startBatch({
           projectId: projectId,
           signal: "log",
           scrubRules: loadedScrubRules,
-        });
+        }),
+      ]);
 
       /*
        * The event loop is handed back by the time the work took, not every
@@ -730,39 +728,45 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
           const isPodmanInventoryEligible: boolean = Boolean(podmanHostId);
 
           /*
-           * Generic Host auto-discovery. Logs don't carry infra metrics,
-           * so we rely on resource attribute signals (host.id, host.arch,
-           * os.type, container.runtime, k8s.cluster.name) to gate row
-           * creation.
+           * Generic Host auto-discovery and the independent serverless,
+           * cloud-resource, and RUM auto-discoveries run concurrently to
+           * avoid serializing four separate cache/DB round-trips per resource.
            */
-          const hostId: ObjectID | null = await this.autoDiscoverHost({
-            projectId,
-            attributes: resourceAttributes_raw,
-            hasInfraSignal: false,
-            dockerHostId,
-            podmanHostId,
-            kubernetesClusterId,
-            databaseServerId,
-          });
-
-          const serverlessFunctionId: ObjectID | null =
-            await this.autoDiscoverServerless({
+          const [
+            hostId,
+            serverlessFunctionId,
+            cloudResourceId,
+            rumApplicationId,
+          ]: [
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+          ] = await Promise.all([
+            this.autoDiscoverHost({
               projectId,
               attributes: resourceAttributes_raw,
-            });
-
-          const cloudResourceId: ObjectID | null =
-            await this.autoDiscoverCloudResource({
+              hasInfraSignal: false,
+              dockerHostId,
+              podmanHostId,
+              kubernetesClusterId,
+              databaseServerId,
+            }),
+            this.autoDiscoverServerless({
+              projectId,
+              attributes: resourceAttributes_raw,
+            }),
+            this.autoDiscoverCloudResource({
               projectId,
               attributes: resourceAttributes_raw,
               signal: CloudAppTelemetrySignal.Logs,
-            });
-
-          const rumApplicationId: ObjectID | null = await this.autoDiscoverRum({
-            projectId,
-            attributes: resourceAttributes_raw,
-            signal: RumTelemetrySignal.Logs,
-          });
+            }),
+            this.autoDiscoverRum({
+              projectId,
+              attributes: resourceAttributes_raw,
+              signal: RumTelemetrySignal.Logs,
+            }),
+          ]);
 
           const serviceMetadata: TelemetryServiceMetadata =
             await this.resolveTelemetryResource({
@@ -820,6 +824,10 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
            */
           const primaryEntityId: ObjectID = serviceMetadata.primaryEntityId!;
           const primaryEntityIdString: string = primaryEntityId.toString();
+          const resourceEntityKeys: Array<string> =
+            serviceMetadata.entityKeys || [];
+          const resourceScalarEntityKeys: ScalarEntityKeys =
+            getScalarEntityKeyColumns(serviceMetadata);
 
           const stampHostName: string | null =
             OtelIngestBaseService.getStringAttribute(
@@ -1404,101 +1412,138 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     this.toUnixNanoText(timeUnixNano);
 
                   /*
-                   * The drop-filter-visible slice of the log row: every
-                   * column of the full row EXCEPT the three
-                   * ingest-generated stamps (_id, createdAt,
-                   * retentionDate), in the full row's exact field order.
-                   * The drop filter runs against this object; the stamps
-                   * are added only for records that survive it, so a
-                   * dropped record never pays for ObjectID generation, the
-                   * ingestion stamp or retention resolution. Every field a
-                   * filter can meaningfully target (severity, body,
-                   * attributes, trace/span/session ids, timings, ...) is
-                   * present at evaluation time.
+                   * Fast path when the project has no log drop filters: build
+                   * the final log row in ONE object literal in exact
+                   * byte-for-byte column order instead of constructing an
+                   * intermediate logEvaluationRow and spread-copying all 24
+                   * properties into a second object. When drop filters exist,
+                   * evaluate before generating _id / createdAt / retentionDate
+                   * so dropped records never pay for those stamps.
                    */
-                  const logEvaluationRow: JSONObject = {
-                    projectId: projectIdString,
-                    primaryEntityId: primaryEntityIdString,
-                    primaryEntityType: serviceMetadata.primaryEntityType,
-                    entityKeys: serviceMetadata.entityKeys || [],
-                    ...getScalarEntityKeyColumns(serviceMetadata),
-                    time: logTimestamp,
-                    timeUnixNano: timeUnixNanoText,
-                    severityNumber: logSeverityNumber,
-                    severityText: severityText,
-                    attributes: attributesObject,
-                    attributeKeys: attributeKeys,
-                    traceId: traceId,
-                    spanId: spanId,
-                    /*
-                     * '' when this log carries no browser session. Read
-                     * from the merged attribute object so a resource-level
-                     * session.id counts (Common/Utils/Telemetry/
-                     * CorrelationIdAttributes, shared with the traces
-                     * ingest and the scrub rules, which keep it).
-                     */
-                    sessionId: readSessionIdFromAttributes(attributesObject),
-                    body: body,
-                    observedTimeUnixNano:
-                      this.toUnixNanoText(observedTimeUnixNano),
-                    droppedAttributesCount: droppedAttributesCount,
-                    flags: logFlags,
-                  };
+                  const observedTimeUnixNanoText: string =
+                    this.toUnixNanoText(observedTimeUnixNano);
+                  const sessionId: string =
+                    readSessionIdFromAttributes(attributesObject);
 
-                  // Drop filter check (before pipeline processing)
-                  if (
-                    loadedDropFilters.length > 0 &&
-                    LogDropFilterService.shouldDropLog(
-                      logEvaluationRow,
-                      loadedDropFilters,
-                    )
-                  ) {
-                    continue;
-                  }
+                  let logRow: JSONObject;
+                  let retentionDateDb: string;
+                  if (loadedDropFilters.length === 0) {
+                    if (openStackCloudId && openStackStamp?.event) {
+                      this.bufferOpenStackEvent({
+                        cloudIdStr: openStackCloudId.toString(),
+                        attributes: attributesObject,
+                        stamp: openStackStamp,
+                        at: timeDate,
+                        buffer: openStackEventBuffer,
+                      });
+                    }
 
-                  if (openStackCloudId && openStackStamp?.event) {
-                    this.bufferOpenStackEvent({
-                      cloudIdStr: openStackCloudId.toString(),
+                    const ingestionStamp: IngestionStamp = getIngestionStamp();
+                    const retentionDays: number =
+                      resolveTelemetryRetentionInDays({
+                        pillar: "logs",
+                        bucketKey: severityText,
+                        serviceConfig: serviceMetadata.serviceRetentionConfig,
+                        serviceRetentionInDays:
+                          serviceMetadata.serviceRetentionInDays,
+                        projectConfig: serviceMetadata.projectRetentionConfig,
+                        projectRetentionInDays:
+                          serviceMetadata.projectRetentionInDays,
+                      });
+                    retentionDateDb = getRetentionDateDb(
+                      ingestionStamp,
+                      retentionDays,
+                    );
+
+                    logRow = {
+                      _id: ObjectID.generateTimeOrdered().toString(),
+                      createdAt: ingestionStamp.db,
+                      projectId: projectIdString,
+                      primaryEntityId: primaryEntityIdString,
+                      primaryEntityType: serviceMetadata.primaryEntityType,
+                      entityKeys: resourceEntityKeys,
+                      ...resourceScalarEntityKeys,
+                      time: logTimestamp,
+                      timeUnixNano: timeUnixNanoText,
+                      severityNumber: logSeverityNumber,
+                      severityText: severityText,
                       attributes: attributesObject,
-                      stamp: openStackStamp,
-                      at: timeDate,
-                      buffer: openStackEventBuffer,
-                    });
+                      attributeKeys: attributeKeys,
+                      traceId: traceId,
+                      spanId: spanId,
+                      sessionId: sessionId,
+                      body: body,
+                      observedTimeUnixNano: observedTimeUnixNanoText,
+                      droppedAttributesCount: droppedAttributesCount,
+                      flags: logFlags,
+                      retentionDate: retentionDateDb,
+                    };
+                  } else {
+                    const logEvaluationRow: JSONObject = {
+                      projectId: projectIdString,
+                      primaryEntityId: primaryEntityIdString,
+                      primaryEntityType: serviceMetadata.primaryEntityType,
+                      entityKeys: resourceEntityKeys,
+                      ...resourceScalarEntityKeys,
+                      time: logTimestamp,
+                      timeUnixNano: timeUnixNanoText,
+                      severityNumber: logSeverityNumber,
+                      severityText: severityText,
+                      attributes: attributesObject,
+                      attributeKeys: attributeKeys,
+                      traceId: traceId,
+                      spanId: spanId,
+                      sessionId: sessionId,
+                      body: body,
+                      observedTimeUnixNano: observedTimeUnixNanoText,
+                      droppedAttributesCount: droppedAttributesCount,
+                      flags: logFlags,
+                    };
+
+                    // Drop filter check (before pipeline processing)
+                    if (
+                      LogDropFilterService.shouldDropLog(
+                        logEvaluationRow,
+                        loadedDropFilters,
+                      )
+                    ) {
+                      continue;
+                    }
+
+                    if (openStackCloudId && openStackStamp?.event) {
+                      this.bufferOpenStackEvent({
+                        cloudIdStr: openStackCloudId.toString(),
+                        attributes: attributesObject,
+                        stamp: openStackStamp,
+                        at: timeDate,
+                        buffer: openStackEventBuffer,
+                      });
+                    }
+
+                    const ingestionStamp: IngestionStamp = getIngestionStamp();
+                    const retentionDays: number =
+                      resolveTelemetryRetentionInDays({
+                        pillar: "logs",
+                        bucketKey: severityText,
+                        serviceConfig: serviceMetadata.serviceRetentionConfig,
+                        serviceRetentionInDays:
+                          serviceMetadata.serviceRetentionInDays,
+                        projectConfig: serviceMetadata.projectRetentionConfig,
+                        projectRetentionInDays:
+                          serviceMetadata.projectRetentionInDays,
+                      });
+                    retentionDateDb = getRetentionDateDb(
+                      ingestionStamp,
+                      retentionDays,
+                    );
+
+                    logRow = {
+                      _id: ObjectID.generateTimeOrdered().toString(),
+                      createdAt: ingestionStamp.db,
+                      ...logEvaluationRow,
+                      retentionDate: retentionDateDb,
+                    };
                   }
-
-                  /*
-                   * The record survived the drop filter — now stamp the
-                   * ingest-generated fields. The spread keeps the
-                   * historical field order byte-identical: _id and
-                   * createdAt led the old one-shot row literal,
-                   * retentionDate closed it, and the evaluation row
-                   * carries everything in between in the original
-                   * sequence.
-                   */
-                  const ingestionStamp: IngestionStamp = getIngestionStamp();
-                  const retentionDays: number = resolveTelemetryRetentionInDays(
-                    {
-                      pillar: "logs",
-                      bucketKey: severityText,
-                      serviceConfig: serviceMetadata.serviceRetentionConfig,
-                      serviceRetentionInDays:
-                        serviceMetadata.serviceRetentionInDays,
-                      projectConfig: serviceMetadata.projectRetentionConfig,
-                      projectRetentionInDays:
-                        serviceMetadata.projectRetentionInDays,
-                    },
-                  );
-                  const retentionDateDb: string = getRetentionDateDb(
-                    ingestionStamp,
-                    retentionDays,
-                  );
-
-                  let logRow: JSONObject = {
-                    _id: ObjectID.generateTimeOrdered().toString(),
-                    createdAt: ingestionStamp.db,
-                    ...logEvaluationRow,
-                    retentionDate: retentionDateDb,
-                  };
 
                   /*
                    * The record as it arrived, for the exception it may hold

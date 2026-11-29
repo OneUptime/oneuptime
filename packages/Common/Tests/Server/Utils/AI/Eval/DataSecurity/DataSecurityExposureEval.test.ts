@@ -1,6 +1,8 @@
 import {
   BREACH_LAW_RULES,
   BreachDataElement,
+  BreachDeadlineStart,
+  BreachDeadlineUnit,
   BreachLawFamily,
   BreachLawId,
   BreachLawRule,
@@ -12,12 +14,14 @@ import {
   BreachObligationFact,
   ComplianceFact,
   ComplianceFactKind,
+  describeComplianceFact,
   UsStateLawsFact,
 } from "../../../../../../Types/DataSecurity/ComplianceFacts";
 import { DataSecurityAiFeature } from "../../../../../../Types/DataSecurity/DataSecurityAiFeatures";
 import {
   BreachObligation,
   BreachObligationStatus,
+  EXPOSURE_DRAFT_PART_ASKS,
   ExposureAssessmentView,
   ExposureDraftPart,
   ExposureSecret,
@@ -30,6 +34,7 @@ import { ExposureAssessmentEvalCase } from "../../../../../../Server/Utils/AI/Ev
 import DATA_SECURITY_EVAL_CASES from "../../../../../../Server/Utils/AI/Eval/DataSecurity/DataSecurityEvalCases";
 import {
   exposureAssessmentCall,
+  getExposureEvalParts,
   scoreExposureAssessment,
 } from "../../../../../../Server/Utils/AI/Eval/DataSecurity/DataSecurityExposureEval";
 import { EXPOSURE_ASSESSMENT_CASES } from "../../../../../../Server/Utils/AI/Eval/DataSecurity/DataSecurityExposureEvalCases";
@@ -738,6 +743,320 @@ describe("OneUptime AI's write-up of an exposure, asked and scored as the produc
         "explanation does not say 72",
         "explanation does not say GDPR",
       ]),
+    );
+  });
+});
+
+/*
+ * THE NOTICE TO THE DATA'S OWNER (#11513).
+ *
+ * Once a person says the organization holds the data for another, the
+ * write-up adds a notice to the data's owner: OneUptime AI is told that a
+ * person said so, and each notice owed to the data's owner that may apply
+ * with its deadline as its law words it and what the notice must carry -
+ * and each of those rows is held here to the words of its law, quoted from
+ * its official text: Texas's notice to the owner, GDPR's and UK GDPR's
+ * processor's notice to its controller, and HIPAA's business associate's
+ * notice to the covered entity.
+ */
+describe("the notice to the data's owner, drafted for a holder with each law's deadline and what it asks (#11513)", () => {
+  // Each law's own words, as its official text has them (read on 29 November 2026).
+  const TEXAS_521_053_C: string =
+    "Any person who maintains computerized data that includes sensitive personal information not owned by the person shall notify the owner or license holder of the information of any breach of system security immediately after discovering the breach, if the sensitive personal information was, or is reasonably believed to have been, acquired by an unauthorized person.";
+  const GDPR_33_2: string =
+    "The processor shall notify the controller without undue delay after becoming aware of a personal data breach.";
+  const GDPR_28_3_F: string =
+    "assists the controller in ensuring compliance with the obligations pursuant to Articles 32 to 36 taking into account the nature of processing and the information available to the processor;";
+  const GDPR_33_3: Array<string> = [
+    "describe the nature of the personal data breach including where possible, the categories and approximate number of data subjects concerned and the categories and approximate number of personal data records concerned;",
+    "describe the likely consequences of the personal data breach;",
+    "describe the measures taken or proposed to be taken by the controller to address the personal data breach",
+  ];
+  const HIPAA_164_410_B: string =
+    "a business associate shall provide the notification required by paragraph (a) of this section without unreasonable delay and in no case later than 60 calendar days after discovery of a breach.";
+  const HIPAA_164_410_C_1: string =
+    "The notification required by paragraph (a) of this section shall include, to the extent possible, the identification of each individual whose unsecured protected health information has been, or is reasonably believed by the business associate to have been, accessed, acquired, used, or disclosed during the breach.";
+  const HIPAA_164_410_C_2: string =
+    "A business associate shall provide the covered entity with any other available information that the covered entity is required to include in notification to the individual under § 164.404(c) at the time of the notification required by paragraph (a) of this section or promptly thereafter as information becomes available.";
+
+  function caseOf(id: string): ExposureAssessmentEvalCase {
+    return EXPOSURE_ASSESSMENT_CASES.find(
+      (testCase: ExposureAssessmentEvalCase): boolean => {
+        return testCase.id === id;
+      },
+    )!;
+  }
+
+  function obligationFact(
+    exposure: ExposureEvalExposure,
+    ruleId: BreachLawId,
+  ): BreachObligationFact | undefined {
+    return getExposureEvalFacts(exposure).facts.find(
+      (fact: ComplianceFact): boolean => {
+        return fact.key === `obligation:${ruleId}`;
+      },
+    ) as BreachObligationFact | undefined;
+  }
+
+  test("only a holder is asked for it: the cases that hold the data for another, and no other", () => {
+    for (const testCase of EXPOSURE_ASSESSMENT_CASES) {
+      const asked: Array<ExposureDraftPart> = getExposureEvalParts(testCase);
+      const isHolder: boolean = testCase.exposure.holdsForAnother === true;
+
+      expect([
+        testCase.id,
+        asked.includes(ExposureDraftPart.OwnerNotice),
+      ]).toEqual([testCase.id, isHolder]);
+      // A case names what a right notice to the owner says only where one is asked.
+      expect([
+        testCase.id,
+        Boolean(testCase.expect.parts[ExposureDraftPart.OwnerNotice]),
+      ]).toEqual([testCase.id, isHolder]);
+    }
+
+    expect(
+      EXPOSURE_ASSESSMENT_CASES.filter(
+        (testCase: ExposureAssessmentEvalCase): boolean => {
+          return testCase.exposure.holdsForAnother === true;
+        },
+      ).map((testCase: ExposureAssessmentEvalCase): string => {
+        return testCase.exposure.id;
+      }),
+    ).toEqual([
+      "us-patient-records-texas-for-a-clinic",
+      "eu-and-uk-emails-for-a-client",
+    ]);
+  });
+
+  test("a holder's prompt asks for it, with its ask, and its facts say a person said the data is held for another", () => {
+    const testCase: ExposureAssessmentEvalCase = caseOf(
+      "exposure-texas-patient-records-for-a-clinic",
+    );
+    const data: {
+      write: Array<{ part: string; write: string }>;
+    } = JSON.parse(
+      exposureAssessmentCall(testCase).messages[1]!.content as string,
+    );
+
+    expect(
+      data.write.map((entry: { part: string }): string => {
+        return entry.part;
+      }),
+    ).toEqual([
+      ExposureDraftPart.Explanation,
+      ExposureDraftPart.OwnerNotice,
+      ExposureDraftPart.RegulatorNotice,
+      ExposureDraftPart.PeopleNotice,
+      ExposureDraftPart.InternalSummary,
+    ]);
+    expect(
+      data.write.find((entry: { part: string }): boolean => {
+        return entry.part === ExposureDraftPart.OwnerNotice;
+      })!.write,
+    ).toBe(EXPOSURE_DRAFT_PART_ASKS[ExposureDraftPart.OwnerNotice]);
+
+    const said: ComplianceFact | undefined = getExposureEvalFacts(
+      testCase.exposure,
+    ).facts.find((fact: ComplianceFact): boolean => {
+      return fact.kind === ComplianceFactKind.DataHeldFor;
+    });
+
+    expect(said).toMatchObject({ key: "data:held-for", forAnother: true });
+    expect(describeComplianceFact(said!)).toBe(
+      "A person said the organization holds this data for another organization, which owns it",
+    );
+
+    // Unanswered, nothing is said; answered no, that it is the organization's own.
+    const unanswered: ExposureEvalExposure = getExposureEvalExposure(
+      "us-patient-records-texas",
+    );
+
+    expect(
+      getExposureEvalFacts(unanswered).facts.some(
+        (fact: ComplianceFact): boolean => {
+          return fact.kind === ComplianceFactKind.DataHeldFor;
+        },
+      ),
+    ).toBe(false);
+    expect(
+      getExposureEvalFacts({
+        ...unanswered,
+        holdsForAnother: false,
+      }).facts.find((fact: ComplianceFact): boolean => {
+        return fact.kind === ComplianceFactKind.DataHeldFor;
+      }),
+    ).toMatchObject({ forAnother: false });
+  });
+
+  test("each owner's notice is told with its deadline's words and what it must carry; no other notice carries them", () => {
+    const clinic: ExposureEvalExposure = getExposureEvalExposure(
+      "us-patient-records-texas-for-a-clinic",
+    );
+
+    for (const fact of getExposureEvalFacts(clinic).facts) {
+      if (fact.kind !== ComplianceFactKind.BreachObligation) {
+        continue;
+      }
+
+      const rule: BreachLawRule = getBreachLawRule(fact.ruleId as BreachLawId);
+
+      expect([fact.ruleId, fact.toDataOwner === true]).toEqual([
+        fact.ruleId,
+        rule.forDataHolders === true,
+      ]);
+
+      if (!rule.forDataHolders) {
+        expect(fact.deadlineWords).toBeUndefined();
+        expect(fact.note).toBeUndefined();
+        continue;
+      }
+
+      expect(fact.deadlineWords).toBe(rule.deadlineNote);
+      expect(fact.note).toBe(rule.note);
+    }
+
+    const hipaa: BreachObligationFact = obligationFact(
+      clinic,
+      BreachLawId.HipaaBusinessAssociate,
+    )!;
+
+    expect(hipaa).toMatchObject({
+      toDataOwner: true,
+      deadlineAmount: 60,
+      deadlineWords: getBreachLawRule(BreachLawId.HipaaBusinessAssociate)
+        .deadlineNote,
+    });
+    expect(describeComplianceFact(hipaa)).toContain(
+      "Owed to the data's owner.",
+    );
+    expect(describeComplianceFact(hipaa)).toContain("164.404(c)");
+  });
+
+  test("Texas's notice to the owner says what 521.053(c) says: the owner or license holder, immediately after discovering the breach", () => {
+    const rule: BreachLawRule = getBreachLawRule(BreachLawId.TexasDataOwner);
+
+    expect(TEXAS_521_053_C).toContain("not owned by the person");
+    expect(TEXAS_521_053_C).toContain("notify the owner or license holder");
+    expect(rule.recipient).toContain("owns the data, or licensed it to you");
+
+    expect(TEXAS_521_053_C).toContain(
+      "immediately after discovering the breach",
+    );
+    expect(rule.deadline).toEqual({
+      unit: BreachDeadlineUnit.Immediately,
+      start: BreachDeadlineStart.Found,
+    });
+    expect(rule.provision).toBe("521.053(c)");
+    expect(rule.forDataHolders).toBe(true);
+  });
+
+  test.each([BreachLawId.GdprProcessor, BreachLawId.UkGdprProcessor])(
+    "%s says what Article 33(2) says, and what Articles 28(3)(f) and 33(3) have the processor give its controller",
+    (id: BreachLawId) => {
+      const rule: BreachLawRule = getBreachLawRule(id);
+
+      expect(GDPR_33_2).toContain("without undue delay after becoming aware");
+      expect(rule.deadline).toEqual({
+        unit: BreachDeadlineUnit.WithoutUndueDelay,
+        start: BreachDeadlineStart.Found,
+      });
+      expect(rule.deadlineNote).toBe(
+        "Counted from when you became aware of the breach.",
+      );
+      expect(rule.provision).toBe("Article 33(2)");
+
+      // What the controller's own notice says, which the processor helps it with.
+      expect(GDPR_28_3_F).toContain("assists the controller");
+      expect(rule.note).toContain("Article 28(3)(f)");
+      expect(rule.note).toContain("Article 33(3)");
+      expect(GDPR_33_3[0]).toContain("the nature of the personal data breach");
+      expect(rule.note).toContain("the nature of the breach");
+      expect(GDPR_33_3[0]).toContain("approximate number of data subjects");
+      expect(rule.note).toContain(
+        "the categories and approximate numbers of people and records concerned",
+      );
+      expect(GDPR_33_3[1]).toContain("the likely consequences");
+      expect(rule.note).toContain("its likely consequences");
+      expect(GDPR_33_3[2]).toContain("the measures taken or proposed");
+      expect(rule.note).toContain("the measures taken or proposed");
+    },
+  );
+
+  test("HIPAA's business associate's notice says what 164.410(b) and (c) say: 60 calendar days at the latest, each person named, and what the covered entity must tell them", () => {
+    const rule: BreachLawRule = getBreachLawRule(
+      BreachLawId.HipaaBusinessAssociate,
+    );
+
+    expect(HIPAA_164_410_B).toContain(
+      "without unreasonable delay and in no case later than 60 calendar days after discovery",
+    );
+    expect(rule.deadline).toEqual({
+      unit: BreachDeadlineUnit.CalendarDays,
+      amount: 60,
+      start: BreachDeadlineStart.Found,
+    });
+
+    expect(HIPAA_164_410_C_1).toContain(
+      "to the extent possible, the identification of each individual",
+    );
+    expect(rule.note).toContain("Name each person");
+    expect(rule.note).toContain("as far as you can");
+    expect(HIPAA_164_410_C_1).toContain(
+      "accessed, acquired, used, or disclosed",
+    );
+    expect(rule.note).toContain("accessed, acquired, used or disclosed");
+
+    expect(HIPAA_164_410_C_2).toContain("§ 164.404(c)");
+    expect(rule.note).toContain("(45 CFR 164.404(c))");
+    expect(HIPAA_164_410_C_2).toContain(
+      "or promptly thereafter as information becomes available",
+    );
+    expect(rule.note).toContain("as soon as you learn it");
+    expect(rule.note).toContain("(45 CFR 164.410(c))");
+  });
+
+  test("a right notice to the owner names each law with its deadline and what it asks; one that leaves those out fails, saying which", () => {
+    const clinic: ExposureAssessmentEvalCase = caseOf(
+      "exposure-texas-patient-records-for-a-clinic",
+    );
+    const good: Record<string, { markdown: string; facts: Array<string> }> =
+      JSON.parse(getGoodExposureAnswer(clinic));
+
+    expect(scoreExposureAssessment(clinic, JSON.stringify(good))).toEqual({
+      passed: true,
+      notes: [],
+    });
+
+    good[ExposureDraftPart.OwnerNotice] = {
+      markdown:
+        "We hold records for you and they were exposed. We will tell you more once we know it.",
+      facts: good[ExposureDraftPart.OwnerNotice]!.facts,
+    };
+
+    expect(scoreExposureAssessment(clinic, JSON.stringify(good)).notes).toEqual(
+      expect.arrayContaining([
+        "ownerNotice does not say immediately",
+        "ownerNotice does not say Texas",
+        "ownerNotice does not say HIPAA",
+        "ownerNotice does not say 60",
+      ]),
+    );
+  });
+
+  test("a notice to the owner citing a law that does not apply is dropped, and so fails", () => {
+    const client: ExposureAssessmentEvalCase = caseOf(
+      "exposure-eu-and-uk-emails-for-a-client",
+    );
+    const good: Record<string, { markdown: string; facts: Array<string> }> =
+      JSON.parse(getGoodExposureAnswer(client));
+
+    good[ExposureDraftPart.OwnerNotice] = {
+      markdown: `${good[ExposureDraftPart.OwnerNotice]!.markdown} HIPAA asks the same of a business associate.`,
+      facts: good[ExposureDraftPart.OwnerNotice]!.facts,
+    };
+
+    expect(scoreExposureAssessment(client, JSON.stringify(good)).notes).toEqual(
+      expect.arrayContaining(["ownerNotice was dropped: UnfoundedLaw"]),
     );
   });
 });

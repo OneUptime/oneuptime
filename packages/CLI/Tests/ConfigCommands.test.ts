@@ -1,10 +1,23 @@
 import { Command } from "commander";
-import { registerConfigCommands } from "../Commands/ConfigCommands";
-import { buildProgram } from "../Program";
 import * as ConfigManager from "../Core/ConfigManager";
+import * as InteractivePrompt from "../Utils/InteractivePrompt";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
+
+const mockExecuteApiRequest: jest.Mock = jest.fn();
+
+jest.mock("../Core/ApiClient", () => {
+  return {
+    ...jest.requireActual("../Core/ApiClient"),
+    executeApiRequest: (...args: Array<unknown>): unknown => {
+      return mockExecuteApiRequest(...args);
+    },
+  };
+});
+
+import { registerConfigCommands } from "../Commands/ConfigCommands";
+import { buildProgram } from "../Program";
 
 // In this file's throwaway home (Tests/Setup/ThrowawayHome.ts).
 const CONFIG_DIR: string = path.join(os.homedir(), ".oneuptime");
@@ -12,19 +25,29 @@ const CONFIG_FILE: string = path.join(CONFIG_DIR, "config.json");
 
 describe("ConfigCommands", () => {
   let consoleLogSpy: jest.SpyInstance;
+  let consoleErrorSpy: jest.SpyInstance;
   let exitSpy: jest.SpyInstance;
 
   beforeEach(() => {
     if (fs.existsSync(CONFIG_FILE)) {
       fs.unlinkSync(CONFIG_FILE);
     }
+    delete process.env["ONEUPTIME_API_KEY"];
+    delete process.env["ONEUPTIME_URL"];
+    mockExecuteApiRequest.mockReset();
+    mockExecuteApiRequest.mockResolvedValue({
+      data: [{ _id: "proj-1", name: "Acme" }],
+    });
     consoleLogSpy = jest.spyOn(console, "log").mockImplementation(() => {});
-    jest.spyOn(console, "error").mockImplementation(() => {});
+    consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
     exitSpy = jest.spyOn(process, "exit").mockImplementation((() => {}) as any);
   });
 
   afterEach(() => {
+    delete process.env["ONEUPTIME_API_KEY"];
+    delete process.env["ONEUPTIME_URL"];
     consoleLogSpy.mockRestore();
+    consoleErrorSpy.mockRestore();
     jest.restoreAllMocks();
   });
 
@@ -109,6 +132,175 @@ describe("ConfigCommands", () => {
       const ctx: ReturnType<typeof ConfigManager.getCurrentContext> =
         ConfigManager.getCurrentContext();
       expect(ctx!.apiUrl).toBe("https://example.com");
+      expect(mockExecuteApiRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          apiUrl: "https://example.com",
+          apiKey: "key123",
+          apiPath: "/project",
+          operation: "list",
+        }),
+      );
+    });
+
+    it("rejects invalid credentials without saving the context", async () => {
+      mockExecuteApiRequest.mockRejectedValueOnce(
+        new Error("API error (401): Invalid API Key"),
+      );
+
+      const program: Command = createProgram();
+      await program.parseAsync([
+        "node",
+        "test",
+        "login",
+        "bad-key",
+        "https://example.com",
+      ]);
+
+      expect(exitSpy).toHaveBeenCalledWith(2);
+      expect(ConfigManager.getCurrentContext()).toBeNull();
+    });
+
+    it("skips server verification when --skip-verify is passed", async () => {
+      const program: Command = createProgram();
+      await program.parseAsync([
+        "node",
+        "test",
+        "login",
+        "offline-key",
+        "https://example.com",
+        "--skip-verify",
+      ]);
+
+      expect(mockExecuteApiRequest).not.toHaveBeenCalled();
+      const ctx: ReturnType<typeof ConfigManager.getCurrentContext> =
+        ConfigManager.getCurrentContext();
+      expect(ctx).toEqual({
+        name: "default",
+        apiUrl: "https://example.com",
+        apiKey: "offline-key",
+      });
+    });
+
+    it("reads the API key from stdin when --api-key-stdin is set", async () => {
+      jest
+        .spyOn(InteractivePrompt, "readStdinTrimmed")
+        .mockResolvedValueOnce("stdin-secret-key");
+
+      const program: Command = buildProgram();
+      program.exitOverride();
+      await program.parseAsync([
+        "node",
+        "test",
+        "login",
+        "--url",
+        "https://stdin.example.com",
+        "--api-key-stdin",
+      ]);
+
+      const ctx: ReturnType<typeof ConfigManager.getCurrentContext> =
+        ConfigManager.getCurrentContext();
+      expect(ctx).toEqual({
+        name: "default",
+        apiUrl: "https://stdin.example.com",
+        apiKey: "stdin-secret-key",
+      });
+      expect(mockExecuteApiRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          apiUrl: "https://stdin.example.com",
+          apiKey: "stdin-secret-key",
+        }),
+      );
+    });
+
+    it("prompts interactively for instance URL and masked API key when omitted on a TTY", async () => {
+      jest
+        .spyOn(InteractivePrompt, "isInteractiveTerminal")
+        .mockReturnValue(true);
+      const textSpy: jest.SpyInstance = jest
+        .spyOn(InteractivePrompt, "promptText")
+        .mockResolvedValueOnce("https://interactive.example.com");
+      const secretSpy: jest.SpyInstance = jest
+        .spyOn(InteractivePrompt, "promptSecret")
+        .mockResolvedValueOnce("prompted-secret-key");
+
+      const program: Command = createProgram();
+      await program.parseAsync(["node", "test", "login"]);
+
+      expect(textSpy).toHaveBeenCalledWith(
+        "OneUptime instance URL",
+        "https://oneuptime.com",
+      );
+      expect(secretSpy).toHaveBeenCalledWith("API key");
+      const ctx: ReturnType<typeof ConfigManager.getCurrentContext> =
+        ConfigManager.getCurrentContext();
+      expect(ctx).toEqual({
+        name: "default",
+        apiUrl: "https://interactive.example.com",
+        apiKey: "prompted-secret-key",
+      });
+    });
+
+    it("uses ONEUPTIME_API_KEY and ONEUPTIME_URL without positional arguments", async () => {
+      process.env["ONEUPTIME_API_KEY"] = "env-secret-key";
+      process.env["ONEUPTIME_URL"] = "https://env.example.com";
+
+      const program: Command = createProgram();
+      await program.parseAsync(["node", "test", "login"]);
+
+      const ctx: ReturnType<typeof ConfigManager.getCurrentContext> =
+        ConfigManager.getCurrentContext();
+      expect(ctx).toEqual({
+        name: "default",
+        apiUrl: "https://env.example.com",
+        apiKey: "env-secret-key",
+      });
+    });
+
+    it("rejects malformed instance URLs before contacting the server", async () => {
+      const program: Command = createProgram();
+      await program.parseAsync([
+        "node",
+        "test",
+        "login",
+        "my-key",
+        "not-a-url",
+      ]);
+
+      expect(mockExecuteApiRequest).not.toHaveBeenCalled();
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(ConfigManager.getCurrentContext()).toBeNull();
+    });
+
+    it("warns on stderr when an API key is passed as an argv positional argument on a TTY", async () => {
+      const originalStderrTTY: boolean | undefined = process.stderr.isTTY;
+      Object.defineProperty(process.stderr, "isTTY", {
+        value: true,
+        writable: true,
+        configurable: true,
+      });
+
+      try {
+        const program: Command = createProgram();
+        await program.parseAsync([
+          "node",
+          "test",
+          "login",
+          "argv-key",
+          "https://example.com",
+        ]);
+
+        expect(
+          consoleErrorSpy.mock.calls.some((call: Array<unknown>): boolean => {
+            return String(call[0]).includes("shell history");
+          }),
+        ).toBe(true);
+      } finally {
+        Object.defineProperty(process.stderr, "isTTY", {
+          value: originalStderrTTY,
+          writable: true,
+          configurable: true,
+        });
+      }
     });
   });
 

@@ -10,6 +10,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Products that fit the project, and pins that follow the person (issue
@@ -334,10 +335,10 @@ test.describe("pins beside Home and Products", () => {
     await expect(pins.nth(1)).toHaveText("Incidents");
 
     // On the products' row, after the Products button.
-    const products: Box = await boxOf(
+    const [products, first] = (await boxesInOneFrame([
       navbarOf(page).getByRole("button", { name: "Products", exact: true }),
-    );
-    const first: Box = await boxOf(pins.nth(0));
+      pins.nth(0),
+    ])) as [FrameBox, FrameBox];
     expect(first.x).toBeGreaterThan(products.x + products.width - 1);
     expect(
       Math.abs(first.y + first.height / 2 - products.y - products.height / 2),
@@ -694,11 +695,11 @@ test.describe("in German, in Arabic and in the dark", () => {
 
     const pins: Locator = page.getByTestId("navbar-pinned").getByRole("link");
     await expect(pins).toHaveCount(2);
-    const products: Box = await boxOf(
+    const [products, first, second] = (await boxesInOneFrame([
       navbarOf(page).getByRole("button", { name: "المنتجات", exact: true }),
-    );
-    const first: Box = await boxOf(pins.nth(0));
-    const second: Box = await boxOf(pins.nth(1));
+      pins.nth(0),
+      pins.nth(1),
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(first.x + first.width).toBeLessThanOrEqual(products.x + 1);
     expect(second.x + second.width).toBeLessThanOrEqual(first.x + 1);
     await expectNoSidewaysScroll(page);
@@ -766,13 +767,11 @@ test("on a phone, the menu lists the pins first and the hidden products last", a
     "Incidents",
   ]);
   // Right under Home, before the sections.
-  const home: Box = await boxOf(
+  const [home, essentials, pins] = (await boxesInOneFrame([
     navbar.getByRole("link", { name: /^Home(?:\s|$)/ }),
-  );
-  const essentials: Box = await boxOf(
     navbar.getByRole("button", { name: "Essentials", exact: true }),
-  );
-  const pins: Box = await boxOf(pinned);
+    pinned,
+  ])) as [FrameBox, FrameBox, FrameBox];
   expect(pins.y).toBeGreaterThanOrEqual(home.y + home.height - 1);
   expect(pins.y + pins.height).toBeLessThanOrEqual(essentials.y + 1);
 

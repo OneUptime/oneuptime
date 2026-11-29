@@ -20,7 +20,11 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import ProgressBar, {
   ProgressBarSize,
 } from "Common/UI/Components/ProgressBar/ProgressBar";
-import { PluralTemplate, Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 
@@ -261,7 +265,12 @@ const SetupChecklist: FunctionComponent<ComponentProps> = (
             <ProgressBar
               count={checklist.completedCount}
               totalCount={checklist.totalCount}
-              suffix="essential steps done"
+              /*
+               * A key: the bar words it into "{{count}} of {{total}}
+               * {{suffix}}", and a German reader read "2 von 5 essential
+               * steps done" while it was none (#11523).
+               */
+              suffix={translationKey("essential steps done")}
               size={ProgressBarSize.Small}
             />
             {/*

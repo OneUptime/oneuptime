@@ -4707,5 +4707,16 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "إذنك مقصور على {{items}} التي تحمل التسمية {{labels}}، وهذا العنصر ({{otherItem}}) لا يحمل أيًّا من هذه التسميات أيضًا.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "إذنك مقصور على {{items}} التي تحمل تسميات معيّنة، وهذا العنصر ({{otherItem}}) لا يحمل أيًّا من هذه التسميات أيضًا.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "إذنك مقصور على {{items}} التي تحمل التسمية {{labels}}، ولا يحمل أيٌّ من {{items}} المرتبطة بهذا العنصر أيًّا من هذه التسميات.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "إذنك مقصور على {{items}} التي تحمل تسميات معيّنة، ولا يحمل أيٌّ من {{items}} المرتبطة بهذا العنصر أيًّا من هذه التسميات."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "إذنك مقصور على {{items}} التي تحمل تسميات معيّنة، ولا يحمل أيٌّ من {{items}} المرتبطة بهذا العنصر أيًّا من هذه التسميات.",
+  "Personal Views": "طرق العرض الشخصية",
+  "Project Views": "طرق عرض المشروع",
+  "Update Current View": "تحديث طريقة العرض الحالية",
+  "Share with project": "مشاركة مع المشروع",
+  "Everyone in this project can see and use this view.": "يمكن للجميع في هذا المشروع رؤية طريقة العرض هذه واستخدامها.",
+  "Duplicate": "تكرار",
+  "Duplicate {{itemName}}": "تكرار {{itemName}}",
+  "Remove this filter": "إزالة عامل التصفية هذا",
+  "Remove {{filter}} filter": "إزالة عامل التصفية {{filter}}",
+  "Filter: {{count}} applied": "تصفية: {{count}} من عوامل التصفية مطبّقة",
+  "Filter: {{count}} applied_one": "تصفية: {{count}} عامل تصفية مطبّق"
 }

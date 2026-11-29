@@ -39,7 +39,11 @@ import {
  * The routes below change it, and each answers with the new answer:
  *
  *   POST /project-products/visibility  { product, isShown } - show or hide
- *                                      one product; { showAll: true } -
+ *                                      one product; { products, isShown } -
+ *                                      show or hide several products at once;
+ *                                      { hidden: [...] } - replace the hidden
+ *                                      list at once; { preset } - apply a
+ *                                      workspace preset; { showAll: true } -
  *                                      show every product. An Owner, an
  *                                      Admin, or anyone with Edit Project.
  *   POST /project-products/pins        { pinned: [...] } - this person's

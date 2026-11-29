@@ -507,8 +507,10 @@ sink_checks_pass() {
 # ---- Waiting for what Harvest and the stand-in say --------------------------
 # Whether the log of service $1 has a line with $2 in it. The log is read
 # whole first: grep -q would stop reading at the first match and, under
-# pipefail, fail the pipeline it matched in.
+# pipefail, fail the pipeline it matched in. An empty text fails the run
+# (#11526): grep finds the empty string in any log.
 log_has() {
+  [ -n "$2" ] || fail "log_has $1: the text to look for is empty, which any log holds"
   local log
   log="$(compose logs --no-log-prefix "$1" 2>/dev/null)"
   grep -qF -- "$2" <<<"${log}"
@@ -689,11 +691,16 @@ save_metrics() {
   echo "    saved $1: $(wc -l <"${OUT}/$1") lines, $(wc -c <"${OUT}/$1") bytes, the stand-in at $(fake_log | tail -n 1 | awk '{print $2}')"
 }
 
+# A line of the saved scrape $1 matches the extended regular expression $2 (or,
+# for prom_lacks, none does). An empty pattern fails, as log_has's empty text
+# does: every line matches it.
 prom_has() {
+  [ -n "$2" ] || fail "prom_has $1: the pattern to look for is empty, which every line matches"
   grep -qE -- "$2" "${OUT}/$1" || fail "$1 has no line matching $2"
 }
 
 prom_lacks() {
+  [ -n "$2" ] || fail "prom_lacks $1: the pattern to look for is empty, which every line matches"
   ! grep -qE -- "$2" "${OUT}/$1" || fail "$1 has a line matching $2"
 }
 

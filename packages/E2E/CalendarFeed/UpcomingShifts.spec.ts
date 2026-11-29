@@ -1,6 +1,7 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The Upcoming shifts card on User Settings > Calendar Feed, end to end in a
@@ -231,10 +232,12 @@ test.describe("the maintainer's month on a wide screen", () => {
      * wider than a reading measure, so Get cover is never a screen away
      * from the row it belongs to.
      */
-    const cardBox: Box = await box(card(page));
-    const listBox: Box = await box(page.getByTestId("upcoming-shifts-list"));
-    const coverBox: Box = await box(cover);
-    const whenBox: Box = await box(row.getByTestId("upcoming-shift-when"));
+    const [cardBox, listBox, coverBox, whenBox] = (await boxesInOneFrame([
+      card(page),
+      page.getByTestId("upcoming-shifts-list"),
+      cover,
+      row.getByTestId("upcoming-shift-when"),
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(cardBox.width).toBeGreaterThan(1200);
     expect(listBox.width).toBeLessThanOrEqual(896);
@@ -351,9 +354,11 @@ test.describe("a mixed month on a laptop", () => {
 
     for (let index: number = 0; index < 8; index++) {
       const row: Locator = rows(page).nth(index);
-      const rowBox: Box = await box(row);
-      const tile: Box = await box(row.getByTestId("upcoming-shift-tile"));
-      const length: Box = await box(row.getByTestId("upcoming-shift-length"));
+      const [rowBox, tile, length] = (await boxesInOneFrame([
+        row,
+        row.getByTestId("upcoming-shift-tile"),
+        row.getByTestId("upcoming-shift-length"),
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       tileXs.push(Math.round(tile.x));
       lengthRights.push(Math.round(length.x + length.width));
@@ -447,8 +452,10 @@ test.describe("a phone", () => {
 
       // The length and Get cover come under the text, not squeezed beside it.
       const row: Locator = rows(page).nth(1);
-      const when: Box = await box(row.getByTestId("upcoming-shift-when"));
-      const length: Box = await box(row.getByTestId("upcoming-shift-length"));
+      const [when, length] = (await boxesInOneFrame([
+        row.getByTestId("upcoming-shift-when"),
+        row.getByTestId("upcoming-shift-length"),
+      ])) as [FrameBox, FrameBox];
 
       expect(length.y).toBeGreaterThan(when.y + when.height);
 
@@ -587,8 +594,10 @@ test.describe("between a phone and a laptop", () => {
 
       for (let index: number = 0; index < count; index++) {
         const row: Locator = rows(page).nth(index);
-        const when: Box = await box(row.getByTestId("upcoming-shift-when"));
-        const length: Box = await box(row.getByTestId("upcoming-shift-length"));
+        const [when, length] = (await boxesInOneFrame([
+          row.getByTestId("upcoming-shift-when"),
+          row.getByTestId("upcoming-shift-length"),
+        ])) as [FrameBox, FrameBox];
 
         // Beside the text, on its first line - never under it.
         expect({ query, width, index, top: Math.round(length.y) }).toEqual({
@@ -648,9 +657,11 @@ test.describe("between a phone and a laptop", () => {
 
     for (let index: number = 0; index < 8; index++) {
       const row: Locator = rows(page).nth(index);
-      const when: Box = await box(row.getByTestId("upcoming-shift-when"));
-      const where: Box = await box(row.getByTestId("upcoming-shift-where"));
-      const length: Box = await box(row.getByTestId("upcoming-shift-length"));
+      const [when, where, length] = (await boxesInOneFrame([
+        row.getByTestId("upcoming-shift-when"),
+        row.getByTestId("upcoming-shift-where"),
+        row.getByTestId("upcoming-shift-length"),
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       /*
        * "Tomorrow · 10:00 – 18:00" fits beside its end at 600px; it still
@@ -842,9 +853,12 @@ test.describe("every state says what it is", () => {
     const warning: Locator = page.getByTestId("upcoming-shifts-truncated");
 
     await expect(warning).toContainText("some shifts may be missing");
-    expect((await box(warning)).y).toBeLessThan(
-      (await box(page.getByTestId("upcoming-shifts-list"))).y,
-    );
+    const [warningBox, shiftsBox] = (await boxesInOneFrame([
+      warning,
+      page.getByTestId("upcoming-shifts-list"),
+    ])) as [FrameBox, FrameBox];
+
+    expect(warningBox.y).toBeLessThan(shiftsBox.y);
 
     await open(page, "shifts=truncated-empty");
 

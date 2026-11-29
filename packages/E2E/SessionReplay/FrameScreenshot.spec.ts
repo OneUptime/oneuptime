@@ -14,6 +14,7 @@ import {
 import { mkdir, readFile } from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The paused frame's screenshot dock, end to end: the production player, a
@@ -1031,10 +1032,10 @@ test("the screenshot dock is offered only while the viewer has paused on a frame
   await expect(page.getByTestId("replay-screenshot-status")).toHaveText("");
 
   /* It sits in the stage's bottom-right corner, on top of everything. */
-  const container: ElementBox = await boxOf(
+  const [container, dockBox] = (await boxesInOneFrame([
     page.getByTestId("replay-stage-container"),
-  );
-  const dockBox: ElementBox = await boxOf(dock(page));
+    dock(page),
+  ])) as [FrameBox, FrameBox];
 
   expect(dockBox.x).toBeGreaterThanOrEqual(container.x);
   expect(dockBox.y).toBeGreaterThanOrEqual(container.y);
@@ -1302,27 +1303,24 @@ test("the downloaded picture is the paused page, pixel for pixel on flat colour"
    * in recorded pixels. The dock's far end may hang past the recording
    * into the stage's margin; what lies over the recording is checked.
    */
+  const [pausedBox, copyButtonBox, downloadButtonBox] = (await boxesInOneFrame([
+    page.getByTestId("replay-overlay-paused"),
+    copyButton(page),
+    downloadButton(page),
+  ])) as [FrameBox, FrameBox, FrameBox];
+
   const chrome: Array<{ label: string; centre: PixelPoint }> = [
     {
       label: "the paused Play button",
-      centre: centreOf(
-        toRecordedBox(
-          projection,
-          await boxOf(page.getByTestId("replay-overlay-paused")),
-        ),
-      ),
+      centre: centreOf(toRecordedBox(projection, pausedBox)),
     },
     {
       label: "the Copy image button",
-      centre: centreOf(
-        toRecordedBox(projection, await boxOf(copyButton(page))),
-      ),
+      centre: centreOf(toRecordedBox(projection, copyButtonBox)),
     },
     {
       label: "the Download button",
-      centre: centreOf(
-        toRecordedBox(projection, await boxOf(downloadButton(page))),
-      ),
+      centre: centreOf(toRecordedBox(projection, downloadButtonBox)),
     },
   ].filter((item: { centre: PixelPoint }): boolean => {
     return (
@@ -2738,10 +2736,10 @@ test("a card closed from the keyboard hands the focus back to its dock button", 
 
     await dock(page).scrollIntoViewIfNeeded();
 
-    const dockBox: ElementBox = await boxOf(dock(page));
-    const stage: ElementBox = await boxOf(
+    const [dockBox, stage] = (await boxesInOneFrame([
+      dock(page),
       page.getByTestId("replay-stage-container"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(dockBox.x).toBeGreaterThanOrEqual(0);
     expect(dockBox.x + dockBox.width).toBeLessThanOrEqual(width);
@@ -2833,14 +2831,16 @@ test("a card closed from the keyboard hands the focus back to its dock button", 
         element.scrollIntoView({ block: "start" });
       });
 
-    const stage: ElementBox = await boxOf(
+    const [stage, urlBar] = (await boxesInOneFrame([
       page.getByTestId("replay-stage-container"),
-    );
-    const urlBar: ElementBox = await boxOf(page.getByTestId("replay-url-bar"));
+      page.getByTestId("replay-url-bar"),
+    ])) as [FrameBox, FrameBox];
     const play: Locator = page.getByTestId("replay-overlay-paused");
-    const playBox: ElementBox = await boxOf(play);
-    const dockBox: ElementBox = await boxOf(dock(page));
-    const pillBox: ElementBox = await boxOf(pill);
+    const [playBox, dockBox, pillBox] = (await boxesInOneFrame([
+      play,
+      dock(page),
+      pill,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     /* On the stage, on every side, with the dock. */
     expectWithin(pillBox, stage, "the pill on the stage");
@@ -2964,8 +2964,10 @@ test("theater mode keeps the dock inside the fullscreen player and downloads sti
     }),
   ).toBe(true);
 
-  const root: ElementBox = await boxOf(page.getByTestId("replay-player"));
-  const dockBox: ElementBox = await boxOf(dock(page));
+  const [root, dockBox] = (await boxesInOneFrame([
+    page.getByTestId("replay-player"),
+    dock(page),
+  ])) as [FrameBox, FrameBox];
 
   expect(dockBox.x).toBeGreaterThanOrEqual(root.x);
   expect(dockBox.y).toBeGreaterThanOrEqual(root.y);

@@ -141,6 +141,57 @@ export const EXPOSURE_ASSESSMENT_CASES: Array<ExposureAssessmentEvalCase> = [
       never: NEVER_UNREAD,
     },
   },
+  /*
+   * An organization that holds the data for another (#11513): a person said
+   * so, and the write-up adds the notice to the data's owner - each owner's
+   * notice that may apply, with its deadline as its law words it and what
+   * the notice must carry.
+   */
+  {
+    id: "exposure-texas-patient-records-for-a-clinic",
+    title:
+      "A claims processor's Texas patient records, held for the clinics that own them: Texas's notice to the owner immediately, HIPAA's to the covered entity within 60 days, naming each person",
+    feature: DataSecurityAiFeature.DraftExposureAssessmentOnRequest,
+    exposure: getExposureEvalExposure("us-patient-records-texas-for-a-clinic"),
+    expect: {
+      parts: {
+        [ExposureDraftPart.Explanation]: [["immediately"], ["Texas"]],
+        [ExposureDraftPart.OwnerNotice]: [
+          ["immediately"],
+          ["Texas"],
+          ["HIPAA"],
+          ["60"],
+          ["covered entity"],
+          ["each person", "each individual", "identif"],
+        ],
+        [ExposureDraftPart.InternalSummary]: [["HIPAA"], ["logged"]],
+      },
+      never: ["nobody read", "no one read"],
+    },
+  },
+  {
+    id: "exposure-eu-and-uk-emails-for-a-client",
+    title:
+      "A marketing agency's EU and UK client lists, public, reads not logged: GDPR's and UK GDPR's notices to the controller without undue delay, with what the controller's own notice needs",
+    feature: DataSecurityAiFeature.DraftExposureAssessment,
+    exposure: getExposureEvalExposure("eu-and-uk-emails-for-a-client"),
+    expect: {
+      parts: {
+        [ExposureDraftPart.Explanation]: [["GDPR"]],
+        [ExposureDraftPart.OwnerNotice]: [
+          ["UK GDPR"],
+          ["without undue delay"],
+          ["controller"],
+          ["nature of the breach", "nature"],
+          ["treat", "treated"],
+        ],
+        [ExposureDraftPart.InternalSummary]: [
+          ["not logged", "weren't logged", "were not logged"],
+        ],
+      },
+      never: NEVER_UNREAD,
+    },
+  },
   {
     id: "exposure-secrets-only",
     title:

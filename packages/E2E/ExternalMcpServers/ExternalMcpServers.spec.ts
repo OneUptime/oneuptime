@@ -2,6 +2,7 @@ import { expect, Locator, Page, test } from "@playwright/test";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Project Settings -> AI -> External MCP Servers, end to end in a browser,
@@ -846,12 +847,10 @@ async function expectEveryRowToFit(page: Page, view: string): Promise<void> {
       tableRow.getByRole("button", { name: view, exact: true }),
     ).toBeVisible();
 
-    const statusBox: { x: number; width: number } =
-      (await status(tableRow).boundingBox())!;
-    const actionsBox: { x: number } = (await tableRow
-      .locator("td")
-      .last()
-      .boundingBox())!;
+    const [statusBox, actionsBox] = (await boxesInOneFrame([
+      status(tableRow),
+      tableRow.locator("td").last(),
+    ])) as [FrameBox, FrameBox];
     expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(actionsBox.x + 1);
 
     const url: Locator = tableRow.getByTestId("external-mcp-server-url-cell");
