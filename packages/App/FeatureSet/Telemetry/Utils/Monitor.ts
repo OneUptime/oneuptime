@@ -227,9 +227,7 @@ export default class MonitorUtil {
     return false;
   }
 
-  private static destinationHasSecrets(
-    destination: URL | Hostname | IP | string | undefined,
-  ): boolean {
+  private static destinationHasSecrets(destination: unknown): boolean {
     if (!destination) {
       return false;
     }
@@ -246,12 +244,15 @@ export default class MonitorUtil {
       return this.hasSecrets(destination.toString());
     }
 
+    const asObject: { toString?: () => string } = destination as {
+      toString?: () => string;
+    };
+
     if (
-      typeof (destination as { toString?: () => string }).toString ===
-        "function" &&
-      destination.toString !== Object.prototype.toString
+      typeof asObject.toString === "function" &&
+      asObject.toString !== Object.prototype.toString
     ) {
-      return this.hasSecrets(destination.toString());
+      return this.hasSecrets(asObject.toString());
     }
 
     return this.hasSecrets(JSONFunctions.toString(destination as JSONObject));

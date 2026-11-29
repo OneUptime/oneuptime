@@ -281,7 +281,11 @@ describe("Probe CPU and memory performance optimizations", () => {
     const legacyDnsStep: MonitorStep = new MonitorStep();
     const instance: MonitorCriteriaInstance = new MonitorCriteriaInstance();
     instance.data!.filters = [
-      { checkOn: CheckOn.DnssecIsValid, filterType: FilterType.True },
+      {
+        checkOn: CheckOn.DnssecIsValid,
+        filterType: FilterType.True,
+        value: undefined,
+      },
     ];
     const criteria: MonitorCriteria = new MonitorCriteria();
     criteria.data!.monitorCriteriaInstanceArray = [instance];

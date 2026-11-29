@@ -325,8 +325,20 @@ describe("ClaimedMonitor.stripCriteriaForProbe", () => {
       const step: MonitorStep = new MonitorStep();
       const instance: MonitorCriteriaInstance = new MonitorCriteriaInstance();
       instance.data!.filters = withDnssec
-        ? [{ checkOn: CheckOn.DnssecIsValid, filterType: FilterType.True }]
-        : [{ checkOn: CheckOn.DnsIsOnline, filterType: FilterType.True }];
+        ? [
+            {
+              checkOn: CheckOn.DnssecIsValid,
+              filterType: FilterType.True,
+              value: undefined,
+            },
+          ]
+        : [
+            {
+              checkOn: CheckOn.DnsIsOnline,
+              filterType: FilterType.True,
+              value: undefined,
+            },
+          ];
       const criteria: MonitorCriteria = new MonitorCriteria();
       criteria.data!.monitorCriteriaInstanceArray = [instance];
       step.data!.monitorCriteria = criteria;
