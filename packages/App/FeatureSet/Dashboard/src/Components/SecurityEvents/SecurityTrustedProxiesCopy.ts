@@ -259,7 +259,7 @@ export const PASS_ON_RANGES_UNREAD: string = translationKey(
 
 // An AWS Network Load Balancer whose own addresses could not be read (#11495).
 export const PASS_ON_OWN_ADDRESSES_UNREAD: string = translationKey(
-  "OneUptime couldn't read its own addresses, so none of its subnets is trusted",
+  "Its own addresses couldn't be read, so none of its subnets is trusted",
 );
 
 // A connected edge, such as Cloudflare: its name is the line's title.

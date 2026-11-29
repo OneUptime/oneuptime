@@ -68732,10 +68732,10 @@
   "If it's your HTTP proxy, a Project Owner, Project Admin or Security Admin can list it under {{trustedProxies}}.": "If it's your HTTP proxy, a Project Owner, Project Admin or Security Admin can list it under {{trustedProxies}}.",
   "If it's your HTTP proxy, list it under {{trustedProxies}}.": "If it's your HTTP proxy, list it under {{trustedProxies}}.",
   "Its private addresses, which it reaches your app from, couldn't be read. Run your AWS connection's setup command again.": "Its private addresses, which it reaches your app from, couldn't be read. Run your AWS connection's setup command again.",
-  "OneUptime couldn't read its own addresses, so none of its subnets is trusted": "OneUptime couldn't read its own addresses, so none of its subnets is trusted",
   "OneUptime never trusts it, even listed: {{trustedAutomatically}} says why.": "OneUptime never trusts it, even listed: {{trustedAutomatically}} says why.",
   "Private Addresses Notice Dismissed At": "Private Addresses Notice Dismissed At",
   "Review Private Addresses": "Review Private Addresses",
   "The notice was not dismissed. {{error}}": "The notice was not dismissed. {{error}}",
-  "Your project trusts every private address as a proxy": "Your project trusts every private address as a proxy"
+  "Your project trusts every private address as a proxy": "Your project trusts every private address as a proxy",
+  "Its own addresses couldn't be read, so none of its subnets is trusted": "Its own addresses couldn't be read, so none of its subnets is trusted"
 }
