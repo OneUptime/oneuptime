@@ -1,4 +1,5 @@
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
+import { holdsSecurityScanWord } from "../../../Utils/SecurityEvent/SecurityScanWords";
 import {
   SQL,
   Statement,
@@ -24,8 +25,20 @@ import {
 
 export const SECURITY_VALUE_WILDCARD: string = "*";
 
+/*
+ * A value a team wrote down. One that holds a word the security scans look
+ * for (169.254.169.254, the cloud metadata address) is kept out of the
+ * query's plan, as a detection rule's is: ClickHouse folds hex into the
+ * text it decodes to and prints the planned condition at Trace or Debug
+ * (issue #10571). Any other value stays a constant the planner reads, for
+ * the indexes and for isIPAddressInRange's fast path.
+ */
 export function textParam(value: string): Statement {
-  return SQL`${{ type: TableColumnType.Text, value }}`;
+  return SQL`${{
+    type: TableColumnType.Text,
+    value,
+    keepOutOfPlan: holdsSecurityScanWord(value),
+  }}`;
 }
 
 /*

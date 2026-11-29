@@ -252,6 +252,14 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    * "Georgien", Russian "Грузия" - which no US state is.
    */
   "Georgia (US state)",
+  /*
+   * A VMware health rule override: rules of their own for one vCenter,
+   * cluster, ESXi host or VM, the Overrides card's row on VMware > Settings >
+   * Health Rules (#11469) - what its delete dialog and toasts name. The bare
+   * "Override" is an on-call schedule's: someone covering a shift (German
+   * "Vertretung", Spanish "Sustitución"), which no health rule is.
+   */
+  "Override (health rule)",
 ];
 
 // "<word> (<what it means>)": the word, and its meaning in brackets.

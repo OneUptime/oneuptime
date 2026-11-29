@@ -266,6 +266,8 @@ Utöver meddelandet innehåller varje sådant avslag en `refusalCode` som säger
 - `"refusalCode": "name_taken"`: en post i drift har det. Ingenting skrevs, så samma begäran kan skickas igen så snart den posten lämnar namnet: Terraform-providern frågar igen i upp till 30 sekunder.
 - `"refusalCode": "name_taken_by_archived"`: bara en arkiverad post har det. Avarkivera den posten, eller välj ett annat namn: att skicka begäran igen hjälper inte, och Terraform-providern gör det inte.
 
+Varje sådant avslag har också `takenById`, ID:t för posten som har namnet, när din nyckel får läsa den, så att ett program kan öppna den posten, eller importera den till Terraform, i stället för att leta efter den. Om en post som din nyckel inte får läsa säger avslaget bara att namnet är upptaget.
+
 En uppdatering som skickar en posts eget namn igen, oavsett skiftläge, är inget namnbyte, så poster som tidigare delade ett namn kan fortfarande ändras och få var sitt namn, men aldrig en annan posts namn. För team, etiketter, jourpolicyer och jourscheman svarar `GET /api/shared-names/team` (eller `label`, `on-call-policy`, `on-call-schedule`) på vilka som delar ett namn: `{"groups": [["<id>", "<id>"]]}`, där varje grupp är de ID:n som din nyckel får läsa, för de poster vars namn läses likadant. Arkiverade etiketter och jourpolicyer räknas inte med.
 
 Ett projekt som kräver unika namn, som ett nytt projekt gör, håller de flesta andra slag som du namnger till samma regel, bland dem monitorer, monitorgrupper, sonder, mallar, API-nycklar och pipelines, med samma koder. Projektets `requireUniqueNames` säger om det gör det, och en Projektägare eller Projektadministratör ändrar det under projektinställningarna i instrumentpanelen:
@@ -274,7 +276,7 @@ Ett projekt som kräver unika namn, som ett nytt projekt gör, håller de flesta
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-En sådan avvisning har också `takenById`, ID:t för posten som har namnet, när din nyckel får läsa den. Poster som delade ett namn innan projektet krävde unika namn behåller det tills de byter namn, och en uppdatering kan inte ge flera poster av samma slag samma namn. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` svarar på om ett namn är upptaget innan du skickar det, och `GET /api/unique-names/duplicates` listar de namn som projektet har mer än en gång, slag för slag. `GET /api/shared-names/Monitor`, eller tabellnamnet för vilket annat slag som helst som inställningen gäller, svarar på vilka av dess poster som delar ett namn, så som instrumentpanelens listor märker dem: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, där varje grupp är två eller fler poster som din nyckel får läsa, med när var och en skapades. Arkiverade poster grupperas för sig, skilda från posterna i drift.
+Poster som delade ett namn innan projektet krävde unika namn behåller det tills de byter namn, och en uppdatering kan inte ge flera poster av samma slag samma namn. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` svarar på om ett namn är upptaget innan du skickar det, och `GET /api/unique-names/duplicates` listar de namn som projektet har mer än en gång, slag för slag. `GET /api/shared-names/Monitor`, eller tabellnamnet för vilket annat slag som helst som inställningen gäller, svarar på vilka av dess poster som delar ett namn, så som instrumentpanelens listor märker dem: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, där varje grupp är två eller fler poster som din nyckel får läsa, med när var och en skapades. Arkiverade poster grupperas för sig, skilda från posterna i drift.
 
 #### Värden som en annan post redan har
 
@@ -315,6 +317,12 @@ Ett värde tas också på orden. Ett lagers veckofönster har jour de dagar det 
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+En jourregels `workingHours` och ett monitorkriteriums `activeHours` innehåller veckofönster av samma form och binds till sina dagar på samma sätt: i regelns `workingHoursTimezone` eller kriteriets `activeHoursTimezone`. Ett kriteriums avvisning nämner kriteriet först. En regels lyder:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Var ett projekt köptes
@@ -481,8 +489,8 @@ Huvudet `ApiKey` är tomt, är inte en nyckel, eller namnger en nyckel som har u
 I OneUptime Cloud fungerar API-nycklar bara medan projektet har planen **Growth** eller högre. Nycklarna behålls och fungerar igen som de är när projektet är tillbaka på planen: se [API-nycklar och SCIM under sin plan](#api-nycklar-och-scim-under-sin-plan).
 :::
 
-:::details Varje begäran besvaras med 422 You do not have permissions
-API-nyckeln har ingen behörighet för den sortens post. En nyckel som skapats med **Välj behörigheter senare** kan ingenting förrän den får en: öppna den under **Projektinställningar → Avancerad → API-nycklar** och klicka sedan på **Lägg till roll** eller **Lägg till behörighet**. Meddelandet namnger de behörigheter som skulle släppa igenom begäran.
+:::details Varje begäran besvaras med 422 You do not have permission
+API-nyckeln har ingen behörighet för den sortens post. En nyckel som skapats med **Välj behörigheter senare** kan ingenting förrän den får en: öppna den under **Projektinställningar → Avancerad → API-nycklar** och klicka sedan på **Lägg till roll** eller **Lägg till behörighet**. Meddelandet namnger de behörigheter som skulle släppa igenom begäran, och vem som kan ge en.
 :::
 
 :::details En post som jag ser i instrumentpanelen besvaras med 404

@@ -266,6 +266,8 @@ Neben der Meldung enthält jede solche Ablehnung einen `refusalCode`, der sagt, 
 - `"refusalCode": "name_taken"`: Ein Datensatz, der in Dienst ist, hat ihn. Es wurde nichts geschrieben, daher kann dieselbe Anfrage erneut gesendet werden, sobald dieser Datensatz den Namen aufgibt: Der Terraform-Provider fragt bis zu 30 Sekunden lang erneut an.
 - `"refusalCode": "name_taken_by_archived"`: Nur ein archivierter Datensatz hat ihn. Holen Sie diesen Datensatz aus dem Archiv, oder wählen Sie einen anderen Namen: Die Anfrage erneut zu senden hilft nicht, und der Terraform-Provider tut es nicht.
 
+Jede solche Ablehnung enthält außerdem `takenById`, die ID des Datensatzes, der den Namen hat, wenn Ihr Schlüssel ihn lesen darf, sodass ein Programm diesen Datensatz öffnen oder in Terraform importieren kann, statt nach ihm zu suchen. Bei einem Datensatz, den Ihr Schlüssel nicht lesen darf, sagt die Ablehnung nur, dass der Name vergeben ist.
+
 Ein Update, das den eigenen Namen eines Datensatzes erneut sendet, in welcher Schreibweise auch immer, ist keine Umbenennung, sodass Datensätze, die sich vorher einen Namen geteilt haben, weiterhin geändert und so umbenannt werden können, dass sie sich unterscheiden, aber nie in den Namen eines anderen Datensatzes. Für Teams, Labels, Bereitschaftsrichtlinien und Bereitschaftspläne beantwortet `GET /api/shared-names/team` (oder `label`, `on-call-policy`, `on-call-schedule`), welche sich einen Namen teilen: `{"groups": [["<id>", "<id>"]]}`, jede Gruppe die IDs der Datensätze mit gleich lautenden Namen, die Ihr Schlüssel lesen darf. Archivierte Labels und Bereitschaftsrichtlinien werden ausgelassen.
 
 Ein Projekt, das eindeutige Namen verlangt, wie es ein neues Projekt tut, hält die meisten anderen Arten, die Sie benennen, an dieselbe Regel, darunter Monitore, Monitorgruppen, Sonden, Vorlagen, API-Schlüssel und Pipelines, mit denselben Codes. Das `requireUniqueNames` des Projekts sagt, ob es das tut, und ein Projektinhaber oder Projektadministrator ändert es in den Projekteinstellungen im Dashboard:
@@ -274,7 +276,7 @@ Ein Projekt, das eindeutige Namen verlangt, wie es ein neues Projekt tut, hält 
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-Eine solche Ablehnung enthält außerdem `takenById`, die ID des Datensatzes, der den Namen hat, wenn Ihr Schlüssel ihn lesen darf. Datensätze, die sich einen Namen teilten, bevor das Projekt eindeutige Namen verlangte, behalten ihn, bis sie umbenannt werden, und ein Update kann mehreren Datensätzen derselben Art nicht denselben Namen geben. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` beantwortet, ob ein Name vergeben ist, bevor Sie ihn senden, und `GET /api/unique-names/duplicates` listet die Namen auf, die das Projekt mehr als einmal hat, Art für Art. `GET /api/shared-names/Monitor`, oder der Tabellenname jeder anderen Art, für die die Einstellung gilt, beantwortet, welche ihrer Datensätze sich einen Namen teilen, so wie die Listen im Dashboard sie markieren: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, jede Gruppe zwei oder mehr Datensätze, die Ihr Schlüssel lesen darf, mit dem Zeitpunkt, zu dem jeder angelegt wurde. Archivierte Datensätze werden getrennt von denen gruppiert, die in Dienst sind.
+Datensätze, die sich einen Namen teilten, bevor das Projekt eindeutige Namen verlangte, behalten ihn, bis sie umbenannt werden, und ein Update kann mehreren Datensätzen derselben Art nicht denselben Namen geben. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` beantwortet, ob ein Name vergeben ist, bevor Sie ihn senden, und `GET /api/unique-names/duplicates` listet die Namen auf, die das Projekt mehr als einmal hat, Art für Art. `GET /api/shared-names/Monitor`, oder der Tabellenname jeder anderen Art, für die die Einstellung gilt, beantwortet, welche ihrer Datensätze sich einen Namen teilen, so wie die Listen im Dashboard sie markieren: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, jede Gruppe zwei oder mehr Datensätze, die Ihr Schlüssel lesen darf, mit dem Zeitpunkt, zu dem jeder angelegt wurde. Archivierte Datensätze werden getrennt von denen gruppiert, die in Dienst sind.
 
 #### Werte, die schon ein anderer Datensatz hat
 
@@ -315,6 +317,12 @@ Ein Wert wird außerdem beim Wort genommen. Das wöchentliche Zeitfenster einer 
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+Die `workingHours` einer Bereitschaftsregel und die `activeHours` eines Monitorkriteriums enthalten wöchentliche Zeitfenster derselben Form und werden auf dieselbe Weise an ihre Tage gebunden: in der `workingHoursTimezone` der Regel oder der `activeHoursTimezone` des Kriteriums. Die Ablehnung eines Kriteriums nennt zuerst das Kriterium. Die einer Regel lautet:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Wo ein Projekt gekauft wurde
@@ -481,8 +489,8 @@ Der Header `ApiKey` ist leer, ist kein Schlüssel oder nennt einen Schlüssel, d
 In OneUptime Cloud funktionieren API-Schlüssel nur, solange das Projekt im Tarif **Growth** oder höher ist. Die Schlüssel bleiben erhalten und funktionieren wieder so, wie sie sind, sobald das Projekt wieder im Tarif ist: siehe [API-Schlüssel und SCIM unterhalb ihres Tarifs](#api-schlüssel-und-scim-unterhalb-ihres-tarifs).
 :::
 
-:::details Jede Anfrage antwortet mit 422 You do not have permissions
-Der API-Schlüssel hat keine Berechtigung für diese Art von Datensatz. Ein mit **Berechtigungen später wählen** angelegter Schlüssel kann nichts, bis er eine bekommt: Öffnen Sie ihn unter **Projekteinstellungen → Erweitert → API-Schlüssel** und klicken Sie dann auf **Rolle hinzufügen** oder **Berechtigung hinzufügen**. Die Meldung nennt die Berechtigungen, mit denen die Anfrage durchkäme.
+:::details Jede Anfrage antwortet mit 422 You do not have permission
+Der API-Schlüssel hat keine Berechtigung für diese Art von Datensatz. Ein mit **Berechtigungen später wählen** angelegter Schlüssel kann nichts, bis er eine bekommt: Öffnen Sie ihn unter **Projekteinstellungen → Erweitert → API-Schlüssel** und klicken Sie dann auf **Rolle hinzufügen** oder **Berechtigung hinzufügen**. Die Meldung nennt die Berechtigungen, mit denen die Anfrage durchkäme, und wer eine vergeben kann.
 :::
 
 :::details Ein Datensatz, den ich im Dashboard sehe, antwortet mit 404

@@ -266,6 +266,8 @@ Incident Severity with the same name already exists.
 - `"refusalCode": "name_taken"`: 運用中のレコードがその名前を持っています。何も書き込まれていないため、そのレコードが名前を手放したら同じリクエストをもう一度送れます。Terraform プロバイダーは最大 30 秒間もう一度要求します。
 - `"refusalCode": "name_taken_by_archived"`: アーカイブ済みのレコードだけがその名前を持っています。そのレコードをアーカイブ解除するか、別の名前を選んでください。リクエストをもう一度送っても役に立たないため、Terraform プロバイダーはもう一度送りません。
 
+このような拒否にはどれも、キーがそのレコードを読み取れる場合、その名前を持つレコードの ID である `takenById` も含まれます。そのため、プログラムはそのレコードを探さなくても、開いたり Terraform にインポートしたりできます。キーが読み取れないレコードについては、拒否はその名前が使われていることしか伝えません。
+
 レコード自身の名前を (大文字と小文字を問わず) もう一度送る更新は名前の変更にはならないため、以前に名前を共有していたレコードも変更でき、別々の名前に変更できますが、ほかのレコードの名前に変更することはできません。チーム、ラベル、オンコールポリシー、オンコールスケジュールについては、`GET /api/shared-names/team` (または `label`、`on-call-policy`、`on-call-schedule`) が、名前を共有しているものを `{"groups": [["<id>", "<id>"]]}` の形で答えます。各グループは、名前が同じに読めるレコードのうち、キーが読み取れるものの ID です。アーカイブ済みのラベルとオンコールポリシーは含まれません。
 
 一意の名前が必要なプロジェクト (新しいプロジェクトはそうなっています) では、名前を付けるほかのほとんどの種類にも、同じルールが同じコードで適用されます。モニター、モニターグループ、プローブ、テンプレート、API キー、パイプラインなどです。そうなっているかどうかはプロジェクトの `requireUniqueNames` でわかり、ダッシュボードのプロジェクト設定でプロジェクト所有者またはプロジェクト管理者が変更します。
@@ -274,7 +276,7 @@ Incident Severity with the same name already exists.
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-このような拒否には、キーがそのレコードを読み取れる場合、その名前を持つレコードの ID である `takenById` も含まれます。プロジェクトが一意の名前を必要とする前から名前を共有していたレコードは、名前が変更されるまでその名前を保ちます。また、一度の更新で同じ種類の複数のレコードに同じ名前を付けることはできません。`GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` は名前を送る前にその名前が使われているかどうかを答え、`GET /api/unique-names/duplicates` はプロジェクト内で二回以上使われている名前を種類ごとに一覧表示します。`GET /api/shared-names/Monitor` (または、この設定の対象となるほかの種類のテーブル名) は、ダッシュボードの一覧で印が付くのと同じように、その種類のどのレコードが名前を共有しているかを `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}` の形で答えます。各グループは、キーが読み取れる 2 件以上のレコードで、それぞれの作成日時が付きます。アーカイブ済みのレコードは、運用中のレコードとは別にグループ化されます。
+プロジェクトが一意の名前を必要とする前から名前を共有していたレコードは、名前が変更されるまでその名前を保ちます。また、一度の更新で同じ種類の複数のレコードに同じ名前を付けることはできません。`GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` は名前を送る前にその名前が使われているかどうかを答え、`GET /api/unique-names/duplicates` はプロジェクト内で二回以上使われている名前を種類ごとに一覧表示します。`GET /api/shared-names/Monitor` (または、この設定の対象となるほかの種類のテーブル名) は、ダッシュボードの一覧で印が付くのと同じように、その種類のどのレコードが名前を共有しているかを `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}` の形で答えます。各グループは、キーが読み取れる 2 件以上のレコードで、それぞれの作成日時が付きます。アーカイブ済みのレコードは、運用中のレコードとは別にグループ化されます。
 
 #### ほかのレコードがすでに持つ値
 
@@ -315,6 +317,12 @@ restrictionTimes.value.restrictionType is missing. Set it to None (on call aroun
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+オンコールルールの `workingHours` とモニター条件の `activeHours` は同じ形の週単位の時間帯を持ち、同じように、ルールの `workingHoursTimezone` または条件の `activeHoursTimezone` で、指定した曜日どおりであることが求められます。条件の拒否では最初に条件が示されます。ルールの拒否は次のとおりです:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### プロジェクトの購入元
@@ -481,8 +489,8 @@ curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
 OneUptime Cloud では、API キーはプロジェクトが **Growth** 以上のプランにある間だけ機能します。キーは保持され、プロジェクトがプランに戻ればそのまま再び機能します。[プラン未満の API キーと SCIM](#プラン未満の-api-キーと-scim) を参照してください。
 :::
 
-:::details すべてのリクエストが 422 You do not have permissions を返す
-API キーに、その種類のレコードの権限がありません。**権限は後で選択** で作成したキーは、権限を得るまで何もできません。**プロジェクト設定 → 詳細 → API キー** でキーを開き、**ロールを追加** または **権限を追加** をクリックしてください。メッセージには、リクエストを通す権限が示されます。
+:::details すべてのリクエストが 422 You do not have permission を返す
+API キーに、その種類のレコードの権限がありません。**権限は後で選択** で作成したキーは、権限を得るまで何もできません。**プロジェクト設定 → 詳細 → API キー** でキーを開き、**ロールを追加** または **権限を追加** をクリックしてください。メッセージには、リクエストを通す権限と、それを付与できる人が示されます。
 :::
 
 :::details ダッシュボードで見えるレコードが 404 を返す

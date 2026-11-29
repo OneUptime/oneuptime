@@ -589,7 +589,17 @@ work out, starts from a default for everything else, and folds what most people 
   and [UnreadableAnswer](../../packages/Common/Tests/UI/Utils/API/UnreadableAnswer.test.tsx).
 - **Another system's failure is said in OneUptime's words first,** and that system's own words
   second: "The verification code was not sent to +15551230100. No Twilio account is set up to send
-  SMS." Not enforced: use judgement.
+  SMS." Where the other system said something of its own (an SMTP server's "535-5.7.8 Username and
+  Password not accepted", a cloud's error, a chat tool's code), OneUptime's sentence is the message,
+  in the reader's language, and that system's words travel beside it
+  (`Common/Types/Exception/OtherSystemFailure`, `OtherSystemFailureException`): the page draws them
+  folded under Details, exactly as the system gave them, with a copy button (`OtherSystemDetails`),
+  open only where no sentence of OneUptime's says what they mean. Send Test Email said "Cannot send
+  email. Please check your SMTP config." and kept the server's answer to itself, a chat tool's test
+  glued its code after the sentence, and the cloud's answer had a box of its own on each page
+  (#7268). Enforced by
+  [OtherSystemDetails](../../packages/Common/Tests/UI/Components/ErrorMessage/OtherSystemDetails.test.tsx)
+  for the fold; for the words, not enforced: use judgement.
 - **An error inside a sentence is said in the reader's language.** A card that says what failed in
   a sentence of its own ("Couldn't work out who is told. {{error}}") draws the error with
   `ErrorSentence`, or fills it with `errorInSentence(message)` where it has to be text
@@ -648,7 +658,10 @@ work out, starts from a default for everything else, and folds what most people 
   counts them. The shared table does it for every kind Require Unique Names holds
   (`@UniqueNameWhenRequired`), so a new kind is marked without a line of its own; a list drawn by hand
   marks them with `useTwinMarks`. A mark never says that a record the reader may not read has the
-  name (#11021). Enforced by
+  name (#11021). A marked row offers Rename as its button, a dialog with the name alone, to a reader
+  who may change the kind's name, and to nobody else: a locked Rename would be the row's one button. A
+  list's own action marked Primary keeps the row's button, and Rename sits in its menu (#11398).
+  Enforced by
   [ListsMarkTwinNamesGuard](../../packages/Common/Tests/App/Dashboard/ListsMarkTwinNamesGuard.test.ts).
 - **A column earns its place.** A column that tells the reader nothing they act on goes, as the Type
   column of workflow variables did. Enforced by
@@ -972,10 +985,35 @@ what was further down.
   picker for "feed" finds every one, and a refusal names the same thing the permission does. They
   read "Scheduled Maintenance Log" until #8451. Enforced by
   [FeedPermissionTitles](../../packages/Common/Tests/Types/FeedPermissionTitles.test.ts).
-- **At most three words on a page are marked as defined terms, each the first time it is met.** A
-  `DefinedTerm` draws the word with a dotted line and shows its definition on hover, focus or tap.
-  Enforced by
-  [GlossaryTermsPerPage](../../packages/App/Tests/Dashboard/GlossaryTermsPerPage.test.ts).
+- **A word gets a definition where a newcomer first meets it: once a page, three words at most.** A
+  defined term (`DefinedTerm`) draws the word with a dotted line and shows its Glossary entry on
+  hover, focus or tap. A word earns one when it is OneUptime's own, has an entry in the
+  [Glossary](../../packages/App/FeatureSet/Docs/Content/en/introduction/glossary.md), and people
+  starting a core job trip on it: "Criteria", "Probe", "Monitor status", "Subscriber", never
+  "Email" or "Settings". Mark it where the page first uses it - a field's title (`glossaryTerm`),
+  a card's or a list's title (`titleGlossaryTerm`), a line of help - and never in a sentence that
+  already says what it means: the Notification Methods page marks nothing, because its first line
+  says what a method is. A page full of dotted lines is worse than none, so a word is marked once
+  a page and a page marks three words at most. The page counts what it draws (`GlossaryMarks`):
+  two components that each marked "Probe" marked it twice (#7020), so a later word of a term, or
+  a fourth term, is drawn as plain words, and a dialog or a side panel is a page of its own. The
+  definition is the Glossary's, in the reader's language, a sentence or two (three at most); a
+  word with no entry gets one first, in every docs language (#6819 did so for Layer). Which
+  definitions people open is counted where product analytics is set up
+  ([`glossary/definition_opened`](../analytics/activation.md), #7019), so a word that still
+  confuses people shows. Enforced by
+  [GlossaryTermsPerPage](../../packages/App/Tests/Dashboard/GlossaryTermsPerPage.test.ts) and
+  [GlossaryMarksPerPageGuard](../../packages/Common/Tests/UI/Components/Glossary/GlossaryMarksPerPageGuard.test.tsx).
+- **A defined word is never inside a button, a link or a tab, and its definition is never drawn
+  inside a heading, a header cell, a button, a link or a tab.** The word is a button of its own,
+  and a control cannot hold another: a screen reader never reaches the word, and the tab or the
+  link around it never hears its press. A facet's defined title sits beside its fold button, not
+  in it. The definition is a dialog named by its word: drawn inside an element named by its own
+  words, it made that name say the word twice while it showed - "Criteria Criteria" for a card's
+  heading (#7594) and a field's title for its field (#7561) - so it is drawn on the page's body
+  (`TooltipLayer`, #9863) and a heading or a header cell may hold the word. In a test, either
+  fails the test that drew it, naming the fix (`DefinedTermPlace`, #7618). Enforced by
+  [DefinedTermPlaceGuard](../../packages/Common/Tests/UI/Components/Glossary/DefinedTermPlaceGuard.test.tsx).
 - **A rule's words are its records' words.** A condition is "Incident Title", not "Incident Title
   Pattern", and a rule asks "All incidents" or "Only incidents that match conditions". Enforced by
   [RuleCriteriaNamesGuard](../../packages/Common/Tests/UI/Components/RuleCriteria/RuleCriteriaNamesGuard.test.ts)
@@ -1070,7 +1108,8 @@ what was further down.
   "오전 5:14", "5:14 ص"), the zero on a 24-hour one ("05:14"), in every component and the mobile app,
   English's whole dates too ("Nov 5, 2025, 5:14 AM", not "Nov 05 2025, 05:14 AM", #7652). A feed
   and a status timeline read "5:14" in German beside a table's "05:14" (#7649), and the mobile app
-  "Nov 5, 05:14 AM" (#7650). The clock is always the reader's (`getUserPrefers12HourFormat`): a
+  "Nov 5, 05:14 AM" (#7650). The clock is always the reader's (`getUserPrefers12HourFormat`: the
+  one they chose in User Settings, else their browser's): a
   calendar's grid, an AI chat's PDF axis and a connection's local time followed their language's
   own, "17:14" down a German calendar beside a table's "5:14 PM" (#7651). An Intl options object
   asks `getHourOption` for its hour (`Common/Types/DateLanguage`, or the mobile app's own in
@@ -1098,6 +1137,22 @@ what was further down.
   language's own clock, with seconds: Topology's "Last refreshed" read "05:14:00" in the browser's
   zone beside a table's "5:14 AM" in the zone the reader picked (#8231). Enforced by
   [DatesOnTheReadersClockGuard](../../packages/Common/Tests/Types/DatesOnTheReadersClockGuard.test.ts).
+- **A time is on the clock the reader chose.** A person picks a 12- or 24-hour clock of their own on
+  User Profile, Basic Info's Time Format, beside their time zone; Automatic, the default, is their
+  browser's clock, which Chromium reads from the region alone and never from a computer's own
+  24-hour switch (#10304). The Dashboard and the Admin Dashboard write every time on it
+  (`OneUptimeDate.setUserClock`): a table's, a chart's time axis, a calendar's, a time picker's AM
+  and PM, a feed's. A writer that kept a clock of its own before there was a choice - a chart's
+  compact 24-hour axis, a long date nobody asked the reader's clock for - keeps it on Automatic and
+  follows a clock the reader chose (`getChosen12HourFormatOr`); a page never pins one itself: a
+  widget's hover title read "14:05:00" beside its own "2:05 PM" for a reader who chose 12-hour.
+  What OneUptime emails, texts or messages a person takes their clock beside their time zone
+  (`getPrefers12HourFormatFor`; 12-hour on Automatic, as messages always were). Status pages and
+  public dashboards are read by visitors with no account, and follow the browser. Enforced by
+  [TimesFollowTheChosenClockGuard](../../packages/Common/Tests/Types/TimesFollowTheChosenClockGuard.test.ts)
+  and
+  [TimesInAPersonsZoneOnTheirClockGuard](../../packages/Common/Tests/Types/TimesInAPersonsZoneOnTheirClockGuard.test.ts),
+  whose lists of exceptions only shrink.
 - **A chart of days names whose days they are when they are not the reader's:** an Ask AI chart is
   a snapshot, cut in the asker's zone or in UTC, and read later anywhere, so it draws each day where
   it counted and says "Days are in America/New_York." A New York day sat under the day before in Los
@@ -1697,8 +1752,6 @@ in the section where it belongs:
 
 - **A guided setup's shape** (#6804 and the setups after it): under
   [A product's first page](#a-products-first-page).
-- **When a word gets a definition** (#6819): under [Names](#names), beside
-  [GlossaryTermsPerPage](../../packages/App/Tests/Dashboard/GlossaryTermsPerPage.test.ts).
 - **A new journey budget** (#6831): in the journeys' README, linked from
   [Journey budgets](#journey-budgets).
 

@@ -339,8 +339,15 @@ describe("the docs page on VMware without an agent", () => {
       ];
 
       // Probe or agent: the largest vCenter a probe collects.
-      expect(comparison).toHaveLength(5);
+      expect(comparison).toHaveLength(6);
       expect(numbersIn(comparison[3]![1]!)).toEqual([MAX_PAYLOAD_IN_MIB]);
+      /*
+       * And whether a VM is swapping now (#11468): a probe reads vSphere's
+       * own swap rates, the agent's collector cannot.
+       */
+      expect(comparison[5]![1]).toContain("`mem.swapoutRate`");
+      expect(comparison[5]![1]).toContain("`mem.swapinRate`");
+      expect(comparison[5]![2]).not.toContain("`mem.swap");
 
       expect(reference).toHaveLength(4);
 

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { withMeaningKeyAsItsWord } from "Common/Types/MeaningKeys";
 
 /*
  * ONE WORD FOR HEALTH IN EACH LANGUAGE.
@@ -71,9 +72,15 @@ const NOT_THE_WORD: RegExp =
 // A template's placeholder: "{{health}}" is filled by the code, not said.
 const PLACEHOLDER: RegExp = /\{\{[^{}]*\}\}/g;
 
-// Whether an English string says health, outside its placeholders.
+/*
+ * Whether an English string says health, outside its placeholders. A key
+ * that names its meaning says only its word: "Override (health rule)" draws
+ * "Override", and its brackets are a note to translators (MeaningKeys).
+ */
 function namesHealth(english: string): boolean {
-  return NAMES_HEALTH.test(english.replace(PLACEHOLDER, ""));
+  return NAMES_HEALTH.test(
+    withMeaningKeyAsItsWord(english).replace(PLACEHOLDER, ""),
+  );
 }
 
 function readStrings(app: string, language: string): Strings {

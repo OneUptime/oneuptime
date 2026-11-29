@@ -195,6 +195,12 @@ describe("the old name is gone from the source tree", () => {
     "TelemetryEntityChipMarks",
     "getTelemetryEntityChipMarks",
     "withTelemetryEntityChipMarks",
+    /*
+     * The display half of the same names, in a module of its own so a chip
+     * helper loads without the resolver (#11576): what an entity is called
+     * and how its chip is drawn. It reads nothing at all.
+     */
+    "TelemetryEntityDisplay",
   ]);
 
   const IDENTIFIER_PATTERN: RegExp = /[$A-Za-z_][$A-Za-z0-9_]*/g;

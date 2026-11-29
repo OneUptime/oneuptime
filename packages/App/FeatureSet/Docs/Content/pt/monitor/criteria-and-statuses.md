@@ -140,6 +140,8 @@ Quando nenhum critério que altera o status corresponde, um monitor que um crit�
 
 **Avaliar este critério apenas em certos dias e horários** define os dias, **Hora de início** e **Horário de término**, e **Fuso horário**, que começa como o seu. Fora desses horários o critério é ignorado como um critério desativado: não corresponde a nada, então o que ele abriu é resolvido, e o registro de avaliação diz que estava fora dos seus horários. Os horários são lidos no relógio desse fuso horário, então 08:00 continua 08:00 depois da mudança de horário, e horários que terminam antes de começar seguem até a manhã seguinte.
 
+O horário ativo escrito com a API, o Terraform ou o servidor MCP fica nos dias que nomeia: os `startTime` e `endTime` de cada janela semanal devem cair em seus `startDay` e `endDay` no `activeHoursTimezone` do critério, ou a escrita é recusada com um `400` que nomeia o critério e a janela e dá um horário no dia nomeado para enviar. Um dia omitido é preenchido a partir do seu horário. A atualização do OneUptime moveu cada janela guardada cujos horários caíam em um dia diferente do que nomeava, e em nenhum fuso horário nesse dia, para o dia que nomeia, no mesmo horário do dia, e anotou isso no feed do monitor. Uma janela que um fuso horário podia explicar foi deixada como estava, e o critério continua sendo avaliado como antes: o critério mostra **Horário ativo a verificar** ao lado dos seus horários, e as configurações dele dizem como a janela foi salva. Escolha os dias que pretende e depois salve o monitor.
+
 ## Quando incidentes e alertas abrem e fecham
 
 Um critério que declara incidentes abre um quando corresponde. Quando o monitor se recupera, o incidente se fecha sozinho se o critério assim determinar.
@@ -352,7 +354,7 @@ O critério do alerta não altera nenhum status, então não segura o monitor no
 :::
 
 :::details O incidente continua aberto depois que o monitor se recuperou
-Abra o critério do incidente e expanda **Mais campos** no incidente dele: **Resolver incidente automaticamente** precisa estar ligado. Excluir o critério de um incidente, ou sincronizar um modelo que não o tem mais, resolve o incidente quando ele estava configurado para se resolver sozinho. Um que ficou aberto por um critério excluído antes, ou configurado para ser resolvido manualmente, você mesmo resolve.
+Abra o critério do incidente e expanda **Mais campos** no incidente dele: **Resolver incidente automaticamente** precisa estar ligado. Excluir o critério de um incidente, ou sincronizar um modelo que não o tem mais, resolve o incidente quando ele estava configurado para se resolver sozinho, e o mesmo vale para tirar o incidente de um critério que você mantém, pela API, pelo Terraform ou pela sincronização de um modelo. Um que ficou aberto por uma mudança assim em uma versão anterior do OneUptime, ou configurado para ser resolvido manualmente, você mesmo resolve.
 :::
 
 :::details O botão de excluir de Offline está bloqueado

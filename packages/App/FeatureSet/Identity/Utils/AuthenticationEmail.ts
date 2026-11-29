@@ -14,7 +14,9 @@ import { VERIFICATION_EMAIL_RESEND_UNAVAILABLE_MESSAGE } from "Common/Server/Mid
 import EmailVerificationTokenService from "Common/Server/Services/EmailVerificationTokenService";
 import MailService from "Common/Server/Services/MailService";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
-import RequestOriginUtil from "Common/Server/Utils/RequestOrigin/RequestOriginUtil";
+import RequestOriginUtil, {
+  DEFAULT_EMAIL_TIMEZONE,
+} from "Common/Server/Utils/RequestOrigin/RequestOriginUtil";
 import logger from "Common/Server/Utils/Logger";
 import TwoFactorBackupCodeNotification, {
   BackupCodeUse,
@@ -254,7 +256,15 @@ export default class AuthenticationEmail {
       isSubjectLiteral: true,
       templateType: EmailTemplateType.TwoFactorWrongCodes,
       vars: {
-        enteredAt: OneUptimeDate.getCurrentDateAsFormattedString(),
+        /*
+         * In the account's own zone and on its own clock (#10304), as the
+         * request's time beside it: the server's zone said another hour.
+         */
+        enteredAt: OneUptimeDate.getDateAsFormattedStringInTimezone({
+          date: OneUptimeDate.getCurrentDate(),
+          timezone: data.user.timezone || DEFAULT_EMAIL_TIMEZONE,
+          use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(data.user),
+        }),
         wrongCodeCount: data.wrongCodesInARow.toString(),
         isMagicLinkSignIn: data.isMagicLinkSignIn ? "true" : "false",
         forgotPasswordUrl: new URL(
@@ -271,6 +281,7 @@ export default class AuthenticationEmail {
         ...RequestOriginUtil.getEmailVars({
           origin: data.origin,
           timezone: data.user.timezone,
+          clockFormat: data.user.clockFormat,
         }),
       },
     });
@@ -389,6 +400,7 @@ export default class AuthenticationEmail {
           ...RequestOriginUtil.getEmailVars({
             origin: data.origin,
             timezone: data.user.timezone,
+            clockFormat: data.user.clockFormat,
           }),
         },
       }),

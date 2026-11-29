@@ -13,24 +13,37 @@ import ServiceService, {
 } from "../../../Server/Services/ServiceService";
 import RumApplication from "../../../Models/DatabaseModels/RumApplication";
 import Service from "../../../Models/DatabaseModels/Service";
+import ColumnRefusalMessage from "../../../Server/Types/Database/Permissions/ColumnRefusalMessage";
 import { DropdownOption } from "../../../UI/Components/Dropdown/Dropdown";
 import { withSearchIn } from "../../../UI/Components/EntityDropdown/EntityDropdownQuery";
 import ArchivedValuePicker from "../../../UI/Utils/ArchivedValuePicker";
+import PermissionGate from "../../../UI/Utils/PermissionGate";
+import ProjectUtil from "../../../UI/Utils/Project";
 import RecordsById from "../../../UI/Utils/RecordsById";
 import TelemetryEntityNameResolver from "../../../UI/Utils/Telemetry/TelemetryEntityNames";
+import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
+import Dictionary from "../../../Types/Dictionary";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import {
   TELEMETRY_SCOPE_SERVICE_SELECT,
   readTelemetryScopeHeldOptions,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/TelemetryServiceScope";
-import { TELEMETRY_ROW_SERVICE_SELECT } from "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/TelemetryServicesOnPage";
+import {
+  TelemetryServicesOnPage,
+  getTelemetryRowServiceSelect,
+  useTelemetryServicesOnPage,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/TelemetryServicesOnPage";
 import { LLM_APP_NAME_SELECT } from "../../../../App/FeatureSet/Dashboard/src/Components/LlmConversations/useLlmServiceNames";
+import { getLlmAppHeldSelect } from "../../../../App/FeatureSet/Dashboard/src/Components/LlmConversations/LlmAppPicker";
+import { getJestSpyOn } from "../../Spy";
+import { act, renderHook, RenderHookResult } from "@testing-library/react";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -271,6 +284,8 @@ describePostgres(
 
     beforeEach(() => {
       TelemetryEntityNameResolver.clearCache();
+      // Each test's reader: the browser keeps what the server last told it, and no more.
+      harness.forgetReaderPermissions();
     });
 
     afterAll(async () => {
@@ -332,6 +347,13 @@ describePostgres(
     });
 
     test("what an Insights scope holds is named by its ids: a service past the 10,000th, an archived one marked, a RUM application by its own table, the telemetry that named no service, and one gone", async () => {
+      // A member reads a service's archive switch: the server says so.
+      await harness.keepReaderPermissions({
+        path: "/service",
+        userId: memberId,
+        projectId: projectId,
+      });
+
       const reads: Array<ListRequest> = harness.routeModelAPIReads({
         userId: memberId,
         projectId: projectId,
@@ -387,6 +409,7 @@ describePostgres(
       expect(reads[0]!.select).toMatchObject(
         TELEMETRY_SCOPE_SERVICE_SELECT as Record<string, unknown>,
       );
+      expect(reads[0]!.select["isArchived"]).toBe(true);
 
       // Then the other telemetry tables, for the ids no service answered.
       const rumRead: ListRequest | undefined = reads.find(
@@ -406,6 +429,12 @@ describePostgres(
     });
 
     test("the services a page's telemetry names are read by those ids: the cards, the health table's rows and the lists' rows", async () => {
+      await harness.keepReaderPermissions({
+        path: "/service",
+        userId: memberId,
+        projectId: projectId,
+      });
+
       const reads: Array<ListRequest> = harness.routeModelAPIReads({
         userId: memberId,
         projectId: projectId,
@@ -419,7 +448,7 @@ describePostgres(
           deletedServiceId.toString(),
           otherProjectServiceId.toString(),
         ],
-        select: TELEMETRY_ROW_SERVICE_SELECT,
+        select: getTelemetryRowServiceSelect(),
       });
 
       expect(
@@ -433,9 +462,17 @@ describePostgres(
       // One read, of the ids held: never the project's services whole.
       expect(reads).toHaveLength(1);
       expect(reads[0]!.limit).toBe(4);
+      // With the archive switch, which a member may read.
+      expect(reads[0]!.select["isArchived"]).toBe(true);
     });
 
     test("a member limited to a label reads by id only that label's services", async () => {
+      await harness.keepReaderPermissions({
+        path: "/service",
+        userId: kioskMemberId,
+        projectId: projectId,
+      });
+
       harness.routeModelAPIReads({
         userId: kioskMemberId,
         projectId: projectId,
@@ -444,7 +481,7 @@ describePostgres(
       const services: Array<Service> = await RecordsById.read<Service>({
         modelType: Service,
         ids: [lateServiceId.toString(), otherLateServiceId.toString()],
-        select: TELEMETRY_ROW_SERVICE_SELECT,
+        select: getTelemetryRowServiceSelect(),
       });
 
       expect(
@@ -545,6 +582,284 @@ describePostgres(
       ).toEqual(["WB-kiosk-api"]);
       expect(reads[0]!.limit).toBe(2);
       expect(reads[0]!.query["_id"]).toBeInstanceOf(Includes);
+    });
+
+    /*
+     * A READER WHO MAY NOT READ A SERVICE'S ARCHIVE SWITCH (#11561).
+     *
+     * The server refuses a whole read that selects one column its reader
+     * may not read (SelectPermission). The page's services were read with
+     * their archive switch whoever read them, so for such a reader not one
+     * of the page's services would be named. As the models stand every
+     * reader of a service reads its switch (Service.isArchived reads as the
+     * table does), so here the switch is read by the project's owners and
+     * admins alone: a column narrower than its table, as one is declared
+     * (@ColumnAccessControl), wherever the rule reads who may read it - the
+     * server's checks and the browser's PermissionGate alike. The member
+     * reads the services; the snapshot their browser keeps is the one the
+     * server hands over (keepReaderPermissions).
+     */
+    describe("a reader who may not read a service's archive switch (#11561)", () => {
+      const SWITCH_READERS: Array<Permission> = [
+        Permission.ProjectOwner,
+        Permission.ProjectAdmin,
+      ];
+      const adminId: ObjectID = ObjectID.generate();
+
+      // What a page of the project's telemetry names: three services, one archived.
+      const pageServiceIds: Array<string> = [
+        lateServiceId.toString(),
+        otherLateServiceId.toString(),
+        archivedServiceId.toString(),
+      ];
+
+      let narrowed: ReturnType<typeof getJestSpyOn> | null = null;
+
+      const namesOf: (services: Map<string, Service>) => Array<string> = (
+        services: Map<string, Service>,
+      ): Array<string> => {
+        return Array.from(services.values())
+          .map((service: Service): string => {
+            return service.name || "";
+          })
+          .sort();
+      };
+
+      // The page's own hook, as an explorer runs it: the services its rows name, by their ids.
+      const readThePage: () => Promise<
+        RenderHookResult<TelemetryServicesOnPage, unknown>
+      > = async (): Promise<
+        RenderHookResult<TelemetryServicesOnPage, unknown>
+      > => {
+        const hook: RenderHookResult<TelemetryServicesOnPage, unknown> =
+          renderHook(() => {
+            return useTelemetryServicesOnPage();
+          });
+
+        await act(async () => {
+          await hook.result.current.readServicesOf(pageServiceIds);
+        });
+
+        return hook;
+      };
+
+      beforeAll(async () => {
+        await harness.insertMember({
+          userId: adminId,
+          projectId: projectId,
+          teamId: ObjectID.generate(),
+          permission: Permission.ProjectAdmin,
+        });
+      });
+
+      beforeEach(() => {
+        const columnsOf: () => Dictionary<ColumnAccessControl> =
+          Service.prototype.getColumnAccessControlForAllColumns;
+
+        narrowed = getJestSpyOn(
+          Service.prototype,
+          "getColumnAccessControlForAllColumns",
+        ).mockImplementation(function (
+          this: Service,
+        ): Dictionary<ColumnAccessControl> {
+          const columns: Dictionary<ColumnAccessControl> = columnsOf.call(this);
+
+          return {
+            ...columns,
+            isArchived: {
+              ...(columns["isArchived"] as ColumnAccessControl),
+              read: SWITCH_READERS,
+            },
+          };
+        } as never);
+
+        getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
+          projectId,
+        );
+      });
+
+      afterEach(() => {
+        // Only this block's own: the harness's mocks stay until tearDown.
+        narrowed?.mockRestore();
+        narrowed = null;
+        jest.mocked(ProjectUtil.getCurrentProjectId).mockRestore();
+      });
+
+      test("the read the page sent before, asked of that reader, is refused whole: not one of its services named", async () => {
+        // The select TelemetryServicesOnPage sent every reader until #11561.
+        const before: Promise<unknown> = harness.list<Service>({
+          path: "/service",
+          query: {
+            _id: new Includes(
+              pageServiceIds.map((id: string): ObjectID => {
+                return new ObjectID(id);
+              }),
+            ),
+          },
+          select: {
+            _id: true,
+            name: true,
+            serviceColor: true,
+            isArchived: true,
+          },
+          sort: {},
+          limit: pageServiceIds.length,
+          userId: memberId,
+          projectId: projectId,
+        });
+
+        // In the server's own words, whoever writes them (ColumnRefusalMessage).
+        await expect(before).rejects.toThrow(
+          ColumnRefusalMessage.getSelectRefusal({
+            column: "isArchived",
+            permissions:
+              new Service().getColumnAccessControlFor("isArchived")?.read || [],
+          }),
+        );
+      });
+
+      test("the server tells that reader's browser so: the gate says they read a service's name and colour, not its switch", async () => {
+        await harness.keepReaderPermissions({
+          path: "/service",
+          userId: memberId,
+          projectId: projectId,
+        });
+
+        expect(PermissionGate.hasPermissionSnapshot()).toBe(true);
+        expect(PermissionGate.canReadColumn(new Service(), "name")).toBe(true);
+        expect(
+          PermissionGate.canReadColumn(new Service(), "serviceColor"),
+        ).toBe(true);
+        expect(PermissionGate.canReadColumn(new Service(), "isArchived")).toBe(
+          false,
+        );
+        expect(getTelemetryRowServiceSelect()).toEqual({
+          name: true,
+          serviceColor: true,
+        });
+      });
+
+      test("the page's services are all named for that reader, archived one too: the switch is never asked for", async () => {
+        await harness.keepReaderPermissions({
+          path: "/service",
+          userId: memberId,
+          projectId: projectId,
+        });
+
+        const reads: Array<ListRequest> = harness.routeModelAPIReads({
+          userId: memberId,
+          projectId: projectId,
+        });
+
+        const hook: RenderHookResult<TelemetryServicesOnPage, unknown> =
+          await readThePage();
+
+        expect(hook.result.current.error).toBe("");
+        expect(namesOf(hook.result.current.knownServices)).toEqual([
+          "WB-kiosk-api",
+          "WB-kiosk-legacy",
+          "WB-kiosk-web",
+        ]);
+        // Named, never said to be archived: that reader may not know.
+        expect(
+          hook.result.current.getService(archivedServiceId)?.isArchived,
+        ).toBeUndefined();
+
+        for (const id of pageServiceIds) {
+          expect(hook.result.current.isAnswered(id)).toBe(true);
+        }
+
+        expect(reads).toHaveLength(1);
+        expect(reads[0]!.select).toEqual({
+          _id: true,
+          name: true,
+          serviceColor: true,
+        });
+      });
+
+      test("an admin, who may read the narrower switch, is asked for it: the archived service is marked", async () => {
+        await harness.keepReaderPermissions({
+          path: "/service",
+          userId: adminId,
+          projectId: projectId,
+        });
+
+        const reads: Array<ListRequest> = harness.routeModelAPIReads({
+          userId: adminId,
+          projectId: projectId,
+        });
+
+        const hook: RenderHookResult<TelemetryServicesOnPage, unknown> =
+          await readThePage();
+
+        expect(hook.result.current.error).toBe("");
+        expect(namesOf(hook.result.current.knownServices)).toEqual([
+          "WB-kiosk-api",
+          "WB-kiosk-legacy",
+          "WB-kiosk-web",
+        ]);
+        expect(
+          hook.result.current.getService(archivedServiceId)?.isArchived,
+        ).toBe(true);
+        expect(reads[0]!.select["isArchived"]).toBe(true);
+      });
+
+      test("what an Insights scope holds is named for that reader, the archived one unmarked, and never asked for the switch", async () => {
+        await harness.keepReaderPermissions({
+          path: "/service",
+          userId: memberId,
+          projectId: projectId,
+        });
+
+        const reads: Array<ListRequest> = harness.routeModelAPIReads({
+          userId: memberId,
+          projectId: projectId,
+        });
+
+        const named: Map<string, DropdownOption> =
+          await readTelemetryScopeHeldOptions({
+            ids: [lateServiceId.toString(), archivedServiceId.toString()],
+            projectId: projectId.toString(),
+          });
+
+        expect(named.get(lateServiceId.toString().toLowerCase())).toMatchObject(
+          { label: "WB-kiosk-api", isUserContent: true },
+        );
+        expect(
+          named.get(archivedServiceId.toString().toLowerCase()),
+        ).toMatchObject({ label: "WB-kiosk-legacy", isUserContent: true });
+        expect(
+          named.get(archivedServiceId.toString().toLowerCase())!.isArchived,
+        ).toBeUndefined();
+        expect(reads[0]!.path).toBe("/service");
+        expect(reads[0]!.select["isArchived"]).toBeUndefined();
+      });
+
+      test("the AI conversations' held app is named for that reader, never asked for its switch", async () => {
+        await harness.keepReaderPermissions({
+          path: "/service",
+          userId: memberId,
+          projectId: projectId,
+        });
+
+        const reads: Array<ListRequest> = harness.routeModelAPIReads({
+          userId: memberId,
+          projectId: projectId,
+        });
+
+        const apps: Array<Service> = await RecordsById.read<Service>({
+          modelType: Service,
+          ids: [archivedServiceId.toString()],
+          select: getLlmAppHeldSelect(),
+        });
+
+        expect(
+          apps.map((app: Service): string => {
+            return app.name || "";
+          }),
+        ).toEqual(["WB-kiosk-legacy"]);
+        expect(reads[0]!.select["isArchived"]).toBeUndefined();
+      });
     });
   },
 );

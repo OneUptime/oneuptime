@@ -4,7 +4,7 @@ VMware 모니터는 vCenter 하나(데이터센터, 클러스터, ESXi 호스트
 
 :::cards
 - [모니터 만들기](#vmware-모니터-만들기): 대시보드에서 여섯 단계.
-- [템플릿](#미리-만든-경고-템플릿): 미리 만든 경고 스물다섯 개. 호스트, VM, 데이터스토어마다 인시던트 하나.
+- [템플릿](#미리-만든-경고-템플릿): 미리 만든 경고 스물여섯 개. 호스트, VM, 데이터스토어마다 인시던트 하나.
 - [식별 속성](#식별-속성): 호스트, VM, 데이터스토어 하나를 대상으로 하는 방법.
 - [메트릭](#수집되는-메트릭): 모니터가 경고를 보낼 수 있는 모든 `vcenter.*` 시리즈.
 :::
@@ -106,7 +106,7 @@ vCenter는 수집 간격(기본 2분)마다 한 번 읽히므로, 1분 기간에
 
 ## 미리 만든 경고 템플릿
 
-OneUptime은 흔한 VMware 문제를 위한 템플릿 25개를 제공하며, **경고 대상** 목록은 그 전부를 보여 줍니다. 각 템플릿은 완전한 모니터를 만듭니다. 메트릭 쿼리, 속성 필터, 개체 자체의 식별 속성으로 하는 그룹화, 발생 기준과 복구 기준입니다. 임계값은 편집할 수 있는 출발점입니다.
+OneUptime은 흔한 VMware 문제를 위한 템플릿 26개를 제공하며, **경고 대상** 목록은 그 전부를 보여 줍니다. 각 템플릿은 완전한 모니터를 만듭니다. 메트릭 쿼리, 속성 필터, 개체 자체의 식별 속성으로 하는 그룹화, 발생 기준과 복구 기준입니다. 임계값은 편집할 수 있는 출발점입니다.
 
 템플릿은 표에 따로 적혀 있지 않으면 최근 5분을 읽습니다. 기준은 기간의 모든 분에서 조건이 성립할 때만 발생하며, 임계값 기준은 임계값에서 10% 벗어난 지점에서 복구되므로 경계 근처를 오가는 값 때문에 상태가 흔들리지 않습니다.
 
@@ -123,7 +123,8 @@ OneUptime은 흔한 VMware 문제를 위한 템플릿 25개를 제공하며, **�
 | VM CPU Ready Contention | 가상 머신 | 경고 | `vcenter.vm.cpu.readiness`, VM별 Avg | 10% 초과: VM은 실행할 준비가 되었지만 호스트에 내줄 물리 코어가 없었음. 게스트 안에서는 보이지 않음 | 9% 이하 |
 | VM Memory Saturation | 가상 머신 | 경고 | `vcenter.vm.memory.utilization`, VM별 Avg | 메모리의 90% 초과: 게스트가 곧 페이징을 시작함 | 81% 이하 |
 | VM Memory Ballooning | 가상 머신 | 경고 | `vcenter.vm.memory.ballooned`, VM별 Max | 0 초과: 호스트의 메모리가 부족해 이 게스트에서 회수하고 있음 | 다시 0 |
-| VM Memory Swapping | 가상 머신 | 심각 | `vcenter.vm.memory.swapped`, VM별 Max | 0 초과: VM 메모리의 일부가 호스트의 스왑 파일에 있음. 지금 스왑 아웃된 것이거나 이전 메모리 압박에서 남은 것으로, ESXi는 VM이 접근할 때까지 이를 그대로 둠. vCenter의 개요는 둘을 구분함: [스왑된 메모리는 지금 스왑 중인 것이 아님](/docs/telemetry/vmware#스왑된-메모리는-지금-스왑-중인-것이-아님) 참고 | 다시 0 |
+| VM Memory Swapping | 가상 머신 | 심각 | `oneuptime.vmware.vm.memory.swap_out.rate`, VM별 Max | 0 초과: 호스트가 지금 VM의 메모리를 디스크로 스왑 아웃하고 있음. 이전 메모리 압박으로 스왑 파일에 남은 메모리로는 발생하지 않음: [스왑된 메모리는 지금 스왑 중인 것이 아님](/docs/telemetry/vmware#스왑된-메모리는-지금-스왑-중인-것이-아님) 참고 | 다시 0, 또는 VM이 보고를 멈출 때 |
+| VM Swapped Memory High | 가상 머신 | 경고 | `vcenter.vm.memory.swapped`, VM별 Max | 1024 MiB 초과: VM 메모리 중 1 GiB가 넘는 양이 호스트의 스왑 파일에 있음. 지금 스왑 중인 것은 아니지만, 그만큼을 다시 읽는 게스트는 그동안 멈춤 | 921.6 MiB 이하 |
 | VM Disk Latency High | 가상 머신 | 경고 | `vcenter.vm.disk.latency.max`, VM별 Max | 50 ms 초과: 게스트의 애플리케이션에서 I/O 시간 초과가 남 | 45 ms 이하 |
 | VM Disk Usage High | 가상 머신 | 경고 | `vcenter.vm.disk.utilization`, VM별 Avg | 프로비저닝된 스토리지의 90% 초과 사용: 씬 프로비저닝 VM이 곧 전체 크기를 차지함 | 81% 이하 |
 | Datastore Capacity Warning | 데이터스토어 | 경고 | `vcenter.datastore.disk.utilization`, `resource.vcenter.datastore.name` 별 Avg | 80% 초과: 씬 디스크와 스냅샷이 나머지를 빠르게 쓰므로 미리 보내는 경고 | 72% 이하 |
@@ -136,7 +137,7 @@ OneUptime은 흔한 VMware 문제를 위한 템플릿 25개를 제공하며, **�
 | Datacenter Clusters Unhealthy | 데이터센터 | 심각 | `vcenter.datacenter.cluster.count` 를 `status = red` 로 필터링, 데이터센터별 Max | 0 초과: 클러스터에 심각 경보가 있음(HA 장애 조치 리소스 부족, HA 선출 실패, 심각한 vSAN 상태 검사 등) | 다시 0 |
 | vSAN Latency High | vSAN | 경고 | `vcenter.cluster.vsan.latency.avg`, 클러스터별 Avg, **최근 15분** | 20 000 µs (20 ms) 초과: vSAN 데이터스토어의 모든 VM에서 스토리지가 느려짐. vSAN이 없는 클러스터에서는 조용함 | 18 000 µs 이하 |
 | vSAN Congestion | vSAN | 경고 | `vcenter.cluster.vsan.congestions`, 클러스터별 Max, **최근 15분** | 0 초과: 디스크 그룹이 따라가지 못해 vSAN이 클라이언트의 I/O를 늦춤 | 다시 0 |
-| Resource Pool Memory Swapped | 클러스터 | 경고 | `vcenter.resource_pool.memory.swapped`, `resource.vcenter.resource_pool.inventory_path` 별 Max | 0 초과: 풀의 VM이 호스트 스왑에서 메모리를 얻음. 대개 풀의 메모리 제한이나 공유가 너무 낮기 때문 | 다시 0 |
+| Resource Pool Memory Swapping | 클러스터 | 경고 | `oneuptime.vmware.resource_pool.memory.swap_out.rate`, `resource.vcenter.resource_pool.inventory_path` 별 Max | 0 초과: 호스트가 지금 풀의 VM 메모리를 디스크로 스왑 아웃하고 있음. 대개 풀의 메모리 제한이나 공유가 너무 낮기 때문 | 다시 0, 또는 풀이 보고를 멈출 때 |
 
 **심각도** 는 선택기가 보여 주는 레이블입니다. 템플릿이 만드는 인시던트와 경고는 프로젝트에서 가장 심각한 인시던트 및 경고 심각도로 시작하며, 기준에서 바꿀 수 있습니다.
 
@@ -146,11 +147,16 @@ OneUptime은 흔한 VMware 문제를 위한 템플릿 25개를 제공하며, **�
 - **Host Not Responding은 Max를 쓰고 0에서 발생합니다**. 실행 중인 ESXi 호스트는 항상 메모리를 쓰므로, 사용 중인 메모리를 보고하는 수집 한 번은 응답하는 호스트이며, 어떤 수집도 보고하지 않은 기간만 알림을 발생시킵니다.
 - **모든 템플릿은 개체 자체의 식별 속성으로 그룹화합니다**. 그래서 영향받은 개체마다 인시던트가 하나씩 발생하고, 인시던트에 그 개체의 이름이 들어갑니다. 예외는 vCenter 전체를 감시하는 **vCenter Stopped Reporting** 입니다. 데이터가 끊기면 다른 템플릿은 비교할 값이 없어 마지막 상태를 그대로 유지하므로, 이를 알려 주는 것은 이 템플릿입니다.
 - **데이터센터 개수 템플릿은 시리즈가 사라지면 복구됩니다:** 리시버는 존재하는 상태에 대해서만 개수를 기록하므로, 마지막 빨간 호스트가 녹색이 되면 시리즈가 남지 않으며, 복구 기준은 없는 시리즈를 0으로 셉니다. 어떤 데이터센터에도 시리즈가 남아 있지 않으면 같은 윈도우에 `vcenter.datacenter.cpu.limit` 가 도착한 경우에만 복구되므로, 보고를 멈춘 vCenter는 아무것도 닫지 않습니다.
-- **임계값은 단위에 고정되어 있습니다**(`%`, `ms`, `us`). 그래서 차트가 어떤 단위로 보여 주든 의미가 그대로입니다.
+- **임계값은 단위에 고정되어 있습니다**(`%`, `ms`, `us`, `MiBy`). 그래서 차트가 어떤 단위로 보여 주든 의미가 그대로입니다.
+- **스왑 템플릿은 스왑 아웃 속도를 읽습니다**. `oneuptime.vmware.vm.memory.swap_out.rate`와 `oneuptime.vmware.resource_pool.memory.swap_out.rate`입니다. OneUptime은 보고마다 이 값을 기록하는데, 프로브가 vCenter를 수집하면 vSphere 자체의 속도를, 그렇지 않으면 스왑된 메모리로 계산한 속도를 씁니다. `source` 속성이 어느 쪽인지 알려 줍니다(`vsphere` 또는 `derived`).
+
+### 스왑 아웃 속도 이전에 만든 모니터
+
+VM Memory Swapping과 Resource Pool Memory Swapped는 예전에는 스왑된 메모리가 조금이라도 있으면 발생했기 때문에(`vcenter.vm.memory.swapped` 또는 `vcenter.resource_pool.memory.swapped`가 0 초과), 메모리 압박이 사라진 뒤에도 몇 주 동안 담당자를 호출했습니다. 둘 중 하나로 만든 모니터는 자동으로 바뀌지 않습니다. 그 모니터의 **개요**와 **기준** 페이지는 무엇으로 발생하는지 보여 주고 **'현재 스왑'으로 업데이트**를 제공합니다. 이를 사용하면 대신 스왑 아웃 속도를 읽게 되며, 임계값, 인시던트, 경고, 알릴 대상은 그대로 유지됩니다. **권장 사항**은 이를 템플릿으로 계산하므로 템플릿이 두 번 제공되지 않습니다.
 
 ## 수집되는 메트릭
 
-아래 메트릭은 모니터 양식이 제공하는 카탈로그입니다. 단위는 리시버 자체의 단위로, `MHz`, `%`, `MiBy`(메비바이트), `By`(바이트), `KiBy`, `ms`, `us`(마이크로초), `{KiBy/s}`, `By/s`, 그리고 개수입니다. _기본적으로 꺼짐_ 으로 표시된 메트릭은 에이전트의 `otel-collector-config.yaml` 에서 켤 때까지 수집되지 않으며, 함께 제공되는 구성은 이미 `vcenter.host.memory.capacity` 를 켜 둡니다.
+아래 메트릭은 모니터 양식이 제공하는 카탈로그입니다. 리시버의 `vcenter.*` 시리즈와 OneUptime이 `oneuptime.vmware.*`로 기록하는 스왑 속도입니다. 단위는 리시버 자체의 단위로, `MHz`, `%`, `MiBy`(메비바이트), `By`(바이트), `KiBy`, `ms`, `us`(마이크로초), `{KiBy/s}`, `By/s`, 그리고 개수입니다. _기본적으로 꺼짐_ 으로 표시된 메트릭은 에이전트의 `otel-collector-config.yaml` 에서 켤 때까지 수집되지 않으며, 함께 제공되는 구성은 이미 `vcenter.host.memory.capacity` 를 켜 둡니다.
 
 ### 데이터센터
 
@@ -198,6 +204,8 @@ OneUptime은 흔한 VMware 문제를 위한 템플릿 25개를 제공하며, **�
 | `vcenter.host.network.packet.rate` | `{packets/s}` | 각 물리 NIC에서 보내거나 받은 초당 패킷 수. `direction` 과 `object` 별입니다 |
 | `vcenter.host.network.throughput` | `{KiBy/s}` | 호스트가 보내거나 받은 초당 킬로바이트. `direction` 과 `object` 별입니다 |
 | `vcenter.host.network.usage` | `{KiBy/s}` | 호스트의 NIC 전체에서 보내기와 받기를 합한 속도(`object` 별) |
+| `vcenter.host.memory.swap_in.rate` | `By/s` | 호스트가 스왑 파일에서 스왑된 메모리를 다시 읽는 속도. 이전 수집 이후 평균한 vSphere의 `mem.swapinRate` 값. 프로브만 보내며, 에이전트의 리시버는 이 값을 읽지 않음 |
+| `vcenter.host.memory.swap_out.rate` | `By/s` | 호스트가 메모리를 스왑 파일로 스왑 아웃하는 속도. 이전 수집 이후 평균한 vSphere의 `mem.swapoutRate` 값. 프로브만 보냄 |
 
 ### 가상 머신
 
@@ -214,7 +222,7 @@ OneUptime은 흔한 VMware 문제를 위한 템플릿 25개를 제공하며, **�
 | `vcenter.vm.disk.utilization` | `%` | VM의 프로비저닝된 스토리지 중 데이터스토어에서 사용된 비율(0–100). 100%에 가까워진 씬 프로비저닝 VM은 곧 전체 크기를 차지합니다 |
 | `vcenter.vm.memory.ballooned` | `MiBy` | 벌룬 드라이버(VMware Tools)가 VM에서 회수한 게스트 메모리. 0보다 크면 ESXi 호스트의 메모리가 부족한 것입니다 |
 | `vcenter.vm.memory.granted` | `MiBy` | 호스트가 VM에 할당한 머신 메모리. _기본적으로 꺼짐_: `vcenter.vm.memory.granted` 를 켜세요 |
-| `vcenter.vm.memory.swapped` | `MiBy` | 호스트의 스왑 파일에서 VM에 할당된 메모리. 벌루닝과 압축 다음의 마지막 수단입니다. ESXi는 VM이 접근할 때까지 스왑된 페이지를 그대로 두므로, 0보다 큰 값은 이전 메모리 압박에서 남은 것일 수 있습니다 |
+| `vcenter.vm.memory.swapped` | `MiBy` | 호스트의 스왑 파일에서 VM에 할당된 메모리. 벌루닝과 압축 다음의 마지막 수단입니다. ESXi는 VM이 접근할 때까지 스왑된 페이지를 그대로 두므로, 0보다 큰 값은 이전 메모리 압박에서 남은 것일 수 있습니다. 호스트가 지금 스왑 중인지는 `oneuptime.vmware.vm.memory.swap_out.rate`로 알 수 있습니다 |
 | `vcenter.vm.memory.swapped_ssd` | `KiBy` | 호스트의 플래시 스왑 캐시로 스왑된 VM의 메모리. 스왑 파일보다는 덜 아프지만 여전히 메모리 압박입니다 |
 | `vcenter.vm.memory.usage` | `MiBy` | VM의 게스트가 실제로 쓰는 메모리. 전원이 켜진 VM과 꺼진 VM 모두에 대해 보냅니다(꺼져 있으면 0) |
 | `vcenter.vm.memory.utilization` | `%` | VM의 메모리 사용률. 구성된 메모리 대비 백분율(0–100) |
@@ -224,6 +232,8 @@ OneUptime은 흔한 VMware 문제를 위한 템플릿 25개를 제공하며, **�
 | `vcenter.vm.network.packet.rate` | `{packets/s}` | 각 vNIC가 보내거나 받은 초당 패킷 수. `direction` 과 `object` 별입니다 |
 | `vcenter.vm.network.throughput` | `By/s` | VM의 네트워크로 보내거나 받은 초당 바이트. `direction` 과 `object` 별입니다 |
 | `vcenter.vm.network.usage` | `{KiBy/s}` | VM의 보내기와 받기를 합한 속도(`object` 별) |
+| `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | 호스트가 지금 VM의 메모리를 디스크로 스왑 아웃하는 속도. 프로브가 vCenter를 수집하면 vSphere의 `mem.swapoutRate`, 그렇지 않으면 두 보고 사이 `vcenter.vm.memory.swapped`의 증가량으로 계산. OneUptime이 기록하며 `source` 속성(`vsphere` 또는 `derived`)이 있음 |
+| `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | VM이 스왑된 메모리를 다시 읽는 속도. vSphere의 `mem.swapinRate`, 그렇지 않으면 스왑된 메모리의 감소량으로 계산. OneUptime이 기록하며 `source` 속성이 있음 |
 
 ### 데이터스토어
 
@@ -243,6 +253,8 @@ OneUptime은 흔한 VMware 문제를 위한 템플릿 25개를 제공하며, **�
 | `vcenter.resource_pool.memory.shares` | `{shares}` | 풀에 구성된 메모리 공유 |
 | `vcenter.resource_pool.memory.swapped` | `MiBy` | ESXi 호스트의 스왑 공간에서 풀의 VM에 할당된 메모리. 0보다 큰 값은 풀의 VM 중 적어도 하나가 지금 또는 이전부터 호스트 스왑에 메모리를 두고 있다는 뜻입니다 |
 | `vcenter.resource_pool.memory.usage` | `MiBy` | 풀이 쓰는 메모리. 최근 컬렉터 빌드에서는 `type`(`guest` / `host` / `overhead`)별로 나뉘고, 이전 빌드는 유형 없는 시리즈 하나를 보냅니다. `type = guest` 로 필터링하세요 |
+| `oneuptime.vmware.resource_pool.memory.swap_out.rate` | `By/s` | 호스트가 지금 풀의 VM 메모리를 디스크로 스왑 아웃하는 속도. 두 보고 사이 `vcenter.resource_pool.memory.swapped`의 증가량으로 계산함. vSphere에는 리소스 풀의 스왑 속도가 없음. OneUptime이 기록함 |
+| `oneuptime.vmware.resource_pool.memory.swap_in.rate` | `By/s` | 풀의 VM이 스왑된 메모리를 다시 읽는 속도. 풀의 스왑된 메모리 감소량으로 계산. OneUptime이 기록함 |
 
 ### vSAN
 
@@ -288,7 +300,7 @@ vSAN이 있는 클러스터, 그 안의 호스트, vSAN 데이터스토어의 VM
 - **데이터스토어가 가득 차고 있음:** `vcenter.datastore.disk.utilization`, 평균, `resource.vcenter.datastore.name` 으로 그룹화, **보다 큼** `80`.
 - **클러스터가 호스트를 잃음:** `vcenter.cluster.host.count` 를 `effective = false` 로 필터링, 최대, `resource.vcenter.cluster.name` 으로 그룹화, **보다 큼** `0`.
 - **예상보다 적은 VM이 실행됨:** `vcenter.cluster.vm.count` 를 `power_state = on` 및 `resource.vcenter.cluster.name = Production` 으로 필터링, 합계, **보다 작음** 예상하는 수.
-- **VM이 호스트 스왑에 많은 메모리를 두고 있음:** `vcenter.vm.memory.swapped`, 최대, `resource.vcenter.vm.name` 으로 그룹화, **보다 큼** `1024`. 메모리 압박이 사라진 뒤에도 몇 MiB가 오래 남아 있을 수 있으므로, 0보다 큰 임계값을 두면 이전부터 남은 메모리로 기준이 발생하지 않습니다.
+- **VM이 호스트 스왑에 많은 메모리를 두고 있음:** `vcenter.vm.memory.swapped`, 최대, `resource.vcenter.vm.name` 으로 그룹화, **보다 큼** `1024`. **VM Swapped Memory High** 템플릿과 같습니다. 메모리 압박이 사라진 뒤에도 몇 MiB가 오래 남아 있을 수 있으므로, 0보다 큰 임계값을 두면 이전부터 남은 메모리로 기준이 발생하지 않습니다.
 
 ### 기본 기준
 

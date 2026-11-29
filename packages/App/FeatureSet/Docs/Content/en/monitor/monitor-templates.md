@@ -75,7 +75,7 @@ To sync one monitor, click **Sync from Template** on its row in **Linked Monitor
 
 After a sync, a summary says how many monitors were updated. **Partially synced** means some linked monitors still have the previous configuration, usually because your permissions do not cover them.
 
-A sync that takes away the criteria behind an open incident or alert resolves it when it was set to resolve on its own, since nothing could resolve it once those criteria were gone: its timeline says why, and the summary says how many were resolved. An incident or alert whose criteria the template still has stays open, and one set to be resolved by hand is left to you. Editing a monitor's criteria yourself, in the Dashboard, through the API or with Terraform, does the same.
+A sync that takes away the criteria behind an open incident or alert resolves it when it was set to resolve on its own, since nothing could resolve it once those criteria were gone: its timeline says why, and the summary says how many were resolved. A sync that keeps the criteria but takes the incident or alert out of it does the same. An incident or alert stays open while the template's criteria still have it, and one set to be resolved by hand is left to you. Editing a monitor's criteria yourself, in the Dashboard, through the API or with Terraform, does the same.
 
 ## Move monitors to another template
 
@@ -99,7 +99,7 @@ What the move does:
 
 - The monitors' criteria, interval and probe agreement are replaced by the template's. An open incident or alert their old criteria were set to resolve on their own is resolved, and the new criteria open a new one if the problem is still there. Each Network Device monitor keeps watching its own device, and each address or URL monitor keeps checking its own device's address.
 - Names, descriptions, status history, labels, owners, custom field values and incident links stay as they are.
-- A monitor that an import, an auto import rule or a network alert policy made keeps the template it was created from. That rule never makes it again, and an alert policy lets it go: it no longer deletes or replaces it.
+- A monitor that an import, an auto import rule or a network alert policy made keeps the template it was created from. That rule never makes it again, and an alert policy lets it go: it no longer deletes or replaces it, and gives its device no other monitor, even once the policy is pointed at another template or while it moves its monitors there.
 - A device has one monitor from each template. When a device already has a monitor made for it from the new template, its other monitor is left out, and the change names the one in the way: delete one of the two, then move again.
 - A monitor of another type than the template's is left out.
 

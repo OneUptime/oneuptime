@@ -75,7 +75,7 @@ Para sincronizar um único monitor, clique em **Sincronizar a partir do Modelo**
 
 Depois de uma sincronização, um resumo informa quantos monitores foram atualizados. **Sincronizado parcialmente** significa que alguns monitores vinculados ainda têm a configuração anterior, geralmente porque as suas permissões não os cobrem.
 
-Uma sincronização que retira os critérios que abriram um incidente ou alerta aberto o resolve quando ele estava configurado para se resolver sozinho, já que nada poderia resolvê-lo depois que esses critérios sumissem: a linha do tempo dele diz por quê, e o resumo diz quantos foram resolvidos. Um incidente ou alerta cujos critérios o modelo ainda tem continua aberto, e um configurado para ser resolvido manualmente fica a seu cargo. Editar você mesmo os critérios de um monitor, no painel, pela API ou com o Terraform, faz o mesmo.
+Uma sincronização que retira os critérios que abriram um incidente ou alerta aberto o resolve quando ele estava configurado para se resolver sozinho, já que nada poderia resolvê-lo depois que esses critérios sumissem: a linha do tempo dele diz por quê, e o resumo diz quantos foram resolvidos. Uma sincronização que mantém os critérios, mas tira deles o incidente ou o alerta, faz o mesmo. Um incidente ou alerta continua aberto enquanto os critérios do modelo ainda o têm, e um configurado para ser resolvido manualmente fica a seu cargo. Editar você mesmo os critérios de um monitor, no painel, pela API ou com o Terraform, faz o mesmo.
 
 ## Mover monitores para outro modelo
 
@@ -99,7 +99,7 @@ O que a movimentação faz:
 
 - Os critérios, o intervalo e a concordância de sondas dos monitores são substituídos pelos do modelo. Um incidente ou alerta aberto que os critérios antigos deles configuraram para se resolver sozinho é resolvido, e os novos critérios abrem um novo se o problema persistir. Cada monitor de dispositivo de rede continua observando o próprio dispositivo, e cada monitor de endereço ou URL continua verificando o endereço do próprio dispositivo.
 - Nomes, descrições, histórico de status, rótulos, proprietários, valores dos campos personalizados e vínculos com incidentes continuam como estão.
-- Um monitor que uma importação, uma regra de importação automática ou uma política de alertas de rede criou mantém o modelo a partir do qual foi criado. Essa regra nunca volta a criá-lo, e uma política de alertas o libera: ela não o exclui nem o substitui mais.
+- Um monitor que uma importação, uma regra de importação automática ou uma política de alertas de rede criou mantém o modelo a partir do qual foi criado. Essa regra nunca volta a criá-lo, e uma política de alertas o libera: ela não o exclui nem o substitui mais, e não dá ao dispositivo dele nenhum outro monitor, nem quando a política passa a apontar para outro modelo nem enquanto move seus monitores para ele.
 - Um dispositivo tem um monitor de cada modelo. Quando um dispositivo já tem um monitor criado para ele a partir do novo modelo, o outro monitor dele fica de fora, e a alteração indica o que está atrapalhando: exclua um dos dois e mova de novo.
 - Um monitor de um tipo diferente do tipo do modelo fica de fora.
 

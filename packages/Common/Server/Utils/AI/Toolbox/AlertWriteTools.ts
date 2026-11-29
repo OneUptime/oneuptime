@@ -27,11 +27,13 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import AffectedResourceLinks, {
-  AFFECTED_RESOURCES_ARGUMENT_NAME,
-  AFFECTED_RESOURCES_ARGUMENT_SCHEMA,
   AffectedResourcesToLink,
   LinkedAffectedResource,
 } from "./AffectedResourceLinks";
+import {
+  AFFECTED_RESOURCES_ARGUMENT_NAME,
+  AFFECTED_RESOURCES_ARGUMENT_SCHEMA,
+} from "./AffectedResourcesArgument";
 import { AiAffectedResourceRelation } from "../../../../Types/AI/AiAffectedResources";
 import AIChatPageContextType from "../../../../Types/AI/AIChatPageContext";
 import {

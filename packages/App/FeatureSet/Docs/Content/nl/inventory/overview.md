@@ -61,7 +61,7 @@ Open **Producten → Bronnen → Inventaris**. Het zijmenu heeft deze pagina's. 
 | Pagina | Wat je er vindt |
 | --- | --- |
 | **Overzicht** | Hoeveel items je hebt, wat ze zijn, hoeveel er stil zijn geworden en wat het laatst is toegevoegd. |
-| **Alle items** | Elk item. Zoek op naam, beschrijving of identiteitssleutel, beperk de lijst op type, bron, status of aangepast veld, en voeg handmatig een item toe. |
+| **Alle items** | Elk item. Zoek op naam, beschrijving of identiteitssleutel, beperk de lijst op type, bron, status, plek of aangepast veld, en voeg handmatig een item toe. |
 | **Beheerde apparaten** | Je MDM-koppelingen – Esper, Microsoft Intune, Workspace ONE UEM en SOTI MobiControl – en elk apparaat dat ze importeren, met zijn status, groep, model en besturingssysteem. |
 | **Topologie** | Hoe de items met elkaar verbonden zijn: services, wat ze aanroepen, en de hosts, pods en apparaten waarop ze draaien. |
 | **Stilgevallen** | De items waarvan al meer dan een dag niets is vernomen: ontdekte items die geen telemetrie hebben gestuurd, en apparaten die niet meer bij hun MDM inchecken. |
@@ -71,6 +71,18 @@ Open **Producten → Bronnen → Inventaris**. Het zijmenu heeft deze pagina's. 
 | **Geavanceerd → Gearchiveerd** | De items die je hebt gearchiveerd. Haal ze hier uit het archief. |
 
 Open een item, en het eigen zijmenu heeft zijn **Overzicht** (type, bron en status, en elk attribuut dat erop is waargenomen), zijn **Verbindingen** en zijn **Aangepaste velden**; zijn **Logboeken**, **Traces**, **Metrieken**, **Profielen** en **Uitzonderingen**; en zijn **Incidenten**, **Waarschuwingen** en **Gepland onderhoud**. Onder **Geavanceerd** staan zijn **Instellingen**, zijn **Auditlogboeken** en **Item verwijderen**. De telemetriepagina's tonen wat het item zelf heeft gestuurd. De incidenten, waarschuwingen en onderhoudsgebeurtenissen zijn die van de service, host of het Kubernetes-cluster waar het item voor staat; bij elk ander item zeggen die pagina's welke resource je in plaats daarvan moet bekijken.
+
+### Waar een item staat
+
+Onder de naam laat **Alle items** zien waar elk item staat: bij een VMware-VM de ESXi-host en het cluster, bij een ESXi-host het cluster en het datacenter, bij een pod de namespace en het cluster. De filters **Cluster**, **Host** en **Datacenter** beperken de lijst tot de items in een of meer daarvan: elke VM op `esx-node-07`, elke host van `cluster-alpha`. Elk filter toont de plekken waar je items staan, met hoeveel items er op elke plek staan; typ een naam om er een tussen duizenden te vinden.
+
+| Filter | Komt overeen met |
+| --- | --- |
+| **Cluster** | VMware-VM's en ESXi-hosts op hun vSphere-cluster, Proxmox-nodes en -gasten op hun Proxmox-cluster, en Kubernetes-namespaces, -nodes, -pods en -deployments op hun Kubernetes-cluster |
+| **Host** | VMware-VM's op hun ESXi-host, en OpenStack-instanties op hun hypervisor |
+| **Datacenter** | VMware-VM's, ESXi-hosts, clusters en datastores op hun vSphere-datacenter |
+
+OneUptime past de filters toe op alle items, niet op de pagina die je bekijkt, zodat het aantal en elke pagina overeenkomen, hoeveel items je ook hebt. Met **is niet** blijven de items over die op geen enkele van die plekken staan, en de filters zijn met elkaar en met **Type** te combineren: de VM's van één cluster in één datacenter.
 
 ### Assetgegevens
 

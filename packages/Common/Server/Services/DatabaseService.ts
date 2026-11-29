@@ -83,7 +83,10 @@ import ListChangesUtil, { ListChanges } from "../../Types/Database/ListChanges";
 import PresentedKey from "../Utils/PresentedKey/PresentedKey";
 import PresentedKeysAtRest from "../Utils/PresentedKey/PresentedKeysAtRest";
 import PasswordHash from "../Utils/PasswordHash";
-import PostgresErrorTranslator from "../Utils/Database/PostgresErrorTranslator";
+import PostgresErrorTranslator, {
+  TranslatedPostgresException,
+} from "../Utils/Database/PostgresErrorTranslator";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import { StatementContext } from "../Utils/Database/StatementOutcome";
 import WriteProgress from "../Utils/Database/WriteProgress";
 import RetiredColumns, {
@@ -142,7 +145,10 @@ import OneUptimeDate from "../../Types/Date";
 import Dictionary from "../../Types/Dictionary";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { getUniqueValueTakenMessage } from "../../Types/Database/UniqueValueTaken";
-import NameTakenException from "../../Types/Exception/NameTakenException";
+import NameTakenException, {
+  NameHolder,
+  TAKEN_BY_ID_FIELD,
+} from "../../Types/Exception/NameTakenException";
 import ValueTakenException from "../../Types/Exception/ValueTakenException";
 import { ARCHIVED_COLUMN } from "../../Utils/ArchivableValues";
 import DatabaseNotConnectedException from "../../Types/Exception/DatabaseNotConnectedException";
@@ -7459,7 +7465,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         handedBack.onCreate,
         handedBack.progress.getFailedStatement(),
       );
-      throw this.getException(error as Exception);
+      // In the caller's words, a name an index refused naming its record.
+      throw await this.getExceptionOfWrite(error as Exception, {
+        data: createBy.data as unknown as Record<string, unknown>,
+        props: createBy.props,
+      });
     } finally {
       /*
        * The name a refused or failed create held is free again, however
@@ -9043,7 +9053,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         if (key === "name") {
           await this.refuseTakenName({
             query: sameValueQuery,
-            count: existingItemsWithSameNameCount,
+            props: createBy.props,
           });
         }
 
@@ -9071,37 +9081,152 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * When every record with the name is archived, the code says so, and the
    * sentence too: an archived record is in no list, and nothing an apply
    * does to the records in service gives its name up.
+   *
+   * The record it speaks of - one in service before an archived one - goes
+   * beside its words, by its id, where the caller may read it (NameTakenBy,
+   * #11397): the Terraform provider names it, with the line that imports
+   * it. A severity OneUptime made with the project has a name nothing in an
+   * apply gives up.
    */
   private async refuseTakenName(data: {
     query: Query<TBaseModel>;
-    count: number;
+    props: DatabaseCommonInteractionProps;
   }): Promise<never> {
-    const refusal: string = `${this.model.singularName} with the same name already exists.`;
+    const holder: NameHolder = await NameTakenBy.find({
+      service: this,
+      query: data.query,
+      props: data.props,
+    });
 
-    if (!this.model.hasColumn(ARCHIVED_COLUMN)) {
-      throw new NameTakenException(refusal);
-    }
-
-    const archivedCount: number = (
-      await this.countBy({
-        query: {
-          ...data.query,
-          [ARCHIVED_COLUMN]: true,
-        } as Query<TBaseModel>,
-        props: {
-          isRoot: true,
-        },
-      })
-    ).toNumber();
-
-    if (archivedCount < data.count) {
-      throw new NameTakenException(refusal);
+    if (!holder.isArchived) {
+      throw new NameTakenException(
+        `${this.model.singularName} with the same name already exists.`,
+        holder,
+      );
     }
 
     throw new NameTakenException(
       `${this.model.singularName} with the same name already exists, and it is archived. Unarchive it, or choose another name.`,
-      { isArchived: true },
+      holder,
     );
+  }
+
+  /*
+   * WHAT A FAILED CREATE OR UPDATE ENDS WITH: the failure in the caller's
+   * words (getException) - and, for a name a unique index refused, the
+   * record that holds it (#11397).
+   *
+   * An index that holds a record's name one of its kind (a data product's,
+   * a Ceph cluster's in its project) refuses a taken name by itself, where
+   * no check before the write did: a kind only the index holds, or two
+   * writes of one name at one moment. Its refusal (PostgresErrorTranslator)
+   * knows nothing of the caller, and named no record. The record is found
+   * here by the index's own columns - with the values the write gives them,
+   * or that the row it changes holds - as OneUptime, and named by its id
+   * where the caller may read it, as every other refusal of a taken name
+   * names it (NameTakenBy). Every other failure is handed on as it is, and
+   * so is this one when the record cannot be told: an update of several
+   * rows, a value the write left out, or a read that fails.
+   */
+  private async getExceptionOfWrite(
+    error: Exception,
+    write: {
+      data: Record<string, unknown>;
+      props: DatabaseCommonInteractionProps;
+      // An update's own query: the row it changes holds what it leaves out.
+      updateQuery?: Query<TBaseModel> | undefined;
+    },
+  ): Promise<Exception> {
+    let exception: Exception = error;
+
+    try {
+      this.getException(error);
+    } catch (translated) {
+      exception = translated as Exception;
+    }
+
+    const keyColumns: Array<string> | undefined = (
+      exception as TranslatedPostgresException
+    ).postgresKeyColumns;
+
+    if (
+      !(exception instanceof NameTakenException) ||
+      !keyColumns ||
+      keyColumns.length === 0 ||
+      exception.details[TAKEN_BY_ID_FIELD]
+    ) {
+      return exception;
+    }
+
+    try {
+      const query: Record<string, unknown> = {};
+      let changedRow: Record<string, unknown> | null = null;
+
+      if (write.updateQuery) {
+        const select: Dictionary<boolean> = { _id: true };
+
+        for (const column of keyColumns) {
+          select[column] = true;
+        }
+
+        const rows: Array<TBaseModel> = await this.findBy({
+          query: write.updateQuery,
+          select: select as Select<TBaseModel>,
+          limit: 2,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        // Several rows given one name: no one record holds it.
+        if (rows.length !== 1 || !rows[0]!._id) {
+          return exception;
+        }
+
+        changedRow = rows[0] as unknown as Record<string, unknown>;
+        query["_id"] = QueryHelper.notEquals(rows[0]!._id.toString());
+      }
+
+      for (const column of keyColumns) {
+        const written: unknown = this.getWrittenColumnValue(
+          write.data as PartialEntity<TBaseModel>,
+          column,
+        );
+
+        const value: unknown =
+          written !== undefined ? written : changedRow?.[column];
+
+        if (value === undefined || value === null) {
+          return exception;
+        }
+
+        // As the index compares it: the value itself.
+        query[column] = value;
+      }
+
+      const holder: NameHolder = await NameTakenBy.find({
+        service: this,
+        query: query as Query<TBaseModel>,
+        props: write.props,
+      });
+
+      /*
+       * One the caller may not read is not named. Nor is an archived one:
+       * the index's words, and so its code, are a record in service's.
+       */
+      if (!holder.id || holder.isArchived) {
+        return exception;
+      }
+
+      return PostgresErrorTranslator.carryTags(
+        new NameTakenException(exception.message, holder),
+        exception,
+      );
+    } catch {
+      // Naming the record only helps: the refusal stands as it was.
+      return exception;
+    }
   }
 
   /*
@@ -9227,6 +9352,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         write: write,
         rows: rows,
         data: updateBy.data as Record<string, unknown>,
+        props: updateBy.props,
       });
     }
   }
@@ -9302,6 +9428,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     write: UniqueColumnWrite;
     rows: Array<TBaseModel>;
     data: Record<string, unknown>;
+    // The caller's: a taken name's record is named only where they may read it.
+    props: DatabaseCommonInteractionProps;
   }): Promise<void> {
     const { write } = data;
 
@@ -9388,7 +9516,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       if (write.column === "name") {
         await this.refuseTakenName({
           query: sameValueQuery,
-          count: count,
+          props: data.props,
         });
       }
 
@@ -13647,7 +13775,12 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         onUpdateOfError,
         progress.getFailedStatement(),
       );
-      throw this.getException(error as Exception);
+      // In the caller's words, a name an index refused naming its record.
+      throw await this.getExceptionOfWrite(error as Exception, {
+        data: (updateBy.data || {}) as unknown as Record<string, unknown>,
+        props: updateBy.props,
+        updateQuery: updateBy.query,
+      });
     } finally {
       // A rename that failed before its row was written holds its name no more.
       await RequiredUniqueNames.giveBack(uniqueNameHold, {

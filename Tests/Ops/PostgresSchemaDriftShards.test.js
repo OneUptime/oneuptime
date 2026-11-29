@@ -204,14 +204,14 @@ describe("Postgres Schema Drift's shards", () => {
       });
     });
 
-    // The probe results burst suite's nine runs take three shards.
+    // The probe results burst suite's ten runs take four shards.
     expect(
       shared.map(([file, steps]) => {
         return [file, steps.map(shardOf)];
       }),
     ).toContainEqual([
       "packages/Common/Tests/Server/Utils/Monitor/ProbeResultsBurstPostgres.test.ts",
-      [6, 7, 8],
+      [6, 7, 8, 9],
     ]);
 
     const misplaced = [];

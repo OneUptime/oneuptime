@@ -543,6 +543,7 @@ export default class SignInSettingsClearedEmail {
           _id: true,
           email: true,
           timezone: true,
+          clockFormat: true,
           language: true,
         },
         props: {
@@ -585,6 +586,8 @@ export default class SignInSettingsClearedEmail {
             clearedAt: OneUptimeDate.getDateAsFormattedStringInTimezone({
               date: job.clearedAt,
               timezone: user.timezone || DEFAULT_EMAIL_TIMEZONE,
+              // On the account's own clock (#10304).
+              use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
             }),
           };
         },

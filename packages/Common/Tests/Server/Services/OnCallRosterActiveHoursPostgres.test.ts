@@ -322,6 +322,10 @@ describePostgres("a schedule of nights on a migrated Postgres", () => {
     jest
       .spyOn(UserService, "getTimezoneForUser")
       .mockResolvedValue(Timezone.EuropeWarsaw);
+    jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue({
+      timezone: Timezone.EuropeWarsaw,
+      clockFormat: null,
+    });
     jest
       .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyLinkInDashboard")
       .mockResolvedValue(URL.fromString("https://oneuptime.test/policy"));
