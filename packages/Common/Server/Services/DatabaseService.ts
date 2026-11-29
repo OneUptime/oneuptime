@@ -6711,16 +6711,17 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   }
 
   /*
-   * Whether deleting rows of this table sends delete events: only with the
-   * delete workflow trigger, which _deleteBy sends them alongside.
+   * Whether deleting rows of this table sends delete events: whenever it
+   * announces its deletes, in a project. They went only with the delete
+   * workflow trigger once, so a table that triggers no workflows - a pull
+   * request linked to a case or an issue, an Android device's log session -
+   * said nothing of a delete (#11290).
    */
   private sendsRealtimeDeleteEvents(
     props: DatabaseCommonInteractionProps,
   ): boolean {
     return Boolean(
       this.model.enableRealtimeEventsOn?.delete &&
-        this.getModel().enableWorkflowOn?.delete &&
-        this.getModel().enableWorkflowOn?.create &&
         (props.tenantId || this.getModel().getTenantColumn()),
     );
   }
@@ -10667,17 +10668,39 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
                 projectId: tenantId,
                 triggerType: "on-delete",
               });
-              await this.onTriggerRealtime(
-                item.id!,
-                tenantId,
-                ModelEventType.Delete,
-                {
-                  access:
-                    realtimeDeleteAccess.get(tenantId.toString()) ||
-                    NO_READER_ACCESS,
-                },
-              );
             }
+          }
+        }
+      }
+
+      /*
+       * Who could read each row before it went hears that it is gone
+       * (getRealtimeAccessBeforeDelete) - for a table that announces its
+       * deletes, whether or not it also triggers workflows: a colleague
+       * taking a pull request off a case or an issue reached no page open
+       * on it, since neither table triggers any (#11290).
+       */
+      if (this.sendsRealtimeDeleteEvents(deleteBy.props)) {
+        for (const item of items) {
+          let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
+
+          if (!tenantId && this.getModel().getTenantColumn()) {
+            tenantId = item.getValue<ObjectID>(
+              this.getModel().getTenantColumn()!,
+            );
+          }
+
+          if (tenantId) {
+            await this.onTriggerRealtime(
+              item.id!,
+              tenantId,
+              ModelEventType.Delete,
+              {
+                access:
+                  realtimeDeleteAccess.get(tenantId.toString()) ||
+                  NO_READER_ACCESS,
+              },
+            );
           }
         }
       }
