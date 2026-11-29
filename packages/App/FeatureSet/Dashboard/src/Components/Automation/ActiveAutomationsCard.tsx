@@ -7,6 +7,7 @@ import {
 } from "./ActiveAutomationsUtil";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import Runbook from "Common/Models/DatabaseModels/Runbook";
 import RunbookRule from "Common/Models/DatabaseModels/RunbookRule";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import WorkspaceNotificationRule from "Common/Models/DatabaseModels/WorkspaceNotificationRule";
@@ -176,7 +177,7 @@ const ActiveAutomationsCard: FunctionComponent<ComponentProps> = (
               select: {
                 _id: true,
                 name: true,
-                runbook: {
+                runbooks: {
                   _id: true,
                   name: true,
                 },
@@ -188,17 +189,26 @@ const ActiveAutomationsCard: FunctionComponent<ComponentProps> = (
 
           return (result.data || []).map(
             (rule: RunbookRule): AutomationSummaryItem => {
+              const linkedRunbooks: Array<Runbook> = rule.runbooks || [];
+              const firstRunbook: Runbook | undefined = linkedRunbooks[0];
+              const runbookNames: string = linkedRunbooks
+                .map((item: Runbook): string => {
+                  return item.name || "";
+                })
+                .filter(Boolean)
+                .join(", ");
+
               return {
                 id: rule._id?.toString() || "",
                 name: rule.name || "Runbook Rule",
-                subtitle: rule.runbook?.name || undefined,
-                to: rule.runbook?.id
+                subtitle: runbookNames || undefined,
+                to: firstRunbook?.id
                   ? RouteUtil.populateRouteParams(
                       RouteMap[PageMap.RUNBOOK_VIEW] as Route,
-                      { modelId: rule.runbook.id },
+                      { modelId: firstRunbook.id },
                     )
                   : RouteUtil.populateRouteParams(
-                      RouteMap[PageMap.RUNBOOKS_VARIABLES] as Route,
+                      RouteMap[PageMap.RUNBOOKS] as Route,
                     ),
               };
             },
@@ -366,7 +376,8 @@ const ActiveAutomationsCard: FunctionComponent<ComponentProps> = (
               )}
               className="text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
             >
-              {translator.translateText(OPEN_WORKFLOWS_LINK)}
+              {translator.translateText(OPEN_WORKFLOWS_LINK) ||
+                OPEN_WORKFLOWS_LINK}
             </AppLink>
           </div>
         </div>

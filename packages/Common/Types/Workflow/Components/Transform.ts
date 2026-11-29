@@ -35,7 +35,7 @@ const components: Array<ComponentMetadata> = [
     description: translationKey(
       "Format dates, extract text with regex, find and replace, split or join lists, or apply a default value without writing JavaScript.",
     ),
-    iconProp: IconProp.AdjustmentsHorizontal,
+    iconProp: IconProp.AdjustmentHorizontal,
     componentType: ComponentType.Component,
     arguments: [
       {

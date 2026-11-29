@@ -6,6 +6,7 @@ import {
 } from "Common/Types/Form/FormTargetSettings";
 import FormTargetType from "Common/Types/Form/FormTargetType";
 import IconProp from "Common/Types/Icon/IconProp";
+import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, {
@@ -57,6 +58,8 @@ const WORKFLOW_PLACEHOLDER: string = translationKey(
 );
 const SAVE_BUTTON_LABEL: string = translationKey("Save Automation Settings");
 const SAVED_LABEL: string = translationKey("Saved");
+const WEBHOOK_URL_PLACEHOLDER: string =
+  "https://example.com/webhooks/oneuptime-form";
 
 const FormAutomationCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -106,12 +109,12 @@ const FormAutomationCard: FunctionComponent<ComponentProps> = (
     setJustSaved(false);
 
     try {
-      const nextSettings: Record<string, unknown> = {
+      const nextSettings: JSONObject = {
         ...readFormTargetSettings({
           targetType: props.targetType,
           value: props.targetSettings,
         }),
-      };
+      } as JSONObject;
 
       const cleanUrl: string = webhookUrl.trim();
       const cleanWorkflowId: string = triggerWorkflowId.trim();
@@ -166,7 +169,8 @@ const FormAutomationCard: FunctionComponent<ComponentProps> = (
               id={`${fieldIdPrefix}-webhook-url`}
               type={InputType.URL}
               value={webhookUrl}
-              placeholder="https://example.com/webhooks/oneuptime-form"
+              placeholder={WEBHOOK_URL_PLACEHOLDER}
+              isPlaceholderTranslated={true}
               disabled={isSaving || !updateGate.isAllowed}
               dataTestId="form-automation-webhook-url"
               onChange={(value: string) => {
@@ -242,7 +246,6 @@ const FormAutomationCard: FunctionComponent<ComponentProps> = (
             isLoading={isSaving}
             disabled={!isDirty || isSaving || !updateGate.isAllowed}
             tooltip={updateGate.disabledReason}
-            isTooltipTranslated={true}
             dataTestId="form-automation-save"
             onClick={() => {
               void handleSave();

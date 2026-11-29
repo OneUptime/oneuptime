@@ -1,11 +1,6 @@
 import ComponentCode, { RunOptions, RunReturnType } from "../../ComponentCode";
 import { getChatMessageNotSent } from "../OtherSystemSaidNothing";
-import {
-  executeWithStepRetry,
-  isRetryableHttpStatus,
-  readStepRetrySettings,
-  StepRetrySettings,
-} from "../RetryHelper";
+import { executeWithStepRetry } from "../RetryHelper";
 import WorkspaceProjectAuthToken, {
   SlackMiscData,
 } from "../../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
@@ -78,7 +73,6 @@ export default class SendMessageToChannel extends ComponentCode {
     }
 
     const messageText: string = args["text"].toString();
-    const retrySettings: StepRetrySettings = readStepRetrySettings(args);
     const connectedChannel: string = args["channel-name"]
       ? args["channel-name"].toString().trim()
       : "";
@@ -87,7 +81,7 @@ export default class SendMessageToChannel extends ComponentCode {
       return await this.sendViaConnectedWorkspace({
         channelTarget: connectedChannel,
         messageText,
-        retrySettings,
+        args,
         options,
         successPort,
         errorPort,
@@ -128,17 +122,10 @@ export default class SendMessageToChannel extends ComponentCode {
     try {
       // https://api.slack.com/messaging/webhooks#advanced_message_formatting
       apiResult = await executeWithStepRetry({
-        settings: retrySettings,
+        args,
         options,
-        shouldRetryResult: (
-          res: HTTPResponse<JSONObject> | HTTPErrorResponse,
-        ): boolean => {
-          return (
-            res instanceof HTTPErrorResponse &&
-            isRetryableHttpStatus(res.statusCode)
-          );
-        },
-        run: async (): Promise<
+        operationName: "Slack webhook",
+        execute: async (): Promise<
           HTTPResponse<JSONObject> | HTTPErrorResponse
         > => {
           return await SlackUtil.sendMessageToChannelViaIncomingWebhook({
@@ -179,7 +166,7 @@ export default class SendMessageToChannel extends ComponentCode {
   private async sendViaConnectedWorkspace(data: {
     channelTarget: string;
     messageText: string;
-    retrySettings: StepRetrySettings;
+    args: JSONObject;
     options: RunOptions;
     successPort: Port;
     errorPort: Port;
@@ -233,9 +220,10 @@ export default class SendMessageToChannel extends ComponentCode {
     try {
       const response: WorkspaceSendMessageResponse = await executeWithStepRetry(
         {
-          settings: data.retrySettings,
+          args: data.args,
           options: data.options,
-          run: async (): Promise<WorkspaceSendMessageResponse> => {
+          operationName: "Slack connected channel",
+          execute: async (): Promise<WorkspaceSendMessageResponse> => {
             return await SlackUtil.sendMessage({
               workspaceMessagePayload: payload,
               authToken: projectAuth.authToken!,

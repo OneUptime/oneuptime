@@ -1,6 +1,6 @@
 import ComponentCode, { RunOptions, RunReturnType } from "../../ComponentCode";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
-import { JSONArray, JSONObject, JSONValue } from "../../../../../Types/JSON";
+import { JSONObject, JSONValue } from "../../../../../Types/JSON";
 import JSONFunctions from "../../../../../Types/JSONFunctions";
 import ComponentMetadata, {
   Port,
@@ -239,7 +239,7 @@ export default class ForEach extends ComponentCode {
       ForEachOperation.MapTemplate
     ).toString();
 
-    let results: JSONArray = [];
+    let results: Array<JSONValue> = [];
 
     try {
       switch (operation) {
@@ -344,7 +344,7 @@ export default class ForEach extends ComponentCode {
 
     return {
       returnValues: {
-        results,
+        results: results as unknown as JSONValue,
         joined,
         count: results.length,
         first: results.length > 0 ? results[0]! : null,

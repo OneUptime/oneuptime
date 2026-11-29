@@ -1,6 +1,6 @@
 import ComponentCode, { RunOptions, RunReturnType } from "../../ComponentCode";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
-import { JSONArray, JSONObject, JSONValue } from "../../../../../Types/JSON";
+import { JSONObject, JSONValue } from "../../../../../Types/JSON";
 import JSONFunctions from "../../../../../Types/JSONFunctions";
 import ComponentMetadata, {
   Port,
@@ -399,7 +399,7 @@ export default class TransformData extends ComponentCode {
               ? args["delimiter"].toString()
               : ",";
           const delimiter: string = unescapeDelimiter(rawDelimiter);
-          const parts: JSONArray =
+          const parts: Array<string> =
             text.length === 0
               ? []
               : text.split(delimiter).map((part: string): string => {
@@ -408,7 +408,7 @@ export default class TransformData extends ComponentCode {
 
           return {
             returnValues: {
-              result: parts,
+              result: parts as unknown as JSONValue,
               matched: parts.length > 0,
             },
             executePort: successPort,

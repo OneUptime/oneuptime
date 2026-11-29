@@ -1,12 +1,7 @@
 import ComponentCode, { RunOptions, RunReturnType } from "../../ComponentCode";
 import { getChatMessageNotSent } from "../OtherSystemSaidNothing";
 import IncomingWebhookUtils from "../IncomingWebhookUtils";
-import {
-  executeWithStepRetry,
-  isRetryableHttpStatus,
-  readStepRetrySettings,
-  StepRetrySettings,
-} from "../RetryHelper";
+import { executeWithStepRetry } from "../RetryHelper";
 import WorkspaceProjectAuthToken, {
   MicrosoftTeamsMiscData,
 } from "../../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
@@ -83,7 +78,6 @@ export default class SendMessageToChannel extends ComponentCode {
     }
 
     const messageText: string = args["text"].toString();
-    const retrySettings: StepRetrySettings = readStepRetrySettings(args);
     const connectedChannel: string = args["channel-name"]
       ? args["channel-name"].toString().trim()
       : "";
@@ -93,7 +87,7 @@ export default class SendMessageToChannel extends ComponentCode {
         teamIdArg: args["team-id"] ? args["team-id"].toString().trim() : "",
         channelTarget: connectedChannel,
         messageText,
-        retrySettings,
+        args,
         options,
         successPort,
         errorPort,
@@ -112,17 +106,10 @@ export default class SendMessageToChannel extends ComponentCode {
     try {
       // https://github.com/OfficeDev/Microsoft-Teams-Samples/blob/main/samples/incoming-webhook/nodejs/api/server/index.js#L28
       apiResult = await executeWithStepRetry({
-        settings: retrySettings,
+        args,
         options,
-        shouldRetryResult: (
-          res: HTTPResponse<JSONObject> | HTTPErrorResponse,
-        ): boolean => {
-          return (
-            res instanceof HTTPErrorResponse &&
-            isRetryableHttpStatus(res.statusCode)
-          );
-        },
-        run: async (): Promise<
+        operationName: "Microsoft Teams webhook",
+        execute: async (): Promise<
           HTTPResponse<JSONObject> | HTTPErrorResponse
         > => {
           return await API.post({
@@ -194,7 +181,7 @@ export default class SendMessageToChannel extends ComponentCode {
     teamIdArg: string;
     channelTarget: string;
     messageText: string;
-    retrySettings: StepRetrySettings;
+    args: JSONObject;
     options: RunOptions;
     successPort: Port;
     errorPort: Port;
@@ -260,9 +247,10 @@ export default class SendMessageToChannel extends ComponentCode {
     try {
       const response: WorkspaceSendMessageResponse = await executeWithStepRetry(
         {
-          settings: data.retrySettings,
+          args: data.args,
           options: data.options,
-          run: async (): Promise<WorkspaceSendMessageResponse> => {
+          operationName: "Microsoft Teams connected channel",
+          execute: async (): Promise<WorkspaceSendMessageResponse> => {
             return await MicrosoftTeamsUtil.sendMessage({
               workspaceMessagePayload: payload,
               authToken: projectAuth.authToken || "",

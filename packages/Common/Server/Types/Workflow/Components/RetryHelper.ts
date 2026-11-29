@@ -1,6 +1,5 @@
 import { RunOptions } from "../ComponentCode";
 import HTTPErrorResponse from "../../../../Types/API/HTTPErrorResponse";
-import HTTPResponse from "../../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../../Types/JSON";
 import {
   DEFAULT_STEP_RETRY_DELAY_MS,
@@ -62,9 +61,7 @@ function sleepMs(ms: number): Promise<void> {
  * backoff retries when transient failures (5xx, 429, 408, or network errors)
  * occur, bounded by the workflow's remaining deadline.
  */
-export async function executeWithStepRetry<
-  T extends HTTPResponse<JSONObject> | HTTPErrorResponse,
->(data: {
+export async function executeWithStepRetry<T>(data: {
   args: JSONObject;
   options: RunOptions;
   operationName: string;

@@ -1,5 +1,6 @@
 import CodeEditor, { CodeEditorActions } from "../CodeEditor/CodeEditor";
 import DictionaryForm, { ValueType } from "../Dictionary/Dictionary";
+import { DictionaryEntryValue } from "../Dictionary/DictionaryFilterOperator";
 import FieldError from "../Forms/Fields/FieldError";
 import Icon from "../Icon/Icon";
 import { parseStringDictionaryValue } from "./Utils";
@@ -72,17 +73,17 @@ const JsonBodyEditor: FunctionComponent<ComponentProps> = (
   );
 
   const [jsonText, setJsonText] = useState<string>(initialText);
-  const [dictionaryValue, setDictionaryValue] = useState<Dictionary<unknown>>(
-    initialDictionary || {},
-  );
+  const [dictionaryValue, setDictionaryValue] = useState<
+    Dictionary<DictionaryEntryValue>
+  >((initialDictionary || {}) as Dictionary<DictionaryEntryValue>);
   const [mode, setMode] = useState<"kv" | "json">("json");
   const [cannotSwitchNotice, setCannotSwitchNotice] = useState<boolean>(false);
 
   const effectiveMode: "kv" | "json" = isViewOnly ? "json" : mode;
 
-  const handleDictionaryChange: (next: Dictionary<unknown>) => void = (
-    next: Dictionary<unknown>,
-  ): void => {
+  const handleDictionaryChange: (
+    next: Dictionary<DictionaryEntryValue>,
+  ) => void = (next: Dictionary<DictionaryEntryValue>): void => {
     setDictionaryValue(next);
     const hasEntries: boolean = Object.keys(next).length > 0;
     const serialized: string = hasEntries ? JSON.stringify(next, null, 2) : "";
@@ -111,7 +112,7 @@ const JsonBodyEditor: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    setDictionaryValue(parsed);
+    setDictionaryValue(parsed as Dictionary<DictionaryEntryValue>);
     setCannotSwitchNotice(false);
     setMode("kv");
   };

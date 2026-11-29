@@ -198,11 +198,11 @@ const WorkspaceChannelPicker: FunctionComponent<ComponentProps> = (
   }, [options, currentValue]);
 
   const dropdownPlaceholder: string =
-    props.kind === WorkspacePickerKind.SlackChannel
+    (props.kind === WorkspacePickerKind.SlackChannel
       ? translator.translateText(SELECT_SLACK_CHANNEL_PLACEHOLDER)
       : props.kind === WorkspacePickerKind.MicrosoftTeamsTeam
         ? translator.translateText(SELECT_TEAMS_TEAM_PLACEHOLDER)
-        : translator.translateText(SELECT_TEAMS_CHANNEL_PLACEHOLDER);
+        : translator.translateText(SELECT_TEAMS_CHANNEL_PLACEHOLDER)) || "";
 
   // In view-only mode, or when no connected workspace options loaded, show the standard value field.
   if (isViewOnly || !isLoaded) {

@@ -54,6 +54,9 @@ import {
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 
+const PINNED_OUTPUTS_EXAMPLE_PLACEHOLDER: string =
+  '{\n  "api-get-1": {\n    "response-body": { "status": "ok" }\n  }\n}';
+
 export interface RunStepOptions {
   isDryRun?: boolean | undefined;
   pinnedStepOutputs?: JSONObject | undefined;
@@ -722,9 +725,8 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
               <TextArea
                 initialValue={pinnedOutputsText}
                 value={pinnedOutputsText}
-                placeholder={
-                  '{\n  "api-get-1": {\n    "response-body": { "status": "ok" }\n  }\n}'
-                }
+                isPlaceholderTranslated={true}
+                placeholder={PINNED_OUTPUTS_EXAMPLE_PLACEHOLDER}
                 dataTestId="pinned-upstream-outputs-input"
                 onChange={(value: string) => {
                   setPinnedOutputsText(value);
@@ -743,7 +745,9 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
                   {pinnedOutputsStatus}
                 </p>
               )}
-              {pinnedOutputsError && <FieldError error={pinnedOutputsError} />}
+              {pinnedOutputsError && (
+                <FieldError message={pinnedOutputsError} />
+              )}
             </div>
           </div>
         )}
