@@ -352,7 +352,7 @@ Das Kriterium der Warnung ändert keinen Status, also hält es den Monitor nicht
 :::
 
 :::details Der Vorfall bleibt offen, nachdem sich der Monitor erholt hat
-Öffnen Sie das Kriterium des Vorfalls und klappen Sie in seinem Vorfall **Weitere Felder** auf: **Vorfall automatisch beheben** muss eingeschaltet sein. Wird das Kriterium eines Vorfalls gelöscht oder eine Vorlage synchronisiert, die es nicht mehr hat, wird der Vorfall behoben, sofern er sich automatisch beheben sollte. Einen, der von einem früher gelöschten Kriterium offen geblieben ist oder von Hand behoben werden soll, beheben Sie selbst.
+Öffnen Sie das Kriterium des Vorfalls und klappen Sie in seinem Vorfall **Weitere Felder** auf: **Vorfall automatisch beheben** muss eingeschaltet sein. Wird das Kriterium eines Vorfalls gelöscht oder eine Vorlage synchronisiert, die es nicht mehr hat, wird der Vorfall behoben, sofern er sich automatisch beheben sollte, und ebenso, wenn Sie den Vorfall über die API, Terraform oder die Synchronisierung einer Vorlage aus einem Kriterium herausnehmen, das Sie behalten. Einen, der von einer solchen Änderung in einer früheren Version von OneUptime offen geblieben ist oder von Hand behoben werden soll, beheben Sie selbst.
 :::
 
 :::details Die Schaltfläche zum Löschen von Offline ist gesperrt

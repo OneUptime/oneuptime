@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > After saving, use the provider's **Test** to check the connection, the model name and the Base URL.
 
+**Reasoning models.** A reasoning model, such as DeepSeek-R1, QwQ or a Qwen3 thinking model, thinks before it answers. OneUptime leaves the thinking out of every answer, summary, postmortem and title, whether your server sends it apart (vLLM or SGLang started with a `--reasoning-parser`, DeepSeek's API, Ollama) or leaves it in the text: in `<think>` tags, or before a `</think>` that closes the block the model's chat template opened. The thinking is never shown or kept as the answer. AI Logs keep the answer alone, and the thinking's tokens still count in the call's tokens and cost. A model your provider serves only streamed, such as QwQ on Alibaba Cloud Model Studio, needs `{"stream": true}` in **Additional Parameters**: OneUptime reads the streamed answer whole.
+
 ### Self-Hosted vLLM on Kubernetes (Helm)
 
 If you self-host OneUptime with the Helm chart, you can run [vLLM](https://docs.vllm.ai), an OpenAI-compatible inference server, inside your cluster and serve local models on your own GPUs. No data leaves your infrastructure.
@@ -300,6 +302,10 @@ Check the model name's spelling. For Ollama, pull the model first with `ollama p
 :::details The context window is too small
 - **"…the request is larger than the model's context window"**: the request did not fit in the model's context window, usually because an AI investigation has collected a lot of evidence. Raise `num_ctx` in the provider's **Additional Parameters**, or `OLLAMA_CONTEXT_LENGTH` on the Ollama server; see [Ollama (Self-Hosted)](#ollama-self-hosted)
 - **"no user query found in messages"**: the same problem, as Qwen reports it. OneUptime always sends the question; Ollama dropped it to make the rest of the request fit
+:::
+
+:::details The model stopped without an answer
+**"The model stopped without an answer: its reply was only its reasoning."** A reasoning model stopped after its thinking, before it wrote an answer or called a tool, so there was no answer to show. Try again, or choose another model for the provider.
 :::
 
 Still stuck? Look for your error in [OneUptime's GitHub issues](https://github.com/OneUptime/oneuptime/issues), or contact support if your plan includes it.

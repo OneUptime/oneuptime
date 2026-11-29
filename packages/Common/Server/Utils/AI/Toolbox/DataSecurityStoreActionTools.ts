@@ -47,9 +47,8 @@ import DataStoreOwnerTeamService from "../../../Services/DataStoreOwnerTeamServi
 import DataStoreOwnerUserService from "../../../Services/DataStoreOwnerUserService";
 import DataStoreService from "../../../Services/DataStoreService";
 import CrudRouteWrites from "../../Database/CrudRouteWrites";
-import DataSecurityButtons, {
-  DATA_SECURITY_OPERATE_PERMISSIONS,
-} from "../../DataSecurity/DataSecurityButtons";
+import DataSecurityButtons from "../../DataSecurity/DataSecurityButtons";
+import { DATA_SECURITY_OPERATE_PERMISSIONS } from "../../DataSecurity/DataSecurityButtonPermissions";
 import {
   DATA_SECURITY_PAGE_PATHS,
   getDataSecurityPageTarget,

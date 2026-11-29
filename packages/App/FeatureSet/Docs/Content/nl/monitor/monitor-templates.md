@@ -75,7 +75,7 @@ Om één monitor te synchroniseren, klikt u op **Synchroniseren vanuit sjabloon*
 
 Na een synchronisatie meldt een samenvatting hoeveel monitoren zijn bijgewerkt. **Gedeeltelijk gesynchroniseerd** betekent dat sommige gekoppelde monitoren nog de vorige configuratie hebben, meestal omdat uw machtigingen ze niet dekken.
 
-Een synchronisatie die de criteria weghaalt waarmee een open incident of een open waarschuwing is geopend, lost die op als die was ingesteld om zichzelf op te lossen, want zonder die criteria kan niets hem meer oplossen: de tijdlijn ervan zegt waarom, en de samenvatting zegt hoeveel er zijn opgelost. Een incident of waarschuwing waarvan het sjabloon de criteria nog heeft, blijft open, en een die handmatig moet worden opgelost, laten we aan u over. Bewerkt u zelf de criteria van een monitor, in het dashboard, via de API of met Terraform, dan gebeurt hetzelfde.
+Een synchronisatie die de criteria weghaalt waarmee een open incident of een open waarschuwing is geopend, lost die op als die was ingesteld om zichzelf op te lossen, want zonder die criteria kan niets hem meer oplossen: de tijdlijn ervan zegt waarom, en de samenvatting zegt hoeveel er zijn opgelost. Een synchronisatie die de criteria houdt maar het incident of de waarschuwing eruit haalt, doet hetzelfde. Een incident of waarschuwing blijft open zolang de criteria van het sjabloon het nog bevatten, en een die handmatig moet worden opgelost, laten we aan u over. Bewerkt u zelf de criteria van een monitor, in het dashboard, via de API of met Terraform, dan gebeurt hetzelfde.
 
 ## Monitoren naar een ander sjabloon verplaatsen
 
@@ -99,7 +99,7 @@ Wat het verplaatsen doet:
 
 - De criteria, het interval en de sonde-overeenstemming van de monitoren worden vervangen door die van het sjabloon. Een open incident of open waarschuwing die hun oude criteria automatisch zouden oplossen, wordt opgelost, en de nieuwe criteria openen een nieuw incident of een nieuwe waarschuwing als het probleem er nog is. Elke netwerkapparaatmonitor blijft zijn eigen apparaat bewaken, en elke monitor die een adres of URL controleert, blijft het adres van zijn eigen apparaat controleren.
 - Namen, beschrijvingen, statusgeschiedenis, labels, eigenaren, waarden van aangepaste velden en koppelingen met incidenten blijven zoals ze zijn.
-- Een monitor die een import, een regel voor automatisch importeren of een netwerkwaarschuwingsbeleid heeft gemaakt, behoudt het sjabloon waaruit hij is gemaakt. Die regel maakt hem nooit opnieuw, en een waarschuwingsbeleid laat hem los: het verwijdert of vervangt hem niet meer.
+- Een monitor die een import, een regel voor automatisch importeren of een netwerkwaarschuwingsbeleid heeft gemaakt, behoudt het sjabloon waaruit hij is gemaakt. Die regel maakt hem nooit opnieuw, en een waarschuwingsbeleid laat hem los: het verwijdert of vervangt hem niet meer, en geeft zijn apparaat geen andere monitor, ook niet als het beleid naar een ander sjabloon wordt gezet of terwijl het zijn monitors daarheen verplaatst.
 - Een apparaat heeft één monitor van elk sjabloon. Heeft een apparaat al een monitor die er vanuit het nieuwe sjabloon voor is gemaakt, dan wordt zijn andere monitor weggelaten, en de wijziging noemt de monitor die in de weg staat: verwijder een van de twee en verplaats daarna opnieuw.
 - Een monitor van een ander type dan het sjabloon wordt weggelaten.
 

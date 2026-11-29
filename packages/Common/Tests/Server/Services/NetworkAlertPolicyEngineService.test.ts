@@ -991,6 +991,126 @@ describe("a monitor a person moved off the policy's template", () => {
 });
 
 /*
+ * #11541. While a policy pointed at another template moves its monitors
+ * there, one it has not reached yet still names the template it leaves as
+ * the one it was created from - and one a person moved before the policy was
+ * pointed elsewhere names an older template still. A person who moves such a
+ * monitor makes it theirs, and the policy that let it go is kept on it
+ * (releasedFromNetworkAlertPolicyId): the engine knows the device's monitor
+ * by that, whatever template it was created from, and makes no second.
+ */
+const THIRD_TEMPLATE_ID: ObjectID = new ObjectID(
+  "88888888-8888-4888-8888-888888888888",
+);
+
+describe("a monitor the policy let go, whatever template it was created from (#11541)", () => {
+  it("is left to them: the policy pointed at another template makes no second one", async () => {
+    // Created from the template the policy left, moved to a third by a person.
+    const moved: Monitor = monitorRow({
+      autoProvisionedNetworkDeviceId: DEVICE_ID,
+      monitorTemplateId: THIRD_TEMPLATE_ID,
+      createdFromMonitorTemplateId: OTHER_TEMPLATE_ID,
+      releasedFromNetworkAlertPolicyId: POLICY_ID,
+    });
+
+    monitorTable = [moved];
+    deviceTable = [device()];
+    policyTable = [policy()];
+
+    await NetworkAlertPolicyEngineService.reconcileDevice({
+      projectId: PROJECT_ID,
+      deviceId: DEVICE_ID,
+    });
+
+    expect(monitorCreateMock).not.toHaveBeenCalled();
+    expect(monitorsOfDevice()).toEqual([moved]);
+    expect(moved.networkAlertPolicyId).toBeUndefined();
+    expect(moved.monitorTemplateId?.toString()).toBe(
+      THIRD_TEMPLATE_ID.toString(),
+    );
+  });
+
+  it("is left to them once unlinked too, created from no template the policy names", async () => {
+    const unlinked: Monitor = monitorRow({
+      autoProvisionedNetworkDeviceId: DEVICE_ID,
+      createdFromMonitorTemplateId: OTHER_TEMPLATE_ID,
+      releasedFromNetworkAlertPolicyId: POLICY_ID,
+    });
+
+    monitorTable = [unlinked];
+    deviceTable = [device()];
+    policyTable = [policy()];
+
+    await NetworkAlertPolicyEngineService.reconcileDevice({
+      projectId: PROJECT_ID,
+      deviceId: DEVICE_ID,
+    });
+
+    expect(monitorCreateMock).not.toHaveBeenCalled();
+    expect(monitorsOfDevice()).toEqual([unlinked]);
+  });
+
+  it("settles its device in a sweep without taking the device's lock", async () => {
+    monitorTable = [
+      monitorRow({
+        autoProvisionedNetworkDeviceId: DEVICE_ID,
+        monitorTemplateId: THIRD_TEMPLATE_ID,
+        createdFromMonitorTemplateId: OTHER_TEMPLATE_ID,
+        releasedFromNetworkAlertPolicyId: POLICY_ID,
+      }),
+    ];
+    deviceTable = [device()];
+    policyTable = [policy()];
+
+    await NetworkAlertPolicyEngineService.syncPolicy({ policyId: POLICY_ID });
+
+    expect(monitorCreateMock).not.toHaveBeenCalled();
+    expect(semaphoreLockMock).not.toHaveBeenCalled();
+    expect(monitorTable).toHaveLength(1);
+  });
+
+  it("is adopted again once a person moves it onto the template the policy names", async () => {
+    const movedBack: Monitor = monitorRow({
+      autoProvisionedNetworkDeviceId: DEVICE_ID,
+      monitorTemplateId: TEMPLATE_ID,
+      createdFromMonitorTemplateId: OTHER_TEMPLATE_ID,
+      releasedFromNetworkAlertPolicyId: POLICY_ID,
+    });
+
+    monitorTable = [movedBack];
+    deviceTable = [device()];
+    policyTable = [policy()];
+
+    await NetworkAlertPolicyEngineService.syncPolicy({ policyId: POLICY_ID });
+
+    expect(monitorCreateMock).not.toHaveBeenCalled();
+    expect(movedBack.networkAlertPolicyId?.toString()).toBe(
+      POLICY_ID.toString(),
+    );
+  });
+
+  it("another policy's monitor it let go is no reason: the device still gets this policy's", async () => {
+    monitorTable = [
+      monitorRow({
+        autoProvisionedNetworkDeviceId: DEVICE_ID,
+        monitorTemplateId: THIRD_TEMPLATE_ID,
+        createdFromMonitorTemplateId: OTHER_TEMPLATE_ID,
+        releasedFromNetworkAlertPolicyId: OTHER_POLICY_ID,
+      }),
+    ];
+    deviceTable = [device()];
+    policyTable = [policy()];
+
+    await NetworkAlertPolicyEngineService.reconcileDevice({
+      projectId: PROJECT_ID,
+      deviceId: DEVICE_ID,
+    });
+
+    expect(monitorCreateMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
  * Adoption. A (device, template) monitor that already exists without an owner
  * occupies the pair Monitor's partial unique index protects, so creating a
  * second one is impossible — not slow, impossible, on this pass and on every

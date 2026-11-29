@@ -24,7 +24,7 @@ import {
   TELEMETRY_ENTITY_TYPES,
   TelemetryEntityNameMap,
   withTelemetryEntityChipMarks,
-} from "../../Utils/Telemetry/TelemetryEntityNames";
+} from "../../Utils/Telemetry/TelemetryEntityDisplay";
 import { ActiveFilter, FacetData, FacetValue } from "./types";
 
 /*

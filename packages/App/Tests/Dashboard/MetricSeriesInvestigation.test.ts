@@ -13,11 +13,9 @@ import MetricViewData from "Common/Types/Metrics/MetricViewData";
 
 /*
  * MetricSeriesInvestigation imports ModelAPI (host/cluster/service
- * lookups) and ProjectUtil, both of which transitively load
- * Common/UI/Config — which reads `window` at import time and throws in
- * this node test environment. Mocking both keeps the import graph
- * browser-free and doubles as the seam for the resolver tests (same
- * pattern as MetricsCrossSignalPivot.test.ts).
+ * lookups) and ProjectUtil. Mocking both keeps the network out and is the
+ * seam for the resolver tests: the lookups' answers, and the project they
+ * are asked in (same pattern as MetricsCrossSignalPivot.test.ts).
  */
 jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
   return {

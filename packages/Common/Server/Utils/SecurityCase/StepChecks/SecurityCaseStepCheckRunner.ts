@@ -81,7 +81,7 @@ import {
   sentence,
 } from "./StepCheck";
 import { createStepCheckEvidence } from "./StepCheckEvidenceReaders";
-import { STEP_CHECKS, getStepCheck } from "./StepCheckRegistry";
+import { getStepCheck, getStepChecks } from "./StepCheckRegistry";
 import SecurityCaseResponseNudge from "../../AI/Security/Response/SecurityCaseResponseNudge";
 import { isSecurityCaseAiResponseActive } from "../../../../Types/SecurityCase/SecurityCaseAi";
 
@@ -468,7 +468,7 @@ export default class SecurityCaseStepCheckRunner {
         values,
         isEveryStepDue: data.isEveryStepDue === true,
         evidence: data.evidence,
-        checks: data.checks || STEP_CHECKS,
+        checks: data.checks || getStepChecks(),
       });
 
       outcome = result.outcome;

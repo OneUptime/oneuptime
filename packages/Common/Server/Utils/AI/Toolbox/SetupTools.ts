@@ -142,7 +142,6 @@ import { getRecordWordsTranslator } from "../../ServerTranslation";
 import { readRequestedReaderLanguage } from "../../../../Types/ReaderLanguage";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
 import {
-  SETUP_PLAN_ORDER,
   SetupTestPageTarget,
   addMemberUsers,
   countMonitorsSetUpInPlan,
@@ -155,6 +154,7 @@ import {
   readNames,
   readWebsiteMonitors,
 } from "./SetupPlan";
+import { SETUP_PLAN_ORDER } from "./SetupPlanOrder";
 import { InvitePeopleTool, readInviteEmails } from "./SetupInviteTools";
 import { SetHowToReachMeTool } from "./SetupLadderTools";
 import { SetUpServiceMonitorTool } from "./SetupServiceMonitorTools";
@@ -4626,21 +4626,33 @@ export const AddMonitorsToStatusPageTool: ObservabilityTool = {
   },
 };
 
+let setupTools: ReadonlyArray<ObservabilityTool> | null = null;
+
 /*
  * The setup actions, in the order a plan runs them. Their names are the
  * ones Types/AI/AISetupActions gives the Dashboard (a test holds them to
- * it).
+ * it). Listed on first use, never as this module loads: three of them are
+ * their own files' (SetupInviteTools, SetupLadderTools,
+ * SetupServiceMonitorTools), which the services' import cycle can have
+ * still loading then, and a list made then held undefined for them for the
+ * life of the process (#11566).
  */
-export const SETUP_TOOLS: ReadonlyArray<ObservabilityTool> = [
-  InvitePeopleTool,
-  SetUpPagingTool,
-  AddToOnCallPolicyTool,
-  SetHowToReachMeTool,
-  SetUpWebsiteMonitoringTool,
-  SetUpServiceMonitorTool,
-  PublishStatusPageTool,
-  AddMonitorsToStatusPageTool,
-];
+export function getSetupTools(): ReadonlyArray<ObservabilityTool> {
+  if (!setupTools) {
+    setupTools = [
+      InvitePeopleTool,
+      SetUpPagingTool,
+      AddToOnCallPolicyTool,
+      SetHowToReachMeTool,
+      SetUpWebsiteMonitoringTool,
+      SetUpServiceMonitorTool,
+      PublishStatusPageTool,
+      AddMonitorsToStatusPageTool,
+    ];
+  }
+
+  return setupTools;
+}
 
 /*
  * The names Types/AI/AISetupActions gives the Dashboard, in the same

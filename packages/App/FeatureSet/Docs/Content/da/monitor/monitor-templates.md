@@ -75,7 +75,7 @@ For at synkronisere en enkelt monitor klikker du på **Synkronisér fra skabelon
 
 Efter en synkronisering siger en opsummering, hvor mange monitorer der blev opdateret. **Delvist synkroniseret** betyder, at nogle tilknyttede monitorer stadig har den tidligere konfiguration, som regel fordi dine tilladelser ikke dækker dem.
 
-En synkronisering, der fjerner de kriterier, som åbnede en åben hændelse eller advarsel, løser den, hvis den var sat til at blive løst af sig selv, for intet kunne løse den, når de kriterier var væk: dens tidslinje siger hvorfor, og opsummeringen siger, hvor mange der blev løst. En hændelse eller advarsel, hvis kriterier skabelonen stadig har, forbliver åben, og en, der skal løses manuelt, overlades til dig. Redigerer du selv en monitors kriterier, i dashboardet, via API'et eller med Terraform, sker det samme.
+En synkronisering, der fjerner de kriterier, som åbnede en åben hændelse eller advarsel, løser den, hvis den var sat til at blive løst af sig selv, for intet kunne løse den, når de kriterier var væk: dens tidslinje siger hvorfor, og opsummeringen siger, hvor mange der blev løst. En synkronisering, der beholder kriterierne, men tager hændelsen eller advarslen ud af dem, gør det samme. En hændelse eller advarsel forbliver åben, så længe skabelonens kriterier stadig har den, og en, der skal løses manuelt, overlades til dig. Redigerer du selv en monitors kriterier, i dashboardet, via API'et eller med Terraform, sker det samme.
 
 ## Flyt monitorer til en anden skabelon
 
@@ -99,7 +99,7 @@ Det gør flytningen:
 
 - Monitorernes kriterier, interval og sondeenighed erstattes af skabelonens. En åben hændelse eller advarsel, som deres gamle kriterier var sat til at løse automatisk, bliver løst, og de nye kriterier åbner en ny, hvis problemet stadig er der. Hver netværksenhedsmonitor bliver ved med at holde øje med sin egen enhed, og hver monitor, der tjekker en adresse eller URL, bliver ved med at tjekke sin egen enheds adresse.
 - Navne, beskrivelser, statushistorik, etiketter, ejere, værdier i brugerdefinerede felter og hændelsestilknytninger forbliver, som de er.
-- En monitor, som en import, en regel for automatisk import eller en netværksadvarselspolitik har oprettet, beholder den skabelon, den blev oprettet fra. Den regel opretter den aldrig igen, og en advarselspolitik slipper den: den sletter eller erstatter den ikke længere.
+- En monitor, som en import, en regel for automatisk import eller en netværksadvarselspolitik har oprettet, beholder den skabelon, den blev oprettet fra. Den regel opretter den aldrig igen, og en advarselspolitik slipper den: den sletter eller erstatter den ikke længere, og den giver dens enhed ingen anden monitor, heller ikke når politikken peges på en anden skabelon, eller mens den flytter sine monitorer dertil.
 - En enhed har én monitor fra hver skabelon. Når en enhed allerede har en monitor, der er oprettet til den fra den nye skabelon, udelades dens anden monitor, og ændringen nævner den, der står i vejen: slet en af de to, og flyt derefter igen.
 - En monitor af en anden type end skabelonens udelades.
 

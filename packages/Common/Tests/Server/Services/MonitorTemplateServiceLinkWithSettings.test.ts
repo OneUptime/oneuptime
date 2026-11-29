@@ -9,7 +9,10 @@ import MonitorCriteriaReplaced, {
 import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
-import { MonitorTemplateChangeOutcome } from "../../../Types/Monitor/MonitorTemplateChange";
+import {
+  MONITOR_NO_LONGER_THE_POLICYS,
+  MonitorTemplateChangeOutcome,
+} from "../../../Types/Monitor/MonitorTemplateChange";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import MonitorCriteriaClear from "../../../Utils/Monitor/MonitorCriteriaClear";
@@ -415,6 +418,184 @@ describe("Link Existing Monitors", () => {
       resolvedIncidentCount: 0,
       resolvedAlertCount: 0,
     });
+  });
+});
+
+/*
+ * A NETWORK ALERT POLICY'S OWN MOVE OF ITS MONITOR (#11452, #11541). It
+ * moves the monitor only while it is still the policy's, and in a write held
+ * to the version it read: a person who moves the monitor between the read
+ * and the write has it left as they chose, read again and refused.
+ */
+describe("an alert policy's own move of its monitor", () => {
+  const POLICY_ID: ObjectID = new ObjectID(
+    "77777777-7777-4777-8777-777777777777",
+  );
+
+  function policysMonitor(version: number): Monitor {
+    const monitor: Monitor = automaticMonitor();
+    monitor.networkAlertPolicyId = POLICY_ID;
+    monitor.version = version;
+    return monitor;
+  }
+
+  let heldWrites: SpyInstance<typeof MonitorService.updateOneBy>;
+
+  beforeEach(() => {
+    heldWrites = jest
+      .spyOn(MonitorService, "updateOneBy")
+      .mockResolvedValue(1 as never);
+  });
+
+  it("writes the move held to the version it read, as OneUptime, and never by its id alone", async () => {
+    reads(policysMonitor(7));
+
+    const result: Awaited<
+      ReturnType<typeof MonitorTemplateService.linkMonitor>
+    > = await MonitorTemplateService.linkMonitor({
+      monitorTemplateId: BETTER_TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      props: { isRoot: true },
+      applyTemplateSettings: true,
+      whileOwnedByAlertPolicyId: POLICY_ID,
+    });
+
+    expect(result.outcome).toBe(MonitorTemplateChangeOutcome.Changed);
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(heldWrites).toHaveBeenCalledTimes(1);
+
+    const write: Parameters<typeof MonitorService.updateOneBy>[0] =
+      heldWrites.mock.calls[0]![0];
+
+    expect(write.query).toEqual({
+      _id: MONITOR_ID.toString(),
+      version: 7,
+    });
+    expect(write.props).toEqual({ isRoot: true });
+    expect(String(write.data.monitorTemplateId)).toBe(
+      BETTER_TEMPLATE_ID.toString(),
+    );
+  });
+
+  it("refuses a monitor a person moved or unlinked before it was read: it is theirs", async () => {
+    const theirs: Monitor = automaticMonitor();
+    theirs.version = 8;
+    reads(theirs);
+
+    await expect(
+      MonitorTemplateService.linkMonitor({
+        monitorTemplateId: BETTER_TEMPLATE_ID,
+        monitorId: MONITOR_ID,
+        props: { isRoot: true },
+        applyTemplateSettings: true,
+        whileOwnedByAlertPolicyId: POLICY_ID,
+      }),
+    ).rejects.toThrow(MONITOR_NO_LONGER_THE_POLICYS);
+
+    expect(heldWrites).not.toHaveBeenCalled();
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it("reads again when a person's move landed between its read and its write, and leaves the monitor to them", async () => {
+    const theirs: Monitor = automaticMonitor();
+    theirs.version = 8;
+    jest
+      .spyOn(MonitorTemplateService, "findOneById")
+      .mockResolvedValue(betterTemplate());
+    jest
+      .spyOn(MonitorService, "findOneById")
+      .mockResolvedValueOnce(policysMonitor(7))
+      .mockResolvedValueOnce(theirs);
+    // The version moved on: nothing is written.
+    heldWrites.mockResolvedValueOnce(0 as never);
+
+    await expect(
+      MonitorTemplateService.linkMonitor({
+        monitorTemplateId: BETTER_TEMPLATE_ID,
+        monitorId: MONITOR_ID,
+        props: { isRoot: true },
+        applyTemplateSettings: true,
+        whileOwnedByAlertPolicyId: POLICY_ID,
+      }),
+    ).rejects.toThrow(MONITOR_NO_LONGER_THE_POLICYS);
+
+    expect(heldWrites).toHaveBeenCalledTimes(1);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it("tries again at the new version when another write - its status - moved it on, still the policy's", async () => {
+    jest
+      .spyOn(MonitorTemplateService, "findOneById")
+      .mockResolvedValue(betterTemplate());
+    jest
+      .spyOn(MonitorService, "findOneById")
+      .mockResolvedValueOnce(policysMonitor(7))
+      .mockResolvedValueOnce(policysMonitor(8));
+    heldWrites.mockResolvedValueOnce(0 as never);
+
+    const result: Awaited<
+      ReturnType<typeof MonitorTemplateService.linkMonitor>
+    > = await MonitorTemplateService.linkMonitor({
+      monitorTemplateId: BETTER_TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      props: { isRoot: true },
+      applyTemplateSettings: true,
+      whileOwnedByAlertPolicyId: POLICY_ID,
+    });
+
+    expect(result.outcome).toBe(MonitorTemplateChangeOutcome.Changed);
+    expect(
+      heldWrites.mock.calls.map(
+        (call: Parameters<typeof MonitorService.updateOneBy>): unknown => {
+          return call[0].query;
+        },
+      ),
+    ).toEqual([
+      { _id: MONITOR_ID.toString(), version: 7 },
+      { _id: MONITOR_ID.toString(), version: 8 },
+    ]);
+  });
+
+  it("writes the last try by the monitor's id, so a monitor other writes keep moving on is still moved", async () => {
+    jest
+      .spyOn(MonitorTemplateService, "findOneById")
+      .mockResolvedValue(betterTemplate());
+    let version: number = 0;
+    jest
+      .spyOn(MonitorService, "findOneById")
+      .mockImplementation((async (): Promise<Monitor> => {
+        version++;
+        return policysMonitor(version);
+      }) as never);
+    heldWrites.mockResolvedValue(0 as never);
+
+    const result: Awaited<
+      ReturnType<typeof MonitorTemplateService.linkMonitor>
+    > = await MonitorTemplateService.linkMonitor({
+      monitorTemplateId: BETTER_TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      props: { isRoot: true },
+      applyTemplateSettings: true,
+      whileOwnedByAlertPolicyId: POLICY_ID,
+    });
+
+    expect(result.outcome).toBe(MonitorTemplateChangeOutcome.Changed);
+    expect(heldWrites).toHaveBeenCalledTimes(4);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("a person's link holds nothing to a version: it is written by the monitor's id, as before", async () => {
+    reads(policysMonitor(7));
+
+    await MonitorTemplateService.linkMonitor({
+      monitorTemplateId: BETTER_TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      props: { isRoot: true },
+      applyTemplateSettings: true,
+    });
+
+    expect(heldWrites).not.toHaveBeenCalled();
+    expect(updateSpy).toHaveBeenCalledTimes(1);
   });
 });
 

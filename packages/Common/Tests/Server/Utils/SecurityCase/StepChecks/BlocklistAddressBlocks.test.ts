@@ -4,7 +4,7 @@ import SecurityBlockEnforcementService from "../../../../../Server/Services/Secu
 import SecurityBlockService from "../../../../../Server/Services/SecurityBlockService";
 import SecurityEventService from "../../../../../Server/Services/SecurityEventService";
 import AddressBlocks, {
-  ADDRESS_BLOCK_SOURCES,
+  getAddressBlockSources,
   AddressBlockEvidence,
   getEnforcedAddressBlocks,
 } from "../../../../../Server/Utils/SecurityCase/StepChecks/Evidence/AddressBlocks";
@@ -233,7 +233,7 @@ async function read(
 describe("the source is the project's Blocklist", () => {
   test("is named for the logs and plugged into the step's sources", () => {
     expect(SecurityBlocklistAddressBlockSource.name).toBe("Security blocklist");
-    expect(ADDRESS_BLOCK_SOURCES).toContain(
+    expect(getAddressBlockSources()).toContain(
       SecurityBlocklistAddressBlockSource,
     );
   });
