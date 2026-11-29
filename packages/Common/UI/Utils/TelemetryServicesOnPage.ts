@@ -2,6 +2,7 @@ import Service from "../../Models/DatabaseModels/Service";
 import Select from "../../Types/BaseDatabase/Select";
 import ObjectID from "../../Types/ObjectID";
 import API from "./API/API";
+import ArchiveSwitchSelect from "./ArchiveSwitchSelect";
 import ProjectUtil from "./Project";
 import RecordsById from "./RecordsById";
 import TelemetryServiceUtil from "./TelemetryService";
@@ -25,14 +26,29 @@ import { MutableRefObject, useCallback, useRef, useState } from "react";
  */
 
 /*
- * What a row's service is drawn with (ServiceElement): its name and colour -
- * and whether it is archived, which a chip naming it says (#11213).
+ * What a row's service is drawn with (ServiceElement), asked of every
+ * reader of the project's services: its name and colour.
  */
 export const TELEMETRY_ROW_SERVICE_SELECT: Select<Service> = {
   name: true,
   serviceColor: true,
-  isArchived: true,
 };
+
+/*
+ * What a page's services are read with: the above, and whether each is
+ * archived - which a chip naming it says (#11213) - for a reader who may
+ * read that (ArchiveSwitchSelect). The server refuses a whole read that
+ * selects a column its reader may not read, so the switch asked of every
+ * reader would leave one who may not read it with none of the page's
+ * services named (#11561). Decided as each read goes out.
+ */
+export const getTelemetryRowServiceSelect: () => Select<Service> =
+  (): Select<Service> => {
+    return {
+      ...TELEMETRY_ROW_SERVICE_SELECT,
+      ...(ArchiveSwitchSelect.getSelect(Service) as Select<Service>),
+    };
+  };
 
 type RowEntityId = ObjectID | string | null | undefined;
 
@@ -116,7 +132,7 @@ export function useTelemetryServicesOnPage(): TelemetryServicesOnPage {
         const records: Array<Service> = await RecordsById.read<Service>({
           modelType: Service,
           ids: toRead,
-          select: TELEMETRY_ROW_SERVICE_SELECT,
+          select: getTelemetryRowServiceSelect(),
         });
         const next: Map<string, Service> = new Map(servicesRef.current);
 

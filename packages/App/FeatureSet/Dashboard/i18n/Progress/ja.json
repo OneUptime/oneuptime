@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 68703,
+    "keys": 68789,
     "untranslated": 1434
   },
   "sameAsEnglish": [
@@ -404,6 +404,7 @@
     "vApp {{name}}",
     "vCenter",
     "vCenter ID",
+    "vCenter {{name}}",
     "vSphere Client",
     "warn",
     "web-.*",

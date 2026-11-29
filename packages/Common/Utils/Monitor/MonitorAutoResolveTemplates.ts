@@ -32,6 +32,22 @@ export interface MonitorAutoResolveTemplateIds {
   incidents: Dictionary<Array<string>>;
   // A criteria's id, and the ids of its alert templates that resolve on their own.
   alerts: Dictionary<Array<string>>;
+  /*
+   * What an incident that names no template is matched by, when not by
+   * `incidents`: only what a write took off criteria it kept sets it
+   * (ofTemplatesRemoved). Such an incident stands for every incident
+   * template of its criteria, so it is left open while its criteria has
+   * one. Unset, it is matched by `incidents`, as a check matches it.
+   */
+  incidentsNamingNoTemplate?: Dictionary<Array<string>> | undefined;
+}
+
+// The ids of a criteria's incident and alert templates, whatever they resolve.
+interface CriteriaTemplates {
+  incidentIds: Set<string>;
+  hasIncidents: boolean;
+  alertIds: Set<string>;
+  hasAlerts: boolean;
 }
 
 export default class MonitorAutoResolveTemplates {
@@ -113,22 +129,16 @@ export default class MonitorAutoResolveTemplates {
    * those of `before` whose id `after` no longer has. Nothing can resolve
    * what they opened once they are gone - a check is matched against the
    * monitor's criteria as they are - so the write resolves it itself
-   * (MonitorCriteriaReplaced, #11266). A criteria `after` keeps, by its id,
-   * goes on resolving its own records.
+   * (MonitorCriteriaReplaced, #11266). What a criteria `after` keeps, by its
+   * id, goes on resolving its records, and what it no longer has is
+   * ofTemplatesRemoved's.
    */
   public static ofCriteriaRemoved(data: {
     before: MonitorSteps | null | undefined;
     after: MonitorSteps | null | undefined;
   }): MonitorAutoResolveTemplateIds {
-    const kept: Set<string> = new Set<string>(
-      MonitorAutoResolveTemplates.getCriteriaInstances(data.after)
-        .map((criteriaInstance: MonitorCriteriaInstance): string => {
-          return criteriaInstance?.data?.id?.toString() || "";
-        })
-        .filter((id: string): boolean => {
-          return Boolean(id);
-        }),
-    );
+    const kept: Map<string, CriteriaTemplates> =
+      MonitorAutoResolveTemplates.getTemplatesByCriteria(data.after);
 
     const before: MonitorAutoResolveTemplateIds =
       MonitorAutoResolveTemplates.fromMonitorSteps(data.before);
@@ -153,11 +163,149 @@ export default class MonitorAutoResolveTemplates {
     return removed;
   }
 
+  /*
+   * WHAT A WRITE TOOK OUT OF THE CRITERIA IT KEPT (#11540): the incident and
+   * alert templates of `before`, set to resolve on their own, of a criteria
+   * `after` keeps by its id, that leave what they opened with nothing to
+   * resolve it. A check resolves a record only by the templates its criteria
+   * has now, and the record is its criteria's only while one of them is
+   * still matched to it - the match a check makes to open no second one:
+   *
+   *   - an incident that names its template, by that template alone: it is
+   *     left open once the template is gone from its criteria;
+   *   - an alert, and an incident that names no template (opened before the
+   *     server gave templates ids), by any template of its kind in the
+   *     criteria: they are left open once the criteria has none of that kind.
+   *
+   * A record still matched to a template stays as that template says: a
+   * check resolves it when the template resolves on its own, and a person
+   * does when it does not - a template whose Auto Resolve the write turned
+   * off, or the one the write put in its place set to be resolved by hand.
+   *
+   * Listed as a check reads them, with what an incident that names no
+   * template is matched by apart (incidentsNamingNoTemplate): only its
+   * criteria with no incident template left.
+   */
+  public static ofTemplatesRemoved(data: {
+    before: MonitorSteps | null | undefined;
+    after: MonitorSteps | null | undefined;
+  }): MonitorAutoResolveTemplateIds {
+    const kept: Map<string, CriteriaTemplates> =
+      MonitorAutoResolveTemplates.getTemplatesByCriteria(data.after);
+
+    const before: MonitorAutoResolveTemplateIds =
+      MonitorAutoResolveTemplates.fromMonitorSteps(data.before);
+
+    const removed: MonitorAutoResolveTemplateIds = {
+      incidents: {},
+      alerts: {},
+      incidentsNamingNoTemplate: {},
+    };
+
+    for (const [criteriaId, templateIds] of Object.entries(before.incidents)) {
+      const templates: CriteriaTemplates | undefined = kept.get(criteriaId);
+
+      if (!templates) {
+        continue;
+      }
+
+      /*
+       * A template with no id opened incidents that name none: any incident
+       * template of the criteria is matched to them.
+       */
+      const gone: Array<string> = templateIds.filter(
+        (templateId: string | undefined): boolean => {
+          return templateId
+            ? !templates.incidentIds.has(templateId)
+            : !templates.hasIncidents;
+        },
+      );
+
+      if (gone.length > 0) {
+        removed.incidents[criteriaId] = gone;
+      }
+
+      if (!templates.hasIncidents) {
+        removed.incidentsNamingNoTemplate![criteriaId] = templateIds;
+      }
+    }
+
+    for (const [criteriaId, templateIds] of Object.entries(before.alerts)) {
+      const templates: CriteriaTemplates | undefined = kept.get(criteriaId);
+
+      if (templates && !templates.hasAlerts) {
+        removed.alerts[criteriaId] = templateIds;
+      }
+    }
+
+    return removed;
+  }
+
   // True when no criteria of the monitor resolves anything on its own.
   public static isEmpty(templateIds: MonitorAutoResolveTemplateIds): boolean {
     return (
       Object.keys(templateIds.incidents).length === 0 &&
       Object.keys(templateIds.alerts).length === 0
     );
+  }
+
+  /*
+   * Every criteria of the steps that has an id, by its id, with the ids of
+   * its incident and alert templates - each step's together, as
+   * fromCriteriaInstances gathers them.
+   */
+  private static getTemplatesByCriteria(
+    monitorSteps: MonitorSteps | null | undefined,
+  ): Map<string, CriteriaTemplates> {
+    const byCriteria: Map<string, CriteriaTemplates> = new Map<
+      string,
+      CriteriaTemplates
+    >();
+
+    for (const criteriaInstance of MonitorAutoResolveTemplates.getCriteriaInstances(
+      monitorSteps,
+    )) {
+      const criteriaId: string | undefined =
+        criteriaInstance?.data?.id?.toString() || undefined;
+
+      if (!criteriaId) {
+        continue;
+      }
+
+      const templates: CriteriaTemplates = byCriteria.get(criteriaId) || {
+        incidentIds: new Set<string>(),
+        hasIncidents: false,
+        alertIds: new Set<string>(),
+        hasAlerts: false,
+      };
+
+      for (const incidentTemplate of criteriaInstance.data?.incidents || []) {
+        if (!incidentTemplate) {
+          continue;
+        }
+
+        templates.hasIncidents = true;
+
+        if (incidentTemplate.id) {
+          templates.incidentIds.add(incidentTemplate.id.toString());
+        }
+      }
+
+      for (const alertTemplate of criteriaInstance.data?.alerts || []) {
+        if (!alertTemplate) {
+          continue;
+        }
+
+        templates.hasAlerts = true;
+
+        if (alertTemplate.id) {
+          templates.alertIds.add(alertTemplate.id.toString());
+        }
+      }
+
+      byCriteria.set(criteriaId, templates);
+    }
+
+    return byCriteria;
   }
 }

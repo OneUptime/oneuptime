@@ -32,7 +32,9 @@ import {
   getTraceScanUrlMarkers,
 } from "../../../../../Utils/SecurityEvent/TelemetryScan/TraceSignals";
 import {
+  clickHousePlanLogLines,
   echoStatement,
+  echoStatementAsPlanned,
   readStatementValues,
   statementUrlQuery,
 } from "../../../../Helpers/StatementEcho";
@@ -213,24 +215,55 @@ describe("the trace read", () => {
    * ClickHouse writes a failed read down with its parameters filled in, and
    * the scan reads the logs it is written in (issue #6419): the markers and
    * phrases go hex encoded, so neither the query it logs nor the URL the
-   * client sends holds one.
+   * client sends holds one. Nor does the plan ClickHouse makes of it and
+   * prints at Trace or Debug (issue #10571): each list is decoded only as
+   * the read runs, never folded into the condition the planner prints.
    */
-  test("no marker or phrase is sent as written, in the query it logs or the URL", () => {
+  test("no marker or phrase is sent as written, in the query it logs, the URL or the plan it prints", () => {
     const echo: string = echoStatement(statement).toLowerCase();
     const url: string = statementUrlQuery(statement).toLowerCase();
+    const planLines: string = clickHousePlanLogLines(
+      echoStatementAsPlanned(statement),
+    )
+      .join("\n")
+      .toLowerCase();
 
     for (const word of [
       ...getTraceScanUrlMarkers(),
       ...PROMPT_INJECTION_PHRASES,
       ...getTraceScanSensitiveFileWords(),
+      ...getTraceScanSecretFileWords(),
     ]) {
-      expect(echo).not.toContain(word);
-      expect(url).not.toContain(word);
+      const lowered: string = word.toLowerCase();
+
+      expect({ word, inEcho: echo.includes(lowered) }).toEqual({
+        word,
+        inEcho: false,
+      });
+      expect({ word, inUrl: url.includes(lowered) }).toEqual({
+        word,
+        inUrl: false,
+      });
+      expect({ word, inPlan: planLines.includes(lowered) }).toEqual({
+        word,
+        inPlan: false,
+      });
     }
 
     expect(statement.query).toContain(
-      "multiSearchAnyCaseInsensitive(llmUserMessagePreview, CAST(unhex({p",
+      "multiSearchAnyCaseInsensitive(llmUserMessagePreview, CAST(unhex(identity({p",
     );
+  });
+
+  test("each list of words is decoded only as the read runs: all four kept out of the plan", () => {
+    const lists: Array<string> =
+      statement.query.match(
+        /CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\)/g,
+      ) || [];
+
+    expect(lists).toHaveLength(4);
+    // No hex is left for the planner to fold into the condition it prints.
+    expect(statement.query).not.toMatch(/unhex\(\{p\d+(?:_\d+)?:String\}\)/);
   });
 });
 

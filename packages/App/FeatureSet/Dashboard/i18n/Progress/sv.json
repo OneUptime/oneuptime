@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 68703,
+    "keys": 68789,
     "untranslated": 8301
   },
   "sameAsEnglish": [
@@ -543,6 +543,7 @@
     "timeout|connection refused",
     "vApp {{name}}",
     "vCenter",
+    "vCenter {{name}}",
     "vSphere Client",
     "vertical pod autoscaler",
     "via {{name}}",

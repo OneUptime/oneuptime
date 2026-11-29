@@ -768,13 +768,16 @@ export default class MonitorMaintenanceSuppression {
     const suppressed: Set<string> = new Set<string>();
 
     for (const series of input.matchesPerSeries) {
-      if (!series.fingerprint || !series.labels) {
+      // A PromQL series by the attributes its labels came from (#10559).
+      const identity: JSONObject | undefined =
+        SeriesResourceLabels.identityOf(series);
+
+      if (!series.fingerprint || !identity) {
         continue;
       }
 
-      const refs: SeriesResourceRefs = SeriesResourceLabels.extractResourceRefs(
-        series.labels,
-      );
+      const refs: SeriesResourceRefs =
+        SeriesResourceLabels.extractResourceRefs(identity);
 
       const isUnderMaintenance: boolean =
         this.intersects(refs.hostIds, input.maintained.hosts.ids) ||

@@ -1643,6 +1643,10 @@ export default class MonitorTemplateChangeRunner {
               props: state.props,
               applyTemplateSettings: state.settings.applyTemplateSettings,
               template: state.template!,
+              // Asked again in the write itself (#11541).
+              ...(state.alertPolicyId
+                ? { whileOwnedByAlertPolicyId: state.alertPolicyId }
+                : {}),
             })
           : await MonitorTemplateService.unlinkMonitor({
               ...(state.template?.id
@@ -1687,7 +1691,10 @@ export default class MonitorTemplateChangeRunner {
    * A network alert policy's change: whether the monitor is still the
    * policy's. One a person moved to another template, or unlinked, since is
    * the person's (MonitorTemplateChangeProvenance): it is left as they
-   * chose. One that is gone is left to the link, which says so.
+   * chose. One that is gone is left to the link, which says so. The link
+   * asks again in its own write (linkMonitor's whileOwnedByAlertPolicyId,
+   * #11541), so a person's move that lands after this read is never
+   * overwritten either.
    */
   private static async isStillThePolicys(
     state: ChangeRunState,

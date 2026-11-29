@@ -75,7 +75,7 @@ Pour synchroniser un seul moniteur, cliquez sur **Synchroniser depuis le modèle
 
 Après une synchronisation, un résumé indique combien de moniteurs ont été mis à jour. **Synchronisé partiellement** signifie que certains moniteurs liés ont encore la configuration précédente, généralement parce que vos autorisations ne les couvrent pas.
 
-Une synchronisation qui retire les critères à l'origine d'un incident ou d'une alerte ouverts les résout s'ils étaient configurés pour se résoudre automatiquement, car plus rien ne pourrait les résoudre une fois ces critères disparus : leur chronologie indique pourquoi, et le résumé indique combien ont été résolus. Un incident ou une alerte dont le modèle a toujours les critères reste ouvert, et celui qui doit être résolu à la main vous est laissé. Modifier vous-même les critères d'un moniteur, dans le tableau de bord, par l'API ou avec Terraform, fait de même.
+Une synchronisation qui retire les critères à l'origine d'un incident ou d'une alerte ouverts les résout s'ils étaient configurés pour se résoudre automatiquement, car plus rien ne pourrait les résoudre une fois ces critères disparus : leur chronologie indique pourquoi, et le résumé indique combien ont été résolus. Une synchronisation qui garde les critères mais en retire l'incident ou l'alerte fait de même. Un incident ou une alerte reste ouvert tant que les critères du modèle le contiennent encore, et celui qui doit être résolu à la main vous est laissé. Modifier vous-même les critères d'un moniteur, dans le tableau de bord, par l'API ou avec Terraform, fait de même.
 
 ## Déplacer des moniteurs vers un autre modèle
 
@@ -99,7 +99,7 @@ Ce que fait le déplacement :
 
 - Les critères, l'intervalle et l'accord des sondes des moniteurs sont remplacés par ceux du modèle. Les incidents et alertes ouverts que leurs anciens critères étaient configurés pour résoudre automatiquement sont résolus, et les nouveaux critères en ouvrent de nouveaux si le problème est toujours présent. Chaque moniteur Équipement réseau continue de surveiller son propre équipement, et chaque moniteur d'adresse ou d'URL continue de vérifier l'adresse de son propre équipement.
 - Les noms, les descriptions, l'historique de statut, les étiquettes, les propriétaires, les valeurs des champs personnalisés et les liens vers les incidents restent inchangés.
-- Un moniteur qu'un import, une règle d'import automatique ou une politique d'alerte réseau a créé garde le modèle à partir duquel il a été créé. Cette règle ne le recrée jamais, et une politique d'alerte le libère : elle ne le supprime ni ne le remplace plus.
+- Un moniteur qu'un import, une règle d'import automatique ou une politique d'alerte réseau a créé garde le modèle à partir duquel il a été créé. Cette règle ne le recrée jamais, et une politique d'alerte le libère : elle ne le supprime ni ne le remplace plus, et ne donne à son appareil aucun autre moniteur, même une fois la politique dirigée vers un autre modèle ou pendant qu'elle y déplace ses moniteurs.
 - Un équipement a un seul moniteur par modèle. Quand un équipement a déjà un moniteur créé pour lui à partir du nouveau modèle, son autre moniteur est exclu, et le changement nomme celui qui gêne : supprimez l'un des deux, puis déplacez de nouveau.
 - Un moniteur d'un autre type que celui du modèle est exclu.
 

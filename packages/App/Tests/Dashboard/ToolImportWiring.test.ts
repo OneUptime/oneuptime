@@ -1,10 +1,7 @@
 /*
- * The page's API module reads the browser's config and API clients when it
- * loads. Nothing here calls anything, so they are empty stand-ins.
+ * The page's API module reads the API clients when it loads. Nothing here
+ * calls anything, so they are empty stand-ins.
  */
-jest.mock("Common/UI/Config", () => {
-  return { __esModule: true, APP_API_URL: "", DOCS_URL: "" };
-});
 jest.mock("Common/UI/Utils/API/API", () => {
   return { __esModule: true, default: {} };
 });

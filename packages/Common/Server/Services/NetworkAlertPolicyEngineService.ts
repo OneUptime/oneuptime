@@ -714,16 +714,18 @@ class NetworkAlertPolicyEngineServiceClass {
     }
 
     /*
-     * The device's monitor from this template, moved by a person (issues
-     * #11260, #11266): linked to another template since, or unlinked, and
-     * let go by the policy that made it (MonitorTemplateChangeProvenance).
-     * It is the person's now. The policy makes no second one beside it, and
-     * leaves it as the person chose: nothing to adopt, nothing to create.
+     * The device's monitor from this template, or from this policy, moved by
+     * a person (issues #11260, #11266, #11541): linked to another template
+     * since, or unlinked, and let go by the policy that made it
+     * (MonitorTemplateChangeProvenance). It is the person's now. The policy
+     * makes no second one beside it, and leaves it as the person chose:
+     * nothing to adopt, nothing to create.
      */
     if (
       await this.isPolicyMonitorMovedByAPerson({
         context: context,
         device: data.device,
+        policy: data.policy,
         monitorTemplateId: data.monitorTemplateId,
       })
     ) {
@@ -819,15 +821,55 @@ class NetworkAlertPolicyEngineServiceClass {
   }
 
   /*
-   * Whether the device has a monitor created from this template that a
-   * person has moved off it - linked to another template, or unlinked - and
-   * so a monitor the policy must neither make again nor take back.
+   * Whether the device has a monitor a person has moved off the policy -
+   * linked to another template, or unlinked - and so a monitor the policy
+   * must neither make again nor take back:
+   *
+   *   - one the policy let go (releasedFromNetworkAlertPolicyId, #11541),
+   *     whatever template it was created from. While the policy's own move
+   *     to another template runs, a monitor it has not reached yet names the
+   *     template it leaves, and one a person moved before the policy was
+   *     pointed elsewhere an older one still: neither is this template's,
+   *     and each is the policy's monitor of the device all the same;
+   *   - one created from this template and moved off it - let go before the
+   *     policy it was let go from was recorded.
    */
   private async isPolicyMonitorMovedByAPerson(data: {
     context: PolicyRunContext;
     device: NetworkDevice;
+    policy: NetworkAlertPolicy;
     monitorTemplateId: ObjectID;
   }): Promise<boolean> {
+    const letGo: Monitor | null = data.policy.id
+      ? await MonitorService.findOneBy({
+          query: {
+            projectId: data.context.projectId,
+            autoProvisionedNetworkDeviceId: data.device.id!,
+            releasedFromNetworkAlertPolicyId: new ObjectID(
+              data.policy.id.toString(),
+            ),
+            // Moved onto the template, it is the policy's to adopt.
+            monitorTemplateId: QueryHelper.notEqualsOrNull(
+              data.monitorTemplateId,
+            ),
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        })
+      : null;
+
+    if (letGo) {
+      logger.debug(
+        `NetworkAlertPolicy engine: device ${data.device.id?.toString()} keeps monitor ${letGo.id?.toString()}, which policy ${data.policy.id?.toString()} let go when a person moved it; no monitor is made beside it.`,
+      );
+
+      return true;
+    }
+
     const moved: Monitor | null = await MonitorService.findOneBy({
       query: {
         projectId: data.context.projectId,
@@ -1252,11 +1294,32 @@ class NetworkAlertPolicyEngineServiceClass {
     }
 
     /*
-     * A device whose monitor from this template a person moved off it
+     * A device whose monitor a person moved off the policy
      * (isPolicyMonitorMovedByAPerson) is settled too: the policy makes it no
      * monitor, so it need not take the device's lock every sweep to find
-     * that out again.
+     * that out again. One the policy let go, whatever template it was
+     * created from (#11541), and one created from this template and moved
+     * off it.
      */
+    const letGo: Array<Monitor> = await MonitorService.findBy({
+      query: {
+        projectId: data.projectId,
+        releasedFromNetworkAlertPolicyId: data.policyId,
+        // One moved onto the template is the policy's to adopt: not settled.
+        monitorTemplateId: QueryHelper.notEqualsOrNull(data.monitorTemplateId),
+        autoProvisionedNetworkDeviceId: QueryHelper.any(notCovered),
+      },
+      select: {
+        _id: true,
+        autoProvisionedNetworkDeviceId: true,
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
     const moved: Array<Monitor> = await MonitorService.findBy({
       query: {
         projectId: data.projectId,
@@ -1278,7 +1341,7 @@ class NetworkAlertPolicyEngineServiceClass {
 
     const movedDeviceIds: Set<string> = new Set<string>();
 
-    for (const monitor of moved) {
+    for (const monitor of [...letGo, ...moved]) {
       if (monitor.autoProvisionedNetworkDeviceId) {
         movedDeviceIds.add(monitor.autoProvisionedNetworkDeviceId.toString());
       }

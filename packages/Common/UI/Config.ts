@@ -32,9 +32,24 @@ import getBrowserTelemetryConfig, {
 
 type GetAllEnvVarsFunction = () => JSONObject;
 
+/*
+ * The settings a page reads: in a browser, the ones its server writes into
+ * /env.js (window.process.env, Server/Utils/FrontendEnvironment); in Node -
+ * a test, a script or a server that imports this module - the process's
+ * own. Each global is looked up with typeof: optional chaining guards a
+ * value that is null or undefined, not a name that was never declared, so
+ * `window?.process` threw "window is not defined" in Node, and
+ * `process?.env` would in a browser that has no process. This runs as the
+ * module loads (HTTP_PROTOCOL and the rest, below), so that throw kept
+ * every module importing this one from loading in Node at all.
+ */
 export const getAllEnvVars: GetAllEnvVarsFunction = (): JSONObject => {
-  const envVars: JSONObject = window?.process?.env || process?.env || {};
-  return envVars;
+  const browserEnv: JSONObject | undefined =
+    typeof window !== "undefined" ? window.process?.env : undefined;
+  const processEnv: JSONObject | undefined =
+    typeof process !== "undefined" ? process.env : undefined;
+
+  return browserEnv || processEnv || {};
 };
 
 type GetEnvFunction = (key: string) => string;

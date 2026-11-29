@@ -1700,8 +1700,11 @@ describe("Data Retention (telemetry/data-retention)", () => {
     ).toContain(
       "this.getBillableRetentionInDays(data.retentionInDays) *\n      this.unitCostInUSD",
     );
+    // The telemetry plans are made where their class is (#11566).
     expect(
-      readCommonSource("Server/Types/Billing/MeteredPlan/AllMeteredPlans.ts"),
+      readCommonSource(
+        "Server/Types/Billing/MeteredPlan/TelemetryMeteredPlan.ts",
+      ),
     ).toContain(
       "TELEMETRY_PRICE_IN_USD_PER_GB / TELEMETRY_PRICE_RETENTION_IN_DAYS;",
     );
@@ -1736,8 +1739,9 @@ describe("Data Retention (telemetry/data-retention)", () => {
       readCommonSource("Server/Services/TelemetryUsageBillingService.ts"),
     ).toContain("retainTelemetryDataForDays: data.retentionInDays,");
 
+    // The telemetry plans, made where their class is (#11566).
     const plans: string = readCommonSource(
-      "Server/Types/Billing/MeteredPlan/AllMeteredPlans.ts",
+      "Server/Types/Billing/MeteredPlan/TelemetryMeteredPlan.ts",
     );
 
     for (const productType of [

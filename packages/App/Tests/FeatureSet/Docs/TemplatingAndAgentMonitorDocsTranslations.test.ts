@@ -163,6 +163,8 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
     ...FORM_NAMES,
     "vCenter Stopped Reporting",
     "Datacenter Hosts Not Responding",
+    // The warning on memory left in host swap, beside swapping now (#11468).
+    "VM Swapped Memory High",
     ...UNKEYED_NO_DATA,
   ],
   /*
@@ -331,6 +333,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "A cluster lost a host:",
     "Fewer VMs run than expected:",
     "A VM holds a lot of memory in host swap:",
+    // What the swapping templates read since #11468.
+    "The swapping templates read the swap-out rate",
   ],
   [OPENSTACK]: [
     "Collect the cloud's metrics",

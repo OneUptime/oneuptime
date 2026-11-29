@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Brug efter gemning udbyderens **Test** til at kontrollere forbindelsen, modelnavnet og basis-URL'en.
 
+**Ræsonnerende modeller.** En ræsonnerende model, som DeepSeek-R1, QwQ eller en Qwen3-tænkemodel, tænker, før den svarer. OneUptime udelader tænkningen fra hvert svar, resumé, postmortem og hver titel, uanset om din server sender den for sig (vLLM eller SGLang startet med en `--reasoning-parser`, DeepSeeks API, Ollama) eller lader den stå i teksten: i `<think>`-tags eller før et `</think>`, der lukker den blok, som modellens chatskabelon åbnede. Tænkningen vises eller gemmes aldrig som svaret. AI-logs gemmer kun svaret, og tænkningens tokens tæller stadig med i kaldets tokens og pris. En model, som din udbyder kun leverer streamet, som QwQ på Alibaba Cloud Model Studio, skal have `{"stream": true}` i **Yderligere parametre**: OneUptime læser det streamede svar i sin helhed.
+
 ### Selvhostet vLLM på Kubernetes (Helm)
 
 Hvis du selvhoster OneUptime med Helm-chartet, kan du køre [vLLM](https://docs.vllm.ai), en OpenAI-kompatibel inferensserver, i din klynge og levere lokale modeller på dine egne GPU'er. Ingen data forlader din infrastruktur.
@@ -300,6 +302,10 @@ Kontrollér stavningen af modelnavnet. For Ollama skal du først hente modellen 
 :::details Kontekstvinduet er for lille
 - **"…the request is larger than the model's context window"**: anmodningen kunne ikke være i modellens kontekstvindue, som regel fordi en AI-undersøgelse har samlet mange beviser. Hæv `num_ctx` i udbyderens **Yderligere parametre** eller `OLLAMA_CONTEXT_LENGTH` på Ollama-serveren; se [Ollama (selvhostet)](#ollama-selvhostet)
 - **"no user query found in messages"**: det samme problem, som Qwen rapporterer det. OneUptime sender altid spørgsmålet; Ollama smed det væk for at få resten af anmodningen til at passe
+:::
+
+:::details Modellen stoppede uden et svar
+**"The model stopped without an answer: its reply was only its reasoning."** En ræsonnerende model stoppede efter sin tænkning, før den skrev et svar eller kaldte et værktøj, så der var intet svar at vise. Prøv igen, eller vælg en anden model til udbyderen.
 :::
 
 Sidder du stadig fast? Søg efter din fejl i [OneUptimes GitHub-issues](https://github.com/OneUptime/oneuptime/issues), eller kontakt support, hvis din plan omfatter det.

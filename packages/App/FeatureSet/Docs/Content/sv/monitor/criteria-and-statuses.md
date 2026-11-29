@@ -140,6 +140,8 @@ När inget kriterium som ändrar statusen matchar behåller en övervakning som 
 
 **Utvärdera det här kriteriet bara vissa dagar och tider** anger dagarna, **Starttid** och **Sluttid** samt **Tidszon**, som börjar som din. Utanför de tiderna hoppas kriteriet över som ett inaktiverat kriterium: det matchar ingenting, så det som det öppnade löses, och utvärderingsloggen säger att det var utanför sina tider. Tiderna läses på den tidszonens klocka, så 08:00 förblir 08:00 när klockan ställs om, och tider som slutar tidigare än de börjar fortsätter in i nästa morgon.
 
+Aktiva tider som skrivs med API:et, Terraform eller MCP-servern ligger på de dagar de nämner: `startTime` och `endTime` i varje veckofönster måste infalla på dess `startDay` och `endDay` i kriteriets `activeHoursTimezone`, annars avvisas skrivningen med en `400` som nämner kriteriet och fönstret och ger en tid på den nämnda dagen att skicka. En dag som utelämnas fylls i utifrån tiden. En uppgradering av OneUptime flyttade varje sparat fönster vars tider inföll på en annan dag än den det nämnde, och inte på den dagen i någon tidszon, till dagen det nämner, vid samma tid på dygnet, och noterade det i monitorns flöde. Ett fönster som en tidszon kunde förklara lämnades orört, så att kriteriet utvärderas som förut: kriteriet visar **Aktiva tider att kontrollera** bredvid sina tider, och dess inställningar visar hur fönstret sparades. Välj de dagar du menar och spara sedan monitorn.
+
 ## När incidenter och larm öppnas och stängs
 
 Ett kriterium som deklarerar incidenter öppnar en när det matchar. När monitorn återhämtar sig stängs incidenten av sig själv, om kriteriet säger det.
@@ -352,7 +354,7 @@ Larmets kriterium ändrar ingen status, så det håller inte kvar monitorn i den
 :::
 
 :::details Incidenten förblir öppen efter att monitorn har återhämtat sig
-Öppna incidentens kriterium och fäll ut **Fler fält** i dess incident: **Lös incident automatiskt** måste vara påslaget. Tar du bort en incidents kriterium, eller synkroniserar en mall som inte längre har det, löses incidenten när den var inställd på att lösas av sig själv. En som blev kvar öppen efter ett kriterium som togs bort tidigare, eller som ska lösas manuellt, löser du själv.
+Öppna incidentens kriterium och fäll ut **Fler fält** i dess incident: **Lös incident automatiskt** måste vara påslaget. Tar du bort en incidents kriterium, eller synkroniserar en mall som inte längre har det, löses incidenten när den var inställd på att lösas av sig själv, och detsamma gäller när du tar ut incidenten ur ett kriterium du behåller, via API:t, Terraform eller en malls synkronisering. En som blev kvar öppen efter en sådan ändring i en tidigare version av OneUptime, eller som ska lösas manuellt, löser du själv.
 :::
 
 :::details Ta bort-knappen för Offline är låst
