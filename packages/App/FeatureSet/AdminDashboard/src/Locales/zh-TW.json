@@ -4691,5 +4691,14 @@
   "Behind by {{count}} hours": "落後 {{count}} 小時",
   "Behind by {{count}} hours_one": "落後 {{count}} 小時",
   "Behind by {{count}} days": "落後 {{count}} 天",
-  "Behind by {{count}} days_one": "落後 {{count}} 天"
+  "Behind by {{count}} days_one": "落後 {{count}} 天",
+  "{{probe}} is behind by {{behindBy}}: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.": "{{probe}} 已落後 {{behindBy}}：自 {{time}} 起，它的監測器已在檢查時間過後等待超過 1 分鐘，因此檢查頻率低於設定。",
+  "{{probe}} is behind on its network devices by {{behindBy}}: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.": "{{probe}} 的網路裝置輪詢已落後 {{behindBy}}：自 {{time}} 起，這些裝置已在輪詢時間過後等待超過 1 分鐘，因此輪詢頻率低於設定。",
+  "{{count}} hours_one": "{{count}} 小時",
+  "{{count}} probes": "{{count}} 個探測器",
+  "{{count}} probes_one": "{{count}} 個探測器",
+  "Probe scheduling": "探測器工作分派",
+  "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "自 {{time}} 起，{{replicas}} 對大多數探測器的工作請求都回覆忙碌，{{probes}}因此得不到工作：它們的監測器檢查延遲，或根本沒有檢查。",
+  "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "重新啟動它列出的 App 副本，並在它們的日誌中尋找探測器警示行。如果只是槽位不足，請調高 PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS：/metrics/probe-scheduling 會顯示每個副本如何向探測器分派工作。",
+  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "探測器上無需做任何變更：App 副本沒有把工作分派給它（見上方的探測器工作分派），一旦它們重新分派，它就會趕上進度。"
 }
