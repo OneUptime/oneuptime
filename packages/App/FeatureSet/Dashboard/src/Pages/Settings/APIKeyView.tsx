@@ -11,6 +11,7 @@ import {
 import ApiKeyPermissionTable, {
   ApiKeyPermissionType,
 } from "../../Components/ApiKey/ApiKeyPermissionTable";
+import ApiKeyProductAccess from "../../Components/ApiKey/ApiKeyProductAccess";
 import ApiKeyStoppedNote from "../../Components/Billing/ApiKeyStoppedNote";
 import ApiKeyHint from "../../Components/ApiKey/ApiKeyHint";
 import { ApiKeyShownOnceCopy } from "../../Components/ApiKey/ApiKeyShownOnceCopy";
@@ -57,6 +58,9 @@ const APIKeyView: FunctionComponent<PageComponentProps> = (
 ): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
   const [refresher, setRefresher] = React.useState<boolean>(false);
+  const [tableRefresh, setTableRefresh] = React.useState<string>("");
+  const [productAccessRefresh, setProductAccessRefresh] =
+    React.useState<string>("");
   const [blockPermissionCount, setBlockPermissionCount] =
     React.useState<number>(0);
   // What the Custom Roles card holds, once it says: null until then.
@@ -186,6 +190,19 @@ const APIKeyView: FunctionComponent<PageComponentProps> = (
         permissionType={ApiKeyPermissionType.AllowPermissions}
         currentProject={props.currentProject}
         customRoleCount={getCustomRoleCount(customRoles)}
+        refreshToggle={tableRefresh}
+        onPermissionCountChange={() => {
+          setProductAccessRefresh(ObjectID.generate().toString());
+        }}
+      />
+
+      {/* Unified Product Access Matrix across every product and area. */}
+      <ApiKeyProductAccess
+        apiKeyId={modelId}
+        refreshToggle={productAccessRefresh}
+        onLevelChange={() => {
+          setTableRefresh(ObjectID.generate().toString());
+        }}
       />
 
       {/*

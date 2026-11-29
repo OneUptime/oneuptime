@@ -515,7 +515,7 @@ describe("a block with labels on creating", () => {
 
     expect(refusal).toBeInstanceOf(CreateScopeException);
     expect((refusal as Error).message).toBe(
-      `You are not authorized to create this Monitor because ${Permission.CreateProjectMonitor} is in your team's permission block list for the label "Staging".`,
+      'You are not authorized to create this Monitor because Create Monitor is in your team\'s permission block list for the label "Staging".',
     );
   });
 

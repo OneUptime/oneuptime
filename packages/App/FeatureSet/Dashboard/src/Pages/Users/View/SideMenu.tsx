@@ -102,6 +102,16 @@ const UserViewSideMenu: FunctionComponent<ComponentProps> = (
           },
           icon: IconProp.Team,
         },
+        {
+          link: {
+            title: "Effective Permissions",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS] as Route,
+              { modelId: props.modelId },
+            ),
+          },
+          icon: IconProp.ShieldCheck,
+        },
       ],
     },
   ];

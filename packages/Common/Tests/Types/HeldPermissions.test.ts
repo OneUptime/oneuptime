@@ -839,7 +839,23 @@ describe("HeldPermissionsUtil.getReadForWriteRefusal", () => {
         row(Permission.ReadProjectMonitor, { isBlock: true }),
       ]),
     ).toBe(
-      `You are not authorized to delete Monitor because you may not read it: ${Permission.ReadProjectMonitor} is in your team's permission block list.`,
+      "You are not authorized to delete Monitor because you may not read it: Read Monitor is in your team's permission block list.",
+    );
+
+    // When the blocking team's name is carried on the block row, name the team directly.
+    expect(
+      refusalFor([
+        row(Permission.ReadAllOperationalResources),
+        {
+          permission: Permission.ReadProjectMonitor,
+          labelIds: [],
+          isBlockPermission: true,
+          teamName: "Security Ops",
+          _type: "UserPermission",
+        },
+      ]),
+    ).toBe(
+      'You are not authorized to delete Monitor because you may not read it: Read Monitor is in the "Security Ops" team\'s permission block list.',
     );
 
     // A block with labels only leaves the records carrying them out.

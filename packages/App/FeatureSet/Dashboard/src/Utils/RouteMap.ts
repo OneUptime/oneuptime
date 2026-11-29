@@ -1746,6 +1746,7 @@ export const UsersRoutePath: Dictionary<string> = {
 
   [PageMap.USER_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.USER_VIEW_TEAMS]: `${RouteParams.ModelID}/teams`,
+  [PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS]: `${RouteParams.ModelID}/effective-permissions`,
   [PageMap.USER_VIEW_NOTIFICATION_RULES]: `${RouteParams.ModelID}/notification-rules`,
   [PageMap.USER_VIEW_ON_CALL_READINESS]: `${RouteParams.ModelID}/on-call-readiness`,
   [PageMap.USER_VIEW_NOTIFICATION_METHODS]: `${RouteParams.ModelID}/notification-methods`,
@@ -1763,6 +1764,7 @@ export const TeamsRoutePath: Dictionary<string> = {
   [PageMap.TEAM_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.TEAM_VIEW_MEMBERS]: `${RouteParams.ModelID}/members`,
   [PageMap.TEAM_VIEW_PERMISSIONS]: `${RouteParams.ModelID}/permissions`,
+  [PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS]: `${RouteParams.ModelID}/effective-permissions`,
   [PageMap.TEAM_VIEW_COMPLIANCE]: `${RouteParams.ModelID}/compliance`,
   [PageMap.TEAM_VIEW_ON_CALL_SCHEDULES]: `${RouteParams.ModelID}/on-call-schedules`,
   [PageMap.TEAM_VIEW_CUSTOM_FIELDS]: `${RouteParams.ModelID}/custom-fields`,
@@ -10213,6 +10215,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/users/${
+      UsersRoutePath[PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS]
+    }`,
+  ),
+
   [PageMap.USER_VIEW_NOTIFICATION_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/users/${
       UsersRoutePath[PageMap.USER_VIEW_NOTIFICATION_RULES]
@@ -10295,6 +10303,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.TEAM_VIEW_PERMISSIONS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/teams/${
       TeamsRoutePath[PageMap.TEAM_VIEW_PERMISSIONS]
+    }`,
+  ),
+
+  [PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/teams/${
+      TeamsRoutePath[PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS]
     }`,
   ),
 

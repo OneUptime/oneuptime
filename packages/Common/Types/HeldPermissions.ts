@@ -58,6 +58,12 @@ export interface HeldPermissions {
   blocked: Array<Permission>;
   // What a block with labels takes away from the records carrying them.
   blockedForSomeLabels: Array<Permission>;
+  /*
+   * The team names that carry a table-wide block on each permission, when
+   * present on the permission rows (UserPermission.teamName). Omitted when
+   * no block row names a team.
+   */
+  blockedTeamNames?: Partial<Record<Permission, Array<string>>> | undefined;
 }
 
 export interface HeldPermissionsOptions {
@@ -267,6 +273,8 @@ export default class HeldPermissionsUtil {
     const allowedProjectWideSet: Set<Permission> = new Set<Permission>();
     const blockedSet: Set<Permission> = new Set<Permission>();
     const blockedForSomeLabelsSet: Set<Permission> = new Set<Permission>();
+    const blockedTeamNamesMap: Partial<Record<Permission, Array<string>>> = {};
+    let hasBlockedTeamNames: boolean = false;
 
     for (const permission of data.globalPermissions || []) {
       allowedSet.add(permission);
@@ -288,6 +296,20 @@ export default class HeldPermissionsUtil {
           blockedForSomeLabelsSet.add(row.permission);
         } else {
           blockedSet.add(row.permission);
+
+          const teamName: string =
+            typeof row.teamName === "string" ? row.teamName.trim() : "";
+
+          if (teamName) {
+            const existing: Array<string> =
+              blockedTeamNamesMap[row.permission] || [];
+
+            if (!existing.includes(teamName)) {
+              existing.push(teamName);
+              blockedTeamNamesMap[row.permission] = existing;
+              hasBlockedTeamNames = true;
+            }
+          }
         }
         continue;
       }
@@ -304,6 +326,7 @@ export default class HeldPermissionsUtil {
       allowedProjectWide: Array.from(allowedProjectWideSet),
       blocked: Array.from(blockedSet),
       blockedForSomeLabels: Array.from(blockedForSomeLabelsSet),
+      ...(hasBlockedTeamNames ? { blockedTeamNames: blockedTeamNamesMap } : {}),
     };
   }
 
@@ -613,6 +636,95 @@ export default class HeldPermissionsUtil {
   }
 
   /*
+   * Human-readable permission title for refusal messages: never leak raw enum
+   * keys like "ReadProjectIncident" to end users. Falls back to the enum value
+   * only when PermissionHelper has no title for it.
+   */
+  public static getPermissionDisplayTitle(permission: Permission): string {
+    return PermissionHelper.getPermissionTitles([permission])[0] || permission;
+  }
+
+  /*
+   * Plain-language block refusal clause naming the permission by its title
+   * (never a raw enum identifier) and naming the blocking team when known.
+   */
+  public static formatBlockRefusalClause(data: {
+    permission: Permission;
+    teamNames?: ReadonlyArray<string> | undefined;
+    teamName?: string | undefined;
+  }): string {
+    const title: string = HeldPermissionsUtil.getPermissionDisplayTitle(
+      data.permission,
+    );
+    const names: Array<string> = [];
+
+    for (const candidate of [data.teamName, ...(data.teamNames || [])]) {
+      const trimmed: string =
+        typeof candidate === "string" ? candidate.trim() : "";
+
+      if (trimmed && !names.includes(trimmed)) {
+        names.push(trimmed);
+      }
+    }
+
+    if (names.length === 1) {
+      return `${title} is in the "${names[0]}" team's permission block list`;
+    }
+
+    if (names.length > 1) {
+      return `${title} is in the ${names
+        .map((name: string): string => {
+          return `"${name}"`;
+        })
+        .join(", ")} teams' permission block list`;
+    }
+
+    return `${title} is in your team's permission block list`;
+  }
+
+  /*
+   * Same clause when multiple candidate block rows could be responsible.
+   */
+  public static formatMultipleBlockRefusalClause(data: {
+    permissions: ReadonlyArray<Permission>;
+    teamNames?: ReadonlyArray<string> | undefined;
+  }): string {
+    const titles: Array<string> = Array.from(
+      new Set<string>(
+        data.permissions.map((permission: Permission): string => {
+          return HeldPermissionsUtil.getPermissionDisplayTitle(permission);
+        }),
+      ),
+    );
+    const subject: string =
+      titles.length === 1 ? titles[0]! : `one of ${titles.join(", ")}`;
+
+    const names: Array<string> = Array.from(
+      new Set<string>(
+        (data.teamNames || [])
+          .map((name: string): string => {
+            return name.trim();
+          })
+          .filter(Boolean),
+      ),
+    );
+
+    if (names.length === 1) {
+      return `${subject} is in the "${names[0]}" team's permission block list`;
+    }
+
+    if (names.length > 1) {
+      return `${subject} is in the ${names
+        .map((name: string): string => {
+          return `"${name}"`;
+        })
+        .join(", ")} teams' permission block list`;
+    }
+
+    return `${subject} is in your team's permission block list`;
+  }
+
+  /*
    * A WRITE NEEDS A READ, on the table: why a caller may change or delete
    * none of a table's records because they may read none of them - one of
    * its read permissions taken away by a block with no labels, or none of
@@ -645,7 +757,12 @@ export default class HeldPermissionsUtil {
       });
 
     if (blockedReadPermission) {
-      return `You are not authorized to ${data.operation} ${data.recordName} because you may not read it: ${blockedReadPermission} is in your team's permission block list.`;
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: blockedReadPermission,
+        teamNames: held.blockedTeamNames?.[blockedReadPermission],
+      });
+
+      return `You are not authorized to ${data.operation} ${data.recordName} because you may not read it: ${clause}.`;
     }
 
     if (

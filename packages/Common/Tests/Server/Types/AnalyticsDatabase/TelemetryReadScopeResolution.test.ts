@@ -440,7 +440,7 @@ describe("Blocks on telemetry reads", () => {
         ]),
       ),
     ).rejects.toThrow(
-      "You are not authorized to read Log because ReadTelemetryServiceLog is in your team's permission block list.",
+      "You are not authorized to read Log because Read Logs is in your team's permission block list.",
     );
 
     expect(lookupCallCount()).toBe(0);

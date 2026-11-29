@@ -21485,6 +21485,12 @@ export interface UserPermission extends JSONObject {
    * which is Owned. An Owned row without it reaches only what the user owns.
    */
   teamId?: ObjectID | undefined;
+  /*
+   * The name of the team whose block permission this row carries, so block
+   * refusals can name the blocking team instead of saying only "your team".
+   * Populated for block rows when AccessTokenService builds the set.
+   */
+  teamName?: string | undefined;
 }
 
 export interface UserTenantAccessPermission extends JSONObject {

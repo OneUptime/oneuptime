@@ -33,6 +33,7 @@ import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedExcept
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
+  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
@@ -179,7 +180,7 @@ type BlockedMessageFunction = (permission: Permission) => string;
 const blockedMessage: BlockedMessageFunction = (
   permission: Permission,
 ): string => {
-  return `You are not authorized to create Workspace Notification Rule because ${permission} is in your team's permission block list.`;
+  return `You are not authorized to create Workspace Notification Rule because ${PermissionHelper.getTitle(permission)} is in your team's permission block list.`;
 };
 
 const LABEL_ID: ObjectID = new ObjectID("99999999-9999-4999-8999-999999999999");

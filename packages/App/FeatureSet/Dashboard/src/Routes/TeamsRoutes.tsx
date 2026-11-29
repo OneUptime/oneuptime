@@ -11,6 +11,7 @@ import TeamsViewLayout from "../Pages/Teams/View/Layout";
 import TeamsViewIndex from "../Pages/Teams/View/Index";
 import TeamsViewMembers from "../Pages/Teams/View/Members";
 import TeamsViewPermissions from "../Pages/Teams/View/Permissions";
+import TeamsViewEffectivePermissions from "../Pages/Teams/View/EffectivePermissions";
 import TeamsViewCompliance from "../Pages/Teams/View/Compliance";
 import TeamsViewOnCallSchedules from "../Pages/Teams/View/OnCallSchedules";
 import TeamsViewCustomFields from "../Pages/Teams/View/CustomFields";
@@ -105,6 +106,19 @@ const TeamsRoutes: FunctionComponent<ComponentProps> = (
             <TeamsViewPermissions
               {...props}
               pageRoute={RouteMap[PageMap.TEAM_VIEW_PERMISSIONS] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS,
+          )}
+          element={
+            <TeamsViewEffectivePermissions
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS] as Route
+              }
             />
           }
         />

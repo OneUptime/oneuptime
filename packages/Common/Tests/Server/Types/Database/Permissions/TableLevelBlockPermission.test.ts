@@ -193,7 +193,7 @@ describe("TablePermission.checkTableLevelBlockPermissions", () => {
       }).not.toThrow();
     });
 
-    it("names the blocked permission in the refusal", () => {
+    it("names the blocked permission in the refusal with its human-readable title", () => {
       expect(() => {
         TablePermission.checkTableLevelBlockPermissions(
           Incident,
@@ -203,8 +203,26 @@ describe("TablePermission.checkTableLevelBlockPermissions", () => {
           ]),
           DatabaseRequestType.Delete,
         );
+      }).toThrow("Project Member is in your team's permission block list.");
+    });
+
+    it("names the blocking team when teamName is attached to the block row", () => {
+      expect(() => {
+        TablePermission.checkTableLevelBlockPermissions(
+          Incident,
+          makeProps([
+            {
+              permission: Permission.ReadProjectIncident,
+              labelIds: [],
+              isBlockPermission: true,
+              teamName: "Restricted Contractors",
+              _type: "UserPermission",
+            },
+          ]),
+          DatabaseRequestType.Read,
+        );
       }).toThrow(
-        `${Permission.ProjectMember} is in your team's permission block list.`,
+        'Read Incident is in the "Restricted Contractors" team\'s permission block list.',
       );
     });
   });
@@ -220,9 +238,7 @@ describe("TablePermission.checkTableLevelBlockPermissions", () => {
           ]),
           DatabaseRequestType.Update,
         );
-      }).toThrow(
-        `${Permission.IncidentMember} is in your team's permission block list.`,
-      );
+      }).toThrow("Incident Member is in your team's permission block list.");
     });
 
     /*

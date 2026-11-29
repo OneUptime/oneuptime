@@ -126,7 +126,7 @@ describe("Analytics tables read block rows as the database tables do", () => {
 
     expect(refusal).toBeInstanceOf(NotAuthorizedException);
     expect((refusal as Error).message).toContain(
-      `because ${Permission.ReadTelemetryServiceMetrics} is in your team's permission block list`,
+      "because Read Metrics is in your team's permission block list",
     );
   });
 

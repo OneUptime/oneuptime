@@ -638,7 +638,7 @@ describe("RuleRunPermission.assertCanRun - blocks on some labels", () => {
       );
     }).toThrow(
       new NotAuthorizedException(
-        `You are not authorized to update Monitor because ${Permission.EditProjectMonitor} is in your team's permission block list.`,
+        "You are not authorized to update Monitor because Edit Monitor is in your team's permission block list.",
       ),
     );
   });
