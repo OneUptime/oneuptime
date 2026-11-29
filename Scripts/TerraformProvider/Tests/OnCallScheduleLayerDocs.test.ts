@@ -2,10 +2,11 @@
  * An on-call schedule layer's rotation and restriction times are JSON, and the
  * API's schema says nothing of their shape: its page said only "A JSON value:
  * write it with jsonencode()", and its example left both out. Readers worked
- * the shapes out by trial and error, one key is spelled restictionType, and a
- * weekly window's weekday comes from its timestamps
+ * the shapes out by trial and error, one key was spelled restictionType, and
+ * a weekly window's weekday comes from its timestamps
  * (OneUptime/terraform-provider-oneuptime#11). The page now applies both in
  * its example and describes every shape between the example and the schema.
+ * Since OneUptime/oneuptime#11514 it writes the type under restrictionType.
  */
 
 import fs from "fs";
@@ -120,7 +121,8 @@ describe("the on-call schedule layer's example", () => {
     expect(example).toContain("restriction_times = jsonencode({");
   });
 
-  test("uses the shapes the server reads, spelling and all", () => {
+  // The type's name, which every server since 18.0.0 reads (#11514).
+  test("uses the shapes the server reads, the type under restrictionType", () => {
     const example: string = exampleOf(layerDoc);
 
     expect(example).toContain('_type = "Recurring"');
@@ -128,9 +130,9 @@ describe("the on-call schedule layer's example", () => {
       'intervalCount = { _type = "PositiveNumber", value = 1 }',
     );
     expect(example).toContain('_type = "RestrictionTimes"');
-    expect(example).toContain('restictionType = "Weekly"');
-    expect(example).toContain('restictionType = "None"');
-    expect(example).not.toContain("restrictionType");
+    expect(example).toContain('restrictionType = "Weekly"');
+    expect(example).toContain('restrictionType = "None"');
+    expect(example).not.toContain("restictionType");
   });
 
   test("gives each weekday a window of its own, dated on that weekday", () => {
@@ -221,11 +223,48 @@ describe("the on-call schedule layer's guide", () => {
     );
   });
 
-  // The older spelling in answers goes (OneUptime/oneuptime#11456).
-  test("says restictionType in answers is deprecated, when it stops, and to write restrictionType on 18.0.0 and later", () => {
-    expect(layerDoc).toContain("On 18.0.0 and later, write `restrictionType`");
+  /*
+   * The older spelling in answers goes in the first major version released
+   * on or after 1 June 2027 (OneUptime/oneuptime#11456); the provider reads
+   * a configuration's restictionType as restrictionType, so one written with
+   * it keeps applying (#11514).
+   */
+  test("every fragment writes the type under restrictionType", () => {
+    expect(layerDoc).toContain('value = { restrictionType = "None" }');
+    expect(layerDoc).toContain('restrictionType = "Daily"');
+    expect(layerDoc).toContain('restrictionType = "Weekly"');
+    expect(layerDoc).not.toMatch(/restictionType\s*=/);
+  });
+
+  test("says to write restrictionType, and restictionType on a server before 18.0.0, in one sentence", () => {
     expect(layerDoc).toContain(
-      "sending the type back under `restictionType` is deprecated, and stops in the first major version released on or after 1 June 2027",
+      "Write its type under `restrictionType`, as the examples do: OneUptime 18.0.0 and later read it",
+    );
+    const beforeEighteen: Array<string> = layerDoc
+      .split(/(?<=\.)\s+/)
+      .filter((sentence: string): boolean => {
+        return sentence.includes("before 18.0.0");
+      });
+    expect(beforeEighteen).toEqual([
+      'A server before 18.0.0 reads only the older spelling, `restictionType`, without the second "r", and ignores any other, so on one of them write `restictionType` instead.',
+    ]);
+  });
+
+  test("says a configuration that writes restictionType keeps applying, and how long answers carry it", () => {
+    expect(layerDoc).toContain(
+      "A configuration that writes `restictionType` keeps applying with no changes on any server.",
+    );
+    expect(layerDoc).toContain(
+      "OneUptime sends the type back under both spellings until the first major version released on or after 1 June 2027, and under `restrictionType` alone from then on",
+    );
+    expect(layerDoc).toContain(
+      "the provider reads a configuration's `restictionType` as `restrictionType` when it compares it with what OneUptime sends back",
+    );
+  });
+
+  test("says which provider versions compare the key as it is written, and what to do with one", () => {
+    expect(layerDoc).toContain(
+      "Versions of the provider up to 18.1.0 compare the key as it is written: with one of them, write `restrictionType`, or upgrade the provider, before you upgrade OneUptime to that major version.",
     );
   });
 

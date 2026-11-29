@@ -8,6 +8,7 @@ import LogScrubRuleService from "../../../Server/Services/LogScrubRuleService";
 import TraceScrubRuleService from "../../../Server/Services/TraceScrubRuleService";
 import { Results } from "../../../Server/Services/AnalyticsDatabaseService";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
+import { readStatementValues } from "../../Helpers/StatementEcho";
 import HashedAddressSearch, {
   HashedAddressTokens,
 } from "../../../Server/Utils/Telemetry/HashedAddressSearch";
@@ -102,12 +103,21 @@ const capture: (service: unknown) => void = (service: unknown): void => {
     }) as never);
 };
 
-// Every value a statement binds, lists spread: what ClickHouse compares.
+/*
+ * Every value a statement binds, lists spread: what ClickHouse compares -
+ * hex encoded text decoded, as the query decodes it. The address and its
+ * token are sent kept out of ClickHouse's records (#11623), so they are
+ * never what query_params holds as written.
+ */
 const boundValues: (statement: Statement) => Array<string> = (
   statement: Statement,
 ): Array<string> => {
-  return Object.values(statement.query_params).flatMap(
+  return readStatementValues(statement).flatMap(
     (value: unknown): Array<string> => {
+      if (value === undefined) {
+        return [];
+      }
+
       return Array.isArray(value)
         ? value.map((entry: unknown): string => {
             return String(entry);
@@ -278,9 +288,12 @@ describe("every read of logs compares the address and its token", () => {
 
     const statement: Statement = lastStatement();
 
-    // The body (a column bound by name) contains the text or its hashed form, in one bracket.
+    /*
+     * The body (a column bound by name) contains the text or its hashed
+     * form, in one bracket - both kept out of ClickHouse's records (#11623).
+     */
     expect(statement.query).toMatch(
-      /\(\{p\d+:Identifier\} ILIKE \{p\d+:String\} OR \{p\d+:Identifier\} ILIKE \{p\d+:String\}\)/,
+      /\(\{p\d+:Identifier\} ILIKE unhex\(identity\(\{p\d+:String\}\)\) OR \{p\d+:Identifier\} ILIKE unhex\(identity\(\{p\d+:String\}\)\)\)/,
     );
     expect(boundValues(statement)).toEqual(
       expect.arrayContaining([`%${ADDRESS}%`, `%${TOKEN}%`, ADDRESS, TOKEN]),
@@ -471,8 +484,9 @@ describe("the charts, facets and exports compare the token as the list does", ()
       hashedAddresses: tokens,
     });
 
+    // Both kept out of ClickHouse's records (#11623).
     expect(lastStatement().query).toMatch(
-      /\(body ILIKE \{p\d+:String\} OR body ILIKE \{p\d+:String\}\)/,
+      /\(body ILIKE unhex\(identity\(\{p\d+:String\}\)\) OR body ILIKE unhex\(identity\(\{p\d+:String\}\)\)\)/,
     );
     expect(boundValues(lastStatement())).toEqual(
       expect.arrayContaining([`%${ADDRESS}%`, `%${TOKEN}%`, ADDRESS, TOKEN]),

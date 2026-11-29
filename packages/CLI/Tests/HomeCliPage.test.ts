@@ -433,8 +433,11 @@ describe("the website's CLI page, run through the real program", () => {
     expect(asking.sort()).toEqual(Object.keys(ANSWERS).sort());
   });
 
-  it("logs in as the page says, without asking OneUptime anything", async () => {
+  it("logs in as the page says, verifying the credentials against OneUptime", async () => {
     const [login] = readPipeline(page.firstCommands.login) as [ShellWords];
+    mockExecuteApiRequest.mockResolvedValueOnce({
+      data: [{ _id: PROJECT_ID["value"], name: "Production" }],
+    });
     const run: Run = await runPageCommand(login, false);
 
     expect(run.errors).toEqual([]);
@@ -442,7 +445,12 @@ describe("the website's CLI page, run through the real program", () => {
     expect(run.successMessages).toEqual([
       'Logged in successfully. Context "default" is now active.',
     ]);
-    expect(mockExecuteApiRequest).not.toHaveBeenCalled();
+    expect(mockExecuteApiRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiPath: "/project",
+        operation: "list",
+      }),
+    );
   });
 
   it.each(

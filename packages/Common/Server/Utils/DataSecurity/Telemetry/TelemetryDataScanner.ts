@@ -1085,16 +1085,46 @@ function appendMetricPointColumns(
   statement.append(tableOf(source.table));
 }
 
+/*
+ * The metric a read is of, by its name: `name = <it>` for a name that is a
+ * key (isMetricNameAKey); `name IN <a set of it>` for one a detector finds
+ * a value in - a name built from a user's email - which no record
+ * ClickHouse keeps may hold (#11623). The set is kept out of the plan,
+ * built from a subquery the primary key prunes by as by the name, so the
+ * read reads what it did (measured on ClickHouse 24.8 and 26.7). A name
+ * that is a key stays a constant: a read of a hundred metrics plans in
+ * the time it did.
+ */
+export function buildMetricNameCondition(
+  metricName: string,
+  customDetectors: ReadonlyArray<ScanDetector> = [],
+): Statement {
+  if (isMetricNameAKey(metricName, customDetectors)) {
+    return SQL`name = ${{
+      type: TableColumnType.Text,
+      value: metricName,
+    }}`;
+  }
+
+  return SQL`name IN ${{
+    type: TableColumnType.Text,
+    value: new Includes([metricName]),
+    keepOutOfPlan: true,
+  }}`;
+}
+
 // A metric's newest minute, by its place in the primary key.
 function appendNewestMinuteOf(
   statement: Statement,
   metric: MetricToRead,
+  customDetectors: ReadonlyArray<ScanDetector> | undefined,
 ): void {
+  statement.append("(");
   statement.append(
-    SQL`(name = ${{
-      type: TableColumnType.Text,
-      value: metric.metricName,
-    }} AND primaryEntityId = ${{
+    buildMetricNameCondition(metric.metricName, customDetectors || []),
+  );
+  statement.append(
+    SQL` AND primaryEntityId = ${{
       type: TableColumnType.Text,
       value: metric.ownerId,
     }} AND time >= ${{
@@ -1127,6 +1157,8 @@ export function buildTelemetryMetricSampleStatement(
     metrics: Array<MetricToRead>;
     perMetric: number;
     caps: TelemetrySampleCaps;
+    // The project's own types, which make a name that holds one a value (isMetricNameAKey).
+    customDetectors?: ReadonlyArray<ScanDetector> | undefined;
   },
 ): Statement {
   const source: SourceDefinition = SOURCES[TelemetrySampleSource.Metrics];
@@ -1147,7 +1179,7 @@ export function buildTelemetryMetricSampleStatement(
       statement.append(" OR ");
     }
 
-    appendNewestMinuteOf(statement, metric);
+    appendNewestMinuteOf(statement, metric, data.customDetectors);
   });
   statement.append(
     SQL`) LIMIT 1 BY cityHash64(primaryEntityId, name, attributes)) LIMIT ${{
@@ -1175,6 +1207,7 @@ export function buildTelemetryLargeMetricSampleStatement(
     metrics: Array<MetricToRead>;
     perMetric: number;
     caps: TelemetrySampleCaps;
+    customDetectors?: ReadonlyArray<ScanDetector> | undefined;
   },
 ): Statement {
   const source: SourceDefinition = SOURCES[TelemetrySampleSource.Metrics];
@@ -1185,7 +1218,7 @@ export function buildTelemetryLargeMetricSampleStatement(
     appendMetricPointColumns(statement, data.caps);
     appendWhere(statement, source, data);
     statement.append(" AND ");
-    appendNewestMinuteOf(statement, metric);
+    appendNewestMinuteOf(statement, metric, data.customDetectors);
     statement.append(
       SQL` LIMIT ${{
         type: TableColumnType.Number,
@@ -2928,7 +2961,14 @@ async function sampleMetrics(
         metrics: Array<MetricToRead>;
         perMetric: number;
         caps: TelemetrySampleCaps;
-      } = { ...context.window, metrics: chunk, perMetric, caps };
+        customDetectors?: ReadonlyArray<ScanDetector> | undefined;
+      } = {
+        ...context.window,
+        metrics: chunk,
+        perMetric,
+        caps,
+        customDetectors: context.options.customDetectors,
+      };
 
       rows = await runRead(
         source,

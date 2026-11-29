@@ -2,6 +2,7 @@
   "ui": {
     "docs": "दस्तावेज़",
     "documentation": "दस्तावेज़ीकरण",
+    "apiReference": "API संदर्भ",
     "homePage": "मुख्य पृष्ठ",
     "menu": "मेनू",
     "openNavigation": "नेविगेशन खोलें",
@@ -252,7 +253,7 @@
     "Running a Runbook": "Runbook चलाना",
     "Runbook Triggers": "Runbook ट्रिगर",
     "Runbook Variables": "Runbook वेरिएबल",
-    "Runbook Agents": "Runbook एजेंट",
+    "Runners": "Runners",
     "Runbook Configuration & Safety": "Runbook कॉन्फ़िगरेशन और सुरक्षा",
     "Forms Overview": "फ़ॉर्म का अवलोकन",
     "Building a Form": "फ़ॉर्म बनाना",

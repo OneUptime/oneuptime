@@ -378,6 +378,40 @@ export function getHintsOfKey(key: string): ReadonlySet<string> {
 }
 
 /*
+ * A NUMBER UNDER A KEY THAT NAMES NOTHING, AS DATA SECURITY READS IT
+ * (#11565).
+ *
+ * The table stores a number as its text, and Data Security finds a value
+ * of some types in a number's digits alone, with no word or key beside
+ * them: a card number sent as a JSON number, payment.ref: 4539148803436467,
+ * is one by its shape, its brand's range and length and its Luhn check.
+ * Its coverage counts the type's rule for that finding, so the rule hides
+ * such a number too - where the type's own detectors find a value in its
+ * text and validate it, never by the type's looser pattern (sixteen digits
+ * of any kind, ten for a phone number), so a timestamp, a count or an id
+ * that passes no check stays the number it is. An id that does pass every
+ * check is a card number to Data Security as well, and is hidden with it.
+ * A number the detectors find nothing in, or only a value that needs a word
+ * a number has none of, is kept: null.
+ */
+function readsNumberAlone(
+  detectors: ReadonlyArray<DataTypeDetector>,
+  value: number,
+): FoundUnderKey | null {
+  if (!Number.isFinite(value)) {
+    return null;
+  }
+
+  const findRanges: (text: string) => Array<TextRange> = (
+    text: string,
+  ): Array<TextRange> => {
+    return findDetectorRanges(detectors, text);
+  };
+
+  return findRanges(String(value)).length > 0 ? { findRanges } : null;
+}
+
+/*
  * A RULE OF A TYPE DATA SECURITY FINDS BY A KEY OR A WORD READS A VALUE
  * UNDER ITS KEY AS DATA SECURITY READS IT (#11383, #11500, #11502).
  *
@@ -399,7 +433,9 @@ export function getHintsOfKey(key: string): ReadonlySet<string> {
  *    (TextReadings.findDetectorRanges) - and so is a number sent under
  *    such a key, 536221234 under `customer.ssn`, which the table stores and
  *    Data Security reads as its text; under any other key a number stays
- *    the number it is, as a timestamp or an id must;
+ *    the number it is, as a timestamp or an id must - unless the type's
+ *    detectors find a value in its digits alone, as a card number's, which
+ *    Data Security finds there too (readsNumberAlone, #11565);
  *  - a list or a map is read as the JSON text the table stores it as
  *    (ScrubStoredText), with its key's name for that word when it hints the
  *    type, as Data Security reads it there: a map's key is a word right
@@ -432,12 +468,16 @@ function readsUnderKey(data: {
 
     // A text, or a number, which the table stores and Data Security reads as its text.
     if (typeof value === "string" || typeof value === "number") {
-      return hinted
-        ? {
-            findRanges: (text: string): Array<TextRange> => {
-              return data.findRanges(text, hinted);
-            },
-          }
+      if (hinted) {
+        return {
+          findRanges: (text: string): Array<TextRange> => {
+            return data.findRanges(text, hinted);
+          },
+        };
+      }
+
+      return typeof value === "number"
+        ? readsNumberAlone(data.detectors, value)
         : null;
     }
 

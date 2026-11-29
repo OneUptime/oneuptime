@@ -707,8 +707,10 @@ const ethereumDetector: DataTypeDetector = {
  * words - and in a URL (#11199): an IBAN with %20 or "+" between its
  * groups, iban=DE44+5001+0517+5407+3249+31, a code after its words written
  * so, security+code=123, exp=04%2F27. The card's own detectors read so
- * already. Not a wallet's address: base58, bech32 or hex, never typed in
- * groups, nor in another script's digits.
+ * already. And a wallet's address (#11340): never typed in groups, but in a
+ * URL inside another's query string it follows an escaped "=", which its
+ * own look-behind refuses as written - next=%2Fpay%3Faddr%3D0x5290... - and
+ * the words beside it may be written as a query string writes them.
  */
 export const FINANCIAL_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   groupedCardDetector,
@@ -723,9 +725,9 @@ export const FINANCIAL_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   withEveryReading(sortCodeDetector),
   withEveryReading(ifscDetector),
   withEveryReading(bsbDetector),
-  bitcoinLegacyDetector,
-  bitcoinBech32Detector,
-  ethereumDetector,
+  withEveryReading(bitcoinLegacyDetector),
+  withEveryReading(bitcoinBech32Detector),
+  withEveryReading(ethereumDetector),
 ];
 
 export default FINANCIAL_DETECTORS;

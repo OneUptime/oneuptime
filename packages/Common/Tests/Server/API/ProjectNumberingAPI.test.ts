@@ -442,13 +442,19 @@ describe("who may read the numbering", () => {
       ).toEqual(getNumberingReadPermissions());
     }
 
+    /*
+     * Every member reads it through Project User and every key through
+     * Project API Key. The SSO marker read it until #11653: a session that
+     * has not signed in with the SSO its project requires reads none of it.
+     */
     expect(getNumberingReadPermissions()).toEqual([
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ]);
   });
 });

@@ -97,9 +97,12 @@ oneuptime resources
 
 | 命令 | 作用 | 瞭解更多 |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | 將 API 金鑰和位址儲存為情境 | [驗證](/docs/cli/authentication#登入) |
+| `oneuptime login [api-key] [instance-url]` | 驗證並將 API 金鑰和位址儲存為情境 | [驗證](/docs/cli/authentication#登入) |
 | `oneuptime context list`, `use`, `current`, `delete` | 列出、切換、顯示和刪除已儲存的情境 | [驗證](/docs/cli/authentication#情境) |
 | `oneuptime whoami` | 顯示下一個命令將使用的 URL 和 API 金鑰，加上 `--check` 時還會顯示 OneUptime 是否接受該金鑰 | [驗證](/docs/cli/authentication#檢查-cli-將使用什麼) |
+| `oneuptime doctor` | 檢查憑證、伺服器可達性、CLI 版本相符性以及管理員健康狀態 | [命令參考](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | 依服務、嚴重等級或時間篩選查詢或即時追蹤應用程式日誌 | [命令參考](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | 輸出適用於 `bash`、`zsh` 或 `fish` 的 Shell 補全指令碼 | [命令參考](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | 為圖表和 OneUptime AI 記錄一次部署或其他變更 | [部署與變更](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | 讓專案的資料檢查與你儲存庫中的一個檔案一致 | [命令參考](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | 在建置之後把 dbt 專案的產物傳送到資料可觀測性 | [命令參考](/docs/cli/command-reference#oneuptime-dbt-upload) |

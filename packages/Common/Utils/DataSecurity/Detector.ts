@@ -146,6 +146,29 @@ export interface DataTypeDetector {
   readsPlusAsSpace?: boolean | undefined;
 
   /*
+   * Whether a "+" is one of the value's own characters - an email address's
+   * local part, jane+news@example.com, a base64 secret's - rather than a
+   * number's sign. In a text a form wrote, a detector that reads it as a
+   * URL's query string reads it reads it so alone, a form's "+" a space
+   * (TextReadings' detectorReadingsFor): read as a "+", it made a number of
+   * what is none, (718)+487-63058 an international one. One of these reads
+   * the text with its escapes read alone too, as it did before it read a
+   * query string's "+" (#11340): an address a writer escaped but for its
+   * "+", jane+news%40example.com, is found whole.
+   */
+  readsPlusAsItsOwn?: boolean | undefined;
+
+  /*
+   * Whether a candidate that starts or ends inside an escape's hex digits
+   * as written is taken as written, as an IP address is: 99%2001::1 may be
+   * a percent sign glued to an address as much as an escape, and an IPv6
+   * zone is written beside one, fe80::1%25eth0 (#10467). A number's
+   * detector that reads a query string leaves such a candidate, which the
+   * text as its escapes read holds whole (#11199, isGluedToAnEscape).
+   */
+  takesWhatIsGluedToAnEscape?: boolean | undefined;
+
+  /*
    * Whether the text is also read with a number's fullwidth signs and
    * separators read as their ASCII characters (FullwidthForms.ts, #11115):
    * the plus sign ＋, the hyphen －, the parentheses （ ）, the full stop ．,
@@ -183,6 +206,16 @@ export interface DataTypeDetector {
    * More is fine, never less.
    */
   prefilter?: string | undefined;
+
+  /*
+   * For a detector whose prefilter is written by hand: the expression that
+   * matches at least every text its pattern matches once read as a URL's
+   * query string reads it (readsPlusAsSpace) - the very same for a pattern
+   * that takes no space, whose every match there is one of the text's own
+   * runs of characters. None when it cannot be said: then the type's search
+   * reads every record, as it must (DetectorPrefilter).
+   */
+  plusAsSpacePrefilter?: string | undefined;
 }
 
 /*
@@ -194,9 +227,12 @@ export interface DataTypeDetector {
  * fullwidth, its signs and separators too (#11115): １９８５／０３／１２,
  * ５３６－２２－８７３１, its groups set apart by another dash (#11385):
  * 536–22–8731, and its letters typed in fullwidth too: ＧＢ８２ＷＥＳＴ…,
- * ＳＷ１Ａ ２ＡＡ. For a detector of a number, of a code a bank or a card
- * has, or of a value written in groups: the same value whatever the
- * writing, proven by the same checks.
+ * ＳＷ１Ａ ２ＡＡ. Every built-in detector reads so (#11340): a MAC address
+ * its colons escaped, mac=00%3A1a%3A2b%3A3c%3A4d%3A5e, a coordinate pair
+ * its comma, ll=37.7749%2C-122.4194, a VIN after vin%3D, the words before
+ * an advertising ID written ad+id=, a secret, an address and a document's
+ * marking alike - the same value whatever the writing, proven by the same
+ * checks.
  */
 export function withEveryReading(detector: DataTypeDetector): DataTypeDetector {
   return {

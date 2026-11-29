@@ -35,12 +35,15 @@
  *   skip              say so, and succeed: the SBOMs and reports of the run
  *                     that published it stay as they are;
  *   verify-checksums  succeed only when the release holds the checksums file
- *                     among <file>s, byte for byte, and every file it lists,
- *                     each with the SHA-256 it lists: the files this run built
- *                     are the published ones, so the package managers this
- *                     run publishes to get the release's own checksums. A
- *                     second build of the same commit is the same bytes
- *                     (agents/InfrastructureAgent/.goreleaser.yaml);
+ *                     among <file>s, byte for byte, every file it lists,
+ *                     each with the SHA-256 it lists, and every other <file>
+ *                     (the MSIs and their SBOMs, made after the checksums
+ *                     file) with its own: the files this run built are the
+ *                     published ones, so the package managers this run
+ *                     publishes to get the release's own checksums. A second
+ *                     build of the same commit is the same bytes
+ *                     (agents/InfrastructureAgent/.goreleaser.yaml and
+ *                     build-msi.sh);
  *   (none)            refuse, and fail.
  *
  * It reads GITHUB_TOKEN (or GH_TOKEN) and GITHUB_API_URL, as Actions sets
@@ -302,7 +305,11 @@ async function readRelease(github, options, delays, wait, log) {
 /*
  * Whether a published release holds the files this run built, as their
  * checksums file lists them: [] when it holds that file, byte for byte, and
- * every file it lists, each with the SHA-256 it lists.
+ * every file it lists, each with the SHA-256 it lists, and every other file
+ * given, each with its own SHA-256. Those are the files the checksums file
+ * cannot list, as they are made after it: the infrastructure agent's MSIs
+ * and their SBOMs, which build-msi.sh makes after GoReleaser, the same bytes
+ * for the same commit too (#11504).
  */
 function differencesFromChecksums(release, files) {
   const sumsFiles = files.filter((file) => {
@@ -342,7 +349,31 @@ function differencesFromChecksums(release, files) {
       `GitHub keeps no SHA-256 of its ${sumsFile.name}, so it cannot be compared`,
     );
   }
+  for (const file of unlistedFiles(files, sumsFile, sums)) {
+    const asset = assets.get(file.name);
+    if (!asset) {
+      differences.push(`${file.name} is not on it, and this run built it`);
+      continue;
+    }
+    const actual = sha256OfAsset(asset);
+    if (!actual) {
+      differences.push(
+        `GitHub keeps no SHA-256 of its ${file.name}, so it cannot be compared`,
+      );
+    } else if (actual !== file.sha256) {
+      differences.push(
+        `its ${file.name} has SHA-256 ${actual}, and this run built ${file.sha256}`,
+      );
+    }
+  }
   return differences;
+}
+
+// The files given that the checksums file does not list, nor is.
+function unlistedFiles(files, sumsFile, sums) {
+  return files.filter((file) => {
+    return file !== sumsFile && !sums.has(file.name);
+  });
 }
 
 /*
@@ -477,12 +508,22 @@ async function main(
           `${published}, and with other files than this run built: nothing was attached, and the jobs that publish them elsewhere must not run: apt, yum, Homebrew and winget must get the published files' checksums, not these.`,
         );
       }
+      const sumsFile = files.find((file) => {
+        return /_checksums\.txt$/.test(file.name);
+      });
+      const unlisted = unlistedFiles(
+        files,
+        sumsFile,
+        parseSums(fs.readFileSync(sumsFile.path, "utf8")),
+      ).map((file) => {
+        return file.name;
+      });
       log(
-        `${published}, with exactly the files this run built (its ${
-          files.find((file) => {
-            return /_checksums\.txt$/.test(file.name);
-          }).name
-        } and every file it lists): nothing to attach.`,
+        `${published}, with exactly the files this run built (its ${sumsFile.name} and every file it lists${
+          unlisted.length > 0
+            ? `, and the ${unlisted.length} it cannot list: ${unlisted.join(", ")}`
+            : ""
+        }): nothing to attach.`,
       );
       return 0;
     }

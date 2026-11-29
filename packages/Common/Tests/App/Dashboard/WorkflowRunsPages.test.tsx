@@ -579,10 +579,7 @@ describe.each(RUN_PAGES)("$name", (page: RunPage) => {
   test("a test run can be filtered on", async () => {
     await renderRunPage(page);
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "More options" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Filter" }));
+    fireEvent.click(await screen.findByTestId("model-table-filter-button"));
 
     expect(await screen.findByText("Test Run")).toBeInTheDocument();
   });

@@ -27,6 +27,7 @@ import LinkedTo, {
   LINKED_TO_QUERY_KEY,
 } from "../../../../Types/BaseDatabase/LinkedTo";
 import Columns from "../../../../Types/Database/Columns";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
 import RelationReadersUtil, {
   NoneReadReason,
 } from "../../../../Types/Database/RelationReadersUtil";
@@ -83,7 +84,7 @@ export default class QueryPermission {
     props: DatabaseCommonInteractionProps,
     options?: RecordScopeOptions | undefined,
   ): void {
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     /*
      * What the caller holds, read the way the select check reads it
@@ -464,7 +465,7 @@ export default class QueryPermission {
     query: Query<TBaseModel>,
     props: DatabaseCommonInteractionProps,
   ): void {
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     /*
      * A WHERE clause reads a value just as surely as a SELECT does, one guess

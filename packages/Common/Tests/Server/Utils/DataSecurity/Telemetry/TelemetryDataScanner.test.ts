@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { readStatementValues } from "../../../../Helpers/StatementEcho";
 import RumApplication from "../../../../../Models/DatabaseModels/RumApplication";
 import Service from "../../../../../Models/DatabaseModels/Service";
 import AnalyticsDatabaseService, {
@@ -1652,8 +1653,17 @@ describe("a service's metrics", () => {
     );
   }
 
+  /*
+   * A statement's values as the query reads them, lists spread: a metric
+   * name a detector finds a value in is sent kept out of ClickHouse's
+   * records (#11623), a one-element set, decoded here.
+   */
   function boundValues(statement: Statement): Array<unknown> {
-    return Object.values(statement.query_params);
+    return readStatementValues(statement).flatMap(
+      (value: unknown): Array<unknown> => {
+        return Array.isArray(value) ? value : [value];
+      },
+    );
   }
 
   describe("the statements", () => {

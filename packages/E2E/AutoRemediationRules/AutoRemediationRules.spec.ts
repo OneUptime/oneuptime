@@ -3546,10 +3546,10 @@ test.describe("a rule's AI context", () => {
 
         await expectNoSidewaysScroll(page);
 
-        const dialogBox: { x: number; width: number } =
-          (await dialog.boundingBox())!;
-        const fieldBox: { x: number; width: number } =
-          (await aiContextEditor(dialog).boundingBox())!;
+        const [dialogBox, fieldBox] = (await boxesInOneFrame([
+          dialog,
+          aiContextEditor(dialog),
+        ])) as [FrameBox, FrameBox];
         expect(fieldBox.x).toBeGreaterThanOrEqual(dialogBox.x);
         expect(fieldBox.x + fieldBox.width).toBeLessThanOrEqual(
           dialogBox.x + dialogBox.width,

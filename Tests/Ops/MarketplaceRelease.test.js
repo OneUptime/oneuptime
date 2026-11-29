@@ -265,7 +265,7 @@ describe(WORKFLOW, () => {
     );
 
     try {
-      const result = spawnSync("bash", ["-c", step.run], {
+      const result = spawnSync("bash", ["--norc", "-c", step.run], {
         encoding: "utf8",
         env: {
           ...process.env,
@@ -433,7 +433,7 @@ describe(`${WORKFLOW}: finding the release`, () => {
   function run(versionInput) {
     const output = path.join(root, `output-${Math.random()}`);
     fs.writeFileSync(output, "");
-    const result = spawnSync("bash", ["-c", find.run], {
+    const result = spawnSync("bash", ["--norc", "-c", find.run], {
       cwd: clone,
       encoding: "utf8",
       env: {

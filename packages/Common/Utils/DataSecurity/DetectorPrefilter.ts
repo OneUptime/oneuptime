@@ -32,7 +32,9 @@ import { SetNode, SyntaxNode } from "../LinearRegExp/Syntax";
  *  - every character class, \s and the dot included, is written out as the
  *    code points JavaScript gives it, and a class holding UTF-16 surrogates
  *    takes every character beyond U+FFFF in their place;
- *  - a repeat beyond RE2's limit of 1000 has no upper bound;
+ *  - a repeat beyond RE2's limit of 1000 has no upper bound, and an
+ *    expression RE2 would have no room to compile has no counted repeats
+ *    (MAX_PREFILTER_RE2_SIZE);
  *  - case-insensitivity is RE2's (?i), which folds at least what
  *    JavaScript's i flag does.
  *
@@ -144,6 +146,233 @@ export interface PrefilterReading {
 
 // The longest expression handed to the database.
 export const MAX_PREFILTER_LENGTH: number = 32_768;
+
+/*
+ * RE2'S PROGRAM SIZE. RE2 compiles an expression to a program in which a
+ * counted repeat is as many copies of what it repeats, and refuses one past
+ * the memory it is given: "pattern too large - compile failed". On
+ * ClickHouse 26.7, 600 copies of [a-z]{1000} compile and 800 do not, nor
+ * 80 of the dot's {1000} as it is written here. A project's own type can
+ * repeat that much within MAX_PREFILTER_LENGTH, and ClickHouse quotes an
+ * expression it refuses, whole, in its Error line and in system.query_log's
+ * exception (#11623). So an expression whose program re2ProgramSize reckons
+ * past this is written with its counted repeats as the * and + they loosen
+ * to - more is fine, never less - and one still past it gives none. The
+ * reckoning counts high: an ASCII character is one instruction, as it is to
+ * RE2, and a range past ASCII, or a negated set, sixteen.
+ */
+export const MAX_PREFILTER_RE2_SIZE: number = 200_000;
+
+// What a range of code points past ASCII is reckoned to cost RE2: its UTF-8 bytes' ranges, at most.
+const RE2_WIDE_RANGE_SIZE: number = 16;
+
+// The ASCII letters whose other cases are past ASCII: K and k (the Kelvin sign), S and s (the long s).
+const FOLDS_PAST_ASCII: ReadonlyArray<number> = [0x4b, 0x6b, 0x53, 0x73];
+
+// What opens a counted repeat, as against the braces of a name (\p{Greek}).
+const COUNT_OPENING: RegExp = /^\{\d/;
+
+/*
+ * About how many instructions RE2 compiles an expression to - at least as
+ * many as it does - for an expression in the syntax this writes: \x{...},
+ * sets, (?:, (?i:, (?-i: and (?s: groups, |, and *, +, ?, {n}, {n,} and
+ * {n,m}. An escape it does not write (\d, \pL) is reckoned a wide class.
+ */
+export function re2ProgramSize(expression: string): number {
+  let index: number = 0;
+
+  const readCodePoint: () => number = (): number => {
+    if (expression.startsWith("\\x{", index)) {
+      const end: number = expression.indexOf("}", index);
+      const codePoint: number = parseInt(expression.slice(index + 3, end), 16);
+
+      index = end + 1;
+      return codePoint;
+    }
+
+    const codePoint: number = expression.codePointAt(index)!;
+
+    index += codePoint > 0xffff ? 2 : 1;
+    return codePoint;
+  };
+
+  const readSet: (ignoreCase: boolean) => number = (
+    ignoreCase: boolean,
+  ): number => {
+    index++;
+
+    const negate: boolean = expression[index] === "^";
+
+    if (negate) {
+      index++;
+    }
+
+    let size: number = 0;
+    let ranges: number = 0;
+    let foldsPastAscii: boolean = false;
+
+    while (index < expression.length && expression[index] !== "]") {
+      const first: number = readCodePoint();
+      let last: number = first;
+
+      if (expression[index] === "-" && expression[index + 1] !== "]") {
+        index++;
+        last = readCodePoint();
+      }
+
+      size += last <= 0x7f ? 1 : RE2_WIDE_RANGE_SIZE;
+      ranges++;
+      foldsPastAscii =
+        foldsPastAscii ||
+        FOLDS_PAST_ASCII.some((codePoint: number): boolean => {
+          return codePoint >= first && codePoint <= last;
+        });
+    }
+
+    index++;
+
+    // A negated set is its complement: a range more, past ASCII.
+    if (negate) {
+      return (ranges + 1) * RE2_WIDE_RANGE_SIZE;
+    }
+
+    // Folded, each range takes its other case, and k and s ones past ASCII too.
+    if (ignoreCase) {
+      return size * 2 + (foldsPastAscii ? RE2_WIDE_RANGE_SIZE : 0);
+    }
+
+    return size;
+  };
+
+  // An atom, as its quantifier, if any, repeats it.
+  const readQuantified: (atom: number) => number = (atom: number): number => {
+    const next: string | undefined = expression[index];
+
+    if (next === "*" || next === "+" || next === "?") {
+      index++;
+      return atom + 1;
+    }
+
+    if (next !== "{") {
+      return atom;
+    }
+
+    const end: number = expression.indexOf("}", index);
+    const [low, high] = expression.slice(index + 1, end).split(",") as [
+      string,
+      string | undefined,
+    ];
+    const min: number = Number(low);
+
+    index = end + 1;
+
+    if (high === undefined) {
+      return atom * min;
+    }
+
+    if (high === "") {
+      return atom * (min + 1) + 1;
+    }
+
+    const max: number = Number(high);
+
+    return atom * max + (max - min);
+  };
+
+  const readAlternation: (ignoreCase: boolean) => number = (
+    ignoreCase: boolean,
+  ): number => {
+    let size: number = 0;
+
+    while (index < expression.length && expression[index] !== ")") {
+      const character: string = expression[index]!;
+      let atom: number;
+
+      if (character === "|") {
+        size++;
+        index++;
+        continue;
+      }
+
+      if (character === "(") {
+        const opening: string = expression.startsWith("(?", index)
+          ? expression.slice(index, expression.indexOf(":", index) + 1)
+          : "(";
+
+        index += opening.length;
+        atom = readAlternation(
+          opening === "(?i:" ? true : opening === "(?-i:" ? false : ignoreCase,
+        );
+        index++;
+      } else if (character === "[") {
+        atom = readSet(ignoreCase);
+      } else if (character === ".") {
+        index++;
+        atom = 3 * RE2_WIDE_RANGE_SIZE;
+      } else if (character === "\\" && !expression.startsWith("\\x{", index)) {
+        index += 2;
+
+        // \p{Greek}: the name's braces are no repeat.
+        if (
+          expression[index] === "{" &&
+          !COUNT_OPENING.test(expression.slice(index))
+        ) {
+          index = expression.indexOf("}", index) + 1;
+        }
+
+        atom = 4 * RE2_WIDE_RANGE_SIZE;
+      } else {
+        const codePoint: number = readCodePoint();
+        const isLetter: boolean =
+          (codePoint >= 0x41 && codePoint <= 0x5a) ||
+          (codePoint >= 0x61 && codePoint <= 0x7a);
+
+        if (codePoint > 0x7f) {
+          atom = 4;
+        } else if (ignoreCase && FOLDS_PAST_ASCII.includes(codePoint)) {
+          atom = RE2_WIDE_RANGE_SIZE;
+        } else {
+          atom = ignoreCase && isLetter ? 2 : 1;
+        }
+      }
+
+      size += readQuantified(atom);
+    }
+
+    return size;
+  };
+
+  const size: number = readAlternation(false);
+
+  return Number.isFinite(size) ? size : Number.POSITIVE_INFINITY;
+}
+
+/*
+ * The expression, or - when RE2 would have no room for its program
+ * (MAX_PREFILTER_RE2_SIZE) - the same with each counted repeat loosened to
+ * the * or + RE2 compiles as one copy: null when even that has no room.
+ */
+export function withinRe2ProgramSize(
+  expression: string,
+  maxSize: number = MAX_PREFILTER_RE2_SIZE,
+): string | null {
+  if (re2ProgramSize(expression) <= maxSize) {
+    return expression;
+  }
+
+  const loosened: string = expression.replace(
+    /\\x\{[0-9A-Fa-f]+\}|\\.|\{(\d+)(?:,\d*)?\}/g,
+    (token: string, min: string | undefined): string => {
+      if (min === undefined) {
+        return token;
+      }
+
+      return Number(min) === 0 ? "*" : "+";
+    },
+  );
+
+  return re2ProgramSize(loosened) <= maxSize ? loosened : null;
+}
 
 const SPACE: number = 0x20;
 const PLUS: number = 0x2b;
@@ -269,7 +498,46 @@ function quantifier(min: number, max: number): string {
   return low === max ? `{${low}}` : `{${low},${max}}`;
 }
 
-function writeNode(node: SyntaxNode, outerIgnoreCase: boolean): string {
+/*
+ * What RE2 counts a repeat as written here against its budget (below): the
+ * upper bound of {n} and {m,n}, the lower of {m,} - and nothing for *, + and
+ * ?, which RE2 does not count as a repeat at all (they are no kRegexpRepeat).
+ */
+function re2RepeatCount(min: number, max: number): number {
+  const written: string = quantifier(min, max);
+
+  if (written === "*" || written === "+" || written === "?") {
+    return 0;
+  }
+
+  const bounds: Array<number> = written
+    .slice(1, -1)
+    .split(",")
+    .filter((bound: string): boolean => {
+      return bound.length > 0;
+    })
+    .map(Number);
+
+  return written.endsWith(",}") ? bounds[0]! : bounds[bounds.length - 1]!;
+}
+
+/*
+ * RE2's REPEAT BUDGET. RE2 refuses an expression whose nested repeats count
+ * past 1000 between them - "invalid repetition size" - however each is
+ * written: it divides 1000 by each repeat's count on the way in (its
+ * RepetitionWalker), and refuses the expression once that comes to 0, so
+ * (?:[0-9]{3}){1,500} is refused where (?:[0-9]{3}){1,300} is not. A
+ * project's own type can nest them so (an account number of groups), and
+ * ClickHouse quotes an expression it refuses, whole, in its Error line and
+ * in system.query_log's exception (#11623). So a repeat that would spend
+ * the last of the budget is written as the * or + RE2 does not count:
+ * more is fine, never less.
+ */
+function writeNode(
+  node: SyntaxNode,
+  outerIgnoreCase: boolean,
+  repeatBudget: number = RE2_MAX_REPEAT,
+): string {
   switch (node.kind) {
     case "Empty":
     case "Assertion":
@@ -290,19 +558,33 @@ function writeNode(node: SyntaxNode, outerIgnoreCase: boolean): string {
         outerIgnoreCase,
       );
     case "Group": {
-      const body: string = writeNode(node.body, outerIgnoreCase);
+      const body: string = writeNode(node.body, outerIgnoreCase, repeatBudget);
 
       return body ? `(?:${body})` : "";
     }
     case "Repeat": {
-      const body: string = writeNode(node.body, outerIgnoreCase);
+      const count: number = re2RepeatCount(node.min, node.max);
+      const left: number =
+        count > 0 ? Math.floor(repeatBudget / count) : repeatBudget;
+
+      if (left === 0) {
+        const body: string = writeNode(
+          node.body,
+          outerIgnoreCase,
+          repeatBudget,
+        );
+
+        return body ? `(?:${body})${node.min === 0 ? "*" : "+"}` : "";
+      }
+
+      const body: string = writeNode(node.body, outerIgnoreCase, left);
 
       return body ? `(?:${body})${quantifier(node.min, node.max)}` : "";
     }
     case "Alternation": {
       const options: Array<string> = node.options.map(
         (option: SyntaxNode): string => {
-          return writeNode(option, outerIgnoreCase);
+          return writeNode(option, outerIgnoreCase, repeatBudget);
         },
       );
 
@@ -310,7 +592,7 @@ function writeNode(node: SyntaxNode, outerIgnoreCase: boolean): string {
       return `(?:${options.join("|")})`;
     }
     case "Sequence":
-      return writeSequence(node.items, outerIgnoreCase);
+      return writeSequence(node.items, outerIgnoreCase, repeatBudget);
     default:
       throw new NotWritable("A node the writer does not know.");
   }
@@ -323,6 +605,7 @@ function writeNode(node: SyntaxNode, outerIgnoreCase: boolean): string {
 function writeSequence(
   items: ReadonlyArray<SyntaxNode>,
   outerIgnoreCase: boolean,
+  repeatBudget: number,
 ): string {
   let text: string = "";
 
@@ -347,7 +630,7 @@ function writeSequence(
       continue;
     }
 
-    text += writeNode(item, outerIgnoreCase);
+    text += writeNode(item, outerIgnoreCase, repeatBudget);
   }
 
   return text;
@@ -684,6 +967,7 @@ export function toRe2Prefilter(
   source: string,
   flags: string,
   reading: PrefilterReading = {},
+  maxRe2ProgramSize: number = MAX_PREFILTER_RE2_SIZE,
 ): string | null {
   if (flags.includes("u") || flags.includes("v")) {
     return null;
@@ -717,7 +1001,10 @@ export function toRe2Prefilter(
       return null;
     }
 
-    return patternFlags.ignoreCase ? `(?i:${written})` : written;
+    return withinRe2ProgramSize(
+      patternFlags.ignoreCase ? `(?i:${written})` : written,
+      maxRe2ProgramSize,
+    );
   } catch {
     return null;
   }
@@ -745,14 +1032,17 @@ function patternOf(
  * the digits its readings add: getDataTypePrefilter adds those. Read as a
  * query string reads a text (`reading.plusAsSpace`), its pattern takes a
  * "+" wherever it takes a space; a hand-written expression cannot be read
- * so, and gives none.
+ * so, and gives the one written for that reading beside it
+ * (plusAsSpacePrefilter, #11340), or none.
  */
 export function getDetectorPrefilter(
   detector: ScanDetector,
   reading: PrefilterReading = {},
 ): string | null {
   if (detector.prefilter) {
-    return reading.plusAsSpace ? null : detector.prefilter;
+    return reading.plusAsSpace
+      ? detector.plusAsSpacePrefilter || null
+      : detector.prefilter;
   }
 
   const pattern: { source: string; flags: string } | null = patternOf(detector);
@@ -772,6 +1062,8 @@ export function getDataTypePrefilter(data: {
   dataTypeId: string;
   // The project's own types, compiled (ContentScanOptions.customDetectors).
   customDetectors?: ReadonlyArray<ScanDetector> | undefined;
+  // The room RE2 has for the expression's program (MAX_PREFILTER_RE2_SIZE).
+  maxRe2ProgramSize?: number | undefined;
 }): string | null {
   const builtIn: ReadonlyArray<ScanDetector> = getBuiltInDetectorsOf(
     data.dataTypeId,
@@ -857,5 +1149,8 @@ export function getDataTypePrefilter(data: {
           })
           .join("|");
 
-  return combined.length <= MAX_PREFILTER_LENGTH ? combined : null;
+  // Each detector's expression has room for its program; all of them together may not.
+  return combined.length <= MAX_PREFILTER_LENGTH
+    ? withinRe2ProgramSize(combined, data.maxRe2ProgramSize)
+    : null;
 }

@@ -1,4 +1,8 @@
 import { JSONObject } from "Common/Types/JSON";
+import {
+  LEGACY_RESTRICTION_TYPE_KEY,
+  RESTRICTION_TYPE_KEY,
+} from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
 import WorkingHours, {
   SimpleWorkingHours,
 } from "Common/Types/OnCallDutyPolicy/WorkingHours";
@@ -25,7 +29,10 @@ import WorkingHours, {
  *     keeps for them, and the hours it reads back from those;
  *   - stored: hours as the dashboard, an on-call layer or an API caller may
  *     have kept them, and the hours the server reads from them - none, when
- *     they are not the same hours on each day.
+ *     they are not the same hours on each day. Their type is under
+ *     restrictionType, as servers keep it since 18.0.0, and the same
+ *     weekdays are kept under each spelling a writer may have sent: its
+ *     name, its older spelling restictionType, or both (#11514).
  */
 
 export interface ActiveHoursWrittenCase {
@@ -130,13 +137,53 @@ const moment: (iso: string) => JSONObject = (iso: string): JSONObject => {
   return { _type: "DateTime", value: iso };
 };
 
+const WEEKDAYS: Array<{ name: string; date: string }> = [
+  { name: "Monday", date: "2026-01-12" },
+  { name: "Tuesday", date: "2026-01-13" },
+  { name: "Wednesday", date: "2026-01-14" },
+  { name: "Thursday", date: "2026-01-15" },
+  { name: "Friday", date: "2026-01-16" },
+];
+
+/*
+ * Weekdays from 08:00 to 16:00 on UTC's clock, with the type under each key
+ * given. A criteria's hours are kept as they were sent, so a monitor holds
+ * whichever spelling of the type its writer sent: the older one alone from
+ * a server before 18.0.0 or an older client, both from the provider, its
+ * name alone from the dashboard once answers leave the older spelling out
+ * (#11514, #11515).
+ */
+const weekdaysUnder: (typeKeys: Array<string>) => JSONObject = (
+  typeKeys: Array<string>,
+): JSONObject => {
+  const value: JSONObject = {};
+
+  for (const key of typeKeys) {
+    value[key] = "Weekly";
+  }
+
+  value["dayRestrictionTimes"] = null;
+  value["weeklyRestrictionTimes"] = WEEKDAYS.map(
+    (day: { name: string; date: string }): JSONObject => {
+      return {
+        startDay: day.name,
+        endDay: day.name,
+        startTime: moment(`${day.date}T08:00:00.000Z`),
+        endTime: moment(`${day.date}T16:00:00.000Z`),
+      };
+    },
+  );
+
+  return restrictionTimes(value);
+};
+
 // Hours kept in other ways than a configuration writes them.
 const STORED: Array<Omit<ActiveHoursStoredCase, "readBack">> = [
   {
     name: "different hours on two days",
     timezone: "UTC",
     stored: restrictionTimes({
-      restictionType: "Weekly",
+      restrictionType: "Weekly",
       dayRestrictionTimes: null,
       weeklyRestrictionTimes: [
         {
@@ -158,7 +205,7 @@ const STORED: Array<Omit<ActiveHoursStoredCase, "readBack">> = [
     name: "a daily window, as an on-call layer keeps one",
     timezone: "Europe/Berlin",
     stored: restrictionTimes({
-      restictionType: "Daily",
+      restrictionType: "Daily",
       dayRestrictionTimes: {
         startTime: moment("2026-03-02T07:00:00.000Z"),
         endTime: moment("2026-03-02T15:00:00.000Z"),
@@ -170,7 +217,7 @@ const STORED: Array<Omit<ActiveHoursStoredCase, "readBack">> = [
     name: "over a weekend, Friday evening to Monday morning",
     timezone: "UTC",
     stored: restrictionTimes({
-      restictionType: "Weekly",
+      restrictionType: "Weekly",
       dayRestrictionTimes: null,
       weeklyRestrictionTimes: [
         {
@@ -186,7 +233,7 @@ const STORED: Array<Omit<ActiveHoursStoredCase, "readBack">> = [
     name: "moments kept as their text, in another week",
     timezone: "America/Chicago",
     stored: restrictionTimes({
-      restictionType: "Weekly",
+      restrictionType: "Weekly",
       dayRestrictionTimes: null,
       weeklyRestrictionTimes: [
         {
@@ -202,7 +249,7 @@ const STORED: Array<Omit<ActiveHoursStoredCase, "readBack">> = [
     name: "a window that ends when it starts",
     timezone: "UTC",
     stored: restrictionTimes({
-      restictionType: "Weekly",
+      restrictionType: "Weekly",
       dayRestrictionTimes: null,
       weeklyRestrictionTimes: [
         {
@@ -218,7 +265,7 @@ const STORED: Array<Omit<ActiveHoursStoredCase, "readBack">> = [
     name: "no windows at all",
     timezone: "UTC",
     stored: restrictionTimes({
-      restictionType: "Weekly",
+      restrictionType: "Weekly",
       dayRestrictionTimes: null,
       weeklyRestrictionTimes: [],
     }),
@@ -227,7 +274,7 @@ const STORED: Array<Omit<ActiveHoursStoredCase, "readBack">> = [
     name: "no restriction",
     timezone: "UTC",
     stored: restrictionTimes({
-      restictionType: "None",
+      restrictionType: "None",
       dayRestrictionTimes: null,
       weeklyRestrictionTimes: [],
     }),
@@ -241,6 +288,21 @@ const STORED: Array<Omit<ActiveHoursStoredCase, "readBack">> = [
       to: "18:00",
       timezone: "UTC",
     }).toJSON(),
+  },
+  {
+    name: "weekdays kept under the older spelling alone, as servers before 18.0.0 kept them",
+    timezone: "UTC",
+    stored: weekdaysUnder([LEGACY_RESTRICTION_TYPE_KEY]),
+  },
+  {
+    name: "weekdays kept under its name alone, as the dashboard keeps them once answers leave the older spelling out",
+    timezone: "UTC",
+    stored: weekdaysUnder([RESTRICTION_TYPE_KEY]),
+  },
+  {
+    name: "weekdays kept under both spellings, as the provider sends them",
+    timezone: "UTC",
+    stored: weekdaysUnder([RESTRICTION_TYPE_KEY, LEGACY_RESTRICTION_TYPE_KEY]),
   },
 ];
 

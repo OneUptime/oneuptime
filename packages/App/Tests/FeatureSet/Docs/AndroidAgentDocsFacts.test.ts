@@ -11,6 +11,9 @@ import {
   HOST_LOG_SESSION_FILE_MAX_BYTES,
   HOST_LOG_SESSION_FILE_MAX_LINES,
 } from "Common/Utils/Host/HostLogSessionFile";
+import AndroidAgentRedactor, {
+  REDACTED_CARD,
+} from "Common/Utils/Host/AndroidAgentRedactor";
 import { ANDROID_SECURITY_PATCH_MAX_AGE_DAYS } from "Common/Types/Host/AndroidSecurityPatch";
 import { ANDROID_AGENT_PERMISSIONS_ATTRIBUTE } from "Common/Types/Host/AndroidAgentPermissions";
 import { getManagedDeviceAlertTemplateById } from "Common/Types/Monitor/ManagedDeviceAlertTemplates";
@@ -287,6 +290,29 @@ describe("Android Agent docs: notes, files, patches and a fleet's grants", () =>
     expect(markdown).toContain(
       "`[card number]`, `[email]`, `[token]` and `[redacted]` before it is kept",
     );
+  });
+
+  /*
+   * #11342: a card in a URL an app logs, its groups joined by "+", "%20" or
+   * "%2B", replaced as the page says - by the agent's redactor (Redactor.kt)
+   * and its twin the server reads it with (AndroidAgentRedactor.ts), whose
+   * shared vectors keep them in step.
+   */
+  it("replaces a card in a URL an app logs, its groups joined by +, %20 or %2B, as the page says", () => {
+    expect(markdown).toContain(
+      "a card number also in a URL an app logs, its groups joined by `+`, `%20` or `%2B`, such as `4111+1111+1111+1111`",
+    );
+
+    for (const url of [
+      "GET /pay?card=4111+1111+1111+1111&step=2",
+      "GET /pay?card=4111%201111%201111%201111&step=2",
+      "GET /pay?card=4111%2B1111%2B1111%2B1111&step=2",
+    ]) {
+      expect({ url, sent: AndroidAgentRedactor.redact(url) }).toEqual({
+        url,
+        sent: `GET /pay?card=${REDACTED_CARD}&step=2`,
+      });
+    }
   });
 
   it("describes the file as the code writes it, with its limits", () => {

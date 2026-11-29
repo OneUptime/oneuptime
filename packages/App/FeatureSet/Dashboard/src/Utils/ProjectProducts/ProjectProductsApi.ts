@@ -4,6 +4,7 @@ import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import ProductKey from "Common/Types/Product/ProductKey";
+import { ProjectProductsPreset } from "Common/Types/Product/ProjectProducts";
 import {
   PROJECT_PRODUCTS_PINS_ROUTE,
   PROJECT_PRODUCTS_ROUTE,
@@ -105,6 +106,42 @@ export const postProductShown: (data: {
   return postProjectProducts(PROJECT_PRODUCTS_VISIBILITY_ROUTE, {
     product: data.product,
     isShown: data.isShown,
+  });
+};
+
+// Shows or hides several products at once, in one request.
+export const postProductsShown: (data: {
+  products: ReadonlyArray<ProductKey>;
+  isShown: boolean;
+}) => Promise<ProjectProductsAnswer> = (data: {
+  products: ReadonlyArray<ProductKey>;
+  isShown: boolean;
+}): Promise<ProjectProductsAnswer> => {
+  return postProjectProducts(PROJECT_PRODUCTS_VISIBILITY_ROUTE, {
+    products: [...data.products],
+    isShown: data.isShown,
+  });
+};
+
+// Replaces the project's hidden product list in one request.
+export const postHiddenProducts: (
+  hidden: ReadonlyArray<ProductKey>,
+) => Promise<ProjectProductsAnswer> = (
+  hidden: ReadonlyArray<ProductKey>,
+): Promise<ProjectProductsAnswer> => {
+  return postProjectProducts(PROJECT_PRODUCTS_VISIBILITY_ROUTE, {
+    hidden: [...hidden],
+  });
+};
+
+// Applies a workspace preset in one request.
+export const postProjectProductsPreset: (
+  preset: ProjectProductsPreset,
+) => Promise<ProjectProductsAnswer> = (
+  preset: ProjectProductsPreset,
+): Promise<ProjectProductsAnswer> => {
+  return postProjectProducts(PROJECT_PRODUCTS_VISIBILITY_ROUTE, {
+    preset: preset,
   });
 };
 

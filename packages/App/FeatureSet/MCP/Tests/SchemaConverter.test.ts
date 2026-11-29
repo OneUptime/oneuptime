@@ -154,13 +154,18 @@ describe("SchemaConverter", () => {
       const result: ZodToJsonSchemaResult = zodToJsonSchema(schema);
 
       expect(result.properties["startsAt"]).toEqual({
-        type: "object",
         description: "startsAt field",
-        properties: {
-          _type: { type: "string", enum: ["DateTime"] },
-          value: { type: "string" },
-        },
-        required: ["_type", "value"],
+        anyOf: [
+          { type: "string" },
+          {
+            type: "object",
+            properties: {
+              _type: { type: "string", enum: ["DateTime"] },
+              value: { type: "string" },
+            },
+            required: ["_type", "value"],
+          },
+        ],
       });
       expect(result.properties["monitorSteps"]?.properties).toEqual({
         _type: { type: "string", enum: ["MonitorSteps"] },
@@ -380,13 +385,18 @@ describe("SchemaConverter", () => {
         format: "uuid",
       });
       expect(result.properties["color"]).toEqual({
-        type: "object",
         description: "Color of this resource in Hex (#32a852 for example).",
-        properties: {
-          _type: { type: "string", enum: ["Color"] },
-          value: { type: "string" },
-        },
-        required: ["_type", "value"],
+        anyOf: [
+          { type: "string" },
+          {
+            type: "object",
+            properties: {
+              _type: { type: "string", enum: ["Color"] },
+              value: { type: "string" },
+            },
+            required: ["_type", "value"],
+          },
+        ],
       });
       expect(result.properties["isArchived"]).toMatchObject({
         type: "boolean",

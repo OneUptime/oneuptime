@@ -1,7 +1,9 @@
 import {
   executeApiRequest,
+  getAdminDoctorHealth,
   getServerVersion,
   ApiRequestOptions,
+  AdminDoctorResult,
 } from "../Core/ApiClient";
 import API from "Common/Utils/API";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -552,6 +554,117 @@ describe("ApiClient", () => {
       mockGet.mockResolvedValue(createErrorResponse(404, "Not Found"));
 
       expect(await getServerVersion("https://oneuptime.com")).toBeNull();
+    });
+
+    it("passes sameServerRedirectsOnly: true on version requests", async () => {
+      mockGet.mockResolvedValue(createSuccessResponse({ version: "18.1.0" }));
+
+      await getServerVersion("https://oneuptime.com");
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const callArgs: any = mockGet.mock.calls[0][0];
+      expect(callArgs.options).toEqual({ sameServerRedirectsOnly: true });
+    });
+  });
+
+  describe("same-server redirect protection", () => {
+    it("passes sameServerRedirectsOnly: true on POST, PUT, and DELETE requests", async () => {
+      (mockPost as jest.Mock).mockResolvedValue(
+        createSuccessResponse({ data: [] }),
+      );
+      (mockPut as jest.Mock).mockResolvedValue(createSuccessResponse({}));
+      (mockDelete as jest.Mock).mockResolvedValue(createSuccessResponse({}));
+
+      await executeApiRequest({ ...baseOptions, operation: "list" });
+      await executeApiRequest({
+        ...baseOptions,
+        operation: "update",
+        id: "123",
+        data: { title: "x" },
+      });
+      await executeApiRequest({
+        ...baseOptions,
+        operation: "delete",
+        id: "123",
+      });
+
+      expect((mockPost as jest.Mock).mock.calls[0][0].options).toEqual({
+        sameServerRedirectsOnly: true,
+      });
+      expect((mockPut as jest.Mock).mock.calls[0][0].options).toEqual({
+        sameServerRedirectsOnly: true,
+      });
+      expect((mockDelete as jest.Mock).mock.calls[0][0].options).toEqual({
+        sameServerRedirectsOnly: true,
+      });
+    });
+  });
+
+  describe("admin doctor health", () => {
+    let mockGet: jest.Mock;
+
+    beforeEach(() => {
+      mockGet = API.get as jest.Mock;
+      mockGet.mockReset();
+    });
+
+    it("queries /api/admin/health/doctor with APIKey and sameServerRedirectsOnly", async () => {
+      mockGet.mockResolvedValue(
+        createSuccessResponse({
+          status: "healthy",
+          checks: { database: "ok" },
+        }),
+      );
+
+      const result: AdminDoctorResult = await getAdminDoctorHealth({
+        apiUrl: "https://oneuptime.example.com/",
+        apiKey: "secret-key",
+      });
+
+      expect(result).toEqual({
+        status: "ok",
+        statusCode: 200,
+        data: { status: "healthy", checks: { database: "ok" } },
+      });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const callArgs: any = mockGet.mock.calls[0][0];
+      expect(callArgs.url.toString()).toBe(
+        "https://oneuptime.example.com/api/admin/health/doctor",
+      );
+      expect(callArgs.headers["APIKey"]).toBe("secret-key");
+      expect(callArgs.options).toEqual({ sameServerRedirectsOnly: true });
+    });
+
+    it("marks 401/403 responses as skipped without throwing", async () => {
+      mockGet.mockResolvedValue(createErrorResponse(403, "Forbidden"));
+
+      const result: AdminDoctorResult = await getAdminDoctorHealth({
+        apiUrl: "https://oneuptime.example.com",
+        apiKey: "project-key",
+      });
+
+      expect(result).toEqual({
+        status: "skipped",
+        statusCode: 403,
+        message: "Forbidden",
+      });
+    });
+
+    it("returns error status on 500 server failures", async () => {
+      mockGet.mockResolvedValue(
+        createErrorResponse(500, "Internal Server Error"),
+      );
+
+      const result: AdminDoctorResult = await getAdminDoctorHealth({
+        apiUrl: "https://oneuptime.example.com",
+        apiKey: "project-key",
+      });
+
+      expect(result).toEqual({
+        status: "error",
+        statusCode: 500,
+        message: "Internal Server Error",
+      });
     });
   });
 

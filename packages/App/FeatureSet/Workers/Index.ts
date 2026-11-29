@@ -775,7 +775,7 @@ const WorkersFeatureSet: FeatureSet = {
               job.data as unknown as MarketingEvent,
             );
           },
-          { concurrency: 10 },
+          { concurrency: 10, drainDelay: 15 },
         );
 
         /*

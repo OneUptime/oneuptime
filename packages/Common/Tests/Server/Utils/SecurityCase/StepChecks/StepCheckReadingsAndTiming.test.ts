@@ -49,6 +49,7 @@ import {
   tick,
 } from "../../../../Helpers/SecurityCaseStepChecks";
 import { describe, expect, test } from "@jest/globals";
+import { readStatementValues } from "../../../../Helpers/StatementEcho";
 
 /*
  * What every step check (#10340) shares: when a step counts as done, when
@@ -305,12 +306,12 @@ describe("the app's requests from an address, as ClickHouse is asked for them", 
     const statement: Statement = buildSpanRequestsStatement(input);
 
     expect(statement.query).not.toContain("203.0.113.7");
-    expect(Object.values(statement.query_params)).toContainEqual([
+    expect(readStatementValues(statement)).toContainEqual([
       input.address,
       `::ffff:${input.address}`,
     ]);
-    expect(Object.values(statement.query_params)).toContain("client.address");
-    expect(Object.values(statement.query_params)).toContain("http.client_ip");
+    expect(readStatementValues(statement)).toContain("client.address");
+    expect(readStatementValues(statement)).toContain("http.client_ip");
     // A read that runs out of time fails, so it is never read as "no requests".
     expect(statement.query).toContain("timeout_overflow_mode = 'throw'");
   });
@@ -328,9 +329,7 @@ describe("the app's requests from an address, as ClickHouse is asked for them", 
     const statement: Statement = buildLogRequestsStatement(input);
 
     expect(statement.query).not.toContain("203.0.113.7");
-    expect(Object.values(statement.query_params)).toContain(
-      `${input.address} `,
-    );
+    expect(readStatementValues(statement)).toContain(`${input.address} `);
     expect(getLogJsonClientNeedles("203.0.113.7")).toContain(
       '"remote_addr":"203.0.113.7"',
     );
@@ -365,23 +364,23 @@ describe("the app's requests from an address, as ClickHouse is asked for them", 
         address: written,
       });
 
-      expect(Object.values(spans.query_params)).toContainEqual(ipv6);
-      expect(Object.values(logs.query_params)).toContainEqual(ipv6);
+      expect(readStatementValues(spans)).toContainEqual(ipv6);
+      expect(readStatementValues(logs)).toContainEqual(ipv6);
       // And the identity provider's sign-ins from it.
       expect(
-        Object.values(
+        readStatementValues(
           buildSignedInUsersStatement({
             projectId: input.projectId,
             address: written,
             start: input.start,
             end: input.end,
-          }).query_params,
+          }),
         ),
       ).toContainEqual(ipv6);
 
       for (const spelling of ipv6) {
-        expect(Object.values(logs.query_params)).toContain(`${spelling} `);
-        expect(Object.values(logs.query_params)).toContainEqual(
+        expect(readStatementValues(logs)).toContain(`${spelling} `);
+        expect(readStatementValues(logs)).toContainEqual(
           getLogJsonClientNeedles(spelling),
         );
       }

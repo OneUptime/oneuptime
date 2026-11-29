@@ -5,6 +5,7 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A monitor's Status Timeline and an incident's State Timeline (the name of
@@ -545,12 +546,10 @@ test.describe("a monitor's Status Timeline", () => {
   }) => {
     await openMonitor(page);
 
-    const band: { x: number; width: number } = await boxOf(
+    const [band, now] = (await boxesInOneFrame([
       page.getByTestId("status-timeline-band"),
-    );
-    const now: { x: number; width: number } = await boxOf(
       mark(page, NEWEST_OPERATIONAL),
-    );
+    ])) as [FrameBox, FrameBox];
 
     // Operational since Oct 9, 07:26 BST: the last sixth of the month.
     const startsAt: number = Date.parse("2026-10-09T06:26:39.000Z");
@@ -1136,15 +1135,11 @@ test.describe("a monitor's Status Timeline", () => {
       page.getByTestId("monitor-status-timeline-reset-zoom"),
     ).toBeVisible();
 
-    const earlier: { x: number; y: number; width: number } = await boxOf(
+    const [earlier, picker, later] = (await boxesInOneFrame([
       page.getByTestId("monitor-status-timeline-earlier"),
-    );
-    const picker: { x: number; y: number; width: number } = await boxOf(
       page.getByTestId("monitor-status-timeline-range-button"),
-    );
-    const later: { x: number; y: number; width: number } = await boxOf(
       page.getByTestId("monitor-status-timeline-later"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // One line: earlier, the period, later.
     expect(Math.abs(later.y - earlier.y)).toBeLessThan(2);

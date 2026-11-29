@@ -59,7 +59,7 @@ const REAL_TOOLS = [
 ];
 
 function realPathOf(tool) {
-  const result = spawnSync("bash", ["-c", `command -v ${tool}`], {
+  const result = spawnSync("bash", ["--norc", "-c", `command -v ${tool}`], {
     encoding: "utf8",
   });
 

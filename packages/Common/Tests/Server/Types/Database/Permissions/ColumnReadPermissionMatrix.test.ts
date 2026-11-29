@@ -15,7 +15,11 @@ import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
   PermissionHelper,
   PermissionProps,
+  UserPermission,
+  UserTenantAccessPermission,
 } from "../../../../../Types/Permission";
+import APIKeyAccessPermission from "../../../../../Server/Utils/APIKey/AccessPermission";
+import UserPermissionUtil from "../../../../../Server/Utils/UserPermission/UserPermission";
 import { describe, expect, test } from "@jest/globals";
 import { ON_HIGHEST_PLAN } from "../../../TestingUtils/RequestPlan";
 
@@ -49,42 +53,42 @@ const PRINCIPALS: Array<Principal> = ["member", "apiKey"];
 /*
  * Fresh props per check: DatabaseCommonInteractionPropsUtil adds Public and
  * Current User to the global permissions it is handed. The tenant set is
- * what AccessTokenService gives a member and APIKeyAccessPermission gives a
- * key: Current User and Unauthorized SSO User for both, Project User for a
- * member.
+ * the one the server builds: AccessTokenService's for a member - the rows
+ * every set starts with, and Project User - and APIKeyAccessPermission's
+ * for a key - the same rows, and Project API Key (#11653).
  */
 function propsFor(
   principal: Principal,
   permissions: Array<Permission>,
 ): DatabaseCommonInteractionProps {
-  const implicit: Array<Permission> =
+  const rows: Array<UserPermission> = permissions.map(
+    (permission: Permission): UserPermission => {
+      return {
+        permission: permission,
+        labelIds: [],
+        isBlockPermission: false,
+        _type: "UserPermission",
+      };
+    },
+  );
+
+  const defaults: UserTenantAccessPermission =
+    UserPermissionUtil.getDefaultUserTenantAccessPermission(projectId);
+
+  const tenantPermission: UserTenantAccessPermission =
     principal === "member"
-      ? [
-          Permission.CurrentUser,
-          Permission.UnAuthorizedSsoUser,
-          Permission.ProjectUser,
-        ]
-      : [Permission.CurrentUser, Permission.UnAuthorizedSsoUser];
+      ? UserPermissionUtil.withProjectUserPermission({
+          ...defaults,
+          permissions: [...defaults.permissions, ...rows],
+        })
+      : APIKeyAccessPermission.withApiKeyDefaults(projectId, rows);
 
   return {
     userId: userId,
     tenantId: projectId,
     ...ON_HIGHEST_PLAN,
     userTenantAccessPermission: {
-      [projectId.toString()]: {
-        projectId: projectId,
-        permissions: [...implicit, ...permissions].map(
-          (permission: Permission) => {
-            return {
-              permission: permission,
-              labelIds: [],
-              isBlockPermission: false,
-              _type: "UserPermission" as const,
-            };
-          },
-        ),
-        _type: "UserTenantAccessPermission",
-      },
+      [projectId.toString()]: tenantPermission,
     },
   };
 }
@@ -423,10 +427,10 @@ describe("columns read with their record's own read permission", () => {
   });
 
   /*
-   * Every principal in a project holds Unauthorized SSO User, which a
-   * project's own columns are read with, so the project's workflow run count
-   * is read by everybody in the project as before - Read Workflow never
-   * added anyone.
+   * Every member holds Project User and every key Project API Key, which a
+   * project's own columns are read with (the SSO marker was, before #11653),
+   * so the project's workflow run count is read by everybody in the project
+   * as before - Read Workflow never added anyone.
    */
   test("a project's workflow run count is read by everybody in the project, as before", () => {
     for (const principal of PRINCIPALS) {

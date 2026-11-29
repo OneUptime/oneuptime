@@ -99,7 +99,7 @@ export default class logger {
   private static readonly maxRecentLogMessageLength: number = 4000;
 
   // `body` has already been through redactBody -- see the level methods.
-  private static record(level: string, body: LogBody): void {
+  private static record(level: string, body: LogBody): string {
     try {
       const message: string = this.serializeRedactedBody(body);
 
@@ -123,8 +123,11 @@ export default class logger {
       ) {
         this.recentLogs = this.recentLogs.slice(-this.maxRecentLogs);
       }
+
+      return message;
     } catch {
       // Never let log capture break the app.
+      return "";
     }
   }
 
@@ -143,6 +146,34 @@ export default class logger {
     }
 
     return LogLevel;
+  }
+
+  public static isLevelEnabled(level: ConfigLogLevel): boolean {
+    const current: ConfigLogLevel = this.getLogLevel();
+
+    switch (level) {
+      case ConfigLogLevel.DEBUG:
+        return current === ConfigLogLevel.DEBUG;
+      case ConfigLogLevel.INFO:
+        return (
+          current === ConfigLogLevel.DEBUG || current === ConfigLogLevel.INFO
+        );
+      case ConfigLogLevel.WARN:
+        return (
+          current === ConfigLogLevel.DEBUG ||
+          current === ConfigLogLevel.INFO ||
+          current === ConfigLogLevel.WARN
+        );
+      case ConfigLogLevel.ERROR:
+        return (
+          current === ConfigLogLevel.DEBUG ||
+          current === ConfigLogLevel.INFO ||
+          current === ConfigLogLevel.WARN ||
+          current === ConfigLogLevel.ERROR
+        );
+      default:
+        return false;
+    }
   }
 
   /*
@@ -274,9 +305,9 @@ export default class logger {
       // eslint-disable-next-line no-console
       console.info(body);
 
-      this.record("INFO", body);
+      const serialized: string = this.record("INFO", body);
 
-      this.emitRedacted(body, SeverityNumber.INFO, attributes);
+      this.emitRedacted(body, SeverityNumber.INFO, attributes, serialized);
     }
   }
 
@@ -338,12 +369,17 @@ export default class logger {
         // eslint-disable-next-line no-console
         console.warn(body);
 
-        this.record("WARN", body);
+        const serializedWarn: string = this.record("WARN", body);
 
-        this.emitRedacted(body, SeverityNumber.WARN, {
-          ...(attributes || {}),
-          [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
-        });
+        this.emitRedacted(
+          body,
+          SeverityNumber.WARN,
+          {
+            ...(attributes || {}),
+            [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
+          },
+          serializedWarn,
+        );
 
         return;
       }
@@ -351,12 +387,17 @@ export default class logger {
       // eslint-disable-next-line no-console
       console.error(body);
 
-      this.record("ERROR", body);
+      const serializedError: string = this.record("ERROR", body);
 
-      this.emitRedacted(body, SeverityNumber.ERROR, {
-        ...(attributes || {}),
-        [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
-      });
+      this.emitRedacted(
+        body,
+        SeverityNumber.ERROR,
+        {
+          ...(attributes || {}),
+          [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
+        },
+        serializedError,
+      );
     }
   }
 
@@ -373,9 +414,9 @@ export default class logger {
       // eslint-disable-next-line no-console
       console.warn(body);
 
-      this.record("WARN", body);
+      const serialized: string = this.record("WARN", body);
 
-      this.emitRedacted(body, SeverityNumber.WARN, attributes);
+      this.emitRedacted(body, SeverityNumber.WARN, attributes, serialized);
     }
   }
 
@@ -388,9 +429,9 @@ export default class logger {
       // eslint-disable-next-line no-console
       console.debug(body);
 
-      this.record("DEBUG", body);
+      const serialized: string = this.record("DEBUG", body);
 
-      this.emitRedacted(body, SeverityNumber.DEBUG, attributes);
+      this.emitRedacted(body, SeverityNumber.DEBUG, attributes, serialized);
     }
   }
 
@@ -411,6 +452,7 @@ export default class logger {
     body: LogBody,
     severityNumber: SeverityNumber,
     attributes?: LogAttributes | undefined,
+    preSerializedBody?: string | undefined,
   ): void {
     try {
       const logger: TelemetryLogger | null = OneUptimeTelemetry.getLogger();
@@ -434,7 +476,10 @@ export default class logger {
         | undefined = this.sanitizeAttributes(mergedAttributes);
 
       logger.emit({
-        body: this.serializeRedactedBody(body),
+        body:
+          preSerializedBody !== undefined
+            ? preSerializedBody
+            : this.serializeRedactedBody(body),
         severityNumber: severityNumber,
         ...(sanitizedAttributes ? { attributes: sanitizedAttributes } : {}),
       });
@@ -452,9 +497,9 @@ export default class logger {
       // eslint-disable-next-line no-console
       console.trace(body);
 
-      this.record("TRACE", body);
+      const serialized: string = this.record("TRACE", body);
 
-      this.emitRedacted(body, SeverityNumber.DEBUG, attributes);
+      this.emitRedacted(body, SeverityNumber.DEBUG, attributes, serialized);
     }
   }
 }

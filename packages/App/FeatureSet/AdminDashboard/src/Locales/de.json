@@ -4707,5 +4707,16 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "Ihre Berechtigung ist auf {{items}} mit der Beschriftung {{labels}} beschränkt, und auch dieser Eintrag ({{otherItem}}) trägt keine dieser Beschriftungen.",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Ihre Berechtigung ist auf {{items}} mit bestimmten Beschriftungen beschränkt, und auch dieser Eintrag ({{otherItem}}) trägt keine dieser Beschriftungen.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Ihre Berechtigung ist auf {{items}} mit der Beschriftung {{labels}} beschränkt, und die {{items}}, zu denen dies gehört, tragen keine dieser Beschriftungen.",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Ihre Berechtigung ist auf {{items}} mit bestimmten Beschriftungen beschränkt, und die {{items}}, zu denen dies gehört, tragen keine dieser Beschriftungen."
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Ihre Berechtigung ist auf {{items}} mit bestimmten Beschriftungen beschränkt, und die {{items}}, zu denen dies gehört, tragen keine dieser Beschriftungen.",
+  "Personal Views": "Persönliche Ansichten",
+  "Project Views": "Projektansichten",
+  "Update Current View": "Aktuelle Ansicht aktualisieren",
+  "Share with project": "Mit dem Projekt teilen",
+  "Everyone in this project can see and use this view.": "Alle in diesem Projekt können diese Ansicht sehen und verwenden.",
+  "Duplicate": "Duplizieren",
+  "Duplicate {{itemName}}": "{{itemName}} duplizieren",
+  "Remove this filter": "Diesen Filter entfernen",
+  "Remove {{filter}} filter": "Filter für {{filter}} entfernen",
+  "Filter: {{count}} applied": "Filter: {{count}} aktiv",
+  "Filter: {{count}} applied_one": "Filter: {{count}} aktiv"
 }

@@ -244,6 +244,7 @@ const OnCallDutyPage: FunctionComponent<
         showViewIdButton={true}
         isEditable={false}
         isCreateable={true}
+        showDuplicateButton={true}
         isViewable={true}
         bulkActions={{
           buttons: [

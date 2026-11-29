@@ -8,6 +8,12 @@ Manches in OneUptime sieht sich ähnlich. Diese Seite stellt jede dieser Gruppen
 - [Monitor-Gruppe, Dienst oder Beschriftung?](#monitor-gruppe-dienst-oder-beschriftung): Wie Sie gruppieren, was Sie überwachen.
 - [Sonde, Agent, Collector oder Runner?](#sonde-agent-collector-oder-runner): Was Sie installieren, und welchen Schlüssel jedes Teil braucht.
 - [Dashboard, öffentliches Dashboard oder Statusseite?](#dashboard-öffentliches-dashboard-oder-statusseite): Was Sie teilen, und mit wem.
+- [Server- / VM-Monitor oder Hosts?](#server-vm-monitor-oder-hosts): Zwei Wege, einen Rechner zu überwachen.
+- [Website-, API-, Synthetic- oder Real User Monitoring?](#website-api-synthetic-oder-real-user-monitoring): Wie Sie überwachen, was Nutzer erreichen.
+- [Drop-Filter, Scrub-Regel, Log-Pipeline oder Scrub It?](#drop-filter-scrub-regel-log-pipeline-oder-scrub-it): Wo Sie Telemetrie filtern, schwärzen oder umformen.
+- [Welche KI-Funktion soll ich nutzen?](#welche-ki-funktion-soll-ich-nutzen): Alle KI-Funktionen in OneUptime nebeneinander.
+- [Cloud, App Platforms oder Serverless?](#cloud-app-platforms-oder-serverless): Welche Cloud-Ansicht Sie öffnen sollten.
+- [Welches Datenbankprodukt soll ich nutzen?](#welches-datenbankprodukt-soll-ich-nutzen): Observability, Zustandschecks, SQL-Prüfungen, Datenqualität und Sicherheit.
 :::
 
 ## Vorfall, Warnung oder eine andere Art von Problem?
@@ -80,6 +86,84 @@ Wählen Sie danach, wer es sehen soll.
 | [Statusseite](/docs/status-pages/index) | Ihre Kunden, öffentlich, oder nur die privaten Benutzer, die Sie hereinlassen. | Kunden wollen wissen, ob Ihre Dienste funktionieren, und über Vorfälle und Wartungen informiert werden. |
 
 Eine Statusseite spricht in Vorfällen und in den Namen, die Sie Ihren Monitoren geben; ein Dashboard zeigt die Zahlen dahinter.
+
+## Server- / VM-Monitor oder Hosts?
+
+Beide erfassen CPU, Speicher, Laufwerke und Prozesse auf einem Rechner. Wählen Sie danach, ob Sie einen einfachen Verfügbarkeitsmonitor mit Kriterien oder vollständige Host-Telemetrie möchten.
+
+| Wahl | Was es liefert | Verwenden, wenn |
+| --- | --- | --- |
+| [Server- / VM-Monitor](/docs/monitor/server-monitor) | Ein Monitor, der vom Infrastruktur-Agenten gespeist wird, mit Kriterien für Warnungen oder Vorfälle bei CPU, Speicher, Festplatte oder Prozessen. | Sie schwellenwertbasierte Alarmierung und Verfügbarkeitsüberwachung für einzelne Server oder VMs wünschen. |
+| [Hosts](/docs/telemetry/hosts) | Vollständige Host-Telemetrie über den OpenTelemetry Collector mit Metriken, Logs, Prozessen und Verknüpfungen zu Diensten und Traces. | Sie flottenweite Infrastruktur-Observability verbunden mit Logs, Metriken und Traces benötigen. |
+
+Ein Server- / VM-Monitor nutzt den geheimen Schlüssel des Monitors; Hosts nutzt einen Ingestion Key.
+
+## Website-, API-, Synthetic- oder Real User Monitoring?
+
+Die ersten drei führen Prüfungen nach Zeitplan von Probes aus. Das vierte misst, was echte Browser und mobile Apps tatsächlich erleben.
+
+| Wahl | Wie es prüft | Verwenden, wenn |
+| --- | --- | --- |
+| [Website-Monitor](/docs/monitor/website-monitor) | Ruft eine URL über eine Probe auf und prüft HTTP-Status, Antwortzeit, Header und Seitentext. | Sie schnelle Verfügbarkeitsprüfungen für eine Webseite oder einen Shop möchten. |
+| [API-Monitor](/docs/monitor/api-monitor) | Sendet eine HTTP-Anfrage mit eigener Methode, Headern und Body und wertet JSON-Felder, Status und Latenz aus. | Sie REST-, GraphQL- oder Webhook-Endpunkte überprüfen wollen. |
+| [Synthetic-Monitor](/docs/monitor/synthetic-monitor) | Führt ein Playwright-Skript in einem echten Headless-Browser über mehrstufige Abläufe wie Anmeldung und Checkout aus. | Sie interaktive Nutzerabläufe, JavaScript-Rendering oder Screenshots testen müssen. |
+| [Real User Monitoring](/docs/rum/index) | Erfasst Seitenladezeiten, Core Web Vitals, Netzwerkaufrufe und Frontend-Fehler echter Besuchersitzungen. | Sie sehen möchten, wie echte Nutzer Ihre App über Geräte und Regionen hinweg erleben. |
+
+Nutzen Sie Probes, um Ausfälle auch ohne Datenverkehr zu erkennen, und Real User Monitoring für das echte Nutzererlebnis.
+
+## Drop-Filter, Scrub-Regel, Log-Pipeline oder Scrub It?
+
+Alle vier steuern, was in Ihrer Telemetrie gespeichert wird. Wählen Sie danach, ob Sie Daten verwerfen, Felder maskieren, Logs transformieren oder automatischen PII-Schutz ausführen möchten.
+
+| Werkzeug | Was es tut | Verwenden, wenn |
+| --- | --- | --- |
+| [Drop-Filter](/docs/telemetry/drop-filters-and-scrub-rules) | Verwirft passende Logs, Metriken oder Traces bereits beim Eingang, bevor sie gespeichert oder abgerechnet werden. | Laute Health-Checks oder Debug-Telemetrie Speicher und Budget verschwenden. |
+| [Scrub-Regel](/docs/telemetry/drop-filters-and-scrub-rules) | Maskiert oder hasht sensible Felder in Logs, Traces oder Metriken bereits beim Eingang. | Sie genau wissen, welche Schlüssel oder Muster wie Tokens oder E-Mails beim Eintreffen geschwärzt werden sollen. |
+| [Log-Pipeline](/docs/telemetry/log-pipelines) | Parst, reichert an, benennt um und ordnet Log-Attribute mit geordneten Prozessoren neu zu. | Rohe Logzeilen strukturierte Felder, Schweregrade oder Normalisierung benötigen. |
+| [Scrub It](/docs/data-security/telemetry) | Automatische PII- und Geheimniserkennung von Data Security über Telemetrieströme mit Richtlinien und Befunden. | Sie fortlaufende Erkennung sensibler Daten und Compliance-Schwärzung über die gesamte Telemetrie wünschen. |
+
+Drop-Filter und Scrub-Regeln laufen beim Eingang vor der Speicherung; Log-Pipelines formen den Rest um.
+
+## Welche KI-Funktion soll ich nutzen?
+
+OneUptime bietet sechs KI-Funktionen für verschiedene Aufgaben: Fragen stellen, Vorfälle untersuchen, Betriebsaufgaben ausführen, Code korrigieren, externe Agenten anbinden und eigene LLMs überwachen.
+
+| Funktion | Was sie tut | Verwenden, wenn |
+| --- | --- | --- |
+| [Ask AI](/docs/ai/ask-ai) | Interaktiver Chat über Logs, Metriken, Traces, Vorfälle und Monitore Ihres Projekts mit Quellenangaben. | Sie schnelle Antworten und Abfragen über Ihre laufenden Betriebsdaten benötigen. |
+| [OneUptime AI](/docs/ai/ai-sre) | Untersucht neue Vorfälle und Warnungen automatisch über die Telemetrie hinweg und postet Ergebnisse in die Zeitleiste. | Sie bei jeder Alarmierung eine automatische Ursachenanalyse wünschen. |
+| [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | Autonome Agenten, die Infrastrukturprobleme mit Ihren Runbooks und Runnern diagnostizieren und beheben. | Sie geführte oder automatische Betriebsbehebungen auf Hosts und Clustern wünschen. |
+| [Code](/docs/ai/ai-agent) | Verbindet sich mit Ihren Code-Repositories, diagnostiziert Fehler aus Ausnahmen oder Vorfällen und öffnet Pull Requests. | KI Fehler bis zu Quellcodezeilen zurückverfolgen und Korrekturen entwerfen soll. |
+| [MCP Server](/docs/ai/mcp-server) | Stellt OneUptime-Werkzeuge über das Model Context Protocol externen KI-Clients wie Claude, Cursor und VS Code bereit. | Ihr eigener Code- oder Betriebsassistent OneUptime lesen und bedienen soll. |
+| [AI / LLM Observability](/docs/telemetry/ai-llm-observability) | Überwacht Ihre eigenen KI-Anwendungen: Modell-Latenz, Token-Verbrauch, Kosten, Prompts und Fehler über OpenTelemetry. | Sie LLM-Funktionen entwickeln und deren Leistung und Kosten überwachen möchten. |
+
+Die ersten fünf helfen Ihnen beim Betrieb mit OneUptime; AI / LLM Observability überwacht Ihre eigenen KI-Apps.
+
+## Cloud, App Platforms oder Serverless?
+
+Alle drei beziehen Telemetrie und Inventar von Cloud-Anbietern. Wählen Sie nach der Abstraktionsebene Ihrer Workload.
+
+| Ansicht | Was sie erfasst | Verwenden, wenn |
+| --- | --- | --- |
+| [Cloud](/docs/telemetry/cloud-accounts) | Cloud-Anbieterkonten (AWS, GCP, Azure), Infrastrukturressourcen, IAM-Status und Cloud-Kosten. | Sie kontoweite Sichtbarkeit über VMs, Buckets, Netzwerke und Abrechnung benötigen. |
+| [App Platforms](/docs/telemetry/cloud-environments) | Verwaltete Deployment-Plattformen wie Vercel, Render, Fly.io, Heroku und Railway. | Ihre Apps auf einer PaaS laufen, bei der Builds, Deployments und Logs auf der Plattform liegen. |
+| [Serverless](/docs/telemetry/serverless-functions) | Function-as-a-Service-Workloads wie AWS Lambda, Cloud Functions und Azure Functions. | Sie Aufrufe, Kaltstarts, Dauer und Fehler pro Funktion verfolgen. |
+
+Verbinden Sie ein Cloud-Konto einmalig, und OneUptime füllt sowohl Cloud- als auch Serverless-Ansichten.
+
+## Welches Datenbankprodukt soll ich nutzen?
+
+Datenbanken erscheinen an fünf Stellen in OneUptime, weil Telemetrie, Verfügbarkeitsprüfungen, Abfrageprüfungen, Datenqualität und Sicherheit unterschiedliche Fragen beantworten.
+
+| Produkt | Was es prüft | Verwenden, wenn |
+| --- | --- | --- |
+| [Databases](/docs/telemetry/databases) | Datenbank-Telemetrie: Abfragelatenz, langsame Abfragen, Verbindungen, Sperren und Durchsatz über OpenTelemetry. | Sie tiefe Leistungs-Observability für PostgreSQL, MySQL, MongoDB oder Redis benötigen. |
+| [Database Health Monitor](/docs/monitor/database-health-monitor) | Prüft Erreichbarkeit, Replikationsverzögerung, Pool-Auslastung und Engine-Zustand nach Zeitplan. | Sie Warnungen benötigen, sobald eine Datenbank unerreichbar oder ungesund wird. |
+| [SQL-Monitor](/docs/monitor/sql-monitor) | Führt eine eigene SQL-Abfrage nach Zeitplan aus und prüft zurückgegebene Zeilen oder Werte anhand von Kriterien. | Sie geschäftliche oder betriebliche Invarianten direkt aus Abfrageergebnissen prüfen möchten. |
+| [Data Observability](/docs/data-observability/index) | Überwacht Tabellenaktualität, Volumen, Schema-Änderungen und Anomalien in Data Warehouses und Pipelines. | Datenteams erfahren müssen, wenn analytische Tabellen veralten oder still ausfallen. |
+| [Data Security](/docs/data-security/index) | Erkennt sensible Daten, überwacht riskante Zugriffsmuster und setzt Compliance-Richtlinien in Datenspeichern durch. | Sicherheitsteams offengelegte PII finden und Datenbankzugriffe prüfen müssen. |
+
+Starten Sie mit Databases für Leistung, Database Health Monitor für Verfügbarkeit und Data Observability für Warehouse-Aktualität.
 
 ## Nächste Schritte
 

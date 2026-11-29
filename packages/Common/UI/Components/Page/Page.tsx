@@ -12,6 +12,8 @@ import LabelModel from "../../../Models/DatabaseModels/Label";
 import { sortLabels } from "../../../Utils/LabelOrder";
 import { getNumberedRecordName } from "../../../Utils/Project/RecordNumber";
 import useTranslateValue from "../../Utils/Translation";
+import GlossaryTerm from "../../../Types/Docs/GlossaryTerm";
+import DefinedTerm from "../Glossary/LazyDefinedTerm";
 import { getProductName } from "../../Utils/ProductBranding";
 import { publishPageTrail } from "../../Utils/PageTrail";
 import PageTrailEndContext from "./PageTrailEnd";
@@ -64,6 +66,8 @@ export const usePageBreadcrumbLinks: (links: Array<Link> | null) => void = (
 export interface ComponentProps {
   // In English, looked up here - unless isTitleTranslated says otherwise.
   title?: string | undefined;
+  /** Optional Glossary term to wrap the page heading in a DefinedTerm popover. */
+  titleGlossaryTerm?: GlossaryTerm | undefined;
   /*
    * The title is in the reader's words already: a front end's own keyed
    * text (the Admin Dashboard's "pages.settings.title" key, a status page's
@@ -429,7 +433,13 @@ const Page: FunctionComponent<ComponentProps> = (
                       <h1
                         className={`min-w-0 text-xl font-semibold leading-7 text-gray-900 sm:text-xl sm:tracking-tight sm:truncate ${PRODUCT_TEXT_CLASS_NAME}`}
                       >
-                        {translatedTitle}
+                        {props.titleGlossaryTerm && translatedTitle ? (
+                          <DefinedTerm term={props.titleGlossaryTerm}>
+                            {translatedTitle}
+                          </DefinedTerm>
+                        ) : (
+                          translatedTitle
+                        )}
                       </h1>
                       {props.titleRight}
                     </div>
@@ -437,7 +447,13 @@ const Page: FunctionComponent<ComponentProps> = (
                     <h1
                       className={`text-xl font-semibold leading-7 text-gray-900 sm:text-xl sm:tracking-tight sm:truncate ${PRODUCT_TEXT_CLASS_NAME}`}
                     >
-                      {translatedTitle}
+                      {props.titleGlossaryTerm && translatedTitle ? (
+                        <DefinedTerm term={props.titleGlossaryTerm}>
+                          {translatedTitle}
+                        </DefinedTerm>
+                      ) : (
+                        translatedTitle
+                      )}
                     </h1>
                   )}
                   {translatedDescription && (
