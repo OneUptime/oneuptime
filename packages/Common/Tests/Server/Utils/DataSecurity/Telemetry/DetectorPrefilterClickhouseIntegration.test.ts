@@ -17,6 +17,7 @@ import BUILT_IN_DETECTORS from "../../../../../Utils/DataSecurity/Detectors/Inde
 import {
   getDataTypePrefilter,
   getDetectorPrefilter,
+  toRe2Prefilter,
 } from "../../../../../Utils/DataSecurity/DetectorPrefilter";
 import { SeededRandom, seededRandom } from "../../../../Helpers/SeededRandom";
 import { positivesOf } from "../../../../Utils/DataSecurity/DetectorPositives";
@@ -190,5 +191,54 @@ integration("a data type's patterns, in a real ClickHouse", () => {
     });
 
     expect(await result.json()).toEqual([{ found: 1, missing: 0 }]);
+  });
+
+  /*
+   * A project's own pattern can nest repeats past RE2's budget of 1000, and
+   * ClickHouse quotes a pattern RE2 refuses, whole, in its Error line and in
+   * system.query_log's exception (#11623). Written for RE2, it never is:
+   * each compiles, kept out of the plan as the search sends it, and still
+   * matches what the pattern does. The control, as written, is refused.
+   */
+  test("a project's pattern of nested repeats past RE2's budget compiles, and matches; as written, RE2 refuses it", async () => {
+    const PATTERNS: Array<[string, string, string]> = [
+      ["(\\d{3}){1,500}", "g", "account 123456 closed"],
+      ["(?:(?:x{10}){10}){11}", "g", "x".repeat(1100)],
+      [
+        "(?:[a-z0-9_.+-]{1,64}@[a-z0-9-]{1,63}(?:\\.[a-z0-9-]{1,63}){1,8}){1,5}",
+        "gi",
+        "sent to Alice@Example.org",
+      ],
+    ];
+
+    for (const [source, flags, text] of PATTERNS) {
+      const statement: Statement = SQL`SELECT match(${{
+        type: TableColumnType.Text,
+        value: text,
+      }}, ${{
+        type: TableColumnType.Text,
+        value: toRe2Prefilter(source, flags)!,
+        keepOutOfPlan: true,
+      }}) AS found`;
+      const result: { json: () => Promise<unknown> } = await client.query({
+        query: statement.query,
+        query_params: statement.query_params,
+        format: "JSONEachRow",
+      });
+
+      expect({ source, rows: await result.json() }).toEqual({
+        source,
+        rows: [{ found: 1 }],
+      });
+
+      // The control: the same nesting as written is what RE2 refuses.
+      await expect(
+        client.query({
+          query: "SELECT match({text:String}, {pattern:String}) AS found",
+          query_params: { text, pattern: source },
+          format: "JSONEachRow",
+        }),
+      ).rejects.toThrow(/invalid repetition size|bad repetition operator/);
+    }
   });
 });

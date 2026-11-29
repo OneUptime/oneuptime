@@ -237,6 +237,67 @@ describe("how a pattern is written for RE2", () => {
     expect(toRe2Prefilter("a{2,5}?b*?c+", "g")).toBe("(?:a){2,5}(?:b)*(?:c)+");
   });
 
+  /*
+   * RE2 refuses nested repeats that count past 1000 between them ("invalid
+   * repetition size": it divides 1000 by each on the way in, and refuses at
+   * 0), and ClickHouse quotes a pattern RE2 refuses, whole, in its Error
+   * line and in system.query_log (#11623). A repeat that would spend the last
+   * of the budget is written as the + or * RE2 does not count.
+   */
+  test("nested repeats past RE2's budget: the one that would spend the last of it is loosened, so RE2 takes it", () => {
+    // 500, then 3: 1000 / 500 = 2, 2 / 3 = 0 - refused as written.
+    expect(toRe2Prefilter("(\\d{3}){1,500}", "g")).toBe(
+      "(?:(?:(?:[\\x{30}-\\x{39}])+)){1,500}",
+    );
+    // 300, then 3: 1000 / 300 = 3, 3 / 3 = 1 - taken as written.
+    expect(toRe2Prefilter("(\\d{3}){1,300}", "g")).toBe(
+      "(?:(?:(?:[\\x{30}-\\x{39}]){3})){1,300}",
+    );
+    // Three deep: 11, 10, 10 counts 1,100 - the innermost spends the last of it.
+    expect(toRe2Prefilter("(?:(?:x{10}){10}){11}", "g")).toBe(
+      "(?:(?:(?:x)+){10}){11}",
+    );
+    // An email of up to five addresses: 5, 8, 63 counts 2,520.
+    expect(
+      toRe2Prefilter(
+        "(?:[a-z0-9_.+-]{1,64}@[a-z0-9-]{1,63}(?:\\.[a-z0-9-]{1,63}){1,8}){1,5}",
+        "gi",
+      ),
+    ).toContain("){1,8}){1,5}");
+  });
+
+  /*
+   * Short texts only: JavaScript backtracks through nested repeats, where
+   * RE2 does not - a thousand characters of x against the loosened
+   * (?:(?:x+){10}){11} would take minutes here. ClickHouse runs the long
+   * ones (DetectorPrefilterClickhouseIntegration).
+   */
+  test("a loosened repeat still matches all the pattern does: more is fine, never less", () => {
+    for (const [source, texts] of [
+      ["(\\d{3}){1,500}", ["123", "123456", "account 987654321 closed"]],
+      ["(ab){0,600}c{2}", ["cc", "ababcc"]],
+    ] as Array<[string, Array<string>]>) {
+      const expression: RegExp = asJavaScript(toRe2Prefilter(source, "g")!);
+
+      for (const text of texts) {
+        expect({ source, text, matches: expression.test(text) }).toEqual({
+          source,
+          text,
+          matches: true,
+        });
+      }
+    }
+  });
+
+  test("a repeat alone, or two side by side, keeps its count: the budget is spent only by nesting", () => {
+    expect(toRe2Prefilter("a{1000}b{1000}", "g")).toBe(
+      "(?:a){1000}(?:b){1000}",
+    );
+    expect(toRe2Prefilter("(?:a{2}|b{900}){1}", "g")).toBe(
+      "(?:(?:(?:a){2}|(?:b){900})){1}",
+    );
+  });
+
   test("case-insensitivity is RE2's (?i), for the whole pattern or a part", () => {
     expect(toRe2Prefilter("secret", "gi")).toBe("(?i:secret)");
     expect(toRe2Prefilter("a(?i:b)c", "g")).toBe("a(?i:b)c");

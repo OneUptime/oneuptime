@@ -47,10 +47,11 @@ import TelemetryReadScopeUtil, {
  * sends each shard, the Error line of a read that fails, the plan lines at
  * Debug and Trace. So every one is kept out of the plan (Statement's
  * keepOutOfPlan): hex, decoded only as the read runs. The one an index
- * reads - the attributes' values the bloom filter prunes by - is decoded
- * by a scalar subquery ClickHouse runs before it reads the indexes
+ * reads - a span's attribute values, which the bloom filter prunes by - is
+ * decoded by a scalar subquery ClickHouse runs before it reads the indexes
  * (readByIndex), which prunes as the folded list did. The same rows and
- * bytes are read (the App suite SecurityTelemetryMentionsClickhouse).
+ * bytes are read (App's PersonalValuesClickhouse runs both before and
+ * after on a real server).
  *
  * Built here, apart from where they run, so a test reads each statement
  * without a database (SecurityTelemetryStatements.test.ts); a real
@@ -252,11 +253,19 @@ export function buildSecurityTelemetryMentionsStatement(
     );
   }
 
+  /*
+   * The spans' values the bloom filter over the attributes' values prunes
+   * by: a scalar subquery it reads (readByIndex). The log lines' are ORed
+   * with the message's search, which no index reads, so no index prunes by
+   * either there: decoded as the read runs, at no cost (measured on 24.8 and
+   * 26.7), and spelled in no plan line under either analyzer.
+   */
   statement.append(
     SQL`hasAny(mapValues(attributes), ${{
       type: TableColumnType.ArrayText,
       value: allSpellings(data.values),
-      readByIndex: true,
+      keepOutOfPlan: true,
+      readByIndex: !isLogs,
     }}))`,
   );
 

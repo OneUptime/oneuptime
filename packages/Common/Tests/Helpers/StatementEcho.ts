@@ -478,6 +478,126 @@ export function clickHouseLiteral(text: string): string {
   return quoteText(text);
 }
 
+// A subquery a parameter kept out of the plan is read through: a set, or a scalar.
+const SET_SUBQUERY: string = "(SELECT arrayJoin(";
+const SET_SUBQUERY_END: string = "))";
+const SCALAR_SUBQUERY: string = "(SELECT ";
+const SCALAR_SUBQUERY_END: string = ")";
+
+/*
+ * A statement as it was sent before its values were kept out of ClickHouse's
+ * records (issues #11622, #11623): every parameter kept out of the plan -
+ * through identity(), a set from a subquery, a scalar subquery - sent as
+ * Statement sent it then: as written, or, for a text that holds a scan
+ * word, hex the planner folds (#6419, #10571). What a real-server test runs
+ * beside the statement as sent now, to show both read the same rows - and
+ * that the one before wrote the values down.
+ */
+export function statementAsSentBefore(
+  statement: Statement,
+  holdsScanWord: (text: string) => boolean,
+): Statement {
+  const query: string = statement.query;
+  const sent: Record<string, unknown> = statement.query_params;
+  const params: Record<string, unknown> = {};
+  let before: string = "";
+  let from: number = 0;
+
+  for (const parameter of readParameters(query, sent)) {
+    if (!parameter.outOfPlan) {
+      before += query.slice(from, parameter.start);
+      before += query.slice(parameter.start, parameter.end);
+      from = parameter.end;
+
+      for (const placeholder of parameter.placeholders) {
+        params[placeholder.name] = sent[placeholder.name];
+      }
+
+      continue;
+    }
+
+    let start: number = parameter.start;
+    let end: number = parameter.end;
+
+    // The subquery around it, if any: the whole of it is what was a parameter.
+    if (
+      query.slice(start - SET_SUBQUERY.length, start) === SET_SUBQUERY &&
+      query.startsWith(SET_SUBQUERY_END, end)
+    ) {
+      start -= SET_SUBQUERY.length;
+      end += SET_SUBQUERY_END.length;
+    } else if (
+      query.slice(start - SCALAR_SUBQUERY.length, start) === SCALAR_SUBQUERY &&
+      query.startsWith(SCALAR_SUBQUERY_END, end)
+    ) {
+      start -= SCALAR_SUBQUERY.length;
+      end += SCALAR_SUBQUERY_END.length;
+    }
+
+    const name: string = `p${parameter.position}`;
+    const isArray: boolean = parameter.kind === "hexArray";
+    const texts: Array<string> = isArray
+      ? (parameter.value as Array<string>)
+      : [String(parameter.value)];
+    const asHex: boolean = texts.some(holdsScanWord);
+
+    before += query.slice(from, start);
+
+    if (asHex) {
+      const text: string = isArray
+        ? `[${texts.map(quoteText).join(",")}]`
+        : String(parameter.value);
+
+      before += isArray
+        ? `CAST(unhex({${name}:String}), 'Array(String)')`
+        : `unhex({${name}:String})`;
+      params[name] = Buffer.from(text, "utf8").toString("hex");
+    } else {
+      before += isArray ? `{${name}:Array(String)}` : `{${name}:String}`;
+      params[name] = parameter.value;
+    }
+
+    from = end;
+  }
+
+  before += query.slice(from);
+
+  return { query: before, query_params: params } as unknown as Statement;
+}
+
+/*
+ * The texts a statement reads through a scalar subquery so a bloom filter
+ * can prune by them (Statement's readByIndex), an array's each: what
+ * ClickHouse's older analyzer - which inlines a scalar subquery's result -
+ * spells in 24.8's PREWHERE line at Trace.
+ */
+export function readByIndexTexts(statement: Statement): Array<string> {
+  const query: string = statement.query;
+  const texts: Set<string> = new Set<string>();
+
+  for (const parameter of readParameters(query, statement.query_params)) {
+    const isScalarSubquery: boolean =
+      parameter.outOfPlan &&
+      query.slice(parameter.start - SCALAR_SUBQUERY.length, parameter.start) ===
+        SCALAR_SUBQUERY &&
+      query.startsWith(SCALAR_SUBQUERY_END, parameter.end);
+
+    if (!isScalarSubquery) {
+      continue;
+    }
+
+    const values: Array<unknown> = Array.isArray(parameter.value)
+      ? (parameter.value as Array<unknown>)
+      : [parameter.value];
+
+    for (const value of values) {
+      texts.add(String(value));
+    }
+  }
+
+  return [...texts];
+}
+
 // Whether every hex encoded parameter of a statement is kept out of its plan.
 export function isWholeStatementOutOfPlan(statement: Statement): boolean {
   return readParameters(statement.query, statement.query_params)

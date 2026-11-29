@@ -130,12 +130,12 @@ describe("the statement of one table and one search", () => {
      * attribute index serves): never every line of the window.
      */
     /*
-     * Kept out of ClickHouse's records (#11623): the needles decoded from
-     * identity(), the attribute values by a scalar subquery the bloom
-     * filter still prunes by.
+     * Kept out of ClickHouse's records (#11623): both decoded from
+     * identity() as the read runs - ORed with the message's search, which
+     * no index reads, the attribute values are read by no index either.
      */
     expect(query).toMatch(
-      /AND \(multiSearchAnyCaseInsensitive\(ifNull\(body, ''\), CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\)\) OR hasAny\(mapValues\(attributes\), \(SELECT CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\)\)\)\)/,
+      /AND \(multiSearchAnyCaseInsensitive\(ifNull\(body, ''\), CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\)\) OR hasAny\(mapValues\(attributes\), CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\)\)\)/,
     );
     expect(query).toContain("primaryEntityId NOT IN (");
     // One entry of the ARRAY JOIN a value, its message matched by its pattern.

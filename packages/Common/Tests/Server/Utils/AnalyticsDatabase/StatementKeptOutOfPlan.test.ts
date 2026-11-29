@@ -10,7 +10,10 @@ import Includes from "../../../../Types/BaseDatabase/Includes";
 import IncludesNone from "../../../../Types/BaseDatabase/IncludesNone";
 import Search from "../../../../Types/BaseDatabase/Search";
 import ObjectID from "../../../../Types/ObjectID";
-import { SECURITY_SCAN_WORDS } from "../../../../Utils/SecurityEvent/SecurityScanWords";
+import {
+  SECURITY_SCAN_WORDS,
+  holdsSecurityScanWord,
+} from "../../../../Utils/SecurityEvent/SecurityScanWords";
 import {
   clickHousePlanLogLines,
   decodedQueryParams,
@@ -20,6 +23,7 @@ import {
   echoStatementToShards,
   isWholeStatementOutOfPlan,
   readStatementValues,
+  statementAsSentBefore,
   statementUrlQuery,
 } from "../../../Helpers/StatementEcho";
 
@@ -323,6 +327,46 @@ describe("Statement: readByIndex", () => {
     expect(statement.query).toBe(
       "SELECT (SELECT arrayJoin(CAST(unhex(identity({p0:String})), 'Array(String)'))), {p1:Array(String)}, {p2:Int32}, {p3:DateTime}",
     );
+  });
+});
+
+describe("statementAsSentBefore: a statement as it was sent before its values were kept out", () => {
+  test("every form kept out of the plan is the parameter it was: plain, or a scan word's folded hex", () => {
+    const statement: Statement = SQL`SELECT count() FROM logs WHERE attributes['client.address'] IN ${{
+      type: TableColumnType.Text,
+      value: new Includes([ADDRESS, TOKEN]),
+      keepOutOfPlan: true,
+    }} AND body ILIKE ${{
+      type: TableColumnType.Text,
+      value: "%alice@example.org%",
+      keepOutOfPlan: true,
+    }} AND hasAny(mapValues(attributes), ${{
+      type: TableColumnType.ArrayText,
+      value: ["alice@example.org"],
+      readByIndex: true,
+    }}) AND body ILIKE ${{
+      type: TableColumnType.Text,
+      value: "%${jndi:%",
+      keepOutOfPlan: true,
+    }} AND severityText = ${{ type: TableColumnType.Text, value: "Error" }}`;
+    const before: Statement = statementAsSentBefore(
+      statement,
+      holdsSecurityScanWord,
+    );
+
+    expect(before.query).toBe(
+      "SELECT count() FROM logs WHERE attributes['client.address'] IN {p0:Array(String)} AND body ILIKE {p1:String} AND hasAny(mapValues(attributes), {p2:Array(String)}) AND body ILIKE unhex({p3:String}) AND severityText = {p4:String}",
+    );
+    expect(before.query_params).toEqual({
+      p0: [ADDRESS, TOKEN],
+      p1: "%alice@example.org%",
+      p2: ["alice@example.org"],
+      p3: hex("%${jndi:%"),
+      p4: "Error",
+    });
+    // As before: the address beside its token, in what ClickHouse writes down.
+    expect(echoStatement(before)).toContain(`['${ADDRESS}', '${TOKEN}']`);
+    expect(echoStatement(statement)).not.toContain(ADDRESS);
   });
 });
 

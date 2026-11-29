@@ -6,7 +6,11 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { readStatementValues } from "../../../../Helpers/StatementEcho";
+import {
+  echoStatement,
+  echoStatementToShards,
+  readStatementValues,
+} from "../../../../Helpers/StatementEcho";
 import ExceptionInstance from "../../../../../Models/AnalyticsModels/ExceptionInstance";
 import Log from "../../../../../Models/AnalyticsModels/Log";
 import Metric from "../../../../../Models/AnalyticsModels/Metric";
@@ -1515,6 +1519,13 @@ describe("where a finding's records are read", () => {
     expect(parameterValues(body)).toContain(ip);
     expect(parameterValues(body)).toContain(8192);
     expect(body.query).not.toContain(ip);
+    /*
+     * Kept out of ClickHouse's records (#11623): the type's patterns - a
+     * project's own among them - are hex in system.query_log, in a shard's
+     * query and in the plan lines.
+     */
+    expect(echoStatement(body)).not.toContain(ip);
+    expect(echoStatementToShards(body)).not.toContain(ip);
 
     // One attribute: its value under its key, the key bound.
     expect(statementWith("attributes.client.addr").query).toMatch(
