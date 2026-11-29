@@ -81,7 +81,7 @@ const fastTemplateCache: WeakMap<{ new (): CommonModel }, CommonModel | null> =
   new WeakMap();
 
 export default class CommonModel {
-  protected static readonly FAST_CLONE_SYMBOL: unique symbol = Symbol(
+  public static readonly FAST_CLONE_SYMBOL: unique symbol = Symbol(
     "CommonModelFastClone",
   );
 
@@ -217,7 +217,7 @@ export default class CommonModel {
   }): T {
     if (
       modelType.length === 0 &&
-      (modelType.prototype as Record<symbol, unknown>)[
+      (modelType.prototype as { [key: symbol]: unknown })[
         CommonModel.FAST_CLONE_SYMBOL
       ] === true
     ) {

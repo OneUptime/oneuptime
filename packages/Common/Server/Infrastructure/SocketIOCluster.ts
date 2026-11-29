@@ -75,9 +75,9 @@ export const HEARTBEAT_TIMEOUT_MS: number = 6_000;
 
 const EMITTER_UID: ServerId = "emitter";
 
-interface ExtendedClusterMessage extends ClusterMessage {
+type ExtendedClusterMessage = ClusterMessage & {
   emitterOnly?: boolean | undefined;
-}
+};
 
 export interface SocketIOClusterOptions extends ClusterAdapterOptions {
   bus: SocketIOClusterBus;
@@ -246,12 +246,28 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
       });
   }
 
-  protected override scheduleHeartbeat(): void {
-    if (!this.advertiseMember) {
-      return;
-    }
+  public override publish(
+    message: Parameters<ClusterAdapterWithHeartbeat["publish"]>[0],
+  ): void {
+    super.publish(message);
 
-    super.scheduleHeartbeat();
+    /*
+     * ClusterAdapterWithHeartbeat.publish() schedules a private heartbeatTimer.
+     * Emitter-only pods never advertise themselves as cluster peers, so cancel
+     * the timer immediately rather than waking up every heartbeatInterval.
+     */
+    if (!this.advertiseMember) {
+      const internal: {
+        heartbeatTimer?: ReturnType<typeof setTimeout> | undefined;
+      } = this as unknown as {
+        heartbeatTimer?: ReturnType<typeof setTimeout> | undefined;
+      };
+
+      if (internal.heartbeatTimer) {
+        clearTimeout(internal.heartbeatTimer);
+        internal.heartbeatTimer = undefined;
+      }
+    }
   }
 
   protected override async doPublishResponse(

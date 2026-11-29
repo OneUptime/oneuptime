@@ -53,23 +53,20 @@ describe("Probe CPU and memory performance optimizations", () => {
   test("SyntheticMonitor caches Chrome and Firefox executable discovery across calls", async () => {
     process.env["PLAYWRIGHT_BROWSERS_PATH"] = "/fake/playwright";
 
-    const dirExistsSpy: jest.SpiedFunction<
-      typeof LocalFile.doesDirectoryExist
-    > = jest.spyOn(LocalFile, "doesDirectoryExist").mockResolvedValue(true);
-    const listDirsSpy: jest.SpiedFunction<
-      typeof LocalFile.getListOfDirectories
-    > = jest
+    const dirExistsSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(LocalFile, "doesDirectoryExist")
+      .mockResolvedValue(true);
+    const listDirsSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(LocalFile, "getListOfDirectories")
       .mockResolvedValue(["chromium-1140", "firefox-1460"]);
-    const fileExistsSpy: jest.SpiedFunction<typeof LocalFile.doesFileExist> =
-      jest
-        .spyOn(LocalFile, "doesFileExist")
-        .mockImplementation(async (filePath: string): Promise<boolean> => {
-          return (
-            filePath.endsWith("/chrome-linux/chrome") ||
-            filePath.endsWith("/firefox/firefox")
-          );
-        });
+    const fileExistsSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(LocalFile, "doesFileExist")
+      .mockImplementation(async (filePath: string): Promise<boolean> => {
+        return (
+          filePath.endsWith("/chrome-linux/chrome") ||
+          filePath.endsWith("/firefox/firefox")
+        );
+      });
 
     const chrome1: string = await SyntheticMonitor.getChromeExecutablePath();
     const chrome2: string = await SyntheticMonitor.getChromeExecutablePath();
@@ -94,11 +91,11 @@ describe("Probe CPU and memory performance optimizations", () => {
   });
 
   test("ProcessTreeMemory.readResidentBytesAsync reads /proc/<pid>/status without sync I/O", async () => {
-    const syncSpy: jest.SpiedFunction<typeof fs.readFileSync> = jest.spyOn(
+    const syncSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
       fs,
       "readFileSync",
     );
-    const asyncSpy: jest.SpiedFunction<typeof fs.promises.readFile> = jest
+    const asyncSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(fs.promises, "readFile")
       .mockResolvedValue("Name:\tchrome\nVmRSS:\t   4096 kB\n" as never);
 
@@ -116,8 +113,10 @@ describe("Probe CPU and memory performance optimizations", () => {
       .mockImplementation((level: ConfigLogLevel): boolean => {
         return level !== ConfigLogLevel.DEBUG;
       });
-    const writeSpy: jest.SpiedFunction<typeof MonitorUtil.writeResultForLog> =
-      jest.spyOn(MonitorUtil, "writeResultForLog");
+    const writeSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      MonitorUtil,
+      "writeResultForLog",
+    );
 
     jest
       .spyOn(
@@ -139,7 +138,7 @@ describe("Probe CPU and memory performance optimizations", () => {
       .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
 
     const step: MonitorStep = new MonitorStep();
-    step.id = ObjectID.generate().toString();
+    step.id = ObjectID.generate();
     const steps: MonitorSteps = new MonitorSteps();
     steps.data = {
       monitorStepsInstanceArray: [step],
@@ -159,10 +158,14 @@ describe("Probe CPU and memory performance optimizations", () => {
   test("ApiMonitor destroys per-hop HTTP/HTTPS agents in finally on completion or failure", async () => {
     const httpAgent: http.Agent = new http.Agent({ keepAlive: false });
     const httpsAgent: https.Agent = new https.Agent({ keepAlive: false });
-    const destroyHttpSpy: jest.SpiedFunction<typeof httpAgent.destroy> =
-      jest.spyOn(httpAgent, "destroy");
-    const destroyHttpsSpy: jest.SpiedFunction<typeof httpsAgent.destroy> =
-      jest.spyOn(httpsAgent, "destroy");
+    const destroyHttpSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      httpAgent,
+      "destroy",
+    );
+    const destroyHttpsSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      httpsAgent,
+      "destroy",
+    );
 
     jest.spyOn(HttpMonitorRequest, "prepare").mockResolvedValue({
       url: URL.fromString("https://example.com/health"),

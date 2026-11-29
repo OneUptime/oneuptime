@@ -92,8 +92,10 @@ describe("ClickHouse ingestion, TelemetryWriterClient, and Fan-In byte-cap optim
         return new HTTPResponse<JSONObject>(200, { ok: true }, {});
       }) as typeof API.post);
 
-      const stringifySpy: jest.SpiedFunction<typeof JSON.stringify> =
-        jest.spyOn(JSON, "stringify");
+      const stringifySpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        JSON,
+        "stringify",
+      );
 
       const transport: FanInInsertTransport = createTelemetryWriterTransport();
       await transport(TARGET, [{ body: "log-1" }, { body: "log-2" }], {
@@ -155,8 +157,10 @@ describe("ClickHouse ingestion, TelemetryWriterClient, and Fan-In byte-cap optim
 
   describe("TelemetryFanInWriter byte-bounded batching and backpressure", () => {
     test("estimateRowsBytes scales with payload size without calling JSON.stringify", () => {
-      const stringifySpy: jest.SpiedFunction<typeof JSON.stringify> =
-        jest.spyOn(JSON, "stringify");
+      const stringifySpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        JSON,
+        "stringify",
+      );
       const smallBytes: number = estimateRowsBytes([{ a: "hi" }]);
       const largeBytes: number = estimateRowsBytes([
         { body: "x".repeat(10_000), tags: Array(100).fill("tag-val") },

@@ -46,9 +46,10 @@ describe("Express, Logger/Redaction, and in-memory cache performance optimizatio
         routers.push(router);
       }
 
-      const spy: jest.SpiedFunction<
-        typeof ExpressRouterGate.getRequestFirstSegment
-      > = jest.spyOn(ExpressRouterGate, "getRequestFirstSegment");
+      const spy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        ExpressRouterGate,
+        "getRequestFirstSegment",
+      );
 
       const req: express.Request = {
         url: "/resource-49/list?skip=0",
@@ -86,8 +87,10 @@ describe("Express, Logger/Redaction, and in-memory cache performance optimizatio
         query: {},
       } as unknown as OneUptimeRequest;
 
-      const toJsonSpy: jest.SpiedFunction<typeof ListData.prototype.toJSON> =
-        jest.spyOn(ListData.prototype, "toJSON");
+      const toJsonSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        ListData.prototype,
+        "toJSON",
+      );
 
       Response.sendJsonArrayResponse(
         req as unknown as ExpressRequest,

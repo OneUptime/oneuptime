@@ -288,16 +288,19 @@ describe("Core models, serialization, permissions, and Postgres ORM hot paths", 
     test("fromRows deduplicates in linear time and ModelPermission.hasPermissions respects blocks and cache invalidation", () => {
       const rows: Array<UserPermission> = [
         {
+          _type: "UserPermission",
           permission: Permission.ReadProjectMonitor,
           labelIds: [],
           isBlockPermission: false,
         },
         {
+          _type: "UserPermission",
           permission: Permission.ReadProjectMonitor,
           labelIds: [],
           isBlockPermission: false,
         },
         {
+          _type: "UserPermission",
           permission: Permission.DeleteProjectMonitor,
           labelIds: [],
           isBlockPermission: true,
@@ -328,6 +331,7 @@ describe("Core models, serialization, permissions, and Postgres ORM hot paths", 
 
       // Mutating rows length invalidates the cache entry cleanly.
       tenantPermissions.permissions.push({
+        _type: "UserPermission",
         permission: Permission.ReadProjectMonitor,
         labelIds: [],
         isBlockPermission: true,

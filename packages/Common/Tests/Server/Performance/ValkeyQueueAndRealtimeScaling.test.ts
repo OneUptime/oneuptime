@@ -79,7 +79,7 @@ class LocalMemoryHub {
 }
 
 interface FakeNamespace {
-  server: { _onServerSideEmit: jest.Mock };
+  server: { _onServerSideEmit: ReturnType<typeof jest.fn> };
   sockets: Map<string, unknown>;
   _onServerSideEmit: (args: Array<unknown>) => void;
 }
@@ -135,7 +135,7 @@ describe("Valkey, BullMQ, Realtime Cluster, and Telemetry fence scaling optimiza
 
   describe("Queue single-Lua job counts and coalesced getRepeatableJobs", () => {
     test("getQueueStats and getQueueSize use getJobCounts in a single call when supported", async () => {
-      const getJobCounts: jest.Mock = jest.fn(async () => {
+      const getJobCounts: ReturnType<typeof jest.fn> = jest.fn(async () => {
         return {
           waiting: 5,
           prioritized: 2,
@@ -145,7 +145,7 @@ describe("Valkey, BullMQ, Realtime Cluster, and Telemetry fence scaling optimiza
           delayed: 4,
         };
       });
-      const getWaitingCount: jest.Mock = jest.fn();
+      const getWaitingCount: ReturnType<typeof jest.fn> = jest.fn();
 
       jest.spyOn(Queue, "getQueue").mockReturnValue({
         getJobCounts,
@@ -179,7 +179,7 @@ describe("Valkey, BullMQ, Realtime Cluster, and Telemetry fence scaling optimiza
 
     test("concurrent scheduled addJob calls coalesce getRepeatableJobs into a single Redis read", async () => {
       let releaseRepeatable: (() => void) | null = null;
-      const getRepeatableJobs: jest.Mock = jest.fn(() => {
+      const getRepeatableJobs: ReturnType<typeof jest.fn> = jest.fn(() => {
         return new Promise<Array<unknown>>(
           (resolve: (value: Array<unknown>) => void) => {
             releaseRepeatable = () => {
@@ -190,12 +190,12 @@ describe("Valkey, BullMQ, Realtime Cluster, and Telemetry fence scaling optimiza
       });
 
       const fakeClient: {
-        pipeline: jest.Mock;
+        pipeline: ReturnType<typeof jest.fn>;
       } = {
         pipeline: jest.fn(() => {
           const chain: {
-            set: jest.Mock;
-            exec: jest.Mock;
+            set: ReturnType<typeof jest.fn>;
+            exec: ReturnType<typeof jest.fn>;
           } = {
             set: jest.fn(),
             exec: jest.fn(async () => {
@@ -396,13 +396,12 @@ describe("Valkey, BullMQ, Realtime Cluster, and Telemetry fence scaling optimiza
       metricType.unit = "%";
       metricType.services = [service];
 
-      const setStringIfChangedSpy: jest.SpiedFunction<
-        typeof GlobalCache.setStringIfChanged
-      > = jest
+      const setStringIfChangedSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(GlobalCache, "setStringIfChanged")
         .mockResolvedValue(false);
-      const deleteKeySpy: jest.SpiedFunction<typeof GlobalCache.deleteKey> =
-        jest.spyOn(GlobalCache, "deleteKey").mockResolvedValue();
+      const deleteKeySpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(GlobalCache, "deleteKey")
+        .mockResolvedValue();
 
       // Batch 1: misses L1, hits Valkey once.
       await TelemetryUtil.indexMetricNameServiceNameMap({

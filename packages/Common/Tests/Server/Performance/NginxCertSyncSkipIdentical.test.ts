@@ -58,7 +58,7 @@ describe("Nginx certificate sync jobs skip redundant disk writes when PEM bytes 
         }
         return disk.get(filePath)!;
       });
-    const writeSpy: jest.SpiedFunction<typeof LocalFile.write> = jest
+    const writeSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(LocalFile, "write")
       .mockImplementation(async (filePath: string, data: string) => {
         disk.set(filePath, data);
@@ -97,7 +97,7 @@ describe("Nginx certificate sync jobs skip redundant disk writes when PEM bytes 
       },
     ] as never);
 
-    const mkdirSpy: jest.SpiedFunction<typeof LocalFile.makeDirectory> = jest
+    const mkdirSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(LocalFile, "makeDirectory")
       .mockResolvedValue(undefined as never);
 
@@ -110,7 +110,7 @@ describe("Nginx certificate sync jobs skip redundant disk writes when PEM bytes 
         }
         return disk.get(filePath)!;
       });
-    const writeSpy: jest.SpiedFunction<typeof LocalFile.write> = jest
+    const writeSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(LocalFile, "write")
       .mockImplementation(async (filePath: string, data: string) => {
         disk.set(filePath, data);
