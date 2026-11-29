@@ -9,7 +9,10 @@ import type { ListResult as AnalyticsListResult } from "Common/UI/Utils/Analytic
 import { JSONObject } from "Common/Types/JSON";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
-import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
+import {
+  CustomElementProps,
+  FieldFooterProps,
+} from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import {
@@ -397,7 +400,8 @@ export const readSloMetricType: (
 // For tests: forget the metric types read so far.
 export const forgetSloMetricTypes: () => void = (): void => {
   metricTypesByProject.clear();
-  metricPointTypes.clear();
+  metricMetadataByKey.clear();
+  metricPointTypesByProject.clear();
 };
 
 // How far back a metric's newest point is looked for.
@@ -415,6 +419,27 @@ export const SLO_METRIC_HISTOGRAM_AS_COUNTER_HINT: string = translationKey(
 export const SLO_METRIC_COUNTER_AS_HISTOGRAM_HINT: string = translationKey(
   'This metric is a counter: choose "A counter, by a condition" under Good Events.',
 );
+export const SLO_METRIC_GAUGES_HIDDEN_ONE: string = translationKey(
+  "{{count}} incompatible gauge metric hidden. Gauges cannot back Metric SLOs — use a monitor or a counter/histogram instead.",
+);
+export const SLO_METRIC_GAUGES_HIDDEN_OTHER: string = translationKey(
+  "{{count}} incompatible gauge metrics hidden. Gauges cannot back Metric SLOs — use a monitor or a counter/histogram instead.",
+);
+export const SLO_METRIC_BUCKET_BOUNDARIES_LABEL: string = translationKey(
+  "Observed bucket boundaries:",
+);
+export const SLO_ATTRIBUTE_SUGGESTIONS_LABEL: string = translationKey(
+  "Suggested attributes:",
+);
+
+// Common OpenTelemetry span attribute keys suggested under Request Filter.
+export const SLO_REQUEST_FILTER_ATTRIBUTE_SUGGESTIONS: ReadonlyArray<string> = [
+  "http.route",
+  "http.request.method",
+  "http.response.status_code",
+  "rpc.method",
+  "url.path",
+];
 
 /*
  * What the picker says of the metric picked, by the kind of point its
@@ -450,26 +475,36 @@ export const getSloMetricKindHint: (
 };
 
 /*
- * The kind of point a metric's newest one is ("Sum", "Histogram", "Gauge":
- * Metric.metricPointType), read once per metric of the session, or null
- * when it has none in the last week or cannot be read: a Metric SLO counts
- * a counter's or a histogram's events, and a gauge has none (#10027). The
- * picker says so of a gauge, and an SLO waiting for events of one says why.
+ * Metadata observed on a metric's newest ClickHouse point: its point type
+ * ("Sum", "Histogram", "Gauge"), explicit histogram bucket boundaries (le),
+ * and observed attribute keys for filter suggestions (#11676).
  */
-const metricPointTypes: Map<string, Promise<string | null>> = new Map<
+export interface SloMetricMetadata {
+  metricPointType: string | null;
+  explicitBounds: Array<number>;
+  attributeKeys: Array<string>;
+}
+
+const EMPTY_METRIC_METADATA: SloMetricMetadata = {
+  metricPointType: null,
+  explicitBounds: [],
+  attributeKeys: [],
+};
+
+const metricMetadataByKey: Map<string, Promise<SloMetricMetadata>> = new Map<
   string,
-  Promise<string | null>
+  Promise<SloMetricMetadata>
 >();
 
-export const loadSloMetricPointType: (
+export const loadSloMetricMetadata: (
   metricName: string,
-) => Promise<string | null> = async (
+) => Promise<SloMetricMetadata> = async (
   metricName: string,
-): Promise<string | null> => {
+): Promise<SloMetricMetadata> => {
   const name: string = (metricName || "").trim();
 
   if (!name) {
-    return null;
+    return EMPTY_METRIC_METADATA;
   }
 
   // Imported here, as loadSloMetricTypes does, for the same reason.
@@ -484,8 +519,8 @@ export const loadSloMetricPointType: (
   const projectId: string =
     projectUtil.default.getCurrentProjectId()?.toString() || "";
   const cacheKey: string = `${projectId}\n${name}`;
-  const cached: Promise<string | null> | undefined =
-    metricPointTypes.get(cacheKey);
+  const cached: Promise<SloMetricMetadata> | undefined =
+    metricMetadataByKey.get(cacheKey);
 
   if (cached) {
     return cached;
@@ -503,28 +538,244 @@ export const loadSloMetricPointType: (
       endTime,
     ),
   };
-  const loading: Promise<string | null> = analyticsApi.default
+  const loading: Promise<SloMetricMetadata> = analyticsApi.default
     .getList<Metric>({
       modelType: Metric,
       query: query,
-      select: { metricPointType: true },
+      select: {
+        metricPointType: true,
+        explicitBounds: true,
+        attributeKeys: true,
+      },
       sort: { time: SortOrder.Descending },
       skip: 0,
       limit: 1,
     })
-    .then((result: AnalyticsListResult<Metric>): string | null => {
-      const pointType: unknown = result.data?.[0]?.metricPointType;
+    .then((result: AnalyticsListResult<Metric>): SloMetricMetadata => {
+      const latest: Metric | undefined = result.data?.[0];
 
-      return typeof pointType === "string" && pointType ? pointType : null;
+      if (!latest) {
+        return EMPTY_METRIC_METADATA;
+      }
+
+      const pointType: unknown = latest.metricPointType;
+      const rawBounds: unknown = latest.explicitBounds;
+      const rawAttributeKeys: unknown = latest.attributeKeys;
+
+      const explicitBounds: Array<number> = Array.isArray(rawBounds)
+        ? Array.from(
+            new Set(
+              rawBounds
+                .map((bound: unknown): number => {
+                  return Number(bound);
+                })
+                .filter((bound: number): boolean => {
+                  return Number.isFinite(bound);
+                }),
+            ),
+          ).sort((a: number, b: number): number => {
+            return a - b;
+          })
+        : [];
+
+      const attributeKeys: Array<string> = Array.isArray(rawAttributeKeys)
+        ? Array.from(
+            new Set(
+              rawAttributeKeys
+                .filter((key: unknown): key is string => {
+                  return typeof key === "string" && key.trim().length > 0;
+                })
+                .map((key: string): string => {
+                  return key.trim();
+                }),
+            ),
+          )
+        : [];
+
+      return {
+        metricPointType:
+          typeof pointType === "string" && pointType ? pointType : null,
+        explicitBounds: explicitBounds,
+        attributeKeys: attributeKeys,
+      };
     })
-    .catch((): string | null => {
-      metricPointTypes.delete(cacheKey);
-      return null;
+    .catch((): SloMetricMetadata => {
+      metricMetadataByKey.delete(cacheKey);
+      return EMPTY_METRIC_METADATA;
     });
 
-  metricPointTypes.set(cacheKey, loading);
+  metricMetadataByKey.set(cacheKey, loading);
 
   return loading;
+};
+
+/*
+ * The kind of point a metric's newest one is ("Sum", "Histogram", "Gauge":
+ * Metric.metricPointType), read once per metric of the session, or null
+ * when it has none in the last week or cannot be read: a Metric SLO counts
+ * a counter's or a histogram's events, and a gauge has none (#10027). The
+ * picker says so of a gauge, and an SLO waiting for events of one says why.
+ */
+export const loadSloMetricPointType: (
+  metricName: string,
+) => Promise<string | null> = async (
+  metricName: string,
+): Promise<string | null> => {
+  const metadata: SloMetricMetadata = await loadSloMetricMetadata(metricName);
+
+  return metadata.metricPointType;
+};
+
+/*
+ * Recent metric point types across the project, read once per project so the
+ * metric picker can exclude incompatible Gauge metrics before the user picks
+ * one (#11676). Metrics without a recent ClickHouse point stay selectable so
+ * newly configured or low-volume metrics are never hidden on a guess.
+ */
+const SLO_METRIC_POINT_TYPES_SCAN_LIMIT: number = 1000;
+
+const metricPointTypesByProject: Map<
+  string,
+  Promise<Record<string, string>>
+> = new Map<string, Promise<Record<string, string>>>();
+
+export const loadSloMetricPointTypesByName: () => Promise<
+  Record<string, string>
+> = async (): Promise<Record<string, string>> => {
+  const [analyticsApi, projectUtil]: [
+    typeof import("Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI"),
+    typeof import("Common/UI/Utils/Project"),
+  ] = await Promise.all([
+    import("Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI"),
+    import("Common/UI/Utils/Project"),
+  ]);
+
+  const projectId: string =
+    projectUtil.default.getCurrentProjectId()?.toString() || "";
+  const cached: Promise<Record<string, string>> | undefined =
+    metricPointTypesByProject.get(projectId);
+
+  if (cached) {
+    return cached;
+  }
+
+  const endTime: Date = OneUptimeDate.getCurrentDate();
+  const loading: Promise<Record<string, string>> = analyticsApi.default
+    .getList<Metric>({
+      modelType: Metric,
+      query: {
+        projectId: projectUtil.default.getCurrentProjectId(),
+        time: new InBetween<Date>(
+          OneUptimeDate.addRemoveDays(
+            endTime,
+            -1 * SLO_METRIC_POINT_TYPE_LOOKBACK_DAYS,
+          ),
+          endTime,
+        ),
+      },
+      select: { name: true, metricPointType: true },
+      sort: { time: SortOrder.Descending },
+      skip: 0,
+      limit: SLO_METRIC_POINT_TYPES_SCAN_LIMIT,
+    })
+    .then((result: AnalyticsListResult<Metric>): Record<string, string> => {
+      const byName: Record<string, string> = {};
+
+      for (const row of result.data || []) {
+        const name: unknown = row.name;
+        const pointType: unknown = row.metricPointType;
+
+        if (
+          typeof name === "string" &&
+          name &&
+          typeof pointType === "string" &&
+          pointType &&
+          !byName[name]
+        ) {
+          byName[name] = pointType;
+        }
+      }
+
+      return byName;
+    })
+    .catch((): Record<string, string> => {
+      metricPointTypesByProject.delete(projectId);
+      return {};
+    });
+
+  metricPointTypesByProject.set(projectId, loading);
+
+  return loading;
+};
+
+export interface PartitionedSloMetricNames {
+  selectableNames: Array<string>;
+  excludedGaugeCount: number;
+  excludedUncountableCount: number;
+}
+
+/*
+ * Removes known incompatible Gauge (and other uncountable) metrics from the
+ * picker before the user selects them (#11676). A metric already held by the
+ * form (e.g. an older saved SLO being edited in Settings) is always kept so
+ * the user can see and replace it alongside the inline warning.
+ */
+export const partitionSloMetricNames: (data: {
+  names: Array<string>;
+  pointTypesByName: Record<string, string>;
+  currentValue?: string | undefined;
+}) => PartitionedSloMetricNames = (data: {
+  names: Array<string>;
+  pointTypesByName: Record<string, string>;
+  currentValue?: string | undefined;
+}): PartitionedSloMetricNames => {
+  const selectableNames: Array<string> = [];
+  let excludedGaugeCount: number = 0;
+  let excludedUncountableCount: number = 0;
+
+  for (const name of data.names) {
+    const pointType: string | undefined = data.pointTypesByName[name];
+    const isCountableOrUnknown: boolean =
+      !pointType || SLO_COUNTABLE_METRIC_POINT_TYPES.includes(pointType);
+
+    if (isCountableOrUnknown || name === data.currentValue) {
+      selectableNames.push(name);
+    } else if (pointType === SLO_GAUGE_METRIC_POINT_TYPE) {
+      excludedGaugeCount += 1;
+    } else {
+      excludedUncountableCount += 1;
+    }
+  }
+
+  return {
+    selectableNames: selectableNames,
+    excludedGaugeCount: excludedGaugeCount,
+    excludedUncountableCount: excludedUncountableCount,
+  };
+};
+
+// Appends `@key:` to an SLO filter expression when a suggestion chip is clicked.
+export const appendSloAttributeFilterSuggestion: (
+  currentFilter: string | undefined | null,
+  attributeKey: string,
+) => string = (
+  currentFilter: string | undefined | null,
+  attributeKey: string,
+): string => {
+  const key: string = attributeKey.trim();
+  const existing: string = (currentFilter || "").trim();
+
+  if (!key) {
+    return existing;
+  }
+
+  const token: string = `@${key}:`;
+
+  if (!existing) {
+    return token;
+  }
+
+  return `${existing} ${token}`;
 };
 
 /*
@@ -546,6 +797,39 @@ export const setSloMetricPartElement: (draw: SloMetricPartElement) => void = (
   draw: SloMetricPartElement,
 ): void => {
   drawSloMetricPart = draw;
+};
+
+export type SloRequestFilterFooterElement = (
+  values: SloValues,
+  footer?: FieldFooterProps | undefined,
+) => ReturnType<
+  NonNullable<ModelField<ServiceLevelObjective>["getFooterElement"]>
+>;
+
+let drawSloRequestFilterFooter: SloRequestFilterFooterElement | null = null;
+
+export const setSloRequestFilterFooter: (
+  draw: SloRequestFilterFooterElement,
+) => void = (draw: SloRequestFilterFooterElement): void => {
+  drawSloRequestFilterFooter = draw;
+};
+
+export const getSloRequestFilterFooter: (
+  values: SloValues,
+  footer?: FieldFooterProps | undefined,
+) => ReturnType<
+  NonNullable<ModelField<ServiceLevelObjective>["getFooterElement"]>
+> | null = (
+  values: SloValues,
+  footer?: FieldFooterProps | undefined,
+): ReturnType<
+  NonNullable<ModelField<ServiceLevelObjective>["getFooterElement"]>
+> | null => {
+  if (!drawSloRequestFilterFooter) {
+    return null;
+  }
+
+  return drawSloRequestFilterFooter(values, footer);
 };
 
 interface SloMetricFieldsOptions {

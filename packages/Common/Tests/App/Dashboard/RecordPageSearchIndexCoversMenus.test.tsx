@@ -24,6 +24,7 @@ import Route from "../../../Types/API/Route";
 import Link from "../../../Types/Link";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import SideMenuItem from "../../../UI/Components/SideMenu/SideMenuItem";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -321,6 +322,7 @@ async function readRecordPageLinks(): Promise<Array<RecordPageLink>> {
       <MenuComponent
         modelId={MODEL_ID}
         monitorType={MonitorType.Website}
+        sliType={SliType.MonitorUptime}
         project={{ isFeatureFlagMonitorGroupsEnabled: true }}
       />,
     );

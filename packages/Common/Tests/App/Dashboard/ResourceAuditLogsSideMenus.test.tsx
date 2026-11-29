@@ -20,6 +20,7 @@ import RouteMap, {
 import Route from "../../../Types/API/Route";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import {
   DESKTOP_WIDTH,
   MOBILE_WIDTH,
@@ -151,12 +152,12 @@ const RESOURCE_CASES: Array<ResourceAuditMenuCase> = [
   {
     name: "SLO",
     menu: (): ReactElement => {
-      return <SloSideMenu modelId={MODEL_ID} />;
+      return <SloSideMenu modelId={MODEL_ID} sliType={SliType.MonitorUptime} />;
     },
     auditPage: PageMap.SLO_VIEW_AUDIT_LOGS,
-    auditSection: "Management",
+    auditSection: "Advanced",
     // No Configuration section since #9216: Monitors sits in Overview.
-    sections: ["Overview", "Activity", "Rules", "Developer", "Management"],
+    sections: ["Overview", "Activity", "Rules", "Developer", "Advanced"],
     auditSectionLinks: [
       { title: "Owners", page: PageMap.SLO_VIEW_OWNERS },
       { title: "Settings", page: PageMap.SLO_VIEW_SETTINGS },

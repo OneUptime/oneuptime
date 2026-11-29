@@ -1,3 +1,5 @@
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import Service from "Common/Models/DatabaseModels/Service";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import getLabelsFormField from "../../Utils/Form/LabelsFormField";
@@ -7,7 +9,11 @@ import {
   isEventSliType,
   isRequestSliType,
 } from "Common/Utils/Slo/SloRequestSli";
-import { getSloMetricFields, isMetricForm } from "./SloMetricQueryFields";
+import {
+  getSloMetricFields,
+  getSloRequestFilterFooter,
+  isMetricForm,
+} from "./SloMetricQueryFields";
 import {
   ParsedSloRequestFilter,
   parseSloRequestFilter,
@@ -16,7 +22,10 @@ import {
   DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE,
   DEFAULT_ROLLING_WINDOW_DAYS,
 } from "Common/Utils/Slo/SloHealth";
-import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
+import {
+  FieldFooterProps,
+  FormFieldCollapsibleSection,
+} from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
@@ -662,6 +671,13 @@ type IsRequestFormFunction = (
   item: FormValues<ServiceLevelObjective>,
 ) => boolean;
 
+// The form is for a Monitor Uptime SLO: monitors can be picked inline.
+const isMonitorUptimeForm: IsRequestFormFunction = (
+  item: FormValues<ServiceLevelObjective>,
+): boolean => {
+  return !item.sliType || item.sliType === SliType.MonitorUptime;
+};
+
 // The form is for a request SLO: its request filter is asked.
 const isRequestForm: IsRequestFormFunction = (
   item: FormValues<ServiceLevelObjective>,
@@ -682,6 +698,13 @@ const isLatencyForm: IsRequestFormFunction = (
 ): boolean => {
   return item.sliType === SliType.RequestLatency;
 };
+
+/*
+ * Form-only miscDataProps key for optional on-call policies attached to the
+ * auto-seeded Fast burn and Slow burn rules on SLO creation (#11676).
+ */
+export const SLO_CREATE_ON_CALL_DUTY_POLICIES_FIELD_KEY: string =
+  "onCallDutyPolicies";
 
 /*
  * The create form's fields. Settings and the Overview's details card take
@@ -725,6 +748,29 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
       // Each answer says where its numbers come from.
       hideColumnDescription: true,
       dataTestId: "slo-sli-type",
+      stepId: "measures",
+    },
+    /*
+     * Optional inline monitor picker for Monitor Uptime SLOs (#11676): picking
+     * monitors here lets the SLO start measuring immediately; leaving it empty
+     * still allows attaching monitors later or via Monitor Rules.
+     */
+    {
+      field: {
+        monitors: true,
+      },
+      title: "Monitors",
+      description:
+        "Pick the monitors this SLO measures so it starts tracking right away, or leave blank to attach them later with Monitor Rules.",
+      fieldType: FormFieldSchemaType.MultiSelectDropdown,
+      dropdownModal: {
+        type: Monitor,
+        labelField: "name",
+        valueField: "_id",
+      },
+      required: false,
+      placeholder: "Select monitors",
+      showIf: isMonitorUptimeForm,
       stepId: "measures",
     },
     {
@@ -774,6 +820,13 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
       required: false,
       placeholder: "@http.route:/checkout* -@http.route:/health",
       customValidation: validateRequestFilter,
+      getFooterElement: (
+        values: FormValues<ServiceLevelObjective>,
+        _error?: string,
+        footer?: FieldFooterProps,
+      ) => {
+        return getSloRequestFilterFooter(values, footer) as never;
+      },
       showIf: isRequestForm,
       stepId: "measures",
     },
@@ -800,6 +853,30 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
       required: true,
       placeholder: "99.9",
       customValidation: validateTargetPercentage,
+      stepId: "objective",
+    },
+    /*
+     * Optional paging policies attached to the auto-seeded Fast burn and Slow
+     * burn rules when the SLO is created (#11676). Sent in miscDataProps via
+     * overrideFieldKey; pickSloFormFields ignores override fields so Settings
+     * and Overview Details never pick it up.
+     */
+    {
+      overrideField: {
+        name: true,
+      },
+      overrideFieldKey: SLO_CREATE_ON_CALL_DUTY_POLICIES_FIELD_KEY,
+      title: "On-Call Policies",
+      description:
+        "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.",
+      fieldType: FormFieldSchemaType.MultiSelectDropdown,
+      dropdownModal: {
+        type: OnCallDutyPolicy,
+        labelField: "name",
+        valueField: "_id",
+      },
+      required: false,
+      placeholder: "Select on-call policies",
       stepId: "objective",
     },
     {
