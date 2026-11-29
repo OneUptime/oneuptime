@@ -1,7 +1,11 @@
+import {
+  LINKED_CONNECTION_NOTICE,
+  SHOW_ALL_CONNECTIONS,
+} from "./LinkedConnectionCopy";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import IconProp from "Common/Types/Icon/IconProp";
 import Navigation from "Common/UI/Utils/Navigation";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -41,14 +45,6 @@ export interface LinkedConnection {
   id: string;
   name: string;
 }
-
-export const LINKED_CONNECTION_NOTICE: string = translationKey(
-  "Showing {{name}}, the connection a security case links to.",
-);
-
-export const SHOW_ALL_CONNECTIONS: string = translationKey(
-  "Show all connections",
-);
 
 export interface LinkedConnectionState {
   // The id the list is filtered to: while the connection is read, and once it is found.
