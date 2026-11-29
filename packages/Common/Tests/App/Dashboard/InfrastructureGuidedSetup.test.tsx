@@ -48,6 +48,7 @@ import {
 import ObjectID from "../../../Types/ObjectID";
 import ProductKey from "../../../Types/Product/ProductKey";
 import Navigation from "../../../UI/Utils/Navigation";
+import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
 import ProjectUtil from "../../../UI/Utils/Project";
 import UserUtil from "../../../UI/Utils/User";
 import { guidedSetupRunServer } from "./GuidedSetupRunServerMock";
@@ -180,6 +181,7 @@ const USER_ID: string = "11670000-0000-4000-8000-000000000009";
 let mockProductsState: ProjectProductsState = {
   isLoading: false,
   answer: {
+    ...getEmptyProjectProductsAnswer(),
     offOnServer: {},
     usage: {},
     hidden: [],
@@ -203,6 +205,7 @@ beforeEach(() => {
   mockProductsState = {
     isLoading: false,
     answer: {
+      ...getEmptyProjectProductsAnswer(),
       offOnServer: {},
       usage: {},
       hidden: [],

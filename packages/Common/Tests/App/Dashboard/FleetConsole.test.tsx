@@ -38,6 +38,7 @@ import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import ProductKey from "../../../Types/Product/ProductKey";
+import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
 import { ServerProductOffReason } from "../../../Types/Product/ServerProductOffReason";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
@@ -83,6 +84,7 @@ const PROJECT_ID: string = "11670000-0000-4000-8000-000000000003";
 let mockProductsState: ProjectProductsState = {
   isLoading: false,
   answer: {
+    ...getEmptyProjectProductsAnswer(),
     offOnServer: {},
     usage: {},
     hidden: [],
@@ -181,6 +183,7 @@ beforeEach(() => {
   mockProductsState = {
     isLoading: false,
     answer: {
+      ...getEmptyProjectProductsAnswer(),
       offOnServer: {},
       usage: {},
       hidden: [],
@@ -384,6 +387,7 @@ describe("FleetConsoleView component", () => {
     mockProductsState = {
       isLoading: false,
       answer: {
+        ...getEmptyProjectProductsAnswer(),
         offOnServer: {
           [ProductKey.Monitors]: ServerProductOffReason.SwitchedOff,
           [ProductKey.Runbooks]: ServerProductOffReason.SwitchedOff,
