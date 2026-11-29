@@ -69046,5 +69046,5 @@
   "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "جایی که OneUptime به Local API مربوط به CrowdSec دسترسی پیدا می‌کند، مانند api_url یک باونسر. هر جا اتصال از شبکه‌ای بگذرد، از https استفاده کنید.",
   "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "شاخص‌های شما از کجا می‌آیند: فهرست‌ها، مجموعه‌های TAXII 2.1، Google SecOps و تصمیم‌های CrowdSec. رویدادهای منطبق ویژگی‌های threat.* می‌گیرند و یک انطباق پرونده‌ای باز می‌کند.",
   "A list at an https address, one IP address or range, domain, URL or file hash a line.": "فهرستی در یک نشانی https، در هر خط یک نشانی IP یا محدوده نشانی، دامنه، URL یا هش فایل.",
-  "Monitor Step ID": "Monitor Step ID"
+  "Monitor Step ID": "شناسه مرحله مانیتور"
 }

@@ -69046,5 +69046,5 @@
   "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "OneUptime が CrowdSec の Local API に接続する先で、バウンサーの api_url と同じです。ネットワークをまたぐ場合は必ず https を使用します。",
   "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "インジケーターの取得元: リスト、TAXII 2.1 コレクション、Google SecOps、CrowdSec の決定。一致したイベントには threat.* 属性が付き、一致するとケースが開かれます。",
   "A list at an https address, one IP address or range, domain, URL or file hash a line.": "https アドレスにあるリストで、1 行に 1 つの IP アドレスかアドレス範囲、ドメイン、URL、またはファイルハッシュ。",
-  "Monitor Step ID": "Monitor Step ID"
+  "Monitor Step ID": "モニターのステップ ID"
 }

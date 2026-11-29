@@ -69046,5 +69046,5 @@
   "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "OneUptime 访问 CrowdSec Local API 的地址，与 bouncer 的 api_url 相同。只要跨越网络，就使用 https。",
   "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "你的指标来自哪里：列表、TAXII 2.1 集合、Google SecOps 和 CrowdSec 的决策。匹配的事件会获得 threat.* 属性，匹配时会开启一个案例。",
   "A list at an https address, one IP address or range, domain, URL or file hash a line.": "位于 https 地址的列表，每行一个 IP 地址或地址范围、域名、URL 或文件哈希。",
-  "Monitor Step ID": "Monitor Step ID"
+  "Monitor Step ID": "监视器步骤 ID"
 }

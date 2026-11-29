@@ -1,6 +1,6 @@
 # CrowdSec
 
-[CrowdSec](https://www.crowdsec.net/) 一產生警示，就在 OneUptime 的安全性事件中接收這些警示，並用 CrowdSec 封鎖你專案的封鎖清單中的位址。CrowdSec 自己的通知外掛程式會把每個警示傳送到一個 CrowdSec 連線，該連線會根據 CrowdSec 的偵測開啟案例。開啟封鎖後，OneUptime 會透過 CrowdSec 的 Local API 封鎖你封鎖的每個位址和網路，在你的 bouncer 能顯示驗證碼的地方以驗證碼挑戰，讀取該 Local API 的每個 bouncer 都會執行它。當 CrowdSec 自己封鎖了你自己的某個位址時，OneUptime 會立即告訴你。
+[CrowdSec](https://www.crowdsec.net/) 一產生警示，就在 OneUptime 的安全性事件中接收這些警示，用 CrowdSec 封鎖你專案的封鎖清單中的位址，並將你的事件與 CrowdSec 封鎖的位址進行比對。CrowdSec 自己的通知外掛程式會把每個警示傳送到一個 CrowdSec 連線，該連線會根據 CrowdSec 的偵測開啟案例。開啟封鎖後，OneUptime 會透過 CrowdSec 的 Local API 封鎖你封鎖的每個位址和網路，在你的 bouncer 能顯示驗證碼的地方以驗證碼挑戰，讀取該 Local API 的每個 bouncer 都會執行它。當 CrowdSec 自己封鎖了你自己的某個位址時，OneUptime 會立即告訴你。威脅情資來源會像 bouncer 一樣讀取 CrowdSec 的決策，因此來自 CrowdSec 在別處封鎖的位址的登入或 VPN 工作階段也會被比對到。
 
 :::cards
 - [設定連線](#設定連線): 一個連線，以及把 CrowdSec 的警示傳送到該連線的通知。
@@ -8,6 +8,7 @@
 - [使用 CrowdSec 封鎖位址](#使用-crowdsec-封鎖位址): 在 CrowdSec 中封鎖你封鎖清單中的位址和網路，或以驗證碼挑戰它們。
 - [你自己的 CA，以及使用憑證的機器](#使用你自己的-ca-的-local-api): 連到由你自己的 CA 簽發憑證的 Local API，並以 TLS 憑證登入。
 - [當 CrowdSec 封鎖你自己的位址時](#當-crowdsec-封鎖你自己的某個位址時): 它開啟的案例，以及修正方法。
+- [讀取 CrowdSec 的決策](#讀取-crowdsec-的決策): CrowdSec 封鎖的位址（包括其社群封鎖清單），作為威脅情資來源。
 - [讀取 CrowdSec 的封鎖清單](#讀取-crowdsec-的封鎖清單): CrowdSec Console 提供的清單，作為威脅情資來源。
 - [疑難排解](#疑難排解): 每個錯誤的含義，以及需要更改什麼。
 :::
@@ -29,6 +30,7 @@ CrowdSec 的 Local API 會把 profile 傳送到某個通知的每個警示交給
 - CrowdSec 1.5 或更新版本，以及它的 Local API 和隨附的 `http` 通知外掛程式。本頁以 CrowdSec v1.8.2 為準撰寫。
 - 從執行 CrowdSec 的 Local API 的主機到你的 OneUptime 的輸出 HTTPS。
 - 如果還要封鎖位址：OneUptime 能夠連到的 Local API，以及一台供 OneUptime 使用、以密碼或 TLS 用戶端憑證登入的機器（見 [使用 CrowdSec 封鎖位址](#使用-crowdsec-封鎖位址)）。
+- 如果要讀取 CrowdSec 的決策：OneUptime 能夠連到的 Local API，以及一個供 OneUptime 使用的 bouncer（見 [讀取 CrowdSec 的決策](#讀取-crowdsec-的決策)）。
 
 ## 設定連線
 
@@ -219,11 +221,45 @@ OneUptime 從不封鎖你專案視為自己的位址（其 **受信任的代理�
 
 如果該位址屬於某個代理伺服器，CrowdSec 封鎖它是因為把代理伺服器轉送的要求當成了代理伺服器自己的要求：讓代理伺服器後面的 Web 伺服器記錄每個要求的用戶端位址（其 `X-Forwarded-For`），這樣 CrowdSec 就會評判用戶端。
 
+## 讀取 CrowdSec 的決策
+
+來源為 **CrowdSec 決策** 的 [威脅情資來源](/docs/telemetry/threat-intelligence) 會像 Local API 的某個 bouncer 那樣讀取 Local API 持有的決策，並將你其餘的事件與這些決策進行比對：來自 CrowdSec 所封鎖位址的登入、VPN 工作階段或流量都會被比對到，即使 CrowdSec 從未見過它。它會讀取每一條決策，無論由誰做出：CrowdSec 自己的偵測、只有 Security Engine 才會收到的社群封鎖清單、Console 及其訂閱的封鎖清單，以及透過 `cscli decisions add` 新增決策的人。
+
+:::steps
+### 為 OneUptime 新增 bouncer
+
+在 CrowdSec 主機上新增一個 OneUptime 專用的 bouncer，該指令會輸出它的 API 金鑰：
+
+```bash
+sudo cscli bouncers add oneuptime-threat-intel
+```
+
+bouncer 的金鑰只能讀取決策。切勿重複使用其他 bouncer 的金鑰：Local API 會記錄每個 bouncer 在其決策中讀到了哪裡，同一把金鑰的兩個讀取者都會錯過傳送給另一方的內容。
+
+### 讓 OneUptime 能連到 Local API
+
+除非另行指定，Local API 監聽 `127.0.0.1:8080`：在 CrowdSec 的 `config.yaml` 中設定 `api.server.listen_uri`，透過 TLS 或在 `https` 代理伺服器之後提供 Local API，並讓 OneUptime 的位址通過你的防火牆。情資來源會依據 OneUptime 對每個要求都信任的 CA 驗證 Local API 的憑證，而且不接受自己的 CA 憑證：由你自己的 CA 簽署的 Local API 由連線讀取（見 [使用你自己的 CA 的 Local API](#使用你自己的-ca-的-local-api)），而不是由情資來源讀取。
+
+### 建立情資來源
+
+開啟 **產品 → 安全事件 → 偵測 → 威脅情報**，點擊 **建立威脅情報來源**，選擇 **CrowdSec 決策**，然後填寫它的 **Local API 的 URL**（與 bouncer 的 `api_url` 相同）和 **Bouncer API 金鑰**。新的 CrowdSec 情資來源每 5 分鐘讀取一次。
+:::
+
+情資來源讀取決策的方式：
+
+- 像 bouncer 一樣透過決策串流 `GET /v1/decisions/stream` 讀取：首次輪詢時以及每天一次讀取所有生效中的決策（`startup=true`），其間讀取自上次輪詢以來的變化。它請求所有決策（`dedup=false`），包括位址和範圍的決策，但不請求 OneUptime 自己的決策（`scenarios_not_containing=oneuptime/`）。
+- 每條決策都是一個以其情境命名的指標，在決策持續期間有效：決策結束時，無論是否輪詢，它都不再比對任何事件。用 `cscli decisions delete` 刪除的決策會從下一次輪詢起不再比對。
+- 針對某個範圍的決策（例如 Console 的封鎖清單所建立的決策）會與該範圍內的每個位址比對。處於模擬模式、CrowdSec 在任何地方都不執行的決策不會被讀取。
+- 當 [使用 CrowdSec 封鎖位址](#使用-crowdsec-封鎖位址) 開啟時，OneUptime 以情境 `oneuptime/blocklist` 建立的自身封鎖永遠不會被作為指標讀回，因此封鎖永遠不會以情資的形式回來再次封鎖它自己。
+- 輪詢失敗時，Local API 可能已經把 bouncer 的讀取位置往前移了，因此下一次輪詢會重新讀取所有決策。設定新的 **Local API 的 URL** 或 **Bouncer API 金鑰** 後的第一次輪詢也是如此。
+
+這些決策屬於 CrowdSec：你可以在自己的工具中使用你的 Security Engine 收到的內容，但絕不能轉給他人。情資來源的指標只與它自己專案的事件進行比對，絕不會與其他專案分享。
+
 ## 讀取 CrowdSec 的封鎖清單
 
 CrowdSec Console 以 Raw IP List 整合的形式提供你的組織訂閱的封鎖清單：每行一個位址，受使用者名稱和密碼保護。[威脅情資來源](/docs/telemetry/threat-intelligence) 會讀取它們，並將你的事件與它們進行比對：
 
-1. 在 CrowdSec Console 中建立一個 Raw IP List 整合，並關閉 IP 彙總（IP aggregation）：OneUptime 比對的是位址，而不是範圍。複製它的端點、使用者名稱和密碼。
+1. 在 CrowdSec Console 中建立一個 Raw IP List 整合。IP 彙總（IP aggregation）可以保持開啟：它產生的範圍（例如 `198.51.100.0/24`）會與其中的每個位址比對。複製它的端點、使用者名稱和密碼。
 2. 在 OneUptime 中開啟 **產品 → 安全事件 → 偵測 → 威脅情報**，點擊 **建立威脅情報來源**，然後選擇 **指標清單**。
 3. 把端點貼上為 **清單 URL**，在 **登入** 下選擇 **使用者名稱與密碼**，並貼上兩者。在 CrowdSec 的 Community 方案上（每天只允許下載一次），把 **輪詢間隔（分鐘）** 設為 `1440`。
 
@@ -276,6 +312,10 @@ CrowdSec Console 以 Raw IP List 整合的形式提供你的組織訂閱的封�
 將滑鼠停在它的 **生效於** 上：它會指明包含該位址的允許清單、在 **以驗證碼挑戰** 關閉時 CrowdSec 不套用的挑戰，或 Local API 的錯誤。CrowdSec 持有的封鎖會說明它以什麼形式持有，以及哪些 bouncer 不會執行它：防火牆 bouncer 不顯示驗證碼，依 AS 劃分的網路只有讀取 AS 決策的 bouncer 才會執行。在 Local API 無法連線期間，OneUptime 會持續重試，CrowdSec 已持有的封鎖仍然有效。
 :::
 
+:::details CrowdSec 決策情資來源的最近的錯誤顯示 Local API 拒絕了 bouncer API 金鑰
+`HTTP 403: {"message":"access forbidden"}`：Local API 不認識使用該金鑰的 bouncer。用 `sudo cscli bouncers list` 檢查它，用 `sudo cscli bouncers add oneuptime-threat-intel` 新增一個，然後用情資來源的 **更新憑證** 儲存它的金鑰。`could not be reached` 表示 OneUptime 無法連到 **Local API 的 URL**：請參閱 [讀取 CrowdSec 的決策](#讀取-crowdsec-的決策)。
+:::
+
 :::details CrowdSec 傳送了警示，但沒有儲存任何警示
 CrowdSec 傳送的內容由背景工作程序儲存：在應用程式上設定了 `DISABLE_QUEUE_WORKERS=true` 且沒有單獨工作程序部署的自行託管安裝中，警示會被接收，卻永遠不會被儲存。**測試連線** 會把它顯示為失敗的 **Background workers** 檢查。把它設為 `false`，或執行工作程序部署（Helm：`worker.enabled: true`）。
 :::
@@ -285,6 +325,6 @@ CrowdSec 傳送的內容由背景工作程序儲存：在應用程式上設定�
 :::cards
 - [安全性事件](/docs/telemetry/security-events): 搜尋、關聯分析 CrowdSec 傳送的內容，並據此發出警示。
 - [安全案例](/docs/telemetry/security-cases): 處理 CrowdSec 的偵測開啟的案例，並從中進行封鎖。
-- [威脅情資](/docs/telemetry/threat-intelligence): 將你的事件與 CrowdSec 的封鎖清單進行比對。
+- [威脅情資](/docs/telemetry/threat-intelligence): 將你的事件與 CrowdSec 的決策和封鎖清單進行比對。
 - [整合總覽](/docs/integrations/index): 你可以連接的其他工具。
 :::

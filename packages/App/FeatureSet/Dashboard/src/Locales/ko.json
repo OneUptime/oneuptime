@@ -69046,5 +69046,5 @@
   "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "OneUptime이 CrowdSec의 Local API에 접속하는 주소로, 바운서의 api_url과 같습니다. 네트워크를 거칠 때는 항상 https를 사용하세요.",
   "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "지표를 가져오는 곳: 목록, TAXII 2.1 컬렉션, Google SecOps, CrowdSec의 결정. 일치하는 이벤트에는 threat.* 속성이 붙고, 일치하면 케이스가 열립니다.",
   "A list at an https address, one IP address or range, domain, URL or file hash a line.": "https 주소에 있는 목록으로, 한 줄에 IP 주소나 주소 범위, 도메인, URL 또는 파일 해시 하나.",
-  "Monitor Step ID": "Monitor Step ID"
+  "Monitor Step ID": "모니터 단계 ID"
 }

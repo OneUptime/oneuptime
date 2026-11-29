@@ -69046,5 +69046,5 @@
   "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "OneUptime 存取 CrowdSec Local API 的位址，與 bouncer 的 api_url 相同。只要跨越網路，就使用 https。",
   "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "你的指標從哪裡來：清單、TAXII 2.1 集合、Google SecOps 與 CrowdSec 的決策。比對到的事件會取得 threat.* 屬性，比對到時會開啟案例。",
   "A list at an https address, one IP address or range, domain, URL or file hash a line.": "位於 https 位址的清單，每行一個 IP 位址或位址範圍、網域、URL 或檔案雜湊。",
-  "Monitor Step ID": "Monitor Step ID"
+  "Monitor Step ID": "監測器步驟 ID"
 }
