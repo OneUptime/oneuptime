@@ -13,6 +13,7 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { translationKey } from "Common/Types/Translator";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
@@ -117,7 +118,7 @@ import { REVEAL_PAGE_PLACE_EVENT } from "../../../Components/AutoRemediation/Rem
 import { scrollToAIInvestigationPanel } from "../../../Components/AI/AIInvestigationStatus";
 import AlertAffectedResources from "./AffectedResources";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
-import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
+import { TabsVariant } from "Common/UI/Components/Tabs/Tab";
 import useHeroPostUpdate, {
   HeroPostUpdateControls,
 } from "../../../Components/EventNotes/useHeroPostUpdate";
@@ -548,7 +549,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
    */
   const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
     actionId: "alert-post-update-btn",
-    actionLabel: "Add Note",
+    actionLabel: translationKey("Add Note"),
     privateNoteKind: getAlertPrivateNoteKind({
       alertId: modelId,
     }),

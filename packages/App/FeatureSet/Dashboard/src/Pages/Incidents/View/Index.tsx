@@ -73,7 +73,7 @@ import { REVEAL_PAGE_PLACE_EVENT } from "../../../Components/AutoRemediation/Rem
 import { scrollToAIInvestigationPanel } from "../../../Components/AI/AIInvestigationStatus";
 import IncidentAffectedResources from "./AffectedResources";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
-import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
+import { TabsVariant } from "Common/UI/Components/Tabs/Tab";
 import useHeroPostUpdate, {
   HeroPostUpdateControls,
 } from "../../../Components/EventNotes/useHeroPostUpdate";

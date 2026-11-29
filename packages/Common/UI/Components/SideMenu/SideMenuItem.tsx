@@ -23,6 +23,7 @@ import { getCrumbTitle, getCrumbTitleEnglish } from "../Page/RecordNameInTrail";
 export interface ComponentProps {
   link: Link;
   activeRoute?: Link["to"] | undefined;
+  activeRoutes?: Array<Link["to"]> | undefined;
   showAlert?: undefined | boolean;
   showWarning?: undefined | boolean;
   badge?: undefined | number;
@@ -87,6 +88,7 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
     getSideMenuEntryCurrent({
       link: props.link,
       activeRoute: props.activeRoute,
+      activeRoutes: props.activeRoutes,
     }) || (isRowListLink(props.link, rowList) ? "true" : undefined);
   const isActive: boolean = mainCurrent !== undefined;
   const subItemCurrent: LinkAriaCurrent | undefined = props.subItemLink

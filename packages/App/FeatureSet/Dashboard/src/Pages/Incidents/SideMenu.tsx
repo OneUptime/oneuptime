@@ -188,6 +188,15 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
       items: [
         {
           link: {
+            title: "All Rules",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_ALL_RULES] as Route,
+            ),
+          },
+          icon: IconProp.Play,
+        },
+        {
+          link: {
             title: "Grouping Rules",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_GROUPING_RULES] as Route,
@@ -277,148 +286,98 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
       title: "Settings",
       defaultCollapsed: true,
       items: [
+        /*
+         * Consolidated tabbed Settings pages (#11674): every legacy route
+         * remains live as a tab deep link via activeRoutes below.
+         */
         {
           link: {
-            title: "Incident State",
+            title: "States & Severities",
             to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.INCIDENTS_SETTINGS_STATE] as Route,
+              RouteMap[PageMap.INCIDENTS_SETTINGS_LIFECYCLE] as Route,
             ),
           },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_STATE] as Route,
+            ),
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_SEVERITY] as Route,
+            ),
+          ],
           icon: IconProp.ArrowCircleRight,
         },
         {
           link: {
-            title: "Incident Severity",
+            title: "Templates & Notes",
             to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.INCIDENTS_SETTINGS_SEVERITY] as Route,
+              RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES] as Route,
             ),
           },
-          icon: IconProp.Alert,
-        },
-        {
-          link: {
-            title: "Incident Templates",
-            to: RouteUtil.populateRouteParams(
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES] as Route,
             ),
-          },
-          icon: IconProp.Template,
-        },
-        {
-          link: {
-            title: "Note Templates",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES_VIEW] as Route,
+            ),
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_NOTE_TEMPLATES] as Route,
             ),
-          },
-          icon: IconProp.Pencil,
-        },
-        /*
-         * Whether public notes wait for approval before they are published,
-         * and who approves them: beside the note templates, where public
-         * notes are set up.
-         */
-        {
-          link: {
-            title: "Public Note Approval",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_NOTE_TEMPLATES_VIEW] as Route,
+            ),
+            RouteUtil.populateRouteParams(
               RouteMap[
                 PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL
               ] as Route,
             ),
-          },
-          icon: IconProp.ShieldCheck,
-        },
-        /*
-         * Whether Notify Status Page Subscribers starts ticked when someone
-         * declares an incident: beside Public Note Approval, the other page
-         * about what status page subscribers are told.
-         */
-        {
-          link: {
-            title: "Subscriber Notifications",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[
                 PageMap.INCIDENTS_SETTINGS_SUBSCRIBER_NOTIFICATIONS
               ] as Route,
             ),
-          },
-          icon: IconProp.Megaphone,
-        },
-        {
-          link: {
-            title: "Postmortem Templates",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[
                 PageMap.INCIDENTS_SETTINGS_POSTMORTEM_TEMPLATES
               ] as Route,
             ),
-          },
-          icon: IconProp.Book,
-        },
-        // The statuses a postmortem moves through, beside its templates.
-        {
-          link: {
-            title: "Postmortem Statuses",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.INCIDENTS_SETTINGS_POSTMORTEM_TEMPLATES_VIEW
+              ] as Route,
+            ),
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_POSTMORTEM_STATUSES] as Route,
             ),
-          },
-          icon: IconProp.ClipboardDocumentCheck,
+          ],
+          icon: IconProp.Template,
         },
         {
           link: {
-            title: "Custom Fields",
+            title: "Fields & Workflow",
             to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW] as Route,
+            ),
+          },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_CUSTOM_FIELDS] as Route,
             ),
-          },
-          icon: IconProp.TableCells,
-        },
-        {
-          link: {
-            title: "Incident Roles",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_ROLES] as Route,
             ),
-          },
-          icon: IconProp.User,
-        },
-        {
-          link: {
-            title: "Measurements",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_MEASUREMENTS] as Route,
             ),
-          },
-          icon: IconProp.Clock,
-        },
-        /*
-         * Whether an incident's linked alerts follow it when it is
-         * acknowledged or resolved. Its own page so it is findable by name.
-         */
-        {
-          link: {
-            title: "Linked Alerts",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_LINKED_ALERTS] as Route,
             ),
-          },
-          icon: IconProp.Link,
-        },
-        /*
-         * Whether an incident can be in only one episode. Its own page,
-         * findable by name like Linked Alerts - not "Episodes", the
-         * section above that lists them.
-         */
-        {
-          link: {
-            title: "Episode Membership",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP] as Route,
             ),
-          },
-          icon: IconProp.SquareStack3D,
+          ],
+          icon: IconProp.TableCells,
         },
         /*
          * How incident and episode numbers look (the INC- in INC-42) and

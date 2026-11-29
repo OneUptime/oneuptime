@@ -1391,6 +1391,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         title: "Rules",
         pages: [
           {
+            page: PageMap.INCIDENTS_SETTINGS_ALL_RULES,
+            title: "All Rules",
+            icon: IconProp.Play,
+            keywords: [
+              "rule simulator",
+              "test rules",
+              "execution order",
+              "routing rules",
+              "automation rules",
+              "dry run",
+            ],
+          },
+          {
             page: PageMap.INCIDENTS_SETTINGS_GROUPING_RULES,
             title: "Grouping Rules",
             icon: IconProp.Filter,
@@ -1436,6 +1449,44 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
       {
         title: "Settings",
         pages: [
+          {
+            page: PageMap.INCIDENTS_SETTINGS_LIFECYCLE,
+            title: "States & Severities",
+            icon: IconProp.ArrowCircleRight,
+            keywords: [
+              "incident lifecycle",
+              "incident state",
+              "incident severity",
+              "priority",
+              "acknowledged",
+              "resolved",
+            ],
+          },
+          {
+            page: PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES,
+            title: "Templates & Notes",
+            icon: IconProp.Template,
+            keywords: [
+              "incident templates",
+              "note templates",
+              "public note approval",
+              "subscriber notifications",
+              "postmortem templates",
+              "postmortem statuses",
+            ],
+          },
+          {
+            page: PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW,
+            title: "Fields & Workflow",
+            icon: IconProp.TableCells,
+            keywords: [
+              "custom fields",
+              "incident roles",
+              "measurements",
+              "linked alerts",
+              "episode membership",
+            ],
+          },
           {
             page: PageMap.INCIDENTS_SETTINGS_STATE,
             title: "Incident State",
@@ -1615,6 +1666,21 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         title: "Rules",
         pages: [
           {
+            page: PageMap.ALERTS_SETTINGS_ALL_RULES,
+            title: "All Rules",
+            icon: IconProp.Play,
+            keywords: [
+              "rule simulator",
+              "test rules",
+              "execution order",
+              "routing rules",
+              "automation rules",
+              "alert suppression",
+              "silencing",
+              "dry run",
+            ],
+          },
+          {
             page: PageMap.ALERTS_SETTINGS_GROUPING_RULES,
             title: "Grouping Rules",
             icon: IconProp.Filter,
@@ -1666,6 +1732,30 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
       {
         title: "Settings",
         pages: [
+          {
+            page: PageMap.ALERTS_SETTINGS_LIFECYCLE,
+            title: "States & Severities",
+            icon: IconProp.ArrowCircleRight,
+            keywords: [
+              "alert lifecycle",
+              "alert state",
+              "alert severity",
+              "priority",
+              "acknowledged",
+              "resolved",
+            ],
+          },
+          {
+            page: PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS,
+            title: "Templates & Fields",
+            icon: IconProp.TableCells,
+            keywords: [
+              "note templates",
+              "custom fields",
+              "measurements",
+              "episode membership",
+            ],
+          },
           {
             page: PageMap.ALERTS_SETTINGS_STATE,
             title: "Alert State",

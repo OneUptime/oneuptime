@@ -191,10 +191,7 @@ export default function useHeroPostUpdate(
         }`}
       >
         <Icon icon={AUDIENCE_STYLES.public.icon} className="h-4 w-4 shrink-0" />
-        <span>
-          {translator.translateText("Public Status Update") ||
-            "Public Status Update"}
-        </span>
+        <span>{translator.translateText("Public Status Update")}</span>
       </button>
       <button
         type="button"
@@ -216,9 +213,7 @@ export default function useHeroPostUpdate(
           icon={AUDIENCE_STYLES.private.icon}
           className="h-4 w-4 shrink-0"
         />
-        <span>
-          {translator.translateText("Private Note") || "Private Note"}
-        </span>
+        <span>{translator.translateText("Private Note")}</span>
       </button>
     </div>
   ) : undefined;

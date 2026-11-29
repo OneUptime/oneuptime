@@ -193,8 +193,7 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
       >
         <div>
           <div className="mb-1.5 text-xs font-medium text-gray-600">
-            {translator.translateText("Triggered series resource") ||
-              "Triggered series resource"}
+            {translator.translateText("Triggered series resource")}
           </div>
           {hasDisplayLabels ? (
             <SeriesLabelsViewer seriesLabels={seriesLabels} />
@@ -217,9 +216,7 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
               }}
               className="flex w-full items-center justify-between rounded-md py-1 text-left text-xs font-medium text-gray-700 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
-              <span>
-                {translator.translateText("Debug commands") || "Debug commands"}
-              </span>
+              <span>{translator.translateText("Debug commands")}</span>
               <Icon
                 icon={
                   isDebugCommandsOpen

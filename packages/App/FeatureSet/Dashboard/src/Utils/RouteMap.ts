@@ -1497,6 +1497,12 @@ export const IncidentsRoutePath: Dictionary<string> = {
   [PageMap.INCIDENT_EPISODE_VIEW_AUDIT_LOGS]: `episodes/${RouteParams.ModelID}/audit-logs`,
 
   // Incident Settings
+  [PageMap.INCIDENTS_SETTINGS_ALL_RULES]: "settings/all-rules",
+  [PageMap.INCIDENTS_SETTINGS_LIFECYCLE]: "settings/lifecycle",
+  [PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]:
+    "settings/templates-and-notes",
+  [PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW]:
+    "settings/fields-and-workflow",
   [PageMap.INCIDENTS_SETTINGS_STATE]: "settings/state",
   [PageMap.INCIDENTS_SETTINGS_SEVERITY]: "settings/severity",
   [PageMap.INCIDENTS_SETTINGS_TEMPLATES]: "settings/templates",
@@ -1592,6 +1598,10 @@ export const AlertsRoutePath: Dictionary<string> = {
   [PageMap.ALERT_EPISODE_VIEW_REMEDIATION]: `episodes/${RouteParams.ModelID}/remediation`,
 
   // Alert Settings
+  [PageMap.ALERTS_SETTINGS_ALL_RULES]: "settings/all-rules",
+  [PageMap.ALERTS_SETTINGS_LIFECYCLE]: "settings/lifecycle",
+  [PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS]:
+    "settings/templates-and-fields",
   [PageMap.ALERTS_SETTINGS_STATE]: "settings/state",
   [PageMap.ALERTS_SETTINGS_SEVERITY]: "settings/severity",
   [PageMap.ALERTS_SETTINGS_NOTE_TEMPLATES]: "settings/note-templates",
@@ -2290,6 +2300,24 @@ const RouteMap: Dictionary<Route> = {
   ),
 
   // Alert Settings Routes
+  [PageMap.ALERTS_SETTINGS_ALL_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_ALL_RULES]
+    }`,
+  ),
+
+  [PageMap.ALERTS_SETTINGS_LIFECYCLE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_LIFECYCLE]
+    }`,
+  ),
+
+  [PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS]
+    }`,
+  ),
+
   [PageMap.ALERTS_SETTINGS_STATE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/alerts/${
       AlertsRoutePath[PageMap.ALERTS_SETTINGS_STATE]
@@ -2864,6 +2892,30 @@ const RouteMap: Dictionary<Route> = {
   ),
 
   // Incident Settings Routes
+  [PageMap.INCIDENTS_SETTINGS_ALL_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ALL_RULES]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_LIFECYCLE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_LIFECYCLE]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW]
+    }`,
+  ),
+
   [PageMap.INCIDENTS_SETTINGS_STATE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/incidents/${
       IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_STATE]
