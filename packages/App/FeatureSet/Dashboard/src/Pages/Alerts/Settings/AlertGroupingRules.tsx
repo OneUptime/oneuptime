@@ -151,6 +151,7 @@ const AlertGroupingRulesPage: FunctionComponent<
         isDeleteable={true}
         isEditable={true}
         isCreateable={true}
+        showDuplicateButton={true}
         createEditModalWidth={ModalWidth.Large}
         cardProps={{
           title: "Alert Grouping Rules",
