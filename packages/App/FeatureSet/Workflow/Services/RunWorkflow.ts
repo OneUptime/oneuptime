@@ -503,8 +503,8 @@ export default class RunWorkflow {
       ComponentID.JsonToText,
       ComponentID.TextToJson,
       ComponentID.MergeJson,
-      "transform-data",
-      "for-each",
+      ComponentID.TransformData,
+      ComponentID.ForEach,
     ]);
 
     if (safeNonMutatingIds.has(metadataId)) {

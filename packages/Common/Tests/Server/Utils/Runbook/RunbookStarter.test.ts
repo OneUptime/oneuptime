@@ -634,6 +634,7 @@ describe("while Runbooks is switched off on the server", () => {
     RunbookTriggerType.AutoRemediation,
     RunbookTriggerType.AI,
     RunbookTriggerType.SecurityPlaybook,
+    RunbookTriggerType.Workflow,
   ])(
     "a start from inside OneUptime (%s) is refused, and nothing is written or queued",
     async (trigger: RunbookTriggerType) => {
@@ -682,6 +683,7 @@ describe("while Runbooks is switched off on the server", () => {
         RunbookTriggerType.AutoRemediation,
         RunbookTriggerType.AI,
         RunbookTriggerType.SecurityPlaybook,
+        RunbookTriggerType.Workflow,
       ].sort(),
     );
   });
