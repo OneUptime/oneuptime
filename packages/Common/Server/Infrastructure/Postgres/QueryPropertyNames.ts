@@ -1,5 +1,6 @@
 import { QueryBuilder } from "typeorm";
 import { EntityMetadata } from "typeorm/metadata/EntityMetadata";
+import OldestKeyMap from "../../../Utils/OldestKeyMap";
 import { escapeRegExp } from "../../../Utils/RegExpEscape";
 import TypeOrmPatchVersion from "./TypeOrmPatchVersion";
 
@@ -62,7 +63,7 @@ export interface QueryBuilderClass {
 const MAX_PATTERNS: number = 2000;
 
 const dictionaries: WeakMap<EntityMetadata, Dictionary> = new WeakMap();
-const patterns: Map<string, RegExp> = new Map();
+const patterns: OldestKeyMap<string, RegExp> = new OldestKeyMap();
 
 const ALIAS_PREFIX_PATTERN_START: string = "([ =(]|^.{0})";
 const PROPERTY_PATTERN: string = "([^ =(),]+)";
@@ -125,7 +126,7 @@ export default class QueryPropertyNames {
 
     if (!pattern) {
       if (patterns.size >= MAX_PATTERNS) {
-        const oldestKey: string | undefined = patterns.keys().next().value;
+        const oldestKey: string | undefined = patterns.oldestKey();
         if (oldestKey !== undefined) {
           patterns.delete(oldestKey);
         }

@@ -53,6 +53,7 @@ import IoTFleetService from "./IoTFleetService";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "../Enterprise/EnterpriseFeature";
 import GlobalCache from "../Infrastructure/GlobalCache";
+import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
 import InProcessMemo from "../Utils/InProcessMemo";
 import DiscoveredResourceIdCache from "../Utils/Telemetry/DiscoveredResourceIdCache";
 import ColumnLength from "../../Types/Database/ColumnLength";
@@ -162,11 +163,6 @@ interface ProjectRetentionContext {
  * resolution) collapse to zero network round-trips after the
  * first one warms it. Both layers TTL out together.
  */
-interface CachedRetentionContext {
-  context: ProjectRetentionContext;
-  expiresAtMs: number;
-}
-
 const PROJECT_RETENTION_CACHE_NAMESPACE: string = "project-retention-context";
 /*
  * 5-minute TTL is long enough that steady-state ingest sees ~100%
@@ -179,8 +175,13 @@ const PROJECT_RETENTION_CACHE_NAMESPACE: string = "project-retention-context";
  * stamped with at ingest time and aren't affected either way.
  */
 const PROJECT_RETENTION_CACHE_TTL_SECONDS: number = 5 * 60;
-const projectRetentionInProcessCache: Map<string, CachedRetentionContext> =
-  new Map();
+const PROJECT_RETENTION_CACHE_TTL_MS: number =
+  PROJECT_RETENTION_CACHE_TTL_SECONDS * 1000;
+const PROJECT_RETENTION_CACHE_MAX_ENTRIES: number = 10_000;
+const projectRetentionInProcessCache: InMemoryTTLCache<ProjectRetentionContext> =
+  new InMemoryTTLCache<ProjectRetentionContext>(
+    PROJECT_RETENTION_CACHE_MAX_ENTRIES,
+  );
 
 /*
  * Everything `findOrCreateTelemetryService` needs from the Service row. Cached
@@ -191,11 +192,6 @@ interface ServiceResolution {
   serviceId: string;
   retainTelemetryDataForDays: number | null;
   telemetryRetentionConfig: TelemetryRetentionConfig | null;
-}
-
-interface CachedServiceResolution {
-  resolution: ServiceResolution;
-  expiresAtMs: number;
 }
 
 /*
@@ -239,8 +235,11 @@ const SERVICE_RESOLUTION_CACHE_NAMESPACE: string = "service-resolution";
  * GlobalCache has no primitive for.
  */
 const SERVICE_RESOLUTION_CACHE_TTL_SECONDS: number = 5 * 60;
-const serviceResolutionInProcessCache: Map<string, CachedServiceResolution> =
-  new Map();
+const SERVICE_RESOLUTION_CACHE_TTL_MS: number =
+  SERVICE_RESOLUTION_CACHE_TTL_SECONDS * 1000;
+const SERVICE_RESOLUTION_CACHE_MAX_ENTRIES: number = 20_000;
+const serviceResolutionInProcessCache: InMemoryTTLCache<ServiceResolution> =
+  new InMemoryTTLCache<ServiceResolution>(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES);
 
 /*
  * A service deleted in this process is forgotten here at once - its Redis
@@ -442,11 +441,11 @@ export default class OTelIngestService {
   private static async getProjectRetentionContext(
     projectId: ObjectID,
   ): Promise<ProjectRetentionContext> {
-    // L1: in-process memo. Zero network cost.
-    const memoed: CachedRetentionContext | undefined =
+    // L1: bounded in-process TTL cache. Zero network cost.
+    const memoed: ProjectRetentionContext | undefined =
       projectRetentionInProcessCache.get(projectId.toString());
-    if (memoed && memoed.expiresAtMs > Date.now()) {
-      return memoed.context;
+    if (memoed) {
+      return memoed;
     }
 
     return await this.loadProjectRetentionContext(projectId);
@@ -457,7 +456,6 @@ export default class OTelIngestService {
     projectId: ObjectID,
   ): Promise<ProjectRetentionContext> {
     const projectIdStr: string = projectId.toString();
-    const now: number = Date.now();
 
     // L2: Redis. Single round-trip; shared across workers.
     try {
@@ -475,10 +473,11 @@ export default class OTelIngestService {
             (cached["projectRetentionInDays"] as number) ||
             DEFAULT_RETENTION_IN_DAYS,
         };
-        projectRetentionInProcessCache.set(projectIdStr, {
+        projectRetentionInProcessCache.set(
+          projectIdStr,
           context,
-          expiresAtMs: now + PROJECT_RETENTION_CACHE_TTL_SECONDS * 1000,
-        });
+          PROJECT_RETENTION_CACHE_TTL_MS,
+        );
         return context;
       }
     } catch (err) {
@@ -508,10 +507,11 @@ export default class OTelIngestService {
         project?.defaultTelemetryRetentionInDays || DEFAULT_RETENTION_IN_DAYS,
     };
 
-    projectRetentionInProcessCache.set(projectIdStr, {
+    projectRetentionInProcessCache.set(
+      projectIdStr,
       context,
-      expiresAtMs: now + PROJECT_RETENTION_CACHE_TTL_SECONDS * 1000,
-    });
+      PROJECT_RETENTION_CACHE_TTL_MS,
+    );
 
     try {
       await GlobalCache.setJSON(
@@ -675,13 +675,11 @@ export default class OTelIngestService {
   private static async getCachedServiceResolution(
     cacheKey: string,
   ): Promise<ServiceResolution | null> {
-    const now: number = Date.now();
-
-    // L1: in-process memo. Zero network cost.
-    const memoed: CachedServiceResolution | undefined =
+    // L1: bounded in-process TTL cache. Zero network cost.
+    const memoed: ServiceResolution | undefined =
       serviceResolutionInProcessCache.get(cacheKey);
-    if (memoed && memoed.expiresAtMs > now) {
-      return memoed.resolution;
+    if (memoed) {
+      return memoed;
     }
 
     // L2: Redis. Single round-trip; shared across workers.
@@ -707,10 +705,11 @@ export default class OTelIngestService {
             ] as TelemetryRetentionConfig | null) ?? null,
         };
 
-        serviceResolutionInProcessCache.set(cacheKey, {
+        serviceResolutionInProcessCache.set(
+          cacheKey,
           resolution,
-          expiresAtMs: now + SERVICE_RESOLUTION_CACHE_TTL_SECONDS * 1000,
-        });
+          SERVICE_RESOLUTION_CACHE_TTL_MS,
+        );
 
         return resolution;
       }
@@ -730,10 +729,11 @@ export default class OTelIngestService {
     cacheKey: string,
     resolution: ServiceResolution,
   ): Promise<void> {
-    serviceResolutionInProcessCache.set(cacheKey, {
+    serviceResolutionInProcessCache.set(
+      cacheKey,
       resolution,
-      expiresAtMs: Date.now() + SERVICE_RESOLUTION_CACHE_TTL_SECONDS * 1000,
-    });
+      SERVICE_RESOLUTION_CACHE_TTL_MS,
+    );
 
     try {
       await GlobalCache.setJSON(

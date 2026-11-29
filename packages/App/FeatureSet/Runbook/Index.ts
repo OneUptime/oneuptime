@@ -18,6 +18,7 @@ import Express, {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import { JSONObject } from "Common/Types/JSON";
+import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import logger from "Common/Server/Utils/Logger";
 
 const APP_NAME: string = "runbook";
@@ -64,7 +65,11 @@ const RESOURCE_AI_AGENT_INGRESS_PATH: string = "resource-ai-agent-ingest";
  * the signal it carries. One line per agent per process is enough to answer
  * "is anyone still on the old path, and who".
  */
-const legacyAgentsSeen: Set<string> = new Set<string>();
+const MAX_LEGACY_AGENTS_SEEN: number = 1_000;
+const legacyAgentsSeen: OldestKeyMap<string, true> = new OldestKeyMap<
+  string,
+  true
+>();
 
 const RunbookFeatureSet: FeatureSet = {
   init: async (): Promise<void> => {
@@ -103,7 +108,13 @@ const RunbookFeatureSet: FeatureSet = {
           );
 
           if (!legacyAgentsSeen.has(agentId)) {
-            legacyAgentsSeen.add(agentId);
+            if (legacyAgentsSeen.size >= MAX_LEGACY_AGENTS_SEEN) {
+              const oldest: string | undefined = legacyAgentsSeen.oldestKey();
+              if (oldest !== undefined) {
+                legacyAgentsSeen.delete(oldest);
+              }
+            }
+            legacyAgentsSeen.set(agentId, true);
             logger.warn(
               `Runbook Agent ${agentId} is calling the pre-merge /${LEGACY_AGENT_INGRESS_PATH} endpoint. It still works, but that agent is running the retired oneuptime/runbook-agent image — redeploy it as oneuptime/runner with ONEUPTIME_RUNNER_ID and ONEUPTIME_RUNNER_KEY (its id and key are unchanged).`,
             );
