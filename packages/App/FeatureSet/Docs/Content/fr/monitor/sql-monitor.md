@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 Pour que le mot de passe de la base de données ne soit jamais stocké en clair sur le moniteur, créez un [secret de moniteur](/docs/monitor/monitor-secrets) et faites-y référence depuis le champ Mot de passe :
 
 :::steps
-1. Allez dans **Moniteurs → Paramètres → Secrets** et créez un secret de moniteur.
+1. Allez dans **Moniteurs → Paramètres → Secrets sortants des moniteurs** et créez un secret de moniteur.
 2. Nommez-le (par exemple `dbPassword`) et donnez à ce moniteur l'accès à ce secret.
 3. Dans le champ **Mot de passe** du moniteur, saisissez `{{monitorSecrets.dbPassword}}`.
 :::

@@ -33,7 +33,7 @@ Den sonde, der udfører kontrollen, modtager værdien, så en monitor, der bruge
 ### Tilføj en hemmelighed
 
 :::steps
-1. Gå til **Monitorer → Indstillinger → Hemmeligheder**, og klik på **Opret Monitorhemmelighed**.
+1. Gå til **Monitorer → Indstillinger → Udgående monitorhemmeligheder**, og klik på **Opret Monitorhemmelighed**.
 2. Indtast et **Navn** og **Værdi af hemmelighed**. Navnet er det, du henviser til, for eksempel `ApiKey`. Det må kun indeholde bogstaver, tal, bindestreger (`-`) og understregninger (`_`), og to hemmeligheder i et projekt kan ikke have det samme. Til et websteds opsætningsnøgle til tofaktorgodkendelse skal du først vælge **Engangskode (TOTP)** (se [Log ind med en engangskode](#log-ind-med-en-engangskode)).
 3. Vælg i trinnet **Adgang**, hvilke monitorer der må bruge den (se næste afsnit), og klik derefter på **Opret Monitorhemmelighed**.
 :::
@@ -101,7 +101,7 @@ Når du tester en monitor, før du gemmer den, udfyldes kun hemmeligheder, der e
 Nogle websteder beder om en kode fra en godkendelsesapp, når du logger ind. En hemmelighed af typen **Engangskode (TOTP)** indeholder webstedets opsætningsnøgle, så en monitor kan logge ind, som du gør: overalt, hvor monitoren bruger hemmeligheden, genererer sonden den aktuelle kode ud fra sit eget ur i det øjeblik, kontrollen har brug for den. Opsætningsnøglen gemmes krypteret og vises aldrig igen, ligesom enhver anden hemmelig værdi, og den skrives aldrig ind i monitoren.
 
 1. Slå tofaktorgodkendelse til for den konto, monitoren logger ind med. Hvor webstedet viser en QR-kode, skal du i stedet bede om at indtaste nøglen manuelt og kopiere opsætningsnøglen eller linket `otpauth://`.
-2. Gå til **Monitorer → Indstillinger → Hemmeligheder**, klik på **Opret Monitorhemmelighed**, vælg **Engangskode (TOTP)**, og indsæt nøglen eller linket i **Opsætningsnøgle**.
+2. Gå til **Monitorer → Indstillinger → Udgående monitorhemmeligheder**, klik på **Opret Monitorhemmelighed**, vælg **Engangskode (TOTP)**, og indsæt nøglen eller linket i **Opsætningsnøgle**.
 3. Kontrollér, at **Aktuel kode** under feltet svarer til den kode, din godkendelsesapp viser lige nu, og vælg derefter i trinnet **Adgang**, hvilke monitorer der må bruge hemmeligheden, som for enhver anden hemmelighed.
 
 | Det, du indsætter | De koder, monitoren genererer |

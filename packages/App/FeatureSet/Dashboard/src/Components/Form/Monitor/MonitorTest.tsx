@@ -102,6 +102,12 @@ export interface ComponentProps {
   labels?: Array<unknown> | undefined;
   buttonSize: ButtonSize;
   /*
+   * Custom button label when embedded in a specific setup block (such as
+   * "Test Connection" inside Database Health). Defaults to "Test Monitor".
+   */
+  buttonTitle?: string | undefined;
+  dataTestId?: string | undefined;
+  /*
    * Classes for the wrapper around the trigger button. None by default: the
    * button has no margin of its own, and the row it sits in spaces it.
    */
@@ -416,8 +422,8 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
         <Button
           buttonStyle={ButtonStyleType.NORMAL}
           buttonSize={props.buttonSize}
-          title="Test Monitor"
-          dataTestId="test-monitor-button"
+          title={props.buttonTitle || "Test Monitor"}
+          dataTestId={props.dataTestId || "test-monitor-button"}
           icon={IconProp.Play}
           onClick={() => {
             // flush all the previous results.

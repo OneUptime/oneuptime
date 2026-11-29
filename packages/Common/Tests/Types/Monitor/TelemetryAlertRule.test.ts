@@ -279,14 +279,63 @@ describe("Which monitor types have a rule", () => {
     }
   });
 
+  test("all 12 infrastructure metric types, Profiles, SecurityEvents, and Llm also use the simple rule builder", () => {
+    const extendedMetricTypes: Array<MonitorType> = [
+      MonitorType.Host,
+      MonitorType.Kubernetes,
+      MonitorType.Docker,
+      MonitorType.Podman,
+      MonitorType.DockerSwarm,
+      MonitorType.Proxmox,
+      MonitorType.OpenStack,
+      MonitorType.VMware,
+      MonitorType.XcpNg,
+      MonitorType.Ceph,
+      MonitorType.StorageArray,
+      MonitorType.IoTDevice,
+    ];
+
+    for (const monitorType of extendedMetricTypes) {
+      expect(TelemetryAlertRuleUtil.isRuleMonitorType(monitorType)).toBe(true);
+      expect(TelemetryAlertRuleUtil.getMeasureCheckOn(monitorType)).toBe(
+        CheckOn.MetricValue,
+      );
+      expect(TelemetryAlertRuleUtil.isMetricRuleMonitorType(monitorType)).toBe(
+        true,
+      );
+      expect(TelemetryAlertRuleUtil.isCountMonitorType(monitorType)).toBe(
+        false,
+      );
+    }
+
+    expect(TelemetryAlertRuleUtil.isRuleMonitorType(MonitorType.Profiles)).toBe(
+      true,
+    );
+    expect(TelemetryAlertRuleUtil.getMeasureCheckOn(MonitorType.Profiles)).toBe(
+      CheckOn.ProfileCount,
+    );
+    expect(
+      TelemetryAlertRuleUtil.isRuleMonitorType(MonitorType.SecurityEvents),
+    ).toBe(true);
+    expect(
+      TelemetryAlertRuleUtil.getMeasureCheckOn(MonitorType.SecurityEvents),
+    ).toBe(CheckOn.SecurityEventCount);
+    expect(TelemetryAlertRuleUtil.isRuleMonitorType(MonitorType.Llm)).toBe(
+      true,
+    );
+    expect(TelemetryAlertRuleUtil.getMeasureCheckOn(MonitorType.Llm)).toBe(
+      CheckOn.LlmBadAnswerPercent,
+    );
+  });
+
   test("every other monitor type keeps the full criteria editor", () => {
     const others: Array<MonitorType> = (
       Object.values(MonitorType) as Array<MonitorType>
     ).filter((monitorType: MonitorType) => {
-      return !TELEMETRY_TYPES.includes(monitorType);
+      return !TelemetryAlertRuleUtil.RULE_MONITOR_TYPES.includes(monitorType);
     });
 
-    expect(others.length).toBeGreaterThan(20);
+    expect(others.length).toBeGreaterThan(15);
 
     for (const monitorType of others) {
       expect(TelemetryAlertRuleUtil.isRuleMonitorType(monitorType)).toBe(false);

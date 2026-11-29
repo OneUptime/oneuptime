@@ -33,7 +33,7 @@ A sonda que executa a verificação recebe o valor, então um monitor que usa um
 ### Adicionar um segredo
 
 :::steps
-1. Vá em **Monitores → Configurações → Segredos** e clique em **Criar: Segredo do monitor**.
+1. Vá em **Monitores → Configurações → Segredos de monitor de saída** e clique em **Criar: Segredo do monitor**.
 2. Digite um **Nome** e o **Valor do segredo**. O nome é o que você referencia, por exemplo `ApiKey`. Ele só pode conter letras, números, hifens (`-`) e sublinhados (`_`), e dois segredos de um mesmo projeto não podem ter o mesmo. Para a chave de configuração de dois fatores de um site, escolha primeiro **Código de uso único (TOTP)** (veja [Entrar com um código de uso único](#entrar-com-um-código-de-uso-único)).
 3. No passo **Acesso**, escolha quais monitores podem usá-lo (veja a próxima seção) e clique em **Criar: Segredo do monitor**.
 :::
@@ -101,7 +101,7 @@ Quando você testa um monitor antes de salvá-lo, só os segredos disponíveis p
 Alguns sites pedem um código de um app autenticador quando você entra. Um segredo **Código de uso único (TOTP)** guarda a chave de configuração desse site, para que um monitor possa entrar como você entra: onde quer que o monitor use o segredo, a sonda gera o código atual com o próprio relógio, no momento em que a verificação precisa dele. A chave de configuração é guardada criptografada e nunca mais é mostrada, como qualquer valor de segredo, e nunca é escrita no monitor.
 
 1. Ative a autenticação de dois fatores na conta com que o monitor entra. Onde o site mostrar um código QR, peça para digitar a chave manualmente, e copie a chave de configuração ou o link `otpauth://`.
-2. Vá em **Monitores → Configurações → Segredos**, clique em **Criar: Segredo do monitor**, escolha **Código de uso único (TOTP)** e cole a chave ou o link em **Chave de configuração**.
+2. Vá em **Monitores → Configurações → Segredos de monitor de saída**, clique em **Criar: Segredo do monitor**, escolha **Código de uso único (TOTP)** e cole a chave ou o link em **Chave de configuração**.
 3. Confira se o **Código atual** abaixo do campo é igual ao código que seu app autenticador mostra agora, e depois escolha quais monitores podem usar o segredo no passo **Acesso**, como em qualquer segredo.
 
 | O que você cola | Os códigos que o monitor gera |

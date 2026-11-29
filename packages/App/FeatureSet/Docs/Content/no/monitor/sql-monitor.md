@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 For at databasepassordet aldri skal lagres som ren tekst på monitoren, oppretter du en [monitorhemmelighet](/docs/monitor/monitor-secrets) og henviser til den fra feltet Passord:
 
 :::steps
-1. Gå til **Monitorer → Innstillinger → Hemmeligheter**, og opprett en monitorhemmelighet.
+1. Gå til **Monitorer → Innstillinger → Utgående monitorhemmeligheter**, og opprett en monitorhemmelighet.
 2. Gi den et navn (for eksempel `dbPassword`), og gi denne monitoren tilgang til den.
 3. Skriv `{{monitorSecrets.dbPassword}}` i monitorens felt **Passord**.
 :::

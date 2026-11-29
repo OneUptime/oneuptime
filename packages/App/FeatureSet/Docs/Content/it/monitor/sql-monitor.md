@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 Perché la password del database non venga mai salvata in chiaro sul monitor, create un [segreto del monitor](/docs/monitor/monitor-secrets) e fatevi riferimento dal campo Password:
 
 :::steps
-1. Andate in **Monitor → Impostazioni → Segreti** e create un segreto del monitor.
+1. Andate in **Monitor → Impostazioni → Segreti monitor in uscita** e create un segreto del monitor.
 2. Dategli un nome (per esempio `dbPassword`) e concedete a questo monitor l'accesso.
 3. Nel campo **Password** del monitor, inserite `{{monitorSecrets.dbPassword}}`.
 :::

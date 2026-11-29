@@ -98,6 +98,8 @@ export enum SetupHealthCheck {
   MonitorAlertsPageNobody = "monitor_alerts_page_nobody",
   PolicyHasNoEscalationRules = "policy_has_no_escalation_rules",
   PolicyReachesNobody = "policy_reaches_nobody",
+  PolicyLaterLevelReachesNobody = "policy_later_level_reaches_nobody",
+  PolicyBrokenRepeatLoop = "policy_broken_repeat_loop",
   ResponderCannotBePaged = "responder_cannot_be_paged",
   ChannelOff = "channel_off",
   NoBalance = "no_balance",
@@ -147,6 +149,8 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.MonitorAlertsPageNobody,
   SetupHealthCheck.PolicyHasNoEscalationRules,
   SetupHealthCheck.PolicyReachesNobody,
+  SetupHealthCheck.PolicyLaterLevelReachesNobody,
+  SetupHealthCheck.PolicyBrokenRepeatLoop,
   SetupHealthCheck.ResponderCannotBePaged,
   SetupHealthCheck.ResponderHasNoPhone,
   SetupHealthCheck.MonitorPagesNobody,
@@ -390,6 +394,8 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   monitorAlertsPageNobody: string;
   policyHasNoEscalationRules: string;
   policyReachesNobody: string;
+  policyLaterLevelReachesNobody: string;
+  policyBrokenRepeatLoop: string;
   responderCannotBePaged: Readonly<Record<SetupHealthResponderReason, string>>;
   responderHasNoPhone: string;
   channelOff: string;
@@ -441,6 +447,12 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   ),
   policyReachesNobody: translationKey(
     "On-call policy {{policy}} reaches nobody right now: nobody is on call in its first escalation rule.",
+  ),
+  policyLaterLevelReachesNobody: translationKey(
+    "On-call policy {{policy}} reaches nobody right now in escalation level {{level}}: nobody is on call there.",
+  ),
+  policyBrokenRepeatLoop: translationKey(
+    "On-call policy {{policy}} has repeat turned on with 0 repeats, so it stops after one pass.",
   ),
   responderCannotBePaged: {
     [SetupHealthResponderReason.NotAMember]: translationKey(
@@ -1353,6 +1365,54 @@ function getBreakFinding(data: {
         words: hasNoLevels
           ? SETUP_HEALTH_WORDS.policyHasNoEscalationRules
           : SETUP_HEALTH_WORDS.policyReachesNobody,
+        values: { policy: name },
+      });
+    }
+    case WhoIsToldBreakKind.PolicyLaterLevelReachesNobody: {
+      if (!brk.policyId) {
+        return null;
+      }
+
+      const name: string =
+        brk.policyName || policyName(data.facts, brk.policyId);
+      const level: string = String(brk.levelOrder || 2);
+
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.PolicyLaterLevelReachesNobody,
+        level: SetupHealthLevel.WorthFixing,
+        subject: level,
+        record: {
+          kind: SetupHealthRecordKind.OnCallDutyPolicy,
+          id: brk.policyId,
+          name: name,
+        },
+        related: [data.monitor],
+        fix: SetupHealthFix.OnCallPolicy,
+        fixRecordId: brk.policyId,
+        words: SETUP_HEALTH_WORDS.policyLaterLevelReachesNobody,
+        values: { policy: name, level: level },
+      });
+    }
+    case WhoIsToldBreakKind.PolicyBrokenRepeatLoop: {
+      if (!brk.policyId) {
+        return null;
+      }
+
+      const name: string =
+        brk.policyName || policyName(data.facts, brk.policyId);
+
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.PolicyBrokenRepeatLoop,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.OnCallDutyPolicy,
+          id: brk.policyId,
+          name: name,
+        },
+        related: [data.monitor],
+        fix: SetupHealthFix.OnCallPolicy,
+        fixRecordId: brk.policyId,
+        words: SETUP_HEALTH_WORDS.policyBrokenRepeatLoop,
         values: { policy: name },
       });
     }

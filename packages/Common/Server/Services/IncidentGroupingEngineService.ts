@@ -269,12 +269,50 @@ class IncidentGroupingEngineServiceClass {
   }
 
   @CaptureSpan()
+  public async getEnabledRules(
+    projectId: ObjectID,
+  ): Promise<Array<IncidentGroupingRule>> {
+    return await RuleSetCache.findEnabledRules<IncidentGroupingRule>({
+      service: IncidentGroupingRuleService,
+      projectId: projectId,
+      select: GROUPING_RULE_SELECT,
+      sort: GROUPING_RULE_SORT,
+    });
+  }
+
+  /*
+   * First enabled grouping rule that matches an incident (read-only preview for
+   * WhoIsToldService; creates no episodes).
+   */
+  @CaptureSpan()
+  public async findMatchingRule(data: {
+    incident: Incident;
+    rules: ReadonlyArray<IncidentGroupingRule>;
+    monitorCache?: MonitorRuleCriteriaCache | undefined;
+  }): Promise<IncidentGroupingRule | null> {
+    for (const rule of data.rules) {
+      const matches: boolean = await this.doesIncidentMatchRule(
+        data.incident,
+        rule,
+        data.monitorCache,
+      );
+
+      if (matches) {
+        return rule;
+      }
+    }
+
+    return null;
+  }
+
+  @CaptureSpan()
   private async doesIncidentMatchRule(
     incident: Incident,
     rule: IncidentGroupingRule,
+    providedMonitorCache?: MonitorRuleCriteriaCache | undefined,
   ): Promise<boolean> {
     const monitorCache: MonitorRuleCriteriaCache =
-      new MonitorRuleCriteriaCache();
+      providedMonitorCache || new MonitorRuleCriteriaCache();
 
     return await RuleCriteriaMatcher.matchesWithLegacy({
       rule,

@@ -116,9 +116,9 @@ export interface IncomingRequestSecretDecision {
   wrongSecretHashes: Array<string>;
 }
 
-export const INCOMING_REQUEST_SECRET_MISSING_MESSAGE: string = `This project requires a secret on every incoming request. Send one of the project's incoming request secrets in the ${INCOMING_REQUEST_SECRET_HEADER} header or as a Bearer token in the Authorization header, or sign the request with one (${INCOMING_REQUEST_SIGNATURE_HEADER}). Whoever manages them finds them under Monitors > Settings > Incoming Request Secrets.`;
+export const INCOMING_REQUEST_SECRET_MISSING_MESSAGE: string = `This project requires a secret on every incoming request. Send one of the project's incoming request secrets in the ${INCOMING_REQUEST_SECRET_HEADER} header or as a Bearer token in the Authorization header, or sign the request with one (${INCOMING_REQUEST_SIGNATURE_HEADER}). Whoever manages them finds them under Monitors > Settings > Inbound Webhook Secrets.`;
 
-export const INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE: string = `The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the ${INCOMING_REQUEST_SECRET_HEADER} header, the Authorization header or the signature against Monitors > Settings > Incoming Request Secrets, where whoever manages them can also create a new one.`;
+export const INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE: string = `The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the ${INCOMING_REQUEST_SECRET_HEADER} header, the Authorization header or the signature against Monitors > Settings > Inbound Webhook Secrets, where whoever manages them can also create a new one.`;
 
 export const INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE: string = `This request's signature was made more than ${INCOMING_REQUEST_SIGNATURE_TOLERANCE_SECONDS / 60} minutes away from OneUptime's clock, so it is refused: a request someone captured cannot be sent again later. Sign each request when you send it, with the current time, and check the sender's clock.`;
 

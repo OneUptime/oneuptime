@@ -249,6 +249,12 @@ export class MonitorTypeHelper {
           MonitorType.Ceph,
           MonitorType.StorageArray,
           MonitorType.IoTDevice,
+          /*
+           * Legacy lightweight server monitor (Infrastructure Agent). Kept in
+           * Infrastructure so existing setups and monitor templates can still
+           * locate it instead of leaving MonitorType.Server uncategorized.
+           */
+          MonitorType.Server,
         ],
       },
       {
@@ -286,15 +292,12 @@ export class MonitorTypeHelper {
    * (TemplateVariablesCatalog), and their monitor page charts the metric
    * view.
    *
-   * This is the one list every one of those reads. They used to keep copies,
+   * This is the one list every one of those reads, including the Dashboard's
+   * CriteriaFilterUtil.isMetricOnlyMonitorType. They used to keep copies,
    * and two of them left IoT Device out: its incidents kept {{metricName}}
    * as written, and the editor never offered {{device.id}}. A type added
    * here gets all of the above at once. MetricBackedMonitorTypes.test.ts
    * refuses a new copy anywhere in the code.
-   *
-   * Not the same as the Dashboard's CriteriaFilterUtil.isMetricOnlyMonitorType:
-   * IoT Device is metric-backed, but its criteria form keeps the full filter
-   * UI.
    */
   public static getMetricBackedMonitorTypes(): Array<MonitorType> {
     return [...METRIC_BACKED_MONITOR_TYPES];
@@ -816,10 +819,13 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.SyntheticMonitor,
         title: "Synthetic Monitor",
         description:
-          "Drive your web app in a real browser and alert when the journey fails.",
+          "Run a Playwright script in a real browser (Chromium or Firefox) and alert when the user journey fails.",
         icon: IconProp.Window,
         keywords: [
           "browser",
+          "real browser",
+          "chromium",
+          "firefox",
           "playwright",
           "e2e",
           "user journey",
@@ -834,7 +840,7 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.CustomJavaScriptCode,
         title: "Custom JavaScript Code",
         description:
-          "Run your own JavaScript on a schedule and alert on what it returns.",
+          "Run lightweight server-side JavaScript without a browser on a schedule and alert on what it returns.",
         icon: IconProp.Code,
         keywords: [
           "js",
@@ -843,6 +849,9 @@ export class MonitorTypeHelper {
           "code",
           "custom",
           "node",
+          "no browser",
+          "server-side",
+          "axios",
           "programmatic",
         ],
       },

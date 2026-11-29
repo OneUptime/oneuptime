@@ -119,6 +119,14 @@ const DOCUMENTED: Readonly<
     row: "An on-call policy reaches nobody right now.",
     fixes: [WhoIsToldFix.OnCallPolicy],
   },
+  [WhoIsToldBreakKind.PolicyLaterLevelReachesNobody]: {
+    row: "An on-call policy reaches nobody in a later escalation level right now.",
+    fixes: [WhoIsToldFix.OnCallPolicy],
+  },
+  [WhoIsToldBreakKind.PolicyBrokenRepeatLoop]: {
+    row: "An on-call policy has repeat turned on with 0 repeats, so it stops after one pass.",
+    fixes: [WhoIsToldFix.OnCallPolicy],
+  },
   [WhoIsToldBreakKind.PersonUnreachable]: {
     row: "Someone a policy pages can't be reached: they opted out, have no verified method, or have no rule for the severity in a project that doesn't fall back.",
     fixes: [WhoIsToldFix.OnCallReadiness],

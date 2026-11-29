@@ -105,6 +105,8 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.MonitorAlertsPageNobody]: IconProp.AltGlobe,
   [SetupHealthCheck.PolicyHasNoEscalationRules]: IconProp.Call,
   [SetupHealthCheck.PolicyReachesNobody]: IconProp.Call,
+  [SetupHealthCheck.PolicyLaterLevelReachesNobody]: IconProp.Call,
+  [SetupHealthCheck.PolicyBrokenRepeatLoop]: IconProp.Call,
   [SetupHealthCheck.ResponderCannotBePaged]: IconProp.User,
   // A phone method the project asks people on call for (#7449).
   [SetupHealthCheck.ResponderHasNoPhone]: IconProp.DevicePhoneMobile,

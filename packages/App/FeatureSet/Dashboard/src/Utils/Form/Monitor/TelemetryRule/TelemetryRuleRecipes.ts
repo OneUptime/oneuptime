@@ -20,7 +20,9 @@ import MonitorStepLogMonitor, {
 import MonitorStepTraceMonitor, {
   MonitorStepTraceMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepTraceMonitor";
-import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "Common/Types/Monitor/MonitorType";
 import TelemetryAlertRuleUtil, {
   TelemetryAlertRule,
   TelemetryAlertRuleAction,
@@ -438,7 +440,8 @@ export const getRuleNameFromFilter: (data: {
     checkOn,
     filterType: data.filterType,
     value: data.threshold,
-    ...(data.monitorType === MonitorType.Metrics && data.metricAlias
+    ...(MonitorTypeHelper.isMetricBackedMonitor(data.monitorType) &&
+    data.metricAlias
       ? { metricMonitorOptions: { metricAlias: data.metricAlias } }
       : {}),
   };
@@ -476,10 +479,9 @@ export const buildRecipeRule: (data: {
     ...(recipe.measure ? { measure: recipe.measure } : {}),
     filterType: recipe.filterType,
     threshold: recipe.threshold,
-    windowInSeconds:
-      recipe.monitorType === MonitorType.Metrics
-        ? undefined
-        : recipe.windowInSeconds,
+    windowInSeconds: MonitorTypeHelper.isMetricBackedMonitor(recipe.monitorType)
+      ? undefined
+      : recipe.windowInSeconds,
     rollingTime: recipe.rollingTime,
     metricAlias: undefined,
     metricAggregationType: recipe.metricAggregationType,
@@ -707,6 +709,81 @@ export const keepTelemetryQuery: (data: {
     case MonitorType.Metrics:
       if (from.metricMonitor) {
         step.setMetricMonitor({ ...from.metricMonitor });
+      }
+      break;
+    case MonitorType.Profiles:
+      if (from.profileMonitor) {
+        step.setProfileMonitor({ ...from.profileMonitor });
+      }
+      break;
+    case MonitorType.SecurityEvents:
+      if (from.securityEventsMonitor) {
+        step.setSecurityEventsMonitor({ ...from.securityEventsMonitor });
+      }
+      break;
+    case MonitorType.Llm:
+      if (from.llmMonitor) {
+        step.setLlmMonitor({ ...from.llmMonitor });
+      }
+      break;
+    case MonitorType.Host:
+      if (from.hostMonitor) {
+        step.setHostMonitor({ ...from.hostMonitor });
+      }
+      break;
+    case MonitorType.Kubernetes:
+      if (from.kubernetesMonitor) {
+        step.setKubernetesMonitor({ ...from.kubernetesMonitor });
+      }
+      break;
+    case MonitorType.Docker:
+      if (from.dockerMonitor) {
+        step.setDockerMonitor({ ...from.dockerMonitor });
+      }
+      break;
+    case MonitorType.Podman:
+      if (from.podmanMonitor) {
+        step.setPodmanMonitor({ ...from.podmanMonitor });
+      }
+      break;
+    case MonitorType.DockerSwarm:
+      if (from.dockerSwarmMonitor) {
+        step.setDockerSwarmMonitor({ ...from.dockerSwarmMonitor });
+      }
+      break;
+    case MonitorType.Proxmox:
+      if (from.proxmoxMonitor) {
+        step.setProxmoxMonitor({ ...from.proxmoxMonitor });
+      }
+      break;
+    case MonitorType.OpenStack:
+      if (from.openstackMonitor) {
+        step.setOpenStackMonitor({ ...from.openstackMonitor });
+      }
+      break;
+    case MonitorType.VMware:
+      if (from.vmwareMonitor) {
+        step.setVMwareMonitor({ ...from.vmwareMonitor });
+      }
+      break;
+    case MonitorType.XcpNg:
+      if (from.xcpNgMonitor) {
+        step.setXcpNgMonitor({ ...from.xcpNgMonitor });
+      }
+      break;
+    case MonitorType.Ceph:
+      if (from.cephMonitor) {
+        step.setCephMonitor({ ...from.cephMonitor });
+      }
+      break;
+    case MonitorType.StorageArray:
+      if (from.storageArrayMonitor) {
+        step.setStorageArrayMonitor({ ...from.storageArrayMonitor });
+      }
+      break;
+    case MonitorType.IoTDevice:
+      if (from.iotMonitor) {
+        step.setIoTMonitor({ ...from.iotMonitor });
       }
       break;
     default:

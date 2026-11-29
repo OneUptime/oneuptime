@@ -184,7 +184,12 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | **Bereitschaftsregeln** | Die Bereitschaftsregeln, die darauf passen. Bei einer Regel, die auf die Eigentümer einer Warnung prüft, steht, welcher Eigentümer sie passen lässt. |
 | **Bereitschaftsrichtlinie** | Jede Richtlinie, die diese Regeln ausführen: wen ihre erste Eskalationsregel gerade erreicht und auf welchem Weg, und wen sie nicht erreicht, und warum. |
 | **Statusseiten** | Die Statusseiten, die es zeigen, jede mit der Monitor-Gruppe, über die sie den Monitor zeigt. |
+| **Chat-Kanäle** | Passende Slack-, Microsoft Teams- und Mattermost-Benachrichtigungsregeln, die bei Statusänderungen, Vorfällen oder Warnungen senden. |
+| **Gruppierungsregel** | Die passende Warnungs- oder Vorfalls-Gruppierungsregel und alle Episoden-Bereitschaftsrichtlinien, an die sie weiterleitet. |
 | **Vorfallsregel** | Bei einer Warnung: die Vorfallsregel für Warnungen, die daraus einen Vorfall eröffnet, sofort oder wenn die Warnung offen bleibt, und dieser Vorfall, beschrieben wie jeder Vorfall. |
+| **Arbeitsabläufe** | Aktivierte Arbeitsabläufe, die ausgelöst werden, wenn dieser Monitor seinen Status ändert oder einen öffentlichen Vorfall oder eine Warnung eröffnet. |
+| **Abhängigkeiten** | Übergeordnete Monitore, von denen dieser Monitor abhängt, mit Hinweis, wenn einer derzeit Warnungen unterdrückt. |
+| **Wartung** | Laufende oder bevorstehende geplante Wartungsfenster, die diesen Monitor betreffen. |
 
 ### Was verhindert, dass jemand benachrichtigt wird
 
@@ -195,6 +200,8 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | Der Monitor eröffnet Warnungen, und nur Vorfälle haben Bereitschaftsregeln. | **Alarmierung einrichten** |
 | Eine Bereitschaftsrichtlinie hat keine Eskalationsregeln. | **Bereitschaftsrichtlinie öffnen** |
 | Eine Bereitschaftsrichtlinie erreicht gerade niemanden. | **Bereitschaftsrichtlinie öffnen** |
+| Eine Bereitschaftsrichtlinie erreicht gerade in einer späteren Eskalationsstufe niemanden. | **Bereitschaftsrichtlinie öffnen** |
+| Bei einer Bereitschaftsrichtlinie ist die Wiederholung mit 0 Wiederholungen aktiviert, sodass sie nach einem Durchlauf stoppt. | **Bereitschaftsrichtlinie öffnen** |
 | Jemand, den eine Richtlinie alarmiert, ist nicht erreichbar: Er hat sich abgemeldet, hat keine verifizierte Methode oder hat keine Regel für den Schweregrad in einem Projekt ohne Rückfallebene. | **Einsatzbereitschaft öffnen** |
 | SMS, Anrufe, WhatsApp oder Telegram sind im Projekt ausgeschaltet. | **Benachrichtigungskanäle öffnen** |
 | Das Projekt hat kein Guthaben mehr für SMS und Anrufe (OneUptime Cloud). | **Abrechnung öffnen** |

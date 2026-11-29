@@ -200,7 +200,7 @@ Los Propietarios del proyecto y los Administradores del proyecto gestionan los s
 :::steps
 ### Cree un secreto
 
-Vaya a **Monitores → Ajustes → Secretos de solicitud entrante** y cree un secreto. Dele un nombre y OneUptime genera el valor; cópielo de la lista.
+Vaya a **Monitores → Ajustes → Secretos de webhook entrantes** y cree un secreto. Dele un nombre y OneUptime genera el valor; cópielo de la lista.
 
 ### Envíelo desde cada remitente
 

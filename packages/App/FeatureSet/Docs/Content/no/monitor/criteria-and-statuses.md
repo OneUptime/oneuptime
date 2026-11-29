@@ -184,7 +184,12 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | **Vaktregler** | Vaktreglene som samsvarer med den. For en regel som sammenligner hvem som eier et varsel, står det hvilken eier som får den til å samsvare. |
 | **Vaktpolicy** | Hver policy disse reglene kjører: hvem den første eskaleringsregelen når akkurat nå og hvordan, og hvem den ikke når, og hvorfor. |
 | **Statussider** | Statussidene som viser den, hver med monitorgruppen siden viser monitoren gjennom. |
+| **Chatkanaler** | Samsvarende varslingsregler for Slack, Microsoft Teams og Mattermost som sender meldinger ved statusendringer, hendelser eller varsler. |
+| **Grupperingsregel** | Varsel- eller hendelsesgrupperingsregelen som samsvarer, og eventuelle episodevaktpolicyer den ruter til. |
 | **Hendelsesregel** | For et varsel: hendelsesregelen for varsler som oppretter en hendelse fra det, straks eller når varselet har vært åpent en stund, og den hendelsen, beskrevet som enhver hendelse. |
+| **Arbeidsflyter** | Aktiverte arbeidsflyter som utløses når denne monitoren oppdaterer status eller åpner en offentlig hendelse eller et varsel. |
+| **Avhengigheter** | Overordnede monitorer denne monitoren avhenger av, med merknad når en for øyeblikket undertrykker varsler. |
+| **Vedlikehold** | Pågående eller kommende planlagte vedlikeholdsvinduer som dekker denne monitoren. |
 
 ### Hva som hindrer at noen får beskjed
 
@@ -195,6 +200,8 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | Monitoren åpner varsler, og bare hendelser har vaktregler. | **Sett opp tilkalling** |
 | En vaktpolicy har ingen eskaleringsregler. | **Åpne vaktpolicy** |
 | En vaktpolicy når ingen akkurat nå. | **Åpne vaktpolicy** |
+| En vaktpolicy når ingen akkurat nå på et senere eskaleringsnivå. | **Åpne vaktpolicy** |
+| En vaktpolicy har gjentakelse slått på med 0 gjentakelser, så den stopper etter én runde. | **Åpne vaktpolicy** |
 | Noen som en policy tilkaller, kan ikke nås: vedkommende har reservert seg, har ingen verifisert metode, eller har ingen regel for alvorlighetsgraden i et prosjekt uten reserveløsning. | **Åpne beredskap** |
 | SMS, anrop, WhatsApp eller Telegram er slått av i prosjektet. | **Åpne varslingskanaler** |
 | Prosjektet har ingen saldo igjen til SMS og anrop (OneUptime Cloud). | **Åpne fakturering** |
