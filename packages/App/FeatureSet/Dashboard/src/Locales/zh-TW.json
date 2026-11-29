@@ -68740,5 +68740,9 @@
   "24-hour ({{time}})": "24 小時制（{{time}}）",
   "Automatic (from your browser)": "自動（跟隨瀏覽器）",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "儀表板和 OneUptime 發給你的訊息在任何瀏覽器中都使用此格式。自動會跟隨你的瀏覽器，訊息中則使用 12 小時制。",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "團隊看到的您的姓名和電子郵件，以及 OneUptime 對您使用的時區、時間格式和語言。"
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "團隊看到的您的姓名和電子郵件，以及 OneUptime 對您使用的時區、時間格式和語言。",
+  "Devices: {{devices}}": "Devices: {{devices}}",
+  "Devices: {{devices}}_one": "Device: {{devices}}",
+  "and {{count}} more devices": "and {{count}} more devices",
+  "and {{count}} more devices_one": "and {{count}} more device"
 }

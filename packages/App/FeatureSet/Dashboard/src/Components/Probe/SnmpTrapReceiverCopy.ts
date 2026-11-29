@@ -142,6 +142,24 @@ export const SNMP_TRAP_REFUSAL_WHEN: string = translationKey(
 );
 
 /*
+ * The devices a refusal came from, on the probe's page (#11557): those of
+ * the devices that have its source address that the reader may read, by
+ * name, the first few linked to their pages and the rest counted.
+ */
+export const SNMP_TRAP_REFUSAL_DEVICES: PluralTemplate = {
+  one: "Device: {{devices}}",
+  other: "Devices: {{devices}}",
+};
+
+export const SNMP_TRAP_REFUSAL_MORE_DEVICES: PluralTemplate = {
+  one: "and {{count}} more device",
+  other: "and {{count}} more devices",
+};
+
+// How many of a refusal's devices are named before the rest are counted.
+export const SNMP_TRAP_REFUSAL_DEVICES_NAMED: number = 3;
+
+/*
  * An inform sent to another engine ID, where the probe's own engine ID is
  * shown with the refusal: on a device's pages, where a global probe has no
  * page to point to (#11173).
