@@ -68973,6 +68973,10 @@
   "{{destination}} holds this block as a ban of {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions enforces it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "يطبّق {{destination}} هذا الحظر كحظر للشبكة {{network}}. آخر تأكيد: {{time}}. لا يفرضه إلا مكوّن bouncer يقرأ قرارات AS، مثل مكوّن bouncer في Cloudflare Worker؛ أما مكوّنات bouncer لجدار الحماية وnginx وOpenResty وTraefik فلا تفرضه.",
   "{{destination}} holds this block as a captcha decision for {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions shows it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "يطبّق {{destination}} هذا الحظر كقرار Captcha للشبكة {{network}}. آخر تأكيد: {{time}}. لا يعرضه إلا مكوّن bouncer يقرأ قرارات AS، مثل مكوّن bouncer في Cloudflare Worker؛ أما مكوّنات bouncer لجدار الحماية وnginx وOpenResty وTraefik فلا تعرضه.",
   "{{destination}} holds this block as a captcha decision. Last confirmed {{time}}. Its nginx, OpenResty, Traefik and Cloudflare Worker bouncers show a captcha; its firewall bouncer cannot, and lets the address through.": "يطبّق {{destination}} هذا الحظر كقرار Captcha. آخر تأكيد: {{time}}. تعرض مكوّنات bouncer لديه في nginx وOpenResty وTraefik وCloudflare Worker اختبار Captcha؛ أما مكوّن bouncer لجدار الحماية فلا يستطيع ذلك، ويترك العنوان يمر.",
+  "Devices: {{devices}}": "الأجهزة: {{devices}}",
+  "Devices: {{devices}}_one": "الجهاز: {{devices}}",
+  "and {{count}} more devices": "و{{count}} من الأجهزة الأخرى",
+  "and {{count}} more devices_one": "و{{count}} جهاز آخر",
   "Show all connections": "إظهار كل الاتصالات",
   "Showing {{name}}, the connection a security case links to.": "يُعرض الاتصال {{name}}، الذي تشير إليه حالة أمنية."
 }

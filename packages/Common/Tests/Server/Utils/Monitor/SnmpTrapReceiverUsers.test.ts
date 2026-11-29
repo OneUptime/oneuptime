@@ -1,8 +1,25 @@
-import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import DnsResolutionCache from "../../../../Server/Utils/Monitor/DnsResolutionCache";
 import SnmpTrapReceiverUsers, {
   MAX_TRAP_RECEIVER_DEVICES,
   MAX_TRAP_RECEIVER_SITES,
 } from "../../../../Server/Utils/Monitor/SnmpTrapReceiverUsers";
+import {
+  FLEET_ACME_EDGE_SWITCH,
+  FLEET_DEVICES,
+  FLEET_PROBE_ID,
+  FLEET_SHARED_ADDRESS,
+  FleetDevice,
+  fleetMonitorUsers,
+  resolveFleetDevice,
+} from "../../../Helpers/Snmp/FleetMonitorSnmpV3Traps";
 import NetworkDeviceHydrationUtil, {
   SnmpConnectionCredentials,
 } from "../../../../Server/Utils/Monitor/NetworkDeviceHydrationUtil";
@@ -123,8 +140,49 @@ function mockLookups(data: {
   return findIds;
 }
 
+/*
+ * The names devices' DNS names resolve to (#11559), as trap matching's own
+ * cache resolves them, from `answers` alone: a name it has nothing for does
+ * not exist. No test here asks the machine's resolver.
+ */
+type HydrationInternals = { dnsCache: DnsResolutionCache };
+
+const internals: HydrationInternals =
+  NetworkDeviceHydrationUtil as unknown as HydrationInternals;
+const productionCache: DnsResolutionCache = internals.dnsCache;
+
+let asked: Array<string> = [];
+let answers: Record<string, Array<string>> = {};
+let nowInMs: number = 0;
+
+beforeEach(() => {
+  asked = [];
+  answers = {};
+  nowInMs = Date.UTC(2026, 10, 29, 9, 0, 0);
+  internals.dnsCache = NetworkDeviceHydrationUtil.createDnsCache({
+    now: (): number => {
+      return nowInMs;
+    },
+    resolver: async (hostname: string): Promise<Array<string>> => {
+      asked.push(hostname);
+
+      const addresses: Array<string> | undefined =
+        answers[hostname.toLowerCase()];
+
+      if (!addresses) {
+        throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), {
+          code: "ENOTFOUND",
+        });
+      }
+
+      return addresses;
+    },
+  });
+});
+
 afterEach(() => {
   jest.restoreAllMocks();
+  internals.dnsCache = productionCache;
 });
 
 describe("toUser: one credential, read as the poller reads it", () => {
@@ -758,4 +816,307 @@ test("getUserNamesByProject: each project's own user names, as a refusal shows t
     "shared?name",
   ]);
   expect(names.size).toBe(2);
+});
+
+/*
+ * A DEVICE ADDED BY ITS DNS NAME IS HANDED THE ADDRESS ITS NAME RESOLVES TO
+ * (#11559).
+ *
+ * The probe tries the users of the devices at a trap's source address
+ * first, then at most 64 users of the name in all. A fleet that shares a
+ * user name across sites - a `monitor` user with a passphrase per site -
+ * has more than 64 users of it on one probe, so the address a device's user
+ * is handed with decides whether it is tried at all. A device added by its
+ * DNS name sends from the address its name resolves to, through trap
+ * matching's cache, bounded, refreshed behind the cache as it changes.
+ */
+describe("a device added by its DNS name gives its user the address its name resolves to (#11559)", () => {
+  // A fleet device as OneUptime holds it: its own `monitor` credential.
+  function fleetModel(fleetDevice: FleetDevice): NetworkDevice {
+    const model: NetworkDevice = new NetworkDevice();
+    model._id = fleetDevice.id;
+    model.projectId = new ObjectID(fleetDevice.projectId);
+    model.hostname = fleetDevice.hostname;
+    Object.assign(model, {
+      ...V3_COLUMNS,
+      snmpV3Username: "monitor",
+      snmpV3AuthKey: fleetDevice.authKey,
+      snmpV3PrivKey: fleetDevice.privKey,
+    });
+    return model;
+  }
+
+  function addressesOf(
+    users: Array<SnmpTrapReceiverUser>,
+  ): Array<Array<string>> {
+    return users.map((user: SnmpTrapReceiverUser): Array<string> => {
+      return user.addresses;
+    });
+  }
+
+  test("seventy users named monitor: the edge switch added by its DNS name is handed the address it sends from", async () => {
+    for (const fleetDevice of FLEET_DEVICES) {
+      if (fleetDevice.resolvesTo.length > 0) {
+        answers[fleetDevice.hostname] = resolveFleetDevice(
+          fleetDevice.hostname,
+        );
+      }
+    }
+
+    mockLookups({ devices: FLEET_DEVICES.map(fleetModel) });
+
+    const users: Array<SnmpTrapReceiverUser> =
+      await SnmpTrapReceiverUsers.getUsersForProbe(
+        new ObjectID(FLEET_PROBE_ID),
+      );
+
+    // Exactly what the probe's suite replays the recorded traps against.
+    expect(users).toEqual(fleetMonitorUsers({ withResolvedAddresses: true }));
+    expect(users.length).toBeGreaterThan(64);
+    expect(
+      users.find((user: SnmpTrapReceiverUser): boolean => {
+        return user.authKey === FLEET_ACME_EDGE_SWITCH.authKey;
+      })!.addresses,
+    ).toEqual([FLEET_SHARED_ADDRESS]);
+
+    // Only the one DNS name was asked about, once.
+    expect(asked).toEqual([FLEET_ACME_EDGE_SWITCH.hostname]);
+  });
+
+  test("its typed addresses first, then what its name resolves to, canonical and each once", async () => {
+    answers["core-sw-01.acme.example"] = [
+      "10.20.0.6",
+      "2001:DB8:0:0::6",
+      "10.20.0.99",
+    ];
+
+    mockLookups({
+      devices: [
+        device({
+          ...V3_COLUMNS,
+          hostname: "core-sw-01.acme.example",
+          otherAddresses: "10.20.0.99",
+        }),
+      ],
+    });
+
+    expect(
+      addressesOf(await SnmpTrapReceiverUsers.getUsersForProbe(PROBE)),
+    ).toEqual([["10.20.0.99", "10.20.0.6", "2001:db8::6"]]);
+  });
+
+  test("a name that does not resolve still hands its user, with the addresses typed in, to be tried after those at a trap's address", async () => {
+    mockLookups({
+      devices: [
+        device({
+          ...V3_COLUMNS,
+          hostname: "gone.acme.example",
+          otherAddresses: "10.20.0.99",
+        }),
+        device({ ...V3_COLUMNS, hostname: "also-gone.acme.example" }),
+      ],
+    });
+
+    const users: Array<SnmpTrapReceiverUser> =
+      await SnmpTrapReceiverUsers.getUsersForProbe(PROBE);
+
+    // One credential on both: one user, at the one address typed in.
+    expect(addressesOf(users)).toEqual([["10.20.0.99"]]);
+    expect(asked.sort()).toEqual([
+      "also-gone.acme.example",
+      "gone.acme.example",
+    ]);
+  });
+
+  test("only the names of devices that carry a user are asked about", async () => {
+    answers["no-user.acme.example"] = ["10.20.0.7"];
+    answers["v3.acme.example"] = ["10.20.0.8"];
+
+    mockLookups({
+      devices: [
+        device({
+          ...V3_COLUMNS,
+          snmpV3Username: null,
+          hostname: "no-user.acme.example",
+        }),
+        device({ ...V3_COLUMNS, hostname: "v3.acme.example" }),
+        device({ ...V3_COLUMNS, hostname: "10.20.0.9" }),
+      ],
+    });
+
+    const users: Array<SnmpTrapReceiverUser> =
+      await SnmpTrapReceiverUsers.getUsersForProbe(PROBE);
+
+    expect(asked).toEqual(["v3.acme.example"]);
+    expect(addressesOf(users)).toEqual([["10.20.0.8", "10.20.0.9"]]);
+  });
+
+  test(`every DNS-named device the users are read from is asked about, as many as ${MAX_TRAP_RECEIVER_DEVICES}, in the order read`, async () => {
+    const resolve: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      NetworkDeviceHydrationUtil,
+      "resolveHostnames",
+    );
+
+    answers["a.acme.example"] = ["10.20.0.10"];
+    answers["b.acme.example"] = ["10.20.0.11"];
+
+    mockLookups({
+      devices: [
+        device({ ...V3_COLUMNS, hostname: "a.acme.example" }),
+        device({ ...V3_COLUMNS, hostname: "B.acme.example" }),
+      ],
+    });
+
+    await SnmpTrapReceiverUsers.getUsersForProbe(PROBE);
+
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledWith({
+      hostnames: ["a.acme.example", "B.acme.example"],
+      maxHostnames: MAX_TRAP_RECEIVER_DEVICES,
+    });
+  });
+
+  test("a probe with no DNS-named device asks nothing of the resolver", async () => {
+    const resolve: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      NetworkDeviceHydrationUtil,
+      "resolveHostnames",
+    );
+
+    mockLookups({
+      devices: [
+        device({
+          ...V3_COLUMNS,
+          hostname: "10.20.0.50",
+          otherAddresses: "10.20.0.51",
+        }),
+      ],
+    });
+
+    expect(
+      addressesOf(await SnmpTrapReceiverUsers.getUsersForProbe(PROBE)),
+    ).toEqual([["10.20.0.50", "10.20.0.51"]]);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(asked).toEqual([]);
+  });
+
+  test("each project's user is handed its own device's address, never another project's", async () => {
+    answers["core.acme.example"] = ["10.1.0.1"];
+    answers["core.globex.example"] = ["10.2.0.1"];
+
+    const acme: NetworkDevice = device({
+      ...V3_COLUMNS,
+      snmpV3Username: "monitor",
+      hostname: "core.acme.example",
+    });
+    const globex: NetworkDevice = device({
+      ...V3_COLUMNS,
+      snmpV3Username: "monitor",
+      snmpV3AuthKey: "globex-auth-passphrase",
+      snmpV3PrivKey: "globex-priv-passphrase",
+      projectId: OTHER_PROJECT,
+      hostname: "core.globex.example",
+    });
+
+    mockLookups({ devices: [acme, globex] });
+
+    const users: Array<SnmpTrapReceiverUser> =
+      await SnmpTrapReceiverUsers.getUsersForProbe(PROBE);
+
+    expect(
+      users.map((user: SnmpTrapReceiverUser) => {
+        return {
+          authKey: user.authKey,
+          addresses: user.addresses,
+          projectIds: user.heldBy?.projectIds,
+        };
+      }),
+    ).toEqual([
+      {
+        authKey: "auth-passphrase",
+        addresses: ["10.1.0.1"],
+        projectIds: [PROJECT.toString()],
+      },
+      {
+        authKey: "globex-auth-passphrase",
+        addresses: ["10.2.0.1"],
+        projectIds: [OTHER_PROJECT.toString()],
+      },
+    ]);
+  });
+
+  test("a device given another address is handed it within about five minutes, and no handover waits for the lookup", async () => {
+    answers["core-sw-01.acme.example"] = ["10.20.0.6"];
+
+    mockLookups({
+      devices: [device({ ...V3_COLUMNS, hostname: "core-sw-01.acme.example" })],
+    });
+
+    const handOver: () => Promise<Array<Array<string>>> = async (): Promise<
+      Array<Array<string>>
+    > => {
+      return addressesOf(await SnmpTrapReceiverUsers.getUsersForProbe(PROBE));
+    };
+
+    expect(await handOver()).toEqual([["10.20.0.6"]]);
+
+    // The device is moved to another address.
+    answers["core-sw-01.acme.example"] = ["10.20.0.60"];
+
+    // Thirty seconds on, from the cache.
+    nowInMs += 30 * 1000;
+    expect(await handOver()).toEqual([["10.20.0.6"]]);
+    expect(asked).toHaveLength(1);
+
+    // Five minutes on: the answer it had, and the name looked up behind it...
+    nowInMs += 5 * 60 * 1000;
+    expect(await handOver()).toEqual([["10.20.0.6"]]);
+    expect(asked).toHaveLength(2);
+
+    // ...so the next handover has the new address.
+    nowInMs += 30 * 1000;
+    expect(await handOver()).toEqual([["10.20.0.60"]]);
+    expect(asked).toHaveLength(2);
+  });
+
+  test("an address that resolves for two devices of one credential is listed once", async () => {
+    answers["a.acme.example"] = ["10.20.0.6"];
+    answers["b.acme.example"] = ["10.20.0.6", "10.20.0.7"];
+
+    mockLookups({
+      devices: [
+        device({ ...V3_COLUMNS, hostname: "a.acme.example" }),
+        device({ ...V3_COLUMNS, hostname: "b.acme.example" }),
+      ],
+    });
+
+    expect(
+      addressesOf(await SnmpTrapReceiverUsers.getUsersForProbe(PROBE)),
+    ).toEqual([["10.20.0.6", "10.20.0.7"]]);
+  });
+
+  test("getDeviceAddresses reads only a DNS name's own answer, and nothing for a device added by its address", () => {
+    const resolved: Map<string, Array<string>> = new Map([
+      ["core-sw-01.acme.example", ["10.20.0.6"]],
+      ["10.20.0.5", ["10.20.0.66"]],
+    ]);
+
+    expect(
+      SnmpTrapReceiverUsers.getDeviceAddresses(
+        device({ hostname: "Core-SW-01.acme.example", otherAddresses: null }),
+        resolved,
+      ),
+    ).toEqual(["10.20.0.6"]);
+    expect(
+      SnmpTrapReceiverUsers.getDeviceAddresses(
+        device({ hostname: "10.20.0.5", otherAddresses: null }),
+        resolved,
+      ),
+    ).toEqual(["10.20.0.5"]);
+    expect(
+      SnmpTrapReceiverUsers.getDeviceAddresses(
+        device({ hostname: "edge.acme.example", otherAddresses: null }),
+        resolved,
+      ),
+    ).toEqual([]);
+  });
 });

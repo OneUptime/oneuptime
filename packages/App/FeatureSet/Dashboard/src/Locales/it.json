@@ -68973,6 +68973,10 @@
   "{{destination}} holds this block as a ban of {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions enforces it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "{{destination}} applica questo blocco come ban di {{network}}. Ultima conferma {{time}}. Lo applica solo un bouncer che legge le decisioni per AS, come il bouncer Cloudflare Worker; i bouncer per firewall, nginx, OpenResty e Traefik no.",
   "{{destination}} holds this block as a captcha decision for {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions shows it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "{{destination}} applica questo blocco come decisione captcha per {{network}}. Ultima conferma {{time}}. Lo mostra solo un bouncer che legge le decisioni per AS, come il bouncer Cloudflare Worker; i bouncer per firewall, nginx, OpenResty e Traefik no.",
   "{{destination}} holds this block as a captcha decision. Last confirmed {{time}}. Its nginx, OpenResty, Traefik and Cloudflare Worker bouncers show a captcha; its firewall bouncer cannot, and lets the address through.": "{{destination}} applica questo blocco come decisione captcha. Ultima conferma {{time}}. I suoi bouncer per nginx, OpenResty, Traefik e Cloudflare Worker mostrano un captcha; il suo bouncer per firewall non può farlo, e lascia passare l'indirizzo.",
+  "Devices: {{devices}}": "Dispositivi: {{devices}}",
+  "Devices: {{devices}}_one": "Dispositivo: {{devices}}",
+  "and {{count}} more devices": "e altri {{count}} dispositivi",
+  "and {{count}} more devices_one": "e {{count}} altro dispositivo",
   "Show all connections": "Mostra tutte le connessioni",
   "Showing {{name}}, the connection a security case links to.": "Viene mostrata {{name}}, la connessione a cui rimanda un caso di sicurezza."
 }

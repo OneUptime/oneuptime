@@ -68973,6 +68973,10 @@
   "{{destination}} holds this block as a ban of {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions enforces it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "{{destination}} håndhæver denne blokering som en bandlysning af {{network}}. Senest bekræftet {{time}}. Kun en bouncer, der læser AS-beslutninger, håndhæver den, som Cloudflare Worker-bounceren; firewall-, nginx-, OpenResty- og Traefik-bouncerne gør ikke.",
   "{{destination}} holds this block as a captcha decision for {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions shows it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "{{destination}} håndhæver denne blokering som en captcha-beslutning for {{network}}. Senest bekræftet {{time}}. Kun en bouncer, der læser AS-beslutninger, viser den, som Cloudflare Worker-bounceren; firewall-, nginx-, OpenResty- og Traefik-bouncerne gør ikke.",
   "{{destination}} holds this block as a captcha decision. Last confirmed {{time}}. Its nginx, OpenResty, Traefik and Cloudflare Worker bouncers show a captcha; its firewall bouncer cannot, and lets the address through.": "{{destination}} håndhæver denne blokering som en captcha-beslutning. Senest bekræftet {{time}}. Dens nginx-, OpenResty-, Traefik- og Cloudflare Worker-bouncere viser en captcha; dens firewall-bouncer kan ikke og lukker adressen igennem.",
+  "Devices: {{devices}}": "Enheder: {{devices}}",
+  "Devices: {{devices}}_one": "Enhed: {{devices}}",
+  "and {{count}} more devices": "og {{count}} enheder mere",
+  "and {{count}} more devices_one": "og {{count}} enhed mere",
   "Show all connections": "Vis alle forbindelser",
   "Showing {{name}}, the connection a security case links to.": "Viser {{name}}, den forbindelse, en sikkerhedssag linker til."
 }

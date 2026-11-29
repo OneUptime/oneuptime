@@ -68973,6 +68973,10 @@
   "{{destination}} holds this block as a ban of {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions enforces it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "{{destination}} 以封鎖 {{network}} 的形式套用此封鎖。最後確認於 {{time}}。只有讀取 AS 決策的 bouncer（例如 Cloudflare Worker bouncer）才會執行它；防火牆、nginx、OpenResty 和 Traefik bouncer 不會。",
   "{{destination}} holds this block as a captcha decision for {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions shows it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "{{destination}} 以針對 {{network}} 的驗證碼決策的形式套用此封鎖。最後確認於 {{time}}。只有讀取 AS 決策的 bouncer（例如 Cloudflare Worker bouncer）才會顯示它；防火牆、nginx、OpenResty 和 Traefik bouncer 不會。",
   "{{destination}} holds this block as a captcha decision. Last confirmed {{time}}. Its nginx, OpenResty, Traefik and Cloudflare Worker bouncers show a captcha; its firewall bouncer cannot, and lets the address through.": "{{destination}} 以驗證碼決策的形式套用此封鎖。最後確認於 {{time}}。其 nginx、OpenResty、Traefik 和 Cloudflare Worker bouncer 會顯示驗證碼；其防火牆 bouncer 無法顯示驗證碼，會放行該位址。",
+  "Devices: {{devices}}": "裝置：{{devices}}",
+  "Devices: {{devices}}_one": "裝置：{{devices}}",
+  "and {{count}} more devices": "以及另外 {{count}} 台裝置",
+  "and {{count}} more devices_one": "以及另外 {{count}} 台裝置",
   "Show all connections": "顯示所有連線",
   "Showing {{name}}, the connection a security case links to.": "正在顯示 {{name}}，即安全案例所連結的連線。"
 }

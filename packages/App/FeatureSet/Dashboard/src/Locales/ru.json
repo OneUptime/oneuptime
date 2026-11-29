@@ -68973,6 +68973,10 @@
   "{{destination}} holds this block as a ban of {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions enforces it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "{{destination}} применяет эту блокировку как бан {{network}}. Последнее подтверждение: {{time}}. Её соблюдает только баунсер, который читает решения по AS, например баунсер Cloudflare Worker; баунсеры межсетевого экрана, nginx, OpenResty и Traefik — нет.",
   "{{destination}} holds this block as a captcha decision for {{network}}. Last confirmed {{time}}. Only a bouncer that reads AS decisions shows it, such as the Cloudflare Worker bouncer; the firewall, nginx, OpenResty and Traefik bouncers do not.": "{{destination}} применяет эту блокировку как решение о капче для {{network}}. Последнее подтверждение: {{time}}. Её показывает только баунсер, который читает решения по AS, например баунсер Cloudflare Worker; баунсеры межсетевого экрана, nginx, OpenResty и Traefik — нет.",
   "{{destination}} holds this block as a captcha decision. Last confirmed {{time}}. Its nginx, OpenResty, Traefik and Cloudflare Worker bouncers show a captcha; its firewall bouncer cannot, and lets the address through.": "{{destination}} применяет эту блокировку как решение о капче. Последнее подтверждение: {{time}}. Его баунсеры nginx, OpenResty, Traefik и Cloudflare Worker показывают капчу; баунсер межсетевого экрана этого не умеет и пропускает адрес.",
+  "Devices: {{devices}}": "Устройства: {{devices}}",
+  "Devices: {{devices}}_one": "Устройства: {{devices}}",
+  "and {{count}} more devices": "и ещё устройств: {{count}}",
+  "and {{count}} more devices_one": "и ещё {{count}} устройство",
   "Show all connections": "Показать все подключения",
   "Showing {{name}}, the connection a security case links to.": "Показано подключение {{name}}, на которое ссылается кейс безопасности."
 }
