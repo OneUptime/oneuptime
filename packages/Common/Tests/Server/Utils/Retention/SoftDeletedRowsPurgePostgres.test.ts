@@ -633,17 +633,29 @@ describePostgres("the purge of soft-deleted rows, on Postgres", () => {
 
     const removed: Array<number> = [];
     const deletesPerBatch: Array<number> = [];
+    const selectsPerBatch: Array<number> = [];
+    const deleteSqls: Array<string> = [];
+
+    const SELECT_STATEMENT: RegExp = /^SELECT\b/i;
 
     for (let batch: number = 0; batch < 10; batch++) {
       statements = [];
       removed.push(
         await SoftDeletedRowsPurge.purgeBatch(NetworkEndpointService),
       );
-      deletesPerBatch.push(
-        statements.filter((sql: string): boolean => {
+      const deletes: Array<string> = statements.filter(
+        (sql: string): boolean => {
           return DELETE_OF_ENDPOINTS.test(sql.trim());
-        }).length,
+        },
       );
+      const selects: Array<string> = statements.filter(
+        (sql: string): boolean => {
+          return SELECT_STATEMENT.test(sql.trim());
+        },
+      );
+      deletesPerBatch.push(deletes.length);
+      selectsPerBatch.push(selects.length);
+      deleteSqls.push(...deletes);
       statements = null;
 
       if (removed[removed.length - 1] === 0) {
@@ -652,7 +664,13 @@ describePostgres("the purge of soft-deleted rows, on Postgres", () => {
     }
 
     expect(removed).toEqual([1000, 1000, 500, 0]);
-    expect(deletesPerBatch).toEqual([1, 1, 1, 0]);
+    // Single-statement fast path: one bounded DELETE per batch, no pre-fetch SELECT and no ORDER BY.
+    expect(deletesPerBatch).toEqual([1, 1, 1, 1]);
+    expect(selectsPerBatch).toEqual([0, 0, 0, 0]);
+    for (const sql of deleteSqls) {
+      expect(sql).toContain(`LIMIT ${SOFT_DELETED_ROWS_PURGE_BATCH_SIZE}`);
+      expect(sql).not.toMatch(/\bORDER BY\b/i);
+    }
 
     // The ten removed 29 days ago and the ten live ones are all that is left.
     expect(await countOf("NetworkEndpoint")).toBe(20);

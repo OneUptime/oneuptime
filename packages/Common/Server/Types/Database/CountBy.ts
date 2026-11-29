@@ -19,4 +19,5 @@ export default interface CountBy<TBaseModel extends BaseModel> {
    * counted.
    */
   upTo?: number | undefined;
+  useReadReplica?: boolean | undefined;
 }
