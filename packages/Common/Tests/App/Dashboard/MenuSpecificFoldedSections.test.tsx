@@ -235,7 +235,12 @@ describe("project Settings: only Basic starts open", () => {
       linksIn("Telemetry & APM").map((link: MenuLink): string => {
         return link.title;
       }),
-    ).toEqual(["Ingestion Keys", "Data Retention", "Usage"]);
+    ).toEqual([
+      "Ingestion Keys",
+      "Data Retention",
+      "Privacy & Scrubbing",
+      "Usage",
+    ]);
   });
 
   test("with billing on, Usage stays under Telemetry & APM, and Billing and Invoices holds billing alone", async () => {
@@ -584,8 +589,8 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
       "Control Plane",
     ],
     [PageMap.KUBERNETES_CLUSTER_VIEW_AI_INSIGHTS, "AI", "Insights"],
-    // Only AI's Logs is marked, never Telemetry's Logs as well.
-    [PageMap.KUBERNETES_CLUSTER_VIEW_AI_LOGS, "AI", "Logs"],
+    // Only AI's Activity is marked, never Telemetry's Logs as well.
+    [PageMap.KUBERNETES_CLUSTER_VIEW_AI_LOGS, "AI", "Activity"],
   ])(
     "the %s page opens %s and marks %s",
     async (page: string, section: string, entry: string) => {
