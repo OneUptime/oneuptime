@@ -385,6 +385,20 @@ assert_eq 1 "$status" "rejects an SBOM with zero components"
 assert_contains "$output" "contains zero components" "explains the rejection"
 assert_eq 0 "$(ls "$OUT_DIR"/*.cdx.json 2>/dev/null | wc -l | tr -d ' ')" "leaves no zero-component SBOM behind"
 
+# --- --jobs validation and sequential fallback. ---
+status=0
+output="$(bash "$GENERATE_SBOMS" --version 12.0.27 --output-dir "${WORK_DIR}/out-badjobs" --jobs 0 2>&1)" || status=$?
+assert_eq 1 "$status" "refuses --jobs 0"
+assert_contains "$output" "positive integer" "explains invalid --jobs"
+
+reset_fake_syft_state
+export FAKE_SYFT_FAIL_REF="" FAKE_SYFT_FAIL_TIMES=0 FAKE_SYFT_FAIL_STDERR="" FAKE_SYFT_COMPONENTS=3
+OUT_DIR="${WORK_DIR}/out-seq"
+status=0
+output="$(bash "$GENERATE_SBOMS" --version 12.0.27 --output-dir "$OUT_DIR" --platforms "linux/amd64" --jobs 1 2>&1)" || status=$?
+assert_eq 0 "$status" "succeeds with --jobs 1"
+assert_eq "$EXPECTED_SBOMS_PER_PLATFORM" "$(ls "$OUT_DIR"/*.cdx.json 2>/dev/null | wc -l | tr -d ' ')" "writes every SBOM in sequential mode"
+
 echo ""
 if (( FAIL > 0 )); then
 	echo "❌ ${FAIL} failed, ${PASS} passed" >&2

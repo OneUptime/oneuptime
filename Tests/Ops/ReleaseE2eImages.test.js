@@ -458,15 +458,17 @@ describe(`${RELEASE}: push-release-tags moves \`release\` only onto the images t
 
     expect(run.status).toBe(0);
     expect(images).toHaveLength(10);
-    expect(inspected(run.calls)).toEqual(
-      images.flatMap((image) => {
-        return [VERSION, `enterprise-${VERSION}`].flatMap((tag) => {
-          return [
-            `ghcr.io/oneuptime/${image}:${tag}`,
-            `ghcr.io/oneuptime/${image}:${tag}-amd64`,
-          ];
-        });
-      }),
+    expect(inspected(run.calls).sort()).toEqual(
+      images
+        .flatMap((image) => {
+          return [VERSION, `enterprise-${VERSION}`].flatMap((tag) => {
+            return [
+              `ghcr.io/oneuptime/${image}:${tag}`,
+              `ghcr.io/oneuptime/${image}:${tag}-amd64`,
+            ];
+          });
+        })
+        .sort(),
     );
   });
 
@@ -501,10 +503,12 @@ describe(`${RELEASE}: push-release-tags moves \`release\` only onto the images t
     expect(move.status).toBe(0);
     expect(moved.length).toBe(images.length * 2);
     expect(
-      inspected(check.calls).filter((reference) => {
-        return !reference.endsWith("-amd64");
-      }),
-    ).toEqual(moved);
+      inspected(check.calls)
+        .filter((reference) => {
+          return !reference.endsWith("-amd64");
+        })
+        .sort(),
+    ).toEqual([...moved].sort());
   });
 
   test("compares each merged tag with the -amd64 tag its merge job built it from", () => {
