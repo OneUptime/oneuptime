@@ -1,0 +1,230 @@
+suite: probe, global-runner, and autoscaling replica omission fixes
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # ---------------------------------------------------------------------------
+  # 1. probe.yaml fixes
+  # ---------------------------------------------------------------------------
+  - it: honors probes.one.replicaCount without requiring disableAutoscaler=true
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.replicaCount: 4
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 4
+
+  - it: omits spec.replicas on probe Deployment when HPA is enabled
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      autoscaling.enabled: true
+      probes.one.replicaCount: 3
+    asserts:
+      - notExists:
+          path: spec.replicas
+
+  - it: omits spec.replicas on probe Deployment when KEDA is enabled
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      keda.enabled: true
+      probes.one.keda.enabled: true
+      probes.one.replicaCount: 3
+    asserts:
+      - notExists:
+          path: spec.replicas
+
+  - it: renders zero documents (no orphaned Service) when a probe is disabled
+    templates:
+      - templates/probe.yaml
+    set:
+      probes.one.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: configures /status/live and /status/ready health probes on probe containers
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.ports.http: 3900
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.httpGet.path
+          value: /status/live
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.httpGet.port
+          value: 3900
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /status/live
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.port
+          value: 3900
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /status/ready
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.port
+          value: 3900
+
+  # ---------------------------------------------------------------------------
+  # 2. global-runner.yaml health probes & PodDisruptionBudget
+  # ---------------------------------------------------------------------------
+  - it: configures /status/live and /status/ready health probes on global-runner
+    templates:
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.httpGet.path
+          value: /status/live
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.httpGet.port
+          value: 3877
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /status/live
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /status/ready
+
+  - it: renders PodDisruptionBudget for global-runner when enabled
+    templates:
+      - templates/global-runner.yaml
+    set:
+      globalRunner.podDisruptionBudget.enabled: true
+      globalRunner.podDisruptionBudget.maxUnavailable: 1
+    asserts:
+      - hasDocuments:
+          count: 2
+      - containsDocument:
+          apiVersion: policy/v1
+          kind: PodDisruptionBudget
+          name: ou-global-runner
+          namespace: oneuptime
+          any: true
+
+  # ---------------------------------------------------------------------------
+  # 3. spec.replicas omitted across stateless Deployments when HPA or KEDA active
+  # ---------------------------------------------------------------------------
+  - it: omits spec.replicas on app, worker, nginx, home, and test-server when global HPA is enabled
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/nginx.yaml
+      - templates/home.yaml
+      - templates/test-server.yaml
+    set:
+      autoscaling.enabled: true
+      worker.enabled: true
+      home.enabled: true
+      testServer.enabled: true
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas
+      - template: templates/home.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas
+
+  - it: keeps spec.replicas on Deployment when disableAutoscaler=true even if global HPA is enabled
+    templates:
+      - templates/app.yaml
+      - templates/nginx.yaml
+    set:
+      autoscaling.enabled: true
+      app.disableAutoscaler: true
+      app.replicaCount: 3
+      nginx.disableAutoscaler: true
+      nginx.replicaCount: 2
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 3
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 2
+
+  - it: omits spec.replicas on app, worker, and telemetry-writer when KEDA is active
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 70
+      app.resources.requests.cpu: 500m
+      worker.enabled: true
+      worker.keda.enabled: true
+      telemetryWriter.enabled: true
+      telemetryWriter.keda.enabled: true
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas

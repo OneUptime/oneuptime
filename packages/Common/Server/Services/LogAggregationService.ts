@@ -9,10 +9,12 @@ import {
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
 } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
+import { ClickhouseRowsRead } from "../Utils/AnalyticsDatabase/ClickhouseReadResult";
 import LogDatabaseService from "./LogService";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import Includes from "../../Types/BaseDatabase/Includes";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
@@ -41,6 +43,37 @@ import {
   LOG_ANALYTICS_AGGREGATIONS,
   LogAnalyticsAggregation,
 } from "../../Types/Log/LogAnalyticsAggregation";
+
+export interface ExportLogsRequest {
+  projectId: ObjectID;
+  startTime: Date;
+  endTime: Date;
+  limit: number;
+  serviceIds?: Array<ObjectID> | undefined;
+  // Resources whose rows are left out whatever else matches.
+  excludedServiceIds?: Array<ObjectID> | undefined;
+  entityKeys?: Array<string> | undefined;
+  resourceScopes?: Array<ResourceEntityScope> | undefined;
+  severityTexts?: Array<string> | undefined;
+  // Severities whose rows are left out (an explorer's "Severity is not").
+  excludedSeverityTexts?: Array<string> | undefined;
+  bodySearchText?: string | undefined;
+  traceIds?: Array<string> | undefined;
+  spanIds?: Array<string> | undefined;
+  sessionIds?: Array<string> | undefined;
+  attributes?: LogAttributeFilters | undefined;
+  // The project's IP Address Hash tokens, as the histogram's (HistogramRequest).
+  hashedAddresses?: HashedAddressTokens | undefined;
+}
+
+export interface LogContextRequest {
+  projectId: ObjectID;
+  primaryEntityId: ObjectID;
+  time: Date;
+  logId: string;
+  count: number;
+  sessionIds?: Array<string> | undefined;
+}
 
 export interface HistogramBucket {
   time: string;
@@ -1400,28 +1433,19 @@ export class LogAggregationService {
    * filter, an entity key and a resource picked in the facets included — so
    * an export holds the rows the search shows and no others.
    */
-  @CaptureSpan()
-  public static async getExportLogs(request: {
-    projectId: ObjectID;
-    startTime: Date;
-    endTime: Date;
-    limit: number;
-    serviceIds?: Array<ObjectID> | undefined;
-    // Resources whose rows are left out whatever else matches.
-    excludedServiceIds?: Array<ObjectID> | undefined;
-    entityKeys?: Array<string> | undefined;
-    resourceScopes?: Array<ResourceEntityScope> | undefined;
-    severityTexts?: Array<string> | undefined;
-    // Severities whose rows are left out (an explorer's "Severity is not").
-    excludedSeverityTexts?: Array<string> | undefined;
-    bodySearchText?: string | undefined;
-    traceIds?: Array<string> | undefined;
-    spanIds?: Array<string> | undefined;
-    sessionIds?: Array<string> | undefined;
-    attributes?: LogAttributeFilters | undefined;
-    // The project's IP Address Hash tokens, as the histogram's (HistogramRequest).
-    hashedAddresses?: HashedAddressTokens | undefined;
-  }): Promise<Array<JSONObject>> {
+  /*
+   * Progressive half-window widths (in minutes) used by getLogContext:
+   * ±15 minutes -> ±2 hours -> ±24 hours. Each step searches only the new
+   * disjoint band and stops as soon as `count` surrounding rows have been
+   * found, preventing unbounded scans across all historical partitions.
+   */
+  public static readonly LOG_CONTEXT_WINDOW_MINUTES: ReadonlyArray<number> = [
+    15, 120, 1440,
+  ];
+
+  public static buildExportLogsStatement(
+    request: ExportLogsRequest,
+  ): Statement {
     const maxLimit: number = Math.min(request.limit || 10000, 10000);
 
     const statement: Statement = SQL`
@@ -1465,8 +1489,25 @@ export class LogAggregationService {
      * pool connection on a large export. An export stopped at the limit
      * fails with a QueryTimeoutException: a file missing rows it says
      * nothing about is worse than no file (see INTERACTIVE_READ_TIME_LIMIT).
+     * Deliberately NOT boundScanMemory: ORDER BY time DESC LIMIT n aligns
+     * with the sorting key prefix so ClickHouse exits early.
      */
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "export",
+      }),
+    );
+
+    return statement;
+  }
+
+  @CaptureSpan()
+  public static async getExportLogs(
+    request: ExportLogsRequest,
+  ): Promise<Array<JSONObject>> {
+    const statement: Statement =
+      LogAggregationService.buildExportLogsStatement(request);
 
     const dbResult: Results = await LogDatabaseService.executeQuery(statement);
     const response: DbJSONResponse = await dbResult.json<{
@@ -1476,18 +1517,39 @@ export class LogAggregationService {
     return response.data || [];
   }
 
+  /*
+   * Streams export rows directly from ClickHouse one row at a time via
+   * JSONCompactEachRowWithNames instead of buffering up to 10,000 full log
+   * rows in Node heap (issue #11742).
+   */
   @CaptureSpan()
-  public static async getLogContext(request: {
-    projectId: ObjectID;
-    primaryEntityId: ObjectID;
-    time: Date;
-    logId: string;
-    count: number;
-    sessionIds?: Array<string> | undefined;
-  }): Promise<{ before: Array<JSONObject>; after: Array<JSONObject> }> {
-    const count: number = Math.min(request.count || 5, 20);
+  public static async streamExportLogs(
+    request: ExportLogsRequest,
+    onRow: (row: JSONObject) => void,
+  ): Promise<ClickhouseRowsRead> {
+    const statement: Statement =
+      LogAggregationService.buildExportLogsStatement(request);
 
-    const beforeStatement: Statement = SQL`
+    return await LogDatabaseService.readRowsAsTheyArrive({
+      statement,
+      onRow,
+    });
+  }
+
+  private static buildLogContextSideStatement(data: {
+    request: LogContextRequest;
+    direction: "before" | "after";
+    lowerBound: Date;
+    upperBound: Date;
+    lowerInclusive: boolean;
+    upperInclusive: boolean;
+    limit: number;
+  }): Statement {
+    const lowerOp: string = data.lowerInclusive ? ">=" : ">";
+    const upperOp: string = data.upperInclusive ? "<=" : "<";
+    const orderDirection: string = data.direction === "before" ? "DESC" : "ASC";
+
+    const statement: Statement = SQL`
       SELECT
         _id,
         time,
@@ -1502,103 +1564,157 @@ export class LogAggregationService {
       FROM ${LogAggregationService.TABLE_NAME}
       WHERE projectId = ${{
         type: TableColumnType.ObjectID,
-        value: request.projectId,
+        value: data.request.projectId,
       }}
         AND primaryEntityId = ${{
           type: TableColumnType.ObjectID,
-          value: request.primaryEntityId,
-        }}
-        AND time <= ${{
-          type: TableColumnType.Date,
-          value: request.time,
-        }}
-        AND _id != ${{
-          type: TableColumnType.Text,
-          value: request.logId,
-        }}
-        AND retentionDate >= now()
-    `;
+          value: data.request.primaryEntityId,
+        }}`;
 
-    const afterStatement: Statement = SQL`
-      SELECT
-        _id,
-        time,
-        timeUnixNano,
-        primaryEntityId,
-        severityText,
-        severityNumber,
-        body,
-        traceId,
-        spanId,
-        attributes
-      FROM ${LogAggregationService.TABLE_NAME}
-      WHERE projectId = ${{
-        type: TableColumnType.ObjectID,
-        value: request.projectId,
-      }}
-        AND primaryEntityId = ${{
-          type: TableColumnType.ObjectID,
-          value: request.primaryEntityId,
-        }}
-        AND time >= ${{
-          type: TableColumnType.Date,
-          value: request.time,
-        }}
+    statement.append(` AND time ${lowerOp} `);
+    statement.append(
+      SQL`${{
+        type: TableColumnType.DateTime64,
+        value: data.lowerBound,
+      }}`,
+    );
+    statement.append(` AND time ${upperOp} `);
+    statement.append(
+      SQL`${{
+        type: TableColumnType.DateTime64,
+        value: data.upperBound,
+      }}`,
+    );
+
+    statement.append(
+      SQL`
         AND _id != ${{
           type: TableColumnType.Text,
-          value: request.logId,
+          value: data.request.logId,
         }}
         AND retentionDate >= now()
-    `;
+    `,
+    );
 
     /*
      * Session scoping keeps "surrounding" logs within the same RUM
      * session instead of interleaving every session the service handled
      * at that instant.
      */
-    if (request.sessionIds && request.sessionIds.length > 0) {
-      for (const contextStatement of [beforeStatement, afterStatement]) {
-        contextStatement.append(
-          SQL` AND sessionId IN (${{
-            type: TableColumnType.Text,
-            value: new Includes(request.sessionIds),
-          }})`,
-        );
+    if (data.request.sessionIds && data.request.sessionIds.length > 0) {
+      statement.append(
+        SQL` AND sessionId IN (${{
+          type: TableColumnType.Text,
+          value: new Includes(data.request.sessionIds),
+        }})`,
+      );
+    }
+
+    /*
+     * Order strictly on `time` (the sort-key prefix `(projectId, time,
+     * primaryEntityId)`, DateTime64(9) nanosecond precision) with
+     * `optimize_read_in_order = 1` so ClickHouse exits immediately once
+     * `LIMIT` rows are read instead of sorting off-key `timeUnixNano`.
+     */
+    statement.append(` ORDER BY time ${orderDirection} LIMIT `);
+    statement.append(
+      SQL`${{
+        type: TableColumnType.Number,
+        value: data.limit,
+      }}`,
+    );
+
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+        additionalSettings: {
+          optimize_read_in_order: 1,
+        },
+      }),
+    );
+
+    return statement;
+  }
+
+  private static async fetchLogContextSide(data: {
+    request: LogContextRequest;
+    direction: "before" | "after";
+    count: number;
+  }): Promise<Array<JSONObject>> {
+    const collected: Array<JSONObject> = [];
+    let previousMinutes: number = 0;
+
+    for (const windowMinutes of LogAggregationService.LOG_CONTEXT_WINDOW_MINUTES) {
+      const remaining: number = data.count - collected.length;
+      if (remaining <= 0) {
+        break;
+      }
+
+      const isBefore: boolean = data.direction === "before";
+      const lowerBound: Date = isBefore
+        ? OneUptimeDate.addRemoveMinutes(data.request.time, -windowMinutes)
+        : OneUptimeDate.addRemoveMinutes(data.request.time, previousMinutes);
+      const upperBound: Date = isBefore
+        ? OneUptimeDate.addRemoveMinutes(data.request.time, -previousMinutes)
+        : OneUptimeDate.addRemoveMinutes(data.request.time, windowMinutes);
+
+      const statement: Statement =
+        LogAggregationService.buildLogContextSideStatement({
+          request: data.request,
+          direction: data.direction,
+          lowerBound,
+          upperBound,
+          lowerInclusive: isBefore || previousMinutes === 0,
+          upperInclusive: !isBefore || previousMinutes === 0,
+          limit: remaining,
+        });
+
+      const result: Results = await LogDatabaseService.executeQuery(statement);
+      const response: DbJSONResponse = await result.json<{
+        data?: Array<JSONObject>;
+      }>();
+
+      const rows: Array<JSONObject> = response.data || [];
+      if (rows.length > 0) {
+        collected.push(...rows);
+      }
+
+      previousMinutes = windowMinutes;
+
+      if (collected.length >= data.count) {
+        break;
       }
     }
 
-    beforeStatement.append(
-      SQL` ORDER BY time DESC, timeUnixNano DESC
-      LIMIT ${{
-        type: TableColumnType.Number,
-        value: count,
-      }}`,
-    );
+    return collected.slice(0, data.count);
+  }
 
-    afterStatement.append(
-      SQL` ORDER BY time ASC, timeUnixNano ASC
-      LIMIT ${{
-        type: TableColumnType.Number,
-        value: count,
-      }}`,
-    );
+  @CaptureSpan()
+  public static async getLogContext(
+    request: LogContextRequest,
+  ): Promise<{ before: Array<JSONObject>; after: Array<JSONObject> }> {
+    const count: number = Math.max(1, Math.min(request.count || 5, 20));
 
-    const [beforeResult, afterResult] = await Promise.all([
-      LogDatabaseService.executeQuery(beforeStatement),
-      LogDatabaseService.executeQuery(afterStatement),
-    ]);
+    const [beforeDescRows, afterRows]: [Array<JSONObject>, Array<JSONObject>] =
+      await Promise.all([
+        LogAggregationService.fetchLogContextSide({
+          request,
+          direction: "before",
+          count,
+        }),
+        LogAggregationService.fetchLogContextSide({
+          request,
+          direction: "after",
+          count,
+        }),
+      ]);
 
-    const beforeResponse: DbJSONResponse = await beforeResult.json<{
-      data?: Array<JSONObject>;
-    }>();
-    const afterResponse: DbJSONResponse = await afterResult.json<{
-      data?: Array<JSONObject>;
-    }>();
-
-    const beforeRows: Array<JSONObject> = (beforeResponse.data || []).reverse();
-    const afterRows: Array<JSONObject> = afterResponse.data || [];
-
-    return { before: beforeRows, after: afterRows };
+    return {
+      before: beforeDescRows.reverse(),
+      after: afterRows,
+    };
   }
 
   @CaptureSpan()
@@ -1645,7 +1761,13 @@ export class LogAggregationService {
      * count it breaks off with an empty body, so a window too wide to count
      * fails with a QueryTimeoutException (see INTERACTIVE_READ_TIME_LIMIT).
      */
-    totalStatement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    totalStatement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     /*
      * The logs the filter's query matches, read as ingest reads it
@@ -1689,7 +1811,13 @@ export class LogAggregationService {
     }
 
     // Same cap, and the same stop, as the total above.
-    matchStatement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    matchStatement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     const [totalResult, matchResult] = await Promise.all([
       LogDatabaseService.executeQuery(totalStatement),

@@ -1,0 +1,342 @@
+suite: graceful shutdown, probe defaults, and HA hardening
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # ---------------------------------------------------------------------------
+  # 1. Global health probe defaults (timeoutSeconds <= periodSeconds)
+  # ---------------------------------------------------------------------------
+  - it: ships sensible probe defaults with timeoutSeconds <= periodSeconds across services
+    templates:
+      - templates/app.yaml
+      - templates/nginx.yaml
+      - templates/home.yaml
+    set:
+      home.enabled: true
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].startupProbe.periodSeconds
+          value: 5
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].startupProbe.timeoutSeconds
+          value: 5
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].livenessProbe.periodSeconds
+          value: 15
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].livenessProbe.timeoutSeconds
+          value: 10
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].livenessProbe.failureThreshold
+          value: 3
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].readinessProbe.periodSeconds
+          value: 10
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].readinessProbe.timeoutSeconds
+          value: 5
+      - template: templates/home.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].startupProbe.timeoutSeconds
+          value: 5
+
+  # ---------------------------------------------------------------------------
+  # 2. Zero-downtime lifecycle.preStop & terminationGracePeriodSeconds
+  # ---------------------------------------------------------------------------
+  - it: sets preStop sleep 10 and terminationGracePeriodSeconds across stateless and stateful workloads
+    templates:
+      - templates/app.yaml
+      - templates/nginx.yaml
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/pgbouncer.yaml
+      - templates/probe.yaml
+      - templates/global-runner.yaml
+      - templates/valkey-statefulset.yaml
+      - templates/clickhouse-statefulset.yaml
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      pgbouncer.enabled: true
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
+          value:
+            - /bin/sh
+            - -c
+            - sleep 10
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
+          value:
+            - /bin/sh
+            - -c
+            - sleep 10
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
+          value:
+            - /bin/sh
+            - -c
+            - sleep 10
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 90
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.template.spec.containers[0].lifecycle
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 90
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
+          value:
+            - /bin/sh
+            - -c
+            - sleep 10
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 90
+      - template: templates/global-runner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 90
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 90
+      - template: templates/clickhouse-statefulset.yaml
+        equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 120
+
+  - it: disables preStop hook when preStopSleepSeconds is 0 and honors explicit terminationGracePeriodSeconds 0
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      app.preStopSleepSeconds: 0
+      app.terminationGracePeriodSeconds: 0
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].lifecycle
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 0
+
+  # ---------------------------------------------------------------------------
+  # 3. HA gaps: Valkey checksum/startupProbe, Postgres startupProbe,
+  #    telemetry-writer serviceAccountName, migrate initContainer
+  # ---------------------------------------------------------------------------
+  - it: adds checksum/config annotation and startupProbe to Valkey StatefulSet
+    templates:
+      - templates/valkey-statefulset.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/config"]
+          pattern: '^[0-9a-f]{64}$'
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.tcpSocket.port
+          value: valkey
+
+  - it: adds startupProbe to PostgreSQL StatefulSet
+    templates:
+      - templates/postgresql-statefulset.yaml
+    asserts:
+      - exists:
+          path: spec.template.spec.containers[0].startupProbe.exec.command
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.failureThreshold
+          value: 60
+
+  - it: wires serviceAccountName into telemetry-writer Deployment
+    templates:
+      - templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWriter.enabled: true
+      serviceAccount.name: oneuptime-irsa
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: oneuptime-irsa
+
+  - it: applies securityContext and resources to migrate-job wait-for-postgres initContainer
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      containerSecurityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.initContainers[0].resources.requests.cpu
+          value: 50m
+      - equal:
+          path: spec.template.spec.initContainers[0].resources.limits.memory
+          value: 128Mi
+
+  # ---------------------------------------------------------------------------
+  # 4. Altinity ClickHouse HA: anti-affinity, probes, 6h system-log TTL, PDB,
+  #    and existingSecret / external-clickhouse Secret guards
+  # ---------------------------------------------------------------------------
+  - it: adds default podAntiAffinity, health probes, terminationGracePeriodSeconds, and 6h system-log TTL on Altinity CHI
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.templates.podTemplates[0].spec.terminationGracePeriodSeconds
+          value: 120
+      - equal:
+          path: spec.templates.podTemplates[0].spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm.labelSelector.matchLabels["clickhouse.altinity.com/chi"]
+          value: ou-clickhouse-altinity
+      - equal:
+          path: spec.templates.podTemplates[0].spec.containers[0].startupProbe.httpGet.path
+          value: /ping
+      - equal:
+          path: spec.templates.podTemplates[0].spec.containers[0].livenessProbe.httpGet.path
+          value: /ping
+      - equal:
+          path: spec.templates.podTemplates[0].spec.containers[0].readinessProbe.httpGet.path
+          value: /ping
+      - matchRegex:
+          path: spec.configuration.files["config.d/system-log-ttl.xml"]
+          pattern: '<query_log replace="1">'
+      - matchRegex:
+          path: spec.configuration.files["config.d/system-log-ttl.xml"]
+          pattern: 'TTL event_time \+ INTERVAL 6 HOUR DELETE'
+      - notMatchRegex:
+          path: spec.configuration.files["config.d/system-log-ttl.xml"]
+          pattern: '<partition_by>'
+
+  - it: emits PodDisruptionBudget for Altinity CHI when replicasCount > 1
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.cluster.replicasCount: 2
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentSelector:
+          path: kind
+          value: PodDisruptionBudget
+        equal:
+          path: spec.maxUnavailable
+          value: 1
+      - documentSelector:
+          path: kind
+          value: PodDisruptionBudget
+        equal:
+          path: spec.selector.matchLabels["clickhouse.altinity.com/chi"]
+          value: ou-clickhouse-altinity
+
+  - it: omits clickhouse-secrets volume on ClickHouse StatefulSet when existingSecret is configured
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    set:
+      clickhouse.auth.existingSecret.name: my-ch-secret
+      clickhouse.auth.existingSecret.passwordKey: admin-password
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          any: true
+          content:
+            name: clickhouse-secrets
+
+  - it: omits external-clickhouse Secret when Altinity ClickHouse operator is enabled
+    templates:
+      - templates/secrets.yaml
+    set:
+      clickhouse.enabled: false
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - not: true
+        containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-external-clickhouse

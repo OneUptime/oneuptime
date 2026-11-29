@@ -79,6 +79,7 @@ const CHOICE_TYPES: Array<ComponentInputType> = [
   ComponentInputType.Operator,
   ComponentInputType.ValueType,
   ComponentInputType.WorkflowSelect,
+  ComponentInputType.RunbookSelect,
   ComponentInputType.IncidentTemplateSelect,
   ComponentInputType.AlertSeveritySelect,
   ComponentInputType.IncidentSeveritySelect,

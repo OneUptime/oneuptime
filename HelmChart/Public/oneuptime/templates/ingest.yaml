@@ -1,0 +1,186 @@
+{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true" }}
+{{- if and $ingestEnabled (not $.Values.deployment.disableDeployments) }}
+{{- $ingestEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "ingest" "Configured" $.Values.ingest.resources) | fromYaml }}
+{{- $ingestExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.ingest.extraVolumes) }}
+{{- $ingestExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.ingest.extraVolumeMounts) }}
+{{- $ingestExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.ingest.extraEnv) }}
+{{- $ingestHpaActive := and (not $.Values.ingest.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.ingest.autoscaling)) "true") }}
+{{- $ingestKedaActive := and (not $.Values.ingest.disableAutoscaler) $.Values.keda.enabled (($.Values.ingest.keda).enabled) }}
+# OneUptime dedicated stateless ingest Deployment
+#
+# Runs the App image with APP_ROLE=ingest and DISABLE_QUEUE_WORKERS=true so
+# high-volume OTLP HTTP/gRPC and probe ingest scales independently of the main
+# interactive API/dashboard tier and does not depend on ClickHouse at boot.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ printf "%s-%s" $.Release.Name "ingest" }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ printf "%s-%s" $.Release.Name "ingest" }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+    {{- if $.Values.deployment.includeTimestampLabel }}
+    date: "{{ now | unixEpoch }}"
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ printf "%s-%s" $.Release.Name "ingest" }}
+  {{- if not (or $ingestHpaActive $ingestKedaActive) }}
+  replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" $.Values "Service" "ingest" "Configured" $.Values.ingest.replicaCount "StockDefault" 2 "Fallback" $.Values.deployment.replicaCount) }}
+  {{- end }}
+  strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
+  template:
+    metadata:
+      labels:
+        app: {{ printf "%s-%s" $.Release.Name "ingest" }}
+        {{- if $.Values.deployment.includeTimestampLabel }}
+        date: "{{ now | unixEpoch }}"
+        {{- end }}
+        appname: oneuptime
+    spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.ingest.terminationGracePeriodSeconds "Default" ($.Values.deployment.terminationGracePeriodSeconds | default 60)) }}
+      {{- with (include "oneuptime.serviceAccountName" $) }}
+      serviceAccountName: {{ . | quote }}
+      {{- end }}
+      {{- if $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      {{- if $.Values.ingest.podSecurityContext }}
+      securityContext:
+        {{- toYaml $.Values.ingest.podSecurityContext | nindent 8 }}
+      {{- else if $.Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      {{- end }}
+      {{- if $.Values.ingest.hostAliases }}
+      hostAliases:
+        {{- toYaml $.Values.ingest.hostAliases | nindent 8 }}
+      {{- else if $.Values.hostAliases }}
+      hostAliases:
+        {{- toYaml $.Values.hostAliases | nindent 8 }}
+      {{- end }}
+      {{- with ($.Values.ingest.affinity | default $.Values.affinity) }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "oneuptime.topologySpreadConstraints" (dict "ServiceName" "ingest" "Constraints" $.Values.ingest.topologySpreadConstraints "Release" $.Release "Values" $.Values "Capabilities" $.Capabilities) | nindent 6 }}
+      {{- if $.Values.tolerations }}
+      tolerations: {{- $.Values.tolerations | toYaml | nindent 8 }}
+      {{- end }}
+      nodeSelector:
+        {{- include "oneuptime.nodeSelector" ($.Values.ingest.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
+      {{- if $ingestExtraVolumes }}
+      volumes:
+        {{- $ingestExtraVolumes | nindent 8 }}
+      {{- end }}
+      initContainers:
+        {{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "ingest" "ImageName" "app" "SecurityContext" ($.Values.ingest.containerSecurityContext | default $.Values.containerSecurityContext)) | nindent 8 }}
+      containers:
+        - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "ingest" "ImageName" "app") }}
+          name: {{ printf "%s-%s" $.Release.Name "ingest" }}
+          {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" $.Values.ingest.preStopSleepSeconds "DefaultSeconds" ($.Values.deployment.preStopSleepSeconds | default 10)) | nindent 10 }}
+          {{- if $.Values.startupProbe.enabled }}
+          startupProbe:
+            httpGet:
+              path: /status/live
+              port: {{ $.Values.ingest.ports.http }}
+            periodSeconds: {{ $.Values.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.startupProbe.timeoutSeconds | default 5 }}
+            failureThreshold: {{ $.Values.startupProbe.failureThreshold }}
+          {{- end }}
+          {{- if $.Values.livenessProbe.enabled }}
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: {{ $.Values.ingest.ports.http }}
+            periodSeconds: {{ $.Values.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.livenessProbe.timeoutSeconds }}
+            initialDelaySeconds: {{ $.Values.livenessProbe.initialDelaySeconds }}
+            failureThreshold: {{ $.Values.livenessProbe.failureThreshold | default 3 }}
+          {{- end }}
+          {{- if $.Values.readinessProbe.enabled }}
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: {{ $.Values.ingest.ports.http }}
+            periodSeconds: {{ $.Values.readinessProbe.periodSeconds }}
+            initialDelaySeconds: {{ $.Values.readinessProbe.initialDelaySeconds }}
+            timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
+          {{- end }}
+          {{- if $.Values.ingest.containerSecurityContext }}
+          securityContext:
+            {{- toYaml $.Values.ingest.containerSecurityContext | nindent 12 }}
+          {{- else if $.Values.containerSecurityContext }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          {{- end }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          env:
+            {{- include "oneuptime.env.common" . | nindent 12 }}
+            {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "ingest")) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.ingest.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- if (($.Values.enterpriseMarketplace).provider) }}
+            {{- include "oneuptime.env.enterpriseMarketplace" (dict "Values" $.Values "Reporter" false) | nindent 12 }}
+            {{- end }}
+            - name: PORT
+              value: {{ $.Values.ingest.ports.http | quote }}
+            - name: APP_ROLE
+              value: {{ $.Values.ingest.role | default "ingest" | quote }}
+            {{- if $.Values.ingest.enabledFeatures }}
+            - name: ENABLED_FEATURES
+              value: {{ include "oneuptime.envValue" $.Values.ingest.enabledFeatures }}
+            {{- end }}
+            - name: DISABLE_QUEUE_WORKERS
+              value: "true"
+            - name: RECEIVES_INGRESS_TRAFFIC
+              value: "true"
+            - name: CLICKHOUSE_CONNECT_NON_FATAL
+              value: "true"
+            - name: DISABLE_TELEMETRY
+              value: {{ $.Values.ingest.disableTelemetryCollection | quote }}
+            - name: ENABLE_PROFILING
+              value: {{ $.Values.ingest.enableProfiling | quote }}
+            {{- include "oneuptime.env.telemetryWriterUrl" . | nindent 12 }}
+            {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
+            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.ingest.nodeMaxHeapMb "Resources" $ingestEffResources) | nindent 12 }}
+            {{- if $ingestExtraEnv }}
+            {{- $ingestExtraEnv | nindent 12 }}
+            {{- end }}
+          {{- if $ingestExtraVolumeMounts }}
+          volumeMounts:
+            {{- $ingestExtraVolumeMounts | nindent 12 }}
+          {{- end }}
+          ports:
+            - containerPort: {{ $.Values.ingest.ports.http }}
+              protocol: TCP
+              name: http
+            - containerPort: {{ $.Values.ingest.ports.grpc | default 4317 }}
+              protocol: TCP
+              name: grpc
+            - containerPort: {{ $.Values.ingest.ports.mqtt | default 1883 }}
+              protocol: TCP
+              name: mqtt
+          {{- if $ingestEffResources }}
+          resources:
+            {{- toYaml $ingestEffResources | nindent 12 }}
+          {{- end }}
+      restartPolicy: {{ $.Values.image.restartPolicy }}
+{{- if and $ingestHpaActive (not $ingestKedaActive) }}
+---
+# OneUptime ingest autoscaler
+{{- include "oneuptime.autoscaler" (dict "ServiceName" "ingest" "Release" $.Release "Values" $.Values "Override" $.Values.ingest.autoscaling) }}
+{{- end }}
+---
+# OneUptime ingest Service
+{{- $ingestPorts := dict "http" $.Values.ingest.ports.http "grpc" ($.Values.ingest.ports.grpc | default 4317) "mqtt" ($.Values.ingest.ports.mqtt | default 1883) -}}
+{{- include "oneuptime.service" (dict "ServiceName" "ingest" "Ports" $ingestPorts "ServiceType" (($.Values.ingest.service).type | default "ClusterIP") "Release" $.Release "Values" $.Values) }}
+{{- $ingestPdb := include "oneuptime.pdb" (dict "ServiceName" "ingest" "Override" $.Values.ingest.podDisruptionBudget "Release" $.Release "Values" $.Values) }}
+{{- if $ingestPdb }}
+---
+{{ $ingestPdb }}
+{{- end }}
+{{- end }}

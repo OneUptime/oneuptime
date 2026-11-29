@@ -79,7 +79,11 @@ import {
   FormTargetOptionsSource,
   getFormTargetField,
 } from "../../Types/Form/FormTargetCatalog";
-import { validateFormTargetSettings } from "../../Types/Form/FormTargetSettings";
+import {
+  FormTargetSettings,
+  readFormTargetSettings,
+  validateFormTargetSettings,
+} from "../../Types/Form/FormTargetSettings";
 import {
   FormTemplate,
   readFormTemplates,
@@ -131,6 +135,8 @@ import {
 
 import FeedMarkdown from "../../Utils/Markdown/FeedMarkdown";
 import FormFollowUp from "../Utils/Form/FormFollowUp";
+import FormWorkflowTrigger from "../Utils/Form/FormWorkflowTrigger";
+import SafeWebhookRequest from "../Utils/SafeWebhookRequest";
 import Alert from "../../Models/DatabaseModels/Alert";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
@@ -977,6 +983,14 @@ export class Service extends DatabaseService<Model> {
       templateName: template?.name,
     });
 
+    await this.runPostSubmissionAutomations({
+      form,
+      created,
+      sorted,
+      submissionId,
+      answers: safeContext.answers,
+    });
+
     const result: PublicFormSubmissionResult = {};
 
     if (created.reference) {
@@ -1016,6 +1030,80 @@ export class Service extends DatabaseService<Model> {
     }
 
     return result;
+  }
+
+  /*
+   * Best-effort post-submission automations configured on Form.targetSettings:
+   * an optional POST webhook URL (SSRF-protected via SafeWebhookRequest) and/or
+   * triggering a project workflow. Failures are logged and never fail the
+   * user's submission since the record has already been created.
+   */
+  private async runPostSubmissionAutomations(data: {
+    form: Model;
+    created: FormSubmissionCreated;
+    sorted: SortedFormAnswers;
+    submissionId: ObjectID | null;
+    answers: ValidatedFormAnswers;
+  }): Promise<void> {
+    const targetType: FormTargetType = readFormTargetType(data.form.targetType);
+    const settings: FormTargetSettings = readFormTargetSettings({
+      targetType,
+      value: data.form.targetSettings,
+    });
+
+    const webhookUrl: string | undefined = settings.webhookUrl;
+    const triggerWorkflowId: string | undefined = settings.triggerWorkflowId;
+
+    if (!webhookUrl && !triggerWorkflowId) {
+      return;
+    }
+
+    const payload: JSONObject = {
+      formId: data.form.id?.toString() || "",
+      formName: data.form.name || "",
+      targetType,
+      submissionId: data.submissionId?.toString() || "",
+      createdRecordId: data.created.id?.toString() || "",
+      reference: data.created.reference || "",
+      title: data.created.title || "",
+      submitterName: data.sorted.submitterName || "",
+      submitterEmail: data.sorted.submitterEmail || "",
+      answers: data.answers,
+    };
+
+    if (webhookUrl) {
+      try {
+        await SafeWebhookRequest.post(webhookUrl, payload, {
+          timeout: 10000,
+          totalTimeoutInMs: 15000,
+          retries: 1,
+          exponentialBackoff: true,
+          retryOnlyOnRetryableErrors: true,
+        });
+      } catch (err: unknown) {
+        logger.error(
+          `FormService: post-submission webhook failed for form ${data.form.id?.toString()}.`,
+          this.getLogAttributes(data.form),
+        );
+        logger.error(err, this.getLogAttributes(data.form));
+      }
+    }
+
+    if (triggerWorkflowId && data.form.projectId) {
+      try {
+        await FormWorkflowTrigger.trigger({
+          projectId: data.form.projectId,
+          workflowId: new ObjectID(triggerWorkflowId),
+          payload,
+        });
+      } catch (err: unknown) {
+        logger.error(
+          `FormService: post-submission workflow trigger failed for form ${data.form.id?.toString()}.`,
+          this.getLogAttributes(data.form),
+        );
+        logger.error(err, this.getLogAttributes(data.form));
+      }
+    }
   }
 
   /**

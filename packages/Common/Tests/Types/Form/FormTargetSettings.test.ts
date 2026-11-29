@@ -61,7 +61,7 @@ const manyIds: ManyIdsFunction = (count: number): Array<string> => {
 };
 
 describe("the settings each target has", () => {
-  test("an incident form: a default title and severity, a template, records to attach and owners", () => {
+  test("an incident form: a default title and severity, a template, records to attach, owners and automations", () => {
     expect(getFormTargetSettingKeys(FormTargetType.Incident)).toEqual([
       "defaultTitle",
       "incidentSeverityId",
@@ -71,10 +71,12 @@ describe("the settings each target has", () => {
       "onCallDutyPolicyIds",
       "ownerUserIds",
       "ownerTeamIds",
+      "webhookUrl",
+      "triggerWorkflowId",
     ]);
   });
 
-  test("a maintenance form: a default title, records to attach, owners and publishing", () => {
+  test("a maintenance form: a default title, records to attach, owners, publishing and automations", () => {
     expect(
       getFormTargetSettingKeys(FormTargetType.ScheduledMaintenance),
     ).toEqual([
@@ -86,10 +88,12 @@ describe("the settings each target has", () => {
       "ownerTeamIds",
       "showOnStatusPages",
       "notifySubscribers",
+      "webhookUrl",
+      "triggerWorkflowId",
     ]);
   });
 
-  test("an alert form (#10760): a default title, severity, initial state and monitor, records to attach and owners", () => {
+  test("an alert form (#10760): a default title, severity, initial state and monitor, records to attach, owners and automations", () => {
     expect(getFormTargetSettingKeys(FormTargetType.Alert)).toEqual([
       "defaultTitle",
       "alertSeverityId",
@@ -99,6 +103,8 @@ describe("the settings each target has", () => {
       "onCallDutyPolicyIds",
       "ownerUserIds",
       "ownerTeamIds",
+      "webhookUrl",
+      "triggerWorkflowId",
     ]);
   });
 
@@ -163,7 +169,7 @@ describe("validateFormTargetSettings: what the API accepts", () => {
 
   test("an alert form refuses another target's settings, naming its own", () => {
     expect(validate({ incidentSeverityId: A }, FormTargetType.Alert)).toBe(
-      '"incidentSeverityId" is not a setting of forms that create an alert. Settings: defaultTitle, alertSeverityId, alertStateId, monitorId, labelIds, onCallDutyPolicyIds, ownerUserIds, ownerTeamIds.',
+      '"incidentSeverityId" is not a setting of forms that create an alert. Settings: defaultTitle, alertSeverityId, alertStateId, monitorId, labelIds, onCallDutyPolicyIds, ownerUserIds, ownerTeamIds, webhookUrl, triggerWorkflowId.',
     );
     // An alert is about one monitor: a list of them is no setting of it.
     expect(validate({ monitorIds: [A] }, FormTargetType.Alert)).toContain(
@@ -229,12 +235,12 @@ describe("validateFormTargetSettings: what the API accepts", () => {
 
   test("a key the target does not have is refused, with the ones it has", () => {
     expect(validate({ statusPageIds: [A] })).toBe(
-      '"statusPageIds" is not a setting of forms that create an incident. Settings: defaultTitle, incidentSeverityId, incidentTemplateId, monitorIds, labelIds, onCallDutyPolicyIds, ownerUserIds, ownerTeamIds.',
+      '"statusPageIds" is not a setting of forms that create an incident. Settings: defaultTitle, incidentSeverityId, incidentTemplateId, monitorIds, labelIds, onCallDutyPolicyIds, ownerUserIds, ownerTeamIds, webhookUrl, triggerWorkflowId.',
     );
     expect(
       validate({ incidentSeverityId: A }, FormTargetType.ScheduledMaintenance),
     ).toBe(
-      '"incidentSeverityId" is not a setting of forms that create a maintenance event. Settings: defaultTitle, monitorIds, statusPageIds, labelIds, ownerUserIds, ownerTeamIds, showOnStatusPages, notifySubscribers.',
+      '"incidentSeverityId" is not a setting of forms that create a maintenance event. Settings: defaultTitle, monitorIds, statusPageIds, labelIds, ownerUserIds, ownerTeamIds, showOnStatusPages, notifySubscribers, webhookUrl, triggerWorkflowId.',
     );
   });
 
@@ -333,7 +339,37 @@ describe("validateFormTargetSettings: what the API accepts", () => {
         bogus: true,
       }),
     ).toBe(
-      'Default Title must be text. Severity must be an id. "bogus" is not a setting of forms that create an incident. Settings: defaultTitle, incidentSeverityId, incidentTemplateId, monitorIds, labelIds, onCallDutyPolicyIds, ownerUserIds, ownerTeamIds.',
+      'Default Title must be text. Severity must be an id. "bogus" is not a setting of forms that create an incident. Settings: defaultTitle, incidentSeverityId, incidentTemplateId, monitorIds, labelIds, onCallDutyPolicyIds, ownerUserIds, ownerTeamIds, webhookUrl, triggerWorkflowId.',
+    );
+  });
+
+  test("webhookUrl accepts http/https URLs and rejects invalid URLs or schemes", () => {
+    expect(
+      validate({ webhookUrl: "https://hooks.example.com/forms/1" }),
+    ).toBeNull();
+    expect(
+      validate({ webhookUrl: "http://hooks.example.com/forms/1" }),
+    ).toBeNull();
+    expect(validate({ webhookUrl: "" })).toBeNull();
+    expect(validate({ webhookUrl: 123 })).toBe(
+      "Webhook URL must be a valid URL.",
+    );
+    expect(validate({ webhookUrl: "ftp://hooks.example.com/a" })).toBe(
+      "Webhook URL must start with http:// or https://.",
+    );
+    expect(validate({ webhookUrl: "not-a-url" })).toBe(
+      "Webhook URL must start with http:// or https://.",
+    );
+    expect(
+      validate({ webhookUrl: `https://example.com/${"a".repeat(2050)}` }),
+    ).toContain("Webhook URL cannot be more than");
+  });
+
+  test("triggerWorkflowId requires a valid UUID or empty string", () => {
+    expect(validate({ triggerWorkflowId: A })).toBeNull();
+    expect(validate({ triggerWorkflowId: "" })).toBeNull();
+    expect(validate({ triggerWorkflowId: "not-an-id" })).toBe(
+      "Trigger Workflow must be an id.",
     );
   });
 });
@@ -605,6 +641,47 @@ describe("getFormTargetSettingReferences: what the server checks against the pro
         settings: { defaultTitle: "x", monitorIds: [] },
       }),
     ).toEqual([]);
+  });
+
+  test("triggerWorkflowId is checked as a Workflow reference and read cleanly", () => {
+    expect(
+      readFormTargetSettings({
+        targetType: FormTargetType.Incident,
+        value: {
+          webhookUrl: "  https://hooks.example.com/submit  ",
+          triggerWorkflowId: A.toUpperCase(),
+        },
+      }),
+    ).toEqual({
+      webhookUrl: "https://hooks.example.com/submit",
+      triggerWorkflowId: A,
+    });
+
+    expect(
+      readFormTargetSettings({
+        targetType: FormTargetType.Incident,
+        value: {
+          webhookUrl: "javascript:alert(1)",
+          triggerWorkflowId: "bad-id",
+        },
+      }),
+    ).toEqual({});
+
+    expect(
+      getFormTargetSettingReferences({
+        targetType: FormTargetType.Incident,
+        settings: {
+          webhookUrl: "https://hooks.example.com/submit",
+          triggerWorkflowId: A,
+        },
+      }),
+    ).toEqual([
+      {
+        title: "Trigger Workflow",
+        model: FormTargetSettingReferenceModel.Workflow,
+        ids: [A],
+      },
+    ]);
   });
 });
 

@@ -28,7 +28,10 @@ enum ComponentID {
   SendEmail = "send-email",
   IfElse = "if-else",
   Switch = "switch",
+  TransformData = "transform-data",
+  ForEach = "for-each",
   WorkflowRun = "workflow-run",
+  RunbookRun = "runbook-run",
   Sleep = "sleep",
   /*
    * The pictures a record's Markdown shows, with their bytes, ready to attach

@@ -364,6 +364,26 @@ const HomeCommandBar: FunctionComponent<ComponentProps> = (
           className="max-sm:hidden sm:inline-flex"
         />
       </button>
+      <AppLink
+        to={RouteUtil.populateRouteParams(
+          RouteMap[PageMap.HOME_CONNECT] as Route,
+        )}
+        onNavigateComplete={() => {
+          UiAnalytics.capture("dashboard/home/quick-action", {
+            projectId: props.projectId,
+            action: "connect-data-sources",
+          });
+        }}
+        className={ACTION_BUTTON_CLASS_NAME}
+        dataTestId="home-connect-button"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <Icon icon={IconProp.Link} className="h-4 w-4 flex-none" />
+          <span className="whitespace-nowrap">
+            {translator.translateText("Connect")}
+          </span>
+        </span>
+      </AppLink>
       {hasActions ? (
         <div
           data-testid="home-quick-actions"

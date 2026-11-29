@@ -2,6 +2,8 @@ import Express, {
   ExpressRequest,
   ExpressResponse,
   ExpressRouter,
+  NextFunction,
+  RequestHandler,
 } from "Common/Server/Utils/Express";
 import ClusterKeyAuthorization from "Common/Server/Middleware/ClusterKeyAuthorization";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
@@ -17,7 +19,9 @@ import {
   TableTargetResolver,
   WriterInsertOutcome,
   createTableTargetResolver,
+  estimateWriterRequestBytes,
   handleWriterInsert,
+  readWriterMaxInflightBytesFromEnv,
   readWriterMaxInflightRequestsFromEnv,
 } from "Common/Server/Utils/Telemetry/TelemetryWriterServer";
 import { JSONObject } from "Common/Types/JSON";
@@ -35,51 +39,130 @@ import logger from "Common/Server/Utils/Logger";
  * so ClickHouse concurrency is (writerReplicas × per-pod insert cap) — a
  * constant — no matter how far the worker fleet scales out. The response
  * is the acceptance ack: 200 means ClickHouse accepted the rows (async
- * buffer by default; durable flush when TELEMETRY_WAIT_FOR_ASYNC_INSERT
- * is enabled on this pod).
+ * buffer by default; durable flush when TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT
+ * or TELEMETRY_WAIT_FOR_ASYNC_INSERT is enabled on this pod).
  */
 
 const router: ExpressRouter = Express.getRouter();
 
 const inflightGate: InflightGate = new InflightGate(
   readWriterMaxInflightRequestsFromEnv(),
+  readWriterMaxInflightBytesFromEnv(),
 );
+
+export function getTelemetryWriterInflightGate(): InflightGate {
+  return inflightGate;
+}
 
 const resolveTarget: TableTargetResolver =
   createTableTargetResolver(AnalyticsServices);
 
+interface AdmissionReleaseHandle {
+  markHandlerStarted: () => void;
+  releaseFromHandler: () => void;
+}
+
+const admissionHandles: WeakMap<ExpressRequest, AdmissionReleaseHandle> =
+  new WeakMap();
+
+/*
+ * Load-shed BEFORE RequestBodyAfterAuthentication.readJson reads, inflates,
+ * or calls JSON.parse on up to 50 MB of rows (#11739). Checking both the
+ * request-count cap and the header-estimated in-flight byte budget here lets
+ * saturated writer pods return 429 in O(1) with the body unread, preventing
+ * event-loop freezes and OOMs during ClickHouse slowdowns + worker retries.
+ *
+ * Slot + byte release is wired to response lifecycle events (`finish`,
+ * `close`, `error`) and `req` `aborted` so malformed JSON (400), oversized
+ * bodies (413), corrupt gzip, or premature client disconnects during body
+ * streaming never leak admission capacity. Once the async insert handler
+ * begins, its `finally` block owns release so an early client disconnect
+ * cannot free capacity while parsed rows are still being flushed.
+ */
+const acquireInflightAdmission: RequestHandler = (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+): void => {
+  const estimatedBytes: number = estimateWriterRequestBytes(
+    {
+      "content-length": req.headers["content-length"],
+      "content-encoding": req.headers["content-encoding"],
+    },
+    REPORT_REQUEST_BODY_LIMIT.bytes,
+  );
+
+  if (!inflightGate.tryAcquire(estimatedBytes)) {
+    /*
+     * Fire-and-forget: the shed counter feeds the KEDA scaling signal
+     * and must never delay (or fail) the 429 itself.
+     */
+    recordShed().catch(() => {
+      // recordShed already swallows; belt and braces.
+    });
+    res.status(429).json({
+      message:
+        "Telemetry writer is at its inflight capacity; retry with backoff.",
+    });
+    return;
+  }
+
+  let released: boolean = false;
+  let handlerActive: boolean = false;
+
+  const releaseIfOutsideHandler: () => void = (): void => {
+    if (!handlerActive) {
+      releaseOnce();
+    }
+  };
+
+  const releaseOnce: () => void = (): void => {
+    if (released) {
+      return;
+    }
+    released = true;
+    admissionHandles.delete(req);
+    res.removeListener("finish", releaseIfOutsideHandler);
+    res.removeListener("close", releaseIfOutsideHandler);
+    res.removeListener("error", releaseIfOutsideHandler);
+    req.removeListener("aborted", releaseIfOutsideHandler);
+    inflightGate.release(estimatedBytes);
+  };
+
+  res.once("finish", releaseIfOutsideHandler);
+  res.once("close", releaseIfOutsideHandler);
+  res.once("error", releaseIfOutsideHandler);
+  req.once("aborted", releaseIfOutsideHandler);
+
+  admissionHandles.set(req, {
+    markHandlerStarted: (): void => {
+      handlerActive = true;
+    },
+    releaseFromHandler: (): void => {
+      handlerActive = false;
+      releaseOnce();
+    },
+  });
+
+  next();
+};
+
 /*
  * A forwarding pod's rows are up to 30 MB of JSON a request, millions of
  * values (RequestBodyLimit). StartServer leaves the body unread, and it is
- * read and parsed here only once the cluster key - a header - is checked
- * (#10222): a request without the key is refused with its body unread.
+ * read and parsed here only once BOTH the cluster key (header) is checked
+ * (#10222) AND the pre-parse inflight + byte admission gate admits the
+ * request (#11739).
  */
 router.post(
   "/telemetry-writer/insert",
   ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  acquireInflightAdmission,
   RequestBodyAfterAuthentication.readJson(REPORT_REQUEST_BODY_LIMIT),
   async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
-    /*
-     * Load-shed before touching the fan-in writer: parked submissions hold
-     * their request bodies in memory, so admission — not maxPendingRows —
-     * bounds this pod's memory when the worker fleet is much larger than
-     * the writer tier. 429 tells the worker-side transport to retry with
-     * the same dedup token after backoff.
-     */
-    if (!inflightGate.tryAcquire()) {
-      /*
-       * Fire-and-forget: the shed counter feeds the KEDA scaling signal
-       * and must never delay (or fail) the 429 itself.
-       */
-      recordShed().catch(() => {
-        // recordShed already swallows; belt and braces.
-      });
-      res.status(429).json({
-        message:
-          "Telemetry writer is at its inflight-request cap; retry with backoff.",
-      });
-      return;
-    }
+    const admission: AdmissionReleaseHandle | undefined =
+      admissionHandles.get(req);
+    admission?.markHandlerStarted();
 
     try {
       const outcome: WriterInsertOutcome = await handleWriterInsert(req.body, {
@@ -90,6 +173,7 @@ router.post(
           options: {
             dedupToken: string;
             clickhouseSettings?: ClickHouseSettings | undefined;
+            coalesce?: boolean | undefined;
             due?: boolean | undefined;
           },
         ): Promise<FanInSubmitResult> => {
@@ -97,15 +181,19 @@ router.post(
         },
         forwardingEnabled: isTelemetryWriterForwardingEnabled(),
       });
-      res.status(outcome.statusCode).json(outcome.body);
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(outcome.statusCode).json(outcome.body);
+      }
     } catch (err) {
       logger.error("TelemetryWriter: unexpected insert handler failure:");
       logger.error(err as Error);
-      res.status(500).json({
-        message: err instanceof Error ? err.message : "Internal error",
-      });
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(500).json({
+          message: err instanceof Error ? err.message : "Internal error",
+        });
+      }
     } finally {
-      inflightGate.release();
+      admission?.releaseFromHandler();
     }
   },
 );

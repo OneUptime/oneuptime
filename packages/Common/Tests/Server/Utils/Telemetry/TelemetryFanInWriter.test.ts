@@ -2100,3 +2100,108 @@ describe("per-table maxBatchRows override", () => {
     }
   });
 });
+
+describe("coalesced tokened submissions and writer durability settings (#11739)", () => {
+  test("coalesce: true merges distinct tokened submissions with compatible ClickHouse settings into one INSERT", async () => {
+    const target: TestTarget = makeTarget();
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 6, maxWaitMs: 60_000 }),
+    );
+
+    const a: FanInSubmitResult = await writer.submit(target, makeRows(2, 0), {
+      dedupToken: "worker-a:TestTable:0",
+      clickhouseSettings: { distributed_foreground_insert: 1 },
+      coalesce: true,
+    });
+    const b: FanInSubmitResult = await writer.submit(target, makeRows(2, 10), {
+      dedupToken: "worker-b:TestTable:0",
+      clickhouseSettings: { distributed_foreground_insert: 1 },
+      coalesce: true,
+    });
+    const c: FanInSubmitResult = await writer.submit(target, makeRows(2, 20), {
+      dedupToken: "worker-c:TestTable:0",
+      clickhouseSettings: { distributed_foreground_insert: 1 },
+      coalesce: true,
+    });
+
+    await Promise.all([a.flushed, b.flushed, c.flushed]);
+
+    expect(target.insertJsonRows).toHaveBeenCalledTimes(1);
+    expect(rowSeqs(callRows(target, 0))).toEqual([0, 1, 10, 11, 20, 21]);
+    expect(callOptions(target, 0).dedupToken).toMatch(/^fanin:TestTable:/);
+    expect(callOptions(target, 0).clickhouseSettings).toEqual({
+      async_insert: 1,
+      distributed_foreground_insert: 1,
+    });
+  });
+
+  test("coalesce: true keeps incompatible ClickHouse settings in separate inserts", async () => {
+    const target: TestTarget = makeTarget();
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 6, maxWaitMs: 60_000 }),
+    );
+
+    const a: FanInSubmitResult = await writer.submit(target, makeRows(2, 0), {
+      dedupToken: "worker-a:0",
+      clickhouseSettings: { distributed_foreground_insert: 1 },
+      coalesce: true,
+    });
+    const b: FanInSubmitResult = await writer.submit(target, makeRows(2, 10), {
+      dedupToken: "worker-b:0",
+      clickhouseSettings: { max_execution_time: 15 },
+      coalesce: true,
+    });
+    const c: FanInSubmitResult = await writer.submit(target, makeRows(2, 20), {
+      dedupToken: "worker-c:0",
+      clickhouseSettings: { distributed_foreground_insert: 1 },
+      coalesce: true,
+    });
+
+    await Promise.all([a.flushed, b.flushed, c.flushed]);
+
+    expect(target.insertJsonRows).toHaveBeenCalledTimes(2);
+    expect(rowSeqs(callRows(target, 0))).toEqual([0, 1, 20, 21]);
+    expect(callOptions(target, 0).clickhouseSettings).toEqual({
+      async_insert: 1,
+      distributed_foreground_insert: 1,
+    });
+    expect(rowSeqs(callRows(target, 1))).toEqual([10, 11]);
+    expect(callOptions(target, 1).dedupToken).toBe("worker-b:0");
+    expect(callOptions(target, 1).clickhouseSettings).toEqual({
+      async_insert: 1,
+      max_execution_time: 15,
+    });
+  });
+
+  test("readAsyncInsertBufferSettingsFromEnv honors TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT when set", () => {
+    const saved: string | undefined =
+      process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"];
+    try {
+      delete process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"];
+      expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
+        async_insert_max_data_size: "104857600",
+        async_insert_busy_timeout_ms: 1000,
+      });
+
+      process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = "true";
+      expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
+        async_insert_max_data_size: "104857600",
+        async_insert_busy_timeout_ms: 1000,
+        wait_for_async_insert: 1,
+      });
+
+      process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = "0";
+      expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
+        async_insert_max_data_size: "104857600",
+        async_insert_busy_timeout_ms: 1000,
+        wait_for_async_insert: 0,
+      });
+    } finally {
+      if (saved === undefined) {
+        delete process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"];
+      } else {
+        process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = saved;
+      }
+    }
+  });
+});

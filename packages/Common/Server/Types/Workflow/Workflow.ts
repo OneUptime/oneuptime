@@ -32,4 +32,10 @@ export interface RunProps {
   isTestRun?: boolean | undefined;
   /** Who started a test run, as its log names them. */
   testRunStartedBy?: string | undefined;
+  /** Dry-Run / Simulate mode: skips external side effects while tracing flow. */
+  isDryRun?: boolean | undefined;
+  /** Pinned upstream step outputs keyed by componentId -> returnValues object. */
+  pinnedStepOutputs?: JSONObject | undefined;
+  /** Fail loudly when a {{...}} reference does not resolve. */
+  failOnUnresolvedReferences?: boolean | undefined;
 }

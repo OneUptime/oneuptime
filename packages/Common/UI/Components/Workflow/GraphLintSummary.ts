@@ -27,6 +27,11 @@ import {
 } from "../../Utils/TranslateTemplate";
 import { NodeDataProp, NodeType } from "../../../Types/Workflow/Component";
 import {
+  WorkflowStepStatus,
+  WorkflowStepTrace,
+  WorkflowStepTraceEntry,
+} from "../../../Types/Workflow/StepTrace";
+import {
   WorkflowLintIssue,
   WorkflowLintRule,
   WorkflowLintSeverity,
@@ -249,14 +254,104 @@ export interface WorkflowNodeIssueSummary {
   warningMessages: Array<string>;
 }
 
+export enum WorkflowNodeExecutionStatus {
+  Passed = "Passed",
+  Simulated = "Simulated",
+  Failed = "Failed",
+  Skipped = "Skipped",
+}
+
+/**
+ * Per-step execution status overlay drawn on canvas nodes when inspecting a
+ * run. Derived from WorkflowStepTrace and stripped before saving.
+ */
+export interface WorkflowNodeExecutionOverlay {
+  status: WorkflowNodeExecutionStatus;
+  durationInMs?: number | undefined;
+  errorMessage?: string | undefined;
+}
+
 /**
  * A step's data as the canvas renders it: what is saved, plus what the checks
- * say about it. The extra field must never reach the saved graph, so whatever
- * hands this data back for saving strips it.
+ * and (optionally) the active run overlay say about it. Extra fields must never
+ * reach the saved graph, so whatever hands this data back for saving strips them.
  */
 export interface WorkflowNodeRenderData extends NodeDataProp {
   issueSummary?: WorkflowNodeIssueSummary | undefined;
+  executionOverlay?: WorkflowNodeExecutionOverlay | undefined;
 }
+
+export type BuildNodeExecutionOverlaysFunction = (params: {
+  trace: WorkflowStepTrace | null | undefined;
+  nodes: Array<{ id: string; data?: NodeDataProp | undefined }>;
+}) => Dictionary<WorkflowNodeExecutionOverlay>;
+
+/**
+ * Maps a run's step trace onto react-flow node IDs so the canvas can display
+ * pass / simulated / failed / skipped badges and durations directly on nodes.
+ */
+export const buildNodeExecutionOverlays: BuildNodeExecutionOverlaysFunction =
+  (params: {
+    trace: WorkflowStepTrace | null | undefined;
+    nodes: Array<{ id: string; data?: NodeDataProp | undefined }>;
+  }): Dictionary<WorkflowNodeExecutionOverlay> => {
+    const overlays: Dictionary<WorkflowNodeExecutionOverlay> = {};
+    const steps: Array<WorkflowStepTraceEntry> = params.trace?.steps || [];
+
+    if (!params.trace || steps.length === 0) {
+      return overlays;
+    }
+
+    const entryByComponentId: Dictionary<WorkflowStepTraceEntry> = {};
+
+    for (const step of steps) {
+      if (step && typeof step.componentId === "string" && step.componentId) {
+        entryByComponentId[step.componentId] = step;
+      }
+    }
+
+    const isSingleStep: boolean = Boolean(params.trace.singleStepComponentId);
+
+    for (const node of params.nodes || []) {
+      if (
+        !node ||
+        !node.data ||
+        node.data.nodeType === NodeType.PlaceholderNode
+      ) {
+        continue;
+      }
+
+      const stepId: string = node.data.id;
+      const entry: WorkflowStepTraceEntry | undefined =
+        entryByComponentId[stepId];
+
+      if (entry) {
+        const failed: boolean =
+          entry.status === WorkflowStepStatus.Error ||
+          Boolean(entry.errorMessage) ||
+          entry.executedPort === "error";
+
+        overlays[node.id] = {
+          status: failed
+            ? WorkflowNodeExecutionStatus.Failed
+            : entry.isDryRunSimulated
+              ? WorkflowNodeExecutionStatus.Simulated
+              : WorkflowNodeExecutionStatus.Passed,
+          durationInMs:
+            typeof entry.durationInMs === "number" && entry.durationInMs >= 0
+              ? entry.durationInMs
+              : 0,
+          errorMessage: entry.errorMessage,
+        };
+      } else if (!isSingleStep) {
+        overlays[node.id] = {
+          status: WorkflowNodeExecutionStatus.Skipped,
+        };
+      }
+    }
+
+    return overlays;
+  };
 
 export type BuildNodeIssueSummariesFunction = (
   issues: Array<WorkflowLintIssue>,

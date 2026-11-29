@@ -7,6 +7,7 @@ import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentTemplate from "../../../Models/DatabaseModels/IncidentTemplate";
+import Runbook from "../../../Models/DatabaseModels/Runbook";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import Select from "../../../Types/BaseDatabase/Select";
 import Sort from "../../../Types/BaseDatabase/Sort";
@@ -59,6 +60,12 @@ const SOURCES: Partial<Record<ComponentInputType, RecordChoiceSource>> = {
     modelType: Workflow,
     labelColumn: "name",
     excludesCurrentWorkflow: true,
+    searchesServer: true,
+  },
+  [ComponentInputType.RunbookSelect]: {
+    modelType: Runbook,
+    labelColumn: "name",
+    excludesCurrentWorkflow: false,
     searchesServer: true,
   },
   [ComponentInputType.IncidentTemplateSelect]: {

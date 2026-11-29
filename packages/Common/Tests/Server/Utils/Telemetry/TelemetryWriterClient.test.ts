@@ -8,13 +8,25 @@ import {
   WriterPostFn,
   WriterPostResult,
   createTelemetryWriterTransport,
+  estimateMinRowJsonBytes,
   getGroupSplit,
   getTelemetryWriterRequestTimeoutMs,
   getTelemetryWriterUrl,
+  isTelemetryWriterCompressionEnabled,
   isTelemetryWriterForwardingEnabled,
 } from "../../../../Server/Utils/Telemetry/TelemetryWriterClient";
+import API from "../../../../Utils/API";
+import HTTPResponse from "../../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../../Types/JSON";
-import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import zlib from "zlib";
 
 /*
  * The worker-side transport for the telemetry-writer tier. All tests inject
@@ -58,14 +70,18 @@ describe("TelemetryWriterClient", () => {
     process.env["TELEMETRY_WRITER_REQUEST_TIMEOUT_MS"];
   const savedMaxBody: string | undefined =
     process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"];
+  const savedCompress: string | undefined =
+    process.env["TELEMETRY_WRITER_COMPRESS"];
 
   beforeEach(() => {
     process.env["TELEMETRY_WRITER_URL"] = "http://telemetry-writer:3002";
     delete process.env["TELEMETRY_WRITER_REQUEST_TIMEOUT_MS"];
     delete process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"];
+    delete process.env["TELEMETRY_WRITER_COMPRESS"];
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     if (savedUrl === undefined) {
       delete process.env["TELEMETRY_WRITER_URL"];
     } else {
@@ -80,6 +96,11 @@ describe("TelemetryWriterClient", () => {
       delete process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"];
     } else {
       process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"] = savedMaxBody;
+    }
+    if (savedCompress === undefined) {
+      delete process.env["TELEMETRY_WRITER_COMPRESS"];
+    } else {
+      process.env["TELEMETRY_WRITER_COMPRESS"] = savedCompress;
     }
   });
 
@@ -449,6 +470,193 @@ describe("TelemetryWriterClient", () => {
 
       expect(calls).toHaveLength(1);
       expect(calls[0]!.body["dedupToken"]).toBe("plain-token");
+    });
+
+    test("oversized batch splits without calling JSON.stringify on discarded full or intermediate batches", async () => {
+      process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"] = "500";
+      const capturedPosts: Array<Buffer> = [];
+      jest.spyOn(API, "post").mockImplementation((async (opts: {
+        data?: unknown;
+      }) => {
+        capturedPosts.push(opts.data as Buffer);
+        return new HTTPResponse<JSONObject>(200, { ok: true }, {});
+      }) as typeof API.post);
+
+      process.env["TELEMETRY_WRITER_COMPRESS"] = "false";
+      const stringifySpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        JSON,
+        "stringify",
+      );
+
+      // 16 rows × ~160 bytes = ~2.6 KB -> splits into 8 × 2-row leaves (~380 B each).
+      const rows: Array<JSONObject> = [];
+      for (let i: number = 0; i < 16; i++) {
+        rows.push({ idx: i, message: `payload-${i}-${"x".repeat(130)}` });
+      }
+
+      const transport: FanInInsertTransport = createTelemetryWriterTransport();
+      await transport(TARGET, rows, {
+        dedupToken: "big-batch",
+        clickhouseSettings: undefined,
+      });
+
+      expect(capturedPosts).toHaveLength(8);
+      /*
+       * Every leaf serialized exactly ONCE; ZERO discarded JSON.stringify
+       * calls on the 16-row, 8-row, or 4-row parent slices (previously 15 calls).
+       */
+      expect(stringifySpy).toHaveBeenCalledTimes(8);
+      for (const call of stringifySpy.mock.calls) {
+        const arg: JSONObject = call[0] as JSONObject;
+        expect((arg["rows"] as Array<JSONObject>).length).toBe(2);
+      }
+
+      const allRows: Array<JSONObject> = capturedPosts.flatMap(
+        (buf: Buffer) => {
+          expect(buf.byteLength).toBeLessThanOrEqual(500);
+          return (JSON.parse(buf.toString("utf8")) as JSONObject)[
+            "rows"
+          ] as Array<JSONObject>;
+        },
+      );
+      expect(allRows).toEqual(rows);
+    });
+
+    test("heavy UTF-8/escaping boundary fallback still guarantees every posted chunk fits maxBodyBytes", async () => {
+      // Lower bound for quotes/newlines is 1 byte/char, while JSON escaping doubles them to 2 bytes/char.
+      process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"] = "180";
+      const results: Array<WriterPostResult> = Array.from({ length: 8 }, () => {
+        return { statusCode: 200 };
+      });
+      const { post, calls } = makePost(results);
+      const transport: FanInInsertTransport =
+        createTelemetryWriterTransport(post);
+
+      const rows: Array<JSONObject> = [
+        { s: '"'.repeat(40) },
+        { s: "\n".repeat(40) },
+        { s: "\\".repeat(40) },
+        { s: "😀".repeat(20) },
+      ];
+
+      await transport(TARGET, rows, {
+        dedupToken: "esc",
+        clickhouseSettings: undefined,
+      });
+
+      expect(calls.length).toBeGreaterThan(1);
+      for (const call of calls) {
+        expect(
+          Buffer.byteLength(JSON.stringify(call.body), "utf8"),
+        ).toBeLessThanOrEqual(180);
+      }
+      expect(
+        calls.flatMap((call: PostCall) => {
+          return call.body["rows"] as Array<JSONObject>;
+        }),
+      ).toEqual(rows);
+    });
+
+    test("estimateMinRowJsonBytes is always a strict lower bound of actual UTF-8 JSON bytes", () => {
+      const samples: Array<JSONObject> = [
+        {},
+        { a: 0, b: -1, c: 123456, d: true, e: false, f: null },
+        { omitted: undefined, kept: "hello" } as unknown as JSONObject,
+        {
+          nested: {
+            arr: [1, "two", null, { deep: [true, false, '😀\n"\\'] }],
+          },
+        },
+        { when: new Date("2026-11-29T00:00:00.000Z") } as unknown as JSONObject,
+        {
+          custom: {
+            toJSON: (): number => {
+              return 0;
+            },
+          },
+        } as unknown as JSONObject,
+      ];
+
+      for (const row of samples) {
+        const actualBytes: number = Buffer.byteLength(
+          JSON.stringify(row),
+          "utf8",
+        );
+        const minBytes: number = estimateMinRowJsonBytes(row);
+        expect(minBytes).toBeLessThanOrEqual(actualBytes);
+        expect(minBytes).toBeGreaterThan(0);
+      }
+    });
+  });
+
+  describe("default gzip compression", () => {
+    test("TELEMETRY_WRITER_COMPRESS defaults to true and can be disabled with false or 0", () => {
+      delete process.env["TELEMETRY_WRITER_COMPRESS"];
+      expect(isTelemetryWriterCompressionEnabled()).toBe(true);
+
+      process.env["TELEMETRY_WRITER_COMPRESS"] = "true";
+      expect(isTelemetryWriterCompressionEnabled()).toBe(true);
+
+      process.env["TELEMETRY_WRITER_COMPRESS"] = "false";
+      expect(isTelemetryWriterCompressionEnabled()).toBe(false);
+
+      process.env["TELEMETRY_WRITER_COMPRESS"] = " FALSE ";
+      expect(isTelemetryWriterCompressionEnabled()).toBe(false);
+
+      process.env["TELEMETRY_WRITER_COMPRESS"] = "0";
+      expect(isTelemetryWriterCompressionEnabled()).toBe(false);
+    });
+
+    test("default transport gzips large payloads without TELEMETRY_WRITER_COMPRESS set, and honors false override", async () => {
+      const capturedPosts: Array<{
+        data: Buffer;
+        headers: Record<string, string> | undefined;
+      }> = [];
+
+      jest.spyOn(API, "post").mockImplementation((async (opts: {
+        data?: unknown;
+        headers?: Record<string, string>;
+      }) => {
+        capturedPosts.push({
+          data: opts.data as Buffer,
+          headers: opts.headers,
+        });
+        return new HTTPResponse<JSONObject>(200, { ok: true }, {});
+      }) as typeof API.post);
+
+      const transport: FanInInsertTransport = createTelemetryWriterTransport();
+      const largeRows: Array<JSONObject> = [
+        { body: "a".repeat(5000) },
+        { body: "b".repeat(5000) },
+      ];
+
+      // Default (env unset): gzipped!
+      await transport(TARGET, largeRows, {
+        dedupToken: "gz-default",
+        clickhouseSettings: undefined,
+      });
+
+      expect(capturedPosts).toHaveLength(1);
+      expect(capturedPosts[0]!.headers?.["Content-Encoding"]).toBe("gzip");
+      expect(capturedPosts[0]!.data.byteLength).toBeLessThan(1000);
+      expect(
+        (
+          JSON.parse(
+            zlib.gunzipSync(capturedPosts[0]!.data).toString("utf8"),
+          ) as JSONObject
+        )["rows"],
+      ).toEqual(largeRows);
+
+      // Override TELEMETRY_WRITER_COMPRESS=false: plain JSON!
+      process.env["TELEMETRY_WRITER_COMPRESS"] = "false";
+      await transport(TARGET, largeRows, {
+        dedupToken: "gz-off",
+        clickhouseSettings: undefined,
+      });
+
+      expect(capturedPosts).toHaveLength(2);
+      expect(capturedPosts[1]!.headers?.["Content-Encoding"]).toBeUndefined();
+      expect(capturedPosts[1]!.data.byteLength).toBeGreaterThan(10000);
     });
   });
 });

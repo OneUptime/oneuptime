@@ -21,11 +21,11 @@ describe("PostgreSQL, Valkey, and ClickHouse compose scale tuning", () => {
 
     const joined = pg.command.join(" ");
     for (const flag of [
-      "max_connections=250",
-      "shared_buffers=256MB",
-      "effective_cache_size=1GB",
-      "work_mem=8MB",
-      "maintenance_work_mem=128MB",
+      "max_connections=${POSTGRES_MAX_CONNECTIONS:-500}",
+      "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}",
+      "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-3GB}",
+      "work_mem=${POSTGRES_WORK_MEM:-4MB}",
+      "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}",
       "random_page_cost=1.1",
       "effective_io_concurrency=200",
       "wal_compression=on",
@@ -33,9 +33,11 @@ describe("PostgreSQL, Valkey, and ClickHouse compose scale tuning", () => {
       "jit=off",
       "lock_timeout=3s",
       "idle_in_transaction_session_timeout=60s",
+      "autovacuum_max_workers=${POSTGRES_AUTOVACUUM_MAX_WORKERS:-4}",
       "autovacuum_vacuum_scale_factor=0.05",
       "autovacuum_analyze_scale_factor=0.02",
       "autovacuum_vacuum_cost_limit=1000",
+      "autovacuum_work_mem=${POSTGRES_AUTOVACUUM_WORK_MEM:-128MB}",
       "log_min_duration_statement=1000",
     ]) {
       expect(joined).toContain(flag);

@@ -1,0 +1,320 @@
+suite: HA datastore wiring and dedicated ingest tier
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # ---------------------------------------------------------------------------
+  # 1. PostgreSQL read-replica env wiring (CNPG -ro and externalPostgres)
+  # ---------------------------------------------------------------------------
+  - it: automatically wires CNPG -ro read replica on runtime pods when instances > 1 and omits it on migrate Job
+    templates:
+      - templates/app.yaml
+      - templates/migrate-job.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 3
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_READ_REPLICA_HOST
+            value: ou-postgresql-cnpg-ro.oneuptime.svc.cluster.local
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_READ_REPLICA_PORT
+            value: "5432"
+      - template: templates/migrate-job.yaml
+        notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: DATABASE_READ_REPLICA_HOST
+
+  - it: omits CNPG read replica when instances=1 or explicitly opted out
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 3
+      postgresOperator.cnpg.readReplica.enabled: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: DATABASE_READ_REPLICA_HOST
+
+  - it: wires externalPostgres.readReplica host and port
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: pg-primary.example.com
+      externalPostgres.port: 5432
+      externalPostgres.readReplica.host: pg-ro.example.com
+      externalPostgres.readReplica.port: 5433
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_READ_REPLICA_HOST
+            value: pg-ro.example.com
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_READ_REPLICA_PORT
+            value: "5433"
+
+  # ---------------------------------------------------------------------------
+  # 2. ClickHouse read-replica env wiring
+  # ---------------------------------------------------------------------------
+  - it: wires CLICKHOUSE_READ_* for externalClickhouse.readReplica and stores password in Secret
+    templates:
+      - templates/app.yaml
+      - templates/secrets.yaml
+    set:
+      clickhouse.enabled: false
+      externalClickhouse.host: ch-write.example.com
+      externalClickhouse.port: 8123
+      externalClickhouse.readReplica:
+        host: ch-read.example.com
+        port: 8443
+        username: readonly_user
+        password: readonly-secret
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_READ_HOST
+            value: ch-read.example.com
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_READ_PORT
+            value: "8443"
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_READ_USERNAME
+            value: readonly_user
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_READ_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ou-external-clickhouse
+                key: read-password
+      - template: templates/secrets.yaml
+        documentSelector:
+          path: metadata.name
+          value: ou-external-clickhouse
+        equal:
+          path: stringData["read-password"]
+          value: readonly-secret
+
+  # ---------------------------------------------------------------------------
+  # 3. External Valkey / Redis Sentinel HA wiring
+  # ---------------------------------------------------------------------------
+  - it: emits both VALKEY_SENTINELS and REDIS_SENTINELS with masterName, password, and TLS sentinel mode
+    templates:
+      - templates/app.yaml
+      - templates/secrets.yaml
+    set:
+      valkey.enabled: false
+      externalValkey:
+        sentinel:
+          enabled: true
+          nodes:
+            - sentinel-0.valkey:26379
+            - sentinel-1.valkey:26379
+            - sentinel-2.valkey:26379
+          masterName: mymaster
+          password: sentinel-secret-pw
+        tls:
+          enabled: true
+          sentinelMode: true
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_SENTINELS
+            value: sentinel-0.valkey:26379,sentinel-1.valkey:26379,sentinel-2.valkey:26379
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: REDIS_SENTINELS
+            value: sentinel-0.valkey:26379,sentinel-1.valkey:26379,sentinel-2.valkey:26379
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_SENTINEL_NAME
+            value: mymaster
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_SENTINEL_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ou-external-valkey
+                key: sentinel-password
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_TLS_SENTINEL_MODE
+            value: "true"
+      - template: templates/secrets.yaml
+        documentSelector:
+          path: metadata.name
+          value: ou-external-valkey
+        equal:
+          path: stringData["sentinel-password"]
+          value: sentinel-secret-pw
+
+  - it: fails clearly when Valkey Sentinel is enabled without nodes
+    set:
+      valkey.enabled: false
+      externalValkey.sentinel.enabled: true
+      externalValkey.sentinel.masterName: mymaster
+    asserts:
+      - failedTemplate:
+          errorMessage: 'externalValkey.sentinel.enabled is true, but externalValkey.sentinel.nodes is empty. Set externalValkey.sentinel.nodes to your Sentinel endpoints (e.g. ["sentinel-0:26379", "sentinel-1:26379", "sentinel-2:26379"]).'
+
+  # ---------------------------------------------------------------------------
+  # 4. Dedicated stateless ingest tier & KEDA
+  # ---------------------------------------------------------------------------
+  - it: renders no ingest resources by default
+    templates:
+      - templates/ingest.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders dedicated ingest Deployment, Service, PDB, and KEDA ScaledObject when enabled
+    templates:
+      - templates/ingest.yaml
+      - templates/keda-scaledobjects.yaml
+    set:
+      ingest.enabled: true
+      ingest.resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+      podDisruptionBudget.enabled: true
+      keda.enabled: true
+      ingest.keda.enabled: true
+      ingest.keda.targetCPUUtilizationPercentage: 70
+      serviceAccount.name: ingest-sa
+    asserts:
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.serviceAccountName
+          value: ingest-sa
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: ingest
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DISABLE_QUEUE_WORKERS
+            value: "true"
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_CONNECT_NON_FATAL
+            value: "true"
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Service
+        equal:
+          path: metadata.name
+          value: ou-ingest
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: PodDisruptionBudget
+        equal:
+          path: metadata.name
+          value: ou-ingest
+      - template: templates/keda-scaledobjects.yaml
+        containsDocument:
+          apiVersion: keda.sh/v1alpha1
+          kind: ScaledObject
+          name: ou-ingest-scaledobject
+          namespace: oneuptime
+          any: true

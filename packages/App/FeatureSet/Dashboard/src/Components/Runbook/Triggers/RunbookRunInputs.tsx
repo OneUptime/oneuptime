@@ -28,9 +28,15 @@ export interface ComponentProps {
 export function getRunInputsDescription(
   triggerType: RunbookTriggerType | undefined,
 ): string {
-  return triggerType === RunbookTriggerType.SecurityPlaybook
-    ? TriggerDetailCopy.playbookInputsCardDescription
-    : TriggerDetailCopy.inputsCardDescription;
+  if (triggerType === RunbookTriggerType.SecurityPlaybook) {
+    return TriggerDetailCopy.playbookInputsCardDescription;
+  }
+
+  if (triggerType === RunbookTriggerType.Workflow) {
+    return TriggerDetailCopy.workflowInputsCardDescription;
+  }
+
+  return TriggerDetailCopy.inputsCardDescription;
 }
 
 export const RUNBOOK_RUN_INPUTS_TEST_ID: string = "runbook-run-inputs";

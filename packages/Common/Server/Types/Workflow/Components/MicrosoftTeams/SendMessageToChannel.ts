@@ -1,7 +1,15 @@
 import ComponentCode, { RunOptions, RunReturnType } from "../../ComponentCode";
 import { getChatMessageNotSent } from "../OtherSystemSaidNothing";
 import IncomingWebhookUtils from "../IncomingWebhookUtils";
-import { MICROSOFT_TEAMS_WEBHOOK_DOMAINS } from "../../../../Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
+import { executeWithStepRetry } from "../RetryHelper";
+import WorkspaceProjectAuthToken, {
+  MicrosoftTeamsMiscData,
+} from "../../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
+import MicrosoftTeamsUtil, {
+  MICROSOFT_TEAMS_WEBHOOK_DOMAINS,
+} from "../../../../Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
+import { WorkspaceSendMessageResponse } from "../../../../Utils/Workspace/WorkspaceBase";
+import WorkspaceProjectAuthTokenService from "../../../../Services/WorkspaceProjectAuthTokenService";
 import HTTPErrorResponse from "../../../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../../../Types/API/HTTPResponse";
 import URL from "../../../../../Types/API/URL";
@@ -13,8 +21,14 @@ import ComponentMetadata, {
 } from "../../../../../Types/Workflow/Component";
 import ComponentID from "../../../../../Types/Workflow/ComponentID";
 import MicrosoftTeamComponents from "../../../../../Types/Workflow/Components/MicrosoftTeams";
+import WorkspaceMessagePayload, {
+  WorkspacePayloadMarkdown,
+} from "../../../../../Types/Workspace/WorkspaceMessagePayload";
+import WorkspaceType from "../../../../../Types/Workspace/WorkspaceType";
 import API from "../../../../../Utils/API";
 import CaptureSpan from "../../../../Utils/Telemetry/CaptureSpan";
+
+const TEAMS_CHANNEL_ID_PATTERN: RegExp = /^19:/;
 
 export default class SendMessageToChannel extends ComponentCode {
   public constructor() {
@@ -63,7 +77,24 @@ export default class SendMessageToChannel extends ComponentCode {
       );
     }
 
-    args["webhook-url"] = IncomingWebhookUtils.getPinnedWebhookUrl({
+    const messageText: string = args["text"].toString();
+    const connectedChannel: string = args["channel-name"]
+      ? args["channel-name"].toString().trim()
+      : "";
+
+    if (connectedChannel) {
+      return await this.sendViaConnectedWorkspace({
+        teamIdArg: args["team-id"] ? args["team-id"].toString().trim() : "",
+        channelTarget: connectedChannel,
+        messageText,
+        args,
+        options,
+        successPort,
+        errorPort,
+      });
+    }
+
+    const webhookUrl: URL = IncomingWebhookUtils.getPinnedWebhookUrl({
       args,
       options,
       allowedDomains: MICROSOFT_TEAMS_WEBHOOK_DOMAINS,
@@ -74,38 +105,48 @@ export default class SendMessageToChannel extends ComponentCode {
 
     try {
       // https://github.com/OfficeDev/Microsoft-Teams-Samples/blob/main/samples/incoming-webhook/nodejs/api/server/index.js#L28
-      apiResult = await API.post({
-        url: args["webhook-url"] as URL,
-        data: {
-          type: "message",
-          attachments: [
-            {
-              contentType: "application/vnd.microsoft.card.adaptive",
-              contentUrl: null,
-              content: {
-                $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
-                msteams: {
-                  width: "Full",
-                },
-                type: "AdaptiveCard",
-                version: "1.2",
-                body: [
-                  {
-                    type: "TextBlock",
-                    wrap: true,
-                    text: `${args["text"]}`,
+      apiResult = await executeWithStepRetry({
+        args,
+        options,
+        operationName: "Microsoft Teams webhook",
+        execute: async (): Promise<
+          HTTPResponse<JSONObject> | HTTPErrorResponse
+        > => {
+          return await API.post({
+            url: webhookUrl,
+            data: {
+              type: "message",
+              attachments: [
+                {
+                  contentType: "application/vnd.microsoft.card.adaptive",
+                  contentUrl: null,
+                  content: {
+                    $schema:
+                      "http://adaptivecards.io/schemas/adaptive-card.json",
+                    msteams: {
+                      width: "Full",
+                    },
+                    type: "AdaptiveCard",
+                    version: "1.2",
+                    body: [
+                      {
+                        type: "TextBlock",
+                        wrap: true,
+                        text: messageText,
+                      },
+                    ],
                   },
-                ],
-              },
+                },
+              ],
             },
-          ],
-        },
-        /*
-         * The host is pinned above; following a redirect would hand the
-         * destination back to whoever controls that host.
-         */
-        options: {
-          doNotFollowRedirects: true,
+            /*
+             * The host is pinned above; following a redirect would hand the
+             * destination back to whoever controls that host.
+             */
+            options: {
+              doNotFollowRedirects: true,
+            },
+          });
         },
       });
 
@@ -133,6 +174,124 @@ export default class SendMessageToChannel extends ComponentCode {
       }
 
       throw options.onError(new APIException("Something wrong happened."));
+    }
+  }
+
+  private async sendViaConnectedWorkspace(data: {
+    teamIdArg: string;
+    channelTarget: string;
+    messageText: string;
+    args: JSONObject;
+    options: RunOptions;
+    successPort: Port;
+    errorPort: Port;
+  }): Promise<RunReturnType> {
+    const projectAuth: WorkspaceProjectAuthToken | null =
+      await WorkspaceProjectAuthTokenService.getProjectAuth({
+        projectId: data.options.projectId,
+        workspaceType: WorkspaceType.MicrosoftTeams,
+      });
+
+    if (!projectAuth) {
+      return {
+        returnValues: {
+          error:
+            "Microsoft Teams is not connected for this project. Connect Microsoft Teams in Project Settings, or provide a Teams Incoming Webhook URL.",
+        },
+        executePort: data.errorPort,
+      };
+    }
+
+    const miscData: MicrosoftTeamsMiscData | undefined =
+      projectAuth.miscData as MicrosoftTeamsMiscData | undefined;
+
+    let resolvedTeamId: string = data.teamIdArg || miscData?.teamId || "";
+
+    if (!resolvedTeamId && miscData?.availableTeams) {
+      const teamIds: Array<string> = Object.keys(miscData.availableTeams);
+
+      if (teamIds.length === 1) {
+        resolvedTeamId = teamIds[0]!;
+      }
+    }
+
+    if (!resolvedTeamId) {
+      return {
+        returnValues: {
+          error:
+            "Connected Teams Team is required when posting to a connected Microsoft Teams channel.",
+        },
+        executePort: data.errorPort,
+      };
+    }
+
+    const isChannelId: boolean = TEAMS_CHANNEL_ID_PATTERN.test(
+      data.channelTarget,
+    );
+
+    const payload: WorkspaceMessagePayload = {
+      _type: "WorkspaceMessagePayload",
+      workspaceType: WorkspaceType.MicrosoftTeams,
+      teamId: resolvedTeamId,
+      channelNames: isChannelId ? [] : [data.channelTarget],
+      channelIds: isChannelId ? [data.channelTarget] : [],
+      text: data.messageText,
+      messageBlocks: [
+        {
+          _type: "WorkspacePayloadMarkdown",
+          text: data.messageText,
+        } as WorkspacePayloadMarkdown,
+      ],
+    };
+
+    try {
+      const response: WorkspaceSendMessageResponse = await executeWithStepRetry(
+        {
+          args: data.args,
+          options: data.options,
+          operationName: "Microsoft Teams connected channel",
+          execute: async (): Promise<WorkspaceSendMessageResponse> => {
+            return await MicrosoftTeamsUtil.sendMessage({
+              workspaceMessagePayload: payload,
+              authToken: projectAuth.authToken || "",
+              userId: miscData?.botId || "",
+              projectId: data.options.projectId,
+            });
+          },
+        },
+      );
+
+      if (
+        response.errors &&
+        response.errors.length > 0 &&
+        (!response.threads || response.threads.length === 0)
+      ) {
+        return {
+          returnValues: {
+            error:
+              response.errors[0]!.error ||
+              getChatMessageNotSent("Microsoft Teams"),
+          },
+          executePort: data.errorPort,
+        };
+      }
+
+      return {
+        returnValues: {},
+        executePort: data.successPort,
+      };
+    } catch (err: unknown) {
+      const message: string =
+        err instanceof Error
+          ? err.message
+          : getChatMessageNotSent("Microsoft Teams");
+
+      return {
+        returnValues: {
+          error: message,
+        },
+        executePort: data.errorPort,
+      };
     }
   }
 }
