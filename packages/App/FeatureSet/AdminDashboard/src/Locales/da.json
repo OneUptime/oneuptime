@@ -4691,5 +4691,14 @@
   "Behind by {{count}} hours": "{{count}} timer bagud",
   "Behind by {{count}} hours_one": "{{count}} time bagud",
   "Behind by {{count}} days": "{{count}} dage bagud",
-  "Behind by {{count}} days_one": "{{count}} dag bagud"
+  "Behind by {{count}} days_one": "{{count}} dag bagud",
+  "{{probe}} is behind by {{behindBy}}: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.": "{{probe}} er {{behindBy}} bagud: siden {{time}} har dens monitorer ventet mere end et minut efter deres tjektidspunkt, så de tjekkes sjældnere end indstillet.",
+  "{{probe}} is behind on its network devices by {{behindBy}}: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.": "{{probe}} er {{behindBy}} bagud med sine netværksenheder: siden {{time}} har de ventet mere end et minut efter deres pollingtidspunkt, så de polles sjældnere end indstillet.",
+  "{{count}} hours_one": "{{count}} time",
+  "{{count}} probes": "{{count}} sonder",
+  "{{count}} probes_one": "{{count}} sonde",
+  "Probe scheduling": "Arbejdsfordeling til sonder",
+  "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "Siden {{time}} er de fleste af sondernes anmodninger om arbejde blevet besvaret med optaget af {{replicas}}. Uden arbejde: {{probes}}, hvis monitorer tjekkes for sent eller slet ikke.",
+  "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "Genstart de App-replikaer, den nævner, og led i deres log efter linjerne med Probe alarm. Mangler de kun pladser, så hæv PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling viser, hvordan hver replika deler arbejde ud til sonderne.",
+  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "Intet på sonden skal ændres: App-replikaerne giver den ikke dens arbejde (se Arbejdsfordeling til sonder ovenfor), og den indhenter det, så snart de gør det igen."
 }
