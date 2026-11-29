@@ -349,37 +349,62 @@ const getMeasureStartThreshold: (measure: CheckOn | undefined) => number = (
     return 1.09;
   }
 
+  if (measure === CheckOn.ProfileFunctionShare) {
+    return 50;
+  }
+
+  if (measure === CheckOn.LlmBadAnswerPercent) {
+    return 5;
+  }
+
+  if (measure === CheckOn.LlmBadAnswerCount) {
+    return 3;
+  }
+
   return 0;
 };
 
 /*
- * The fields of an Exceptions rule that change with what it alerts on. Only
- * the count has a baseline, so a rule on anything else cannot stay "unusually
- * high": it takes a number, the one its pick starts on. The rise over the
- * usual has no pick any more, so it starts on the 200% it always did.
+ * The fields of a multi-measure rule (Exceptions, Profiles, AI / LLM) that
+ * change with what it alerts on. Only ExceptionCount has a baseline, so a
+ * rule moved off an anomaly takes a threshold; moving between percentage and
+ * count measures on Profiles or AI / LLM also seeds a sensible threshold if
+ * none is set.
  */
 export const getMeasureChange: (data: {
-  rule: Pick<TelemetryAlertRule, "filterType">;
+  monitorType?: MonitorType | undefined;
+  rule: Pick<TelemetryAlertRule, "filterType" | "threshold">;
   measure: CheckOn;
 }) => Partial<TelemetryAlertRule> = (data: {
-  rule: Pick<TelemetryAlertRule, "filterType">;
+  monitorType?: MonitorType | undefined;
+  rule: Pick<TelemetryAlertRule, "filterType" | "threshold">;
   measure: CheckOn;
 }): Partial<TelemetryAlertRule> => {
+  const monitorType: MonitorType = data.monitorType || MonitorType.Exceptions;
+  const defaultMeasure: CheckOn | null =
+    TelemetryAlertRuleUtil.getMeasureCheckOn(monitorType);
   const measure: CheckOn | undefined =
-    data.measure === CheckOn.ExceptionCount ? undefined : data.measure;
+    data.measure === defaultMeasure ? undefined : data.measure;
 
   if (
-    !TelemetryAlertRuleUtil.isAnomaly(data.rule.filterType) ||
-    TelemetryAlertRuleUtil.supportsAnomaly(MonitorType.Exceptions, measure)
+    TelemetryAlertRuleUtil.isAnomaly(data.rule.filterType) &&
+    !TelemetryAlertRuleUtil.supportsAnomaly(monitorType, measure)
   ) {
-    return { measure };
+    return {
+      measure,
+      filterType: FilterType.GreaterThan,
+      threshold: getMeasureStartThreshold(measure),
+    };
   }
 
-  return {
-    measure,
-    filterType: FilterType.GreaterThan,
-    threshold: getMeasureStartThreshold(measure),
-  };
+  if (data.rule.threshold === undefined) {
+    return {
+      measure,
+      threshold: getMeasureStartThreshold(data.measure),
+    };
+  }
+
+  return { measure };
 };
 
 /*
