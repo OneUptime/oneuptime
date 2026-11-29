@@ -99,6 +99,8 @@ enum Permission {
    * reads them as it did when the SSO marker above opened them to every
    * caller. No team, custom role or key can be given it, and it never stands
    * on a read list without Project User (UnAuthorizedSsoUserReadsGuard).
+   * Like the SSO marker it has no PermissionProps: no picker offers it, and
+   * no refusal asks anyone to give it.
    */
   ProjectApiKey = "ProjectApiKey",
 
@@ -3778,16 +3780,6 @@ export class PermissionHelper {
         description:
           "Member of this project. Every user in the project holds this permission; it grants read access to shared workspace resources such as saved table views, labels, teams and member profiles.",
         isAssignableToTenant: true,
-        isAccessControlPermission: false,
-        isRolePermission: false,
-        group: PermissionGroup.Project,
-      },
-      {
-        permission: Permission.ProjectApiKey,
-        title: "Project API Key",
-        description:
-          "Every API key of this project holds this permission, whatever permissions it was given. It reads what every member of the project reads through Project User, where a list names both.",
-        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Project,
