@@ -46,6 +46,7 @@ import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedExcept
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
+  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
@@ -953,7 +954,7 @@ describe.each(TIMELINE_CASES)(
       );
 
       expect((error as Error).message).toContain(
-        `${blocked.block![0]} is in your team's permission block list`,
+        `${PermissionHelper.getTitle(blocked.block![0]!)} is in your team's permission block list`,
       );
     });
 

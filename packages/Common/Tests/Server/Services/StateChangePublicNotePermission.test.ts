@@ -479,7 +479,7 @@ describe("an incident state change with a public note, role by role", () => {
     );
 
     expect((error as Error).message).toContain(
-      "CreateIncidentPublicNote is in your team's permission block list",
+      "Create Incident Status Page Note is in your team's permission block list",
     );
   });
 

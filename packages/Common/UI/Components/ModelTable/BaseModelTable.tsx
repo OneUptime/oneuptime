@@ -58,7 +58,14 @@ import {
   useListGateOptions,
   withPrivateRecordGateOptions,
 } from "../../Utils/PrivateRecordScope";
-import { HeldPermissions } from "../../../Types/HeldPermissions";
+import HeldPermissionsUtil, {
+  HeldPermissions,
+} from "../../../Types/HeldPermissions";
+import Permission from "../../../Types/Permission";
+import useClipboardCopy, {
+  ClipboardCopy,
+  ClipboardCopyStatus,
+} from "../../Utils/UseClipboardCopy";
 import { isRecordNameAsWritten } from "../../../Utils/DefaultRecordNames";
 import ProjectUtil from "../../Utils/Project";
 import User from "../../Utils/User";
@@ -1530,6 +1537,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 ): ReactElement => {
   const { translateValue, translateString } = useTranslateValue();
   const translator: Translator = useTranslator();
+  const accessRequestCopy: ClipboardCopy = useClipboardCopy();
   const tx: (value: string) => string = (value: string): string => {
     return translateString(value) ?? value;
   };
@@ -7552,15 +7560,81 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     // isNoAccessShown (above topContent) says when this is drawn.
     const getNoAccessState: GetReactElementFunction = (): ReactElement => {
+      const readPermissions: Array<Permission> =
+        model.getReadPermissions() || [];
+      const readPermissionsOfItsKind: Array<Permission> =
+        PermissionGate.getReadPermissionsOfItsKind(model);
+      const held: HeldPermissions = PermissionGate.getHeldPermissions();
+      const isBlockedByTeam: boolean = HeldPermissionsUtil.isBlockedFromAny(
+        held,
+        readPermissions,
+      );
+
+      const neededPermissions: string = isBlockedByTeam
+        ? PermissionGate.getAllowingSentence({
+            permissions: readPermissions,
+            options: { held: held },
+            translator: translator,
+          })
+        : PermissionGate.getNeededPermissionsSentence(
+            // What reads a list of its kind: Read Probe, not 22 pickers'.
+            readPermissionsOfItsKind,
+            translator,
+          );
+
+      const suggestedRoleSentence: string | undefined =
+        !hasPermissionSnapshot || isBlockedByTeam
+          ? undefined
+          : PermissionGate.getSuggestedRoleSentence(
+              readPermissions,
+              translator,
+              readPermissionsOfItsKind,
+            ) || undefined;
+
+      const pageTitle: string =
+        (typeof props.cardProps?.title === "string"
+          ? props.cardProps.title
+          : undefined) ||
+        props.pluralName ||
+        model.pluralName ||
+        model.singularName ||
+        props.name ||
+        "";
+
+      const pageUrl: string =
+        typeof window !== "undefined" && window.location
+          ? window.location.pathname
+          : "/";
+
+      const accessRequestCopyStatus: "idle" | "copied" | "failed" =
+        accessRequestCopy.status === ClipboardCopyStatus.Copied
+          ? "copied"
+          : accessRequestCopy.status === ClipboardCopyStatus.Failed
+            ? "failed"
+            : "idle";
+
       return (
         <div data-testid={`${props.id}-no-access`}>
           <TableEmptyState
             {...buildNoAccessState({
-              // What reads a list of its kind: Read Probe, not 22 pickers'.
-              neededPermissions: PermissionGate.getNeededPermissionsSentence(
-                PermissionGate.getReadPermissionsOfItsKind(model),
-                translator,
-              ),
+              neededPermissions: neededPermissions,
+              suggestedRoleSentence: suggestedRoleSentence,
+              accessRequestCopyStatus: accessRequestCopyStatus,
+              onCopyAccessRequest: hasPermissionSnapshot
+                ? (): void => {
+                    const requestText: string =
+                      PermissionGate.buildAccessRequestText({
+                        pageTitle: pageTitle,
+                        pageUrl: pageUrl,
+                        permissions: readPermissions,
+                        preferredPermissions: readPermissionsOfItsKind,
+                        held: held,
+                        translator: translator,
+                      });
+
+                    void accessRequestCopy.copy(requestText);
+                  }
+                : undefined,
               translate: tx,
             })}
           />

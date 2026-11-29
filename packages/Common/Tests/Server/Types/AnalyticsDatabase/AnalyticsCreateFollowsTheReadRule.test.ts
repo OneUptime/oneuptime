@@ -755,7 +755,7 @@ describe("whose grants are weighed", () => {
         ]),
       ),
     ).rejects.toThrow(
-      `You are not authorized to create Log because you may not read it: ${Permission.ReadTelemetryServiceLog} is in your team's permission block list.`,
+      "You are not authorized to create Log because you may not read it: Read Logs is in your team's permission block list.",
     );
 
     expect(statements).toHaveLength(0);
