@@ -69975,7 +69975,7 @@
   "Send OpenTelemetry logs, traces, metrics, profiles, and browser RUM telemetry.": "Envoyez des journaux, traces, métriques, profils OpenTelemetry et la télémétrie RUM navigateur.",
   "Connect AI assistants such as Claude or Cursor via OAuth or a project API key.": "Connectez des assistants IA comme Claude ou Cursor via OAuth ou une clé API du projet.",
   "Authenticate self-hosted monitoring probes that run checks from your network.": "Authentifiez les sondes de surveillance auto-hébergées qui exécutent des vérifications depuis votre réseau.",
-  "Authenticate self-hosted runbook and workflow runners inside your infrastructure.": "Authentifiez les runners de runbooks et de workflows auto-hébergés dans votre infrastructure.",
+  "Authenticate self-hosted runbook and workflow runners inside your infrastructure.": "Authentifiez les runners de runbooks et de flux de travail auto-hébergés dans votre infrastructure.",
   "Which Key Do I Need?": "Quelle clé choisir ?",
   "Choose the right credential type for your integration, or jump to manage another key type.": "Choisissez le type d'identifiant adapté à votre intégration ou accédez à un autre type de clé.",
   "Remove {{origin}}": "Supprimer {{origin}}",

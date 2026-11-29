@@ -69975,7 +69975,7 @@
   "Send OpenTelemetry logs, traces, metrics, profiles, and browser RUM telemetry.": "Send OpenTelemetry-logs, traces, metrikker, profiler og browser-RUM-telemetri.",
   "Connect AI assistants such as Claude or Cursor via OAuth or a project API key.": "Forbind AI-assistenter som Claude eller Cursor via OAuth eller en projekt-API-nøgle.",
   "Authenticate self-hosted monitoring probes that run checks from your network.": "Godkend selvhostede overvågningssonder, der kører kontroller fra dit netværk.",
-  "Authenticate self-hosted runbook and workflow runners inside your infrastructure.": "Godkend selvhostede runbook- og workflow-runnere i din infrastruktur.",
+  "Authenticate self-hosted runbook and workflow runners inside your infrastructure.": "Godkend selvhostede runbook- og arbejdsgangs-runnere i din infrastruktur.",
   "Which Key Do I Need?": "Hvilken nøgle skal jeg bruge?",
   "Choose the right credential type for your integration, or jump to manage another key type.": "Vælg den rigtige legitimationsoplysning til din integration, eller hop til at administrere en anden nøgletype.",
   "Remove {{origin}}": "Fjern {{origin}}",
