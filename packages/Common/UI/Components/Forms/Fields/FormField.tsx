@@ -9,7 +9,8 @@ import CheckboxElement, {
 } from "../../Checkbox/Checkbox";
 import type { CodeEditorActions } from "../../CodeEditor/CodeEditor";
 import CodeEditor from "../../CodeEditor/LazyCodeEditor";
-import DictionaryForm, { ValueType } from "../../Dictionary/Dictionary";
+import DictionaryForm from "../../Dictionary/LazyDictionary";
+import { ValueType } from "../../Dictionary/DictionaryValueType";
 import Dropdown, {
   DROPDOWN_NO_MATCHES_MESSAGE,
   DropdownValue,
@@ -18,7 +19,7 @@ import {
   DropdownChange,
   getDropdownChange,
 } from "../../Dropdown/DropdownChange";
-import EntityDropdown from "../../EntityDropdown/EntityDropdown";
+import EntityDropdown from "../../EntityDropdown/LazyEntityDropdown";
 import FilePicker from "../../FilePicker/LazyFilePicker";
 import Input, { InputType } from "../../Input/Input";
 import TimePicker from "../../TimePicker/Index";
@@ -30,8 +31,8 @@ import RadioButtons, {
 } from "../../RadioButtons/GroupRadioButtons";
 import TextArea from "../../TextArea/TextArea";
 import Toggle from "../../Toggle/Toggle";
-import ColorPicker from "../Fields/ColorPicker";
-import IconPicker from "../Fields/IconPicker";
+import ColorPicker from "../Fields/LazyColorPicker";
+import IconPicker from "../Fields/LazyIconPicker";
 import FieldLabelElement from "../Fields/FieldLabel";
 import Field, { FormFieldStyleType } from "../Types/Field";
 import FormFieldSchemaType from "../Types/FormFieldSchemaType";

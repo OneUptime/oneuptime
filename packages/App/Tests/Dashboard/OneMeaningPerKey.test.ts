@@ -506,6 +506,39 @@ describe("one meaning per key", () => {
   });
 
   /*
+   * A data store's compliance paperwork titles the fact of what the store
+   * is "What it is" (COMPLIANCE_FACT_KIND_TITLES, #10375), worded for a
+   * store: French "Ce qu'il est", for le magasin. The bare phrase heads a
+   * row of the docs' comparison tables (an alert beside an incident, a
+   * maintenance event beside an announcement), which each language words
+   * as its sentence needs. As a key of the Dashboard it held those tables
+   * to the paperwork's words, and AlertDocsTranslations and
+   * ScheduledMaintenanceDocsTranslations failed.
+   */
+  test("a data store's What it is is its own key, looked up only by the compliance facts' titles, and the bare phrase is no key", () => {
+    expect(MEANING_KEYS).toContain("What it is (store identity)");
+    expect(getWordOfMeaningKey("What it is (store identity)")).toBe(
+      "What it is",
+    );
+    expect(filesLookingUp("What it is (store identity)")).toEqual([
+      "packages/Common/Types/DataSecurity/ComplianceFacts.ts",
+    ]);
+    expect(filesLookingUp("What it is")).toEqual([]);
+    expect(readLocale("en")["What it is"]).toBeUndefined();
+
+    // Every language words it, as it worded the bare phrase for a store.
+    for (const language of LANGUAGES) {
+      const worded: string | undefined =
+        readLocale(language)["What it is (store identity)"];
+
+      expect({
+        language,
+        worded: Boolean(worded) && worded !== "What it is (store identity)",
+      }).toEqual({ language, worded: true });
+    }
+  });
+
+  /*
    * #8343: a data alert's Why This Happened card headed each likely cause
    * with its stored kind, looked up as it was stored. Each kind has its
    * name in DataAlertCauseWords; "Deploy" and "Database" are nouns
@@ -632,6 +665,9 @@ describe("one meaning per key", () => {
       "packages/Common/Models/DatabaseModels/ManagedDevice.ts",
       "packages/Common/Models/DatabaseModels/NetworkDevice.ts",
       "packages/Common/Models/DatabaseModels/StorageArrayResource.ts",
+      "packages/Common/Types/StorageArray/Platforms/Dell/PowerScale/PowerScalePlatform.ts",
+      // An ONTAP node's, disk's and shelf's model (#11001).
+      "packages/Common/Types/StorageArray/Platforms/NetApp/ONTAP/OntapPlatform.ts",
     ]);
     expect(filesLookingUp("Model")).toEqual([
       "Components/AI/LlmCallsTable.tsx",
@@ -648,6 +684,110 @@ describe("one meaning per key", () => {
       "packages/Common/UI/Components/Workflow/Utils.ts",
     ]);
     expect(MEANING_KEYS).toContain("Model (hardware model)");
+  });
+
+  /*
+   * #11001: an ONTAP aggregate is a group of disks, and the bare Aggregate
+   * OpenStack's host aggregate - Traditional Chinese 主機集合, Arabic
+   * تجميع المضيفين - so ONTAP's tab, its parts' kind and a volume's
+   * aggregate read "host aggregate" there. ONTAP's take keys of their own,
+   * and no ONTAP file looks up the bare words.
+   */
+  test("an ONTAP aggregate is its own key, and ONTAP never looks up OpenStack's bare Aggregate", () => {
+    for (const key of [
+      "Aggregate (disk aggregate)",
+      "Aggregates (disk aggregates)",
+    ]) {
+      expect(MEANING_KEYS).toContain(key);
+      expect({
+        key,
+        ontap: filesLookingUp(key).every((file: string): boolean => {
+          return file.includes("/StorageArray/Platforms/NetApp/ONTAP/");
+        }),
+        lookedUp: filesLookingUp(key).length > 0,
+      }).toEqual({ key, ontap: true, lookedUp: true });
+    }
+    for (const word of ["Aggregate", "Aggregates"]) {
+      expect({
+        word,
+        ontap: filesLookingUp(word).filter((file: string): boolean => {
+          return file.includes("/StorageArray/Platforms/NetApp/");
+        }),
+      }).toEqual({ word, ontap: [] });
+    }
+    // Every language words them; English reads the bare words.
+    for (const language of LANGUAGES.filter((code: string): boolean => {
+      return code !== "en";
+    })) {
+      const locale: Record<string, string> = readLocale(language);
+      for (const key of [
+        "Aggregate (disk aggregate)",
+        "Aggregates (disk aggregates)",
+      ]) {
+        expect({
+          language,
+          key,
+          worded: Boolean(locale[key]) && locale[key] !== key,
+        }).toEqual({ language, key, worded: true });
+      }
+    }
+    // Where the bare words are host aggregates, a group of disks is not.
+    for (const language of ["zh-TW", "ar"]) {
+      const locale: Record<string, string> = readLocale(language);
+      expect({
+        language,
+        one: locale["Aggregate (disk aggregate)"] === locale["Aggregate"],
+        many: locale["Aggregates (disk aggregates)"] === locale["Aggregates"],
+      }).toEqual({ language, one: false, many: false });
+    }
+  });
+
+  /*
+   * #11001: an ONTAP disk no node owns is "Unassigned", which the bare key
+   * words as a case or an exception nobody has taken - "no one in charge"
+   * in Japanese, Chinese and Persian; a port's link is "Up" or "Down",
+   * which the bare keys word as a machine that crashed (宕机, "Ausgefallen").
+   */
+  test("an unassigned ONTAP disk and a port's link are keys of their own, worded for a disk and a link", () => {
+    for (const [key, word, differIn] of [
+      [
+        "Unassigned (disk not owned by a node)",
+        "Unassigned",
+        ["ja", "zh-CN", "zh-TW", "fa"],
+      ],
+      ["Up (port link)", "Up", ["zh-CN", "zh-TW", "de"]],
+      ["Down (port link)", "Down", ["zh-CN", "zh-TW", "de"]],
+    ] as Array<[string, string, Array<string>]>) {
+      expect(MEANING_KEYS).toContain(key);
+      expect({ key, files: filesLookingUp(key) }).toEqual({
+        key,
+        files: ["Pages/StorageArray/Utils/StorageArrayStatusWords.ts"],
+      });
+      expect({
+        word,
+        storage: filesLookingUp(word).filter((file: string): boolean => {
+          return file.includes("StorageArray");
+        }),
+      }).toEqual({ word, storage: [] });
+      for (const language of LANGUAGES.filter((code: string): boolean => {
+        return code !== "en";
+      })) {
+        const locale: Record<string, string> = readLocale(language);
+        expect({
+          language,
+          key,
+          worded: Boolean(locale[key]) && locale[key] !== key,
+        }).toEqual({ language, key, worded: true });
+      }
+      for (const language of differIn) {
+        const locale: Record<string, string> = readLocale(language);
+        expect({
+          language,
+          key,
+          same: locale[key] === locale[word],
+        }).toEqual({ language, key, same: false });
+      }
+    }
   });
 
   /*
@@ -734,6 +874,108 @@ describe("one meaning per key", () => {
     expect(filesLookingUp("To")).toContain(
       "Components/NotificationLogs/EmailLogsTable.tsx",
     );
+  });
+
+  /*
+   * #11138: a WhatsApp or Telegram message the person has read, in the
+   * notification logs' pills and Status filters. The bare "Read" is the
+   * Read buttons' and the permissions' verb - German "Lesen", Russian
+   * "Чтение" - so a German WhatsApp log said "Lesen" of a message that had
+   * been read. The logs look up a key of their own, and never the bare one.
+   */
+  test("a message's Read is its own key in the notification logs, which never look up the verb", () => {
+    // Defined once, in Common, for every page that says what became of a message (#11416).
+    const WORDS: string =
+      "packages/Common/Types/Notification/NotificationLogStatus.ts";
+
+    expect(filesLookingUp("Read (message status)")).toEqual([WORDS]);
+    expect(MEANING_KEYS).toContain("Read (message status)");
+    expect(filesLookingUp("Read").includes(WORDS)).toBe(false);
+
+    for (const language of LANGUAGES.filter((code: string): boolean => {
+      return code !== "en";
+    })) {
+      const locale: Record<string, string> = readLocale(language);
+
+      expect({
+        language,
+        sameAsTheVerb: locale["Read (message status)"] === locale["Read"],
+      }).toEqual({ language, sameAsTheVerb: false });
+    }
+  });
+
+  /*
+   * #11418: the Notification Logs' Call and Push tabs looked up the bare
+   * "Call" and "Push" - a function call in Chinese (调用), Korean (호출) and
+   * Russian (Вызов), a payment in Arabic (الدفع) - and so did Team
+   * Compliance's Call channel. They look up the phone call's and the push
+   * notification's own keys, as Notification Settings' columns do, and no
+   * place that draws the words looks the bare ones up any more.
+   */
+  test("the Notification Logs' Call and Push tabs, and Team Compliance's Call channel, look up a phone call and a push notification, never the bare words", () => {
+    const TABS: string = "Components/NotificationLogs/NotificationLogsTabs.tsx";
+    const COMPLIANCE: string = "packages/Common/Types/Team/ComplianceRule.ts";
+
+    expect(filesLookingUp("Call (phone call)")).toEqual(
+      expect.arrayContaining([TABS, COMPLIANCE]),
+    );
+    expect(filesLookingUp("Push (push notification)")).toContain(TABS);
+
+    for (const file of [TABS, COMPLIANCE]) {
+      expect({ file, bareCall: filesLookingUp("Call").includes(file) }).toEqual(
+        {
+          file,
+          bareCall: false,
+        },
+      );
+      expect({ file, barePush: filesLookingUp("Push").includes(file) }).toEqual(
+        {
+          file,
+          barePush: false,
+        },
+      );
+    }
+
+    /*
+     * What is left holds the bare words as a method's English type, never
+     * looked up: Notification Settings' labels (drawn by their own keys),
+     * the method lines' titles (drawn as "Phone call") and the setup
+     * checklist's channel labels.
+     */
+    expect(filesLookingUp("Call")).toEqual([
+      "Components/UserSettings/SetupChecklist/useSetupChecklist.ts",
+      "Pages/UserSettings/NotificationSettings.tsx",
+      "packages/Common/UI/Utils/NotificationMethodUtil.ts",
+    ]);
+    expect(filesLookingUp("Push")).toEqual([
+      "Components/UserSettings/SetupChecklist/useSetupChecklist.ts",
+      "Pages/UserSettings/NotificationSettings.tsx",
+      "packages/Common/UI/Utils/NotificationMethodUtil.ts",
+    ]);
+  });
+
+  test("On-Call > Readiness and an escalation rule's readiness name a method by its name, never by looking its English type up", () => {
+    const READINESS: string = fs.readFileSync(
+      path.join(REPOSITORY_ROOT, SOURCE, "Pages/OnCallDuty/Readiness.tsx"),
+      "utf8",
+    );
+    const RULE_READINESS: string = fs.readFileSync(
+      path.join(
+        REPOSITORY_ROOT,
+        SOURCE,
+        "Components/OnCallPolicy/EscalationRule/EscalationRuleReadiness.tsx",
+      ),
+      "utf8",
+    );
+
+    expect(READINESS).not.toContain("translator.translateText(channel)");
+    expect(READINESS).toContain(
+      "NotificationMethodUtil.getMethodName(translator, channel)",
+    );
+    expect(RULE_READINESS).not.toContain(
+      "translator.translateTerm(method.methodType)",
+    );
+    expect(RULE_READINESS).toContain("NotificationMethodUtil.getMethodName(");
   });
 
   /*

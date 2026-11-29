@@ -44,6 +44,7 @@ import Select from "../../../Types/BaseDatabase/Select";
 import Sort from "../../../Types/BaseDatabase/Sort";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
+import { MonitorPausedByUtil } from "../../../Types/Monitor/MonitorPausedBy";
 import IconProp from "../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
@@ -71,6 +72,10 @@ import {
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import {
+  getDeleteWhatFailed,
+  getLoadWhatFailed,
+} from "../../Utils/DialogWhatFailed";
 import React, {
   ReactElement,
   useEffect,
@@ -208,6 +213,13 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
    * time apart from the statuses'.
    */
   monitoringOffColumn?: string | undefined;
+  /*
+   * And the column that says what paused the record's checks, when a pause
+   * rather than its switch left the time out: a monitor's pausedBy
+   * (#11433). Its entries are marked Paused, and the legend names that time
+   * apart from monitoring off.
+   */
+  pausedByColumn?: string | undefined;
 
   // More fields of each row, for renderEntryDetails.
   selectMoreFields?: Select<TBaseModel> | undefined;
@@ -318,6 +330,11 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
     useState<DeleteConfirmation | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [errorModalText, setErrorModalText] = useState<string>("");
+  /*
+   * What the Error dialog's failure was, said first when nobody explained
+   * it: its title, "Error", names nothing (#7680).
+   */
+  const [errorModalWhatFailed, setErrorModalWhatFailed] = useState<string>("");
   const [viewId, setViewId] = useState<string | null>(null);
   const [cause, setCause] = useState<{
     isLoading: boolean;
@@ -354,6 +371,10 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
       fields["createdByUser"] = { _id: true, name: true, email: true };
     }
 
+    if (props.pausedByColumn) {
+      fields[props.pausedByColumn] = true;
+    }
+
     if (props.monitoringOffColumn) {
       fields[props.monitoringOffColumn] = true;
     }
@@ -362,7 +383,12 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
       ...fields,
       ...((props.selectMoreFields as JSONObject | undefined) || {}),
     } as Select<TBaseModel>;
-  }, [props.stateColumn, props.monitoringOffColumn, model]);
+  }, [
+    props.stateColumn,
+    props.monitoringOffColumn,
+    props.pausedByColumn,
+    model,
+  ]);
 
   const sort: Sort<TBaseModel> = {
     startsAt: SortOrder.Descending,
@@ -535,6 +561,9 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
         totalCount: Math.max(older.count, loaded.totalCount),
       });
     } catch (err) {
+      setErrorModalWhatFailed(
+        getLoadWhatFailed(translator, model.pluralName || singularName),
+      );
       setErrorModalText(API.getFriendlyMessage(err));
     }
 
@@ -612,6 +641,9 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
         changedBy: userName || undefined,
         isMonitoringOff: props.monitoringOffColumn
           ? readValue(row, props.monitoringOffColumn) === true
+          : undefined,
+        pausedBy: props.pausedByColumn
+          ? MonitorPausedByUtil.fromValue(readValue(row, props.pausedByColumn))
           : undefined,
       });
     }
@@ -897,6 +929,7 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
       })
       .catch((err: unknown) => {
         setCause(null);
+        setErrorModalWhatFailed(getLoadWhatFailed(translator, "Cause"));
         setErrorModalText(API.getFriendlyMessage(err));
       });
   };
@@ -922,6 +955,7 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
       })
       .catch((err: unknown) => {
         setLogs(null);
+        setErrorModalWhatFailed(getLoadWhatFailed(translator, "Logs"));
         setErrorModalText(API.getFriendlyMessage(err));
       });
   };
@@ -1022,6 +1056,9 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
       refresh();
     } catch (err) {
       setItemToDelete(null);
+      setErrorModalWhatFailed(
+        getDeleteWhatFailed(translator, singularName || "Item"),
+      );
       setErrorModalText(API.getFriendlyMessage(err));
     }
 
@@ -1308,6 +1345,7 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
         <ConfirmModal
           title="Error"
           description={errorModalText}
+          errorWhatFailed={errorModalWhatFailed || undefined}
           submitButtonText="Close"
           submitButtonType={ButtonStyleType.NORMAL}
           onSubmit={() => {

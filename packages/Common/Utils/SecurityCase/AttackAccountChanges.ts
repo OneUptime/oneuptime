@@ -29,7 +29,15 @@ import {
  *                           EnableMFADevice, CreateUser - each with the AWS
  *                           account it was made in, and the cloud
  *                           connection that read it, to read it back
- *                           through (#10900)
+ *                           through (#10900) - and a role's: CreateRole (a
+ *                           backdoor role), UpdateAssumeRolePolicy (a role
+ *                           made to trust someone else, with the trust
+ *                           policy it set), AttachRolePolicy and
+ *                           PutRolePolicy (a role given more power),
+ *                           each with the role as its subject (#11038); an
+ *                           inline policy's call (PutUserPolicy,
+ *                           PutRolePolicy) with the document it set
+ *                           (#11377)
  *
  * Only what succeeded: a refused change gave nothing. Pure, so each event's
  * reading is pinned on its own; the products' read-back is the server's.
@@ -59,8 +67,10 @@ export enum AccountChangeKind {
   Key = "Key",
   // A password to sign in with that the attack set: an IAM user's console password, its login profile (#10900).
   Password = "Password",
-  // An account the attack made.
+  // An account the attack made - or, an IAM role's change, the role it made (#11038).
   Account = "Account",
+  // Who may assume an IAM role: its trust policy, which the attack set (UpdateAssumeRolePolicy, #11038).
+  Trust = "Trust",
 }
 
 export const ACCOUNT_CHANGE_KINDS: ReadonlyArray<AccountChangeKind> = [
@@ -72,14 +82,28 @@ export const ACCOUNT_CHANGE_KINDS: ReadonlyArray<AccountChangeKind> = [
   AccountChangeKind.Key,
   AccountChangeKind.Password,
   AccountChangeKind.Account,
+  AccountChangeKind.Trust,
 ];
+
+/*
+ * What a change was made to: an account - a user - or an IAM role, which an
+ * attack uses to keep its access just as often (#11038). A user and a role
+ * of the same name are two things.
+ */
+export enum AccountChangeSubject {
+  Account = "Account",
+  Role = "Role",
+}
 
 export interface AccountChange {
   provider: AccountChangeProvider;
   kind: AccountChangeKind;
+  // What `account` names: an account, or an IAM role (#11038).
+  subject: AccountChangeSubject;
   /*
    * The account it was made to, as the product names it: a sign-in name, a
-   * mail address - or, for an Entra ID app's key, the app.
+   * mail address - or, for an Entra ID app's key, the app; for an IAM
+   * role's change, the role's name.
    */
   account: string;
   // The product's own id of the account, when the event names it.
@@ -102,6 +126,15 @@ export interface AccountChange {
    * one did (Cloud audit logs): the connection that reaches that account.
    */
   cloudConnectionId: string;
+  /*
+   * The policy documents the case's events set on what the change names,
+   * oldest first, each once, as CloudTrail recorded them - the last is the
+   * one the attack left: a role's trust policy (UpdateAssumeRolePolicy's
+   * policyDocument, #11038), or an inline policy of a role or a user
+   * (PutRolePolicy's, PutUserPolicy's, #11377). What the read-back holds
+   * the document IAM has now to. [] for every other change.
+   */
+  policyDocuments: Array<string>;
   // The event that says so: its name in the product, its id and when it happened.
   eventName: string;
   eventUid: string;
@@ -202,6 +235,7 @@ function change(
   return {
     provider: data.provider,
     kind: data.kind,
+    subject: data.subject || AccountChangeSubject.Account,
     account,
     accountId: (data.accountId || "").trim(),
     objectId: (data.objectId || "").trim(),
@@ -210,6 +244,11 @@ function change(
     ownerType: (data.ownerType || "").trim(),
     cloudAccountId: (data.cloudAccountId || "").trim(),
     cloudConnectionId: (data.cloudConnectionId || "").trim(),
+    policyDocuments: (data.policyDocuments || []).filter(
+      (policy: string): boolean => {
+        return Boolean(policy.trim());
+      },
+    ),
     eventName: data.eventName,
     eventUid: event.eventUid,
     time: event.time,
@@ -609,7 +648,7 @@ export function readGoogleWorkspaceAccountChange(
 
 // ---------- AWS CloudTrail ----------
 
-// What each IAM call gives, by its name.
+// What each IAM call gives a user, by its name.
 export const AWS_IAM_ACCOUNT_CHANGES: Record<string, AccountChangeKind> = {
   CreateAccessKey: AccountChangeKind.Key,
   CreateLoginProfile: AccountChangeKind.Password,
@@ -619,6 +658,27 @@ export const AWS_IAM_ACCOUNT_CHANGES: Record<string, AccountChangeKind> = {
   EnableMFADevice: AccountChangeKind.MfaDevice,
   CreateUser: AccountChangeKind.Account,
 };
+
+/*
+ * What each IAM call gives a role, by its name (#11038): a role made - a
+ * backdoor, often trusting an account outside - a trust policy set, or a
+ * managed or inline policy that gives it more power.
+ */
+export const AWS_IAM_ROLE_CHANGES: Record<string, AccountChangeKind> = {
+  CreateRole: AccountChangeKind.Account,
+  UpdateAssumeRolePolicy: AccountChangeKind.Trust,
+  AttachRolePolicy: AccountChangeKind.Policy,
+  PutRolePolicy: AccountChangeKind.Policy,
+};
+
+/*
+ * The calls that write an inline policy, a user's or a role's (#11377):
+ * each sets its whole document, and rewrites a policy of its name.
+ */
+export const AWS_IAM_INLINE_POLICY_CALLS: ReadonlyArray<string> = [
+  "PutUserPolicy",
+  "PutRolePolicy",
+];
 
 // The attributes a CloudTrail event the cloud connection read carries (CloudAuditSecurityEvents).
 const CLOUD_AUDIT_ACCOUNT_ATTRIBUTE: string = "oneuptime.cloud.account_id";
@@ -655,12 +715,91 @@ function readAwsAccountId(event: SecurityCaseEventSnapshot): string {
   return "";
 }
 
+/*
+ * The document an inline policy's call set (PutRolePolicy, PutUserPolicy,
+ * #11377), as CloudTrail recorded it: a call that writes a policy of a
+ * name a role or a user already has rewrites it, so the read-back holds
+ * the policy to what the attack wrote, never to its name alone. None for a
+ * managed policy, attached by its ARN.
+ */
+function readInlinePolicyDocuments(
+  event: SecurityCaseEventSnapshot,
+  eventName: string,
+): Array<string> {
+  return AWS_IAM_INLINE_POLICY_CALLS.includes(eventName)
+    ? [attribute(event, "requestParameters.policyDocument")]
+    : [];
+}
+
+/*
+ * A change to an IAM role (#11038), by the role the call names - never the
+ * caller's: a role's call always names it. What it gave, by its id in IAM
+ * and its name: a role made, by the id IAM gave it (a role of the same
+ * name made since is another); a managed policy by its ARN, an inline one
+ * by its name, with the document it set (#11377); a trust policy, as the
+ * call set it.
+ */
+function readAwsRoleChange(
+  event: SecurityCaseEventSnapshot,
+  data: { eventName: string; kind: AccountChangeKind },
+): AccountChange | null {
+  const policyArn: string = attribute(event, "requestParameters.policyArn");
+  const base: Pick<
+    AccountChange,
+    | "provider"
+    | "kind"
+    | "subject"
+    | "account"
+    | "eventName"
+    | "cloudAccountId"
+    | "cloudConnectionId"
+  > = {
+    provider: AccountChangeProvider.Aws,
+    kind: data.kind,
+    subject: AccountChangeSubject.Role,
+    account: attribute(event, "requestParameters.roleName"),
+    eventName: data.eventName,
+    cloudAccountId: readAwsAccountId(event),
+    cloudConnectionId: attribute(event, CLOUD_AUDIT_CONNECTION_ATTRIBUTE),
+  };
+
+  switch (data.kind) {
+    case AccountChangeKind.Account:
+      return change(event, {
+        ...base,
+        accountId: attribute(event, "responseElements.role.roleId"),
+      });
+
+    case AccountChangeKind.Trust:
+      return change(event, {
+        ...base,
+        policyDocuments: [attribute(event, "requestParameters.policyDocument")],
+      });
+
+    case AccountChangeKind.Policy:
+      return change(event, {
+        ...base,
+        ...(policyArn
+          ? { objectId: policyArn, objectName: readAwsPolicyName(policyArn) }
+          : {
+              objectName: attribute(event, "requestParameters.policyName"),
+              policyDocuments: readInlinePolicyDocuments(event, data.eventName),
+            }),
+      });
+
+    default:
+      return null;
+  }
+}
+
 export function readAwsAccountChange(
   event: SecurityCaseEventSnapshot,
 ): AccountChange | null {
   const eventName: string = attribute(event, "eventName");
+  const roleKind: AccountChangeKind | undefined =
+    AWS_IAM_ROLE_CHANGES[eventName];
   const kind: AccountChangeKind | undefined =
-    AWS_IAM_ACCOUNT_CHANGES[eventName];
+    AWS_IAM_ACCOUNT_CHANGES[eventName] || roleKind;
 
   if (
     attribute(event, "eventSource") !== "iam.amazonaws.com" ||
@@ -668,6 +807,10 @@ export function readAwsAccountChange(
     attribute(event, "errorCode")
   ) {
     return null;
+  }
+
+  if (roleKind) {
+    return readAwsRoleChange(event, { eventName, kind: roleKind });
   }
 
   // The user it was made to; the caller's own user when it names none.
@@ -697,6 +840,7 @@ export function readAwsAccountChange(
     [AccountChangeKind.AdminRole]: { id: "", name: "" },
     [AccountChangeKind.App]: { id: "", name: "" },
     [AccountChangeKind.Account]: { id: "", name: "" },
+    [AccountChangeKind.Trust]: { id: "", name: "" },
   };
 
   return change(event, {
@@ -707,6 +851,10 @@ export function readAwsAccountChange(
     objectName: objects[kind].name,
     cloudAccountId: readAwsAccountId(event),
     cloudConnectionId: attribute(event, CLOUD_AUDIT_CONNECTION_ATTRIBUTE),
+    // An inline policy's document, as the call set it (#11377).
+    policyDocuments: policyArn
+      ? []
+      : readInlinePolicyDocuments(event, eventName),
     eventName,
   });
 }
@@ -738,22 +886,33 @@ export function readAccountChange(
 
 /*
  * One change of each account and thing, whichever event said it first: a
- * user of one name in two AWS accounts is two accounts.
+ * user of one name in two AWS accounts is two accounts, and a user and a
+ * role of one name are two things (#11038).
  */
 function getChangeKey(item: AccountChange): string {
   return [
     item.provider,
     item.kind,
     item.cloudAccountId,
+    item.subject,
     (item.accountId || item.account).toLowerCase(),
     (item.objectId || item.objectName).toLowerCase(),
   ].join("|");
 }
 
+function byTime(left: { time: string }, right: { time: string }): number {
+  return (Date.parse(left.time) || 0) - (Date.parse(right.time) || 0);
+}
+
 /*
  * The changes a case's events record, oldest first, each once: the events
  * its detections matched and the ones kept on it. At most
- * ACCOUNT_CHANGES_MAX.
+ * ACCOUNT_CHANGES_MAX. A role's trust policy, set more than once, is one
+ * change that keeps every policy the events set, oldest first, each once
+ * (#11038): the attack may have let in one account, then another, and a
+ * policy left out could be the one still letting it in. An inline policy
+ * written more than once keeps every document the same way (#11377). The
+ * case's events are few enough to keep them all.
  */
 export function getAttackAccountChanges(data: {
   matches: SecurityCaseMatchesJson | null;
@@ -768,6 +927,11 @@ export function getAttackAccountChanges(data: {
     ...(data.keptEvents || []),
   ];
   const changes: Map<string, AccountChange> = new Map();
+  // Each change's policy documents, as each event set one, by the change's key.
+  const policyDocuments: Map<
+    string,
+    Array<{ time: string; policy: string }>
+  > = new Map();
 
   for (const event of events) {
     const found: AccountChange | null = readAccountChange(event);
@@ -779,14 +943,42 @@ export function getAttackAccountChanges(data: {
     const key: string = getChangeKey(found);
     const known: AccountChange | undefined = changes.get(key);
 
+    for (const policy of found.policyDocuments) {
+      policyDocuments.set(key, [
+        ...(policyDocuments.get(key) || []),
+        { time: found.time, policy },
+      ]);
+    }
+
     if (!known || Date.parse(found.time) < Date.parse(known.time)) {
       changes.set(key, found);
     }
   }
 
-  return Array.from(changes.values())
-    .sort((left: AccountChange, right: AccountChange): number => {
-      return (Date.parse(left.time) || 0) - (Date.parse(right.time) || 0);
+  return Array.from(changes.entries())
+    .map(([key, item]: [string, AccountChange]): AccountChange => {
+      const policies: Array<{ time: string; policy: string }> | undefined =
+        policyDocuments.get(key);
+
+      if (!policies) {
+        return item;
+      }
+
+      // Each once, where it was set last: the last is what the attack left.
+      const ordered: Array<string> = [];
+
+      for (const entry of [...policies].sort(byTime)) {
+        const seen: number = ordered.indexOf(entry.policy);
+
+        if (seen >= 0) {
+          ordered.splice(seen, 1);
+        }
+
+        ordered.push(entry.policy);
+      }
+
+      return { ...item, policyDocuments: ordered };
     })
+    .sort(byTime)
     .slice(0, ACCOUNT_CHANGES_MAX);
 }

@@ -115,6 +115,8 @@ import useRecordChannelLinks, {
   getOpenInChatActions,
 } from "../../../Components/Workspace/useRecordChannelLinks";
 import RecordChannelMembersCard from "../../../Components/Workspace/RecordChannelMembersCard";
+import FormFollowUpRecordCard from "../../../Components/FormBuilder/FollowUp/FormFollowUpRecordCard";
+import FormTargetType from "Common/Types/Form/FormTargetType";
 import EventFactLinks, {
   EventFactLinkItem,
 } from "../../../Components/EventView/EventFactLinks";
@@ -804,6 +806,20 @@ const ScheduledMaintenanceView: FunctionComponent<
             }}
           />
 
+          {/*
+           * A form submission's follow-up, when a form created this record:
+           * a reply is a new private note in the feed.
+           */}
+          <FormFollowUpRecordCard
+            recordType={FormTargetType.ScheduledMaintenance}
+            recordId={modelId}
+            onChanged={() => {
+              setFeedRefreshToken((token: number) => {
+                return token + 1;
+              });
+            }}
+          />
+
           {/* ScheduledMaintenance View  */}
           <CardModelDetail<ScheduledMaintenance>
             name="Scheduled Maintenance Details"
@@ -1311,6 +1327,10 @@ const ScheduledMaintenanceView: FunctionComponent<
                       name: true,
                       _id: true,
                     },
+                    xcpNgPools: {
+                      name: true,
+                      _id: true,
+                    },
                     cephClusters: {
                       name: true,
                       _id: true,
@@ -1360,6 +1380,7 @@ const ScheduledMaintenanceView: FunctionComponent<
                         proxmoxClusters={item.proxmoxClusters || []}
                         openStackClouds={item.openStackClouds || []}
                         vmwareVCenters={item.vmwareVCenters || []}
+                        xcpNgPools={item.xcpNgPools || []}
                         cephClusters={item.cephClusters || []}
                         storageArrays={item.storageArrays || []}
                         dockerSwarmClusters={item.dockerSwarmClusters || []}

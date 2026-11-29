@@ -164,6 +164,9 @@ jest.mock("../../../UI/Utils/Telemetry/UseTelemetryEntityNames", () => {
     default: () => {
       return new Map();
     },
+    useTelemetryEntityLookup: () => {
+      return { names: {}, notFound: new Set<string>() };
+    },
   };
 });
 
@@ -372,6 +375,21 @@ jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/MonitorSummarySnapshotCard",
   () => {
     return stubModule("MonitorSummary");
+  },
+);
+/*
+ * A form submission's follow-up, which reads its own route
+ * (FormFollowUpRecordCard.test.tsx draws it): nothing on these records.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FollowUp/FormFollowUpRecordCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
   },
 );
 jest.mock(

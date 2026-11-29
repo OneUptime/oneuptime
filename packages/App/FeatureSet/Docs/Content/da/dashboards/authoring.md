@@ -39,9 +39,11 @@ Skabelonerne, efter den kategori, vælgeren viser dem under:
 | --- | --- |
 | Overvågning og APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Hændelseshåndtering | Incident Dashboard, Alert Dashboard |
-| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Anbefalet** rummer Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard og Metrics Dashboard. En skabelon er et udgangspunkt, ikke et link: når dashboardet er oprettet, ændrer du det, som du vil. Skabelonen opdaterer det ikke senere.
+
+Hver infrastrukturskabelon viser kun sin egen slags ressource gennem sin variabels [Ressourcetype](/docs/dashboards/variables#telemetry-attribute): et Docker Swarm Dashboard i et projekt uden swarm forbliver tomt og siger det i stedet for at vise containere og logs fra alt andet.
 
 ## Rediger og gem
 

@@ -388,6 +388,91 @@ describe("the place a RUM record names", () => {
     expect(JSON.stringify(places)).not.toContain(EMAIL);
   });
 
+  test("read from one record, a name no detector names is masked in its line, its span's name and its page (#11098)", () => {
+    const logs: Array<TelemetryLeakPlace> = readLeakPlaces({
+      source: TelemetrySampleSource.RumLogs,
+      rows: [
+        {
+          readBody: "Payment declined for Ada Lovelace",
+          readUrlFull:
+            "https://shop.example.com/profile/ada-lovelace/settings?tab=billing",
+          readResolvedFrames: [
+            {
+              filePath: "src/checkout/payment.js",
+              functionName: "pay",
+              lineNumber: 8,
+            },
+          ],
+        },
+      ],
+      location: "logs.attributes.user.email",
+      templateOf,
+    });
+    const spans: Array<TelemetryLeakPlace> = readLeakPlaces({
+      source: TelemetrySampleSource.RumSpans,
+      rows: [
+        {
+          readName: "load profile of Grace Hopper",
+          readUrlPath: "/profile/grace-hopper",
+        },
+      ],
+      location: "spans.attributes.user.email",
+      templateOf,
+    });
+
+    expect(logs[0]).toMatchObject({
+      template: "Payment declined for <value>",
+      page: "/profile/<value>/settings",
+    });
+    expect(spans[0]).toMatchObject({
+      spanName: "load profile of <value>",
+      page: "/profile/<value>",
+    });
+    expect(JSON.stringify([...logs, ...spans])).not.toMatch(
+      /Ada|Lovelace|lovelace|Grace|Hopper|hopper/,
+    );
+  });
+
+  /*
+   * #11204: the browser logs of one line of the front end - its source
+   * maps resolve each to the same file and line - aligned with different
+   * words, a lower-case value every one holds: one user's session clicking
+   * through the shop. A word they share is no more the code's than one
+   * record's word is, so it is masked; the file and line say where.
+   */
+  test("read from several records of one line, a value they all share is masked too (#11204)", () => {
+    const rows: Array<JSONObject> = ["cart", "wishlist", "orders"].map(
+      (tab: string): JSONObject => {
+        return {
+          readBody: `Opened ${tab} for jdoe from the header`,
+          readUrlFull: `https://shop.example.com/account/${tab}`,
+          readResolvedFrames: [
+            {
+              filePath: "src/account/tabs.js",
+              functionName: "open",
+              lineNumber: 21,
+            },
+          ],
+        };
+      },
+    );
+    const places: Array<TelemetryLeakPlace> = readLeakPlaces({
+      source: TelemetrySampleSource.RumLogs,
+      rows,
+      location: "logs.attributes.user.email",
+      templateOf,
+    });
+
+    expect(places).toHaveLength(1);
+    expect(places[0]).toMatchObject({
+      filePath: "src/account/tabs.js",
+      lineNumber: 21,
+      recordCount: 3,
+      template: "Opened <value> for <value> from the header",
+    });
+    expect(JSON.stringify(places)).not.toContain("jdoe");
+  });
+
   test("a place's key: its file, then its template, its span - else the recorder call and the page, else the page", () => {
     expect(
       getTelemetryLeakPlaceKey({

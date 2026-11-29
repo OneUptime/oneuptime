@@ -101,6 +101,8 @@ VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 Et passord med `$`, `#`, mellomrom eller anførselstegn skal i enkle anførselstegn (se [vCenter avviser påloggingen](#feilsøking)). Start agenten:
@@ -185,7 +187,7 @@ Everything is ready. Begin running and processing data.
 
 ### Finn vCenter-et i OneUptime
 
-Ingenting sendes før den første fullstendige gjennomgangen av inventaret er ferdig, så gi det ett innsamlingsintervall (2 minutter som standard). Åpne deretter **Produkter → Infrastruktur → VMware → Alle vCenter**: vCenter-et er der, med datasentrene, klyngene, ESXi-vertene, de virtuelle maskinene, datastorene og ressurspoolene sine. Siden **Topologi** tegner alt på ett kart og markerer det som krever oppmerksomhet: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart).
+Ingenting sendes før den første fullstendige gjennomgangen av inventaret er ferdig, så gi det ett innsamlingsintervall (2 minutter som standard). Åpne deretter **Produkter → Infrastruktur → VMware → Alle vCenter**: vCenter-et er der, med datasentrene, klyngene, ESXi-vertene, de virtuelle maskinene, datastorene og ressurspoolene sine. Siden **Topologi** tegner alt på ett kart og markerer det som krever oppmerksomhet: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart). I **Inventar** er hver VM, ESXi-vert, klynge og datastore et element med navnet vCenter gir det, med hvor det befinner seg under navnet: for en VM verten og klyngen, for en vert klyngen og datasenteret.
 :::
 
 ## Miljøvariabler
@@ -202,6 +204,8 @@ Docker Compose leser disse fra `.env` ved siden av `docker-compose.yml`; systemd
 | `VCENTER_PASSWORD` | Ja | Passordet til den brukeren. Hvis det inneholder `$`, `#`, mellomrom eller anførselstegn, setter du det i enkle anførselstegn i `.env`-filen til Docker-installasjonen (`install.sh` gjør dette for deg), og i doble i den til systemd-installasjonen (se [Feilsøking](#feilsøking)). |
 | `VCENTER_INSECURE_SKIP_VERIFY` | Nei | `true` godtar vCenters selvsignerte standardsertifikat (VMCA); `false` holder TLS-verifiseringen på. Standard er `false`. |
 | `VCENTER_COLLECTION_INTERVAL` | Nei | Hvor ofte hele inventaret leses. Øk det til `5m` eller `10m` for svært store vCenter. Standard er `2m`. |
+| `VMWARE_AGENT_CONTAINER_NAME` | Nei | Containernavnet til collectoren. Standard er `oneuptime-vmware-agent`. Agenten for et andre vCenter på samme maskin trenger sine egne navn: se [Overvåke flere vCenter](#overvåke-flere-vcenter). Installasjonsskriptet navngir containerne til en ny agent etter mappen dens med mindre du angir dem, og beholder dem når du kjører skriptet igjen. |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | Nei | Containernavnet til AI-agenten. Standard er `oneuptime-vmware-ai-agent`, og for en andre agent et navn ved siden av collectorens, for eksempel `oneuptime-vmware-ai-agent-vcenter2`. |
 
 AI-agentens egne innstillinger står under [AI-agent](#ai-agent).
 
@@ -246,7 +250,7 @@ Mottakeren sender ingen måling for strømtilstanden til en VM. Den sender `vcen
 
 Siden **Oversikt** svarer først på "er dette vCenter-et friskt". Topptekstet viser om data kommer fram og hvordan det står til med vCenter-et: **Feilfri**, **Redusert** mens noe trenger en titt, **Ikke feilfri** mens noe trenger noen nå, eller **Tilstand ukjent** mens vCenter-et er frakoblet, siden den siste rapporten da ikke lenger er sannheten. Brikkene teller datasentrene, klyngene, ESXi-vertene vCenter når av alle, de påslåtte VM-ene av alle, malene og datastorene, og alle unntatt datasentrene åpner listen sin.
 
-Deretter kommer **Krever oppmerksomhet**: alt som trenger noen, det mest presserende først, hver med årsaken og ett steg fra siden sin. En ESXi-vert som vCenter ikke når, en datastore som er mer enn 90 % full, og en VM der verten swapper minnet til disk, er kritiske. En vert som er mer enn 90 % opptatt, en datastore som er mer enn 80 % full, en VM som venter på en ledig CPU eller der verten tar tilbake minne, en klynge med verter som ikke er effektive eller uten minnet til å miste én av dem, og alarmene vCenter teller i hvert datasenter, trenger en titt. Hver terskel er den som [varslingsmalen](/docs/monitor/vmware-monitor#ferdige-varslingsmaler) utløses ved. Når ingenting krever oppmerksomhet, vises ikke noe kort.
+Deretter kommer **Krever oppmerksomhet**: alt som trenger noen, det mest presserende først, hver med årsaken og ett steg fra siden sin. En ESXi-vert som vCenter ikke når, en datastore som er mer enn 90 % full, og en VM der verten swapper ut minnet akkurat nå, er kritiske. En vert som er mer enn 90 % opptatt, en datastore som er mer enn 80 % full, en VM som venter på en ledig CPU, der verten tar tilbake minne, eller som leser swappet minne tilbake eller beholder mer enn 1 GiB av det, en klynge med verter som ikke er effektive eller uten minnet til å miste én av dem, og alarmene vCenter teller i hvert datasenter, trenger en titt. Hver terskel er en som prosjektet ditt kan endre eller slå av: se [Helseregler](#helseregler). Når ingenting krever oppmerksomhet, vises ikke noe kort.
 
 Under det står de effektive vertene, vertenes CPU og minne vektet etter kapasitet, den fulleste datastoren og den verste CPU ready-tiden for en VM, med diagrammene sine; **ESXi-verter**, status og last for hver vert ett steg fra siden dens; og de største forbrukerne.
 
@@ -263,6 +267,37 @@ vCenter rapporterer en verts CPU- og minnebruk bare mens verten er tilkoblet og 
 | **Slått av eller i standby** | Den rapporterer ingen bruk, og datasenteret har verter som er slått av, og andre i standby. |
 | **Ingen bruk rapportert** | Den rapporterer ingen bruk, og det datasenteret teller, sier ikke hvorfor. Den trenger en titt. |
 | **Rapporterer ikke** | vCenter har ikke rapportert den på mer enn 15 minutter. |
+
+### Swappet minne betyr ikke at det swappes
+
+`vcenter.vm.memory.swapped` er hvor mye av minnet til en VM som ligger i swapfilen til verten. ESXi lar en swappet side ligge der til VM-en bruker den igjen, så en VM kan beholde noen få MiB swappet i ukevis etter at minnepresset som la dem der, er borte. Minne som er igjen fra tidligere, er ikke et problem i seg selv: at verten swapper ut minne akkurat nå, er det.
+
+Verken agentens `vcenter`-mottaker eller en sonde sender en swaprate, så OneUptime regner den ut fra hvordan det swappede minnet til en VM endrer seg mellom to rapporter. Siden til en VM viser under **Swapping nå** hvilken vei det går. Med standardreglene:
+
+| Swappet minne for en VM | Det Krever oppmerksomhet sier |
+| --- | --- |
+| Vokser: verten swapper det ut akkurat nå | Kritisk |
+| Krymper raskere enn 1 MiB/s: VM-en leser swappet minne tilbake | Trenger en titt |
+| Holder seg likt, mer enn 1 GiB | Trenger en titt, som swappet tidligere |
+| Holder seg likt, 1 GiB eller mindre | Ingenting |
+
+En rate trenger to rapporter med mindre enn 15 minutters mellomrom, så den første rapporten for en VM, eller en etter et opphold, sier bare hvor mye som er swappet. En ressurspool trenger bare en titt mens minnet dens swappes ut.
+
+### Helseregler
+
+Hver terskel ovenfor er en regel prosjektet ditt kan endre: Åpne **Produkter → Infrastruktur → VMware**, deretter **Innstillinger → Helseregler**. Reglene gjelder for hvert vCenter i prosjektet: **Krever oppmerksomhet**, siden til hvert objekt, Status-kolonnen og utnyttelseslinjene i listene, og Topologi. Flisene i Oversikt som tar gjennomsnittet over verter eller VM-er, har sine egne terskler. La en terskel stå tom for å slå av regelen dens. Det som ikke har noen terskel, vises alltid: en vert som vCenter ikke når, en klynge uten minnet til å miste en vert, og alarmene vCenter teller.
+
+| Kort | Regel | Standard |
+| --- | --- | --- |
+| **Travle ESXi-verter** | CPU, minne | En advarsel over 90 % for hver |
+| **Fulle datalagre** | Brukt plass | En advarsel over 80 %, kritisk over 90 % |
+| **Swapping i VM-er** | Swapping ut nå | Kritisk over 0 KiB/s: all swapping ut |
+| **Swapping i VM-er** | Leser swappet minne tilbake | En advarsel over 1024 KiB/s |
+| **Swapping i VM-er** | Swappet tidligere, ingen swapping nå | En advarsel over 1024 MiB |
+| **Ballooning og CPU Ready for VM-er** | Minne tatt tilbake ved ballooning, CPU ready | En advarsel over 0 MiB (all ballooning), over 10 % |
+| **Swapping i ressurspooler** | Swapping ut nå | En advarsel over 0 KiB/s: all swapping ut |
+
+Standardverdiene er tersklene [varslingsmalene](/docs/monitor/vmware-monitor#ferdige-varslingsmaler) utløses ved, unntatt for swapping: malen VM Memory Swapping utløses ved alt swappet minne. Å endre en regel endrer hva sidene markerer, ikke monitorene dine, som beholder sine egne kriterier.
 
 ### ESXi-verter
 
@@ -285,7 +320,7 @@ De seks vertsvarslene (en vert som ikke svarer, CPU- og minnemetning, høy diskl
 
 Avslåtte virtuelle maskiner og maler vises også. vCenter rapporterer CPU-tellere bare for påslåtte VM-er, så CPU-kolonnene deres viser N/A i stedet for en villedende null.
 
-Siden til en VM sier hva den gjør (**Kjører**, **Slått av**, **Mal**, eller **Frakoblet** mens vCenter ikke når verten dens) og hvor den kjører, med verten og klyngen ett steg unna. **Oversikt** har **Krever oppmerksomhet** for VM-en, CPU, CPU ready, minne og disk, hendelsene og varslene som er åpne på den, hvilke av de sju VM-varslene som er slått på, og detaljene. **Målinger** har diagrammene.
+Siden til en VM sier hva den gjør (**Kjører**, **Slått av**, **Mal**, eller **Frakoblet** mens vCenter ikke når verten dens) og hvor den kjører, med verten og klyngen ett steg unna. **Oversikt** har **Krever oppmerksomhet** for VM-en, CPU, CPU ready, minne og disk, hendelsene og varslene som er åpne på den, hvilke av de sju VM-varslene som er slått på, og detaljene, med hvor mye av minnet som er swappet, og om verten flytter det akkurat nå (**Swapping nå**). **Målinger** har diagrammene.
 
 ### Datastores
 
@@ -346,6 +381,20 @@ processors:
 
 Collectoren leser konfigurasjonen bare når den starter: Kjør `docker compose restart oneuptime-vmware-agent`, eller `sudo systemctl restart oneuptime-vmware-agent` med systemd. vCenter-et viser deretter etikettene `team:platform` og `env:production`. Etiketter sammenlignes uten hensyn til store og små bokstaver, så en eksisterende etikett `Production` gjenbrukes i stedet for å dupliseres, og agenten fjerner aldri en etikett som noen har lagt til i OneUptime.
 
+## Overvåke flere vCenter
+
+Én agent leser ett vCenter. For å overvåke flere fra samme maskin installerer du hver i sin egen mappe, med sin egen `.env` og sine egne containernavn, for to containere kan ikke dele et navn:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+Skriptet navngir containerne til agenten etter mappen: `oneuptime-vmware-agent-vcenter2` og `oneuptime-vmware-ai-agent-vcenter2`. For å velge dem selv setter du `VMWARE_AGENT_CONTAINER_NAME` og `VMWARE_AI_AGENT_CONTAINER_NAME` når du kjører det. Det lagrer navnene i `.env`-filen til den agenten, så når du kjører skriptet igjen for å oppgradere agenten, beholdes navnene, og en agent der du en gang redigerte `container_name` i `docker-compose.yml`, beholder det navnet. Gi hver mappe sitt eget navn: Docker Compose navngir et prosjekt etter mappen alene, så skriptet avviser en mappe med samme navn som en som allerede kjører en agent et annet sted. Med Docker Compose setter du i stedet navnene i `.env`-filen til hver agent.
+
+Agentens systemd-enhet forutsetter `/opt/oneuptime-vmware-agent`: for en annen mappe lagrer du den under et annet navn, for eksempel `oneuptime-vmware-agent-vcenter2.service`, og endrer dens `WorkingDirectory`. Send mappen til diagnoseskriptet med `-d`.
+
+Hvis den første agenten publiserer porten for [syslog](#valgfritt-send-esxi-syslog), publiserer du den andres på en annen, for eksempel `5515:5514`, og peker vertene til det vCenter-et mot den. Installasjonen uten Docker kjører ingen container: der er en andre agent en andre enhet, lagret under et annet navn, der `EnvironmentFile` og `ExecStart` angir dens egen mappe, og der collectoren rapporterer sine egne målinger på en annen port enn `8890`.
+
 ## Kjør som en systemd-tjeneste
 
 Docker-installasjonen kan også kjøre under systemd, slik at den starter med maskinen og starter på nytt når den feiler. Enheten dens pakker inn Docker Compose og forutsetter at agenten ligger i `/opt/oneuptime-vmware-agent`, der installasjonsskriptet legger den:
@@ -366,7 +415,7 @@ Collectoren er festet i `docker-compose.yml` (eller, uten Docker, av utgivelsen 
 
 :::tabs
 @tab install.sh
-Kjør `install.sh` igjen: Det gjenbruker hver verdi i den eksisterende `.env`-filen din (ingenting spørres om igjen), fornyer `docker-compose.yml` og `otel-collector-config.yaml` og oppretter agenten på nytt, slik at collectoren leser den nye konfigurasjonen.
+Kjør `install.sh` igjen: Det gjenbruker hver verdi i den eksisterende `.env`-filen din (ingenting spørres om igjen), fornyer `docker-compose.yml` og `otel-collector-config.yaml` og oppretter agenten på nytt, slik at collectoren leser den nye konfigurasjonen. En agent som er installert utenfor `/opt/oneuptime-vmware-agent`, trenger mappen sin, `INSTALL_DIR=<folder> bash install.sh`, og beholder containernavnene sine.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh

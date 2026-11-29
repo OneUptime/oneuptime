@@ -102,6 +102,20 @@ jest.mock(
         getTableColumns: jest.fn().mockImplementation(() => {
           return { columns: [] };
         }),
+        /*
+         * Modules BaseAPI loads read a model's permission lists when they
+         * load: Data Security's issue groups take who may read them from
+         * DataSecurityIssue's read list (DataSecurityIssueGroups), and Ask
+         * AI's Data Security actions take who may apply a decision to
+         * similar findings from DataStoreFinding's update list
+         * (DataSecurityButtons) and who may change a store's owners from
+         * its owner rows' create and delete lists
+         * (DataSecurityStoreActionTools). This table's lists name no one.
+         */
+        createRecordPermissions: [],
+        readRecordPermissions: [],
+        updateRecordPermissions: [],
+        deleteRecordPermissions: [],
       };
     });
   },
@@ -636,6 +650,8 @@ describe("BaseAPI", () => {
         res,
         { id: "mock" },
         BaseModel,
+        // The select names no retired column (BaseAPIRetiredColumns.test.ts).
+        { retiredColumns: [] },
       );
     });
   });

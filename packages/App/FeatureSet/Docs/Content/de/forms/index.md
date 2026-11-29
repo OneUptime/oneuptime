@@ -8,6 +8,7 @@ Verwenden Sie ein Formular, wenn die Menschen, die ein Problem bemerken – oder
 - [Ihr erstes Formular anlegen](#ihr-erstes-formular-anlegen): Von einem leeren Formular zu einem Link, den Sie teilen können.
 - [Ein Formular erstellen](/docs/forms/building): Fragen, Antworttypen, ausgeblendete Fragen, Vorlagen und Branding.
 - [Was eine Einreichung erstellt](/docs/forms/on-submit): Wie aus den Antworten und den Einstellungen ein Vorfall oder ein Wartungsereignis wird.
+- [Eine Einreichung nachverfolgen](/docs/forms/follow-ups): Wer sendet, verfolgt die eigene Anfrage, schreibt Ihrem Team und fügt andere hinzu.
 - [Teilen & Sicherheit](/docs/forms/sharing-and-security): Der Link, die IP-Zulassungsliste, Ratenbegrenzungen und Fehlerbehebung.
 :::
 
@@ -19,12 +20,12 @@ flowchart TB
     page -->|Senden| checks["Schutzmaßnahmen und<br/>Prüfung der Antworten"]
     checks --> submission["Einreichung, beim<br/>Formular aufbewahrt"]
     submission --> target{"Jede Einreichung erstellt"}
-    target -->|Vorfall| incident["Vorfall, auf Statusseiten<br/>ausgeblendet"]
-    target -->|Warnung| alert["Warnung, zur Prüfung<br/>durch ihre Eigentümer"]
-    target -->|Geplante Wartung| event["Wartungsereignis, ausgeblendet,<br/>sofern nicht anders eingestellt"]
+    target -->|Vorfall| incident["Vorfall, auf<br/>Statusseiten<br/>ausgeblendet"]
+    target -->|Warnung| alert["Warnung, zur<br/>Prüfung durch<br/>ihre Eigentümer"]
+    target -->|Geplante Wartung| event["Wartungsereignis,<br/>ausgeblendet, sofern<br/>nicht anders eingestellt"]
     incident --> response["Bereitschaftsrichtlinien<br/>und Regeln laufen"]
     alert --> response
-    incident --> note["Private Notiz: wer es geschickt hat,<br/>weitere Antworten"]
+    incident --> note["Private Notiz: wer<br/>es geschickt hat,<br/>weitere Antworten"]
     alert --> note
     event --> note
 ```
@@ -290,6 +291,7 @@ Die alten Dashboard-Seiten leiten auf die neuen weiter.
 :::cards
 - [Ein Formular erstellen](/docs/forms/building): Fragen, Antworttypen, verknüpfte Felder, benutzerdefinierte Felder und die Vorschau.
 - [Was eine Einreichung erstellt](/docs/forms/on-submit): Wie aus den Antworten und den Einstellungen unter Beim Absenden ein Vorfall oder ein Wartungsereignis wird.
+- [Eine Einreichung nachverfolgen](/docs/forms/follow-ups): Wer sendet, verfolgt die eigene Anfrage, schreibt Ihrem Team und fügt andere hinzu.
 - [Teilen & Sicherheit](/docs/forms/sharing-and-security): Der Link, die IP-Zulassungsliste, Ratenbegrenzungen, Captcha und Fehlerbehebung.
 - [Einen Vorfall melden](/docs/incidents/declaring-incidents): Die anderen Wege, Vorfälle zu melden.
 :::

@@ -24,9 +24,20 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * it: a German reader read it in English, under a German title, while the
  * same banner for a maintenance event (#7930) read in German. Every reason
  * the banner gives is worded in every language now.
+ *
+ * #11141 rewrote the incident's: it says an incident declared by hand
+ * paused the checks until it is resolved, that what reaches the monitor
+ * meanwhile is listed in Monitoring Logs, not evaluated, and how to keep it
+ * checked - Keep monitoring during incidents, in Settings.
+ *
+ * #11433 rewrote the maintenance event's the same way, under the title the
+ * incident's has - "This monitor is paused", never "disabled" - in three
+ * sentences: what uptime makes of the time depends on whether the event sets
+ * a status, read from the monitor's newest status event.
  */
 
 const getItemMock: MockFunction = getJestMockFunction();
+const getListMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -35,16 +46,23 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       getItem: (...args: Array<unknown>): unknown => {
         return getItemMock(...args);
       },
+      getList: (...args: Array<unknown>): unknown => {
+        return getListMock(...args);
+      },
     },
   };
 });
 
 import DisabledWarning, {
   getMonitoringOffNotice,
+  MAINTENANCE_PAUSE_MESSAGES,
   MonitoringOffNotice,
   MonitoringOffReason,
+  PAUSED_TITLE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/DisabledWarning";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
+import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusTimeline";
+import MonitorPausedBy from "../../../Types/Monitor/MonitorPausedBy";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import {
@@ -136,18 +154,38 @@ describe("every reason the banner gives, in every language", () => {
     },
   );
 
-  // The incident's sentence, in the shape of the maintenance one beside it.
+  /*
+   * The incident's sentence: why (an incident declared by hand paused the
+   * checks), and what to do (turn on Keep monitoring during incidents), in
+   * the words the switch has in that language.
+   */
   test.each([
     [
       "de",
-      "wegen eines aktiven Vorfalls deaktiviert",
-      "beheben Sie bitte den Vorfall",
+      "Ein von Hand gemeldeter Vorfall hat die Prüfungen dieses Monitors pausiert",
+      "„Während Vorfällen weiter überwachen“ ein",
     ],
-    ["fr", "en raison d'un incident actif", "veuillez résoudre l'incident"],
-    ["es", "por un incidente activo", "resuelve el incidente"],
-    ["ko", "활성 인시던트 때문에", "인시던트를 해결하세요"],
-    ["zh-CN", "由于存在活动事件", "请解决该事件"],
-    ["ru", "из-за активного инцидента", "устраните инцидент"],
+    [
+      "fr",
+      "Un incident déclaré à la main a mis en pause les vérifications",
+      "« Continuer la surveillance pendant les incidents »",
+    ],
+    [
+      "es",
+      "Un incidente declarado a mano pausó las comprobaciones",
+      "«Mantener el monitoreo durante los incidentes»",
+    ],
+    [
+      "ko",
+      "수동으로 선언한 인시던트로 인해",
+      "'인시던트 중에도 모니터링 유지'를 켜세요",
+    ],
+    ["zh-CN", "手动声明的事件已暂停此监视器的检查", "打开“事件期间保持监控”"],
+    [
+      "ru",
+      "Инцидент, объявленный вручную, приостановил проверки",
+      "включите «Продолжать мониторинг во время инцидентов»",
+    ],
   ])(
     "%s says why, and what to do, in its own words",
     (language: string, why: string, whatToDo: string) => {
@@ -158,6 +196,47 @@ describe("every reason the banner gives, in every language", () => {
 
       expect(message).toContain(why);
       expect(message).toContain(whatToDo);
+    },
+  );
+
+  // The maintenance event's three sentences, one for each thing uptime makes of the time.
+  test.each(Object.entries(MAINTENANCE_PAUSE_MESSAGES))(
+    "the maintenance banner's sentence for %s is worded in all 17 translations",
+    (_when: string, message: string) => {
+      expect(readDashboardLocale("en")[message]).toBe(message);
+      expect(languagesLeavingInEnglish(message, readDashboardLocale)).toEqual(
+        [],
+      );
+    },
+  );
+
+  test.each(DASHBOARD_LANGUAGES)(
+    "%s: the three sentences differ, and its paused title is the incident's",
+    (language: string) => {
+      const words: Record<string, string> = readDashboardLocale(language);
+
+      expect(
+        new Set(
+          Object.values(MAINTENANCE_PAUSE_MESSAGES).map(
+            (message: string): string => {
+              return words[message]!;
+            },
+          ),
+        ).size,
+      ).toBe(3);
+
+      // One title for a pause, whatever paused the monitor.
+      expect(noticeFor(MonitoringOffReason.ScheduledMaintenance).title).toBe(
+        PAUSED_TITLE,
+      );
+      expect(noticeFor(MonitoringOffReason.ManualIncident).title).toBe(
+        PAUSED_TITLE,
+      );
+
+      // A pause is not monitoring turned off.
+      expect(words[PAUSED_TITLE]).not.toBe(
+        words[noticeFor(MonitoringOffReason.TurnedOff).title],
+      );
     },
   );
 
@@ -212,6 +291,7 @@ beforeAll(async () => {
 afterEach(() => {
   cleanup();
   getItemMock.mockReset();
+  getListMock.mockReset();
 });
 
 afterAll(async () => {
@@ -267,6 +347,86 @@ describe("the banner of a monitor held by an incident", () => {
       expect(document.body.textContent || "").not.toContain(
         "resolve the incident",
       );
+    },
+  );
+});
+
+/*
+ * The banner of a monitor a maintenance event paused, as it reads its
+ * newest status event: left out of uptime because the event sets no status,
+ * or counted as the status it sets.
+ */
+describe("the banner of a monitor a maintenance event paused", () => {
+  const latestEvent: (data: {
+    isMonitoringOff: boolean;
+    pausedBy?: MonitorPausedBy | undefined;
+  }) => MonitorStatusTimeline = (data: {
+    isMonitoringOff: boolean;
+    pausedBy?: MonitorPausedBy | undefined;
+  }): MonitorStatusTimeline => {
+    const row: MonitorStatusTimeline = new MonitorStatusTimeline(
+      ObjectID.generate(),
+    );
+    row.isMonitoringOff = data.isMonitoringOff;
+
+    if (data.pausedBy) {
+      row.pausedBy = data.pausedBy;
+    }
+
+    return row;
+  };
+
+  test.each(
+    PAGE_LANGUAGES.flatMap((language: string) => {
+      return [
+        [
+          language,
+          "left out",
+          latestEvent({
+            isMonitoringOff: true,
+            pausedBy: MonitorPausedBy.ScheduledMaintenance,
+          }),
+          MAINTENANCE_PAUSE_MESSAGES.leftOutOfUptime,
+        ],
+        [
+          language,
+          "counted",
+          latestEvent({ isMonitoringOff: false }),
+          MAINTENANCE_PAUSE_MESSAGES.countedInUptime,
+        ],
+      ] as Array<[string, string, MonitorStatusTimeline, string]>;
+    }),
+  )(
+    "%s, its time %s: its title and its sentence in the reader's language, no English left",
+    async (
+      language: string,
+      _what: string,
+      latest: MonitorStatusTimeline,
+      message: string,
+    ) => {
+      await inLanguage(language);
+      getItemMock.mockResolvedValue(
+        MONITOR_FOR_REASON[MonitoringOffReason.ScheduledMaintenance] as never,
+      );
+      getListMock.mockResolvedValue({ data: [latest], count: 1 } as never);
+
+      const words: Record<string, string> = readDashboardLocale(language);
+
+      render(
+        <DisabledWarning
+          monitorId={new ObjectID("11111111-1111-4111-8111-111111111112")}
+        />,
+      );
+      await flush();
+
+      expect(screen.getByText(words[message]!)).toBeInTheDocument();
+      expect(screen.getByText(words[PAUSED_TITLE]!)).toBeInTheDocument();
+
+      const text: string = document.body.textContent || "";
+
+      expect(text).not.toContain("A maintenance event in progress");
+      expect(text).not.toContain("This monitor is");
+      expect(text).not.toContain("disabled");
     },
   );
 });

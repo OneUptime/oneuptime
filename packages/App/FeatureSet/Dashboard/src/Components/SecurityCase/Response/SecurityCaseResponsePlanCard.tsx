@@ -86,6 +86,7 @@ import {
 import {
   STEP_CHECK_FACT_MARK_STYLES,
   StepCheckFactMarkStyle,
+  StepCheckLinkAccess,
   StepCheckLinkTarget,
   canConfirmStep,
   getStepCheckDocsUrl,
@@ -95,6 +96,7 @@ import {
   isCheckExplainedInline,
   isDoneAnyway,
   isDoneByCheckOnly,
+  isMarkedFactUnderLine,
   readCheckSentence,
 } from "./SecurityCaseResponseChecks";
 import {
@@ -125,8 +127,10 @@ import {
   ResponseStepCompletion,
   ResponseText,
 } from "./SecurityCaseResponseTypes";
+import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import SecurityBlock from "Common/Models/DatabaseModels/SecurityBlock";
 import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
+import SecurityEventConnection from "Common/Models/DatabaseModels/SecurityEventConnection";
 import { isSecurityCaseTaken } from "Common/Utils/SecurityCase/ResponsePlan/ResponsePlanInputs";
 import SecurityCaseStepCheck from "Common/Models/DatabaseModels/SecurityCaseStepCheck";
 import SecurityCasePullRequest from "Common/Models/DatabaseModels/SecurityCasePullRequest";
@@ -410,6 +414,30 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
   const mayBlockUntilLifted: boolean = PermissionGate.holdsAnyOf(
     BLOCK_ADMIN_PERMISSIONS,
   );
+  /*
+   * Whether the reader may see Cloud > Connect (#11039) and Security
+   * Events > Connections (#11376), and change a connection there: a step's
+   * line links to one only then, and words the link by what the reader may
+   * do on it.
+   */
+  const linkAccess: StepCheckLinkAccess = {
+    cloudConnections: {
+      mayRead: PermissionGate.check(new CloudConnection(), ModelAction.Read)
+        .isAllowed,
+      mayUpdate: PermissionGate.check(new CloudConnection(), ModelAction.Update)
+        .isAllowed,
+    },
+    securityEventConnections: {
+      mayRead: PermissionGate.check(
+        new SecurityEventConnection(),
+        ModelAction.Read,
+      ).isAllowed,
+      mayUpdate: PermissionGate.check(
+        new SecurityEventConnection(),
+        ModelAction.Update,
+      ).isAllowed,
+    },
+  };
 
   /*
    * The case's addresses its block steps are about (#10342): its public
@@ -1100,26 +1128,72 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
   };
 
   // A link of the evidence: a page of the Dashboard, or the product's own, in a new tab.
+  const renderLinkTo: (
+    target: StepCheckLinkTarget,
+    data: { key: number; dataTestId: string },
+  ) => ReactElement = (
+    target: StepCheckLinkTarget,
+    data: { key: number; dataTestId: string },
+  ): ReactElement => {
+    return (
+      <Link
+        key={data.key}
+        to={target.url || target.route}
+        openInNewTab={Boolean(target.url)}
+        className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
+        dataTestId={data.dataTestId}
+      >
+        {translator.translateTemplate(target.title, target.values)}
+      </Link>
+    );
+  };
+
   const renderCheckLink: (link: ResponseLink, index: number) => ReactElement = (
     link: ResponseLink,
     index: number,
   ): ReactElement => {
-    const target: StepCheckLinkTarget | null = getStepCheckLinkTarget(link);
+    const target: StepCheckLinkTarget | null = getStepCheckLinkTarget(
+      link,
+      linkAccess,
+    );
 
     if (!target) {
       return <React.Fragment key={index} />;
     }
 
+    return renderLinkTo(target, {
+      key: index,
+      dataTestId: SECURITY_CASE_RESPONSE_TEST_IDS.checkLink,
+    });
+  };
+
+  /*
+   * A fact's own link, after its words (#11039): where what the line says
+   * to change is changed - the AWS connection's form - for a reader who may
+   * see it.
+   */
+  const renderFactLink: (
+    fact: SecurityCaseStepCheckSentence,
+  ) => ReactElement = (fact: SecurityCaseStepCheckSentence): ReactElement => {
+    const target: StepCheckLinkTarget | null = fact.link
+      ? getStepCheckLinkTarget(fact.link, linkAccess)
+      : null;
+
+    if (!target) {
+      return <></>;
+    }
+
+    // Its words kept on one line: "Edit Connection" never breaks at its space.
     return (
-      <Link
-        key={index}
-        to={target.url || target.route}
-        openInNewTab={Boolean(target.url)}
-        className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
-        dataTestId={SECURITY_CASE_RESPONSE_TEST_IDS.checkLink}
-      >
-        {translator.translateTemplate(target.title, target.values)}
-      </Link>
+      <>
+        {" "}
+        <span className="whitespace-nowrap">
+          {renderLinkTo(target, {
+            key: 0,
+            dataTestId: SECURITY_CASE_RESPONSE_TEST_IDS.checkFactLink,
+          })}
+        </span>
+      </>
     );
   };
 
@@ -1162,12 +1236,23 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
               index: number,
             ): ReactElement => {
               if (!isMarked) {
-                return <li key={index}>{sentenceText(fact)}</li>;
+                return (
+                  <li key={index}>
+                    {sentenceText(fact)}
+                    {renderFactLink(fact)}
+                  </li>
+                );
               }
 
               const mark: StepCheckFactMarkStyle | null = fact.mark
                 ? STEP_CHECK_FACT_MARK_STYLES[fact.mark]
                 : null;
+              /*
+               * A marked line under a change's - a way in open to anyone
+               * (#11378) - starts where the change's words do, its mark
+               * there, so it reads as part of the change above.
+               */
+              const isMarkedUnderLine: boolean = isMarkedFactUnderLine(fact);
 
               return (
                 <li
@@ -1176,6 +1261,11 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
                   data-testid={SECURITY_CASE_RESPONSE_TEST_IDS.checkFact}
                   data-fact-mark={fact.mark || ""}
                 >
+                  {isMarkedUnderLine ? (
+                    <span className="h-4 w-4 flex-none" aria-hidden="true" />
+                  ) : (
+                    <></>
+                  )}
                   {mark ? (
                     <Icon
                       icon={mark.icon}
@@ -1186,12 +1276,14 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
                   )}
                   <span
                     className={`min-w-0 break-words ${
-                      fact.mark === StepCheckFactMark.HowToCheck
+                      fact.mark === StepCheckFactMark.HowToCheck ||
+                      fact.mark === StepCheckFactMark.Exposed
                         ? "text-gray-700"
                         : ""
                     }`}
                   >
                     {sentenceText(fact)}
+                    {renderFactLink(fact)}
                   </span>
                 </li>
               );

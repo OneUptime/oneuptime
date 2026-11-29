@@ -101,6 +101,8 @@ VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 Ein Passwort mit `$`, `#`, Leerzeichen oder Anführungszeichen gehört in einfache Anführungszeichen (siehe [vCenter lehnt die Anmeldung ab](#fehlerbehebung)). Starten Sie den Agent:
@@ -185,7 +187,7 @@ Everything is ready. Begin running and processing data.
 
 ### Das vCenter in OneUptime finden
 
-Es wird nichts gesendet, bis der erste vollständige Durchlauf des Inventars abgeschlossen ist; warten Sie also ein Erfassungsintervall ab (standardmäßig 2 Minuten). Öffnen Sie dann **Produkte → Infrastruktur → VMware → Alle vCenter**: Das vCenter ist da, mit seinen Rechenzentren, Clustern, ESXi-Hosts, virtuellen Maschinen, Datastores und Ressourcenpools. Seine Seite **Topologie** zeichnet alles als eine Karte und markiert, was Aufmerksamkeit erfordert: siehe [Topologie](/docs/telemetry/topology#die-eigene-karte-einer-ressource-öffnen).
+Es wird nichts gesendet, bis der erste vollständige Durchlauf des Inventars abgeschlossen ist; warten Sie also ein Erfassungsintervall ab (standardmäßig 2 Minuten). Öffnen Sie dann **Produkte → Infrastruktur → VMware → Alle vCenter**: Das vCenter ist da, mit seinen Rechenzentren, Clustern, ESXi-Hosts, virtuellen Maschinen, Datastores und Ressourcenpools. Seine Seite **Topologie** zeichnet alles als eine Karte und markiert, was Aufmerksamkeit erfordert: siehe [Topologie](/docs/telemetry/topology#die-eigene-karte-einer-ressource-öffnen). Im **Inventar** ist jede VM, jeder ESXi-Host, jeder Cluster und jeder Datastore ein Element mit dem Namen, den vCenter ihm gibt, und unter dem Namen steht, wo es sich befindet: bei einer VM ihr Host und ihr Cluster, bei einem Host sein Cluster und sein Rechenzentrum.
 :::
 
 ## Umgebungsvariablen
@@ -202,6 +204,8 @@ Docker Compose liest diese aus der `.env` neben `docker-compose.yml`; die system
 | `VCENTER_PASSWORD` | Ja | Das Passwort dieses Benutzers. Enthält es `$`, `#`, Leerzeichen oder Anführungszeichen, setzen Sie es in der `.env` der Docker-Installation in einfache Anführungszeichen (`install.sh` erledigt das für Sie) und in der der systemd-Installation in doppelte (siehe [Fehlerbehebung](#fehlerbehebung)). |
 | `VCENTER_INSECURE_SKIP_VERIFY` | Nein | `true` akzeptiert das standardmäßige selbstsignierte (VMCA-)Zertifikat des vCenter; `false` lässt die TLS-Prüfung eingeschaltet. Standard ist `false`. |
 | `VCENTER_COLLECTION_INTERVAL` | Nein | Wie oft das gesamte Inventar gelesen wird. Erhöhen Sie es bei sehr großen vCenter auf `5m` oder `10m`. Standard ist `2m`. |
+| `VMWARE_AGENT_CONTAINER_NAME` | Nein | Der Containername des Collectors. Standard ist `oneuptime-vmware-agent`. Der Agent eines zweiten vCenter auf demselben Rechner braucht eigene Namen, siehe [Mehrere vCenter überwachen](#mehrere-vcenter-überwachen). Das Installationsskript benennt die Container eines neuen Agents nach seinem Ordner, sofern Sie sie nicht setzen, und behält sie bei, wenn Sie das Skript erneut ausführen. |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | Nein | Der Containername des KI-Agents. Standard ist `oneuptime-vmware-ai-agent`, bei einem zweiten Agent ein Name neben dem seines Collectors, etwa `oneuptime-vmware-ai-agent-vcenter2`. |
 
 Die eigenen Einstellungen des KI-Agents stehen unter [KI-Agent](#ki-agent).
 
@@ -246,7 +250,7 @@ Der Receiver sendet keine Metrik für den Betriebszustand einer VM. Er sendet `v
 
 Die **Übersicht** beantwortet zuerst die Frage, ob dieses vCenter gesund ist. Ihr Kopfbereich zeigt, ob Daten ankommen und wie es um das vCenter steht: **Fehlerfrei**, **Beeinträchtigt**, solange etwas einen Blick braucht, **Fehlerhaft**, solange etwas sofort jemanden braucht, oder **Integrität unbekannt**, solange das vCenter getrennt ist, denn seine letzte Meldung ist dann nicht mehr die Wahrheit. Ihre Chips zählen die Rechenzentren, die Cluster, die ESXi-Hosts, die vCenter erreicht, von allen, die eingeschalteten VMs von allen, die Vorlagen und die Datastores, und alle außer den Rechenzentren öffnen ihre Liste.
 
-Danach folgt **Erfordert Aufmerksamkeit**: alles, was jemanden braucht, das Dringendste zuerst, jeweils mit dem Grund und einen Schritt von seiner Seite entfernt. Ein ESXi-Host, den vCenter nicht erreicht, ein Datastore, der zu mehr als 90 % voll ist, und eine VM, deren Arbeitsspeicher ihr Host auf die Festplatte auslagert, sind kritisch. Ein Host, der zu mehr als 90 % ausgelastet ist, ein Datastore, der zu mehr als 80 % voll ist, eine VM, die auf eine freie CPU wartet oder deren Arbeitsspeicher der Host zurückholt, ein Cluster mit Hosts, die nicht effektiv sind, oder ohne den Arbeitsspeicher, um einen davon zu verlieren, und die Alarme, die vCenter in jedem Rechenzentrum zählt, brauchen einen Blick. Jeder Schwellenwert ist der, bei dem seine [Warnungsvorlage](/docs/monitor/vmware-monitor#fertige-warnungsvorlagen) auslöst. Braucht nichts Aufmerksamkeit, gibt es keine Karte.
+Danach folgt **Erfordert Aufmerksamkeit**: alles, was jemanden braucht, das Dringendste zuerst, jeweils mit dem Grund und einen Schritt von seiner Seite entfernt. Ein ESXi-Host, den vCenter nicht erreicht, ein Datastore, der zu mehr als 90 % voll ist, und eine VM, deren Arbeitsspeicher ihr Host gerade auslagert, sind kritisch. Ein Host, der zu mehr als 90 % ausgelastet ist, ein Datastore, der zu mehr als 80 % voll ist, eine VM, die auf eine freie CPU wartet, deren Arbeitsspeicher der Host zurückholt oder die ausgelagerten Arbeitsspeicher zurückliest oder mehr als 1 GiB davon behält, ein Cluster mit Hosts, die nicht effektiv sind, oder ohne den Arbeitsspeicher, um einen davon zu verlieren, und die Alarme, die vCenter in jedem Rechenzentrum zählt, brauchen einen Blick. Jeden dieser Schwellenwerte kann Ihr Projekt ändern oder ausschalten: siehe [Integritätsregeln](#integritätsregeln). Braucht nichts Aufmerksamkeit, gibt es keine Karte.
 
 Darunter stehen die effektiven Hosts, Host-CPU und -Arbeitsspeicher nach Kapazität gewichtet, der vollste Datastore und die schlechteste CPU-Ready-Zeit einer VM, mit ihren Diagrammen; **ESXi-Hosts**, Status und Last jedes Hosts, einen Schritt von seiner Seite entfernt; und die größten Verbraucher.
 
@@ -263,6 +267,37 @@ vCenter meldet die CPU- und Arbeitsspeichernutzung eines Hosts nur, solange der 
 | **Ausgeschaltet oder im Standby** | Er meldet keine Nutzung, und sein Rechenzentrum hat ausgeschaltete Hosts und andere im Standby. |
 | **Keine Nutzung gemeldet** | Er meldet keine Nutzung, und was sein Rechenzentrum zählt, sagt nicht, warum. Er braucht einen Blick. |
 | **Meldet nicht** | vCenter hat ihn seit mehr als 15 Minuten nicht gemeldet. |
+
+### Ausgelagerter Arbeitsspeicher ist keine laufende Auslagerung
+
+`vcenter.vm.memory.swapped` ist, wie viel vom Arbeitsspeicher einer VM in der Swap-Datei ihres Hosts liegt. ESXi lässt eine ausgelagerte Seite dort, bis die VM wieder darauf zugreift, daher kann eine VM ein paar MiB noch wochenlang ausgelagert behalten, nachdem der Speicherdruck vorbei ist, der sie dorthin gebracht hat. Arbeitsspeicher, der von früher übrig ist, ist für sich allein kein Problem: Ein Host, der gerade Arbeitsspeicher auslagert, schon.
+
+Weder der Receiver `vcenter` des Agents noch eine Sonde sendet eine Auslagerungsrate, daher leitet OneUptime sie daraus ab, wie sich der ausgelagerte Arbeitsspeicher einer VM zwischen zwei Meldungen verändert. Die Seite einer VM zeigt unter **Auslagerung jetzt**, in welche Richtung er sich bewegt. Mit den Standardregeln:
+
+| Ausgelagerter Arbeitsspeicher einer VM | Erfordert Aufmerksamkeit zeigt |
+| --- | --- |
+| Wächst: Der Host lagert ihn gerade aus | Kritisch |
+| Schrumpft schneller als 1 MiB/s: Die VM liest ausgelagerten Arbeitsspeicher zurück | Braucht einen Blick |
+| Bleibt gleich, mehr als 1 GiB davon | Braucht einen Blick, als früher ausgelagert |
+| Bleibt gleich, 1 GiB oder weniger | Nichts |
+
+Eine Rate braucht zwei Meldungen, die weniger als 15 Minuten auseinanderliegen, daher sagt die erste Meldung einer VM, oder eine nach einer Lücke, nur, wie viel ausgelagert ist. Ein Ressourcenpool braucht nur einen Blick, solange sein Arbeitsspeicher ausgelagert wird.
+
+### Integritätsregeln
+
+Jeder Schwellenwert oben ist eine Regel, die Ihr Projekt ändern kann: Öffnen Sie **Produkte → Infrastruktur → VMware**, dann **Einstellungen → Integritätsregeln**. Die Regeln gelten für jedes vCenter des Projekts: **Erfordert Aufmerksamkeit**, die Seite jedes Objekts, die Spalte Status und die Balken der Listen sowie die Topologie. Die Kacheln der Übersicht, die über Hosts oder VMs mitteln, behalten eigene Schwellenwerte. Lassen Sie einen Schwellenwert leer, um seine Regel auszuschalten. Was keinen Schwellenwert hat, wird immer angezeigt: ein Host, den vCenter nicht erreicht, ein Cluster ohne den Arbeitsspeicher, um einen Host zu verlieren, und die Alarme, die vCenter zählt.
+
+| Karte | Regel | Standard |
+| --- | --- | --- |
+| **Ausgelastete ESXi-Hosts** | CPU, Arbeitsspeicher | Eine Warnung über jeweils 90 % |
+| **Volle Datenspeicher** | Belegter Speicherplatz | Eine Warnung über 80 %, kritisch über 90 % |
+| **VM-Auslagerung** | Aktuelles Auslagern | Kritisch über 0 KiB/s: jedes Auslagern |
+| **VM-Auslagerung** | Zurücklesen von ausgelagertem Arbeitsspeicher | Eine Warnung über 1024 KiB/s |
+| **VM-Auslagerung** | Früher ausgelagert, derzeit keine Auslagerung | Eine Warnung über 1024 MiB |
+| **VM-Ballooning und CPU Ready** | Per Ballooning zurückgeholter Arbeitsspeicher, CPU Ready | Eine Warnung über 0 MiB (jedes Ballooning), über 10 % |
+| **Auslagerung in Ressourcenpools** | Aktuelles Auslagern | Eine Warnung über 0 KiB/s: jedes Auslagern |
+
+Die Standardwerte sind die Schwellenwerte, bei denen die [Warnungsvorlagen](/docs/monitor/vmware-monitor#fertige-warnungsvorlagen) auslösen, außer beim Auslagern: Die Vorlage VM Memory Swapping löst bei jedem ausgelagerten Arbeitsspeicher aus. Eine Regel zu ändern ändert, was die Seiten markieren, nicht Ihre Monitore, die ihre eigenen Kriterien behalten.
 
 ### ESXi-Hosts
 
@@ -285,7 +320,7 @@ Die sechs Host-Warnungen (ein Host, der nicht reagiert, CPU- und Arbeitsspeicher
 
 Ausgeschaltete virtuelle Maschinen und Vorlagen werden ebenfalls aufgeführt. vCenter meldet CPU-Zähler nur für eingeschaltete VMs, daher zeigen ihre CPU-Spalten N/A statt einer irreführenden Null.
 
-Die Seite einer VM sagt, was sie tut (**Wird ausgeführt**, **Ausgeschaltet**, **Vorlage** oder **Getrennt**, solange vCenter ihren Host nicht erreicht), und wo sie läuft, mit ihrem Host und ihrem Cluster einen Schritt entfernt. Ihre **Übersicht** zeigt **Erfordert Aufmerksamkeit** für die VM, ihre CPU, ihr CPU Ready, ihren Arbeitsspeicher und ihre Festplatte, die offenen Vorfälle und Warnungen der VM, welche der sieben VM-Warnungen eingeschaltet sind, und ihre Details. **Metriken** zeigt ihre Diagramme.
+Die Seite einer VM sagt, was sie tut (**Wird ausgeführt**, **Ausgeschaltet**, **Vorlage** oder **Getrennt**, solange vCenter ihren Host nicht erreicht), und wo sie läuft, mit ihrem Host und ihrem Cluster einen Schritt entfernt. Ihre **Übersicht** zeigt **Erfordert Aufmerksamkeit** für die VM, ihre CPU, ihr CPU Ready, ihren Arbeitsspeicher und ihre Festplatte, die offenen Vorfälle und Warnungen der VM, welche der sieben VM-Warnungen eingeschaltet sind, und ihre Details, mit der Angabe, wie viel ihres Arbeitsspeichers ausgelagert ist und ob der Host ihn gerade verschiebt (**Auslagerung jetzt**). **Metriken** zeigt ihre Diagramme.
 
 ### Datastores
 
@@ -346,6 +381,20 @@ processors:
 
 Der Collector liest seine Konfiguration nur beim Start: Führen Sie `docker compose restart oneuptime-vmware-agent` aus, oder mit systemd `sudo systemctl restart oneuptime-vmware-agent`. Das vCenter zeigt dann die Labels `team:platform` und `env:production`. Labels werden ohne Rücksicht auf Groß- und Kleinschreibung verglichen, daher wird ein vorhandenes Label `Production` wiederverwendet statt dupliziert, und der Agent entfernt nie ein Label, das jemand in OneUptime hinzugefügt hat.
 
+## Mehrere vCenter überwachen
+
+Ein Agent liest ein vCenter. Um mehrere vom selben Rechner aus zu überwachen, installieren Sie jeden in einen eigenen Ordner, mit eigener `.env` und eigenen Containernamen, denn zwei Container können sich keinen Namen teilen:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+Das Skript benennt die Container des Agents nach dem Ordner: `oneuptime-vmware-agent-vcenter2` und `oneuptime-vmware-ai-agent-vcenter2`. Um sie selbst zu wählen, setzen Sie `VMWARE_AGENT_CONTAINER_NAME` und `VMWARE_AI_AGENT_CONTAINER_NAME`, wenn Sie es ausführen. Es hinterlegt die Namen in der `.env` dieses Agents, sodass sie ein erneuter Aufruf des Skripts zum Aktualisieren des Agents beibehält, und ein Agent, dessen `container_name` Sie einmal in `docker-compose.yml` bearbeitet haben, behält diesen Namen. Geben Sie jedem Ordner einen eigenen Namen: Docker Compose benennt ein Projekt allein nach seinem Ordner, daher lehnt das Skript einen Ordner ab, der so heißt wie einer, in dem bereits anderswo ein Agent läuft. Setzen Sie bei Docker Compose stattdessen die Namen in der `.env` jedes Agents.
+
+Die systemd-Unit geht von `/opt/oneuptime-vmware-agent` aus: Speichern Sie sie für einen anderen Ordner unter einem anderen Namen, etwa `oneuptime-vmware-agent-vcenter2.service`, und ändern Sie ihr `WorkingDirectory`. Übergeben Sie den Ordner mit `-d` an das Diagnoseskript.
+
+Veröffentlicht der erste Agent den Port für [Syslog](#optional-esxi-syslog-senden), veröffentlichen Sie den des zweiten auf einem anderen, etwa `5515:5514`, und richten Sie die Hosts dieses vCenter darauf aus. Die Installation ohne Docker führt keinen Container aus: Ein zweiter Agent ist dort eine zweite Unit, unter einem anderen Namen gespeichert, deren `EnvironmentFile` und `ExecStart` ihren eigenen Ordner nennen und deren Collector seine eigenen Metriken auf einem anderen Port als `8890` meldet.
+
 ## Als systemd-Dienst ausführen
 
 Auch die Docker-Installation kann unter systemd laufen, damit sie mit dem Rechner startet und bei einem Fehler neu startet. Ihre Unit umschließt Docker Compose und geht davon aus, dass der Agent in `/opt/oneuptime-vmware-agent` liegt, wo das Installationsskript ihn ablegt:
@@ -366,7 +415,7 @@ Der Collector ist in `docker-compose.yml` festgelegt (oder, ohne Docker, durch d
 
 :::tabs
 @tab install.sh
-Führen Sie `install.sh` erneut aus: Es verwendet jeden Wert Ihrer vorhandenen `.env` wieder (es wird nichts erneut abgefragt), erneuert `docker-compose.yml` und `otel-collector-config.yaml` und erstellt den Agent neu, damit der Collector seine neue Konfiguration liest.
+Führen Sie `install.sh` erneut aus: Es verwendet jeden Wert Ihrer vorhandenen `.env` wieder (es wird nichts erneut abgefragt), erneuert `docker-compose.yml` und `otel-collector-config.yaml` und erstellt den Agent neu, damit der Collector seine neue Konfiguration liest. Ein Agent, der außerhalb von `/opt/oneuptime-vmware-agent` installiert ist, braucht seinen Ordner, `INSTALL_DIR=<folder> bash install.sh`, und behält seine Containernamen.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh

@@ -1,10 +1,10 @@
 # Data Security Checks and Issues
 
-Data Security runs 34 checks on every store, in nine groups. A check reads what is known about one store - how it is configured, what was found in it, who can reach it, where it lives - and passes, fails or cannot tell. A failing check opens one issue on that store, and the issue closes by itself once the check passes. This page lists every check, how an issue's severity and risk score are worked out, and what happens to an issue over its life. Security Events, Network Flows and Security Address Vault are OneUptime's own, kept for your security: declared, never scanned or checked (see [Stores OneUptime keeps for your security](/docs/data-security/compliance#stores-oneuptime-keeps-for-your-security)).
+Data Security runs 35 checks on every store, in nine groups. A check reads what is known about one store - how it is configured, what was found in it, who can reach it, where it lives - and passes, fails or cannot tell. A failing check opens one issue on that store, and the issue closes by itself once the check passes. This page lists every check, how an issue's severity and risk score are worked out, and what happens to an issue over its life. Security Events, Network Flows and Security Address Vault are OneUptime's own, kept for your security: declared, never scanned or checked (see [Stores OneUptime keeps for your security](/docs/data-security/compliance#stores-oneuptime-keeps-for-your-security)).
 
 :::cards
 - [How a check decides](#how-a-check-decides): Pass, fail or cannot tell, and how bad a failure is.
-- [Every check](#every-check): All 34, with what each one checks and how to fix it.
+- [Every check](#every-check): All 35, with what each one checks and how to fix it.
 - [Risk score](#risk-score): How issues are ordered inside a severity.
 - [What happens to an issue](#what-happens-to-an-issue): Open, resolved, accepted, not an issue, how each was resolved, and fixes followed to production.
 - [OneUptime AI's analysis](#oneuptime-ais-analysis): Whether an issue is real, what it puts at risk, what the fix would break and the shortest path to fixed.
@@ -22,6 +22,8 @@ Each check reads facts about a store and answers one of four ways:
 | Fail | The check finds the problem, and says what it saw in one sentence: the issue's evidence. | An issue opens, or the open one is brought up to date. |
 | Cannot tell | A fact could not be read: a permission the role does not have, a call that failed. | Nothing changes: an open issue stays open, because nobody may conclude a problem is fixed when OneUptime could not look. |
 | Does not apply | The store's kind has no such setting. | An open issue is resolved. |
+
+A fact that cannot be known from where it was read is not guessed either: whether the internet reaches a store asked from inside your network, or whether a cluster's anonymous user may write, which only a write would tell. Its check cannot tell, and that line of the store's **Configuration** says **Can't be checked**.
 
 ### Severity follows the data
 
@@ -45,6 +47,7 @@ Severity is given for Restricted, Confidential, Internal and Public data, in tha
 | A snapshot of it can be restored by anyone (`snapshot-public`) | Database, Snapshot | A database snapshot is shared publicly, so any cloud account can restore a full copy. | Critical / Critical / Critical / High | Make the snapshot private. |
 | A snapshot of it is shared with other accounts (`snapshot-shared-externally`) | Database, Snapshot | A database snapshot is shared with accounts outside your connected ones. | High / High / Medium / Low | Stop sharing the snapshot with the accounts that should not have it. |
 | Accounts outside your organization can reach it (`shared-with-external-accounts`) | Every store but telemetry | The store's policy grants access to accounts, tenants or projects that are not connected to OneUptime. | High / High / Medium / Low | Review each outside principal, and remove the ones that do not need access. |
+| Anyone who reaches it can read it without credentials (`readable-without-credentials`) | Search | It answered OneUptime without credentials: whoever can reach its address can read its data, and change it when it has no access control at all. | Critical / High / Medium / Low | Turn on the cluster's security, take every role from its anonymous user, and give each application its own read-only user. A cluster that takes writes without credentials is Critical on Restricted and Confidential data, and High on any other. |
 
 ### Encryption
 
@@ -123,7 +126,7 @@ risk = severity + 10 × exposure + 6 × volume + 5 × activity + 4 × production
 | Factor | Points |
 | --- | --- |
 | Severity | 75 for Critical, 50 for High, 25 for Medium, 0 for Low |
-| Exposure | 10 for Public, 8 for Other accounts, 6 for Internet reachable, 3 for Unknown, 0 for Private |
+| Exposure | 10 for Public, 8 for Other accounts, 6 for Internet reachable, 3 for Unknown, Not checked yet or Can't be checked, 0 for Private |
 | Volume | Up to 6, by the store's estimated sensitive records on a log scale: 1 for 10 records, 3 for 1,000, 5 for a million, 6 for ten million or more |
 | Activity | 5 when Security Operations saw detections on the store in the last week |
 | Production | 4 for a store in production |
@@ -269,7 +272,7 @@ A telemetry issue - **Sensitive data is reaching your telemetry** or **Secrets a
 
 - **What and where.** Each data type with its sensitivity, and the place in the telemetry it sits: an attribute such as `attributes.user.pps`, a log's body, an exception's message, a prompt. Under it, how many of the sampled values matched, when a scan last saw it, and its masked samples. The service, or the RUM application, links to its logs, traces, metrics, exceptions or session replays.
 - **The records it was found in.** **Show the records it was seen in** shows the very records the last scan found it in - each scan keeps up to 10 of them with the finding - or, for a finding from before scans kept them, the records written in the hour that scan read. Each shows its line - a log line, a span's attribute, an exception's message, a prompt - cut around the data, which is highlighted, with every sensitive value in it masked as a finding's samples are, and says what the record is (a log line and its severity, a span and its name, an exception and its type, an AI call, a session, a metric's data point and its metric), when it was written and which service sent it. Each opens where OneUptime already shows it: **Open trace** focuses the trace view on the span, **Open in Logs** opens that very line in the logs explorer, above its span's lines in the minutes around it, **Open exception** shows the exception's group, **Open session replay** plays the session, and **Open in Metrics** opens the metrics explorer on the point's metric, grouped by the attribute the data is under. The first three records show, the rest a click away, and the first finding shows its records when the page opens. Once the telemetry's retention no longer keeps them, the finding says so and shows its masked samples instead.
-- **Scrub It.** Beside each finding not yet masked, **Scrub It** makes the rule that masks it at ingest (see [Scrub It](/docs/data-security/telemetry#scrub-it)). Where no rule can, as for a metric's name or a session's own details, it says why instead, and on a metric's name **Drop This Metric** can stop storing those metrics until the code is fixed (see [Drop This Metric](/docs/data-security/telemetry#drop-this-metric)). A finding already scrubbed stays on the list, marked **Scrubbed**, or **Dropped** for a metric's name, so you see what is left. The issue resolves on its own once every finding behind it is scrubbed and the store is checked again.
+- **Scrub It.** Beside each finding not yet masked, **Scrub It** makes the rule that masks it at ingest (see [Scrub It](/docs/data-security/telemetry#scrub-it)). Where no rule can, as for a metric's name or a session's user, traits and attributes, it says why instead, and on a metric's name **Drop This Metric** can stop storing those metrics until the code is fixed (see [Drop This Metric](/docs/data-security/telemetry#drop-this-metric)). A finding already scrubbed stays on the list, marked **Scrubbed**, or **Dropped** for a metric's name, so you see what is left. The issue resolves on its own once every finding behind it is scrubbed and the store is checked again.
 
 **Data Security > In Your Telemetry** lists the findings of every service's telemetry, the ones no rule masks first. Each row's **Show Records** opens the same records beside the list, with **Scrub It** under them, for someone who may read masked samples.
 

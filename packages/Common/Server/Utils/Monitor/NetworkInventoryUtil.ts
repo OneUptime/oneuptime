@@ -21,6 +21,7 @@ import EndpointAttachmentUtil, {
   EndpointAttachmentResult,
 } from "../../../Utils/Monitor/EndpointAttachmentUtil";
 import SnmpSystemInfo from "../../../Types/Monitor/SnmpMonitor/SnmpSystemInfo";
+import SnmpTrapReceiverUtil from "../../../Types/Probe/SnmpTrapReceiver";
 import SnmpEntityInfo from "../../../Types/Monitor/SnmpMonitor/SnmpEntityInfo";
 import SnmpVendorTemplateUtil, {
   SnmpVendorTemplate,
@@ -78,6 +79,7 @@ export const INVENTORY_COMPARED_COLUMNS: Array<keyof NetworkDevice> = [
   "sysObjectId",
   "sysLocation",
   "sysContact",
+  "snmpEngineId",
   "lastRebootedAt",
   "vendor",
   "deviceModel",
@@ -527,6 +529,23 @@ export default class NetworkInventoryUtil {
       }
       if (systemInfo?.sysContact) {
         deviceUpdate["sysContact"] = systemInfo.sysContact.substring(0, 100);
+      }
+
+      /*
+       * The agent's SNMPv3 engine ID: what the device's SNMPv3 traps are
+       * sent as, which tells it apart from devices that send traps from the
+       * same address (#11172). An SNMPv3 poll reads it from its own
+       * discovery, a v1 or v2c poll from the device's own agent, over its
+       * community or by SNMPv3 discovery at its polling address (#11405) -
+       * only ever its own poll, never a trap. Taken at every poll that read
+       * one, so a replaced device's new ID is taken at its next one; a poll
+       * that read none leaves the last one as it was.
+       */
+      const snmpEngineId: string | null =
+        SnmpTrapReceiverUtil.normalizeEngineId(systemInfo?.snmpEngineId);
+
+      if (snmpEngineId) {
+        deviceUpdate["snmpEngineId"] = snmpEngineId;
       }
       /*
        * The uptime was read when the poll was, so it is counted back from

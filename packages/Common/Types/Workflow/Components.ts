@@ -19,6 +19,8 @@ import JavaScriptComponents from "./Components/JavaScript";
 import JavaScriptCheckComponents from "./Components/JavaScriptCheck";
 import LogComponents from "./Components/Log";
 import ManualComponents from "./Components/Manual";
+import MarkdownFilesComponents from "./Components/MarkdownFiles";
+import RecordAttachmentsComponents from "./Components/RecordAttachments";
 import MattermostComponents from "./Components/Mattermost";
 import MicrosoftTeamsComponents from "./Components/MicrosoftTeams";
 import OpenStackComponents, {
@@ -66,6 +68,8 @@ const components: Array<ComponentMetadata> = [
   ...ManualComponents,
   ...MicrosoftTeamsComponents,
   ...SleepComponents,
+  ...MarkdownFilesComponents,
+  ...RecordAttachmentsComponents,
 ];
 
 export default components;

@@ -44,6 +44,8 @@ enum EmailTemplateType {
    * ProbeMajorReleaseNotice).
    */
   ProbeMajorReleaseBehind = "ProbeMajorReleaseBehind.hbs",
+  // A cloud budget passed an early threshold (#11008).
+  CloudBudgetThresholdPassed = "CloudBudgetThresholdPassed.hbs",
   AIAgentConnectionStatusChange = "AIAgentConnectionStatusChange.hbs",
   AIAgentOwnerAdded = "AIAgentOwnerAdded.hbs",
   ConfirmStatusPageSubscription = "ConfirmStatusPageSubscription.hbs",
@@ -110,6 +112,14 @@ enum EmailTemplateType {
   PrivateUserInvitation = "PrivateUserInvitation.hbs",
   PrivateUserForgotPassword = "PrivateUserForgotPassword.hbs",
   PrivateUserPasswordChanged = "PrivateUserPasswordChanged.hbs",
+  /*
+   * A form's follow-ups (Server/Utils/Form/FormFollowUp): to the person who
+   * submitted, their link to what they sent; to somebody added, their link
+   * and who added them; and to everybody following, a new message.
+   */
+  FormFollowUpStarted = "FormFollowUpStarted.hbs",
+  FormFollowUpPersonAdded = "FormFollowUpPersonAdded.hbs",
+  FormFollowUpMessage = "FormFollowUpMessage.hbs",
   SubscriberScheduledMaintenanceEventNoteCreated = "SubscriberScheduledMaintenanceEventNoteCreated.hbs",
   SubscriberScheduledMaintenanceEventNoteUpdated = "SubscriberScheduledMaintenanceEventNoteUpdated.hbs",
   SMTPTest = "SMTPTest.hbs",
@@ -224,6 +234,13 @@ enum EmailTemplateType {
    * person copied (Server/Utils/ProductFeedback/GiveFeedbackEmail.ts).
    */
   GiveFeedback = "GiveFeedback.hbs",
+
+  /*
+   * A scheduled cloud cost report (#11009): what the clouds cost in its
+   * period, with its figures as a CSV (Server/Utils/CloudCost/
+   * CloudCostReportSender.ts).
+   */
+  CloudCostReport = "CloudCostReport.hbs",
 }
 
 export default EmailTemplateType;

@@ -153,14 +153,34 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    */
   "Write (own words)",
   /*
+   * The title of the fact of what a data store is, one of the facts its
+   * paperwork rests on (COMPLIANCE_FACT_KIND_TITLES, #10375), worded for
+   * a store: French "Ce qu'il est", for le magasin. The bare "What it is"
+   * heads a row of the docs' comparison tables (an alert beside an
+   * incident, a maintenance event beside an announcement), which each
+   * language words as its sentence needs; a key of the Dashboard held
+   * those tables to the paperwork's words.
+   */
+  "What it is (store identity)",
+  /*
    * Notification Settings' columns for phone calls and push notifications,
    * and the names its switches, its tabs' summaries and its "Channels not
-   * set up yet" give them (#8887). The bare "Call" is a function call in
-   * Chinese (调用) and Korean (호출), and "Push" a payment in Arabic (الدفع),
-   * as the rest of the Dashboard found (#7178).
+   * set up yet" give them (#8887); the Notification Logs' Call and Push
+   * tabs, and Team Compliance's Call channel (#11418). The bare "Call" is a
+   * function call in Chinese (调用), Korean (호출) and Russian (Вызов), and
+   * "Push" a payment in Arabic (الدفع), as the rest of the Dashboard found
+   * (#7178).
    */
   "Call (phone call)",
   "Push (push notification)",
+  /*
+   * A WhatsApp or Telegram message the person has read: its status in the
+   * notification logs' pills and Status filters (#11138). The bare "Read" is
+   * the Read buttons' and the permissions' verb, worded so in every language
+   * (Lesen, Чтение, 読み取り), which no message's status is: it read "Lesen"
+   * on a German WhatsApp log.
+   */
+  "Read (message status)",
   /*
    * The room left on a store - a volume, a disk, a datastore: the Free
    * column of the storage lists and the Free figure of a store's usage
@@ -188,6 +208,50 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    * (النموذج), where a device's model is 型号 / 型號 and الطراز.
    */
   "Model (hardware model)",
+  /*
+   * A cloud budget's period: what its amount is for, in the Period
+   * dropdown, the Budgets list's filter and its row's period line
+   * ("Quarterly from April", CLOUD_BUDGET_PERIOD_LABELS, #11008). The bare
+   * "Monthly" and "Yearly" are a plan's billing cycle, worded as a payment
+   * in Japanese (月払い, 年払い: paid monthly, paid yearly), which no
+   * budget's period is.
+   */
+  "Monthly (budget period)",
+  "Quarterly (budget period)",
+  "Yearly (budget period)",
+  /*
+   * A NetApp ONTAP aggregate, the disks its node's volumes are carved from:
+   * ONTAP's Aggregates tab, the kind on its parts' pages and the aggregate a
+   * volume lives in (#11001). The bare "Aggregate" is OpenStack's host
+   * aggregate, a group of compute hosts, worded so in Traditional Chinese
+   * (主機集合) and Arabic (تجميع المضيفين), which no group of disks is.
+   */
+  "Aggregate (disk aggregate)",
+  "Aggregates (disk aggregates)",
+  /*
+   * A NetApp ONTAP disk no node owns yet, a state on its cluster's Hardware
+   * tab (#11001). The bare "Unassigned" is a security case's, an
+   * exception's or an issue's that nobody has taken, worded as "no one in
+   * charge" in Japanese (未担当), Chinese (无人认领 / 無人認領) and Persian
+   * (بی‌مسئول), which no disk is.
+   */
+  "Unassigned (disk not owned by a node)",
+  /*
+   * An ONTAP Ethernet port's link, up or down, on its cluster's Hardware
+   * tab (#11001). The bare "Up" and "Down" are a machine's or a service's -
+   * a Docker host, a Ceph OSD, a network device - worded as a crashed
+   * machine in Chinese (宕机 / 當機) and as failed in German
+   * ("Ausgefallen"), which an unplugged link is not.
+   */
+  "Up (port link)",
+  "Down (port link)",
+  /*
+   * The US state, as "Where do the people live?" offers it and an exposure's
+   * assessment names it (BREACH_PLACE_WORDS and BREACH_PLACE_CHOICES,
+   * #10952). The bare "Georgia" is the country, in the country lists - German
+   * "Georgien", Russian "Грузия" - which no US state is.
+   */
+  "Georgia (US state)",
 ];
 
 // "<word> (<what it means>)": the word, and its meaning in brackets.

@@ -39,9 +39,11 @@
 | --- | --- |
 | निगरानी और APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | घटना प्रतिक्रिया | Incident Dashboard, Alert Dashboard |
-| बुनियादी ढांचा | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| बुनियादी ढांचा | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **सुझाए गए** में Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard और Metrics Dashboard हैं। टेम्पलेट एक शुरुआती बिंदु है, कोई जुड़ाव नहीं: डैशबोर्ड बन जाने के बाद उसे अपनी मर्ज़ी से बदलें। बाद में टेम्पलेट उसे अपडेट नहीं करता।
+
+हर बुनियादी ढांचा टेम्पलेट अपने वेरिएबल के [संसाधन प्रकार](/docs/dashboards/variables#telemetry-attribute) के ज़रिए केवल अपनी तरह के संसाधन दिखाता है: बिना swarm वाले प्रोजेक्ट में Docker Swarm Dashboard बाकी सब के कंटेनर और लॉग दिखाने के बजाय खाली रहता है, और यह बताता भी है।
 
 ## संपादित करें और सहेजें
 

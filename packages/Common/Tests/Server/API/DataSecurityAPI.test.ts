@@ -98,6 +98,8 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import NotFoundException from "../../../Types/Exception/NotFoundException";
 import { DataStoreResourceKind } from "../../../Types/DataSecurity/DataStoreResource";
 import CodeTaskRuns from "../../../Server/Utils/AI/CodeTask/CodeTaskRuns";
+import DataSecurityIssueCodeFix from "../../../Server/Utils/DataSecurity/DataSecurityIssueCodeFix";
+import { ISSUE_FIX_ON_ITS_WAY_MESSAGE } from "../../../Server/Utils/DataSecurity/DataSecurityButtons";
 import AiContextReader from "../../../Server/Utils/AI/AiContext/AiContextReader";
 import DataSecurityIntegrations from "../../../Server/Utils/DataSecurity/DataSecurityIntegrations";
 import DeclaredDataStores from "../../../Server/Utils/DataSecurity/DeclaredDataStores";
@@ -597,6 +599,7 @@ let aiSpy: jest.SpyInstance;
 let aiSettingsSpy: jest.SpyInstance;
 let repositoriesSpy: jest.SpyInstance;
 let codeTaskSpy: jest.SpyInstance;
+let fixOnItsWaySpy: jest.SpyInstance;
 let scrubSpy: jest.SpyInstance;
 let dropSpy: jest.SpyInstance;
 let dropImpactSpy: jest.SpyInstance;
@@ -858,6 +861,10 @@ beforeEach(() => {
     .mockImplementation((async () => {
       return repositories;
     }) as never);
+  // No fix of the issue on its way: one is started (#10378).
+  fixOnItsWaySpy = jest
+    .spyOn(DataSecurityIssueCodeFix, "read")
+    .mockResolvedValue({ fix: null } as never);
   codeTaskSpy = jest
     .spyOn(CodeTaskRuns, "start")
     .mockImplementation((async () => {
@@ -1414,7 +1421,7 @@ describe("Scan Now and Check Now", () => {
         storeRow = workerStore();
         storeRow.kind = DataStoreKind.AwsDynamoDbTable;
       },
-      "OneUptime cannot sample this kind of store's content yet. Its configuration is still checked.",
+      "OneUptime cannot sample this kind of store's content yet.",
     ],
     [
       "a service's telemetry, which the hourly telemetry scan reads",
@@ -1586,6 +1593,8 @@ describe("Scrub It", () => {
     expect(scrubSpy).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
       userId: USER_ID,
+      // The caller's own props, so a key's rule is the key's (#10378).
+      callerProps: expect.objectContaining({ userId: USER_ID }),
       // Its records are what the rule is proven on (#10366).
       findingId: STORE_ID.toString(),
       kind: DataStoreKind.TelemetryLogs,
@@ -1594,7 +1603,13 @@ describe("Scrub It", () => {
       serviceId: null,
       storeKey: null,
     });
+    // Read as the caller first: a finding they may not read is not found (#10378).
     expect(findingFindOneSpy.mock.calls[0]![0]).toMatchObject({
+      query: { _id: STORE_ID, projectId: PROJECT_ID },
+      select: { _id: true },
+      props: { userId: USER_ID },
+    });
+    expect(findingFindOneSpy.mock.calls[1]![0]).toMatchObject({
       query: { _id: STORE_ID, projectId: PROJECT_ID },
       // The store's service, and its key, which names it for a store kept without one (#10433).
       select: { dataStore: { kind: true, serviceId: true, storeKey: true } },
@@ -1655,6 +1670,8 @@ describe("Scrub It", () => {
     expect(scrubSpy).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
       userId: USER_ID,
+      // The caller's own props, so a key's rule is the key's (#10378).
+      callerProps: expect.objectContaining({ userId: USER_ID }),
       findingId: STORE_ID.toString(),
       kind: DataStoreKind.TelemetryMetrics,
       dataTypeId: "email-address",
@@ -1744,6 +1761,8 @@ describe("Drop This Metric", () => {
     expect(dropSpy).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
       userId: USER_ID,
+      // The caller's own props, so a key's rule is the key's (#10378).
+      callerProps: expect.objectContaining({ userId: USER_ID }),
       kind: DataStoreKind.TelemetryMetrics,
       dataTypeId: "email-address",
       location: "name",
@@ -2722,6 +2741,43 @@ describe("Explain and Fix With AI", () => {
       body,
     );
   }
+
+  /*
+   * One fix of an issue at a time (#10378): pressed again while the first
+   * is being written, open for review or waiting on someone, it says so
+   * and starts no second task, pull request or bill.
+   */
+  test.each(["writing", "opened", "waiting"])(
+    "Fix With AI pressed again while a fix is %s starts nothing, and says one is on its way",
+    async (state: string) => {
+      repositories = [repositoryNamed("infra")];
+      fixOnItsWaySpy.mockResolvedValue({ fix: { state } } as never);
+
+      const result: RouteCall = await askForFix();
+
+      expect(result.thrown).toBeUndefined();
+      expect(result.answer).toEqual({ message: ISSUE_FIX_ON_ITS_WAY_MESSAGE });
+      expect(codeTaskSpy).not.toHaveBeenCalled();
+      expect(fixOnItsWaySpy.mock.calls[0]![0]).toMatchObject({
+        projectId: PROJECT_ID,
+        props: { userId: USER_ID },
+      });
+    },
+  );
+
+  test("Fix With AI starts again once the last fix ended or failed", async () => {
+    repositories = [repositoryNamed("infra")];
+
+    for (const state of ["merged", "failed", "closed"]) {
+      codeTaskSpy.mockClear();
+      fixOnItsWaySpy.mockResolvedValue({ fix: { state } } as never);
+
+      const result: RouteCall = await askForFix();
+
+      expect(result.thrown).toBeUndefined();
+      expect(codeTaskSpy).toHaveBeenCalledTimes(1);
+    }
+  });
 
   // As a task in Code is asked (#10362): the caller's own permissions throughout.
   test("Fix With AI starts a code task in the one repository the caller may read and ask in, as the caller, and notes it", async () => {
@@ -6030,6 +6086,21 @@ describe("the exposure assessment's routes", () => {
       refused: EXPOSURE_CHANGE_REFUSED,
       body: { places: [BreachPlace.Eea] },
     },
+    // Saying whether the organization holds the data for another changes the case (#11427).
+    {
+      name: "saying whether the data is held for another organization",
+      path: DATA_SECURITY_API_ROUTES.exposureDataHeldFor(":id"),
+      allowed: EXPOSURE_CHANGE,
+      refused: EXPOSURE_CHANGE_REFUSED,
+      body: { forAnother: true },
+    },
+    // Reading the store's access logs keeps what they say on the case (#10951).
+    {
+      name: "reading the store's access logs for the window",
+      path: DATA_SECURITY_API_ROUTES.readExposureLogs(":id"),
+      allowed: EXPOSURE_CHANGE,
+      refused: EXPOSURE_CHANGE_REFUSED,
+    },
   ];
 
   let exposureSpies: Array<jest.SpyInstance>;
@@ -6050,6 +6121,12 @@ describe("the exposure assessment's routes", () => {
         .mockResolvedValue({} as never),
       jest
         .spyOn(ExposureAssessmentDrafter, "setPeoplePlaces")
+        .mockResolvedValue({} as never),
+      jest
+        .spyOn(ExposureAssessmentDrafter, "readLogsForPerson")
+        .mockResolvedValue({} as never),
+      jest
+        .spyOn(ExposureAssessmentDrafter, "setDataHeldFor")
         .mockResolvedValue({} as never),
     ];
   });
@@ -6076,6 +6153,28 @@ describe("the exposure assessment's routes", () => {
     expect(DATA_SECURITY_API_ROUTES.exposurePeoplePlaces("x")).toBe(
       "/security-case/x/exposure-assessment/people",
     );
+    expect(DATA_SECURITY_API_ROUTES.readExposureLogs("x")).toBe(
+      "/security-case/x/exposure-assessment/read-logs",
+    );
+    expect(DATA_SECURITY_API_ROUTES.exposureDataHeldFor("x")).toBe(
+      "/security-case/x/exposure-assessment/held-for",
+    );
+  });
+
+  test("whether the data is held for another reaches the drafter as given: true, false, or null to take it back (#11427)", async () => {
+    for (const forAnother of [true, false, null]) {
+      await call(
+        DATA_SECURITY_API_ROUTES.exposureDataHeldFor(":id"),
+        { id: STORE_ID.toString() },
+        { forAnother },
+      );
+    }
+
+    expect(
+      exposureSpies[6]!.mock.calls.map((args: Array<unknown>): unknown => {
+        return (args[0] as { forAnother: unknown }).forAnother;
+      }),
+    ).toEqual([true, false, null]);
   });
 
   test("its read is for the store's findings' readers, its changes for the case's editors", () => {
@@ -6262,6 +6361,21 @@ describe("the exposure assessment's routes", () => {
       "places that are not a list",
       DATA_SECURITY_API_ROUTES.exposurePeoplePlaces(":id"),
       { places: BreachPlace.Eea },
+    ],
+    [
+      "an answer of whose data it is that is not true, false or null",
+      DATA_SECURITY_API_ROUTES.exposureDataHeldFor(":id"),
+      { forAnother: "yes" },
+    ],
+    [
+      "an answer of whose data it is given as a number",
+      DATA_SECURITY_API_ROUTES.exposureDataHeldFor(":id"),
+      { forAnother: 1 },
+    ],
+    [
+      "no answer of whose data it is at all",
+      DATA_SECURITY_API_ROUTES.exposureDataHeldFor(":id"),
+      {},
     ],
   ])(
     "refuses %s, changing nothing",

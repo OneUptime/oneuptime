@@ -13,12 +13,18 @@ import {
   getErasureUserProblem,
   isErasureToken,
 } from "../../Types/SecurityEvent/SecurityUserErasure";
+import { ErasedName } from "../../Utils/SecurityEvent/SecurityUserErasureUnnaming";
 import CreateBy from "../Types/Database/CreateBy";
 import { OnCreate } from "../Types/Database/Hooks";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import { truncateLongText } from "../Utils/Database/TruncateColumnValue";
 import ScrubHashToken from "../Utils/Telemetry/ScrubHashToken";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import {
+  SecurityUserErasureProgress,
+  readErasureProgress,
+  toStoredErasureProgress,
+} from "../Utils/SecurityEvent/UserVault/SecurityUserErasureProgress";
 
 /*
  * SECURITY EVENTS' ERASURE REQUESTS (#10908): erasing one person from the
@@ -48,6 +54,8 @@ export const ERASURE_REQUEST_SELECT: {
   _id: true;
   projectId: true;
   userToErase: true;
+  namesToErase: true;
+  progress: true;
   tokens: true;
   status: true;
   requestedAt: true;
@@ -62,6 +70,8 @@ export const ERASURE_REQUEST_SELECT: {
   _id: true,
   projectId: true,
   userToErase: true,
+  namesToErase: true,
+  progress: true,
   tokens: true,
   status: true,
   requestedAt: true,
@@ -107,6 +117,66 @@ export function getErasureTokens(data: {
       }),
     ),
   );
+}
+
+/*
+ * Who the worker found a request's person named as, as the request keeps
+ * them (#11044): each name with what the Hash rule left in its place.
+ * Nothing that is not such a pair is read, whatever the column held.
+ */
+export function readErasureRequestNames(request: Model): Array<ErasedName> {
+  const stored: unknown = request.namesToErase;
+
+  if (typeof stored !== "string" || !stored.trim()) {
+    return [];
+  }
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(stored);
+  } catch {
+    return [];
+  }
+
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+
+  const names: Array<ErasedName> = [];
+
+  for (const item of parsed) {
+    const named: unknown = (item as { named?: unknown } | null)?.named;
+    const hashed: unknown = (item as { hashed?: unknown } | null)?.hashed;
+
+    if (
+      typeof named === "string" &&
+      typeof hashed === "string" &&
+      named.trim() &&
+      hashed.trim() &&
+      named !== hashed
+    ) {
+      names.push({ named, hashed });
+    }
+  }
+
+  return names;
+}
+
+// The names as a request keeps them: what readErasureRequestNames reads back.
+export function toStoredErasureNames(names: ReadonlyArray<ErasedName>): string {
+  return JSON.stringify(
+    names.map((name: ErasedName): ErasedName => {
+      return { named: name.named, hashed: name.hashed };
+    }),
+  );
+}
+
+// Where a request's worker has got to (#11160), whatever the column held.
+export function readErasureRequestProgress(
+  request: Model,
+): SecurityUserErasureProgress {
+  return readErasureProgress(request.progress);
 }
 
 // A request's tokens as stored: a list of text, whatever the column held.
@@ -263,21 +333,95 @@ export class Service extends ProjectReferencesService<Model> {
   public async markInProgress(data: {
     requestId: ObjectID;
     counts: SecurityUserErasureCounts;
+    /*
+     * Who the run found the person named as, kept encrypted until the
+     * request is over (#11044): the run's names, with every name an earlier
+     * run kept. Left as it is when not given.
+     */
+    names?: ReadonlyArray<ErasedName> | undefined;
+    // Where the run got to (#11160). Left as it is when not given.
+    progress?: SecurityUserErasureProgress | undefined;
+  }): Promise<void> {
+    /*
+     * A record of the columns, not the update's payload type: that type of a
+     * JSON column (progress) is one the compiler cannot unfold.
+     */
+    const update: Record<string, unknown> = {
+      status: SecurityUserErasureRequestStatus.InProgress,
+      failureReason: null,
+      ...data.counts,
+    };
+
+    if (data.names) {
+      update["namesToErase"] =
+        data.names.length > 0 ? toStoredErasureNames(data.names) : null;
+    }
+
+    if (data.progress) {
+      update["progress"] = toStoredErasureProgress(data.progress);
+    }
+
+    await this.updateOneById({
+      id: data.requestId,
+      data: update as never,
+      props: { isRoot: true },
+    });
+  }
+
+  /*
+   * Who the person is named as, kept before what they name is changed: a
+   * correlation's group value a read of the findings is about to change
+   * (#11130), with every name kept before. Encrypted, and wiped once the
+   * request is over, as every name is.
+   */
+  @CaptureSpan()
+  public async markNames(data: {
+    requestId: ObjectID;
+    names: ReadonlyArray<ErasedName>;
   }): Promise<void> {
     await this.updateOneById({
       id: data.requestId,
       data: {
-        status: SecurityUserErasureRequestStatus.InProgress,
-        failureReason: null as unknown as string,
-        ...data.counts,
+        namesToErase:
+          data.names.length > 0
+            ? toStoredErasureNames(data.names)
+            : (null as unknown as string),
       },
       props: { isRoot: true },
     });
   }
 
   /*
+   * Where a run has got to (#11160), kept as it goes: a run that stops
+   * after this goes on from here. Says nothing about how the run ended, so
+   * why an earlier one failed stays until a run gets through.
+   */
+  @CaptureSpan()
+  public async markProgress(data: {
+    requestId: ObjectID;
+    progress: SecurityUserErasureProgress;
+    // The events counted so far (getEventsUnnamed), when they changed.
+    eventsUnnamed?: number | undefined;
+  }): Promise<void> {
+    const update: Record<string, unknown> = {
+      progress: toStoredErasureProgress(data.progress),
+    };
+
+    if (data.eventsUnnamed !== undefined) {
+      update["eventsUnnamed"] = data.eventsUnnamed;
+    }
+
+    await this.updateOneById({
+      id: data.requestId,
+      data: update as never,
+      props: { isRoot: true },
+    });
+  }
+
+  /*
    * Checked done: nothing the request reaches names the person. What the
-   * requester typed is wiped, and only the tokens are kept.
+   * requester typed, and who the worker found them named as, are wiped,
+   * and only the tokens are kept.
    */
   @CaptureSpan()
   public async markCompleted(data: {
@@ -290,6 +434,7 @@ export class Service extends ProjectReferencesService<Model> {
         status: SecurityUserErasureRequestStatus.Completed,
         completedAt: OneUptimeDate.getCurrentDate(),
         userToErase: null as unknown as string,
+        namesToErase: null as unknown as string,
         failureReason: null as unknown as string,
         ...data.counts,
       },
@@ -323,7 +468,8 @@ export class Service extends ProjectReferencesService<Model> {
   /*
    * Given up on, after every retry. completedAt says the request is over,
    * not that the person is gone - the status says which - and what the
-   * requester typed is wiped all the same: a failed request is filed again.
+   * requester typed, and who the worker found them named as, are wiped all
+   * the same: a failed request is filed again.
    */
   @CaptureSpan()
   public async markFailed(data: {
@@ -338,6 +484,7 @@ export class Service extends ProjectReferencesService<Model> {
         completedAt: OneUptimeDate.getCurrentDate(),
         attempts: data.attempts,
         userToErase: null as unknown as string,
+        namesToErase: null as unknown as string,
         failureReason: truncateLongText(data.failureReason),
       },
       props: { isRoot: true },

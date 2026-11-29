@@ -101,6 +101,8 @@ VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 包含 `$`、`#`、空格或引號的密碼要放在單引號中（請參閱 [vCenter 拒絕登入](#疑難排解)）。啟動代理程式：
@@ -185,7 +187,7 @@ Everything is ready. Begin running and processing data.
 
 ### 在 OneUptime 中找到 vCenter
 
-在第一次完整的清單走訪完成之前不會傳送任何資料，因此請等待一個收集間隔（預設 2 分鐘）。然後開啟 **產品 → 基礎設施 → VMware → 所有 vCenter**：vCenter 就在那裡，帶有它的資料中心、叢集、ESXi 主機、虛擬機器、資料存放區和資源集區。它的 **拓撲** 頁面將這一切繪製在一張地圖上，並標出需要注意的內容：請參閱 [拓撲](/docs/telemetry/topology#開啟資源自己的地圖)。
+在第一次完整的清單走訪完成之前不會傳送任何資料，因此請等待一個收集間隔（預設 2 分鐘）。然後開啟 **產品 → 基礎設施 → VMware → 所有 vCenter**：vCenter 就在那裡，帶有它的資料中心、叢集、ESXi 主機、虛擬機器、資料存放區和資源集區。它的 **拓撲** 頁面將這一切繪製在一張地圖上，並標出需要注意的內容：請參閱 [拓撲](/docs/telemetry/topology#開啟資源自己的地圖)。在 **資產清單** 中，每個 VM、ESXi 主機、叢集和資料存放區都是一個項目，名稱與 vCenter 中的名稱一致，名稱下方會顯示它所在的位置：VM 顯示其主機和叢集，主機顯示其叢集和資料中心。
 :::
 
 ## 環境變數
@@ -202,6 +204,8 @@ Docker Compose 從 `.env`（位於 `docker-compose.yml` 旁邊）中讀取這些
 | `VCENTER_PASSWORD` | 是 | 該使用者的密碼。如果其中包含 `$`、`#`、空格或引號，在 Docker 安裝的 `.env` 中要用單引號括起來（`install.sh` 會替你完成），在 systemd 安裝的檔案中則用雙引號括起來（請參閱 [疑難排解](#疑難排解)）。 |
 | `VCENTER_INSECURE_SKIP_VERIFY` | 否 | `true` 會接受 vCenter 預設的自我簽署（VMCA）憑證；`false` 會保持 TLS 驗證開啟。預設為 `false`。 |
 | `VCENTER_COLLECTION_INTERVAL` | 否 | 讀取整個清單的頻率。對於非常大的 vCenter，請調高到 `5m` 或 `10m`。預設為 `2m`。 |
+| `VMWARE_AGENT_CONTAINER_NAME` | 否 | Collector 的容器名稱。預設為 `oneuptime-vmware-agent`。同一台機器上第二個 vCenter 的代理程式需要自己的容器名稱：請參閱 [監控多個 vCenter](#監控多個-vcenter)。除非你自行設定，否則安裝指令碼會依新代理程式的資料夾為其容器命名，並在你再次執行指令碼時保留這些名稱。 |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理程式的容器名稱。預設為 `oneuptime-vmware-ai-agent`，第二個代理程式則預設使用與其 Collector 名稱並列的名稱，例如 `oneuptime-vmware-ai-agent-vcenter2`。 |
 
 AI 代理程式自己的設定請見 [AI 代理程式](#ai-代理程式)。
 
@@ -246,7 +250,7 @@ AI 代理程式自己的設定請見 [AI 代理程式](#ai-代理程式)。
 
 **概覽** 頁面會先回答「這個 vCenter 是否健康」。它的標題區會顯示資料是否持續送達，以及 vCenter 的狀況：**健康**；有需要查看的問題時為 **效能下降**；有需要立即有人處理的問題時為 **不健康**；vCenter 中斷連線期間則為 **健康狀態不明**，因為它最後一次的回報已不再反映實際情況。它的標籤會統計資料中心、叢集、vCenter 能連線到的 ESXi 主機占全部主機的數量、已開機的 VM 占全部 VM 的數量、範本和資料存放區，除了資料中心以外，每個標籤都會開啟對應的清單。
 
-接下來是 **需要注意**：所有需要有人處理的問題，最緊急的排在最前面，每一項都附上原因，而且一步就能開啟它的頁面。vCenter 無法連線的 ESXi 主機、使用率超過 90% 的資料存放區，以及記憶體被主機置換到磁碟的 VM 屬於嚴重問題。忙碌度超過 90% 的主機、使用率超過 80% 的資料存放區、在等待空閒 CPU 或記憶體被主機收回的 VM、有未生效主機或沒有足夠記憶體承受失去一台主機的叢集，以及 vCenter 在每個資料中心統計的警報，都需要查看。每個閾值都與其 [警示範本](/docs/monitor/vmware-monitor#預建警示範本) 的觸發值相同。沒有需要注意的問題時，不會顯示這張卡片。
+接下來是 **需要注意**：所有需要有人處理的問題，最緊急的排在最前面，每一項都附上原因，而且一步就能開啟它的頁面。vCenter 無法連線的 ESXi 主機、使用率超過 90% 的資料存放區，以及記憶體正被主機置換出的 VM 屬於嚴重問題。忙碌度超過 90% 的主機、使用率超過 80% 的資料存放區、在等待空閒 CPU 的 VM、記憶體被主機收回的 VM、正在讀回已置換出記憶體或已置換出記憶體超過 1 GiB 的 VM、有未生效主機或沒有足夠記憶體承受失去一台主機的叢集，以及 vCenter 在每個資料中心統計的警報，都需要查看。每個閾值都可以由你的專案變更或關閉：請參閱 [健康規則](#健康規則)。沒有需要注意的問題時，不會顯示這張卡片。
 
 再往下是有效主機、依容量加權的主機 CPU 和記憶體、最滿的資料存放區以及 VM 最差的 CPU 就緒時間，並附上它們的圖表；**ESXi 主機** 顯示每台主機的狀態和負載，一步就能開啟它的頁面；最後是資源消耗最多的物件。
 
@@ -263,6 +267,37 @@ vCenter 只會在主機已連線並在執行時回報它的 CPU 和記憶體使�
 | **已關機或待命** | 它不回報任何使用量，而它所在的資料中心既有已關機的主機，也有待命的主機。 |
 | **未回報使用量** | 它不回報任何使用量，而它所在資料中心的統計無法說明原因。需要查看。 |
 | **未回報** | vCenter 已超過 15 分鐘沒有回報它。 |
+
+### 已置換出的記憶體不等於正在置換
+
+`vcenter.vm.memory.swapped` 是 VM 記憶體中位於其主機置換檔裡的量。ESXi 會把置換出的分頁留在那裡，直到 VM 再次存取它，因此在把這些分頁推到那裡的記憶體壓力消失後，VM 仍可能在幾週內保留幾 MiB 已置換出的記憶體。先前遺留的記憶體本身不是問題：主機目前正在置換出記憶體才是問題。
+
+代理程式的 `vcenter` 接收器和探測器都不會傳送置換速率，因此 OneUptime 會根據 VM 已置換出記憶體在兩次回報之間的變化計算速率。VM 的頁面會在 **目前置換** 下顯示它的變化方向。在預設規則下：
+
+| VM 的已置換出記憶體 | 「需要注意」顯示的內容 |
+| --- | --- |
+| 增加：主機正在置換出它 | 嚴重 |
+| 以超過 1 MiB/s 的速度減少：VM 正在讀回已置換出的記憶體 | 需要查看 |
+| 維持不變，超過 1 GiB | 需要查看，視為先前置換出的記憶體 |
+| 維持不變，1 GiB 或更少 | 無 |
+
+計算速率需要間隔不到 15 分鐘的兩次回報，因此 VM 的第一次回報，或中斷之後的回報，只能說明有多少記憶體已置換出。資源集區只在其記憶體正被置換出時才需要查看。
+
+### 健康規則
+
+上面的每個閾值都是你的專案可以變更的規則：開啟 **產品 → 基礎設施 → VMware**，然後開啟 **設定 → 健康規則**。這些規則適用於專案的每個 vCenter：**需要注意**、每個物件的頁面、清單的狀態欄和長條，以及拓撲。概覽中對主機或 VM 取平均值的圖塊保留各自的閾值。將閾值留空即可關閉其規則。沒有閾值的情況一律會顯示：vCenter 無法連線的主機、沒有足夠記憶體承受失去一台主機的叢集，以及 vCenter 統計的警報。
+
+| 卡片 | 規則 | 預設值 |
+| --- | --- | --- |
+| **忙碌的 ESXi 主機** | CPU、記憶體 | 各自超過 90% 時警告 |
+| **已滿的資料存放區** | 已用空間 | 超過 80% 時警告，超過 90% 時嚴重 |
+| **虛擬機器置換** | 目前置換出 | 超過 0 KiB/s 時嚴重：任何置換出 |
+| **虛擬機器置換** | 讀回已置換出的記憶體 | 超過 1024 KiB/s 時警告 |
+| **虛擬機器置換** | 先前置換出，目前沒有置換出 | 超過 1024 MiB 時警告 |
+| **虛擬機器氣球回收和 CPU 就緒** | 氣球回收的記憶體、CPU 就緒 | 超過 0 MiB（任何氣球回收）或超過 10% 時警告 |
+| **資源集區置換** | 目前置換出 | 超過 0 KiB/s 時警告：任何置換出 |
+
+預設值就是 [警示範本](/docs/monitor/vmware-monitor#預建警示範本) 的觸發值，置換除外：VM Memory Swapping 範本只要有任何已置換出的記憶體就會觸發。變更規則會改變頁面標示的內容，但不會改變你的監測器，它們會保留自己的條件。
 
 ### ESXi 主機
 
@@ -285,7 +320,7 @@ vCenter 只會在主機已連線並在執行時回報它的 CPU 和記憶體使�
 
 已關機的虛擬機器和範本也會列出。vCenter 只為已開機的 VM 回報 CPU 計數器，因此它們的 CPU 欄位會顯示 N/A，而不是一個容易誤導的零。
 
-VM 的頁面會顯示它在做什麼（**執行中**、**已關機**、**範本**，或在 vCenter 無法連線到其主機期間顯示 **已中斷**）以及它在哪裡執行，一步就能開啟它的主機和叢集。它的 **概覽** 包含該 VM 的 **需要注意**、它的 CPU、CPU 就緒、記憶體和磁碟、它上面未解決的事件和警示、七個 VM 警示中哪些已開啟，以及它的詳細資料。**指標** 包含它的圖表。
+VM 的頁面會顯示它在做什麼（**執行中**、**已關機**、**範本**，或在 vCenter 無法連線到其主機期間顯示 **已中斷**）以及它在哪裡執行，一步就能開啟它的主機和叢集。它的 **概覽** 包含該 VM 的 **需要注意**、它的 CPU、CPU 就緒、記憶體和磁碟、它上面未解決的事件和警示、七個 VM 警示中哪些已開啟，以及它的詳細資料，其中包含它有多少記憶體已置換出，以及主機目前是否正在移動這些記憶體（**目前置換**）。**指標** 包含它的圖表。
 
 ### 資料存放區
 
@@ -346,6 +381,20 @@ processors:
 
 Collector 只在啟動時讀取其設定：請執行 `docker compose restart oneuptime-vmware-agent`，使用 systemd 時則執行 `sudo systemctl restart oneuptime-vmware-agent`。之後 vCenter 會顯示標籤 `team:platform` 和 `env:production`。標籤比對不區分大小寫，因此現有的 `Production` 標籤會被重複使用而不是重複建立，而且代理程式絕不會移除別人在 OneUptime 中新增的標籤。
 
+## 監控多個 vCenter
+
+一個代理程式讀取一個 vCenter。要從同一台機器監控多個 vCenter，請把每個代理程式安裝到各自的資料夾中，並使用各自的 `.env` 和各自的容器名稱，因為兩個容器不能同名：
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+指令碼會依資料夾為代理程式的容器命名：`oneuptime-vmware-agent-vcenter2` 和 `oneuptime-vmware-ai-agent-vcenter2`。若要自行選擇名稱，請在執行指令碼時設定 `VMWARE_AGENT_CONTAINER_NAME` 和 `VMWARE_AI_AGENT_CONTAINER_NAME`。它會把名稱保存在該代理程式的 `.env` 中，所以再次執行指令碼來升級代理程式時會保留這些名稱；而若代理程式的 `container_name` 曾由你在 `docker-compose.yml` 中編輯過，它也會保留那個名稱。請為每個資料夾取一個獨有的名稱：Docker Compose 只依資料夾為專案命名，因此如果某個資料夾與別處已在執行代理程式的資料夾同名，指令碼會拒絕它。使用 Docker Compose 時，請改為在每個代理程式的 `.env` 中設定這些名稱。
+
+systemd 單元假設代理程式位於 `/opt/oneuptime-vmware-agent`：若使用其他資料夾，請以另一個名稱儲存它，例如 `oneuptime-vmware-agent-vcenter2.service`，並修改它的 `WorkingDirectory`。用 `-d` 把資料夾傳給診斷指令碼。
+
+如果第一個代理程式發布了 [syslog](#選用-傳送-esxi-syslog) 連接埠，請把第二個代理程式的連接埠發布到另一個連接埠上，例如 `5515:5514`，並讓該 vCenter 的主機指向它。不使用 Docker 的安裝不執行容器：在那裡，第二個代理程式是以另一個名稱儲存的第二個單元，其 `EnvironmentFile` 和 `ExecStart` 指向它自己的資料夾，其 Collector 在 `8890` 以外的連接埠上回報自己的指標。
+
 ## 以 systemd 服務執行
 
 Docker 安裝也可以在 systemd 下執行，使其隨機器啟動並在失敗時重新啟動。它的單元會包裝 Docker Compose，並假設代理程式位於 `/opt/oneuptime-vmware-agent`，也就是安裝指令碼放置它的位置：
@@ -366,7 +415,7 @@ Collector 固定在 `docker-compose.yml` 中（不使用 Docker 時則由你下�
 
 :::tabs
 @tab install.sh
-請再次執行 `install.sh`：它會重複使用你現有 `.env` 中的每個值（不會再詢問任何內容），重新整理 `docker-compose.yml` 和 `otel-collector-config.yaml`，並重新建立代理程式，讓 Collector 讀取新的設定。
+請再次執行 `install.sh`：它會重複使用你現有 `.env` 中的每個值（不會再詢問任何內容），重新整理 `docker-compose.yml` 和 `otel-collector-config.yaml`，並重新建立代理程式，讓 Collector 讀取新的設定。安裝在 `/opt/oneuptime-vmware-agent` 之外的代理程式需要指定它的資料夾，也就是 `INSTALL_DIR=<folder> bash install.sh`，並會保留它的容器名稱。
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh

@@ -28,6 +28,7 @@ import { getHostConnectionGuide } from "../../../Components/ResourceConnection/R
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
 import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { OpenStackPlacementOfHost } from "../../../Components/OpenStack/Part/OpenStackPlacementOfHost";
+import { HostCloudMachineCard } from "../../../Components/Cloud/CloudHostLinkCards";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import ResourceAiAgentStatusSummaryCard from "../../../Components/ResourceAiAgent/ResourceAiAgentStatusSummaryCard";
 import { getResourceAiAgentDescriptor } from "../../../Components/ResourceAiAgent/ResourceAiAgentDescriptors";
@@ -354,7 +355,6 @@ const HostOverview: FunctionComponent<
           lastSeenAt: true,
           dockerHostId: true,
           kubernetesClusterId: true,
-          containerRuntime: true,
           cpuCores: true,
           totalMemoryBytes: true,
           processCount: true,
@@ -1409,12 +1409,6 @@ const HostOverview: FunctionComponent<
         label: formatMemoryBytes(Number(host.totalMemoryBytes)),
       });
     }
-    if (host.containerRuntime) {
-      specChips.push({
-        icon: IconProp.ServerStack,
-        label: String(host.containerRuntime),
-      });
-    }
     /*
      * How long it has been up, from when its collector says it started
      * (system.uptime), in the reader's words: "Up 12d 4h", "Up 41d" - never
@@ -2330,6 +2324,11 @@ const HostOverview: FunctionComponent<
        * may read it (Components/SecurityConnections).
        */}
       <OpenStackPlacementOfHost hostId={modelId} />
+      {/*
+       * The cloud VM this host is, when its cloud connection lists it
+       * (#11013): what it costs and how its size fits are on its page.
+       */}
+      <HostCloudMachineCard hostId={modelId} />
       <ResourceSecurityCard
         kind={SecurityConnectionKind.Host}
         modelId={modelId}
@@ -2478,13 +2477,6 @@ const HostOverview: FunctionComponent<
                   <bdi>{formatMemoryBytes(Number(item.totalMemoryBytes))}</bdi>
                 );
               },
-            },
-            {
-              field: {
-                containerRuntime: true,
-              },
-              title: "Container Runtime",
-              fieldType: FieldType.Text,
             },
             /*
              * When it last started, from the uptime its collector reports:

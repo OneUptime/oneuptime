@@ -1,3 +1,4 @@
+import IncidentService from "../../../Server/Services/IncidentService";
 import MonitorService from "../../../Server/Services/MonitorService";
 import MonitorStatusService from "../../../Server/Services/MonitorStatusService";
 import MonitorStatusTimelineService, {
@@ -11,6 +12,10 @@ import ScheduledMaintenanceStateTimelineService from "../../../Server/Services/S
 import { OnDelete } from "../../../Server/Types/Database/Hooks";
 import MeasurementMetricWriter from "../../../Server/Utils/Measurement/MeasurementMetricWriter";
 import logger, { LogAttributes } from "../../../Server/Utils/Logger";
+import MonitorIncidentPause, {
+  MonitorIncidentPauseState,
+} from "../../../Server/Utils/Monitor/MonitorIncidentPause";
+import Incident from "../../../Models/DatabaseModels/Incident";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusTimeline";
@@ -23,6 +28,7 @@ import Dictionary from "../../../Types/Dictionary";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ServerException from "../../../Types/Exception/ServerException";
 import { JSONObject } from "../../../Types/JSON";
+import URL from "../../../Types/API/URL";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
@@ -77,6 +83,8 @@ type StoredEvent = {
   monitors: Array<string>;
   // Oldest first.
   timeline: Array<StateKind>;
+  // Its Change Monitor Status to, when it has one.
+  monitorStatusId?: string | undefined;
 };
 
 type EventFindBy = {
@@ -210,6 +218,10 @@ let timelineFindBy: jest.SpyInstance;
 let monitorUpdateOneById: jest.SpyInstance;
 let statusTimelineCreate: jest.SpyInstance;
 let loggerError: jest.SpyInstance;
+let pauseSyncs: jest.SpyInstance;
+let uptimeMarks: jest.SpyInstance;
+let monitorSyncs: jest.SpyInstance;
+let heldStatuses: jest.SpyInstance;
 
 // The monitors whose flag was cleared, in order.
 function releasedMonitorIds(): Array<string> {
@@ -314,6 +326,13 @@ beforeEach(() => {
           scheduledMaintenance.currentScheduledMaintenanceState = state(
             storedEvent.state,
           );
+
+          if (storedEvent.monitorStatusId) {
+            scheduledMaintenance.changeMonitorStatusToId = new ObjectID(
+              storedEvent.monitorStatusId,
+            );
+          }
+
           return scheduledMaintenance;
         },
       );
@@ -381,11 +400,83 @@ beforeEach(() => {
   loggerError = jest.spyOn(logger, "error").mockImplementation(() => {
     return undefined;
   });
+
+  /*
+   * What else pauses each monitor (MonitorIncidentPause): no incident
+   * declared by hand, here. What a release does when one still pauses a
+   * monitor, and what each monitor's time counts as, is
+   * MaintenancePausedTimeUptimePostgres.test.ts's, on real rows.
+   */
+  pauseSyncs = jest
+    .spyOn(MonitorIncidentPause, "syncPause")
+    .mockImplementation((async (data: {
+      monitorId: ObjectID;
+    }): Promise<MonitorIncidentPauseState> => {
+      return {
+        monitor: new Monitor(data.monitorId),
+        pausingIncidents: [],
+        isPaused: false,
+        holdingMaintenanceEvents: [],
+      };
+    }) as never);
+  uptimeMarks = jest
+    .spyOn(MonitorIncidentPause, "markUptime")
+    .mockResolvedValue(undefined as never);
+  monitorSyncs = jest
+    .spyOn(MonitorIncidentPause, "syncMonitors")
+    .mockResolvedValue(undefined as never);
+  /*
+   * The status what still holds each monitor puts it in (#11432): none,
+   * here, unless a test says. Which status that is, and its write, are
+   * MonitorHeldStatus.test.ts's and MonitorPauseHeldStatusPostgres's.
+   */
+  heldStatuses = jest
+    .spyOn(MonitorIncidentPause, "putInHeldStatus")
+    .mockResolvedValue(null as never);
+  jest
+    .spyOn(IncidentService, "getIncidentLinkInDashboard")
+    .mockImplementation((async (
+      _projectId: ObjectID,
+      incidentId: ObjectID,
+    ): Promise<URL> => {
+      return URL.fromString(
+        `https://oneuptime.example/incidents/${incidentId.toString()}`,
+      );
+    }) as never);
 });
 
 afterEach(() => {
   jest.restoreAllMocks();
 });
+
+// The monitors whose time was worked out once released, in order.
+function uptimeMarkedMonitorIds(): Array<string> {
+  return uptimeMarks.mock.calls.map((call: Array<unknown>): string => {
+    return (call[0] as MonitorIncidentPauseState).monitor.id!.toString();
+  });
+}
+
+// The monitors put in the status of what still holds them, in order.
+function heldStatusMonitorIds(): Array<string> {
+  return heldStatuses.mock.calls.map((call: Array<unknown>): string => {
+    return (
+      call[0] as { state: MonitorIncidentPauseState }
+    ).state.monitor.id!.toString();
+  });
+}
+
+// The monitors still held whose time was worked out, in order.
+function stillHeldMonitorIds(): Array<string> {
+  return monitorSyncs.mock.calls.flatMap(
+    (call: Array<unknown>): Array<string> => {
+      return (call[0] as { monitorIds: Array<ObjectID> }).monitorIds.map(
+        (id: ObjectID): string => {
+          return id.toString();
+        },
+      );
+    },
+  );
+}
 
 describe("ScheduledMaintenanceStateTimelineService.isMonitorHeldInMaintenanceByAnyEvent", () => {
   test("reads, as root, only the events on the monitor in a state that can hold it", async () => {
@@ -695,9 +786,137 @@ describe("ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMoni
 
     expect(releasedMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
     expect(operationalMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
+    // Then what each one's time counts as is worked out (#11301).
+    expect(uptimeMarkedMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
+    expect(stillHeldMonitorIds()).toEqual([]);
   });
 
-  test("a monitor another event holds while ongoing is left in maintenance", async () => {
+  test("a monitor what still pauses it holds in a status is put in that status, not back to operational (#11301, #11432)", async () => {
+    const incidentStatusId: ObjectID = new ObjectID(
+      "0193c0de-5a5a-4aaa-8bbb-0000000000f2",
+    );
+
+    // An incident declared by hand still holds A in its status; nothing holds B.
+    heldStatuses.mockImplementation((async (data: {
+      state: MonitorIncidentPauseState;
+    }) => {
+      return data.state.monitor.id!.toString() === MONITOR_A
+        ? { monitorStatusId: incidentStatusId, isMostSevereOfSeveral: false }
+        : null;
+    }) as never);
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent([MONITOR_A, MONITOR_B]),
+    );
+
+    expect(releasedMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
+    // Both are worked out after their flag, each from what still pauses it.
+    expect(heldStatusMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
+    expect(pauseSyncs).toHaveBeenCalledTimes(2);
+    // Only B, which nothing holds in a status, goes back to operational.
+    expect(operationalMonitorIds()).toEqual([MONITOR_B]);
+
+    const rows: Array<MonitorStatusTimeline> =
+      statusTimelineCreate.mock.calls.map(
+        (call: Array<unknown>): MonitorStatusTimeline => {
+          return (call[0] as { data: MonitorStatusTimeline }).data;
+        },
+      );
+    // The move to operational says nothing of its own, as before.
+    expect(rows[0]!.rootCause).toBeUndefined();
+    expect(uptimeMarkedMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
+  });
+
+  test("the status of what still holds a monitor is worked out after its flag is cleared, from the pause as it then stands", async () => {
+    const order: Array<string> = [];
+
+    monitorUpdateOneById.mockImplementation((async () => {
+      order.push("flag");
+    }) as never);
+    pauseSyncs.mockImplementation((async (data: {
+      monitorId: ObjectID;
+    }): Promise<MonitorIncidentPauseState> => {
+      order.push("pause");
+      return {
+        monitor: new Monitor(data.monitorId),
+        pausingIncidents: [],
+        isPaused: false,
+        holdingMaintenanceEvents: [],
+      };
+    }) as never);
+    heldStatuses.mockImplementation((async () => {
+      order.push("held");
+      return null;
+    }) as never);
+    uptimeMarks.mockImplementation((async () => {
+      order.push("uptime");
+    }) as never);
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent([MONITOR_A]),
+    );
+
+    expect(order).toEqual(["flag", "pause", "held", "uptime"]);
+  });
+
+  test("a monitor what pauses it holds in the status it is in already gets no row", async () => {
+    heldStatuses.mockResolvedValue({
+      monitorStatusId: new ObjectID(MAINTENANCE_STATUS_ID),
+      isMostSevereOfSeveral: false,
+    } as never);
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent([MONITOR_A]),
+    );
+
+    expect(releasedMonitorIds()).toEqual([MONITOR_A]);
+    expect(statusTimelineCreate).not.toHaveBeenCalled();
+    expect(uptimeMarkedMonitorIds()).toEqual([MONITOR_A]);
+  });
+
+  test("an incident still pausing it with no status of its own: back to operational, as before", async () => {
+    pauseSyncs.mockImplementation((async (data: {
+      monitorId: ObjectID;
+    }): Promise<MonitorIncidentPauseState> => {
+      return {
+        monitor: new Monitor(data.monitorId),
+        pausingIncidents: [new Incident(ObjectID.generate())],
+        isPaused: true,
+        holdingMaintenanceEvents: [],
+      };
+    }) as never);
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent([MONITOR_A]),
+    );
+
+    expect(operationalMonitorIds()).toEqual([MONITOR_A]);
+    // Its time is then left out while that incident pauses it (markUptime).
+    expect(uptimeMarkedMonitorIds()).toEqual([MONITOR_A]);
+  });
+
+  test("a project with no operational status still gets its monitors back, in the status they hold", async () => {
+    jest
+      .spyOn(MonitorStatusService, "findOneBy")
+      .mockResolvedValue(null as never);
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent([MONITOR_A, MONITOR_B]),
+    );
+
+    // They used to stay paused for good: the release ran only with one.
+    expect(releasedMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
+    expect(statusTimelineCreate).not.toHaveBeenCalled();
+    expect(uptimeMarkedMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
+  });
+
+  /*
+   * Another event still holding A keeps it paused. It is put in the status
+   * of what still holds it (#11432); when that sets none, it keeps the
+   * status it has, as before, its time left out while the other event runs
+   * (markUptime).
+   */
+  test("a monitor another event holds while ongoing stays paused, in the status of what still holds it", async () => {
     storedEvents = [
       {
         id: OTHER_EVENT_ID,
@@ -712,10 +931,45 @@ describe("ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMoni
     );
 
     expect(releasedMonitorIds()).toEqual([MONITOR_B]);
+    expect(heldStatusMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
+    // The other event sets no status here: A keeps its own, B goes back.
     expect(operationalMonitorIds()).toEqual([MONITOR_B]);
+    // Still held, A's time counts as the other event says (#11301).
+    expect(uptimeMarkedMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
+    expect(stillHeldMonitorIds()).toEqual([]);
   });
 
-  test("a monitor another event holds in a state of the project's own past ongoing is left in maintenance", async () => {
+  test("a monitor another event holds in a status of its own stays paused, in that status, with no operational row", async () => {
+    storedEvents = [
+      {
+        id: OTHER_EVENT_ID,
+        state: "ongoing",
+        monitors: [MONITOR_A],
+        timeline: ["scheduled", "ongoing"],
+        monitorStatusId: MAINTENANCE_STATUS_ID,
+      },
+    ];
+    heldStatuses.mockImplementation((async (data: {
+      state: MonitorIncidentPauseState;
+    }) => {
+      return data.state.monitor.id!.toString() === MONITOR_A
+        ? {
+            monitorStatusId: new ObjectID(MAINTENANCE_STATUS_ID),
+            isMostSevereOfSeveral: false,
+          }
+        : null;
+    }) as never);
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent([MONITOR_A, MONITOR_B]),
+    );
+
+    expect(releasedMonitorIds()).toEqual([MONITOR_B]);
+    expect(operationalMonitorIds()).toEqual([MONITOR_B]);
+    expect(uptimeMarkedMonitorIds()).toEqual([MONITOR_A, MONITOR_B]);
+  });
+
+  test("a monitor another event holds in a state of the project's own past ongoing stays paused", async () => {
     // Say "Verifying", between Ongoing and Ended: it released nothing.
     storedEvents = [
       {
@@ -731,6 +985,7 @@ describe("ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMoni
     );
 
     expect(releasedMonitorIds()).toEqual([MONITOR_B]);
+    // "Verifying" sets no status here: A keeps the status it has.
     expect(operationalMonitorIds()).toEqual([MONITOR_B]);
   });
 
@@ -784,7 +1039,7 @@ describe("ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMoni
     expect(timelineReads()).toEqual([[OTHER_EVENT_ID, THIRD_EVENT_ID]]);
   });
 
-  test("an event found to hold keeps the later monitors it holds in maintenance with no further read", async () => {
+  test("an event found to hold keeps the later monitors it holds paused with no further read", async () => {
     storedEvents = [
       {
         id: OTHER_EVENT_ID,
@@ -799,6 +1054,7 @@ describe("ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMoni
     );
 
     expect(releasedMonitorIds()).toEqual([MONITOR_C]);
+    // It sets no status: A and B keep theirs, C goes back to operational.
     expect(operationalMonitorIds()).toEqual([MONITOR_C]);
     expect(timelineReads()).toEqual([[OTHER_EVENT_ID]]);
   });
@@ -996,6 +1252,185 @@ describe("ScheduledMaintenanceService.onDeleteSuccess: deleting an event release
     );
 
     expect(releasedMonitorIds()).toEqual([MONITOR_B]);
+    // "Verifying" sets no status here: A keeps its status while it stays paused.
     expect(operationalMonitorIds()).toEqual([MONITOR_B]);
+  });
+});
+
+/*
+ * Which events hold a monitor, each with the status it puts its monitors in:
+ * what the time of a monitor maintenance pauses counts as (#11301). The same
+ * definition of holding as isMonitorHeldInMaintenanceByAnyEvent, asked of
+ * every event rather than of any.
+ */
+describe("ScheduledMaintenanceStateTimelineService.findEventsHoldingMonitor", () => {
+  function heldBy(events: Array<ScheduledMaintenance>): Array<string> {
+    return events.map((event: ScheduledMaintenance): string => {
+      return event.id!.toString();
+    });
+  }
+
+  test("reads, as root and oldest first, the events on the monitor in a state that can hold it, with their status and number", async () => {
+    await ScheduledMaintenanceStateTimelineService.findEventsHoldingMonitor(
+      new ObjectID(MONITOR_A),
+    );
+
+    expect(eventFindBy).toHaveBeenCalledTimes(1);
+
+    const findBy: EventFindBy & { sort: JSONObject } = eventFindBy.mock
+      .calls[0]![0] as EventFindBy & { sort: JSONObject };
+
+    expect(
+      findBy.query.monitors.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    ).toEqual([MONITOR_A]);
+    expect(findBy.query.currentScheduledMaintenanceState).toEqual({
+      isScheduledState: false,
+      isEndedState: false,
+      isResolvedState: false,
+    });
+    expect(findBy.select).toEqual({
+      _id: true,
+      projectId: true,
+      changeMonitorStatusToId: true,
+      scheduledMaintenanceNumber: true,
+      scheduledMaintenanceNumberWithPrefix: true,
+      currentScheduledMaintenanceState: {
+        _id: true,
+        isScheduledState: true,
+        isOngoingState: true,
+        isEndedState: true,
+        isResolvedState: true,
+      },
+    });
+    expect(findBy.sort).toEqual({ createdAt: SortOrder.Ascending });
+    expect(findBy.limit).toBe(LIMIT_MAX);
+    expect(findBy.props).toEqual({ isRoot: true });
+  });
+
+  test("an ongoing event holds it, with its status, and no timeline is read for it", async () => {
+    storedEvents = [
+      {
+        id: OTHER_EVENT_ID,
+        state: "ongoing",
+        monitors: [MONITOR_A],
+        timeline: ["scheduled", "ongoing"],
+        monitorStatusId: MAINTENANCE_STATUS_ID,
+      },
+    ];
+
+    const events: Array<ScheduledMaintenance> =
+      await ScheduledMaintenanceStateTimelineService.findEventsHoldingMonitor(
+        new ObjectID(MONITOR_A),
+      );
+
+    expect(heldBy(events)).toEqual([OTHER_EVENT_ID]);
+    expect(events[0]!.changeMonitorStatusToId?.toString()).toBe(
+      MAINTENANCE_STATUS_ID,
+    );
+    expect(timelineFindBy).not.toHaveBeenCalled();
+  });
+
+  test("an event in a state of the project's own holds it only once its timeline went through Ongoing", async () => {
+    storedEvents = [
+      // "Verifying", after Ongoing: it holds what Ongoing held.
+      {
+        id: OTHER_EVENT_ID,
+        state: "custom",
+        monitors: [MONITOR_A],
+        timeline: ["scheduled", "ongoing", "custom"],
+      },
+      // "Cancelled", reached from Scheduled: it never held anything.
+      {
+        id: THIRD_EVENT_ID,
+        state: "custom",
+        monitors: [MONITOR_A],
+        timeline: ["scheduled", "custom"],
+      },
+    ];
+
+    expect(
+      heldBy(
+        await ScheduledMaintenanceStateTimelineService.findEventsHoldingMonitor(
+          new ObjectID(MONITOR_A),
+        ),
+      ),
+    ).toEqual([OTHER_EVENT_ID]);
+  });
+
+  test("an ongoing event and one of the project's own both holding it are both found, in the order read", async () => {
+    storedEvents = [
+      {
+        id: OTHER_EVENT_ID,
+        state: "custom",
+        monitors: [MONITOR_A],
+        timeline: ["scheduled", "ongoing", "custom"],
+      },
+      {
+        id: THIRD_EVENT_ID,
+        state: "ongoing",
+        monitors: [MONITOR_A],
+        timeline: ["scheduled", "ongoing"],
+        monitorStatusId: MAINTENANCE_STATUS_ID,
+      },
+    ];
+
+    expect(
+      heldBy(
+        await ScheduledMaintenanceStateTimelineService.findEventsHoldingMonitor(
+          new ObjectID(MONITOR_A),
+        ),
+      ),
+    ).toEqual([OTHER_EVENT_ID, THIRD_EVENT_ID]);
+  });
+
+  test("every event that holds it is found, past the first batch that has one", async () => {
+    const eventIds: Array<string> = manyEventIds(250);
+
+    storedEvents = eventIds.map((id: string, index: number): StoredEvent => {
+      return {
+        id: id,
+        state: "custom",
+        monitors: [MONITOR_A],
+        timeline:
+          index % 2 === 0
+            ? ["scheduled", "ongoing", "custom"]
+            : ["scheduled", "custom"],
+      };
+    });
+
+    const events: Array<ScheduledMaintenance> =
+      await ScheduledMaintenanceStateTimelineService.findEventsHoldingMonitor(
+        new ObjectID(MONITOR_A),
+      );
+
+    expect(heldBy(events)).toEqual(
+      eventIds.filter((_id: string, index: number): boolean => {
+        return index % 2 === 0;
+      }),
+    );
+
+    // Each batch read once, none of them past one read's row limit.
+    const reads: Array<Array<string>> = timelineReads();
+    expect(reads).toHaveLength(3);
+    expect(reads.flat().sort()).toEqual([...eventIds].sort());
+  });
+
+  test("an event on another monitor, or none at all, holds nothing", async () => {
+    storedEvents = [
+      {
+        id: OTHER_EVENT_ID,
+        state: "ongoing",
+        monitors: [MONITOR_B],
+        timeline: ["scheduled", "ongoing"],
+      },
+    ];
+
+    expect(
+      await ScheduledMaintenanceStateTimelineService.findEventsHoldingMonitor(
+        new ObjectID(MONITOR_A),
+      ),
+    ).toEqual([]);
   });
 });

@@ -6,6 +6,7 @@ import DashboardChartType from "./Chart/ChartType";
 import ObjectID from "../ObjectID";
 import DashboardBaseComponent from "./DashboardComponents/DashboardBaseComponent";
 import DashboardVariable, { DashboardVariableType } from "./DashboardVariable";
+import { DashboardResourceScope } from "./DashboardResourceScope";
 import IconProp from "../Icon/IconProp";
 import MetricsAggregationType from "../Metrics/MetricsAggregationType";
 import IncidentMetricType from "../Incident/IncidentMetricType";
@@ -53,6 +54,7 @@ export enum DashboardTemplateType {
   Host = "Host",
   Proxmox = "Proxmox",
   VMware = "VMware",
+  XcpNg = "XcpNg",
   OpenStack = "OpenStack",
   Ceph = "Ceph",
   StorageArray = "StorageArray",
@@ -203,6 +205,16 @@ export const DashboardTemplates: Array<DashboardTemplate> = [
     icon: IconProp.VMware,
     category: DashboardTemplateCategory.Infrastructure,
     keywords: ["vsphere", "virtualization", "vms"],
+  },
+  {
+    type: DashboardTemplateType.XcpNg,
+    name: "XCP-ng Dashboard",
+    description:
+      "Live host and VM inventories with status, host and VM CPU, host memory, storage repository usage and host network throughput, read from Xen Orchestra.",
+    icon: IconProp.XcpNg,
+    category: DashboardTemplateCategory.Infrastructure,
+    // Words its name and description do not say ("xen" and "vm" they do).
+    keywords: ["xenserver", "hypervisor", "virtualization"],
   },
   {
     type: DashboardTemplateType.OpenStack,
@@ -818,12 +830,22 @@ function createKubernetesNodeListComponent(data: {
  * stored in ClickHouse under the `resource.` prefix (see the comment
  * in MonitorAlert.ts), so the binding keys here mirror what the
  * Kubernetes / Host detail pages already filter on.
+ *
+ * An infrastructure template's own variable - its Cluster, Host, vCenter
+ * or pool - names the kind of resource it picks among (`resourceScope`,
+ * issue #11258): every widget on the board reads only that kind's
+ * telemetry, "All" meaning all of them, and the picker lists only their
+ * names. Without it, "All" read the whole project: a Docker Swarm board
+ * drew the Docker Agent's containers and every log, and the Hosts tiles
+ * averaged in Kubernetes nodes. A variable that narrows within the kind
+ * (a namespace, a region) names none.
  */
 function createTelemetryAttributeVariable(data: {
   name: string;
   label: string;
   attributeKey: string;
   isMultiSelect?: boolean;
+  resourceScope?: DashboardResourceScope;
 }): DashboardVariable {
   return {
     id: ObjectID.generate().toString(),
@@ -832,6 +854,7 @@ function createTelemetryAttributeVariable(data: {
     type: DashboardVariableType.TelemetryAttribute,
     attributeKey: data.attributeKey,
     isMultiSelect: data.isMultiSelect ?? false,
+    ...(data.resourceScope ? { resourceScope: data.resourceScope } : {}),
   };
 }
 
@@ -974,6 +997,58 @@ function createVMwareVirtualMachineListComponent(data: {
       maxRows: data.maxRows ?? 20,
       powerStateFilter: data.powerStateFilter,
       templateFilter: data.templateFilter,
+    },
+  };
+}
+
+function createXcpNgHostListComponent(data: {
+  title: string;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  maxRows?: number;
+  sort?: string;
+}): DashboardBaseComponent {
+  return {
+    _type: ObjectType.DashboardComponent,
+    componentType: DashboardComponentType.XcpNgHostList,
+    componentId: ObjectID.generate(),
+    topInDashboardUnits: data.top,
+    leftInDashboardUnits: data.left,
+    widthInDashboardUnits: data.width,
+    heightInDashboardUnits: data.height,
+    minHeightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 4,
+    arguments: {
+      title: data.title,
+      maxRows: data.maxRows ?? 20,
+      ...(data.sort ? { sort: data.sort } : {}),
+    },
+  };
+}
+
+function createXcpNgVmListComponent(data: {
+  title: string;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  maxRows?: number;
+}): DashboardBaseComponent {
+  return {
+    _type: ObjectType.DashboardComponent,
+    componentType: DashboardComponentType.XcpNgVmList,
+    componentId: ObjectID.generate(),
+    topInDashboardUnits: data.top,
+    leftInDashboardUnits: data.left,
+    widthInDashboardUnits: data.width,
+    heightInDashboardUnits: data.height,
+    minHeightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 4,
+    arguments: {
+      title: data.title,
+      maxRows: data.maxRows ?? 20,
     },
   };
 }
@@ -1484,24 +1559,23 @@ function createMonitorDashboardConfig(): DashboardViewConfig {
       isBold: true,
     }),
 
-    // Row 10-12: Table and logs
+    /*
+     * Row 10-12: the response time table, the whole row. A "Recent Logs"
+     * stream sat beside it, but monitors write no logs (their checks are
+     * Monitor Logs, a table of their own), so it drew every log in the
+     * project until a monitor was picked and none after, as no log names
+     * a monitor (issue #11258).
+     */
     createTableComponent({
       title: "Response Time Breakdown",
       top: 10,
       left: 0,
-      width: 6,
+      width: 12,
       height: 3,
       metricConfig: {
         metricName: MonitorMetricType.ResponseTime,
         aggregationType: MetricsAggregationType.Avg,
       },
-    }),
-    createLogStreamComponent({
-      title: "Recent Logs",
-      top: 10,
-      left: 6,
-      width: 6,
-      height: 3,
     }),
   ];
 
@@ -2285,6 +2359,7 @@ function createKubernetesDashboardConfig(): DashboardViewConfig {
       name: "cluster",
       label: "Cluster",
       attributeKey: "resource.k8s.cluster.name",
+      resourceScope: DashboardResourceScope.KubernetesCluster,
     }),
     createTelemetryAttributeVariable({
       name: "namespace",
@@ -2494,6 +2569,7 @@ function createKubernetesCostDashboardConfig(): DashboardViewConfig {
       name: "cluster",
       label: "Cluster",
       attributeKey: "resource.k8s.cluster.name",
+      resourceScope: DashboardResourceScope.KubernetesCluster,
     }),
   ];
 
@@ -3618,8 +3694,11 @@ function createHostDashboardConfig(): DashboardViewConfig {
   /*
    * Layout notes:
    *
-   * - Per-host charts fan out via `groupByAttributeKeys: ["host.name"]`
-   *   so a single chart renders one series per host. The OTel host
+   * - Per-host charts fan out via
+   *   `groupByAttributeKeys: ["resource.host.name"]` so a single chart
+   *   renders one series per host: a resource attribute is stored under
+   *   its `resource.` key, and grouping by a bare `host.name`, which no
+   *   row carries, drew every host as one line. The OTel host
    *   receiver emits `system.cpu.utilization` as a [0, 1] ratio, which
    *   Value/Gauge widgets auto-scale to percent at render time (see
    *   splitFormattedValue / isFractionScale).
@@ -3702,7 +3781,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: MetricDashboardMetricType.SystemCpuUtilization,
         aggregationType: MetricsAggregationType.Avg,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
       },
     }),
     createChartComponent({
@@ -3715,7 +3794,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: MetricDashboardMetricType.SystemMemoryUsage,
         aggregationType: MetricsAggregationType.Avg,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
       },
     }),
 
@@ -3785,7 +3864,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: "system.filesystem.usage",
         aggregationType: MetricsAggregationType.Avg,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
       },
     }),
 
@@ -3810,7 +3889,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: MetricDashboardMetricType.SystemDiskIo,
         aggregationType: MetricsAggregationType.Sum,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
         transformAsRate: true,
       },
     }),
@@ -3824,7 +3903,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: MetricDashboardMetricType.SystemNetworkIo,
         aggregationType: MetricsAggregationType.Sum,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
         transformAsRate: true,
       },
     }),
@@ -3850,7 +3929,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: "system.processes.count",
         aggregationType: MetricsAggregationType.Avg,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
       },
     }),
     createLogStreamComponent({
@@ -3867,6 +3946,12 @@ function createHostDashboardConfig(): DashboardViewConfig {
    * dashboard's by-host charts already split rendering per host; the
    * selector lets users narrow to a subset (e.g. just two prod hosts)
    * without losing the per-host breakdown.
+   *
+   * It names its kind (DashboardResourceScope.Host): every widget reads a
+   * host's own telemetry only, picked or not - never a Kubernetes node's
+   * system.* metrics, which the tiles used to average in, nor a Docker
+   * host's or a pod's - and the picker offers hosts' names only (issues
+   * #11257, #11258).
    */
   const variables: Array<DashboardVariable> = [
     createTelemetryAttributeVariable({
@@ -3874,6 +3959,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       label: "Host",
       attributeKey: "resource.host.name",
       isMultiSelect: true,
+      resourceScope: DashboardResourceScope.Host,
     }),
   ];
 
@@ -4020,6 +4106,7 @@ function createProxmoxDashboardConfig(): DashboardViewConfig {
       name: "cluster",
       label: "Cluster",
       attributeKey: "resource.proxmox.cluster.name",
+      resourceScope: DashboardResourceScope.ProxmoxCluster,
     }),
   ];
 
@@ -4274,6 +4361,7 @@ function createOpenStackDashboardConfig(): DashboardViewConfig {
       name: "cloud",
       label: "Cloud",
       attributeKey: "resource.openstack.cloud.name",
+      resourceScope: DashboardResourceScope.OpenStackCloud,
     }),
     createTelemetryAttributeVariable({
       name: "region",
@@ -4528,6 +4616,7 @@ function createVMwareDashboardConfig(): DashboardViewConfig {
       name: "vcenter",
       label: "vCenter",
       attributeKey: "resource.vmware.vcenter.name",
+      resourceScope: DashboardResourceScope.VMwareVCenter,
     }),
   ];
 
@@ -4536,6 +4625,182 @@ function createVMwareDashboardConfig(): DashboardViewConfig {
     components,
     variables,
     heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 20),
+  };
+}
+
+function createXcpNgDashboardConfig(): DashboardViewConfig {
+  /*
+   * Layout notes:
+   *
+   * - Host / VM counts come from the Postgres inventory list widgets
+   *   (XcpNgResource), never from Sum-of-gauge Value widgets: Xen
+   *   Orchestra's status series (xcp_host_status, xcp_vm_status) re-emit 1
+   *   on every scrape, so summing them across the dashboard window
+   *   multiplies (objects x scrapes), the failure the Kubernetes / Proxmox
+   *   templates document. The list-widget headers show the true current
+   *   counts; the VM list leaves the control domains (dom0) out.
+   *
+   * - Xen Orchestra already turns XAPI's readings into their final unit:
+   *   CPU as a 0 to 1 ratio, memory and storage in bytes, and network in
+   *   bytes per second. The network series are typed counters but carry
+   *   per-second rates (XCP_NG_RATE_TYPED_AS_COUNTER_SERIES), which the
+   *   agent stores as gauges, so nothing here needs transformAsRate - a
+   *   rate taken of a rate would chart nonsense.
+   *
+   * - Host charts fan out per host on Xen Orchestra's `host_name` label,
+   *   and the storage chart per storage repository on `sr_name`, both
+   *   datapoint attributes. The network charts average each interface
+   *   (PIF): a sum would add up every scrape in an interval too.
+   *
+   * - The XCP-ng Agent reads metrics only, so there is no logs widget.
+   */
+  const components: Array<DashboardBaseComponent> = [
+    // Row 0: Title
+    createTextComponent({
+      text: "XCP-ng Dashboard",
+      top: 0,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 1-4: Live inventory from the Postgres snapshot
+    createXcpNgHostListComponent({
+      title: "Hosts",
+      top: 1,
+      left: 0,
+      width: 6,
+      height: 4,
+      maxRows: 25,
+      // Hosts that are not running, then disabled ones, on top.
+      sort: WORST_STATUS_FIRST,
+    }),
+    createXcpNgVmListComponent({
+      title: "VMs",
+      top: 1,
+      left: 6,
+      width: 6,
+      height: 4,
+      maxRows: 25,
+    }),
+
+    // Row 5: Section header
+    createTextComponent({
+      text: "Resource Usage",
+      top: 5,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 6-8: Host CPU and memory, one line per host
+    createChartComponent({
+      title: "Host CPU Usage",
+      chartType: DashboardChartType.Line,
+      top: 6,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "xcp_host_cpu_average",
+        aggregationType: MetricsAggregationType.Avg,
+        legend: "CPU ratio",
+        groupByAttributeKeys: ["host_name"],
+      },
+    }),
+    createChartComponent({
+      title: "Host Memory Free",
+      chartType: DashboardChartType.Area,
+      top: 6,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "xcp_host_memory_free_bytes",
+        aggregationType: MetricsAggregationType.Avg,
+        legend: "Free memory",
+        legendUnit: "bytes",
+        groupByAttributeKeys: ["host_name"],
+      },
+    }),
+
+    // Rows 9-11: VM CPU and storage repository usage
+    createChartComponent({
+      title: "VM CPU Usage (avg across VMs)",
+      chartType: DashboardChartType.Line,
+      top: 9,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "xcp_vm_cpu_usage",
+        aggregationType: MetricsAggregationType.Avg,
+        legend: "CPU ratio",
+      },
+    }),
+    createChartComponent({
+      title: "Storage Repository Used",
+      chartType: DashboardChartType.Line,
+      top: 9,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "xcp_sr_physical_usage_bytes",
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Used",
+        legendUnit: "bytes",
+        groupByAttributeKeys: ["sr_name"],
+      },
+    }),
+
+    // Rows 12-14: Host network throughput (rates already, per interface)
+    createChartComponent({
+      title: "Host Network Receive (avg per interface)",
+      chartType: DashboardChartType.Area,
+      top: 12,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "xcp_host_network_receive_bytes_total",
+        aggregationType: MetricsAggregationType.Avg,
+        legend: "Received",
+        legendUnit: "bytes/s",
+      },
+    }),
+    createChartComponent({
+      title: "Host Network Transmit (avg per interface)",
+      chartType: DashboardChartType.Area,
+      top: 12,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "xcp_host_network_transmit_bytes_total",
+        aggregationType: MetricsAggregationType.Avg,
+        legend: "Sent",
+        legendUnit: "bytes/s",
+      },
+    }),
+  ];
+
+  const variables: Array<DashboardVariable> = [
+    createTelemetryAttributeVariable({
+      name: "pool",
+      label: "XCP-ng Pool",
+      attributeKey: "resource.xcp_ng.pool.name",
+      resourceScope: DashboardResourceScope.XcpNgPool,
+    }),
+  ];
+
+  return {
+    _type: ObjectType.DashboardViewConfig,
+    components,
+    variables,
+    heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 15),
   };
 }
 
@@ -4559,7 +4824,12 @@ function createDockerSwarmDashboardConfig(): DashboardViewConfig {
    *   so the chart draws it as stored.
    *
    * - The cluster variable scopes telemetry by the only resource
-   *   attribute the agent stamps: resource.docker.swarm.cluster.name.
+   *   attribute the agent stamps: resource.docker.swarm.cluster.name. It
+   *   names its kind (DashboardResourceScope.DockerSwarmCluster), so with
+   *   no cluster picked the board still reads swarm telemetry only: the
+   *   Docker Agent sends the same container.* metrics, and they and every
+   *   other log used to fill this board in a project with no swarm at all
+   *   (issue #11258).
    */
   const components: Array<DashboardBaseComponent> = [
     // Row 0: Title
@@ -4660,6 +4930,7 @@ function createDockerSwarmDashboardConfig(): DashboardViewConfig {
       name: "cluster",
       label: "Cluster",
       attributeKey: "resource.docker.swarm.cluster.name",
+      resourceScope: DashboardResourceScope.DockerSwarmCluster,
     }),
   ];
 
@@ -4831,6 +5102,7 @@ function createCephDashboardConfig(): DashboardViewConfig {
       name: "cluster",
       label: "Cluster",
       attributeKey: "resource.ceph.cluster.name",
+      resourceScope: DashboardResourceScope.CephCluster,
     }),
   ];
 
@@ -4879,8 +5151,8 @@ function createStorageArrayDashboardConfig(): DashboardViewConfig {
    *   the same reasoning the Ceph / Kubernetes templates use for their
    *   inventory widgets.
    *
-   * - Every metric widget reads a FlashArray series (purefa_*) built by
-   *   storageArrayMetricConfig from the catalog. Pure puts read, write and
+   * - Every metric widget reads a FlashArray series built by
+   *   storageArrayMetricConfig from the catalog, by its catalog id. Pure puts read, write and
    *   queue figures on ONE metric name, told apart only by the `dimension`
    *   label, so every query pins its dimension, and read and write share a
    *   chart as two queries rather than being two charts of one series.
@@ -4890,13 +5162,13 @@ function createStorageArrayDashboardConfig(): DashboardViewConfig {
    *   nothing is transformAsRate'd (unlike the Ceph template's cumulative
    *   ceph_pool_*_bytes counters) and nothing Sums a gauge.
    *
-   * - purefa_alerts_open is one series per open alert, valued 1, so a Sum
+   * - The open alerts series is one series per open alert, valued 1, so a Sum
    *   would count each alert once per scrape in the bucket. The alerts
    *   chart takes the Max per severity instead: 1 while at least one alert
    *   of that severity is open — the reading the critical and warning alert
    *   templates fire on.
    *
-   * - purefa_array_space_utilization is already a percent (0-100), not a
+   * - The array's space utilization is already a percent (0-100), not a
    *   [0, 1] fraction, and the data reduction ratio is the N of "N:1".
    */
   const components: Array<DashboardBaseComponent> = [
@@ -5095,6 +5367,7 @@ function createStorageArrayDashboardConfig(): DashboardViewConfig {
       name: "array",
       label: "Storage Array",
       attributeKey: "resource.storage.array.name",
+      resourceScope: DashboardResourceScope.StorageArray,
     }),
   ];
 
@@ -5448,6 +5721,8 @@ export function getTemplateConfig(
       return createProxmoxDashboardConfig();
     case DashboardTemplateType.VMware:
       return createVMwareDashboardConfig();
+    case DashboardTemplateType.XcpNg:
+      return createXcpNgDashboardConfig();
     case DashboardTemplateType.OpenStack:
       return createOpenStackDashboardConfig();
     case DashboardTemplateType.Ceph:

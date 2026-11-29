@@ -1,10 +1,14 @@
 import {
+  BREACH_LAW_RULES,
   BreachDeadlineStart,
   BreachDeadlineUnit,
   BreachLawFamily,
   BreachLawId,
+  BreachLawRule,
   BreachPlace,
+  CARD_BRAND_RULE_IDS,
   getBreachLawRule,
+  UNCOVERED_US_STATES,
 } from "../../../Types/DataSecurity/BreachLaws";
 import {
   BreachObligationFact,
@@ -18,10 +22,20 @@ import {
 import DataSensitivity from "../../../Types/DataSecurity/DataSensitivity";
 import { getBuiltInDataType } from "../../../Types/DataSecurity/DataTypeCatalog";
 import {
+  ExposureLogRead,
+  ExposureLogReadStatus,
+  ExposureLogUnreadReason,
+  getUnreadLogs,
+} from "../../../Types/DataSecurity/AccessLogReads";
+import {
   addBusinessDays,
+  applyBreachLaw,
   applyBreachLaws,
+  BreachCheckKind,
+  BreachLawFacts,
   BreachObligation,
   BreachObligationStatus,
+  BreachReasonKind,
   buildExposureAssessmentView,
   countObligationsThatMayApply,
   describeBreachCheckInEnglish,
@@ -55,6 +69,7 @@ import {
   getExposureReads,
   getExposureWindow,
   getIssueOpenIntervals,
+  getLogReadFromOutside,
   getMostUrgentObligation,
   getPlacesOfCountries,
   getStaleExposureDraftParts,
@@ -64,16 +79,21 @@ import {
   HeldExposureDrafts,
   holdExposureDraftsToFacts,
   isAssessedOnItsOwn,
+  isBreachLawForFacts,
   isBreachLawInForce,
+  isBreachLawReplacedOn,
   isExposureCheck,
   isExposureDraftPart,
   mergeExposureDrafts,
   readStoredExposureAssessment,
   roundRecords,
+  setExposureDataHeldFor,
   setExposurePeoplePlaces,
   startExposureAssessment,
   StoredExposureAssessment,
   toStoredExposureAssessmentJson,
+  UNCOVERED_LAW_WORDS,
+  UncoveredLaw,
   UncoveredLawKind,
 } from "../../../Types/DataSecurity/ExposureAssessment";
 import {
@@ -659,6 +679,189 @@ describe("who read it, with and without logs", () => {
     // A public grant is anyone on the internet.
     expect(reads.isPublic).toBe(true);
   });
+
+  /*
+   * #10951: where reads were logged and OneUptime read the store's own
+   * access logs for this window, they say who read it.
+   */
+  function logRead(
+    data: {
+      anonymous?: number;
+      outside?: number;
+      isComplete?: boolean;
+      windowStart?: string;
+      windowEnd?: string;
+    } = {},
+  ): ExposureLogRead {
+    const counts: (reads: number) => {
+      reads: number;
+      bytes: number;
+      objects: number;
+    } = (reads: number) => {
+      return { reads, bytes: reads * 1000, objects: reads ? 1 : 0 };
+    };
+
+    return {
+      ...getUnreadLogs({
+        reason: ExposureLogUnreadReason.NoWindow,
+        now: new Date("2026-11-20T00:00:00Z"),
+      }),
+      status: ExposureLogReadStatus.Read,
+      reason: undefined,
+      windowStart: data.windowStart || window.start,
+      windowEnd: data.windowEnd || window.end,
+      logLocation: "s3://acme-logs/logs/",
+      logFilesRead: 12,
+      isComplete: data.isComplete !== false,
+      anonymous: {
+        ...counts(data.anonymous || 0),
+        addresses: data.anonymous ? 3 : 0,
+      },
+      outside: { ...counts(data.outside || 0), accounts: data.outside ? 1 : 0 },
+    };
+  }
+
+  function readsWith(
+    read: ExposureLogRead | null,
+    accessLogging: boolean | null = true,
+  ): ExposureReads {
+    return getExposureReads({
+      accessLogging,
+      exposureCheckIds: ["public-read"],
+      isStorePublic: true,
+      grants: [],
+      window,
+      now,
+      logRead: read,
+    });
+  }
+
+  test("logs read and reads from outside found: the data was read, and the logs say so", () => {
+    const reads: ExposureReads = readsWith(
+      logRead({ anonymous: 40, outside: 2 }),
+    );
+
+    expect(reads.logged).toBe(ExposureReadsLogged.Logged);
+    expect(reads.isFromLogsCurrent).toBe(true);
+    expect(reads.isReadFromOutside).toBe(true);
+    expect(reads.isTreatedAsRead).toBe(true);
+    expect(reads.fromLogs?.anonymous.reads).toBe(40);
+    expect(getLogReadFromOutside(reads.fromLogs)).toBe(true);
+  });
+
+  test("every log file read and none from outside: not read, as far as the logs say", () => {
+    const reads: ExposureReads = readsWith(logRead());
+
+    expect(reads.isReadFromOutside).toBe(false);
+    expect(reads.isTreatedAsRead).toBe(false);
+  });
+
+  test("part of the logs read and none from outside so far: not known yet", () => {
+    const reads: ExposureReads = readsWith(logRead({ isComplete: false }));
+
+    expect(reads.isReadFromOutside).toBeUndefined();
+    expect(reads.isTreatedAsRead).toBe(false);
+    // Part read with reads found is read, all the same.
+    expect(
+      readsWith(logRead({ isComplete: false, outside: 1 })).isReadFromOutside,
+    ).toBe(true);
+  });
+
+  test("logs read for the window as it was are not for this one, and say nothing of it", () => {
+    const reads: ExposureReads = readsWith(
+      logRead({ outside: 5, windowStart: iso("2026-11-09T00:00:00Z") }),
+    );
+
+    expect(reads.fromLogs).toBeDefined();
+    expect(reads.isFromLogsCurrent).toBe(false);
+    expect(reads.isReadFromOutside).toBeUndefined();
+    expect(reads.isTreatedAsRead).toBe(false);
+  });
+
+  test("a store whose reads are not logged keeps its line: the logs a case kept say nothing", () => {
+    const reads: ExposureReads = readsWith(logRead({ outside: 5 }), false);
+
+    expect(reads.logged).toBe(ExposureReadsLogged.NotLogged);
+    expect(reads.fromLogs).toBeUndefined();
+    expect(reads.isTreatedAsRead).toBe(true);
+    // A read that could not be made answers nothing.
+    expect(
+      getLogReadFromOutside(
+        getUnreadLogs({
+          reason: ExposureLogUnreadReason.NoContentAccess,
+          now,
+        }),
+      ),
+    ).toBeUndefined();
+  });
+
+  test("reads from outside in the logs answer the breach laws' check; none found leaves it a person's", () => {
+    const facts: (reads: ExposureReads) => BreachLawFacts = (
+      reads: ExposureReads,
+    ): BreachLawFacts => {
+      return {
+        whose: whose({ dataTypeIds: ["email-address"], countries: ["DE"] }),
+        reads,
+        foundAt: new Date(window.foundAt),
+        now,
+      };
+    };
+    const found: BreachObligation = applyBreachLaw(
+      getBreachLawRule(BreachLawId.GdprAuthority),
+      facts(readsWith(logRead({ anonymous: 40, outside: 2 }))),
+    );
+
+    expect(
+      found.checks.map((check: { kind: BreachCheckKind }) => {
+        return check.kind;
+      }),
+    ).not.toContain(BreachCheckKind.ReadFromOutside);
+    expect(found.reasons).toContainEqual({
+      kind: BreachReasonKind.ReadFromOutsideLogged,
+      records: 42,
+    });
+
+    const none: BreachObligation = applyBreachLaw(
+      getBreachLawRule(BreachLawId.GdprAuthority),
+      facts(readsWith(logRead())),
+    );
+
+    expect(
+      none.checks.map((check: { kind: BreachCheckKind }) => {
+        return check.kind;
+      }),
+    ).toContain(BreachCheckKind.ReadFromOutside);
+    expect(
+      none.reasons.map((reason: { kind: BreachReasonKind }) => {
+        return reason.kind;
+      }),
+    ).not.toContain(BreachReasonKind.ReadFromOutsideLogged);
+  });
+
+  test("a case keeps what it read of the logs, and reads it back", () => {
+    const kept: StoredExposureAssessment | null = readStoredExposureAssessment(
+      JSON.parse(
+        JSON.stringify({
+          ...startExposureAssessment({
+            dataStoreId: "10377000-0000-4000-8000-0000000000b1",
+            startedBy: ExposureAssessmentStarter.DataSecurity,
+            language: "en",
+            now,
+          }),
+          logRead: logRead({ outside: 2 }),
+        }),
+      ),
+    );
+
+    expect(kept?.logRead?.outside.reads).toBe(2);
+    expect(kept?.logRead?.status).toBe(ExposureLogReadStatus.Read);
+    expect(
+      readStoredExposureAssessment({
+        dataStoreId: "10377000-0000-4000-8000-0000000000b1",
+        logRead: { status: "Lost" },
+      })?.logRead,
+    ).toBeUndefined();
+  });
 });
 
 describe("whose data", () => {
@@ -828,6 +1031,91 @@ describe("deadlines, in their units, counted from when it was found", () => {
     expect(isBreachLawInForce({} as never, new Date())).toBe(true);
   });
 
+  test("a row a newer text replaced is in force up to the day before its end, in UTC (#11425)", () => {
+    const old: never = { inForceUntil: "2027-01-01" } as never;
+    const between: never = {
+      inForceFrom: "2026-01-01",
+      inForceUntil: "2027-01-01",
+    } as never;
+
+    expect(isBreachLawInForce(old, new Date("2026-12-31T23:59:59.999Z"))).toBe(
+      true,
+    );
+    expect(isBreachLawInForce(old, new Date("2027-01-01T00:00:00.000Z"))).toBe(
+      false,
+    );
+    expect(isBreachLawReplacedOn(old, new Date("2026-12-31T23:59:59Z"))).toBe(
+      false,
+    );
+    expect(isBreachLawReplacedOn(old, new Date("2027-01-01T00:00:00Z"))).toBe(
+      true,
+    );
+    expect(isBreachLawReplacedOn({} as never, new Date("2099-01-01"))).toBe(
+      false,
+    );
+    // From one day to another: in force only between them.
+    expect(isBreachLawInForce(between, new Date("2025-12-31T23:59:59Z"))).toBe(
+      false,
+    );
+    expect(isBreachLawInForce(between, new Date("2026-06-01T00:00:00Z"))).toBe(
+      true,
+    );
+    expect(isBreachLawInForce(between, new Date("2027-01-01T00:00:00Z"))).toBe(
+      false,
+    );
+  });
+
+  test("an exposure's rows: none a newer text replaced before it was found, and the owner's notices only when the data is held for another (#11425, #11427)", () => {
+    const found: Date = new Date("2027-01-04T09:00:00Z");
+    const replaced: never = { inForceUntil: "2027-01-01" } as never;
+    const replacing: never = { inForceFrom: "2027-01-01" } as never;
+    const forOwner: never = { forDataHolders: true } as never;
+
+    expect(isBreachLawForFacts(replaced, { foundAt: found })).toBe(false);
+    expect(
+      isBreachLawForFacts(replaced, {
+        foundAt: new Date("2026-12-31T09:00:00Z"),
+      }),
+    ).toBe(true);
+    expect(isBreachLawForFacts(replacing, { foundAt: found })).toBe(true);
+    // A row that takes effect later stays: it says when it does.
+    expect(
+      isBreachLawForFacts(replacing, {
+        foundAt: new Date("2026-12-31T09:00:00Z"),
+      }),
+    ).toBe(true);
+    expect(isBreachLawForFacts(forOwner, { foundAt: found })).toBe(false);
+    expect(
+      isBreachLawForFacts(forOwner, { foundAt: found, holdsForAnother: false }),
+    ).toBe(false);
+    expect(
+      isBreachLawForFacts(forOwner, { foundAt: found, holdsForAnother: true }),
+    ).toBe(true);
+  });
+
+  test("the owner's notices' deadlines in English: immediately, and as soon as practicable (#11427)", () => {
+    expect(
+      describeBreachDeadlineInEnglish(
+        getBreachLawRule(BreachLawId.CaliforniaDataOwner),
+      ),
+    ).toBe("immediately");
+    expect(
+      describeBreachDeadlineInEnglish(
+        getBreachLawRule(BreachLawId.MassachusettsDataOwner),
+      ),
+    ).toBe("as soon as practicable");
+    expect(
+      describeBreachDeadlineInEnglish(
+        getBreachLawRule(BreachLawId.GeorgiaDataOwner),
+      ),
+    ).toBe("24 hours from when it was found");
+    expect(
+      describeBreachDeadlineInEnglish(
+        getBreachLawRule(BreachLawId.PuertoRicoDataOwner),
+      ),
+    ).toBe("no fixed time");
+  });
+
   test("each deadline in English, for OneUptime AI and an export", () => {
     const words: Array<string> = applyBreachLaws({
       whose: whose({ dataTypeIds: ["us-ssn"] }),
@@ -871,7 +1159,12 @@ describe("what the law may ask", () => {
       now: NOW,
     });
 
-    expect(obligations).toHaveLength(Object.values(BreachLawId).length);
+    // Every row but the notices to the data's owner, which wait on a person's answer (#11427).
+    expect(obligations).toHaveLength(
+      BREACH_LAW_RULES.filter((rule: BreachLawRule): boolean => {
+        return !rule.forDataHolders;
+      }).length,
+    );
     expect(obligations[0]!.ruleId).toBe(BreachLawId.GdprAuthority);
     expect(obligations[0]!.dueAt).toBe(iso("2026-11-05T09:00:00Z"));
     // What may apply comes first, then what is not in force, then what is not triggered.
@@ -942,6 +1235,214 @@ describe("what the law may ask", () => {
     ).toBe(BreachObligationStatus.NotTriggered);
   });
 
+  test("a notice the law asks for immediately is due first and listed first: before Georgia's 24 hours, Texas's 30 days and every notice with no length (#11427)", () => {
+    const obligations: Array<BreachObligation> = applyBreachLaws({
+      whose: whose({
+        dataTypeIds: ["us-ssn", "person-name"],
+        places: [BreachPlace.Texas, BreachPlace.Georgia],
+        records: 300,
+      }),
+      reads: readsOf(ExposureReadsLogged.NotLogged),
+      foundAt: FOUND,
+      now: NOW,
+      holdsForAnother: true,
+    });
+    const mayApply: Array<BreachObligation> = obligations.filter(
+      (obligation: BreachObligation): boolean => {
+        return obligation.status === BreachObligationStatus.MayApply;
+      },
+    );
+    const first: BreachObligation = getMostUrgentObligation(obligations)!;
+
+    // Texas: "immediately after discovering the breach" - counted from when it was found, at no moment of its own.
+    expect(first.ruleId).toBe(BreachLawId.TexasDataOwner);
+    expect(first.dueAt).toBeUndefined();
+    expect(first.foundAt).toBe(FOUND.toISOString());
+    expect(
+      mayApply.map((obligation: BreachObligation): BreachLawId => {
+        return obligation.ruleId;
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        BreachLawId.TexasDataOwner,
+        BreachLawId.GeorgiaDataOwner,
+        BreachLawId.TexasAttorneyGeneral,
+      ]),
+    );
+    expect(mayApply[0]!.ruleId).toBe(BreachLawId.TexasDataOwner);
+    expect(mayApply[1]).toMatchObject({
+      ruleId: BreachLawId.GeorgiaDataOwner,
+      dueAt: iso("2026-11-03T09:00:00Z"),
+    });
+    // After the immediate one: every notice with a moment, soonest first, then those with no length.
+    const rest: Array<BreachObligation> = mayApply.slice(1);
+    const lastDated: number = rest.reduce(
+      (last: number, obligation: BreachObligation, index: number): number => {
+        return obligation.dueAt ? index : last;
+      },
+      -1,
+    );
+    const firstUndated: number = rest.findIndex(
+      (obligation: BreachObligation): boolean => {
+        return !obligation.dueAt;
+      },
+    );
+
+    expect(firstUndated).toBeGreaterThan(lastDated);
+    expect(
+      rest
+        .slice(0, lastDated + 1)
+        .map((obligation: BreachObligation): number => {
+          return new Date(obligation.dueAt!).getTime();
+        }),
+    ).toEqual(
+      rest
+        .slice(0, lastDated + 1)
+        .map((obligation: BreachObligation): number => {
+          return new Date(obligation.dueAt!).getTime();
+        })
+        .sort((a: number, b: number): number => {
+          return a - b;
+        }),
+    );
+    // Georgia's to its residents has no length: never due first.
+    expect(
+      rest.find((obligation: BreachObligation): boolean => {
+        return obligation.ruleId === BreachLawId.GeorgiaResidents;
+      })!.dueAt,
+    ).toBeUndefined();
+  });
+
+  test("of two notices owed immediately, the table's first; one only where the people may live, or that is not triggered, is never due first (#11427)", () => {
+    const both: Array<BreachObligation> = applyBreachLaws({
+      whose: whose({
+        dataTypeIds: ["us-ssn", "person-name"],
+        places: [BreachPlace.Texas, BreachPlace.California],
+      }),
+      reads: readsOf(ExposureReadsLogged.NotLogged),
+      foundAt: FOUND,
+      now: NOW,
+      holdsForAnother: true,
+    });
+
+    // California's comes before Texas's in the table, and both are owed immediately.
+    expect(getMostUrgentObligation(both)!.ruleId).toBe(
+      BreachLawId.CaliforniaDataOwner,
+    );
+
+    // Nobody said which states: every state's notice to the owner waits on where the people live.
+    const unknown: Array<BreachObligation> = applyBreachLaws({
+      whose: whose({
+        dataTypeIds: ["us-ssn", "person-name"],
+        places: [BreachPlace.UnitedStates],
+      }),
+      reads: readsOf(ExposureReadsLogged.NotLogged),
+      foundAt: FOUND,
+      now: NOW,
+      holdsForAnother: true,
+    });
+    const texasOwner: BreachObligation = unknown.find(
+      (obligation: BreachObligation): boolean => {
+        return obligation.ruleId === BreachLawId.TexasDataOwner;
+      },
+    )!;
+
+    expect(texasOwner).toMatchObject({
+      status: BreachObligationStatus.MayApply,
+      isPlaceKnown: false,
+    });
+    expect(getMostUrgentObligation(unknown)).toBeNull();
+
+    // Emails are no data a state's law lists: Texas's notice to the owner is not triggered.
+    const emails: Array<BreachObligation> = applyBreachLaws({
+      whose: whose({
+        dataTypeIds: ["email-address"],
+        places: [BreachPlace.Texas],
+      }),
+      reads: readsOf(ExposureReadsLogged.NotLogged),
+      foundAt: FOUND,
+      now: NOW,
+      holdsForAnother: true,
+    });
+
+    expect(
+      emails.find((obligation: BreachObligation): boolean => {
+        return obligation.ruleId === BreachLawId.TexasDataOwner;
+      })!.status,
+    ).toBe(BreachObligationStatus.NotTriggered);
+    expect(getMostUrgentObligation(emails)).toBeNull();
+  });
+
+  test("as soon as practicable has no length: Massachusetts' notice to the owner is never due first - Indiana's 45 days is (#11427)", () => {
+    const obligations: Array<BreachObligation> = applyBreachLaws({
+      whose: whose({
+        dataTypeIds: ["us-ssn", "person-name"],
+        places: [BreachPlace.Massachusetts, BreachPlace.Indiana],
+      }),
+      reads: readsOf(ExposureReadsLogged.NotLogged),
+      foundAt: FOUND,
+      now: NOW,
+      holdsForAnother: true,
+    });
+    const massachusetts: BreachObligation = obligations.find(
+      (obligation: BreachObligation): boolean => {
+        return obligation.ruleId === BreachLawId.MassachusettsDataOwner;
+      },
+    )!;
+
+    expect(massachusetts).toMatchObject({
+      status: BreachObligationStatus.MayApply,
+      isPlaceKnown: true,
+    });
+    expect(massachusetts.dueAt).toBeUndefined();
+    expect(
+      getBreachLawRule(BreachLawId.MassachusettsDataOwner).deadline.unit,
+    ).toBe(BreachDeadlineUnit.AsSoonAsPracticable);
+    // Indiana's notices, its owner's too, are due 45 days from when it was found: the residents' is the table's first.
+    expect(getMostUrgentObligation(obligations)).toMatchObject({
+      ruleId: BreachLawId.IndianaResidents,
+      dueAt: iso("2026-12-17T09:00:00Z"),
+    });
+    expect(
+      obligations.find((obligation: BreachObligation): boolean => {
+        return obligation.ruleId === BreachLawId.IndianaDataOwner;
+      })!.dueAt,
+    ).toBe(iso("2026-12-17T09:00:00Z"));
+  });
+
+  test("the notice due first reads only the rows it is given, and a row the table does not hold is never due first (#11427)", () => {
+    const owed: BreachObligation = {
+      ruleId: "no-such-row" as BreachLawId,
+      status: BreachObligationStatus.MayApply,
+      reasons: [],
+      checks: [],
+      isPlaceKnown: true,
+      foundAt: FOUND.toISOString(),
+    };
+    const dated: BreachObligation = {
+      ...owed,
+      ruleId: BreachLawId.GdprAuthority,
+      dueAt: iso("2026-11-05T09:00:00Z"),
+    };
+
+    expect(getMostUrgentObligation([owed])).toBeNull();
+    expect(getMostUrgentObligation([owed, dated])!.ruleId).toBe(
+      BreachLawId.GdprAuthority,
+    );
+    // A table of its own, whose row is owed immediately: that row is due first.
+    expect(
+      getMostUrgentObligation(
+        [dated, owed],
+        [
+          {
+            ...getBreachLawRule(BreachLawId.TexasDataOwner),
+            id: "no-such-row" as BreachLawId,
+          },
+        ],
+      )!.ruleId,
+    ).toBe("no-such-row");
+  });
+
   test("the table's checks read in English for a person and OneUptime AI", () => {
     const obligations: Array<BreachObligation> = applyBreachLaws({
       whose: whose({ dataTypeIds: ["us-ssn"], records: 900 }),
@@ -994,9 +1495,16 @@ describe("what the law may ask", () => {
         }),
       ),
     ).toContain(UncoveredLawKind.PeopleElsewhere);
-    // Nobody said where they live: other states may still be involved.
+    /*
+     * Nobody said where they live: the states left out may matter - Guam and
+     * the US Virgin Islands no longer, as the table holds their laws (#11426)
+     * - and nobody said whether the data is held for another (#11427).
+     */
     expect(kinds(whose({ dataTypeIds: ["email-address"] }))).toEqual([
-      UncoveredLawKind.OtherUsStates,
+      ...(UNCOVERED_US_STATES.length > 0
+        ? [UncoveredLawKind.OtherUsStates]
+        : []),
+      UncoveredLawKind.DataHeldForAnother,
       UncoveredLawKind.Establishment,
       UncoveredLawKind.ContractsAndSectors,
     ]);
@@ -1006,9 +1514,194 @@ describe("what the law may ask", () => {
         whose({ dataTypeIds: ["email-address"], places: [BreachPlace.Eea] }),
       ),
     ).toEqual([
+      UncoveredLawKind.DataHeldForAnother,
       UncoveredLawKind.Establishment,
       UncoveredLawKind.ContractsAndSectors,
     ]);
+  });
+
+  test("while nobody says whether the data is held for another, the notices to its owner are said to be left out; once someone says, they are not (#11427)", () => {
+    const kindsOf: (
+      data: ExposureWhoseData,
+      holdsForAnother?: boolean,
+    ) => Array<UncoveredLawKind> = (
+      data: ExposureWhoseData,
+      holdsForAnother?: boolean,
+    ): Array<UncoveredLawKind> => {
+      return getUncoveredLaws(data, [], holdsForAnother).map(
+        (uncovered: UncoveredLaw): UncoveredLawKind => {
+          return uncovered.kind;
+        },
+      );
+    };
+    const ssn: ExposureWhoseData = whose({
+      dataTypeIds: ["us-ssn", "person-name"],
+      places: [BreachPlace.California],
+    });
+
+    expect(kindsOf(ssn)).toContain(UncoveredLawKind.DataHeldForAnother);
+    expect(kindsOf(ssn, true)).not.toContain(
+      UncoveredLawKind.DataHeldForAnother,
+    );
+    expect(kindsOf(ssn, false)).not.toContain(
+      UncoveredLawKind.DataHeldForAnother,
+    );
+    // Data no breach law covers owes no notice to anyone: no line.
+    expect(
+      kindsOf(whose({ dataTypeIds: ["aws-secret-access-key"] })),
+    ).not.toContain(UncoveredLawKind.DataHeldForAnother);
+    // The line says what to do, and where.
+    expect(UNCOVERED_LAW_WORDS[UncoveredLawKind.DataHeldForAnother]).toContain(
+      "tell the data's owner",
+    );
+    expect(UNCOVERED_LAW_WORDS[UncoveredLawKind.DataHeldForAnother]).toContain(
+      "Was It a Breach? card",
+    );
+  });
+
+  test("the US states the table leaves out are named: every one while nobody said which, else those a person named (#10952)", () => {
+    const leftOut: Array<BreachPlace> = [BreachPlace.Iowa, BreachPlace.Texas];
+    const statesOf: (data: ExposureWhoseData) => Array<BreachPlace> | null = (
+      data: ExposureWhoseData,
+    ): Array<BreachPlace> | null => {
+      return (
+        getUncoveredLaws(data, leftOut).find(
+          (uncovered: UncoveredLaw): boolean => {
+            return uncovered.kind === UncoveredLawKind.OtherUsStates;
+          },
+        )?.states || null
+      );
+    };
+
+    // Nobody said where: every state left out.
+    expect(statesOf(whose({ dataTypeIds: ["us-ssn"] }))).toEqual(leftOut);
+    // The United States without its states, or the old "another US state": every one too.
+    expect(
+      statesOf(
+        whose({ dataTypeIds: ["us-ssn"], places: [BreachPlace.UnitedStates] }),
+      ),
+    ).toEqual(leftOut);
+    expect(
+      statesOf(
+        whose({ dataTypeIds: ["us-ssn"], places: [BreachPlace.OtherUsState] }),
+      ),
+    ).toEqual(leftOut);
+    // The data shows people in the US and nobody named a state.
+    expect(
+      statesOf(
+        whose({
+          dataTypeIds: ["us-ssn"],
+          countries: ["US"],
+          places: [BreachPlace.Eea],
+        }),
+      ),
+    ).toEqual(leftOut);
+    // A person named Iowa and Florida: Iowa is the one left out.
+    expect(
+      statesOf(
+        whose({
+          dataTypeIds: ["us-ssn"],
+          places: [BreachPlace.Iowa, BreachPlace.Florida],
+        }),
+      ),
+    ).toEqual([BreachPlace.Iowa]);
+    /*
+     * A person named only covered states: no state to name, no territory,
+     * and no line on the agencies' notices, which are rows of their own.
+     */
+    const named: Array<UncoveredLawKind> = getUncoveredLaws(
+      whose({ dataTypeIds: ["us-ssn"], places: [BreachPlace.Florida] }),
+      leftOut,
+    ).map((uncovered: UncoveredLaw): UncoveredLawKind => {
+      return uncovered.kind;
+    });
+
+    expect(named).toEqual([
+      UncoveredLawKind.DataHeldForAnother,
+      UncoveredLawKind.Establishment,
+      UncoveredLawKind.ContractsAndSectors,
+    ]);
+    // The table's own: none left out names no state.
+    expect(
+      getUncoveredLaws(whose({ dataTypeIds: ["us-ssn"] }), []).some(
+        (uncovered: UncoveredLaw): boolean => {
+          return uncovered.kind === UncoveredLawKind.OtherUsStates;
+        },
+      ),
+    ).toBe(false);
+  });
+
+  test("each line of what the table does not cover is words, and the states' line names them", () => {
+    for (const kind of Object.values(UncoveredLawKind)) {
+      expect(UNCOVERED_LAW_WORDS[kind].length).toBeGreaterThan(20);
+    }
+
+    expect(UNCOVERED_LAW_WORDS[UncoveredLawKind.OtherUsStates]).toContain(
+      "{{states}}",
+    );
+    // Guam and the US Virgin Islands are rows of the table now (#11426): no line leaves them out.
+    expect(Object.values(UncoveredLawKind)).not.toContain("UsTerritories");
+    for (const words of Object.values(UNCOVERED_LAW_WORDS)) {
+      expect(words).not.toContain("Guam");
+      expect(words).not.toContain("Virgin Islands");
+    }
+    // Each state's notice to the consumer reporting agencies is a row: no line says it is left out.
+    for (const words of Object.values(UNCOVERED_LAW_WORDS)) {
+      expect(words).not.toContain("consumer reporting agencies");
+    }
+  });
+
+  test("the table leaves out West Virginia only, whose code could not be read from its official site (#10952, #11424)", () => {
+    // Puerto Rico's law was read from the Legislative Assembly's own copies (#11424).
+    expect([...UNCOVERED_US_STATES]).toEqual([BreachPlace.WestVirginia]);
+
+    const line: UncoveredLaw | undefined = getUncoveredLaws(
+      whose({ dataTypeIds: ["us-ssn"] }),
+    ).find((uncovered: UncoveredLaw): boolean => {
+      return uncovered.kind === UncoveredLawKind.OtherUsStates;
+    });
+
+    expect(line?.states).toEqual([BreachPlace.WestVirginia]);
+  });
+
+  test("card data says which card brands the table does not cover, and names those it does (#10953)", () => {
+    const kinds: Array<UncoveredLawKind> = getUncoveredLaws(
+      whose({
+        dataTypeIds: ["credit-card-number", "card-verification-code"],
+        places: [BreachPlace.Eea],
+      }),
+    ).map((uncovered: { kind: UncoveredLawKind }): UncoveredLawKind => {
+      return uncovered.kind;
+    });
+
+    expect(kinds).toEqual([
+      UncoveredLawKind.OtherCardBrands,
+      UncoveredLawKind.DataHeldForAnother,
+      UncoveredLawKind.Establishment,
+      UncoveredLawKind.ContractsAndSectors,
+    ]);
+
+    // No card data: no card brand to warn of.
+    expect(
+      getUncoveredLaws(
+        whose({
+          dataTypeIds: ["bank-account-number", "person-name"],
+          places: [BreachPlace.Eea],
+        }),
+      ).map((uncovered: { kind: UncoveredLawKind }): UncoveredLawKind => {
+        return uncovered.kind;
+      }),
+    ).not.toContain(UncoveredLawKind.OtherCardBrands);
+
+    // The words name each brand the table has rows for, and those it has not.
+    const words: string = UNCOVERED_LAW_WORDS[UncoveredLawKind.OtherCardBrands];
+
+    for (const id of CARD_BRAND_RULE_IDS) {
+      expect(words).toContain(getBreachLawRule(id).family);
+    }
+
+    expect(words).toContain("Discover, JCB and UnionPay");
+    expect(words).toContain("ask your acquirer");
   });
 });
 
@@ -1305,6 +1998,236 @@ describe("OneUptime AI's drafts, held to the facts", () => {
     ).toEqual(["UK-GDPR"]);
   });
 
+  test("a card brand is named only when its own rules are among the facts, and a brand the table has no rules for never (#10953)", () => {
+    const brands: Array<ComplianceFact> = [
+      HOLDS,
+      obligationFact({
+        id: "F3",
+        family: BreachLawFamily.Visa,
+        ruleId: BreachLawId.VisaCompromise,
+        law: "Visa What To Do If Compromised Section A.1",
+      }),
+      obligationFact({
+        id: "F4",
+        family: BreachLawFamily.Mastercard,
+        ruleId: BreachLawId.MastercardAdcEvent,
+        law: "Mastercard Security Rules and Procedures Section 10.3.1",
+      }),
+      obligationFact({
+        id: "F5",
+        family: BreachLawFamily.AmericanExpress,
+        ruleId: BreachLawId.AmericanExpressDataIncident,
+        law: "American Express Data Security Operating Policy Section 3.1",
+      }),
+    ];
+
+    expect(
+      getUnfoundedLaws({
+        text: "Notify Visa within three days, Mastercard within 24 hours and American Express (Amex) within 72.",
+        facts: brands,
+      }),
+    ).toEqual([]);
+    // Without their rules in the facts, each brand is a law the draft made up.
+    expect(
+      getUnfoundedLaws({
+        text: "Notify Visa and Mastercard, and Amex.",
+        facts: [HOLDS],
+      }),
+    ).toEqual(["Visa", "Mastercard", "Amex"]);
+    // Brands that publish no deadline: never named, whatever the facts.
+    expect(
+      getUnfoundedLaws({
+        text: "Tell JCB, UnionPay and the Discover Network too.",
+        facts: brands,
+      }),
+    ).toEqual(["JCB", "UnionPay", "Discover Network"]);
+    // "Discover" the word is no brand.
+    expect(
+      getUnfoundedLaws({
+        text: "When you discover a breach, notify Visa.",
+        facts: brands,
+      }),
+    ).toEqual([]);
+  });
+
+  test("a US state's law is named only when its notices are among the facts, by its name or its sections (#10952)", () => {
+    const illinois: Array<ComplianceFact> = [
+      HOLDS,
+      obligationFact({
+        id: "F3",
+        family: BreachLawFamily.Illinois,
+        ruleId: BreachLawId.IllinoisResidents,
+        law: "815 ILCS 530 10(a)",
+      }),
+    ];
+
+    expect(
+      getUnfoundedLaws({
+        text: "Under the Illinois Personal Information Protection Act (815 ILCS 530), tell each Illinois resident.",
+        facts: illinois,
+      }),
+    ).toEqual([]);
+    // Another state's name, or its sections, is a law the draft made up.
+    expect(
+      getUnfoundedLaws({
+        text: "Tell Indiana's attorney general too, under 24-4.9, and Alabama's under 8-38-6.",
+        facts: illinois,
+      }),
+    ).toEqual(["Alabama", "8-38-6", "Indiana", "24-4.9"]);
+    expect(
+      getUnfoundedLaws({
+        text: "Hawaii and Hawaiʻi both name the state; so does 487N-2.",
+        facts: illinois,
+      }),
+    ).toEqual(["Hawaii", "Hawaiʻi", "487N-2"]);
+    // "Arkansas" is not read as "Kansas", nor "Indian" as "Indiana".
+    expect(
+      getUnfoundedLaws({
+        text: "Indian customers were in the store too.",
+        facts: illinois,
+      }),
+    ).toEqual([]);
+  });
+
+  test("Washington, D.C. is the District of Columbia's law, never the state of Washington's (#10952)", () => {
+    const district: Array<ComplianceFact> = [
+      HOLDS,
+      obligationFact({
+        id: "F3",
+        family: BreachLawFamily.DistrictOfColumbia,
+        ruleId: BreachLawId.DistrictOfColumbiaResidents,
+        law: "D.C. Code 28-3852(a)",
+      }),
+    ];
+
+    for (const text of [
+      "Tell each District of Columbia resident, under D.C. Code 28-3852.",
+      "Tell the people in Washington, D.C. affected.",
+      "Tell the people in Washington DC affected.",
+    ]) {
+      expect({
+        text,
+        unfounded: getUnfoundedLaws({ text, facts: district }),
+      }).toEqual({ text, unfounded: [] });
+    }
+
+    // The state of Washington's law is not among these facts.
+    expect(
+      getUnfoundedLaws({
+        text: "Tell the Washington attorney general.",
+        facts: district,
+      }),
+    ).toEqual(["Washington"]);
+    // And the state's facts do not make the District's.
+    expect(
+      getUnfoundedLaws({
+        text: "Tell the people in Washington, D.C. affected.",
+        facts: [
+          HOLDS,
+          obligationFact({
+            id: "F3",
+            family: BreachLawFamily.Washington,
+            ruleId: BreachLawId.WashingtonConsumers,
+            law: "Revised Code of Washington 19.255.010",
+          }),
+        ],
+      }),
+    ).toEqual(["Washington, D.C."]);
+  });
+
+  test("Puerto Rico, Guam and the US Virgin Islands are laws of their own, and the British Virgin Islands only a place (#11424, #11426)", () => {
+    const territories: Array<ComplianceFact> = [
+      HOLDS,
+      obligationFact({
+        id: "F4",
+        family: BreachLawFamily.PuertoRico,
+        ruleId: BreachLawId.PuertoRicoResidents,
+        law: "Puerto Rico Citizen Information on Data Banks Security Act Section 3",
+      }),
+      obligationFact({
+        id: "F5",
+        family: BreachLawFamily.Guam,
+        ruleId: BreachLawId.GuamResidents,
+        law: "Guam Code Annotated, Title 9 48.30(a)",
+      }),
+      obligationFact({
+        id: "F6",
+        family: BreachLawFamily.UsVirginIslands,
+        ruleId: BreachLawId.UsVirginIslandsResidents,
+        law: "Virgin Islands Code, Title 14 2209(a)",
+      }),
+    ];
+
+    // Each by its name, or its act's or section's number, rests on its fact.
+    expect(
+      getUnfoundedLaws({
+        text: "Under Puerto Rico's Act 111-2005, Guam's law (9 GCA Chapter 48) and the U.S. Virgin Islands' (14 V.I.C. 2209), tell each resident.",
+        facts: territories,
+      }),
+    ).toEqual([]);
+    // With no fact of theirs, each is a law no fact holds.
+    expect(
+      getUnfoundedLaws({
+        text: "Tell the people in Puerto Rico, Guam and the US Virgin Islands.",
+        facts: [HOLDS],
+      }),
+    ).toEqual(["Puerto Rico", "Guam", "US Virgin Islands"]);
+    // The British Virgin Islands are another country: a place, never the US territory's law.
+    expect(
+      getUnfoundedLaws({
+        text: "Some of the people live in the British Virgin Islands.",
+        facts: [HOLDS],
+      }),
+    ).toEqual([]);
+    // "Virgin Islands" is never read as Virginia's.
+    expect(
+      getUnfoundedLaws({
+        text: "Tell the people in the Virgin Islands.",
+        facts: territories.slice(0, 1),
+      }),
+    ).toEqual(["Virgin Islands"]);
+  });
+
+  test("West Virginia is a place, never Virginia's law, and its own sections are a law no fact holds (#10952)", () => {
+    const virginia: Array<ComplianceFact> = [
+      HOLDS,
+      obligationFact({
+        id: "F3",
+        family: BreachLawFamily.Virginia,
+        ruleId: BreachLawId.VirginiaResidents,
+        law: "Code of Virginia 18.2-186.6(B)",
+      }),
+    ];
+
+    // Virginia's law, by its name and its section, rests on its fact.
+    expect(
+      getUnfoundedLaws({
+        text: "Tell each Virginia resident, under Code of Virginia 18.2-186.6.",
+        facts: virginia,
+      }),
+    ).toEqual([]);
+    // West Virginia named as a place is not Virginia's law, whatever the facts.
+    expect(
+      getUnfoundedLaws({
+        text: "Some of the people live in West Virginia.",
+        facts: [HOLDS],
+      }),
+    ).toEqual([]);
+    expect(
+      getUnfoundedLaws({
+        text: "Some of the people live in West Virginia and Virginia.",
+        facts: [HOLDS],
+      }),
+    ).toEqual(["Virginia"]);
+    // West Virginia's own sections are a law the table does not hold.
+    expect(
+      getUnfoundedLaws({
+        text: "Tell them under W. Va. Code 46A-2A-102.",
+        facts: virginia,
+      }),
+    ).toEqual(["46A-2A-102"]);
+  });
+
   test("a draft that cites no fact, or says too little, is dropped", () => {
     expect(
       hold(
@@ -1593,6 +2516,88 @@ describe("the assessment a case keeps", () => {
     ).toBeUndefined();
   });
 
+  test("whether the data is held for another: said as true or false, with who said it and when, and taken back with anything else (#11427)", () => {
+    const held: StoredExposureAssessment = setExposureDataHeldFor({
+      assessment: started,
+      forAnother: true,
+      userId: "user-3",
+      now: NOW,
+    });
+
+    expect(held.dataHeldFor).toEqual({
+      forAnother: true,
+      saidAt: NOW.toISOString(),
+      saidByUserId: "user-3",
+    });
+    // Nothing else of the assessment changes.
+    expect({ ...held, dataHeldFor: undefined }).toEqual({
+      ...started,
+      dataHeldFor: undefined,
+    });
+
+    const own: StoredExposureAssessment = setExposureDataHeldFor({
+      assessment: held,
+      forAnother: false,
+      now: NOW,
+    });
+
+    expect(own.dataHeldFor).toEqual({
+      forAnother: false,
+      saidAt: NOW.toISOString(),
+      saidByUserId: undefined,
+    });
+
+    for (const takenBack of [null, undefined, "yes", 1, {}]) {
+      expect(
+        setExposureDataHeldFor({
+          assessment: held,
+          forAnother: takenBack,
+          now: NOW,
+        }).dataHeldFor,
+      ).toBeUndefined();
+    }
+  });
+
+  test("whether the data is held for another reads back as it was kept, and anything but true or false reads as unsaid (#11427)", () => {
+    const kept: StoredExposureAssessment = readStoredExposureAssessment(
+      toStoredExposureAssessmentJson(
+        setExposureDataHeldFor({
+          assessment: started,
+          forAnother: true,
+          userId: "22222222-2222-4222-8222-222222222222",
+          now: NOW,
+        }),
+      ),
+    )!;
+
+    expect(kept.dataHeldFor).toEqual({
+      forAnother: true,
+      saidAt: NOW.toISOString(),
+      saidByUserId: "22222222-2222-4222-8222-222222222222",
+    });
+
+    for (const junk of [
+      "true",
+      { forAnother: "yes" },
+      { forAnother: 1 },
+      [],
+      7,
+    ]) {
+      expect(
+        readStoredExposureAssessment({
+          ...toStoredExposureAssessmentJson(started),
+          dataHeldFor: junk,
+        })!.dataHeldFor,
+      ).toBeUndefined();
+    }
+
+    // An assessment kept before #11427 has no answer: it reads as unsaid.
+    expect(
+      readStoredExposureAssessment(toStoredExposureAssessmentJson(started))!
+        .dataHeldFor,
+    ).toBeUndefined();
+  });
+
   test("every part has its title and its ask, and the notices are the three a person edits", () => {
     for (const part of EXPOSURE_DRAFT_PARTS) {
       expect(EXPOSURE_DRAFT_PART_TITLES[part].length).toBeGreaterThan(5);
@@ -1672,6 +2677,82 @@ describe("the assessment plain code works out", () => {
     );
     expect(view.isPlaceUnknown).toBe(false);
     expect(view.now).toBe(now.toISOString());
+  });
+
+  test("whether the data is held for another is on the view, and only then are the notices to its owner among the laws (#11427)", () => {
+    const now: Date = new Date("2026-11-11T12:00:00.000Z");
+    const viewOf: (holdsForAnother?: boolean) => ExposureAssessmentView = (
+      holdsForAnother?: boolean,
+    ): ExposureAssessmentView => {
+      return buildExposureAssessmentView({
+        store: {
+          id: "s",
+          name: "customer-records",
+          kind: "AWS S3 Bucket",
+          sensitivity: DataSensitivity.Restricted,
+          exposure: "Public",
+        },
+        exposureIssues: [],
+        window: null,
+        reads: readsOf(ExposureReadsLogged.NotLogged),
+        whose: whose({
+          dataTypeIds: ["us-ssn", "person-name"],
+          places: [BreachPlace.California],
+        }),
+        secretsToRotate: [],
+        hasMoreSecrets: false,
+        holdsForAnother,
+        now,
+      });
+    };
+    const ruleIds: (view: ExposureAssessmentView) => Array<BreachLawId> = (
+      view: ExposureAssessmentView,
+    ): Array<BreachLawId> => {
+      return view.obligations.map(
+        (obligation: BreachObligation): BreachLawId => {
+          return obligation.ruleId;
+        },
+      );
+    };
+    const uncovered: (
+      view: ExposureAssessmentView,
+    ) => Array<UncoveredLawKind> = (
+      view: ExposureAssessmentView,
+    ): Array<UncoveredLawKind> => {
+      return view.uncovered.map((law: UncoveredLaw): UncoveredLawKind => {
+        return law.kind;
+      });
+    };
+
+    const unsaid: ExposureAssessmentView = viewOf();
+
+    expect(unsaid.holdsForAnother).toBeUndefined();
+    expect(ruleIds(unsaid)).not.toContain(BreachLawId.CaliforniaDataOwner);
+    expect(uncovered(unsaid)).toContain(UncoveredLawKind.DataHeldForAnother);
+
+    const own: ExposureAssessmentView = viewOf(false);
+
+    expect(own.holdsForAnother).toBe(false);
+    expect(ruleIds(own)).not.toContain(BreachLawId.CaliforniaDataOwner);
+    expect(uncovered(own)).not.toContain(UncoveredLawKind.DataHeldForAnother);
+
+    const held: ExposureAssessmentView = viewOf(true);
+
+    expect(held.holdsForAnother).toBe(true);
+    expect(ruleIds(held)).toContain(BreachLawId.CaliforniaDataOwner);
+    expect(uncovered(held)).not.toContain(UncoveredLawKind.DataHeldForAnother);
+    // The owner's notice may apply where the people are known to live, with no due moment: "immediately".
+    const owners: BreachObligation = held.obligations.find(
+      (obligation: BreachObligation): boolean => {
+        return obligation.ruleId === BreachLawId.CaliforniaDataOwner;
+      },
+    )!;
+
+    expect(owners.status).toBe(BreachObligationStatus.MayApply);
+    expect(owners.isPlaceKnown).toBe(true);
+    expect(owners.dueAt).toBeUndefined();
+    // The people's own notice is still there: who sends it is between the owner and the law.
+    expect(ruleIds(held)).toContain(BreachLawId.CaliforniaResidents);
   });
 
   test("a store with no exposure window counts its deadlines from now", () => {

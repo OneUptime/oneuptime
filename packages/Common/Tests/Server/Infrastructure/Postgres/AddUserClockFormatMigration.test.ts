@@ -2,7 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import { QueryRunner, getMetadataArgsStorage } from "typeorm";
 import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
-import { AddUserClockFormat1809187670304 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187670304-AddUserClockFormat";
+import { AddUserClockFormat1809188021304 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188021304-AddUserClockFormat";
 import User from "../../../../Models/DatabaseModels/User";
 import ColumnLength from "../../../../Types/Database/ColumnLength";
 import ColumnType from "../../../../Types/Database/ColumnType";
@@ -39,18 +39,18 @@ function timestampOf(migration: unknown): number {
   );
 }
 
-describe("AddUserClockFormat1809187670304", () => {
+describe("AddUserClockFormat1809188021304", () => {
   test("adds the one column to User, and nothing else", async () => {
     expect(
       await statementsOf((runner: QueryRunner) => {
-        return new AddUserClockFormat1809187670304().up(runner);
+        return new AddUserClockFormat1809188021304().up(runner);
       }),
     ).toEqual([`ALTER TABLE "User" ADD "clockFormat" character varying(100)`]);
   });
 
   test("nullable, no default, no index, no key, no row rewritten", async () => {
     for (const statement of await statementsOf((runner: QueryRunner) => {
-      return new AddUserClockFormat1809187670304().up(runner);
+      return new AddUserClockFormat1809188021304().up(runner);
     })) {
       expect(statement).not.toMatch(
         /NOT NULL|DEFAULT|CREATE (UNIQUE )?INDEX|FOREIGN KEY|UPDATE /i,
@@ -76,7 +76,7 @@ describe("AddUserClockFormat1809187670304", () => {
   test("down drops what up added", async () => {
     expect(
       await statementsOf((runner: QueryRunner) => {
-        return new AddUserClockFormat1809187670304().down(runner);
+        return new AddUserClockFormat1809188021304().down(runner);
       }),
     ).toEqual([`ALTER TABLE "User" DROP COLUMN "clockFormat"`]);
   });
@@ -86,19 +86,19 @@ describe("AddUserClockFormat1809187670304", () => {
 
     expect(
       registered.filter((candidate: unknown): boolean => {
-        return candidate === AddUserClockFormat1809187670304;
+        return candidate === AddUserClockFormat1809188021304;
       }),
     ).toHaveLength(1);
 
     const position: number = registered.indexOf(
-      AddUserClockFormat1809187670304,
+      AddUserClockFormat1809188021304,
     );
 
     expect(
       Math.max(...registered.slice(0, position).map(timestampOf)),
-    ).toBeLessThan(timestampOf(AddUserClockFormat1809187670304));
-    expect(new AddUserClockFormat1809187670304().name).toBe(
-      "AddUserClockFormat1809187670304",
+    ).toBeLessThan(timestampOf(AddUserClockFormat1809188021304));
+    expect(new AddUserClockFormat1809188021304().name).toBe(
+      "AddUserClockFormat1809188021304",
     );
   });
 });

@@ -8,6 +8,7 @@ Use um formulário quando quem percebe um problema, ou precisa de uma mudança, 
 - [Criar seu primeiro formulário](#criar-seu-primeiro-formulário): De um formulário em branco a um link que você pode compartilhar.
 - [Criar um formulário](/docs/forms/building): Perguntas, tipos de resposta, perguntas ocultas, modelos e marca.
 - [O que um envio cria](/docs/forms/on-submit): Como as respostas e as configurações viram um incidente ou um evento de manutenção.
+- [Acompanhar um envio](/docs/forms/follow-ups): Quem envia acompanha a sua solicitação, escreve para a sua equipe e adiciona outras pessoas.
 - [Partilha e segurança](/docs/forms/sharing-and-security): O link, a lista de IPs permitidos, os limites de taxa e a solução de problemas.
 :::
 
@@ -19,12 +20,12 @@ flowchart TB
     page -->|Enviar| checks["Proteções e<br/>verificação das respostas"]
     checks --> submission["Envio, guardado<br/>com o formulário"]
     submission --> target{"Cada envio cria"}
-    target -->|Incidente| incident["Incidente, oculto<br/>nas páginas de status"]
-    target -->|Alerta| alert["Alerta, para os<br/>proprietários verificarem"]
-    target -->|Manutenção programada| event["Evento de manutenção,<br/>oculto salvo indicação"]
+    target -->|Incidente| incident["Incidente, oculto<br/>nas páginas<br/>de status"]
+    target -->|Alerta| alert["Alerta, para os<br/>proprietários<br/>verificarem"]
+    target -->|Manutenção programada| event["Evento de<br/>manutenção, oculto<br/>salvo indicação"]
     incident --> response["Políticas de plantão<br/>e regras são executadas"]
     alert --> response
-    incident --> note["Nota privada: quem enviou,<br/>outras respostas"]
+    incident --> note["Nota privada:<br/>quem enviou,<br/>outras respostas"]
     alert --> note
     event --> note
 ```
@@ -290,6 +291,7 @@ As páginas antigas do dashboard redirecionam para as novas.
 :::cards
 - [Criar um formulário](/docs/forms/building): Perguntas, tipos de resposta, campos vinculados, campos personalizados e a pré-visualização.
 - [O que um envio cria](/docs/forms/on-submit): Como as respostas e as configurações de Ao enviar viram um incidente ou um evento de manutenção.
+- [Acompanhar um envio](/docs/forms/follow-ups): Quem envia acompanha a sua solicitação, escreve para a sua equipe e adiciona outras pessoas.
 - [Partilha e segurança](/docs/forms/sharing-and-security): O link, a lista de IPs permitidos, os limites de taxa, o captcha e a solução de problemas.
 - [Declarar um incidente](/docs/incidents/declaring-incidents): As outras formas de declarar incidentes.
 :::
