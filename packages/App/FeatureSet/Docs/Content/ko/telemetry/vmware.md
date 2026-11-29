@@ -223,7 +223,7 @@ AI 에이전트 자체의 설정은 [AI 에이전트](#ai-에이전트)에 있�
 | 데이터스토어 | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization` |
 | 리소스 풀 | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
-개수와 용량 메트릭은 **데이터 포인트 속성**으로 나뉘며, 이것이 바로 모니터 기준에서 필터링하고 그룹화하는 기준입니다:
+개수와 용량 메트릭은 **데이터 포인트 속성**으로 나뉘며, 이것이 바로 모니터 기준에서 필터링하고 그룹화하는 대상입니다:
 
 | 속성 | 값 | 붙는 메트릭 |
 | --- | --- | --- |
