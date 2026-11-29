@@ -408,7 +408,7 @@ describe("a cloud account", () => {
     },
   );
 
-  test('the side menu\'s AI section holds "Logs" and "AI agent", each with an icon, in every resource\'s order', async () => {
+  test('the side menu\'s AI section holds "Activity" and "AI agent", each with an icon, in every resource\'s order', async () => {
     goTo(accountRoute(PageMap.CLOUD_ACCOUNT_VIEW));
     await renderMenu(<CloudAccountSideMenu modelId={MODEL_ID} />);
 
@@ -418,7 +418,10 @@ describe("a cloud account", () => {
       }),
     ).toHaveLength(1);
     expect(linksIn("AI")).toEqual([
-      { title: "Logs", href: accountRoute(PageMap.CLOUD_ACCOUNT_VIEW_AI_LOGS) },
+      {
+        title: "Activity",
+        href: accountRoute(PageMap.CLOUD_ACCOUNT_VIEW_AI_LOGS),
+      },
       {
         title: "AI agent",
         href: accountRoute(PageMap.CLOUD_ACCOUNT_VIEW_AI_AGENT),
@@ -433,7 +436,7 @@ describe("a cloud account", () => {
       titlesOf(linksIn("AI")).filter((title: string): boolean => {
         return title !== "Insights";
       }),
-    ).toEqual(["Logs", "AI agent"]);
+    ).toEqual(["Activity", "AI agent"]);
   });
 });
 
@@ -584,7 +587,11 @@ describe.each(CASES)("$type", (item: ResourceCase) => {
         "AI",
         "Insights",
       ]);
-      expect(crumbTitles(logsKey(item))).toEqual([...item.trail, "AI", "Logs"]);
+      expect(crumbTitles(logsKey(item))).toEqual([
+        ...item.trail,
+        "AI",
+        "Activity",
+      ]);
       expect(crumbTitles(agentKey(item))).toEqual([
         ...item.trail,
         "AI",
@@ -633,12 +640,12 @@ describe.each(CASES)("$type", (item: ResourceCase) => {
       ).toHaveLength(1);
     });
 
-    test('holds "Insights", "Logs" and "AI agent", linking to their pages, each with an icon', async () => {
+    test('holds "Insights", "Activity" and "AI agent", linking to their pages, each with an icon', async () => {
       await renderResourceMenu(item);
 
       expect(linksIn("AI")).toEqual([
         { title: "Insights", href: resourceRoute(insightsKey(item)) },
-        { title: "Logs", href: resourceRoute(logsKey(item)) },
+        { title: "Activity", href: resourceRoute(logsKey(item)) },
         { title: "AI agent", href: resourceRoute(agentKey(item)) },
       ]);
       expect(iconCountIn("AI")).toBe(3);

@@ -195,7 +195,7 @@ describe("every reason can be explained to the person who hit it", () => {
       ALL_REASONS.map((reason: AIChatUnavailableReason): string => {
         return getAIChatUnavailableCopy(reason).actionLabel;
       }),
-    ).toEqual(["Upgrade plan", "Open AI Features", "Add an LLM provider"]);
+    ).toEqual(["Upgrade plan", "Open AI Features", "Connect an LLM Provider"]);
   });
 
   test("each button's icon is for what it does, not a gear on all three", () => {

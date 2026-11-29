@@ -7,6 +7,7 @@ import SideMenu, {
 } from "Common/UI/Components/SideMenu/SideMenu";
 import { BILLING_ENABLED } from "Common/UI/Config";
 import { getMobileAppOffer } from "Common/Types/HelpAndSupport/HelpAndSupport";
+import { translationKey } from "Common/Types/Translator";
 import { useHelpAndSupport } from "Common/UI/Utils/HelpAndSupport";
 import React, { ReactElement } from "react";
 
@@ -202,7 +203,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
          * reachable on every install.
          */
         {
-          groupLabel: "General & Guardrails",
+          groupLabel: translationKey("General & Guardrails"),
           link: {
             title: "AI Features",
             to: RouteUtil.populateRouteParams(
@@ -216,7 +217,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
          * billing is on, the project's AI credits balance.
          */
         {
-          groupLabel: "Models & Credits",
+          groupLabel: translationKey("Models & Credits"),
           link: {
             title: "LLM Providers",
             to: RouteUtil.populateRouteParams(
@@ -245,7 +246,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
          * Servers (outbound: tools OneUptime AI calls).
          */
         {
-          groupLabel: "MCP: Inbound & Outbound",
+          groupLabel: translationKey("MCP: Inbound & Outbound"),
           link: {
             title: "MCP Server",
             to: RouteUtil.populateRouteParams(
@@ -270,7 +271,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
          * of every OneUptime AI call behind them.
          */
         {
-          groupLabel: "Outcomes & Activity",
+          groupLabel: translationKey("Outcomes & Activity"),
           link: {
             title: "AI Results",
             to: RouteUtil.populateRouteParams(
