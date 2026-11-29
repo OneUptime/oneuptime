@@ -1,8 +1,14 @@
 import { ONEUPTIME_PORT } from "./TestEnv";
 import * as assert from "assert";
 import * as http from "http";
+import * as zlib from "zlib";
 import { after, before, beforeEach, test } from "node:test";
-import { Shipper } from "../Shipper";
+import {
+  Shipper,
+  computeCostRetryDelayMs,
+  isRetryableCostStatus,
+  parseCostRetryAfterMs,
+} from "../Shipper";
 import {
   KubernetesCostAllocationIngestRow,
   KubernetesCostIngestPayload,
@@ -19,16 +25,22 @@ import {
 interface RecordedRequest {
   path: string;
   token: string;
+  contentEncoding: string;
   payload: KubernetesCostIngestPayload;
+}
+
+interface ScriptedReply {
+  status: number;
+  retryAfter?: string | undefined;
 }
 
 let server: http.Server;
 let recorded: Array<RecordedRequest> = [];
 /*
- * Status codes to answer, consumed one per request; when exhausted every
- * request answers 200.
+ * Status codes (or { status, retryAfter } replies) to answer, consumed one per
+ * request; when exhausted every request answers 200.
  */
-let statusScript: Array<number> = [];
+let statusScript: Array<number | ScriptedReply> = [];
 
 before(async (): Promise<void> => {
   server = http.createServer(
@@ -38,15 +50,30 @@ before(async (): Promise<void> => {
         chunks.push(chunk);
       });
       req.on("end", (): void => {
+        const raw: Buffer = Buffer.concat(chunks);
+        const contentEncoding: string = String(
+          req.headers["content-encoding"] || "",
+        ).toLowerCase();
+        const bodyBuffer: Buffer =
+          contentEncoding === "gzip" ? zlib.gunzipSync(raw) : raw;
         recorded.push({
           path: req.url || "",
           token: (req.headers["x-oneuptime-token"] as string) || "",
+          contentEncoding,
           payload: JSON.parse(
-            Buffer.concat(chunks).toString("utf8"),
+            bodyBuffer.toString("utf8"),
           ) as KubernetesCostIngestPayload,
         });
-        const status: number = statusScript.shift() ?? 200;
-        res.writeHead(status, { "Content-Type": "application/json" });
+        const nextReply: number | ScriptedReply | undefined =
+          statusScript.shift();
+        const status: number =
+          typeof nextReply === "number" ? nextReply : nextReply?.status ?? 200;
+        const retryAfter: string | undefined =
+          typeof nextReply === "object" ? nextReply.retryAfter : undefined;
+        res.writeHead(status, {
+          "Content-Type": "application/json",
+          ...(retryAfter ? { "Retry-After": retryAfter } : {}),
+        });
         res.end(status === 200 ? "{}" : JSON.stringify({ error: "nope" }));
       });
     },
@@ -304,4 +331,64 @@ test("a correction OneUptime refuses fails the ship, so the poller sends it agai
     shipper.ship(makeRows(1), undefined, { correction: true }),
     /HTTP 500/,
   );
+});
+
+test("ships gzip-compressed JSON with Content-Encoding: gzip", async (): Promise<void> => {
+  const shipper: Shipper = new Shipper();
+  await shipper.ship(makeRows(2));
+
+  assert.strictEqual(recorded.length, 1);
+  assert.strictEqual(recorded[0]!.contentEncoding, "gzip");
+  assert.strictEqual(recorded[0]!.payload.allocations.length, 2);
+});
+
+test("does not retry permanent 4xx errors (400, 403, 413, 422)", async (): Promise<void> => {
+  for (const status of [400, 403, 413, 422]) {
+    recorded = [];
+    statusScript = [status];
+    const shipper: Shipper = new Shipper();
+
+    await assert.rejects(
+      shipper.ship(makeRows(1)),
+      new RegExp(`HTTP ${status}`),
+    );
+    assert.strictEqual(
+      recorded.length,
+      1,
+      `HTTP ${status} must not be retried`,
+    );
+  }
+});
+
+test("retries 429 with Retry-After and succeeds", async (): Promise<void> => {
+  statusScript = [{ status: 429, retryAfter: "1" }];
+  const shipper: Shipper = new Shipper();
+  const startedAt: number = Date.now();
+
+  await shipper.ship(makeRows(1));
+
+  const elapsedMs: number = Date.now() - startedAt;
+  assert.strictEqual(recorded.length, 2);
+  assert.ok(elapsedMs >= 900, `expected Retry-After >= 1s, got ${elapsedMs}ms`);
+});
+
+test("retry status classification and jittered backoff helpers", (): void => {
+  assert.strictEqual(isRetryableCostStatus(408), true);
+  assert.strictEqual(isRetryableCostStatus(429), true);
+  assert.strictEqual(isRetryableCostStatus(500), true);
+  assert.strictEqual(isRetryableCostStatus(503), true);
+  assert.strictEqual(isRetryableCostStatus(400), false);
+  assert.strictEqual(isRetryableCostStatus(403), false);
+  assert.strictEqual(isRetryableCostStatus(413), false);
+
+  assert.strictEqual(parseCostRetryAfterMs("5"), 5_000);
+  assert.strictEqual(parseCostRetryAfterMs("0"), 1_000);
+  assert.strictEqual(parseCostRetryAfterMs("999999"), 300_000);
+  assert.strictEqual(parseCostRetryAfterMs(undefined), null);
+
+  const retryAfterDelay: number = computeCostRetryDelayMs(0, 4_000);
+  assert.ok(retryAfterDelay >= 4_000 && retryAfterDelay <= 5_000);
+
+  const expDelay: number = computeCostRetryDelayMs(2, null);
+  assert.ok(expDelay >= 1_500 && expDelay <= 2_500);
 });
