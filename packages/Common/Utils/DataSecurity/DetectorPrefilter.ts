@@ -269,7 +269,46 @@ function quantifier(min: number, max: number): string {
   return low === max ? `{${low}}` : `{${low},${max}}`;
 }
 
-function writeNode(node: SyntaxNode, outerIgnoreCase: boolean): string {
+/*
+ * What RE2 counts a repeat as written here against its budget (below): the
+ * upper bound of {n} and {m,n}, the lower of {m,} - and nothing for *, + and
+ * ?, which RE2 does not count as a repeat at all (they are no kRegexpRepeat).
+ */
+function re2RepeatCount(min: number, max: number): number {
+  const written: string = quantifier(min, max);
+
+  if (written === "*" || written === "+" || written === "?") {
+    return 0;
+  }
+
+  const bounds: Array<number> = written
+    .slice(1, -1)
+    .split(",")
+    .filter((bound: string): boolean => {
+      return bound.length > 0;
+    })
+    .map(Number);
+
+  return written.endsWith(",}") ? bounds[0]! : bounds[bounds.length - 1]!;
+}
+
+/*
+ * RE2's REPEAT BUDGET. RE2 refuses an expression whose nested repeats count
+ * past 1000 between them - "invalid repetition size" - however each is
+ * written: it divides 1000 by each repeat's count on the way in (its
+ * RepetitionWalker), and refuses the expression once that comes to 0, so
+ * (?:[0-9]{3}){1,500} is refused where (?:[0-9]{3}){1,300} is not. A
+ * project's own type can nest them so (an account number of groups), and
+ * ClickHouse quotes an expression it refuses, whole, in its Error line and
+ * in system.query_log's exception (#11623). So a repeat that would spend
+ * the last of the budget is written as the * or + RE2 does not count:
+ * more is fine, never less.
+ */
+function writeNode(
+  node: SyntaxNode,
+  outerIgnoreCase: boolean,
+  repeatBudget: number = RE2_MAX_REPEAT,
+): string {
   switch (node.kind) {
     case "Empty":
     case "Assertion":
@@ -290,19 +329,33 @@ function writeNode(node: SyntaxNode, outerIgnoreCase: boolean): string {
         outerIgnoreCase,
       );
     case "Group": {
-      const body: string = writeNode(node.body, outerIgnoreCase);
+      const body: string = writeNode(node.body, outerIgnoreCase, repeatBudget);
 
       return body ? `(?:${body})` : "";
     }
     case "Repeat": {
-      const body: string = writeNode(node.body, outerIgnoreCase);
+      const count: number = re2RepeatCount(node.min, node.max);
+      const left: number =
+        count > 0 ? Math.floor(repeatBudget / count) : repeatBudget;
+
+      if (left === 0) {
+        const body: string = writeNode(
+          node.body,
+          outerIgnoreCase,
+          repeatBudget,
+        );
+
+        return body ? `(?:${body})${node.min === 0 ? "*" : "+"}` : "";
+      }
+
+      const body: string = writeNode(node.body, outerIgnoreCase, left);
 
       return body ? `(?:${body})${quantifier(node.min, node.max)}` : "";
     }
     case "Alternation": {
       const options: Array<string> = node.options.map(
         (option: SyntaxNode): string => {
-          return writeNode(option, outerIgnoreCase);
+          return writeNode(option, outerIgnoreCase, repeatBudget);
         },
       );
 
@@ -310,7 +363,7 @@ function writeNode(node: SyntaxNode, outerIgnoreCase: boolean): string {
       return `(?:${options.join("|")})`;
     }
     case "Sequence":
-      return writeSequence(node.items, outerIgnoreCase);
+      return writeSequence(node.items, outerIgnoreCase, repeatBudget);
     default:
       throw new NotWritable("A node the writer does not know.");
   }
@@ -323,6 +376,7 @@ function writeNode(node: SyntaxNode, outerIgnoreCase: boolean): string {
 function writeSequence(
   items: ReadonlyArray<SyntaxNode>,
   outerIgnoreCase: boolean,
+  repeatBudget: number,
 ): string {
   let text: string = "";
 
@@ -347,7 +401,7 @@ function writeSequence(
       continue;
     }
 
-    text += writeNode(item, outerIgnoreCase);
+    text += writeNode(item, outerIgnoreCase, repeatBudget);
   }
 
   return text;

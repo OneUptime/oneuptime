@@ -25,7 +25,7 @@ import {
   CHECK_BLOCK_CLOUDFLARE_STOPPED_ABOUT,
 } from "../../../../../Utils/SecurityCase/ResponsePlan/StepCheckWords";
 import { getQuerySettings } from "../../../AnalyticsDatabase/QuerySettingsHelper";
-import { SQL, Statement } from "../../../AnalyticsDatabase/Statement";
+import { SQL, Statement, keptOutList } from "../../../AnalyticsDatabase/Statement";
 import SecurityEventService, {
   SECURITY_CONNECTION_READ_TIME_LIMIT,
 } from "../../../../Services/SecurityEventService";
@@ -105,10 +105,7 @@ export function buildCloudflareStoppedStatement(data: {
   }} AND time <= ${{
     type: TableColumnType.DateTime64,
     value: data.until,
-  }} AND principalIp IN ${{
-    type: TableColumnType.ArrayText,
-    value: getAddressRequestSpellings(data.address),
-  }} AND vendorName = ${{
+  }} AND principalIp IN ${keptOutList(getAddressRequestSpellings(data.address))} AND vendorName = ${{
     type: TableColumnType.Text,
     value: getCloudflareVendorName(),
   }} AND attributes[${{

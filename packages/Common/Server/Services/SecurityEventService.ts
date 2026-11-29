@@ -8,7 +8,11 @@ import TelemetryRowRetention from "../Utils/Telemetry/TelemetryRowRetention";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import ObjectID from "../../Types/ObjectID";
 import { JSONObject } from "../../Types/JSON";
-import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import {
+  SQL,
+  Statement,
+  keptOutList,
+} from "../Utils/AnalyticsDatabase/Statement";
 import {
   TimeoutOverflowMode,
   getQuerySettings,
@@ -1138,10 +1142,7 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     own.append(`${databaseName}.${this.model.tableName}`);
     inWindow(own);
     own.append(
-      SQL` AND principalIp IN ${{
-        type: TableColumnType.ArrayText,
-        value: spellings,
-      }}`,
+      SQL` AND principalIp IN ${keptOutList(spellings)}`,
     );
     TelemetryReadScopeUtil.appendServiceFilter(own, data.serviceFilter || {});
     own.append(getQuerySettings({ maxExecutionTimeInSeconds: 30 }));
@@ -1161,10 +1162,7 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     others.append(`${databaseName}.${this.model.tableName}`);
     inWindow(others);
     others.append(
-      SQL` AND principalIp != '' AND principalIp NOT IN ${{
-        type: TableColumnType.ArrayText,
-        value: spellings,
-      }} AND `,
+      SQL` AND principalIp != '' AND principalIp NOT IN ${keptOutList(spellings)} AND `,
     );
     others.append(userAgent);
     others.append(

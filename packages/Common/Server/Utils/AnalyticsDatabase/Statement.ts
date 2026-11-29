@@ -16,6 +16,7 @@ import OneUptimeDate from "../../../Types/Date";
 import Dictionary from "../../../Types/Dictionary";
 import ObjectID from "../../../Types/ObjectID";
 import { holdsSecurityScanWord } from "../../../Utils/SecurityEvent/SecurityScanWords";
+import { holdsScrubHashToken } from "../../../Types/Telemetry/ScrubHashTokenFormat";
 import { inspect } from "util";
 
 /**
@@ -189,6 +190,45 @@ export const MAX_HEX_PARAMETER_LENGTH: number = 100 * 1024;
 
 function isText(value: unknown): value is string {
   return typeof value === "string";
+}
+
+/*
+ * Whether a value a filter compares must stay out of every record
+ * ClickHouse keeps, whatever compares it: a text that holds a word the
+ * security scans look for (#10571, #11622), or a scrub rule's keyed token -
+ * which the address search sends beside the address it stands for, the
+ * very pair the address vault keeps (#10418, #11623). The statement
+ * generator and the aggregation filters keep such a value out of the plan:
+ * a set from a subquery where an index reads it, identity() where none
+ * does. Anything that is not text is never one.
+ */
+export function isKeptOutOfPlan(value: unknown): boolean {
+  return (
+    isText(value) &&
+    (holdsSecurityScanWord(value) || holdsScrubHashToken(value))
+  );
+}
+
+// Whether any of a filter's values must stay out of ClickHouse's records (isKeptOutOfPlan).
+export function anyKeptOutOfPlan(values: ReadonlyArray<unknown>): boolean {
+  return values.some(isKeptOutOfPlan);
+}
+
+/*
+ * An IN list of values no record ClickHouse keeps may hold - a person's
+ * addresses or emails, a case's observables - kept out of the plan: a set
+ * built from a subquery, which the primary key and every bloom filter
+ * prune by as by the list itself (see "An IN list kept out of the plan"
+ * below). `x IN ${keptOutList(values)}`, or `x IN (${...})`.
+ */
+export function keptOutList(
+  values: ReadonlyArray<string>,
+): StatementParameter {
+  return {
+    type: TableColumnType.Text,
+    value: new Includes([...values]),
+    keepOutOfPlan: true,
+  };
 }
 
 // A non-empty array of texts, as an array of strings; else null.

@@ -17,7 +17,7 @@ import {
   QuerySettingsOptions,
   getQuerySettings,
 } from "../../../AnalyticsDatabase/QuerySettingsHelper";
-import { SQL, Statement } from "../../../AnalyticsDatabase/Statement";
+import { SQL, Statement, keptOutList } from "../../../AnalyticsDatabase/Statement";
 
 /*
  * THE APP'S OWN REQUESTS FROM ONE ADDRESS, as its traces and logs show them
@@ -278,10 +278,7 @@ export function buildSpanRequestsStatement(data: {
     (attribute: string, index: number): void => {
       statement.append(index === 0 ? "" : " OR ");
       statement.append(
-        SQL`attributes[${{ type: TableColumnType.Text, value: attribute }}] IN ${{
-          type: TableColumnType.ArrayText,
-          value: spellings,
-        }}`,
+        SQL`attributes[${{ type: TableColumnType.Text, value: attribute }}] IN ${keptOutList(spellings)}`,
       );
     },
   );
@@ -343,30 +340,32 @@ export function buildLogRequestsStatement(data: {
     (attribute: string, index: number): void => {
       statement.append(index === 0 ? "" : " OR ");
       statement.append(
-        SQL`attributes[${{ type: TableColumnType.Text, value: attribute }}] IN ${{
-          type: TableColumnType.ArrayText,
-          value: spellings,
-        }}`,
+        SQL`attributes[${{ type: TableColumnType.Text, value: attribute }}] IN ${keptOutList(spellings)}`,
       );
     },
   );
 
   /*
-   * A line that names the address in its body - the body's token index
-   * reads only the granules that hold its parts - and names it as a
-   * client: first, or under a JSON client field. In any of its spellings.
+   * A line that names the address in its body, and names it as a client:
+   * first, or under a JSON client field. In any of its spellings, each kept
+   * out of the plan (#11623): the body's token index is built over
+   * assumeNotNull(body), which no comparison of body reads, so it costs
+   * nothing.
    */
   for (const spelling of spellings) {
     statement.append(
       SQL` OR (position(body, ${{
         type: TableColumnType.Text,
         value: spelling,
+        keepOutOfPlan: true,
       }}) > 0 AND (startsWith(body, ${{
         type: TableColumnType.Text,
         value: `${spelling} `,
+        keepOutOfPlan: true,
       }}) OR multiSearchAny(body, ${{
         type: TableColumnType.ArrayText,
         value: getLogJsonClientNeedles(spelling),
+        keepOutOfPlan: true,
       }})))`,
     );
   }
