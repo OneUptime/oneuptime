@@ -8,6 +8,7 @@ import Express, {
   getClientIp,
 } from "../Utils/Express";
 import Response from "../Utils/Response";
+import logger from "../Utils/Logger";
 import BadDataException from "../../Types/Exception/BadDataException";
 import Timezone from "../../Types/Timezone";
 import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
@@ -30,6 +31,7 @@ import {
   ResolveStackTraceResult,
 } from "../../Types/Telemetry/SourceMap";
 import LogAggregationService, {
+  ExportLogsRequest,
   HistogramBucket,
   HistogramRequest,
   FacetValue,
@@ -3658,6 +3660,19 @@ router.post(
           ? (body["limit"] as number)
           : undefined;
 
+      const parseOptionalDate: (value: unknown) => Date | undefined = (
+        value: unknown,
+      ): Date | undefined => {
+        if (typeof value !== "string" || !value.trim()) {
+          return undefined;
+        }
+        const parsed: Date = OneUptimeDate.fromString(value);
+        return isNaN(parsed.getTime()) ? undefined : parsed;
+      };
+
+      const startTime: Date | undefined = parseOptionalDate(body["startTime"]);
+      const endTime: Date | undefined = parseOptionalDate(body["endTime"]);
+
       const serviceFilter: TelemetryServiceFilter =
         await TelemetryReadAccess.getServiceFilter({
           modelType: Metric,
@@ -3669,6 +3684,8 @@ router.post(
           projectId: databaseProps.tenantId,
           traceId,
           ...(spanIds !== undefined && spanIds.length > 0 && { spanIds }),
+          ...(startTime !== undefined && { startTime }),
+          ...(endTime !== undefined && { endTime }),
           ...(limit !== undefined && { limit }),
           ...serviceFilter,
         });
@@ -4223,77 +4240,180 @@ router.post(
           excluded: readExcludedServiceIds(body),
         });
 
-      const rows: Array<JSONObject> = await LogAggregationService.getExportLogs(
-        {
-          projectId: databaseProps.tenantId,
-          startTime,
-          endTime,
-          limit,
-          ...serviceFilter,
-          entityKeys,
-          resourceScopes,
-          severityTexts,
-          excludedSeverityTexts: readStringListField(
-            body,
-            "excludedSeverityTexts",
-          ),
-          bodySearchText,
-          traceIds,
-          spanIds,
-          sessionIds,
-          attributes,
-          hashedAddresses: await hashedAddressesOf(
-            HashedAddressSignal.Logs,
-            databaseProps.tenantId,
-            { bodySearchText, attributes },
-          ),
-        },
+      const exportRequest: ExportLogsRequest = {
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        limit,
+        ...serviceFilter,
+        entityKeys,
+        resourceScopes,
+        severityTexts,
+        excludedSeverityTexts: readStringListField(
+          body,
+          "excludedSeverityTexts",
+        ),
+        bodySearchText,
+        traceIds,
+        spanIds,
+        sessionIds,
+        attributes,
+        hashedAddresses: await hashedAddressesOf(
+          HashedAddressSignal.Logs,
+          databaseProps.tenantId,
+          { bodySearchText, attributes },
+        ),
+      };
+
+      const isCsv: boolean = format === "csv";
+      const csvHeader: string =
+        "time,primaryEntityId,severityText,severityNumber,body,traceId,spanId,attributes";
+
+      const escapeCsv: (val: unknown) => string = (val: unknown): string => {
+        const str: string =
+          val === null || val === undefined ? "" : String(val);
+        if (
+          str.includes(",") ||
+          str.includes('"') ||
+          str.includes("\n") ||
+          str.includes("\r")
+        ) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      };
+
+      const formatCsvRow: (row: JSONObject) => string = (
+        row: JSONObject,
+      ): string => {
+        return [
+          escapeCsv(row["time"]),
+          escapeCsv(row["primaryEntityId"]),
+          escapeCsv(row["severityText"]),
+          escapeCsv(row["severityNumber"]),
+          escapeCsv(row["body"]),
+          escapeCsv(row["traceId"]),
+          escapeCsv(row["spanId"]),
+          escapeCsv(JSON.stringify(row["attributes"] || {})),
+        ].join(",");
+      };
+
+      const formatJsonRow: (row: JSONObject) => string = (
+        row: JSONObject,
+      ): string => {
+        return JSON.stringify(row, null, 2)
+          .split("\n")
+          .map((line: string): string => {
+            return `  ${line}`;
+          })
+          .join("\n");
+      };
+
+      let headersWritten: boolean = false;
+      let rowCount: number = 0;
+      let clientDisconnected: boolean = false;
+      const clientDisconnectedSentinel: Error = new Error(
+        "Log export client disconnected",
       );
 
-      if (format === "csv") {
-        const header: string =
-          "time,primaryEntityId,severityText,severityNumber,body,traceId,spanId,attributes";
-        const csvRows: Array<string> = rows.map((row: JSONObject) => {
-          const escapeCsv: (val: unknown) => string = (
-            val: unknown,
-          ): string => {
-            const str: string =
-              val === null || val === undefined ? "" : String(val);
-            if (str.includes(",") || str.includes('"') || str.includes("\n")) {
-              return `"${str.replace(/"/g, '""')}"`;
-            }
-            return str;
-          };
-
-          return [
-            escapeCsv(row["time"]),
-            escapeCsv(row["primaryEntityId"]),
-            escapeCsv(row["severityText"]),
-            escapeCsv(row["severityNumber"]),
-            escapeCsv(row["body"]),
-            escapeCsv(row["traceId"]),
-            escapeCsv(row["spanId"]),
-            escapeCsv(JSON.stringify(row["attributes"] || {})),
-          ].join(",");
+      if (typeof res.on === "function") {
+        res.on("close", () => {
+          if (!res.writableEnded) {
+            clientDisconnected = true;
+          }
         });
+      }
 
-        const csv: string = [header, ...csvRows].join("\n");
-        res.setHeader("Content-Type", "text/csv; charset=utf-8");
-        res.setHeader(
-          "Content-Disposition",
-          "attachment; filename=logs-export.csv",
+      const writeResponseHeaders: () => void = (): void => {
+        if (isCsv) {
+          res.setHeader("Content-Type", "text/csv; charset=utf-8");
+          res.setHeader(
+            "Content-Disposition",
+            "attachment; filename=logs-export.csv",
+          );
+        } else {
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader(
+            "Content-Disposition",
+            "attachment; filename=logs-export.json",
+          );
+        }
+        res.status(200);
+      };
+
+      /*
+       * Stream rows directly from ClickHouse to the HTTP response one row at
+       * a time so exporting up to 10,000 full log records never materializes
+       * an entire multi-MB CSV/JSON string in Node heap. Headers are deferred
+       * until the first row arrives (or the query completes with zero rows)
+       * so pre-row errors like QueryTimeoutException (504) still flow to the
+       * Express error handler cleanly.
+       */
+      try {
+        await LogAggregationService.streamExportLogs(
+          exportRequest,
+          (row: JSONObject): void => {
+            if (clientDisconnected || res.writableEnded) {
+              throw clientDisconnectedSentinel;
+            }
+
+            if (!headersWritten) {
+              headersWritten = true;
+              writeResponseHeaders();
+              res.write(isCsv ? csvHeader : "[\n");
+            }
+
+            if (isCsv) {
+              res.write(`\n${formatCsvRow(row)}`);
+            } else {
+              res.write(
+                rowCount === 0
+                  ? formatJsonRow(row)
+                  : `,\n${formatJsonRow(row)}`,
+              );
+            }
+
+            rowCount++;
+          },
         );
-        res.status(200).send(csv);
+      } catch (streamErr: unknown) {
+        if (streamErr === clientDisconnectedSentinel) {
+          return;
+        }
+        if (!headersWritten && !res.headersSent) {
+          throw streamErr;
+        }
+        logger.error("Error while streaming log export response");
+        logger.error(streamErr);
+        if (!res.writableEnded) {
+          if (typeof res.destroy === "function") {
+            res.destroy(
+              streamErr instanceof Error
+                ? streamErr
+                : new Error(String(streamErr)),
+            );
+          } else {
+            res.end();
+          }
+        }
         return;
       }
 
-      // JSON format
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader(
-        "Content-Disposition",
-        "attachment; filename=logs-export.json",
-      );
-      res.status(200).send(JSON.stringify(rows, null, 2));
+      if (clientDisconnected || res.writableEnded) {
+        return;
+      }
+
+      if (!headersWritten) {
+        writeResponseHeaders();
+        res.write(isCsv ? csvHeader : "[]");
+        res.end();
+        return;
+      }
+
+      if (!isCsv) {
+        res.write("\n]");
+      }
+      res.end();
     } catch (err: unknown) {
       next(err);
     }
@@ -5951,11 +6071,28 @@ router.post(
           )
         : undefined;
 
+      const parseOptionalTraceDate: (value: unknown) => Date | undefined = (
+        value: unknown,
+      ): Date | undefined => {
+        if (typeof value !== "string" || !value.trim()) {
+          return undefined;
+        }
+        const parsed: Date = OneUptimeDate.fromString(value);
+        return isNaN(parsed.getTime()) ? undefined : parsed;
+      };
+
+      const startTime: Date | undefined = parseOptionalTraceDate(
+        body["startTime"],
+      );
+      const endTime: Date | undefined = parseOptionalTraceDate(body["endTime"]);
+
       const result: TracePresenceResult =
         await ProfileAggregationService.getTracePresence({
           projectId: databaseProps.tenantId,
           traceId,
           ...(spanIds !== undefined && spanIds.length > 0 && { spanIds }),
+          ...(startTime !== undefined && { startTime }),
+          ...(endTime !== undefined && { endTime }),
           ...(await getProfileServiceFilter(
             ProfileSample,
             databaseProps,
