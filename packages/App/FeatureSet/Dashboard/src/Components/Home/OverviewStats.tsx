@@ -367,10 +367,15 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
               to={getHomeListRoute(tile.pageMap, tile.linkQuery)}
               className={`group relative ${CELL_ROWS} ${TOP_ACCENT_CLASS_NAME[tile.tone]} bg-white px-5 py-4 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
             >
-              <Icon
-                icon={IconProp.ChevronRight}
-                className="pointer-events-none absolute top-4 end-4 h-3.5 w-3.5 text-gray-400 transition-transform group-hover:translate-x-0.5"
-              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-4 end-4"
+              >
+                <Icon
+                  icon={IconProp.ChevronRight}
+                  className="h-3.5 w-3.5 text-gray-400 transition-transform group-hover:translate-x-0.5"
+                />
+              </span>
               <div
                 data-testid={`home-stat-${tile.key}-tile`}
                 data-tone={tile.tone}
