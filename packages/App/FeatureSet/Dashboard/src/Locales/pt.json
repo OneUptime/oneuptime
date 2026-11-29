@@ -68741,8 +68741,8 @@
   "Automatic (from your browser)": "Automático (do seu navegador)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "O painel e o que o OneUptime envia a você usam este formato, em qualquer navegador. Automático segue o seu navegador, e nas mensagens é de 12 horas.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Seu nome e seu e-mail como sua equipe os vê, e o fuso horário, o formato da hora e o idioma que o OneUptime usa com você.",
-  "Devices: {{devices}}": "Devices: {{devices}}",
-  "Devices: {{devices}}_one": "Device: {{devices}}",
-  "and {{count}} more devices": "and {{count}} more devices",
-  "and {{count}} more devices_one": "and {{count}} more device"
+  "Devices: {{devices}}": "Dispositivos: {{devices}}",
+  "Devices: {{devices}}_one": "Dispositivo: {{devices}}",
+  "and {{count}} more devices": "e mais {{count}} dispositivos",
+  "and {{count}} more devices_one": "e mais {{count}} dispositivo"
 }

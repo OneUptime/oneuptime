@@ -68741,8 +68741,8 @@
   "Automatic (from your browser)": "स्वचालित (आपके ब्राउज़र से)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "डैशबोर्ड और OneUptime जो कुछ आपको भेजता है, वह हर ब्राउज़र में इसी फ़ॉर्मैट का इस्तेमाल करता है। स्वचालित आपके ब्राउज़र के अनुसार चलता है, और संदेशों में 12 घंटे का होता है।",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "आपका नाम और ईमेल जैसा आपकी टीम उन्हें देखती है, और वह टाइमज़ोन, समय का फ़ॉर्मैट और भाषा जिसे OneUptime आपके लिए इस्तेमाल करता है।",
-  "Devices: {{devices}}": "Devices: {{devices}}",
-  "Devices: {{devices}}_one": "Device: {{devices}}",
-  "and {{count}} more devices": "and {{count}} more devices",
-  "and {{count}} more devices_one": "and {{count}} more device"
+  "Devices: {{devices}}": "डिवाइस: {{devices}}",
+  "Devices: {{devices}}_one": "डिवाइस: {{devices}}",
+  "and {{count}} more devices": "और {{count}} डिवाइस",
+  "and {{count}} more devices_one": "और {{count}} डिवाइस"
 }

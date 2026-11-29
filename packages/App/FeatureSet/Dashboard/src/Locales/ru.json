@@ -68741,8 +68741,8 @@
   "Automatic (from your browser)": "Автоматически (как в вашем браузере)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Панель и всё, что OneUptime отправляет вам, используют этот формат в любом браузере. «Автоматически» следует вашему браузеру, а в сообщениях время 12-часовое.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ваши имя и адрес электронной почты, как их видит ваша команда, и часовой пояс, формат времени и язык, которые OneUptime использует для вас.",
-  "Devices: {{devices}}": "Devices: {{devices}}",
-  "Devices: {{devices}}_one": "Device: {{devices}}",
-  "and {{count}} more devices": "and {{count}} more devices",
-  "and {{count}} more devices_one": "and {{count}} more device"
+  "Devices: {{devices}}": "Устройства: {{devices}}",
+  "Devices: {{devices}}_one": "Устройства: {{devices}}",
+  "and {{count}} more devices": "и ещё устройств: {{count}}",
+  "and {{count}} more devices_one": "и ещё {{count}} устройство"
 }
