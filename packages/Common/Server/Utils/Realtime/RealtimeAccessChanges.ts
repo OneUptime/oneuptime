@@ -90,8 +90,9 @@ export enum RealtimeAccessChangeKind {
 export type RealtimeAccessChange =
   | {
       kind: RealtimeAccessChangeKind.PermissionsChanged;
-      userId: string;
-      // Absent: every project.
+      // Absent: every member of `projectId` (e.g. a team permission or custom role edit).
+      userId?: string | undefined;
+      // Absent: every project of `userId`.
       projectId?: string | undefined;
     }
   | {
@@ -474,13 +475,17 @@ export default class RealtimeAccessChanges {
     try {
       switch (change.kind) {
         case RealtimeAccessChangeKind.PermissionsChanged: {
-          RealtimeReaders.forgetUser(change.userId, change.projectId);
+          if (change.userId) {
+            RealtimeReaders.forgetUser(change.userId, change.projectId);
 
-          // Their teams, for the Owned scope: in the project, or in every one.
-          RealtimeAccessChanges.getTeamMemberService().forgetTeamIdsForUser(
-            new ObjectID(change.userId),
-            change.projectId ? new ObjectID(change.projectId) : undefined,
-          );
+            // Their teams, for the Owned scope: in the project, or in every one.
+            RealtimeAccessChanges.getTeamMemberService().forgetTeamIdsForUser(
+              new ObjectID(change.userId),
+              change.projectId ? new ObjectID(change.projectId) : undefined,
+            );
+          } else if (change.projectId) {
+            RealtimeReaders.forgetProject(change.projectId);
+          }
 
           return;
         }
@@ -681,13 +686,17 @@ export default class RealtimeAccessChanges {
 
     switch (change["kind"]) {
       case RealtimeAccessChangeKind.PermissionsChanged:
-        if (!isId(userId) || (projectId !== undefined && !isId(projectId))) {
+        if (
+          (userId !== undefined && !isId(userId)) ||
+          (projectId !== undefined && !isId(projectId)) ||
+          (userId === undefined && projectId === undefined)
+        ) {
           return null;
         }
 
         return {
           kind: RealtimeAccessChangeKind.PermissionsChanged,
-          userId: userId,
+          userId: isId(userId) ? userId : undefined,
           projectId: isId(projectId) ? projectId : undefined,
         };
 

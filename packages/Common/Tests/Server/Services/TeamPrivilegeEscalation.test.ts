@@ -940,7 +940,7 @@ describe("project-scoped permission resolution and access refresh", () => {
     );
   });
 
-  test("creating a permission refreshes only members of that team and project", async () => {
+  test("creating a permission invalidates only members of that team and project without refreshing global permissions", async () => {
     const member: TeamMember = new TeamMember(MEMBER_ID);
     member.userId = USER_ID;
     member.projectId = PROJECT_ID;
@@ -962,6 +962,10 @@ describe("project-scoped permission resolution and access refresh", () => {
       AccessTokenService,
       "refreshUserTenantAccessPermission",
     ).mockResolvedValue(null);
+    const invalidateTenant: jest.SpyInstance = getJestSpyOn(
+      AccessTokenService,
+      "invalidateUserTenantAccessPermissions",
+    ).mockResolvedValue(undefined);
 
     const createBy: CreateBy<TeamPermission> = {
       data: makePermission(),
@@ -987,14 +991,14 @@ describe("project-scoped permission resolution and access refresh", () => {
         },
       }),
     );
-    // Only the project's refresh tells their open live updates.
-    expect(refreshGlobal).toHaveBeenCalledWith(USER_ID, {
-      forgetLiveUpdateReaders: false,
-    });
-    expect(refreshTenant).toHaveBeenCalledWith(USER_ID, PROJECT_ID);
+    expect(refreshGlobal).not.toHaveBeenCalled();
+    expect(refreshTenant).not.toHaveBeenCalled();
+    expect(invalidateTenant).toHaveBeenCalledWith([
+      { userId: USER_ID, projectId: PROJECT_ID },
+    ]);
   });
 
-  test("updating a permission keeps refreshes bound to the permission row's project", async () => {
+  test("updating a permission keeps invalidations bound to the permission row's project", async () => {
     const permission: TeamPermission = makePermission();
     const member: TeamMember = new TeamMember(MEMBER_ID);
     member.userId = USER_ID;
@@ -1005,7 +1009,7 @@ describe("project-scoped permission resolution and access refresh", () => {
       TeamMemberService,
       "findBy",
     ).mockResolvedValue([member]);
-    jest
+    const refreshGlobal: jest.SpyInstance = jest
       .spyOn(AccessTokenService, "refreshUserGlobalAccessPermission")
       .mockResolvedValue({
         globalPermissions: [],
@@ -1016,6 +1020,10 @@ describe("project-scoped permission resolution and access refresh", () => {
       AccessTokenService,
       "refreshUserTenantAccessPermission",
     ).mockResolvedValue(null);
+    const invalidateTenant: jest.SpyInstance = getJestSpyOn(
+      AccessTokenService,
+      "invalidateUserTenantAccessPermissions",
+    ).mockResolvedValue(undefined);
 
     const updateBy: UpdateBy<TeamPermission> = {
       query: { _id: ObjectID.generate() },
@@ -1039,6 +1047,10 @@ describe("project-scoped permission resolution and access refresh", () => {
         },
       }),
     );
-    expect(refreshTenant).toHaveBeenCalledWith(USER_ID, PROJECT_ID);
+    expect(refreshGlobal).not.toHaveBeenCalled();
+    expect(refreshTenant).not.toHaveBeenCalled();
+    expect(invalidateTenant).toHaveBeenCalledWith([
+      { userId: USER_ID, projectId: PROJECT_ID },
+    ]);
   });
 });
