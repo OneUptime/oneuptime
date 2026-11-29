@@ -68724,5 +68724,18 @@
   "Postal Code": "Postnummer",
   "Scrub coordinates": "Masker koordinater",
   "Scrub postal codes": "Masker postnumre",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Britiske og canadiske postnumre og amerikanske ZIP-koder ved siden af et ord som zip eller under en nøgle som address.zip."
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "Britiske og canadiske postnumre og amerikanske ZIP-koder ved siden af et ord som zip eller under en nøgle som address.zip.",
+  "Behind a TCP proxy at a private address, such as HAProxy in mode tcp, a client could choose who an attack is blamed on, and get someone else's address blocked. List your HTTP proxies under Trusted Proxies, then turn Private Addresses off.": "Behind a TCP proxy at a private address, such as HAProxy in mode tcp, a client could choose who an attack is blamed on, and get someone else's address blocked. List your HTTP proxies under Trusted Proxies, then turn Private Addresses off.",
+  "Came through {{proxy}}, where one of your load balancers that works at the TCP level connects from: the client may have written this address": "Came through {{proxy}}, where one of your load balancers that works at the TCP level connects from: the client may have written this address",
+  "Came through {{proxy}}, which isn't one of your trusted proxies now: the client may have written this address": "Came through {{proxy}}, which isn't one of your trusted proxies now: the client may have written this address",
+  "Has a TCP or TLS listener": "Has a TCP or TLS listener",
+  "If it's your HTTP proxy, a Project Owner, Project Admin or Security Admin can list it under {{trustedProxies}}.": "If it's your HTTP proxy, a Project Owner, Project Admin or Security Admin can list it under {{trustedProxies}}.",
+  "If it's your HTTP proxy, list it under {{trustedProxies}}.": "If it's your HTTP proxy, list it under {{trustedProxies}}.",
+  "Its private addresses, which it reaches your app from, couldn't be read. Run your AWS connection's setup command again.": "Its private addresses, which it reaches your app from, couldn't be read. Run your AWS connection's setup command again.",
+  "OneUptime couldn't read its own addresses, so none of its subnets is trusted": "OneUptime couldn't read its own addresses, so none of its subnets is trusted",
+  "OneUptime never trusts it, even listed: {{trustedAutomatically}} says why.": "OneUptime never trusts it, even listed: {{trustedAutomatically}} says why.",
+  "Private Addresses Notice Dismissed At": "Private Addresses Notice Dismissed At",
+  "Review Private Addresses": "Review Private Addresses",
+  "The notice was not dismissed. {{error}}": "The notice was not dismissed. {{error}}",
+  "Your project trusts every private address as a proxy": "Your project trusts every private address as a proxy"
 }
