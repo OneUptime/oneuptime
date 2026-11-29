@@ -68741,6 +68741,6 @@
   "Automatic (from your browser)": "स्वचालित (आपके ब्राउज़र से)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "डैशबोर्ड और OneUptime जो कुछ आपको भेजता है, वह हर ब्राउज़र में इसी फ़ॉर्मैट का इस्तेमाल करता है। स्वचालित आपके ब्राउज़र के अनुसार चलता है, और संदेशों में 12 घंटे का होता है।",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "आपका नाम और ईमेल जैसा आपकी टीम उन्हें देखती है, और वह टाइमज़ोन, समय का फ़ॉर्मैट और भाषा जिसे OneUptime आपके लिए इस्तेमाल करता है।",
-  "Show all connections": "Show all connections",
-  "Showing {{name}}, the connection a security case links to.": "Showing {{name}}, the connection a security case links to."
+  "Show all connections": "सभी कनेक्शन दिखाएँ",
+  "Showing {{name}}, the connection a security case links to.": "{{name}} दिखाया जा रहा है, वह कनेक्शन जिस पर एक सुरक्षा केस का लिंक ले जाता है।"
 }

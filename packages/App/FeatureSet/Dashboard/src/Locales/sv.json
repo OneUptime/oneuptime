@@ -68741,6 +68741,6 @@
   "Automatic (from your browser)": "Automatiskt (från din webbläsare)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Instrumentpanelen och det OneUptime skickar till dig använder det här formatet i alla webbläsare. Automatiskt följer din webbläsare, och meddelanden använder då 12 timmar.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ditt namn och din e-postadress som ditt team ser dem, och tidszonen, tidsformatet och språket som OneUptime använder med dig.",
-  "Show all connections": "Show all connections",
-  "Showing {{name}}, the connection a security case links to.": "Showing {{name}}, the connection a security case links to."
+  "Show all connections": "Visa alla anslutningar",
+  "Showing {{name}}, the connection a security case links to.": "Visar {{name}}, anslutningen som ett säkerhetsärende länkar till."
 }

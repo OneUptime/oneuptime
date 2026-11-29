@@ -68741,6 +68741,6 @@
   "Automatic (from your browser)": "Automatisch (van uw browser)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Het dashboard en wat OneUptime u stuurt gebruiken deze notatie, in elke browser. Automatisch volgt uw browser, en berichten gebruiken dan 12 uur.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Uw naam en e-mailadres zoals uw team ze ziet, en de tijdzone, tijdnotatie en taal die OneUptime voor u gebruikt.",
-  "Show all connections": "Show all connections",
-  "Showing {{name}}, the connection a security case links to.": "Showing {{name}}, the connection a security case links to."
+  "Show all connections": "Alle verbindingen tonen",
+  "Showing {{name}}, the connection a security case links to.": "{{name}} wordt getoond, de verbinding waarnaar een beveiligingszaak linkt."
 }

@@ -68741,6 +68741,6 @@
   "Automatic (from your browser)": "自动（跟随浏览器）",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "仪表板和 OneUptime 发给你的消息在任何浏览器中都使用此格式。自动跟随你的浏览器，消息中则使用 12 小时制。",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "团队看到的您的姓名和电子邮件，以及 OneUptime 对您使用的时区、时间格式和语言。",
-  "Show all connections": "Show all connections",
-  "Showing {{name}}, the connection a security case links to.": "Showing {{name}}, the connection a security case links to."
+  "Show all connections": "显示所有连接",
+  "Showing {{name}}, the connection a security case links to.": "正在显示 {{name}}，即安全案例所链接的连接。"
 }

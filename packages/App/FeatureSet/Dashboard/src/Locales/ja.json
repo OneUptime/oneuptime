@@ -68741,6 +68741,6 @@
   "Automatic (from your browser)": "自動（ブラウザの設定）",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "ダッシュボードと OneUptime から届くメッセージは、どのブラウザでもこの形式を使います。自動はブラウザの設定に従い、メッセージでは 12 時間制になります。",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "チームに表示されるあなたの名前とメールアドレス、そして OneUptime があなたに使うタイムゾーン、時刻の形式、言語。",
-  "Show all connections": "Show all connections",
-  "Showing {{name}}, the connection a security case links to.": "Showing {{name}}, the connection a security case links to."
+  "Show all connections": "すべての接続を表示",
+  "Showing {{name}}, the connection a security case links to.": "セキュリティケースのリンク先の接続 {{name}} を表示しています。"
 }
