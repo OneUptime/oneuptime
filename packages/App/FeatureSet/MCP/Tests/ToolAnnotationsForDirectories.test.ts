@@ -98,12 +98,13 @@ const PUBLISHING_WORKFLOW_TOOLS: Array<string> = [
 const MAILING_WORKFLOW_TOOLS: Array<string> = ["invite_people"];
 
 /*
- * The tool written by hand that points OneUptime at an address outside it:
- * set_up_website_monitoring makes a monitor that checks the address it is
- * given, as create_monitor does.
+ * The tools written by hand that point OneUptime at an address outside it:
+ * set_up_website_monitoring and set_up_monitor make monitors that check the
+ * address they are given, as create_monitor does.
  */
 const OUTSIDE_ADDRESS_WORKFLOW_TOOLS: Array<string> = [
   "set_up_website_monitoring",
+  "set_up_monitor",
 ];
 
 /*

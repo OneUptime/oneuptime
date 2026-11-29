@@ -124,7 +124,12 @@ export function getScheduleMaintenanceBreadcrumbs(
     ),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.SCHEDULED_MAINTENANCE_VIEW_AI_LOGS,
-      ["Project", "Scheduled Maintenance", "View Maintenance Event", "AI Logs"],
+      [
+        "Project",
+        "Scheduled Maintenance",
+        "View Maintenance Event",
+        "AI Activity",
+      ],
     ),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.SCHEDULED_MAINTENANCE_VIEW_RUNBOOKS,

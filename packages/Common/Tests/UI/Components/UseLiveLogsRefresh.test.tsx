@@ -10,8 +10,10 @@ interface ProbeProps {
   isLive: boolean;
   isEligible?: boolean | undefined;
   intervalInMs?: number | undefined;
-  refreshLogs: () => void;
-  refreshHistogram: () => void;
+  jitterRatio?: number | undefined;
+  random?: (() => number) | undefined;
+  refreshLogs: () => void | Promise<void>;
+  refreshHistogram: () => void | Promise<void>;
 }
 
 /*
@@ -26,6 +28,8 @@ const LiveProbe: FunctionComponent<ProbeProps> = (
     isLive: props.isLive,
     isEligible: props.isEligible ?? true,
     intervalInMs: props.intervalInMs ?? POLL_INTERVAL_MS,
+    jitterRatio: props.jitterRatio ?? 0,
+    random: props.random,
     refreshLogs: props.refreshLogs,
     refreshHistogram: props.refreshHistogram,
   });
@@ -484,6 +488,87 @@ describe("useLiveLogsRefresh", () => {
       expect(refreshLogs).toHaveBeenCalledTimes(1);
       expect(refreshHistogram).toHaveBeenCalledTimes(1);
       expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe("visibility pause and default jitter", () => {
+    afterEach(() => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => {
+          return "visible";
+        },
+      });
+    });
+
+    test("pauses while hidden and catches up once when visible again", () => {
+      render(
+        <LiveProbe
+          isLive={true}
+          refreshLogs={refreshLogs}
+          refreshHistogram={refreshHistogram}
+        />,
+      );
+
+      expect(refreshLogs).toHaveBeenCalledTimes(1);
+
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => {
+          return "hidden";
+        },
+      });
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+
+      advance(POLL_INTERVAL_MS * 5);
+      expect(refreshLogs).toHaveBeenCalledTimes(1);
+      expect(refreshHistogram).toHaveBeenCalledTimes(1);
+
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => {
+          return "visible";
+        },
+      });
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+
+      expect(refreshLogs).toHaveBeenCalledTimes(2);
+      expect(refreshHistogram).toHaveBeenCalledTimes(2);
+    });
+
+    test("applies ±10% jitter when jitterRatio is not overridden", () => {
+      const DefaultJitterProbe: FunctionComponent<{
+        random: () => number;
+      }> = (props: { random: () => number }): ReactElement => {
+        useLiveLogsRefresh({
+          isLive: true,
+          isEligible: true,
+          intervalInMs: POLL_INTERVAL_MS,
+          random: props.random,
+          refreshLogs,
+          refreshHistogram,
+        });
+        return <div />;
+      };
+
+      render(
+        <DefaultJitterProbe
+          random={() => {
+            return 0;
+          }}
+        />,
+      );
+
+      // Immediate tick = 1, next tick at -10% = 9000ms.
+      advance(8999);
+      expect(refreshLogs).toHaveBeenCalledTimes(1);
+      advance(1);
+      expect(refreshLogs).toHaveBeenCalledTimes(2);
+      expect(refreshHistogram).toHaveBeenCalledTimes(2);
     });
   });
 });

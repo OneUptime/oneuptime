@@ -91,7 +91,7 @@ import {
  * they would read zero.
  */
 
-export const AI_LOGS_PAGE_TITLE: string = translationKey("AI Logs");
+export const AI_LOGS_PAGE_TITLE: string = translationKey("AI Activity");
 
 export const AI_LOGS_PAGE_SUBTITLE: string = translationKey(
   "Everything OneUptime AI did on this cluster, newest first: every investigation, fix and kubectl command.",

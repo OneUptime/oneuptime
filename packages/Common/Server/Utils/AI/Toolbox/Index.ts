@@ -151,11 +151,14 @@ import {
 import {
   AddMonitorsToStatusPageTool,
   AddToOnCallPolicyTool,
+  ApplySetupHealthFixTool,
   InvitePeopleTool,
   PublishStatusPageTool,
   SetHowToReachMeTool,
+  SetUpMonitorTool,
   SetUpPagingTool,
   SetUpServiceMonitorTool,
+  SetUpSloTool,
   SetUpWebsiteMonitoringTool,
 } from "./SetupTools";
 import { WhoIsToldTool } from "./WhoIsToldTools";
@@ -390,9 +393,12 @@ function buildTools(): Array<ObservabilityTool> {
     InvitePeopleTool,
     SetUpPagingTool,
     AddToOnCallPolicyTool,
+    ApplySetupHealthFixTool,
     SetHowToReachMeTool,
     SetUpWebsiteMonitoringTool,
+    SetUpMonitorTool,
     SetUpServiceMonitorTool,
+    SetUpSloTool,
     PublishStatusPageTool,
     AddMonitorsToStatusPageTool,
   ];

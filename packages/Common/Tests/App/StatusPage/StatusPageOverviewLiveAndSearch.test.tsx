@@ -998,12 +998,13 @@ describe("Status page overview - keeping itself current", () => {
       return successResponse(overviewPayload());
     };
     jest.useFakeTimers();
+    jest.spyOn(Math, "random").mockReturnValue(0);
   });
 
   afterEach(() => {
     jest.useRealTimers();
     Navigation.navigate = navigate;
-    jest.clearAllMocks();
+    jest.restoreAllMocks();
   });
 
   test("the page says how old what you are looking at is", async () => {
@@ -1244,6 +1245,27 @@ describe("Status page overview - keeping itself current", () => {
 
     expect(postCallCount).toBe(callsAfterUnmount);
   });
+
+  test("jitter delays background refresh into the 60-75s window", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(1);
+    await renderOverview();
+
+    const callsAfterLoad: number = postCallCount;
+
+    // At 65s the jittered 75s timer has not fired yet.
+    await act(async () => {
+      jest.advanceTimersByTime(65 * 1000);
+    });
+    expect(postCallCount).toBe(callsAfterLoad);
+
+    // At 75s the refresh fires.
+    await act(async () => {
+      jest.advanceTimersByTime(10 * 1000);
+    });
+    await waitFor(() => {
+      expect(postCallCount).toBeGreaterThan(callsAfterLoad);
+    });
+  });
 });
 
 /*
@@ -1292,6 +1314,7 @@ describe("Status page overview - beside another status page in another tab", () 
       return successResponse(overviewPayload());
     };
     jest.useFakeTimers();
+    jest.spyOn(Math, "random").mockReturnValue(0);
   });
 
   afterEach(() => {
@@ -1300,7 +1323,7 @@ describe("Status page overview - beside another status page in another tab", () 
     StatusPageUtil.setStatusPageId(null);
     window.history.replaceState({}, "", "/");
     localStorage.clear();
-    jest.clearAllMocks();
+    jest.restoreAllMocks();
   });
 
   test("on its OneUptime address, every background refresh is of the page the address names", async () => {

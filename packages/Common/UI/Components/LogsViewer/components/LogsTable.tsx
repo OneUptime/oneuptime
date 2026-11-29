@@ -1,8 +1,15 @@
 import React, {
   Fragment,
   FunctionComponent,
+  MemoExoticComponent,
+  MutableRefObject,
   ReactElement,
   ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
 } from "react";
 import {
   createTranslator,
@@ -163,6 +170,108 @@ export type LogsTableSortField = "time" | "severityText";
 export const LOGS_TABLE_TEST_ID: string = "logs-table";
 
 /*
+ * Row windowing parameters (#11751): when a page holds more than 100 rows in a
+ * measurable viewport, only visible rows plus overscan are mounted in the DOM
+ * so live-tail refreshes and large result pages stay responsive.
+ */
+export const LOGS_TABLE_VIRTUALIZATION_THRESHOLD: number = 100;
+export const LOGS_TABLE_OVERSCAN_ROWS: number = 20;
+export const LOGS_TABLE_ESTIMATED_ROW_HEIGHT_PX: number = 44;
+export const LOGS_TABLE_TOP_SPACER_TEST_ID: string =
+  "logs-table-virtual-top-spacer";
+export const LOGS_TABLE_BOTTOM_SPACER_TEST_ID: string =
+  "logs-table-virtual-bottom-spacer";
+
+export interface LogsTableVirtualWindow {
+  isVirtualized: boolean;
+  startIndex: number;
+  endIndex: number;
+  topSpacerHeightPx: number;
+  bottomSpacerHeightPx: number;
+}
+
+export function computeLogsTableVirtualWindow(params: {
+  totalCount: number;
+  scrollOffsetPx: number;
+  viewportHeightPx: number;
+  rowHeightPx?: number | undefined;
+  overscanRows?: number | undefined;
+  threshold?: number | undefined;
+}): LogsTableVirtualWindow {
+  const threshold: number =
+    params.threshold ?? LOGS_TABLE_VIRTUALIZATION_THRESHOLD;
+  const rowHeightPx: number =
+    params.rowHeightPx && params.rowHeightPx > 0
+      ? params.rowHeightPx
+      : LOGS_TABLE_ESTIMATED_ROW_HEIGHT_PX;
+  const overscanRows: number =
+    params.overscanRows !== undefined && params.overscanRows >= 0
+      ? params.overscanRows
+      : LOGS_TABLE_OVERSCAN_ROWS;
+
+  if (
+    params.totalCount <= threshold ||
+    !Number.isFinite(params.viewportHeightPx) ||
+    params.viewportHeightPx <= 0
+  ) {
+    return {
+      isVirtualized: false,
+      startIndex: 0,
+      endIndex: params.totalCount,
+      topSpacerHeightPx: 0,
+      bottomSpacerHeightPx: 0,
+    };
+  }
+
+  const clampedScroll: number = Math.max(0, params.scrollOffsetPx);
+  const rawStart: number = Math.floor(clampedScroll / rowHeightPx);
+  const visibleCount: number = Math.ceil(params.viewportHeightPx / rowHeightPx);
+  const startIndex: number = Math.max(0, rawStart - overscanRows);
+  const endIndex: number = Math.min(
+    params.totalCount,
+    rawStart + visibleCount + overscanRows,
+  );
+
+  return {
+    isVirtualized: true,
+    startIndex,
+    endIndex,
+    topSpacerHeightPx: startIndex * rowHeightPx,
+    bottomSpacerHeightPx:
+      Math.max(0, params.totalCount - endIndex) * rowHeightPx,
+  };
+}
+
+const findVerticalScrollParent: (
+  element: HTMLElement | null,
+) => HTMLElement | null = (element: HTMLElement | null): HTMLElement | null => {
+  if (typeof window === "undefined" || !element) {
+    return null;
+  }
+
+  let current: HTMLElement | null = element.parentElement;
+  while (
+    current &&
+    current !== document.body &&
+    current !== document.documentElement
+  ) {
+    const style: CSSStyleDeclaration = window.getComputedStyle(current);
+    const overflowY: string = style.overflowY;
+    if (
+      (overflowY === "auto" ||
+        overflowY === "scroll" ||
+        overflowY === "overlay") &&
+      current.clientHeight > 0
+    ) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+
+  return null;
+};
+
+/*
  * A row's own actions (Copy log message, Copy Link): out of sight until the
  * pointer is on the row, or the keyboard's focus is in it - never a focus
  * ring on something unseen. A screen with no pointer to hover - a phone, a
@@ -312,10 +421,632 @@ const stringifyLogValue: (value: unknown) => string = (
   }
 };
 
+const LOG_LINK_CLASS_NAME: string =
+  "font-mono text-indigo-600 hover:text-indigo-500 hover:underline";
+
+interface LogsTableRowProps {
+  log: Log;
+  rowId: string;
+  selectedColumns: Array<string>;
+  showTraceColumn: boolean;
+  showSpanColumn: boolean;
+  hasEndFiller: boolean;
+  isSelected: boolean;
+  isFocused: boolean;
+  serviceMap: Dictionary<Service>;
+  entityNameMap?: TelemetryEntityNameMap | undefined;
+  resourceEntityMaps?: LogsResourceEntityMaps | undefined;
+  language: string;
+  translatorRef: MutableRefObject<Translator>;
+  onRowClick: (log: Log, rowId: string) => void;
+  hasGetTraceRoute: boolean;
+  getTraceRoute: (traceId: string, log: Log) => Route | URL | undefined;
+  hasGetSpanRoute: boolean;
+  getSpanRoute: (spanId: string, log: Log) => Route | URL | undefined;
+  hasResolveSpanRoute: boolean;
+  onOpenSpanLazily: (spanId: string, log: Log) => void;
+  hasGetLogLink: boolean;
+  getLogLink: (log: Log) => string | null | undefined;
+  renderExpandedContent?: ((log: Log) => ReactElement | null) | undefined;
+}
+
+/*
+ * Memoized row component (#11751): live-tail refreshes and selection/focus
+ * changes skip re-rendering unchanged rows.
+ */
+export const LogsTableRow: MemoExoticComponent<
+  FunctionComponent<LogsTableRowProps>
+> = React.memo((rowProps: LogsTableRowProps): ReactElement => {
+  const {
+    log,
+    rowId,
+    selectedColumns,
+    showTraceColumn,
+    showSpanColumn,
+    hasEndFiller,
+    isSelected,
+    isFocused,
+    serviceMap,
+    entityNameMap,
+    resourceEntityMaps,
+    language,
+    translatorRef,
+    onRowClick,
+    hasGetTraceRoute,
+    getTraceRoute,
+    hasGetSpanRoute,
+    getSpanRoute,
+    hasResolveSpanRoute,
+    onOpenSpanLazily,
+    hasGetLogLink,
+    getLogLink,
+    renderExpandedContent,
+  } = rowProps;
+  // language triggers memo invalidation when the reader switches locale.
+  void language;
+  const translator: Translator = translatorRef.current;
+
+  const primaryEntityId: string = log.primaryEntityId?.toString() || "";
+  const entityDisplay: LogEntityDisplay = getLogEntityDisplay({
+    primaryEntityId,
+    serviceMap,
+    resourceMaps: resourceEntityMaps,
+    entityNameMap,
+  });
+  const serviceName: string =
+    entityDisplay.name || translator.translateText("Unknown") || "";
+  const serviceColor: string = entityDisplay.color || "#94a3b8";
+  const serviceTitle: string = entityDisplay.typeLabel
+    ? translator.translateTemplate("{{type}}: {{name}}", {
+        type: translatableTerm(entityDisplay.typeLabel),
+        name: serviceName,
+      })
+    : serviceName;
+
+  const message: string = log.body?.toString() || "";
+  const traceId: string = log.traceId?.toString() || "";
+  const spanId: string = log.spanId?.toString() || "";
+  const severityTheme: SeverityTheme = getSeverityTheme(log.severityText);
+
+  const renderTraceIdValue: (id: string) => ReactElement = (
+    id: string,
+  ): ReactElement => {
+    const traceRoute: Route | URL | undefined = hasGetTraceRoute
+      ? getTraceRoute(id, log)
+      : undefined;
+
+    if (!traceRoute) {
+      return (
+        <span className="font-mono" title={id}>
+          {id}
+        </span>
+      );
+    }
+
+    return (
+      <span
+        onClick={(event: React.MouseEvent<HTMLSpanElement>) => {
+          event.stopPropagation();
+        }}
+      >
+        <Link
+          to={traceRoute}
+          className={LOG_LINK_CLASS_NAME}
+          title={translator.translateTemplate("View trace {{id}}", {
+            id,
+          })}
+          isTitleTranslated={true}
+        >
+          {id}
+        </Link>
+      </span>
+    );
+  };
+
+  const renderSpanIdValue: (id: string) => ReactElement = (
+    id: string,
+  ): ReactElement => {
+    const spanRoute: Route | URL | undefined = hasGetSpanRoute
+      ? getSpanRoute(id, log)
+      : undefined;
+
+    if (spanRoute) {
+      return (
+        <span
+          onClick={(event: React.MouseEvent<HTMLSpanElement>) => {
+            event.stopPropagation();
+          }}
+        >
+          <Link
+            to={spanRoute}
+            className={LOG_LINK_CLASS_NAME}
+            title={translator.translateTemplate("View span {{id}}", {
+              id,
+            })}
+            isTitleTranslated={true}
+          >
+            {id}
+          </Link>
+        </span>
+      );
+    }
+
+    if (hasResolveSpanRoute) {
+      return (
+        <span
+          onClick={(event: React.MouseEvent<HTMLSpanElement>) => {
+            event.stopPropagation();
+          }}
+        >
+          <Link
+            onClick={() => {
+              onOpenSpanLazily(id, log);
+            }}
+            className={LOG_LINK_CLASS_NAME}
+            title={translator.translateTemplate("View span {{id}}", {
+              id,
+            })}
+            isTitleTranslated={true}
+          >
+            {id}
+          </Link>
+        </span>
+      );
+    }
+
+    return (
+      <span className="font-mono" title={id}>
+        {id}
+      </span>
+    );
+  };
+
+  return (
+    <Fragment>
+      <tr
+        onClick={() => {
+          onRowClick(log, rowId);
+        }}
+        className={`group cursor-pointer align-top transition-colors hover:bg-gray-50/70 border-l-[3px] ${severityTheme.borderClass} ${
+          isSelected
+            ? "bg-indigo-50/50 ring-1 ring-inset ring-indigo-200"
+            : isFocused
+              ? "bg-gray-100/70 ring-1 ring-inset ring-gray-300"
+              : ""
+        }`}
+        data-focused={isFocused || undefined}
+        aria-selected={isSelected}
+        aria-expanded={isSelected}
+      >
+        {selectedColumns.map((columnId: string) => {
+          if (columnId === "time") {
+            return (
+              <td
+                className="whitespace-nowrap px-4 py-2 text-[13px] font-mono text-gray-600"
+                key={columnId}
+              >
+                {log.time ? (
+                  OneUptimeDate.getDateAsUserFriendlyFormattedString(log.time)
+                ) : (
+                  <TableEmptyValue />
+                )}
+              </td>
+            );
+          }
+
+          if (columnId === "service") {
+            return (
+              <td className="px-4 py-2" key={columnId}>
+                <div className="flex items-center gap-3 text-sm text-gray-700">
+                  <span
+                    className="h-2.5 w-2.5 flex-none rounded-full shadow-sm"
+                    style={{ backgroundColor: serviceColor }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate" title={serviceTitle}>
+                    {serviceName}
+                  </span>
+                </div>
+              </td>
+            );
+          }
+
+          if (columnId === "severity") {
+            return (
+              <td className="px-4 py-2" key={columnId}>
+                <SeverityBadge severity={log.severityText} />
+              </td>
+            );
+          }
+
+          if (columnId === "message") {
+            return (
+              <td className="px-4 py-2" key={columnId}>
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      {/*
+                       * Read the way it is written (IsolatedText):
+                       * an English message on a Persian page keeps
+                       * its full stop at its end. A word longer
+                       * than the column breaks where it must
+                       * (anywhere), so the column keeps to the
+                       * list's width: an RDS line opens with one
+                       * long run (its time, client, user and
+                       * process), and break-words alone let it
+                       * push the message past the list's edge.
+                       * Breaking anywhere would also let a narrow
+                       * list squeeze the column to a letter a
+                       * line (a phone did): 8rem is its floor.
+                       */}
+                      <p
+                        className={LOGS_TABLE_MESSAGE_CLASS_NAME}
+                        title={message}
+                      >
+                        {message ? (
+                          <IsolatedText text={message} />
+                        ) : (
+                          <TableEmptyValue />
+                        )}
+                      </p>
+                    </div>
+                    {/*
+                     * Shown under the pointer, and to the keyboard
+                     * as Tab reaches it: it was there to Tab to but
+                     * stayed unseen, a focus ring on nothing.
+                     * Beside the message's first line only: the
+                     * trace and span under it keep the cell's
+                     * whole width.
+                     */}
+                    <div
+                      className={LOGS_TABLE_ROW_ACTIONS_CLASS_NAME}
+                      data-testid={LOGS_TABLE_ROW_ACTIONS_TEST_ID}
+                    >
+                      <CopyTextButton
+                        textToBeCopied={message}
+                        size="xs"
+                        variant="ghost"
+                        iconOnly={true}
+                        title="Copy log message"
+                        className={LOGS_TABLE_ROW_ACTION_CLASS_NAME}
+                      />
+                      {/*
+                       * The line's link, without opening it
+                       * (#9944): the link its details copy.
+                       */}
+                      {hasGetLogLink ? (
+                        <CopyLogRowLinkButton
+                          log={log}
+                          getLogLink={getLogLink}
+                          className={LOGS_TABLE_ROW_ACTION_CLASS_NAME}
+                        />
+                      ) : (
+                        <></>
+                      )}
+                    </div>
+                  </div>
+                  {((traceId && !showTraceColumn) ||
+                    (spanId && !showSpanColumn)) && (
+                    <div className="flex flex-wrap gap-3 text-[11px] tracking-wide text-gray-400">
+                      {traceId && !showTraceColumn && (
+                        <span>
+                          <TranslatedSentence
+                            template="Trace: {{id}}"
+                            slots={{
+                              id: renderTraceIdValue(traceId),
+                            }}
+                          />
+                        </span>
+                      )}
+                      {spanId && !showSpanColumn && (
+                        <span>
+                          <TranslatedSentence
+                            template="Span: {{id}}"
+                            slots={{
+                              id: renderSpanIdValue(spanId),
+                            }}
+                          />
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </td>
+            );
+          }
+
+          if (columnId === "traceId") {
+            return (
+              <td
+                className="max-w-xs px-4 py-2 text-sm text-gray-600"
+                key={columnId}
+              >
+                <span className="block truncate font-mono">
+                  {traceId ? renderTraceIdValue(traceId) : <TableEmptyValue />}
+                </span>
+              </td>
+            );
+          }
+
+          if (columnId === "spanId") {
+            return (
+              <td
+                className="max-w-xs px-4 py-2 text-sm text-gray-600"
+                key={columnId}
+              >
+                <span className="block truncate font-mono">
+                  {spanId ? renderSpanIdValue(spanId) : <TableEmptyValue />}
+                </span>
+              </td>
+            );
+          }
+
+          if (isLogsAttributeColumnId(columnId)) {
+            const attributeKey: string | null =
+              getLogsAttributeKeyFromColumnId(columnId);
+            const attributeValue: unknown =
+              attributeKey &&
+              typeof log.attributes === "object" &&
+              log.attributes
+                ? (log.attributes as Record<string, unknown>)[attributeKey]
+                : undefined;
+
+            const displayValue: string = stringifyLogValue(attributeValue);
+
+            return (
+              <td
+                className="max-w-xs px-4 py-2 text-sm text-gray-600"
+                key={columnId}
+              >
+                <span className="block truncate" title={displayValue}>
+                  {displayValue}
+                </span>
+              </td>
+            );
+          }
+
+          return (
+            <td className="px-4 py-2 text-sm text-gray-600" key={columnId}>
+              <TableEmptyValue />
+            </td>
+          );
+        })}
+        {hasEndFiller ? <td aria-hidden="true" className="p-0" /> : <></>}
+      </tr>
+
+      {isSelected && renderExpandedContent && (
+        <tr className="bg-white">
+          <td
+            colSpan={selectedColumns.length + (hasEndFiller ? 1 : 0)}
+            className="px-6 pb-6 pt-3"
+          >
+            {renderExpandedContent(log)}
+          </td>
+        </tr>
+      )}
+    </Fragment>
+  );
+});
+LogsTableRow.displayName = "LogsTableRow";
+
 const LogsTable: FunctionComponent<LogsTableProps> = (
   props: LogsTableProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const translatorRef: MutableRefObject<Translator> =
+    useRef<Translator>(translator);
+  translatorRef.current = translator;
+
+  const tbodyRef: React.RefObject<HTMLTableSectionElement> =
+    useRef<HTMLTableSectionElement>(null);
+
+  // Stabilize callbacks passed to memoized rows so live-tail updates keep unchanged rows memoized.
+  const onRowClickRef: MutableRefObject<(log: Log, rowId: string) => void> =
+    useRef<(log: Log, rowId: string) => void>(props.onRowClick);
+  onRowClickRef.current = props.onRowClick;
+
+  const handleRowClick: (log: Log, rowId: string) => void = useCallback(
+    (log: Log, rowId: string): void => {
+      onRowClickRef.current(log, rowId);
+    },
+    [],
+  );
+
+  const getTraceRouteRef: MutableRefObject<
+    ((traceId: string, log: Log) => Route | URL | undefined) | undefined
+  > = useRef<
+    ((traceId: string, log: Log) => Route | URL | undefined) | undefined
+  >(props.getTraceRoute);
+  getTraceRouteRef.current = props.getTraceRoute;
+
+  const stableGetTraceRoute: (
+    traceId: string,
+    log: Log,
+  ) => Route | URL | undefined = useCallback(
+    (traceId: string, log: Log): Route | URL | undefined => {
+      return getTraceRouteRef.current?.(traceId, log);
+    },
+    [],
+  );
+
+  const getSpanRouteRef: MutableRefObject<
+    ((spanId: string, log: Log) => Route | URL | undefined) | undefined
+  > = useRef<
+    ((spanId: string, log: Log) => Route | URL | undefined) | undefined
+  >(props.getSpanRoute);
+  getSpanRouteRef.current = props.getSpanRoute;
+
+  const stableGetSpanRoute: (
+    spanId: string,
+    log: Log,
+  ) => Route | URL | undefined = useCallback(
+    (spanId: string, log: Log): Route | URL | undefined => {
+      return getSpanRouteRef.current?.(spanId, log);
+    },
+    [],
+  );
+
+  const getLogLinkRef: MutableRefObject<
+    ((log: Log) => string | null | undefined) | undefined
+  > = useRef<((log: Log) => string | null | undefined) | undefined>(
+    props.getLogLink,
+  );
+  getLogLinkRef.current = props.getLogLink;
+
+  const stableGetLogLink: (log: Log) => string | null | undefined = useCallback(
+    (log: Log): string | null | undefined => {
+      return getLogLinkRef.current?.(log);
+    },
+    [],
+  );
+
+  const resolveSpanRouteRef: MutableRefObject<
+    ((spanId: string, log: Log) => Promise<Route | URL | undefined>) | undefined
+  > = useRef<
+    ((spanId: string, log: Log) => Promise<Route | URL | undefined>) | undefined
+  >(props.resolveSpanRoute);
+  resolveSpanRouteRef.current = props.resolveSpanRoute;
+
+  const openSpanLazily: (spanId: string, log: Log) => void = useCallback(
+    (spanId: string, log: Log): void => {
+      const resolver:
+        | ((spanId: string, log: Log) => Promise<Route | URL | undefined>)
+        | undefined = resolveSpanRouteRef.current;
+
+      if (!resolver) {
+        return;
+      }
+
+      const navigateToSpan: () => Promise<void> = async (): Promise<void> => {
+        try {
+          const route: Route | URL | undefined = await resolver(spanId, log);
+
+          if (route) {
+            Navigation.navigate(route);
+          }
+        } catch {
+          // Resolution failed — leave the user where they are.
+        }
+      };
+
+      void navigateToSpan();
+    },
+    [],
+  );
+
+  const selectedColumnsKey: string = (props.selectedColumns || []).join(
+    "\u0000",
+  );
+  const selectedColumns: Array<string> = useMemo((): Array<string> => {
+    return normalizeLogsTableColumns(props.selectedColumns);
+  }, [selectedColumnsKey]);
+
+  const [viewportMetrics, setViewportMetrics] = useState<{
+    scrollOffsetPx: number;
+    viewportHeightPx: number;
+  }>({
+    scrollOffsetPx: 0,
+    viewportHeightPx: 0,
+  });
+
+  const shouldObserveScroll: boolean =
+    props.logs.length > LOGS_TABLE_VIRTUALIZATION_THRESHOLD;
+
+  useEffect(() => {
+    if (!shouldObserveScroll || typeof window === "undefined") {
+      setViewportMetrics(
+        (current: { scrollOffsetPx: number; viewportHeightPx: number }) => {
+          if (current.scrollOffsetPx === 0 && current.viewportHeightPx === 0) {
+            return current;
+          }
+          return { scrollOffsetPx: 0, viewportHeightPx: 0 };
+        },
+      );
+      return undefined;
+    }
+
+    const tbody: HTMLTableSectionElement | null = tbodyRef.current;
+    const scrollParent: HTMLElement | null = findVerticalScrollParent(tbody);
+
+    const measure: () => void = (): void => {
+      const currentTbody: HTMLTableSectionElement | null = tbodyRef.current;
+      if (!currentTbody) {
+        return;
+      }
+
+      const currentScrollParent: HTMLElement | null =
+        scrollParent || findVerticalScrollParent(currentTbody);
+
+      if (currentScrollParent && currentScrollParent.clientHeight > 0) {
+        const scrollRect: DOMRect = currentScrollParent.getBoundingClientRect();
+        const tbodyRect: DOMRect = currentTbody.getBoundingClientRect();
+        const scrollOffsetPx: number =
+          tbodyRect.top === scrollRect.top && currentScrollParent.scrollTop > 0
+            ? currentScrollParent.scrollTop
+            : Math.max(0, scrollRect.top - tbodyRect.top);
+        const viewportHeightPx: number = currentScrollParent.clientHeight;
+
+        setViewportMetrics(
+          (prev: { scrollOffsetPx: number; viewportHeightPx: number }) => {
+            if (
+              prev.scrollOffsetPx === scrollOffsetPx &&
+              prev.viewportHeightPx === viewportHeightPx
+            ) {
+              return prev;
+            }
+            return { scrollOffsetPx, viewportHeightPx };
+          },
+        );
+        return;
+      }
+
+      const tbodyRect: DOMRect = currentTbody.getBoundingClientRect();
+      // In zero-layout environments (e.g. unmocked JSDOM), keep all rows mounted.
+      if (
+        window.innerHeight > 0 &&
+        (tbodyRect.height > 0 || tbodyRect.width > 0)
+      ) {
+        const scrollOffsetPx: number = Math.max(0, -tbodyRect.top);
+        const viewportHeightPx: number = window.innerHeight;
+        setViewportMetrics(
+          (prev: { scrollOffsetPx: number; viewportHeightPx: number }) => {
+            if (
+              prev.scrollOffsetPx === scrollOffsetPx &&
+              prev.viewportHeightPx === viewportHeightPx
+            ) {
+              return prev;
+            }
+            return { scrollOffsetPx, viewportHeightPx };
+          },
+        );
+      }
+    };
+
+    measure();
+
+    const scrollTarget: HTMLElement | Window = scrollParent || window;
+    scrollTarget.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("resize", measure, { passive: true });
+
+    return () => {
+      scrollTarget.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+    };
+  }, [shouldObserveScroll, props.logs.length]);
+
+  const virtualWindow: LogsTableVirtualWindow =
+    useMemo((): LogsTableVirtualWindow => {
+      return computeLogsTableVirtualWindow({
+        totalCount: props.logs.length,
+        scrollOffsetPx: viewportMetrics.scrollOffsetPx,
+        viewportHeightPx: viewportMetrics.viewportHeightPx,
+      });
+    }, [
+      props.logs.length,
+      viewportMetrics.scrollOffsetPx,
+      viewportMetrics.viewportHeightPx,
+    ]);
+
   const showEmptyState: boolean = !props.isLoading && props.logs.length === 0;
   /*
    * Loading with no rows yet - the first page, or a list that waits for a
@@ -327,9 +1058,6 @@ const LogsTable: FunctionComponent<LogsTableProps> = (
     props.isLoading && props.logs.length === 0;
   const activeSortField: LogsTableSortField | undefined = props.sortField;
   const activeSortOrder: SortOrder = props.sortOrder || SortOrder.Descending;
-  const selectedColumns: Array<string> = normalizeLogsTableColumns(
-    props.selectedColumns,
-  );
   const showTraceColumn: boolean = selectedColumns.includes("traceId");
   const showSpanColumn: boolean = selectedColumns.includes("spanId");
 
@@ -354,141 +1082,6 @@ const LogsTable: FunctionComponent<LogsTableProps> = (
     }
 
     return `${base} text-gray-300`;
-  };
-
-  const openSpanLazily: (spanId: string, log: Log) => void = (
-    spanId: string,
-    log: Log,
-  ): void => {
-    const resolver:
-      | ((spanId: string, log: Log) => Promise<Route | URL | undefined>)
-      | undefined = props.resolveSpanRoute;
-
-    if (!resolver) {
-      return;
-    }
-
-    const navigateToSpan: () => Promise<void> = async (): Promise<void> => {
-      try {
-        const route: Route | URL | undefined = await resolver(spanId, log);
-
-        if (route) {
-          Navigation.navigate(route);
-        }
-      } catch {
-        // Resolution failed — leave the user where they are.
-      }
-    };
-
-    void navigateToSpan();
-  };
-
-  const linkClassName: string =
-    "font-mono text-indigo-600 hover:text-indigo-500 hover:underline";
-
-  /*
-   * Every rendered trace id is a link when the host supplied a route builder;
-   * plain text otherwise. Wrapped so a click follows the link without also
-   * toggling the row's expansion.
-   */
-  const renderTraceIdValue: (traceId: string, log: Log) => ReactElement = (
-    traceId: string,
-    log: Log,
-  ): ReactElement => {
-    const traceRoute: Route | URL | undefined = props.getTraceRoute
-      ? props.getTraceRoute(traceId, log)
-      : undefined;
-
-    if (!traceRoute) {
-      return (
-        <span className="font-mono" title={traceId}>
-          {traceId}
-        </span>
-      );
-    }
-
-    return (
-      <span
-        onClick={(event: React.MouseEvent<HTMLSpanElement>) => {
-          event.stopPropagation();
-        }}
-      >
-        <Link
-          to={traceRoute}
-          className={linkClassName}
-          title={translator.translateTemplate("View trace {{id}}", {
-            id: traceId,
-          })}
-          isTitleTranslated={true}
-        >
-          {traceId}
-        </Link>
-      </span>
-    );
-  };
-
-  /*
-   * Span ids link through the sync builder when it can produce a route (the
-   * row carries a trace id), fall back to click-time resolution for
-   * spanId-only rows, and degrade to plain text when neither is available.
-   */
-  const renderSpanIdValue: (spanId: string, log: Log) => ReactElement = (
-    spanId: string,
-    log: Log,
-  ): ReactElement => {
-    const spanRoute: Route | URL | undefined = props.getSpanRoute
-      ? props.getSpanRoute(spanId, log)
-      : undefined;
-
-    if (spanRoute) {
-      return (
-        <span
-          onClick={(event: React.MouseEvent<HTMLSpanElement>) => {
-            event.stopPropagation();
-          }}
-        >
-          <Link
-            to={spanRoute}
-            className={linkClassName}
-            title={translator.translateTemplate("View span {{id}}", {
-              id: spanId,
-            })}
-            isTitleTranslated={true}
-          >
-            {spanId}
-          </Link>
-        </span>
-      );
-    }
-
-    if (props.resolveSpanRoute) {
-      return (
-        <span
-          onClick={(event: React.MouseEvent<HTMLSpanElement>) => {
-            event.stopPropagation();
-          }}
-        >
-          <Link
-            onClick={() => {
-              openSpanLazily(spanId, log);
-            }}
-            className={linkClassName}
-            title={translator.translateTemplate("View span {{id}}", {
-              id: spanId,
-            })}
-            isTitleTranslated={true}
-          >
-            {spanId}
-          </Link>
-        </span>
-      );
-    }
-
-    return (
-      <span className="font-mono" title={spanId}>
-        {spanId}
-      </span>
-    );
   };
 
   /*
@@ -518,6 +1111,8 @@ const LogsTable: FunctionComponent<LogsTableProps> = (
   const hasEndFiller: boolean = Boolean(
     props.resizableColumns?.hasColumnWidths,
   );
+  const totalColumnCount: number =
+    selectedColumns.length + (hasEndFiller ? 1 : 0);
 
   const getHeaderCell: (columnId: string) => ReactElement = (
     columnId: string,
@@ -621,6 +1216,99 @@ const LogsTable: FunctionComponent<LogsTableProps> = (
     );
   };
 
+  /*
+   * Keep the selected (expanded) and keyboard-focused rows mounted even when
+   * scrolled outside the active virtualization window so expansion state and
+   * keyboard navigation never vanish.
+   */
+  const pinnedIndicesBefore: Array<number> = [];
+  const pinnedIndicesAfter: Array<number> = [];
+
+  if (virtualWindow.isVirtualized) {
+    const pinnedSet: Set<number> = new Set<number>();
+
+    if (
+      props.focusedRowIndex !== undefined &&
+      props.focusedRowIndex >= 0 &&
+      props.focusedRowIndex < props.logs.length
+    ) {
+      pinnedSet.add(props.focusedRowIndex);
+    }
+
+    if (props.selectedLogId) {
+      for (let i: number = 0; i < props.logs.length; i++) {
+        if (resolveLogIdentifier(props.logs[i]!, i) === props.selectedLogId) {
+          pinnedSet.add(i);
+          break;
+        }
+      }
+    }
+
+    for (const idx of Array.from(pinnedSet).sort((a: number, b: number) => {
+      return a - b;
+    })) {
+      if (idx < virtualWindow.startIndex) {
+        pinnedIndicesBefore.push(idx);
+      } else if (idx >= virtualWindow.endIndex) {
+        pinnedIndicesAfter.push(idx);
+      }
+    }
+  }
+
+  const hasResolveSpanRoute: boolean = Boolean(props.resolveSpanRoute);
+  const hasGetTraceRoute: boolean = Boolean(props.getTraceRoute);
+  const hasGetSpanRoute: boolean = Boolean(props.getSpanRoute);
+  const hasGetLogLink: boolean = Boolean(props.getLogLink);
+
+  const renderRowAtIndex: (index: number) => ReactElement = (
+    index: number,
+  ): ReactElement => {
+    const log: Log = props.logs[index]!;
+    const rowId: string = resolveLogIdentifier(log, index);
+    const isSelected: boolean = props.selectedLogId === rowId;
+    const isFocused: boolean = props.focusedRowIndex === index;
+
+    return (
+      <LogsTableRow
+        key={rowId}
+        log={log}
+        rowId={rowId}
+        selectedColumns={selectedColumns}
+        showTraceColumn={showTraceColumn}
+        showSpanColumn={showSpanColumn}
+        hasEndFiller={hasEndFiller}
+        isSelected={isSelected}
+        isFocused={isFocused}
+        serviceMap={props.serviceMap}
+        entityNameMap={props.entityNameMap}
+        resourceEntityMaps={props.resourceEntityMaps}
+        language={translator.language}
+        translatorRef={translatorRef}
+        onRowClick={handleRowClick}
+        hasGetTraceRoute={hasGetTraceRoute}
+        getTraceRoute={stableGetTraceRoute}
+        hasGetSpanRoute={hasGetSpanRoute}
+        getSpanRoute={stableGetSpanRoute}
+        hasResolveSpanRoute={hasResolveSpanRoute}
+        onOpenSpanLazily={openSpanLazily}
+        hasGetLogLink={hasGetLogLink}
+        getLogLink={stableGetLogLink}
+        renderExpandedContent={
+          isSelected ? props.renderExpandedContent : undefined
+        }
+      />
+    );
+  };
+
+  const windowIndices: Array<number> = [];
+  for (
+    let i: number = virtualWindow.startIndex;
+    i < virtualWindow.endIndex;
+    i++
+  ) {
+    windowIndices.push(i);
+  }
+
   return (
     <div className="relative" data-testid={LOGS_TABLE_TEST_ID}>
       <div className="overflow-x-auto bg-white">
@@ -664,290 +1352,40 @@ const LogsTable: FunctionComponent<LogsTableProps> = (
               )}
             </tr>
           </thead>
-          <tbody className="divide-y divide-gray-100">
-            {props.logs.map((log: Log, index: number) => {
-              const rowId: string = resolveLogIdentifier(log, index);
-              const primaryEntityId: string =
-                log.primaryEntityId?.toString() || "";
-              const entityDisplay: LogEntityDisplay = getLogEntityDisplay({
-                primaryEntityId,
-                serviceMap: props.serviceMap,
-                resourceMaps: props.resourceEntityMaps,
-                entityNameMap: props.entityNameMap,
-              });
-              const serviceName: string =
-                entityDisplay.name || translator.translateText("Unknown") || "";
-              const serviceColor: string = entityDisplay.color || "#94a3b8";
-              const serviceTitle: string = entityDisplay.typeLabel
-                ? translator.translateTemplate("{{type}}: {{name}}", {
-                    type: translatableTerm(entityDisplay.typeLabel),
-                    name: serviceName,
-                  })
-                : serviceName;
-
-              const message: string = log.body?.toString() || "";
-              const traceId: string = log.traceId?.toString() || "";
-              const spanId: string = log.spanId?.toString() || "";
-
-              const isSelected: boolean = props.selectedLogId === rowId;
-              const isFocused: boolean = props.focusedRowIndex === index;
-              const severityTheme: SeverityTheme = getSeverityTheme(
-                log.severityText,
-              );
-
-              return (
-                <Fragment key={rowId}>
-                  <tr
-                    onClick={() => {
-                      props.onRowClick(log, rowId);
-                    }}
-                    className={`group cursor-pointer align-top transition-colors hover:bg-gray-50/70 border-l-[3px] ${severityTheme.borderClass} ${
-                      isSelected
-                        ? "bg-indigo-50/50 ring-1 ring-inset ring-indigo-200"
-                        : isFocused
-                          ? "bg-gray-100/70 ring-1 ring-inset ring-gray-300"
-                          : ""
-                    }`}
-                    data-focused={isFocused || undefined}
-                    aria-selected={isSelected}
-                    aria-expanded={isSelected}
-                  >
-                    {selectedColumns.map((columnId: string) => {
-                      if (columnId === "time") {
-                        return (
-                          <td
-                            className="whitespace-nowrap px-4 py-2 text-[13px] font-mono text-gray-600"
-                            key={columnId}
-                          >
-                            {log.time ? (
-                              OneUptimeDate.getDateAsUserFriendlyFormattedString(
-                                log.time,
-                              )
-                            ) : (
-                              <TableEmptyValue />
-                            )}
-                          </td>
-                        );
-                      }
-
-                      if (columnId === "service") {
-                        return (
-                          <td className="px-4 py-2" key={columnId}>
-                            <div className="flex items-center gap-3 text-sm text-gray-700">
-                              <span
-                                className="h-2.5 w-2.5 flex-none rounded-full shadow-sm"
-                                style={{ backgroundColor: serviceColor }}
-                                aria-hidden="true"
-                              />
-                              <span className="truncate" title={serviceTitle}>
-                                {serviceName}
-                              </span>
-                            </div>
-                          </td>
-                        );
-                      }
-
-                      if (columnId === "severity") {
-                        return (
-                          <td className="px-4 py-2" key={columnId}>
-                            <SeverityBadge severity={log.severityText} />
-                          </td>
-                        );
-                      }
-
-                      if (columnId === "message") {
-                        return (
-                          <td className="px-4 py-2" key={columnId}>
-                            <div className="flex flex-col gap-1">
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0 flex-1">
-                                  {/*
-                                   * Read the way it is written (IsolatedText):
-                                   * an English message on a Persian page keeps
-                                   * its full stop at its end. A word longer
-                                   * than the column breaks where it must
-                                   * (anywhere), so the column keeps to the
-                                   * list's width: an RDS line opens with one
-                                   * long run (its time, client, user and
-                                   * process), and break-words alone let it
-                                   * push the message past the list's edge.
-                                   * Breaking anywhere would also let a narrow
-                                   * list squeeze the column to a letter a
-                                   * line (a phone did): 8rem is its floor.
-                                   */}
-                                  <p
-                                    className={LOGS_TABLE_MESSAGE_CLASS_NAME}
-                                    title={message}
-                                  >
-                                    {message ? (
-                                      <IsolatedText text={message} />
-                                    ) : (
-                                      <TableEmptyValue />
-                                    )}
-                                  </p>
-                                </div>
-                                {/*
-                                 * Shown under the pointer, and to the keyboard
-                                 * as Tab reaches it: it was there to Tab to but
-                                 * stayed unseen, a focus ring on nothing.
-                                 * Beside the message's first line only: the
-                                 * trace and span under it keep the cell's
-                                 * whole width.
-                                 */}
-                                <div
-                                  className={LOGS_TABLE_ROW_ACTIONS_CLASS_NAME}
-                                  data-testid={LOGS_TABLE_ROW_ACTIONS_TEST_ID}
-                                >
-                                  <CopyTextButton
-                                    textToBeCopied={message}
-                                    size="xs"
-                                    variant="ghost"
-                                    iconOnly={true}
-                                    title="Copy log message"
-                                    className={LOGS_TABLE_ROW_ACTION_CLASS_NAME}
-                                  />
-                                  {/*
-                                   * The line's link, without opening it
-                                   * (#9944): the link its details copy.
-                                   */}
-                                  {props.getLogLink ? (
-                                    <CopyLogRowLinkButton
-                                      log={log}
-                                      getLogLink={props.getLogLink}
-                                      className={
-                                        LOGS_TABLE_ROW_ACTION_CLASS_NAME
-                                      }
-                                    />
-                                  ) : (
-                                    <></>
-                                  )}
-                                </div>
-                              </div>
-                              {((traceId && !showTraceColumn) ||
-                                (spanId && !showSpanColumn)) && (
-                                <div className="flex flex-wrap gap-3 text-[11px] tracking-wide text-gray-400">
-                                  {traceId && !showTraceColumn && (
-                                    <span>
-                                      <TranslatedSentence
-                                        template="Trace: {{id}}"
-                                        slots={{
-                                          id: renderTraceIdValue(traceId, log),
-                                        }}
-                                      />
-                                    </span>
-                                  )}
-                                  {spanId && !showSpanColumn && (
-                                    <span>
-                                      <TranslatedSentence
-                                        template="Span: {{id}}"
-                                        slots={{
-                                          id: renderSpanIdValue(spanId, log),
-                                        }}
-                                      />
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          </td>
-                        );
-                      }
-
-                      if (columnId === "traceId") {
-                        return (
-                          <td
-                            className="max-w-xs px-4 py-2 text-sm text-gray-600"
-                            key={columnId}
-                          >
-                            <span className="block truncate font-mono">
-                              {traceId ? (
-                                renderTraceIdValue(traceId, log)
-                              ) : (
-                                <TableEmptyValue />
-                              )}
-                            </span>
-                          </td>
-                        );
-                      }
-
-                      if (columnId === "spanId") {
-                        return (
-                          <td
-                            className="max-w-xs px-4 py-2 text-sm text-gray-600"
-                            key={columnId}
-                          >
-                            <span className="block truncate font-mono">
-                              {spanId ? (
-                                renderSpanIdValue(spanId, log)
-                              ) : (
-                                <TableEmptyValue />
-                              )}
-                            </span>
-                          </td>
-                        );
-                      }
-
-                      if (isLogsAttributeColumnId(columnId)) {
-                        const attributeKey: string | null =
-                          getLogsAttributeKeyFromColumnId(columnId);
-                        const attributeValue: unknown =
-                          attributeKey &&
-                          typeof log.attributes === "object" &&
-                          log.attributes
-                            ? (log.attributes as Record<string, unknown>)[
-                                attributeKey
-                              ]
-                            : undefined;
-
-                        const displayValue: string =
-                          stringifyLogValue(attributeValue);
-
-                        return (
-                          <td
-                            className="max-w-xs px-4 py-2 text-sm text-gray-600"
-                            key={columnId}
-                          >
-                            <span
-                              className="block truncate"
-                              title={displayValue}
-                            >
-                              {displayValue}
-                            </span>
-                          </td>
-                        );
-                      }
-
-                      return (
-                        <td
-                          className="px-4 py-2 text-sm text-gray-600"
-                          key={columnId}
-                        >
-                          <TableEmptyValue />
-                        </td>
-                      );
-                    })}
-                    {hasEndFiller ? (
-                      <td aria-hidden="true" className="p-0" />
-                    ) : (
-                      <></>
-                    )}
-                  </tr>
-
-                  {isSelected && props.renderExpandedContent && (
-                    <tr className="bg-white">
-                      <td
-                        colSpan={
-                          selectedColumns.length + (hasEndFiller ? 1 : 0)
-                        }
-                        className="px-6 pb-6 pt-3"
-                      >
-                        {props.renderExpandedContent(log)}
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              );
-            })}
+          <tbody ref={tbodyRef} className="divide-y divide-gray-100">
+            {pinnedIndicesBefore.map(renderRowAtIndex)}
+            {virtualWindow.topSpacerHeightPx > 0 && (
+              <tr
+                aria-hidden="true"
+                data-testid={LOGS_TABLE_TOP_SPACER_TEST_ID}
+              >
+                <td
+                  colSpan={totalColumnCount}
+                  style={{
+                    height: `${virtualWindow.topSpacerHeightPx}px`,
+                    padding: 0,
+                    border: 0,
+                  }}
+                />
+              </tr>
+            )}
+            {windowIndices.map(renderRowAtIndex)}
+            {virtualWindow.bottomSpacerHeightPx > 0 && (
+              <tr
+                aria-hidden="true"
+                data-testid={LOGS_TABLE_BOTTOM_SPACER_TEST_ID}
+              >
+                <td
+                  colSpan={totalColumnCount}
+                  style={{
+                    height: `${virtualWindow.bottomSpacerHeightPx}px`,
+                    padding: 0,
+                    border: 0,
+                  }}
+                />
+              </tr>
+            )}
+            {pinnedIndicesAfter.map(renderRowAtIndex)}
           </tbody>
         </table>
       </div>

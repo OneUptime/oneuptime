@@ -983,6 +983,30 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
     },
   ],
   [
+    "set_up_monitor",
+    {
+      description: "Set up a monitor",
+      icon: IconProp.Heartbeat,
+      category: "Monitors",
+    },
+  ],
+  [
+    "set_up_slo",
+    {
+      description: "Created an SLO",
+      icon: IconProp.ArrowTrendingUp,
+      category: "SLOs",
+    },
+  ],
+  [
+    "apply_setup_health_fix",
+    {
+      description: "Applied a Setup Health fix",
+      icon: IconProp.Wrench,
+      category: "Setup Health",
+    },
+  ],
+  [
     "who_is_told",
     {
       description: "Checked who is told",

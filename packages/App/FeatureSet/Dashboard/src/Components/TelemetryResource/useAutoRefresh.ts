@@ -2,7 +2,8 @@ import {
   AutoRefreshInterval,
   getAutoRefreshIntervalInMs,
 } from "Common/Types/Dashboard/DashboardViewConfig";
-import { MutableRefObject, useEffect, useRef, useState } from "react";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import { useState } from "react";
 
 export interface UseAutoRefreshOptions {
   /*
@@ -16,7 +17,7 @@ export interface UseAutoRefreshOptions {
    * is expected to refresh in place (no full-page loader) so the view doesn't
    * flicker between ticks.
    */
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
   // Defaults to 30s when the user has never picked an interval for this key.
   defaultInterval?: AutoRefreshInterval | undefined;
 }
@@ -59,29 +60,10 @@ const useAutoRefresh: (
       return defaultInterval;
     });
 
-  /*
-   * Keep a stable ref to onRefresh. The interval re-arms only when the chosen
-   * interval changes, so without the ref the timer would keep calling the
-   * first render's closure (with a stale time range / state setters). Updating
-   * the ref every render lets us swap intervals without tearing down the
-   * timer on every parent re-render.
-   */
-  const onRefreshRef: MutableRefObject<() => void> =
-    useRef<() => void>(onRefresh);
-  onRefreshRef.current = onRefresh;
-
-  useEffect(() => {
-    const ms: number | null = getAutoRefreshIntervalInMs(autoRefreshInterval);
-    if (ms === null) {
-      return undefined;
-    }
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      onRefreshRef.current();
-    }, ms);
-    return () => {
-      clearInterval(timer);
-    };
-  }, [autoRefreshInterval]);
+  useVisibilityAwareInterval(
+    onRefresh,
+    getAutoRefreshIntervalInMs(autoRefreshInterval),
+  );
 
   const setAutoRefreshInterval: (interval: AutoRefreshInterval) => void = (
     interval: AutoRefreshInterval,

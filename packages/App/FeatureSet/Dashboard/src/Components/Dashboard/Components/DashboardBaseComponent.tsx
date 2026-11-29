@@ -5,62 +5,13 @@ import React, {
   useState,
 } from "react";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
-import DashboardChartComponent from "./DashboardChartComponent";
-import DashboardValueComponent from "./DashboardValueComponent";
-import DashboardTextComponent from "./DashboardTextComponent";
-import DashboardClockComponent from "./DashboardClockComponent";
-import DashboardTableComponent from "./DashboardTableComponent";
 import { DashboardWidgetIdContext } from "./DashboardWidgetColumns";
 import { DashboardWidgetPreviewProvider } from "./DashboardWidgetPreview";
-import DashboardGaugeComponent from "./DashboardGaugeComponent";
-import DashboardDataSourceChartComponent from "./DashboardDataSourceChartComponent";
-import DashboardDataSourceValueComponent from "./DashboardDataSourceValueComponent";
-import DashboardDataSourceGaugeComponent from "./DashboardDataSourceGaugeComponent";
-import DashboardDataSourceTableComponent from "./DashboardDataSourceTableComponent";
-import DashboardSloComponent from "./DashboardSloComponent";
-import DashboardSloListComponent from "./DashboardSloListComponent";
-import DashboardLogStreamComponent from "./DashboardLogStreamComponent";
 import {
   lazyDashboardWidget,
+  LazyDashboardWidgetComponent,
   LazyDashboardWidgetShape,
 } from "./LazyDashboardWidget";
-import DashboardTraceListComponent from "./DashboardTraceListComponent";
-import DashboardIncidentListComponent from "./DashboardIncidentListComponent";
-import DashboardAlertListComponent from "./DashboardAlertListComponent";
-import DashboardMonitorListComponent from "./DashboardMonitorListComponent";
-import DashboardKubernetesPodListComponent from "./DashboardKubernetesPodListComponent";
-import DashboardKubernetesNodeListComponent from "./DashboardKubernetesNodeListComponent";
-import DashboardKubernetesNamespaceListComponent from "./DashboardKubernetesNamespaceListComponent";
-import DashboardKubernetesDeploymentListComponent from "./DashboardKubernetesDeploymentListComponent";
-import DashboardKubernetesStatefulSetListComponent from "./DashboardKubernetesStatefulSetListComponent";
-import DashboardKubernetesDaemonSetListComponent from "./DashboardKubernetesDaemonSetListComponent";
-import DashboardKubernetesJobListComponent from "./DashboardKubernetesJobListComponent";
-import DashboardKubernetesCronJobListComponent from "./DashboardKubernetesCronJobListComponent";
-import DashboardDockerHostListComponent from "./DashboardDockerHostListComponent";
-import DashboardDockerContainerListComponent from "./DashboardDockerContainerListComponent";
-import DashboardDockerImageListComponent from "./DashboardDockerImageListComponent";
-import DashboardDockerNetworkListComponent from "./DashboardDockerNetworkListComponent";
-import DashboardDockerVolumeListComponent from "./DashboardDockerVolumeListComponent";
-import DashboardPodmanHostListComponent from "./DashboardPodmanHostListComponent";
-import DashboardPodmanContainerListComponent from "./DashboardPodmanContainerListComponent";
-import DashboardPodmanImageListComponent from "./DashboardPodmanImageListComponent";
-import DashboardPodmanNetworkListComponent from "./DashboardPodmanNetworkListComponent";
-import DashboardPodmanVolumeListComponent from "./DashboardPodmanVolumeListComponent";
-import DashboardHostListComponent from "./DashboardHostListComponent";
-import DashboardProxmoxNodeListComponent from "./DashboardProxmoxNodeListComponent";
-import DashboardProxmoxGuestListComponent from "./DashboardProxmoxGuestListComponent";
-import DashboardVMwareHostListComponent from "./DashboardVMwareHostListComponent";
-import DashboardVMwareVirtualMachineListComponent from "./DashboardVMwareVirtualMachineListComponent";
-import DashboardXcpNgHostListComponent from "./DashboardXcpNgHostListComponent";
-import DashboardXcpNgVmListComponent from "./DashboardXcpNgVmListComponent";
-import DashboardDockerSwarmNodeListComponent from "./DashboardDockerSwarmNodeListComponent";
-import DashboardDockerSwarmServiceListComponent from "./DashboardDockerSwarmServiceListComponent";
-import DashboardCephOsdListComponent from "./DashboardCephOsdListComponent";
-import DashboardCephPoolListComponent from "./DashboardCephPoolListComponent";
-import DashboardStorageArrayVolumeListComponent from "./DashboardStorageArrayVolumeListComponent";
-import DashboardStorageArrayHardwareListComponent from "./DashboardStorageArrayHardwareListComponent";
-import DashboardNetworkMapComponent from "./DashboardNetworkMapComponent";
-import DashboardHtmlComponent from "./DashboardHtmlComponent";
 import DashboardWidgetFallback, {
   COMPACT_WIDGET_FALLBACK_HEIGHT_IN_PX,
   DashboardWidgetProblem,
@@ -189,14 +140,107 @@ export interface ComponentProps extends DashboardBaseComponentProps {
 }
 
 /*
- * The widgets a public dashboard cannot draw - logs, traces, security
- * events, product analytics and cloud costs
- * (PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES) - each a file of its own, loaded
- * the first time a board draws one (LazyDashboardWidget): there, each only
- * says under its title that it is not available, and a public dashboard's
- * visitor no longer downloads them, and the models they read, before the
- * board draws.
+ * Every dashboard widget is loaded in its own split chunk the first time a
+ * board draws that widget type (LazyDashboardWidget), so authenticated and
+ * public dashboards download only the widget bundles actually present in
+ * `dashboardViewConfig` instead of shipping all 50+ widget implementations
+ * upfront.
  */
+const DashboardChartComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardChartComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardValueComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardValueComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardTextComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardTextComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardClockComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardClockComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardTableComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardTableComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardGaugeComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardGaugeComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardDataSourceChartComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDataSourceChartComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Chart,
+  });
+
+const DashboardDataSourceValueComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDataSourceValueComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Chart,
+  });
+
+const DashboardDataSourceGaugeComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDataSourceGaugeComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Chart,
+  });
+
+const DashboardDataSourceTableComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDataSourceTableComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardSloComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardSloComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardSloListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardSloListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardLogStreamComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardLogStreamComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
 const DashboardLogChartComponent: ComponentType<any> = lazyDashboardWidget({
   loadWidget: async (): Promise<ComponentType<any>> => {
     return (await import("./DashboardLogChartComponent")).default;
@@ -245,6 +289,13 @@ const DashboardCloudCostComponent: ComponentType<any> = lazyDashboardWidget({
   shape: LazyDashboardWidgetShape.Chart,
 });
 
+const DashboardTraceListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardTraceListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
 const DashboardTraceChartComponent: ComponentType<any> = lazyDashboardWidget({
   loadWidget: async (): Promise<ComponentType<any>> => {
     return (await import("./DashboardTraceChartComponent")).default;
@@ -257,6 +308,295 @@ const DashboardTraceTableComponent: ComponentType<any> = lazyDashboardWidget({
     return (await import("./DashboardTraceTableComponent")).default;
   },
   shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardIncidentListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardIncidentListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardAlertListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardAlertListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardMonitorListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardMonitorListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardKubernetesPodListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesPodListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesNodeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesNodeListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesNamespaceListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesNamespaceListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesDeploymentListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesDeploymentListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesStatefulSetListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesStatefulSetListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesDaemonSetListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesDaemonSetListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesJobListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesJobListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesCronJobListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesCronJobListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerHostListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerHostListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerContainerListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerContainerListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerImageListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerImageListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerNetworkListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerNetworkListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerVolumeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerVolumeListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardPodmanHostListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardPodmanHostListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardPodmanContainerListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardPodmanContainerListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardPodmanImageListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardPodmanImageListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardPodmanNetworkListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardPodmanNetworkListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardPodmanVolumeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardPodmanVolumeListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardHostListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardHostListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardProxmoxNodeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardProxmoxNodeListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardProxmoxGuestListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardProxmoxGuestListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardVMwareHostListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardVMwareHostListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardVMwareVirtualMachineListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardVMwareVirtualMachineListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardXcpNgHostListComponent: ComponentType<any> = lazyDashboardWidget(
+  {
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardXcpNgHostListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  },
+);
+
+const DashboardXcpNgVmListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardXcpNgVmListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardDockerSwarmNodeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerSwarmNodeListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerSwarmServiceListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerSwarmServiceListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardCephOsdListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardCephOsdListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardCephPoolListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardCephPoolListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardStorageArrayVolumeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardStorageArrayVolumeListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardStorageArrayHardwareListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardStorageArrayHardwareListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardNetworkMapComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardNetworkMapComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardHtmlComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardHtmlComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
 });
 
 /**
@@ -346,6 +686,31 @@ const WIDGET_BY_TYPE: Partial<
   [DashboardComponentType.NetworkMap]: DashboardNetworkMapComponent,
   [DashboardComponentType.Html]: DashboardHtmlComponent,
 };
+
+/**
+ * Preload the split chunk(s) for specific widget types (or all registered
+ * widgets when omitted). Useful for warming chunks of a loaded dashboard
+ * config or preparing synchronous widget tests.
+ */
+export async function preloadDashboardWidgets(
+  types?: ReadonlyArray<DashboardComponentType>,
+): Promise<void> {
+  const targetTypes: ReadonlyArray<DashboardComponentType> =
+    types ?? (Object.keys(WIDGET_BY_TYPE) as Array<DashboardComponentType>);
+  const uniqueTypes: Array<DashboardComponentType> = Array.from(
+    new Set(targetTypes),
+  );
+
+  await Promise.all(
+    uniqueTypes.map(async (type: DashboardComponentType): Promise<void> => {
+      const widget: LazyDashboardWidgetComponent<any> | undefined =
+        WIDGET_BY_TYPE[type] as LazyDashboardWidgetComponent<any> | undefined;
+      if (widget?.preload) {
+        await widget.preload();
+      }
+    }),
+  );
+}
 
 export const WIDGET_TYPE_BADGE_TEST_ID: string = "dashboard-widget-type";
 

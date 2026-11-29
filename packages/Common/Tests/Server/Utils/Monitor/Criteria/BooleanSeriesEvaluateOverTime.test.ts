@@ -3,8 +3,11 @@ import DatabaseMonitorCriteria from "../../../../../Server/Utils/Monitor/Criteri
 import DnsMonitorCriteria from "../../../../../Server/Utils/Monitor/Criteria/DnsMonitorCriteria";
 import ExternalStatusPageMonitorCriteria from "../../../../../Server/Utils/Monitor/Criteria/ExternalStatusPageMonitorCriteria";
 import SnmpMonitorCriteria from "../../../../../Server/Utils/Monitor/Criteria/SnmpMonitorCriteria";
-import MetricService from "../../../../../Server/Services/MetricService";
+import MetricService, {
+  MonitorWindowAggregate,
+} from "../../../../../Server/Services/MetricService";
 import Metric from "../../../../../Models/AnalyticsModels/Metric";
+import { aggregateSamplesInMemory } from "./MonitorWindowAggregateTestHelper";
 import {
   CheckOn,
   CriteriaFilter,
@@ -135,10 +138,16 @@ describe("true/false filters evaluated over time", () => {
     windowSamples = [];
 
     jest
-      .spyOn(MetricService, "readMonitorWindowRows")
-      .mockImplementation((): Promise<Array<Metric>> => {
-        return Promise.resolve(windowSamples);
-      });
+      .spyOn(MetricService, "aggregateMonitorWindow")
+      .mockImplementation(
+        (
+          input: Parameters<typeof MetricService.aggregateMonitorWindow>[0],
+        ): Promise<MonitorWindowAggregate> => {
+          return Promise.resolve(
+            aggregateSamplesInMemory(windowSamples, input),
+          );
+        },
+      );
   });
 
   afterEach(() => {

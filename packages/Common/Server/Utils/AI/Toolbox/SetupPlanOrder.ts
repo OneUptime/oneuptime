@@ -19,18 +19,24 @@ export const SETUP_PLAN_ORDER: {
   invitation: number;
   paging: number;
   onCallPolicyPeople: number;
+  setupHealthFix: number;
   howToReachMe: number;
   websiteMonitoring: number;
+  monitor: number;
   serviceMonitor: number;
+  slo: number;
   statusPage: number;
   statusPageMonitors: number;
 } = {
   invitation: 5,
   paging: 10,
   onCallPolicyPeople: 12,
+  setupHealthFix: 14,
   howToReachMe: 15,
   websiteMonitoring: 20,
+  monitor: 22,
   serviceMonitor: 25,
+  slo: 28,
   statusPage: 30,
   statusPageMonitors: 40,
 };

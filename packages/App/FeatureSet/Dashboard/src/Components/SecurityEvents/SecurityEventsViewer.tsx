@@ -23,6 +23,7 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import TelemetryViewer from "Common/UI/Components/TelemetryViewer/TelemetryViewer";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import TelemetryLoadErrorUtil, {
   TelemetryLoadError,
 } from "Common/UI/Utils/Telemetry/TelemetryLoadError";
@@ -1055,12 +1056,8 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
 
   // --- Live ---
 
-  useEffect(() => {
-    if (!isLive) {
-      return undefined;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
+  useVisibilityAwareInterval(
+    (): void => {
       /*
        * A relative window has to be re-read from now, or "live" would keep
        * refetching a window that stopped moving when it was picked.
@@ -1075,12 +1072,9 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
       setWindowVersion((version: number): number => {
         return version + 1;
       });
-    }, LIVE_POLL_INTERVAL_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
-  }, [isLive, timeRange.range]);
+    },
+    isLive ? LIVE_POLL_INTERVAL_MS : null,
+  );
 
   // --- Attribute columns ---
 

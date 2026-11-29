@@ -45,7 +45,7 @@ export function getPodmanBreadcrumbs(path: string): Array<Link> | undefined {
       "Podman",
       "View Host",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.PODMAN_HOST_VIEW_AI_AGENT, [
       "Project",

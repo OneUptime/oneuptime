@@ -1,16 +1,21 @@
+import ObjectID from "Common/Types/ObjectID";
 import RunCron from "../../Utils/Cron";
 import OneUptimeDate from "Common/Types/Date";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import UserNotificationExecutionStatus from "Common/Types/UserNotification/UserNotificationExecutionStatus";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import { IsDevelopment } from "Common/Server/EnvironmentConfig";
 import UserOnCallLogService from "Common/Server/Services/UserOnCallLogService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import UserOnCallLog from "Common/Models/DatabaseModels/UserOnCallLog";
 import {
   getUserOnCallLogHandedOverMessage,
   USER_LOG_TIMED_OUT_STATUS_MESSAGE,
 } from "Common/Types/OnCallDutyPolicy/OnCallRunStart";
+
+const BATCH_SIZE: number = 500;
 
 /*
  * How long a person's log may take to start, and how long after it was
@@ -62,15 +67,21 @@ export { USER_LOG_TIMED_OUT_STATUS_MESSAGE };
  * logs and silently dropped the not-yet-fired rules, so the loudest
  * last-resort page was never made (audit F16).
  */
-export const handOverStuckUserOnCallLogs: () => Promise<void> =
-  async (): Promise<void> => {
-    const startTimedOutBefore: Date = OneUptimeDate.getSomeMinutesAgo(
-      USER_LOG_START_TIMEOUT_IN_MINUTES,
-    );
-    const handOverSince: Date = OneUptimeDate.getSomeMinutesAgo(
-      USER_LOG_HAND_OVER_WITHIN_MINUTES,
-    );
+export const handOverStuckUserOnCallLogs: (
+  deadline?: JobDeadline,
+) => Promise<void> = async (
+  deadline: JobDeadline = JobDeadline.none(),
+): Promise<void> => {
+  const startTimedOutBefore: Date = OneUptimeDate.getSomeMinutesAgo(
+    USER_LOG_START_TIMEOUT_IN_MINUTES,
+  );
+  const handOverSince: Date = OneUptimeDate.getSomeMinutesAgo(
+    USER_LOG_HAND_OVER_WITHIN_MINUTES,
+  );
 
+  let stuckAfterId: string | null = null;
+
+  while (!deadline.hasPassed()) {
     const stuckLogs: Array<UserOnCallLog> =
       await UserOnCallLogService.findAllBy({
         query: {
@@ -79,19 +90,34 @@ export const handOverStuckUserOnCallLogs: () => Promise<void> =
             UserNotificationExecutionStatus.Started,
           ]),
           createdAt: QueryHelper.inBetween(handOverSince, startTimedOutBefore),
+          ...(stuckAfterId
+            ? { _id: QueryHelper.greaterThan(new ObjectID(stuckAfterId)) }
+            : {}),
         },
         select: {
           _id: true,
           status: true,
           createdAt: true,
         },
+        sort: {
+          _id: SortOrder.Ascending,
+        },
+        limit: BATCH_SIZE,
         skip: 0,
         props: {
           isRoot: true,
         },
       });
 
+    if (stuckLogs.length === 0) {
+      break;
+    }
+
     for (const stuckLog of stuckLogs) {
+      if (deadline.hasPassed()) {
+        break;
+      }
+
       try {
         /*
          * By its id, so the escalation's line for the person follows it
@@ -121,24 +147,53 @@ export const handOverStuckUserOnCallLogs: () => Promise<void> =
       }
     }
 
-    // Started too long ago to page for now: it ends, as it always did.
+    const lastId: string | undefined =
+      stuckLogs[stuckLogs.length - 1]?.id?.toString() ||
+      stuckLogs[stuckLogs.length - 1]?._id?.toString();
+
+    if (stuckLogs.length < BATCH_SIZE || !lastId) {
+      break;
+    }
+
+    stuckAfterId = lastId;
+  }
+
+  // Started too long ago to page for now: it ends, as it always did.
+  let timedOutAfterId: string | null = null;
+
+  while (!deadline.hasPassed()) {
     const timedOutLogs: Array<UserOnCallLog> =
       await UserOnCallLogService.findAllBy({
         query: {
           status: UserNotificationExecutionStatus.Started,
           createdAt: QueryHelper.lessThan(handOverSince),
+          ...(timedOutAfterId
+            ? { _id: QueryHelper.greaterThan(new ObjectID(timedOutAfterId)) }
+            : {}),
         },
         select: {
           _id: true,
           createdAt: true,
         },
+        sort: {
+          _id: SortOrder.Ascending,
+        },
+        limit: BATCH_SIZE,
         skip: 0,
         props: {
           isRoot: true,
         },
       });
 
+    if (timedOutLogs.length === 0) {
+      break;
+    }
+
     for (const timedOutLog of timedOutLogs) {
+      if (deadline.hasPassed()) {
+        break;
+      }
+
       await UserOnCallLogService.updateOneById({
         id: timedOutLog.id!,
         data: {
@@ -150,7 +205,18 @@ export const handOverStuckUserOnCallLogs: () => Promise<void> =
         },
       });
     }
-  };
+
+    const lastId: string | undefined =
+      timedOutLogs[timedOutLogs.length - 1]?.id?.toString() ||
+      timedOutLogs[timedOutLogs.length - 1]?._id?.toString();
+
+    if (timedOutLogs.length < BATCH_SIZE || !lastId) {
+      break;
+    }
+
+    timedOutAfterId = lastId;
+  }
+};
 
 RunCron(
   "UserOnCallLog:TimeoutStuckExecutions",

@@ -581,10 +581,19 @@ export default class CallService {
         ).asUserError();
       }
 
-      // Through the outbound proxy, as every request of the server (#10721).
+      // Through the outbound proxy, as every request of the server (#10721), pooled per credential pair.
       const client: Twilio.Twilio | null = twilioConfig
-        ? Twilio(twilioConfig.accountSid, twilioConfig.authToken, {
-            httpClient: TwilioHttpClient.create(),
+        ? TwilioHttpClient.getOrCreateClient({
+            accountSid: twilioConfig.accountSid,
+            authToken: twilioConfig.authToken,
+            isMocked:
+              typeof (Twilio as unknown as { mock?: unknown }).mock ===
+              "object",
+            createClient: (): Twilio.Twilio => {
+              return Twilio(twilioConfig.accountSid, twilioConfig.authToken, {
+                httpClient: TwilioHttpClient.create(),
+              });
+            },
           })
         : null;
 

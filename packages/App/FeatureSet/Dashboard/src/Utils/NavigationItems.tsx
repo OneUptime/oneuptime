@@ -361,9 +361,13 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
     },
     {
       key: ProductKey.Llm,
-      title: t("navbar.items.llmObservabilityTitle", "AI / LLM"),
+      title: t("navbar.items.llmObservabilityTitle", "LLM Observability"),
       isTitleTranslated: true,
       keywords: [
+        // Its name before it became LLM Observability (#11669).
+        "ai / llm",
+        "ai/llm",
+        "ai llm",
         "large language models",
         "generative ai",
         "genai",
@@ -378,10 +382,10 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
       ),
       isDescriptionTranslated: true,
       route: RouteUtil.populateRouteParams(RouteMap[PageMap.LLM] as Route),
-      // Every AI / LLM tab, not only the one the product opens on.
+      // Every LLM Observability tab, not only the one the product opens on.
       activeRoute: new Route(`/dashboard/${RouteParams.ProjectID}/llm`),
-      icon: IconProp.Sparkles,
-      iconColor: "violet",
+      icon: IconProp.CPUChip,
+      iconColor: "teal",
       category: observabilityCategory,
       isCategoryTranslated: true,
     },

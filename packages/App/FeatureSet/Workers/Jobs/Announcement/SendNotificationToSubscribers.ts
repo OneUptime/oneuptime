@@ -28,6 +28,8 @@ import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource"
 import StatusPageSubscriber from "Common/Models/DatabaseModels/StatusPageSubscriber";
 import AffectedStatusPageResources from "Common/Server/Utils/StatusPage/AffectedStatusPageResources";
 import BlockedProjectStatusPages from "Common/Server/Utils/StatusPage/BlockedProjectStatusPages";
+import SubscriberNotificationFanOut from "Common/Server/Utils/StatusPage/SubscriberNotificationFanOut";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import StatusPageEventType from "Common/Types/StatusPage/StatusPageEventType";
 import StatusPageSubscriberNotificationStatus from "Common/Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import { STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE } from "Common/Types/StatusPage/StatusPageProjectBlock";
@@ -175,13 +177,15 @@ const notifySubscribersOfAnnouncement: (data: {
   trigger: SubscriberNotificationTrigger;
   host: Hostname;
   httpProtocol: Protocol;
+  deadline?: JobDeadline | undefined;
 }) => Promise<void> = async (data: {
   announcement: StatusPageAnnouncement;
   trigger: SubscriberNotificationTrigger;
   host: Hostname;
   httpProtocol: Protocol;
+  deadline?: JobDeadline | undefined;
 }): Promise<void> => {
-  const { announcement, trigger, host, httpProtocol } = data;
+  const { announcement, trigger, host, httpProtocol, deadline } = data;
   const copy: AnnouncementNotificationCopy = NOTIFICATION_COPY[trigger];
 
   logger.debug(
@@ -285,7 +289,13 @@ const notifySubscribersOfAnnouncement: (data: {
       );
     }
 
-    let notificationSentToAtLeastOneSubscriber: boolean = false;
+    const notificationState: {
+      sentToAtLeastOneSubscriber: boolean;
+      stoppedAtDeadline: boolean;
+    } = {
+      sentToAtLeastOneSubscriber: false,
+      stoppedAtDeadline: false,
+    };
 
     for (const statuspage of statusPages) {
       try {
@@ -308,15 +318,6 @@ const notifySubscribersOfAnnouncement: (data: {
           );
           continue; // Do not send notification to subscribers if incidents are not visible on status page.
         }
-
-        const subscribers: Array<StatusPageSubscriber> =
-          await StatusPageSubscriberService.getSubscribersByStatusPage(
-            statuspage.id!,
-            {
-              isRoot: true,
-              ignoreHooks: true,
-            },
-          );
 
         const statusPageURL: string = await StatusPageService.getStatusPageURL(
           statuspage.id,
@@ -370,7 +371,7 @@ const notifySubscribersOfAnnouncement: (data: {
         ]);
 
         logger.debug(
-          `Status page ${statuspage.id} (${statusPageName}) has ${subscribers.length} subscriber(s) for announcement ${announcement.id}.`,
+          `Fanning out announcement ${announcement.id} notifications for status page ${statuspage.id} (${statusPageName}).`,
         );
 
         // The announcement's resources on this page, if it names monitors.
@@ -444,341 +445,382 @@ const notifySubscribersOfAnnouncement: (data: {
           announcementDescription: announcement.description || "",
         };
 
-        // Send email to Email subscribers.
+        // Send notifications to subscribers in keyset-paginated batches at bounded concurrency.
+        const fanOutResult: {
+          processedCount: number;
+          stoppedAtDeadline: boolean;
+        } = await SubscriberNotificationFanOut.forEachSubscriberPaginated({
+          statusPageId: statuspage.id!,
+          deadline: deadline,
+          cursorKey: `announcement:${trigger}:${announcement.id?.toString() || ""}:${statuspage.id!.toString()}`,
+          handler: async (subscriber: StatusPageSubscriber): Promise<void> => {
+            try {
+              if (!subscriber._id) {
+                logger.debug(
+                  "Encountered a subscriber without an _id; skipping.",
+                );
+                return;
+              }
 
-        for (const subscriber of subscribers) {
-          try {
-            if (!subscriber._id) {
-              logger.debug(
-                "Encountered a subscriber without an _id; skipping.",
-              );
-              continue;
-            }
+              const shouldNotifySubscriber: boolean =
+                StatusPageSubscriberService.shouldSendNotification({
+                  subscriber: subscriber,
+                  statusPageResources: statusPageResources, // Use status page resources from monitors (if any)
+                  statusPage: statuspage,
+                  eventType: StatusPageEventType.Announcement,
+                });
 
-            const shouldNotifySubscriber: boolean =
-              StatusPageSubscriberService.shouldSendNotification({
+              if (!shouldNotifySubscriber) {
+                logger.debug(
+                  `Skipping subscriber ${subscriber._id} for announcement ${announcement.id} based on preferences or filters.`,
+                );
+                return;
+              }
+
+              notificationState.sentToAtLeastOneSubscriber = true;
+              const deliveries: Array<Promise<unknown>> = [];
+
+              const unsubscribeUrl: string =
+                StatusPageSubscriberService.getUnsubscribeLink(
+                  URL.fromString(statusPageURL),
+                  subscriber,
+                ).toString();
+
+              /*
+               * The language this subscriber's messages are written in: their
+               * own, else the page's (SubscriberLanguage).
+               */
+              const language: string = SubscriberLanguage.getLanguage({
                 subscriber: subscriber,
-                statusPageResources: statusPageResources, // Use status page resources from monitors (if any)
                 statusPage: statuspage,
-                eventType: StatusPageEventType.Announcement,
               });
 
-            if (!shouldNotifySubscriber) {
-              logger.debug(
-                `Skipping subscriber ${subscriber._id} for announcement ${announcement.id} based on preferences or filters.`,
-              );
-              continue;
-            }
-
-            notificationSentToAtLeastOneSubscriber = true;
-
-            const unsubscribeUrl: string =
-              StatusPageSubscriberService.getUnsubscribeLink(
-                URL.fromString(statusPageURL),
-                subscriber,
-              ).toString();
-
-            /*
-             * The language this subscriber's messages are written in: their
-             * own, else the page's (SubscriberLanguage).
-             */
-            const language: string = SubscriberLanguage.getLanguage({
-              subscriber: subscriber,
-              statusPage: statuspage,
-            });
-
-            // The default Slack and Teams message, in the subscriber's language.
-            const getChatMessage: () => string = (): string => {
-              return writeInLanguage(
-                language,
-                (translator: Translator): string => {
-                  return mdText`## 📢 ${translator.translateTemplate(copy.chatHeading, { title: announcement.title || "" })}
+              // The default Slack and Teams message, in the subscriber's language.
+              const getChatMessage: () => string = (): string => {
+                return writeInLanguage(
+                  language,
+                  (translator: Translator): string => {
+                    return mdText`## 📢 ${translator.translateTemplate(copy.chatHeading, { title: announcement.title || "" })}
 
 ${SubscriberMessageText.chatLine(translator, SubscriberChatText.description, FeedMarkdown.asMarkdown(announcement.description || ""))}
 
 ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, unsubscribeUrl: unsubscribeUrl })}`.toString();
-                },
+                  },
+                );
+              };
+
+              logger.debug(
+                `Prepared unsubscribe link for subscriber ${subscriber._id} for announcement ${announcement.id}.`,
               );
-            };
 
-            logger.debug(
-              `Prepared unsubscribe link for subscriber ${subscriber._id} for announcement ${announcement.id}.`,
-            );
-
-            const subscriberEmailBodyTemplateVariables: SubscriberNotificationEmailBodyTemplateVariables =
-              {
-                ...emailBodyTemplateVariables,
+              const subscriberEmailBodyTemplateVariables: SubscriberNotificationEmailBodyTemplateVariables =
+                {
+                  ...emailBodyTemplateVariables,
+                  unsubscribeUrl: unsubscribeUrl,
+                };
+              const subscriberPlainTextTemplateVariables: Dictionary<string> = {
+                ...plainTextTemplateVariables,
                 unsubscribeUrl: unsubscribeUrl,
               };
-            const subscriberPlainTextTemplateVariables: Dictionary<string> = {
-              ...plainTextTemplateVariables,
-              unsubscribeUrl: unsubscribeUrl,
-            };
-            const subscriberMarkdownTemplateVariables: Dictionary<string> = {
-              ...markdownTemplateVariables,
-              unsubscribeUrl: unsubscribeUrl,
-            };
+              const subscriberMarkdownTemplateVariables: Dictionary<string> = {
+                ...markdownTemplateVariables,
+                unsubscribeUrl: unsubscribeUrl,
+              };
 
-            if (subscriber.subscriberPhone) {
-              const phoneStr: string = subscriber.subscriberPhone.toString();
-              const phoneMasked: string = `${phoneStr.slice(0, 2)}******${phoneStr.slice(-2)}`;
-              logger.debug(
-                `Queueing SMS notification to subscriber ${subscriber._id} at ${phoneMasked} for announcement ${announcement.id}.`,
-              );
+              if (subscriber.subscriberPhone) {
+                const phoneStr: string = subscriber.subscriberPhone.toString();
+                const phoneMasked: string = `${phoneStr.slice(0, 2)}******${phoneStr.slice(-2)}`;
+                logger.debug(
+                  `Queueing SMS notification to subscriber ${subscriber._id} at ${phoneMasked} for announcement ${announcement.id}.`,
+                );
 
-              // Build SMS message - use custom template if available and custom Twilio is configured
-              let smsMessage: string;
-              if (smsTemplate?.templateBody && statuspage.callSmsConfig) {
-                // SMS is plain text (no HTML/Markdown).
-                smsMessage =
-                  StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                    smsTemplate.templateBody,
-                    subscriberPlainTextTemplateVariables,
+                // Build SMS message - use custom template if available and custom Twilio is configured
+                let smsMessage: string;
+                if (smsTemplate?.templateBody && statuspage.callSmsConfig) {
+                  // SMS is plain text (no HTML/Markdown).
+                  smsMessage =
+                    StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
+                      smsTemplate.templateBody,
+                      subscriberPlainTextTemplateVariables,
+                    );
+                } else {
+                  // OneUptime's own words, in the subscriber's language.
+                  smsMessage = writeInLanguage(
+                    language,
+                    (translator: Translator): string => {
+                      return SubscriberMessageText.smsWithLinks(translator, {
+                        sentences: [
+                          translator.translateTemplate(copy.smsHeadline, {
+                            title: announcement.title || "",
+                            statusPageName: statusPageName,
+                          }),
+                        ],
+                        detailsUrl: announcementDetailsUrl,
+                        unsubscribeUrl: unsubscribeUrl,
+                      });
+                    },
                   );
-              } else {
-                // OneUptime's own words, in the subscriber's language.
-                smsMessage = writeInLanguage(
-                  language,
-                  (translator: Translator): string => {
-                    return SubscriberMessageText.smsWithLinks(translator, {
-                      sentences: [
-                        translator.translateTemplate(copy.smsHeadline, {
-                          title: announcement.title || "",
-                          statusPageName: statusPageName,
-                        }),
-                      ],
-                      detailsUrl: announcementDetailsUrl,
-                      unsubscribeUrl: unsubscribeUrl,
-                    });
-                  },
+                }
+
+                const sms: SMS = {
+                  message: smsMessage,
+                  to: subscriber.subscriberPhone,
+                };
+
+                // send sms here.
+                deliveries.push(
+                  SmsService.sendSms(sms, {
+                    projectId: statuspage.projectId,
+                    customTwilioConfig:
+                      ProjectCallSMSConfigService.toTwilioConfig(
+                        statuspage.callSmsConfig,
+                      ),
+                    statusPageId: statuspage.id!,
+                    statusPageAnnouncementId: announcement.id!,
+                  }).catch((err: Error) => {
+                    /*
+                     * Delivery to a channel the SUBSCRIBER chose: their mailbox, their
+                     * phone, their Slack/Teams webhook, their HTTP endpoint. A bounce, a
+                     * 404 on a deleted webhook or an unreachable host is their side of the
+                     * wire, not a OneUptime defect — and one status page can fan out to
+                     * thousands of subscribers, so leaving these at ERROR buries real
+                     * failures under a single tenant's dead webhook.
+                     */
+                    logger.error(err, EXTERNAL_FAULT);
+                  }),
                 );
               }
 
-              const sms: SMS = {
-                message: smsMessage,
-                to: subscriber.subscriberPhone,
-              };
+              if (subscriber.slackIncomingWebhookUrl) {
+                logger.debug(
+                  `Queueing Slack notification to subscriber ${subscriber._id} for announcement ${announcement.id}.`,
+                );
 
-              // send sms here.
-              SmsService.sendSms(sms, {
-                projectId: statuspage.projectId,
-                customTwilioConfig: ProjectCallSMSConfigService.toTwilioConfig(
-                  statuspage.callSmsConfig,
-                ),
-                statusPageId: statuspage.id!,
-                statusPageAnnouncementId: announcement.id!,
-              }).catch((err: Error) => {
-                /*
-                 * Delivery to a channel the SUBSCRIBER chose: their mailbox, their
-                 * phone, their Slack/Teams webhook, their HTTP endpoint. A bounce, a
-                 * 404 on a deleted webhook or an unreachable host is their side of the
-                 * wire, not a OneUptime defect — and one status page can fan out to
-                 * thousands of subscribers, so leaving these at ERROR buries real
-                 * failures under a single tenant's dead webhook.
-                 */
-                logger.error(err, EXTERNAL_FAULT);
-              });
-            }
-
-            if (subscriber.slackIncomingWebhookUrl) {
-              logger.debug(
-                `Queueing Slack notification to subscriber ${subscriber._id} for announcement ${announcement.id}.`,
-              );
-
-              // Build Slack message - use custom template if available
-              let slackMessage: string;
-              if (slackTemplate?.templateBody) {
-                // Slack gets the raw markdown description.
-                slackMessage =
-                  StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                    slackTemplate.templateBody,
-                    subscriberMarkdownTemplateVariables,
-                  );
-              } else {
-                // OneUptime's own words, in the subscriber's language.
-                slackMessage = getChatMessage();
-              }
-
-              // send Slack notification here.
-              SlackUtil.sendMessageToChannelViaIncomingWebhook({
-                url: subscriber.slackIncomingWebhookUrl,
-                text: SlackUtil.convertMarkdownToSlackRichText(slackMessage),
-              }).catch((err: Error) => {
-                logger.error(err, EXTERNAL_FAULT);
-              });
-            }
-
-            if (subscriber.microsoftTeamsIncomingWebhookUrl) {
-              logger.debug(
-                `Queueing Microsoft Teams notification to subscriber ${subscriber._id} for announcement ${announcement.id}.`,
-              );
-
-              // Build Teams message - use custom template if available
-              let teamsMessage: string;
-              if (teamsTemplate?.templateBody) {
-                // Teams gets the raw markdown description.
-                teamsMessage =
-                  StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                    teamsTemplate.templateBody,
-                    subscriberMarkdownTemplateVariables,
-                  );
-              } else {
-                // OneUptime's own words, in the subscriber's language.
-                teamsMessage = getChatMessage();
-              }
-
-              // send Teams notification here.
-              MicrosoftTeamsUtil.sendMessageToChannelViaIncomingWebhook({
-                url: subscriber.microsoftTeamsIncomingWebhookUrl,
-                text: teamsMessage,
-              }).catch((err: Error) => {
-                logger.error(err, EXTERNAL_FAULT);
-              });
-            }
-
-            if (subscriber.subscriberWebhook) {
-              logger.debug(
-                `Queueing webhook notification to subscriber ${subscriber._id} for announcement ${announcement.id}.`,
-              );
-
-              StatusPageSubscriberWebhookUtil.sendWebhookNotification({
-                webhookUrl: subscriber.subscriberWebhook,
-                isAddedByTeam: subscriber.isAddedByTeam,
-                payload: {
-                  eventType: copy.webhookEventType,
-                  statusPageId: statuspage.id!.toString(),
-                  statusPageName: statusPageName,
-                  statusPageUrl: statusPageURL,
-                  unsubscribeUrl: unsubscribeUrl,
-                  data: {
-                    announcementId: announcement.id?.toString() || "",
-                    announcementTitle: announcement.title || "",
-                    announcementDescription: announcement.description || "",
-                    detailsUrl: announcementDetailsUrl,
-                  },
-                },
-              }).catch((err: Error) => {
-                logger.error(err, EXTERNAL_FAULT);
-              });
-            }
-
-            if (subscriber.subscriberEmail) {
-              // send email here.
-              logger.debug(
-                `Queueing email notification to subscriber ${subscriber._id} at ${subscriber.subscriberEmail} for announcement ${announcement.id}.`,
-              );
-
-              /*
-               * Prepare email content - use custom template if available.
-               * announcementDescriptionHtml is memoized at the per-announcement
-               * scope above; reusing it here.
-               */
-              let emailSubject: string = writeInLanguage(
-                language,
-                (translator: Translator): string => {
-                  return translator.translateTemplate(copy.emailSubject, {
-                    title: announcement.title || "",
-                  });
-                },
-              );
-
-              if (emailTemplate?.templateBody && statuspage.smtpConfig) {
-                // Use custom template with BlankTemplate only when custom SMTP is configured
-                const customEmailBody: string =
-                  StatusPageSubscriberNotificationTemplateServiceClass.compileEmailBodyTemplate(
-                    emailTemplate.templateBody,
-                    subscriberEmailBodyTemplateVariables,
-                  );
-
-                // Use custom subject if provided. A subject is plain text.
-                if (emailTemplate.emailSubject) {
-                  emailSubject =
+                // Build Slack message - use custom template if available
+                let slackMessage: string;
+                if (slackTemplate?.templateBody) {
+                  // Slack gets the raw markdown description.
+                  slackMessage =
                     StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                      emailTemplate.emailSubject,
-                      subscriberPlainTextTemplateVariables,
+                      slackTemplate.templateBody,
+                      subscriberMarkdownTemplateVariables,
                     );
+                } else {
+                  // OneUptime's own words, in the subscriber's language.
+                  slackMessage = getChatMessage();
                 }
 
-                MailService.sendMail(
-                  {
-                    toEmail: subscriber.subscriberEmail,
-                    templateType: EmailTemplateType.BlankTemplate,
-                    vars: {
-                      body: customEmailBody,
-                    },
-                    subject: emailSubject,
-                    isSubjectLiteral: true,
-                  },
-                  {
-                    mailServer: ProjectSMTPConfigService.toEmailServer(
-                      statuspage.smtpConfig,
+                // send Slack notification here.
+                deliveries.push(
+                  SlackUtil.sendMessageToChannelViaIncomingWebhook({
+                    url: subscriber.slackIncomingWebhookUrl,
+                    text: SlackUtil.convertMarkdownToSlackRichText(
+                      slackMessage,
                     ),
-                    projectId: statuspage.projectId,
-                    statusPageId: statuspage.id!,
-                    statusPageAnnouncementId: announcement.id!,
-                  },
-                ).catch((err: Error) => {
-                  logger.error(err, EXTERNAL_FAULT);
-                });
-              } else {
-                // Use default hard-coded template
-                MailService.sendMail(
-                  {
-                    toEmail: subscriber.subscriberEmail,
-                    templateType: copy.emailTemplateType,
-                    vars: {
+                  }).catch((err: Error) => {
+                    logger.error(err, EXTERNAL_FAULT);
+                  }),
+                );
+              }
+
+              if (subscriber.microsoftTeamsIncomingWebhookUrl) {
+                logger.debug(
+                  `Queueing Microsoft Teams notification to subscriber ${subscriber._id} for announcement ${announcement.id}.`,
+                );
+
+                // Build Teams message - use custom template if available
+                let teamsMessage: string;
+                if (teamsTemplate?.templateBody) {
+                  // Teams gets the raw markdown description.
+                  teamsMessage =
+                    StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
+                      teamsTemplate.templateBody,
+                      subscriberMarkdownTemplateVariables,
+                    );
+                } else {
+                  // OneUptime's own words, in the subscriber's language.
+                  teamsMessage = getChatMessage();
+                }
+
+                // send Teams notification here.
+                deliveries.push(
+                  MicrosoftTeamsUtil.sendMessageToChannelViaIncomingWebhook({
+                    url: subscriber.microsoftTeamsIncomingWebhookUrl,
+                    text: teamsMessage,
+                  }).catch((err: Error) => {
+                    logger.error(err, EXTERNAL_FAULT);
+                  }),
+                );
+              }
+
+              if (subscriber.subscriberWebhook) {
+                logger.debug(
+                  `Queueing webhook notification to subscriber ${subscriber._id} for announcement ${announcement.id}.`,
+                );
+
+                deliveries.push(
+                  StatusPageSubscriberWebhookUtil.sendWebhookNotification({
+                    webhookUrl: subscriber.subscriberWebhook,
+                    isAddedByTeam: subscriber.isAddedByTeam,
+                    payload: {
+                      eventType: copy.webhookEventType,
+                      statusPageId: statuspage.id!.toString(),
                       statusPageName: statusPageName,
                       statusPageUrl: statusPageURL,
-                      detailsUrl: announcementDetailsUrl,
-                      logoUrl: StatusPageEmailLogo.getLogoUrl({
-                        statusPage: statuspage,
-                        host: host,
-                        httpProtocol: httpProtocol,
-                      }),
-                      isPublicStatusPage: statuspage.isPublicStatusPage
-                        ? "true"
-                        : "false",
-                      announcementTitle: announcement.title || "",
-                      announcementDescription: announcementDescriptionHtml,
-                      subscriberEmailNotificationFooterText:
-                        StatusPageServiceType.getSubscriberEmailFooterText(
-                          statuspage,
-                        ),
                       unsubscribeUrl: unsubscribeUrl,
+                      data: {
+                        announcementId: announcement.id?.toString() || "",
+                        announcementTitle: announcement.title || "",
+                        announcementDescription: announcement.description || "",
+                        detailsUrl: announcementDetailsUrl,
+                      },
                     },
-                    subject: emailSubject,
-                    isSubjectLiteral: true,
-                    // The template's own words, in the subscriber's language.
-                    ...(language !== DEFAULT_READER_LANGUAGE
-                      ? { language: language }
-                      : {}),
-                  },
-                  {
-                    mailServer: ProjectSMTPConfigService.toEmailServer(
-                      statuspage.smtpConfig,
-                    ),
-                    projectId: statuspage.projectId,
-                    statusPageId: statuspage.id!,
-                    statusPageAnnouncementId: announcement.id!,
-                  },
-                ).catch((err: Error) => {
-                  logger.error(err, EXTERNAL_FAULT);
-                });
+                  }).catch((err: Error) => {
+                    logger.error(err, EXTERNAL_FAULT);
+                  }),
+                );
               }
-              logger.debug(
-                `Email notification queued for subscriber ${subscriber._id} for announcement ${announcement.id}.`,
-              );
+
+              if (subscriber.subscriberEmail) {
+                // send email here.
+                logger.debug(
+                  `Queueing email notification to subscriber ${subscriber._id} at ${subscriber.subscriberEmail} for announcement ${announcement.id}.`,
+                );
+
+                /*
+                 * Prepare email content - use custom template if available.
+                 * announcementDescriptionHtml is memoized at the per-announcement
+                 * scope above; reusing it here.
+                 */
+                let emailSubject: string = writeInLanguage(
+                  language,
+                  (translator: Translator): string => {
+                    return translator.translateTemplate(copy.emailSubject, {
+                      title: announcement.title || "",
+                    });
+                  },
+                );
+
+                if (emailTemplate?.templateBody && statuspage.smtpConfig) {
+                  // Use custom template with BlankTemplate only when custom SMTP is configured
+                  const customEmailBody: string =
+                    StatusPageSubscriberNotificationTemplateServiceClass.compileEmailBodyTemplate(
+                      emailTemplate.templateBody,
+                      subscriberEmailBodyTemplateVariables,
+                    );
+
+                  // Use custom subject if provided. A subject is plain text.
+                  if (emailTemplate.emailSubject) {
+                    emailSubject =
+                      StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
+                        emailTemplate.emailSubject,
+                        subscriberPlainTextTemplateVariables,
+                      );
+                  }
+
+                  deliveries.push(
+                    MailService.sendMail(
+                      {
+                        toEmail: subscriber.subscriberEmail,
+                        templateType: EmailTemplateType.BlankTemplate,
+                        vars: {
+                          body: customEmailBody,
+                        },
+                        subject: emailSubject,
+                        isSubjectLiteral: true,
+                      },
+                      {
+                        mailServer: ProjectSMTPConfigService.toEmailServer(
+                          statuspage.smtpConfig,
+                        ),
+                        projectId: statuspage.projectId,
+                        statusPageId: statuspage.id!,
+                        statusPageAnnouncementId: announcement.id!,
+                      },
+                    ).catch((err: Error) => {
+                      logger.error(err, EXTERNAL_FAULT);
+                    }),
+                  );
+                } else {
+                  // Use default hard-coded template
+                  deliveries.push(
+                    MailService.sendMail(
+                      {
+                        toEmail: subscriber.subscriberEmail,
+                        templateType: copy.emailTemplateType,
+                        vars: {
+                          statusPageName: statusPageName,
+                          statusPageUrl: statusPageURL,
+                          detailsUrl: announcementDetailsUrl,
+                          logoUrl: StatusPageEmailLogo.getLogoUrl({
+                            statusPage: statuspage,
+                            host: host,
+                            httpProtocol: httpProtocol,
+                          }),
+                          isPublicStatusPage: statuspage.isPublicStatusPage
+                            ? "true"
+                            : "false",
+                          announcementTitle: announcement.title || "",
+                          announcementDescription: announcementDescriptionHtml,
+                          subscriberEmailNotificationFooterText:
+                            StatusPageServiceType.getSubscriberEmailFooterText(
+                              statuspage,
+                            ),
+                          unsubscribeUrl: unsubscribeUrl,
+                        },
+                        subject: emailSubject,
+                        isSubjectLiteral: true,
+                        // The template's own words, in the subscriber's language.
+                        ...(language !== DEFAULT_READER_LANGUAGE
+                          ? { language: language }
+                          : {}),
+                      },
+                      {
+                        mailServer: ProjectSMTPConfigService.toEmailServer(
+                          statuspage.smtpConfig,
+                        ),
+                        projectId: statuspage.projectId,
+                        statusPageId: statuspage.id!,
+                        statusPageAnnouncementId: announcement.id!,
+                      },
+                    ).catch((err: Error) => {
+                      logger.error(err, EXTERNAL_FAULT);
+                    }),
+                  );
+                }
+                logger.debug(
+                  `Email notification queued for subscriber ${subscriber._id} for announcement ${announcement.id}.`,
+                );
+              }
+
+              await Promise.all(deliveries);
+            } catch (err) {
+              logger.error(err);
             }
-          } catch (err) {
-            logger.error(err);
-          }
+          },
+        });
+
+        if (fanOutResult.stoppedAtDeadline) {
+          notificationState.stoppedAtDeadline = true;
+          break;
         }
       } catch (err) {
         logger.error(err);
       }
     }
 
-    if (notificationSentToAtLeastOneSubscriber) {
+    if (notificationState.stoppedAtDeadline) {
+      await setNotificationStatus({
+        announcementId: announcement.id!,
+        trigger: trigger,
+        status: StatusPageSubscriberNotificationStatus.Pending,
+        message:
+          "Subscriber notification fan-out paused at job deadline and will resume from checkpoint on the next run.",
+      });
+      return;
+    }
+
+    if (notificationState.sentToAtLeastOneSubscriber) {
       logger.debug(
         `Notifications sent to subscribers for announcement ${announcement.id}.`,
       );
@@ -793,7 +835,7 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
       announcementId: announcement.id!,
       trigger: trigger,
       status: StatusPageSubscriberNotificationStatus.Success,
-      message: notificationSentToAtLeastOneSubscriber
+      message: notificationState.sentToAtLeastOneSubscriber
         ? copy.successMessage
         : NO_MATCHING_SUBSCRIBERS_MESSAGE,
     });
@@ -815,7 +857,7 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
 RunCron(
   "Announcement:SendNotificationToSubscribers",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     // First, mark announcements as Skipped if they should not be notified
     const announcementsToSkip: Array<StatusPageAnnouncement> =
       await StatusPageAnnouncementService.findAllBy({
@@ -883,11 +925,16 @@ RunCron(
     );
 
     for (const announcement of announcements) {
+      if (deadline.hasPassed()) {
+        break;
+      }
+
       await notifySubscribersOfAnnouncement({
         announcement: announcement,
         trigger: SubscriberNotificationTrigger.Created,
         host: host,
         httpProtocol: httpProtocol,
+        deadline: deadline,
       });
     }
   },
@@ -902,7 +949,7 @@ RunCron(
 RunCron(
   "Announcement:SendUpdateNotificationToSubscribers",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     const announcements: Array<StatusPageAnnouncement> =
       await StatusPageAnnouncementService.findAllBy({
         query: {
@@ -979,11 +1026,16 @@ RunCron(
           continue;
         }
 
+        if (deadline.hasPassed()) {
+          break;
+        }
+
         await notifySubscribersOfAnnouncement({
           announcement: announcement,
           trigger: SubscriberNotificationTrigger.Updated,
           host: host,
           httpProtocol: httpProtocol,
+          deadline: deadline,
         });
       } catch (err) {
         logger.error(err);

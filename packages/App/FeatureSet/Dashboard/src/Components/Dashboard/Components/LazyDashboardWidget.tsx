@@ -59,15 +59,19 @@ export interface LazyDashboardWidgetOptions<Props> {
   shape: LazyDashboardWidgetShape;
 }
 
+export type LazyDashboardWidgetComponent<Props> = FunctionComponent<Props> & {
+  preload: () => Promise<ComponentType<Props>>;
+};
+
 export function lazyDashboardWidget<Props>(
   options: LazyDashboardWidgetOptions<Props>,
-): FunctionComponent<Props> {
+): LazyDashboardWidgetComponent<Props> {
   // Loaded once however many of the widget a board draws; a failed load is retried.
   const widget: LazyLibrary<ComponentType<Props>> = new LazyLibrary<
     ComponentType<Props>
   >(options.loadWidget);
 
-  const LazyDashboardWidget: FunctionComponent<Props> = (
+  const LazyDashboardWidget: LazyDashboardWidgetComponent<Props> = ((
     props: Props,
   ): ReactElement => {
     const supportsIntersectionObserver: boolean =
@@ -152,6 +156,10 @@ export function lazyDashboardWidget<Props>(
       React.JSX.IntrinsicAttributes;
 
     return <Widget {...widgetProps} />;
+  }) as LazyDashboardWidgetComponent<Props>;
+
+  LazyDashboardWidget.preload = (): Promise<ComponentType<Props>> => {
+    return widget.load();
   };
 
   return LazyDashboardWidget;

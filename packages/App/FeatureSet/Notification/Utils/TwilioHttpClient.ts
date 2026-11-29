@@ -2,9 +2,11 @@ import logger from "Common/Server/Utils/Logger";
 import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
 import ProxyTunnelRefusal from "Common/Utils/ProxyTunnelRefusal";
 import type { InternalAxiosRequestConfig } from "axios";
+import { createHash } from "crypto";
 import fs from "fs";
 import http from "http";
 import https from "https";
+import type Twilio from "twilio";
 import RequestClient from "twilio/lib/base/RequestClient";
 
 /*
@@ -52,26 +54,109 @@ const HTTPS_DEFAULT_PORT: string = "443";
 export default class TwilioHttpClient {
   // Whether the HTTP_PROXY fallback was logged: once a process.
   private static fallbackLogged: boolean = false;
+  // Cached CA bundle file bytes by path so fs.readFileSync runs once per path.
+  private static caBundleCache: Map<string, Buffer> = new Map<string, Buffer>();
+  // Shared keep-alive HTTP(S) agents keyed by route, CA bundle path, and timeout.
+  private static sharedAgents: Map<string, http.Agent> = new Map<
+    string,
+    http.Agent
+  >();
+  // Bounded LRU cache of pooled Twilio clients keyed by hashed credentials.
+  private static clientPool: Map<string, Twilio.Twilio> = new Map<
+    string,
+    Twilio.Twilio
+  >();
+  private static readonly MAX_POOLED_CLIENTS: number = 200;
+  private static readonly MAX_SHARED_AGENTS: number = 64;
+
+  /*
+   * Return a pooled Twilio client for (accountSid, authToken) so repeated SMS
+   * and call sends reuse the same client and keep-alive HTTPS socket pool.
+   * Each caller passes a factory calling Twilio(..., { httpClient: TwilioHttpClient.create() })
+   * so OutboundAxiosRoutingGuard still verifies every call site.
+   */
+  public static getOrCreateClient(data: {
+    accountSid: string;
+    authToken: string;
+    createClient: () => Twilio.Twilio;
+    isMocked?: boolean | undefined;
+  }): Twilio.Twilio {
+    if (data.isMocked) {
+      return data.createClient();
+    }
+
+    const caBundlePath: string = process.env["TWILIO_CA_BUNDLE"] || "";
+    const key: string = createHash("sha256")
+      .update(JSON.stringify([data.accountSid, data.authToken, caBundlePath]))
+      .digest("hex");
+
+    const existing: Twilio.Twilio | undefined =
+      TwilioHttpClient.clientPool.get(key);
+
+    if (existing) {
+      // Refresh LRU position.
+      TwilioHttpClient.clientPool.delete(key);
+      TwilioHttpClient.clientPool.set(key, existing);
+      return existing;
+    }
+
+    if (
+      TwilioHttpClient.clientPool.size >= TwilioHttpClient.MAX_POOLED_CLIENTS
+    ) {
+      const oldestKey: string | undefined = TwilioHttpClient.clientPool
+        .keys()
+        .next().value;
+
+      if (oldestKey !== undefined) {
+        TwilioHttpClient.clientPool.delete(oldestKey);
+      }
+    }
+
+    const created: Twilio.Twilio = data.createClient();
+    TwilioHttpClient.clientPool.set(key, created);
+    return created;
+  }
+
+  public static getPooledClientCount(): number {
+    return TwilioHttpClient.clientPool.size;
+  }
+
+  public static destroyPooledClientsAndAgents(): void {
+    for (const agent of TwilioHttpClient.sharedAgents.values()) {
+      agent.destroy();
+    }
+    TwilioHttpClient.sharedAgents.clear();
+    TwilioHttpClient.clientPool.clear();
+    TwilioHttpClient.caBundleCache.clear();
+  }
 
   /*
    * The http client a Twilio client is handed:
    * Twilio(accountSid, authToken, { httpClient: TwilioHttpClient.create() }).
    * Its requests are Twilio's own - the same authentication, form encoding,
-   * timeout and retries - each on the route decided for its URL.
+   * timeout and retries - each on the route decided for its URL, sharing
+   * pooled keep-alive agents across requests.
    */
   public static create(): RequestClient {
-    const client: RequestClient = new RequestClient();
-    const agentOptions: https.AgentOptions =
-      TwilioHttpClient.getAgentOptions(client);
-    // One agent for each route this client has taken.
-    const agents: Map<string, http.Agent> = new Map<string, http.Agent>();
+    const caBundlePath: string | undefined = process.env["TWILIO_CA_BUNDLE"];
+    const cachedCa: Buffer | undefined =
+      TwilioHttpClient.readCachedCaBundle(caBundlePath);
+    // Pass cached CA into RequestClient so Twilio's constructor skips fs.readFileSync.
+    const client: RequestClient = new RequestClient({
+      keepAlive: true,
+      ...(cachedCa !== undefined ? { ca: cachedCa } : {}),
+    });
+    const agentOptions: https.AgentOptions = {
+      timeout: client.defaultTimeout,
+      ...(cachedCa !== undefined ? { ca: cachedCa } : {}),
+    };
 
     client.axios.interceptors.request.use(
       (config: InternalAxiosRequestConfig): InternalAxiosRequestConfig => {
         return TwilioHttpClient.route({
           config: config,
           agentOptions: agentOptions,
-          agents: agents,
+          caBundlePath: caBundlePath ?? "",
         });
       },
     );
@@ -150,14 +235,15 @@ export default class TwilioHttpClient {
   }
 
   /*
-   * A request's config, on the agent of the route decided for its URL, with
-   * axios's proxy off (Twilio sets it off itself). A request whose URL
-   * cannot be read - Twilio sends none - is left on Twilio's own agent.
+   * A request's config, on a shared keep-alive agent of the route decided for
+   * its URL, with axios's proxy off (Twilio sets it off itself). A request
+   * whose URL cannot be read - Twilio sends none - is left on Twilio's own
+   * agent.
    */
   private static route(data: {
     config: InternalAxiosRequestConfig;
     agentOptions: https.AgentOptions;
-    agents: Map<string, http.Agent>;
+    caBundlePath: string;
   }): InternalAxiosRequestConfig {
     const url: URL | null = TwilioHttpClient.readUrl(data.config.url);
 
@@ -167,20 +253,46 @@ export default class TwilioHttpClient {
 
     const isHttps: boolean = url.protocol === "https:";
     const proxy: URL | null = TwilioHttpClient.getProxyFor(url);
-    const key: string = `${isHttps ? "https" : "http"} ${proxy ? proxy.href : "direct"}`;
-    let agent: http.Agent | undefined = data.agents.get(key);
+    const key: string = `${isHttps ? "https" : "http"} ${proxy ? proxy.href : "direct"} ${data.agentOptions.timeout || 0} ${data.caBundlePath}`;
+    let agent: http.Agent | undefined = TwilioHttpClient.sharedAgents.get(key);
 
     if (!agent) {
+      if (
+        TwilioHttpClient.sharedAgents.size >= TwilioHttpClient.MAX_SHARED_AGENTS
+      ) {
+        const oldestKey: string | undefined = TwilioHttpClient.sharedAgents
+          .keys()
+          .next().value;
+
+        if (oldestKey !== undefined) {
+          const evicted: http.Agent | undefined =
+            TwilioHttpClient.sharedAgents.get(oldestKey);
+          TwilioHttpClient.sharedAgents.delete(oldestKey);
+          evicted?.destroy();
+        }
+      }
+
       const proxyEnv: http.AgentOptions["proxyEnv"] =
         OutboundProxyAgents.getProxyEnvThrough(url, proxy);
 
       agent = isHttps
-        ? new https.Agent({ ...data.agentOptions, proxyEnv: proxyEnv })
+        ? new https.Agent({
+            keepAlive: true,
+            keepAliveMsecs: 30 * 1000,
+            maxSockets: 50,
+            maxFreeSockets: 10,
+            ...data.agentOptions,
+            proxyEnv: proxyEnv,
+          })
         : new http.Agent({
+            keepAlive: true,
+            keepAliveMsecs: 30 * 1000,
+            maxSockets: 50,
+            maxFreeSockets: 10,
             timeout: data.agentOptions.timeout,
             proxyEnv: proxyEnv,
           });
-      data.agents.set(key, agent);
+      TwilioHttpClient.sharedAgents.set(key, agent);
     }
 
     if (isHttps) {
@@ -195,18 +307,25 @@ export default class TwilioHttpClient {
   }
 
   /*
-   * Twilio's own agent options: its socket timeout, and the CA bundle
-   * TWILIO_CA_BUNDLE names, read as Twilio reads it, once for the client.
+   * Read the TWILIO_CA_BUNDLE file once per unique file path instead of
+   * calling fs.readFileSync on every SMS or call.
    */
-  private static getAgentOptions(client: RequestClient): https.AgentOptions {
-    const options: https.AgentOptions = { timeout: client.defaultTimeout };
-    const caBundle: string | undefined = process.env["TWILIO_CA_BUNDLE"];
-
-    if (caBundle !== undefined) {
-      options.ca = fs.readFileSync(caBundle);
+  private static readCachedCaBundle(
+    caBundlePath: string | undefined,
+  ): Buffer | undefined {
+    if (caBundlePath === undefined) {
+      return undefined;
     }
 
-    return options;
+    let cached: Buffer | undefined =
+      TwilioHttpClient.caBundleCache.get(caBundlePath);
+
+    if (!cached) {
+      cached = fs.readFileSync(caBundlePath);
+      TwilioHttpClient.caBundleCache.set(caBundlePath, cached);
+    }
+
+    return cached;
   }
 
   // An http or https URL, or null.

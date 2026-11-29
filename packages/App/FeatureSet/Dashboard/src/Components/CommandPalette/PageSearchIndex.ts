@@ -155,6 +155,8 @@ export interface PageSearchPage {
   // The page's key in RouteMap: a PageMap key, or a generated Developer page.
   page: PageMap | string;
   title: string;
+  // Former menu titles kept for Search so renamed pages are still found (#11669).
+  formerTitles?: Array<string> | undefined;
   icon?: IconProp | undefined;
   keywords?: Array<string> | undefined;
   /*
@@ -185,6 +187,8 @@ export interface PageSearchArea {
    * is the name when the products menu has none.
    */
   title: string;
+  // Former product titles kept for Search so renamed products are still found (#11669).
+  formerTitles?: Array<string> | undefined;
   productPage?: PageMap | undefined;
   icon: IconProp;
   iconColor: string;
@@ -411,7 +415,8 @@ const telemetryAiSection: (pages: {
       },
       {
         page: pages.logs,
-        title: pages.logsTitle || "Logs",
+        title: pages.logsTitle || "Activity",
+        formerTitles: ["Logs"],
         icon: IconProp.QueueList,
         keywords: pages.keywords.logs,
       },
@@ -460,7 +465,8 @@ const incidentAlertAiSection: (pages: {
       },
       {
         page: pages.logs,
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
         icon: IconProp.QueueList,
         keywords: [
           "ai logs",
@@ -931,25 +937,38 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             settings: ["Global LLM Providers"],
           },
           {
-            page: PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS,
-            title: "External MCP Servers",
-            icon: IconProp.PuzzlePiece,
-            keywords: [
-              "mcp tools",
-              "model context protocol",
-              "aws",
-              "azure",
-              "github",
-              "ai tools",
-            ],
-          },
-          {
             page: PageMap.SETTINGS_AI_CREDITS,
             title: "AI Credits",
             icon: IconProp.Billing,
             gate: PageSearchGate.Billing,
             keywords: ["buy ai credits", "ai usage"],
             settings: ["Current Balance", "Auto Recharge"],
+          },
+          {
+            page: PageMap.SETTINGS_MCP_SERVER,
+            title: "MCP Server",
+            icon: IconProp.Terminal,
+            keywords: [
+              "model context protocol",
+              "inbound mcp",
+              "cursor",
+              "ai assistant",
+            ],
+            settings: ["Connected MCP Clients", "What agents can do"],
+          },
+          {
+            page: PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS,
+            title: "External MCP Servers",
+            icon: IconProp.PuzzlePiece,
+            keywords: [
+              "mcp tools",
+              "outbound mcp",
+              "model context protocol",
+              "aws",
+              "azure",
+              "github",
+              "ai tools",
+            ],
           },
           {
             page: PageMap.SETTINGS_AI_RESULTS,
@@ -965,16 +984,10 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           },
           {
             page: PageMap.SETTINGS_AI_LOGS,
-            title: "AI Logs",
-            icon: IconProp.Logs,
-            keywords: ["llm logs", "ai usage"],
-          },
-          {
-            page: PageMap.SETTINGS_MCP_SERVER,
-            title: "MCP Server",
-            icon: IconProp.Terminal,
-            keywords: ["model context protocol", "cursor", "ai assistant"],
-            settings: ["Connected MCP Clients", "What agents can do"],
+            title: "AI Activity",
+            formerTitles: ["AI Logs"],
+            icon: IconProp.QueueList,
+            keywords: ["ai logs", "llm logs", "ai usage"],
           },
         ],
       },
@@ -2666,10 +2679,11 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
   },
   {
     id: "llm",
-    title: "AI / LLM",
+    title: "LLM Observability",
+    formerTitles: ["AI / LLM", "AI/LLM"],
     productPage: PageMap.LLM,
-    icon: IconProp.Sparkles,
-    iconColor: "violet",
+    icon: IconProp.CPUChip,
+    iconColor: "teal",
     sections: [
       {
         pages: [

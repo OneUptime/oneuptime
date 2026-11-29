@@ -242,7 +242,7 @@ describe("Incidents side menu", () => {
           href: routeFor(PageMap.INCIDENTS_AI_INSIGHTS),
         },
         {
-          title: "Logs",
+          title: "Activity",
           href: routeFor(PageMap.INCIDENTS_AI_LOGS),
         },
         {
@@ -345,7 +345,7 @@ describe("Incidents side menu", () => {
     // AI is collapsed by default, so it must open itself on its pages.
     test.each([
       ["Insights", PageMap.INCIDENTS_AI_INSIGHTS],
-      ["Logs", PageMap.INCIDENTS_AI_LOGS],
+      ["Activity", PageMap.INCIDENTS_AI_LOGS],
       ["Settings", PageMap.INCIDENTS_SETTINGS_AI],
     ])(
       "opens itself on its %s page, marks it, and leaves Rules and Settings folded",
@@ -725,11 +725,11 @@ describe("Incidents side menu", () => {
       expect(mobileSummaryText()).toContain("AI / Insights");
     });
 
-    test("names the AI section on the AI Logs page", async () => {
+    test("names the AI section on the AI Activity page", async () => {
       goTo(`/dashboard/${PROJECT_ID}/incidents/ai/logs`);
       await renderIncidentsMenu();
 
-      expect(mobileSummaryText()).toContain("AI / Logs");
+      expect(mobileSummaryText()).toContain("AI / Activity");
     });
 
     test("names the AI section on the AI settings page", async () => {
