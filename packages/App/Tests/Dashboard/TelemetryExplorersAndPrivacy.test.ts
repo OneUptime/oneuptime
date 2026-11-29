@@ -17,10 +17,10 @@ import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime
 import TimeRange from "Common/Types/Time/TimeRange";
 import ChartTimeReferenceLineProps from "Common/UI/Components/Charts/Types/TimeReferenceLineProps";
 import type {
-  TelemetryIncidentPrefillValues,
+  TelemetryIncidentPrefill,
   TelemetryIncidentSignal,
 } from "../../FeatureSet/Dashboard/src/Components/Telemetry/TelemetryIncidentPrefill";
-import type { TraceMetricMarker } from "../../FeatureSet/Dashboard/src/Components/Metrics/Utils/TraceMetricMarker";
+import type { TraceMarkerContext } from "../../FeatureSet/Dashboard/src/Components/Metrics/Utils/TraceMetricMarker";
 import type { TraceInfrastructureCues } from "../../FeatureSet/Dashboard/src/Utils/TraceOwningInfrastructure";
 
 /*
@@ -129,7 +129,7 @@ beforeAll(async () => {
 });
 
 describe("TelemetryIncidentPrefill (#11684)", () => {
-  test.each([
+  test.each<[TelemetryIncidentSignal, string]>([
     ["logs", "Logs Explorer"],
     ["metrics", "Metrics Explorer"],
     ["promql", "PromQL Explorer"],
@@ -138,7 +138,7 @@ describe("TelemetryIncidentPrefill (#11684)", () => {
     ["exceptions", "Exceptions Explorer"],
     ["exception", "Exception Detail"],
     ["profiles", "Profiles Explorer"],
-  ] as const)(
+  ])(
     "builds a pre-filled incident URL for %s carrying service, context, and deep link",
     (signal: TelemetryIncidentSignal, expectedLabel: string) => {
       const route: string = IncidentPrefill.buildTelemetryIncidentUrl({
@@ -190,7 +190,7 @@ describe("TelemetryIncidentPrefill (#11684)", () => {
   });
 
   test("applyTelemetryIncidentPrefill never overwrites template or alert-prefilled fields", () => {
-    const prefill: TelemetryIncidentPrefillValues =
+    const prefill: TelemetryIncidentPrefill =
       IncidentPrefill.readTelemetryIncidentPrefill(
         (key: string): string | null => {
           if (key === "title") {
@@ -245,10 +245,10 @@ describe("AddTelemetryToDashboardModal widget builders (#11684)", () => {
     expect(promqlWidget.componentType).toBe(
       DashboardComponentType.DataSourceChart,
     );
-    expect(promqlWidget.arguments.queries[0]!.dataSourceId).toBe(
+    expect(promqlWidget.arguments.queries?.[0]!.dataSourceId).toBe(
       PROJECT_METRICS_DATA_SOURCE_ID,
     );
-    expect(promqlWidget.arguments.queries[0]!.query).toBe(
+    expect(promqlWidget.arguments.queries?.[0]!.query).toBe(
       "rate(http_requests_total[5m])",
     );
 
@@ -293,7 +293,7 @@ describe("AddTelemetryToDashboardModal widget builders (#11684)", () => {
 
 describe("TraceMetricMarker (#11684)", () => {
   test("parses ?traceTime= & ?traceId= into a vertical chart marker", () => {
-    const marker: TraceMetricMarker | null =
+    const marker: TraceMarkerContext | null =
       TraceMarker.parseTraceMarkerFromQuery((name: string): string | null => {
         if (name === TraceMarker.TRACE_TIME_QUERY_PARAM) {
           return "2026-10-20T12:34:56.000Z";
