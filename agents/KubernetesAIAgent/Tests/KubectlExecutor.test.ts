@@ -73,6 +73,7 @@ function settings(
       KUBERNETES_SERVICE_PORT_HTTPS: "443",
       HTTPS_PROXY: "http://proxy.corp:3128",
       NO_PROXY: "10.0.0.0/8",
+      ONEUPTIME_INGESTION_KEY: "must-never-reach-kubectl",
       ONEUPTIME_API_KEY: "must-never-reach-kubectl",
       KUBECONFIG: "/root/.kube/config",
     },
@@ -149,6 +150,7 @@ describe("how kubectl is started", () => {
     assert.strictEqual(invocation.env["KUBERNETES_SERVICE_HOST"], undefined);
     assert.strictEqual(invocation.env["HTTPS_PROXY"], undefined);
     assert.strictEqual(invocation.env["NO_PROXY"], undefined);
+    assert.strictEqual(invocation.env["ONEUPTIME_INGESTION_KEY"], undefined);
     assert.strictEqual(invocation.env["ONEUPTIME_API_KEY"], undefined);
     assert.strictEqual(invocation.env["KUBECONFIG"], invocation.kubeconfigPath);
   });

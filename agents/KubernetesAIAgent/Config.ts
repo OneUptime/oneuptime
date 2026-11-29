@@ -25,8 +25,14 @@ import {
  */
 
 export const ONEUPTIME_URL_ENV: string = "ONEUPTIME_URL";
-// The chart's api-key secret: the same ingestion key the collector uses.
+// The chart's api-key secret: the same telemetry ingestion key the collector uses.
+export const ONEUPTIME_INGESTION_KEY_ENV: string = "ONEUPTIME_INGESTION_KEY";
+// Legacy fallback env var for deployments predating ONEUPTIME_INGESTION_KEY.
 export const ONEUPTIME_API_KEY_ENV: string = "ONEUPTIME_API_KEY";
+export const ONEUPTIME_INGESTION_KEY_ENVS: ReadonlyArray<string> = [
+  ONEUPTIME_INGESTION_KEY_ENV,
+  ONEUPTIME_API_KEY_ENV,
+];
 export const CLUSTER_NAME_ENV: string = "ONEUPTIME_KUBERNETES_CLUSTER_NAME";
 export const CHART_VERSION_ENV: string =
   "ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION";
@@ -209,7 +215,9 @@ export function parseConfig(env: NodeJS.ProcessEnv): ParsedConfig {
   const oneuptimeUrl: string = normalizeOneUptimeUrl(
     readTrimmed(env, ONEUPTIME_URL_ENV),
   );
-  const apiKey: string = readTrimmed(env, ONEUPTIME_API_KEY_ENV);
+  const apiKey: string =
+    readTrimmed(env, ONEUPTIME_INGESTION_KEY_ENV) ||
+    readTrimmed(env, ONEUPTIME_API_KEY_ENV);
   const clusterName: string = readTrimmed(env, CLUSTER_NAME_ENV);
 
   if (!oneuptimeUrl) {
@@ -224,7 +232,7 @@ export function parseConfig(env: NodeJS.ProcessEnv): ParsedConfig {
 
   if (!apiKey) {
     problems.push(
-      `${ONEUPTIME_API_KEY_ENV} is not set. Set oneuptime.apiKey on the Kubernetes agent chart (the same telemetry ingestion key the collector uses).`,
+      `${ONEUPTIME_INGESTION_KEY_ENV} (or legacy ${ONEUPTIME_API_KEY_ENV}) is not set. Set oneuptime.ingestionKey on the Kubernetes agent chart (the same telemetry ingestion key the collector uses).`,
     );
   }
 
