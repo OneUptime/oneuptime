@@ -835,11 +835,201 @@ export function getCacheEnvVar(suffix: string): string | undefined {
  * party compose files, where the Service has been called `redis` for years.
  * Compose is unaffected either way: its valkey service answers to `redis` too.
  */
+export interface RedisSentinelEndpoint {
+  host: string;
+  port: number;
+}
+
+const DEFAULT_REDIS_SENTINEL_PORT: number = 26379;
+
+/*
+ * Parses a comma-separated Sentinel list (e.g.
+ * "sentinel-0.valkey:26379,sentinel-1.valkey:26379" or "[::1]:26379") into
+ * ioredis Sentinel endpoint objects. Invalid/blank entries are ignored so a
+ * trailing comma never breaks boot.
+ */
+export function parseRedisSentinels(
+  raw: string | undefined,
+): Array<RedisSentinelEndpoint> {
+  if (!raw || !raw.trim()) {
+    return [];
+  }
+
+  const endpoints: Array<RedisSentinelEndpoint> = [];
+
+  for (const part of raw.split(",")) {
+    const trimmed: string = part.trim();
+
+    if (!trimmed) {
+      continue;
+    }
+
+    let host: string = trimmed;
+    let port: number = DEFAULT_REDIS_SENTINEL_PORT;
+
+    if (trimmed.startsWith("[")) {
+      // IPv6 literal: [host]:port or [host]
+      const closingBracket: number = trimmed.indexOf("]");
+
+      if (closingBracket === -1) {
+        continue;
+      }
+
+      host = trimmed.slice(1, closingBracket).trim();
+      const rest: string = trimmed.slice(closingBracket + 1).trim();
+
+      if (rest.startsWith(":")) {
+        const parsedPort: number = Number(rest.slice(1));
+
+        if (
+          Number.isInteger(parsedPort) &&
+          parsedPort > 0 &&
+          parsedPort <= 65535
+        ) {
+          port = parsedPort;
+        }
+      }
+    } else {
+      const lastColon: number = trimmed.lastIndexOf(":");
+
+      if (lastColon > 0 && trimmed.indexOf(":") === lastColon) {
+        host = trimmed.slice(0, lastColon).trim();
+        const parsedPort: number = Number(trimmed.slice(lastColon + 1).trim());
+
+        if (
+          Number.isInteger(parsedPort) &&
+          parsedPort > 0 &&
+          parsedPort <= 65535
+        ) {
+          port = parsedPort;
+        }
+      }
+    }
+
+    if (host) {
+      endpoints.push({ host, port });
+    }
+  }
+
+  return endpoints;
+}
+
+const parsePositiveCacheInt: (suffix: string, fallback: number) => number = (
+  suffix: string,
+  fallback: number,
+): number => {
+  const rawValue: string | undefined = getCacheEnvVar(suffix);
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return fallback;
+  }
+
+  const parsedValue: number = Number(rawValue.trim());
+
+  if (
+    !Number.isFinite(parsedValue) ||
+    !Number.isInteger(parsedValue) ||
+    parsedValue <= 0
+  ) {
+    return fallback;
+  }
+
+  return parsedValue;
+};
+
+const parseNonNegativeCacheInt: (suffix: string, fallback: number) => number = (
+  suffix: string,
+  fallback: number,
+): number => {
+  const rawValue: string | undefined = getCacheEnvVar(suffix);
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return fallback;
+  }
+
+  const parsedValue: number = Number(rawValue.trim());
+
+  if (
+    !Number.isFinite(parsedValue) ||
+    !Number.isInteger(parsedValue) ||
+    parsedValue < 0
+  ) {
+    return fallback;
+  }
+
+  return parsedValue;
+};
+
 export const RedisHostname: string = getCacheEnvVar("HOST") || "redis";
 export const RedisPort: Port = new Port(getCacheEnvVar("PORT") || "6379");
 export const RedisDb: number = Number(getCacheEnvVar("DB")) || 0;
 export const RedisUsername: string = getCacheEnvVar("USERNAME") || "default";
 export const RedisPassword: string = getCacheEnvVar("PASSWORD") || "password";
+
+export const RedisSentinels: Array<RedisSentinelEndpoint> = parseRedisSentinels(
+  getCacheEnvVar("SENTINELS"),
+);
+export const RedisSentinelName: string | undefined =
+  getCacheEnvVar("SENTINEL_NAME")?.trim() || undefined;
+export const RedisSentinelUsername: string | undefined =
+  getCacheEnvVar("SENTINEL_USERNAME") || undefined;
+export const RedisSentinelPassword: string | undefined =
+  getCacheEnvVar("SENTINEL_PASSWORD") || undefined;
+
+/*
+ * Explicit connection and command timeouts protect API and worker pods from
+ * stalling indefinitely when a Valkey node stalls or drops packets during a
+ * failover. `RedisCommandTimeoutMs` is only applied to non-blocking clients
+ * (never to BullMQ blocking worker connections). Set to 0 to disable.
+ */
+export const RedisConnectTimeoutMs: number = parsePositiveCacheInt(
+  "CONNECT_TIMEOUT_MS",
+  10_000,
+);
+export const RedisCommandTimeoutMs: number = parseNonNegativeCacheInt(
+  "COMMAND_TIMEOUT_MS",
+  10_000,
+);
+
+/*
+ * Optional dedicated Valkey/Redis backend for BullMQ queues so high-volume
+ * queue traffic can be isolated from cache, session, and rate-limit traffic.
+ * When unset, BullMQ shares the primary Valkey/Redis connection settings.
+ */
+export const RedisQueueHostname: string | undefined =
+  getCacheEnvVar("QUEUE_HOST")?.trim() || undefined;
+export const RedisQueuePort: Port | undefined = getCacheEnvVar(
+  "QUEUE_PORT",
+)?.trim()
+  ? new Port(getCacheEnvVar("QUEUE_PORT")!.trim())
+  : undefined;
+export const RedisQueueDb: number | undefined = (() => {
+  const raw: string | undefined = getCacheEnvVar("QUEUE_DB")?.trim();
+
+  if (raw === undefined || raw === "") {
+    return undefined;
+  }
+
+  const parsed: number = Number(raw);
+
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    return undefined;
+  }
+
+  return parsed;
+})();
+export const RedisQueueUsername: string | undefined =
+  getCacheEnvVar("QUEUE_USERNAME") || undefined;
+export const RedisQueuePassword: string | undefined =
+  getCacheEnvVar("QUEUE_PASSWORD") || undefined;
+export const RedisQueueSentinels: Array<RedisSentinelEndpoint> =
+  parseRedisSentinels(getCacheEnvVar("QUEUE_SENTINELS"));
+export const RedisQueueSentinelName: string | undefined =
+  getCacheEnvVar("QUEUE_SENTINEL_NAME")?.trim() || undefined;
+export const RedisQueueSentinelUsername: string | undefined =
+  getCacheEnvVar("QUEUE_SENTINEL_USERNAME") || undefined;
+export const RedisQueueSentinelPassword: string | undefined =
+  getCacheEnvVar("QUEUE_SENTINEL_PASSWORD") || undefined;
 
 export const RedisTlsCa: string | undefined = getCacheEnvVar("TLS_CA");
 
