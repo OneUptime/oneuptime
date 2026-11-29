@@ -1,6 +1,12 @@
-import { InstallationHealthProbeBehind } from "../InstallationHealth/InstallationHealth";
+import InstallationHealthUtil, {
+  InstallationHealthProbeBehind,
+} from "../InstallationHealth/InstallationHealth";
 import { JSONObject } from "../JSON";
 import { ProbeBehindWork } from "../Probe/ProbeBehind";
+import ProbeWorkRefusalsUtil, {
+  ProbeWorkRefusal,
+  ProbeWorkRefusals,
+} from "../Probe/ProbeWorkRefusals";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -17,7 +23,7 @@ import ServerSendingStatusUtil, {
  * the server's notices to its admins go by email, so they stop exactly when
  * email does. So a worker job (Workers/Jobs/ServerAlerts) reads where the
  * server stands (ServerSendingStatus) every few minutes, and tells the
- * master admins when one of three things changes:
+ * master admins when one of four things changes:
  *
  *   - email:          working -> failing, and failing -> working again;
  *   - global probes:  some reporting -> none, and none -> some again;
@@ -26,10 +32,22 @@ import ServerSendingStatusUtil, {
  *     interval (Types/Probe/ProbeBehind, read by GlobalProbesBehind), and
  *     one behind -> all keeping up again. Said of the reporting probes
  *     only: while none reports, the line above says more.
+ *   - probe work refused (#11323): App replicas handing the probes their
+ *     work -> one answering most probe requests for it busy, and back
+ *     (Types/Probe/ProbeWorkRefusals, read by ProbeSchedulingFleetMetrics),
+ *     with which replicas, since when, and how many probes they refused.
+ *     On 27 November 2026 every replica of OneUptime Cloud did for twelve
+ *     hours, and nothing here said so: a server whose probes are all
+ *     custom ones heard nothing at all. A replica is said to refuse once
+ *     it has for minutes (ProbeSchedulingRefusalAlarm), and the work to be
+ *     handed out again only once no replica has refused for
+ *     REFUSAL_EPISODE_QUIET_MS. While one stopped refusing less than that
+ *     ago, nothing changes: one that flaps is told of once, and a burst of
+ *     a few minutes that is over before anyone looks is not told at all.
  *
  * Through what, as master admins chose on Settings > Emails: a push to the
  * master admins' own devices, an SMS to the number they gave, and - for the
- * probes only, both their lines - the Admin Notification Email. Never through the channel it
+ * probes and their work only - the Admin Notification Email. Never through the channel it
  * is about (email is never told by email), never through one the server
  * cannot send through right now, and never to anyone but the master admins:
  * no project member is ever paged.
@@ -50,6 +68,8 @@ export enum ServerAlertSubject {
   Email = "email",
   GlobalProbes = "globalProbes",
   GlobalProbesBehind = "globalProbesBehind",
+  // App replicas refusing the probes their work (#11323).
+  ProbeWorkRefused = "probeWorkRefused",
 }
 
 export enum ServerAlertCondition {
@@ -71,6 +91,9 @@ export const SERVER_ALERT_MIN_INTERVAL_MS: number = 60 * 60 * 1000;
  * Health lists for it. Short, so the message fits in one SMS.
  */
 const BEHIND_SEE_WHY: string = "See OneUptime Health in the Admin Dashboard.";
+
+// The replicas a message about refused probe work names; the rest are counted.
+const REFUSING_REPLICAS_NAMED: number = 2;
 
 // What the job keeps of one thing: what it last told, when, and its last try.
 export interface ServerAlertSubjectState {
@@ -150,6 +173,7 @@ const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.Email,
   ServerAlertSubject.GlobalProbes,
   ServerAlertSubject.GlobalProbesBehind,
+  ServerAlertSubject.ProbeWorkRefused,
 ];
 
 // The server's own channel each alert channel goes out through.
@@ -231,12 +255,34 @@ export default class ServerAlertsUtil {
    * globalProbesBehind: the reporting global probes that are behind
    * (GlobalProbesBehind), each kind of work an entry; null or left out
    * when they were not read.
+   *
+   * probeWorkRefusals: the App replicas in an episode of refusing the
+   * probes their work (ProbeSchedulingFleetMetrics.readWorkRefusals); null
+   * or left out when they could not be read. Failing while one still
+   * refuses, working once none is in an episode, and nothing to say in
+   * between - one stopped refusing less than REFUSAL_EPISODE_QUIET_MS ago
+   * - so what was last told stands (see the top of this file).
    */
   public static getCondition(
     subject: ServerAlertSubject,
     answer: ServerSendingStatusAnswer,
     globalProbesBehind?: Array<InstallationHealthProbeBehind> | null,
+    probeWorkRefusals?: ProbeWorkRefusals | null,
   ): ServerAlertCondition | null {
+    if (subject === ServerAlertSubject.ProbeWorkRefused) {
+      if (!probeWorkRefusals) {
+        return null;
+      }
+
+      if (ProbeWorkRefusalsUtil.isRefusingNow(probeWorkRefusals)) {
+        return ServerAlertCondition.Failing;
+      }
+
+      return ProbeWorkRefusalsUtil.isRefusing(probeWorkRefusals)
+        ? null
+        : ServerAlertCondition.Working;
+    }
+
     if (subject === ServerAlertSubject.GlobalProbesBehind) {
       const probes: ServerSendingStatusAnswer["globalProbes"] =
         answer.globalProbes;
@@ -333,6 +379,8 @@ export default class ServerAlertsUtil {
     now: Date;
     // The global probes behind (GlobalProbesBehind); left out: not read.
     globalProbesBehind?: Array<InstallationHealthProbeBehind> | null;
+    // The App replicas refusing probe work; left out: not read.
+    probeWorkRefusals?: ProbeWorkRefusals | null;
   }): ServerAlertPlan {
     const state: ServerAlertState = { ...data.state };
     const messages: Array<ServerAlertMessage> = [];
@@ -344,6 +392,7 @@ export default class ServerAlertsUtil {
           subject,
           data.answer,
           data.globalProbesBehind,
+          data.probeWorkRefusals,
         );
 
       if (!condition) {
@@ -432,8 +481,18 @@ export default class ServerAlertsUtil {
     probes: ServerSendingStatusAnswer["globalProbes"];
     // The global probes behind, for that subject's words.
     globalProbesBehind?: Array<InstallationHealthProbeBehind> | null;
+    // The App replicas refusing probe work, for that subject's words.
+    probeWorkRefusals?: ProbeWorkRefusals | null;
   }): { title: string; body: string } {
     const server: string = data.serverName;
+
+    if (data.message.subject === ServerAlertSubject.ProbeWorkRefused) {
+      return ServerAlertsUtil.getWorkRefusedText({
+        condition: data.message.condition,
+        server: server,
+        refusals: data.probeWorkRefusals || null,
+      });
+    }
 
     if (data.message.subject === ServerAlertSubject.GlobalProbesBehind) {
       return ServerAlertsUtil.getBehindText({
@@ -468,6 +527,68 @@ export default class ServerAlertsUtil {
           title: `Global probes of ${server} report again`,
           body: `Global probes of ${server} report again: ${reporting} of ${total}.`,
         };
+  }
+
+  /*
+   * The App replicas that refuse the probes their work: which (the first
+   * REFUSING_REPLICAS_NAMED by name, the rest counted), since when, and how
+   * many probes they refused; or that they hand it out again.
+   */
+  private static getWorkRefusedText(data: {
+    condition: ServerAlertCondition;
+    server: string;
+    refusals: ProbeWorkRefusals | null;
+  }): { title: string; body: string } {
+    const server: string = data.server;
+
+    if (data.condition !== ServerAlertCondition.Failing) {
+      return {
+        title: `App replicas of ${server} hand probes their work again`,
+        body: `App replicas of ${server} hand probes their work again: none answers most probe requests busy.`,
+      };
+    }
+
+    const refusing: Array<ProbeWorkRefusal> =
+      ProbeWorkRefusalsUtil.getRefusingNow(data.refusals);
+    const since: Date | null = ProbeWorkRefusalsUtil.getSince(refusing);
+    const when: string = since
+      ? ` since ${InstallationHealthUtil.formatTime(since.toISOString())}`
+      : "";
+    const probes: number = ProbeWorkRefusalsUtil.getProbeCount(refusing);
+    const probesWords: string = `${probes} ${probes === 1 ? "probe" : "probes"}`;
+    const lost: string = `their monitors are checked late, or not at all. ${BEHIND_SEE_WHY}`;
+
+    if (refusing.length <= 1) {
+      const name: string = refusing[0]?.replica || "";
+      const replica: string = name ? `App replica ${name}` : "An App replica";
+
+      return {
+        title: `An App replica of ${server} is not handing probes their work`,
+        body:
+          probes > 0
+            ? `${replica} of ${server} has answered most probe requests for work busy${when}, refusing ${probesWords} their work: ${lost}`
+            : `${replica} of ${server} has answered most probe requests for work busy${when}, so ${lost}`,
+      };
+    }
+
+    const named: Array<string> = refusing
+      .slice(0, REFUSING_REPLICAS_NAMED)
+      .map((replica: ProbeWorkRefusal): string => {
+        return replica.replica;
+      });
+    const more: number = refusing.length - named.length;
+    const names: string =
+      more > 0
+        ? `${named.join(", ")} and ${more} more`
+        : `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
+
+    return {
+      title: `${refusing.length} App replicas of ${server} are not handing probes their work`,
+      body:
+        probes > 0
+          ? `${refusing.length} App replicas of ${server} have answered most probe requests for work busy${when}: ${names}. They refused at least ${probesWords} their work: ${lost}`
+          : `${refusing.length} App replicas of ${server} have answered most probe requests for work busy${when}: ${names}. So ${lost}`,
+    };
   }
 
   /*

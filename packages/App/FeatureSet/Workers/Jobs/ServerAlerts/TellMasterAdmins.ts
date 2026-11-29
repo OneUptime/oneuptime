@@ -21,6 +21,7 @@ import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeAlarmLog, {
   ProbeAlarm,
 } from "Common/Server/Utils/Probe/ProbeAlarmLog";
+import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import EmptyResponseData from "Common/Types/API/EmptyResponse";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -30,6 +31,7 @@ import PartialEntity from "Common/Types/Database/PartialEntity";
 import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import { InstallationHealthProbeBehind } from "Common/Types/InstallationHealth/InstallationHealth";
+import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import PushDeviceType from "Common/Types/PushNotification/PushDeviceType";
@@ -48,8 +50,8 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 
 /*
  * TELLING MASTER ADMINS WHEN THE SERVER'S EMAIL OR GLOBAL PROBES STOP
- * WORKING, OR A GLOBAL PROBE FALLS BEHIND, AND WHEN IT IS RIGHT AGAIN
- * (#6879, #9500).
+ * WORKING, A GLOBAL PROBE FALLS BEHIND, OR APP REPLICAS STOP HANDING THE
+ * PROBES THEIR WORK, AND WHEN IT IS RIGHT AGAIN (#6879, #9500, #11323).
  *
  * Every five minutes, under the instance-health lease so two replicas never
  * tell twice: where the server stands (ServerSendingStatus) against what was
@@ -67,6 +69,12 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * network devices polled, later than their interval - is read as OneUptime
  * Health reads it (GlobalProbesBehind). A read that fails says nothing of
  * them this time, and changes nothing.
+ *
+ * Which App replicas refuse the probes their work - answer most probe
+ * requests for it busy, for minutes - is read from the view every replica
+ * writes to Valkey (ProbeSchedulingFleetMetrics.readWorkRefusals): the
+ * episode of each replica's refusal alarm (#11321). With Valkey unreadable
+ * nothing is said of them this time.
  *
  * While one has been behind for minutes, every run also raises an alarm in
  * the server log (GlobalProbesBehind.getAlarmText, ProbeAlarmLog): an error
@@ -368,12 +376,16 @@ export const tellMasterAdmins: (options?: {
     now: now,
   });
 
+  const probeWorkRefusals: ProbeWorkRefusals | null =
+    await ProbeSchedulingFleetMetrics.readWorkRefusals();
+
   const plan: ServerAlertPlan = ServerAlertsUtil.plan({
     answer: answer,
     state: ServerAlertsUtil.readState(config?.serverAlertState),
     settings: settings,
     now: now,
     globalProbesBehind: globalProbesBehind,
+    probeWorkRefusals: probeWorkRefusals,
   });
 
   let state: ServerAlertState = plan.state;
@@ -385,6 +397,7 @@ export const tellMasterAdmins: (options?: {
       serverName: Host || "OneUptime",
       probes: answer.globalProbes,
       globalProbesBehind: globalProbesBehind,
+      probeWorkRefusals: probeWorkRefusals,
     });
 
     const sentThrough: Array<ServerAlertChannel> = [];
