@@ -110,7 +110,7 @@ resource "oneuptime_on_call_schedule_layer" "layer" {
   restriction_times = jsonencode({
     _type = "RestrictionTimes"
     value = {
-      restictionType = "None"
+      restrictionType = "None"
     }
   })
 }
