@@ -107,6 +107,7 @@ import DefaultDashboardSize from "Common/Types/Dashboard/DashboardSize";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import MetricUtil from "../Metrics/Utils/Metrics";
+import ProjectUtil from "Common/UI/Utils/Project";
 import MetricTypeSearch, {
   useMetricTypesHeldIn,
 } from "../Metrics/Utils/MetricTypeSearch";
@@ -208,6 +209,25 @@ type SaveDashboardViewConfigFunction = (
     conflictTheirs?: DashboardViewConfig | undefined;
   },
 ) => Promise<void>;
+
+/*
+ * Session/project cache for the full MetricType catalog (#11751).
+ *
+ * View mode fetches only the MetricType rows actually charted on the
+ * dashboard (`MetricTypeSearch.readByNames(chartedNames)`). The full
+ * LIMIT_PER_PROJECT catalog is lazy-loaded only when entering Edit mode and
+ * reused across edits within the same project for the session.
+ */
+const fullMetricTypeCatalogByProject: Map<string, Array<MetricType>> =
+  new Map();
+
+export function clearDashboardMetricTypeCatalogCache(): void {
+  fullMetricTypeCatalogByProject.clear();
+}
+
+const getMetricTypeCatalogCacheKey: () => string = (): string => {
+  return ProjectUtil.getCurrentProjectId()?.toString() || "__default__";
+};
 
 const DashboardViewer: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -355,40 +375,121 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     Array<string> | undefined
   >(undefined);
 
-  const loadAllMetricsTypes: (
+  const loadScopedMetricsTypes: (
     boardRead: Promise<DashboardViewConfig | null>,
   ) => Promise<void> = async (
     boardRead: Promise<DashboardViewConfig | null>,
   ): Promise<void> => {
-    /*
-     * The metrics the board charts, however they sort: named as the board
-     * is read, the list read meanwhile. A board that could not be read
-     * charts nothing (the page says why).
-     */
-    const chartedNames: Promise<Array<string>> = boardRead
-      .then((config: DashboardViewConfig | null): Array<string> => {
-        return MetricTypeSearch.getMetricNamesIn(config);
-      })
-      .catch((): Array<string> => {
-        return [];
-      });
+    const config: DashboardViewConfig | null = await boardRead.catch(() => {
+      return null;
+    });
+    const chartedNames: Array<string> =
+      MetricTypeSearch.getMetricNamesIn(config);
+
+    if (getPublicDashboardContext()) {
+      const {
+        metricTypes: publicMetricTypes,
+      }: { metricTypes: Array<MetricType> } =
+        await MetricUtil.loadAllMetricsTypes({
+          includeAttributes: false,
+          metricNames: chartedNames,
+        });
+      setMetricTypes(publicMetricTypes);
+      setNamesReadWithList(chartedNames);
+      return;
+    }
+
+    const cacheKey: string = getMetricTypeCatalogCacheKey();
+    const cachedCatalog: Array<MetricType> | undefined =
+      fullMetricTypeCatalogByProject.get(cacheKey);
+
+    if (cachedCatalog) {
+      const knownNames: Set<string> = new Set(
+        cachedCatalog.map((m: MetricType): string => {
+          return m.name || "";
+        }),
+      );
+      const missingNames: Array<string> = chartedNames.filter(
+        (name: string): boolean => {
+          return !knownNames.has(name);
+        },
+      );
+      let resolved: Array<MetricType> = cachedCatalog;
+      if (missingNames.length > 0) {
+        try {
+          const extra: Array<MetricType> =
+            await MetricTypeSearch.readByNames(missingNames);
+          resolved = MetricTypeSearch.merge(cachedCatalog, extra);
+        } catch {
+          // Keep cached catalog if targeted read fails.
+        }
+      }
+      setMetricTypes(resolved);
+      setNamesReadWithList(chartedNames);
+      return;
+    }
+
+    if (chartedNames.length === 0) {
+      setMetricTypes([]);
+      setNamesReadWithList([]);
+      return;
+    }
 
     /*
-     * Telemetry attribute keys are only used by ArgumentsForm inside the edit
-     * Component Settings modal. Fetching them here would block the initial
-     * dashboard render on a 30-day DISTINCT-arrayJoin against the metrics
-     * table that can take 30s+ on busy projects. Load metric types only and
-     * lazy-load attributes in the background.
+     * View mode (#11751): fetch only the MetricType rows actually charted by
+     * this dashboard instead of scanning LIMIT_PER_PROJECT (10,000) rows on
+     * every dashboard open. The full catalog lazy-loads when entering Edit
+     * mode.
      */
-    const { metricTypes }: { metricTypes: Array<MetricType> } =
-      await MetricUtil.loadAllMetricsTypes({
-        includeAttributes: false,
-        metricNames: chartedNames,
-      });
-
-    setMetricTypes(metricTypes);
-    setNamesReadWithList(await chartedNames);
+    try {
+      const scopedMetricTypes: Array<MetricType> =
+        await MetricTypeSearch.readByNames(chartedNames);
+      setMetricTypes(scopedMetricTypes);
+    } catch {
+      setMetricTypes([]);
+    }
+    setNamesReadWithList(chartedNames);
   };
+
+  const fullMetricTypesRequestedRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
+  const loadFullMetricTypeCatalogForEditMode: VoidFunction = useCallback(() => {
+    if (getPublicDashboardContext()) {
+      return;
+    }
+
+    const cacheKey: string = getMetricTypeCatalogCacheKey();
+    const cached: Array<MetricType> | undefined =
+      fullMetricTypeCatalogByProject.get(cacheKey);
+
+    if (cached) {
+      fullMetricTypesRequestedRef.current = true;
+      setMetricTypes((current: Array<MetricType>): Array<MetricType> => {
+        return MetricTypeSearch.merge(current, cached);
+      });
+      return;
+    }
+
+    if (fullMetricTypesRequestedRef.current) {
+      return;
+    }
+
+    fullMetricTypesRequestedRef.current = true;
+
+    MetricUtil.loadAllMetricsTypes({
+      includeAttributes: false,
+    })
+      .then((result: { metricTypes: Array<MetricType> }) => {
+        fullMetricTypeCatalogByProject.set(cacheKey, result.metricTypes);
+        setMetricTypes((current: Array<MetricType>): Array<MetricType> => {
+          return MetricTypeSearch.merge(current, result.metricTypes);
+        });
+      })
+      .catch(() => {
+        fullMetricTypesRequestedRef.current = false;
+      });
+  }, []);
 
   const telemetryAttributesRequestedRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
@@ -749,11 +850,11 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     setIsLoading(true);
     setError(null);
     try {
-      // The board and the metric list, read side by side (#10691).
+      // Read the board, then load only the MetricTypes charted by it in view mode (#11751).
       const boardRead: Promise<DashboardViewConfig | null> =
         fetchDashboardViewConfig();
 
-      await Promise.all([loadAllMetricsTypes(boardRead), boardRead]);
+      await Promise.all([loadScopedMetricsTypes(boardRead), boardRead]);
     } catch (err) {
       setError(API.getFriendlyErrorMessage(err as Error));
     }
@@ -865,8 +966,13 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     handleResize();
     if (dashboardMode === DashboardMode.Edit) {
       loadTelemetryAttributesInBackground();
+      loadFullMetricTypeCatalogForEditMode();
     }
-  }, [dashboardMode, loadTelemetryAttributesInBackground]);
+  }, [
+    dashboardMode,
+    loadTelemetryAttributesInBackground,
+    loadFullMetricTypeCatalogForEditMode,
+  ]);
 
   // Once the board is drawn, the width of the page it is drawn on.
   useEffect(() => {

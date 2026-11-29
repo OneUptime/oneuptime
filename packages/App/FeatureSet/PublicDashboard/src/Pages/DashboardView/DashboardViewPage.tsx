@@ -361,8 +361,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
     );
 
     try {
-      await fetchDashboardViewConfig();
-      await fetchMetricTypes();
+      await Promise.all([fetchDashboardViewConfig(), fetchMetricTypes()]);
     } catch (err) {
       setError(classifyDashboardLoadError(err));
     }
