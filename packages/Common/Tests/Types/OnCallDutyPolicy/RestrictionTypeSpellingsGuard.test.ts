@@ -64,11 +64,13 @@ const NAMES_IT_BECAUSE: Record<string, string> = {
   "packages/App/FeatureSet/APIReference/Service/DataTypeDetail.ts":
     "the API reference says the older spelling is read, and deprecated in answers",
   "Scripts/TerraformProvider/Core/DocumentationGenerator.ts":
-    "the provider's guide and examples write restictionType, which every server reads, until #11456's step 2",
+    "the provider's guide, whose examples write restrictionType since #11514: it says to write restictionType on a server before 18.0.0, and that a configuration written with it keeps applying",
   "Scripts/TerraformProvider/Core/MonitorStepsActiveHoursCases.ts":
-    "the provider's monitor-steps cases: configurations written with the older spelling still apply",
+    "the provider's active-hours cases: a criteria's hours are kept as sent, so hours kept under the older spelling alone, or under both, still read",
   "Scripts/TerraformProvider/StaticFiles/monitorsteps.go":
-    "the provider's monitor-steps writer sends both spellings for servers before 18.0.0, and its reader reads both, until #11456's step 2",
+    "the provider's monitor-steps writer sends both spellings, which every server reads on write - one before 18.0.0 reads only the older - and its reader reads both",
+  "Scripts/TerraformProvider/StaticFiles/jsonsubset.go":
+    "the provider reads a configuration's restictionType as restrictionType when it compares a RestrictionTimes value with the answer, so a configuration written with it keeps applying once answers leave it out (#11514)",
 };
 
 function read(relativePath: string): string {
@@ -149,6 +151,7 @@ describe("the older spelling of a restriction's type", () => {
       "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerRotationSummary.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/OnCallRule/WorkingHoursPicker.tsx",
       "Scripts/TerraformProvider/StaticFiles/monitorsteps.go",
+      "Scripts/TerraformProvider/StaticFiles/jsonsubset.go",
     ]) {
       expect({ file, read: files.has(file) }).toEqual({ file, read: true });
     }
@@ -212,5 +215,39 @@ describe("REGRESSION #11456: the deprecation, step 1", () => {
     expect(source).toContain(
       "Step 3 is taking LEGACY_RESTRICTION_TYPE_KEY out of this list",
     );
+  });
+});
+
+/*
+ * Step 2 had to ship before step 3: the provider compares a configuration
+ * with the answer as a subset, so every configuration that writes
+ * restictionType would have failed every apply once answers leave it out.
+ */
+describe("REGRESSION #11514: the deprecation, step 2", () => {
+  test("the provider's examples write the type under restrictionType", () => {
+    const guide: string = read(
+      "Scripts/TerraformProvider/Core/DocumentationGenerator.ts",
+    );
+
+    expect(guide).toContain('value = { restrictionType = "None" }');
+    expect(guide).toContain('restrictionType = "Weekly"');
+    expect(guide).not.toMatch(/restictionType\s*=/);
+  });
+
+  test("the provider reads a configuration's restictionType as restrictionType when it compares one with the answer", () => {
+    const comparison: string = read(
+      "Scripts/TerraformProvider/StaticFiles/jsonsubset.go",
+    );
+
+    expect(comparison).toContain(
+      'var restrictionTypeKeys = []string{"restrictionType", "restictionType"}',
+    );
+    expect(comparison).toContain("func restrictionTimesValueIsSubset(");
+  });
+
+  test("it is written as done beside the list that ends the deprecation", () => {
+    expect(
+      read("packages/Common/Types/OnCallDutyPolicy/RestrictionTimes.ts"),
+    ).toContain("2. Done in #11514");
   });
 });

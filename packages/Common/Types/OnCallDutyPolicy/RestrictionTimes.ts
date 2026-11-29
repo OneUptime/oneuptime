@@ -54,11 +54,13 @@ export const LEGACY_RESTRICTION_TYPE_KEY: string = "restictionType";
  *   1. OneUptime 18.0.0 (now): deprecated, in the API reference and the
  *      On-Call Schedules docs. Answers carry both spellings, and writes read
  *      both.
- *   2. The Terraform provider's examples and its monitor-steps writer write
- *      restrictionType alone, and the provider reads a configuration's
- *      restictionType as restrictionType when it compares what it sent with
- *      what it reads back, so a configuration written with either applies
- *      against an answer with one (#11514).
+ *   2. Done in #11514, for the first provider release after 18.1.0: the
+ *      Terraform provider's examples write restrictionType, and the provider
+ *      reads a configuration's restictionType as restrictionType when it
+ *      compares what it sent with what it reads back, so a configuration
+ *      written with either applies against an answer with one. Its
+ *      monitor-steps writer still sends both spellings, which every server
+ *      reads on write.
  *   3. The first major version released on or after 1 June 2027, once step
  *      2 has shipped in an earlier release: answers stop carrying
  *      restictionType. Writes keep reading it for good, so old
