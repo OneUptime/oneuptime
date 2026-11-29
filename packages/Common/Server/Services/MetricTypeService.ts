@@ -59,7 +59,7 @@ export class Service extends ProjectReferencesService<Model> {
       METRIC_TYPE_CATALOG_CACHE_MAX_ENTRIES,
     );
 
-  private catalogGenerations: CacheGenerations = new CacheGenerations({
+  private generations: CacheGenerations = new CacheGenerations({
     namespace: "metric-type-catalog-generation",
     ttlSeconds: 24 * 60 * 60,
     maxKeys: 20000,
@@ -72,7 +72,7 @@ export class Service extends ProjectReferencesService<Model> {
 
   public clearCatalogCache(): void {
     this.catalogCache.clear();
-    this.catalogGenerations.clear();
+    this.generations.clear();
   }
 
   public async invalidateCatalogCacheForProjects(
@@ -90,7 +90,7 @@ export class Service extends ProjectReferencesService<Model> {
       return;
     }
 
-    await this.catalogGenerations.bump(keys);
+    await this.generations.bump(keys);
   }
 
   @CaptureSpan()
@@ -213,7 +213,7 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     const projectIdStr: string = data.projectId.toString().toLowerCase();
-    const generation: string = await this.catalogGenerations.get(projectIdStr);
+    const generation: string = await this.generations.get(projectIdStr);
     const cacheKeyFor: (name: string) => string = (name: string): string => {
       return `${projectIdStr}:${generation}:${name}`;
     };
