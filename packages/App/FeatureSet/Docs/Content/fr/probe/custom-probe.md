@@ -333,8 +333,8 @@ La sonde lit ses réglages dans son environnement au démarrage : modifiez-en un
 
 | Variable | Défaut | Ce qu'elle fait |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Combien de lots de moniteurs la sonde vérifie à la fois. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Combien de moniteurs compte un lot. |
+| `PROBE_MONITORING_WORKERS` | `10` | Combien de lots de moniteurs la sonde vérifie à la fois. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Combien de moniteurs compte un lot. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nouvelles tentatives après la première tentative d'une vérification échouée, utilisées quand une étape ne fixe pas son propre nombre, soit jusqu'à 4 tentatives. `0` désactive les nouvelles tentatives. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Délai pour vérifier un moniteur, après lequel la vérification est abandonnée et retentée au cycle suivant. La valeur par défaut augmente quand le délai des scripts synthétiques est relevé, pour qu'un script ne soit jamais interrompu. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Délai des scripts des moniteurs synthétiques, en millisecondes. |

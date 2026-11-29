@@ -333,8 +333,8 @@ La sonda lee sus ajustes de su entorno al arrancar: cambie uno y reinicie la son
 
 | Variable | Predeterminado | Qué hace |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Cuántos lotes de monitores comprueba la sonda a la vez. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Cuántos monitores hay en un lote. |
+| `PROBE_MONITORING_WORKERS` | `10` | Cuántos lotes de monitores comprueba la sonda a la vez. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Cuántos monitores hay en un lote. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Reintentos tras el primer intento de una comprobación fallida, que se usan cuando un paso no fija su propio número, así que hasta 4 intentos. `0` desactiva los reintentos. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Plazo para comprobar un monitor, tras el cual la comprobación se abandona y se reintenta en el siguiente ciclo. El valor predeterminado crece cuando se sube el tiempo límite de los scripts sintéticos, para que un script nunca se corte. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tiempo límite de los scripts de los monitores sintéticos, en milisegundos. |

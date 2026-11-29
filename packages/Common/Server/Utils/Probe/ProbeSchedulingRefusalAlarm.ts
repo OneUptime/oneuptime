@@ -253,12 +253,21 @@ export class ProbeSchedulingRefusalAlarm {
       });
     }
 
+    const lanePriority: (lane: ProbeSchedulingLane) => number = (
+      lane: ProbeSchedulingLane,
+    ): number => {
+      if (lane === ProbeSchedulingLane.Work) {
+        return 0;
+      }
+      if (lane === ProbeSchedulingLane.MonitorList) {
+        return 1;
+      }
+      return 2;
+    };
+
     return episodes.sort(
       (a: RefusalAlarmEpisode, b: RefusalAlarmEpisode): number => {
-        return (
-          Number(b.lane === ProbeSchedulingLane.Work) -
-          Number(a.lane === ProbeSchedulingLane.Work)
-        );
+        return lanePriority(a.lane) - lanePriority(b.lane);
       },
     );
   }
@@ -400,6 +409,8 @@ export interface RefusalAlarmLaneState {
 const WHAT_WAITS: Record<ProbeSchedulingLane, string> = {
   [ProbeSchedulingLane.Work]:
     "so the probes that ask it are refused most of the monitors and other work they ask for, and their checks wait past their time",
+  [ProbeSchedulingLane.MonitorList]:
+    "so the probes that ask it are refused most of the monitors they ask for, and their checks wait past their time",
   [ProbeSchedulingLane.MonitorTests]:
     "so the Test Monitor runs people asked for wait for a probe",
 };

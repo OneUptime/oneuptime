@@ -50,6 +50,11 @@ import SnmpPrivProtocol, {
 } from "Common/Types/Monitor/SnmpMonitor/SnmpPrivProtocol";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import BasicCron from "Common/Server/Utils/BasicCron";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_1M_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import { DiscoveredHostNetbiosStatus } from "Common/Types/NetworkDevice/DiscoveredHostNamingStatus";
 import { withoutTrailingRun } from "Common/Utils/TrailingRuns";
 import { isWhiteSpaceCode } from "Common/Utils/RegExpCharacterClasses";
@@ -1559,8 +1564,20 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_MINUTE,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:DiscoveryScanFetch",
+        PROBE_CRON_JITTER_1M_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.DiscoveryScans)
+      ) {
+        return;
+      }
+
+      ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.DiscoveryScans);
+
       try {
         await fetchAndRunScans();
       } catch (err) {

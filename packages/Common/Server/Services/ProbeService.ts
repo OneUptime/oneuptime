@@ -60,6 +60,9 @@ import { WhatsAppMessagePayload } from "../../Types/WhatsApp/WhatsAppMessage";
  * probe sends.
  */
 const PROBE_LAST_ALIVE_CACHE_NAMESPACE: string = "probe-last-alive";
+const PROBE_LAST_ALIVE_THROTTLE_SECONDS: number = 30;
+const PROBE_LAST_ALIVE_LOCAL_THROTTLE_MS: number = 10000;
+const MAX_PROBE_LAST_ALIVE_LOCAL_THROTTLE_ENTRIES: number = 50000;
 
 /*
  * Cache namespace for the addresses a probe last listed when it checked in
@@ -106,8 +109,69 @@ const PROBE_AUTH_KEY_REVOKED_SENTINEL: string = "revoked";
 const PROBE_CACHE_OPERATION_TIMEOUT_IN_MS: number = 2000;
 
 export class Service extends ProjectReferencesService<Model> {
+  /*
+   * Short process-local memo (10s) of recently throttled probe IDs so rapid
+   * requests from the same probe skip even the Redis SET NX round-trip.
+   */
+  private lastAliveLocalThrottleUntilMs: Map<string, number> = new Map();
+
   public constructor() {
     super(Model);
+  }
+
+  public clearLastAliveLocalThrottle(): void {
+    this.lastAliveLocalThrottleUntilMs.clear();
+  }
+
+  private isLocallyThrottledForLastAlive(
+    probeIdKey: string,
+    nowMs: number,
+  ): boolean {
+    const expiresAtMs: number | undefined =
+      this.lastAliveLocalThrottleUntilMs.get(probeIdKey);
+
+    if (expiresAtMs === undefined) {
+      return false;
+    }
+
+    if (nowMs < expiresAtMs) {
+      return true;
+    }
+
+    this.lastAliveLocalThrottleUntilMs.delete(probeIdKey);
+    return false;
+  }
+
+  private setLocalLastAliveThrottle(probeIdKey: string, nowMs: number): void {
+    if (
+      !this.lastAliveLocalThrottleUntilMs.has(probeIdKey) &&
+      this.lastAliveLocalThrottleUntilMs.size >=
+        MAX_PROBE_LAST_ALIVE_LOCAL_THROTTLE_ENTRIES
+    ) {
+      for (const [key, expiresAtMs] of this.lastAliveLocalThrottleUntilMs) {
+        if (nowMs >= expiresAtMs) {
+          this.lastAliveLocalThrottleUntilMs.delete(key);
+        }
+      }
+
+      if (
+        this.lastAliveLocalThrottleUntilMs.size >=
+        MAX_PROBE_LAST_ALIVE_LOCAL_THROTTLE_ENTRIES
+      ) {
+        const oldestKey: string | undefined = this.lastAliveLocalThrottleUntilMs
+          .keys()
+          .next().value;
+
+        if (oldestKey !== undefined) {
+          this.lastAliveLocalThrottleUntilMs.delete(oldestKey);
+        }
+      }
+    }
+
+    this.lastAliveLocalThrottleUntilMs.set(
+      probeIdKey,
+      nowMs + PROBE_LAST_ALIVE_LOCAL_THROTTLE_MS,
+    );
   }
 
   /*
@@ -494,41 +558,36 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   public async shouldSaveLastAlive(probeId: ObjectID): Promise<boolean> {
+    const probeIdKey: string = probeId.toString();
+    const nowMs: number = Date.now();
+
+    if (this.isLocallyThrottledForLastAlive(probeIdKey, nowMs)) {
+      return false;
+    }
+
     const now: Date = OneUptimeDate.getCurrentDate();
 
     try {
-      // before we hit the database, we need to check if the lastAlive was updated in Global Cache.
-      const previousLastAliveCheck: string | null =
-        await this.boundedCacheOperation(
-          "Probe last-alive cache read",
-          GlobalCache.getString(
-            PROBE_LAST_ALIVE_CACHE_NAMESPACE,
-            probeId.toString(),
-          ),
-        );
-
-      if (!previousLastAliveCheck) {
-        await this.saveLastAliveInCache(probeId, now);
-        return true;
-      }
-
-      const previousLastAliveCheckDate: Date | null = OneUptimeDate.fromString(
-        previousLastAliveCheck,
+      /*
+       * Atomic SET ... EX 30 NX: exactly one concurrent caller across all
+       * pods claims the 30-second window, preventing UPDATE "Probe" lock
+       * convoys when several requests from the same probe arrive at once.
+       */
+      const acquired: boolean = await this.boundedCacheOperation(
+        "Probe last-alive atomic throttle claim",
+        GlobalCache.setStringIfNotExists(
+          PROBE_LAST_ALIVE_CACHE_NAMESPACE,
+          probeIdKey,
+          OneUptimeDate.toString(now),
+          {
+            expiresInSeconds: PROBE_LAST_ALIVE_THROTTLE_SECONDS,
+          },
+        ),
       );
 
-      // if this date is within 30 seconds of current date, then we will not update the last alive.
-      if (previousLastAliveCheckDate) {
-        const diff: number = OneUptimeDate.getDifferenceInSeconds(
-          now,
-          previousLastAliveCheckDate,
-        );
+      this.setLocalLastAliveThrottle(probeIdKey, nowMs);
 
-        if (diff < 30) {
-          return false;
-        }
-      }
-
-      await this.saveLastAliveInCache(probeId, now);
+      return acquired;
     } catch (err) {
       // failed to hit the cache, so we will hit the database
       logger.error("Error in getting last alive from cache", {
@@ -761,6 +820,8 @@ export class Service extends ProjectReferencesService<Model> {
 
   // Best-effort: on failure the throttle simply expires on its own.
   private async clearLastAliveThrottle(probeId: ObjectID): Promise<void> {
+    this.lastAliveLocalThrottleUntilMs.delete(probeId.toString());
+
     try {
       await this.boundedCacheOperation(
         "Probe last-alive throttle clear",

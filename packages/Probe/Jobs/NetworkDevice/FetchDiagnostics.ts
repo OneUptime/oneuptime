@@ -1,6 +1,11 @@
 import { PROBE_INGEST_URL } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_10S_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
 import ServerBusy from "../../Utils/ServerBusy";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import NetworkPathMonitor, {
   NetworkPathMonitorOptions,
 } from "../../Utils/Monitors/MonitorTypes/NetworkPathMonitor";
@@ -82,8 +87,20 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_TEN_SECONDS,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:NetworkDeviceDiagnostics",
+        PROBE_CRON_JITTER_10S_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(
+          ProbePendingWorkFeature.NetworkDeviceDiagnostics,
+        )
+      ) {
+        return;
+      }
+
       if (isDiagnosticFetchInProgress) {
         logger.debug(
           "Previous network device diagnostic fetch is still in flight. Skipping this tick.",
@@ -92,6 +109,9 @@ const InitJob: VoidFunction = (): void => {
       }
 
       isDiagnosticFetchInProgress = true;
+      ProbePendingWorkGate.markPolled(
+        ProbePendingWorkFeature.NetworkDeviceDiagnostics,
+      );
 
       let jobs: Array<NetworkDeviceDiagnosticJob> = [];
 

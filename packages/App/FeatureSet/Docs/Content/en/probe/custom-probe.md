@@ -333,8 +333,8 @@ The probe reads its settings from its environment when it starts: change one, th
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | How many batches of monitors the probe checks at once. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | How many monitors are in a batch. |
+| `PROBE_MONITORING_WORKERS` | `10` | How many batches of monitors the probe checks at once. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | How many monitors are in a batch. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Retries after the first attempt of a failed monitor check, used when a step does not set its own retry count, so up to 4 attempts. `0` turns retries off. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Deadline for checking one monitor, after which the check is abandoned and retried next cycle. The default grows when the synthetic script timeout is raised, so a script is never cut short. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Timeout for synthetic monitor scripts, in milliseconds. |
@@ -444,7 +444,7 @@ A probe is **Behind** when its monitors wait more than a minute past their check
 
 A probe can also fall behind because OneUptime is not handing it its work: OneUptime's App replicas answer most probes' requests for work busy, and every probe falls behind at once. Its page then says so, and since when, in place of what to change on the probe. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again. On a self-hosted OneUptime, OneUptime Health in the Admin Dashboard names those App replicas and says what to do, starting with restarting them. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop), and each of those replicas writes a `Probe alarm:` line to its log.
 
-A probe checks up to `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitors at once, 10 with its defaults, and asks for more as soon as it has room. It asks for its monitors at the same moment of every minute, and when getting through what is due runs into the next minute, it asks earlier in the minute from then on, so its monitors are still checked every minute. It falls behind when more monitors are due than it can check, for example when many of their checks run until they time out. To let it catch up:
+A probe checks up to `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitors at once, 500 with its defaults, and asks for more as soon as it has room. It asks for its monitors at the same moment of every minute, and when getting through what is due runs into the next minute, it asks earlier in the minute from then on, so its monitors are still checked every minute. It falls behind when more monitors are due than it can check, for example when many of their checks run until they time out. To let it catch up:
 
 - Update the probe. An older probe asks for its monitors only once a minute, so it checks at most `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitors a minute.
 - Let it check more monitors at once: raise `PROBE_MONITORING_WORKERS`, then restart the probe. For the probes a self-hosted OneUptime runs, that is `GLOBAL_PROBE_1_MONITORING_WORKERS` in `config.env` with Docker Compose, or the probe's `monitoringWorkers` in the Helm chart's values.
