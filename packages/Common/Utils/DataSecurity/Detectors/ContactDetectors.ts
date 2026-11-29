@@ -6,9 +6,11 @@ import {
   digitsOnly,
   hasDigit,
   isPlaceholderDigits,
+  withEveryReading,
 } from "../Detector";
 import { isRealDate } from "../Validators";
 import { isTestStreetAddress } from "../Model/RecognizedEntity";
+import PercentDecodedText from "../PercentDecodedText";
 import IpCanonicalUtil from "../../IpCanonicalUtil";
 
 /*
@@ -125,9 +127,14 @@ export function isTestEmail(email: string): boolean {
   });
 }
 
-// An address in one spelling: lower case, and its accents composed (é as one character, not e and a mark).
+/*
+ * An address in one spelling: its percent-escapes read (jos%C3%A9 is josé,
+ * #11032), lower case, and its accents composed (é as one character, not e
+ * and a mark) - so an encoded address and the same address written plainly
+ * are one value, to a fingerprint, an allowed value and a test value alike.
+ */
 function normalizeEmail(value: string): string {
-  return value.normalize("NFC").toLowerCase();
+  return PercentDecodedText.readableOf(value).normalize("NFC").toLowerCase();
 }
 
 const emailDetector: DataTypeDetector = {
@@ -150,6 +157,14 @@ const emailDetector: DataTypeDetector = {
    * what an Email Address rule hides - is the encoded address whole.
    */
   readsPercentEncoded: true,
+  /*
+   * An address typed in fullwidth, as an input method in fullwidth mode
+   * types one (#11385): ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ, and jane＠example.com
+   * with its "@" alone in fullwidth. Read with the fullwidth ASCII block
+   * read as ASCII, it is jane@example.com, found on the characters it is
+   * typed with.
+   */
+  readsFullwidthLetters: true,
 };
 
 /*
@@ -632,11 +647,21 @@ const internationalPhoneDetector: DataTypeDetector = {
   isTestValue: isTestPhoneNumber,
   /*
    * In a percent-encoded URL too - /callback?phone=%2B44%2020%207946%200958
-   * - and in every script's digits (#11030): what a Phone Number rule
-   * hides, it finds in every reading (ScrubBuiltInPatterns).
+   * - and in every script's digits (#11030), as a query string writes it, a
+   * "+" for each space and its own "+" escaped (#11199):
+   * phone=%2B44+20+7946+0958, and typed wholly in fullwidth, as Japanese
+   * and Chinese text writes one, its plus sign, hyphens, parentheses and
+   * ideographic spaces too (#11115): ＋８１ ３－１２３４－５６７８ - its groups
+   * set apart by another dash as well, ＋８１ ３ー１２３４ー５６７８ or
+   * +44 20 7946‑0958, and the words beside it typed in fullwidth, ＴＥＬ
+   * (#11385). What a Phone Number rule hides, it finds in every reading
+   * (ScrubBuiltInPatterns).
    */
   readsPercentEncoded: true,
   readsDigitsOfEveryScript: true,
+  readsPlusAsSpace: true,
+  readsFullwidthForms: true,
+  readsFullwidthLetters: true,
 };
 
 /*
@@ -676,9 +701,12 @@ const nanpFormattedDetector: DataTypeDetector = {
   confidenceWithoutContext: DataConfidence.Medium,
   specificity: 2,
   isTestValue: isTestPhoneNumber,
-  // Percent-encoded, and in every script's digits, as internationalPhoneDetector.
+  // In every reading, as internationalPhoneDetector.
   readsPercentEncoded: true,
   readsDigitsOfEveryScript: true,
+  readsPlusAsSpace: true,
+  readsFullwidthForms: true,
+  readsFullwidthLetters: true,
 };
 
 // A UK mobile: 07 and nine more digits, often as 07xxx xxxxxx.
@@ -697,9 +725,12 @@ const ukMobileDetector: DataTypeDetector = {
   confidenceWithoutContext: DataConfidence.Low,
   specificity: 1,
   isTestValue: isTestPhoneNumber,
-  // Percent-encoded, and in every script's digits, as internationalPhoneDetector.
+  // In every reading, as internationalPhoneDetector.
   readsPercentEncoded: true,
   readsDigitsOfEveryScript: true,
+  readsPlusAsSpace: true,
+  readsFullwidthForms: true,
+  readsFullwidthLetters: true,
 };
 
 // Any national number of 9 to 12 digits, only next to phone words.
@@ -722,26 +753,31 @@ const nationalPhoneDetector: DataTypeDetector = {
   specificity: 1,
   isTestValue: isTestPhoneNumber,
   fieldValuePattern: /^\+?[0-9][0-9 ().-]{6,22}[0-9]$/,
-  // Percent-encoded, and in every script's digits, as internationalPhoneDetector.
+  // In every reading, as internationalPhoneDetector: phone+number=... is its words.
   readsPercentEncoded: true,
   readsDigitsOfEveryScript: true,
+  readsPlusAsSpace: true,
+  readsFullwidthForms: true,
+  readsFullwidthLetters: true,
 };
 
 /*
- * WHAT DATA SECURITY CALLS A PHONE NUMBER ON ITS OWN: an international
- * number, a North American one written as people write it, and a UK
- * mobile - every phone detector that needs no word around the value. A
- * Phone Number scrub rule hides what these find, as well as what its own
- * pattern does (Utils/Telemetry/ScrubBuiltInPatterns.ts, #11030), in every
- * reading they ask for. A national number of no particular shape is a
- * phone number only beside a word that says so (nationalPhoneDetector),
- * which a rule reading one value at a time does not weigh: the rule hides
- * it only where its own pattern does.
+ * WHAT DATA SECURITY CALLS A PHONE NUMBER: an international number, a
+ * North American one written as people write it, and a UK mobile, each on
+ * its own - and a national number of 9 to 12 digits of no other shape,
+ * beside a word that names it ("tel 02012345678", nationalPhoneDetector).
+ * A Phone Number scrub rule hides what these find, as well as what its
+ * own pattern does (Utils/Telemetry/ScrubBuiltInPatterns.ts, #11030), in
+ * every reading they ask for: the national number only with one of its
+ * words near it in the value the rule reads, as the scanner judges it
+ * (TextReadings.findDetectorRanges, #11114), so "order 02012345678" keeps
+ * its digits.
  */
 export const PHONE_NUMBER_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   internationalPhoneDetector,
   nanpFormattedDetector,
   ukMobileDetector,
+  nationalPhoneDetector,
 ];
 
 /*
@@ -1328,6 +1364,15 @@ const vinDetector: DataTypeDetector = {
   specificity: 2,
 };
 
+/*
+ * A postal code and a date of birth read however they are written
+ * (withEveryReading), as a phone number is: in every script's digits
+ * (#11200) - ١٩٨٥-٠٣-١٢ beside "date of birth" is the date it is, a UK
+ * postcode's digits in fullwidth ones its own - and in a URL (#11199):
+ * postcode=SW1A+2AA, dob=12%2F03%2F1985, date+of+birth=... And a street
+ * address, whose words a URL writes apart by %20 or "+" too:
+ * address=10+Downing+Street.
+ */
 export const CONTACT_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   emailDetector,
   unicodeEmailDetector,
@@ -1335,12 +1380,16 @@ export const CONTACT_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   nanpFormattedDetector,
   ukMobileDetector,
   nationalPhoneDetector,
-  streetAddressDetector,
-  ukPostcodeDetector,
-  canadaPostalCodeDetector,
-  usZipDetector,
-  numericBirthDateDetector,
-  writtenBirthDateDetector,
+  {
+    ...streetAddressDetector,
+    readsPercentEncoded: true,
+    readsPlusAsSpace: true,
+  },
+  withEveryReading(ukPostcodeDetector),
+  withEveryReading(canadaPostalCodeDetector),
+  withEveryReading(usZipDetector),
+  withEveryReading(numericBirthDateDetector),
+  withEveryReading(writtenBirthDateDetector),
   ipv4Detector,
   ipv6Detector,
   macDetector,

@@ -11,7 +11,7 @@
 
 ## How a check is judged
 
-Each check gives a result: a probe's answer, a script's return value, or the telemetry the check reads. The step's criteria then judge it in their order. The first criteria whose filters match decides what happens: it can change the monitor's status, open incidents and open alerts. The criteria after it are not looked at for that check.
+Each check gives a result: a probe's answer, a script's return value, or the telemetry the check reads. The step's criteria then judge it in their order. The first criteria whose filters match decides what happens: it can change the monitor's status, open incidents and open alerts. The criteria after it are not looked at for that check, unless it changes no status (`change_monitor_status` off): then the criteria after it that change the status are judged for the status alone, and the first of them that matches sets it. When none does, the monitor goes to its default status.
 
 ```mermaid title="How each check is judged"
 flowchart TB
@@ -182,7 +182,7 @@ Each item of `monitor_steps` is one thing to check:
 
 ### Settings of each monitor type
 
-Monitor types with more to set than an address keep their settings (a log query, a database connection, a cluster to watch) in an attribute of their own, as raw JSON written with `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` and `probe_status_monitor`.
+Monitor types with more to set than an address keep their settings (a log query, a database connection, a cluster to watch) in an attribute of their own, as raw JSON written with `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` and `probe_status_monitor`.
 
 Their JSON is the same as the dashboard's, keys in camelCase. An ID in it is written as the API writes one, `{ _type = "ObjectID", value = "..." }`. A Logs monitor that counts errors from one service:
 

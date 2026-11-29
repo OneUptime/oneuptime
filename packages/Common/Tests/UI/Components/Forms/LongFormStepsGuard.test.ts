@@ -91,6 +91,12 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     reason:
       "One question, what this maintenance affects, asked per kind of resource: every field is an optional picker, and one of them only shows with a monitor picked.",
   },
+  {
+    file: `${DASHBOARD}/Pages/Incidents/View/Index.tsx`,
+    form: "CardModelDetail: Affected Resources",
+    reason:
+      "One question, what this incident affects, asked as Declare Incident asks it: two optional pickers, the monitors and everything else. The status the monitors change to and whether their checks pause (#11141) belong to the monitors, right under them, and show only once a monitor is picked, so an incident with none is two rows.",
+  },
   ...["#1", "#2", "#3", "#4"].map((form: string): ListedForm => {
     return {
       file: `${DASHBOARD}/Components/OpenStack/Checks/OpenStackCheckFormModals.tsx`,
@@ -155,6 +161,12 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     form: "BasicFormModal: Security Events > Update Threat Intel Feed Credentials",
     reason:
       "Never more than three fields at once: the authentication mode, then either the API token or the basic auth username and password - the two are alternatives.",
+  },
+  {
+    file: `${DASHBOARD}/Pages/DataObservability/View/Settings.tsx`,
+    form: "BasicFormModal: Data Observability > Change Connection",
+    reason:
+      "Never more than three fields at once: who connects, then only that way's fields - a connection string, or a probe and the variable on it that holds one, or a Database Agent and the database on its server. The three ways are alternatives, and Connect a Database asks the same question on its Connection step; a step here would put a Next between choosing a way and the one field it needs.",
   },
   {
     file: `${DASHBOARD}/Pages/SecurityEvents/WatchlistView.tsx`,
@@ -383,6 +395,12 @@ export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
     form: "BasicForm: public-form",
     reason:
       "A public form whose questions are the customer's own design in Forms (an incident report or a maintenance request: title, description, their custom fields, the submitter's details, a CAPTCHA). Someone reporting an outage fills it in one go, in two columns on a wide screen; a Next before the submitter's details and the CAPTCHA would only slow that down.",
+  },
+  {
+    file: "packages/App/FeatureSet/Accounts/src/Components/FormFollowUp/FormFollowUpView.tsx",
+    form: "BasicForm: form-request-reply",
+    reason:
+      "The reply box under a request's conversation, built by the public form's own builder from the questions the server checks a reply with (getFormFollowUpReplyFields, buildPublicFormFields): a message and its files, two fields under the messages they answer. A Next between writing and attaching would split one message in two.",
   },
   {
     file: `${DASHBOARD}/Components/FormBuilder/Builder/FormPreviewModal.tsx`,

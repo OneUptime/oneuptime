@@ -219,6 +219,9 @@ var monitorStepsCheckOnValues = []string{
 	"SNMP OID Rate (per second)",
 	"SNMP Response Time (in ms)",
 	"SNMP Device Is Online",
+	"Device Is Reachable (ICMP)",
+	"ICMP Response Time (in ms)",
+	"ICMP Packet Loss (in %)",
 	"SNMP Walk Is Succeeding",
 	"SNMP Interface Is Down",
 	"SNMP Trap Received (Trap OID)",
@@ -233,6 +236,7 @@ var monitorStepsCheckOnValues = []string{
 	"SNMP Transceiver Past Warning Threshold",
 	"SNMP Transceiver Reading",
 	"SNMP Transceiver RX Power Drop (in dB)",
+	"SNMP Fibre Channel Counter (per second)",
 	"DNS Response Time (in ms)",
 	"DNS Is Online",
 	"DNS Record Value",
@@ -360,6 +364,7 @@ var monitorStepsSubConfigs = []monitorStepsSubConfig{
 	{"proxmox_monitor", "proxmoxMonitor"},
 	{"openstack_monitor", "openstackMonitor"},
 	{"vmware_monitor", "vmwareMonitor"},
+	{"xcp_ng_monitor", "xcpNgMonitor"},
 	{"docker_swarm_monitor", "dockerSwarmMonitor"},
 	{"ceph_monitor", "cephMonitor"},
 	{"storage_array_monitor", "storageArrayMonitor"},
@@ -1181,6 +1186,7 @@ func monitorStepsStepSchema() schema.NestedAttributeObject {
 		"proxmox_monitor":              "Raw JSON escape hatch for the Proxmox monitor config (clusterIdentifier, ...). rollingTime takes the values listed for `metric_monitor`, read the same way.",
 		"openstack_monitor":            "Raw JSON escape hatch for the OpenStack monitor config (cloudIdentifier, resourceFilters, ...). rollingTime takes the values listed for `metric_monitor`, read the same way.",
 		"vmware_monitor":               "Raw JSON escape hatch for the VMware monitor config (vcenterIdentifier, resourceFilters, ...). rollingTime takes the values listed for `metric_monitor`, read the same way.",
+		"xcp_ng_monitor":               "Raw JSON escape hatch for the XCP-ng monitor config (poolIdentifier - the pool's UUID, resourceFilters, ...). rollingTime takes the values listed for `metric_monitor`, read the same way.",
 		"docker_swarm_monitor":         "Raw JSON escape hatch for the Docker Swarm monitor config (clusterIdentifier, ...). rollingTime takes the values listed for `metric_monitor`, read the same way.",
 		"ceph_monitor":                 "Raw JSON escape hatch for the Ceph monitor config (clusterIdentifier, ...). rollingTime takes the values listed for `metric_monitor`, read the same way.",
 		"storage_array_monitor":        "Raw JSON escape hatch for the Storage Array monitor config (arrayIdentifier, storageSystem, resourceFilters, ...). rollingTime takes the values listed for `metric_monitor`, read the same way.",
@@ -2682,14 +2688,33 @@ func monitorStepsActiveHoursToAPI(attrs map[string]attr.Value, timezone string) 
 		})
 	}
 
+	// The type under its name and under its older spelling, as the server
+	// sends a restriction since OneUptime/oneuptime#11269: every server reads
+	// restictionType, and a newer one restrictionType.
 	return map[string]interface{}{
 		"_type": "RestrictionTimes",
 		"value": map[string]interface{}{
+			"restrictionType":        "Weekly",
 			"restictionType":         "Weekly",
 			"dayRestrictionTimes":    nil,
 			"weeklyRestrictionTimes": windows,
 		},
 	}
+}
+
+// monitorStepsRestrictionType reads a restriction's type as the server
+// does: under restrictionType, else under restictionType, its older
+// spelling (OneUptime/oneuptime#11269). "" for neither.
+func monitorStepsRestrictionType(value map[string]interface{}) string {
+	for _, key := range []string{"restrictionType", "restictionType"} {
+		if text, ok := value[key].(string); ok {
+			switch text {
+			case "None", "Daily", "Weekly":
+				return text
+			}
+		}
+	}
+	return ""
 }
 
 // A window of the hours: the minute of the week it opens, Monday 00:00 is 0.
@@ -2748,7 +2773,7 @@ func monitorStepsActiveHoursFromAPI(stored map[string]interface{}, timezone stri
 
 	windows := []monitorStepsHoursWindow{}
 
-	switch value["restictionType"] {
+	switch monitorStepsRestrictionType(value) {
 	case "Daily":
 		daily, ok := value["dayRestrictionTimes"].(map[string]interface{})
 		if !ok {

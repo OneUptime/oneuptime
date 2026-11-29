@@ -11,7 +11,7 @@
 
 ## Come viene giudicato un controllo
 
-Ogni controllo dà un risultato: la risposta di una sonda, il valore restituito da uno script o la telemetria che il controllo legge. I criteri del passaggio lo giudicano poi nel loro ordine. Il primo criterio i cui filtri corrispondono decide cosa succede: può cambiare lo stato del monitor, aprire incidenti e aprire avvisi. I criteri che lo seguono non vengono considerati per quel controllo.
+Ogni controllo dà un risultato: la risposta di una sonda, il valore restituito da uno script o la telemetria che il controllo legge. I criteri del passaggio lo giudicano poi nel loro ordine. Il primo criterio i cui filtri corrispondono decide cosa succede: può cambiare lo stato del monitor, aprire incidenti e aprire avvisi. I criteri che lo seguono non vengono considerati per quel controllo, a meno che non cambi alcuno stato (`change_monitor_status` disattivato): allora i criteri che lo seguono e cambiano lo stato vengono giudicati solo per lo stato, e il primo di essi che corrisponde lo imposta. Se nessuno lo fa, il monitor passa al suo stato predefinito.
 
 ```mermaid title="Come viene giudicato ogni controllo"
 flowchart TB
@@ -182,7 +182,7 @@ Ogni elemento di `monitor_steps` è una cosa da controllare:
 
 ### Impostazioni di ogni tipo di monitor
 
-I tipi di monitor con più da impostare di un indirizzo tengono le loro impostazioni (una query sui log, una connessione a un database, un cluster da sorvegliare) in un attributo proprio, come JSON grezzo scritto con `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` e `probe_status_monitor`.
+I tipi di monitor con più da impostare di un indirizzo tengono le loro impostazioni (una query sui log, una connessione a un database, un cluster da sorvegliare) in un attributo proprio, come JSON grezzo scritto con `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` e `probe_status_monitor`.
 
 Il loro JSON è lo stesso della dashboard, con le chiavi in camelCase. Un ID al suo interno si scrive come lo scrive l'API: `{ _type = "ObjectID", value = "..." }`. Un monitor Logs che conta gli errori di un servizio:
 

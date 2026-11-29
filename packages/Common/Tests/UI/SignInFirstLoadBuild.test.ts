@@ -57,12 +57,36 @@ const COMMON_ROOT: string = path.resolve(__dirname, "..", "..");
  * Database Health metric catalog a Database Health step named its
  * collection groups from, which each had been kept out on its own before.
  *
+ * Every form brought the warning under a name field when another record has
+ * the name (#10761), with the API it asks through, which no sign-in page's
+ * form draws: it loads with the first form that has such a field
+ * (DuplicateNameField). A form's entity dropdown does the same
+ * (FormEntityDropdownFirstLoadBuild.test.ts; Table's filters still bring it
+ * here). The crash screen every page is drawn inside wrote its support
+ * bundle with a module it brought along: the bundle is written only when
+ * asked for, and its module loads as the screen's support part is drawn
+ * (ErrorBoundary).
+ *
  * Every model's lists are read with the product levels (#10289), which read
  * every product's tables (Types/Product/ProductRecordTables), and that file
  * built, as it loaded, the tables of no product with why each is - which
  * only the tests that hold every table to a product read. They are a file
  * of their own (Types/Product/TablesOfNoProduct), not built from these
  * modules at all.
+ *
+ * Through FormField every form brought the color field, with its custom
+ * color panel and the color math they read, though no sign-in page's form
+ * picks a color: it loads with the first form that has a color field
+ * (LazyColorPicker), and so does the icon field, with its grid of every
+ * icon (LazyIconPicker). The key/value list does as well (LazyDictionary),
+ * which Table's filters still bring here
+ * (FormEntityDropdownFirstLoadBuild.test.ts holds a form to all three).
+ *
+ * PermissionGate, which every button and form asks, weighed one record's
+ * labels and owners as well (#11259, #11435, #11436): the locks of a
+ * record's list and its page, with the server's answer for who owns it, of
+ * which no sign-in page shows one. Those are a module of their own
+ * (RecordLocks), which only the pages that show records import.
  *
  * Built here as the frontends build (the shared esbuild config, for
  * production), with these modules as the entry, and read from esbuild's
@@ -85,6 +109,8 @@ const SHARED_MODULES: ReadonlyArray<string> = [
   "UI/Utils/Telemetry/Telemetry",
   // The logo at the top of every sign-in page.
   "UI/Components/ProductLogo/ProductLogo",
+  // What every page is drawn inside, with the screen it shows on a crash.
+  "UI/Components/ErrorBoundary",
 ];
 
 interface NamedExports {
@@ -119,6 +145,21 @@ interface LeftOut {
 }
 
 const LEFT_OUT: ReadonlyArray<LeftOut> = [
+  {
+    name: "the color field, loaded by the first form that picks a color",
+    path: "UI/Components/Forms/Fields/ColorPicker.tsx",
+    isLoadedWhenNeeded: true,
+  },
+  {
+    name: "the color field's custom color panel",
+    path: "UI/Components/ColorPicker/CustomColorPanel.tsx",
+    isLoadedWhenNeeded: true,
+  },
+  {
+    name: "the icon field, loaded by the first form that picks an icon",
+    path: "UI/Components/Forms/Fields/IconPicker.tsx",
+    isLoadedWhenNeeded: true,
+  },
   {
     name: "posthog-js, which loads once analytics starts",
     path: "node_modules/posthog-js/",
@@ -222,6 +263,21 @@ const LEFT_OUT: ReadonlyArray<LeftOut> = [
   {
     name: "the kinds of record the people picker searches, with their models",
     path: "UI/Components/PeoplePicker/PeoplePickerKinds.ts",
+    isLoadedWhenNeeded: true,
+  },
+  {
+    name: "the warning under a name field when another record has the name, for a form of a kind with a name of its own (#10761)",
+    path: "UI/Components/Forms/DuplicateNameNotice.tsx",
+    isLoadedWhenNeeded: true,
+  },
+  {
+    name: "the API that warning asks about a name through",
+    path: "UI/Utils/UniqueNamesApi.ts",
+    isLoadedWhenNeeded: true,
+  },
+  {
+    name: "the support bundle, which the crash screen writes only when asked for one",
+    path: "UI/Utils/ErrorSupportBundle.ts",
     isLoadedWhenNeeded: true,
   },
   {
@@ -352,6 +408,16 @@ const LEFT_OUT: ReadonlyArray<LeftOut> = [
   {
     name: "the ciphers crypto-js's index brought (AES, Triple DES, Blowfish, RC4, Rabbit)",
     path: "node_modules/crypto-js/cipher-core.js",
+    isLoadedWhenNeeded: false,
+  },
+  {
+    name: "the locks a record's labels and owners put on it and its parts, which only a page that shows records reads",
+    path: "UI/Utils/RecordLocks.ts",
+    isLoadedWhenNeeded: false,
+  },
+  {
+    name: "the server's answer for who owns a record, which those locks weigh",
+    path: "Types/RecordAccess/RecordOwnership.ts",
     isLoadedWhenNeeded: false,
   },
 ];

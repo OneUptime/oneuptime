@@ -8,6 +8,7 @@ Gebruik een formulier als de mensen die een probleem opmerken, of een wijziging 
 - [Uw eerste formulier maken](#uw-eerste-formulier-maken): Van een leeg formulier naar een link die u kunt delen.
 - [Een formulier bouwen](/docs/forms/building): Vragen, antwoordtypen, verborgen vragen, sjablonen en huisstijl.
 - [Wat een inzending aanmaakt](/docs/forms/on-submit): Hoe de antwoorden en de instellingen een incident of een onderhoudsgebeurtenis worden.
+- [Een inzending opvolgen](/docs/forms/follow-ups): Wie verstuurt, volgt de eigen aanvraag, schrijft uw team en voegt anderen toe.
 - [Delen & beveiliging](/docs/forms/sharing-and-security): De link, de IP-toelatingslijst, snelheidslimieten en probleemoplossing.
 :::
 
@@ -19,12 +20,12 @@ flowchart TB
     page -->|Verzenden| checks["Beveiliging en<br/>controle van de antwoorden"]
     checks --> submission["Inzending, bewaard<br/>bij het formulier"]
     submission --> target{"Elke inzending maakt aan"}
-    target -->|Incident| incident["Incident, verborgen<br/>op statuspagina's"]
-    target -->|Waarschuwing| alert["Waarschuwing, na te kijken<br/>door haar eigenaren"]
-    target -->|Gepland onderhoud| event["Onderhoudsgebeurtenis,<br/>verborgen tenzij ingesteld"]
+    target -->|Incident| incident["Incident,<br/>verborgen op<br/>statuspagina's"]
+    target -->|Waarschuwing| alert["Waarschuwing,<br/>na te kijken door<br/>haar eigenaren"]
+    target -->|Gepland onderhoud| event["Onderhoudsgebeurtenis,<br/>verborgen tenzij<br/>ingesteld"]
     incident --> response["Dienstbeleid en<br/>regels worden uitgevoerd"]
     alert --> response
-    incident --> note["Privénotitie: wie het verzond,<br/>overige antwoorden"]
+    incident --> note["Privénotitie:<br/>wie het verzond,<br/>overige antwoorden"]
     alert --> note
     event --> note
 ```
@@ -290,6 +291,7 @@ De oude dashboardpagina's verwijzen door naar de nieuwe.
 :::cards
 - [Een formulier bouwen](/docs/forms/building): Vragen, antwoordtypen, gekoppelde velden, aangepaste velden en het voorbeeld.
 - [Wat een inzending aanmaakt](/docs/forms/on-submit): Hoe de antwoorden en de instellingen onder Bij verzenden een incident of onderhoudsgebeurtenis worden.
+- [Een inzending opvolgen](/docs/forms/follow-ups): Wie verstuurt, volgt de eigen aanvraag, schrijft uw team en voegt anderen toe.
 - [Delen & beveiliging](/docs/forms/sharing-and-security): De link, de IP-toelatingslijst, snelheidslimieten, de captcha en probleemoplossing.
 - [Een incident melden](/docs/incidents/declaring-incidents): De andere manieren om incidenten te melden.
 :::

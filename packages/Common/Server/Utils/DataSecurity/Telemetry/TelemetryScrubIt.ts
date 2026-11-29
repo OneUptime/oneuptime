@@ -47,7 +47,9 @@ import {
 } from "./TelemetryScrubPlan";
 import { ScrubProofRowReader } from "./TelemetryScrubProof";
 import {
+  pickUnprovenScrubRuleCandidate,
   planScrubRuleCandidates,
+  ScrubPlanFinding,
   ScrubRuleCandidate,
   ScrubRuleSource,
 } from "./TelemetryScrubPlanner";
@@ -190,23 +192,28 @@ export async function planProvenScrubItRule(data: {
           })
         : null;
 
-    candidate =
-      planScrubRuleCandidates({
-        finding: {
+    const finding: ScrubPlanFinding = {
+      dataTypeId: data.dataTypeId,
+      dataCategory: record?.dataCategory || null,
+      location: data.location,
+      target: data.target,
+      projectType:
+        record?.projectType ||
+        (await readProjectDataTypePattern({
+          projectId: data.projectId,
           dataTypeId: data.dataTypeId,
-          dataCategory: record?.dataCategory || null,
-          location: data.location,
-          target: data.target,
-          projectType:
-            record?.projectType ||
-            (await readProjectDataTypePattern({
-              projectId: data.projectId,
-              dataTypeId: data.dataTypeId,
-            })),
-        },
+        })),
+    };
+
+    // A secret in an attribute is hidden whole: no record proves a pattern (#11458).
+    candidate = pickUnprovenScrubRuleCandidate({
+      candidates: planScrubRuleCandidates({
+        finding,
         securityEventsSources: sources?.isChecked ? sources.sources : [],
         serviceId: scope.serviceId?.toString().toLowerCase() || null,
-      })[0] || null;
+      }),
+      finding,
+    });
 
     if (!candidate) {
       // Throws, saying why no rule can hide this data.
@@ -267,15 +274,25 @@ export async function planProvenScrubItRule(data: {
 async function propsFor(data: {
   projectId: ObjectID;
   userId?: ObjectID | undefined;
+  callerProps?: DatabaseCommonInteractionProps | undefined;
 }): Promise<DatabaseCommonInteractionProps> {
-  if (!data.userId) {
-    return { isRoot: true };
+  if (data.userId) {
+    return await WorkspaceActionAuthorization.getProjectMemberProps({
+      userId: data.userId,
+      projectId: data.projectId,
+    });
   }
 
-  return await WorkspaceActionAuthorization.getProjectMemberProps({
-    userId: data.userId,
-    projectId: data.projectId,
-  });
+  /*
+   * No person pressed: a project API key, through the API (#10378). The
+   * rule is made with the key's own props - never as OneUptime, which let a
+   * key that may make one kind of scrub rule make any kind.
+   */
+  if (data.callerProps && !data.callerProps.isRoot) {
+    return data.callerProps;
+  }
+
+  return { isRoot: true };
 }
 
 function idOf(rule: LogScrubRule | TraceScrubRule): string {
@@ -295,6 +312,8 @@ function idOf(rule: LogScrubRule | TraceScrubRule): string {
 export async function saveProvenScrubItRule(data: {
   projectId: ObjectID;
   userId?: ObjectID | undefined;
+  // The caller's own props, when no person asked (propsFor, #10378).
+  callerProps?: DatabaseCommonInteractionProps | undefined;
   planned: Pick<
     ProvenScrubItRule,
     "signal" | "plan" | "scope" | "name" | "description" | "proof"
@@ -372,6 +391,12 @@ export async function saveProvenScrubItRule(data: {
 export async function scrubFindingWithProvenRule(data: {
   projectId: ObjectID;
   userId?: ObjectID | undefined;
+  /*
+   * The caller's own props, when no person pressed - a project API key,
+   * through the API (#10378): the rule is made with them, never as
+   * OneUptime (propsFor).
+   */
+  callerProps?: DatabaseCommonInteractionProps | undefined;
   findingId?: string | null | undefined;
   kind: DataStoreKind;
   dataTypeId: string;
@@ -423,6 +448,7 @@ export async function scrubFindingWithProvenRule(data: {
     ...(await saveProvenScrubItRule({
       projectId: data.projectId,
       userId: data.userId,
+      callerProps: data.callerProps,
       planned,
     })),
     isProven: Boolean(planned.proof),

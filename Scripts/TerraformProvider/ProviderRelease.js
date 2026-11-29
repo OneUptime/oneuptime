@@ -34,6 +34,13 @@
  *       its signature, and every file it lists, as it lists them. The script
  *       checks this before it pushes anything. Exits 1 and says what is
  *       wrong when they are not.
+ *   upload-plan <release.json> <file>...
+ *       What uploading the files to a draft takes, a line a file:
+ *       `keep <name>`, `upload <url> <file>` or `replace <asset id> <url>
+ *       <file>`, each URL the draft's own, by its id. Exits 1 with
+ *       `refused <why>`, and no step, for a release that is not a draft: the
+ *       guard that a published release's assets are never uploaded over
+ *       (#11016).
  *   check-uploaded <release.json> <file>...
  *       Whether a draft holds exactly the files built for it: their names,
  *       sizes and SHA-256s, and nothing else. Exits 1 and says what differs
@@ -53,7 +60,6 @@
 
 "use strict";
 
-const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -61,6 +67,11 @@ const {
   compareVersions,
   parseVersion,
 } = require("../Release/GenerateReleaseNotes");
+// What every upload to a GitHub release follows, OneUptime's own too.
+const ReleaseAssets = require("../Release/ReleaseAssets");
+
+const { assetsByName, describeFile, isDraft, parseSums, sha256OfAsset } =
+  ReleaseAssets;
 
 const PROVIDER = "terraform-provider-oneuptime";
 
@@ -73,47 +84,6 @@ function sumsName(version) {
 
 function signatureName(version) {
   return `${sumsName(version)}.sig`;
-}
-
-// GitHub's REST API says `draft`, gh's --json says `isDraft`.
-function isDraft(release) {
-  return Boolean(release.draft === undefined ? release.isDraft : release.draft);
-}
-
-/*
- * The SHA-256 GitHub keeps of an asset, "sha256:<hex>", as hex; null for one
- * it keeps none of (GitHub has kept them only since mid 2025).
- */
-function sha256OfAsset(asset) {
-  const digest = asset ? asset.digest : null;
-  if (typeof digest !== "string" || !digest.startsWith("sha256:")) {
-    return null;
-  }
-  return digest.slice("sha256:".length).toLowerCase();
-}
-
-/*
- * The files a SHA256SUMS lists, name to SHA-256. A line is a hash and a
- * name, as GoReleaser and sha256sum write it; "*" before the name is
- * sha256sum's binary mode.
- */
-function parseSums(text) {
-  const sums = new Map();
-  for (const line of String(text || "").split(/\r?\n/)) {
-    const match = /^([0-9a-fA-F]{64})[ \t]+\*?(\S.*?)\s*$/.exec(line);
-    if (match) {
-      sums.set(match[2], match[1].toLowerCase());
-    }
-  }
-  return sums;
-}
-
-function assetsByName(release) {
-  return new Map(
-    ((release && release.assets) || []).map((asset) => {
-      return [asset.name, asset];
-    }),
-  );
 }
 
 /*
@@ -157,22 +127,6 @@ function problemsOfPublishedRelease(release, version, sumsText) {
   }
 
   return problems;
-}
-
-function sha256OfFile(file) {
-  return crypto
-    .createHash("sha256")
-    .update(fs.readFileSync(file))
-    .digest("hex");
-}
-
-// A built file as differencesFromBuilt compares it.
-function describeFile(file) {
-  return {
-    name: path.basename(file),
-    size: fs.statSync(file).size,
-    sha256: sha256OfFile(file),
-  };
 }
 
 /*
@@ -234,51 +188,28 @@ function differencesFromBuilt(release, files) {
   if (!release) {
     return ["there is no release"];
   }
+  return [
+    ...(isDraft(release)
+      ? []
+      : ["it is published: a run only ever uploads to a draft of its own"]),
+    ...ReleaseAssets.differencesFromFiles(release, files, { only: true }),
+  ];
+}
 
-  const differences = [];
-  if (!isDraft(release)) {
-    differences.push(
-      "it is published: a run only ever uploads to a draft of its own",
-    );
-  }
-
-  const assets = assetsByName(release);
-  for (const file of files) {
-    const asset = assets.get(file.name);
-    if (!asset) {
-      differences.push(`${file.name} is not on it`);
-      continue;
-    }
-    if (asset.state && asset.state !== "uploaded") {
-      differences.push(
-        `${file.name} did not finish uploading (${asset.state})`,
-      );
-    }
-    if (asset.size !== file.size) {
-      differences.push(
-        `${file.name} is ${asset.size} bytes there, and ${file.size} as built`,
-      );
-    }
-    const actual = sha256OfAsset(asset);
-    if (actual && actual !== file.sha256) {
-      differences.push(
-        `${file.name} has SHA-256 ${actual} there, and ${file.sha256} as built`,
-      );
-    }
-  }
-
-  const built = new Set(
-    files.map((file) => {
-      return file.name;
-    }),
-  );
-  for (const name of assets.keys()) {
-    if (!built.has(name)) {
-      differences.push(`${name} is on it, and this run did not build it`);
-    }
-  }
-
-  return differences;
+/*
+ * What uploading the files built for a release to its draft takes, one step
+ * a file, without ever changing a published release (#11016): keep, upload
+ * or replace, each to the draft's own upload URL, by its id
+ * (ReleaseAssets.uploadPlan). A release that is not a draft gets no step at
+ * all: gh's `release upload <tag> --clobber` replaced the assets of one
+ * (OneUptime/terraform-provider-oneuptime#20). `files` are describeFile's,
+ * each with its `path`.
+ */
+function uploadPlan(release, files) {
+  return ReleaseAssets.uploadPlan(release, files, {
+    published:
+      "it is published, and a published release is never changed: the registries have read its assets",
+  });
 }
 
 function versionParts(version) {
@@ -340,6 +271,7 @@ const USAGE = `Usage:
   ProviderRelease.js asset-id <release.json> <name>
   ProviderRelease.js check-published <version> <release.json> <SHA256SUMS>
   ProviderRelease.js check-built <version> <file>...
+  ProviderRelease.js upload-plan <release.json> <file>...
   ProviderRelease.js check-uploaded <release.json> <file>...
   ProviderRelease.js previous <version> <releases.json>
   ProviderRelease.js latest <version> <releases.json>`;
@@ -389,6 +321,32 @@ function main(argv, out = process.stdout, err = process.stderr) {
       );
       problems.forEach(say);
       return problems.length > 0 ? 1 : 0;
+    }
+    case "upload-plan": {
+      if (args.length < 2) {
+        break;
+      }
+      const [releaseFile, ...files] = args;
+      const plan = uploadPlan(
+        readJson(releaseFile),
+        files.map((file) => {
+          return { ...describeFile(file), path: file };
+        }),
+      );
+      if (plan.refused) {
+        say(`refused ${plan.refused}`);
+        return 1;
+      }
+      for (const step of plan.steps) {
+        if (step.action === "keep") {
+          say(`keep ${step.name}`);
+        } else if (step.action === "upload") {
+          say(`upload ${step.url} ${step.path}`);
+        } else {
+          say(`replace ${step.assetId} ${step.url} ${step.path}`);
+        }
+      }
+      return 0;
     }
     case "check-uploaded": {
       if (args.length < 2) {
@@ -444,4 +402,5 @@ module.exports = {
   sha256OfAsset,
   signatureName,
   sumsName,
+  uploadPlan,
 };

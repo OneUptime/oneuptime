@@ -1,10 +1,10 @@
 # Kontroller og problemer i Datasikkerhet
 
-Datasikkerhet kjører 34 kontroller på hvert datalager, i ni grupper. En kontroll leser det som er kjent om ett datalager – hvordan det er konfigurert, hva som er funnet i det, hvem som kan nå det, hvor det befinner seg – og består, feiler eller kan ikke avgjøre. En kontroll som feiler, åpner ett problem på datalageret, og problemet lukkes av seg selv når kontrollen består. Denne siden viser hver kontroll, hvordan alvorlighetsgraden og risikoscoren til et problem beregnes, og hva som skjer med et problem gjennom livsløpet. Sikkerhetshendelser, Network Flows og sikkerhetsadressehvelvet er OneUptimes egne, oppbevart for sikkerheten din: oppgitt, aldri skannet eller kontrollert (se [Datalagre OneUptime oppbevarer for sikkerheten din](/docs/data-security/compliance#datalagre-oneuptime-oppbevarer-for-sikkerheten-din)).
+Datasikkerhet kjører 35 kontroller på hvert datalager, i ni grupper. En kontroll leser det som er kjent om ett datalager – hvordan det er konfigurert, hva som er funnet i det, hvem som kan nå det, hvor det befinner seg – og består, feiler eller kan ikke avgjøre. En kontroll som feiler, åpner ett problem på datalageret, og problemet lukkes av seg selv når kontrollen består. Denne siden viser hver kontroll, hvordan alvorlighetsgraden og risikoscoren til et problem beregnes, og hva som skjer med et problem gjennom livsløpet. Sikkerhetshendelser, Network Flows og sikkerhetsadressehvelvet er OneUptimes egne, oppbevart for sikkerheten din: oppgitt, aldri skannet eller kontrollert (se [Datalagre OneUptime oppbevarer for sikkerheten din](/docs/data-security/compliance#datalagre-oneuptime-oppbevarer-for-sikkerheten-din)).
 
 :::cards
 - [Hvordan en kontroll avgjør](#hvordan-en-kontroll-avgjør): Bestått, feilet eller kan ikke avgjøre, og hvor alvorlig en feil er.
-- [Hver kontroll](#hver-kontroll): Alle 34, med hva hver av dem kontrollerer og hvordan det fikses.
+- [Hver kontroll](#hver-kontroll): Alle 35, med hva hver av dem kontrollerer og hvordan det fikses.
 - [Risikoscore](#risikoscore): Hvordan problemer ordnes innenfor en alvorlighetsgrad.
 - [Hva som skjer med et problem](#hva-som-skjer-med-et-problem): Åpent, løst, godtatt, ikke et problem, hvordan hvert ble løst, og rettelser som følges helt til produksjon.
 - [Analysen fra OneUptime AI](#analysen-fra-oneuptime-ai): Om et problem er reelt, hva det setter i fare, hva fiksen ville ødelegge og den korteste veien til fikset.
@@ -22,6 +22,8 @@ Hver kontroll leser fakta om et datalager og svarer på én av fire måter:
 | Feilet | Kontrollen finner problemet, og sier hva den så i én setning: problemets bevis. | Et problem åpnes, eller det åpne oppdateres. |
 | Kan ikke avgjøre | En opplysning kunne ikke leses: en tillatelse rollen ikke har, et kall som feilet. | Ingenting endres: et åpent problem forblir åpent, fordi ingen kan slutte at et problem er løst når OneUptime ikke kunne se. |
 | Gjelder ikke | Datalagerets type har ingen slik innstilling. | Et åpent problem blir løst. |
+
+Et faktum som ikke kan vites fra der det ble lest, gjettes heller aldri: om internett når et datalager som ble spurt fra innsiden av nettverket ditt, eller om den anonyme brukeren til en klynge kan skrive, noe bare en skriving ville vise. Kontrollen kan ikke avgjøre det, og den linjen i **Konfigurasjon** for datalageret viser **Kan ikke kontrolleres**.
 
 ### Alvorlighetsgraden følger dataene
 
@@ -45,6 +47,7 @@ Alvorlighetsgraden er oppgitt for data som er Begrenset, Konfidensiell, Intern o
 | Et øyeblikksbilde av det kan gjenopprettes av hvem som helst (`snapshot-public`) | Database, øyeblikksbilde | Et øyeblikksbilde av databasen er delt offentlig, så enhver skykonto kan gjenopprette en full kopi. | Kritisk / Kritisk / Kritisk / Høy | Gjør øyeblikksbildet privat. |
 | Et øyeblikksbilde av det er delt med andre kontoer (`snapshot-shared-externally`) | Database, øyeblikksbilde | Et øyeblikksbilde av databasen er delt med kontoer utenfor de tilkoblede. | Høy / Høy / Middels / Lav | Slutt å dele øyeblikksbildet med kontoene som ikke skal ha det. |
 | Kontoer utenfor organisasjonen din kan nå det (`shared-with-external-accounts`) | Alle datalagre unntatt telemetri | Datalagerets policy gir tilgang til kontoer, leietakere eller prosjekter som ikke er koblet til OneUptime. | Høy / Høy / Middels / Lav | Gå gjennom hver ekstern prinsipal, og fjern dem som ikke trenger tilgang. |
+| Alle som når det, kan lese det uten påloggingsinformasjon (`readable-without-credentials`) | søk | Det svarte OneUptime uten påloggingsinformasjon: alle som kan nå adressen, kan lese dataene og endre dem hvis det ikke har noen tilgangskontroll i det hele tatt. | Kritisk / Høy / Middels / Lav | Slå på sikkerheten i klyngen, ta alle roller fra den anonyme brukeren, og gi hver applikasjon sin egen skrivebeskyttede bruker. En klynge som tar imot skrivinger uten påloggingsinformasjon, er Kritisk for data som er Begrenset og Konfidensiell, og Høy for alle andre. |
 
 ### Kryptering
 
@@ -123,7 +126,7 @@ risk = severity + 10 × exposure + 6 × volume + 5 × activity + 4 × production
 | Faktor | Poeng |
 | --- | --- |
 | Alvorlighetsgrad | 75 for Kritisk, 50 for Høy, 25 for Middels, 0 for Lav |
-| Eksponering | 10 for Offentlig, 8 for Andre kontoer, 6 for Tilgjengelig fra internett, 3 for Ukjent, 0 for Privat |
+| Eksponering | 10 for Offentlig, 8 for Andre kontoer, 6 for Tilgjengelig fra internett, 3 for Ukjent, Ikke kontrollert ennå eller Kan ikke kontrolleres, 0 for Privat |
 | Volum | Opptil 6, etter datalagerets anslåtte antall sensitive poster på en logaritmisk skala: 1 for 10 poster, 3 for 1 000, 5 for en million, 6 for ti millioner eller mer |
 | Aktivitet | 5 når Security Operations har sett deteksjoner på datalageret den siste uken |
 | Produksjon | 4 for et datalager i produksjon |
@@ -269,7 +272,7 @@ Et telemetriproblem - **Sensitive data havner i telemetrien din** eller **Hemmel
 
 - **Hva og hvor.** Hver datatype med sin sensitivitet, og stedet i telemetrien der den ligger: et attributt som `attributes.user.pps`, teksten i en logglinje, meldingen i et unntak, en prompt. Under, hvor mange av prøveverdiene som samsvarte, når en skanning sist så den, og de maskerte prøvene. Tjenesten, eller RUM-applikasjonen, lenker til loggene, sporene, målingene, unntakene eller øktavspillingene sine.
 - **Postene dataene ble sett i.** **Vis postene de ble sett i** viser nettopp postene den siste skanningen fant dataene i - hver skanning lagrer opptil 10 av dem med funnet - eller, for et funn fra før skanningene lagret dem, postene som ble skrevet i timen den skanningen leste. Hver viser linjen sin - en logglinje, et spans attributt, et unntaks melding, en prompt - kuttet rundt dataene, som er uthevet, med hver sensitive verdi i den maskert slik et funns prøver er, og sier hva posten er (en logglinje og alvorlighetsgraden, et span og navnet, et unntak og typen, et AI-kall, en økt, et datapunkt i en måling og målingen), når den ble skrevet og hvilken tjeneste som sendte den. Hver åpnes der OneUptime allerede viser den: **Åpne spor** fokuserer sporvisningen på spanet, **Åpne i Logger** åpner nettopp den linjen i loggutforskeren, over linjene fra spanet dens i minuttene rundt den, **Åpne unntak** viser unntakets gruppe, **Åpne øktavspilling** spiller av økten, og **Åpne i Målinger** åpner målingsutforskeren på punktets måling, gruppert etter attributtet dataene ligger under. De tre første postene vises, resten er ett klikk unna, og det første funnet viser postene sine når siden åpnes. Når telemetriens oppbevaring ikke lenger beholder dem, sier funnet det og viser de maskerte prøvene sine i stedet.
-- **Rens.** Ved siden av hvert funn som ennå ikke er maskert, lager **Rens** regelen som maskerer det ved inntak (se [Rens](/docs/data-security/telemetry#rens)). Der ingen regel kan det, som for navnet til en måling eller detaljene til selve økten, sier den hvorfor i stedet. På navnet til en måling kan **Forkast denne målingen** slutte å lagre disse målingene til koden er rettet (se [Forkast denne målingen](/docs/data-security/telemetry#forkast-denne-målingen)). Et funn som allerede er renset, blir stående i listen, merket **Renset** (**Forkastet** for navnet til en måling), så du ser hva som gjenstår. Problemet løses av seg selv så snart alle funn bak det er renset og datalageret kontrolleres på nytt.
+- **Rens.** Ved siden av hvert funn som ennå ikke er maskert, lager **Rens** regelen som maskerer det ved inntak (se [Rens](/docs/data-security/telemetry#rens)). Der ingen regel kan det, som for navnet til en måling eller brukeren, egenskapene og attributtene til en økt, sier den hvorfor i stedet. På navnet til en måling kan **Forkast denne målingen** slutte å lagre disse målingene til koden er rettet (se [Forkast denne målingen](/docs/data-security/telemetry#forkast-denne-målingen)). Et funn som allerede er renset, blir stående i listen, merket **Renset** (**Forkastet** for navnet til en måling), så du ser hva som gjenstår. Problemet løses av seg selv så snart alle funn bak det er renset og datalageret kontrolleres på nytt.
 
 **Datasikkerhet > I telemetrien din** viser funnene i telemetrien til alle tjenester, og de som ingen regel maskerer, står først. **Vis poster** på hver rad åpner de samme postene ved siden av listen, med **Rens** under dem, for den som kan lese maskerte prøver.
 

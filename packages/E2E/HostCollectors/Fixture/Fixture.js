@@ -55,6 +55,8 @@ import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import HostLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Host/Layout";
 import HostsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Host/Hosts";
@@ -368,7 +370,10 @@ const store = {
   ScheduledMaintenance: [],
   ScheduledMaintenanceState: [],
   MonitorRecommendation: [],
-  // The host's side menu: its recommendations, and the monitors behind them.
+  /*
+   * The host's side menu: its recommendations, and the monitors that cover
+   * them, which it asks the server for (POST /monitor/recommendation-coverage).
+   */
   Monitor: [],
   RecommendationDismissal: [],
 };
@@ -992,6 +997,27 @@ async function handleApi(method, options) {
     }
     host.collectorFailedConfigHash = null;
     return new HTTPResponse(200, {}, {});
+  }
+
+  /*
+   * Whether another record has the name a form holds (#10761): a Collector
+   * Config's name is its project's own, so its form asks as the name is
+   * typed (SuiteHelpers/UniqueNameAnswers).
+   */
+  const names = method === "GET" ? answerUniqueNames({ url }) : null;
+  if (names) {
+    return new HTTPResponse(200, names, {});
+  }
+
+  // Which of the host's recommended monitors exist, from the project's monitors.
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body: options.data,
+    monitors: store.Monitor,
+  });
+  if (coverage) {
+    return coverage;
   }
 
   fixture.unhandled.push({ kind: "api", method, url });

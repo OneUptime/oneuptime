@@ -11,7 +11,7 @@
 
 ## 如何判定一次检查
 
-每次检查都会给出一个结果：探测器的响应、脚本的返回值，或检查读取的遥测数据。然后，步骤的条件按顺序判定这个结果。第一个筛选器匹配的条件决定会发生什么：它可以更改监视器的状态、创建事件和创建警报。对这次检查而言，它之后的条件不会被查看。
+每次检查都会给出一个结果：探测器的响应、脚本的返回值，或检查读取的遥测数据。然后，步骤的条件按顺序判定这个结果。第一个筛选器匹配的条件决定会发生什么：它可以更改监视器的状态、创建事件和创建警报。对这次检查而言，它之后的条件不会被查看，除非它不更改任何状态（`change_monitor_status` 关闭）：这时，它之后会更改状态的条件只为状态进行判定，其中第一个匹配的条件设定状态。如果都不匹配，监视器进入默认状态。
 
 ```mermaid title="如何判定每次检查"
 flowchart TB
@@ -182,7 +182,7 @@ resource "oneuptime_monitor" "website" {
 
 ### 各监视器类型的设置
 
-除地址外还有更多设置的监视器类型，会把设置（日志查询、数据库连接、要监视的集群）放在各自的属性中，以 `jsonencode()` 写成原始 JSON：`log_monitor`、`security_events_monitor`、`trace_monitor`、`llm_monitor`、`metric_monitor`、`exception_monitor`、`profile_monitor`、`dns_monitor`、`domain_monitor`、`dnssec_monitor`、`sql_monitor`、`database_monitor`、`external_status_page_monitor`、`network_device_monitor`、`kubernetes_monitor`、`docker_monitor`、`docker_swarm_monitor`、`host_monitor`、`podman_monitor`、`proxmox_monitor`、`openstack_monitor`、`vmware_monitor`、`ceph_monitor`、`storage_array_monitor`、`iot_monitor` 和 `probe_status_monitor`。
+除地址外还有更多设置的监视器类型，会把设置（日志查询、数据库连接、要监视的集群）放在各自的属性中，以 `jsonencode()` 写成原始 JSON：`log_monitor`、`security_events_monitor`、`trace_monitor`、`llm_monitor`、`metric_monitor`、`exception_monitor`、`profile_monitor`、`dns_monitor`、`domain_monitor`、`dnssec_monitor`、`sql_monitor`、`database_monitor`、`external_status_page_monitor`、`network_device_monitor`、`kubernetes_monitor`、`docker_monitor`、`docker_swarm_monitor`、`host_monitor`、`podman_monitor`、`proxmox_monitor`、`openstack_monitor`、`vmware_monitor`、`xcp_ng_monitor`、`ceph_monitor`、`storage_array_monitor`、`iot_monitor` 和 `probe_status_monitor`。
 
 它们的 JSON 与仪表板的相同，键使用 camelCase。其中的 ID 按 API 的写法书写：`{ _type = "ObjectID", value = "..." }`。一个统计某个服务错误数的 Logs 监视器：
 

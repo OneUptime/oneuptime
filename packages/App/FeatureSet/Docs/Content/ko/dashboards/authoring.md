@@ -39,9 +39,11 @@
 | --- | --- |
 | 모니터링 및 APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 인시던트 대응 | Incident Dashboard, Alert Dashboard |
-| 인프라 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| 인프라 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **추천**에는 Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard, Metrics Dashboard가 있습니다. 템플릿은 출발점일 뿐 연결이 아닙니다. 대시보드를 만든 뒤에는 원하는 대로 바꾸세요. 나중에 템플릿이 대시보드를 업데이트하는 일은 없습니다.
+
+각 인프라 템플릿은 변수의 [리소스 유형](/docs/dashboards/variables#telemetry-attribute)을 통해 자기 종류의 리소스만 보여 줍니다. swarm이 없는 프로젝트의 Docker Swarm Dashboard는 다른 모든 것의 컨테이너와 로그를 보여 주는 대신 비어 있으며, 비어 있다고 알려 줍니다.
 
 ## 편집과 저장
 

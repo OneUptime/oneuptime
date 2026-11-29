@@ -11,7 +11,7 @@
 
 ## Slik bedømmes en sjekk
 
-Hver sjekk gir et resultat: svaret fra en sonde, returverdien fra et skript eller telemetrien sjekken leser. Trinnets kriterier bedømmer det så i sin rekkefølge. Det første kriteriet der filtrene stemmer, bestemmer hva som skjer: det kan endre monitorens status, åpne hendelser og åpne varsler. Kriteriene etter det blir ikke vurdert for den sjekken.
+Hver sjekk gir et resultat: svaret fra en sonde, returverdien fra et skript eller telemetrien sjekken leser. Trinnets kriterier bedømmer det så i sin rekkefølge. Det første kriteriet der filtrene stemmer, bestemmer hva som skjer: det kan endre monitorens status, åpne hendelser og åpne varsler. Kriteriene etter det blir ikke vurdert for den sjekken, med mindre det ikke endrer noen status (`change_monitor_status` av): da vurderes kriteriene etter det som endrer statusen, bare for statusen, og det første av dem som stemmer, setter den. Gjør ingen det, går monitoren til standardstatusen sin.
 
 ```mermaid title="Slik bedømmes hver sjekk"
 flowchart TB
@@ -182,7 +182,7 @@ Hvert element i `monitor_steps` er én ting som skal sjekkes:
 
 ### Innstillinger for hver monitortype
 
-Monitortyper med mer å angi enn en adresse har innstillingene sine (en loggspørring, en databasetilkobling, en klynge å overvåke) i et eget attributt, som rå JSON skrevet med `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` og `probe_status_monitor`.
+Monitortyper med mer å angi enn en adresse har innstillingene sine (en loggspørring, en databasetilkobling, en klynge å overvåke) i et eget attributt, som rå JSON skrevet med `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` og `probe_status_monitor`.
 
 JSON-en deres er den samme som dashbordets, med nøkler i camelCase. En ID i den skrives slik API-et skriver den: `{ _type = "ObjectID", value = "..." }`. En Logs-monitor som teller feil fra én tjeneste:
 

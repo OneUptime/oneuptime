@@ -11,7 +11,7 @@
 
 ## 확인을 판정하는 방식
 
-각 확인은 결과를 냅니다. 프로브의 응답, 스크립트의 반환 값, 또는 확인이 읽는 텔레메트리입니다. 그런 다음 단계의 기준이 순서대로 결과를 판정합니다. 필터가 처음 일치한 기준이 무엇이 일어날지 정합니다. 모니터의 상태를 바꾸고, 인시던트를 열고, 경고를 열 수 있습니다. 그 확인에서는 그 뒤의 기준을 보지 않습니다.
+각 확인은 결과를 냅니다. 프로브의 응답, 스크립트의 반환 값, 또는 확인이 읽는 텔레메트리입니다. 그런 다음 단계의 기준이 순서대로 결과를 판정합니다. 필터가 처음 일치한 기준이 무엇이 일어날지 정합니다. 모니터의 상태를 바꾸고, 인시던트를 열고, 경고를 열 수 있습니다. 그 확인에서는 그 뒤의 기준을 보지 않습니다. 다만 그 기준이 상태를 바꾸지 않으면(`change_monitor_status` 꺼짐), 그 뒤에서 상태를 바꾸는 기준을 상태만을 위해 판정하고, 그중 처음 일치한 기준이 상태를 정합니다. 아무것도 일치하지 않으면 모니터는 기본 상태로 갑니다.
 
 ```mermaid title="각 확인을 판정하는 방식"
 flowchart TB
@@ -182,7 +182,7 @@ resource "oneuptime_monitor" "website" {
 
 ### 모니터 유형별 설정
 
-주소 말고도 설정할 것이 있는 모니터 유형은 그 설정(로그 쿼리, 데이터베이스 연결, 감시할 클러스터 등)을 자체 속성에 `jsonencode()`로 쓴 원시 JSON으로 둡니다: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor`, `probe_status_monitor`.
+주소 말고도 설정할 것이 있는 모니터 유형은 그 설정(로그 쿼리, 데이터베이스 연결, 감시할 클러스터 등)을 자체 속성에 `jsonencode()`로 쓴 원시 JSON으로 둡니다: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor`, `probe_status_monitor`.
 
 그 JSON은 대시보드의 것과 같으며 키는 camelCase입니다. 그 안의 ID는 API가 쓰는 대로 `{ _type = "ObjectID", value = "..." }`로 씁니다. 서비스 하나의 오류를 세는 Logs 모니터의 예입니다.
 

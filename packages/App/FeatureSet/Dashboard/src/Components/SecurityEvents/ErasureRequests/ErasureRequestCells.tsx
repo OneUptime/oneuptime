@@ -1,21 +1,19 @@
 import {
-  ERASED_AT,
-  ERASING_LINE,
   ERASURE_STATUS_LABELS,
   ERASURE_STATUS_TONES,
-  FAILED_LINE,
   NOTHING_NAMED_THEM,
   NOT_STARTED,
-  QUEUED_LINE,
   REQUESTED_AT,
   REQUESTED_AT_BY,
   UNNAMED_REQUEST,
   getErasureChanges,
   getErasureStatus,
 } from "./ErasureRequestCopy";
+import { writeErasureStatusLine } from "./ErasureRequestLines";
 import SecurityUserErasureRequest from "Common/Models/DatabaseModels/SecurityUserErasureRequest";
 import OneUptimeDate from "Common/Types/Date";
 import { SecurityUserErasureRequestStatus } from "Common/Types/SecurityEvent/SecurityUserErasure";
+import { SecurityUserErasureProgressLine } from "Common/Types/SecurityEvent/SecurityUserErasureProgressLine";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Pill from "Common/UI/Components/Pill/Pill";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
@@ -27,7 +25,9 @@ import React, { FunctionComponent, ReactElement } from "react";
  * The cells of Security Events > Erasure Requests (#10908): which request
  * a row is, where it stands, what it changed, and the tokens the vault
  * refuses for it. What each says is chosen in ErasureRequestCopy
- * (React-free); here it is put into the reader's words.
+ * (React-free); here it is put into the reader's words, the line under a
+ * request's state by ErasureRequestLines (React-free too, so the App's
+ * tests read it).
  */
 
 export const ERASURE_REQUEST_TEST_IDS: {
@@ -98,38 +98,26 @@ export const ErasureRequestCell: FunctionComponent<{
   );
 };
 
-// The line under a request's state: when it starts, what it waits for, when it was done, why it failed.
-export function writeErasureStatusLine(
-  translator: Translator,
-  request: SecurityUserErasureRequest,
-): string {
-  switch (getErasureStatus(request)) {
-    case SecurityUserErasureRequestStatus.InProgress:
-      return translator.translateText(ERASING_LINE) || ERASING_LINE;
-    case SecurityUserErasureRequestStatus.Completed:
-      return request.completedAt
-        ? translator.translateTemplate(ERASED_AT, {
-            time: OneUptimeDate.fromNow(request.completedAt),
-          })
-        : "";
-    case SecurityUserErasureRequestStatus.Failed:
-      return translator.translateTemplate(FAILED_LINE, {
-        reason: (request.failureReason || "").trim(),
-      });
-    default:
-      return translator.translateText(QUEUED_LINE) || QUEUED_LINE;
-  }
-}
-
-// Where a request stands: its state, and the line that says what that means.
+/*
+ * Where a request stands: its state, and the line that says what that
+ * means - for one Erasing, how far it has got (#11232).
+ */
 export const ErasureStatusCell: FunctionComponent<{
   request: SecurityUserErasureRequest;
-}> = (props: { request: SecurityUserErasureRequest }): ReactElement => {
+  progress?: SecurityUserErasureProgressLine | undefined;
+}> = (props: {
+  request: SecurityUserErasureRequest;
+  progress?: SecurityUserErasureProgressLine | undefined;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const status: SecurityUserErasureRequestStatus = getErasureStatus(
     props.request,
   );
-  const line: string = writeErasureStatusLine(translator, props.request);
+  const line: string = writeErasureStatusLine(
+    translator,
+    props.request,
+    props.progress,
+  );
 
   return (
     <div className="min-w-0 space-y-1">

@@ -5,6 +5,7 @@ import { JSONObject } from "../../../Types/JSON";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import Telemetry from "../Telemetry";
 import { nextInsertDedupToken } from "../AnalyticsDatabase/InsertDedupContext";
+import TelemetryInsertBackpressure from "./TelemetryInsertBackpressure";
 import TelemetryMilestones, {
   PendingTelemetryMilestones,
 } from "../Activation/TelemetryMilestones";
@@ -55,19 +56,21 @@ export { type ClickHouseSettings } from "@clickhouse/client";
  *   and a crash before flush loses the buffer); when set to true, the ack
  *   waits for the durable flush. Either way jobs await it before
  *   completing, so BullMQ retries any payload ClickHouse never accepted.
- * - submit() captures a deterministic insert_deduplication_token from the
- *   ambient runWithInsertDedup context AT SUBMIT TIME (still inside the
- *   job's scope). Tokened submissions are inserted individually under that
- *   token — "<jobId>:<table>:<chunkIndex>", byte-identical when a BullMQ
- *   retry re-processes the same payload — so ClickHouse drops rows a prior
- *   attempt already landed. Merging them under one cross-job token would
- *   forfeit exactly that guarantee.
- * - Submissions arriving outside any dedup scope are merged into one insert
- *   under a minted per-batch token, unique per batch and reused only across
- *   the writer's own in-place retries of it. Either way, transient errors
- *   (overload, timeouts, network) retry with the SAME token, so an
- *   ambiguous failure whose rows actually landed never double-writes (the
- *   telemetry tables set non_replicated_deduplication_window).
+ * - submit() captures a deterministic token from the ambient
+ *   runWithInsertDedup context AT SUBMIT TIME (still inside the job's
+ *   scope). Tokened submissions are inserted individually under that token
+ *   — "<jobId>:<table>:<chunkIndex>" — and submissions arriving outside any
+ *   dedup scope are merged into one insert under a minted per-batch token,
+ *   reused only across the writer's own in-place retries of it.
+ * - The tokens group and label the inserts - and ride the transport's hop
+ *   to the writer tier - but ClickHouse never sees them: every insert here
+ *   is async, and an async insert is sent without its token (#11536).
+ *   Through the Distributed table OneUptime inserts into, a token on an
+ *   async insert dedups a whole flush under its first entry's token, so a
+ *   retry that led a later flush would drop every other group's rows in
+ *   it. Without one, a retry after an ambiguous failure (its rows had
+ *   landed) lands twice - the trade every signal accepts - and never takes
+ *   anyone else's rows with it.
  * - A submission is never split across batches, so an insert failure
  *   rejects exactly the submissions it contains and nothing else.
  *
@@ -172,6 +175,15 @@ export interface FanInWriterOptions {
   retryMaxAttempts: number;
   retryBaseDelayMs: number;
   retryMaxDelayMs: number;
+  /**
+   * ClickHouse settings under every insert this writer makes into ClickHouse
+   * itself (not through a transport): a submission's own settings are laid
+   * over them and win. Production sets the async-insert buffer limits that
+   * keep a table to about one part a second however many writers insert
+   * (readAsyncInsertBufferSettingsFromEnv). Unset: the submission's
+   * settings, untouched.
+   */
+  insertClickhouseSettings?: ClickHouseSettings | undefined;
   /** Injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -342,8 +354,58 @@ const readPositiveInt: EnvIntReader = (
   return !isNaN(parsed) && parsed > 0 ? parsed : defaultValue;
 };
 
+/*
+ * ONE PART PER FLUSH, NOT ONE PER INSERT (2026-11-27).
+ *
+ * Every insert this writer makes says async_insert=1, so ClickHouse is meant
+ * to gather the inserts of every writer into one buffer per table and write
+ * one part each time the buffer flushes. But an insert that carries more
+ * than async_insert_max_data_size of data (10 MiB by default) is not
+ * buffered at all: ClickHouse runs it as an ordinary insert, which writes a
+ * part of its own. This writer's batches are tens of megabytes, so every one
+ * of them was a part, and the parts written a second grew with the number of
+ * writers. When one project's metrics flood had KEDA scale the workers from
+ * 10 to 139, today's partition of MetricItemV3Local passed
+ * parts_to_throw_insert (3,000 parts), inserts failed with TOO_MANY_PARTS,
+ * and every retry added to the load.
+ *
+ * So every insert raises the limit to 100 MiB, which keeps the batches in
+ * the buffer, and lets the buffer gather for up to a second - ClickHouse
+ * Cloud's defaults for both. A table then gets about one part a second on
+ * each ClickHouse server however many workers insert, or one per 100 MiB at
+ * a higher rate. A batch larger still is written on its own, a part of more
+ * than 100 MiB: the fat part ClickHouse wants anyway.
+ *
+ * The values must be the same on every insert: ClickHouse buffers together
+ * only inserts whose settings are equal (a deduplication token aside), so a
+ * value that changed from one insert to the next would give each its own
+ * buffer again. `async_insert_busy_timeout_ms` is the name every release
+ * knows; from 24.2 it is an alias of async_insert_busy_timeout_max_ms, under
+ * the adaptive timeout that reaches it once inserts arrive often.
+ */
+export const DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES: number =
+  100 * 1024 * 1024;
+export const DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS: number = 1000;
+
+export function readAsyncInsertBufferSettingsFromEnv(): ClickHouseSettings {
+  return {
+    // A UInt64 setting, which the client types as a string.
+    async_insert_max_data_size: String(
+      readPositiveInt(
+        "TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES",
+        DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES,
+      ),
+    ),
+    async_insert_busy_timeout_ms: readPositiveInt(
+      "TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS",
+      DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+    ),
+  };
+}
+
 export function readFanInWriterOptionsFromEnv(): FanInWriterOptions {
   return {
+    insertClickhouseSettings: readAsyncInsertBufferSettingsFromEnv(),
     maxBatchRows: readPositiveInt("TELEMETRY_FANIN_MAX_BATCH_ROWS", 100_000),
     /*
      * Session replay is the one signal whose row size makes the global row
@@ -367,9 +429,12 @@ export function readFanInWriterOptionsFromEnv(): FanInWriterOptions {
      * wait on them - a job hands over one or more (its logs, the exceptions
      * in them), so that is at most four fifths of the worker's jobs, and a
      * busy worker never waits out the window - while a quieter one still
-     * sends few, full inserts: ClickHouse writes a part for each (its own
-     * deduplication token keeps it out of the others' async-insert buffer)
-     * and merges every part again. Under the perf kit's steady load (15
+     * sends few, full inserts. Each of those was a part of its own while it
+     * carried more than ClickHouse's default 10 MiB async-insert limit - its
+     * deduplication token never kept it apart, ClickHouse leaves the token
+     * out of what it buffers inserts by - and ClickHouse merges every part
+     * again (insertClickhouseSettings above now keeps them buffered
+     * together). Under the perf kit's steady load (15
      * batches a second) this inserts a quarter more often than the 5 s
      * window did (at half the concurrency: twice as often), where a fixed
      * 200 ms wait made nine times the parts and four times ClickHouse's CPU.
@@ -869,14 +934,12 @@ export class TelemetryFanInWriter {
   /*
    * Insert one batch while holding a single insert slot. Submissions that
    * carry a deterministic per-job dedup token are inserted INDIVIDUALLY
-   * under their own token — this is what keeps BullMQ job retries
-   * duplicate-free: the retry re-derives byte-identical tokens and
-   * ClickHouse drops blocks a prior attempt already landed. Merging them
-   * under one shared cross-job token would break that (a token dedups by
-   * token, not content, so a differently-composed block under a reused
-   * token would silently drop other jobs' rows — the same hazard that kept
-   * the probe paths off dedup tokens historically). Untokened submissions
-   * are merged into one insert under a minted per-batch token.
+   * under their own token; untokened submissions are merged into one
+   * insert under a minted per-batch token. ClickHouse sees neither token:
+   * the inserts are async, and an async insert is sent without one
+   * (#11536) - a token there dedups a whole Distributed flush under its
+   * first entry's, which is how a reused token could silently drop other
+   * jobs' rows.
    *
    * The tokened inserts run sequentially within this one slot, so the
    * per-pod concurrency cap — the property that fixes the
@@ -982,9 +1045,12 @@ export class TelemetryFanInWriter {
 
   /*
    * Insert one token group, retrying transient failures with full-jitter
-   * exponential backoff and the SAME dedup token — an ambiguous failure
-   * (timeout, connection reset) whose rows actually landed is dropped
-   * server-side on the retry. The insert slot is held across backoff sleeps
+   * exponential backoff and the SAME dedup token, which the transport
+   * carries to the writer tier. ClickHouse never sees it on these async
+   * inserts (#11536), so an ambiguous failure (timeout, connection reset)
+   * whose rows actually landed lands again on the retry - rather than a
+   * retry dropping a whole flush of other groups' rows. The insert slot is
+   * held across backoff sleeps
    * on purpose: when ClickHouse is saturated, offering it MORE concurrent
    * load from this pod is the failure mode this component exists to
    * prevent. Never rejects — outcomes are routed to the group's acks, so
@@ -1006,6 +1072,24 @@ export class TelemetryFanInWriter {
 
     const clickhouseSettings: ClickHouseSettings | undefined =
       group[0]?.clickhouseSettings;
+    /*
+     * A transport hands the submission's own settings on: the writer tier
+     * that receives them inserts through a writer of its own, which adds
+     * its insertClickhouseSettings there.
+     */
+    /*
+     * Async, said outright: an async insert is sent without the group's
+     * token (getInsertJsonRowsSettings, #11536). Through the Distributed
+     * table a token on an async insert dedups a whole flush under its first
+     * entry's token, so a retry that led a later flush would drop the other
+     * groups' rows in it; without one, a retry after an ambiguous failure
+     * may land twice instead.
+     */
+    const directInsertSettings: ClickHouseSettings = {
+      async_insert: 1,
+      ...(this.options.insertClickhouseSettings || {}),
+      ...(clickhouseSettings || {}),
+    };
     const sleep: (ms: number) => Promise<void> =
       this.options.sleep ??
       ((ms: number): Promise<void> => {
@@ -1030,7 +1114,7 @@ export class TelemetryFanInWriter {
         } else {
           await target.insertJsonRows(rows, {
             dedupToken,
-            clickhouseSettings,
+            clickhouseSettings: directInsertSettings,
           });
         }
 
@@ -1046,10 +1130,19 @@ export class TelemetryFanInWriter {
       } catch (err) {
         lastError = err;
 
-        if (
-          !isRetryableInsertError(err) ||
-          attempt === this.options.retryMaxAttempts
-        ) {
+        const isRetryable: boolean = isRetryableInsertError(err);
+
+        /*
+         * Refused for overload, or out of reach, twice in a row: ClickHouse
+         * is pushing back, and the autoscaler is to stop scaling workers on
+         * the telemetry waiting for it (TelemetryInsertBackpressure). Not
+         * on the first: one blip that a retry gets past says nothing.
+         */
+        if (isRetryable && attempt >= 2) {
+          TelemetryInsertBackpressure.record();
+        }
+
+        if (!isRetryable || attempt === this.options.retryMaxAttempts) {
           break;
         }
 

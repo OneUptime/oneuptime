@@ -11,7 +11,7 @@
 
 ## जाँच को कैसे परखा जाता है
 
-हर जाँच एक नतीजा देती है: किसी प्रोब का जवाब, किसी स्क्रिप्ट का लौटाया मान, या वह टेलीमेट्री जिसे जाँच पढ़ती है। फिर चरण के मानदंड उसे अपने क्रम में परखते हैं। जिस पहले मानदंड के फ़िल्टर मेल खाते हैं, वही तय करता है कि क्या होगा: वह मॉनिटर की स्थिति बदल सकता है, घटनाएँ खोल सकता है और अलर्ट खोल सकता है। उस जाँच के लिए उसके बाद के मानदंड नहीं देखे जाते।
+हर जाँच एक नतीजा देती है: किसी प्रोब का जवाब, किसी स्क्रिप्ट का लौटाया मान, या वह टेलीमेट्री जिसे जाँच पढ़ती है। फिर चरण के मानदंड उसे अपने क्रम में परखते हैं। जिस पहले मानदंड के फ़िल्टर मेल खाते हैं, वही तय करता है कि क्या होगा: वह मॉनिटर की स्थिति बदल सकता है, घटनाएँ खोल सकता है और अलर्ट खोल सकता है। उस जाँच के लिए उसके बाद के मानदंड नहीं देखे जाते, जब तक कि वह कोई स्थिति न बदले (`change_monitor_status` बंद): तब उसके बाद के स्थिति बदलने वाले मानदंड सिर्फ़ स्थिति के लिए परखे जाते हैं, और उनमें से जो पहला मेल खाता है, वह उसे तय करता है। जब कोई ऐसा नहीं करता, तो मॉनिटर अपनी डिफ़ॉल्ट स्थिति में चला जाता है।
 
 ```mermaid title="हर जाँच को कैसे परखा जाता है"
 flowchart TB
@@ -182,7 +182,7 @@ resource "oneuptime_monitor" "website" {
 
 ### हर मॉनिटर प्रकार की सेटिंग्स
 
-जिन मॉनिटर प्रकारों में पते से ज़्यादा सेट करना होता है, वे अपनी सेटिंग्स (लॉग क्वेरी, डेटाबेस कनेक्शन, निगरानी करने का क्लस्टर) अपने ख़ुद के एट्रिब्यूट में रखते हैं, `jsonencode()` से लिखे कच्चे JSON के रूप में: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` और `probe_status_monitor`।
+जिन मॉनिटर प्रकारों में पते से ज़्यादा सेट करना होता है, वे अपनी सेटिंग्स (लॉग क्वेरी, डेटाबेस कनेक्शन, निगरानी करने का क्लस्टर) अपने ख़ुद के एट्रिब्यूट में रखते हैं, `jsonencode()` से लिखे कच्चे JSON के रूप में: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` और `probe_status_monitor`।
 
 इनका JSON डैशबोर्ड वाला ही होता है, कुंजियाँ camelCase में। इसके भीतर ID वैसे ही लिखा जाता है जैसे API लिखता है: `{ _type = "ObjectID", value = "..." }`। एक Logs मॉनिटर जो किसी एक सेवा की त्रुटियाँ गिनता है:
 

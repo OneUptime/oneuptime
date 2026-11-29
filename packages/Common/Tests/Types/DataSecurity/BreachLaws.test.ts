@@ -6,6 +6,9 @@ import {
   BREACH_PLACE_CHOICES,
   BREACH_PLACE_WORDS,
   BREACH_PLACES,
+  CARD_BRAND_RULE_IDS,
+  CARD_BRAND_RULES_CHECKED_ON,
+  FOLLOW_UP_LAWS_CHECKED_ON,
   BreachCondition,
   BreachDataElement,
   BreachDeadlineStart,
@@ -20,13 +23,17 @@ import {
   getBreachPlaceOfCountry,
   isBreachLawId,
   isBreachPlace,
+  isDeadlineWithoutLength,
   isUsStatePlace,
+  isUsStateRule,
   ONLINE_ACCOUNT_TYPES,
   PASSWORD_TYPES,
   PERSON_NAME_TYPE,
+  US_STATE_LAWS_CHECKED_ON,
 } from "../../../Types/DataSecurity/BreachLaws";
 import {
   applyBreachLaw,
+  applyBreachLaws,
   BreachCheck,
   BreachCheckKind,
   BreachLawFacts,
@@ -37,6 +44,7 @@ import {
   ExposureReads,
   ExposureReadsLogged,
   ExposureWhoseData,
+  getMostUrgentObligation,
   getWhoseData,
 } from "../../../Types/DataSecurity/ExposureAssessment";
 import { getBuiltInDataType } from "../../../Types/DataSecurity/DataTypeCatalog";
@@ -90,14 +98,21 @@ function whose(data: {
 }
 
 function facts(
-  data: Parameters<typeof whose>[0] & { logged?: ExposureReadsLogged },
+  data: Parameters<typeof whose>[0] & {
+    logged?: ExposureReadsLogged;
+    // When the exposure was found, when not FOUND_AT: which text of a law applies (#11425).
+    foundAt?: Date;
+    // Whether a person said the data is held for another (#11427); undefined while nobody did.
+    holdsForAnother?: boolean | undefined;
+  },
   now: Date = NOW,
 ): BreachLawFacts {
   return {
     whose: whose(data),
     reads: reads(data.logged || ExposureReadsLogged.NotLogged),
-    foundAt: FOUND_AT,
+    foundAt: data.foundAt || FOUND_AT,
     now,
+    holdsForAnother: data.holdsForAnother,
   };
 }
 
@@ -135,6 +150,33 @@ function reasonKinds(obligation: BreachObligation): Array<BreachReasonKind> {
 const HOUR: number = 60 * 60 * 1000;
 const DAY: number = 24 * HOUR;
 
+// The days the table's rows were read from their sources, a batch at a time.
+const TABLE_CHECK_DAYS: ReadonlyArray<string> = [
+  BREACH_LAWS_CHECKED_ON,
+  CARD_BRAND_RULES_CHECKED_ON,
+  US_STATE_LAWS_CHECKED_ON,
+  FOLLOW_UP_LAWS_CHECKED_ON,
+];
+
+/*
+ * The US states' rows #10377 read first; every other state row is #10952's
+ * (UsStateBreachLaws.test.ts), the first states' agencies' notices among them.
+ */
+const FIRST_STATE_ROWS: ReadonlyArray<BreachLawId> = [
+  BreachLawId.CaliforniaResidents,
+  BreachLawId.CaliforniaAttorneyGeneral,
+  BreachLawId.ColoradoResidents,
+  BreachLawId.ColoradoAttorneyGeneral,
+  BreachLawId.FloridaIndividuals,
+  BreachLawId.FloridaDepartment,
+  BreachLawId.NewYorkResidents,
+  BreachLawId.NewYorkAgencies,
+  BreachLawId.TexasIndividuals,
+  BreachLawId.TexasAttorneyGeneral,
+  BreachLawId.WashingtonConsumers,
+  BreachLawId.WashingtonAttorneyGeneral,
+];
+
 function after(ms: number): string {
   return new Date(FOUND_AT.getTime() + ms).toISOString();
 }
@@ -170,13 +212,51 @@ describe("every row of the table", () => {
       }).not.toThrow();
       expect(rule.sourceTitle.trim().length).toBeGreaterThan(5);
       expect(rule.checkedOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-      expect(rule.checkedOn).toBe(BREACH_LAWS_CHECKED_ON);
+      // One of the days the table was read on, each batch of rows on its own.
+      expect(TABLE_CHECK_DAYS).toContain(rule.checkedOn);
       expect(Number.isNaN(new Date(rule.checkedOn).getTime())).toBe(false);
     },
   );
 
-  test("was checked on 24 November 2026, no later than today's table", () => {
+  test("each batch of rows was checked on its day: #10377's on 24 November 2026, the card brands' and the other US states' on 27 November, and #11424-#11427's on 28 November", () => {
     expect(BREACH_LAWS_CHECKED_ON).toBe("2026-11-24");
+    expect(CARD_BRAND_RULES_CHECKED_ON).toBe("2026-11-27");
+    expect(US_STATE_LAWS_CHECKED_ON).toBe("2026-11-27");
+    expect(FOLLOW_UP_LAWS_CHECKED_ON).toBe("2026-11-28");
+
+    for (const id of CARD_BRAND_RULE_IDS) {
+      expect(getBreachLawRule(id).checkedOn).toBe(CARD_BRAND_RULES_CHECKED_ON);
+    }
+
+    for (const rule of BREACH_LAW_RULES) {
+      if (isUsStateRule(rule)) {
+        // Each later row's own day is held by its line in UsStateBreachLaws.test.ts.
+        expect({ id: rule.id, checkedOn: rule.checkedOn }).toEqual({
+          id: rule.id,
+          checkedOn: FIRST_STATE_ROWS.includes(rule.id)
+            ? BREACH_LAWS_CHECKED_ON
+            : [US_STATE_LAWS_CHECKED_ON, FOLLOW_UP_LAWS_CHECKED_ON].includes(
+                  rule.checkedOn,
+                )
+              ? rule.checkedOn
+              : US_STATE_LAWS_CHECKED_ON,
+        });
+      }
+    }
+
+    // The processors' notices were read with #11427.
+    for (const id of [BreachLawId.GdprProcessor, BreachLawId.UkGdprProcessor]) {
+      expect(getBreachLawRule(id).checkedOn).toBe(FOLLOW_UP_LAWS_CHECKED_ON);
+    }
+
+    // Every day a row was read is a day some row was read: none left over.
+    for (const day of TABLE_CHECK_DAYS) {
+      expect(
+        BREACH_LAW_RULES.some((rule: BreachLawRule): boolean => {
+          return rule.checkedOn === day;
+        }),
+      ).toBe(true);
+    }
   });
 
   test.each(
@@ -192,10 +272,7 @@ describe("every row of the table", () => {
 
       const unit: BreachDeadlineUnit = rule.deadline.unit;
 
-      if (
-        unit === BreachDeadlineUnit.WithoutUndueDelay ||
-        unit === BreachDeadlineUnit.NoFixedTime
-      ) {
+      if (isDeadlineWithoutLength(unit)) {
         expect(rule.deadline.amount).toBeUndefined();
       } else {
         expect(typeof rule.deadline.amount).toBe("number");
@@ -218,6 +295,21 @@ describe("every row of the table", () => {
 
       if (rule.inForceFrom) {
         expect(rule.inForceFrom).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      }
+
+      // A row replaced by a newer text ends the day a row of the same notice starts (#11425).
+      if (rule.inForceUntil) {
+        expect(rule.inForceUntil).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        expect(
+          BREACH_LAW_RULES.some((other: BreachLawRule): boolean => {
+            return (
+              other.id !== rule.id &&
+              other.family === rule.family &&
+              other.provision === rule.provision &&
+              other.inForceFrom === rule.inForceUntil
+            );
+          }),
+        ).toBe(true);
       }
     },
   );
@@ -275,6 +367,10 @@ describe("where the people live", () => {
     expect(getBreachPlaceOfCountry("BR")).toBe(BreachPlace.Brazil);
     expect(getBreachPlaceOfCountry("IN")).toBe(BreachPlace.India);
     expect(getBreachPlaceOfCountry("JP")).toBe(BreachPlace.Elsewhere);
+    // Puerto Rico, Guam and the US Virgin Islands have codes of their own, and laws the table holds (#11424, #11426).
+    expect(getBreachPlaceOfCountry("pr")).toBe(BreachPlace.PuertoRico);
+    expect(getBreachPlaceOfCountry("GU")).toBe(BreachPlace.Guam);
+    expect(getBreachPlaceOfCountry("VI")).toBe(BreachPlace.UsVirginIslands);
   });
 
   test("every place has its words and its choice, and the states are states", () => {
@@ -574,6 +670,112 @@ describe("HIPAA 164.410: a business associate tells the covered entity", () => {
       BreachCondition.HipaaBusinessAssociate,
     ]);
   });
+
+  test("is a notice a business that holds the data for another owes, so it waits on that answer (#11427)", () => {
+    const rule: BreachLawRule = getBreachLawRule(
+      BreachLawId.HipaaBusinessAssociate,
+    );
+    const held: (holdsForAnother?: boolean) => boolean = (
+      holdsForAnother?: boolean,
+    ): boolean => {
+      return applyBreachLaws(
+        facts({ dataTypeIds: ["health-information"], holdsForAnother }),
+      ).some((obligation: BreachObligation): boolean => {
+        return obligation.ruleId === rule.id;
+      });
+    };
+
+    expect(rule.forDataHolders).toBe(true);
+    expect(held()).toBe(false);
+    expect(held(false)).toBe(false);
+    expect(held(true)).toBe(true);
+  });
+});
+
+describe("GDPR and UK GDPR Article 33(2): a processor tells its controller without undue delay (#11427)", () => {
+  const ROWS: ReadonlyArray<[BreachLawId, BreachPlace, BreachLawFamily]> = [
+    [BreachLawId.GdprProcessor, BreachPlace.Eea, BreachLawFamily.Gdpr],
+    [
+      BreachLawId.UkGdprProcessor,
+      BreachPlace.UnitedKingdom,
+      BreachLawFamily.UkGdpr,
+    ],
+  ];
+
+  test.each(ROWS)(
+    "%s says what Article 33(2) says, read on 28 November 2026",
+    (id: BreachLawId, place: BreachPlace, family: BreachLawFamily) => {
+      const rule: BreachLawRule = getBreachLawRule(id);
+
+      expect({
+        family: rule.family,
+        provision: rule.provision,
+        places: rule.places,
+        dataElements: rule.dataElements,
+        needsName: rule.needsName,
+        conditions: rule.conditions,
+        deadline: rule.deadline,
+        forDataHolders: rule.forDataHolders,
+      }).toEqual({
+        family,
+        provision: "Article 33(2)",
+        places: [place],
+        dataElements: [BreachDataElement.PersonalData],
+        needsName: false,
+        // No risk test: the controller weighs the risk; the processor tells it either way.
+        conditions: [],
+        deadline: {
+          unit: BreachDeadlineUnit.WithoutUndueDelay,
+          start: BreachDeadlineStart.Found,
+        },
+        forDataHolders: true,
+      });
+      expect(rule.action).toBe("Notify the controller");
+      expect(rule.recipient).toBe("The controller you process the data for");
+      expect(rule.sourceTitle).toContain("Article 33(2)");
+      expect(rule.checkedOn).toBe(FOLLOW_UP_LAWS_CHECKED_ON);
+    },
+  );
+
+  test.each(ROWS)(
+    "%s may apply to its people's personal data once the data is held for another, and is left out until then",
+    (id: BreachLawId, place: BreachPlace) => {
+      const example: Parameters<typeof facts>[0] = {
+        dataTypeIds: ["email-address", "person-name"],
+        places: [place],
+      };
+      const find: (
+        holdsForAnother?: boolean,
+      ) => BreachObligation | undefined = (
+        holdsForAnother?: boolean,
+      ): BreachObligation | undefined => {
+        return applyBreachLaws(facts({ ...example, holdsForAnother })).find(
+          (obligation: BreachObligation): boolean => {
+            return obligation.ruleId === id;
+          },
+        );
+      };
+
+      expect(find()).toBeUndefined();
+      expect(find(false)).toBeUndefined();
+
+      const held: BreachObligation = find(true)!;
+
+      expect(held.status).toBe(BreachObligationStatus.MayApply);
+      expect(held.isPlaceKnown).toBe(true);
+      // Without undue delay: no due moment to count to.
+      expect(held.dueAt).toBeUndefined();
+      expect(conditions(held)).toEqual([]);
+      // Nothing personal, no notice.
+      expect(
+        apply(id, {
+          dataTypeIds: ["aws-secret-access-key"],
+          places: [place],
+          holdsForAnother: true,
+        }).status,
+      ).toBe(BreachObligationStatus.NotTriggered);
+    },
+  );
 });
 
 describe("California Civil Code 1798.82(a): residents within 30 calendar days", () => {
@@ -652,9 +854,14 @@ describe("California Civil Code 1798.82(a): residents within 30 calendar days", 
       }).status,
     ).toBe(BreachObligationStatus.NotTriggered);
 
+    // Found on the last evening of 2025, and assessed then: not yet in force.
     const before: BreachObligation = apply(
       BreachLawId.CaliforniaResidents,
-      { dataTypeIds: ["us-ssn"], places: [BreachPlace.California] },
+      {
+        dataTypeIds: ["us-ssn"],
+        places: [BreachPlace.California],
+        foundAt: new Date("2025-12-31T23:00:00.000Z"),
+      },
       new Date("2025-12-31T23:00:00.000Z"),
     );
 
@@ -663,6 +870,35 @@ describe("California Civil Code 1798.82(a): residents within 30 calendar days", 
       kind: BreachReasonKind.NotInForce,
       date: "2026-01-01",
     });
+
+    // Found then, and assessed once it took effect: the day it was found decides (#11425).
+    const assessedLater: BreachObligation = apply(
+      BreachLawId.CaliforniaResidents,
+      {
+        dataTypeIds: ["us-ssn"],
+        places: [BreachPlace.California],
+        foundAt: new Date("2025-12-31T23:00:00.000Z"),
+      },
+      new Date("2026-02-01T00:00:00.000Z"),
+    );
+
+    expect(assessedLater.status).toBe(BreachObligationStatus.NotTriggered);
+    expect(assessedLater.reasons).toEqual([
+      { kind: BreachReasonKind.InForceAfterFound, date: "2026-01-01" },
+    ]);
+
+    // Found once it took effect, it may apply.
+    expect(
+      apply(
+        BreachLawId.CaliforniaResidents,
+        {
+          dataTypeIds: ["us-ssn", "person-name"],
+          places: [BreachPlace.California],
+          foundAt: new Date("2026-01-01T00:00:00.000Z"),
+        },
+        new Date("2026-01-02T00:00:00.000Z"),
+      ).status,
+    ).toBe(BreachObligationStatus.MayApply);
   });
 });
 
@@ -952,7 +1188,7 @@ describe("DPDP Rules 2025, Rule 7: the people and the Board, from 13 May 2027", 
     }
   });
 
-  test("is not in force today, and is once its day comes", () => {
+  test("is not in force today, and is for an exposure found once its day comes", () => {
     const today: BreachObligation = apply(BreachLawId.DpdpBoard, {
       dataTypeIds: ["in-aadhaar"],
       countries: ["IN"],
@@ -961,14 +1197,31 @@ describe("DPDP Rules 2025, Rule 7: the people and the Board, from 13 May 2027", 
     expect(today.status).toBe(BreachObligationStatus.NotYetInForce);
     expect(today.dueAt).toBeUndefined();
 
+    const foundThatDay: Date = new Date("2027-05-13T00:00:00.000Z");
     const later: BreachObligation = apply(
       BreachLawId.DpdpBoard,
-      { dataTypeIds: ["in-aadhaar"], countries: ["IN"] },
-      new Date("2027-05-13T00:00:00.000Z"),
+      { dataTypeIds: ["in-aadhaar"], countries: ["IN"], foundAt: foundThatDay },
+      foundThatDay,
     );
 
     expect(later.status).toBe(BreachObligationStatus.MayApply);
-    expect(later.dueAt).toBe(after(72 * HOUR));
+    expect(later.dueAt).toBe(
+      new Date(foundThatDay.getTime() + 72 * HOUR).toISOString(),
+    );
+  });
+
+  test("an exposure found before its day follows the law of that day, though it is assessed later (#11425)", () => {
+    const foundBefore: BreachObligation = apply(
+      BreachLawId.DpdpBoard,
+      { dataTypeIds: ["in-aadhaar"], countries: ["IN"] },
+      new Date("2027-06-01T00:00:00.000Z"),
+    );
+
+    expect(foundBefore.status).toBe(BreachObligationStatus.NotTriggered);
+    expect(foundBefore.reasons).toEqual([
+      { kind: BreachReasonKind.InForceAfterFound, date: "2027-05-13" },
+    ]);
+    expect(foundBefore.dueAt).toBeUndefined();
   });
 });
 
@@ -1022,6 +1275,191 @@ describe("PCI DSS 12.10.1: the acquirer and the card brands, as their rules say"
       apply(BreachLawId.PciDss, { dataTypeIds: ["bank-account-number"] })
         .status,
     ).toBe(BreachObligationStatus.NotTriggered);
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * The card brands' own deadlines (#10953): one row per brand that publishes
+ * its rule, each from the brand's own document, read on 27 November 2026.
+ * ---------------------------------------------------------------------------
+ */
+
+describe("the card brands' own rules, as a family", () => {
+  test("are Visa, Mastercard and American Express: the brands that publish a deadline", () => {
+    expect(
+      CARD_BRAND_RULE_IDS.map((id: BreachLawId): BreachLawFamily => {
+        return getBreachLawRule(id).family;
+      }),
+    ).toEqual([
+      BreachLawFamily.Visa,
+      BreachLawFamily.Mastercard,
+      BreachLawFamily.AmericanExpress,
+    ]);
+  });
+
+  test.each(
+    CARD_BRAND_RULE_IDS.map((id: BreachLawId): [string, BreachLawId] => {
+      return [id, id];
+    }),
+  )(
+    "%s applies to card data wherever the people live, if the organization handles the brand's cards, from the brand's own document",
+    (_id: string, id: BreachLawId) => {
+      const rule: BreachLawRule = getBreachLawRule(id);
+
+      expect(rule.places).toBeNull();
+      expect(rule.dataElements).toEqual([BreachDataElement.CardData]);
+      expect(rule.needsName).toBe(false);
+      expect(rule.conditions).toEqual([
+        BreachCondition.HandlesCardData,
+        BreachCondition.CardsOfTheBrand,
+      ]);
+      expect(rule.deadline.start).toBe(BreachDeadlineStart.Found);
+      expect(rule.checkedOn).toBe(CARD_BRAND_RULES_CHECKED_ON);
+      // The brand's own domain: never a processor's or a law firm's copy.
+      expect(new URL(rule.sourceUrl).hostname).toMatch(
+        /(^|\.)(visa|mastercard|americanexpress)\.com$/,
+      );
+
+      const obligation: BreachObligation = apply(id, {
+        dataTypeIds: ["credit-card-number", "card-verification-code"],
+      });
+
+      expect(obligation.status).toBe(BreachObligationStatus.MayApply);
+      expect(obligation.isPlaceKnown).toBe(true);
+      expect(conditions(obligation)).toEqual([
+        BreachCondition.HandlesCardData,
+        BreachCondition.CardsOfTheBrand,
+      ]);
+      // A bank account number is no card's.
+      expect(
+        apply(id, { dataTypeIds: ["bank-account-number", "person-name"] })
+          .status,
+      ).toBe(BreachObligationStatus.NotTriggered);
+      expect(
+        apply(id, { dataTypeIds: ["email-address"], countries: ["DE"] })
+          .reasons,
+      ).toEqual([
+        {
+          kind: BreachReasonKind.HoldsNoneOf,
+          elements: [BreachDataElement.CardData],
+        },
+      ]);
+    },
+  );
+});
+
+describe("Visa What To Do If Compromised, Section A.1: Visa within three calendar days", () => {
+  const rule: BreachLawRule = getBreachLawRule(BreachLawId.VisaCompromise);
+
+  test("says what Version 10.0's Section A.1 says", () => {
+    expect(rule.family).toBe(BreachLawFamily.Visa);
+    expect(rule.law).toBe("Visa What To Do If Compromised");
+    expect(rule.provision).toBe("Section A.1");
+    expect(rule.deadline).toEqual({
+      unit: BreachDeadlineUnit.CalendarDays,
+      amount: 3,
+      start: BreachDeadlineStart.Found,
+    });
+    expect(rule.recipient).toContain("Global Risk Investigations");
+    // A.3: the acquiring bank is told at once.
+    expect(rule.recipient).toContain("acquiring bank at once");
+    // Counted from a reasonable suspicion, and the incident report three days on (A.2).
+    expect(rule.deadlineNote).toContain("suspect a compromise");
+    expect(rule.deadlineNote).toContain("incident report");
+    expect(rule.sourceUrl).toBe(
+      "https://usa.visa.com/dam/VCOM/download/merchants/cisp-what-to-do-if-compromised.pdf",
+    );
+    expect(rule.sourceTitle).toContain("Version 10.0");
+    expect(rule.sourceTitle).toContain("25 June 2026");
+  });
+
+  test("is due three calendar days after the exposure was found, counted from the suspicion", () => {
+    const obligation: BreachObligation = apply(BreachLawId.VisaCompromise, {
+      dataTypeIds: ["credit-card-number"],
+    });
+
+    expect(obligation.dueAt).toBe(after(3 * DAY));
+  });
+});
+
+describe("Mastercard Security Rules and Procedures, Section 10.3.1: Mastercard within 24 hours", () => {
+  const rule: BreachLawRule = getBreachLawRule(BreachLawId.MastercardAdcEvent);
+
+  test("says what the Merchant Edition of 4 August 2026 says", () => {
+    expect(rule.family).toBe(BreachLawFamily.Mastercard);
+    expect(rule.law).toBe("Mastercard Security Rules and Procedures");
+    expect(rule.provision).toBe("Section 10.3.1");
+    expect(rule.deadline).toEqual({
+      unit: BreachDeadlineUnit.Hours,
+      amount: 24,
+      start: BreachDeadlineStart.Found,
+    });
+    expect(rule.recipient).toBe("Mastercard, through your acquirer");
+    // Aware when known, or when reasonable security practices should have known.
+    expect(rule.deadlineNote).toContain("should have known");
+    // The account numbers at risk, within 72 hours.
+    expect(rule.deadlineNote).toContain("72 hours");
+    // Its rules bind acquirers and issuers; a merchant through its acquirer.
+    expect(rule.note).toContain("acquirer's agreement");
+    expect(rule.sourceUrl).toBe(
+      "https://www.mastercard.com/content/dam/mccom/shared/business/support/rules-pdfs/SPME-Manual.pdf",
+    );
+    expect(rule.sourceTitle).toContain("4 August 2026");
+  });
+
+  test("is due 24 hours after it was found - first, beside PCI DSS's no fixed time", () => {
+    const lawFacts: BreachLawFacts = facts({
+      dataTypeIds: ["credit-card-number", "card-verification-code"],
+    });
+    const obligations: Array<BreachObligation> = applyBreachLaws(lawFacts);
+    const first: BreachObligation | null = getMostUrgentObligation(obligations);
+
+    expect(
+      apply(BreachLawId.MastercardAdcEvent, {
+        dataTypeIds: ["credit-card-number"],
+      }).dueAt,
+    ).toBe(after(24 * HOUR));
+    expect(first?.ruleId).toBe(BreachLawId.MastercardAdcEvent);
+    expect(
+      obligations.find((obligation: BreachObligation): boolean => {
+        return obligation.ruleId === BreachLawId.PciDss;
+      })?.dueAt,
+    ).toBeUndefined();
+  });
+});
+
+describe("American Express Data Security Operating Policy, Section 3.1: American Express within 72 hours", () => {
+  const rule: BreachLawRule = getBreachLawRule(
+    BreachLawId.AmericanExpressDataIncident,
+  );
+
+  test("says what the October 2026 United States edition says", () => {
+    expect(rule.family).toBe(BreachLawFamily.AmericanExpress);
+    expect(rule.law).toBe("American Express Data Security Operating Policy");
+    expect(rule.provision).toBe("Section 3.1");
+    expect(rule.deadline).toEqual({
+      unit: BreachDeadlineUnit.Hours,
+      amount: 72,
+      start: BreachDeadlineStart.Found,
+    });
+    expect(rule.recipient).toContain("Enterprise Incident Response Program");
+    // "Immediately and in no case later than 72 hours after discovery".
+    expect(rule.deadlineNote).toContain("Immediately");
+    // A suspected compromise of one card number is a Data Incident.
+    expect(rule.deadlineNote).toContain("even one card number");
+    expect(rule.sourceUrl).toBe(
+      "https://www.americanexpress.com/content/dam/amex/us/merchant/new-data-security/DSOP_United_States_EN.pdf",
+    );
+    expect(rule.sourceTitle).toContain("October 2026");
+  });
+
+  test("is due 72 hours after it was found", () => {
+    expect(
+      apply(BreachLawId.AmericanExpressDataIncident, {
+        dataTypeIds: ["credit-card-number"],
+      }).dueAt,
+    ).toBe(after(72 * HOUR));
   });
 });
 

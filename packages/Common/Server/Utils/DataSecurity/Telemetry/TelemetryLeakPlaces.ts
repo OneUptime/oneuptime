@@ -10,10 +10,18 @@ import {
   readTelemetryLeakFrame,
   readTelemetryLeakList,
 } from "../../../../Types/DataSecurity/TelemetryLeakFix";
+import {
+  isRumSessionTagLocation,
+  RUM_SET_TAGS_CALL,
+} from "../../../../Types/DataSecurity/RumSessionPlaces";
 import { METRIC_NAME_LOCATION } from "../../../../Types/DataSecurity/TelemetryScrubTarget";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import BUILT_IN_DETECTORS from "../../../../Utils/DataSecurity/Detectors/Index";
-import { alignTelemetryLeakTemplates } from "../../../../Utils/DataSecurity/TelemetryLeakTemplate";
+import {
+  alignTelemetryLeakTemplates,
+  maskUnprovenNameParts,
+  maskUnprovenWords,
+} from "../../../../Utils/DataSecurity/TelemetryLeakTemplate";
 import UrlScrubber from "../../../../Utils/Rum/UrlScrubber";
 import {
   findSensitiveValues,
@@ -61,8 +69,9 @@ export const MAX_RUM_FRAMES_RESOLVED: number = 20;
  * template - and the page it was written on: the path the URL scrubber
  * keeps of it (no host, no query; a hash route kept, identifiers masked),
  * as a template. A session's user details name the session recorder call
- * that gave them (identify) and the page the session started on. Never a
- * recording: no finding is in one, and nothing here reads one.
+ * that gave them (identify), its tags the one that gave those (setTags,
+ * #11458), and both the page the session started on. Never a recording:
+ * no finding is in one, and nothing here reads one.
  *
  * Pure - no database, no scanner, no service - so the eval set of recorded
  * findings and the code agent's benchmark read records exactly as the
@@ -590,19 +599,24 @@ export function readLeakPlaceOfRow(data: {
       break;
     }
     /*
-     * A session's: the page it started on, and for its user details (its
-     * label and traits) the recorder call that gave them. A session's own
-     * attributes are the host page's, not identify()'s: their key names them.
+     * A session's: the page it started on, and the recorder call that gave
+     * it what holds the data - identify() its user details (its label and
+     * traits), setTags() its tags (#11458; addTag() writes the same map).
+     * A session's own attributes are the recorder's: their key names them.
      */
     case TelemetrySampleSource.RumSessions: {
       const page: string = readRumPage(row, data.templateOf);
-      const isUserDetail: boolean = data.location.startsWith(
+      const recorderCall: string | null = data.location.startsWith(
         RUM_USER_DETAILS_PREFIX,
-      );
+      )
+        ? RUM_IDENTIFY_CALL
+        : isRumSessionTagLocation(data.location)
+          ? RUM_SET_TAGS_CALL
+          : null;
 
       place = {
         ...place,
-        ...(isUserDetail ? { recorderCall: RUM_IDENTIFY_CALL } : {}),
+        ...(recorderCall ? { recorderCall } : {}),
         ...(page ? { page } : {}),
       };
       break;
@@ -634,10 +648,40 @@ export function readLeakPlaceOfRow(data: {
 }
 
 /*
+ * A place with its texts as the records prove them (maskUnprovenWords): a
+ * text with no word of the code's left is no part of it.
+ */
+function withProvenWords(
+  place: TelemetryLeakPlace,
+  proven: {
+    template: string | undefined;
+    spanName: string | undefined;
+    page: string | undefined;
+    metricName: string | undefined;
+  },
+): TelemetryLeakPlace {
+  const kept: TelemetryLeakPlace = { ...place };
+
+  for (const field of ["template", "spanName", "page", "metricName"] as const) {
+    const text: string | undefined = proven[field];
+
+    if (text) {
+      kept[field] = text;
+    } else {
+      delete kept[field];
+    }
+  }
+
+  return kept;
+}
+
+/*
  * The places a leak's records name, each once - counted by how many of
  * its records named it, the most named first - with the templates of one
  * place read from several records aligned, so a word that differs between
- * them is masked as the value it is. At most MAX_PLACES_PER_TELEMETRY_LEAK.
+ * them is masked as the value it is, and every word that is not one code
+ * writes log lines with masked however many records share it (#11098,
+ * #11204). At most MAX_PLACES_PER_TELEMETRY_LEAK.
  */
 export function readLeakPlaces(data: {
   source: TelemetrySampleSource;
@@ -690,14 +734,31 @@ export function readLeakPlaces(data: {
       place.filePath && place.lineNumber !== undefined
         ? `${place.filePath}:${place.lineNumber}`
         : "";
-    const template: string | undefined = place.template
-      ? aligned.get(line)?.get(place.template) || place.template
-      : undefined;
-    const kept: TelemetryLeakPlace = {
-      ...place,
-      ...(template ? { template } : {}),
-    };
-    const key: string = getTelemetryLeakPlaceKey(kept) || "";
+    /*
+     * Every word no record can prove is the code's, masked (#11098,
+     * #11204): a line keeps only the words code writes log lines with,
+     * however many of its records share a word - and, aligned, none that
+     * differs between them. A span's name and a page are read so too.
+     */
+    const kept: TelemetryLeakPlace = withProvenWords(place, {
+      template: place.template
+        ? maskUnprovenWords(
+            aligned.get(line)?.get(place.template) || place.template,
+          )
+        : undefined,
+      spanName: place.spanName ? maskUnprovenWords(place.spanName) : undefined,
+      page: place.page ? maskUnprovenWords(place.page) : undefined,
+      metricName: place.metricName
+        ? maskUnprovenNameParts(place.metricName)
+        : undefined,
+    });
+    const key: string | null = getTelemetryLeakPlaceKey(kept);
+
+    // A place named by nothing but words no record proves names none.
+    if (key === null) {
+      continue;
+    }
+
     const seen: TelemetryLeakPlace | undefined = merged.get(key);
 
     if (seen) {

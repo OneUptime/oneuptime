@@ -120,6 +120,11 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
  */
 export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   [MAINTENANCE_OVERVIEW]: [
+    /*
+     * The comparison table's first row. A data store's compliance fact is
+     * titled by a key of its own, "What it is (store identity)", so the bare
+     * phrase is no label of the Dashboard and the row is worded freely.
+     */
     "What it is",
     "Its monitors",
     "How it moves on",
@@ -132,6 +137,12 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Chat.",
     "Code.",
     "Its monitors are not checked.",
+    /*
+     * A status page's words for a day the event's pause left out of uptime
+     * (#11433): each language names it as its status page labels the day's
+     * bar (TelemetryMonitorAndStatusPageDocsFacts).
+     */
+    "paused for scheduled maintenance",
     "Its other resources stay quiet.",
     "Network sites and SLOs hold back.",
     "Your status pages show it.",

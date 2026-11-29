@@ -13,4 +13,13 @@ export default interface SnmpSystemInfo {
   sysLocation?: string | undefined;
   sysContact?: string | undefined;
   sysUpTimeSeconds?: number | undefined;
+  /*
+   * The agent's SNMP engine ID, as hex in capitals: what its SNMPv3 traps
+   * are sent as (NetworkDevice.snmpEngineId, #11172). An SNMPv3 poll learns
+   * it from its own engine discovery; a network device's v1 or v2c poll
+   * reads it from the device's own agent, as snmpEngineID.0 over its
+   * community or by SNMPv3 discovery at its polling address (#11405).
+   * Absent when the agent says none, and from older probes.
+   */
+  snmpEngineId?: string | undefined;
 }

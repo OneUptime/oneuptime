@@ -11,7 +11,7 @@
 
 ## Как оценивается проверка
 
-Каждая проверка даёт результат: ответ зонда, значение, которое вернул скрипт, или телеметрию, которую читает проверка. Затем критерии шага оценивают его по порядку. Первый критерий, фильтры которого совпали, решает, что произойдёт: он может изменить статус монитора, открыть инциденты и открыть оповещения. Критерии после него для этой проверки не рассматриваются.
+Каждая проверка даёт результат: ответ зонда, значение, которое вернул скрипт, или телеметрию, которую читает проверка. Затем критерии шага оценивают его по порядку. Первый критерий, фильтры которого совпали, решает, что произойдёт: он может изменить статус монитора, открыть инциденты и открыть оповещения. Критерии после него для этой проверки не рассматриваются, если только он не меняет статус (`change_monitor_status` выключен): тогда критерии после него, которые меняют статус, оцениваются только ради статуса, и статус задаёт первый из них, который совпал. Если не совпал ни один, монитор переходит в свой статус по умолчанию.
 
 ```mermaid title="Как оценивается каждая проверка"
 flowchart TB
@@ -182,7 +182,7 @@ resource "oneuptime_monitor" "website" {
 
 ### Настройки каждого типа монитора
 
-Типы мониторов, у которых есть что настроить помимо адреса, хранят свои настройки (запрос к логам, подключение к базе данных, кластер для наблюдения) в собственном атрибуте, в виде сырого JSON, записанного через `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` и `probe_status_monitor`.
+Типы мониторов, у которых есть что настроить помимо адреса, хранят свои настройки (запрос к логам, подключение к базе данных, кластер для наблюдения) в собственном атрибуте, в виде сырого JSON, записанного через `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` и `probe_status_monitor`.
 
 Их JSON такой же, как в панели управления, с ключами в camelCase. ID внутри него записывается так, как его записывает API: `{ _type = "ObjectID", value = "..." }`. Монитор Logs, который считает ошибки одного сервиса:
 

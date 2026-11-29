@@ -11,7 +11,7 @@
 
 ## یک بررسی چگونه سنجیده می‌شود
 
-هر بررسی یک نتیجه می‌دهد: پاسخ یک پراب، مقدار برگشتی یک اسکریپت، یا تله‌متری‌ای که بررسی می‌خواند. سپس معیارهای مرحله آن را به ترتیب خودشان می‌سنجند. نخستین معیاری که فیلترهایش مطابقت داشته باشند تصمیم می‌گیرد چه رخ دهد: می‌تواند وضعیت مانیتور را تغییر دهد، حادثه باز کند و هشدار باز کند. معیارهای پس از آن برای آن بررسی دیده نمی‌شوند.
+هر بررسی یک نتیجه می‌دهد: پاسخ یک پراب، مقدار برگشتی یک اسکریپت، یا تله‌متری‌ای که بررسی می‌خواند. سپس معیارهای مرحله آن را به ترتیب خودشان می‌سنجند. نخستین معیاری که فیلترهایش مطابقت داشته باشند تصمیم می‌گیرد چه رخ دهد: می‌تواند وضعیت مانیتور را تغییر دهد، حادثه باز کند و هشدار باز کند. معیارهای پس از آن برای آن بررسی دیده نمی‌شوند، مگر اینکه وضعیتی را تغییر ندهد (`change_monitor_status` خاموش): آن‌گاه معیارهای پس از آن که وضعیت را تغییر می‌دهند فقط برای وضعیت سنجیده می‌شوند، و نخستین آن‌ها که مطابقت داشته باشد آن را تعیین می‌کند. اگر هیچ‌کدام چنین نکند، مانیتور به وضعیت پیش‌فرض خود می‌رود.
 
 ```mermaid title="هر بررسی چگونه سنجیده می‌شود"
 flowchart TB
@@ -182,7 +182,7 @@ resource "oneuptime_monitor" "website" {
 
 ### تنظیمات هر نوع مانیتور
 
-نوع‌های مانیتوری که چیزی بیش از یک نشانی برای تعیین دارند، تنظیماتشان (یک کوئری لاگ، یک اتصال پایگاه داده، یک کلاستر برای پایش) را در ویژگی خودشان نگه می‌دارند، به‌صورت JSON خام که با `jsonencode()` نوشته می‌شود: `log_monitor`، `security_events_monitor`، `trace_monitor`، `llm_monitor`، `metric_monitor`، `exception_monitor`، `profile_monitor`، `dns_monitor`، `domain_monitor`، `dnssec_monitor`، `sql_monitor`، `database_monitor`، `external_status_page_monitor`، `network_device_monitor`، `kubernetes_monitor`، `docker_monitor`، `docker_swarm_monitor`، `host_monitor`، `podman_monitor`، `proxmox_monitor`، `openstack_monitor`، `vmware_monitor`، `ceph_monitor`، `storage_array_monitor`، `iot_monitor` و `probe_status_monitor`.
+نوع‌های مانیتوری که چیزی بیش از یک نشانی برای تعیین دارند، تنظیماتشان (یک کوئری لاگ، یک اتصال پایگاه داده، یک کلاستر برای پایش) را در ویژگی خودشان نگه می‌دارند، به‌صورت JSON خام که با `jsonencode()` نوشته می‌شود: `log_monitor`، `security_events_monitor`، `trace_monitor`، `llm_monitor`، `metric_monitor`، `exception_monitor`، `profile_monitor`، `dns_monitor`، `domain_monitor`، `dnssec_monitor`، `sql_monitor`، `database_monitor`، `external_status_page_monitor`، `network_device_monitor`، `kubernetes_monitor`، `docker_monitor`، `docker_swarm_monitor`، `host_monitor`، `podman_monitor`، `proxmox_monitor`، `openstack_monitor`، `vmware_monitor`، `xcp_ng_monitor`، `ceph_monitor`، `storage_array_monitor`، `iot_monitor` و `probe_status_monitor`.
 
 JSON آن‌ها همان JSON داشبورد است، با کلیدهای camelCase. یک ID در آن همان‌طور نوشته می‌شود که API می‌نویسد: `{ _type = "ObjectID", value = "..." }`. یک مانیتور Logs که خطاهای یک سرویس را می‌شمارد:
 

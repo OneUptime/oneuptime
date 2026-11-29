@@ -139,6 +139,8 @@ describe("which lists keep themselves current", () => {
         "AIRunEvent",
         "Alert",
         "AlertEpisode",
+        // A pull request linked to a Data Security issue, merging and reaching production, is announced so the issue can show it at once (#10831).
+        "DataSecurityIssuePullRequest",
         // An Android device moves its log sessions on while people watch the list (#9806).
         "HostLogSession",
         "Incident",
@@ -147,6 +149,12 @@ describe("which lists keep themselves current", () => {
         "Monitor",
         "ScheduledMaintenance",
         "SecurityCase",
+        // What OneUptime AI does on a case shows on its AI card's log at once (#10352).
+        "SecurityCaseAiAction",
+        // A pull request linked to a case, merging and shipping, shows on its Fix step at once (#10604).
+        "SecurityCasePullRequest",
+        // OneUptime checking a step of a case's Response Plan again shows on the plan at once (#10340).
+        "SecurityCaseStepCheck",
         "SecurityCaseTask",
         "SecurityPlaybookRun",
         "ServiceLevelObjective",

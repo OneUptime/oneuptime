@@ -1,7 +1,12 @@
 import SecurityUserErasureRequestService, {
+  ERASURE_REQUEST_SELECT,
   getErasureTokens,
+  readErasureRequestNames,
+  readErasureRequestProgress,
   readErasureRequestTokens,
+  toStoredErasureNames,
 } from "../../../Server/Services/SecurityUserErasureRequestService";
+import { SecurityUserErasureProgress } from "../../../Server/Utils/SecurityEvent/UserVault/SecurityUserErasureProgress";
 import { MAX_USER_VAULT_USER_LENGTH } from "../../../Server/Services/SecurityUserVaultService";
 import ColumnPermission from "../../../Server/Types/Database/Permissions/ColumnPermission";
 import TablePermission from "../../../Server/Types/Database/Permissions/TablePermission";
@@ -24,7 +29,14 @@ import {
   SecurityUserErasureRequestStatus,
 } from "../../../Types/SecurityEvent/SecurityUserErasure";
 import UserType from "../../../Types/UserType";
-import { beforeEach, describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
 import { columnsTheCreateWrote } from "../TestingUtils/ColumnsSetByServer";
 
@@ -441,5 +453,275 @@ describe("who may file and read erasure requests", () => {
     expect(columns["tokens"]?.read).toContain(Permission.SecurityViewer);
     // Only the server writes them.
     expect(columns["tokens"]?.create).toEqual([]);
+  });
+
+  test("nobody reads back, sends or changes who the worker found the person named as, and it is kept encrypted (#11044)", () => {
+    const model: SecurityUserErasureRequest = new SecurityUserErasureRequest();
+    const columns: Dictionary<ColumnAccessControl> =
+      model.getColumnAccessControlForAllColumns();
+
+    expect(columns["namesToErase"]?.read).toEqual([]);
+    expect(columns["namesToErase"]?.create).toEqual([]);
+    expect(columns["namesToErase"]?.update).toEqual([]);
+    expect(model.getTableColumnMetadata("namesToErase").encrypted).toBe(true);
+    // Filled in by the worker alone.
+    expect(model.getTableColumnMetadata("namesToErase").computed).toBe(true);
+  });
+
+  test("names sent with a request are refused, even by those who may file one (#11044)", () => {
+    for (const permission of [
+      Permission.ProjectOwner,
+      Permission.SecurityAdmin,
+      Permission.CreateSecurityUserErasureRequest,
+    ]) {
+      const sent: SecurityUserErasureRequest = new SecurityUserErasureRequest();
+
+      sent.projectId = projectId;
+      sent.userToErase = "alice@example.com";
+      sent.namesToErase = toStoredErasureNames([
+        { named: "bob@example.com", hashed: tokenOf("bob@example.com") },
+      ]);
+
+      expect(() => {
+        return ColumnPermission.checkComputedColumnsSentOnCreate(
+          SecurityUserErasureRequest,
+          sent,
+          propsWith([permission]),
+        );
+      }).toThrow();
+    }
+  });
+});
+
+describe("who the worker found the person named as (#11044)", () => {
+  test("is kept as the worker wrote it, each name with what the rule left in its place", () => {
+    const request: SecurityUserErasureRequest =
+      new SecurityUserErasureRequest();
+    const names: Array<{ named: string; hashed: string }> = [
+      { named: "alice@example.com", hashed: tokenOf("alice@example.com") },
+      {
+        named: "auth0|alice@example.com",
+        hashed: `auth0|${tokenOf("alice@example.com")}`,
+      },
+    ];
+
+    request.namesToErase = toStoredErasureNames(names);
+
+    expect(readErasureRequestNames(request)).toEqual(names);
+  });
+
+  test("keeps nothing of a name but the name and what the rule left", () => {
+    expect(
+      JSON.parse(
+        toStoredErasureNames([
+          {
+            named: "alice@example.com",
+            hashed: tokenOf("alice@example.com"),
+            extra: "kept nowhere",
+          } as never,
+        ]),
+      ),
+    ).toEqual([
+      { named: "alice@example.com", hashed: tokenOf("alice@example.com") },
+    ]);
+  });
+
+  test("reads back nothing that is no name, whatever the column held", () => {
+    const request: SecurityUserErasureRequest =
+      new SecurityUserErasureRequest();
+
+    for (const stored of [
+      undefined,
+      "",
+      "   ",
+      "not json",
+      "{}",
+      "7",
+      JSON.stringify([
+        null,
+        7,
+        "alice@example.com",
+        { named: "alice@example.com" },
+        { hashed: tokenOf("alice@example.com") },
+        { named: "", hashed: tokenOf("alice@example.com") },
+        { named: "same", hashed: "same" },
+        { named: ["alice"], hashed: tokenOf("alice") },
+      ]),
+    ]) {
+      request.namesToErase = stored as never;
+      expect(readErasureRequestNames(request)).toEqual([]);
+    }
+  });
+});
+
+describe("the worker's moves keep and wipe the names (#11044)", () => {
+  let written: Array<Record<string, unknown>>;
+
+  beforeEach(() => {
+    written = [];
+
+    jest
+      .spyOn(SecurityUserErasureRequestService, "updateOneById")
+      .mockImplementation((async (data: {
+        data: Record<string, unknown>;
+      }): Promise<void> => {
+        written.push(data.data);
+      }) as never);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const counts: {
+    vaultEntriesDeleted: number;
+    eventsUnnamed: number;
+    casesUnnamed: number;
+    proposalsWithdrawn: number;
+  } = {
+    vaultEntriesDeleted: 1,
+    eventsUnnamed: 4,
+    casesUnnamed: 1,
+    proposalsWithdrawn: 0,
+  };
+
+  test("a run keeps the names it found with its counts, and a run that found none clears them", async () => {
+    const names: Array<{ named: string; hashed: string }> = [
+      { named: "alice@example.com", hashed: tokenOf("alice@example.com") },
+    ];
+
+    await SecurityUserErasureRequestService.markInProgress({
+      requestId: ObjectID.generate(),
+      counts,
+      names,
+    });
+    await SecurityUserErasureRequestService.markInProgress({
+      requestId: ObjectID.generate(),
+      counts,
+      names: [],
+    });
+
+    expect(written[0]!["namesToErase"]).toBe(toStoredErasureNames(names));
+    expect(written[0]!["eventsUnnamed"]).toBe(4);
+    expect(written[1]!["namesToErase"]).toBeNull();
+  });
+
+  test("counts kept without names leave the names as they are", async () => {
+    await SecurityUserErasureRequestService.markInProgress({
+      requestId: ObjectID.generate(),
+      counts,
+    });
+
+    expect(Object.keys(written[0]!)).not.toContain("namesToErase");
+  });
+
+  test("Completed and Failed both wipe them, with what was typed", async () => {
+    await SecurityUserErasureRequestService.markCompleted({
+      requestId: ObjectID.generate(),
+      counts,
+    });
+    await SecurityUserErasureRequestService.markFailed({
+      requestId: ObjectID.generate(),
+      attempts: 5,
+      failureReason: "ClickHouse is down",
+    });
+
+    for (const data of written) {
+      expect(data["namesToErase"]).toBeNull();
+      expect(data["userToErase"]).toBeNull();
+    }
+  });
+
+  const progress: SecurityUserErasureProgress = {
+    toldAt: "2026-11-26T10:02:00.000Z",
+    namedEvents: 3,
+    cleanSince: null,
+    unnamedFindings: 0,
+    findings: {
+      number: 1,
+      startedAt: "2026-11-26T10:02:00.000Z",
+      after: { time: "1764151200000000123", id: "finding-7" },
+      changed: 5,
+      unnamed: 5,
+      isFinal: false,
+      endedAt: null,
+    },
+  };
+
+  test("where a run got to is kept as it goes, and read back exactly (#11160)", async () => {
+    await SecurityUserErasureRequestService.markProgress({
+      requestId: ObjectID.generate(),
+      progress,
+      eventsUnnamed: 8,
+    });
+
+    expect(written[0]).toEqual({
+      progress: JSON.parse(JSON.stringify(progress)),
+      eventsUnnamed: 8,
+    });
+
+    const request: SecurityUserErasureRequest =
+      new SecurityUserErasureRequest();
+
+    request.progress = written[0]!["progress"] as never;
+
+    expect(readErasureRequestProgress(request)).toEqual(progress);
+  });
+
+  test("keeping progress says nothing about how the run ended, and changes no other column", async () => {
+    await SecurityUserErasureRequestService.markProgress({
+      requestId: ObjectID.generate(),
+      progress,
+    });
+
+    expect(Object.keys(written[0]!)).toEqual(["progress"]);
+  });
+
+  test("a run told with its progress keeps it beside its counts; one told without leaves it", async () => {
+    await SecurityUserErasureRequestService.markInProgress({
+      requestId: ObjectID.generate(),
+      counts,
+      progress,
+    });
+    await SecurityUserErasureRequestService.markInProgress({
+      requestId: ObjectID.generate(),
+      counts,
+    });
+
+    expect(written[0]!["progress"]).toEqual(
+      JSON.parse(JSON.stringify(progress)),
+    );
+    expect(written[0]!["failureReason"]).toBeNull();
+    expect(Object.keys(written[1]!)).not.toContain("progress");
+  });
+});
+
+describe("where the worker has got to (#11160)", () => {
+  test("is read with every request the worker works on", () => {
+    expect(ERASURE_REQUEST_SELECT.progress).toBe(true);
+  });
+
+  test("nobody reads, sends or changes it, the audit log leaves it out, and it is the worker's alone", () => {
+    const model: SecurityUserErasureRequest = new SecurityUserErasureRequest();
+    const columns: Dictionary<ColumnAccessControl> =
+      model.getColumnAccessControlForAllColumns();
+
+    expect(columns["progress"]?.read).toEqual([]);
+    expect(columns["progress"]?.create).toEqual([]);
+    expect(columns["progress"]?.update).toEqual([]);
+    expect(model.getTableColumnMetadata("progress").computed).toBe(true);
+    // Times, counts and a finding's id: nothing of the person to encrypt.
+    expect(model.getTableColumnMetadata("progress").encrypted).toBeFalsy();
+  });
+
+  test("whatever the column holds that is no progress reads as none", () => {
+    const request: SecurityUserErasureRequest =
+      new SecurityUserErasureRequest();
+
+    for (const stored of [undefined, null, "progress", 7, []]) {
+      request.progress = stored as never;
+      expect(readErasureRequestProgress(request).findings).toBeNull();
+      expect(readErasureRequestProgress(request).toldAt).toBeNull();
+    }
   });
 });

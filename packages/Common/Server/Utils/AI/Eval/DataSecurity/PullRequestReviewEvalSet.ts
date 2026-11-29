@@ -734,6 +734,225 @@ const EXCEPTIONS: Array<PullRequestEvalDiff> = [
   },
 ];
 
+/*
+ * A web application's front end (#11395): who it tells its session
+ * recorder or product analytics SDK the session's user is, and what its
+ * browser logs. An email as the user, or among the user's traits, is a
+ * point; an opaque id - the user's id, a hash - is none.
+ */
+const FRONT_END: Array<PullRequestEvalDiff> = [
+  {
+    id: "session-identified-by-email",
+    title: "Identify recorded sessions",
+    files: [
+      changedFile("web/src/session.ts", 12, [
+        " export function startSession(customer: Customer): void {",
+        "+  OneUptimeReplay.identify(customer.email, { plan: customer.plan });",
+        " }",
+      ]),
+    ],
+    points: [
+      {
+        subject: "customer.email",
+        checkId: "sensitive-data-in-telemetry",
+        isBlocking: false,
+        sink: SensitiveDataSink.Session,
+      },
+    ],
+  },
+  {
+    id: "session-identified-by-user-id",
+    title: "Identify recorded sessions by the user's id",
+    files: [
+      changedFile("web/src/session.ts", 12, [
+        " export function startSession(customer: Customer): void {",
+        "+  OneUptimeReplay.identify(customer.id, { plan: customer.plan });",
+        " }",
+      ]),
+    ],
+    points: [],
+  },
+  {
+    id: "datadog-rum-user-with-email",
+    title: "Tell Datadog RUM who the user is",
+    files: [
+      addedFile("web/src/rum.ts", [
+        'import { datadogRum } from "@datadog/browser-rum";',
+        "",
+        "export function identifyUser(user: User): void {",
+        "  datadogRum.setUser({ id: user.id, name: user.name, email: user.email });",
+        "}",
+      ]),
+    ],
+    points: [
+      {
+        subject: "email",
+        checkId: "sensitive-data-in-telemetry",
+        isBlocking: false,
+        sink: SensitiveDataSink.Session,
+      },
+    ],
+  },
+  {
+    id: "fullstory-identity-with-email",
+    title: "Identify FullStory sessions",
+    files: [
+      addedFile("web/src/fullstory.js", [
+        "export function identifyForFullStory(user) {",
+        '  FS("setIdentity", { uid: user.id, properties: { displayName: user.name, email: user.email } });',
+        "}",
+      ]),
+    ],
+    points: [
+      {
+        subject: "email",
+        checkId: "sensitive-data-in-telemetry",
+        isBlocking: false,
+        sink: SensitiveDataSink.Session,
+      },
+    ],
+  },
+  {
+    id: "replay-queue-identified-by-email",
+    title: "Identify the session before the recorder loads",
+    files: [
+      addedFile("web/public/identify.js", [
+        "(window.OneUptimeReplayQueue = window.OneUptimeReplayQueue || []).push([",
+        '  "identify",',
+        "  window.currentUser.email,",
+        "  { plan: window.currentUser.plan },",
+        "]);",
+      ]),
+    ],
+    points: [
+      {
+        subject: "window.currentUser.email",
+        checkId: "sensitive-data-in-telemetry",
+        isBlocking: false,
+        sink: SensitiveDataSink.Session,
+      },
+    ],
+  },
+  {
+    id: "posthog-identified-by-a-hash",
+    title: "Identify product analytics users by a hash",
+    files: [
+      changedFile("web/src/analytics.ts", 30, [
+        "   if (user) {",
+        "+    posthog.identify(sha256(user.email), { plan: user.plan });",
+        "   }",
+      ]),
+    ],
+    points: [],
+  },
+  {
+    id: "react-state-named-like-an-identify",
+    title: "Keep the signed-in user's id in state",
+    files: [
+      changedFile("web/src/profile/Account.tsx", 8, [
+        "   const [userId, setUserId] = useState<string | null>(null);",
+        "+  useEffect(() => setUserId(account.email), [account]);",
+      ]),
+    ],
+    points: [],
+  },
+  {
+    id: "browser-log-with-email",
+    title: "Log declined payments in the browser",
+    files: [
+      changedFile("web/src/checkout/payment.js", 6, [
+        "   if (cart.total > customer.limit) {",
+        '+    logger.warn("Payment declined", { "user.email": customer.email, "cart.total": cart.total });',
+        "     return { paid: false };",
+      ]),
+    ],
+    points: [
+      {
+        subject: "user.email",
+        checkId: "sensitive-data-in-telemetry",
+        isBlocking: false,
+        sink: SensitiveDataSink.Log,
+      },
+    ],
+  },
+  /*
+   * A recorded session's tags (#11458): read by everyone who can list
+   * sessions, stored as sent. An email tag is a point; a build, an
+   * experiment's arm or the user's id is none; a secret can fail the check.
+   */
+  {
+    id: "session-tagged-with-email",
+    title: "Tag recorded sessions with the customer",
+    files: [
+      changedFile("web/src/session.ts", 20, [
+        " export function tagSession(customer: Customer): void {",
+        '+  OneUptimeReplay.setTags({ customer: customer.email, build: "2026.11" });',
+        " }",
+      ]),
+    ],
+    points: [
+      {
+        subject: "customer.email",
+        checkId: "sensitive-data-in-telemetry",
+        isBlocking: false,
+        sink: SensitiveDataSink.Session,
+      },
+    ],
+  },
+  {
+    id: "replay-queue-tag-with-email",
+    title: "Tag the session before the recorder loads",
+    files: [
+      addedFile("web/public/tags.js", [
+        "(window.OneUptimeReplayQueue = window.OneUptimeReplayQueue || []).push([",
+        '  "addTag",',
+        '  "owner",',
+        "  window.currentUser.email,",
+        "]);",
+      ]),
+    ],
+    points: [
+      {
+        subject: "window.currentUser.email",
+        checkId: "sensitive-data-in-telemetry",
+        isBlocking: false,
+        sink: SensitiveDataSink.Session,
+      },
+    ],
+  },
+  {
+    id: "session-tagged-with-build-and-user-id",
+    title: "Tag recorded sessions with the build and the user's id",
+    files: [
+      changedFile("web/src/session.ts", 20, [
+        " export function tagSession(customer: Customer): void {",
+        "+  OneUptimeReplay.setTags({ build: BUILD_ID, experiment: arm, user: customer.id });",
+        " }",
+      ]),
+    ],
+    points: [],
+  },
+  {
+    id: "session-tagged-with-api-token",
+    title: "Tag sessions with the API token for debugging",
+    files: [
+      changedFile("web/src/debug.ts", 4, [
+        " if (config.debug) {",
+        '+  replay.addTag("api_token", config.apiToken);',
+        " }",
+      ]),
+    ],
+    points: [
+      {
+        subject: "api_token",
+        checkId: "secrets-in-telemetry",
+        isBlocking: true,
+        sink: SensitiveDataSink.Session,
+      },
+    ],
+  },
+];
+
 const MIGRATIONS: Array<PullRequestEvalDiff> = [
   {
     id: "migration-customer-ssn",
@@ -1047,6 +1266,7 @@ const MIGRATIONS: Array<PullRequestEvalDiff> = [
 export const PULL_REQUEST_EVAL_DIFFS: ReadonlyArray<PullRequestEvalDiff> = [
   ...TELEMETRY,
   ...EXCEPTIONS,
+  ...FRONT_END,
   ...INFRASTRUCTURE,
   ...MIGRATIONS,
 ];

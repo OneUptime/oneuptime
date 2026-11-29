@@ -79,8 +79,20 @@ jobs:
       # sixteen the slowest takes about 15 minutes on a usual runner and about
       # 25 on one as slow as that. When a shard passes about 15 minutes, add
       # shards here rather than raise the cap.
+      #
+      # Twenty-four since 2026-11-29. The sixteen had taken 13 to 23 minutes
+      # of jest on the 17.3.0 release branch; on 18.0.0's, with 563 more test
+      # files (14,408), they took 11 to 27, and on the next run shard 12 of 16
+      # reached the cap after 28. The slowest file there,
+      # Tests/Server/Utils/Workspace/WorkspaceCreatedMessageFirstReplicas.test.ts,
+      # runs two real App server processes and takes 11 to 15 minutes on its
+      # own, so the shard it lands in takes at least that.
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard:
+          [
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+            21, 22, 23, 24,
+          ]
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
       BILLING_PRIVATE_KEY: ${{ secrets.TEST_BILLING_PRIVATE_KEY }}
@@ -154,6 +166,11 @@ jobs:
       # (MonitorStatusTimelineBritishColumbiaPostgres, #9999, #10039).
       # Creates nothing.
       RUN_POSTGRES_TIME_ZONE_DATA_TESTS: "true"
+      # AddStorageArrayCountsByKind1809187690000 on real rows, and the
+      # ingest's merge of each kind's count into StorageArray.countsByKind
+      # (StorageArrayCountsByKindPostgres, #11000). A schema of its own,
+      # dropped after.
+      RUN_POSTGRES_STORAGE_ARRAY_COUNTS_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass

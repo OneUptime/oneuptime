@@ -11,7 +11,9 @@ import { ResponseLink, readResponseLink } from "./SecurityCaseResponseLink";
  *             before." - an English key of the Dashboard's locales
  *             (StepCheckWords) and its parts, worded where it is drawn;
  *   facts     what else OneUptime saw, each a sentence: the "How we know"
- *             fold;
+ *             fold - a line that says what to change can link to where it
+ *             is changed (its own link: the AWS connection to turn Security
+ *             case checks on for, #11039);
  *   links     where the evidence is: the traces, the events, the product;
  *   docsPath  for a step OneUptime cannot tell about, the docs page that
  *             says how to let it (a path under the docs' address);
@@ -38,7 +40,9 @@ export const STEP_CHECK_MAX_LINKS: number = 6;
  * step that reads back several things - the changes an attack made to
  * accounts (#10603) - marks each as undone, still there, or a person's to
  * confirm, and the line that says how to let OneUptime read what it could
- * not (#10900, #10901). A fact with no mark is drawn as a plain line.
+ * not (#10900, #10901), and a line under a change that says it leaves a
+ * way in open to anyone (#11378). A fact with no mark is drawn as a plain
+ * line.
  */
 export enum StepCheckFactMark {
   // OneUptime read it back, done: an attack's change undone.
@@ -49,11 +53,29 @@ export enum StepCheckFactMark {
   Confirm = "Confirm",
   // Why OneUptime could not read something back, and how to let it.
   HowToCheck = "HowToCheck",
+  /*
+   * Said under a change, of a way in it leaves open to anyone (#11378): a
+   * role every AWS account may assume, or one an identity provider lets
+   * in every organization's tokens - or every token of a provider of the
+   * account's own - for. It says more of the line above it, and goes with
+   * that line wherever it goes.
+   */
+  Exposed = "Exposed",
 }
 
 const STEP_CHECK_FACT_MARKS: ReadonlyArray<string> = Object.values(
   StepCheckFactMark,
 ) as Array<string>;
+
+/*
+ * The marks of a line that says more of the one above it, and goes with
+ * it: the step keeps or leaves out the two together (#11378).
+ */
+export function isStepCheckFactMarkUnderLine(
+  mark: StepCheckFactMark | undefined,
+): boolean {
+  return !mark || mark === StepCheckFactMark.Exposed;
+}
 
 const MAX_TEXT_LENGTH: number = 1000;
 const MAX_KEYS: number = 24;
@@ -71,6 +93,11 @@ export interface SecurityCaseStepCheckSentence {
   count?: number | undefined;
   // A fact's: what it says of the thing it names (StepCheckFactMark).
   mark?: StepCheckFactMark | undefined;
+  /*
+   * A fact's: where what it says to change is changed, drawn after its
+   * words - a descriptor the reader routes, never an address (#11039).
+   */
+  link?: ResponseLink | undefined;
 }
 
 export type SecurityCaseStepCheckData = Record<
@@ -158,6 +185,8 @@ export function readStepCheckSentence(
     },
   );
   const count: JSONValue | undefined = sentence["count"];
+  // Only a link of a kind the readers route: anything else is dropped.
+  const link: ResponseLink | null = readResponseLink(sentence["link"]);
 
   return {
     template,
@@ -177,6 +206,7 @@ export function readStepCheckSentence(
     STEP_CHECK_FACT_MARKS.includes(sentence["mark"])
       ? { mark: sentence["mark"] as StepCheckFactMark }
       : {}),
+    ...(link ? { link } : {}),
   };
 }
 

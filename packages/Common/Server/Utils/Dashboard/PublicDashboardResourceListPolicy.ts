@@ -4,6 +4,7 @@ import Search from "../../../Types/BaseDatabase/Search";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { isDashboardResourceScope } from "../../../Types/Dashboard/DashboardResourceScope";
 import DashboardVariable, {
   DashboardVariableType,
 } from "../../../Types/Dashboard/DashboardVariable";
@@ -41,6 +42,18 @@ import {
   STORAGE_ARRAY_HARDWARE_WIDGET_KINDS,
   STORAGE_ARRAY_UNHEALTHY_COMPONENT_STATUSES,
 } from "../../../Utils/Dashboard/Components/DashboardStorageArrayResourceListShared";
+import {
+  XCP_NG_HOST_ATTRIBUTE_TO_COLUMN,
+  XCP_NG_HOST_STATUS_FILTER_VALUES,
+  XCP_NG_HOST_WIDGET_SELECT,
+  XCP_NG_VM_ATTRIBUTE_TO_COLUMN,
+  XCP_NG_VM_STATUS_FILTER_VALUES,
+  XCP_NG_VM_WIDGET_SELECT,
+  getXcpNgHostListQuery,
+  getXcpNgHostStatusFilterQuery,
+  getXcpNgVmListQuery,
+  getXcpNgVmStatusFilterQuery,
+} from "../../../Utils/Dashboard/Components/DashboardXcpNgResourceListShared";
 import {
   DashboardWidgetSortChoice,
   readDashboardWidgetSortChoiceForColumns,
@@ -636,6 +649,17 @@ export default class PublicDashboardResourceListPolicy {
           vmwareVCenterId: true,
           vmwareVCenter: { name: true },
         };
+      // The XCP-ng widgets read the select they share with this policy.
+      case DashboardComponentType.XcpNgHostList:
+        return {
+          ...XCP_NG_HOST_WIDGET_SELECT,
+          xcpNgPool: { ...XCP_NG_HOST_WIDGET_SELECT.xcpNgPool },
+        };
+      case DashboardComponentType.XcpNgVmList:
+        return {
+          ...XCP_NG_VM_WIDGET_SELECT,
+          xcpNgPool: { ...XCP_NG_VM_WIDGET_SELECT.xcpNgPool },
+        };
       case DashboardComponentType.CephOsdList:
         return {
           _id: true,
@@ -966,6 +990,14 @@ export default class PublicDashboardResourceListPolicy {
         return PublicDashboardResourceListPolicy.buildVMwareVirtualMachinePolicy(
           argumentsObject,
         );
+      case DashboardComponentType.XcpNgHostList:
+        return PublicDashboardResourceListPolicy.buildXcpNgHostPolicy(
+          argumentsObject,
+        );
+      case DashboardComponentType.XcpNgVmList:
+        return PublicDashboardResourceListPolicy.buildXcpNgVmPolicy(
+          argumentsObject,
+        );
       case DashboardComponentType.CephOsdList:
         return PublicDashboardResourceListPolicy.buildCephOsdPolicy(
           argumentsObject,
@@ -1221,7 +1253,8 @@ export default class PublicDashboardResourceListPolicy {
   private static buildHostPolicy(
     argumentsObject: Record<string, unknown>,
   ): PolicyDraft {
-    const query: Record<string, unknown> = {};
+    // Archived hosts are not listed, as on Infrastructure → Hosts (#11257).
+    const query: Record<string, unknown> = { isArchived: false };
     PublicDashboardResourceListPolicy.addCollectorStatusFilter(
       query,
       argumentsObject,
@@ -1323,7 +1356,8 @@ export default class PublicDashboardResourceListPolicy {
     argumentsObject: Record<string, unknown>;
     resourceType: string;
   }): PolicyDraft {
-    const query: Record<string, unknown> = {};
+    // Archived hosts are not listed, as on their own lists (#11257).
+    const query: Record<string, unknown> = { isArchived: false };
     PublicDashboardResourceListPolicy.addCollectorStatusFilter(
       query,
       data.argumentsObject,
@@ -1574,6 +1608,73 @@ export default class PublicDashboardResourceListPolicy {
         argumentsObject,
       }),
       attributeToColumn: VMWARE_VIRTUAL_MACHINE_ATTRIBUTE_TO_COLUMN,
+    };
+  }
+
+  /*
+   * XCP-ng hosts. The kind, the status filter's values and what each
+   * reads, and the dashboard variables that narrow the list are the
+   * widget's own (DashboardXcpNgResourceListShared), read from one copy.
+   */
+  private static buildXcpNgHostPolicy(
+    argumentsObject: Record<string, unknown>,
+  ): PolicyDraft {
+    const query: Record<string, unknown> = getXcpNgHostListQuery();
+    PublicDashboardResourceListPolicy.addIncludesFromArgument({
+      query,
+      queryKey: "xcpNgPoolId",
+      argumentsObject,
+      argumentKey: "xcpNgPoolIds",
+    });
+
+    const statusFilter: string | undefined =
+      PublicDashboardResourceListPolicy.optionalEnum(
+        argumentsObject,
+        "statusFilter",
+        [...XCP_NG_HOST_STATUS_FILTER_VALUES],
+      );
+    Object.assign(query, getXcpNgHostStatusFilterQuery(statusFilter));
+
+    return {
+      ...PublicDashboardResourceListPolicy.listDraft({
+        resourceType: "xcp-ng-resource",
+        query,
+        argumentsObject,
+      }),
+      attributeToColumn: XCP_NG_HOST_ATTRIBUTE_TO_COLUMN,
+    };
+  }
+
+  /*
+   * XCP-ng VMs, never the control domains (dom0), which the widget leaves
+   * out too.
+   */
+  private static buildXcpNgVmPolicy(
+    argumentsObject: Record<string, unknown>,
+  ): PolicyDraft {
+    const query: Record<string, unknown> = getXcpNgVmListQuery();
+    PublicDashboardResourceListPolicy.addIncludesFromArgument({
+      query,
+      queryKey: "xcpNgPoolId",
+      argumentsObject,
+      argumentKey: "xcpNgPoolIds",
+    });
+
+    const statusFilter: string | undefined =
+      PublicDashboardResourceListPolicy.optionalEnum(
+        argumentsObject,
+        "statusFilter",
+        [...XCP_NG_VM_STATUS_FILTER_VALUES],
+      );
+    Object.assign(query, getXcpNgVmStatusFilterQuery(statusFilter));
+
+    return {
+      ...PublicDashboardResourceListPolicy.listDraft({
+        resourceType: "xcp-ng-resource",
+        query,
+        argumentsObject,
+      }),
+      attributeToColumn: XCP_NG_VM_ATTRIBUTE_TO_COLUMN,
     };
   }
 
@@ -2385,6 +2486,16 @@ export default class PublicDashboardResourceListPolicy {
         }
         variable.attributeKey =
           typeof attributeKey === "string" ? attributeKey : undefined;
+
+        /*
+         * The kind of resource it picks among, from the stored variable -
+         * never the request - so a public log stream reads the kind's logs
+         * as the page draws them (issue #11258).
+         */
+        const resourceScope: unknown = drawn["resourceScope"];
+        if (isDashboardResourceScope(resourceScope)) {
+          variable.resourceScope = resourceScope;
+        }
       }
 
       variables.push(variable);
