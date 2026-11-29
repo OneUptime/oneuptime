@@ -423,7 +423,7 @@
          Data will be stored in system.trace_log table with query_id = empty string.
          Zero means disabled.
       -->
-    <total_memory_profiler_step>4194304</total_memory_profiler_step>
+    <total_memory_profiler_step>0</total_memory_profiler_step>
 
     <!-- Collect random allocations and deallocations and write them into system.trace_log with 'MemorySample' trace_type.
          The probability is for every alloc/free regardless to the size of the allocation.

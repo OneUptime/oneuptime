@@ -87,6 +87,9 @@ describe("PostgreSQL, Valkey, and ClickHouse compose scale tuning", () => {
     expect(readFile("Clickhouse/config.xml")).toContain(
       "<uncompressed_cache_size>0</uncompressed_cache_size>",
     );
+    expect(readFile("Clickhouse/config.xml")).toContain(
+      "<total_memory_profiler_step>0</total_memory_profiler_step>",
+    );
   });
 
   test("ClickHouse distributed-insert-tuning.xml includes async-insert and external spill bounds", () => {
