@@ -367,31 +367,39 @@ export const WIDGET_EDIT_BUTTON_CLASS_NAME: string =
   "absolute right-1 top-0.5 z-30 flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-gray-900 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-indigo-500";
 
 /*
- * A concise human label for a widget's edit-mode drag bar. Keeping the title
- * in the reserved 28px bar ensures 1-row KPI tiles remain identifiable even
- * when edit-mode padding compacts their body, while giving every widget an
- * unmistakable drag surface.
+ * Label for a widget's edit-mode drag bar. Compact 1-row value tiles drop
+ * their inner title when edit-mode padding compacts their body, so their drag
+ * bar carries the tile's own title (e.g. "Request Rate") to keep them
+ * identifiable. Taller widgets and text blocks already render their title
+ * right beneath the bar, so their drag bar shows the translated widget type
+ * (e.g. "Chart", "Text") without duplicating the heading.
  */
 const getWidgetBarLabel: (
   component: DashboardBaseComponent,
   fallbackTypeName: string,
+  componentHeightInPx: number,
 ) => string = (
   component: DashboardBaseComponent,
   fallbackTypeName: string,
+  componentHeightInPx: number,
 ): string => {
+  const isCompactValueTile: boolean =
+    (component.componentType === DashboardComponentType.Value ||
+      component.componentType === DashboardComponentType.DataSourceValue) &&
+    componentHeightInPx < 100;
+
+  if (!isCompactValueTile) {
+    return fallbackTypeName;
+  }
+
   const args: Record<string, unknown> =
     (component.arguments as Record<string, unknown> | undefined) || {};
 
-  for (const key of ["title", "chartTitle", "text"]) {
+  for (const key of ["title", "chartTitle"]) {
     const raw: unknown = args[key];
 
     if (typeof raw === "string" && raw.trim().length > 0) {
-      const firstLine: string = raw.trim().split(/\r?\n/)[0] || "";
-      const cleaned: string = firstLine.replace(/^#+\s*/, "").trim();
-
-      if (cleaned.length > 0) {
-        return cleaned;
-      }
+      return raw.trim();
     }
   }
 
@@ -537,7 +545,11 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       component.componentType,
       translator,
     );
-    const barLabel: string = getWidgetBarLabel(component, typeBadgeText);
+    const barLabel: string = getWidgetBarLabel(
+      component,
+      typeBadgeText,
+      props.dashboardComponentHeightInPx,
+    );
 
     return (
       <div
@@ -568,7 +580,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
         </div>
         {barLabel ? (
           <span
-            className={`min-w-0 truncate text-[11px] font-medium ${
+            className={`min-w-0 truncate text-xs font-medium ${
               showHandles ? "text-indigo-700" : "text-gray-600"
             }`}
           >
