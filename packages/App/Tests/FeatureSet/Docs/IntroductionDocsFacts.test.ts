@@ -4150,6 +4150,25 @@ describe("Your Account", () => {
       expect(YOUR_ACCOUNT).toContain(`- **${field}**: `);
     }
 
+    /*
+     * The clock of your own (#10304), right after the time zone: its title
+     * and its words are the field's, from UserClockOptions.
+     */
+    const clock: string = dashboard("Components/UserClock/UserClockOptions.ts");
+
+    expect(overview).toContain("title: USER_CLOCK_COPY.title,");
+    expect(clock).toContain('title: translationKey("Time Format"),');
+    expect(clock).toContain(
+      'automatic: translationKey("Automatic (from your browser)"),',
+    );
+    expect(YOUR_ACCOUNT).toContain(
+      "- **Time Format**: **12-hour** (5:14 PM) or **24-hour** (17:14)",
+    );
+    expect(YOUR_ACCOUNT).toContain("**Automatic (from your browser)**");
+    expect(YOUR_ACCOUNT.indexOf("- **Time Format**: ")).toBeGreaterThan(
+      YOUR_ACCOUNT.indexOf("- **Timezone**: "),
+    );
+
     // CardModelDetail names its button "Edit {{itemName}}" from the model.
     expect(overview).not.toContain("editButtonText");
     expect(`Edit ${new User().singularName}`).toBe("Edit User");

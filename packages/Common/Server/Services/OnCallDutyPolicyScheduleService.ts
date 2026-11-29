@@ -1379,7 +1379,8 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
                 OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                   date: previousInformation.rosterStartAt!,
                   timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-                  use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
                 }),
               rosterEndsAt:
                 OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
@@ -1389,7 +1390,8 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
                     ? OneUptimeDate.getCurrentDate()
                     : previousInformation.rosterHandoffAt!,
                   timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-                  use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
                 }),
               onCallPolicyViewLink: (
                 await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
@@ -1513,13 +1515,15 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
                 OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                   date: newInformation.rosterStartAt!,
                   timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-                  use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
                 }),
               rosterEndsAt:
                 OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                   date: newInformation.rosterHandoffAt!,
                   timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-                  use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
                 }),
               ...(turn.currentTurnEndsAt
                 ? {
@@ -1653,13 +1657,15 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
               OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                 date: newInformation.nextRosterStartAt!,
                 timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-                use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),
+                use12HourFormat:
+                  OneUptimeDate.getPrefers12HourFormatFor(reader),
               }),
             rosterEndsAt:
               OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                 date: newInformation.nextHandOffTimeAt!,
                 timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-                use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),
+                use12HourFormat:
+                  OneUptimeDate.getPrefers12HourFormatFor(reader),
               }),
             // When their turn ends, when more windows of it follow that shift (#11270).
             ...(turn.nextTurnEndsAt

@@ -534,6 +534,7 @@ describe("the accounts a password write changes are read with their time zone an
       _id: true,
       email: true,
       timezone: true,
+      clockFormat: true,
       language: true,
       password: true,
     });
@@ -567,6 +568,7 @@ describe("the accounts a password write changes are read with their time zone an
       _id: true,
       email: true,
       timezone: true,
+      clockFormat: true,
       language: true,
     });
   });
