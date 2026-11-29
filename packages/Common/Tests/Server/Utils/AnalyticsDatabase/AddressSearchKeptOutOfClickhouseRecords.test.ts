@@ -13,7 +13,7 @@ import ScrubHashToken from "../../../../Server/Utils/Telemetry/ScrubHashToken";
 import "../../TestingUtils/Init";
 import Log from "../../../../Models/AnalyticsModels/Log";
 import SecurityEvent from "../../../../Models/AnalyticsModels/SecurityEvent";
-import Query from "../../../../Types/AnalyticsDatabase/Query";
+import Query from "../../../../Server/Types/AnalyticsDatabase/Query";
 import TableColumnType from "../../../../Types/AnalyticsDatabase/TableColumnType";
 import EndsWith from "../../../../Types/BaseDatabase/EndsWith";
 import EqualTo from "../../../../Types/BaseDatabase/EqualTo";

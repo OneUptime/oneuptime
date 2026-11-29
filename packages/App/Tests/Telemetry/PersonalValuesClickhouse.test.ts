@@ -223,8 +223,15 @@ integration(
         .join(`${database}.`);
     }
 
-    // The same query, read through a shard: each table as remote() of this server, as a Distributed table sends it.
-    function throughShard(query: string): string {
+    /*
+     * The same query, read through a shard: each table as remote() of this
+     * server, as a Distributed table sends it - a table named in the text,
+     * or bound as an identifier ({p3:Identifier}).
+     */
+    function throughShard(
+      query: string,
+      queryParams: Record<string, unknown>,
+    ): string {
       let shardQuery: string = inTestDatabase(query);
 
       for (const table of Object.values(TABLES)) {
@@ -235,6 +242,14 @@ integration(
           .join(`FROM ${remote}`)
           .split(`FROM ${table}`)
           .join(`FROM ${remote}`);
+
+        for (const [name, value] of Object.entries(queryParams)) {
+          if (value === table) {
+            shardQuery = shardQuery
+              .split(`FROM {${name}:Identifier}`)
+              .join(`FROM ${remote}`);
+          }
+        }
       }
 
       return shardQuery;
@@ -311,7 +326,7 @@ integration(
         const id: string = `${stamp}-${suffix}`;
 
         await rowsOf(
-          throughShard(statement.query),
+          throughShard(statement.query, statement.query_params),
           statement.query_params,
           shardSettings,
           id,
