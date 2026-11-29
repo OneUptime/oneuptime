@@ -4699,6 +4699,6 @@
   "{{count}} probes_one": "{{count}} 个探测器",
   "Probe scheduling": "探测器工作分派",
   "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "自 {{time}} 起，{{replicas}} 对大多数探测器的工作请求都回复繁忙，{{probes}}因此得不到工作：它们的监视器检查延迟，或根本没有检查。",
-  "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "重启它列出的 App 副本，并在它们的日志中查找 Probe alarm 行。如果只是槽位不足，请调高 PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS：/metrics/probe-scheduling 会显示每个副本如何向探测器分派工作。",
+  "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "重启它列出的 App 副本，并在它们的日志中查找探测器告警行。如果只是槽位不足，请调高 PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS：/metrics/probe-scheduling 会显示每个副本如何向探测器分派工作。",
   "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "探测器上无需做任何更改：App 副本没有把工作分派给它（见上方的探测器工作分派），一旦它们重新分派，它就会赶上进度。"
 }
