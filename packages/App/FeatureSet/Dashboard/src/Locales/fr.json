@@ -68807,5 +68807,8 @@
   "{{type}} ({{kind}})": "{{type}} ({{kind}})",
   "{{type}}: {{name}}": "{{type}} : {{name}}",
   "{{used}} / {{max}}": "{{used}} / {{max}}",
-  "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}"
+  "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
+  "It answers with the new one, and its _id.": "La réponse contient le nouvel élément et son _id.",
+  "It prints the new one, with its _id.": "La commande affiche le nouvel élément, avec son _id.",
+  "Replace the values in angle brackets with your own.": "Remplacez les valeurs entre chevrons par les vôtres."
 }

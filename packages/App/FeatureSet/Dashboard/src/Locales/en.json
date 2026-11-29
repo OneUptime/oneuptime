@@ -68807,5 +68807,8 @@
   "{{type}} ({{kind}})": "{{type}} ({{kind}})",
   "{{type}}: {{name}}": "{{type}}: {{name}}",
   "{{used}} / {{max}}": "{{used}} / {{max}}",
-  "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}"
+  "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
+  "It answers with the new one, and its _id.": "It answers with the new one, and its _id.",
+  "It prints the new one, with its _id.": "It prints the new one, with its _id.",
+  "Replace the values in angle brackets with your own.": "Replace the values in angle brackets with your own."
 }
