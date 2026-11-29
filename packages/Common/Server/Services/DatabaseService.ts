@@ -715,11 +715,22 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    */
   public purgesSoftDeletedRowsOnEveryInstall: boolean = false;
 
+  /*
+   * Whether BaseAPI.getList may execute `findBy` and `countBy` in parallel.
+   * Defaults to `true` when the service inherits DatabaseService's stock
+   * `onBeforeFind`, and `false` when it overrides `onBeforeFind` unless the
+   * service explicitly opts in with `public override supportsParallelListCount = true`
+   * after ensuring `countBy` applies identical query/privacy filters.
+   */
+  public supportsParallelListCount: boolean;
+
   public constructor(modelType: { new (): TBaseModel }) {
     super();
     this.modelType = modelType;
     this.model = new modelType();
     this.modelName = modelType.name;
+    this.supportsParallelListCount =
+      this.onBeforeFind === DatabaseService.prototype.onBeforeFind;
 
     if (
       new.target !== DatabaseService &&

@@ -9,6 +9,8 @@ import PrivateRecordReadFilter from "../Utils/Permission/PrivateRecordReadFilter
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy applies the exact same PrivateRecordReadFilter.apply as onBeforeFind.
+  public override supportsParallelListCount: boolean = true;
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
