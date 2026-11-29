@@ -57,6 +57,26 @@ import moment from "moment-timezone";
  *     and its hours in the new zone, as the Dashboard says it does, so it
  *     never comes to disagree with its days.
  *
+ * THE SAME FOR EVERY WEEKLY WINDOW (#11522). An on-call rule's working
+ * hours (workingHours, in workingHoursTimezone) and a monitor criteria's
+ * active hours (activeHours, in activeHoursTimezone) are the same
+ * RestrictionTimes, and were read the same wrong way: a Monday dated on a
+ * Wednesday held a page until Wednesday, or judged the criteria on
+ * Wednesdays. So all three are read by one reader, and held to one rule:
+ *
+ *   - Where a window is on the clock - the day and the time of day each of
+ *     its ends is at, in its zone - is read here once (readTime,
+ *     readTimeOnClock, readWindowOnClock), by the schedule engine
+ *     (LayerUtil), by working hours (WorkingHours: paging, the criteria's
+ *     check, every form and summary) and by the Dashboard's window editor.
+ *     They cannot read a window two ways again.
+ *   - A write is held to its days in its record's zone (checkWrittenWindows,
+ *     with WrittenWindowsCheck's words for whose zone it is), and a window
+ *     the record holds already - in the zone it is read in now, or moved to
+ *     the zone the write gives it (getWindowsHeldBefore) - is not judged
+ *     again.
+ *   - Stored windows are read again by the same rule (getStoredWindowRepair).
+ *
  * Read by the server, the data migration and the Dashboard, so it imports
  * nothing that needs a server or React.
  */
@@ -199,7 +219,48 @@ export interface WrittenWindowsCheck {
   storedWindows?: Array<unknown> | null | undefined;
   // How the value is named in a refusal: "restrictionTimes" unless given.
   fieldName?: string | undefined;
+  /*
+   * Whose time zone it is, in a refusal: "the schedule's" unless given -
+   * "the rule's" for working hours, "the criteria's" for active hours.
+   */
+  timezoneOwner?: string | undefined;
+  /*
+   * What a refusal says the rule is, in a sentence of its own: "A window is
+   * on call on the days it names" unless given.
+   */
+  daysRule?: string | undefined;
 }
+
+// One end of a weekly window on a zone's clock (readTimeOnClock).
+export interface WindowTimeOnClock {
+  // The time, as read.
+  moment: Date;
+  // The day it falls on in the zone, which is the day the window is on there.
+  day: DayOfWeek;
+  // That day, Monday 0 to Sunday 6.
+  dayIndex: number;
+  // Its time of day on the zone's clock, in minutes after midnight.
+  minuteOfDay: number;
+  // Its time of the week on the zone's clock, in minutes after Monday 00:00.
+  minuteOfWeek: number;
+}
+
+// A weekly window on a zone's clock: where it opens and where it closes.
+export interface WindowOnClock {
+  start: WindowTimeOnClock;
+  end: WindowTimeOnClock;
+}
+
+// The days of the week as a zone's clock counts them from Monday.
+const ISO_DAYS: ReadonlyArray<DayOfWeek> = [
+  DayOfWeek.Monday,
+  DayOfWeek.Tuesday,
+  DayOfWeek.Wednesday,
+  DayOfWeek.Thursday,
+  DayOfWeek.Friday,
+  DayOfWeek.Saturday,
+  DayOfWeek.Sunday,
+];
 
 function isObject(value: unknown): value is JSONObject {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -207,6 +268,11 @@ function isObject(value: unknown): value is JSONObject {
 
 function asZone(timezone: string | null | undefined): string | undefined {
   return timezone && timezone.trim() ? timezone.trim() : undefined;
+}
+
+// Whether a zone is one moment-timezone knows: "Europe/Warsaw".
+function isKnownZone(timezone: string | undefined): boolean {
+  return Boolean(timezone && moment.tz.zone(timezone));
 }
 
 // A moment on the clock of a zone, or the server's when there is none.
@@ -255,6 +321,147 @@ export default class WeeklyWindowDays {
     timezone?: string | null | undefined,
   ): DayOfWeek {
     return OneUptimeDate.getDayOfWeek(date, asZone(timezone));
+  }
+
+  /*
+   * A WEEKLY WINDOW'S TIME, AS EVERY READER READS IT (#11522): a Date, the
+   * text of a date and time, or {"_type": "DateTime", "value": ...} as the
+   * API and the database keep one - read as the schedule engine and working
+   * hours always read them (OneUptimeDate.fromString). Null when it is no
+   * date and time. A write is held to a calendar date first as well
+   * (RestrictionTimes.fromWrittenJSON), which this does not ask of what is
+   * stored: what pages is what is read.
+   */
+  public static readTime(value: unknown): Date | null {
+    if (value === null || value === undefined) {
+      return null;
+    }
+
+    if (
+      !(value instanceof Date) &&
+      typeof value !== "string" &&
+      !isObject(value)
+    ) {
+      return null;
+    }
+
+    let date: Date;
+
+    try {
+      date = OneUptimeDate.fromString(value as Date | string | JSONObject);
+    } catch {
+      return null;
+    }
+
+    return date instanceof Date && !Number.isNaN(date.getTime()) ? date : null;
+  }
+
+  /*
+   * Where a time of a window is on a zone's clock (the server's when none):
+   * the day it falls on there, which is the day the window is on, and its
+   * time of day and of the week. Null when it is no date and time.
+   */
+  public static readTimeOnClock(
+    value: unknown,
+    timezone?: string | null | undefined,
+  ): WindowTimeOnClock | null {
+    const time: Date | null = WeeklyWindowDays.readTime(value);
+
+    if (!time) {
+      return null;
+    }
+
+    const clock: moment.Moment = onClockOf(time, asZone(timezone));
+
+    if (!clock.isValid()) {
+      return null;
+    }
+
+    const dayIndex: number = clock.isoWeekday() - 1;
+    const minuteOfDay: number = clock.hour() * 60 + clock.minute();
+
+    return {
+      moment: time,
+      day: ISO_DAYS[dayIndex]!,
+      dayIndex: dayIndex,
+      minuteOfDay: minuteOfDay,
+      minuteOfWeek: dayIndex * MINUTES_IN_A_DAY + minuteOfDay,
+    };
+  }
+
+  /*
+   * THE ONE READER OF WHERE A WEEKLY WINDOW IS (#11522): both its ends on a
+   * zone's clock. The schedule engine, working hours - an on-call rule's,
+   * a monitor criteria's - and the Dashboard's editor all read a window
+   * here, so a window is on the same days and hours for all of them. Null
+   * when either end is no date and time.
+   */
+  public static readWindowOnClock(
+    window: unknown,
+    timezone?: string | null | undefined,
+  ): WindowOnClock | null {
+    if (!isObject(window)) {
+      return null;
+    }
+
+    const start: WindowTimeOnClock | null = WeeklyWindowDays.readTimeOnClock(
+      window["startTime"],
+      timezone,
+    );
+    const end: WindowTimeOnClock | null = WeeklyWindowDays.readTimeOnClock(
+      window["endTime"],
+      timezone,
+    );
+
+    return start && end ? { start: start, end: end } : null;
+  }
+
+  /*
+   * The windows a write may send back without their days being judged again
+   * (checkWrittenWindows' storedWindows): those its record holds now, read
+   * in the zone the write is judged in. When the write gives the record
+   * another zone, they are moved to it as they would be on its clock
+   * (moveWindowsToTimezone), as the Dashboard moves them when its zone is
+   * changed - so a window left as it pages, and to be checked, can still
+   * move to another zone. Stored with no zone OneUptime knows, none: they
+   * were never read on a clock to be held to.
+   */
+  public static getWindowsHeldBefore(data: {
+    stored: RestrictionTimes | JSONObject | null | undefined;
+    storedTimezone: string | null | undefined;
+    timezone: string | null | undefined;
+  }): Array<WeeklyResctriction> {
+    let stored: RestrictionTimes;
+
+    try {
+      if (!data.stored) {
+        return [];
+      }
+
+      stored = RestrictionTimes.fromJSON(data.stored as JSONObject);
+    } catch {
+      return [];
+    }
+
+    if (stored.restrictionType !== RestrictionType.Weekly) {
+      return [];
+    }
+
+    const storedZone: string | undefined = asZone(data.storedTimezone);
+    const zone: string | undefined = asZone(data.timezone);
+
+    if (storedZone === zone) {
+      return stored.weeklyRestrictionTimes || [];
+    }
+
+    if (!isKnownZone(storedZone) || !isKnownZone(zone)) {
+      return [];
+    }
+
+    return (
+      WeeklyWindowDays.moveWindowsToTimezone(stored, storedZone!, zone!)
+        .weeklyRestrictionTimes || []
+    );
   }
 
   /*
@@ -344,7 +551,8 @@ export default class WeeklyWindowDays {
     const day: DayOfWeek | null = WeeklyWindowDays.readDay(writtenDay);
     const dayAsRead: DayOfWeek | null =
       WeeklyWindowDays.readStoredDay(writtenDay);
-    const time: Date | null = RestrictionTimes.readMoment(value[TIME_KEY[end]]);
+    // Read as every engine reads it (readTime), so what is judged is what pages.
+    const time: Date | null = WeeklyWindowDays.readTime(value[TIME_KEY[end]]);
     const fallsOn: DayOfWeek | null = time
       ? WeeklyWindowDays.getDayOf(time, zone)
       : null;
@@ -393,8 +601,8 @@ export default class WeeklyWindowDays {
         return false;
       }
 
-      const first: Date | null = RestrictionTimes.readMoment(a[TIME_KEY[end]]);
-      const second: Date | null = RestrictionTimes.readMoment(b[TIME_KEY[end]]);
+      const first: Date | null = WeeklyWindowDays.readTime(a[TIME_KEY[end]]);
+      const second: Date | null = WeeklyWindowDays.readTime(b[TIME_KEY[end]]);
 
       if (!first || !second || first.getTime() !== second.getTime()) {
         return false;
@@ -476,6 +684,8 @@ export default class WeeklyWindowDays {
             name: name,
             reading: reading,
             timezone: zone,
+            timezoneOwner: options?.timezoneOwner,
+            daysRule: options?.daysRule,
           }),
         );
       }
@@ -492,6 +702,88 @@ export default class WeeklyWindowDays {
   }
 
   /*
+   * A WRITTEN VALUE'S WEEKLY WINDOWS, HELD TO THEIR DAYS, KEPT IN THE FORM
+   * IT CAME IN (#11522).
+   *
+   * Working hours and active hours are stored as they are written - the
+   * JSON an API call, Terraform or the Dashboard sends, or an instance -
+   * not rebuilt the way a layer's restriction is. So the value comes back
+   * as it was given, the same one when no day was left out; otherwise with
+   * only the days a window left out filled in, every other key and every
+   * time as sent: Terraform compares what it sent with what it reads back,
+   * and an added key is all that may differ. A value that is not a Weekly
+   * RestrictionTimes is returned as it is: what it may hold is for its
+   * record's own check to say. Refused as checkWrittenWindows refuses.
+   */
+  public static holdWrittenValueToTheirDays(
+    value: unknown,
+    options: WrittenWindowsCheck,
+  ): unknown {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return value;
+    }
+
+    let restriction: RestrictionTimes;
+
+    try {
+      restriction = RestrictionTimes.fromJSON(
+        value as JSONObject | RestrictionTimes,
+      );
+    } catch {
+      return value;
+    }
+
+    if (
+      restriction.restrictionType !== RestrictionType.Weekly ||
+      !Array.isArray(restriction.weeklyRestrictionTimes)
+    ) {
+      return value;
+    }
+
+    const before: Array<WeeklyResctriction> =
+      restriction.weeklyRestrictionTimes;
+    const after: Array<WeeklyResctriction> =
+      WeeklyWindowDays.checkWrittenWindows(
+        restriction,
+        options,
+      ).weeklyRestrictionTimes;
+
+    const isFilledIn: boolean = after.some(
+      (window: WeeklyResctriction, index: number): boolean => {
+        const sent: unknown = before[index];
+
+        return (
+          isObject(sent) &&
+          (window.startDay !== sent["startDay"] ||
+            window.endDay !== sent["endDay"])
+        );
+      },
+    );
+
+    if (!isFilledIn) {
+      return value;
+    }
+
+    if (value instanceof RestrictionTimes) {
+      const filled: RestrictionTimes = new RestrictionTimes();
+      filled.restrictionType = value.restrictionType;
+      filled.dayRestrictionTimes = value.dayRestrictionTimes;
+      filled.weeklyRestrictionTimes = after;
+      return filled;
+    }
+
+    const json: JSONObject = value as JSONObject;
+
+    return {
+      ...json,
+      value: {
+        ...(json["value"] as JSONObject),
+        weeklyRestrictionTimes: after,
+      },
+    };
+  }
+
+  /*
    * Why a time is refused for its day: which day it falls on, and a time on
    * the day it names to send instead - or the day to name to keep it.
    */
@@ -499,6 +791,8 @@ export default class WeeklyWindowDays {
     name: string;
     reading: WindowEndReading;
     timezone: string | undefined;
+    timezoneOwner?: string | undefined;
+    daysRule?: string | undefined;
   }): string {
     const reading: WindowEndReading = data.reading;
     const moment: Date = reading.moment!;
@@ -507,14 +801,17 @@ export default class WeeklyWindowDays {
       reading.day!,
       data.timezone,
     );
+    const owner: string = data.timezoneOwner || "the schedule's";
 
     const where: string = data.timezone
-      ? `a ${reading.fallsOn} in ${data.timezone}, the schedule's time zone`
+      ? `a ${reading.fallsOn} in ${data.timezone}, ${owner} time zone`
       : `a ${reading.fallsOn} on the server's clock (the schedule has no time zone), and a ${reading.day} in no time zone`;
 
     return `${data.name}.${reading.timeKey} is ${OneUptimeDate.toString(
       moment,
-    )}, ${where}, but its ${reading.dayKey} is ${reading.day}. A window is on call on the days it names: date its ${reading.timeKey} on a ${reading.day}, such as ${OneUptimeDate.toString(
+    )}, ${where}, but its ${reading.dayKey} is ${reading.day}. ${
+      data.daysRule || "A window is on call on the days it names"
+    }: date its ${reading.timeKey} on a ${reading.day}, such as ${OneUptimeDate.toString(
       instead,
     )}, or set its ${reading.dayKey} to ${reading.fallsOn}.`;
   }
@@ -822,7 +1119,7 @@ export default class WeeklyWindowDays {
     toTimezone: string,
   ): RestrictionTimes {
     const move: (value: Date) => Date = (value: Date): Date => {
-      const time: Date | null = RestrictionTimes.readMoment(value);
+      const time: Date | null = WeeklyWindowDays.readTime(value);
 
       return time
         ? WeeklyWindowDays.moveWindowTimeToTimezone(

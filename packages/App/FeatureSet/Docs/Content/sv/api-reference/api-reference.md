@@ -319,6 +319,12 @@ Ett värde tas också på orden. Ett lagers veckofönster har jour de dagar det 
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+En jourregels `workingHours` och ett monitorkriteriums `activeHours` innehåller veckofönster av samma form och binds till sina dagar på samma sätt: i regelns `workingHoursTimezone` eller kriteriets `activeHoursTimezone`. Ett kriteriums avvisning nämner kriteriet först. En regels lyder:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### Var ett projekt köptes
 
 Ett projekts återförsäljare, återförsäljarplan och återförsäljarlicens (`resellerId`, `resellerPlanId`, `resellerLicenseId`, och relationerna `reseller` och `resellerPlan`) anges av OneUptime ensamt: när ett projekt skapas med en återförsäljares kampanjkod, och när återförsäljaren ändrar planen. Ett skapande eller en ändring av ett projekt som skickar ett av dem avvisas med en `400` som namnger fältet, vem som än skickar det:

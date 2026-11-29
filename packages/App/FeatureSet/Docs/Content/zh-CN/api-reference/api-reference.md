@@ -319,6 +319,12 @@ restrictionTimes.value.restrictionType is missing. Set it to None (on call aroun
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+值班规则的 `workingHours` 和监视器条件的 `activeHours` 保存的是形状相同的每周时段，同样必须与其指定的日子相符：按规则的 `workingHoursTimezone`，或按条件的 `activeHoursTimezone` 判断。条件的拒绝信息会先指明该条件。规则的拒绝信息如下：
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### 项目的购买渠道
 
 项目的经销商、经销商套餐和经销商许可证（`resellerId`、`resellerPlanId`、`resellerLicenseId`，以及关系 `reseller` 和 `resellerPlan`）只由 OneUptime 设置：在用经销商的优惠码创建项目时，以及经销商更改套餐时。发送其中任何一个的项目创建或更改，无论由谁发送，都会被拒绝，并返回一个指明字段的 `400`：

@@ -319,6 +319,12 @@ A un valor también se le toma la palabra. La franja semanal de una capa está d
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+El `workingHours` de una regla de guardia y el `activeHours` de un criterio de monitor contienen franjas semanales de la misma forma, y se ciñen a sus días del mismo modo: en la `workingHoursTimezone` de la regla, o en la `activeHoursTimezone` del criterio. El rechazo de un criterio nombra primero el criterio. El de una regla dice:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### Dónde se compró un proyecto
 
 El revendedor, el plan del revendedor y la licencia del revendedor de un proyecto (`resellerId`, `resellerPlanId`, `resellerLicenseId`, y las relaciones `reseller` y `resellerPlan`) los pone solo OneUptime: cuando se crea un proyecto con el código promocional de un revendedor, y cuando el revendedor cambia el plan. Una creación o un cambio de un proyecto que envía uno de ellos se rechaza con un `400` que nombra el campo, lo envíe quien lo envíe:

@@ -319,6 +319,12 @@ Ein Wert wird außerdem beim Wort genommen. Das wöchentliche Zeitfenster einer 
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+Die `workingHours` einer Bereitschaftsregel und die `activeHours` eines Monitorkriteriums enthalten wöchentliche Zeitfenster derselben Form und werden auf dieselbe Weise an ihre Tage gebunden: in der `workingHoursTimezone` der Regel oder der `activeHoursTimezone` des Kriteriums. Die Ablehnung eines Kriteriums nennt zuerst das Kriterium. Die einer Regel lautet:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### Wo ein Projekt gekauft wurde
 
 Der Reseller, der Reseller-Tarif und die Reseller-Lizenz eines Projekts (`resellerId`, `resellerPlanId`, `resellerLicenseId` und die Beziehungen `reseller` und `resellerPlan`) werden allein von OneUptime gesetzt: wenn ein Projekt mit dem Promo-Code eines Resellers angelegt wird und wenn der Reseller den Tarif ändert. Ein Anlegen oder eine Änderung eines Projekts, das einen davon sendet, wird mit einem `400` abgelehnt, das das Feld nennt, egal wer es sendet:

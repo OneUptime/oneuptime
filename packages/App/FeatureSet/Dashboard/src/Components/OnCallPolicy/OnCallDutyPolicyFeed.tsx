@@ -96,6 +96,14 @@ export const ON_CALL_DUTY_POLICY_FEED_KINDS: Record<
     icon: IconProp.ExclaimationCircle,
     tone: FeedTone.Danger,
   },
+  /*
+   * A rule that pages this policy pages at other times now, though nobody
+   * edited it (upgrading moved its working hours onto their days, #11522).
+   */
+  [OnCallDutyPolicyFeedEventType.OnCallRuleChanged]: {
+    icon: IconProp.Clock,
+    tone: FeedTone.Warning,
+  },
 };
 
 export const ON_CALL_DUTY_POLICY_FEED_ICONS: Record<

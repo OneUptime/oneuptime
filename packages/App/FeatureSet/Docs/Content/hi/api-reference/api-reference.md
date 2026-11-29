@@ -319,6 +319,12 @@ restrictionTimes.value.restrictionType is missing. Set it to None (on call aroun
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+किसी ऑन-कॉल नियम का `workingHours` और किसी मॉनिटर मानदंड का `activeHours` इसी आकार की साप्ताहिक अवधियाँ रखते हैं, और अपने दिनों पर उसी तरह परखे जाते हैं: नियम के `workingHoursTimezone` में, या मानदंड के `activeHoursTimezone` में। किसी मानदंड की अस्वीकृति पहले मानदंड का नाम बताती है। किसी नियम की अस्वीकृति ऐसी होती है:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### प्रोजेक्ट कहाँ से ख़रीदा गया
 
 किसी प्रोजेक्ट का रीसेलर, रीसेलर प्लान और रीसेलर लाइसेंस (`resellerId`, `resellerPlanId`, `resellerLicenseId`, और संबंध `reseller` और `resellerPlan`) केवल OneUptime सेट करता है: जब कोई प्रोजेक्ट किसी रीसेलर के प्रोमो कोड के साथ बनाया जाता है, और जब रीसेलर प्लान बदलता है। प्रोजेक्ट को बनाने या बदलने का जो अनुरोध इनमें से कोई एक भेजता है, वह एक `400` के साथ अस्वीकार होता है जो फ़ील्ड का नाम बताता है, भेजने वाला चाहे कोई भी हो:
