@@ -274,6 +274,18 @@ enum PageMap {
    */
   HOME_SETUP_HEALTH = "HOME_SETUP_HEALTH",
   /*
+   * Unified "Connect / Data Sources" hub (#11670): "What do you want to
+   * connect?" grouped by job, linking straight into each guided setup or
+   * integration page.
+   */
+  HOME_CONNECT = "HOME_CONNECT",
+  /*
+   * Infrastructure guided setup (#11670): lets users pick Server/Host,
+   * Kubernetes, Cloud, or Docker, follow the connect guide, and verify first
+   * data arrived.
+   */
+  INFRASTRUCTURE_GUIDED_SETUP = "INFRASTRUCTURE_GUIDED_SETUP",
+  /*
    * Where Home's own copies of the products' lists used to be (…/home/…):
    * Home is one page now, and their addresses forward to the products'
    * lists (Routes/MovedHomeRoutes).
@@ -1730,6 +1742,9 @@ enum PageMap {
   // The products the project shows (#6814).
   SETTINGS_PRODUCTS = "SETTINGS_PRODUCTS",
 
+  // Unified Connect / Data Sources hub inside Settings (#11670).
+  SETTINGS_CONNECT = "SETTINGS_CONNECT",
+
   // Import from another tool (Opsgenie, incident.io, ...).
   SETTINGS_IMPORT_FROM_TOOL = "SETTINGS_IMPORT_FROM_TOOL",
 
@@ -1928,6 +1943,11 @@ enum PageMap {
   INVENTORY_VIEW_TELEMETRY = "INVENTORY_VIEW_TELEMETRY",
   INVENTORY_ARCHIVED = "INVENTORY_ARCHIVED",
   INVENTORY_MANAGED_DEVICES = "INVENTORY_MANAGED_DEVICES",
+  /*
+   * Unified Fleet console (#11670): every connected collector, agent, probe,
+   * runner, and cloud/security/data connection in one filterable table.
+   */
+  INVENTORY_FLEET = "INVENTORY_FLEET",
   // An Esper connection's recommended monitors, opened from its row (#9835).
   INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS = "INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS",
   INVENTORY_SETTINGS_CUSTOM_FIELDS = "INVENTORY_SETTINGS_CUSTOM_FIELDS",

@@ -1343,6 +1343,7 @@ export const InventoryRoutePath: Dictionary<string> = {
   [PageMap.INVENTORY_VIEW_DELETE]: `item/${RouteParams.ModelID}/delete`,
   [PageMap.INVENTORY_ARCHIVED]: "archived",
   [PageMap.INVENTORY_MANAGED_DEVICES]: "managed-devices",
+  [PageMap.INVENTORY_FLEET]: "fleet",
   [PageMap.INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS]: `managed-devices/${RouteParams.ModelID}/recommendations`,
   [PageMap.INVENTORY_SETTINGS_CUSTOM_FIELDS]: "settings/custom-fields",
 };
@@ -1748,6 +1749,7 @@ export const SettingsRoutePath: Dictionary<string> = {
   [PageMap.SETTINGS_USAGE_HISTORY]: "usage-history",
   [PageMap.SETTINGS_LABELS]: "labels",
   [PageMap.SETTINGS_PRODUCTS]: "products",
+  [PageMap.SETTINGS_CONNECT]: "connect",
   [PageMap.SETTINGS_IMPORT_FROM_TOOL]: "import",
 };
 
@@ -1889,6 +1891,8 @@ export const UserSettingsRoutePath: Dictionary<string> = {
  */
 export const HomeRoutePath: Dictionary<string> = {
   [PageMap.HOME_SETUP_HEALTH]: "setup-health",
+  [PageMap.HOME_CONNECT]: "connect",
+  [PageMap.INFRASTRUCTURE_GUIDED_SETUP]: "infrastructure/setup",
 };
 
 const RouteMap: Dictionary<Route> = {
@@ -1905,6 +1909,16 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.HOME_SETUP_HEALTH]: new Route(
     `/dashboard/${RouteParams.ProjectID}/home/${
       HomeRoutePath[PageMap.HOME_SETUP_HEALTH]
+    }`,
+  ),
+
+  [PageMap.HOME_CONNECT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/${HomeRoutePath[PageMap.HOME_CONNECT]}`,
+  ),
+
+  [PageMap.INFRASTRUCTURE_GUIDED_SETUP]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/${
+      HomeRoutePath[PageMap.INFRASTRUCTURE_GUIDED_SETUP]
     }`,
   ),
 
@@ -10601,6 +10615,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SETTINGS_CONNECT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/settings/${
+      SettingsRoutePath[PageMap.SETTINGS_CONNECT]
+    }`,
+  ),
+
   [PageMap.SETTINGS_IMPORT_FROM_TOOL]: new Route(
     `/dashboard/${RouteParams.ProjectID}/settings/${
       SettingsRoutePath[PageMap.SETTINGS_IMPORT_FROM_TOOL]
@@ -11168,6 +11188,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.INVENTORY_MANAGED_DEVICES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/inventory/${
       InventoryRoutePath[PageMap.INVENTORY_MANAGED_DEVICES]
+    }`,
+  ),
+
+  [PageMap.INVENTORY_FLEET]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/inventory/${
+      InventoryRoutePath[PageMap.INVENTORY_FLEET]
     }`,
   ),
 

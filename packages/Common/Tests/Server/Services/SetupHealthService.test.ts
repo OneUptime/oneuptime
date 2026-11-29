@@ -21,8 +21,25 @@ import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import IncidentEpisodeOnCallRule from "../../../Models/DatabaseModels/IncidentEpisodeOnCallRule";
 import IncidentOnCallRule from "../../../Models/DatabaseModels/IncidentOnCallRule";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
+import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
+import Host from "../../../Models/DatabaseModels/Host";
+import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
+import Probe, {
+  ProbeConnectionStatus,
+} from "../../../Models/DatabaseModels/Probe";
+import Runner, {
+  RunnerConnectionStatus,
+} from "../../../Models/DatabaseModels/Runner";
+import CloudConnectionService from "../../../Server/Services/CloudConnectionService";
+import DockerHostService from "../../../Server/Services/DockerHostService";
+import HostService from "../../../Server/Services/HostService";
+import KubernetesClusterService from "../../../Server/Services/KubernetesClusterService";
+import ProbeService from "../../../Server/Services/ProbeService";
+import ProjectProductsService from "../../../Server/Services/ProjectProductsService";
+import RunnerService from "../../../Server/Services/RunnerService";
+import ProductKey from "../../../Types/Product/ProductKey";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRuleSchedule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
@@ -3111,5 +3128,156 @@ describe("the service's pure helpers", () => {
 
   test("the levels the counts are made of", () => {
     expect(Object.values(SetupHealthLevel)).toHaveLength(3);
+  });
+});
+
+describe("fleet health in SetupHealthService (#11670)", () => {
+  const PROBE_ID: string = "11670000-0000-4000-8000-000000000101";
+  const RUNNER_ID: string = "11670000-0000-4000-8000-000000000102";
+  const HOST_ID: string = "11670000-0000-4000-8000-000000000103";
+  const K8S_ID: string = "11670000-0000-4000-8000-000000000104";
+  const CLOUD_ID: string = "11670000-0000-4000-8000-000000000105";
+
+  beforeEach(() => {
+    world = defaultWorld();
+    SetupHealthService.clearCache();
+    stubWorld();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    SetupHealthService.clearCache();
+  });
+
+  test("skips fleet queries and emits zero noise for products not in use", async () => {
+    jest.spyOn(ProjectProductsService, "getProjectUsage").mockResolvedValue({});
+    const hostSpy: SpyInstance<typeof HostService.findBy> = jest.spyOn(
+      HostService,
+      "findBy",
+    );
+    const k8sSpy: SpyInstance<typeof KubernetesClusterService.findBy> =
+      jest.spyOn(KubernetesClusterService, "findBy");
+    const dockerSpy: SpyInstance<typeof DockerHostService.findBy> = jest.spyOn(
+      DockerHostService,
+      "findBy",
+    );
+    const cloudSpy: SpyInstance<typeof CloudConnectionService.findBy> =
+      jest.spyOn(CloudConnectionService, "findBy");
+    const probeSpy: SpyInstance<typeof ProbeService.findBy> = jest.spyOn(
+      ProbeService,
+      "findBy",
+    );
+    const runnerSpy: SpyInstance<typeof RunnerService.findBy> = jest.spyOn(
+      RunnerService,
+      "findBy",
+    );
+
+    const answer: SetupHealthAnswer = await SetupHealthService.getForCaller({
+      projectId: PROJECT_ID,
+      props: CALLER,
+    });
+
+    expect(hostSpy).not.toHaveBeenCalled();
+    expect(k8sSpy).not.toHaveBeenCalled();
+    expect(dockerSpy).not.toHaveBeenCalled();
+    expect(cloudSpy).not.toHaveBeenCalled();
+    expect(probeSpy).not.toHaveBeenCalled();
+    expect(runnerSpy).not.toHaveBeenCalled();
+    expect(
+      answer.findings.some((finding: SetupHealthFinding): boolean => {
+        return (
+          finding.check === SetupHealthCheck.HostDisconnected ||
+          finding.check === SetupHealthCheck.ProbeDisconnected ||
+          finding.check === SetupHealthCheck.RunnerDisconnected ||
+          finding.check === SetupHealthCheck.CloudConnectionFailed
+        );
+      }),
+    ).toBe(false);
+  });
+
+  test("reports disconnected/outdated active fleet resources and redacts records the caller cannot read", async () => {
+    jest.spyOn(ProjectProductsService, "getProjectUsage").mockResolvedValue({
+      [ProductKey.Monitors]: true,
+      [ProductKey.Runbooks]: true,
+      [ProductKey.Hosts]: true,
+      [ProductKey.Kubernetes]: true,
+      [ProductKey.Cloud]: true,
+    });
+
+    const probe: Probe = withId(new Probe(), PROBE_ID);
+    probe.name = "eu-probe";
+    probe.isGlobalProbe = false;
+    probe.connectionStatus = ProbeConnectionStatus.Disconnected;
+
+    const runner: Runner = withId(new Runner(), RUNNER_ID);
+    runner.name = "prod-runner";
+    runner.connectionStatus = RunnerConnectionStatus.Disconnected;
+
+    const host: Host = withId(new Host(), HOST_ID);
+    host.name = "web-01";
+    host.otelCollectorStatus = "disconnected";
+    host.agentVersion = "0.140.0";
+
+    const cluster: KubernetesCluster = withId(new KubernetesCluster(), K8S_ID);
+    cluster.name = "prod-eks";
+    cluster.otelCollectorStatus = "disconnected";
+
+    const cloud: CloudConnection = withId(new CloudConnection(), CLOUD_ID);
+    cloud.name = "AWS Prod";
+    cloud.isEnabled = true;
+    cloud.lastError = "AccessDenied";
+
+    jest.spyOn(ProbeService, "findBy").mockImplementation((async (params: {
+      props: DatabaseCommonInteractionProps;
+    }) => {
+      if (params.props.isRoot) {
+        return [probe];
+      }
+      // Caller can read Probes.
+      return [probe];
+    }) as never);
+
+    jest.spyOn(RunnerService, "findBy").mockImplementation((async (params: {
+      props: DatabaseCommonInteractionProps;
+    }) => {
+      if (params.props.isRoot) {
+        return [runner];
+      }
+      // Caller is refused Runner read access -> RunnerDisconnected must be redacted.
+      throw new NotAuthorizedException("You may not read runners.");
+    }) as never);
+
+    jest.spyOn(HostService, "findBy").mockResolvedValue([host] as never);
+    jest
+      .spyOn(KubernetesClusterService, "findBy")
+      .mockResolvedValue([cluster] as never);
+    jest
+      .spyOn(CloudConnectionService, "findBy")
+      .mockResolvedValue([cloud] as never);
+    const dockerSpy: SpyInstance<typeof DockerHostService.findBy> = jest
+      .spyOn(DockerHostService, "findBy")
+      .mockResolvedValue([] as never);
+
+    const answer: SetupHealthAnswer = await SetupHealthService.getForCaller({
+      projectId: PROJECT_ID,
+      props: CALLER,
+    });
+
+    // Docker was not in project usage so it was never queried.
+    expect(dockerSpy).not.toHaveBeenCalled();
+
+    const checks: Array<SetupHealthCheck> = answer.findings.map(
+      (f: SetupHealthFinding): SetupHealthCheck => {
+        return f.check;
+      },
+    );
+
+    expect(checks).toContain(SetupHealthCheck.ProbeDisconnected);
+    expect(checks).toContain(SetupHealthCheck.HostDisconnected);
+    expect(checks).toContain(SetupHealthCheck.AgentOutdated);
+    expect(checks).toContain(SetupHealthCheck.KubernetesClusterDisconnected);
+    expect(checks).toContain(SetupHealthCheck.CloudConnectionFailed);
+    // Redacted because caller was refused Runner read access.
+    expect(checks).not.toContain(SetupHealthCheck.RunnerDisconnected);
   });
 });

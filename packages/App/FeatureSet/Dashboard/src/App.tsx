@@ -117,6 +117,12 @@ const AICopilot: LazyRoutes = lazy(() => {
 const SetupHealth: LazyRoutes = lazy(() => {
   return import("./Pages/Home/SetupHealth");
 });
+const ConnectHub: LazyRoutes = lazy(() => {
+  return import("./Pages/Home/Connect");
+});
+const InfrastructureGuidedSetup: LazyRoutes = lazy(() => {
+  return import("./Pages/Infrastructure/GuidedSetup");
+});
 const Sso: LazyRoutes = lazy(() => {
   return import("./Pages/Onboarding/SSO");
 });
@@ -793,6 +799,32 @@ const App: () => JSX.Element = () => {
                   <SetupHealth
                     {...commonPageProps}
                     pageRoute={RouteMap[PageMap.HOME_SETUP_HEALTH] as Route}
+                  />
+                }
+              />
+
+              {/* Unified Connect / Data Sources hub & Infrastructure guided setup (#11670) */}
+              <PageRoute
+                path={RouteMap[PageMap.HOME_CONNECT]?.toString() || ""}
+                element={
+                  <ConnectHub
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.HOME_CONNECT] as Route}
+                  />
+                }
+              />
+
+              <PageRoute
+                path={
+                  RouteMap[PageMap.INFRASTRUCTURE_GUIDED_SETUP]?.toString() ||
+                  ""
+                }
+                element={
+                  <InfrastructureGuidedSetup
+                    {...commonPageProps}
+                    pageRoute={
+                      RouteMap[PageMap.INFRASTRUCTURE_GUIDED_SETUP] as Route
+                    }
                   />
                 }
               />
