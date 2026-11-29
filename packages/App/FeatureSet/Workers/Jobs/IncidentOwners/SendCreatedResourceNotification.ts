@@ -330,6 +330,7 @@ async function notifyOwnersOfIncident(
           declaredAt: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
             date: incidentIdentifiedDate,
             timezones: user.timezone ? [user.timezone] : [],
+            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
           }),
           declaredBy: declaredBy,
           remediationNotes: remediationNotesHtml,

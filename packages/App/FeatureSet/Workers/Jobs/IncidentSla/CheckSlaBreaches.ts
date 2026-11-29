@@ -267,6 +267,7 @@ async function sendBreachNotification(data: {
           facts: facts,
           recipient: {
             timezone: user.timezone,
+            clockFormat: user.clockFormat,
             isOwner: hasOwners,
           },
         });

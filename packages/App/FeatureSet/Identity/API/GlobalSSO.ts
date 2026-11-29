@@ -638,6 +638,7 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
         isBlocked: true,
         profilePictureId: true,
         timezone: true,
+        clockFormat: true,
       },
       props: { isRoot: true },
     });

@@ -168,11 +168,13 @@ export default class EmailChangeConfirmation {
     isTaken: boolean;
     origin?: RequestOrigin | undefined;
     timezone?: Timezone | null | undefined;
+    clockFormat?: string | null | undefined;
     language?: string | null | undefined;
     holder?:
       | {
           language?: string | null | undefined;
           timezone?: Timezone | null | undefined;
+          clockFormat?: string | null | undefined;
         }
       | undefined;
     linkExpires?: Date | undefined;
@@ -191,6 +193,7 @@ export default class EmailChangeConfirmation {
           language: language,
           origin: data.origin,
           timezone: data.holder?.timezone,
+          clockFormat: data.holder?.clockFormat,
           subject: (translator: Translator): string => {
             return translator.translateTemplate(
               translationKey("This address already has a {{product}} account"),
@@ -226,6 +229,7 @@ export default class EmailChangeConfirmation {
         language: language,
         origin: data.origin,
         timezone: data.timezone,
+        clockFormat: data.clockFormat,
         subject: (translator: Translator): string => {
           return translator.translateTemplate(
             translationKey("Confirm your new {{product}} email address"),
@@ -298,6 +302,7 @@ export default class EmailChangeConfirmation {
     at?: Date | undefined;
     language?: string | null | undefined;
     timezone?: Timezone | null | undefined;
+    clockFormat?: string | null | undefined;
   }): Promise<void> {
     // A bearer secret: from the CSPRNG, never a fallback generator.
     const token: ObjectID = new ObjectID(randomUUID());
@@ -325,6 +330,7 @@ export default class EmailChangeConfirmation {
       language: language,
       at: data.at,
       timezone: data.timezone,
+      clockFormat: data.clockFormat,
       subject: (translator: Translator): string => {
         return translator.translateTemplate(
           translationKey(
@@ -368,6 +374,7 @@ export default class EmailChangeConfirmation {
     origin?: RequestOrigin | undefined;
     at?: Date | undefined;
     timezone?: Timezone | null | undefined;
+    clockFormat?: string | null | undefined;
     subject: (translator: Translator) => string;
   }): WrittenInLanguage {
     return writeInLanguage(
@@ -377,6 +384,7 @@ export default class EmailChangeConfirmation {
           origin: data.origin,
           at: data.at,
           timezone: data.timezone,
+          clockFormat: data.clockFormat,
         });
 
         return {

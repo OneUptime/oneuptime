@@ -363,6 +363,7 @@ async function notifyOwnersOfReminder(
           createdAt: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
             date: openedAt,
             timezones: user.timezone ? [user.timezone] : [],
+            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
           }),
           alertDescription: await Markdown.convertToHTML(
             alert.description! || "",

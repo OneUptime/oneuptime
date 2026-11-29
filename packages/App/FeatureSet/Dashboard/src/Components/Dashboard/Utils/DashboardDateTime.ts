@@ -91,12 +91,16 @@ export function getDashboardDateTime(
     includeSeconds: options?.showSeconds === true,
   });
 
+  /*
+   * The label's clock, the one the reader chose (else 24-hour, as the chart
+   * axes beside the widget), so its hover title reads as the label does.
+   */
   return {
     label: `${datePart} ${timePart}`,
     title: OneUptimeDate.getDateAsLocalFormattedString(
       displayableDate,
       false, // onlyShowDate
-      false, // use12HourFormat
+      OneUptimeDate.getChosen12HourFormatOr(false), // use12HourFormat
       true, // showSeconds
     ),
   };

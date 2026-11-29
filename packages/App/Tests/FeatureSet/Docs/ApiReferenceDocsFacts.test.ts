@@ -100,6 +100,7 @@ import {
 } from "Common/Types/Database/RequiredUniqueNames";
 import Project from "Common/Models/DatabaseModels/Project";
 import ExceptionCode from "Common/Types/Exception/ExceptionCode";
+import HeldPermissionsUtil from "Common/Types/HeldPermissions";
 import { JSONObject, ObjectType } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ListData from "Common/Types/ListData";
@@ -814,7 +815,7 @@ describe("OneUptime API Reference: a request and its answer", () => {
 
     expect(tablePermission).toContain("throw new NotAuthorizedException(");
     expect(tablePermission).toContain(
-      "`You do not have permissions to ${type} ${",
+      "HeldPermissionsUtil.getMissingPermissionRefusal({",
     );
     expect(rowStartingWith(rows, "`422`")[1]).toContain(
       "the API key has no permission for this kind of record",
@@ -1500,10 +1501,27 @@ describe("OneUptime API Reference: an API key", () => {
       ":::details Every request answers 400 Invalid API Key",
     );
     expect(troubleshooting).toContain(
-      ":::details Every request answers 422 You do not have permissions",
+      ":::details Every request answers 422 You do not have permission",
     );
     expect(readRepoFile(TABLE_PERMISSION)).toContain(
-      "You need one of these permissions: ${permissions.join",
+      "HeldPermissionsUtil.getMissingPermissionRefusal({",
+    );
+
+    /*
+     * #11058: the refusal the heading quotes names the permissions that
+     * would let the request in, and who can give one.
+     */
+    const refusal: string = HeldPermissionsUtil.getMissingPermissionRefusal({
+      operation: "create",
+      records: "monitors",
+      permissions: [Permission.ProjectOwner, Permission.ProjectAdmin],
+    });
+
+    expect(
+      refusal.startsWith("You do not have permission to create monitors."),
+    ).toBe(true);
+    expect(troubleshooting).toContain(
+      "The message names the permissions that would let the request in, and who can give one.",
     );
   });
 });

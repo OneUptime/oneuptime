@@ -68724,5 +68724,21 @@
   "Postal Code": "郵遞區號",
   "Scrub coordinates": "清除座標",
   "Scrub postal codes": "清除郵遞區號",
-  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英國與加拿大的郵遞區號，以及 zip 等字詞旁或 address.zip 等鍵下的美國 ZIP 碼。"
+  "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.": "英國與加拿大的郵遞區號，以及 zip 等字詞旁或 address.zip 等鍵下的美國 ZIP 碼。",
+  "Enter the email address to send the test email to.": "請輸入要接收測試電子郵件的電子郵件地址。",
+  "Microsoft Graph did not take the test email. Check that the app has the Mail.Send application permission with admin consent, that OAuth Scope is https://graph.microsoft.com/.default, and that From Email is a licensed mailbox in your tenant.": "Microsoft Graph 未接受測試電子郵件。請確認應用程式具有經管理員同意的 Mail.Send 應用程式權限、OAuth Scope 為 https://graph.microsoft.com/.default，且寄件者電子郵件是租用戶中已授權的信箱。",
+  "That plan is not one this server offers, so nothing was changed or charged. Choose one of these plans: {{plans}}.": "此伺服器不提供該方案，因此未變更任何內容，也未收取任何費用。請從以下方案中選擇一個：{{plans}}。",
+  "The OAuth sign-in to the mail server failed, so the test email was not sent. Check the OAuth Client ID, OAuth Client Secret, OAuth Token URL and OAuth Scope, and that admin consent was granted. If your Microsoft 365 tenant has SMTP AUTH turned off, set Transport to Microsoft Graph.": "以 OAuth 登入郵件伺服器失敗，因此未傳送測試電子郵件。請確認 OAuth Client ID、OAuth Client Secret、OAuth 權杖 URL 和 OAuth Scope，以及是否已授予管理員同意。如果您的 Microsoft 365 租用戶已關閉 SMTP AUTH，請將傳輸設為 Microsoft Graph。",
+  "The SMTP server did not take the test email. Check the Hostname, Port, Username and Password. If your server does not offer TLS, turn Require TLS off under More fields, then send the test again.": "SMTP 伺服器未接受測試電子郵件。請確認主機名稱、連接埠、使用者名稱和密碼。如果您的伺服器不提供 TLS，請在更多欄位中關閉要求 TLS，然後再傳送一次測試。",
+  "This SMTP config is missing a setting it needs to send email. Edit it and fill in its server settings, then send the test again.": "此 SMTP 設定缺少傳送電子郵件所需的設定。請編輯它並填寫其伺服器設定，然後再傳送一次測試。",
+  "This SMTP config is not in this project any more. Reload the page, then send the test again.": "此 SMTP 設定已不在此專案中。請重新載入頁面，然後再傳送一次測試。",
+  "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "此專案在付款服務供應商處沒有客戶記錄，因此未變更任何內容，也未收取任何費用。請聯絡支援人員為專案設定帳單。",
+  "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.": "此專案還沒有方案，因此 OneUptime 無法判斷它可以使用哪些功能。請在「專案設定」>「帳單與發票」>「帳單」中選擇方案。",
+  "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "此專案在付款服務供應商處沒有訂閱，因此未變更任何內容，也未收取任何費用。請聯絡支援人員為專案設定帳單。",
+  "This project has no usage subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.": "此專案在付款服務供應商處沒有用量計費訂閱，因此未變更任何內容，也未收取任何費用。請聯絡支援人員為專案設定帳單。",
+  "12-hour ({{time}})": "12 小時制（{{time}}）",
+  "24-hour ({{time}})": "24 小時制（{{time}}）",
+  "Automatic (from your browser)": "自動（跟隨瀏覽器）",
+  "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "儀表板和 OneUptime 發給你的訊息在任何瀏覽器中都使用此格式。自動會跟隨你的瀏覽器，訊息中則使用 12 小時制。",
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "團隊看到的您的姓名和電子郵件，以及 OneUptime 對您使用的時區、時間格式和語言。"
 }
