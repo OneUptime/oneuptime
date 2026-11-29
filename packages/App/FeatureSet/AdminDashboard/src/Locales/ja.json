@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "管理者を終了",
+    "search": "検索",
     "help": "ヘルプ",
     "userProfile": "ユーザープロフィール"
+  },
+  "commandPalette": {
+    "browseHint": "管理ダッシュボードの任意のページ、設定、ユーザー、プロジェクトに移動します。"
   },
   "help": {
     "supportEmail": "サポートメール",
@@ -4722,5 +4726,14 @@
   "Discard unsaved changes?": "保存されていない変更を破棄しますか？",
   "Keep Editing": "編集を続ける",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "ライトテーマに切り替える",
+  "Switch to Dark Theme": "ダークテーマに切り替える",
+  "Global Runners": "グローバル Runner",
+  "Command palette": "コマンドパレット",
+  "Search pages, actions…": "ページやアクションを検索…",
+  "Commands": "コマンド",
+  "to navigate": "で移動",
+  "to select": "で選択",
+  "to close": "で閉じる"
 }

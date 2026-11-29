@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "Выйти из админа",
+    "search": "Поиск",
     "help": "Справка",
     "userProfile": "Профиль пользователя"
+  },
+  "commandPalette": {
+    "browseHint": "Перейдите на любую страницу, настройку, пользователя или проект в панели администратора."
   },
   "help": {
     "supportEmail": "Email поддержки",
@@ -4722,5 +4726,14 @@
   "Discard unsaved changes?": "Отменить несохранённые изменения?",
   "Keep Editing": "Продолжить редактирование",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "Переключиться на светлую тему",
+  "Switch to Dark Theme": "Переключиться на тёмную тему",
+  "Global Runners": "Глобальные Runner-ы",
+  "Command palette": "Палитра команд",
+  "Search pages, actions…": "Поиск страниц и действий…",
+  "Commands": "Команды",
+  "to navigate": "перемещаться",
+  "to select": "выбрать",
+  "to close": "закрыть"
 }

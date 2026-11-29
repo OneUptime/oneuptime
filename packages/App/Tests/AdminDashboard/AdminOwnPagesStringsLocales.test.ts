@@ -88,6 +88,8 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   Valkey: "a product name",
   Twilio: "a product name",
   SendGrid: "a product name",
+  WhatsApp: "a product name",
+  Telegram: "a product name",
   SMTP: "a protocol",
   "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321":
     "an example Telegram bot token, typed over",

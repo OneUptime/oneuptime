@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "Quitter l'admin",
+    "search": "Rechercher",
     "help": "Aide",
     "userProfile": "Profil utilisateur"
+  },
+  "commandPalette": {
+    "browseHint": "Accédez à n'importe quelle page, paramètre, utilisateur ou projet du tableau de bord administrateur."
   },
   "help": {
     "supportEmail": "E-mail de support",
@@ -4722,5 +4726,14 @@
   "Discard unsaved changes?": "Annuler les modifications non enregistrées ?",
   "Keep Editing": "Continuer la modification",
   "{{label}}: {{identifier}}": "{{label}} : {{identifier}}",
-  "{{label}}:": "{{label}} :"
+  "{{label}}:": "{{label}} :",
+  "Switch to Light Theme": "Passer au thème clair",
+  "Switch to Dark Theme": "Passer au thème sombre",
+  "Global Runners": "Agents Runbook globaux",
+  "Command palette": "Palette de commandes",
+  "Search pages, actions…": "Rechercher des pages, des actions…",
+  "Commands": "Commandes",
+  "to navigate": "pour naviguer",
+  "to select": "pour sélectionner",
+  "to close": "pour fermer"
 }
