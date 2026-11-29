@@ -196,7 +196,7 @@ describe("a Local API whose certificate the organization's own CA signed", () =>
       })) as Error;
 
     expect(failure.message).toContain(
-      "CrowdSec Local API health check could not be completed: The Local API's certificate is signed by a CA OneUptime does not trust",
+      "CrowdSec Local API health check could not be completed. The Local API's certificate is signed by a CA OneUptime does not trust",
     );
     expect(failure.message).toContain(
       "Paste your CA's certificate in CA certificate",
@@ -402,7 +402,7 @@ describe("a machine that signs in with a TLS client certificate", () => {
 
       expect(failure).toBeInstanceOf(CrowdSecCertificateException);
       expect(failure.message).toBe(
-        "CrowdSec Local API health check could not be completed: The Local API refused the client certificate: it is not signed by the CA the Local API trusts for machines (ERR_SSL_TLSV1_ALERT_UNKNOWN_CA). Sign it with the CA in api.server.tls.ca_cert_path of CrowdSec's config.yaml.",
+        "CrowdSec Local API health check could not be completed. The Local API refused the client certificate: it is not signed by the CA the Local API trusts for machines (ERR_SSL_TLSV1_ALERT_UNKNOWN_CA). Sign it with the CA in api.server.tls.ca_cert_path of CrowdSec's config.yaml.",
       );
     }
   });

@@ -632,7 +632,7 @@ export default class CrowdSecOwnAddressBans {
 
     if (!isBlockingTurnedOn(connection.config)) {
       throw new BadDataException(
-        `OneUptime changes CrowdSec through a connection only while its Block addresses with CrowdSec is on. Turn it on, or lift the ban on the CrowdSec host: ${byHand}`,
+        `OneUptime changes CrowdSec through a connection only while its Block addresses with CrowdSec is on. Turn it on, or run ${byHand} on the CrowdSec host.`,
       );
     }
 
@@ -643,7 +643,7 @@ export default class CrowdSecOwnAddressBans {
 
     if (!lapi) {
       throw new BadDataException(
-        `This CrowdSec connection has no Local API to lift the ban through. Lift it on the CrowdSec host: ${byHand}`,
+        `This CrowdSec connection has no Local API to lift the ban through. Run ${byHand} on the CrowdSec host.`,
       );
     }
 
@@ -665,7 +665,7 @@ export default class CrowdSecOwnAddressBans {
 
     if (check.withheld.length === 0) {
       throw new BadDataException(
-        `OneUptime lifts CrowdSec's bans of your own addresses only, and ${block.text} is not one of them. Lift it on the CrowdSec host: ${byHand}`,
+        `OneUptime lifts CrowdSec's bans of your own addresses only, and ${block.text} is not one of them. Run ${byHand} on the CrowdSec host.`,
       );
     }
 

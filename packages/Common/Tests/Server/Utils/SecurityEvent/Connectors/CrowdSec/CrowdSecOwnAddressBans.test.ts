@@ -766,7 +766,7 @@ describe("lifting CrowdSec's ban of one of the project's own addresses", () => {
         value: TRUSTED_PROXY,
       }),
     ).rejects.toThrow(
-      `OneUptime changes CrowdSec through a connection only while its Block addresses with CrowdSec is on. Turn it on, or lift the ban on the CrowdSec host: ${getCrowdSecLiftCommand(TRUSTED_PROXY)}`,
+      `OneUptime changes CrowdSec through a connection only while its Block addresses with CrowdSec is on. Turn it on, or run ${getCrowdSecLiftCommand(TRUSTED_PROXY)} on the CrowdSec host.`,
     );
   });
 

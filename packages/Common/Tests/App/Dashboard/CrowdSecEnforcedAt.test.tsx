@@ -220,7 +220,6 @@ describe("the chip of a block CrowdSec holds", () => {
   test("is the usual words while CrowdSec does not hold it yet", () => {
     const pending: SecurityBlockEnforcement = crowdSecRow({
       state: SecurityBlockEnforcementState.Pending,
-      lastConfirmedAt: undefined,
     });
 
     expect(

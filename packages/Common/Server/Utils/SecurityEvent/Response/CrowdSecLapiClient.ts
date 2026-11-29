@@ -1122,7 +1122,7 @@ export default class CrowdSecLapiClient {
       if (certificate) {
         throw withRequestErrorCause(
           new CrowdSecCertificateException(
-            `${data.step} could not be completed: ${certificate}`,
+            `${data.step} could not be completed. ${certificate}`,
           ),
           error,
         );
