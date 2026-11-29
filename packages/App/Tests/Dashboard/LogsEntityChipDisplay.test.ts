@@ -8,31 +8,6 @@
  * "Service: 84858d6c-…". These helpers decide what such a chip shows; the
  * tests pin that the id never leaks while the filter stays the id.
  */
-jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: jest.fn(),
-    },
-  };
-});
-
-/*
- * The resolver also asks PermissionGate whether the reader may read a
- * table's archive switch (f5f416c04ac); the gate's import chain reads
- * `window` as well. A member who reads the services reads it too.
- */
-jest.mock("Common/UI/Utils/PermissionGate", () => {
-  return {
-    __esModule: true,
-    default: {
-      canReadColumn: (): boolean => {
-        return true;
-      },
-    },
-  };
-});
-
 import { describe, expect, test } from "@jest/globals";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
@@ -40,7 +15,7 @@ import {
   ActiveFilter,
   FacetValue,
 } from "Common/UI/Components/LogsViewer/types";
-import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import {
   LOGS_ENTITY_FACET_KEYS,
   LogsEntityChipDisplay,
