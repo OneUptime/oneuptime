@@ -99,6 +99,8 @@ import {
 } from "../../Types/StatusPage/StatusPageArchive";
 import { STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE } from "../../Types/StatusPage/StatusPageProjectBlock";
 import BlockedProjectStatusPages from "../Utils/StatusPage/BlockedProjectStatusPages";
+import SubscriberNotificationFanOut from "../Utils/StatusPage/SubscriberNotificationFanOut";
+import JobDeadline from "../Utils/JobDeadline";
 import StatusPageAccessRulesUtil, {
   STATUS_PAGE_ACCESS_RULES_SELECT,
   StatusPageAccessRules,
@@ -2131,6 +2133,7 @@ export class Service extends ProjectReferencesService<StatusPage> {
   public async sendEmailReport(data: {
     statusPageId: ObjectID;
     email?: Email | undefined;
+    deadline?: JobDeadline | undefined;
   }): Promise<void> {
     const host: Hostname = await DatabaseConfig.getHost();
     const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
@@ -2372,55 +2375,54 @@ export class Service extends ProjectReferencesService<StatusPage> {
       return;
     }
 
-    const subscribers: Array<StatusPageSubscriber> =
-      await StatusPageSubscriberService.getSubscribersByStatusPage(
-        statuspage.id!,
-        {
-          isRoot: true,
-          ignoreHooks: true,
-        },
-      );
+    await SubscriberNotificationFanOut.forEachSubscriberPaginated({
+      statusPageId: statuspage.id!,
+      deadline: data.deadline,
+      logAttributes: {
+        projectId: statuspage.projectId?.toString(),
+        statusPageId: statuspage.id?.toString(),
+      } as LogAttributes,
+      handler: async (subscriber: StatusPageSubscriber): Promise<void> => {
+        try {
+          if (!subscriber._id) {
+            return;
+          }
 
-    for (const subscriber of subscribers) {
-      try {
-        if (!subscriber._id) {
-          continue;
+          const shouldNotifySubscriber: boolean = !subscriber.isUnsubscribed;
+
+          if (!shouldNotifySubscriber) {
+            return;
+          }
+
+          if (subscriber.subscriberPhone && !subscriber.subscriberEmail) {
+            return; // Can't send Status Page reports to SMS-only subscribers.
+          }
+
+          const unsubscribeUrl: string =
+            StatusPageSubscriberService.getUnsubscribeLink(
+              URL.fromString(statusPageURL),
+              subscriber,
+            ).toString();
+
+          if (subscriber.subscriberEmail) {
+            // In their language: their own, else the page's (SubscriberLanguage).
+            await sendEmail(
+              subscriber.subscriberEmail,
+              URL.fromString(unsubscribeUrl),
+              SubscriberLanguage.getLanguage({
+                subscriber: subscriber,
+                statusPage: statuspage,
+              }),
+            );
+          }
+        } catch (err) {
+          logger.error(err, {
+            projectId: statuspage.projectId?.toString(),
+            statusPageId: statuspage.id?.toString(),
+          } as LogAttributes);
         }
-
-        const shouldNotifySubscriber: boolean = !subscriber.isUnsubscribed;
-
-        if (!shouldNotifySubscriber) {
-          continue;
-        }
-
-        const unsubscribeUrl: string =
-          StatusPageSubscriberService.getUnsubscribeLink(
-            URL.fromString(statusPageURL),
-            subscriber,
-          ).toString();
-
-        if (subscriber.subscriberEmail) {
-          // In their language: their own, else the page's (SubscriberLanguage).
-          await sendEmail(
-            subscriber.subscriberEmail,
-            URL.fromString(unsubscribeUrl),
-            SubscriberLanguage.getLanguage({
-              subscriber: subscriber,
-              statusPage: statuspage,
-            }),
-          );
-        }
-
-        if (subscriber.subscriberPhone) {
-          continue; // Cant send Status Page reports to SMS subscribers.
-        }
-      } catch (err) {
-        logger.error(err, {
-          projectId: statuspage.projectId?.toString(),
-          statusPageId: statuspage.id?.toString(),
-        } as LogAttributes);
-      }
-    }
+      },
+    });
   }
 
   @CaptureSpan()
