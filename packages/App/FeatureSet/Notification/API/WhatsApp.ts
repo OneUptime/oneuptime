@@ -1,4 +1,7 @@
-import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import {
+  getProviderDeliveryStatusMessage,
+  readProviderDeliveryStatusMessage,
+} from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
 import WhatsAppService from "../Services/WhatsAppService";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
@@ -374,11 +377,27 @@ export const WHATSAPP_STATUSES_REPORTED_ON_THE_PAGE: ReadonlyArray<WhatsAppStatu
   [WhatsAppStatus.Delivered, WhatsAppStatus.Read];
 
 /*
+ * Whether a page's notification says its person read the message. Meta can
+ * report a message's delivery and its read in one webhook, whose statuses
+ * are handled at once: the delivery, whose log moved first, may reach the
+ * page last, and must not take its read back.
+ */
+export function saysWhatsAppMessageWasRead(
+  statusMessage: string | undefined,
+): boolean {
+  return (
+    readProviderDeliveryStatusMessage(statusMessage)?.status ===
+    WhatsAppStatus.Read
+  );
+}
+
+/*
  * A page Meta delivered, or its person read, says so on the person's on-call
  * timeline: Sent, with Meta's report in place of the message's id alone -
  * only while the page still says Sent or Sending (OnCallNotificationStatus),
  * so an acknowledgement or a skip is never written over, and a send that
  * writes its result after this (Sending only) leaves the report in place.
+ * A delivery never writes over a page that says the message was read.
  */
 const reportDeliveryOnPage: (data: {
   userOnCallLogTimelineId: ObjectID;
@@ -396,6 +415,9 @@ const reportDeliveryOnPage: (data: {
       status: data.status,
       messageId: data.messageId,
     }),
+    ...(data.status === WhatsAppStatus.Delivered
+      ? { unlessItSays: saysWhatsAppMessageWasRead }
+      : {}),
   });
 };
 

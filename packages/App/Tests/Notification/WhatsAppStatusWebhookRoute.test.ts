@@ -200,6 +200,7 @@ import {
   SEND_ON_ITS_WAY_FOR_MS,
   STATUS_SENT_AGAIN_WITHIN_MS,
   WHATSAPP_LOG_STATUS_WEBHOOK_SELECT,
+  saysWhatsAppMessageWasRead,
 } from "../../FeatureSet/Notification/API/WhatsApp";
 
 type RouterFunction = (
@@ -1412,6 +1413,31 @@ describe("the on-call page Meta delivered, or its person read", () => {
     expect(storedStatus()).toBe(WhatsAppStatus.Read);
     expect(timeline.writes).toHaveLength(1);
     expect(timeline.get(TIMELINE_ID)!.statusMessage).toBe(READ_PAGE_MESSAGE);
+  });
+
+  /*
+   * Delivered and read in one webhook, handled at once: the read, written on
+   * the log second, reached the page first. The delivery's page write comes
+   * last, and leaves it.
+   */
+  test("the delivery reaching the page after its read: the page still says it was read", async () => {
+    timeline.get(TIMELINE_ID)!.statusMessage = READ_PAGE_MESSAGE;
+
+    await webhook(statuses(status("delivered")));
+
+    expect(storedStatus()).toBe(WhatsAppStatus.Delivered);
+    expect(timeline.writes).toEqual([]);
+    expect(timeline.get(TIMELINE_ID)).toMatchObject({
+      status: UserNotificationStatus.Sent,
+      statusMessage: READ_PAGE_MESSAGE,
+    });
+  });
+
+  test("saysWhatsAppMessageWasRead: Meta's read report only", () => {
+    expect(saysWhatsAppMessageWasRead(READ_PAGE_MESSAGE)).toBe(true);
+    expect(saysWhatsAppMessageWasRead(DELIVERED_PAGE_MESSAGE)).toBe(false);
+    expect(saysWhatsAppMessageWasRead(`Message ID: ${MESSAGE_ID}`)).toBe(false);
+    expect(saysWhatsAppMessageWasRead(undefined)).toBe(false);
   });
 
   test("a page still going out (Sending) is told too, and is Sent", async () => {
