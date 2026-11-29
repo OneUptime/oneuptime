@@ -68740,5 +68740,6 @@
   "24-hour ({{time}})": "24 時間制（{{time}}）",
   "Automatic (from your browser)": "自動（ブラウザの設定）",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "ダッシュボードと OneUptime から届くメッセージは、どのブラウザでもこの形式を使います。自動はブラウザの設定に従い、メッセージでは 12 時間制になります。",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "チームに表示されるあなたの名前とメールアドレス、そして OneUptime があなたに使うタイムゾーン、時刻の形式、言語。"
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "チームに表示されるあなたの名前とメールアドレス、そして OneUptime があなたに使うタイムゾーン、時刻の形式、言語。",
+  "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime がこのプローブに作業を渡していません。{{time}} 以降、OneUptime はプローブからの作業の要求のほとんどにビジー状態で応答しています。プローブ側で変更する必要はなく、OneUptime が再び作業を配るとすぐに遅れを取り戻します。"
 }

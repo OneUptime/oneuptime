@@ -68740,5 +68740,6 @@
   "24-hour ({{time}})": "24-hour ({{time}})",
   "Automatic (from your browser)": "Automatic (from your browser)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you."
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.",
+  "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again."
 }

@@ -68740,5 +68740,6 @@
   "24-hour ({{time}})": "24시간제 ({{time}})",
   "Automatic (from your browser)": "자동 (브라우저 설정)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "대시보드와 OneUptime이 보내는 메시지가 모든 브라우저에서 이 형식을 사용합니다. 자동은 브라우저 설정을 따르고, 메시지에서는 12시간제를 사용합니다.",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "팀에 보이는 이름과 이메일, 그리고 OneUptime이 사용하는 시간대, 시간 형식과 언어입니다."
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "팀에 보이는 이름과 이메일, 그리고 OneUptime이 사용하는 시간대, 시간 형식과 언어입니다.",
+  "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime이 이 프로브에 작업을 넘기지 않고 있습니다. {{time}}부터 OneUptime이 프로브의 작업 요청 대부분에 사용 중이라고 응답하고 있습니다. 프로브에서 바꿀 것은 없으며, OneUptime이 다시 작업을 나눠 주면 곧 따라잡습니다."
 }

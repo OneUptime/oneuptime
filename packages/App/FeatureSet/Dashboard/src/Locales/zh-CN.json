@@ -68740,5 +68740,6 @@
   "24-hour ({{time}})": "24 小时制（{{time}}）",
   "Automatic (from your browser)": "自动（跟随浏览器）",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "仪表板和 OneUptime 发给你的消息在任何浏览器中都使用此格式。自动跟随你的浏览器，消息中则使用 12 小时制。",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "团队看到的您的姓名和电子邮件，以及 OneUptime 对您使用的时区、时间格式和语言。"
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "团队看到的您的姓名和电子邮件，以及 OneUptime 对您使用的时区、时间格式和语言。",
+  "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime 没有把工作分派给此探测器：自 {{time}} 起，OneUptime 对大多数探测器的工作请求都回复繁忙。探测器上无需做任何更改，一旦 OneUptime 重新分派工作，它就会赶上进度。"
 }

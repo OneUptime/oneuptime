@@ -68740,5 +68740,6 @@
   "24-hour ({{time}})": "24-часовой ({{time}})",
   "Automatic (from your browser)": "Автоматически (как в вашем браузере)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Панель и всё, что OneUptime отправляет вам, используют этот формат в любом браузере. «Автоматически» следует вашему браузеру, а в сообщениях время 12-часовое.",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ваши имя и адрес электронной почты, как их видит ваша команда, и часовой пояс, формат времени и язык, которые OneUptime использует для вас."
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Ваши имя и адрес электронной почты, как их видит ваша команда, и часовой пояс, формат времени и язык, которые OneUptime использует для вас.",
+  "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime не передаёт этому зонду его работу: с {{time}} OneUptime отвечает «занято» на большинство запросов зондов на работу. Менять в зонде ничего не нужно: он наверстает отставание, как только OneUptime снова начнёт раздавать работу."
 }

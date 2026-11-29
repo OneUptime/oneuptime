@@ -68740,5 +68740,6 @@
   "24-hour ({{time}})": "24 timer ({{time}})",
   "Automatic (from your browser)": "Automatisk (fra din browser)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Dashboardet og det, OneUptime sender dig, bruger dette format i alle browsere. Automatisk følger din browser, og beskeder bruger så 12 timer.",
-  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Dit navn og din e-mail, som dit team ser dem, og den tidszone, det tidsformat og det sprog, OneUptime bruger med dig."
+  "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Dit navn og din e-mail, som dit team ser dem, og den tidszone, det tidsformat og det sprog, OneUptime bruger med dig.",
+  "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime giver ikke denne sonde dens arbejde: siden {{time}} har OneUptime svaret optaget på de fleste af sondernes anmodninger om arbejde. Intet på sonden skal ændres, og den indhenter det, så snart OneUptime deler arbejdet ud igen."
 }
