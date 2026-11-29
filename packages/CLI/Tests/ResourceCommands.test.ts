@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { ResourceInfo } from "../Types/CLITypes";
 import { buildProgram } from "../Program";
 import * as ConfigManager from "../Core/ConfigManager";
+import * as InteractivePrompt from "../Utils/InteractivePrompt";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -526,7 +527,67 @@ describe("ResourceCommands", () => {
     });
 
     describe("delete subcommand", () => {
-      it("should call API with delete operation and id", async () => {
+      it("should call API with delete operation and id when --force is passed", async () => {
+        mockExecuteApiRequest.mockResolvedValue({});
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "delete",
+          "abc-123",
+          "--force",
+        ]);
+
+        expect(mockExecuteApiRequest).toHaveBeenCalledTimes(1);
+        const opts: ApiRequestOptions = mockExecuteApiRequest.mock.calls[0][0];
+        expect(opts.operation).toBe("delete");
+        expect(opts.id).toBe("abc-123");
+      });
+
+      it("should accept -y / --yes as an alias for --force", async () => {
+        mockExecuteApiRequest.mockResolvedValue({});
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "delete",
+          "abc-123",
+          "-y",
+        ]);
+
+        expect(mockExecuteApiRequest).toHaveBeenCalledTimes(1);
+        expect(mockExecuteApiRequest.mock.calls[0][0].operation).toBe("delete");
+      });
+
+      it("refuses destructive delete in non-interactive mode without --force or --yes", async () => {
+        jest
+          .spyOn(InteractivePrompt, "isInteractiveTerminal")
+          .mockReturnValue(false);
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "delete",
+          "abc-123",
+        ]);
+
+        expect(mockExecuteApiRequest).not.toHaveBeenCalled();
+        expect(process.exit).toHaveBeenCalledWith(1);
+      });
+
+      it("prompts interactively and deletes when confirmed", async () => {
+        jest
+          .spyOn(InteractivePrompt, "isInteractiveTerminal")
+          .mockReturnValue(true);
+        const confirmSpy: jest.SpyInstance = jest
+          .spyOn(InteractivePrompt, "confirmAction")
+          .mockResolvedValueOnce(true);
         mockExecuteApiRequest.mockResolvedValue({});
 
         const program: Command = createProgramWithResources();
@@ -538,10 +599,57 @@ describe("ResourceCommands", () => {
           "abc-123",
         ]);
 
+        expect(confirmSpy).toHaveBeenCalledWith(
+          "Delete Incident abc-123? This cannot be undone.",
+        );
         expect(mockExecuteApiRequest).toHaveBeenCalledTimes(1);
-        const opts: ApiRequestOptions = mockExecuteApiRequest.mock.calls[0][0];
-        expect(opts.operation).toBe("delete");
-        expect(opts.id).toBe("abc-123");
+      });
+
+      it("cancels cleanly without calling the API when interactive confirmation is declined", async () => {
+        jest
+          .spyOn(InteractivePrompt, "isInteractiveTerminal")
+          .mockReturnValue(true);
+        jest
+          .spyOn(InteractivePrompt, "confirmAction")
+          .mockResolvedValueOnce(false);
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "delete",
+          "abc-123",
+        ]);
+
+        expect(mockExecuteApiRequest).not.toHaveBeenCalled();
+        expect(process.exit).not.toHaveBeenCalled();
+      });
+
+      it("returns cancelled JSON when interactive confirmation is declined with --json", async () => {
+        jest
+          .spyOn(InteractivePrompt, "isInteractiveTerminal")
+          .mockReturnValue(true);
+        jest
+          .spyOn(InteractivePrompt, "confirmAction")
+          .mockResolvedValueOnce(false);
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "delete",
+          "abc-123",
+          "--json",
+        ]);
+
+        expect(mockExecuteApiRequest).not.toHaveBeenCalled();
+        expect(JSON.parse(consoleLogSpy.mock.calls[0][0])).toEqual({
+          _id: "abc-123",
+          deleted: false,
+          cancelled: true,
+        });
       });
 
       it("should handle API errors", async () => {
@@ -554,6 +662,7 @@ describe("ResourceCommands", () => {
           "incident",
           "delete",
           "abc-123",
+          "--force",
         ]);
 
         expect(process.exit).toHaveBeenCalled();

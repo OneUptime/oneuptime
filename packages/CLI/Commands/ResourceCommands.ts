@@ -9,11 +9,16 @@ import {
   createOutputOption,
   formatOutput,
   isJsonOutputRequested,
+  printInfo,
   printSuccess,
   printWarning,
   resolveOutputFormat,
 } from "../Core/OutputFormatter";
 import { handleError } from "../Core/ErrorHandler";
+import {
+  confirmAction,
+  isInteractiveTerminal,
+} from "../Utils/InteractivePrompt";
 import {
   generateAllFieldsSelect,
   generateSelectFromFields,
@@ -542,7 +547,8 @@ function registerDeleteCommand(
   const command: Command = resourceCmd
     .command("delete <id>")
     .description(`Delete ${withIndefiniteArticle(resource.singularName)}`)
-    .option("--force", "Skip confirmation");
+    .option("--force", "Skip confirmation")
+    .option("-y, --yes", "Skip confirmation (alias for --force)");
 
   /*
    * What the delete says besides the record, for a resource whose delete
@@ -557,7 +563,7 @@ function registerDeleteCommand(
     .action(
       async (
         id: string,
-        options: { force?: boolean } & Record<string, unknown>,
+        options: { force?: boolean; yes?: boolean } & Record<string, unknown>,
         cmd: Command,
       ) => {
         // Sent only when given: a delete that says nothing sends no body.
@@ -568,6 +574,38 @@ function registerDeleteCommand(
 
           const parentOpts: CLIOptions = getParentOptions(resourceCmd);
           const creds: ResolvedCredentials = getResolvedCredentials(parentOpts);
+
+          const skipConfirmation: boolean = Boolean(
+            options.force || options.yes,
+          );
+
+          if (!skipConfirmation) {
+            if (!isInteractiveTerminal()) {
+              throw new Error(
+                `Refusing to delete ${resource.singularName} ${id} in non-interactive mode without --force (or --yes).`,
+              );
+            }
+
+            const confirmed: boolean = await confirmAction(
+              `Delete ${resource.singularName} ${id}? This cannot be undone.`,
+            );
+
+            if (!confirmed) {
+              if (isJsonOutputRequested(cmd)) {
+                // eslint-disable-next-line no-console
+                console.log(
+                  formatOutput(
+                    { _id: id, deleted: false, cancelled: true },
+                    resolveOutputFormat(cmd),
+                  ),
+                );
+                return;
+              }
+
+              printInfo("Deletion cancelled.");
+              return;
+            }
+          }
 
           await executeApiRequest({
             apiUrl: creds.apiUrl,
