@@ -4,6 +4,7 @@ import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Every resource's Topology page, in a browser, against the offline fixture
@@ -189,10 +190,10 @@ async function boxOf(locator: Locator): Promise<{
 
 // Whether a part is drawn wholly inside the map's canvas.
 async function isInsideCanvas(page: Page, locator: Locator): Promise<boolean> {
-  const canvas: { x: number; y: number; width: number; height: number } =
-    await boxOf(byTestId(page, "resource-topology-canvas"));
-  const part: { x: number; y: number; width: number; height: number } | null =
-    await locator.boundingBox();
+  const [canvas, part] = (await boxesInOneFrame([
+    byTestId(page, "resource-topology-canvas"),
+    locator,
+  ])) as [FrameBox, FrameBox];
 
   return Boolean(
     part &&
@@ -285,10 +286,10 @@ function panel(page: Page): Locator {
 
 // How far below the canvas's top edge a part is drawn.
 async function gapAbove(page: Page, locator: Locator): Promise<number> {
-  const canvas: { y: number } = await boxOf(
+  const [canvas, part] = (await boxesInOneFrame([
     byTestId(page, "resource-topology-canvas"),
-  );
-  const part: { y: number } = await boxOf(locator);
+    locator,
+  ])) as [FrameBox, FrameBox];
 
   return part.y - canvas.y;
 }
@@ -362,15 +363,13 @@ test.describe("a vCenter's Topology page", () => {
       ),
     ).toHaveAttribute("data-open", "false");
     // The resource at the top; its datacenters under it, a little in.
-    const root: { x: number; y: number; height: number } = await boxOf(
+    const [root, amsterdam] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-card-vcenter"),
-    );
-    const amsterdam: { x: number; y: number } = await boxOf(
       byTestId(
         page,
         "resource-topology-card-vmware.datacenter:datacenter/Amsterdam",
       ),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(amsterdam.y).toBeGreaterThan(root.y + root.height);
     expect(amsterdam.x).toBeGreaterThan(root.x);
@@ -460,12 +459,10 @@ test.describe("a vCenter's Topology page", () => {
       })
       .toBe("rgb(99, 102, 241)");
     // The zoom buttons sit where a line starts: the bottom left.
-    const canvasBox: { x: number } = await boxOf(
+    const [canvasBox, controlsBox] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-canvas"),
-    );
-    const controlsBox: { x: number } = await boxOf(
       page.locator(".react-flow__controls"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(controlsBox.x - canvasBox.x).toBeLessThan(40);
 
@@ -549,12 +546,10 @@ test.describe("a vCenter's Topology page", () => {
     await expect(byTestId(page, "resource-topology-panel")).toBeVisible();
 
     // The panel's buttons keep their distance from its header.
-    const header: { y: number; height: number } = await boxOf(
+    const [header, firstAction] = (await boxesInOneFrame([
       byTestId(page, "side-over-description"),
-    );
-    const firstAction: { y: number } = await boxOf(
       byTestId(page, "resource-topology-panel-open"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(firstAction.y - (header.y + header.height)).toBeGreaterThanOrEqual(
       40,
     );
@@ -722,15 +717,11 @@ test.describe("a Kubernetes cluster's Topology page", () => {
      * Search, Needs attention, Group by and Map | List share one line at
      * 1280: Map | List no longer drops alone under the others.
      */
-    const filter: { y: number; height: number } = await boxOf(
+    const [filter, display, search] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-filter"),
-    );
-    const display: { y: number; height: number } = await boxOf(
       byTestId(page, "resource-topology-display-map"),
-    );
-    const search: { y: number; height: number } = await boxOf(
       byTestId(page, "resource-topology-search"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(display.y - filter.y)).toBeLessThan(filter.height);
     expect(
@@ -898,9 +889,11 @@ test.describe("a host's Topology page", () => {
 
     await expect(callers).toBeVisible();
     await expect(calls).toBeVisible();
-    const left: { x: number; width: number } = await boxOf(callers);
-    const middle: { x: number; width: number } = await boxOf(host);
-    const right: { x: number; width: number } = await boxOf(calls);
+    const [left, middle, right] = (await boxesInOneFrame([
+      callers,
+      host,
+      calls,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(left.x + left.width).toBeLessThan(middle.x);
     expect(middle.x + middle.width).toBeLessThan(right.x);
@@ -1508,21 +1501,17 @@ test.describe("a page read from right to left", () => {
     await expect(canvas).toHaveAttribute("data-direction", "rtl");
     await mapScale(page);
 
-    const root: { x: number; width: number } = await boxOf(
+    const [root, amsterdam, cluster] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-card-vcenter"),
-    );
-    const amsterdam: { x: number; width: number } = await boxOf(
       byTestId(
         page,
         "resource-topology-card-vmware.datacenter:datacenter/Amsterdam",
       ),
-    );
-    const cluster: { x: number; width: number } = await boxOf(
       byTestId(
         page,
         "resource-topology-card-vmware.cluster:cluster/Amsterdam/ams-prod",
       ),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // Each level stands to the left of the one that holds it.
     expect(amsterdam.x + amsterdam.width).toBeLessThan(root.x + root.width);
@@ -1535,10 +1524,10 @@ test.describe("a page read from right to left", () => {
       "vmware.datacenter:datacenter/Amsterdam",
     );
     // The zoom buttons sit where a line starts: the bottom right.
-    const frame: { x: number; width: number } = await boxOf(canvas);
-    const zoomButtons: { x: number; width: number } = await boxOf(
+    const [frame, zoomButtons] = (await boxesInOneFrame([
+      canvas,
       page.locator(".react-flow__controls"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(zoomButtons.x).toBeGreaterThan(frame.x + frame.width / 2);
     expect(
@@ -1554,15 +1543,11 @@ test.describe("a page read from right to left", () => {
   }) => {
     await openTopology(page, "host", "lang=fa");
     await mapScale(page);
-    const callers: { x: number } = await boxOf(
+    const [callers, host, calls] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-lane-section:callers"),
-    );
-    const host: { x: number; width: number } = await boxOf(
       byTestId(page, "resource-topology-card-host"),
-    );
-    const calls: { x: number; width: number } = await boxOf(
       byTestId(page, "resource-topology-lane-section:calls"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(callers.x).toBeGreaterThan(host.x + host.width);
     expect(calls.x + calls.width).toBeLessThan(host.x);
@@ -1784,12 +1769,10 @@ test.describe("when there is nothing, or the read fails", () => {
       "The inventory could not be read",
     );
     // The way forward sits centred under the message, as on every list.
-    const alert: { x: number; width: number } = await boxOf(
+    const [alert, retry] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-error"),
-    );
-    const retry: { x: number; width: number } = await boxOf(
       byTestId(page, "resource-topology-retry"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(
       Math.abs(retry.x + retry.width / 2 - (alert.x + alert.width / 2)),

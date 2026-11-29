@@ -189,9 +189,13 @@ describe("Placement's one line", () => {
       "wsgi.py",
       "def _parse_args(config, argv, default_config_files):\n    conf.register_opts(config)\n\n    if profiler:\n        profiler.set_defaults(config)\n\n    _set_middleware_defaults()\n",
     );
-    const result = spawnSync("bash", ["-c", `${match[1]} "${file}"`], {
-      encoding: "utf8",
-    });
+    const result = spawnSync(
+      "bash",
+      ["--norc", "-c", `${match[1]} "${file}"`],
+      {
+        encoding: "utf8",
+      },
+    );
 
     expect(result.status).toBe(0);
     expect(fs.readFileSync(file, "utf8")).toContain(

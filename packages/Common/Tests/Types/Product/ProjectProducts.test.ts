@@ -1,20 +1,35 @@
 import ProductKey, { PRODUCT_KEYS } from "../../../Types/Product/ProductKey";
+import { ProductUsage } from "../../../Types/Product/ProductUsage";
+import ProjectGoal from "../../../Types/WelcomeChecklist/ProjectGoal";
 import {
   ALWAYS_SHOWN_PRODUCTS,
+  ESSENTIAL_PRODUCTS,
   HIDEABLE_PRODUCTS,
   LEGACY_GOALS_CHOSEN_BY,
+  PROJECT_PRODUCTS_OF_PRESET,
+  PROJECT_PRODUCTS_PRESETS,
   ProductPlacement,
   ProjectProductSettings,
   ProjectProductsChosenBy,
+  ProjectProductsPreset,
+  getHiddenByProjectProductsPreset,
   getHiddenProducts,
+  getHiddenProductsForGoals,
   getHiddenProductsWithData,
   getProductPlacement,
+  getProjectProductsPresetOf,
+  getShownProductsForGoals,
+  getUnlistedProducts,
+  getUnusedShownProducts,
   isHideableProduct,
   isProductHidden,
+  isProjectProductsPreset,
   parseProjectProductSettings,
   toProjectProductSettingsJSON,
   withEveryProductShown,
+  withHiddenProducts,
   withProductShown,
+  withProductsShown,
 } from "../../../Types/Product/ProjectProducts";
 import { JSONObject } from "../../../Types/JSON";
 import { describe, expect, test } from "@jest/globals";
@@ -458,5 +473,157 @@ describe("where a product is drawn", () => {
         hidden: [ProductKey.ProjectSettings],
       }),
     ).toBe(ProductPlacement.Listed);
+  });
+});
+
+describe("workspace presets, batched changes and goal-guided focus (#11666)", () => {
+  test("every preset lists only hideable products and round-trips through getProjectProductsPresetOf", () => {
+    expect(PROJECT_PRODUCTS_PRESETS).toHaveLength(6);
+
+    for (const preset of PROJECT_PRODUCTS_PRESETS) {
+      expect(isProjectProductsPreset(preset)).toBe(true);
+
+      for (const product of PROJECT_PRODUCTS_OF_PRESET[preset]) {
+        expect(isHideableProduct(product)).toBe(true);
+      }
+
+      const hidden: Array<ProductKey> =
+        getHiddenByProjectProductsPreset(preset);
+
+      expect(getProjectProductsPresetOf({ hidden: hidden })).toBe(preset);
+    }
+
+    expect(isProjectProductsPreset("unknown-preset")).toBe(false);
+    expect(getProjectProductsPresetOf({ hidden: [] })).toBe(
+      ProjectProductsPreset.Everything,
+    );
+    expect(
+      getProjectProductsPresetOf({ hidden: [ProductKey.Kubernetes] }),
+    ).toBeNull();
+  });
+
+  test("getProjectProductsPresetOf ignores products switched off on the server", () => {
+    const presetHidden: Array<ProductKey> = getHiddenByProjectProductsPreset(
+      ProjectProductsPreset.UptimeAndStatusPages,
+    ).filter((product: ProductKey): boolean => {
+      return product !== ProductKey.Kubernetes;
+    });
+
+    expect(
+      getProjectProductsPresetOf({
+        hidden: presetHidden,
+        offOnServer: [ProductKey.Kubernetes],
+      }),
+    ).toBe(ProjectProductsPreset.UptimeAndStatusPages);
+  });
+
+  test("goal-guided focus keeps Essentials plus goal products, and Explore keeps everything", () => {
+    const uptimeShown: Array<ProductKey> = getShownProductsForGoals([
+      ProjectGoal.Uptime,
+    ]);
+    const telemetryShown: Array<ProductKey> = getShownProductsForGoals([
+      ProjectGoal.Telemetry,
+    ]);
+
+    for (const essential of ESSENTIAL_PRODUCTS) {
+      expect(uptimeShown).toContain(essential);
+      expect(telemetryShown).toContain(essential);
+    }
+
+    expect(uptimeShown).not.toContain(ProductKey.Logs);
+    expect(telemetryShown).toContain(ProductKey.Logs);
+    expect(telemetryShown).toContain(ProductKey.Traces);
+    expect(telemetryShown).not.toContain(ProductKey.Kubernetes);
+
+    const hiddenForUptime: Array<ProductKey> = getHiddenProductsForGoals([
+      ProjectGoal.Uptime,
+    ]);
+    expect(hiddenForUptime).toContain(ProductKey.Logs);
+    expect(hiddenForUptime).not.toContain(ProductKey.Monitors);
+    expect(hiddenForUptime).not.toContain(ProductKey.ProjectSettings);
+
+    expect(getHiddenProductsForGoals([ProjectGoal.Explore])).toEqual([]);
+    expect(getHiddenProductsForGoals([])).toEqual([]);
+  });
+
+  test("getUnusedShownProducts returns only shown non-Essential products that are NotSetUp", () => {
+    const unused: Array<ProductKey> = getUnusedShownProducts({
+      usage: {
+        [ProductKey.Monitors]: ProductUsage.NotSetUp, // Essential -> kept
+        [ProductKey.Logs]: ProductUsage.InUse, // In use -> kept
+        [ProductKey.Traces]: ProductUsage.NotSetUp, // Unused & shown -> hide
+        [ProductKey.Kubernetes]: ProductUsage.NotSetUp, // Already hidden -> skip
+        [ProductKey.Docker]: ProductUsage.NotSetUp, // Off on server -> skip
+        [ProductKey.Hosts]: ProductUsage.NotSetUp, // Unused & shown -> hide
+      },
+      hidden: [ProductKey.Kubernetes],
+      offOnServer: { [ProductKey.Docker]: "switched_off" },
+    });
+
+    expect(unused).toEqual([ProductKey.Traces, ProductKey.Hosts]);
+  });
+
+  test("getUnlistedProducts combines hidden and offOnServer without duplicates", () => {
+    expect(
+      getUnlistedProducts({
+        hidden: [ProductKey.Logs, ProductKey.Traces],
+        offOnServer: {
+          [ProductKey.Traces]: "switched_off",
+          [ProductKey.Alerts]: "switched_off",
+        },
+      }),
+    ).toEqual([ProductKey.Alerts, ProductKey.Logs, ProductKey.Traces]);
+  });
+
+  test("withProductsShown updates a batch in one settings object and tracks in-use hidden products", () => {
+    const hidden: ProjectProductSettings = withProductsShown({
+      current: null,
+      products: [
+        ProductKey.Kubernetes,
+        ProductKey.Docker,
+        ProductKey.ProjectSettings,
+      ],
+      isShown: false,
+      inUse: [ProductKey.Docker],
+      userId: "user-7",
+      now: NOW,
+    });
+
+    expect(hidden).toEqual({
+      hidden: [ProductKey.Kubernetes, ProductKey.Docker],
+      keptHiddenWithData: [ProductKey.Docker],
+      chosenBy: ProjectProductsChosenBy.Member,
+      changedAt: NOW.toISOString(),
+      changedByUserId: "user-7",
+    });
+
+    const shown: ProjectProductSettings = withProductsShown({
+      current: hidden,
+      products: [ProductKey.Docker],
+      isShown: true,
+      inUse: [ProductKey.Docker],
+      userId: "user-8",
+      now: NOW,
+    });
+
+    expect(shown.hidden).toEqual([ProductKey.Kubernetes]);
+    expect(shown.keptHiddenWithData).toEqual([]);
+  });
+
+  test("withHiddenProducts replaces hidden list in menu order with member attribution", () => {
+    const settings: ProjectProductSettings = withHiddenProducts({
+      hidden: [ProductKey.Docker, ProductKey.Logs, ProductKey.ProjectSettings],
+      inUse: [ProductKey.Logs],
+      userId: "user-9",
+      now: NOW,
+    });
+
+    expect(settings).toEqual({
+      hidden: [ProductKey.Logs, ProductKey.Docker],
+      keptHiddenWithData: [ProductKey.Logs],
+      chosenBy: ProjectProductsChosenBy.Member,
+      changedAt: NOW.toISOString(),
+      changedByUserId: "user-9",
+    });
   });
 });

@@ -417,7 +417,7 @@ services:
     # TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of the cap bulk telemetry
     # is answered 429 - instead of growing until the host runs out of memory
     # (#11439). VALKEY_MAX_MEMORY in config.env sets it.
-    command: valkey-server --requirepass "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}" --save "" --appendonly no --maxmemory "${VALKEY_MAX_MEMORY:-2gb}" --maxmemory-policy noeviction
+    command: valkey-server --requirepass "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}" --save "" --appendonly no --maxmemory "${VALKEY_MAX_MEMORY:-2gb}" --maxmemory-policy noeviction --lazyfree-lazy-eviction yes --lazyfree-lazy-expire yes --lazyfree-lazy-server-del yes --lazyfree-lazy-user-del yes --lazyfree-lazy-user-flush yes --activedefrag yes --active-defrag-ignore-bytes 100mb --active-defrag-threshold-lower 10 --active-defrag-threshold-upper 100 --active-defrag-cycle-min 1 --active-defrag-cycle-max 25 --tcp-keepalive 60
     environment:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}
     healthcheck:
@@ -502,6 +502,10 @@ services:
       # warnings and errors at a fraction of the CPU and disk writes. See
       # Clickhouse/config.d/logger.xml; Tests/Ops keeps it in step with Helm.
       - ./Clickhouse/config.d/logger.xml:/etc/clickhouse-server/config.d/logger.xml
+      # Memory bounds and query concurrency drop-in: cap server RAM usage at 80%,
+      # disable the 8 GiB uncompressed cache, bound mark caches, and raise
+      # max_concurrent_queries to 10000 (matching Helm).
+      - ./Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml
     healthcheck:
       test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1'"]
       interval: 10s
@@ -517,6 +521,69 @@ services:
   postgres:
     image: postgres:15
     restart: always
+    # Docker defaults /dev/shm to 64 MB, which causes parallel hash joins/sorts
+    # and larger shared_buffers to fail with ENOSPC under load.
+    shm_size: ${POSTGRES_SHM_SIZE:-512m}
+    # Tuned for SSD-backed storage and OneUptime's OLTP + high-churn workload:
+    # avoids sequential scans over indexes (random_page_cost=1.1), disables
+    # expensive LLVM JIT compilation on short queries, bounds lock convoys and
+    # idle transactions, compresses WAL, and keeps autovacuum ahead of churn.
+    command:
+      - postgres
+      - -c
+      - max_connections=250
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=1GB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - wal_compression=on
+      - -c
+      - wal_buffers=16MB
+      - -c
+      - min_wal_size=512MB
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - bgwriter_lru_maxpages=400
+      - -c
+      - bgwriter_lru_multiplier=4.0
+      - -c
+      - jit=off
+      - -c
+      - lock_timeout=3s
+      - -c
+      - idle_in_transaction_session_timeout=60s
+      - -c
+      - autovacuum_max_workers=4
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
+      - -c
+      - autovacuum_vacuum_cost_limit=1000
+      - -c
+      - autovacuum_vacuum_cost_delay=2ms
+      - -c
+      - autovacuum_work_mem=128MB
+      - -c
+      - log_min_duration_statement=1000
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_temp_files=10MB
     environment:
       POSTGRES_USER: ${DATABASE_USERNAME}
       POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
@@ -606,6 +673,8 @@ services:
       TELEMETRY_FANIN_MAX_WAIT_MS: ${TELEMETRY_FANIN_MAX_WAIT_MS}
       TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS: ${TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS}
       TELEMETRY_FANIN_MAX_PENDING_ROWS: ${TELEMETRY_FANIN_MAX_PENDING_ROWS}
+      TELEMETRY_FANIN_MAX_BATCH_BYTES: ${TELEMETRY_FANIN_MAX_BATCH_BYTES:-}
+      TELEMETRY_FANIN_MAX_PENDING_BYTES: ${TELEMETRY_FANIN_MAX_PENDING_BYTES:-}
       TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS: ${TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS}
       TELEMETRY_FANIN_RETRY_BASE_DELAY_MS: ${TELEMETRY_FANIN_RETRY_BASE_DELAY_MS}
       TELEMETRY_FANIN_RETRY_MAX_DELAY_MS: ${TELEMETRY_FANIN_RETRY_MAX_DELAY_MS}
@@ -910,6 +979,9 @@ services:
       # "already exists" failures only the retries got past (#8417). Off, it
       # waits until the App has applied them (SchemaMigrationWait), as the
       # Helm chart's runtime pods wait for its migrate Job.
+      # The ingress sidecar only reads cert/domain rows periodically, so cap
+      # its Postgres pool well below the app's default of 50 connections.
+      DATABASE_MAX_OPEN_CONNECTIONS: ${INGRESS_DATABASE_MAX_OPEN_CONNECTIONS:-5}
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
     # An empty or unset ONEUPTIME_HTTP_PORT or STATUS_PAGE_HTTPS_PORT is port
     # 80 or 443, config.example.env's own, which everything on the server

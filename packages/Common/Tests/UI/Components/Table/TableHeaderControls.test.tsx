@@ -30,6 +30,7 @@ import {
   TABLE_HEADER_SEARCH_PILL_FOCUS_CLASS_NAME,
   TABLE_HEADER_TOOLBAR_CLASS_NAME,
   TableHeaderButtonSplit,
+  TableHeaderFilterButton,
   TableHeaderSearchSlot,
   TableHeaderToolbar,
   getTableHeaderButtonLabel,
@@ -792,7 +793,7 @@ describe("one look for every table's header", () => {
       TABLE_HEADER_SEARCH_CLASS_NAME,
     );
     expect(MODEL_TABLE_EXPANDED_SEARCH_CLASS_NAME).toBe(
-      TABLE_HEADER_OPEN_SEARCH_CLASS_NAME,
+      TABLE_HEADER_OPEN_SEARCH_BESIDE_BUTTONS_CLASS_NAME,
     );
     expect(MODEL_TABLE_FOLDED_BUTTONS_CLASS_NAME).toBe(
       TABLE_HEADER_FOLDED_BUTTONS_CLASS_NAME,
@@ -834,6 +835,44 @@ describe("one look for every table's header", () => {
         "focus-visible:ring-2",
         "focus-visible:ring-indigo-500",
       ]),
+    );
+  });
+
+  test("the promoted Filter button shows its active count badge and matches toolbar height", () => {
+    const onClick: MockFunction = getJestMockFunction();
+
+    const { rerender } = render(
+      <TableHeaderFilterButton
+        activeCount={0}
+        isOpen={false}
+        onClick={onClick}
+      />,
+    );
+
+    const button: HTMLElement = screen.getByTestId("model-table-filter-button");
+
+    expect(button.tagName).toBe("BUTTON");
+    expect(button).toHaveAccessibleName("Filter");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).not.toHaveAttribute("data-filters-applied");
+    expect(button.className.split(" ")).toContain("py-2");
+    expect(screen.queryByTestId("model-table-filter-count")).toBeNull();
+
+    fireEvent.click(button);
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <TableHeaderFilterButton
+        activeCount={3}
+        isOpen={true}
+        onClick={onClick}
+      />,
+    );
+
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(button).toHaveAttribute("data-filters-applied", "true");
+    expect(screen.getByTestId("model-table-filter-count")).toHaveTextContent(
+      "3",
     );
   });
 });

@@ -161,7 +161,7 @@ const Welcome: FunctionComponent<ComponentProps> = (
 
         return (
           <div
-            className="mx-auto w-full max-w-3xl rounded-2xl border border-gray-200 bg-white px-6 py-5 text-center shadow-sm"
+            className="w-full rounded-2xl border border-gray-200 bg-white px-6 py-5 text-center shadow-sm"
             id="create-project-alternative"
           >
             <p className="text-sm text-gray-600">
@@ -214,7 +214,7 @@ const Welcome: FunctionComponent<ComponentProps> = (
       return (
         <section
           id="empty-state-no-projects"
-          className="mx-auto my-8 w-full max-w-3xl overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm"
+          className="my-6 w-full overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm"
         >
           <div className="px-6 py-10 text-center sm:px-10 sm:py-12">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 ring-1 ring-inset ring-indigo-200">
@@ -323,7 +323,7 @@ const Welcome: FunctionComponent<ComponentProps> = (
       ]}
     >
       <PendingProjectInvitations
-        className="mt-10 mb-6 mx-auto w-full max-w-3xl"
+        className="mt-6 mb-6 w-full"
         onInvitationAccepted={onInvitationAccepted}
         onInvitationsLoaded={(count: number) => {
           setInvitationCount(count);

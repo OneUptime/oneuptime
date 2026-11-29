@@ -555,6 +555,15 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
      */
     await this.copyStaticFile("jsonsubset.go", "internal/provider");
     await this.copyStaticFile("jsonsubset_test.go", "internal/provider");
+    /*
+     * A restriction's type under either of its spellings, through the real
+     * protocol server against servers that answer it under both, its name
+     * alone and its older spelling alone (#11514).
+     */
+    await this.copyStaticFile(
+      "restrictiontype_plan_test.go",
+      "internal/provider",
+    );
     await this.copyStaticFile("rfc3339.go", "internal/provider");
     await this.copyStaticFile("rfc3339_test.go", "internal/provider");
     /*

@@ -389,6 +389,46 @@ describe("the three-stage onboarding roadmap", () => {
     }
   });
 
+  test("the welcome page and its cards span the full page width without narrow centring", async () => {
+    let container!: HTMLElement;
+    await act(async () => {
+      const rendered: ReturnType<typeof render> = render(
+        <Welcome
+          pageRoute={new Route("/dashboard/welcome")}
+          currentProject={null}
+          hasPaymentMethod={false}
+          onClickShowProjectModal={() => {
+            showProjectModalMock();
+          }}
+        />,
+      );
+      container = rendered.container;
+    });
+
+    const pageRoot: HTMLElement = container.firstElementChild as HTMLElement;
+    expect(pageRoot.className).toContain("max-w-full");
+    expect(pageRoot.className).not.toContain("mx-auto");
+    expect(pageRoot.className).not.toContain("max-w-7xl");
+
+    const card: HTMLElement = emptyState();
+    expect(card.className).toContain("w-full");
+    expect(card.className).not.toContain("mx-auto");
+    expect(card.className).not.toContain("max-w-3xl");
+  });
+
+  test("with pending invitations, the alternative create-project card spans the full width too", async () => {
+    invitationsWaiting = 1;
+    await renderWelcome();
+
+    const alternative: HTMLElement | null = document.getElementById(
+      "create-project-alternative",
+    );
+    expect(alternative).not.toBeNull();
+    expect(alternative!.className).toContain("w-full");
+    expect(alternative!.className).not.toContain("mx-auto");
+    expect(alternative!.className).not.toContain("max-w-3xl");
+  });
+
   test("is translated in every non-English locale", () => {
     const codes: Array<string> = fs
       .readdirSync(LOCALES_DIR)

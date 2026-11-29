@@ -4707,5 +4707,16 @@
   "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "आपकी अनुमति केवल उन {{items}} तक सीमित है जिन पर {{labels}} लेबल है, और इस {{otherItem}} पर भी इनमें से कोई लेबल नहीं है।",
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "आपकी अनुमति केवल उन {{items}} तक सीमित है जिन पर कुछ खास लेबल हैं, और इस {{otherItem}} पर भी इनमें से कोई लेबल नहीं है।",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "आपकी अनुमति केवल उन {{items}} तक सीमित है जिन पर {{labels}} लेबल है, और यह जिन {{items}} पर है, उनमें से किसी पर भी इनमें से कोई लेबल नहीं है।",
-  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "आपकी अनुमति केवल उन {{items}} तक सीमित है जिन पर कुछ खास लेबल हैं, और यह जिन {{items}} पर है, उनमें से किसी पर भी इनमें से कोई लेबल नहीं है।"
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "आपकी अनुमति केवल उन {{items}} तक सीमित है जिन पर कुछ खास लेबल हैं, और यह जिन {{items}} पर है, उनमें से किसी पर भी इनमें से कोई लेबल नहीं है।",
+  "Personal Views": "व्यक्तिगत व्यू",
+  "Project Views": "प्रोजेक्ट व्यू",
+  "Update Current View": "वर्तमान व्यू अपडेट करें",
+  "Share with project": "प्रोजेक्ट के साथ साझा करें",
+  "Everyone in this project can see and use this view.": "इस प्रोजेक्ट के सभी सदस्य इस व्यू को देख और उपयोग कर सकते हैं।",
+  "Duplicate": "डुप्लिकेट करें",
+  "Duplicate {{itemName}}": "{{itemName}} की प्रतिलिपि बनाएँ",
+  "Remove this filter": "यह फ़िल्टर हटाएँ",
+  "Remove {{filter}} filter": "{{filter}} फ़िल्टर हटाएँ",
+  "Filter: {{count}} applied": "फ़िल्टर: {{count}} लागू",
+  "Filter: {{count}} applied_one": "फ़िल्टर: {{count}} लागू"
 }

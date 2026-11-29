@@ -146,7 +146,7 @@ spec:
       - name: dshm
         emptyDir:
           medium: Memory
-          sizeLimit: 1Gi
+          sizeLimit: {{ ((.Values.postgresql.primary).shmVolume).sizeLimit | default "1Gi" }}
       - name: postgresql-config
         configMap:
           name: {{ .Release.Name }}-postgresql-primary-config

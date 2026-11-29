@@ -1,4 +1,6 @@
-import GoalQuestion from "./WelcomeChecklist/GoalQuestion";
+import GoalQuestion, {
+  GoalQuestionSubmitOptions,
+} from "./WelcomeChecklist/GoalQuestion";
 import { HOW_IT_WORKS_TITLE } from "./HowOneUptimeWorks";
 import {
   HOW_ONEUPTIME_WORKS_DESCRIPTION,
@@ -37,6 +39,7 @@ import {
 } from "./WelcomeChecklist/WelcomeStepGap";
 import { rememberWelcomeStepStarted } from "./WelcomeChecklist/WelcomeStepInProgress";
 import AppLink from "../AppLink/AppLink";
+import ProjectProducts from "../../Utils/ProjectProducts/ProjectProductsStore";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { ServerEmail, cannotSendEmail } from "../../Utils/ServerEmail";
 import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
@@ -45,6 +48,7 @@ import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import { getHiddenProductsForGoals } from "Common/Types/Product/ProjectProducts";
 import ProjectGoal, {
   toGoalsEventValue,
 } from "Common/Types/WelcomeChecklist/ProjectGoal";
@@ -378,15 +382,11 @@ export const getStepAfter: (
 // The plan a project is on, as a step held back by its plan names it.
 const CURRENT_PLAN_HELD_BACK: PlanType = PlanType.Free;
 
-// How wide the quickstart is while it is the whole of Home.
-export const QUICKSTART_MAX_WIDTH_CLASS_NAME: string = "max-w-7xl";
-
 /*
  * THE CHECKLIST'S LAYOUT (#10276). Under the greeting, from lg up, the
- * steps take the room there is and a column beside them holds how far the
- * person is, about how long is left, and the goals with Change - the
- * guided setups' shape, steps beside a panel, so a wide screen frames the
- * job instead of stretching each step across it. Below lg the same parts
+ * steps take the full remaining width and a column beside them holds how
+ * far the person is, about how long is left, and the goals with Change -
+ * the guided setups' shape, steps beside a panel. Below lg the same parts
  * stack: how far and the goals, then the steps. How OneUptime works is the
  * last line either way, under both.
  */
@@ -399,7 +399,7 @@ export const GETTING_STARTED_TEST_IDS: {
 };
 
 export const GETTING_STARTED_BODY_CLASS_NAME: string =
-  "grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_20rem]";
+  "grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_22rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]";
 
 /*
  * How far and the goals: over the steps on a phone, the column beside them
@@ -592,10 +592,15 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
     return true;
   };
 
-  const chooseGoals: (chosen: Array<ProjectGoal>) => void = (
+  const chooseGoals: (
     chosen: Array<ProjectGoal>,
+    options?: GoalQuestionSubmitOptions,
+  ) => void = (
+    chosen: Array<ProjectGoal>,
+    options?: GoalQuestionSubmitOptions,
   ): void => {
     const isChange: boolean = answer.goals !== null;
+    const shouldFocusMenu: boolean = !isChange && Boolean(options?.focusMenu);
 
     change(WELCOME_CHECKLIST_GOALS_ROUTE, { goals: chosen }, () => {
       setIsChangingGoals(false);
@@ -604,6 +609,15 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
         goal_count: chosen.length,
         is_change: isChange,
       });
+
+      if (shouldFocusMenu) {
+        ProjectProducts.setHiddenProducts(
+          projectIdString,
+          getHiddenProductsForGoals(chosen),
+        ).catch(() => {
+          // Keeping every product shown is safe if saving focus fails.
+        });
+      }
     }).catch(() => {
       // change() answers false on a failure, and says so.
     });
@@ -680,20 +694,11 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
 
   const firstName: string = getGreetingFirstName();
 
-  /*
-   * While it is the whole of Home, the quickstart keeps to a width the eye
-   * can take in, under the page's title, so Continue and Start sit near
-   * what they act on; as a card among others it is as wide as they are.
-   */
-  const quickstartClassName: string = `${props.className || ""} ${
-    isTakingHome ? QUICKSTART_MAX_WIDTH_CLASS_NAME : ""
-  }`.trim();
-
   if (view === WelcomeCardView.Question) {
     return (
       <GoalQuestion
         key={isChangingGoals ? "change" : "first"}
-        className={quickstartClassName}
+        className={props.className}
         initialGoals={isChangingGoals ? goals : []}
         isChange={isChangingGoals}
         isSaving={isSaving}
@@ -969,7 +974,9 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
     <section
       data-testid="getting-started"
       aria-labelledby={headingId}
-      className={`overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${quickstartClassName}`}
+      className={`w-full overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${
+        props.className || ""
+      }`.trim()}
     >
       <div className="border-b border-gray-200 bg-white px-5 pb-5 pt-6 sm:px-8 sm:pt-7">
         <WelcomeGreeting

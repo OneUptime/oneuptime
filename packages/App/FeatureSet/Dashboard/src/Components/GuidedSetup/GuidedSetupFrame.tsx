@@ -80,9 +80,10 @@ import React, { FunctionComponent, ReactElement, useEffect } from "react";
  * they are made - a link to each once it exists, and why one failed with
  * Try again - then whether the run is saved to the person's account (#7253)
  * and about how long the setup takes. On a phone the same panel follows the
- * steps. The page itself is centred and as wide as both need
- * (GUIDED_SETUP_PAGE_CLASS_NAME), so a wide screen frames the job instead of
- * leaving two thirds of it empty.
+ * steps. The page itself takes the full page width
+ * (GUIDED_SETUP_PAGE_CLASS_NAME), matching Page's default container so
+ * breadcrumbs, title, steps, and the panel align flush with the rest of
+ * the Dashboard.
  */
 
 export interface GuidedSetupFrameStep extends GuidedSetupStepProgress {
@@ -179,11 +180,9 @@ export const GUIDED_SETUP_PROGRESS_LABEL: string =
   translationKey("Setup progress");
 
 /*
- * A guided setup's page (Page's className): centred, and as wide as its
- * steps and its panel need, so a screen of any width frames the job - a
- * 2,500-pixel screen showed the steps in its left third and nothing beside
- * them (#10276). Its breadcrumbs and title line up with the steps. Home's
- * quickstart, which leads here, is framed the same way (OnboardingPage).
+ * A guided setup's page (Page's className): full page width, matching
+ * Page's default container so breadcrumbs, title, steps, and the resource
+ * panel align flush with the navigation bar and every other Dashboard page.
  */
 export const GUIDED_SETUP_PAGE_CLASS_NAME: string = ONBOARDING_PAGE_CLASS_NAME;
 
@@ -193,7 +192,7 @@ export const GUIDED_SETUP_PAGE_CLASS_NAME: string = ONBOARDING_PAGE_CLASS_NAME;
  * nothing to say there keeps one column.
  */
 export const GUIDED_SETUP_COLUMNS_CLASS_NAME: string =
-  "grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-8 xl:grid-cols-[minmax(0,1fr)_25rem] 2xl:gap-10";
+  "grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-8 xl:grid-cols-[minmax(0,1fr)_25rem] 2xl:grid-cols-[minmax(0,1fr)_28rem] 2xl:gap-10";
 
 const StepMarker: FunctionComponent<{
   state: GuidedSetupStepState;

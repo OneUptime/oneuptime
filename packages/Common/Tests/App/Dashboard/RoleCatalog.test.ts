@@ -203,7 +203,7 @@ describe("the areas", () => {
       [RoleAreaId.ScheduledMaintenance]: IconProp.Clock,
       [RoleAreaId.Telemetry]: IconProp.ChartBar,
       [RoleAreaId.Security]: IconProp.ShieldExclamation,
-      [RoleAreaId.Workflows]: IconProp.FlowDiagram,
+      [RoleAreaId.Workflows]: IconProp.Workflow,
       [RoleAreaId.Runbooks]: IconProp.BookOpen,
       [RoleAreaId.Settings]: IconProp.Settings,
       [RoleAreaId.Billing]: IconProp.CreditCard,
@@ -227,7 +227,7 @@ describe("the areas", () => {
       "IconProp.Call,",
       "IconProp.Clock,",
       "IconProp.ShieldExclamation,",
-      "IconProp.FlowDiagram,",
+      "IconProp.Workflow,",
       "IconProp.BookOpen,",
       "IconProp.Settings,",
     ]) {

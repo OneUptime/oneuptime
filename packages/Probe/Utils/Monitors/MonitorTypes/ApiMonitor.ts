@@ -24,6 +24,7 @@ import MonitorRequestBodyFormat, {
 import RequestFailedDetailsUtil from "Common/Utils/RequestFailedDetailsUtil";
 import MonitorUrlInText from "Common/Utils/Monitor/MonitorUrlInText";
 import HttpPhaseTimings from "Common/Types/Monitor/HttpPhaseTimings";
+import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import TotpCodeIssuer from "Common/Utils/Monitor/MonitorSecretTotp";
@@ -384,12 +385,17 @@ export default class ApiMonitor {
       CertificateRevocationChecker.isEnabled();
 
     const attemptedAt: Date = new Date();
+    const isDebugLoggingEnabled: boolean =
+      typeof logger.isLevelEnabled !== "function" ||
+      logger.isLevelEnabled(ConfigLogLevel.DEBUG);
     try {
-      logger.debug(
-        `API Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - Retry: ${
-          options.currentRetryCount
-        }`,
-      );
+      if (isDebugLoggingEnabled) {
+        logger.debug(
+          `API Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - Retry: ${
+            options.currentRetryCount
+          }`,
+        );
+      }
 
       const executeRequest: (
         initialUrl: string,
@@ -478,10 +484,15 @@ export default class ApiMonitor {
             fetchOptions.data = currentBody;
           }
 
-          const result: HTTPResponse<JSONObject> | HTTPErrorResponse =
-            await executionContext.run(async () => {
+          let result: HTTPResponse<JSONObject> | HTTPErrorResponse;
+          try {
+            result = await executionContext.run(async () => {
               return await API.fetch(fetchOptions);
             });
+          } finally {
+            prepared.httpAgent?.destroy();
+            prepared.httpsAgent?.destroy();
+          }
 
           answeredHops.push({
             url: currentUrl,
@@ -650,9 +661,11 @@ export default class ApiMonitor {
           Object.keys(httpTimings).length > 0 ? httpTimings : undefined,
       };
 
-      logger.debug(
-        `API Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} succeeded with status ${apiResponse.statusCode}`,
-      );
+      if (isDebugLoggingEnabled) {
+        logger.debug(
+          `API Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} succeeded with status ${apiResponse.statusCode}`,
+        );
+      }
 
       return apiResponse;
     } catch (err: unknown) {

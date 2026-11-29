@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * "Too long description, have this in a tooltip or something."
@@ -288,10 +289,10 @@ test.describe("Traces explorer: what each Span Type option is", () => {
 
     const section: Locator = spanTypeSection(page);
     // The header's row: the title is beside the fold button, not in it.
-    const header: Box = await boxOf(spanTypeHeader(page).locator("xpath=.."));
-    const firstOption: Box = await boxOf(
+    const [header, firstOption] = (await boxesInOneFrame([
+      spanTypeHeader(page).locator("xpath=.."),
       section.getByRole("radio", { name: "Entry spans", exact: true }),
-    );
+    ])) as [FrameBox, FrameBox];
 
     // The first option starts right under the title, where the paragraph was.
     expect(firstOption.y - (header.y + header.height)).toBeLessThan(12);
@@ -325,8 +326,10 @@ test.describe("Traces explorer: what each Span Type option is", () => {
     await expect(info).toBeVisible();
 
     // Right after the title, on the header's row.
-    const title: Box = await boxOf(spanTypeTitle(page));
-    const infoBox: Box = await boxOf(info);
+    const [title, infoBox] = (await boxesInOneFrame([
+      spanTypeTitle(page),
+      info,
+    ])) as [FrameBox, FrameBox];
     expect(infoBox.x).toBeGreaterThanOrEqual(title.x + title.width);
     expect(infoBox.x - (title.x + title.width)).toBeLessThan(16);
     expect(

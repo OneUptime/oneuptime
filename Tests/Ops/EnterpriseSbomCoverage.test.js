@@ -75,6 +75,7 @@ function readBashArray(script, name) {
   const result = spawnSync(
     "bash",
     [
+      "--norc",
       "-c",
       `set -euo pipefail\n${lines.slice(start, end + 1).join("\n")}\nfor item in \${${name}[@]+"\${${name}[@]}"}; do printf '%s\\n' "$item"; done`,
     ],

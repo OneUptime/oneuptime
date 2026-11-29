@@ -1,4 +1,10 @@
 import ModelAPI, { RequestOptions } from "../../Utils/ModelAPI/ModelAPI";
+import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
+import FormValues from "../Forms/Types/FormValues";
+import {
+  buildDuplicateInitialValues,
+  getDuplicateSelect,
+} from "./DuplicateRowValues";
 import ModelImportExportUtil, {
   ImportResult,
 } from "../../Utils/ModelImportExport";
@@ -794,6 +800,43 @@ const ModelTable: <TBaseModel extends BaseModel>(
             return select;
           },
 
+          getDuplicateInitialValues: async (
+            item: TBaseModel,
+          ): Promise<FormValues<TBaseModel>> => {
+            const duplicateSelect: Select<TBaseModel> = getDuplicateSelect({
+              model: model,
+              formFields: props.formFields,
+              explicitSelect: props.duplicateFieldsToSelect,
+            });
+
+            let sourceItem: TBaseModel = item;
+
+            if (item.id && Object.keys(duplicateSelect).length > 0) {
+              const fetched: TBaseModel | null =
+                await modelAPI.getItem<TBaseModel>({
+                  modelType: props.modelType,
+                  id: item.id,
+                  select: ArchivedValuePicker.getCopySelect(
+                    props.modelType,
+                    duplicateSelect,
+                  ),
+                });
+
+              if (fetched) {
+                sourceItem = ArchivedValuePicker.withoutArchivedValues(
+                  fetched,
+                  duplicateSelect,
+                );
+              }
+            }
+
+            return buildDuplicateInitialValues({
+              model: model,
+              item: sourceItem,
+              formFields: props.formFields,
+            });
+          },
+
           showCreateEditModal: (data: {
             modalType: ModalType;
             modelIdToEdit?: ObjectID | undefined;
@@ -803,6 +846,8 @@ const ModelTable: <TBaseModel extends BaseModel>(
             onClose?: (() => void) | undefined;
             existingItems?: Array<TBaseModel> | undefined;
             editFormTitle?: string | undefined;
+            initialValuesOverride?: FormValues<TBaseModel> | undefined;
+            createFormTitleOverride?: string | undefined;
           }): ReactElement => {
             const {
               modalType,
@@ -813,30 +858,35 @@ const ModelTable: <TBaseModel extends BaseModel>(
               onClose,
               existingItems,
               editFormTitle,
+              initialValuesOverride,
+              createFormTitleOverride,
             } = data;
 
             return (
               <ModelFormModal<TBaseModel>
                 modelAPI={props.modelAPI}
                 title={
-                  modalType === ModalType.Create && props.createFormTitle
-                    ? translator.translateText(props.createFormTitle) ||
-                      props.createFormTitle
-                    : modalType === ModalType.Edit && editFormTitle
-                      ? translator.translateText(editFormTitle) || editFormTitle
-                      : translateNamedAction(translator, {
-                          template:
-                            modalType === ModalType.Create
-                              ? CREATE_NEW_TEMPLATES[
-                                  props.createVerb || "Create"
-                                ] || CREATE_NEW_TEMPLATE
-                              : "Edit {{itemName}}",
-                          itemName:
-                            props.singularName || model.singularName || "",
-                          values: {
-                            action: translatableTerm(props.createVerb || ""),
-                          },
-                        })
+                  modalType === ModalType.Create && createFormTitleOverride
+                    ? createFormTitleOverride
+                    : modalType === ModalType.Create && props.createFormTitle
+                      ? translator.translateText(props.createFormTitle) ||
+                        props.createFormTitle
+                      : modalType === ModalType.Edit && editFormTitle
+                        ? translator.translateText(editFormTitle) ||
+                          editFormTitle
+                        : translateNamedAction(translator, {
+                            template:
+                              modalType === ModalType.Create
+                                ? CREATE_NEW_TEMPLATES[
+                                    props.createVerb || "Create"
+                                  ] || CREATE_NEW_TEMPLATE
+                                : "Edit {{itemName}}",
+                            itemName:
+                              props.singularName || model.singularName || "",
+                            values: {
+                              action: translatableTerm(props.createVerb || ""),
+                            },
+                          })
                 }
                 isTitleTranslated={true}
                 description={
@@ -862,7 +912,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
                 }
                 initialValues={
                   modalType === ModalType.Create
-                    ? props.createInitialValues
+                    ? initialValuesOverride || props.createInitialValues
                     : undefined
                 }
                 onClose={onClose}

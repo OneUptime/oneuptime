@@ -42,9 +42,9 @@ export const NO_PERMISSION_ALLOWS: Record<ColumnOperation, string> = {
 };
 
 /*
- * Grants OneUptime gives by itself - to any signed-in request, to a member
- * who has not signed in through the project's SSO yet - which nobody is
- * given, so a refusal does not name them. They have no title.
+ * Grants OneUptime gives by itself - to any signed-in request, to every
+ * caller of a project (the SSO marker), to every API key of a project -
+ * which nobody is given, so a refusal does not name them.
  */
 // The same, of several columns one write is refused for.
 export const NO_PERMISSION_ALLOWS_ANY_OF: Record<"create" | "update", string> =
@@ -58,6 +58,8 @@ export const NO_PERMISSION_ALLOWS_ANY_OF: Record<"create" | "update", string> =
 export const UNNAMED_GRANTS: ReadonlyArray<Permission> = [
   Permission.AuthenticatedRequest,
   Permission.UnAuthorizedSsoUser,
+  // Every API key holds it by itself (APIKeyAccessPermission); nobody is given it.
+  Permission.ProjectApiKey,
 ];
 
 export default class ColumnRefusalMessage {

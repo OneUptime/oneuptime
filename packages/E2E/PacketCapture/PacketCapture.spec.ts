@@ -127,21 +127,6 @@ async function refuseNextStart(page: Page, message: string): Promise<void> {
   }, message);
 }
 
-interface Box {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-async function box(locator: Locator): Promise<Box> {
-  const found: Box | null = await locator.boundingBox();
-
-  expect(found).not.toBeNull();
-
-  return found!;
-}
-
 test.describe("a probe's packet captures", () => {
   test("each capture says what happened to it", async ({
     page,
@@ -434,10 +419,10 @@ test.describe("starting a capture", () => {
 
     await expect(refusal).toHaveText(COLUMN_REFUSAL);
 
-    const refusalBox: Box = await box(refusal);
-    const noticeBox: Box = await box(
+    const [refusalBox, noticeBox] = (await boxesInOneFrame([
+      refusal,
       page.getByTestId("packet-capture-sensitive-data"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     // 16px, as between the notice and the form under it.
     expect(noticeBox.y - (refusalBox.y + refusalBox.height)).toBeGreaterThan(

@@ -26,7 +26,7 @@ import ErrorMessage from "../ErrorMessage/ErrorMessage";
 import Modal, { ModalWidth } from "../Modal/Modal";
 import FieldType from "../Types/FieldType";
 import FilterViewerItem from "./FilterViewerItem";
-import AppliedFilters from "./AppliedFilters";
+import AppliedFilters, { AppliedFilterChip } from "./AppliedFilters";
 import FiltersForm from "./FiltersForm";
 import Filter from "./Types/Filter";
 import FilterData from "./Types/FilterData";
@@ -301,31 +301,45 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
     );
   };
 
-  type TranslateFilterToTextFunction = <T extends GenericObject>(data: {
-    filters: Array<Filter<T>>;
-    filterData: FilterData<T>;
-  }) => Array<ReactElement>;
+  interface RenderedFilterChip<TModel extends GenericObject> {
+    key: keyof TModel;
+    title: string;
+    element: ReactElement;
+  }
 
-  const translateFilterToText: TranslateFilterToTextFunction = <
-    T extends GenericObject,
+  type TranslateFilterToChipsFunction = <TModel extends GenericObject>(data: {
+    filters: Array<Filter<TModel>>;
+    filterData: FilterData<TModel>;
+  }) => Array<RenderedFilterChip<TModel>>;
+
+  const translateFilterToChips: TranslateFilterToChipsFunction = <
+    TModel extends GenericObject,
   >(data: {
-    filters: Array<Filter<T>>;
-    filterData: FilterData<T>;
-  }): Array<ReactElement> => {
-    const filterTexts: Array<ReactElement | null> = [];
+    filters: Array<Filter<TModel>>;
+    filterData: FilterData<TModel>;
+  }): Array<RenderedFilterChip<TModel>> => {
+    const chips: Array<RenderedFilterChip<TModel>> = [];
 
     for (const filter of data.filters) {
-      filterTexts.push(
-        translateFilterItemToText({
-          filter: filter,
-          filterData: data.filterData,
-        }),
-      );
+      if (!filter.key) {
+        continue;
+      }
+
+      const element: ReactElement | null = translateFilterItemToText({
+        filter: filter,
+        filterData: data.filterData,
+      });
+
+      if (element !== null) {
+        chips.push({
+          key: filter.key,
+          title: filter.title,
+          element: element,
+        });
+      }
     }
 
-    return filterTexts.filter((filterText: ReactElement | null) => {
-      return filterText !== null;
-    }) as Array<ReactElement>;
+    return chips;
   };
 
   type TranslateFilterItemToTextFunction = <T extends GenericObject>(data: {
@@ -722,7 +736,7 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
     return filterText;
   };
 
-  const filterTexts: Array<ReactElement> = translateFilterToText({
+  const filterChips: Array<RenderedFilterChip<T>> = translateFilterToChips({
     filters: props.filters,
     filterData: props.filterData || {},
   });
@@ -731,7 +745,7 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
     return <ErrorMessage message={props.filterError} />;
   }
 
-  const showViewer: boolean = filterTexts.length > 0;
+  const showViewer: boolean = filterChips.length > 0;
 
   return (
     <div>
@@ -746,9 +760,25 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
                   )
                 : tx("Showing results that match")
             }
-            chips={filterTexts.map(
-              (filterText: ReactElement, index: number): ReactElement => {
-                return <FilterViewerItem key={index} text={filterText} />;
+            chips={filterChips.map(
+              (entry: RenderedFilterChip<T>): AppliedFilterChip => {
+                return {
+                  key: String(entry.key),
+                  content: <FilterViewerItem text={entry.element} />,
+                  removeLabel: translator.translateTemplate(
+                    "Remove {{filter}} filter",
+                    { filter: translatableTerm(entry.title) },
+                  ),
+                  onRemove: props.onFilterChanged
+                    ? () => {
+                        const nextFilterData: FilterData<T> = {
+                          ...(props.filterData || {}),
+                        };
+                        delete nextFilterData[entry.key];
+                        changeFilterData(nextFilterData);
+                      }
+                    : undefined,
+                };
               },
             )}
             onEditFilters={props.onFilterModalOpen}
