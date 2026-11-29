@@ -27,6 +27,22 @@ export const PLAYBOOK_ID: string = "11177000-0000-4000-8000-000000000016";
 export const USER_ID: string = "11177000-0000-4000-8000-000000000017";
 export const CONNECTION_ID: string = "11177000-0000-4000-8000-000000000018";
 export const LABEL_ID: string = "11347000-0000-4000-8000-000000000019";
+export const HOST_ID: string = "11780000-0000-4000-8000-000000000020";
+
+export function holdsHost(
+  settings: {
+    aiRemediationMode?: string | undefined;
+    aiCommandAllowlist?: Array<string> | null | undefined;
+  } = {},
+): (api: FakeOneUptimeApi, apiPathOf: ApiPathOf) => void {
+  return (api: FakeOneUptimeApi, apiPathOf: ApiPathOf): void => {
+    api.holds(apiPathOf("Host"), HOST_ID, {
+      projectId: PROJECT_ID,
+      aiRemediationMode: settings.aiRemediationMode ?? "Disabled",
+      aiCommandAllowlist: settings.aiCommandAllowlist ?? [],
+    });
+  };
+}
 
 /*
  * A label as the API holds it (#11347): its name says production, so it
@@ -261,6 +277,14 @@ export const MAKES_THE_CHANGE: Record<string, AlwaysAskFixture> = {
     args: { id: LABEL_ID },
     prepare: holdsLabel("Production"),
   },
+  [fixtureKey({
+    change: "A host's AI remediation mode raised or allowlist widened",
+    tableName: "Host",
+    write: "update",
+  })]: {
+    args: { id: HOST_ID, aiRemediationMode: "Automatic" },
+    prepare: holdsHost({ aiRemediationMode: "Disabled" }),
+  },
 };
 
 export interface OrdinaryWrite {
@@ -460,5 +484,27 @@ export const ORDINARY_WRITES: ReadonlyArray<OrdinaryWrite> = [
     tableName: "Label",
     operation: "create",
     args: { name: "Production" },
+  },
+  {
+    label: "Describe a host",
+    tableName: "Host",
+    operation: "update",
+    args: { id: HOST_ID, description: "Primary web server." },
+  },
+  {
+    label: "Turn AI remediation off on a host",
+    tableName: "Host",
+    operation: "update",
+    args: { id: HOST_ID, aiRemediationMode: "Disabled" },
+  },
+  {
+    label: "Remove a command pattern from a host's AI allowlist",
+    tableName: "Host",
+    operation: "update",
+    args: { id: HOST_ID, aiCommandAllowlist: ["systemctl restart nginx"] },
+    prepare: holdsHost({
+      aiRemediationMode: "Automatic",
+      aiCommandAllowlist: ["systemctl restart nginx", "systemctl reload nginx"],
+    }),
   },
 ];

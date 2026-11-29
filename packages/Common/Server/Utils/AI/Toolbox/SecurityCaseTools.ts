@@ -53,7 +53,6 @@ import SecurityPlaybookService from "../../../Services/SecurityPlaybookService";
 import TelemetryReadAccess from "../../Telemetry/TelemetryReadAccess";
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
-  getBestIndicatorByMatchedValue,
 } from "../../../Services/ThreatIntelIndicatorService";
 import { securityCaseGroupingKey } from "../../SecurityCase/SecurityCaseIngest";
 import SecurityCaseValues, {
@@ -752,7 +751,7 @@ export const LookupThreatIntelTool: ObservabilityTool = {
 
     // The most confident indicator for each value: an address's own, or a range's that holds it.
     const best: Map<string, ActiveIndicator> =
-      getBestIndicatorByMatchedValue(indicators);
+      ThreatIntelIndicatorService.getBestIndicatorByMatchedValue(indicators);
 
     const rows: Array<JSONObject> = values.map((value: string): JSONObject => {
       const match: ActiveIndicator | undefined = best.get(value);

@@ -3,7 +3,6 @@ import {
   StatusPageLanguage,
   SUPPORTED_STATUS_PAGE_LANGUAGES,
 } from "Common/Types/StatusPage/StatusPageLanguage";
-import Icon from "Common/UI/Components/Icon/Icon";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import React, {
@@ -85,17 +84,9 @@ const LanguageSwitcher: FunctionComponent = (): ReactElement => {
                 key={language.code}
                 text={language.nativeName}
                 isUserContent={true}
+                icon={isInUse ? IconProp.Check : undefined}
+                isIconSpaceReserved={true}
                 isChecked={isInUse}
-                rightElement={
-                  isInUse ? (
-                    <span className="ml-3 flex">
-                      <Icon
-                        icon={IconProp.Check}
-                        className="h-4 w-4 text-indigo-600"
-                      />
-                    </span>
-                  ) : undefined
-                }
                 dataTestId={getLanguageChoiceTestId(language.code)}
                 onClick={() => {
                   selectLanguage(language.code);
