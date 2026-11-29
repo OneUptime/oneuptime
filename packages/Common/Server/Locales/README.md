@@ -19,7 +19,16 @@ a language of their own:
   push notification, Telegram and their own Slack, Microsoft Teams and
   Mattermost messages - a first page, a page again, a page a person sent
   and an observer's page (`Common/Types/OnCallDutyPolicy/OnCallPageWords.ts`
-  and the files beside it). Calls and WhatsApp stay English.
+  and the files beside it). A call is in it too, beside its English, when a
+  voice of the language speaks it (`ServerTranslation.getCallTranslator`);
+  WhatsApp stays English.
+- the text and the call that verify a person's phone number, in the
+  language on their account (`Common/Utils/Sms/VerificationCodeSms.ts`,
+  worded by `ServerTranslation.getCodeTextTranslator`, which never sets the
+  code between isolate marks; `Common/Utils/Call/VerificationCodeCall.ts`);
+- an incoming call policy's own words - its default messages and the line
+  before each next person is rung - in the language its greetings are
+  written in (`Common/Types/IncomingCall/IncomingCallMessages.ts`).
 - the words of a record the server makes for a person, which become the
   project's own text once saved: a new monitor's default criteria - each
   criteria's name and description, and the incident and alert it opens -
