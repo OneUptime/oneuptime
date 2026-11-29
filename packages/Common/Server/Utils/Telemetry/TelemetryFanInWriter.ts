@@ -137,6 +137,14 @@ export type FanInInsertTransport = (
   options: {
     dedupToken: string;
     clickhouseSettings: ClickHouseSettings | undefined;
+    /*
+     * How many rows each submission of the group holds, in order: the rows
+     * are theirs, one after another. A transport that must split the group
+     * splits it between submissions, so each job's rows still go out
+     * together, stored together or not at all (a Kubernetes cost job's
+     * retry skips the windows it finds stored, #11545).
+     */
+    submissionRowCounts?: Array<number> | undefined;
   },
 ) => Promise<void>;
 
@@ -1099,6 +1107,11 @@ export class TelemetryFanInWriter {
           await this.insertTransport(target, rows, {
             dedupToken,
             clickhouseSettings,
+            submissionRowCounts: group.map(
+              (submission: PendingSubmission): number => {
+                return submission.rows.length;
+              },
+            ),
           });
         } else {
           await target.insertJsonRows(rows, {

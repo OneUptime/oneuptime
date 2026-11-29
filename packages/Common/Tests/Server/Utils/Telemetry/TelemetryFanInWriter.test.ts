@@ -1771,6 +1771,37 @@ describe("explicit dedup tokens (writer-tier passthrough)", () => {
 });
 
 describe("insert transport hook", () => {
+  test("a transport is told each submission's rows in the group, so a split keeps every job's rows in one post", async () => {
+    const target: TestTarget = makeTarget();
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 100, maxWaitMs: 60_000 }),
+    );
+    const handedOn: Array<Array<number> | undefined> = [];
+    writer.setInsertTransport(
+      async (
+        _transportTarget: FanInInsertTarget,
+        _rows: Array<JSONObject>,
+        options: {
+          dedupToken: string;
+          clickhouseSettings: ClickHouseSettings | undefined;
+          submissionRowCounts?: Array<number> | undefined;
+        },
+      ): Promise<void> => {
+        handedOn.push(options.submissionRowCounts);
+      },
+    );
+
+    // Three jobs' submissions, merged into one group.
+    const acks: Array<Promise<void>> = [];
+    acks.push((await writer.submit(target, makeRows(3))).flushed);
+    acks.push((await writer.submit(target, makeRows(1, 3))).flushed);
+    acks.push((await writer.submit(target, makeRows(2, 4))).flushed);
+    await writer.flushAll();
+    await Promise.all(acks);
+
+    expect(handedOn).toEqual([[3, 1, 2]]);
+  });
+
   test("an installed transport replaces the direct insert and receives token + settings", async () => {
     const target: TestTarget = makeTarget();
     const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
