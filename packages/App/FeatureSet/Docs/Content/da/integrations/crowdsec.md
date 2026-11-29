@@ -1,11 +1,13 @@
 # CrowdSec
 
-Modtag advarslerne fra [CrowdSec](https://www.crowdsec.net/) i OneUptimes sikkerhedsbegivenheder, efterhånden som CrowdSec udløser dem, og blokér adresserne på dit projekts blokeringsliste med CrowdSec. CrowdSecs eget notifikationsplugin sender hver advarsel til en CrowdSec-forbindelse, som åbner sager ud fra CrowdSecs registreringer. Når du slår blokering til, bandlyser OneUptime hver adresse, du blokerer, via CrowdSecs Local API, og hver bouncer, der læser den, blokerer adressen.
+Modtag advarslerne fra [CrowdSec](https://www.crowdsec.net/) i OneUptimes sikkerhedsbegivenheder, efterhånden som CrowdSec udløser dem, og blokér adresserne på dit projekts blokeringsliste med CrowdSec. CrowdSecs eget notifikationsplugin sender hver advarsel til en CrowdSec-forbindelse, som åbner sager ud fra CrowdSecs registreringer. Når du slår blokering til, bandlyser OneUptime hver adresse og hvert netværk, du blokerer, via CrowdSecs Local API, udfordrer med en captcha, hvor dine bouncere kan vise en, og hver bouncer, der læser Local API'en, håndhæver det. Når CrowdSec selv bandlyser en af dine egne adresser, siger OneUptime det med det samme.
 
 :::cards
 - [Opsæt forbindelsen](#opsæt-forbindelsen): En forbindelse og den notifikation, der sender CrowdSecs advarsler til den.
 - [Hvad der modtages](#hvad-der-modtages): Hvordan hver CrowdSec-advarsel bliver en sikkerhedsbegivenhed.
-- [Blokér adresser med CrowdSec](#blokér-adresser-med-crowdsec): Bandlys adresserne på din blokeringsliste i CrowdSec.
+- [Blokér adresser med CrowdSec](#blokér-adresser-med-crowdsec): Bandlys adresserne og netværkene på din blokeringsliste i CrowdSec, eller udfordr dem med en captcha.
+- [Din egen CA og maskiner med et certifikat](#en-local-api-bag-din-egen-ca): Nå en Local API, som din egen CA har signeret, og log ind med et TLS-certifikat.
+- [Når CrowdSec bandlyser din egen adresse](#når-crowdsec-bandlyser-en-af-dine-egne-adresser): Den sag, den åbner, og løsningen.
 - [Læs CrowdSecs blokeringslister](#læs-crowdsecs-blokeringslister): De lister, CrowdSec Console leverer, som et feed med trusselsinformation.
 - [Fejlfinding](#fejlfinding): Hvad hver fejl betyder, og hvad du skal ændre.
 :::
@@ -26,7 +28,7 @@ CrowdSecs Local API giver hver advarsel, som en profil sender til en notifikatio
 - I OneUptime rollen Projektejer, Projektadministrator eller Sikkerhedsadministrator. Sikkerhedsmedlem og Sikkerhedsseer kan se forbindelser, men ikke ændre dem.
 - CrowdSec 1.5 eller nyere, med dens Local API og det `http`-notifikationsplugin, den leveres med. Denne side er skrevet ud fra CrowdSec v1.8.2.
 - Udgående HTTPS fra den vært, der kører CrowdSecs Local API, til dit OneUptime.
-- For også at blokere adresser: en Local API, som OneUptime kan nå, og en maskine til OneUptime (se [Blokér adresser med CrowdSec](#blokér-adresser-med-crowdsec)).
+- For også at blokere adresser: en Local API, som OneUptime kan nå, og en maskine til OneUptime, med en adgangskode eller et TLS-klientcertifikat (se [Blokér adresser med CrowdSec](#blokér-adresser-med-crowdsec)).
 
 ## Opsæt forbindelsen
 
@@ -60,7 +62,7 @@ headers:
   x-oneuptime-token: YOUR_INGESTION_TOKEN
 ```
 
-### Send dine profilers advarsler til den
+### Send dine profilers advarsler til denne notifikation
 
 Tilføj i `/etc/crowdsec/profiles.yaml` `oneuptime` til `notifications` for hver profil, hvis advarsler OneUptime skal modtage, og genindlæs derefter CrowdSec:
 
@@ -85,9 +87,13 @@ sudo cscli notifications test oneuptime
 | Indstilling | Hvad du skal angive |
 | --- | --- |
 | **Local API-URL** | Kun til at blokere adresser: hvor OneUptime når CrowdSecs Local API, fx `https://crowdsec.example.com:8080`. Brug `https`, hvor forbindelsen krydser et netværk. |
-| **Maskine-ID** | Kun til at blokere adresser: den maskine, OneUptime logger på som, tilføjet på CrowdSec-værten med `sudo cscli machines add oneuptime --auto -f -`. |
-| **Blokér adresser med CrowdSec** | Slået fra på en ny forbindelse. Slået til bandlyser den adresserne og intervallerne på din blokeringsliste i CrowdSec og kræver de tre andre indstillinger (se [Blokér adresser med CrowdSec](#blokér-adresser-med-crowdsec)). |
-| **Maskinadgangskode** | Kun til at blokere adresser: den adgangskode, `cscli` udskrev for maskinen. Den krypteres, returneres aldrig af API'et og vises aldrig igen. Erstat den med **Opdater legitimationsoplysninger** på forbindelsen. |
+| **Maskine-ID** | Kun til at blokere adresser: den maskine, OneUptime logger på som med en adgangskode, tilføjet på CrowdSec-værten med `sudo cscli machines add oneuptime --auto -f -`. En maskine, der logger på med et certifikat, behøver intet. |
+| **Blokér adresser med CrowdSec** | Slået fra på en ny forbindelse. Slået til bandlyser den adresserne, intervallerne og netværkene på din blokeringsliste i CrowdSec og kræver Local API-URL'en og en maskine (se [Blokér adresser med CrowdSec](#blokér-adresser-med-crowdsec)). |
+| **Udfordr med en captcha** | Slået fra på en ny forbindelse. Slået til er en udfordring en captcha-beslutning i CrowdSec. Slå den kun til, når dine bouncere kan vise en captcha: En firewall-bouncer kan ikke og lukker adressen igennem (se [Udfordr med en captcha](#udfordr-med-en-captcha)). |
+| **Maskinadgangskode** | Kun til at blokere adresser: den adgangskode, `cscli` udskrev for maskinen. Lad den være tom for en maskine, der logger på med et certifikat. Den krypteres, returneres aldrig af API'et og vises aldrig igen. Erstat den med **Opdater legitimationsoplysninger** på forbindelsen. |
+| **CA-certifikat** | Under **Flere felter**, valgfrit: din egen CA's certifikat i PEM, når den har signeret Local API'ens certifikat. OneUptime kontrollerer så Local API'ens certifikat mod det (se [En Local API bag din egen CA](#en-local-api-bag-din-egen-ca)). |
+| **Klientcertifikat** | Under **Flere felter**, valgfrit: for en maskine, der logger på med et TLS-certifikat i stedet for en adgangskode, dens certifikat i PEM. |
+| **Klientnøgle** | Under **Flere felter**, sammen med klientcertifikatet: dets private nøgle i PEM, uden adgangssætning. Krypteres ligesom adgangskoden. |
 
 Trinnet **Advarsler** har også en valgfri **Beskrivelse** og **Aktiveret**, som starter slået til. En forbindelse, der ikke er aktiveret, beholder de advarsler, den modtager, som begivenheder og åbner ingen sag ud fra dem.
 
@@ -122,7 +128,7 @@ Med **Åbn sager fra** på **Høj og højere** åbner CrowdSecs exploits sager, 
 
 ## Blokér adresser med CrowdSec
 
-Slå **Blokér adresser med CrowdSec** til på en forbindelse, og adresserne og intervallerne på dit projekts [blokeringsliste](/docs/telemetry/security-cases#blokeringsliste) bandlyses i CrowdSec. Hver bouncer, der læser dens Local API, som dens firewall-, nginx- og Traefik-bouncere, blokerer dem, hvor den kører, ligesom den blokerer CrowdSecs egne bandlysninger. Blokeringer går gennem de samme godkendelser og de samme grænser for automatisk reaktion og ophæves med den samme **Ophæv** som alle andre steder, hvor din blokeringsliste håndhæves.
+Slå **Blokér adresser med CrowdSec** til på en forbindelse, og adresserne, intervallerne og netværkene på dit projekts [blokeringsliste](/docs/telemetry/security-cases#blokeringsliste) bandlyses i CrowdSec. Hver bouncer, der læser dens Local API, som dens firewall-, nginx- og Traefik-bouncere, blokerer en adresse eller et interval, hvor den kører, ligesom den blokerer CrowdSecs egne bandlysninger. Blokeringer går gennem de samme godkendelser og de samme grænser for automatisk reaktion og ophæves med den samme **Ophæv** som alle andre steder, hvor din blokeringsliste håndhæves.
 
 Kontakten er slået fra på en ny forbindelse. Sådan slår du den til:
 
@@ -133,7 +139,7 @@ Kontakten er slået fra på en ny forbindelse. Sådan slår du den til:
    ```
 
 2. Lad OneUptime nå CrowdSecs Local API, som lytter på `127.0.0.1:8080`, medmindre andet er angivet: Sæt `api.server.listen_uri` i CrowdSecs `config.yaml`, server den over TLS eller bag en `https`-proxy, og lad OneUptimes adresser komme gennem din firewall.
-3. Redigér forbindelsen, udfyld **Local API-URL** og **Maskine-ID**, angiv adgangskoden i **Maskinadgangskode**, slå **Blokér adresser med CrowdSec** til, og gem. **Test forbindelse** kontrollerer derefter, at maskinen logger på og læser OneUptimes bandlysninger, uden at ændre noget.
+3. Redigér forbindelsen, udfyld **Local API-URL** og **Maskine-ID**, angiv adgangskoden i **Maskinadgangskode**, slå **Blokér adresser med CrowdSec** til, og gem. En maskine, der logger på med et TLS-certifikat, angiver i stedet sit **Klientcertifikat** og sin **Klientnøgle** (se [Log på med et TLS-certifikat](#log-på-med-et-tls-certifikat)). **Test forbindelse** kontrollerer derefter, at maskinen logger på og læser OneUptimes bandlysninger, uden at ændre noget.
 
 Sådan oprettes en bandlysning, og sådan ophører den:
 
@@ -141,10 +147,77 @@ Sådan oprettes en bandlysning, og sådan ophører den:
 - En blokering med en slutning er en bandlysning indtil præcis den slutning, og CrowdSec ophæver den da selv, uanset om OneUptime kan nå den eller ej. En blokering, indtil den ophæves, er en bandlysning på 7 dage, der fornyes, når der er 3 dage eller mindre tilbage, så en bandlysning, OneUptime ikke længere holder ved lige, ophører inden for en uge.
 - **Ophæv** fjerner bandlysningen ved næste gennemløb, inden for et minut. En bandlysning, der er fjernet i CrowdSec, med `cscli decisions delete` eller en flush, oprettes igen ved næste gennemløb, så længe blokeringen varer.
 - En adresse eller et interval på en af CrowdSecs tilladelseslister bandlyses aldrig: Blokeringen viser den som ikke håndhævet dér, med navnet på tilladelseslisten, og en allerede oprettet bandlysning fjernes, så snart en tilladelsesliste indeholder adressen.
-- Dit projekts egne adresser, som dine **Betroede proxyer**, load balancere og edge-netværk, blokeres aldrig nogen steder, heller ikke i CrowdSec.
-- CrowdSec bandlyser kun: En udfordring anvendes ikke dér, og et domæne, en URL eller en fil sendes ikke til den.
+- Dit projekts egne adresser, som dine **Betroede proxyer**, load balancere og edge-netværk, blokeres aldrig nogen steder, heller ikke i CrowdSec. Når CrowdSec selv bandlyser en af dem, siger OneUptime det (se [Når CrowdSec bandlyser en af dine egne adresser](#når-crowdsec-bandlyser-en-af-dine-egne-adresser)).
+- Et domæne, en URL eller en fil sendes ikke til CrowdSec.
 
-Når CrowdSecs Local API ikke kan nås, ændres intet i CrowdSec: De bandlysninger, den har, bliver og ophører, når de ophører. **Håndhævet hos** på **Blokeringsliste** siger, hvornår CrowdSec sidst havde hver blokering, og OneUptime prøver igen efter 1 minut og venter derefter dobbelt så længe hver gang, op til 30 minutter. En ny blokering venter, indtil den kan oprettes.
+Når CrowdSecs Local API ikke kan nås, ændres intet i CrowdSec: De bandlysninger, den har, bliver og ophører, når de ophører. **Håndhævet hos** på **Blokeringsliste** siger, hvornår CrowdSec sidst havde hver blokering, og som hvad den har den, og OneUptime prøver igen efter 1 minut og venter derefter dobbelt så længe hver gang, op til 30 minutter. En ny blokering venter, indtil den kan oprettes.
+
+### Udfordr med en captcha
+
+En udfordring - **Udfordr dette netværk** under Kampagner, **Udfordr i stedet** på en sag, en politik for automatisk reaktion, der udfordrer - er en `captcha`-beslutning i CrowdSec, så snart du slår **Udfordr med en captcha** til på forbindelsen. Den oprettes, læses tilbage, fornyes og ophæves ligesom en bandlysning. Kun nogle bouncere viser en captcha:
+
+| Bouncer | Hvad den gør med en `captcha`-beslutning |
+| --- | --- |
+| nginx, OpenResty | Viser en captcha, så snart den har en captcha-udbyders nøgler (`CAPTCHA_PROVIDER`, `SITE_KEY`, `SECRET_KEY`). Indtil da gør den, hvad dens `FALLBACK_REMEDIATION` siger: bandlyser, medmindre du har ændret det. |
+| Traefik | Viser en captcha, så snart dens captcha-udbyder er sat op (`captchaProvider`, `captchaSiteKey`, `captchaSecretKey`), og bandlyser adressen indtil da. |
+| Cloudflare Worker | Viser Cloudflare Turnstile i hver zone, hvis `actions` indeholder `captcha`. |
+| Firewall | Intet: Den håndhæver kun bandlysninger (`supported_decisions_types: [ban]`) og lukker adressen igennem. |
+
+Med kontakten slået fra anvendes en udfordring ikke i CrowdSec, og dens **Håndhævet hos** siger, hvordan du ændrer det. En udfordring fra en politik for automatisk reaktion, som falder tilbage til en blokering, hvor en udfordring ikke kan holdes, er i stedet en bandlysning dér.
+
+### Netværk ud fra deres AS
+
+Et helt netværk ud fra dets AS, sådan som **Udfordr dette netværk** under Kampagner udfordrer det, er en beslutning med scope `AS` i CrowdSec, med kun nummeret som værdi (`64500` for `AS64500`): en captcha, så snart **Udfordr med en captcha** er slået til, og en bandlysning for en blokering af netværket. Den læses tilbage, fornyes og ophæves ligesom en adresses beslutning. Kun en bouncer, der beder Local API'en om AS-beslutninger, håndhæver den, som Cloudflare Worker-bounceren, der matcher hver forespørgsels AS. Firewall-, nginx-, OpenResty- og Traefik-bouncerne læser kun adresser og intervaller, og blokeringens **Håndhævet hos** siger det.
+
+## En Local API bag din egen CA
+
+Når Local API'en leverer et certifikat, som din egen CA har signeret (`api.server.tls.cert_file` i CrowdSecs `config.yaml`), så indsæt den CA's certifikat i **CA-certifikat**, under **Flere felter** i trinnet **Loginoplysninger**, med en **Local API-URL**, der starter med `https`. OneUptime kontrollerer så Local API'ens certifikat mod kun den CA, mens navnet og datoerne stadig kontrolleres, og springer aldrig kontrollen over. Uden det kontrolleres Local API'ens certifikat mod de CA'er, OneUptime har tillid til for hver forespørgsel.
+
+### Log på med et TLS-certifikat
+
+En maskine kan logge på med et TLS-klientcertifikat i stedet for en adgangskode, CrowdSecs mTLS. Ingen `cscli`-kommando tilføjer den: Local API'en opretter maskinen første gang, den logger på, allerede valideret, som `<the certificate's CN>@<OneUptime's address>`, når:
+
+- `api.server.tls.ca_cert_path` i `config.yaml` nævner den CA, der signerede certifikatet;
+- certifikatets OU er en, som `api.server.tls.agents_allowed_ou` angiver: `agent-ou`, medmindre du har ændret det.
+
+For eksempel med din CA's certifikat og nøgle:
+
+```bash
+printf 'extendedKeyUsage=clientAuth\n' > client.ext
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout oneuptime.key -out oneuptime.csr -subj "/OU=agent-ou/CN=oneuptime"
+openssl x509 -req -in oneuptime.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile client.ext -out oneuptime.crt
+```
+
+Indsæt `oneuptime.crt` i **Klientcertifikat** og `oneuptime.key` i **Klientnøgle**, lad **Maskine-ID** og **Maskinadgangskode** være tomme, og gem. OneUptime gemmer begge, som den gemmer en adgangskode: krypteret og aldrig returneret af API'et. En nøgle bag en adgangssætning afvises: Gem den uden, med `openssl pkey -in oneuptime.key -out oneuptime-plain.key`. **Test forbindelse** nævner den maskine, Local API'en loggede den på som.
+
+## Når CrowdSec bandlyser en af dine egne adresser
+
+OneUptime blokerer aldrig en adresse, dit projekt stoler på som sin egen - dets **Betroede proxyer**, load balancere, edge-netværk, sonder og de adresser, dets poster nævner -, hverken i CrowdSec eller andre steder. CrowdSec træffer dog sine egne beslutninger: Et scenarie, der udløses af trafik, som din egen proxy videresender, kan bandlyse proxyens adresse, og hver bouncer afskærer så alle bag den.
+
+Når en advarsel, som CrowdSec sender, indeholder en beslutning om en af disse adresser - dens egen, en persons eller en listes -, siger OneUptime det med det samme:
+
+- advarslens sikkerhedsbegivenhed begynder med det, som i `CrowdSec banned your own address 203.0.113.10.`, og siger, hvad adressen er; dens attributter `oneuptime.crowdsec.own_address` nævner den;
+- en sag for sig åbnes, High, uanset forbindelsens **Åbn sager fra**, og en senere bandlysning af adressen kommer med i den, mens den er åben. En forbindelse, der ikke er aktiveret, åbner ingen;
+- dine sikkerhedsadministratorer, eller dine projektejere, hvor der ingen er, får en e-mail med et link til sagen.
+
+En privat adresse tæller kun, hvor en af dine poster nævner den, som et interval af betroede proxyer: CrowdSecs egen `crowdsecurity/whitelists` holder som standard private intervaller ude. Det, der beskytter en adresse, nævnes kun, hvor alle, der læser sagen, må se det, så navnet på en vært eller en cloudressource udelades.
+
+Sagens **Responsplan** har løsningen:
+
+1. **Ophæv CrowdSecs bandlysning** afslutter via forbindelsen hver beslutning, der er i kraft for adressen, uanset hvem der traf den: ét klik, mens **Blokér adresser med CrowdSec** er slået til, for projektejere, projektadministratorer og sikkerhedsadministratorer. Ellers giver trinnet den kommando, der skal køres på CrowdSec-værten:
+
+   ```bash
+   sudo cscli decisions delete --ip 203.0.113.10
+   ```
+
+2. Sæt adressen på en tilladelsesliste på CrowdSec-værten (CrowdSec 1.6.8 eller nyere), så den aldrig bandlyses igen. At tilføje den ophæver også straks CrowdSecs beslutninger om den:
+
+   ```bash
+   sudo cscli allowlists create oneuptime-own-addresses -d "Your own addresses, from OneUptime"
+   sudo cscli allowlists add oneuptime-own-addresses 203.0.113.10 -d "Your own address, from OneUptime"
+   ```
+
+Hvis adressen er en proxys, bandlyste CrowdSec den, fordi den læste proxyens forespørgsler som proxyens egne: Få webserveren bag proxyen til at logge hver forespørgsels klientadresse (dens `X-Forwarded-For`), så CrowdSec bedømmer klienten.
 
 ## Læs CrowdSecs blokeringslister
 
@@ -162,11 +235,11 @@ Listerne tilhører CrowdSec: Du må bruge dem i dine egne værktøjer, men ikke 
 
 | Kontrol | Hvad den kontrollerer |
 | --- | --- |
-| **Konfiguration** | Indstillingerne er enten alle tomme eller alle angivet, og velformede. Der kontaktes intet, når dette mislykkes. |
-| **Reach CrowdSec's Local API** | `GET /health` svarer. Uden en Local API angivet siger kontrollen, at forbindelsen kun modtager advarsler, og de næste tre køres ikke. |
-| **Sign in to the Local API** | `POST /v1/watchers/login` accepterer maskinen og dens adgangskode. |
+| **Konfiguration** | Indstillingerne er enten alle tomme eller nævner en Local API og én maskine - dens ID og adgangskode eller dens klientcertifikat og nøgle - og er velformede: hvert certifikat i PEM, klientnøglen certifikatets egen, og brugt over `https`. Der kontaktes intet, når dette mislykkes. |
+| **Reach CrowdSec's Local API** | `GET /health` svarer, og over `https` er dens certifikat gyldigt: signeret af dit **CA-certifikat**, når du har angivet et. Uden en Local API angivet siger kontrollen, at forbindelsen kun modtager advarsler, og de næste tre køres ikke. |
+| **Sign in to the Local API** | `POST /v1/watchers/login` accepterer maskinen og dens adgangskode eller dens klientcertifikat og nævner den maskine, den loggede på som. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` svarer, og hvor mange adresser og intervaller listerne indeholder. En Local API ældre end 1.6.8, som ikke har nogen, består. |
-| **Block with CrowdSec** | Kun med **Blokér adresser med CrowdSec** slået til: Maskinen kan læse OneUptimes bandlysninger tilbage, og hvor mange der er i kraft. Kontrollen ændrer intet. |
+| **Block with CrowdSec** | Kun med **Blokér adresser med CrowdSec** slået til: Maskinen kan læse OneUptimes beslutninger tilbage, og hvor mange der er i kraft. Kontrollen ændrer intet. |
 | **Background workers**, **Security event storage** | OneUptimes egen side: en proces tager jobbene fra Worker-køen, som gemmer det, CrowdSec sender, og lageret for sikkerhedsbegivenheder svarer. |
 | **Alerts received** | For en gemt forbindelse: hvornår den seneste advarsel kom frem. Ingen endnu giver en advarsel med en forklaring på, hvordan du sender en testadvarsel. |
 
@@ -189,10 +262,18 @@ Forbindelsens **Sundhed** viser **Venter på advarsler**, indtil den første adv
 
 :::details Test forbindelse mislykkes ved Sign in to the Local API
 `CrowdSec Local API login failed (HTTP 401)` slutter med, hvad du skal gøre: Kontrollér maskine-ID'et og adgangskoden med `sudo cscli machines list`, validér en maskine, der endnu ikke er valideret, med `sudo cscli machines validate oneuptime`, eller tilføj en maskine, der logger på med en adgangskode. Gem en ny adgangskode med **Opdater legitimationsoplysninger**.
+
+Med et klientcertifikat siger fejlen, hvad Local API'en ville have: en OU, som `api.server.tls.agents_allowed_ou` angiver, et certifikat signeret af CA'en i `api.server.tls.ca_cert_path`, eller ingen maskine, der logger på med en adgangskode under samme navn. Lav certifikatet igen som i [Log på med et TLS-certifikat](#log-på-med-et-tls-certifikat), eller ændr Local API'ens `config.yaml`.
+:::
+
+:::details Et certifikat afvises
+`The Local API's certificate is signed by a CA OneUptime does not trust`: Indsæt certifikatet fra den CA, der signerede `api.server.tls.cert_file`, i **CA-certifikat**. Når forbindelsen allerede har et, er det ikke den CA's: Indsæt det rigtige. Et certifikat, der er udløbet, endnu ikke er gyldigt eller ikke er til navnet i **Local API-URL**, siges som sådan: Forny det, kontrollér begge ure, eller nå Local API'en via et navn, som dens certifikat angiver. OneUptime springer aldrig kontrollen over.
+
+`The Local API refused the client certificate`: Signér det med CA'en i `api.server.tls.ca_cert_path`, eller lav et nyt, når det er udløbet eller tilbagekaldt. En nøgle bag en adgangssætning, eller en, der ikke er certifikatets, afvises, før noget kontaktes.
 :::
 
 :::details En blokering håndhæves ikke i CrowdSec
-Hold musen over dens **Håndhævet hos**: Den nævner en tilladelsesliste, der indeholder adressen, en udfordring, som CrowdSec ikke anvender, eller fejlen fra Local API. Så længe Local API ikke kan nås, bliver OneUptime ved med at prøve, og de bandlysninger, CrowdSec allerede har, forbliver i kraft.
+Hold musen over dens **Håndhævet hos**: Den nævner en tilladelsesliste, der indeholder adressen, en udfordring, som CrowdSec ikke anvender, mens **Udfordr med en captcha** er slået fra, eller fejlen fra Local API. En blokering, som CrowdSec har, siger, som hvad den har den, og hvilke bouncere der ikke håndhæver den: En captcha vises ikke af firewall-bounceren, og et netværk ud fra dets AS håndhæves kun af en bouncer, der læser AS-beslutninger. Så længe Local API ikke kan nås, bliver OneUptime ved med at prøve, og de bandlysninger, CrowdSec allerede har, forbliver i kraft.
 :::
 
 :::details CrowdSec sender sine advarsler, men ingen gemmes
