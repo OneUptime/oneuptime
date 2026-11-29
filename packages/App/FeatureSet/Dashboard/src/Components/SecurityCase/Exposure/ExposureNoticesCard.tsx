@@ -240,74 +240,68 @@ const ExposureNoticesCard: FunctionComponent<ComponentProps> = (
             <></>
           )}
           <div className="divide-y divide-gray-100">
-            {parts.map(
-              (part: ExposureDraftPart): ReactElement => {
-                const section: ExposureDraftSection | undefined =
-                  sections[part];
-                // The notices and the summary are folded, each a draft to review before it is used.
-                const isFolded: boolean =
-                  part !== ExposureDraftPart.Explanation;
-                const words: string = section?.markdown || "";
+            {parts.map((part: ExposureDraftPart): ReactElement => {
+              const section: ExposureDraftSection | undefined = sections[part];
+              // The notices and the summary are folded, each a draft to review before it is used.
+              const isFolded: boolean = part !== ExposureDraftPart.Explanation;
+              const words: string = section?.markdown || "";
 
-                return (
-                  <CompliancePaperSection
-                    key={`${part}:${section?.editedAt || ""}:${section?.draftedAt || ""}`}
-                    id={`${EXPOSURE_TEST_IDS.part}-${part}`}
-                    heading={say(translator, EXPOSURE_DRAFT_PART_TITLES[part])}
-                    aside={
-                      words.trim() ? (
-                        <CopyTextButton
-                          textToBeCopied={words}
-                          size="sm"
-                          variant="soft"
-                        />
-                      ) : undefined
-                    }
-                    words={words}
-                    isMarkdown={true}
-                    isEdited={
-                      section?.source === ImpactAssessmentSectionSource.Edited
-                    }
-                    draftedAt={section?.draftedAt}
-                    editedAt={section?.editedAt}
-                    editorName={
-                      section?.editedByUserId
-                        ? props.answer.editors[section.editedByUserId]
-                        : undefined
-                    }
-                    isStale={props.answer.staleParts.includes(part)}
-                    facts={getFactsByKeys(
-                      props.answer.assessment?.facts || [],
-                      section?.factKeys || [],
-                    )}
-                    emptyElement={
-                      <p className="text-sm text-gray-500">
-                        {say(translator, NOT_WRITTEN)}
-                      </p>
-                    }
-                    canEdit={props.answer.canChange}
-                    noteAboveWords={
-                      isFolded ? DRAFT_NOT_LEGAL_ADVICE : undefined
-                    }
-                    fold={
-                      !isFolded
-                        ? undefined
-                        : {
-                            isOpenAtFirst: false,
-                            showLabel: SHOW_TEXT,
-                            hideLabel: HIDE_TEXT,
-                          }
-                    }
-                    onSave={async (markdown: string): Promise<void> => {
-                      await savePart(part, markdown);
-                    }}
-                    onEditingChange={(isEditing: boolean, words: string) => {
-                      pending.track(part, isEditing, words);
-                    }}
-                  />
-                );
-              },
-            )}
+              return (
+                <CompliancePaperSection
+                  key={`${part}:${section?.editedAt || ""}:${section?.draftedAt || ""}`}
+                  id={`${EXPOSURE_TEST_IDS.part}-${part}`}
+                  heading={say(translator, EXPOSURE_DRAFT_PART_TITLES[part])}
+                  aside={
+                    words.trim() ? (
+                      <CopyTextButton
+                        textToBeCopied={words}
+                        size="sm"
+                        variant="soft"
+                      />
+                    ) : undefined
+                  }
+                  words={words}
+                  isMarkdown={true}
+                  isEdited={
+                    section?.source === ImpactAssessmentSectionSource.Edited
+                  }
+                  draftedAt={section?.draftedAt}
+                  editedAt={section?.editedAt}
+                  editorName={
+                    section?.editedByUserId
+                      ? props.answer.editors[section.editedByUserId]
+                      : undefined
+                  }
+                  isStale={props.answer.staleParts.includes(part)}
+                  facts={getFactsByKeys(
+                    props.answer.assessment?.facts || [],
+                    section?.factKeys || [],
+                  )}
+                  emptyElement={
+                    <p className="text-sm text-gray-500">
+                      {say(translator, NOT_WRITTEN)}
+                    </p>
+                  }
+                  canEdit={props.answer.canChange}
+                  noteAboveWords={isFolded ? DRAFT_NOT_LEGAL_ADVICE : undefined}
+                  fold={
+                    !isFolded
+                      ? undefined
+                      : {
+                          isOpenAtFirst: false,
+                          showLabel: SHOW_TEXT,
+                          hideLabel: HIDE_TEXT,
+                        }
+                  }
+                  onSave={async (markdown: string): Promise<void> => {
+                    await savePart(part, markdown);
+                  }}
+                  onEditingChange={(isEditing: boolean, words: string) => {
+                    pending.track(part, isEditing, words);
+                  }}
+                />
+              );
+            })}
           </div>
         </div>
       </Card>

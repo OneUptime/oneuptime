@@ -46,7 +46,8 @@ export default class DataSecurityLinkedFixLive {
    * announced yet, by the row the check holds: it is announced once, when
    * the check that holds it is done.
    */
-  private static writtenByCheck: WeakSet<object> = new WeakSet<object>();
+  private static writtenByCheck: WeakSet<DataSecurityIssuePullRequest> =
+    new WeakSet<DataSecurityIssuePullRequest>();
 
   // A check wrote these columns of the link: announced when it is done, if the page shows one.
   public static noteProductionWrite(data: {
@@ -63,7 +64,9 @@ export default class DataSecurityLinkedFixLive {
   }
 
   // Whether a check wrote something of the link the page shows, not announced yet.
-  public static isWaitingToAnnounce(fix: DataSecurityIssuePullRequest): boolean {
+  public static isWaitingToAnnounce(
+    fix: DataSecurityIssuePullRequest,
+  ): boolean {
     return this.writtenByCheck.has(fix);
   }
 

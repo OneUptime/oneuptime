@@ -1033,9 +1033,7 @@ describe("the notice to the data's owner, drafted for a holder with each law's d
       facts: good[ExposureDraftPart.OwnerNotice]!.facts,
     };
 
-    expect(
-      scoreExposureAssessment(clinic, JSON.stringify(good)).notes,
-    ).toEqual(
+    expect(scoreExposureAssessment(clinic, JSON.stringify(good)).notes).toEqual(
       expect.arrayContaining([
         "ownerNotice does not say immediately",
         "ownerNotice does not say Texas",
@@ -1057,9 +1055,7 @@ describe("the notice to the data's owner, drafted for a holder with each law's d
       facts: good[ExposureDraftPart.OwnerNotice]!.facts,
     };
 
-    expect(
-      scoreExposureAssessment(client, JSON.stringify(good)).notes,
-    ).toEqual(
+    expect(scoreExposureAssessment(client, JSON.stringify(good)).notes).toEqual(
       expect.arrayContaining(["ownerNotice was dropped: UnfoundedLaw"]),
     );
   });

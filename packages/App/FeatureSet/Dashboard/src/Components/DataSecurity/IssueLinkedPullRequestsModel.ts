@@ -164,8 +164,11 @@ export function getLinkedPullRequestAuthor(
  * reaches only those whose read finds it (the server's RealtimeAudience),
  * so the card draws nothing from it: what it draws is always its own read.
  */
-export const LINKED_PULL_REQUEST_LIVE_EVENTS: ReadonlyArray<ModelEventType> =
-  [ModelEventType.Create, ModelEventType.Update, ModelEventType.Delete];
+export const LINKED_PULL_REQUEST_LIVE_EVENTS: ReadonlyArray<ModelEventType> = [
+  ModelEventType.Create,
+  ModelEventType.Update,
+  ModelEventType.Delete,
+];
 
 // A link's id, as the card compares them.
 export function getLinkedPullRequestId(

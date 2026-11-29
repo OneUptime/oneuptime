@@ -469,9 +469,7 @@ describe("the card keeps itself current (#11290)", () => {
       expect(getListMock).toHaveBeenCalledTimes(2);
     });
     expect(items()).toHaveLength(0);
-    expect(
-      screen.queryByTestId(ISSUE_LINKED_PULL_REQUESTS_TEST_ID),
-    ).toBeNull();
+    expect(screen.queryByTestId(ISSUE_LINKED_PULL_REQUESTS_TEST_ID)).toBeNull();
   });
 
   test("a read that fails after a change keeps what the card showed", async () => {
@@ -672,8 +670,9 @@ describe("what the card reads again for, and when it tells the page", () => {
   });
 
   test("a link's id is compared in one case, whichever of its two names it is read by", () => {
-    const byId: DataSecurityIssuePullRequest =
-      new DataSecurityIssuePullRequest(new ObjectID(LINK_ID));
+    const byId: DataSecurityIssuePullRequest = new DataSecurityIssuePullRequest(
+      new ObjectID(LINK_ID),
+    );
 
     expect(getLinkedPullRequestId(link(LINK_ID.toUpperCase()))).toBe(LINK_ID);
     expect(getLinkedPullRequestId(byId)).toBe(LINK_ID);

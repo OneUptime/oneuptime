@@ -426,12 +426,15 @@ describePostgres(
       jest
         .spyOn(LinkedPullRequestReader, "findRepository")
         .mockImplementation(async (): Promise<CodeRepository | null> => {
-          return Object.assign(new CodeRepository(new ObjectID(REPOSITORY_ID)), {
-            projectId: new ObjectID(projectId),
-            organizationName: "acme",
-            repositoryName: "checkout",
-            repositoryHostedAt: CodeRepositoryType.GitHub,
-          });
+          return Object.assign(
+            new CodeRepository(new ObjectID(REPOSITORY_ID)),
+            {
+              projectId: new ObjectID(projectId),
+              organizationName: "acme",
+              repositoryName: "checkout",
+              repositoryHostedAt: CodeRepositoryType.GitHub,
+            },
+          );
         });
       jest
         .spyOn(LinkedPullRequestReader, "readState")
@@ -527,8 +530,9 @@ describePostgres(
         mergedAt: MERGED_AT,
       };
       // Its check starts at once and finds nothing yet.
-      const watch: jest.SpiedFunction<typeof StoreConfigurationFixWatch.verify> =
-        jest.spyOn(StoreConfigurationFixWatch, "verify").mockResolvedValue();
+      const watch: jest.SpiedFunction<
+        typeof StoreConfigurationFixWatch.verify
+      > = jest.spyOn(StoreConfigurationFixWatch, "verify").mockResolvedValue();
 
       await LinkedPullRequestFollower.followOne({
         kind: DATA_SECURITY_ISSUE_PULL_REQUESTS,

@@ -180,13 +180,12 @@ const TAGS: Readonly<Record<string, string>> = {
 const TAGGED_SESSIONS: ReadonlyArray<string> = ["s-tagged-1", "s-tagged-2"];
 
 // The secrets' places, and the data type each is found as.
-const SECRET_PLACES: ReadonlyArray<{ location: string; dataTypeId: string }> =
-  [
-    { location: "sessions.tags.github", dataTypeId: "github-token" },
-    { location: "sessions.tags.password", dataTypeId: "generic-secret" },
-    { location: "logs.attributes.auth.token", dataTypeId: "github-token" },
-    { location: "spans.attributes.auth.token", dataTypeId: "github-token" },
-  ];
+const SECRET_PLACES: ReadonlyArray<{ location: string; dataTypeId: string }> = [
+  { location: "sessions.tags.github", dataTypeId: "github-token" },
+  { location: "sessions.tags.password", dataTypeId: "generic-secret" },
+  { location: "logs.attributes.auth.token", dataTypeId: "github-token" },
+  { location: "spans.attributes.auth.token", dataTypeId: "github-token" },
+];
 const EMAIL_PLACE: { location: string; dataTypeId: string } = {
   location: "sessions.tags.customer",
   dataTypeId: "email-address",
@@ -573,15 +572,15 @@ integration(
         .mockImplementation(async () => {
           return findings;
         });
-      jest.spyOn(DataStoreFindingService, "findOneBy").mockImplementation((async (
-        findBy: { query: { _id: unknown } },
-      ) => {
-        return (
-          findings.find((finding: DataStoreFinding): boolean => {
-            return finding.id!.toString() === String(findBy.query._id);
-          }) || null
-        );
-      }) as never);
+      jest
+        .spyOn(DataStoreFindingService, "findOneBy")
+        .mockImplementation((async (findBy: { query: { _id: unknown } }) => {
+          return (
+            findings.find((finding: DataStoreFinding): boolean => {
+              return finding.id!.toString() === String(findBy.query._id);
+            }) || null
+          );
+        }) as never);
       jest
         .spyOn(DataStoreFindingService, "updateColumnsByIdWithoutHooks")
         .mockImplementation((async (data: {
@@ -672,7 +671,9 @@ integration(
       jest
         .spyOn(DataSecurityRunner, "getScanSetup")
         .mockResolvedValue({ options: options() } as never);
-      jest.spyOn(Jobs, "queueDataSecurityEvaluation").mockResolvedValue(undefined);
+      jest
+        .spyOn(Jobs, "queueDataSecurityEvaluation")
+        .mockResolvedValue(undefined);
     });
 
     afterAll(async (): Promise<void> => {
@@ -910,12 +911,10 @@ integration(
             return each.id === finding.id!.toString();
           });
 
-        expect({ location: finding.location, mark: mark?.isScrubbed }).toEqual(
-          {
-            location: finding.location,
-            mark: finding.location === EMAIL_PLACE.location ? undefined : true,
-          },
-        );
+        expect({ location: finding.location, mark: mark?.isScrubbed }).toEqual({
+          location: finding.location,
+          mark: finding.location === EMAIL_PLACE.location ? undefined : true,
+        });
       }
 
       const logRules: Array<EngineCompiledScrubRule<ScrubEngineRule>> =

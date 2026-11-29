@@ -2664,7 +2664,8 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
           await insert("SecurityCaseFeed", {
             projectId: projectId.toString(),
             securityCaseId: caseId.toString(),
-            securityCaseFeedEventType: SecurityCaseFeedEventType.PriorityChanged,
+            securityCaseFeedEventType:
+              SecurityCaseFeedEventType.PriorityChanged,
             userId: line.userId || null,
             feedInfoInMarkdown: line.markdown,
           });
@@ -2680,8 +2681,8 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
           );
           const nameOf: (id: unknown) => string = (id: unknown): string => {
             return (
-              SecurityCasePriorities.find(priorities, String(id || ""))
-                ?.name || ""
+              SecurityCasePriorities.find(priorities, String(id || ""))?.name ||
+              ""
             );
           };
 
@@ -2954,8 +2955,9 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
             title: `[Threat Intel] ${FEED_NAME} — ${address}`,
             description: announced,
             seriesFingerprint: fingerprint,
-            incidentSeverityId:
-              incidentSeverities.get(incidentSeverity)!.toString(),
+            incidentSeverityId: incidentSeverities
+              .get(incidentSeverity)!
+              .toString(),
           });
 
           return {

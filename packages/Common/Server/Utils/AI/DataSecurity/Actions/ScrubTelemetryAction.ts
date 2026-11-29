@@ -1334,7 +1334,8 @@ const ScrubTelemetryAction: DataSecurityAiAction = {
          * can be for a session (#11534): proven on the sessions it was seen
          * in, it waits only for what any rule waits for.
          */
-        isEveryServiceTheNarrowest: kind === DataStoreKind.TelemetrySessionReplays,
+        isEveryServiceTheNarrowest:
+          kind === DataStoreKind.TelemetrySessionReplays,
       });
     }
 

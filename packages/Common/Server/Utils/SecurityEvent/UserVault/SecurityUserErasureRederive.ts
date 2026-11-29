@@ -325,11 +325,9 @@ export default class SecurityUserErasureRederive {
   }): Promise<number> {
     const ids: Array<string> = Array.from(
       new Set(
-        data.caseIds
-          .filter(isUuid)
-          .map((id: string): string => {
-            return id.toLowerCase();
-          }),
+        data.caseIds.filter(isUuid).map((id: string): string => {
+          return id.toLowerCase();
+        }),
       ),
     ).slice(0, MAX_REDERIVED_PER_KIND);
 
@@ -428,7 +426,11 @@ export default class SecurityUserErasureRederive {
     // A person, a playbook or OneUptime AI changed it: theirs, left as it is.
     const lines: Array<Record<string, unknown>> = await this.query(
       `SELECT "userId", "feedInfoInMarkdown" FROM "SecurityCaseFeed" WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "securityCaseFeedEventType" = $3`,
-      [data.projectId.toString(), caseId, SecurityCaseFeedEventType.PriorityChanged],
+      [
+        data.projectId.toString(),
+        caseId,
+        SecurityCaseFeedEventType.PriorityChanged,
+      ],
     );
 
     if (
@@ -564,7 +566,11 @@ export default class SecurityUserErasureRederive {
     );
 
     // No score stated: the match had none, or it went already.
-    if (!band || band === ERASED_THREAT_INTEL_SEVERITY || !isUuid(data.record.id)) {
+    if (
+      !band ||
+      band === ERASED_THREAT_INTEL_SEVERITY ||
+      !isUuid(data.record.id)
+    ) {
       return false;
     }
 
@@ -650,14 +656,16 @@ export default class SecurityUserErasureRederive {
       (
         await this.query(
           `SELECT "_id", "name" FROM "${words.severityTable}" WHERE "projectId" = $1 AND "_id" = ANY($2::uuid[])`,
-          [data.projectId.toString(), [fromBand.toString(), unscored.toString()]],
+          [
+            data.projectId.toString(),
+            [fromBand.toString(), unscored.toString()],
+          ],
         )
       ).map((row: Record<string, unknown>): [string, string] => {
         return [String(row["_id"]).toLowerCase(), String(row["name"] || "")];
       }),
     );
-    const fromName: string =
-      names.get(fromBand.toString().toLowerCase()) || "";
+    const fromName: string = names.get(fromBand.toString().toLowerCase()) || "";
     const unscoredName: string =
       names.get(unscored.toString().toLowerCase()) || "";
 

@@ -54,9 +54,7 @@ const WEB_APP: string = "0192f1a0-0000-7000-8000-0000000b1535";
 const FINDING_ID: string = "0192f1a0-0000-7000-8000-0000000b1536";
 const STORE_KEY: string = `telemetry:${WEB_APP}:${DataStoreKind.TelemetrySessionReplays}`;
 const NOW: Date = new Date("2026-11-29T10:00:00.000Z");
-const TOKEN: string = ["ghp", "_R8sK2mQ9vX4tL7wN1pZ6cB3yH5jD0fG2aE8u"].join(
-  "",
-);
+const TOKEN: string = ["ghp", "_R8sK2mQ9vX4tL7wN1pZ6cB3yH5jD0fG2aE8u"].join("");
 
 const OPTIONS: ContentScanOptions = {
   limits: {

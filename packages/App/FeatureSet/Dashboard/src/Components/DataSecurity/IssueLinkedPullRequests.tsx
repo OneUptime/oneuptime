@@ -204,8 +204,9 @@ const IssueLinkedPullRequests: FunctionComponent<
     useRef<Array<DataSecurityIssuePullRequest>>([]);
   // The newest read: an older one that answers after it is let go.
   const latestReadRef: React.MutableRefObject<number> = useRef<number>(0);
-  const onChangedRef: React.MutableRefObject<(() => void) | undefined> =
-    useRef<(() => void) | undefined>(props.onChanged);
+  const onChangedRef: React.MutableRefObject<(() => void) | undefined> = useRef<
+    (() => void) | undefined
+  >(props.onChanged);
   onChangedRef.current = props.onChanged;
   const issueIdText: string = props.issueId.toString();
   const deleteGate: PermissionGateResult = PermissionGate.check(

@@ -2627,7 +2627,9 @@ describe("the assessment a case keeps", () => {
    * that holds the data for another, once a person says it does.
    */
   describe("the notice to the data's owner", () => {
-    function heldFor(forAnother: boolean | undefined): StoredExposureAssessment {
+    function heldFor(
+      forAnother: boolean | undefined,
+    ): StoredExposureAssessment {
       return setExposureDataHeldFor({
         assessment: started,
         forAnother,

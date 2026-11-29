@@ -948,9 +948,7 @@ describe("the notices OneUptime AI drafted", () => {
     );
 
     expect(owner).toHaveTextContent("Notice to the Data's Owner");
-    expect(
-      within(owner).queryByRole("button", { name: "Copy" }),
-    ).toBeNull();
+    expect(within(owner).queryByRole("button", { name: "Copy" })).toBeNull();
   });
 
   test("Draft With OneUptime AI writes them up and says nothing was sent", async () => {
