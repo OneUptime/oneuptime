@@ -352,7 +352,7 @@ The alert's criteria changes no status, so it does not hold the monitor in the s
 :::
 
 :::details The incident stays open after the monitor recovered
-Open the incident's criteria and expand **More fields** in its incident: **Auto Resolve Incident** must be on. Deleting an incident's criteria, or syncing a template that no longer has it, resolves the incident when it was set to resolve on its own. One left open by a criteria deleted earlier, or set to be resolved by hand, you resolve yourself.
+Open the incident's criteria and expand **More fields** in its incident: **Auto Resolve Incident** must be on. Deleting an incident's criteria, or syncing a template that no longer has it, resolves the incident when it was set to resolve on its own, and so does taking the incident out of a criteria you keep, through the API, Terraform or a template's sync. One left open by such a change in an earlier version of OneUptime, or set to be resolved by hand, you resolve yourself.
 :::
 
 :::details The Delete button of Offline is locked
