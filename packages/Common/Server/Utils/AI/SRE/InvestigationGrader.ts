@@ -60,13 +60,6 @@ export const MONITOR_ROOT_CAUSE_OPENING: string =
  *    it since, but nothing says so; the Resolve dialog asks.
  */
 
-/*
- * Persisted LlmLog label. Owned by AIService so this writer and the G4 budget
- * match-list (AUTONOMOUS_AI_FEATURES) can never drift — a drift here would
- * silently drop grading out of the daily budget forever.
- */
-const FEATURE_NAME: string = AI_INVESTIGATION_GRADING_FEATURE;
-
 // Truncation caps keep the comparison call cheap and inside context limits.
 const MAX_ANALYSIS_CHARS: number = 8000;
 const MAX_ROOT_CAUSE_CHARS: number = 2000;
@@ -376,7 +369,16 @@ export default class InvestigationGrader {
 
       const response: AILogResponse = await AIService.executeWithLogging({
         projectId,
-        feature: FEATURE_NAME,
+        /*
+         * Persisted LlmLog label. Owned by AIService so this writer and the
+         * G4 budget match-list (AUTONOMOUS_AI_FEATURES) can never drift - a
+         * drift here would silently drop grading out of the daily budget
+         * forever. Read here, never copied as this module loads: AIService
+         * and this module import each other through the services, and a
+         * copy made while AIService was still loading held undefined
+         * (#11566).
+         */
+        feature: AI_INVESTIGATION_GRADING_FEATURE,
         ...(incidentId ? { incidentId } : { alertId: alertId! }),
         aiRunId: run.id!,
         llmProviderId: llmProviderChoice.llmProviderId,

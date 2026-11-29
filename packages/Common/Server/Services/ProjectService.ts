@@ -7,7 +7,7 @@ import {
   NotificationSlackWebhookOnSubscriptionUpdate,
   getAllEnvVars,
 } from "../EnvironmentConfig";
-import AllMeteredPlans from "../Types/Billing/MeteredPlan/AllMeteredPlans";
+import { MeteredPlanUtil } from "../Types/Billing/MeteredPlan/AllMeteredPlans";
 import PayAsYouGoBillingService from "./PayAsYouGoBillingService";
 import CloudMarketplace from "../../Types/Marketplace/CloudMarketplace";
 import MarketplaceSubscriptionStatus, {
@@ -3242,7 +3242,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       projectId: project.id!,
       subscriptionId: project.paymentProviderSubscriptionId,
       meteredSubscriptionId: project.paymentProviderMeteredSubscriptionId,
-      serverMeteredPlans: AllMeteredPlans,
+      serverMeteredPlans: MeteredPlanUtil.getAllMeteredPlans(),
       newPlan: plan,
       quantity: seats,
       isYearly: plan.getYearlyPlanId() === params.paymentProviderPlanId,
@@ -4019,7 +4019,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
         await BillingService.subscribeToPlan({
           projectId: createdItem.id!,
           customerId,
-          serverMeteredPlans: AllMeteredPlans,
+          serverMeteredPlans: MeteredPlanUtil.getAllMeteredPlans(),
           plan,
           quantity: 1,
           isYearly:
@@ -6457,7 +6457,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       projectId: project.id as ObjectID,
       subscriptionId: project.paymentProviderSubscriptionId,
       meteredSubscriptionId: project.paymentProviderMeteredSubscriptionId,
-      serverMeteredPlans: AllMeteredPlans,
+      serverMeteredPlans: MeteredPlanUtil.getAllMeteredPlans(),
       newPlan: subscriptionPlan,
       quantity: seats,
       isYearly: SubscriptionPlan.isYearlyPlan(project.paymentProviderPlanId),
