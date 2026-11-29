@@ -100,6 +100,7 @@ describe("ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware - API key identi
 
   // The most hostile world by default; each test opts in to what should succeed.
   beforeEach(() => {
+    ProjectMiddleware.clearMasterApiKeyCache();
     jest.clearAllMocks();
     // Not a blocked project: that refusal has suites of its own (BlockedProject*).
     jest.spyOn(ProjectService, "isProjectBlocked").mockResolvedValue(false);

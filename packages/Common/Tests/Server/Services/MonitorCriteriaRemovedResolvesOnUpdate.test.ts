@@ -163,6 +163,33 @@ beforeEach(() => {
     monitor.name = "A monitor";
     return monitor;
   }) as never);
+  jest.spyOn(MonitorService, "findBy").mockImplementation((async (data: {
+    query: { _id?: unknown };
+  }): Promise<Array<Monitor>> => {
+    const rawId: unknown = data.query._id;
+    const params: Record<string, unknown> | undefined = (
+      rawId as { objectLiteralParameters?: Record<string, unknown> }
+    )?.objectLiteralParameters;
+    const paramArray: Array<unknown> | undefined = params
+      ? (Object.values(params).find((value: unknown): boolean => {
+          return Array.isArray(value);
+        }) as Array<unknown> | undefined)
+      : undefined;
+    const ids: Array<string> = paramArray
+      ? paramArray.map((value: unknown): string => {
+          return String(value);
+        })
+      : rawId
+        ? [String(rawId)]
+        : [];
+
+    return ids.map((id: string): Monitor => {
+      const monitor: Monitor = new Monitor(new ObjectID(id));
+      monitor.projectId = PROJECT_ID;
+      monitor.name = "A monitor";
+      return monitor;
+    });
+  }) as never);
   jest
     .spyOn(MonitorService, "getMonitorLinkInDashboard")
     .mockResolvedValue(

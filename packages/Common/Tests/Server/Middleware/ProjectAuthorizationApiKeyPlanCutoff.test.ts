@@ -160,6 +160,7 @@ beforeEach(() => {
       isBlockPermission: false,
     },
   ]);
+  ProjectMiddleware.clearMasterApiKeyCache();
   globalConfigFindOneBy = getJestSpyOn(
     GlobalConfigService,
     "findOneBy",

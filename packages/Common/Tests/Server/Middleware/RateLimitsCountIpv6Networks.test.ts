@@ -70,6 +70,7 @@ import { getIpv6NetworkRateLimit } from "../../../Server/Utils/ClientIp";
 import IdentityRateLimit, {
   IDENTITY_RATE_LIMITED_MESSAGE,
   IdentityRateLimitBucket,
+  REFRESH_TOKEN_RATE_LIMITED_MESSAGE,
   SIGN_UP_RATE_LIMITED_MESSAGE,
   VERIFICATION_EMAIL_RESEND_RATE_LIMITED_MESSAGE,
 } from "../../../Server/Middleware/IdentityRateLimit";
@@ -697,6 +698,12 @@ function everySurface(): Array<Surface> {
       refusal: VERIFICATION_EMAIL_RESEND_RATE_LIMITED_MESSAGE,
       namesAccount: false,
     }),
+    identitySurface(IdentityRateLimitBucket.RefreshToken, {
+      perResource: 300,
+      perClient: 300,
+      refusal: REFRESH_TOKEN_RATE_LIMITED_MESSAGE,
+      namesAccount: false,
+    }),
     verificationSurface(VerificationCodeRateLimitBucket.Verify),
     verificationSurface(VerificationCodeRateLimitBucket.Resend),
     publicDashboardSurface(PublicDashboardRateLimitBucket.Read, {
@@ -726,6 +733,7 @@ function everySurface(): Array<Surface> {
     mcpOAuthSurface(McpOAuthRateLimitBucket.Register),
     mcpOAuthSurface(McpOAuthRateLimitBucket.Revoke),
     mcpOAuthSurface(McpOAuthRateLimitBucket.Consent),
+    mcpOAuthSurface(McpOAuthRateLimitBucket.McpRequest),
     runbookWebhookSurface(),
     publicMessageSurface(PublicMessageKind.StatusPageSignUp),
     publicMessageSurface(PublicMessageKind.StatusPageSignUp, true),

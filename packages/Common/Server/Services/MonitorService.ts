@@ -2510,9 +2510,16 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     if (updatedItemIds.length > 0) {
-      for (const monitorId of updatedItemIds) {
-        const monitor: Model | null = await this.findOneById({
-          id: monitorId,
+      /*
+       * Batch-load all updated monitors in one query when updating multiple
+       * monitors instead of N+1 sequential findOneById() calls. Keep
+       * findOneById for the single-monitor path.
+       */
+      const monitorsById: Map<string, Model> = new Map<string, Model>();
+
+      if (updatedItemIds.length === 1) {
+        const singleMonitor: Model | null = await this.findOneById({
+          id: updatedItemIds[0]!,
           select: {
             projectId: true,
             name: true,
@@ -2524,6 +2531,56 @@ export class Service extends ProjectReferencesService<Model> {
             isRoot: true,
           },
         });
+
+        if (singleMonitor) {
+          monitorsById.set(
+            updatedItemIds[0]!.toString().toLowerCase(),
+            singleMonitor,
+          );
+        }
+      } else {
+        for (
+          let start: number = 0;
+          start < updatedItemIds.length;
+          start += LIMIT_MAX
+        ) {
+          const idChunk: Array<ObjectID> = updatedItemIds.slice(
+            start,
+            start + LIMIT_MAX,
+          );
+          const batchMonitors: Array<Model> = await this.findBy({
+            query: {
+              _id: QueryHelper.any(idChunk),
+            },
+            select: {
+              _id: true,
+              projectId: true,
+              name: true,
+              monitorType: true,
+              monitoringInterval: true,
+              telemetryMonitorNextMonitorAt: true,
+            },
+            limit: idChunk.length,
+            skip: 0,
+            props: {
+              isRoot: true,
+            },
+          });
+
+          for (const batchMonitor of batchMonitors) {
+            if (batchMonitor._id) {
+              monitorsById.set(
+                batchMonitor._id.toString().toLowerCase(),
+                batchMonitor,
+              );
+            }
+          }
+        }
+      }
+
+      for (const monitorId of updatedItemIds) {
+        const monitor: Model | null =
+          monitorsById.get(monitorId.toString().toLowerCase()) || null;
 
         const projectId: ObjectID = monitor!.projectId!;
         // The monitor's name, inside its link's own text.

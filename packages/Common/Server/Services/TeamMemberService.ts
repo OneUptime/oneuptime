@@ -28,6 +28,7 @@ import InvitationEmailWindow, {
   InvitationEmailWindowClaim,
 } from "../Utils/TeamMember/InvitationEmailWindow";
 import InvitationSsoSignInLink from "../Utils/TeamMember/InvitationSsoSignInLink";
+import PendingInviteeProfiles from "../Utils/TeamMember/PendingInviteeProfiles";
 import { StatementContext } from "../Utils/Database/StatementOutcome";
 import Exception from "../../Types/Exception/Exception";
 import AccessTokenService from "./AccessTokenService";
@@ -2128,6 +2129,11 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
    * here or on another server (RealtimeAccessChanges).
    */
   public forgetTeamIdsForUser(userId: ObjectID, projectId?: ObjectID): void {
+    PendingInviteeProfiles.forgetLocalCache({
+      userId: userId,
+      projectId: projectId,
+    });
+
     if (!projectId) {
       this.teamIdsForUserCache.deleteByPrefix(`${userId.toString()}:`);
       return;
@@ -2377,6 +2383,11 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
       });
     }
 
+    await PendingInviteeProfiles.invalidateForMembershipChange({
+      projectId: onCreate.createBy.data.projectId || createdItem.projectId,
+      userId: createdItem.userId,
+    });
+
     await this.refreshTokens(
       createdItem.userId!,
       onCreate.createBy.data.projectId!,
@@ -2553,6 +2564,11 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
           projectId: item.projectId!,
         });
       }
+
+      await PendingInviteeProfiles.invalidateForMembershipChange({
+        projectId: item.projectId,
+        userId: item.userId,
+      });
 
       await this.refreshTokens(item.userId!, item.projectId!);
 
@@ -3325,6 +3341,11 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
       }
 
       refreshedKeys.add(refreshKey);
+
+      await PendingInviteeProfiles.invalidateForMembershipChange({
+        projectId: item.projectId,
+        userId: item.userId,
+      });
 
       try {
         await this.refreshTokens(item.userId, item.projectId);

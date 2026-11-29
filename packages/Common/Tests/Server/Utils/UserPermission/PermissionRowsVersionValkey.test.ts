@@ -310,6 +310,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  UserPermissionUtil.clearL1Cache();
   jest.mocked(Redis.getClient).mockReturnValue(client);
   jest.mocked(Redis.isConnected).mockReturnValue(true);
   mockMemberships.length = 0;

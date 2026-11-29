@@ -200,7 +200,10 @@ beforeEach(() => {
       query: Dictionary<unknown>;
       select: Dictionary<unknown>;
     }): Promise<Array<Monitor>> => {
-      return matching(storedMonitors, findBy.query).map(
+      const source: Array<StoredMonitor> =
+        monitorsAfterWrite.length > 0 ? monitorsAfterWrite : storedMonitors;
+
+      return matching(source, findBy.query).map(
         (record: StoredMonitor): Monitor => {
           return rowOf(record, findBy.select);
         },

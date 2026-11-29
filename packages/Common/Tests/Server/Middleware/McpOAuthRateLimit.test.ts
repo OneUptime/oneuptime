@@ -94,6 +94,7 @@ const LIMITS: Array<[McpOAuthRateLimitBucket, number]> = [
   [McpOAuthRateLimitBucket.Register, 60],
   [McpOAuthRateLimitBucket.Revoke, 600],
   [McpOAuthRateLimitBucket.Consent, 600],
+  [McpOAuthRateLimitBucket.McpRequest, 3000],
 ];
 
 const FAIL_OPEN_BUCKETS: Array<McpOAuthRateLimitBucket> = [
@@ -101,6 +102,7 @@ const FAIL_OPEN_BUCKETS: Array<McpOAuthRateLimitBucket> = [
   McpOAuthRateLimitBucket.Token,
   McpOAuthRateLimitBucket.Revoke,
   McpOAuthRateLimitBucket.Consent,
+  McpOAuthRateLimitBucket.McpRequest,
 ];
 
 interface RecordedExpire {
@@ -1012,6 +1014,75 @@ describe("McpOAuthRateLimit", () => {
         expect(register.rejections[0]!.statusCode).toBe(503);
         expect(token.next).toHaveBeenCalledTimes(1);
         expect(token.rejections).toHaveLength(0);
+      });
+    });
+
+    describe("per-key MCP request limit (McpRequest bucket)", () => {
+      it("hashes presented API keys / Bearer tokens and enforces the per-key limit across rotating IPs without storing raw secrets", async () => {
+        const rawSecret: string = "super-secret-mcp-api-key-value";
+        const perKeyLimit: number = McpOAuthRateLimit.getPerKeyLimit(
+          McpOAuthRateLimitBucket.McpRequest,
+        )!;
+
+        expect(perKeyLimit).toBe(1500);
+
+        const middleware: ReturnType<typeof McpOAuthRateLimit.getMiddleware> =
+          McpOAuthRateLimit.getMiddleware(
+            McpOAuthRateLimitBucket.McpRequest,
+            (data: { statusCode: number }): void => {
+              expect(data.statusCode).toBe(429);
+            },
+          );
+
+        const runFromIp: (ip: string) => Promise<boolean> = async (
+          ip: string,
+        ): Promise<boolean> => {
+          let allowed: boolean = false;
+          const headers: Record<string, string> = {};
+          await middleware(
+            {
+              headers: {
+                "x-forwarded-for": ip,
+                authorization: `Bearer ${rawSecret}`,
+              },
+              socket: { remoteAddress: "10.0.0.2" },
+            } as unknown as ExpressRequest,
+            {
+              setHeader: (name: string, value: string): void => {
+                headers[name] = value;
+              },
+            } as unknown as ExpressResponse,
+            (() => {
+              allowed = true;
+            }) as NextFunction,
+          );
+          return allowed;
+        };
+
+        /*
+         * Pre-seed the hashed credential counter right up to perKeyLimit - 1,
+         * simulating requests spread across many client IPs with one key.
+         */
+        const credentialHash: string | undefined =
+          McpOAuthRateLimit.resolveCredentialKey({
+            headers: { "x-api-key": rawSecret },
+          } as unknown as ExpressRequest);
+        expect(credentialHash).toBeDefined();
+        expect(credentialHash).not.toContain(rawSecret);
+
+        const windowIndex: number = Math.floor(currentTime / WINDOW_MS);
+        const perKeyRedisKey: string = `mcpoauth:rl:mcp-request:key:${credentialHash}:${windowIndex}`;
+        client.counters.set(perKeyRedisKey, perKeyLimit - 1);
+
+        // Request #perKeyLimit from a fresh IP succeeds.
+        expect(await runFromIp("198.51.100.10")).toBe(true);
+        // Request #(perKeyLimit + 1) from ANOTHER fresh IP is blocked by the per-key counter.
+        expect(await runFromIp("198.51.100.11")).toBe(false);
+
+        // Raw secret must never appear in any Redis counter key.
+        for (const key of client.counters.keys()) {
+          expect(key).not.toContain(rawSecret);
+        }
       });
     });
   });
