@@ -77,7 +77,10 @@ jest.mock("../../FeatureSet/Telemetry/Config", () => {
 
 /* A connected Redis whose strings and counters are real in-memory maps. */
 const redisStrings: Map<string, string> = new Map<string, string>();
+const redisSetTtls: Map<string, number> = new Map<string, number>();
 const expireMock: ReturnType<typeof jest.fn> = jest.fn();
+const evalMock: ReturnType<typeof jest.fn> = jest.fn();
+const directIncrbyMock: ReturnType<typeof jest.fn> = jest.fn();
 let redisConnected: boolean = true;
 let redisFails: boolean = false;
 
@@ -95,7 +98,43 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
         };
 
         return {
+          eval: (
+            script: string,
+            numKeys: number,
+            key: string,
+            byRaw: string,
+            ttlRaw: string,
+          ): Promise<number> => {
+            evalMock(script, numKeys, key, byRaw, ttlRaw);
+
+            if (redisFails) {
+              return failing();
+            }
+
+            if (
+              numKeys !== 1 ||
+              !script.includes("INCRBY") ||
+              !script.includes("EXPIRE")
+            ) {
+              return Promise.reject(
+                new Error(`Unexpected Lua script: ${script}`),
+              );
+            }
+
+            const by: number = Number(byRaw);
+            const ttl: number = Number(ttlRaw);
+            const total: number = Number(redisStrings.get(key) || "0") + by;
+            redisStrings.set(key, String(total));
+
+            if (total === by) {
+              expireMock(key, ttl);
+            }
+
+            return Promise.resolve(total);
+          },
           incrby: (key: string, by: number): Promise<number> => {
+            directIncrbyMock(key, by);
+
             if (redisFails) {
               return failing();
             }
@@ -118,8 +157,8 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
           set: (
             key: string,
             value: string,
-            _expiryToken?: string,
-            _seconds?: number,
+            expiryToken?: string,
+            seconds?: number,
             nxToken?: string,
           ): Promise<"OK" | null> => {
             if (redisFails) {
@@ -131,10 +170,14 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
             }
 
             redisStrings.set(key, value);
+            if (expiryToken === "EX" && typeof seconds === "number") {
+              redisSetTtls.set(key, seconds);
+            }
             return Promise.resolve("OK");
           },
           del: (key: string): Promise<number> => {
             redisStrings.delete(key);
+            redisSetTtls.delete(key);
             return Promise.resolve(1);
           },
         };
@@ -225,8 +268,11 @@ import RumProductAnalyticsEventService from "Common/Server/Services/RumProductAn
 import MetricService from "Common/Server/Services/MetricService";
 import ProductAnalyticsDerivedMetrics from "../../FeatureSet/Telemetry/Utils/ProductAnalyticsDerivedMetrics";
 import ProductAnalyticsEventIngestService, {
+  DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS,
+  PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS,
   ProductAnalyticsGateDecision,
   ProductAnalyticsGateOutcome,
+  getProductAnalyticsBatchClaimTtlSeconds,
 } from "../../FeatureSet/Telemetry/Services/ProductAnalyticsEventIngestService";
 import { ProductAnalyticsEventsJobData } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
 
@@ -355,9 +401,13 @@ function buildJob(
 
 beforeEach(() => {
   redisStrings.clear();
+  redisSetTtls.clear();
   redisConnected = true;
   redisFails = false;
   expireMock.mockReset();
+  evalMock.mockReset();
+  directIncrbyMock.mockReset();
+  delete process.env["PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS"];
   resolvePolicyMock.mockReset();
   resolvePolicyMock.mockImplementation(async (): Promise<unknown> => {
     return { policy: buildPolicy(), refusal: null };
@@ -486,7 +536,9 @@ describe("the gate", () => {
         })
       ).outcome,
     ).toBe(ProductAnalyticsGateOutcome.Accepted);
-    /* The minute's counter is set to expire when it is first written. */
+    /* The minute's counter is updated atomically via Lua and expires on first write. */
+    expect(evalMock).toHaveBeenCalledTimes(1);
+    expect(directIncrbyMock).not.toHaveBeenCalled();
     expect(expireMock).toHaveBeenCalledTimes(1);
 
     const refused: ProductAnalyticsGateDecision = await gate({ itemCount: 1 });
@@ -494,6 +546,8 @@ describe("the gate", () => {
     expect(refused.outcome).toBe(ProductAnalyticsGateOutcome.RateLimited);
     /* 30 seconds into the minute: 30 to wait. */
     expect(refused.retryAfterSeconds).toBe(30);
+    expect(evalMock).toHaveBeenCalledTimes(2);
+    expect(directIncrbyMock).not.toHaveBeenCalled();
     expect(expireMock).toHaveBeenCalledTimes(1);
   });
 
@@ -547,6 +601,58 @@ describe("the batch id", () => {
     expect(await ProductAnalyticsEventIngestService.claimBatch(claim)).toBe(
       "claimed",
     );
+  });
+
+  test("defaults batch claim and written dedup TTLs to 10 minutes (600s) and honors env override", async () => {
+    expect(DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS).toBe(600);
+    expect(PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS).toBe(600);
+    expect(getProductAnalyticsBatchClaimTtlSeconds()).toBe(600);
+
+    const batchId: string = "1".repeat(32);
+    expect(
+      await ProductAnalyticsEventIngestService.claimBatch({
+        projectId: PROJECT_ID,
+        batchId,
+      }),
+    ).toBe("claimed");
+    expect(
+      redisSetTtls.get(
+        `product-analytics:batch:${PROJECT_ID.toString()}:${batchId}`,
+      ),
+    ).toBe(600);
+
+    const job: ProductAnalyticsEventsJobData = buildJob(buildPolicy(), {
+      ...buildBatch(),
+      batchId,
+      metrics: [],
+    });
+    await ProductAnalyticsEventIngestService.processFromQueue(job);
+    expect(
+      redisSetTtls.get(
+        `product-analytics:written:${PROJECT_ID.toString()}:${batchId}`,
+      ),
+    ).toBe(600);
+
+    // Env override takes effect for both keys.
+    process.env["PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS"] = "900";
+    expect(getProductAnalyticsBatchClaimTtlSeconds()).toBe(900);
+
+    const customBatchId: string = "2".repeat(32);
+    await ProductAnalyticsEventIngestService.claimBatch({
+      projectId: PROJECT_ID,
+      batchId: customBatchId,
+    });
+    expect(
+      redisSetTtls.get(
+        `product-analytics:batch:${PROJECT_ID.toString()}:${customBatchId}`,
+      ),
+    ).toBe(900);
+
+    // Invalid or non-positive values fall back to 600s.
+    process.env["PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS"] = "0";
+    expect(getProductAnalyticsBatchClaimTtlSeconds()).toBe(600);
+    process.env["PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS"] = "invalid";
+    expect(getProductAnalyticsBatchClaimTtlSeconds()).toBe(600);
   });
 
   test("cannot be claimed without Redis", async () => {

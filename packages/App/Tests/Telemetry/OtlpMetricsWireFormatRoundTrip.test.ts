@@ -1621,7 +1621,8 @@ describe("OTLP metrics wire-format round trip (GH#3978)", () => {
         expect(reply.body).toEqual(Buffer.from([0, 0, 0, 0, 0]));
 
         const job: TelemetryIngestJobData = onlyEnqueuedJob();
-        expect(job.bodyFormat).toBe(OtelPayloadFormat.Json);
+        expect(job.bodyFormat).toBe(OtelPayloadFormat.Protobuf);
+        expect(job.bodyEncoding).toBe("none");
         await runWorker(job);
 
         expectCanonicalRequestStored();

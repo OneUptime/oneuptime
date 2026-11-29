@@ -3,6 +3,9 @@ import { TelemetryBatch } from "Common/Server/Utils/PatternWorkScope";
 import RumSessionChunkService from "Common/Server/Services/RumSessionChunkService";
 import RumSessionService from "Common/Server/Services/RumSessionService";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
+import GlobalCache, {
+  CacheStringEntry,
+} from "Common/Server/Infrastructure/GlobalCache";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import { isSessionErased } from "Common/Server/Utils/SessionReplay/SessionReplayErasureTombstone";
@@ -904,24 +907,33 @@ export default class SessionReplayIngestService {
     sessionIds: Array<string>;
     sealedReason: SessionReplaySealedReason;
   }): Promise<void> {
+    if (data.sessionIds.length === 0) {
+      return;
+    }
+
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
       return;
     }
 
+    const projectIdStr: string = data.projectId.toString();
+    const entries: Array<CacheStringEntry> = Array.from(
+      new Set<string>(data.sessionIds),
+    ).map((sessionId: string): CacheStringEntry => {
+      return {
+        key: `${SEAL_HINT_KEY_PREFIX}${projectIdStr}:${sessionId}`,
+        value: data.sealedReason,
+      };
+    });
+
     try {
-      for (const sessionId of data.sessionIds) {
-        await client.set(
-          `${SEAL_HINT_KEY_PREFIX}${data.projectId.toString()}:${sessionId}`,
-          data.sealedReason,
-          "EX",
-          SESSION_SIDECAR_TTL_SECONDS,
-        );
-      }
+      await GlobalCache.setStrings("", entries, {
+        expiresInSeconds: SESSION_SIDECAR_TTL_SECONDS,
+      });
     } catch (err) {
       logger.warn(
-        `SessionReplayIngestService: could not record the ${data.sealedReason} seal hint for project ${data.projectId.toString()}`,
+        `SessionReplayIngestService: could not record the ${data.sealedReason} seal hint for project ${projectIdStr}`,
       );
       logger.warn(err);
     }

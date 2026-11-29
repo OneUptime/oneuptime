@@ -5,7 +5,9 @@ import MetricType from "../../../Models/DatabaseModels/MetricType";
 import MetricTypeService from "../../Services/MetricTypeService";
 import Service from "../../../Models/DatabaseModels/Service";
 import Dictionary from "../../../Types/Dictionary";
-import GlobalCache from "../../Infrastructure/GlobalCache";
+import GlobalCache, {
+  CacheStringEntry,
+} from "../../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../../Infrastructure/InMemoryTTLCache";
 import logger from "../Logger";
 import ContainerStatsPercentUnit from "../../../Utils/Metrics/ContainerStatsPercentUnit";
@@ -68,7 +70,26 @@ export default class TelemetryUtil {
     projectId: ObjectID;
     metricNameServiceNameMap: Dictionary<MetricType>;
   }): Promise<void> {
-    for (const metricName of Object.keys(data.metricNameServiceNameMap)) {
+    const metricNames: Array<string> = Object.keys(
+      data.metricNameServiceNameMap,
+    );
+
+    if (metricNames.length === 0) {
+      return;
+    }
+
+    interface MetricIndexCandidate {
+      metricName: string;
+      metricTypeInMap: MetricType;
+      servicesInMap: Array<ObjectID>;
+      fenceKey: string;
+      fingerprint: string;
+      ttlSeconds: number;
+    }
+
+    const l1Misses: Array<MetricIndexCandidate> = [];
+
+    for (const metricName of metricNames) {
       const metricTypeInMap: MetricType =
         data.metricNameServiceNameMap[metricName]!;
 
@@ -84,21 +105,45 @@ export default class TelemetryUtil {
         serviceIds: servicesInMap,
       });
 
-      if (
-        !(await TelemetryUtil.shouldIndexMetricType(
-          fenceKey,
-          TelemetryUtil.fingerprintMetricTypeScalars(metricTypeInMap),
-        ))
-      ) {
+      const fingerprint: string =
+        TelemetryUtil.fingerprintMetricTypeScalars(metricTypeInMap);
+
+      if (metricTypeFenceL1Cache.get(fenceKey) === fingerprint) {
         continue;
       }
+
+      l1Misses.push({
+        metricName,
+        metricTypeInMap,
+        servicesInMap,
+        fenceKey,
+        fingerprint,
+        ttlSeconds: GlobalCache.withJitter(METRIC_TYPE_FENCE_TTL_SECONDS),
+      });
+    }
+
+    if (l1Misses.length === 0) {
+      return;
+    }
+
+    const changedFlags: Array<boolean> =
+      await TelemetryUtil.shouldIndexMetricTypes(l1Misses);
+
+    const failedFenceKeys: Array<string> = [];
+
+    for (let index: number = 0; index < l1Misses.length; index++) {
+      if (!changedFlags[index]) {
+        continue;
+      }
+
+      const candidate: MetricIndexCandidate = l1Misses[index]!;
 
       try {
         await TelemetryUtil.reconcileMetricType({
           projectId: data.projectId,
-          metricName: metricName,
-          metricTypeInMap: metricTypeInMap,
-          servicesInMap: servicesInMap,
+          metricName: candidate.metricName,
+          metricTypeInMap: candidate.metricTypeInMap,
+          servicesInMap: candidate.servicesInMap,
         });
       } catch (err) {
         /*
@@ -107,14 +152,19 @@ export default class TelemetryUtil {
          * the only caller just logs, so a single bad row silently stopped the
          * whole catalog from converging.
          */
-        await TelemetryUtil.clearMetricTypeFence(fenceKey);
+        metricTypeFenceL1Cache.delete(candidate.fenceKey);
+        failedFenceKeys.push(candidate.fenceKey);
 
         logger.warn(
-          `TelemetryUtil.indexMetricNameServiceNameMap: failed to reconcile metric "${metricName}": ${
+          `TelemetryUtil.indexMetricNameServiceNameMap: failed to reconcile metric "${candidate.metricName}": ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
       }
+    }
+
+    if (failedFenceKeys.length > 0) {
+      await TelemetryUtil.clearMetricTypeFences(failedFenceKeys);
     }
   }
 
@@ -385,45 +435,70 @@ export default class TelemetryUtil {
   }
 
   /*
-   * Compare-and-claim rather than plain set-if-absent: a metric whose
-   * description or unit genuinely changed must be written promptly, not wait
-   * out the window. Atomic, so concurrent workers cannot all pass the gate the
-   * way a read-then-write lets them.
+   * Pipelined compare-and-claim across every L1 miss in the batch: a single
+   * Valkey round trip instead of one EVAL per metric name. Atomic per key,
+   * so concurrent workers cannot all pass the gate, and a metric whose
+   * description or unit genuinely changed is written promptly rather than
+   * waiting out the window.
    */
-  private static async shouldIndexMetricType(
-    fenceKey: string,
-    fingerprint: string,
-  ): Promise<boolean> {
-    if (metricTypeFenceL1Cache.get(fenceKey) === fingerprint) {
-      return false;
-    }
-
-    const ttlSeconds: number = GlobalCache.withJitter(
-      METRIC_TYPE_FENCE_TTL_SECONDS,
+  private static async shouldIndexMetricTypes(
+    candidates: Array<{
+      fenceKey: string;
+      fingerprint: string;
+      ttlSeconds: number;
+    }>,
+  ): Promise<Array<boolean>> {
+    const entries: Array<CacheStringEntry> = candidates.map(
+      (candidate: {
+        fenceKey: string;
+        fingerprint: string;
+        ttlSeconds: number;
+      }): CacheStringEntry => {
+        return {
+          key: candidate.fenceKey,
+          value: candidate.fingerprint,
+          expiresInSeconds: candidate.ttlSeconds,
+        };
+      },
     );
 
     try {
-      const changed: boolean = await GlobalCache.setStringIfChanged(
+      const changed: Array<boolean> = await GlobalCache.setStringsIfChanged(
         METRIC_TYPE_FENCE_NAMESPACE,
-        fenceKey,
-        fingerprint,
-        {
-          expiresInSeconds: ttlSeconds,
-        },
+        entries,
       );
 
-      metricTypeFenceL1Cache.set(fenceKey, fingerprint, ttlSeconds * 1000);
+      for (let index: number = 0; index < candidates.length; index++) {
+        const candidate: {
+          fenceKey: string;
+          fingerprint: string;
+          ttlSeconds: number;
+        } = candidates[index]!;
+        metricTypeFenceL1Cache.set(
+          candidate.fenceKey,
+          candidate.fingerprint,
+          candidate.ttlSeconds * 1000,
+        );
+      }
+
       return changed;
     } catch {
-      // If the cache is down, default to running the reconcile.
-      return true;
+      // If the cache is down, default to running the reconcile for every miss.
+      return candidates.map((): boolean => {
+        return true;
+      });
     }
   }
 
-  private static async clearMetricTypeFence(fenceKey: string): Promise<void> {
-    metricTypeFenceL1Cache.delete(fenceKey);
+  private static async clearMetricTypeFences(
+    fenceKeys: Array<string>,
+  ): Promise<void> {
+    for (const fenceKey of fenceKeys) {
+      metricTypeFenceL1Cache.delete(fenceKey);
+    }
+
     try {
-      await GlobalCache.deleteKey(METRIC_TYPE_FENCE_NAMESPACE, fenceKey);
+      await GlobalCache.deleteKeys(METRIC_TYPE_FENCE_NAMESPACE, fenceKeys);
     } catch {
       // Best effort — losing the release costs one window of staleness.
     }

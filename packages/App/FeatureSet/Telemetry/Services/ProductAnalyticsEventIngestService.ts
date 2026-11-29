@@ -44,9 +44,10 @@ import {
  * only for an application whose project allows replay, whose replay is on,
  * and whose product analytics events are on; from an origin the
  * application allows; with consent when the application asks for it; and
- * within the project's per-minute allowance. A batch id seen in the last
- * day is answered as accepted and not filed again, so a recorder that
- * resends a batch whose answer it lost files it once.
+ * within the project's per-minute allowance. A batch id seen within the
+ * deduplication window (10 minutes by default) is answered as accepted and
+ * not filed again, so a recorder that resends a batch whose answer it lost
+ * files it once.
  *
  * The worker writes the events to RumProductAnalyticsEventV1 and the
  * metric() points to the metric store under the RUM application, where
@@ -76,13 +77,45 @@ export interface ProductAnalyticsGateDecision {
   policy?: SessionReplayGatePolicy | undefined;
 }
 
-/* How long a batch id is remembered: a recorder resends within seconds. */
-export const PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS: number = 24 * 60 * 60;
+/*
+ * How long a batch id is remembered for deduplication: a recorder resends
+ * within seconds to a few minutes. Keeping a 10-minute default instead of 24h
+ * prevents billions of short-lived dedup keys from accumulating in Valkey at
+ * RUM scale while still covering retries and worker redeliveries.
+ */
+export const DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS: number =
+  10 * 60;
+
+export const PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS: number =
+  DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS;
+
+export function getProductAnalyticsBatchClaimTtlSeconds(): number {
+  const raw: string | undefined =
+    process.env["PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS"];
+
+  if (raw) {
+    const parsed: number = Number(raw);
+
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      return Math.floor(parsed);
+    }
+  }
+
+  return DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS;
+}
 
 const BATCH_CLAIM_KEY_PREFIX: string = "product-analytics:batch:";
 const BATCH_WRITTEN_KEY_PREFIX: string = "product-analytics:written:";
 const ITEM_RATE_KEY_PREFIX: string = "product-analytics:rate:";
 const ITEM_RATE_TTL_SECONDS: number = 120;
+
+/*
+ * Atomically increment the project's per-minute item counter and apply the TTL
+ * on first write so a crash between INCRBY and EXPIRE cannot leak an immortal
+ * key and every call takes a single Redis round-trip.
+ */
+const ATOMIC_INCRBY_WITH_EXPIRE_SCRIPT: string =
+  "local total = redis.call('INCRBY', KEYS[1], ARGV[1]); if total == tonumber(ARGV[1]) then redis.call('EXPIRE', KEYS[1], ARGV[2]); end; return total";
 
 /* The consent the recorder reports under an explicit-consent policy. */
 const CONSENT_GRANTED: string = "Granted";
@@ -196,10 +229,19 @@ export default class ProductAnalyticsEventIngestService {
     const key: string = `${ITEM_RATE_KEY_PREFIX}${data.projectId.toString()}:${Math.floor(nowMs / 60000)}`;
 
     try {
-      const total: number = await client.incrby(key, data.itemCount);
+      const rawTotal: unknown = await client.eval(
+        ATOMIC_INCRBY_WITH_EXPIRE_SCRIPT,
+        1,
+        key,
+        String(data.itemCount),
+        String(ITEM_RATE_TTL_SECONDS),
+      );
+      const total: number = Number(rawTotal);
 
-      if (total === data.itemCount) {
-        await client.expire(key, ITEM_RATE_TTL_SECONDS);
+      if (!Number.isFinite(total)) {
+        throw new Error(
+          `Unexpected rate counter response from Redis: ${String(rawTotal)}`,
+        );
       }
 
       if (total > PRODUCT_ANALYTICS_MAX_ITEMS_PER_PROJECT_PER_MINUTE) {
@@ -229,8 +271,9 @@ export default class ProductAnalyticsEventIngestService {
   }
 
   /*
-   * Claim a batch id for the day. "duplicate" when another request already
-   * claimed it - the recorder resent a batch whose answer it lost.
+   * Claim a batch id for the deduplication window (10 minutes by default).
+   * "duplicate" when another request already claimed it - the recorder resent
+   * a batch whose answer it lost.
    */
   public static async claimBatch(data: {
     projectId: ObjectID;
@@ -247,7 +290,7 @@ export default class ProductAnalyticsEventIngestService {
         `${BATCH_CLAIM_KEY_PREFIX}${data.projectId.toString()}:${data.batchId}`,
         "1",
         "EX",
-        PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS,
+        getProductAnalyticsBatchClaimTtlSeconds(),
         "NX",
       );
 
@@ -543,7 +586,7 @@ export default class ProductAnalyticsEventIngestService {
         `${BATCH_WRITTEN_KEY_PREFIX}${job.projectId}:${job.batchId}`,
         "1",
         "EX",
-        PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS,
+        getProductAnalyticsBatchClaimTtlSeconds(),
       );
     } catch (err) {
       logger.warn(

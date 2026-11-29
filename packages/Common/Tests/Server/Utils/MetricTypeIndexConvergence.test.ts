@@ -94,6 +94,7 @@ function batch(metric: MetricType): Dictionary<MetricType> {
 }
 
 beforeEach(() => {
+  TelemetryUtil.clearMetricTypeFenceL1CacheForTests();
   cache = new Map<string, string>();
   scalarUpdates = [];
   attachCalls = [];
@@ -115,9 +116,49 @@ beforeEach(() => {
     );
 
   jest
+    .spyOn(GlobalCache, "setStringsIfChanged")
+    .mockImplementation(
+      async (
+        namespace: string,
+        entries: Array<{ key: string; value: string }>,
+      ) => {
+        if (entries.length === 1) {
+          const only: { key: string; value: string } = entries[0]!;
+          return [
+            await GlobalCache.setStringIfChanged(
+              namespace,
+              only.key,
+              only.value,
+            ),
+          ];
+        }
+
+        const results: Array<boolean> = [];
+        for (const entry of entries) {
+          const full: string = `${namespace}:${entry.key}`;
+          if (cache.get(full) === entry.value) {
+            results.push(false);
+          } else {
+            cache.set(full, entry.value);
+            results.push(true);
+          }
+        }
+        return results;
+      },
+    );
+
+  jest
     .spyOn(GlobalCache, "deleteKey")
     .mockImplementation(async (namespace: string, key: string) => {
       cache.delete(`${namespace}:${key}`);
+    });
+
+  jest
+    .spyOn(GlobalCache, "deleteKeys")
+    .mockImplementation(async (namespace: string, keys: Array<string>) => {
+      for (const key of keys) {
+        cache.delete(`${namespace}:${key}`);
+      }
     });
 
   jest.spyOn(MetricTypeService, "findOneBy").mockImplementation(async () => {
@@ -593,6 +634,69 @@ describe("first contact and the create race", () => {
     });
 
     // Reported via the per-metric catch; the fence is re-opened for a retry.
+    expect(cache.size).toBe(0);
+  });
+});
+
+describe("pipelined batch fencing for multi-metric batches", () => {
+  test("evaluates all L1 misses in a single setStringsIfChanged batch call", async () => {
+    TelemetryUtil.clearMetricTypeFenceL1CacheForTests();
+    const setStringsSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      GlobalCache,
+      "setStringsIfChanged",
+    );
+    const setSingleSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      GlobalCache,
+      "setStringIfChanged",
+    );
+
+    const metricsBatch: Dictionary<MetricType> = {};
+    for (let i: number = 0; i < 10; i++) {
+      metricsBatch[`batch.metric.${i}`] = incoming({
+        description: `Metric ${i}`,
+      });
+    }
+
+    await TelemetryUtil.indexMetricNameServiceNameMap({
+      projectId: PROJECT_ID,
+      metricNameServiceNameMap: metricsBatch,
+    });
+
+    expect(setStringsSpy).toHaveBeenCalledTimes(1);
+    expect(setSingleSpy).not.toHaveBeenCalled();
+    expect(scalarUpdates).toHaveLength(10);
+
+    // Repeating the same 10-metric batch hits L1 with zero Valkey calls.
+    await TelemetryUtil.indexMetricNameServiceNameMap({
+      projectId: PROJECT_ID,
+      metricNameServiceNameMap: metricsBatch,
+    });
+
+    expect(setStringsSpy).toHaveBeenCalledTimes(1);
+    expect(scalarUpdates).toHaveLength(10);
+  });
+
+  test("releases failed fences in a single deleteKeys call", async () => {
+    TelemetryUtil.clearMetricTypeFenceL1CacheForTests();
+    const deleteKeysSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      GlobalCache,
+      "deleteKeys",
+    );
+    jest
+      .spyOn(MetricTypeService, "updateColumnsByIdWithoutHooks")
+      .mockRejectedValue(new Error("transient failure"));
+
+    await TelemetryUtil.indexMetricNameServiceNameMap({
+      projectId: PROJECT_ID,
+      metricNameServiceNameMap: {
+        "fail.metric.a": incoming({ description: "a" }),
+        "fail.metric.b": incoming({ description: "b" }),
+        "fail.metric.c": incoming({ description: "c" }),
+      },
+    });
+
+    expect(deleteKeysSpy).toHaveBeenCalledTimes(1);
+    expect((deleteKeysSpy.mock.calls[0]![1] as Array<string>).length).toBe(3);
     expect(cache.size).toBe(0);
   });
 });

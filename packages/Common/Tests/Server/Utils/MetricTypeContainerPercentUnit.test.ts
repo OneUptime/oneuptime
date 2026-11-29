@@ -83,6 +83,7 @@ function applyUpdates(): void {
 let appliedUpdates: Array<ScalarUpdate>;
 
 beforeEach(() => {
+  TelemetryUtil.clearMetricTypeFenceL1CacheForTests();
   cache = new Map<string, string>();
   scalarUpdates = [];
   appliedUpdates = [];
