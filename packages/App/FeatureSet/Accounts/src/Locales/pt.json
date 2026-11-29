@@ -795,5 +795,7 @@
     "note": "Nota",
     "tip": "Dica",
     "warning": "Aviso"
-  }
+  },
+  "Show password": "Mostrar senha",
+  "Hide password": "Ocultar senha"
 }

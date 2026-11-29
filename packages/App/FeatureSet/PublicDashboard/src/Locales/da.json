@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}} blev ikke oprettet.",
   "The {{itemName}} was not saved.": "{{itemName}} blev ikke gemt.",
   "The {{itemName}} could not be loaded.": "{{itemName}} kunne ikke indlæses.",
-  "Page Did Not Load": "Siden blev ikke indlæst"
+  "Page Did Not Load": "Siden blev ikke indlæst",
+  "Could Not Load Dashboard": "Kunne ikke indlæse kontrolpanel",
+  "We could not load this dashboard right now due to a server or network error.": "Vi kunne ikke indlæse dette kontrolpanel lige nu på grund af en server- eller netværksfejl.",
+  "Try again in a moment, or check your internet connection.": "Prøv igen om et øjeblik, eller tjek din internetforbindelse.",
+  "Refreshing": "Opdaterer",
+  "Reset Zoom": "Nulstil zoom",
+  "Reset to the time range before the zoom": "Nulstil til tidsintervallet før zoom",
+  "Auto-refresh settings": "Indstillinger for automatisk opdatering",
+  "Full Screen": "Fuld skærm",
+  "Exit Full Screen": "Afslut fuld skærm",
+  "Untitled Dashboard": "Unavngivet kontrolpanel",
+  "Switch language": "Skift sprog"
 }

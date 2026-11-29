@@ -795,5 +795,7 @@
     "note": "참고",
     "tip": "팁",
     "warning": "경고"
-  }
+  },
+  "Show password": "비밀번호 표시",
+  "Hide password": "비밀번호 숨기기"
 }

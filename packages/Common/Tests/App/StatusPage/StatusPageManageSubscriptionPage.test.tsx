@@ -171,6 +171,7 @@ interface Channels {
   enableSMSSubscribers: boolean;
   enableSlackSubscribers: boolean;
   enableMicrosoftTeamsSubscribers: boolean;
+  enableWebhookSubscribers?: boolean;
 }
 
 const EVERY_CHANNEL: Channels = {
@@ -178,6 +179,7 @@ const EVERY_CHANNEL: Channels = {
   enableSMSSubscribers: true,
   enableSlackSubscribers: true,
   enableMicrosoftTeamsSubscribers: true,
+  enableWebhookSubscribers: true,
 };
 
 // What the server says about the link, before anything is shown.
@@ -203,7 +205,7 @@ async function renderPage(channels: Channels = EVERY_CHANNEL): Promise<void> {
         enableMicrosoftTeamsSubscribers={
           channels.enableMicrosoftTeamsSubscribers
         }
-        enableWebhookSubscribers={true}
+        enableWebhookSubscribers={Boolean(channels.enableWebhookSubscribers)}
         allowSubscribersToChooseResources={false}
         allowSubscribersToChooseEventTypes={false}
       />,
@@ -321,10 +323,10 @@ describe("the manage page opened from its link", () => {
     expect(await screen.findByText(COPY["saved"]!)).toBeInTheDocument();
   });
 
-  test("still asks a private page's reader to sign in", async () => {
+  test("works without asking a private page's reader to sign in", async () => {
     await renderPage();
 
-    expect(checkIfUserHasLoggedIn).toHaveBeenCalled();
+    expect(checkIfUserHasLoggedIn).not.toHaveBeenCalled();
   });
 
   test("a subscription already cancelled can still be opened, to subscribe again", async () => {
@@ -425,8 +427,20 @@ describe("a link that does not open a subscription", () => {
         enableSMSSubscribers: false,
         enableSlackSubscribers: false,
         enableMicrosoftTeamsSubscribers: true,
+        enableWebhookSubscribers: false,
       },
       "/subscribe/microsoft-teams",
+    ],
+    [
+      "Webhook only",
+      {
+        enableEmailSubscribers: false,
+        enableSMSSubscribers: false,
+        enableSlackSubscribers: false,
+        enableMicrosoftTeamsSubscribers: false,
+        enableWebhookSubscribers: true,
+      },
+      "/subscribe/webhooks",
     ],
   ])(
     "on a page that offers %s, the new link comes from that channel's Subscribe page",

@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}}이(가) 만들어지지 않았습니다.",
   "The {{itemName}} was not saved.": "{{itemName}}이(가) 저장되지 않았습니다.",
   "The {{itemName}} could not be loaded.": "{{itemName}}을(를) 불러오지 못했습니다.",
-  "Page Did Not Load": "페이지를 불러오지 못했습니다"
+  "Page Did Not Load": "페이지를 불러오지 못했습니다",
+  "Could Not Load Dashboard": "대시보드를 불러올 수 없습니다",
+  "We could not load this dashboard right now due to a server or network error.": "서버 또는 네트워크 오류로 인해 지금 이 대시보드를 불러올 수 없습니다.",
+  "Try again in a moment, or check your internet connection.": "잠시 후 다시 시도하거나 인터넷 연결을 확인하세요.",
+  "Refreshing": "새로고침 중",
+  "Reset Zoom": "확대/축소 재설정",
+  "Reset to the time range before the zoom": "확대 전 시간 범위로 재설정",
+  "Auto-refresh settings": "자동 새로고침 설정",
+  "Full Screen": "전체 화면",
+  "Exit Full Screen": "전체 화면 종료",
+  "Untitled Dashboard": "제목 없는 대시보드",
+  "Switch language": "언어 전환"
 }

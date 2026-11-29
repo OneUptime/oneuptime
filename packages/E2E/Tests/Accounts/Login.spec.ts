@@ -50,7 +50,7 @@ test.describe("Login", () => {
         .toString(),
     );
 
-    await page.getByTestId("create-new-project-button").click();
+    await expect(page.getByTestId("welcome-create-project-form")).toBeVisible();
   });
 
   /*

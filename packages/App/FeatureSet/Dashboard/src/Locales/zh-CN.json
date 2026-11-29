@@ -69059,5 +69059,6 @@
   "New AI insights": "新的 AI 洞察",
   "Type to search all {{count}} products, settings, and records": "输入以搜索全部 {{count}} 个产品、设置和记录",
   "App Platform Environments": "应用平台环境",
-  "Search all pages, settings & records for \"{{query}}\"": "在所有页面、设置和记录中搜索“{{query}}”"
+  "Search all pages, settings & records for \"{{query}}\"": "在所有页面、设置和记录中搜索“{{query}}”",
+  "Create your first project": "创建你的第一个项目"
 }

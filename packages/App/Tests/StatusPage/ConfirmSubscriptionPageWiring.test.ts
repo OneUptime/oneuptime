@@ -164,7 +164,15 @@ describe("a link that confirms nothing", () => {
 
       expect([file, Object.keys(confirm)]).toEqual([
         file,
-        ["title", "success", "linkNotValid", "subscribeAgain"],
+        [
+          "title",
+          "success",
+          "linkNotValid",
+          "subscribeAgain",
+          "successTitle",
+          "returnToStatusPage",
+          "managePreferences",
+        ],
       ]);
       expect([file, toLatinDigits(confirm["linkNotValid"]!)]).toEqual([
         file,
@@ -174,14 +182,19 @@ describe("a link that confirms nothing", () => {
 
       // Each language in its own words.
       if (file !== "en.json") {
-        expect([file, confirm["linkNotValid"]]).not.toEqual([
-          file,
-          english.subscribe.confirm["linkNotValid"],
-        ]);
-        expect([file, confirm["subscribeAgain"]]).not.toEqual([
-          file,
-          english.subscribe.confirm["subscribeAgain"],
-        ]);
+        for (const key of [
+          "linkNotValid",
+          "subscribeAgain",
+          "successTitle",
+          "returnToStatusPage",
+          "managePreferences",
+        ]) {
+          expect([file, key, confirm[key]]).not.toEqual([
+            file,
+            key,
+            english.subscribe.confirm[key],
+          ]);
+        }
       }
     }
   });

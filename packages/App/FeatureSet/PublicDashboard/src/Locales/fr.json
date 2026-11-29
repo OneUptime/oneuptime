@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "Échec de la création : {{itemName}}.",
   "The {{itemName}} was not saved.": "Échec de l'enregistrement : {{itemName}}.",
   "The {{itemName}} could not be loaded.": "Échec du chargement : {{itemName}}.",
-  "Page Did Not Load": "La page ne s'est pas chargée"
+  "Page Did Not Load": "La page ne s'est pas chargée",
+  "Could Not Load Dashboard": "Impossible de charger le tableau de bord",
+  "We could not load this dashboard right now due to a server or network error.": "Impossible de charger ce tableau de bord pour le moment en raison d’une erreur serveur ou réseau.",
+  "Try again in a moment, or check your internet connection.": "Réessayez dans un instant ou vérifiez votre connexion Internet.",
+  "Refreshing": "Actualisation",
+  "Reset Zoom": "Réinitialiser le zoom",
+  "Reset to the time range before the zoom": "Revenir à la plage horaire avant le zoom",
+  "Auto-refresh settings": "Paramètres d’actualisation automatique",
+  "Full Screen": "Plein écran",
+  "Exit Full Screen": "Quitter le plein écran",
+  "Untitled Dashboard": "Tableau de bord sans titre",
+  "Switch language": "Changer de langue"
 }

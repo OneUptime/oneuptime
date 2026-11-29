@@ -795,5 +795,7 @@
     "note": "注意",
     "tip": "提示",
     "warning": "警告"
-  }
+  },
+  "Show password": "显示密码",
+  "Hide password": "隐藏密码"
 }

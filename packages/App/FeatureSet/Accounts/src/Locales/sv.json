@@ -795,5 +795,7 @@
     "note": "Obs",
     "tip": "Tips",
     "warning": "Varning"
-  }
+  },
+  "Show password": "Visa lösenord",
+  "Hide password": "Dölj lösenord"
 }
