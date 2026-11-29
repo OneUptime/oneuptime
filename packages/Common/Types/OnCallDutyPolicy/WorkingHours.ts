@@ -217,8 +217,12 @@ export default class WorkingHours {
     }
 
     if (hours.restrictionType === RestrictionType.Weekly) {
-      const windows: Array<WeeklyResctriction> =
-        hours.weeklyRestrictionTimes || [];
+      // Anything but a list - an API write's object - holds no window.
+      const windows: Array<WeeklyResctriction> = Array.isArray(
+        hours.weeklyRestrictionTimes,
+      )
+        ? hours.weeklyRestrictionTimes
+        : [];
 
       if (windows.length === 0) {
         return WORKING_HOURS_NO_WEEKLY_WINDOWS_MESSAGE;
@@ -282,8 +286,11 @@ export default class WorkingHours {
       }
     }
 
-    if (hours.restrictionType === RestrictionType.Weekly) {
-      for (const weeklyWindow of hours.weeklyRestrictionTimes || []) {
+    if (
+      hours.restrictionType === RestrictionType.Weekly &&
+      Array.isArray(hours.weeklyRestrictionTimes)
+    ) {
+      for (const weeklyWindow of hours.weeklyRestrictionTimes) {
         const window: WorkingHoursWindow | null = this.getWeeklyWindow(
           weeklyWindow,
           timezone,

@@ -702,6 +702,88 @@ export default class WeeklyWindowDays {
   }
 
   /*
+   * A WRITTEN VALUE'S WEEKLY WINDOWS, HELD TO THEIR DAYS, KEPT IN THE FORM
+   * IT CAME IN (#11522).
+   *
+   * Working hours and active hours are stored as they are written - the
+   * JSON an API call, Terraform or the Dashboard sends, or an instance -
+   * not rebuilt the way a layer's restriction is. So the value comes back
+   * as it was given, the same one when no day was left out; otherwise with
+   * only the days a window left out filled in, every other key and every
+   * time as sent: Terraform compares what it sent with what it reads back,
+   * and an added key is all that may differ. A value that is not a Weekly
+   * RestrictionTimes is returned as it is: what it may hold is for its
+   * record's own check to say. Refused as checkWrittenWindows refuses.
+   */
+  public static holdWrittenValueToTheirDays(
+    value: unknown,
+    options: WrittenWindowsCheck,
+  ): unknown {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return value;
+    }
+
+    let restriction: RestrictionTimes;
+
+    try {
+      restriction = RestrictionTimes.fromJSON(
+        value as JSONObject | RestrictionTimes,
+      );
+    } catch {
+      return value;
+    }
+
+    if (
+      restriction.restrictionType !== RestrictionType.Weekly ||
+      !Array.isArray(restriction.weeklyRestrictionTimes)
+    ) {
+      return value;
+    }
+
+    const before: Array<WeeklyResctriction> =
+      restriction.weeklyRestrictionTimes;
+    const after: Array<WeeklyResctriction> =
+      WeeklyWindowDays.checkWrittenWindows(
+        restriction,
+        options,
+      ).weeklyRestrictionTimes;
+
+    const isFilledIn: boolean = after.some(
+      (window: WeeklyResctriction, index: number): boolean => {
+        const sent: unknown = before[index];
+
+        return (
+          isObject(sent) &&
+          (window.startDay !== sent["startDay"] ||
+            window.endDay !== sent["endDay"])
+        );
+      },
+    );
+
+    if (!isFilledIn) {
+      return value;
+    }
+
+    if (value instanceof RestrictionTimes) {
+      const filled: RestrictionTimes = new RestrictionTimes();
+      filled.restrictionType = value.restrictionType;
+      filled.dayRestrictionTimes = value.dayRestrictionTimes;
+      filled.weeklyRestrictionTimes = after;
+      return filled;
+    }
+
+    const json: JSONObject = value as JSONObject;
+
+    return {
+      ...json,
+      value: {
+        ...(json["value"] as JSONObject),
+        weeklyRestrictionTimes: after,
+      },
+    };
+  }
+
+  /*
    * Why a time is refused for its day: which day it falls on, and a time on
    * the day it names to send instead - or the day to name to keep it.
    */
