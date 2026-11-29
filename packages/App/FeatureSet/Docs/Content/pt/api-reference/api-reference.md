@@ -317,6 +317,12 @@ Um valor também tem de corresponder ao que diz. A janela semanal de uma camada 
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+O `workingHours` de uma regra de plantão e o `activeHours` de um critério de monitor guardam janelas semanais com o mesmo formato, e têm de corresponder aos seus dias da mesma maneira: no `workingHoursTimezone` da regra, ou no `activeHoursTimezone` do critério. A recusa de um critério nomeia primeiro o critério. A de uma regra diz:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### Onde um projeto foi comprado
 
 O revendedor, o plano do revendedor e a licença do revendedor de um projeto (`resellerId`, `resellerPlanId`, `resellerLicenseId`, e as relações `reseller` e `resellerPlan`) são definidos só pelo OneUptime: quando um projeto é criado com o código promocional de um revendedor, e quando o revendedor muda o plano. Uma criação ou alteração de um projeto que envie um deles é recusada com um `400` que cita o campo, seja quem for que a envie:

@@ -317,6 +317,12 @@ Une valeur est aussi prise au mot. La plage hebdomadaire d'une couche est d'astr
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+Les `workingHours` d'une règle d'astreinte et les `activeHours` d'un critère de moniteur contiennent des plages hebdomadaires de même forme, et sont tenues à leurs jours de la même façon : dans le `workingHoursTimezone` de la règle, ou le `activeHoursTimezone` du critère. Le refus d'un critère nomme d'abord le critère. Celui d'une règle se lit ainsi :
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### Où un projet a été acheté
 
 Le revendeur, l'offre du revendeur et la licence du revendeur d'un projet (`resellerId`, `resellerPlanId`, `resellerLicenseId`, et les relations `reseller` et `resellerPlan`) sont définis par OneUptime seul : quand un projet est créé avec le code promotionnel d'un revendeur, et quand le revendeur change l'offre. Une création ou une modification d'un projet qui en envoie un est refusée avec un `400` qui nomme le champ, quel que soit l'expéditeur :

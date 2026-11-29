@@ -317,6 +317,12 @@ restrictionTimes.value.restrictionType is missing. Set it to None (on call aroun
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+فیلد `workingHours` یک قاعده آنکال و فیلد `activeHours` یک معیار مانیتور بازه‌های هفتگی‌ای با همین شکل را نگه می‌دارند، و به همین شیوه به روزهایشان پایبند نگه داشته می‌شوند: در `workingHoursTimezone` قاعده، یا در `activeHoursTimezone` معیار. پیام رد یک معیار نخست خود معیار را نام می‌برد. پیام رد یک قاعده چنین است:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### پروژه از کجا خریده شده
 
 فروشنده مجدد، طرح فروشنده مجدد و پروانه فروشنده مجدد یک پروژه (`resellerId`، `resellerPlanId`، `resellerLicenseId`، و رابطه‌های `reseller` و `resellerPlan`) را تنها OneUptime تنظیم می‌کند: وقتی پروژه‌ای با کد تبلیغاتی یک فروشنده مجدد ساخته شود، و وقتی فروشنده مجدد طرح را تغییر دهد. ساختن یا تغییر پروژه‌ای که یکی از آن‌ها را بفرستد با یک `400` رد می‌شود که فیلد را نام می‌برد، هر که آن را بفرستد:

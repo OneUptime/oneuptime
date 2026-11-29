@@ -317,6 +317,12 @@ Een waarde wordt ook aan haar woord gehouden. Het wekelijkse venster van een laa
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+De `workingHours` van een bereikbaarheidsregel en de `activeHours` van een monitorcriterium bevatten wekelijkse vensters van dezelfde vorm, en worden op dezelfde manier aan hun dagen gehouden: in de `workingHoursTimezone` van de regel, of de `activeHoursTimezone` van het criterium. De weigering van een criterium noemt eerst het criterium. Die van een regel luidt:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### Waar een project is gekocht
 
 De reseller, het resellerabonnement en de resellerlicentie van een project (`resellerId`, `resellerPlanId`, `resellerLicenseId`, en de relaties `reseller` en `resellerPlan`) worden alleen door OneUptime ingesteld: als een project wordt aangemaakt met de promotiecode van een reseller, en als de reseller het abonnement wijzigt. Een aanmaak of wijziging van een project die er een van stuurt, wordt geweigerd met een `400` die het veld noemt, wie het ook stuurt:

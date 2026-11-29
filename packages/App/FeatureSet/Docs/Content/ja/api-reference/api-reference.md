@@ -317,6 +317,12 @@ restrictionTimes.value.restrictionType is missing. Set it to None (on call aroun
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+オンコールルールの `workingHours` とモニター条件の `activeHours` は同じ形の週単位の時間帯を持ち、同じように、ルールの `workingHoursTimezone` または条件の `activeHoursTimezone` で、指定した曜日どおりであることが求められます。条件の拒否では最初に条件が示されます。ルールの拒否は次のとおりです:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### プロジェクトの購入元
 
 プロジェクトのリセラー、リセラープラン、リセラーライセンス (`resellerId`、`resellerPlanId`、`resellerLicenseId`、およびリレーションの `reseller` と `resellerPlan`) を設定するのは OneUptime だけです。リセラーのプロモーションコードでプロジェクトが作成されたときと、リセラーがプランを変更したときに設定されます。これらのいずれかを送るプロジェクトの作成や変更は、誰が送っても、フィールドを示す `400` で拒否されます。

@@ -317,6 +317,12 @@ restrictionTimes.value.restrictionType is missing. Set it to None (on call aroun
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+待命規則的 `workingHours` 和監測器條件的 `activeHours` 儲存的是形狀相同的每週時段，同樣必須與其指定的日子相符：依規則的 `workingHoursTimezone`，或依條件的 `activeHoursTimezone` 判斷。條件的拒絕訊息會先指明該條件。規則的拒絕訊息如下：
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### 專案的購買管道
 
 專案的經銷商、經銷商方案和經銷商授權（`resellerId`、`resellerPlanId`、`resellerLicenseId`，以及關聯 `reseller` 和 `resellerPlan`）只由 OneUptime 設定：在用經銷商的優惠碼建立專案時，以及經銷商變更方案時。傳送其中任何一個的專案建立或變更，無論由誰傳送，都會被拒絕，並傳回一個指明欄位的 `400`：

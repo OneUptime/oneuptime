@@ -317,6 +317,12 @@ En verdi blir også tatt på ordet. Det ukentlige tidsrommet til et lag har vakt
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+`workingHours` til en vaktregel og `activeHours` til et monitorkriterium inneholder ukentlige tidsrom av samme form og bindes til dagene sine på samme måte: i regelens `workingHoursTimezone` eller kriteriets `activeHoursTimezone`. Et kriteriums avvisning nevner kriteriet først. En regels lyder:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
 ### Hvor et prosjekt ble kjøpt
 
 Et prosjekts forhandler, forhandlerabonnement og forhandlerlisens (`resellerId`, `resellerPlanId`, `resellerLicenseId`, og relasjonene `reseller` og `resellerPlan`) settes av OneUptime alene: når et prosjekt opprettes med en forhandlers kampanjekode, og når forhandleren endrer abonnementet. En opprettelse eller endring av et prosjekt som sender en av dem, avvises med en `400` som nevner feltet, uansett hvem som sender den:
