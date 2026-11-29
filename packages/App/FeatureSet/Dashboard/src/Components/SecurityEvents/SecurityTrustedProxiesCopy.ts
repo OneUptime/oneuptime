@@ -149,6 +149,15 @@ export const OWN_LOAD_BALANCERS_NOT_TRUSTED: string = translationKey(
 );
 
 /*
+ * Under an internet-facing AWS load balancer whose own private addresses -
+ * the ones it reaches the app from - could not be read (#11492): a role
+ * set up before may not read network interfaces.
+ */
+export const OWN_LOAD_BALANCER_PRIVATE_UNREAD: string = translationKey(
+  "Its private addresses, which it reaches your app from, couldn't be read. Run your AWS connection's setup command again.",
+);
+
+/*
  * Google's front ends (#11047), on a line of the list with the load
  * balancers that bring them - or what keeps them untrusted.
  */
@@ -239,8 +248,18 @@ export const PASS_ON_TCP_LISTENER: string = translationKey(
   "Has a TCP or SSL listener",
 );
 
+// An Azure Application Gateway that is a layer 4 proxy too (#11494).
+export const PASS_ON_TCP_OR_TLS_LISTENER: string = translationKey(
+  "Has a TCP or TLS listener",
+);
+
 export const PASS_ON_RANGES_UNREAD: string = translationKey(
   "OneUptime couldn't read where it connects from",
+);
+
+// An AWS Network Load Balancer whose own addresses could not be read (#11495).
+export const PASS_ON_OWN_ADDRESSES_UNREAD: string = translationKey(
+  "OneUptime couldn't read its own addresses, so none of its subnets is trusted",
 );
 
 // A connected edge, such as Cloudflare: its name is the line's title.
@@ -433,6 +452,7 @@ export const TRUSTED_PROXIES_TEST_IDS: Readonly<{
   ownLoadBalancersSwitch: string;
   ownLoadBalancers: string;
   googleFrontEnds: string;
+  privateAddressesUnread: string;
   privateAddressesSwitch: string;
   privateAddressRanges: string;
   passOn: string;
@@ -450,6 +470,7 @@ export const TRUSTED_PROXIES_TEST_IDS: Readonly<{
   ownLoadBalancersSwitch: "security-trust-own-load-balancers",
   ownLoadBalancers: "security-own-load-balancers",
   googleFrontEnds: "security-google-front-ends",
+  privateAddressesUnread: "security-own-load-balancer-private-unread",
   privateAddressesSwitch: "security-trust-private-addresses",
   privateAddressRanges: "security-private-address-ranges",
   passOn: "security-pass-on-load-balancers",
