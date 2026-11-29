@@ -641,11 +641,11 @@ describe("first contact and the create race", () => {
 describe("pipelined batch fencing for multi-metric batches", () => {
   test("evaluates all L1 misses in a single setStringsIfChanged batch call", async () => {
     TelemetryUtil.clearMetricTypeFenceL1CacheForTests();
-    const setStringsSpy: jest.SpyInstance = jest.spyOn(
+    const setStringsSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
       GlobalCache,
       "setStringsIfChanged",
     );
-    const setSingleSpy: jest.SpyInstance = jest.spyOn(
+    const setSingleSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
       GlobalCache,
       "setStringIfChanged",
     );
@@ -678,7 +678,7 @@ describe("pipelined batch fencing for multi-metric batches", () => {
 
   test("releases failed fences in a single deleteKeys call", async () => {
     TelemetryUtil.clearMetricTypeFenceL1CacheForTests();
-    const deleteKeysSpy: jest.SpyInstance = jest.spyOn(
+    const deleteKeysSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
       GlobalCache,
       "deleteKeys",
     );

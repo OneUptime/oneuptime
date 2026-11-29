@@ -93,6 +93,29 @@ interface SharedRead {
   isSuperseded: boolean;
 }
 
+// Minimal ES2020-compatible WeakRef shape (native WeakRef is used at runtime).
+interface InstanceRef<T> {
+  deref(): T | undefined;
+}
+
+type WeakRefConstructor = new <T>(target: T) => InstanceRef<T>;
+
+function createInstanceRef<T>(target: T): InstanceRef<T> {
+  const NativeWeakRef: WeakRefConstructor | undefined = (
+    globalThis as unknown as { WeakRef?: WeakRefConstructor }
+  ).WeakRef;
+
+  if (NativeWeakRef) {
+    return new NativeWeakRef<T>(target);
+  }
+
+  return {
+    deref: (): T | undefined => {
+      return target;
+    },
+  };
+}
+
 // A key's shared part as a request got it.
 interface SharedAnswer {
   shared: string;
@@ -126,7 +149,7 @@ export default class CacheGenerations {
   // Live instances by namespace (WeakRefs so ephemeral test instances are GC'd).
   private static readonly instancesByNamespace: Map<
     string,
-    Set<WeakRef<CacheGenerations>>
+    Set<InstanceRef<CacheGenerations>>
   > = new Map();
 
   // Single shared Pub/Sub subscriber connection per process.
@@ -234,15 +257,15 @@ export default class CacheGenerations {
   }
 
   private static registerInstance(instance: CacheGenerations): void {
-    let refs: Set<WeakRef<CacheGenerations>> | undefined =
+    let refs: Set<InstanceRef<CacheGenerations>> | undefined =
       CacheGenerations.instancesByNamespace.get(instance.namespace);
 
     if (!refs) {
-      refs = new Set<WeakRef<CacheGenerations>>();
+      refs = new Set<InstanceRef<CacheGenerations>>();
       CacheGenerations.instancesByNamespace.set(instance.namespace, refs);
     }
 
-    refs.add(new WeakRef<CacheGenerations>(instance));
+    refs.add(createInstanceRef(instance));
   }
 
   private static clearSharedOnAllInstances(): void {
@@ -288,7 +311,7 @@ export default class CacheGenerations {
     }
 
     const [namespace, key, token] = parsed as [string, string, string];
-    const refs: Set<WeakRef<CacheGenerations>> | undefined =
+    const refs: Set<InstanceRef<CacheGenerations>> | undefined =
       CacheGenerations.instancesByNamespace.get(namespace);
 
     if (!refs) {

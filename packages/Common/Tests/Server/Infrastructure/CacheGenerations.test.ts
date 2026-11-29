@@ -845,27 +845,41 @@ describe("CacheGenerations env-configurable TTL and Redis Pub/Sub invalidation",
   });
 
   test("uses Redis Pub/Sub for immediate cross-pod invalidation and stretches polling TTL to 30s", async () => {
+    const subscribeMock: ReturnType<typeof jest.fn<() => Promise<number>>> =
+      jest.fn<() => Promise<number>>().mockResolvedValue(1);
+    const disconnectMock: ReturnType<typeof jest.fn<() => void>> =
+      jest.fn<() => void>();
+
     const subscriberEmitter: EventEmitter & {
       status: string;
-      subscribe: jest.Mock;
-      disconnect: jest.Mock;
+      subscribe: ReturnType<typeof jest.fn<() => Promise<number>>>;
+      disconnect: ReturnType<typeof jest.fn<() => void>>;
     } = Object.assign(new EventEmitter(), {
       status: "ready",
-      subscribe: jest.fn().mockResolvedValue(1),
-      disconnect: jest.fn(),
+      subscribe: subscribeMock,
+      disconnect: disconnectMock,
     });
 
+    const duplicateMock: ReturnType<typeof jest.fn<() => unknown>> = jest
+      .fn<() => unknown>()
+      .mockReturnValue(subscriberEmitter);
+    const publishMock: ReturnType<
+      typeof jest.fn<(channel: string, payload: string) => Promise<number>>
+    > = jest
+      .fn<(channel: string, payload: string) => Promise<number>>()
+      .mockImplementation((channel: string, payload: string) => {
+        subscriberEmitter.emit("message", channel, payload);
+        return Promise.resolve(1);
+      });
+
     const primaryEmitter: EventEmitter & {
-      duplicate: jest.Mock;
-      publish: jest.Mock;
+      duplicate: ReturnType<typeof jest.fn<() => unknown>>;
+      publish: ReturnType<
+        typeof jest.fn<(channel: string, payload: string) => Promise<number>>
+      >;
     } = Object.assign(new EventEmitter(), {
-      duplicate: jest.fn().mockReturnValue(subscriberEmitter),
-      publish: jest
-        .fn()
-        .mockImplementation((channel: string, payload: string) => {
-          subscriberEmitter.emit("message", channel, payload);
-          return Promise.resolve(1);
-        }),
+      duplicate: duplicateMock,
+      publish: publishMock,
     });
 
     jest.spyOn(Redis, "isConnected").mockReturnValue(true);
@@ -938,7 +952,7 @@ describe("CacheGenerations env-configurable TTL and Redis Pub/Sub invalidation",
 
   test("skips Pub/Sub subscription when disabled via CACHE_GENERATIONS_PUBSUB_ENABLED=false", async () => {
     nodeEnv["CACHE_GENERATIONS_PUBSUB_ENABLED"] = "false";
-    const duplicateMock: jest.Mock = jest.fn();
+    const duplicateMock: ReturnType<typeof jest.fn> = jest.fn();
     jest.spyOn(Redis, "isConnected").mockReturnValue(true);
     jest.spyOn(Redis, "getClient").mockReturnValue({
       duplicate: duplicateMock,

@@ -160,7 +160,7 @@ export function getExportMessageSize(request: unknown): number | undefined {
 export function useRawProtobufRequestDeserialize(
   definition: grpc.ServiceDefinition,
 ): grpc.ServiceDefinition {
-  const wrapped: grpc.ServiceDefinition = {};
+  const wrapped: Record<string, grpc.MethodDefinition<unknown, unknown>> = {};
 
   for (const methodName of Object.keys(definition)) {
     const method: grpc.MethodDefinition<unknown, unknown> = definition[
@@ -175,7 +175,7 @@ export function useRawProtobufRequestDeserialize(
     };
   }
 
-  return wrapped;
+  return wrapped as grpc.ServiceDefinition;
 }
 
 /*

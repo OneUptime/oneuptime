@@ -136,7 +136,8 @@ export class Service {
       }
     }
 
-    const checkPromise: Promise<boolean> = (async (): Promise<boolean> => {
+    let checkPromise: Promise<boolean> | undefined = undefined;
+    const runPromise: Promise<boolean> = (async (): Promise<boolean> => {
       const authorization: PaymentAuthorization | null =
         await this.checkPaymentAuthorization(projectId);
 
@@ -168,6 +169,7 @@ export class Service {
       }
     });
 
+    checkPromise = runPromise;
     this.inFlightAuthorizationChecks.set(cacheKey, checkPromise);
 
     return await checkPromise;
@@ -407,7 +409,8 @@ export class Service {
       return await inFlight;
     }
 
-    const checkPromise: Promise<boolean> = (async (): Promise<boolean> => {
+    let checkPromise: Promise<boolean> | undefined = undefined;
+    const runPromise: Promise<boolean> = (async (): Promise<boolean> => {
       const project: Project | null = await this.findBillingSetup(projectId);
 
       const hasAgreement: boolean = project
@@ -431,6 +434,7 @@ export class Service {
       }
     });
 
+    checkPromise = runPromise;
     this.inFlightNoCutoffChecks.set(cacheKey, checkPromise);
 
     return await checkPromise;

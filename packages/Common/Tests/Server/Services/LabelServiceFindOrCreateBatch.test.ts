@@ -27,9 +27,15 @@ describe("LabelService.findOrCreateLabelsByNames batch pipelining", () => {
     const cachedId: ObjectID = ObjectID.generate();
     const createdByName: Map<string, ObjectID> = new Map();
 
-    const getStringSpy: jest.SpyInstance = jest.spyOn(GlobalCache, "getString");
-    const setStringSpy: jest.SpyInstance = jest.spyOn(GlobalCache, "setString");
-    const getStringsSpy: jest.SpyInstance = jest
+    const getStringSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      GlobalCache,
+      "getString",
+    );
+    const setStringSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      GlobalCache,
+      "setString",
+    );
+    const getStringsSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(GlobalCache, "getStrings")
       .mockImplementation(
         async (
@@ -41,7 +47,7 @@ describe("LabelService.findOrCreateLabelsByNames batch pipelining", () => {
           });
         },
       );
-    const setStringsSpy: jest.SpyInstance = jest
+    const setStringsSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(GlobalCache, "setStrings")
       .mockResolvedValue(undefined);
 
@@ -110,10 +116,13 @@ describe("LabelService.findOrCreateLabelsByNames batch pipelining", () => {
     jest
       .spyOn(GlobalCache, "getStrings")
       .mockResolvedValue([idA.toString(), idB.toString()]);
-    const setStringsSpy: jest.SpyInstance = jest
+    const setStringsSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(GlobalCache, "setStrings")
       .mockResolvedValue(undefined);
-    const findOneSpy: jest.SpyInstance = jest.spyOn(LabelService, "findOneBy");
+    const findOneSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      LabelService,
+      "findOneBy",
+    );
 
     const ids: Array<ObjectID> = await LabelService.findOrCreateLabelsByNames({
       projectId: PROJECT_ID,

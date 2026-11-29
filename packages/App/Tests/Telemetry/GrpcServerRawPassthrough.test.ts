@@ -465,8 +465,7 @@ function buildPolicy(
     allowedOrigins: [],
     requestsPerMinuteLimit: null,
     pinnedServiceName: null,
-    dailyIngestionBudgetsInGB: null,
-    ingestionRateLimitsInBytesPerSecond: null,
+    ingestionBudgets: null,
     ...overrides,
   };
 }
