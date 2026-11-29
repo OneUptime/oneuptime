@@ -75,11 +75,15 @@ const SecurityPrivateAddressesNotice: FunctionComponent = (): ReactElement => {
   const [error, setError] = useState<string>("");
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
   const projectIdText: string = projectId?.toString() || "";
+  // Nobody else is told: they could neither turn it off nor put it away.
+  const mayChange: boolean = canUpdateProjectColumns(
+    PRIVATE_ADDRESSES_NOTICE_COLUMNS,
+  );
 
   useEffect(() => {
     let isCurrent: boolean = true;
 
-    if (!projectIdText) {
+    if (!projectIdText || !mayChange) {
       return;
     }
 
@@ -103,7 +107,7 @@ const SecurityPrivateAddressesNotice: FunctionComponent = (): ReactElement => {
     return () => {
       isCurrent = false;
     };
-  }, [projectIdText]);
+  }, [projectIdText, mayChange]);
 
   if (
     !project ||
@@ -112,7 +116,7 @@ const SecurityPrivateAddressesNotice: FunctionComponent = (): ReactElement => {
     !isPrivateAddressesNoticeShown({
       trustsPrivateAddresses: project.securityTrustPrivateAddresses,
       dismissedAt: project.securityPrivateAddressesNoticeDismissedAt,
-      mayChange: canUpdateProjectColumns(PRIVATE_ADDRESSES_NOTICE_COLUMNS),
+      mayChange,
     })
   ) {
     return <></>;

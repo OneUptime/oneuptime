@@ -114,6 +114,12 @@ import PermissionGate, {
   PermissionGateResult,
 } from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
+import PermissionUtil from "../../../UI/Utils/Permission";
+import UserUtil from "../../../UI/Utils/User";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Permission from "../../../Types/Permission";
+import { PRIVATE_ADDRESSES_NOTICE_TEST_IDS } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecurityPrivateAddressesNoticeCopy";
 import type { SpyInstance } from "jest-mock";
 import { resolveSpacing } from "../../ResponsiveSpacing";
 import {
@@ -3067,5 +3073,67 @@ describe("before the first reads land, and when they cannot", () => {
     expect(screen.queryByTestId("security-pipeline-error")).toBeNull();
     expect(screen.getByTestId(SECURITY_PIPELINE_ID)).toBeInTheDocument();
     expect(band()).toHaveAttribute("data-kind", SecurityHeadlineKind.Quiet);
+  });
+});
+
+/*
+ * #11499: a project from before #11389 still trusts every private address
+ * as a proxy. Whoever may change that is told so here, under the card -
+ * once, until it is off or someone dismisses it (SecurityProxyTrustNotices
+ * holds what it says and who sees it) - and never while Get started is the
+ * page's one next step.
+ */
+describe("a project that still trusts every private address as a proxy", () => {
+  let projectReads: number = 0;
+
+  beforeEach(() => {
+    projectReads = 0;
+    PermissionGate.clearPermissionPropsCache();
+    jest.spyOn(UserUtil, "isMasterAdmin").mockReturnValue(false);
+    jest
+      .spyOn(PermissionUtil, "getAllPermissions")
+      .mockReturnValue([Permission.ProjectUser, Permission.ProjectOwner]);
+    jest
+      .spyOn(ModelAPI, "getItem")
+      .mockImplementation(async (): Promise<BaseModel | null> => {
+        projectReads += 1;
+
+        const project: Project = new Project();
+
+        project._id = PROJECT_ID.toString();
+        project.securityTrustPrivateAddresses = true;
+
+        return project;
+      });
+  });
+
+  test("its owner is told under the card", async () => {
+    answerStatus(status(SET_UP));
+    await renderPage();
+
+    const notice: HTMLElement = await screen.findByTestId(
+      PRIVATE_ADDRESSES_NOTICE_TEST_IDS.notice,
+    );
+
+    expect(
+      card().compareDocumentPosition(notice) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(card().contains(notice)).toBe(false);
+  });
+
+  test("never during Get started: the page's one next step is setting Security up", async () => {
+    await renderPage();
+
+    expect(screen.getByTestId(SECURITY_GETTING_STARTED_ID)).toBeInTheDocument();
+    await act(async () => {
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(
+      screen.queryByTestId(PRIVATE_ADDRESSES_NOTICE_TEST_IDS.notice),
+    ).toBeNull();
+    expect(projectReads).toBe(0);
   });
 });

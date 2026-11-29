@@ -143,6 +143,13 @@ import SecurityCaseStage from "../../../Types/SecurityCase/SecurityCaseStage";
 import { SecurityEntityType } from "../../../Types/SecurityCase/SecurityEntity";
 import { SecurityPlaybookActionType } from "../../../Types/SecurityPlaybook/SecurityPlaybookAction";
 import SecurityPlaybookRunStatus from "../../../Types/SecurityPlaybook/SecurityPlaybookRunStatus";
+import { UnvouchedProxyReason } from "../../../Utils/SecurityEvent/ClientAddressTrust";
+import { TRUSTED_PROXIES_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityTrustedProxiesCopy";
+import {
+  UNVOUCHED_PROXY_ASK_TO_LIST_IT,
+  UNVOUCHED_PROXY_LIST_IT,
+  UNVOUCHED_PROXY_TARGET,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/UnvouchedProxyCopy";
 import { Translator } from "../../../Types/Translator";
 import API from "../../../UI/Utils/API/API";
 import PermissionUtil from "../../../UI/Utils/Permission";
@@ -338,7 +345,10 @@ function buildCase(
   return securityCase;
 }
 
-async function drawn(stage?: SecurityCaseStage): Promise<HTMLElement> {
+async function drawn(
+  stage?: SecurityCaseStage,
+  matches: SecurityCaseMatchesJson = MATCHES,
+): Promise<HTMLElement> {
   render(
     <MemoryRouter>
       <SecurityCaseResponsePlanCard
@@ -348,7 +358,7 @@ async function drawn(stage?: SecurityCaseStage): Promise<HTMLElement> {
           priorities: buildDefaultTestPriorities(),
           statuses: buildDefaultTestStatuses(),
         }}
-        matches={MATCHES}
+        matches={matches}
         refreshToggle="first"
         isWorking={false}
         onAssignToMe={() => {}}
@@ -1180,4 +1190,106 @@ describe("Lift", () => {
       within(drawnStep).queryByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.lift),
     ).toBeNull();
   });
+});
+
+/*
+ * #11498: the case's requests named the address as a client a private
+ * proxy forwarded, and nothing the project trusts vouches for that proxy -
+ * a TCP proxy would have passed on what the client wrote. Nothing blocks it
+ * automatically; the person who blocks it here is told through which proxy
+ * it came, why it is not trusted and how to trust it, beside the block they
+ * may still make.
+ */
+describe("an address a proxy nothing vouches for forwarded", () => {
+  const PROXY: string = "10.0.1.57";
+
+  const UNVOUCHED: SecurityCaseMatchesJson = {
+    ...MATCHES,
+    unvouchedAddresses: [
+      {
+        address: ADDRESS,
+        proxy: PROXY,
+        reason: UnvouchedProxyReason.PrivateUnlisted,
+      },
+    ],
+  };
+
+  function unvouched(drawnStep: HTMLElement): HTMLElement {
+    return within(drawnStep).getByTestId(
+      SECURITY_CASE_RESPONSE_TEST_IDS.unvouched,
+    );
+  }
+
+  function howTo(line: HTMLElement): string {
+    return text(
+      within(line).getByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.unvouchedHowTo)
+        .textContent,
+    );
+  }
+
+  test("is said under its block step, and the block is still offered: the person decides", async () => {
+    permissions = [Permission.ProjectUser, Permission.SecurityAdmin];
+    const drawnStep: HTMLElement = await drawn(undefined, UNVOUCHED);
+    const line: HTMLElement = unvouched(drawnStep);
+
+    expect(line).toHaveAttribute(
+      "data-reason",
+      UnvouchedProxyReason.PrivateUnlisted,
+    );
+    expect(text(line.textContent)).toContain(
+      UNVOUCHED_PROXY_TARGET.replace("{{proxy}}", PROXY),
+    );
+    expect(
+      within(line).getByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.unvouchedLink),
+    ).toHaveTextContent(TRUSTED_PROXIES_TITLE);
+    expect(
+      within(drawnStep).getByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.block),
+    ).toBeEnabled();
+  });
+
+  test("a Security Member, who may not change Trusted Proxies, is told who can", async () => {
+    permissions = [Permission.ProjectUser, Permission.SecurityMember];
+    const line: HTMLElement = unvouched(await drawn(undefined, UNVOUCHED));
+
+    expect(howTo(line)).toBe(
+      UNVOUCHED_PROXY_ASK_TO_LIST_IT.replace(
+        "{{trustedProxies}}",
+        TRUSTED_PROXIES_TITLE,
+      ),
+    );
+  });
+
+  test("a step whose address no unvouched proxy forwarded says nothing of it", async () => {
+    const drawnStep: HTMLElement = await drawn();
+
+    expect(
+      within(drawnStep).queryByTestId(
+        SECURITY_CASE_RESPONSE_TEST_IDS.unvouched,
+      ),
+    ).toBeNull();
+  });
+
+  test.each(LANGUAGES)(
+    "%s: in the reader's words",
+    async (language: string) => {
+      permissions = [Permission.ProjectUser, Permission.SecurityAdmin];
+      const translator: Translator = await inLanguage(language);
+      const line: HTMLElement = unvouched(await drawn(undefined, UNVOUCHED));
+
+      expect(text(line.textContent)).toContain(
+        text(
+          translator.translateTemplate(UNVOUCHED_PROXY_TARGET, {
+            proxy: PROXY,
+          }),
+        ),
+      );
+      expect(howTo(line)).toBe(
+        text(
+          translator.translateTemplate(UNVOUCHED_PROXY_LIST_IT, {
+            trustedProxies: translator.translateText(TRUSTED_PROXIES_TITLE),
+          }),
+        ),
+      );
+    },
+  );
 });
