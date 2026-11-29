@@ -1,5 +1,7 @@
 import { ReceivesIngressTraffic } from "../EnvironmentConfig";
+import Redis, { ClientType } from "../Infrastructure/Redis";
 import IO, { Socket, SocketServer } from "../Infrastructure/SocketIO";
+import { SOCKET_IO_CLUSTER_CHANNEL } from "../Infrastructure/SocketIOCluster";
 import logger, { LogAttributes } from "./Logger";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -199,6 +201,21 @@ export default abstract class Realtime {
    */
   public static readonly LISTENERS_WAIT_IN_MS: number = 5_000;
 
+  /*
+   * Active (tenantId, tableName) room presence tracked in Redis per ingress
+   * pod so writers short-circuit cluster listener-discovery RPCs whenever 0
+   * remote browsers are listening to that model in that project.
+   */
+  public static readonly ACTIVE_ROOM_PRESENCE_TTL_SECONDS: number = 120;
+  private static readonly ACTIVE_ROOM_REFRESH_INTERVAL_MS: number = 45_000;
+  private static activeRoomScopeCounts: Map<string, number> = new Map<
+    string,
+    number
+  >();
+  private static activeRoomRefreshTimer: ReturnType<typeof setInterval> | null =
+    null;
+  private static fallbackPresencePodId: string = ObjectID.generate().toString();
+
   public static isInitialized(): boolean {
     logger.debug("Checking if socket server is initialized");
     const isInitialized: boolean = this.socketServer !== null;
@@ -282,6 +299,8 @@ export default abstract class Realtime {
           );
         },
       );
+
+      this.attachActiveRoomPresenceTracking();
 
       this.socketServer!.on("connection", (socket: Socket) => {
         logger.debug("New socket connection established");
@@ -1126,6 +1145,8 @@ export default abstract class Realtime {
       {
         // Leaves the decision itself time within the write's own wait.
         othersWaitMs: Math.max(0, (data.deadlineMs - Date.now()) / 2),
+        tenantId: data.tenantId,
+        tableName: data.tableName,
       },
     );
 
@@ -1298,10 +1319,13 @@ export default abstract class Realtime {
       );
     }
 
-    const listening: Array<ListeningSocket> = await this.fetchListeningSockets([
-      roomId,
-      ...Array.from(recordRoomIds.values()),
-    ]);
+    const listening: Array<ListeningSocket> = await this.fetchListeningSockets(
+      [roomId, ...Array.from(recordRoomIds.values())],
+      {
+        tenantId: batch.tenantId,
+        tableName: batch.tableName,
+      },
+    );
 
     // The sockets of each person listening, by RealtimeReaders.getKey.
     const listeners: Map<
@@ -1512,6 +1536,8 @@ export default abstract class Realtime {
     options?: {
       isLocalOnly?: boolean | undefined;
       othersWaitMs?: number | undefined;
+      tenantId?: string | undefined;
+      tableName?: string | undefined;
     },
   ): Promise<Array<ListeningSocket>> {
     if (!this.socketServer || roomIds.length === 0) {
@@ -1526,6 +1552,12 @@ export default abstract class Realtime {
           : this.askOthersForListeners(
               roomIds,
               options?.othersWaitMs ?? this.LISTENERS_WAIT_IN_MS,
+              options?.tenantId && options?.tableName
+                ? {
+                    tenantId: options.tenantId,
+                    tableName: options.tableName,
+                  }
+                : undefined,
             ),
       ]);
 
@@ -1587,8 +1619,16 @@ export default abstract class Realtime {
   private static async askOthersForListeners(
     roomIds: Array<string>,
     waitMs: number,
+    scope?: { tenantId: string; tableName: string } | undefined,
   ): Promise<Array<ListeningSocket>> {
     if (!this.socketServer || !(await this.hasOtherServers())) {
+      return [];
+    }
+
+    if (
+      scope &&
+      !(await this.hasActiveRemoteListeners(scope.tenantId, scope.tableName))
+    ) {
       return [];
     }
 
@@ -1670,6 +1710,288 @@ export default abstract class Realtime {
       return (await adapter.serverCount()) > 1;
     } catch {
       return false;
+    }
+  }
+
+  /*
+   * Parses "<tenantId:36>-<tableName>-<eventType>[-<modelId>]" into its
+   * normalized "<tenantId>:<tableName>" presence scope. Returns null for
+   * socket self-rooms and ProjectUsage rooms (which already deliver locally).
+   */
+  public static parseRoomScope(room: string): string | null {
+    const tenantId: string = this.getTenantIdOfRoom(room);
+    if (!tenantId) {
+      return null;
+    }
+
+    const remainder: string = room.slice(37);
+    const nextDash: number = remainder.indexOf("-");
+    if (nextDash <= 0) {
+      return null;
+    }
+
+    const tableName: string = remainder.slice(0, nextDash);
+    if (!tableName) {
+      return null;
+    }
+
+    return `${normalizeRealtimeId(tenantId)}:${tableName}`;
+  }
+
+  public static getActiveRoomScopeKey(
+    tenantId: string,
+    tableName: string,
+  ): string {
+    const scope: string = `${normalizeRealtimeId(tenantId)}:${tableName}`;
+    return `${this.getClusterChannelName()}:active-scope:${scope}`;
+  }
+
+  private static getClusterChannelName(): string {
+    try {
+      const adapter: { getChannel?: () => string } | undefined =
+        typeof this.socketServer?.of === "function"
+          ? (this.socketServer.of("/").adapter as unknown as {
+              getChannel?: () => string;
+            })
+          : undefined;
+
+      if (adapter && typeof adapter.getChannel === "function") {
+        return adapter.getChannel();
+      }
+    } catch {
+      // Fallback to default channel name.
+    }
+
+    return SOCKET_IO_CLUSTER_CHANNEL;
+  }
+
+  private static getPresencePodId(): string {
+    try {
+      const adapter: { getUid?: () => string } | undefined =
+        typeof this.socketServer?.of === "function"
+          ? (this.socketServer.of("/").adapter as unknown as {
+              getUid?: () => string;
+            })
+          : undefined;
+
+      if (adapter && typeof adapter.getUid === "function") {
+        return adapter.getUid();
+      }
+    } catch {
+      // Fallback to generated pod id.
+    }
+
+    return this.fallbackPresencePodId;
+  }
+
+  private static attachActiveRoomPresenceTracking(): void {
+    if (typeof this.socketServer?.of !== "function") {
+      return;
+    }
+
+    const adapter:
+      | {
+          on?: (
+            event: string,
+            listener: (room: string, socketId: string) => void,
+          ) => void;
+        }
+      | undefined = this.socketServer.of("/").adapter as unknown as
+      | {
+          on?: (
+            event: string,
+            listener: (room: string, socketId: string) => void,
+          ) => void;
+        }
+      | undefined;
+
+    if (!adapter || typeof adapter.on !== "function") {
+      return;
+    }
+
+    adapter.on("join-room", (room: string, socketId: string): void => {
+      if (room === socketId) {
+        return;
+      }
+      this.recordRoomScopeJoin(room);
+    });
+
+    adapter.on("leave-room", (room: string, socketId: string): void => {
+      if (room === socketId) {
+        return;
+      }
+      this.recordRoomScopeLeave(room);
+    });
+
+    if (!this.activeRoomRefreshTimer) {
+      const timer: ReturnType<typeof setInterval> = setInterval((): void => {
+        void this.refreshActiveRoomScopesInRedis();
+      }, this.ACTIVE_ROOM_REFRESH_INTERVAL_MS);
+
+      if (
+        timer &&
+        typeof (timer as unknown as { unref?: () => void }).unref === "function"
+      ) {
+        (timer as unknown as { unref: () => void }).unref();
+      }
+
+      this.activeRoomRefreshTimer = timer;
+    }
+  }
+
+  private static recordRoomScopeJoin(room: string): void {
+    const scope: string | null = this.parseRoomScope(room);
+    if (!scope) {
+      return;
+    }
+
+    const nextCount: number = (this.activeRoomScopeCounts.get(scope) || 0) + 1;
+    this.activeRoomScopeCounts.set(scope, nextCount);
+
+    if (nextCount === 1) {
+      void this.writeActiveRoomScopeToRedis(scope);
+    }
+  }
+
+  private static recordRoomScopeLeave(room: string): void {
+    const scope: string | null = this.parseRoomScope(room);
+    if (!scope) {
+      return;
+    }
+
+    const currentCount: number = this.activeRoomScopeCounts.get(scope) || 0;
+    if (currentCount <= 1) {
+      this.activeRoomScopeCounts.delete(scope);
+      void this.removeActiveRoomScopeFromRedis(scope);
+    } else {
+      this.activeRoomScopeCounts.set(scope, currentCount - 1);
+    }
+  }
+
+  private static async writeActiveRoomScopeToRedis(
+    scope: string,
+  ): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+    if (!client) {
+      return;
+    }
+
+    const key: string = `${this.getClusterChannelName()}:active-scope:${scope}`;
+    const podId: string = this.getPresencePodId();
+
+    try {
+      await client.hset(key, podId, Date.now().toString());
+      await client.expire(key, this.ACTIVE_ROOM_PRESENCE_TTL_SECONDS);
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
+
+  private static async removeActiveRoomScopeFromRedis(
+    scope: string,
+  ): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+    if (!client) {
+      return;
+    }
+
+    const key: string = `${this.getClusterChannelName()}:active-scope:${scope}`;
+    const podId: string = this.getPresencePodId();
+
+    try {
+      await client.hdel(key, podId);
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
+
+  private static async refreshActiveRoomScopesInRedis(): Promise<void> {
+    if (this.activeRoomScopeCounts.size === 0 || !Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+    if (!client) {
+      return;
+    }
+
+    const podId: string = this.getPresencePodId();
+    const channel: string = this.getClusterChannelName();
+    const nowStr: string = Date.now().toString();
+
+    try {
+      const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+      for (const scope of this.activeRoomScopeCounts.keys()) {
+        const key: string = `${channel}:active-scope:${scope}`;
+        pipeline.hset(key, podId, nowStr);
+        pipeline.expire(key, this.ACTIVE_ROOM_PRESENCE_TTL_SECONDS);
+      }
+      await pipeline.exec();
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
+
+  /*
+   * Checks Redis active-room presence for (tenantId, tableName) across remote
+   * ingress pods. Returns false ONLY when Redis is connected and confirms zero
+   * other pods have a fresh listener entry — short-circuiting the cluster RPC.
+   * Fails open (returns true) whenever Redis is unavailable or returns an error.
+   */
+  public static async hasActiveRemoteListeners(
+    tenantId: string,
+    tableName: string,
+  ): Promise<boolean> {
+    if (!Redis.isConnected()) {
+      return true;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+    if (!client || typeof client.hgetall !== "function") {
+      return true;
+    }
+
+    const key: string = this.getActiveRoomScopeKey(tenantId, tableName);
+    const selfPodId: string = this.getPresencePodId();
+    const maxAgeMs: number = this.ACTIVE_ROOM_PRESENCE_TTL_SECONDS * 1000;
+
+    try {
+      const entries: Record<string, string> = await client.hgetall(key);
+      if (!entries || typeof entries !== "object") {
+        return false;
+      }
+
+      const now: number = Date.now();
+      for (const [podId, rawTs] of Object.entries(entries)) {
+        if (podId === selfPodId) {
+          continue;
+        }
+        const ts: number = Number(rawTs);
+        if (Number.isFinite(ts) && now - ts <= maxAgeMs) {
+          return true;
+        }
+      }
+
+      return false;
+    } catch (err) {
+      logger.debug(err);
+      return true;
+    }
+  }
+
+  public static clearActiveRoomPresenceForTests(): void {
+    this.activeRoomScopeCounts.clear();
+    if (this.activeRoomRefreshTimer) {
+      clearInterval(this.activeRoomRefreshTimer);
+      this.activeRoomRefreshTimer = null;
     }
   }
 

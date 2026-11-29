@@ -132,6 +132,15 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/App/FeatureSet/Runbook/API/Runbook.ts": {
     "advanceStep RunbookExecution": Why.Recorded,
   },
+  /*
+   * Per-step progress updates written by OneUptime as a runbook executes
+   * (#11749): the run itself records what each step did, and terminal
+   * transitions still go through updateOneById.
+   */
+  "packages/App/FeatureSet/Runbook/Services/RunRunbook.ts": {
+    "RunRunbook.persistStepExecutions RunbookExecution": Why.Automation,
+    "RunRunbook.runExecution RunbookExecution": Why.Automation,
+  },
   "packages/App/FeatureSet/Telemetry/API/ProbeIngest/DataSecurity.ts": {
     "(module) DataStore": Why.Reported,
   },
