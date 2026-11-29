@@ -1,0 +1,385 @@
+/*
+ * Scripts/CrossplaneProvider/publish-package.sh never pushes a version of
+ * the Crossplane provider's package that a registry has already (#11506).
+ *
+ * Crossplane resolves a package's tag to a digest when it installs it, so a
+ * second push of provider-oneuptime:v<version>, of packages built again,
+ * left the tag naming other bytes than the clusters that installed it run.
+ * It happened: the first 18.0.0 release run published sha256:35cd1e05...,
+ * and the second run, for the same version, pushed sha256:de333107... over
+ * it. A job re-run after the publish does the same (GitHub re-runs every job
+ * after the one re-run, and read-version, which refuses a published version,
+ * is not run again).
+ *
+ * The script runs here against stand-ins: `docker buildx imagetools` reads
+ * and copies tags in a registry kept in a directory, `crossplane xpkg push`
+ * pushes a package whose digest is that of the files pushed, and `cosign`
+ * signs nothing. Each test says what reached the registries.
+ */
+
+"use strict";
+
+const crypto = require("crypto");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawnSync } = require("child_process");
+const yaml = require("js-yaml");
+
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const SCRIPT = path.join(
+  REPO_ROOT,
+  "Scripts",
+  "CrossplaneProvider",
+  "publish-package.sh",
+);
+const VERSION = "18.1.0";
+const GHCR = "ghcr.io/oneuptime/provider-oneuptime";
+const DOCKER_HUB = "docker.io/oneuptime/provider-oneuptime";
+
+const scratchDirs = [];
+afterAll(() => {
+  for (const dir of scratchDirs) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/*
+ * The registry is a directory: a file per tag, named after the reference,
+ * holding the digest it names. REGISTRY_REFUSES makes every read of a
+ * reference starting with it fail as a registry that refuses the token does;
+ * REGISTRY_BUSY makes the first read of one fail as a rate limit does.
+ */
+const STAND_INS = {
+  docker: `#!/usr/bin/env bash
+set -euo pipefail
+echo "docker $*" >> "$STAND_IN_LOG"
+key() { printf '%s' "$1" | tr '/:@' '___'; }
+[ "$1" = buildx ] && [ "$2" = imagetools ] || { echo "the stand-in docker does not do $*" >&2; exit 64; }
+case "$3" in
+  inspect)
+    ref="$4"
+    if [ -n "\${REGISTRY_REFUSES:-}" ] && [[ "$ref" == "$REGISTRY_REFUSES"* ]]; then
+      echo "ERROR: unexpected status from HEAD request to https://registry/v2/manifests/v\${ref##*:v}: 401 Unauthorized" >&2
+      exit 1
+    fi
+    if [ -n "\${REGISTRY_BUSY:-}" ] && [[ "$ref" == "$REGISTRY_BUSY"* ]] && [ ! -e "$REGISTRY/.busy-once" ]; then
+      touch "$REGISTRY/.busy-once"
+      echo "ERROR: failed to do request: 429 Too Many Requests" >&2
+      exit 1
+    fi
+    if [ ! -f "$REGISTRY/$(key "$ref")" ]; then
+      echo "ERROR: $ref: not found" >&2
+      exit 1
+    fi
+    printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","digest":"%s","size":641}\\n' "$(cat "$REGISTRY/$(key "$ref")")"
+    ;;
+  create)
+    [ "$4" = --tag ] || exit 64
+    # A carbon copy of the one index it is given, by digest.
+    printf '%s' "\${6##*@}" > "$REGISTRY/$(key "$5")"
+    ;;
+  *) exit 64 ;;
+esac
+`,
+  crossplane: `#!/usr/bin/env bash
+set -euo pipefail
+echo "crossplane $*" >> "$STAND_IN_LOG"
+[ "$1" = xpkg ] && [ "$2" = push ] || exit 64
+files="\${3#--package-files=}"
+ref="$4"
+IFS=',' read -ra packages <<< "$files"
+digest="sha256:$(cat "\${packages[@]}" | sha256sum | cut -d' ' -f1)"
+printf '%s' "$digest" > "$REGISTRY/$(printf '%s' "$ref" | tr '/:@' '___')"
+`,
+  cosign: `#!/usr/bin/env bash
+echo "cosign $*" >> "$STAND_IN_LOG"
+`,
+};
+
+function makeWorld() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "crossplane-publish-"));
+  scratchDirs.push(root);
+  const bin = path.join(root, "bin");
+  const registry = path.join(root, "registry");
+  const input = path.join(root, "packages");
+  fs.mkdirSync(bin);
+  fs.mkdirSync(registry);
+  fs.mkdirSync(input);
+  for (const [name, text] of Object.entries(STAND_INS)) {
+    fs.writeFileSync(path.join(bin, name), text, { mode: 0o755 });
+  }
+  const log = path.join(root, "stand-ins.log");
+  const key = (ref) => {
+    return ref.replace(/[/:@]/g, "_");
+  };
+
+  return {
+    input,
+
+    // This run's packages, as build-package.sh writes them.
+    build(text) {
+      for (const arch of ["amd64", "arm64"]) {
+        fs.writeFileSync(
+          path.join(input, `provider-oneuptime-${arch}.xpkg`),
+          `${text} for ${arch}\n`,
+        );
+      }
+      return `sha256:${crypto
+        .createHash("sha256")
+        .update(`${text} for amd64\n${text} for arm64\n`)
+        .digest("hex")}`;
+    },
+
+    // A version a registry holds already.
+    published(repository, digest) {
+      fs.writeFileSync(
+        path.join(registry, key(`${repository}:v${VERSION}`)),
+        digest,
+      );
+    },
+
+    digest(repository) {
+      const file = path.join(registry, key(`${repository}:v${VERSION}`));
+      return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+    },
+
+    publish({ sign = true, env = {} } = {}) {
+      fs.writeFileSync(log, "");
+      const result = spawnSync(
+        "bash",
+        [
+          SCRIPT,
+          "--version",
+          VERSION,
+          "--repository",
+          GHCR,
+          "--repository",
+          DOCKER_HUB,
+          "--input",
+          input,
+          ...(sign ? ["--sign"] : []),
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            REGISTRY: registry,
+            STAND_IN_LOG: log,
+            // No waiting between tries here: one try for a push, and one more
+            // for a read the registry says was too many.
+            RETRY_WITH_BACKOFF_DELAYS: "",
+            RETRY_REGISTRY_READ_DELAYS: "0",
+            ...env,
+          },
+        },
+      );
+      const lines = fs.readFileSync(log, "utf8").trim().split("\n");
+      return {
+        ...result,
+        pushes: lines.filter((line) => {
+          return line.startsWith("crossplane xpkg push");
+        }),
+        copies: lines.filter((line) => {
+          return line.startsWith("docker buildx imagetools create");
+        }),
+        signatures: lines.filter((line) => {
+          return line.startsWith("cosign sign");
+        }),
+      };
+    },
+  };
+}
+
+describe("a version no registry has", () => {
+  test("is pushed to each registry, and each signed by its digest", () => {
+    const world = makeWorld();
+    const digest = world.build("this run's package");
+
+    const result = world.publish();
+
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    const files = `${world.input}/provider-oneuptime-amd64.xpkg,${world.input}/provider-oneuptime-arm64.xpkg`;
+    expect(result.pushes).toEqual([
+      `crossplane xpkg push --package-files=${files} ${GHCR}:v${VERSION}`,
+      `crossplane xpkg push --package-files=${files} ${DOCKER_HUB}:v${VERSION}`,
+    ]);
+    expect(result.copies).toEqual([]);
+    expect(world.digest(GHCR)).toBe(digest);
+    expect(world.digest(DOCKER_HUB)).toBe(digest);
+    expect(result.signatures).toEqual([
+      `cosign sign --yes --recursive ${GHCR}@${digest}`,
+      `cosign sign --yes --recursive ${DOCKER_HUB}@${digest}`,
+    ]);
+    expect(result.stdout).toContain(
+      `${GHCR}:v${VERSION} is not published yet.`,
+    );
+  });
+});
+
+describe("a version a registry has", () => {
+  test("both have it: nothing is pushed, both keep their package, and each is signed again by that digest", () => {
+    const world = makeWorld();
+    const first = world.build("the first run's package");
+    world.published(GHCR, first);
+    world.published(DOCKER_HUB, first);
+    // A job re-run, or a new run of the version, builds the package again.
+    expect(world.build("this run's package, built again")).not.toBe(first);
+
+    const result = world.publish();
+
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.pushes).toEqual([]);
+    expect(result.copies).toEqual([]);
+    expect(world.digest(GHCR)).toBe(first);
+    expect(world.digest(DOCKER_HUB)).toBe(first);
+    expect(result.stdout).toContain(
+      `${GHCR}:v${VERSION} is published already (${first}): it is not pushed again.`,
+    );
+    expect(result.stdout).toContain(
+      `${DOCKER_HUB}:v${VERSION} is published already (${first}): it is not pushed again.`,
+    );
+    expect(result.signatures).toEqual([
+      `cosign sign --yes --recursive ${GHCR}@${first}`,
+      `cosign sign --yes --recursive ${DOCKER_HUB}@${first}`,
+    ]);
+  });
+
+  test("one has it: it is copied to the other by its digest, and this run's package goes nowhere", () => {
+    const world = makeWorld();
+    const first = world.build("the first run's package");
+    // The first run pushed to GHCR, then failed before Docker Hub.
+    world.published(GHCR, first);
+    world.build("this run's package, built again");
+
+    const result = world.publish();
+
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.pushes).toEqual([]);
+    expect(result.copies).toEqual([
+      `docker buildx imagetools create --tag ${DOCKER_HUB}:v${VERSION} ${GHCR}@${first}`,
+    ]);
+    expect(result.stdout).toContain(
+      `Copying ${GHCR}@${first} to ${DOCKER_HUB}:v${VERSION}, so every registry holds the same package.`,
+    );
+    expect(world.digest(GHCR)).toBe(first);
+    expect(world.digest(DOCKER_HUB)).toBe(first);
+    expect(result.signatures).toEqual([
+      `cosign sign --yes --recursive ${GHCR}@${first}`,
+      `cosign sign --yes --recursive ${DOCKER_HUB}@${first}`,
+    ]);
+  });
+
+  test("the other one has it: GHCR gets Docker Hub's package", () => {
+    const world = makeWorld();
+    const first = world.build("the first run's package");
+    world.published(DOCKER_HUB, first);
+    world.build("this run's package, built again");
+
+    const result = world.publish();
+
+    expect(result.status).toBe(0);
+    expect(result.pushes).toEqual([]);
+    expect(result.copies).toEqual([
+      `docker buildx imagetools create --tag ${GHCR}:v${VERSION} ${DOCKER_HUB}@${first}`,
+    ]);
+    expect(world.digest(GHCR)).toBe(first);
+  });
+
+  test("registries that hold two packages of the version keep both, and it says so", () => {
+    const world = makeWorld();
+    const one = world.build("one package");
+    const other = world.build("another package");
+    world.published(GHCR, one);
+    world.published(DOCKER_HUB, other);
+    world.build("this run's package");
+
+    const result = world.publish();
+
+    expect(result.status).toBe(0);
+    expect(result.pushes).toEqual([]);
+    expect(result.copies).toEqual([]);
+    expect(world.digest(GHCR)).toBe(one);
+    expect(world.digest(DOCKER_HUB)).toBe(other);
+    expect(result.stdout).toContain(
+      `::warning title=Crossplane package::${DOCKER_HUB}:v${VERSION} is ${other}, and ${GHCR}@${one} is another package of the same version. Both stay as they are: a published package is never changed.`,
+    );
+  });
+
+  test("without --sign, nothing is signed, and nothing is pushed", () => {
+    const world = makeWorld();
+    const first = world.build("the first run's package");
+    world.published(GHCR, first);
+    world.published(DOCKER_HUB, first);
+
+    const result = world.publish({ sign: false });
+
+    expect(result.status).toBe(0);
+    expect(result.pushes).toEqual([]);
+    expect(result.signatures).toEqual([]);
+  });
+});
+
+describe("a registry it cannot read", () => {
+  test("stops it before anything is pushed anywhere", () => {
+    const world = makeWorld();
+    world.build("this run's package");
+
+    const result = world.publish({ env: { REGISTRY_REFUSES: "docker.io/" } });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("401 Unauthorized");
+    expect(result.stderr).toContain(
+      `Could not tell whether ${DOCKER_HUB}:v${VERSION} is published, so nothing was pushed.`,
+    );
+    // GHCR, asked first, had not the version: it gets nothing either.
+    expect(result.pushes).toEqual([]);
+    expect(world.digest(GHCR)).toBeNull();
+    expect(result.signatures).toEqual([]);
+  });
+
+  test("a read refused as too many is tried again, and then counts", () => {
+    const world = makeWorld();
+    const first = world.build("the first run's package");
+    world.published(GHCR, first);
+    world.published(DOCKER_HUB, first);
+    world.build("this run's package, built again");
+
+    const result = world.publish({ env: { REGISTRY_BUSY: "ghcr.io/" } });
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("429 Too Many Requests");
+    expect(result.stdout).toContain(
+      `lookup of ${GHCR}:v${VERSION} succeeded on attempt 2/2`,
+    );
+    expect(result.pushes).toEqual([]);
+    expect(world.digest(GHCR)).toBe(first);
+  });
+});
+
+describe("the release", () => {
+  test("publishes the package with this script, to both registries, signed", () => {
+    const release = yaml.load(
+      fs.readFileSync(
+        path.join(REPO_ROOT, ".github", "workflows", "release.yml"),
+        "utf8",
+      ),
+    );
+    const publish = release.jobs["publish-crossplane-provider"].steps.find(
+      (step) => {
+        return String(step.run || "").includes("publish-package.sh");
+      },
+    );
+
+    const command = publish.run.replace(/\\\n\s*/g, " ");
+    expect(command).toContain(`--repository ${GHCR}`);
+    expect(command).toContain(`--repository ${DOCKER_HUB}`);
+    expect(command).toContain("--sign");
+    expect(command).toContain(
+      '--version "${{needs.read-version.outputs.major_minor}}"',
+    );
+  });
+});

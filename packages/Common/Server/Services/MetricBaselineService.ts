@@ -23,6 +23,7 @@ import MetricHourBaseline, {
   MetricHourReading,
 } from "../Utils/Monitor/MetricHourBaseline";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../Types/AnalyticsDatabase/MetricRecordedValue";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import AggregatedModel from "../../Types/BaseDatabase/AggregatedModel";
 import AggregationInterval from "../../Types/BaseDatabase/AggregationInterval";
@@ -1286,6 +1287,15 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
       })
       .join("");
 
+    /*
+     * A stale marker is no data point of a baseline (#11647,
+     * MetricRecordedValue): the rollups' views leave it out, and so does a
+     * read of the rows.
+     */
+    const recordedValueFilter: string = isRows
+      ? `AND ${METRIC_ROW_HAS_RECORDED_VALUE_SQL}`
+      : "";
+
     const hours: string = MetricHourBaseline.getHourStarts({
       hourOfWeek: read.hourOfWeek,
       judgedDay: read.judgedDay,
@@ -1332,6 +1342,7 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
           ${read.primaryEntityIdClause}
           AND (${hours})
           AND retentionDate >= now()
+          ${recordedValueFilter}
           `);
     statement.append(this.getDataPointFilter({ read, source, entityRollup }));
     statement.append(`

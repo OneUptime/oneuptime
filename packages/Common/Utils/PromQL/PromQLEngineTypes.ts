@@ -27,6 +27,14 @@ export interface PromQLSeries {
   // Ascending, in milliseconds since 1970, one per value.
   timestampsMs: ArrayLike<number>;
   values: ArrayLike<number>;
+  /*
+   * When the series was marked stale (a stale marker, #11647), ascending,
+   * never at the time of one of its samples: from each, it has no value
+   * until its next sample, as Prometheus reads a staleness marker. An
+   * instant selector finds nothing there however recent the sample before
+   * it; a range keeps only the samples. None when not given.
+   */
+  staleTimestampsMs?: ArrayLike<number> | undefined;
 }
 
 /*

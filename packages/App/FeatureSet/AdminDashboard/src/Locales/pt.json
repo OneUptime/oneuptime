@@ -4718,5 +4718,9 @@
   "Remove this filter": "Remover este filtro",
   "Remove {{filter}} filter": "Remover o filtro de {{filter}}",
   "Filter: {{count}} applied": "Filtro: {{count}} aplicados",
-  "Filter: {{count}} applied_one": "Filtro: {{count}} aplicado"
+  "Filter: {{count}} applied_one": "Filtro: {{count}} aplicado",
+  "Discard unsaved changes?": "Descartar alterações não salvas?",
+  "Keep Editing": "Continuar Editando",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

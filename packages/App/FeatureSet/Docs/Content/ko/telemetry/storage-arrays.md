@@ -308,7 +308,7 @@ Pure의 시맨틱 규칙은 FlashArray 네이티브 엔드포인트와 두 익�
 
 ONTAP에서는 모든 시리즈가 Harvest의 것입니다. 객체는 레이블로 이름이 붙습니다. `volume`(그 `svm` 안에서), `aggr`, `lun`, `node`, `disk`, `shelf`, SnapMirror 관계는 `destination_location`입니다. 상태는 1 또는 0인 `netapp_*_new_status`이거나 레이블이 상태를 알려 주는 `netapp_*_labels` 시리즈이며, 열린 문제는 각각 계속되는 동안에만 존재하는 `netapp_health_*_alerts` 시리즈입니다.
 
-**모든 스토리지 어레이**의 **상태** 열은 어레이의 최신 데이터에서 어레이 자체의 알림과 하드웨어를 읽습니다. 열린 심각 알림이 있거나 하드웨어 구성 요소, 드라이브, 컨트롤러가 심각, 실패, 누락, 비정상 상태라고 보고하는 동안에는 **심각**, 열린 경고 알림이 있거나 저하 또는 알 수 없는 상태의 구성 요소를 보고하는 동안에는 **경고**, 그 밖에는 **OK**, 에이전트 연결이 끊긴 동안에는 **알 수 없음**입니다. 어레이의 **개요**는 다음 섹션처럼 더 많은 것을 판단합니다. 모니터 조건에서 어레이의 속성에는 `resource.` 접두사가 붙고(`resource.storage.array.name`, `resource.storage.system`), 데이터 포인트 레이블은 접두사 없이 그대로 씁니다(`name`, `host`, `dimension`, `space`).
+**모든 스토리지 어레이**의 **상태** 열은 어레이의 최신 데이터에서 어레이 자체의 알림과 하드웨어를 읽습니다. 열린 심각 알림이 있거나 하드웨어 구성 요소, 드라이브, 컨트롤러가 심각, 실패, 누락, 비정상 상태라고 보고하는 동안에는 **심각**, 열린 경고 알림이 있거나 저하 또는 알 수 없는 상태의 구성 요소를 보고하는 동안에는 **경고**, 그 밖에는 **OK**, 에이전트 연결이 끊긴 동안에는 **알 수 없음**입니다. 어레이의 **개요**는 다음 섹션처럼 더 많은 것을 판단합니다. 모니터 기준에서 어레이의 속성에는 `resource.` 접두사가 붙고(`resource.storage.array.name`, `resource.storage.system`), 데이터 포인트 레이블은 접두사 없이 그대로 씁니다(`name`, `host`, `dimension`, `space`).
 
 PowerStore의 경고는 로그로 들어오므로 PowerStore의 상태는 하드웨어의 상태입니다. 에이전트는 `powerstore_cap_physical_used_percent`와 `powerstore_filesystem_logical_used_percent`를 직접 계산하고, 노드의 상태는 Healthy인 동안 1로 읽습니다.
 

@@ -82,8 +82,8 @@ import SmsErrorCode, {
   SMS_ERROR_CODE_LINK_TEST_ID,
   SMS_ERROR_CODE_MEANING_TEST_ID,
   SMS_ERROR_CODE_TEST_ID,
-  TWILIO_ERROR_CODE_LINK_TITLE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationLogs/SmsErrorCode";
+import { TWILIO_ERROR_CODE_LINK_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationLogs/SmsErrorCodeWords";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "11417000-0000-4000-8000-0000000000b1",

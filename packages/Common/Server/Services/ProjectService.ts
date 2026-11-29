@@ -88,6 +88,7 @@ import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
 import OneUptimeDate from "../../Types/Date";
 import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import BadDataException from "../../Types/Exception/BadDataException";
+import ProjectGoneException from "../../Types/Exception/ProjectGoneException";
 import {
   getAdjustmentTooLargeMessage,
   getDeductMoreThanBalanceMessage,
@@ -5320,8 +5321,11 @@ export class ProjectService extends ProjectReferencesService<Model> {
             const project: Model | undefined = rows.get(key);
 
             if (!project) {
-              // Don't cache "not found" — let the caller decide how to handle it.
-              throw new BadDataException(getProjectGoneMessage(key));
+              /*
+               * Don't cache "not found" — let the caller decide how to
+               * handle it, by the refusal's type (#11704).
+               */
+              throw new ProjectGoneException(key);
             }
 
             const rule: ProjectSignInRule = {

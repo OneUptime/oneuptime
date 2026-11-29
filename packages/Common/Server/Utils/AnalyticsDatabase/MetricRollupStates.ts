@@ -14,6 +14,18 @@
  * in its middle; MetricRollupStatesMatchViews holds every view to these.
  */
 
+import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../../Types/AnalyticsDatabase/MetricRecordedValue";
+
+/*
+ * The raw rows each view rolls up: the ones that hold a reading. A stale
+ * marker, a row with no value and no count, ends its series (#11647,
+ * MetricRecordedValue), so no view rolls it up as an observation of 0: a
+ * minute that holds only markers has no bucket, and one that holds a
+ * marker beside real values reads them alone.
+ */
+export const METRIC_ROLLUP_ROWS_FROM_RAW_ROWS: string =
+  METRIC_ROW_HAS_RECORDED_VALUE_SQL;
+
 // A rollup's state columns, in the order a split read selects them.
 export const METRIC_ROLLUP_STATE_COLUMNS: ReadonlyArray<string> = [
   "valueSumState",

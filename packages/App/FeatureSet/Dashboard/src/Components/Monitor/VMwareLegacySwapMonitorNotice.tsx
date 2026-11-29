@@ -64,7 +64,7 @@ export const VMWARE_LEGACY_SWAP_CONFIRM_TITLE: string = translationKey(
   "Update this monitor to swapping now?",
 );
 export const VMWARE_LEGACY_SWAP_CONFIRM_TEXT: string = translationKey(
-  "It will read how fast the host swaps memory out, instead of how much memory sits in the swap file. Its thresholds, incidents, alerts and who is told stay as they are.",
+  "It will read how fast the host swaps memory out, not how much sits in the swap file. Its thresholds, incidents, alerts and who is told stay the same.",
 );
 export const VMWARE_LEGACY_SWAP_CONFIRM_BUTTON: string =
   translationKey("Update Monitor");

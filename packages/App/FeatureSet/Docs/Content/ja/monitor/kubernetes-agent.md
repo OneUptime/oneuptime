@@ -3,7 +3,7 @@
 OneUptime Kubernetes エージェントは Helm チャートで、クラスターのメトリクス、イベント、Pod ログ、eBPF で取得したアプリケーショントレース、ノードごとの OS メトリクスを収集し、OneUptime に送信します。`helm install` を 1 回実行するだけで配置でき、アプリのコードを変更する必要はありません。[Kubernetes モニター](/docs/monitor/kubernetes-monitor) は、エージェントが送信するデータでアラートを出します。
 
 > [!NOTE]
-> このページでは、プラットフォーム用のプリセットを使い、Helm でエージェントを順を追ってインストールします。すべてのオプション、Amazon EKS アドオン、OpenShift、Kubernetes AI エージェントについては、完全なリファレンスである [Kubernetes エージェント](/docs/telemetry/kubernetes-agent) を参照してください。
+> このページと [Kubernetes エージェント](/docs/telemetry/kubernetes-agent) は同じ OneUptime Kubernetes Agent Helm チャートをインストールします。プラットフォーム別プリセットを使った手順別の素早い Helm インストールにはこのページを、すべてのオプション・Amazon EKS アドオン・OpenShift・Kubernetes AI エージェントを含む完全な公式リファレンスには [Kubernetes エージェント](/docs/telemetry/kubernetes-agent) をご覧ください。
 
 :::cards
 - [エージェントをインストールする](#エージェントをインストールする): Helm を使った四つのステップ。

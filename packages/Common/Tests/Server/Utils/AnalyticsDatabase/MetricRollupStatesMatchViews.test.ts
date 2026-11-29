@@ -1,10 +1,12 @@
 import AnalyticsBaseModel from "../../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import AnalyticsModels from "../../../../Models/AnalyticsModels/Index";
 import {
+  METRIC_ROLLUP_ROWS_FROM_RAW_ROWS,
   METRIC_ROLLUP_STATE_COLUMNS,
   METRIC_ROLLUP_STATES_FROM_RAW_ROWS,
   METRIC_ROLLUP_VALUE,
 } from "../../../../Server/Utils/AnalyticsDatabase/MetricRollupStates";
+import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../../../Types/AnalyticsDatabase/MetricRecordedValue";
 import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import { describe, expect, test } from "@jest/globals";
 
@@ -41,6 +43,9 @@ const ENTITY_KEY_OF: Record<string, string | null> = {
 };
 
 const SPACES: RegExp = /\s+/g;
+
+// A view that reads the raw metric rows.
+const READS_RAW_METRICS: RegExp = /\bFROM MetricItemV3\b/;
 
 function modelOf(tableName: string): AnalyticsBaseModel {
   const modelType: { new (): AnalyticsBaseModel } | undefined = (
@@ -90,20 +95,86 @@ describe.each(ROLLUP_TABLES)("%s", (tableName: string) => {
     const view: string = viewOf(tableName);
 
     if (!keyColumn) {
-      // The project's rollup holds every row, grouped by what a read filters by.
-      expect(view).not.toContain(" WHERE ");
+      /*
+       * The project's rollup holds every row with a reading, grouped by what
+       * a read filters by.
+       */
       expect(view).toContain(
-        "GROUP BY projectId, name, primaryEntityId, bucketTime",
+        `FROM MetricItemV3 WHERE ${METRIC_ROLLUP_ROWS_FROM_RAW_ROWS} GROUP BY projectId, name, primaryEntityId, bucketTime`,
       );
       return;
     }
 
-    expect(view).toContain(`WHERE ${keyColumn} != ''`);
+    expect(view).toContain(
+      `WHERE ${keyColumn} != '' AND ${METRIC_ROLLUP_ROWS_FROM_RAW_ROWS} GROUP BY`,
+    );
     expect(view).toContain(
       `GROUP BY projectId, name, ${keyColumn}, bucketTime`,
     );
     expect(
       modelOf(AnalyticsTableName.Metric).getTableColumn(keyColumn),
     ).toBeTruthy();
+  });
+
+  test("it rolls up no stale marker: the rows the split read's edges take (#11647)", () => {
+    expect(viewOf(tableName)).toContain(
+      `${METRIC_ROLLUP_ROWS_FROM_RAW_ROWS} GROUP BY`,
+    );
+  });
+});
+
+/*
+ * The condition every view and the split read's edges hold the raw rows to
+ * is the one every raw read leaves stale markers out by (MetricRecordedValue):
+ * a row with a value or a count.
+ */
+describe("the rows a metric rollup rolls up (#11647)", () => {
+  test("are the rows that hold a reading: a value or a count", () => {
+    expect(METRIC_ROLLUP_ROWS_FROM_RAW_ROWS).toBe(
+      METRIC_ROW_HAS_RECORDED_VALUE_SQL,
+    );
+    expect(METRIC_ROW_HAS_RECORDED_VALUE_SQL).toBe(
+      "(isNotNull(value) OR isNotNull(count))",
+    );
+  });
+
+  test("the hourly baseline's view leaves the stale markers out too", () => {
+    expect(viewOf(AnalyticsTableName.MetricBaselineHourly)).toContain(
+      `FROM MetricItemV3 WHERE ${METRIC_ROLLUP_ROWS_FROM_RAW_ROWS} GROUP BY projectId, name, primaryEntityId, day, hourOfWeek`,
+    );
+  });
+
+  test("every view that reads MetricItemV3 holds its rows to the condition", () => {
+    const readers: Array<string> = [];
+
+    for (const modelType of AnalyticsModels as Array<{
+      new (): AnalyticsBaseModel;
+    }>) {
+      for (const view of new modelType().materializedViews || []) {
+        const query: string = view.query.replace(SPACES, " ");
+
+        if (!READS_RAW_METRICS.test(query)) {
+          continue;
+        }
+
+        readers.push(view.name);
+        expect({
+          view: view.name,
+          leavesMarkersOut: query.includes(METRIC_ROLLUP_ROWS_FROM_RAW_ROWS),
+        }).toEqual({ view: view.name, leavesMarkersOut: true });
+      }
+    }
+
+    // The five minute rollups and the hourly baseline: none goes unread.
+    expect(readers.sort()).toEqual(
+      [
+        "MetricBaselineHourly_mv",
+        "MetricItemAggMV1mByContainer_mv",
+        "MetricItemAggMV1mByHostV2_mv",
+        "MetricItemAggMV1mByK8sCluster_mv",
+        "MetricItemAggMV1mByService_mv",
+        "MetricItemAggMV1m_mv",
+      ].sort(),
+    );
   });
 });

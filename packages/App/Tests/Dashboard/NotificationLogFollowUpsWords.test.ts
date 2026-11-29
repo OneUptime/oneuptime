@@ -8,7 +8,7 @@ import {
   scanSourceRoots,
 } from "../../FeatureSet/Dashboard/scripts/i18n/ExtractStrings";
 import { getDefaultContext } from "../../FeatureSet/Dashboard/scripts/i18n/I18n";
-import { TWILIO_ERROR_CODE_LINK_TITLE } from "../../FeatureSet/Dashboard/src/Components/NotificationLogs/SmsErrorCode";
+import { TWILIO_ERROR_CODE_LINK_TITLE } from "../../FeatureSet/Dashboard/src/Components/NotificationLogs/SmsErrorCodeWords";
 import { TWILIO_ERROR_CODE_MEANINGS } from "Common/Types/CallAndSMS/TwilioErrorCode";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -78,7 +78,7 @@ describe("the new words", () => {
     }
 
     expect([...(found.get(TWILIO_ERROR_CODE_LINK_TITLE) || [])]).toEqual([
-      "packages/App/FeatureSet/Dashboard/src/Components/NotificationLogs/SmsErrorCode.tsx",
+      "packages/App/FeatureSet/Dashboard/src/Components/NotificationLogs/SmsErrorCodeWords.ts",
     ]);
     expect([...(found.get(ON_CALL_LOG_DESCRIPTION) || [])]).toEqual([
       "packages/App/FeatureSet/Dashboard/src/Pages/UserSettings/OnCallLogsTimeline.tsx",

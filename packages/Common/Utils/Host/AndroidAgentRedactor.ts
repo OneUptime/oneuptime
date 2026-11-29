@@ -6,8 +6,8 @@
  * expressions, replace the same things with the same markers:
  *
  *   a payment card number (13 to 19 digits of any script, spaces or
- *     dashes allowed, a card network's first digit, and the Luhn
- *     check passed)                                             [card number]
+ *     dashes allowed - and in a URL "+", %20 or %2B (#11342) - a card
+ *     network's first digit, and the Luhn check passed)         [card number]
  *   an email address, in any script                             [email]
  *   a bearer or basic credential                                Bearer [credential]
  *   a JSON Web Token                                            [token]
@@ -55,9 +55,19 @@ const MAX_CARD_DIGITS: number = 19;
  * or dashes: a card beside another number ("4111 1111 1111 1111 12/25",
  * "1 4111 1111 1111 1111") is taken out. cardLength reads each digit by its
  * value, and only the Basic Multilingual Plane's (DIGIT_ZEROS).
+ *
+ * In a URL an app logs (#11342), a query string writes the space between a
+ * card's groups as "+" or %20 (card=4111+1111+1111+1111), and a URL inside
+ * another's escapes its "+"s once more (%2B) and starts the card right after
+ * an escaped "=" (next=%2Fpay%3Fcard%3D4111%2B1111...): each is a
+ * separator too, and a card may start right after a whole escape. Never
+ * inside one: an escape's hex digits are no card's (%2214250429702961 is
+ * the escape of a quote, then fourteen digits), so no place is right after
+ * a "%" or one hex digit of it. Redactor.kt is the same, character for
+ * character.
  */
 const CARD_START: RegExp =
-  /(?:(?<![A-Za-z0-9_.])|(?<=[0-9])(?![0-9]))(?=(\p{Nd}(?:[ -]?\p{Nd}){12,18}))/gu;
+  /(?:(?<![A-Za-z0-9_.%])|(?<=[0-9])(?![0-9])|(?<=%[0-9A-Fa-f]{2}))(?=(\p{Nd}(?:(?:[ +-]|%20|%2[Bb])?\p{Nd}){12,18}))/gu;
 
 /*
  * The first of each script's ten decimal digits in Unicode's Basic
@@ -294,7 +304,9 @@ export default class AndroidAgentRedactor {
    * At each place a card may start (CARD_START), the longest card from
    * there. A place inside a card already taken out is passed over, and so
    * is one inside a longer number: right after a digit of its own script,
-   * or after any digit when scripts may mix.
+   * or after any digit when scripts may mix - but for an escape's hex
+   * digit, which is no number's (#11342): %224111... is a quote, then the
+   * card.
    */
   private static redactCardsIn(text: string, mixed: boolean): string {
     let result: string = "";
@@ -306,6 +318,7 @@ export default class AndroidAgentRedactor {
       if (
         start < last ||
         (start > 0 &&
+          !AndroidAgentRedactor.isRightAfterAnEscape(text, start) &&
           AndroidAgentRedactor.isDigitOf(
             text.charCodeAt(start - 1),
             AndroidAgentRedactor.zeroOf(text.charCodeAt(start)),
@@ -334,8 +347,8 @@ export default class AndroidAgentRedactor {
   /*
    * How much of the text from a place is a card number: the run of a
    * card's digits there, up to where CARD_START's capture ends, or the
-   * longest part of it that ends before one of its spaces or dashes and
-   * passes. Unless scripts may mix, the run is one script's digits, and
+   * longest part of it that ends before one of its separators - a space, a
+   * dash, a "+", %20 or %2B (#11342) - and passes. Unless scripts may mix, the run is one script's digits, and
    * ends where another script's begin. The whole run counts only when what
    * comes right after it does not carry it on. Zero when none passes.
    */
@@ -359,7 +372,16 @@ export default class AndroidAgentRedactor {
     for (let index: number = start; index < end; index++) {
       const code: number = text.charCodeAt(index);
 
-      if (code === 0x20 || code === 0x2d) {
+      if (code === 0x20 || code === 0x2d || code === 0x2b) {
+        continue;
+      }
+
+      // An escaped space or "+", as a URL's query string writes one between two groups (#11342).
+      if (
+        code === 0x25 &&
+        AndroidAgentRedactor.isSeparatorEscapeAt(text, index)
+      ) {
+        index += 2;
         continue;
       }
 
@@ -394,6 +416,36 @@ export default class AndroidAgentRedactor {
     }
 
     return 0;
+  }
+
+  // Whether an ASCII character is a hex digit, as an escape's two are written.
+  private static isHexDigit(code: number): boolean {
+    return (
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x46) ||
+      (code >= 0x61 && code <= 0x66)
+    );
+  }
+
+  // Whether a place is right after a whole escape, "%" and two hex digits (#11342).
+  private static isRightAfterAnEscape(text: string, at: number): boolean {
+    return (
+      at >= 3 &&
+      text.charCodeAt(at - 3) === 0x25 &&
+      AndroidAgentRedactor.isHexDigit(text.charCodeAt(at - 2)) &&
+      AndroidAgentRedactor.isHexDigit(text.charCodeAt(at - 1))
+    );
+  }
+
+  // Whether an escaped space (%20) or "+" (%2B) starts at a place: a separator between a card's groups in a URL (#11342).
+  private static isSeparatorEscapeAt(text: string, at: number): boolean {
+    const third: number = text.charCodeAt(at + 2);
+
+    return (
+      text.charCodeAt(at) === 0x25 &&
+      text.charCodeAt(at + 1) === 0x32 &&
+      (third === 0x30 || third === 0x42 || third === 0x62)
+    );
   }
 
   // Whether the character at a place carries on a number of a script's digits: an ASCII letter, "_" or ".", or such a digit.

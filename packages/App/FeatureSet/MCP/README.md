@@ -1,13 +1,17 @@
 # OneUptime MCP Server
 
-A Model Context Protocol (MCP) server that exposes OneUptime to AI agents. It lets MCP-compatible clients (Claude, VS Code with Copilot, Cursor, and others) manage incidents, alerts, monitors, status pages, on-call, and telemetry through about 290 tools.
+A Model Context Protocol (MCP) server that exposes OneUptime to AI agents. It lets MCP-compatible clients (Claude, VS Code with Copilot, Cursor, and others) manage incidents, alerts, monitors, SLOs, on-call schedules, workflows, runbooks, status pages, services, hosts, and telemetry.
+
+By default, `/mcp` lists a curated **`core` toolset** (under 60 tools, under 50 KB) so IDE clients such as Cursor and VS Code stay well within tool-count and token budgets. Append `?toolsets=core,incidents,monitors,telemetry` (or `?toolsets=all` for the full 400+ tool catalog) to customize which tool groups are exposed.
 
 ## How it works
 
 - **Transport**: Streamable HTTP at `/mcp`. The server is **stateless** — no session IDs are issued or required, so it is safe behind load balancers and multi-replica deployments.
-- **Hosted endpoint**: `https://oneuptime.com/mcp`
+- **Hosted endpoint**: `https://oneuptime.com/mcp` (or `https://oneuptime.com/mcp?toolsets=core,incidents,monitors,telemetry`)
 - **Self-hosted endpoint**: `https://<your-host>/mcp` (served by the App container behind Nginx)
-- **Auth**: sign in with OneUptime (OAuth 2.1, per the MCP authorization specification), or a per-request API key via the `x-api-key` header or `Authorization: Bearer <key>` (scheme is case-insensitive). There is no environment-variable API key — every request carries its own credential.
+- **Toolsets**: `?toolsets=` accepts comma-separated profiles: `core` (default), `incidents`, `alerts`, `monitors`, `telemetry`, `on-call`, `status-pages`, `slos`, `workflows`, `infrastructure`, `security`, `data-security`, `data-observability`, `cloud-costs`, `setup`, and `all`.
+- **Auth**: sign in with OneUptime (OAuth 2.1, per the MCP authorization specification), or a per-request API key via the `x-api-key` header or `Authorization: Bearer <key>` (scheme is case-insensitive). There is no environment-variable API key — every request carries its own credential. On OneUptime Cloud, connecting a new MCP client and using API keys require the **Growth** plan or higher; already-connected OAuth clients act as the signed-in user and keep working.
+- **Plain Date & Color inputs**: DateTime and Color fields accept plain ISO-8601 strings (`"2026-07-04T00:00:00Z"`) and hex color strings (`"#ff0000"`, `"#f00"`) in addition to OneUptime's `{ "_type": "DateTime"|"Color", "value": ... }` envelopes, normalized automatically on the server.
 
 ## Connecting a client
 
@@ -126,9 +130,7 @@ Two settings: `DISABLE_MCP_OAUTH=true` switches the whole thing off (the routes 
 
 ### Database resources — full CRUD
 
-Each of these 27 models gets six tools: `create_`, `get_`, `list_`, `update_`, `delete_`, `count_` (e.g. `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident`, `count_incidents`):
-
-Incident, Alert, Incident Alert, Monitor, Status Page, Scheduled Maintenance Event, Team, Monitor Status, On-Call Policy, Incident State, Incident Severity, Alert State, Alert Severity, Incident State Timeline, Alert State Timeline, Incident Public Note, Incident Internal Note, Alert Internal Note, Status Page Announcement, Scheduled Maintenance State, Scheduled Maintenance State Timeline, Label, Monitor Status Event, Security Case, Security Case Note, Security Detection, Security Playbook.
+Each of the 66 `@EnableMCP()` database models gets six tools: `create_`, `get_`, `list_`, `update_`, `delete_`, `count_` (e.g. `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident`, `count_incidents`), including core SRE models such as Incident, Alert, Monitor, Status Page, Scheduled Maintenance Event, Team, On-Call Policy, On-Call Schedule, Service Level Objective, Service, Host, Workflow, Runbook, Label, plus Security, Data Security, Data Observability, and Cloud Cost models.
 
 A model none of whose fields can be changed once it is made, such as Incident Alert (an incident's link to an alert), gets no `update_` tool: it would take an `id` and change nothing, which OpenAI's plugin review flags as a tool claiming what it cannot do.
 
@@ -147,6 +149,7 @@ Purpose-built shortcuts for incident/alert response (`packages/App/FeatureSet/MC
 - `get_data_table_freshness` — whether a table Data Observability watches is fresh: fresh or late by its own rhythm, when it last changed, its open alerts, and its writers' latest runs (read-only)
 - `get_data_table_lineage` — what a table Data Observability watches is built from and what is built from it, up to five steps each way (`depth`, three by default): the tables that are late, dropped, have open alerts or whose pipeline failed first, nearest first, then the rest, the pipelines that load it from outside and the BI dashboards built on it (read-only)
 - `oneuptime_whoami` — returns the project (ID and name) the credential belongs to; for an OAuth sign-in, also who is signed in, through which client, and whether the connection is read-only
+- `get_setup_health` — returns project Setup Health findings (misconfigurations such as unrouted monitors or unverified notification channels) and recommended fixes (read-only)
 - `oneuptime_move_in_list` — moves a row of an ordered list (an incident or alert severity or state, a monitor status, a maintenance state, a postmortem or security case status, a security case priority) to another row's place, as a drag in the dashboard does: `{ resource, id, placeOfId }`, sent as the API's `POST <list>/:id/move`, answered with each row whose number changed (`Tools/MoveInList.ts`). A write of a row's number with its `update_` tool places only that row since #9650, so this is how an agent moves a row past others. One tool for every list, which takes every model with MCP tools whose rows the move request answers for; `oneuptime_list_resources` and `oneuptime_describe_resource` name it among each such resource's tools
 
 ### Setup tools
@@ -173,7 +176,7 @@ They act as the person signed in with OAuth: the monitor is theirs, the policy p
 
 - `oneuptime_help`, `oneuptime_list_resources`
 - `oneuptime_describe_resource` — one resource's fields: what each means, the filter operators its type takes, and whether it can be sorted or must be selected. Accepts the resource's name or any of its tool names (`Incident`, `list_incidents`).
-- No credential needed: `get_public_status_page_overview`, `get_public_status_page_incidents`, `get_public_status_page_scheduled_maintenance`, `get_public_status_page_announcements`
+- No credential needed: `search_docs`, `read_docs` (search and read OneUptime's built-in documentation), `get_public_status_page_overview`, `get_public_status_page_incidents`, `get_public_status_page_scheduled_maintenance`, `get_public_status_page_announcements`
 
 ### Annotations and results
 
@@ -194,7 +197,7 @@ Many clients load every tool definition before the first question, so `tools/lis
 - `create_` tools explain only the fields a call cannot leave out, and `update_` tools name and type their fields without explaining them. Every field is still listed and typed, so a client that validates a call still can.
 - Tool names, titles and annotations are unchanged.
 
-`Tests/ToolListBudget.test.ts` reads `tools/list` through the SDK's client and fails above 290,000 bytes, or for any tool above 5,000 bytes. A new model adds about 4 KB. When a change goes over, make the tools say less, or raise the budget in the same change and say why.
+`Tests/ToolListBudget.test.ts` reads `tools/list` through the SDK's client and enforces BOTH the default `core` toolset budget (<= 60 tools, <= 50,000 bytes) AND the full `?toolsets=all` catalog budget (<= 355,000 bytes, <= 5,000 bytes per tool). A new model adds about 4–5 KB to `?toolsets=all`. When a change goes over, make the tools say less, or raise the budget in the same change and say why.
 
 ## Query, sort, select, and pagination
 

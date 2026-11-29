@@ -250,9 +250,13 @@ const LOG_KINDS: ReadonlyArray<LogKindReader> = [
   logKind<SmsLog>({
     kind: WhoWasToldLogKind.SMS,
     service: SmsLogService as never,
-    select: { toNumber: true, userOnCallLogTimelineId: true },
+    // Its Error Code too: why it failed, which the card says (#11524).
+    select: { toNumber: true, userOnCallLogTimelineId: true, errorCode: true },
     where: (log: SmsLog): Partial<WhoWasToldLogRow> => {
-      return { address: log.toNumber?.toString() || undefined };
+      return {
+        address: log.toNumber?.toString() || undefined,
+        ...(log.errorCode ? { errorCode: log.errorCode.toString() } : {}),
+      };
     },
   }),
   logKind<CallLog>({

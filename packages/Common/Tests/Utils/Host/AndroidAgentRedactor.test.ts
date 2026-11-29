@@ -1190,3 +1190,101 @@ describe("its patterns", () => {
     expect(withToken).toBeGreaterThan(texts.length / 50);
   });
 });
+
+/*
+ * #11342: a card in a URL an app logs. A query string writes a space as
+ * "+" or %20, so a card typed in its groups and sent in a URL left the
+ * device with its groups joined so: GET /pay?card=4111+1111+1111+1111.
+ * Inside an escaped URL - a redirect's next= - its "+"s are escaped once
+ * more (%2B) and it starts right after an escaped "=" (%3D). Both twins
+ * take each of those out now, and still keep what is no card: one that
+ * fails the Luhn check, a timestamp, groups apart by two separators, and
+ * the hex digits of an escape glued to a number, which no card's are.
+ * Every case is the agent's own as well (RedactorTest.kt).
+ */
+describe("a card number in a URL an app logs (#11342)", () => {
+  test("is taken out with a '+' or an escaped space between its groups, as a query string writes them", () => {
+    expect(
+      redact("GET https://api.example.com/pay?card=4111+1111+1111+1111 200"),
+    ).toBe("GET https://api.example.com/pay?card=[card number] 200");
+    expect(redact("GET /pay?card=4111%201111%201111%201111&step=2")).toBe(
+      "GET /pay?card=[card number]&step=2",
+    );
+    expect(redact("POST /pay card=5500+0000+0000+0004")).toBe(
+      "POST /pay card=[card number]",
+    );
+    expect(redact("amex=3782+822463+10005")).toBe("amex=[card number]");
+    expect(redact("card=4111+1111%201111-1111;")).toBe("card=[card number];");
+  });
+
+  test("is taken out inside an escaped URL, its groups joined by an escaped '+', right after an escaped '='", () => {
+    expect(
+      redact("GET /login?next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111&x=1"),
+    ).toBe("GET /login?next=%2Fpay%3Fcard%3D[card number]&x=1");
+    expect(redact("next=%2Fpay%3Fcard%3D4111%2b1111%2b1111%2b1111")).toBe(
+      "next=%2Fpay%3Fcard%3D[card number]",
+    );
+    // Right after an escaped quote, as JSON in a URL writes one.
+    expect(redact("q=%7B%22card%22%3A%224111111111111111%22%7D")).toBe(
+      "q=%7B%22card%22%3A%22[card number]%22%7D",
+    );
+  });
+
+  test("in another script's digits too, a '+' between its groups", () => {
+    expect(redact("card=٤١١١+١١١١+١١١١+١١١١")).toBe("card=[card number]");
+  });
+
+  test("that is no card is kept", () => {
+    for (const text of [
+      // Fails the Luhn check.
+      "card=4111+1111+1111+1112",
+      // A timestamp and a count: a millisecond timestamp's first digit is no card network's.
+      "at=1795076857467%20123",
+      // Two separators between two groups are none.
+      "card=4111++1111++1111++1111",
+      "card=4111%20%201111%20%201111%20%201111",
+      // An escape of another character between its groups is no separator.
+      "card=4111%2C1111%2C1111%2C1111",
+      // Too short, and inside a word.
+      "id=4111+1111+1111",
+      "x4111+1111+1111+1111y",
+    ]) {
+      expect([text, redact(text)]).toEqual([text, text]);
+    }
+  });
+
+  test("an escape's hex digits are never read as a card's: a number glued to %22 is read after it", () => {
+    // Fourteen digits after %22, the first a 1 no card has, whose 22 and the 14 pass the Luhn check together.
+    let glued: string = "";
+
+    for (let check: number = 0; check < 10; check++) {
+      const digits: string = `1${"4250429702964".slice(0, 12)}${check}`;
+
+      if (AndroidAgentRedactor.passesLuhn(`22${digits}`)) {
+        glued = digits;
+      }
+    }
+
+    expect(glued).toHaveLength(14);
+
+    const text: string = `q=%7B%22n%22%3A%22${glued}%22%7D`;
+
+    expect(redact(text)).toBe(text);
+  });
+
+  test("a long run of '+'s and escapes between digits costs time in proportion to its length", () => {
+    for (const unit of ["4+", "4%20", "4%2B", "%2B4", "+%20", "4%2"]) {
+      const text: string = unit.repeat(
+        Math.ceil(REDACTOR_MAX_LENGTH / unit.length),
+      );
+      const timed: FastestRun<string> = fastestRun({
+        run: (): string => {
+          return redact(text);
+        },
+        limitInMs: 2000,
+      });
+
+      expect([unit, timed.inMs < 2000]).toEqual([unit, true]);
+    }
+  });
+});

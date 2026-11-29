@@ -4,6 +4,7 @@
   wixl (msitools) for amd64 and arm64:
 
     wixl -a x64 -D Arch=amd64|arm64 -D Version=<x.y.z> -D Binary=<exe> \
+      -D ProductCode=<guid> -D PackageCode=<guid> \
       -o oneuptime-infrastructure-agent-<arch>.msi oneuptime-infrastructure-agent.wxs
 
   wixl cannot build an ARM64 package, so the arm64 MSI is an x64 package
@@ -12,13 +13,20 @@
   would not: Windows Installer maps a 32-bit package's ProgramFiles64Folder
   to the 32-bit Program Files.
 
-  Upgrades. Every build has a ProductCode of its own (Id='*'), and the
-  UpgradeCode never changes: Windows finds the installed agent by it, so a
-  newer MSI removes the older version and installs itself (MajorUpgrade),
-  and an older one refuses to install over a newer. The fixed ProductCode
-  earlier versions of this installer had made Windows refuse a newer version
-  with error 1638. Builds that differ only in a fourth version field (Windows
-  compares three) replace each other too (AllowSameVersionUpgrades).
+  Upgrades. Every build has a ProductCode of its own, and the UpgradeCode
+  never changes: Windows finds the installed agent by it, so a newer MSI
+  removes the older version and installs itself (MajorUpgrade), and an older
+  one refuses to install over a newer. The fixed ProductCode earlier versions
+  of this installer had made Windows refuse a newer version with error 1638.
+  Builds that differ only in a fourth version field (Windows compares three)
+  replace each other too (AllowSameVersionUpgrades).
+
+  The ProductCode and the PackageCode are build-msi.sh's (#11504): it builds
+  with the nil UUID for both, then gives each MSI codes that are UUIDs of the
+  package, so a second build of the same commit is the same bytes and any
+  other build has other codes. Id='*' made wixl make up both for every build.
+  wixl 0.103 ignores the Package's Id and makes one up anyway, so
+  build-msi.sh sets the PackageCode in the summary information after it.
 
   The installer installs per machine (ALLUSERS=1), as an agent that runs as a
   service must. Earlier versions installed per user, and Windows only
@@ -47,7 +55,7 @@
 <Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
     <Product
         Name='OneUptime Infrastructure Agent ($(var.Arch))'
-        Id='*'
+        Id='$(var.ProductCode)'
         UpgradeCode='ABCDDCBA-7349-453F-94F6-BCB5110BA8FD'
         Language='1033'
         Codepage='1252'
@@ -55,7 +63,7 @@
         Manufacturer='HackerBay, Inc.'>
 
         <Package
-            Id='*'
+            Id='$(var.PackageCode)'
             Keywords='Installer'
             Description='OneUptime Infrastructure Agent installer'
             Manufacturer='HackerBay, Inc.'

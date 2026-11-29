@@ -133,10 +133,14 @@ const DESTINATION_NAME_SEARCH: RegExp =
 // Anything that would read the text as a pattern.
 const PATTERN_MATCHING: RegExp = /LIKE|match\(|REGEXP/i;
 
-// The addresses found, as one bound array.
-const SOURCE_IN_ADDRESSES: RegExp = /srcIp IN \(\{p\d+:Array\(String\)\}\)/;
+/*
+ * The addresses found, as one bound array.
+ * A network's addresses, kept out of ClickHouse's records (#11623): a set built from a subquery.
+ */
+const SOURCE_IN_ADDRESSES: RegExp =
+  /srcIp IN \(\(SELECT arrayJoin\(CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\)\)\)\)/;
 const DESTINATION_IN_ADDRESSES: RegExp =
-  /dstIp IN \(\{p\d+:Array\(String\)\}\)/;
+  /dstIp IN \(\(SELECT arrayJoin\(CAST\(unhex\(identity\(\{p\d+:String\}\)\), 'Array\(String\)'\)\)\)\)/;
 
 describe("every page read is held to the project, the window and the caller's devices", () => {
   test.each(allStatements(query()))(

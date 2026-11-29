@@ -258,6 +258,7 @@ export const PRODUCT_ONBOARDINGS: Record<
     name: translationKey("Services"),
     showcase: SERVICES_SHOWCASE,
     docsRoute: docs("telemetry/services"),
+    guidedSetup: TELEMETRY_GUIDED_SETUP,
   },
   [ProductKey.Databases]: {
     page: PageMap.DATABASE_SERVERS,

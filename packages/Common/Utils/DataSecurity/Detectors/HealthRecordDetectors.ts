@@ -5,6 +5,7 @@ import {
   digitsOnly,
   hasDigit,
   isPlaceholderDigits,
+  withEveryReading,
 } from "../Detector";
 
 /*
@@ -120,11 +121,17 @@ const drugCodeDetector: DataTypeDetector = {
   fieldValuePattern: /^[0-9]{4,5}-?[0-9]{3,4}-?[0-9]{1,2}$/,
 };
 
+/*
+ * Each read however it is written (withEveryReading, #11340), as a
+ * national health number is: the words that name it as a URL's query
+ * string writes them - medical+record+number=..., diagnosis%3A+E11.9 - a
+ * code after an escaped "=", and in every script's digits and fullwidth.
+ */
 export const HEALTH_RECORD_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   medicalRecordDetector,
   healthPlanDetector,
   diagnosisCodeDetector,
   drugCodeDetector,
-];
+].map(withEveryReading);
 
 export default HEALTH_RECORD_DETECTORS;

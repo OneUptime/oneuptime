@@ -621,13 +621,29 @@ describe("the ordinary order: the send's write, then Twilio's callbacks", () => 
     });
   });
 
-  test("the page's notification says Sent, with the send's message", async () => {
+  test("the page's notification says Sent, with the send's message, until the carrier reports", async () => {
+    await sendPage();
+
+    expect(timeline.get(TIMELINE_ID)).toMatchObject({
+      status: UserNotificationStatus.Sent,
+      statusMessage: `Message ID: ${MESSAGE_SID}`,
+    });
+
+    await twilioCallsBack("sent");
+
+    expect(timeline.get(TIMELINE_ID)!.statusMessage).toBe(
+      `Message ID: ${MESSAGE_SID}`,
+    );
+  });
+
+  // #11525: so a person's On-Call Logs draw it Delivered, as its log does.
+  test("once delivered, the page's notification says so: Sent, with the carrier's report", async () => {
     await sendPage();
     await twilioCallsBack("delivered");
 
     expect(timeline.get(TIMELINE_ID)).toMatchObject({
       status: UserNotificationStatus.Sent,
-      statusMessage: `Message ID: ${MESSAGE_SID}`,
+      statusMessage: `Delivery status: Delivered. Message ID: ${MESSAGE_SID}.`,
     });
   });
 });
@@ -683,12 +699,16 @@ describe("delivered, before Twilio answered the send (issue #6682)", () => {
     expect(MessagingBalance.payForSentMessage).toHaveBeenCalledTimes(1);
   });
 
-  test("the page's notification moves on from Sending to Sent, with the send's message", async () => {
+  /*
+   * The callback tells the page it was delivered (#11525), over Sending: Sent
+   * with its report, which the send's own write - over Sending only - leaves.
+   */
+  test("the page's notification moves on from Sending to Sent, with the carrier's report the send leaves in place", async () => {
     await sendPage();
 
     expect(timeline.get(TIMELINE_ID)).toMatchObject({
       status: UserNotificationStatus.Sent,
-      statusMessage: `Message ID: ${MESSAGE_SID}`,
+      statusMessage: `Delivery status: Delivered. Message ID: ${MESSAGE_SID}.`,
     });
   });
 

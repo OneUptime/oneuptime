@@ -1,6 +1,13 @@
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import { RESEND_COOLDOWN_SECONDS } from "Common/Server/Utils/ChannelVerification";
 import { SERVER_TWILIO_SETTINGS_PAGE } from "Common/Utils/Project/TwilioAccount";
+import { getCodeTextTranslator } from "Common/Server/Utils/ServerTranslation";
+import { SUPPORTED_DASHBOARD_LANGUAGE_CODES } from "Common/Types/Dashboard/DashboardLanguage";
+import { SmsEncoding, countSmsSegments } from "Common/Utils/Sms/SmsSegments";
+import {
+  VerificationCodeSmsKind,
+  getVerificationCodeSms,
+} from "Common/Utils/Sms/VerificationCodeSms";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -96,8 +103,9 @@ describe("the self-hosted Twilio guide explains how phone numbers are verified",
     },
   );
 
+  // The fourth: the SMS with the code is in the person's language (#11548).
   it.each(LANGUAGES)(
-    "%s: is three paragraphs, and names Twilio and SMS in each language",
+    "%s: is four paragraphs, and names Twilio and SMS in each language",
     (language: string) => {
       const paragraphs: Array<string> = sectionOf(language)
         .split("\n")
@@ -106,7 +114,7 @@ describe("the self-hosted Twilio guide explains how phone numbers are verified",
         .trim()
         .split(/\n\s*\n/);
 
-      expect(paragraphs).toHaveLength(3);
+      expect(paragraphs).toHaveLength(4);
       expect(sectionOf(language)).toContain("Twilio");
     },
   );
@@ -155,6 +163,59 @@ describe("what the English section claims, held to the code", () => {
   it("never the old claim that a code was sent", () => {
     for (const language of LANGUAGES) {
       expect(readPage(language)).not.toContain("We have sent a SMS");
+    }
+  });
+
+  /*
+   * The SMS with the code, in the language its person reads OneUptime in
+   * (#11548): one part in every language, GSM-7 in Latin letters and UCS-2
+   * in another script, the code at its end as plain digits.
+   */
+  it("the SMS with the code is in the person's language, in one SMS, the code at its end", () => {
+    expect(section).toContain(
+      "The SMS with the code is in the language the person reads OneUptime in, as the call is, with the code at its end as plain digits.",
+    );
+    expect(section).toContain(
+      "It fits in one SMS in every language: one written in Latin letters goes out in the GSM-7 alphabet, so a few accents, such as Spanish's ó, are left off, and one in another script, such as Russian or Japanese, in Unicode.",
+    );
+
+    for (const language of SUPPORTED_DASHBOARD_LANGUAGE_CODES) {
+      for (const kind of Object.values(VerificationCodeSmsKind)) {
+        const text: string = getVerificationCodeSms({
+          code: "482913",
+          kind: kind,
+          translator: getCodeTextTranslator(language),
+        });
+
+        expect({
+          language,
+          kind,
+          parts: countSmsSegments(text).segments,
+        }).toEqual({ language, kind, parts: 1 });
+        expect(text.endsWith("482913")).toBe(true);
+      }
+    }
+
+    // Spanish's ó is left off in GSM-7; Russian and Japanese go out in Unicode.
+    expect(
+      getVerificationCodeSms({
+        code: "482913",
+        translator: getCodeTextTranslator("es"),
+      }),
+    ).not.toContain("ó");
+    for (const language of ["es", "ru", "ja"]) {
+      expect({
+        language,
+        encoding: countSmsSegments(
+          getVerificationCodeSms({
+            code: "482913",
+            translator: getCodeTextTranslator(language),
+          }),
+        ).encoding,
+      }).toEqual({
+        language,
+        encoding: language === "es" ? SmsEncoding.Gsm7 : SmsEncoding.Ucs2,
+      });
     }
   });
 });

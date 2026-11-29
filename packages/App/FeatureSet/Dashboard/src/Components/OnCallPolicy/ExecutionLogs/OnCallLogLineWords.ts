@@ -263,6 +263,7 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
   workspaceMessageSent: string;
   sentWithMessageId: string;
   callPlaced: string;
+  callAwaitingOutcome: string;
   lastTryFailedWith: string;
 }> = {
   runScheduled: translationKey("Scheduled to start."),
@@ -308,6 +309,10 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
   workspaceMessageSent: translationKey("Message sent on {{name}}."),
   sentWithMessageId: translationKey("Sent with message ID {{id}}."),
   callPlaced: translationKey("Call placed with call ID {{id}}."),
+  // A call still ringing (#11525): Twilio will tell how it ended.
+  callAwaitingOutcome: translationKey(
+    "Call placed with call ID {{id}}. Twilio will say how it ended.",
+  ),
   lastTryFailedWith: translationKey("The last try failed with: {{error}}"),
 };
 
@@ -958,6 +963,14 @@ export function getOnCallLogOwnLineSentence(
             { setsValuesApart: true },
           )
         : null;
+    case OnCallLogLineCode.CallAwaitingOutcome:
+      return line.id
+        ? translator.translateTemplate(
+            LOG_OWN_LINE_SENTENCES.callAwaitingOutcome,
+            { id: line.id },
+            { setsValuesApart: true },
+          )
+        : null;
     case OnCallLogLineCode.SentWithMessageId:
     case OnCallLogLineCode.CallPlaced:
       return line.id
@@ -1240,16 +1253,43 @@ export function getOnCallLogNotificationWords(
   translator: Translator,
   row: OnCallLogNotificationRow,
 ): string | null {
+  return getOnCallLogNotificationLineWords(translator, {
+    statusMessage: row.statusMessage,
+    channel: getOnCallLogNotificationChannel(row),
+    isTestPage: isTestPageRow(row),
+  });
+}
+
+/*
+ * A notification's line, by the channel it went by, in the reader's words
+ * where the on-call logs word it - else null, for it to be drawn as written.
+ * Who Was Told words a message's line with it (#11524), as its card reads
+ * a log's row, not a page's.
+ */
+export function getOnCallLogNotificationLineWords(
+  translator: Translator,
+  data: {
+    statusMessage?: string | undefined;
+    channel: OnCallPageChannel | null;
+    // A test page's row: its own lines are worded there only.
+    isTestPage?: boolean | undefined;
+  },
+): string | null {
+  const isTestPage: boolean = data.isTestPage === true;
+
   return (
     getOnCallLogLineSentence(translator, {
       line: readOnCallTestPageDeliveryLine({
-        statusMessage: row.statusMessage,
-        channel: getOnCallLogNotificationChannel(row),
+        statusMessage: data.statusMessage,
+        channel: data.channel,
       }),
-      isTestPage: isTestPageRow(row),
+      isTestPage: isTestPage,
     }) ??
-    getOwnLineWords(translator, row) ??
-    getWordedLine(translator, row.statusMessage)
+    getOnCallLogOwnLineSentence(translator, {
+      line: readOnCallLogLine(data.statusMessage),
+      isTestPage: isTestPage,
+    }) ??
+    getWordedLine(translator, data.statusMessage)
   );
 }
 

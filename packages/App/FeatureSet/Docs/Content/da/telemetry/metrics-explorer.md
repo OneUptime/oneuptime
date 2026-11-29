@@ -90,6 +90,8 @@ En variabel kan skrives med eller uden sit `$`, med store eller små bogstaver. 
 
 En forespørgsel, der tæller, hvad der skete, summen eller antallet af en tæller eller et histogram, har intet datapunkt i et trin, hvor intet skete, så en formel læser den som 0 der: `$b / $a * 100` tegner 0 i et trin uden fejl. En måler, et gennemsnit eller en percentil uden datapunkt er ukendt, og formlen udelader det trin. Den udelader også et trin, som ingen af dens forespørgsler har et datapunkt i, og et, der sluttede for mindre end et minut siden, hvis sidste datapunkter stadig kan være på vej.
 
+En serie, som en collector har markeret som forældet, fordi dens scrape fejlede eller serien er forsvundet, har intet datapunkt fra det øjeblik og indtil dens næste værdi. Et diagram viser et hul der, aldrig et 0, og et gennemsnit, et minimum eller et antal for trinnet læser kun de faktiske værdier.
+
 ## Udforsk omkring et diagram
 
 Knapperne over diagrammerne arbejder med det tidsinterval, du kigger på:

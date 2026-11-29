@@ -4718,5 +4718,9 @@
   "Remove this filter": "यह फ़िल्टर हटाएँ",
   "Remove {{filter}} filter": "{{filter}} फ़िल्टर हटाएँ",
   "Filter: {{count}} applied": "फ़िल्टर: {{count}} लागू",
-  "Filter: {{count}} applied_one": "फ़िल्टर: {{count}} लागू"
+  "Filter: {{count}} applied_one": "फ़िल्टर: {{count}} लागू",
+  "Discard unsaved changes?": "सहेजे नहीं गए बदलाव रद्द करें?",
+  "Keep Editing": "संपादन जारी रखें",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

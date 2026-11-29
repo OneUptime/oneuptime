@@ -382,7 +382,9 @@ describe("the top of a page at a tablet's width (900px)", () => {
       "Quickstart",
       "How OneUptime works",
       "Glossary",
+      "Which One Do I Use?",
       "Documentation",
+      "API Reference",
     ]);
     /*
      * A tablet with a keyboard, or a laptop's narrow window, has keys: the
@@ -515,7 +517,9 @@ describe("the top of a page at a tablet's width (900px)", () => {
       localeText(germanLocale, "help.quickstart"),
       localeText(germanLocale, "help.howOneUptimeWorks"),
       localeText(germanLocale, "help.glossary"),
+      localeText(germanLocale, "help.whichOne"),
       localeText(germanLocale, "help.documentation"),
+      localeText(germanLocale, "help.apiReference"),
     ]);
     expect(
       within(learn).getByRole("menuitem", {

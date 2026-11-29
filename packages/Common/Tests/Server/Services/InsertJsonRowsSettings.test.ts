@@ -19,7 +19,6 @@ jest.mock("../../../Server/Utils/PasswordHash", () => {
 });
 
 import { getInsertJsonRowsSettings } from "../../../Server/Services/AnalyticsDatabaseService";
-import { runWithInsertDedup } from "../../../Server/Utils/AnalyticsDatabase/InsertDedupContext";
 
 /*
  * A DEDUP TOKEN RIDES ONLY A SYNCHRONOUS INSERT (#11536).
@@ -29,9 +28,8 @@ import { runWithInsertDedup } from "../../../Server/Utils/AnalyticsDatabase/Inse
  * a token that led an earlier flush drops a later flush it leads whole,
  * other inserts' rows with it (App's InsertDedupTokensAsyncClickhouse). A
  * synchronous insert keeps its own token for its own block. So an explicit
- * token makes the insert synchronous, an insert asked to be async is sent
- * without its token, and a telemetry job's ambient context never reaches
- * ClickHouse.
+ * token makes the insert synchronous and an insert asked to be async is
+ * sent without its token. No telemetry job has a token of its own (#11545).
  */
 
 describe("getInsertJsonRowsSettings", () => {
@@ -117,14 +115,6 @@ describe("getInsertJsonRowsSettings", () => {
         waitsForAsyncInsert: false,
       }),
     ).toEqual({ async_insert: 0, wait_for_async_insert: 1 });
-  });
-
-  test("a telemetry job's ambient context is never read: its inserts stay async and untokened", async () => {
-    await runWithInsertDedup("job-7", async (): Promise<void> => {
-      expect(getInsertJsonRowsSettings({ waitsForAsyncInsert: false })).toEqual(
-        { async_insert: 1, wait_for_async_insert: 0 },
-      );
-    });
   });
 
   test("the caller's settings object is left as it was", () => {

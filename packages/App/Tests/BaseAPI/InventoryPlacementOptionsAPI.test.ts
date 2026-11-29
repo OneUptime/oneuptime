@@ -9,6 +9,7 @@ import {
 } from "Common/Server/Utils/Inventory/InventoryPlacementOptions";
 import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import { meetsErrorMessageRule } from "Common/Types/Exception/ErrorMessageRule";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { InventoryPlacementLevel } from "Common/Utils/Inventory/InventoryItemPlacement";
@@ -80,6 +81,7 @@ jest.mock("Common/Server/Services/InventoryItemService", () => {
 
 import InventoryPlacementOptionsAPI, {
   INVENTORY_PLACEMENT_LEVEL_ERROR,
+  INVENTORY_PLACEMENT_NO_PROJECT_ERROR,
   INVENTORY_PLACEMENT_OPTIONS_ROUTE,
 } from "../../FeatureSet/BaseAPI/API/InventoryPlacementOptions";
 
@@ -262,8 +264,21 @@ describe("POST /inventory-item/placement-options", () => {
     const next: NextFunction = await call({
       level: InventoryPlacementLevel.Host,
     });
-    expect(refusedWith(next)).toBe("Project not found in request");
+    expect(refusedWith(next)).toBe(INVENTORY_PLACEMENT_NO_PROJECT_ERROR);
     expect(inventoryService.getPlacementOptions).not.toHaveBeenCalled();
+  });
+
+  test("its refusals say what happened in a sentence, and what to send instead", () => {
+    for (const refusal of [
+      INVENTORY_PLACEMENT_NO_PROJECT_ERROR,
+      INVENTORY_PLACEMENT_LEVEL_ERROR,
+    ]) {
+      expect(meetsErrorMessageRule(refusal)).toBe(true);
+    }
+
+    expect(INVENTORY_PLACEMENT_NO_PROJECT_ERROR).toBe(
+      "This request names no project. Send the project's ID in the tenantid header.",
+    );
   });
 
   test("a read that fails is handed on, not answered", async () => {

@@ -25,7 +25,7 @@ flowchart TB
     ack["Sie bestätigen"] -.->|"stoppt den Rest"| third
 ```
 
-Die meisten Nachrichten können den Alarm bestätigen: E-Mails, SMS und Nachrichten über WhatsApp, Telegram, Slack, Microsoft Teams und Mattermost enthalten einen Bestätigungslink, und ein Anruf bittet Sie, die 1 zu drücken. Können Sie einen Alarm nicht übernehmen, können Sie ihn über dieselben Nachrichten eskalieren, und ein Anruf bittet Sie, die 2 zu drücken: Die Richtlinie alarmiert sofort ihre nächste Stufe, und Sie werden dazu nicht mehr alarmiert. Siehe [Eine Alarmierung eskalieren](/docs/on-call/escalation-rules#eine-alarmierung-eskalieren). Jeder Alarm an Sie steht unter **Benutzereinstellungen → Bereitschaftsprotokolle**, wo **Zeitachse anzeigen** jede gesendete Nachricht zeigt und ob sie zugestellt wurde.
+Die meisten Nachrichten können den Alarm bestätigen: E-Mails, SMS und Nachrichten über WhatsApp, Telegram, Slack, Microsoft Teams und Mattermost enthalten einen Bestätigungslink, und ein Anruf bittet Sie, die 1 zu drücken. Können Sie einen Alarm nicht übernehmen, können Sie ihn über dieselben Nachrichten eskalieren, und ein Anruf bittet Sie, die 2 zu drücken: Die Richtlinie alarmiert sofort ihre nächste Stufe, und Sie werden dazu nicht mehr alarmiert. Siehe [Eine Alarmierung eskalieren](/docs/on-call/escalation-rules#eine-alarmierung-eskalieren). Jeder Alarm an Sie steht unter **Benutzereinstellungen → Bereitschaftsprotokolle**, wo **Zeitachse anzeigen** jede gesendete Nachricht zeigt und was aus ihr wurde, so wie ihr Benachrichtigungsprotokoll es angibt: **Zugestellt** für eine SMS, die ihr Netzbetreiber zugestellt hat, **Gelesen** für eine WhatsApp-Nachricht, die Sie geöffnet haben, und **Wird angerufen**, solange ein Anruf noch klingelt.
 
 ### Was ein Anruf sagt
 
@@ -50,7 +50,7 @@ Der Anruf nennt Ihr Projekt. Ein Anruf, der zu keinem Projekt gehört, etwa ein 
 
 Ein Anruf ist in der Sprache, in der Sie OneUptime nutzen, wenn das Twilio-Konto, über das er läuft, mit einer der Stimmen von OneUptime spricht: alles, was er sagt, die Antworten auf Ihre Tasten eingeschlossen, mit einer Stimme Ihrer Sprache, einer Frauenstimme, wenn die Stimme des Kontos eine Frauenstimme ist, und einer Männerstimme, wenn sie eine Männerstimme ist. Die Tasten bleiben dieselben: 1 zum Bestätigen, 2 zum Eskalieren. Ein Anruf über ein Konto, das seine Standardstimme behält, ist auf Englisch, ebenso ein Anruf an jemanden, der OneUptime auf Persisch nutzt, das keine Stimme spricht: siehe [Die Stimme, mit der Anrufe sprechen](/docs/self-hosted/twilio-integration#die-stimme-mit-der-anrufe-sprechen).
 
-Auch der Anruf, der Ihre Telefonnummer verifiziert, ist in Ihrer Sprache: Er sagt seinen Code dreimal, Ziffer für Ziffer, mit einer Pause zwischen den Ziffern. Ein Anruf über das eigene [SMS- und Anruf-Gateway](/docs/self-hosted/sms-and-call-gateway) Ihrer Installation erhält seine Worte in Ihrer Sprache, und das Gateway wählt die Stimme.
+Auch der Anruf, der Ihre Telefonnummer verifiziert, ist in Ihrer Sprache: Er sagt seinen Code dreimal, Ziffer für Ziffer, mit einer Pause zwischen den Ziffern. Das gilt auch für die SMS mit Ihrem Verifizierungscode: Der Code steht an ihrem Ende in einfachen Ziffern, und sie passt in jeder Sprache in eine einzige SMS. Ein Anruf über das eigene [SMS- und Anruf-Gateway](/docs/self-hosted/sms-and-call-gateway) Ihrer Installation erhält seine Worte in Ihrer Sprache, und das Gateway wählt die Stimme.
 
 ## Ein Ablauf für alles
 

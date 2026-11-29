@@ -1,10 +1,11 @@
 import TableColumnType from "../../../../Types/AnalyticsDatabase/TableColumnType";
+import Includes from "../../../../Types/BaseDatabase/Includes";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import { SigmaWatchlist } from "../../../../Types/SecurityEvent/SecurityWatchlist";
 import ThreatIntelIndicatorService from "../../../Services/ThreatIntelIndicatorService";
-import { SQL, Statement } from "../../AnalyticsDatabase/Statement";
+import { SQL, Statement, toArrayText } from "../../AnalyticsDatabase/Statement";
 import {
   buildIpInAnyRangeExpression,
   orAllStatements,
@@ -19,11 +20,23 @@ import {
  * match theirs (SecurityValueMatch) - whatever the case, * for any run of
  * characters, an IP address list's ranges as ranges.
  *
- *   - Values as written: `lowerUTF8(field) IN [...]`, one Array(String)
- *     parameter per 100 KiB, a hash set ClickHouse builds once per read.
+ *   - Values as written: `lowerUTF8(field) IN <a set>`, one parameter per
+ *     100 KiB, a hash set ClickHouse builds once per read.
  *   - Patterns: one LIKE each, the pattern a constant (ClickHouse reads a
  *     constant LIKE far faster than patterns taken from an array per row).
  *   - Ranges: one address check, then each range.
+ *
+ * WHAT CLICKHOUSE WRITES DOWN OF A LIST (issues #11622, #11623). A list's
+ * values - users, hosts, addresses, hashes - are a team's, and no record
+ * ClickHouse keeps may hold them: every value, pattern and range is sent
+ * kept out of the plan (Statement's keepOutOfPlan), so system.query_log,
+ * each shard's query, the Error line of a read that fails and the plan
+ * lines at Debug and Trace hold its hex. The values are a set ClickHouse
+ * builds from a subquery: `lowerUTF8(field)` is read by no index, and the
+ * set reads every value as the folded list did, in the same time. In the
+ * request URL hex takes about one and a half times the room a value took as
+ * written (a 13-character IPv4 address 32 bytes against 22, a SHA-256
+ * digest 134 against 73): a full list of 5,000 digests still fits one read.
  *   - A threat intel feed: `lowerUTF8(field) GLOBAL IN (<the feed's active
  *     indicators>)` - read where it runs, with nothing copied or bound.
  *
@@ -162,9 +175,24 @@ export function getWatchlistValueUrlBytes(value: string): number {
   return getParameterTextUrlBytes(value) + 9;
 }
 
+// What a text takes in the URL sent hex encoded: two characters a byte, none escaped.
+export function getHexTextUrlBytes(text: string): number {
+  return Buffer.byteLength(text, "utf8") * 2;
+}
+
 /*
- * Values in consecutive groups of at most `maxBytes` URL bytes each, in
- * their order: one Array(String) parameter each.
+ * What one value takes inside a list sent hex encoded, as a watchlist's
+ * values are: the hex of the value between quotes, a quote or backslash in
+ * it escaped (toArrayText), and the comma after it - the brackets around
+ * the list counted once a value, so it is never less.
+ */
+export function getWatchlistValueHexUrlBytes(value: string): number {
+  return getHexTextUrlBytes(toArrayText([value])) + 2;
+}
+
+/*
+ * Values in consecutive groups of at most `maxBytes` URL bytes each, sent
+ * hex encoded, in their order: one parameter each.
  */
 export function splitWatchlistValueParameters(
   values: ReadonlyArray<string>,
@@ -175,7 +203,7 @@ export function splitWatchlistValueParameters(
   let currentBytes: number = 0;
 
   for (const value of values) {
-    const bytes: number = getWatchlistValueUrlBytes(value);
+    const bytes: number = getWatchlistValueHexUrlBytes(value);
 
     if (current.length > 0 && currentBytes + bytes > maxBytes) {
       groups.push(current);
@@ -275,13 +303,16 @@ export function buildWatchlistTextMatch(
 ): Statement {
   const parts: Array<Statement> = [];
 
-  for (const values of splitWatchlistValueParameters(watchlist.exactValues)) {
+  for (const exactValues of splitWatchlistValueParameters(
+    watchlist.exactValues,
+  )) {
     const part: Statement = SQL`lowerUTF8(`;
     part.append(expression);
     part.append(
       SQL`) IN ${{
-        type: TableColumnType.ArrayText,
-        value: values,
+        type: TableColumnType.Text,
+        value: new Includes(exactValues),
+        keepOutOfPlan: true,
       }}`,
     );
     parts.push(part);
@@ -357,10 +388,10 @@ export function buildWatchlistArrayExpressionMatch(
 
 /*
  * What a set of watchlists sends ClickHouse at most, in the request URL:
- * every value and pattern as a parameter, every range too. An upper bound
- * - a read that names a list twice sends it twice - for a read whose SQL a
- * statement generator writes, where assertDetectionReadFits cannot see the
- * whole statement before it is sent.
+ * every value and pattern as a parameter, every range too, each hex
+ * encoded as it is sent. An upper bound - a read that names a list twice
+ * sends it twice - for a read whose SQL a statement generator writes, where
+ * assertDetectionReadFits cannot see the whole statement before it is sent.
  */
 export function getWatchlistsParameterUrlBytes(
   watchlists: ReadonlyArray<SigmaWatchlist>,
@@ -374,18 +405,17 @@ export function getWatchlistsParameterUrlBytes(
       total += perParameter;
 
       for (const value of group) {
-        total += getWatchlistValueUrlBytes(value);
+        total += getWatchlistValueHexUrlBytes(value);
       }
     }
 
     for (const pattern of watchlist.patterns) {
       total +=
-        perParameter +
-        getParameterTextUrlBytes(wildcardValueToLikePattern(pattern));
+        perParameter + getHexTextUrlBytes(wildcardValueToLikePattern(pattern));
     }
 
     for (const range of watchlist.ranges) {
-      total += perParameter + getParameterTextUrlBytes(range);
+      total += perParameter + getHexTextUrlBytes(range);
     }
   }
 

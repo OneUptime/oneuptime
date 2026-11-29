@@ -156,7 +156,7 @@ A rule rings a person on the number they verified for incoming calls in this pro
 :::steps
 1. Open **User Settings** > **Paging & Calls** > **Incoming Phone Numbers**. **Paging & Calls** is a section of the side menu that starts folded.
 2. In the **Phone Numbers for Incoming Call Routing** card, click **Add Phone Number for Incoming Call Routing** and enter the number with its country code, such as `+15551234567`.
-3. Enter the 6-digit code OneUptime sends to it by SMS under **Verification Code**, and click **Verify**. **Send a new code** sends another one.
+3. Enter the 6-digit code OneUptime sends to it by SMS, in the language you read OneUptime in, under **Verification Code**, and click **Verify**. **Send a new code** sends another one.
 :::
 
 Each person can have one verified number per project. To change it, delete the old number first. These numbers are separate from the phone numbers under **Notification Methods**, which on-call pages use. See [Notification Methods](/docs/notifications/notification-methods).
@@ -169,17 +169,24 @@ Open the policy and choose **Settings** under **Advanced** in its side menu. It 
 
 - **Answer Calls**: **Answer calls to this policy's numbers** saves as soon as you flip it. Off, callers hear that the line is not available and nobody is rung; its numbers, rules and call logs are kept. Turning it off asks first, with **Stop answering calls**. While it is off, the policy's **Overview** says so, with **Start answering calls** to turn it back on.
 - **Repeat Policy**: what happens when nobody answers after the last rule. **Edit** asks **If nobody answers after the last rule**: **End the call**, or **Ring again from the first rule** and **How many more times?**.
-- **Voice Messages**: what callers hear. **Edit Messages** changes them.
+- **Voice Messages**: what callers hear, and the language they are written in. **Edit Messages** changes them.
 
 | Setting | What it does | For a new policy |
 | --- | --- | --- |
 | **Greeting Message** | Read out when someone calls, before anyone is rung. | "Please wait while we connect you to the on-call engineer." |
 | **No Answer Message** | Read out when every rule rang and nobody answered, before the call ends. | "No one is available. Please try again later." |
 | **No One Available Message** | Read out when nobody can be rung, such as when nobody is on call. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Language** | The language the messages are written in, which callers hear them in. Under **More fields** in **Edit Messages**. | English |
 | **Answer calls to this policy's numbers** | Off, every caller hears "Sorry, this service is currently disabled." and the call ends. | On |
 | **If nobody answers after the last rule** | **End the call**, or **Ring again from the first rule**. | **End the call** |
 
-Twilio reads the messages out with a text-to-speech voice, so write them as you want them to sound. A message left empty is read out in OneUptime's own words, which the card shows in its place.
+Twilio reads the messages out with a text-to-speech voice, so write them as you want them to sound. A message left empty is read out in OneUptime's own words, which the card shows in its place. Those words, and a message you have not changed since the policy was created, are marked **Default**.
+
+### Messages in your language
+
+Write the messages in your team's language and choose it under **Language**: callers hear them in a voice of that language, a woman's if the policy's Twilio config speaks with a woman's voice and a man's if it speaks with a man's. OneUptime's own words in the call are said in it too: a message left empty, "Connecting you to the next available engineer." before the next person is rung, and the line of a policy that does not answer calls. Under the language, the card names the voice that speaks it, such as **Spoken by Vicki · Amazon Polly.**
+
+A Twilio config that keeps its account's default voice speaks English only, so its calls are in English whatever the language, and the card says so. Choose a voice for it in **Call Voice**: see [The voice calls speak with](/docs/self-hosted/twilio-integration#the-voice-calls-speak-with). Every language a call can be spoken in is offered; Persian is not, because no voice speaks it. A policy whose language is English, which every policy is until you choose another, sounds as it always has.
 
 ## Call logs
 
@@ -241,6 +248,8 @@ A team's block with no labels on one of these permissions takes it away. For any
 | Call logs, read only | `/api/incoming-call-log` |
 
 A rule created through the API without `escalateAfterSeconds` rings for 20 seconds, and so does one Terraform creates without `escalate_after_seconds`.
+
+A policy's messages are its `greetingMessage`, `noAnswerMessage` and `noOneAvailableMessage`, and their language is its `greetingLanguage`: `de`, `ja`, `zh-TW` or another language a call can be spoken in, or empty for English. A language no call can be spoken in is refused.
 
 ### Escalation rule settings
 

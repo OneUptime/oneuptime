@@ -136,6 +136,11 @@ import {
 } from "Common/Types/Cloud/CloudCommitments";
 import { ELASTIC_BEANSTALK_ENVIRONMENT_TAG } from "Common/Types/Cloud/CloudPlatformCosts";
 import {
+  CloudCostDimension,
+  isCloudCostColumnDimension,
+} from "Common/Types/Cloud/CloudCostBreakdowns";
+import { getCloudCostDimensionOptions } from "../../../FeatureSet/Dashboard/src/Components/Cloud/CloudCostBreakdown";
+import {
   AWS_SAVINGS_ACTIONS_CLEAN_UP_ACTIONS,
   AWS_SAVINGS_ACTIONS_POLICY_NAME,
   AWS_SAVINGS_ACTIONS_RESIZE_ACTIONS,
@@ -1886,8 +1891,30 @@ describe("Cloud Costs and Savings", () => {
         `{ label: translationKey("${label}"), value: "${value}" }`,
       );
     }
+    /*
+     * And as many more ways as the card offers that are no column of the
+     * costs, counted from its own breakdowns: four since cost groups came
+     * (#11625). CloudCostBreakdownDocs holds a bullet for each.
+     */
+    const moreWays: number = getCloudCostDimensionOptions(false).filter(
+      (option: { value: CloudCostDimension }): boolean => {
+        return !isCloudCostColumnDimension(option.value);
+      },
+    ).length;
+    const countWord: string | undefined = [
+      "zero",
+      "one",
+      "two",
+      "three",
+      "four",
+      "five",
+      "six",
+      "seven",
+    ][moreWays];
+
+    expect(moreWays).toBeGreaterThan(2);
     expect(where).toContain(
-      "**Cloud → Spend → Costs** breaks a period's spend down by service, Region, account or resource, and three more ways:",
+      `**Cloud → Spend → Costs** breaks a period's spend down by service, Region, account or resource, and ${countWord} more ways:`,
     );
     // An Elastic Beanstalk environment's resources, by the tag AWS gives them.
     expect(ELASTIC_BEANSTALK_ENVIRONMENT_TAG).toBe(
@@ -1912,12 +1939,13 @@ describe("Cloud Costs and Savings", () => {
     expect(where).toContain(
       "A cost keeps the tags it had when it was read: a Google Cloud billing export's labels, else the tags of the resource it is billed to, which on AWS needs Costs per resource.",
     );
-    // The rest, under the list.
+    // The rest, under the list: a cost group's too since #11625.
     expect(options).toContain(
       '"{{amount}} is not in an App Platforms environment."',
     );
+    expect(options).toContain('"{{amount}} is in no group."');
     expect(where).toContain(
-      "Under the list, the card says what the rest came to: what is in no environment, what an environment is billed as a whole, or what does not carry the tag.",
+      "Under the list, the card says what the rest came to: what is in no environment, what an environment is billed as a whole, what does not carry the tag, or what is in no group.",
     );
     /*
      * Read again once, as far back as a first read: for their tags (2),

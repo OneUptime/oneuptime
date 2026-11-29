@@ -64,6 +64,10 @@ import { registerToolHandlers } from "../Handlers/ToolHandler";
 import { McpServer, createMCPServerInstance } from "../Server/MCPServer";
 import { DESCRIBE_RESOURCE_TOOL_NAME } from "../Tools/HelperTools";
 import { generateAllTools } from "../Tools/ToolGenerator";
+import {
+  CORE_TOOLSET_MAX_TOOLS,
+  filterToolsByToolsets,
+} from "../Tools/Toolsets";
 import McpCredentialUtil from "../Types/McpCredential";
 import { McpToolInfo } from "../Types/McpTypes";
 import ModelType from "../Types/ModelType";
@@ -132,9 +136,21 @@ import ModelType from "../Types/ModelType";
  * (6e799311ccb), which took the answer to 320,346. Those enums are what
  * the API accepts, so the cut was where a description said them again: a
  * reconciliation's two measures, a custom data type's sensitivity and
- * oneuptime_help's topic, by 215 bytes, to 320,131.
+ * oneuptime_help's topic, by 215 bytes, to 320,131. 355,000 on 2026-11-29
+ * (#11689): six missing core SRE models joined the catalog (Service Level
+ * Objective, On-Call Schedule, Workflow, Runbook, Service and Host: 36 CRUD
+ * tools), plus get_setup_health, search_docs and read_docs, and DateTime and
+ * Color fields now accept either a plain ISO-8601/hex string or the API's
+ * {_type, value} envelope via anyOf — taking the full ?toolsets=all catalog to
+ * ~351,228 bytes. At the same time, the default `/mcp` endpoint now serves the
+ * curated `core` profile (<= 60 tools, <= 50,000 bytes, tested below), so IDE
+ * clients like VS Code and Cursor stay well below their tool-count and token
+ * limits out of the box.
  */
-const MAX_TOOLS_LIST_BYTES: number = 320_250;
+const MAX_TOOLS_LIST_BYTES: number = 355_000;
+
+// The budget for the default curated `core` profile served at `/mcp`.
+const MAX_CORE_TOOLS_LIST_BYTES: number = 50_000;
 
 // The most any one tool may take of it.
 const MAX_TOOL_BYTES: number = 5_000;
@@ -407,7 +423,7 @@ describe("tools/list stays small enough for a client to load", () => {
     }
   });
 
-  test("a typed value keeps the shape the API reads, though its example is gone", () => {
+  test("a typed value accepts plain DateTime/Color strings as well as the API envelope", () => {
     const declaredAt: Record<string, unknown> | undefined = findTool(
       "create_incident",
     ).inputSchema.properties?.["declaredAt"] as
@@ -415,27 +431,53 @@ describe("tools/list stays small enough for a client to load", () => {
       | undefined;
 
     expect(declaredAt).toEqual({
-      type: "object",
-      properties: {
-        _type: { type: "string", enum: ["DateTime"] },
-        value: { type: "string" },
-      },
-      required: ["_type", "value"],
+      anyOf: [
+        { type: "string" },
+        {
+          type: "object",
+          properties: {
+            _type: { type: "string", enum: ["DateTime"] },
+            value: { type: "string" },
+          },
+          required: ["_type", "value"],
+        },
+      ],
     });
 
-    const check: (input: unknown) => { valid: boolean } =
-      new AjvJsonSchemaValidator().getValidator(
-        findTool("update_label").inputSchema as never,
-      );
+    const validator: AjvJsonSchemaValidator = new AjvJsonSchemaValidator();
+    const checkIncident: (input: unknown) => { valid: boolean } =
+      validator.getValidator(findTool("create_incident").inputSchema as never);
+    const checkLabel: (input: unknown) => { valid: boolean } =
+      validator.getValidator(findTool("update_label").inputSchema as never);
 
     expect(
-      check({
+      checkIncident({
+        title: "Outage",
+        incidentSeverityId: "550e8400-e29b-41d4-a716-446655440000",
+        declaredAt: "2026-07-04T00:00:00Z",
+      }).valid,
+    ).toBe(true);
+    expect(
+      checkIncident({
+        title: "Outage",
+        incidentSeverityId: "550e8400-e29b-41d4-a716-446655440000",
+        declaredAt: { _type: "DateTime", value: "2026-07-04T00:00:00Z" },
+      }).valid,
+    ).toBe(true);
+    expect(
+      checkLabel({
+        id: "550e8400-e29b-41d4-a716-446655440000",
+        color: "#ff0000",
+      }).valid,
+    ).toBe(true);
+    expect(
+      checkLabel({
         id: "550e8400-e29b-41d4-a716-446655440000",
         color: { _type: "Color", value: "#ff0000" },
       }).valid,
     ).toBe(true);
     expect(
-      check({
+      checkLabel({
         id: "550e8400-e29b-41d4-a716-446655440000",
         color: { _type: "Name", value: "#ff0000" },
       }).valid,
@@ -450,5 +492,61 @@ describe("tools/list stays small enough for a client to load", () => {
         return validator.getValidator(tool.inputSchema as never);
       }).not.toThrow();
     }
+  });
+});
+
+describe("default core toolset stays small enough for IDE MCP clients", () => {
+  const allTools: Array<McpToolInfo> = generateAllTools();
+  const coreTools: Array<McpToolInfo> = filterToolsByToolsets(allTools, [
+    "core",
+  ]);
+
+  let listing: ListToolsResult | undefined;
+  let mcpServer: McpServer | undefined;
+  let client: Client | undefined;
+
+  beforeAll(async () => {
+    const [clientTransport, serverTransport]: [
+      InMemoryTransport,
+      InMemoryTransport,
+    ] = InMemoryTransport.createLinkedPair();
+
+    mcpServer = createMCPServerInstance();
+    registerToolHandlers(
+      mcpServer,
+      allTools,
+      McpCredentialUtil.none(),
+      coreTools,
+    );
+    await mcpServer.connect(serverTransport);
+
+    client = new Client({
+      name: "core-toolset-budget-test",
+      version: "1.0.0",
+    });
+    await client.connect(clientTransport);
+
+    listing = await client.listTools();
+  });
+
+  afterAll(async () => {
+    await client?.close();
+    await mcpServer?.close();
+  });
+
+  test(`core toolset lists at most ${CORE_TOOLSET_MAX_TOOLS} tools`, () => {
+    const listedTools: Array<Tool> = listing?.tools || [];
+    expect(listedTools.length).toBeGreaterThanOrEqual(40);
+    expect(listedTools.length).toBeLessThanOrEqual(CORE_TOOLSET_MAX_TOOLS);
+  });
+
+  test(`core toolset answer is at most ${MAX_CORE_TOOLS_LIST_BYTES} bytes`, () => {
+    const bytes: number = bytesOf({ result: listing, jsonrpc: "2.0", id: 1 });
+    expect({ bytes, withinBudget: bytes <= MAX_CORE_TOOLS_LIST_BYTES }).toEqual(
+      {
+        bytes,
+        withinBudget: true,
+      },
+    );
   });
 });

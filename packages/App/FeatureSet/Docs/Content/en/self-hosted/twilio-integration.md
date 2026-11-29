@@ -188,7 +188,7 @@ An on-call page's call to someone who reads OneUptime in another language is in 
 | Arabic | `Google.ar-XA-Wavenet-A` | `Google.ar-XA-Wavenet-B` |
 | Persian | None: calls are in English | None: calls are in English |
 
-Neither Amazon Polly nor Google has a Persian voice, so a call to someone who reads OneUptime in Persian is in English, as is every call through an account that keeps its default voice, which speaks English only. A call's log keeps what the call said, in the language it said it. The call that verifies a phone number is in the language of the person whose number it is too: it says its code one digit at a time, with a pause between digits, three times. So are **Send Test Call** and the test call on **Admin Dashboard > Settings > Call and SMS**, in the language of the person who sends them. An incoming call policy's greetings are in English. Through your own [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway), a call is handed its words in English and in the person's language, Persian included, and your gateway chooses the voice.
+Neither Amazon Polly nor Google has a Persian voice, so a call to someone who reads OneUptime in Persian is in English, as is every call through an account that keeps its default voice, which speaks English only. A call's log keeps what the call said, in the language it said it. The call that verifies a phone number is in the language of the person whose number it is too: it says its code one digit at a time, with a pause between digits, three times. So are **Send Test Call** and the test call on **Admin Dashboard > Settings > Call and SMS**, in the language of the person who sends them. An incoming call policy's greetings are spoken in the language its team says they are written in, by that language's voice of the kind the account's is: see [Messages in your language](/docs/on-call/incoming-call-policy#messages-in-your-language). Through your own [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway), a call is handed its words in English and in the person's language, Persian included, and your gateway chooses the voice.
 
 #### Projects that choose their own voice
 
@@ -292,6 +292,8 @@ Adding a phone number for SMS or calls sends its verification code straight away
 When no code can be sent, the dialog says why instead of claiming one was sent: for example, that no Twilio account is set up, until a project default configuration or the installation-wide configuration above exists. A number whose first code cannot be sent is not added, and the form shows the reason, such as Twilio refusing a destination country.
 
 A number verified for SMS is also verified for calls, with no second code. Verifying by call does not verify SMS, because a number that takes calls, such as a landline, cannot always receive texts. If Twilio accepts a code that never arrives, the project's SMS log shows its delivery status.
+
+The SMS with the code is in the language the person reads OneUptime in, as the call is, with the code at its end as plain digits. It fits in one SMS in every language: one written in Latin letters goes out in the GSM-7 alphabet, so a few accents, such as Spanish's ó, are left off, and one in another script, such as Russian or Japanese, in Unicode.
 
 ## Next steps
 

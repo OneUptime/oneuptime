@@ -99,6 +99,15 @@ export interface CardButtonSchema {
 export type CardHeaderLayout = "default" | "stacked" | "toolbar";
 
 /*
+ * How the card is framed:
+ * - "card" (default): a bordered white card box with rounded corners and shadow.
+ * - "section": a lightweight hairline-divided section with no heavy outer box,
+ *   letting settings pages group related sections cleanly without stacking
+ *   heavy bordered cards.
+ */
+export type CardVariant = "card" | "section";
+
+/*
  * Every layout, for the tests that hold each of them to the rule above: a
  * Record, so a layout added to the type cannot be left out of the list.
  */
@@ -121,6 +130,7 @@ export interface ComponentProps {
   bodyClassName?: string | undefined;
   rightElement?: ReactElement | undefined;
   headerLayout?: CardHeaderLayout | undefined;
+  variant?: CardVariant | undefined;
   /*
    * The card is as tall as the box it is in, and its body takes the height
    * the header leaves - for cards that share a grid row, so the row ends on
@@ -474,6 +484,15 @@ export const CARD_FRAME_CLASS_NAME: string =
  */
 export const CARD_SECTION_CLASS_NAME: string = "border-t border-gray-200";
 
+/*
+ * Standalone lightweight section variant (variant="section"): hairline top
+ * divider between sibling sections without a heavy outer card box or shadow.
+ */
+export const CARD_STANDALONE_SECTION_CLASS_NAME: string =
+  "border-t border-gray-200 first:border-t-0";
+
+export const CARD_STANDALONE_SECTION_PADDING_CLASS_NAME: string = "py-6";
+
 export const CARD_PADDING_CLASS_NAME: string = "py-6 px-5 md:px-6";
 
 // A card with no header of its own (isHeaderHidden): nothing above its body.
@@ -563,6 +582,7 @@ const Card: FunctionComponent<ComponentProps> = (
   const { translateValue } = useTranslateValue();
   const translator: Translator = useTranslator();
   const isSection: boolean = useIsCardSection();
+  const isSectionVariant: boolean = !isSection && props.variant === "section";
   const isGridCell: boolean = useIsCardGridCell();
   /*
    * In CardFormSections: a section of the form it is drawn in - unless it
@@ -653,7 +673,7 @@ const Card: FunctionComponent<ComponentProps> = (
   };
 
   const titleClassName: string =
-    isSection || isFormSection
+    isSection || isSectionVariant || isFormSection
       ? CARD_SECTION_TITLE_CLASS_NAME
       : CARD_TITLE_CLASS_NAME;
 
@@ -982,7 +1002,8 @@ const Card: FunctionComponent<ComponentProps> = (
    * says otherwise. Without either every class below is exactly what it
    * was, so no other card changes.
    */
-  const fillsHeight: boolean = (props.fillHeight ?? isGridCell) && !isSection;
+  const fillsHeight: boolean =
+    (props.fillHeight ?? isGridCell) && !isSection && !isSectionVariant;
   /*
    * The card of a CardGrid cell also lines its body up with the cards
    * beside it (CARD_IN_ROW_CLASS_NAME); a card that fills a box of any
@@ -996,9 +1017,13 @@ const Card: FunctionComponent<ComponentProps> = (
       (isInRow ? CARD_IN_ROW_BODY_OFFSET_CLASS_NAME : "mt-4");
   const paddingClassName: string = isFormSection
     ? CARD_FORM_SECTION_PADDING_CLASS_NAME
-    : isHeaderHidden
-      ? CARD_HEADERLESS_PADDING_CLASS_NAME
-      : CARD_PADDING_CLASS_NAME;
+    : isSectionVariant
+      ? isHeaderHidden
+        ? "pb-6"
+        : CARD_STANDALONE_SECTION_PADDING_CLASS_NAME
+      : isHeaderHidden
+        ? CARD_HEADERLESS_PADDING_CLASS_NAME
+        : CARD_PADDING_CLASS_NAME;
 
   const getFilledClassName: (
     own: string,
@@ -1048,14 +1073,19 @@ const Card: FunctionComponent<ComponentProps> = (
     </div>
   );
 
-  if (isSection) {
+  if (isSection || isSectionVariant) {
     return (
       <div
         id={placeId}
         style={getCardAnchorStyle(placeId, true)}
         data-testid="card"
         data-card-surface="section"
-        className={`${CARD_SECTION_CLASS_NAME} ${props.className || ""}`}
+        data-card-variant={isSectionVariant ? "section" : undefined}
+        className={`${
+          isSectionVariant
+            ? CARD_STANDALONE_SECTION_CLASS_NAME
+            : CARD_SECTION_CLASS_NAME
+        } ${props.className || ""}`}
       >
         {content}
       </div>

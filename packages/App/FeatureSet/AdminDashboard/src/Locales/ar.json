@@ -4718,5 +4718,9 @@
   "Remove this filter": "إزالة عامل التصفية هذا",
   "Remove {{filter}} filter": "إزالة عامل التصفية {{filter}}",
   "Filter: {{count}} applied": "تصفية: {{count}} من عوامل التصفية مطبّقة",
-  "Filter: {{count}} applied_one": "تصفية: {{count}} عامل تصفية مطبّق"
+  "Filter: {{count}} applied_one": "تصفية: {{count}} عامل تصفية مطبّق",
+  "Discard unsaved changes?": "هل تريد تجاهل التغييرات غير المحفوظة؟",
+  "Keep Editing": "متابعة التعديل",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

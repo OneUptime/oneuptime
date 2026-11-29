@@ -1,3 +1,4 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import PushNotificationLevelControl from "../PushNotificationLevelControl";
 import PushRepeatControl from "../PushRepeatControl";
 import LeaveWithoutSavingQuestion from "../../UnsavedChanges/LeaveWithoutSavingQuestion";
@@ -895,6 +896,7 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
     <div data-testid="paging-ladder">
       <Card
         title={props.title}
+        titleGlossaryTerm={GlossaryTerm.HowToReachMe}
         description={props.description}
         buttons={headerButtons.length > 0 ? headerButtons : undefined}
       >

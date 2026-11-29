@@ -219,19 +219,39 @@ const unicodeEmailDetector: DataTypeDetector = {
   ...emailDetector,
   pattern: UNICODE_EMAIL_PATTERN,
   prefilter: UNICODE_EMAIL_PREFILTER,
+  /*
+   * As a query string reads a text too: the pattern takes no space, so
+   * what it finds there is one of the text's own runs of characters, which
+   * the same expression takes (#11340).
+   */
+  plusAsSpacePrefilter: UNICODE_EMAIL_PREFILTER,
 };
 
 /*
+ * An address read however it is written (withEveryReading, #11340): with
+ * its escapes read and typed in fullwidth, as before, and as a URL's query
+ * string reads it, the words beside it written so - contact+email=... - in
+ * every script's digits too. Its "+" is its own (jane+news@example.com,
+ * readsPlusAsItsOwn): a text a form wrote is read with its escapes alone
+ * too, so an address escaped but for its "+" is found whole.
+ */
+function readAsAnAddressIsWritten(
+  detector: DataTypeDetector,
+): DataTypeDetector {
+  return { ...withEveryReading(detector), readsPlusAsItsOwn: true };
+}
+
+/*
  * WHAT DATA SECURITY CALLS AN EMAIL ADDRESS: an address in ASCII, and one
- * in any script, each read percent-encoded too. An Email Address scrub rule
- * hides what these find, as well as what its own pattern does
+ * in any script, each read however it is written. An Email Address scrub
+ * rule hides what these find, as well as what its own pattern does
  * (Utils/Telemetry/ScrubBuiltInPatterns.ts), so a finding and the rule that
  * covers it never disagree on what an address is.
  */
 export const EMAIL_ADDRESS_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   emailDetector,
   unicodeEmailDetector,
-];
+].map(readAsAnAddressIsWritten);
 
 /*
  * ITU-T E.164 country calling codes that are in use. A "+" number whose
@@ -1434,9 +1454,27 @@ const ipv6Detector: DataTypeDetector = {
  * address is (#10393). Both read a text with its percent-escapes read too,
  * so an address in an encoded URL is found and hidden alike (#10467).
  */
+/*
+ * An IP address read however it is written (withEveryReading, #11340): as
+ * a URL's query string reads it - client+ip=... - in every script's digits
+ * and typed wholly in fullwidth, １９２．０．２．１ as an input method types
+ * one. A candidate glued to an escape's digits as written is taken as it
+ * always was (takesWhatIsGluedToAnEscape): 99%2001::1 may be a percent sign
+ * glued to an address, an IPv6 zone is written beside one.
+ */
+const IPV6_DETECTOR: DataTypeDetector = {
+  ...withEveryReading(ipv6Detector),
+  takesWhatIsGluedToAnEscape: true,
+};
+
+const IPV4_DETECTOR: DataTypeDetector = {
+  ...withEveryReading(ipv4Detector),
+  takesWhatIsGluedToAnEscape: true,
+};
+
 export const IP_ADDRESS_DETECTORS: ReadonlyArray<DataTypeDetector> = [
-  ipv6Detector,
-  ipv4Detector,
+  IPV6_DETECTOR,
+  IPV4_DETECTOR,
 ];
 
 const MAC_PATTERN: RegExp =
@@ -1661,7 +1699,7 @@ export const POSTAL_CODE_DETECTORS: ReadonlyArray<DataTypeDetector> = [
 export const COORDINATE_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   coordinatePairDetector,
   singleCoordinateDetector,
-];
+].map(withEveryReading);
 
 /*
  * A postal code and a date of birth read however they are written
@@ -1670,26 +1708,25 @@ export const COORDINATE_DETECTORS: ReadonlyArray<DataTypeDetector> = [
  * postcode's digits in fullwidth ones its own - and in a URL (#11199):
  * postcode=SW1A+2AA, dob=12%2F03%2F1985, date+of+birth=... And a street
  * address, whose words a URL writes apart by %20 or "+" too:
- * address=10+Downing+Street.
+ * address=10+Downing+Street. And every other value of a person's or a
+ * device's here (#11340): a MAC address its colons escaped,
+ * mac=00%3A1a%3A2b%3A3c%3A4d%3A5e, a coordinate pair its comma,
+ * ll=37.7749%2C-122.4194, an advertising ID after its words written
+ * ad+id=, a vehicle identification number after vin%3D.
  */
 export const CONTACT_DETECTORS: ReadonlyArray<DataTypeDetector> = [
-  emailDetector,
-  unicodeEmailDetector,
+  ...EMAIL_ADDRESS_DETECTORS,
   ...PHONE_NUMBER_DETECTORS,
-  {
-    ...streetAddressDetector,
-    readsPercentEncoded: true,
-    readsPlusAsSpace: true,
-  },
+  withEveryReading(streetAddressDetector),
   ...POSTAL_CODE_DETECTORS,
   withEveryReading(numericBirthDateDetector),
   withEveryReading(writtenBirthDateDetector),
-  ipv4Detector,
-  ipv6Detector,
-  macDetector,
-  advertisingIdDetector,
+  IPV4_DETECTOR,
+  IPV6_DETECTOR,
+  withEveryReading(macDetector),
+  withEveryReading(advertisingIdDetector),
   ...COORDINATE_DETECTORS,
-  vinDetector,
+  withEveryReading(vinDetector),
 ];
 
 export default CONTACT_DETECTORS;

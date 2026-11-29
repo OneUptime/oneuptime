@@ -106,7 +106,12 @@ import StatusPageResourceService from "../../../Services/StatusPageResourceServi
 import ModelPermission from "../../../Types/Database/Permissions/Index";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import { getQuerySettings } from "../../AnalyticsDatabase/QuerySettingsHelper";
-import { SQL, Statement } from "../../AnalyticsDatabase/Statement";
+import {
+  SQL,
+  Statement,
+  StatementParameter,
+  keptOutList,
+} from "../../AnalyticsDatabase/Statement";
 import NetworkTrafficSummaryUtil from "../../NetworkFlow/NetworkTrafficSummary";
 import SecurityConnections, {
   FactRelation,
@@ -281,9 +286,16 @@ export function buildFlowPeersStatement(data: {
   devices: TelemetryServiceFilter;
   limit: number;
 }): Statement {
-  const addresses: { type: TableColumnType; value: Array<string> } = {
+  /*
+   * The case's addresses are kept out of every record ClickHouse keeps
+   * (#11623): hex, decoded as the read runs where no index reads them,
+   * and a set built from a subquery where the bloom filters over srcIp and
+   * dstIp do - which prunes as the folded list did.
+   */
+  const addresses: StatementParameter = {
     type: TableColumnType.ArrayText,
     value: data.addresses,
+    keepOutOfPlan: true,
   };
 
   const statement: Statement = SQL`SELECT if(has(${addresses}, srcIp), srcIp, dstIp) AS caseAddress, if(has(${addresses}, srcIp), dstIp, srcIp) AS peerAddress, if(has(${addresses}, srcIp), 'out', 'in') AS direction, sum(octets) AS bytes, sum(packets) AS packets, max(flowStartAt) AS lastSeen FROM ${AnalyticsTableName.NetworkFlow} WHERE projectId = ${{
@@ -295,7 +307,7 @@ export function buildFlowPeersStatement(data: {
   }} AND flowStartAt < ${{
     type: TableColumnType.DateTime64,
     value: data.end,
-  }} AND (has(${addresses}, srcIp) OR has(${addresses}, dstIp))`;
+  }} AND (srcIp IN ${keptOutList(data.addresses)} OR dstIp IN ${keptOutList(data.addresses)})`;
 
   TelemetryReadScopeUtil.appendServiceFilter(
     statement,
@@ -336,10 +348,7 @@ export function buildReachedRequestsStatement(data: {
   }} AND time <= ${{
     type: TableColumnType.DateTime64,
     value: data.end,
-  }} AND principalIp IN (${{
-    type: TableColumnType.Text,
-    value: new Includes(data.addresses),
-  }}) AND requestOutcome IN (${{
+  }} AND principalIp IN ${keptOutList(data.addresses)} AND requestOutcome IN (${{
     type: TableColumnType.Text,
     value: new Includes([
       SecurityEventRequestOutcome.ReachedApp,
@@ -396,10 +405,7 @@ export function buildEdgeActivityStatement(data: {
   }} AND time <= ${{
     type: TableColumnType.DateTime64,
     value: data.end,
-  }} AND principalIp IN (${{
-    type: TableColumnType.Text,
-    value: new Includes(data.addresses),
-  }}) AND classUid = ${{
+  }} AND principalIp IN ${keptOutList(data.addresses)} AND classUid = ${{
     type: TableColumnType.Number,
     value: HTTP_ACTIVITY_CLASS_UID,
   }}`;

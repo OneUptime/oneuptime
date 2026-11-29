@@ -8,6 +8,12 @@ Algunas cosas en OneUptime se parecen. Esta página pone cada conjunto lado a la
 - [¿Grupo de monitores, servicio o etiqueta?](#grupo-de-monitores-servicio-o-etiqueta): Cómo agrupar lo que monitorizas.
 - [¿Sonda, agente, colector o Runner?](#sonda-agente-colector-o-runner): Qué instalar, y la clave que usa cada uno.
 - [¿Panel, panel público o página de estado?](#panel-panel-público-o-página-de-estado): Qué compartir, y con quién.
+- [¿Monitor de Servidor / VM o Hosts?](#monitor-de-servidor-vm-o-hosts): Dos formas de vigilar una máquina.
+- [¿Monitor de Sitio Web, API, Sintético o Real User Monitoring?](#monitor-de-sitio-web-api-sintético-o-real-user-monitoring): Cómo vigilar lo que ven tus usuarios.
+- [¿Filtro de descarte, regla de limpieza, pipeline de logs o Scrub It?](#filtro-de-descarte-regla-de-limpieza-pipeline-de-logs-o-scrub-it): Dónde filtrar, ocultar o transformar telemetría.
+- [¿Qué función de IA debo usar?](#qué-función-de-ia-debo-usar): Todas las capacidades de IA en OneUptime, lado a lado.
+- [¿Cloud, App Platforms o Serverless?](#cloud-app-platforms-o-serverless): Qué vista de nube abrir.
+- [¿Qué producto de bases de datos debo usar?](#qué-producto-de-bases-de-datos-debo-usar): Observabilidad, salud, consultas SQL, calidad de datos y seguridad.
 :::
 
 ## ¿Incidente, alerta u otro tipo de problema?
@@ -80,6 +86,84 @@ Elige según quién deba verlo.
 | [Página de estado](/docs/status-pages/index) | Tus clientes, en público, o solo los usuarios privados que dejes entrar. | Los clientes quieren saber si tus servicios funcionan, y que se les avise de incidentes y mantenimientos. |
 
 Una página de estado habla en incidentes y con los nombres que das a tus monitores; un panel muestra las cifras que hay detrás.
+
+## ¿Monitor de Servidor / VM o Hosts?
+
+Ambos rastrean CPU, memoria, discos y procesos en una máquina. Elige según si quieres un monitor simple de disponibilidad con criterios o telemetría completa de hosts.
+
+| Opción | Qué te ofrece | Úsalo cuando |
+| --- | --- | --- |
+| [Monitor de Servidor / VM](/docs/monitor/server-monitor) | Un monitor alimentado por el Agente de Infraestructura, con criterios que crean alertas o incidentes sobre CPU, memoria, disco o procesos. | Quieres alertas por umbral y seguimiento de disponibilidad para servidores o VMs concretos. |
+| [Hosts](/docs/telemetry/hosts) | Telemetría completa de hosts enviada por el OpenTelemetry Collector, con métricas, logs, procesos y enlaces a servicios y trazas. | Quieres observabilidad de infraestructura para toda tu flota conectada con logs, métricas y trazas. |
+
+Un Monitor de Servidor / VM usa la clave secreta del monitor; Hosts usa una clave de ingesta.
+
+## ¿Monitor de Sitio Web, API, Sintético o Real User Monitoring?
+
+Los tres primeros ejecutan comprobaciones desde sondas según un horario. El cuarto mide lo que experimentan realmente los navegadores y las apps móviles.
+
+| Opción | Cómo comprueba | Úsalo cuando |
+| --- | --- | --- |
+| [Monitor de Sitio Web](/docs/monitor/website-monitor) | Carga una URL desde una sonda y comprueba el estado HTTP, el tiempo de respuesta, las cabeceras y el texto de la página. | Quieres comprobaciones rápidas de disponibilidad para una página web o tienda. |
+| [Monitor de API](/docs/monitor/api-monitor) | Envía una petición HTTP con método, cabeceras y cuerpo propios, y evalúa campos JSON, estado y latencia. | Quieres verificar endpoints REST, GraphQL o webhooks. |
+| [Monitor Sintético](/docs/monitor/synthetic-monitor) | Ejecuta un script de Playwright en un navegador real sin interfaz a través de flujos de varios pasos como inicio de sesión y pago. | Necesitas probar recorridos interactivos, renderizado JavaScript o capturas de pantalla. |
+| [Real User Monitoring](/docs/rum/index) | Recoge cargas de página, Core Web Vitals, llamadas de red y errores de frontend desde sesiones reales de visitantes. | Quieres ver cómo viven tu aplicación los usuarios reales en distintos dispositivos y regiones. |
+
+Usa sondas para detectar caídas incluso sin tráfico, y Real User Monitoring para ver la experiencia de los usuarios reales.
+
+## ¿Filtro de descarte, regla de limpieza, pipeline de logs o Scrub It?
+
+Los cuatro controlan qué se guarda en tu telemetría. Elige según si quieres descartar datos, enmascarar campos, transformar logs o ejecutar protección automática de PII.
+
+| Herramienta | Qué hace | Úsalo cuando |
+| --- | --- | --- |
+| [Filtro de descarte](/docs/telemetry/drop-filters-and-scrub-rules) | Descarta logs, métricas o trazas coincidentes en la ingesta antes de almacenarlos o facturarlos. | Comprobaciones ruidosas o telemetría de depuración desperdician espacio y presupuesto. |
+| [Regla de limpieza](/docs/telemetry/drop-filters-and-scrub-rules) | Enmascara o aplica hash a campos sensibles dentro de logs, trazas o métricas en la ingesta. | Conoces las claves o patrones exactos, como tokens o correos, que deben redactarse al llegar. |
+| [Pipeline de logs](/docs/telemetry/log-pipelines) | Analiza, enriquece, renombra y reasigna atributos de logs mediante procesadores ordenados. | Las líneas de log sin formato necesitan campos estructurados, niveles de severidad o normalización. |
+| [Scrub It](/docs/data-security/telemetry) | Detección automática de PII y secretos de Seguridad de Datos en flujos de telemetría, con políticas y hallazgos. | Quieres descubrimiento continuo de datos sensibles y redacción de cumplimiento en toda tu telemetría. |
+
+Los filtros de descarte y las reglas de limpieza se ejecutan en la ingesta antes del almacenamiento; los pipelines de logs transforman el resto.
+
+## ¿Qué función de IA debo usar?
+
+OneUptime incluye seis capacidades de IA para distintas tareas: hacer preguntas, investigar incidentes, ejecutar tareas de operación, corregir código, conectar agentes externos y observar tus propios LLM.
+
+| Función | Qué hace | Úsalo cuando |
+| --- | --- | --- |
+| [Ask AI](/docs/ai/ask-ai) | Chat interactivo sobre los logs, métricas, trazas, incidentes y monitores de tu proyecto, con citas. | Quieres respuestas rápidas y consultas sobre tus datos operativos en vivo. |
+| [OneUptime AI](/docs/ai/ai-sre) | Investiga automáticamente nuevos incidentes y alertas en la telemetría y publica hallazgos en la línea de tiempo. | Quieres análisis automático de causa raíz cada vez que salta un aviso. |
+| [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | Agentes autónomos que diagnostican y remedian problemas de infraestructura usando tus runbooks y Runners. | Quieres correcciones operativas guiadas o automáticas en hosts y clústeres. |
+| [Code](/docs/ai/ai-agent) | Se conecta a tus repositorios de código, diagnostica errores desde excepciones o incidentes y abre pull requests. | Quieres que la IA rastree errores hasta el código fuente y redacte correcciones. |
+| [MCP Server](/docs/ai/mcp-server) | Expone herramientas de OneUptime mediante Model Context Protocol a clientes de IA externos como Claude, Cursor y VS Code. | Quieres que tu propio asistente de código u operaciones lea y actúe en OneUptime. |
+| [AI / LLM Observability](/docs/telemetry/ai-llm-observability) | Monitoriza tus propias aplicaciones de IA: latencia de modelos, consumo de tokens, coste, prompts y errores mediante OpenTelemetry. | Construyes funciones con LLM y quieres vigilar su rendimiento y gasto. |
+
+Las cinco primeras te ayudan a operar OneUptime; AI / LLM Observability monitoriza las apps de IA que tú construyes.
+
+## ¿Cloud, App Platforms o Serverless?
+
+Los tres obtienen telemetría e inventario de proveedores cloud. Elige según la capa de abstracción donde corre tu carga de trabajo.
+
+| Vista | Qué rastrea | Úsalo cuando |
+| --- | --- | --- |
+| [Cloud](/docs/telemetry/cloud-accounts) | Cuentas de proveedores cloud (AWS, GCP, Azure), recursos de infraestructura, postura IAM y gasto cloud. | Quieres visibilidad a nivel de cuenta sobre VMs, buckets, redes y facturación. |
+| [App Platforms](/docs/telemetry/cloud-environments) | Plataformas de despliegue gestionadas como Vercel, Render, Fly.io, Heroku y Railway. | Tus aplicaciones se despliegan en una PaaS donde builds, despliegues y logs viven en la plataforma. |
+| [Serverless](/docs/telemetry/serverless-functions) | Cargas Function-as-a-Service como AWS Lambda, Cloud Functions y Azure Functions. | Rastreas invocaciones, arranques en frío, duración y errores por función. |
+
+Conecta una cuenta cloud una sola vez y OneUptime rellena las vistas Cloud y Serverless.
+
+## ¿Qué producto de bases de datos debo usar?
+
+Las bases de datos aparecen en cinco lugares de OneUptime porque la telemetría, la salud, las aserciones SQL, la calidad de datos y la seguridad responden preguntas distintas.
+
+| Producto | Qué comprueba | Úsalo cuando |
+| --- | --- | --- |
+| [Databases](/docs/telemetry/databases) | Telemetría de bases de datos: latencia de consultas, consultas lentas, conexiones, bloqueos y rendimiento mediante OpenTelemetry. | Quieres observabilidad profunda del rendimiento de PostgreSQL, MySQL, MongoDB o Redis. |
+| [Monitor de Salud de Base de Datos](/docs/monitor/database-health-monitor) | Comprueba conectividad, retraso de replicación, saturación de pools y salud del motor según un horario. | Quieres alertas cuando una base de datos deja de responder o pierde salud. |
+| [Monitor SQL](/docs/monitor/sql-monitor) | Ejecuta una consulta SQL personalizada según un horario y valida las filas o valores devueltos frente a criterios. | Quieres comprobar reglas de negocio u operación directamente a partir de resultados SQL. |
+| [Data Observability](/docs/data-observability/index) | Rastrea frescura de tablas, volumen, cambios de esquema y anomalías en data warehouses y pipelines. | Los equipos de datos necesitan saber cuándo las tablas analíticas se quedan obsoletas o fallan en silencio. |
+| [Data Security](/docs/data-security/index) | Descubre datos sensibles, vigila patrones de acceso riesgosos y aplica políticas de cumplimiento en almacenes de datos. | Los equipos de seguridad necesitan localizar PII expuesta y auditar accesos a bases de datos. |
+
+Empieza con Databases para rendimiento, Monitor de Salud de Base de Datos para disponibilidad y Data Observability para frescura en warehouses.
 
 ## Próximos pasos
 

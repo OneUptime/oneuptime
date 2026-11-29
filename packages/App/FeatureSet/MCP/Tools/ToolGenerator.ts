@@ -24,6 +24,7 @@ import {
   withoutFieldDescriptions,
   ZodToJsonSchemaResult,
 } from "./SchemaConverter";
+import { generateDocsTools } from "./DocsTools";
 import {
   DESCRIBE_RESOURCE_TOOL_NAME,
   generateHelperTools,
@@ -319,6 +320,10 @@ export function generateAllTools(): McpToolInfo[] {
   // Generate helper tools for discovery and guidance
   const helperTools: McpToolInfo[] = generateHelperTools();
   allTools.push(...helperTools);
+
+  // Generate built-in documentation search/read tools (no API key required)
+  const docsTools: McpToolInfo[] = generateDocsTools();
+  allTools.push(...docsTools);
 
   // Generate public status page tools (no API key required)
   const publicStatusPageTools: McpToolInfo[] = generatePublicStatusPageTools();
