@@ -85,9 +85,9 @@ describe("CompareCriteria and values that are no reading", () => {
     });
 
     test("getReadings keeps a window's readings in their order", () => {
-      expect(
-        CompareCriteria.getReadings([3, NONE, 0, NaN, 7, NONE]),
-      ).toEqual([3, 0, 7]);
+      expect(CompareCriteria.getReadings([3, NONE, 0, NaN, 7, NONE])).toEqual([
+        3, 0, 7,
+      ]);
     });
   });
 

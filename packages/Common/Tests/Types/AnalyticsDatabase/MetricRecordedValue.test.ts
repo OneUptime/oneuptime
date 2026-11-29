@@ -25,9 +25,9 @@ describe("MetricRecordedValue", () => {
     });
 
     test("a point flagged 1 is a stale marker, as the Prometheus receiver sends one", () => {
-      expect(
-        isNoRecordedValueDataPoint({ timeUnixNano: "1", flags: 1 }),
-      ).toBe(true);
+      expect(isNoRecordedValueDataPoint({ timeUnixNano: "1", flags: 1 })).toBe(
+        true,
+      );
     });
 
     test("the flag is read whatever other bits are set", () => {

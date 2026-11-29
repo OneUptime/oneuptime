@@ -100,11 +100,12 @@ function executedStatements(): Array<string> {
 }
 
 function statementOf(viewName: string): string {
-  const view: MaterializedView = LeaveStaleMarkersOutOfMetricRollups.getViews().find(
-    (candidate: MaterializedView): boolean => {
-      return candidate.name === viewName;
-    },
-  )!;
+  const view: MaterializedView =
+    LeaveStaleMarkersOutOfMetricRollups.getViews().find(
+      (candidate: MaterializedView): boolean => {
+        return candidate.name === viewName;
+      },
+    )!;
 
   return getMaterializedViewModifyQueryStatement(view);
 }
@@ -156,9 +157,9 @@ describe("LeaveStaleMarkersOutOfMetricRollups", () => {
     });
 
     test("runs on the clustered schema instead of being baselined", () => {
-      expect(new LeaveStaleMarkersOutOfMetricRollups().runsInClusterMode()).toBe(
-        true,
-      );
+      expect(
+        new LeaveStaleMarkersOutOfMetricRollups().runsInClusterMode(),
+      ).toBe(true);
     });
 
     test("puts its query on every view that rolls the raw metric rows up", () => {
@@ -288,7 +289,9 @@ describe("LeaveStaleMarkersOutOfMetricRollups", () => {
         }),
       );
       for (const call of metricService.execute.mock.calls) {
-        expect(call[1]).toBe(MigrationExecuteOptions as ClickhouseExecuteOptions);
+        expect(call[1]).toBe(
+          MigrationExecuteOptions as ClickhouseExecuteOptions,
+        );
       }
     });
 

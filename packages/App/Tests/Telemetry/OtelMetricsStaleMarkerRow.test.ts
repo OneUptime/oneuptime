@@ -42,10 +42,8 @@ type BuildMetricRow = (data: {
   serviceMetadata: TelemetryServiceMetadata;
 }) => JSONObject;
 
-const statics: Record<string, unknown> = OtelMetricsIngestService as unknown as Record<
-  string,
-  unknown
->;
+const statics: Record<string, unknown> =
+  OtelMetricsIngestService as unknown as Record<string, unknown>;
 
 const buildMetricRow: BuildMetricRow = (
   statics["buildMetricRow"] as (...args: Array<unknown>) => JSONObject
@@ -158,9 +156,9 @@ describe("A stale marker's metric row", () => {
   });
 
   test("a marker that carries a value anyway is a marker: the flag says the value is not one", () => {
-    expect(readingOf(rowOf(MetricPointType.Gauge, { flags: 1, asDouble: 7 }))).toEqual(
-      NO_READING,
-    );
+    expect(
+      readingOf(rowOf(MetricPointType.Gauge, { flags: 1, asDouble: 7 })),
+    ).toEqual(NO_READING);
   });
 
   describe("what stays a reading", () => {

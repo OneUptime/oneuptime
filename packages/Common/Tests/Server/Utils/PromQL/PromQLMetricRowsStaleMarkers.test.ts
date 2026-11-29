@@ -511,9 +511,7 @@ describe("a PromQL query over stored rows that hold a marker", () => {
 
     expect(result.resultType).toBe(PromQLResultType.Vector);
     expect(
-      result.resultType === PromQLResultType.Vector
-        ? result.samples.length
-        : 0,
+      result.resultType === PromQLResultType.Vector ? result.samples.length : 0,
     ).toBe(1);
   });
 });

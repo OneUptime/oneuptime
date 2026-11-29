@@ -184,18 +184,18 @@ describe("PromQL and stale markers", () => {
     });
 
     test("leaves the series that were not marked as they were", async () => {
-      expect(
-        await instant([POOL, STEADY], "xcp_pool_connected", 360),
-      ).toEqual({ 'xcp_pool_connected{pool="b"}': 1 });
+      expect(await instant([POOL, STEADY], "xcp_pool_connected", 360)).toEqual({
+        'xcp_pool_connected{pool="b"}': 1,
+      });
     });
 
     test("count() leaves the ended series out, and absent() says it is gone", async () => {
       expect(await instant([POOL], "count(xcp_pool_connected)", 360)).toEqual(
         {},
       );
-      expect(await instant([POOL], "absent(xcp_pool_connected)", 360)).toEqual(
-        { "{}": 1 },
-      );
+      expect(await instant([POOL], "absent(xcp_pool_connected)", 360)).toEqual({
+        "{}": 1,
+      });
       expect(await instant([POOL], "absent(xcp_pool_connected)", 320)).toEqual(
         {},
       );
@@ -220,9 +220,7 @@ describe("PromQL and stale markers", () => {
       expect(await instant([POOL], "xcp_pool_connected > 0", 320)).toEqual({
         'xcp_pool_connected{pool="a"}': 1,
       });
-      expect(await instant([POOL], "xcp_pool_connected > 0", 360)).toEqual(
-        {},
-      );
+      expect(await instant([POOL], "xcp_pool_connected > 0", 360)).toEqual({});
     });
   });
 
@@ -293,11 +291,9 @@ describe("PromQL and stale markers", () => {
 
     expect(result.series).toHaveLength(1);
     expect(
-      result.series[0]!.points.map(
-        (point: { timestampMs: number }): number => {
-          return point.timestampMs / 1000;
-        },
-      ),
+      result.series[0]!.points.map((point: { timestampMs: number }): number => {
+        return point.timestampMs / 1000;
+      }),
     ).toEqual([240, 270, 300, 480, 510, 540]);
   });
 

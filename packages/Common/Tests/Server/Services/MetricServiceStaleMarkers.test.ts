@@ -125,9 +125,7 @@ describe("MetricService's reads of the raw rows and stale markers", () => {
           attributes: { "resource.k8s.pod.name": "checkout-1" },
         });
 
-        expect(sql).toContain(
-          `FROM oneuptime.MetricItemV3 WHERE TRUE `,
-        );
+        expect(sql).toContain(`FROM oneuptime.MetricItemV3 WHERE TRUE `);
         expect(sql).toContain(` AND retentionDate >= now() AND ${QUALIFIED}`);
         expect(countOf(sql, QUALIFIED)).toBe(1);
         expect(sql).not.toContain("AggMV");
@@ -141,9 +139,7 @@ describe("MetricService's reads of the raw rows and stale markers", () => {
 
       expect(sql).toContain(" as value, ");
       // A bare `value` in this WHERE would be the aggregate, which a WHERE cannot hold.
-      expect(sql).not.toContain(
-        "(isNotNull(value) OR isNotNull(count))",
-      );
+      expect(sql).not.toContain("(isNotNull(value) OR isNotNull(count))");
       expect(sql).toContain(QUALIFIED);
     });
 
@@ -152,7 +148,9 @@ describe("MetricService's reads of the raw rows and stale markers", () => {
         groupByAttributeKeys: ["resource.k8s.pod.name"],
       });
 
-      expect(sql).toContain("AS __attr_grp_0 FROM oneuptime.MetricItemV3 WHERE TRUE");
+      expect(sql).toContain(
+        "AS __attr_grp_0 FROM oneuptime.MetricItemV3 WHERE TRUE",
+      );
       expect(countOf(sql, QUALIFIED)).toBe(1);
     });
 
@@ -177,7 +175,9 @@ describe("MetricService's reads of the raw rows and stale markers", () => {
         });
 
         expect(sql).toContain("quantileExactWeighted");
-        expect(sql).toContain("[tuple(toFloat64(coalesce(value, sum, 0)), 1.0)]");
+        expect(sql).toContain(
+          "[tuple(toFloat64(coalesce(value, sum, 0)), 1.0)]",
+        );
         expect(sql).toContain(` AND retentionDate >= now() AND ${QUALIFIED}`);
       },
     );
@@ -261,9 +261,7 @@ describe("MetricService's reads of the raw rows and stale markers", () => {
       }),
     );
 
-    expect(sql).toContain(
-      `FROM oneuptime.MetricItemV3 WHERE TRUE `,
-    );
+    expect(sql).toContain(`FROM oneuptime.MetricItemV3 WHERE TRUE `);
     expect(sql).toContain(` AND retentionDate >= now() AND ${QUALIFIED}`);
     expect(countOf(sql, QUALIFIED)).toBe(1);
   });
