@@ -5906,6 +5906,32 @@ jobs:
           Tests/Server/API/CloudAccountRecommendationsPostgres.test.ts
           --forceExit
 
+      # #11615, #11628: every reader the select guard
+      # (SelectedColumnsEveryReaderReads) weighs, read through the real
+      # get-item and list routes as a person whose one team holds that
+      # role. The project's billing roles and Security Admin are answered
+      # each of the 34 reads of the project's settings the guard once
+      # listed as refused - the Security product's own risk settings
+      # through its page's hook, a map's default layout through its read.
+      # Every reader of the project, of a video call connection and of a
+      # Cloud budget is answered the columns the guard says they read and
+      # refused the rest, column by column. A video call connection's old
+      # selects are refused to a member in the server's words, and the
+      # Dashboard's reads now name the connections; and every reader of a
+      # budget reads the thresholds it passed this period.
+      - name: Test that every reader the select guard weighs reads as the server answers, on migrated Postgres
+        if: matrix.shard == 9
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
+          PICKER_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PICKER_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PICKER_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres.test.ts
+          --forceExit
+
       # #11012 and #11013: required cloud tags and the host a VM is, on
       # copies of the migrated tables. "Carries the tag" as SQL over a
       # resource's jsonb tags means what it means in code, edge by edge; a
