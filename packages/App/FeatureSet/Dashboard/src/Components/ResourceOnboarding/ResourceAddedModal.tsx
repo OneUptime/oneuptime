@@ -48,6 +48,11 @@ export interface ComponentProps {
    * the dialog draws the step under it.
    */
   drawsLastStep?: boolean | undefined;
+  /*
+   * Optional panel rendered below the guide once loaded (for example,
+   * 1-click fleet baseline alerts when adding a database server).
+   */
+  afterGuide?: ReactElement | undefined;
 }
 
 const ResourceAddedModal: FunctionComponent<ComponentProps> = (
@@ -122,6 +127,7 @@ const ResourceAddedModal: FunctionComponent<ComponentProps> = (
                 {watch}
               </div>
             )}
+            {props.afterGuide}
           </>
         )}
       </div>

@@ -1,5 +1,6 @@
 import React, { ReactElement } from "react";
 import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   ResourceGuideProps,
@@ -16,6 +17,7 @@ import { DOCKER_SWARM_EXAMPLE_CLUSTER_NAME } from "../../Pages/DockerSwarm/Utils
  */
 const DOCKER_SWARM_CLUSTER_ONBOARDING: ResourceOnboarding = {
   modelType: DockerSwarmCluster,
+  resourceType: MonitorRecommendationResourceType.DockerSwarm,
   addTitle: translationKey("Add Docker Swarm Cluster"),
   addDescription: translationKey(
     "Deploy the OneUptime agent to the swarm. The cluster shows up here as soon as the agent connects.",

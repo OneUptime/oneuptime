@@ -932,7 +932,10 @@ export default class FleetAlertPolicyBuilder {
 
     /*
      * Cloud fleet recommendations created via wrapCloudTemplateAsFleetRecommendation
-     * already build their fleet-scoped metric step directly.
+     * already build their fleet-scoped metric step directly (without eventScope).
+     * When called with a single-resource CloudResource catalog recommendation
+     * (which carries eventScope + per-resource telemetry attributes), strip the
+     * per-resource filter and eventScope and group by cloud resource identity.
      */
     if (
       data.recommendation.resourceType ===
@@ -944,18 +947,68 @@ export default class FleetAlertPolicyBuilder {
         monitorName: fleetLabel,
       });
 
-      if (
-        data.scopeAttributes &&
-        Object.keys(data.scopeAttributes).length > 0
-      ) {
-        const queries: Array<MetricQueryConfigData> =
-          step.data?.metricMonitor?.metricViewConfig?.queryConfigs || [];
-        for (const queryConfig of queries) {
+      const queries: Array<MetricQueryConfigData> =
+        step.data?.metricMonitor?.metricViewConfig?.queryConfigs || [];
+      let convertedFromSingleResource: boolean = false;
+
+      for (const queryConfig of queries) {
+        if (queryConfig.eventScope) {
+          convertedFromSingleResource = true;
+          const rawAttrs: Dictionary<string> = {};
+          const existingAttrs: Record<string, unknown> = (queryConfig
+            .metricQueryData.filterData.attributes || {}) as Record<
+            string,
+            unknown
+          >;
+
+          for (const [key, value] of Object.entries(existingAttrs)) {
+            if (typeof value === "string" && value.trim()) {
+              rawAttrs[key] = value;
+            }
+          }
+
+          const inferredProvider: string = rawAttrs[
+            AWS_CLOUDWATCH_NAMESPACE_ATTRIBUTE
+          ]
+            ? CloudProvider.AWS
+            : rawAttrs[AZURE_MONITOR_RESOURCE_ID_ATTRIBUTE]
+              ? CloudProvider.Azure
+              : rawAttrs[GCP_RESOURCE_TYPE_ATTRIBUTE]
+                ? CloudProvider.GCP
+                : "";
+
+          const grouping: {
+            fleetFilterAttributes: Dictionary<string>;
+            fleetGroupByKeys: Array<string>;
+          } = this.deriveCloudFleetGrouping({
+            provider: inferredProvider,
+            cloudAccountId: rawAttrs[CLOUD_ACCOUNT_ID_ATTRIBUTE],
+            sampleTelemetryAttributes: rawAttrs,
+          });
+
+          delete queryConfig.eventScope;
+          queryConfig.metricQueryData.filterData.attributes = {
+            ...grouping.fleetFilterAttributes,
+          };
+          queryConfig.metricQueryData.groupByAttributeKeys = prependUnique(
+            grouping.fleetGroupByKeys,
+            queryConfig.metricQueryData.groupByAttributeKeys,
+          );
+        }
+
+        if (
+          data.scopeAttributes &&
+          Object.keys(data.scopeAttributes).length > 0
+        ) {
           queryConfig.metricQueryData.filterData.attributes = {
             ...(queryConfig.metricQueryData.filterData.attributes || {}),
             ...data.scopeAttributes,
           };
         }
+      }
+
+      if (convertedFromSingleResource) {
+        cleanFleetCriteriaTitles(step, fleetLabel);
       }
 
       return step;
