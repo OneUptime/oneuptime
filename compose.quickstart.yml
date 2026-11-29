@@ -1,0 +1,682 @@
+# Standalone OneUptime Quickstart for Docker Compose — no repository clone,
+# no host Node.js, and no manual secret editing required.
+#
+# Quick start:
+#   curl -fsSLO https://raw.githubusercontent.com/OneUptime/oneuptime/release/compose.quickstart.yml
+#   docker compose -f compose.quickstart.yml up -d
+#
+# Customize with a standard `.env` file beside this file (all values optional):
+#   HOST=oneuptime.example.com
+#   HTTP_PROTOCOL=https
+#   PROVISION_SSL=true
+#   LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@example.com
+#   ONEUPTIME_HTTP_PORT=80
+#   STATUS_PAGE_HTTPS_PORT=443
+#   APP_TAG=release            # or enterprise-release
+#
+# How it works:
+#   - `init-secrets` runs once on first boot, generating random 256-bit hex
+#     secrets into persisted Docker volumes (`server-secrets` and
+#     `agent-secrets`) unless you supply your own values in `.env`. Restarts
+#     reuse the persisted secrets automatically.
+#   - ClickHouse drop-in configs are embedded directly via Compose `configs:`
+#     `content:`, so no host config files need to be downloaded or mounted.
+#   - No datastore port is published on the host; only the ingress publishes
+#     ports 80 and 443 (configurable via ONEUPTIME_HTTP_PORT / STATUS_PAGE_HTTPS_PORT).
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "50m"
+    max-file: "3"
+
+x-common-env: &common-env
+  HOST: ${HOST:-localhost}
+  HTTP_PROTOCOL: ${HTTP_PROTOCOL:-http}
+  PROVISION_SSL: ${PROVISION_SSL:-false}
+  HSTS_MAX_AGE_SECONDS: ${HSTS_MAX_AGE_SECONDS:-31536000}
+  LETS_ENCRYPT_NOTIFICATION_EMAIL: ${LETS_ENCRYPT_NOTIFICATION_EMAIL:-}
+  LETS_ENCRYPT_ACCOUNT_KEY: ${LETS_ENCRYPT_ACCOUNT_KEY:-}
+  STATUS_PAGE_CNAME_RECORD: ${STATUS_PAGE_CNAME_RECORD:-oneuptime.yourcompany.com}
+  DASHBOARD_CNAME_RECORD: ${DASHBOARD_CNAME_RECORD:-oneuptime.yourcompany.com}
+  FORM_CNAME_RECORD: ${FORM_CNAME_RECORD:-}
+  NODE_ENV: ${ENVIRONMENT:-production}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  BILLING_ENABLED: "false"
+  IS_ENTERPRISE_EDITION: "false"
+  SERVER_APP_HOSTNAME: app
+  SERVER_HOME_HOSTNAME: home
+  APP_PORT: ${APP_PORT:-3002}
+  HOME_PORT: ${HOME_PORT:-1444}
+  DATABASE_HOST: ${DATABASE_HOST:-postgres}
+  DATABASE_PORT: ${DATABASE_PORT:-5432}
+  DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
+  DATABASE_NAME: ${DATABASE_NAME:-oneuptimedb}
+  DATABASE_SSL_REJECT_UNAUTHORIZED: ${DATABASE_SSL_REJECT_UNAUTHORIZED:-false}
+  CLICKHOUSE_HOST: ${CLICKHOUSE_HOST:-clickhouse}
+  CLICKHOUSE_PORT: ${CLICKHOUSE_PORT:-8123}
+  CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+  CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-oneuptime}
+  CLICKHOUSE_MAX_OPEN_CONNECTIONS: ${CLICKHOUSE_MAX_OPEN_CONNECTIONS:-100}
+  CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS: ${CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS:-}
+  VALKEY_HOST: ${VALKEY_HOST:-valkey}
+  VALKEY_PORT: ${VALKEY_PORT:-6379}
+  VALKEY_USERNAME: ${VALKEY_USERNAME:-default}
+  VALKEY_DB: ${VALKEY_DB:-0}
+  VALKEY_IP_FAMILY: ${VALKEY_IP_FAMILY:-}
+  VALKEY_TLS_CA: ${VALKEY_TLS_CA:-}
+  VALKEY_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-false}
+  REDIS_HOST: ${VALKEY_HOST:-valkey}
+  REDIS_PORT: ${VALKEY_PORT:-6379}
+  REDIS_USERNAME: ${VALKEY_USERNAME:-default}
+  REDIS_DB: ${VALKEY_DB:-0}
+  REDIS_IP_FAMILY: ${VALKEY_IP_FAMILY:-}
+  REDIS_TLS_CA: ${VALKEY_TLS_CA:-}
+  REDIS_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-false}
+  SERVER_PRODUCTS: ${SERVER_PRODUCTS:-everything}
+  TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+  ALLOW_PRIVATE_NETWORK_WEBHOOKS: ${ALLOW_PRIVATE_NETWORK_WEBHOOKS:-false}
+  PRIVATE_NETWORK_WEBHOOK_ALLOWLIST: ${PRIVATE_NETWORK_WEBHOOK_ALLOWLIST:-}
+  DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES: ${DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES:-false}
+  DISABLE_TELEMETRY_INGESTION: ${DISABLE_TELEMETRY_INGESTION:-false}
+  TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT: ${TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT:-85}
+  SESSION_REPLAY_ENABLED_BY_DEFAULT: ${SESSION_REPLAY_ENABLED_BY_DEFAULT:-false}
+  DISABLE_UPDATE_CHECK: ${DISABLE_UPDATE_CHECK:-false}
+  DISABLE_INSTANCE_CHECK_IN: ${DISABLE_INSTANCE_CHECK_IN:-false}
+  GLOBAL_RUNNER_REPLICAS: ${GLOBAL_RUNNER_REPLICAS:-1}
+  MQTT_INGEST_ENABLED: ${MQTT_INGEST_ENABLED:-false}
+  MQTT_INGEST_PORT: ${MQTT_INGEST_PORT:-1883}
+
+services:
+  # One-shot init container that generates random 256-bit secrets on first boot
+  # into persisted Docker volumes (reused across restarts unless overridden in
+  # .env). Server secrets and probe/runner keys live in separate volumes so
+  # probe-1 and global-runner never receive database or encryption credentials.
+  init-secrets:
+    image: alpine:3.22
+    restart: "no"
+    environment:
+      ONEUPTIME_SECRET: ${ONEUPTIME_SECRET:-}
+      ENCRYPTION_SECRET: ${ENCRYPTION_SECRET:-}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:-}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:-}
+      REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY:-}
+      GLOBAL_PROBE_1_KEY: ${GLOBAL_PROBE_1_KEY:-}
+      GLOBAL_RUNNER_KEY: ${GLOBAL_RUNNER_KEY:-}
+    volumes:
+      - server-secrets:/run/oneuptime-secrets
+      - agent-secrets:/run/oneuptime-agent-secrets
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /run/oneuptime-secrets /run/oneuptime-agent-secrets
+        chmod 755 /run/oneuptime-secrets /run/oneuptime-agent-secrets
+
+        gen_secret() {
+          od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
+        }
+
+        ensure_secret() {
+          dir="$$1"
+          name="$$2"
+          override="$$3"
+          file="$${dir}/$${name}"
+          if [ -n "$$override" ]; then
+            printf '%s' "$$override" > "$$file"
+          elif [ ! -s "$$file" ]; then
+            gen_secret > "$$file"
+          fi
+          chmod 644 "$$file"
+        }
+
+        ensure_secret /run/oneuptime-secrets ONEUPTIME_SECRET "$${ONEUPTIME_SECRET:-}"
+        ensure_secret /run/oneuptime-secrets ENCRYPTION_SECRET "$${ENCRYPTION_SECRET:-}"
+        ensure_secret /run/oneuptime-secrets DATABASE_PASSWORD "$${DATABASE_PASSWORD:-}"
+        ensure_secret /run/oneuptime-secrets CLICKHOUSE_PASSWORD "$${CLICKHOUSE_PASSWORD:-}"
+        ensure_secret /run/oneuptime-secrets VALKEY_PASSWORD "$${VALKEY_PASSWORD:-}"
+        ensure_secret /run/oneuptime-secrets REGISTER_PROBE_KEY "$${REGISTER_PROBE_KEY:-}"
+        ensure_secret /run/oneuptime-secrets GLOBAL_RUNNER_KEY "$${GLOBAL_RUNNER_KEY:-}"
+
+        # Mirror only probe/runner keys into the least-privilege agent volume.
+        cp /run/oneuptime-secrets/REGISTER_PROBE_KEY /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY
+        cp /run/oneuptime-secrets/GLOBAL_RUNNER_KEY /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY
+        ensure_secret /run/oneuptime-agent-secrets GLOBAL_PROBE_1_KEY "$${GLOBAL_PROBE_1_KEY:-}"
+        chmod 644 /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY
+    logging: *default-logging
+
+  valkey:
+    image: valkey/valkey:9.1-alpine
+    restart: always
+    stop_grace_period: 60s
+    networks:
+      oneuptime:
+        aliases:
+          - redis
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+    environment:
+      VALKEY_MAX_MEMORY: ${VALKEY_MAX_MEMORY:-2gb}
+    volumes:
+      - server-secrets:/run/oneuptime-secrets:ro
+    command: >-
+      sh -c 'VALKEY_PASSWORD="$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)";
+      exec valkey-server
+      --requirepass "$$VALKEY_PASSWORD"
+      --save ""
+      --appendonly no
+      --maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"
+      --maxmemory-policy noeviction
+      --lazyfree-lazy-eviction yes
+      --lazyfree-lazy-expire yes
+      --lazyfree-lazy-server-del yes
+      --lazyfree-lazy-user-del yes
+      --lazyfree-lazy-user-flush yes
+      --activedefrag yes
+      --active-defrag-ignore-bytes 100mb
+      --active-defrag-threshold-lower 10
+      --active-defrag-threshold-upper 100
+      --active-defrag-cycle-min 1
+      --active-defrag-cycle-max 25
+      --tcp-keepalive 60'
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)\" valkey-cli ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.7.38.18
+    restart: always
+    stop_grace_period: 60s
+    networks:
+      - oneuptime
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-oneuptime}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      CLICKHOUSE_MAX_CONCURRENT_QUERIES: ${CLICKHOUSE_MAX_CONCURRENT_QUERIES:-10000}
+      CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO: ${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.8}
+      CLICKHOUSE_MARK_CACHE_SIZE: ${CLICKHOUSE_MARK_CACHE_SIZE:-536870912}
+      CLICKHOUSE_INDEX_MARK_CACHE_SIZE: ${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-268435456}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        export CLICKHOUSE_PASSWORD="$$(cat /run/oneuptime-secrets/CLICKHOUSE_PASSWORD)"
+        exec /entrypoint.sh
+    volumes:
+      - clickhouse:/var/lib/clickhouse/
+      - server-secrets:/run/oneuptime-secrets:ro
+    configs:
+      - source: clickhouse_cluster
+        target: /etc/clickhouse-server/config.d/cluster.xml
+      - source: clickhouse_logger
+        target: /etc/clickhouse-server/config.d/logger.xml
+      - source: clickhouse_system_log_ttl
+        target: /etc/clickhouse-server/config.d/system-log-ttl.xml
+      - source: clickhouse_memory_and_concurrency
+        target: /etc/clickhouse-server/config.d/memory-and-concurrency.xml
+      - source: clickhouse_distributed_insert_tuning
+        target: /etc/clickhouse-server/users.d/distributed-insert-tuning.xml
+    healthcheck:
+      test: ["CMD-SHELL", "CLICKHOUSE_PASSWORD=\"$$(cat /run/oneuptime-secrets/CLICKHOUSE_PASSWORD)\" clickhouse-client --query 'SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging: *default-logging
+
+  postgres:
+    image: postgres:15
+    restart: always
+    stop_grace_period: 60s
+    shm_size: ${POSTGRES_SHM_SIZE:-512m}
+    networks:
+      - oneuptime
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+    command:
+      - postgres
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-500}
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-3GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-4MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - wal_compression=on
+      - -c
+      - wal_buffers=16MB
+      - -c
+      - min_wal_size=512MB
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - bgwriter_lru_maxpages=400
+      - -c
+      - bgwriter_lru_multiplier=4.0
+      - -c
+      - jit=off
+      - -c
+      - lock_timeout=3s
+      - -c
+      - idle_in_transaction_session_timeout=60s
+      - -c
+      - autovacuum_max_workers=${POSTGRES_AUTOVACUUM_MAX_WORKERS:-4}
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
+      - -c
+      - autovacuum_vacuum_cost_limit=1000
+      - -c
+      - autovacuum_vacuum_cost_delay=2ms
+      - -c
+      - autovacuum_work_mem=${POSTGRES_AUTOVACUUM_WORK_MEM:-128MB}
+      - -c
+      - log_min_duration_statement=1000
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_temp_files=10MB
+    environment:
+      POSTGRES_USER: ${DATABASE_USERNAME:-postgres}
+      POSTGRES_PASSWORD_FILE: /run/oneuptime-secrets/DATABASE_PASSWORD
+      POSTGRES_DB: ${DATABASE_NAME:-oneuptimedb}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - server-secrets:/run/oneuptime-secrets:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging: *default-logging
+
+  app:
+    image: oneuptime/app:${APP_TAG:-release}
+    restart: always
+    stop_grace_period: 30s
+    networks:
+      - oneuptime
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      <<: *common-env
+      PORT: ${APP_PORT:-3002}
+      INSTALLED_WITH: docker-compose
+      DISABLE_QUEUE_WORKERS: ${DISABLE_QUEUE_WORKERS:-false}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
+      TELEMETRY_CONCURRENCY: ${TELEMETRY_CONCURRENCY:-100}
+    volumes:
+      - server-secrets:/run/oneuptime-secrets:ro
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        export ONEUPTIME_SECRET="$$(cat /run/oneuptime-secrets/ONEUPTIME_SECRET)"
+        export ENCRYPTION_SECRET="$$(cat /run/oneuptime-secrets/ENCRYPTION_SECRET)"
+        export DATABASE_PASSWORD="$$(cat /run/oneuptime-secrets/DATABASE_PASSWORD)"
+        export CLICKHOUSE_PASSWORD="$$(cat /run/oneuptime-secrets/CLICKHOUSE_PASSWORD)"
+        export VALKEY_PASSWORD="$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)"
+        export REDIS_PASSWORD="$$VALKEY_PASSWORD"
+        export REGISTER_PROBE_KEY="$$(cat /run/oneuptime-secrets/REGISTER_PROBE_KEY)"
+        export GLOBAL_RUNNER_KEY="$$(cat /run/oneuptime-secrets/GLOBAL_RUNNER_KEY)"
+        heap=8096
+        for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+          limit=$$(cat "$$file" 2>/dev/null || true)
+          case "$$limit" in
+            ''|*[!0-9]*|????????????????*) ;;
+            *)
+              heap=$$((limit / 1048576 * 3 / 4))
+              [ "$$heap" -ge 256 ] || heap=256
+              [ "$$heap" -le 8096 ] || heap=8096
+              break
+              ;;
+          esac
+        done
+        export NODE_OPTIONS="--max-old-space-size=$${heap}$${NODE_OPTIONS:+ $$NODE_OPTIONS}"
+        exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+    logging: *default-logging
+
+  ingress:
+    image: oneuptime/nginx:${APP_TAG:-release}
+    restart: always
+    stop_grace_period: 30s
+    networks:
+      - oneuptime
+    sysctls:
+      net.ipv4.ip_local_port_range: "1024 65535"
+      net.ipv4.tcp_tw_reuse: "1"
+      net.ipv4.tcp_fin_timeout: "15"
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      app:
+        condition: service_healthy
+    environment:
+      <<: *common-env
+      ONEUPTIME_HTTP_PORT: ${ONEUPTIME_HTTP_PORT:-80}
+      PORT: "7851"
+      NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS:-}
+      NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS:-}
+      NGINX_HTTP2: ${NGINX_HTTP2:-on}
+      NGINX_INGEST_ACCESS_LOG: ${NGINX_INGEST_ACCESS_LOG:-on}
+      DATABASE_MAX_OPEN_CONNECTIONS: ${INGRESS_DATABASE_MAX_OPEN_CONNECTIONS:-5}
+      RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+    ports:
+      - "${ONEUPTIME_HTTP_PORT:-80}:7849"
+      - "${STATUS_PAGE_HTTPS_PORT:-443}:7850"
+    volumes:
+      - server-secrets:/run/oneuptime-secrets:ro
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        export ONEUPTIME_SECRET="$$(cat /run/oneuptime-secrets/ONEUPTIME_SECRET)"
+        export ENCRYPTION_SECRET="$$(cat /run/oneuptime-secrets/ENCRYPTION_SECRET)"
+        export DATABASE_PASSWORD="$$(cat /run/oneuptime-secrets/DATABASE_PASSWORD)"
+        export CLICKHOUSE_PASSWORD="$$(cat /run/oneuptime-secrets/CLICKHOUSE_PASSWORD)"
+        export VALKEY_PASSWORD="$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)"
+        export REDIS_PASSWORD="$$VALKEY_PASSWORD"
+        export REGISTER_PROBE_KEY="$$(cat /run/oneuptime-secrets/REGISTER_PROBE_KEY)"
+        export GLOBAL_RUNNER_KEY="$$(cat /run/oneuptime-secrets/GLOBAL_RUNNER_KEY)"
+        exec ./run.sh
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-7851}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *default-logging
+
+  probe-1:
+    image: oneuptime/probe:${APP_TAG:-release}
+    restart: always
+    stop_grace_period: 30s
+    shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
+    networks:
+      - oneuptime
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+      app:
+        condition: service_healthy
+      ingress:
+        condition: service_healthy
+    environment:
+      ONEUPTIME_URL: ${GLOBAL_PROBE_1_ONEUPTIME_URL:-http://ingress:7849}
+      PROBE_NAME: ${GLOBAL_PROBE_1_NAME:-Probe-1}
+      PROBE_DESCRIPTION: ${GLOBAL_PROBE_1_DESCRIPTION:-Global probe to monitor oneuptime resources}
+      PROBE_MONITORING_WORKERS: ${GLOBAL_PROBE_1_MONITORING_WORKERS:-5}
+      PROBE_MONITOR_FETCH_LIMIT: ${GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT:-10}
+      PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS:-60000}
+      PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-4}
+      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-1610612736}
+      PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
+      PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS:-60000}
+      PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
+      BILLING_ENABLED: "false"
+      PORT: ${GLOBAL_PROBE_1_PORT:-3874}
+      NODE_ENV: ${ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - agent-secrets:/run/oneuptime-agent-secrets:ro
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        export REGISTER_PROBE_KEY="$$(cat /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY)"
+        export PROBE_KEY="$$(cat /run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY)"
+        exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    logging: *default-logging
+
+  global-runner:
+    image: oneuptime/runner:${APP_TAG:-release}
+    restart: always
+    stop_grace_period: 30s
+    networks:
+      - oneuptime
+    deploy:
+      replicas: ${GLOBAL_RUNNER_REPLICAS:-1}
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+      app:
+        condition: service_healthy
+    environment:
+      ONEUPTIME_URL: http://app:${APP_PORT:-3002}
+      ONEUPTIME_RUNNER_ID: "00000000-0000-0000-0000-000000000002"
+      ONEUPTIME_RUNNER_CONCURRENCY: ${GLOBAL_RUNNER_CONCURRENCY:-4}
+      ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS: "false"
+      PORT: ${GLOBAL_RUNNER_PORT:-3877}
+      NODE_ENV: ${ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - agent-secrets:/run/oneuptime-agent-secrets:ro
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        export ONEUPTIME_RUNNER_KEY="$$(cat /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY)"
+        exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *default-logging
+
+configs:
+  clickhouse_cluster:
+    content: |
+      <?xml version="1.0"?>
+      <clickhouse>
+          <keeper_server>
+              <tcp_port>9181</tcp_port>
+              <server_id>1</server_id>
+              <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
+              <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+              <coordination_settings>
+                  <operation_timeout_ms>10000</operation_timeout_ms>
+                  <session_timeout_ms>30000</session_timeout_ms>
+                  <raft_logs_level>warning</raft_logs_level>
+              </coordination_settings>
+              <raft_configuration>
+                  <server>
+                      <id>1</id>
+                      <hostname>localhost</hostname>
+                      <port>9234</port>
+                  </server>
+              </raft_configuration>
+          </keeper_server>
+          <zookeeper>
+              <node>
+                  <host>localhost</host>
+                  <port>9181</port>
+              </node>
+          </zookeeper>
+          <macros>
+              <shard>01</shard>
+              <replica>replica-1</replica>
+              <cluster>oneuptime</cluster>
+          </macros>
+          <remote_servers>
+              <oneuptime>
+                  <shard>
+                      <internal_replication>true</internal_replication>
+                      <replica>
+                          <host>localhost</host>
+                          <port>9000</port>
+                      </replica>
+                  </shard>
+              </oneuptime>
+          </remote_servers>
+      </clickhouse>
+
+  clickhouse_logger:
+    content: |
+      <?xml version="1.0"?>
+      <clickhouse>
+          <logger>
+              <level>warning</level>
+          </logger>
+      </clickhouse>
+
+  clickhouse_system_log_ttl:
+    content: |
+      <?xml version="1.0"?>
+      <clickhouse>
+          <query_log>
+              <database>system</database>
+              <table>query_log</table>
+              <partition_by>toYYYYMM(event_date)</partition_by>
+              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
+              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </query_log>
+          <trace_log>
+              <database>system</database>
+              <table>trace_log</table>
+              <partition_by>toYYYYMM(event_date)</partition_by>
+              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
+              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </trace_log>
+          <text_log>
+              <database>system</database>
+              <table>text_log</table>
+              <partition_by>toYYYYMM(event_date)</partition_by>
+              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
+              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </text_log>
+          <part_log>
+              <database>system</database>
+              <table>part_log</table>
+              <partition_by>toYYYYMM(event_date)</partition_by>
+              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
+              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </part_log>
+          <metric_log>
+              <database>system</database>
+              <table>metric_log</table>
+              <partition_by>toYYYYMM(event_date)</partition_by>
+              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
+              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </metric_log>
+          <asynchronous_metric_log>
+              <database>system</database>
+              <table>asynchronous_metric_log</table>
+              <partition_by>toYYYYMM(event_date)</partition_by>
+              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
+              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </asynchronous_metric_log>
+          <asynchronous_insert_log>
+              <database>system</database>
+              <table>asynchronous_insert_log</table>
+              <partition_by>toYYYYMM(event_date)</partition_by>
+              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
+              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </asynchronous_insert_log>
+          <error_log>
+              <database>system</database>
+              <table>error_log</table>
+              <partition_by>toYYYYMM(event_date)</partition_by>
+              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
+              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+          </error_log>
+          <processors_profile_log remove="1" />
+          <query_views_log remove="1" />
+          <query_thread_log remove="1" />
+          <query_metric_log remove="1" />
+          <opentelemetry_span_log remove="1" />
+      </clickhouse>
+
+  clickhouse_memory_and_concurrency:
+    content: |
+      <?xml version="1.0"?>
+      <clickhouse>
+          <max_concurrent_queries from_env="CLICKHOUSE_MAX_CONCURRENT_QUERIES" replace="1">10000</max_concurrent_queries>
+          <max_server_memory_usage_to_ram_ratio from_env="CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO" replace="1">0.8</max_server_memory_usage_to_ram_ratio>
+          <uncompressed_cache_size>0</uncompressed_cache_size>
+          <mark_cache_size from_env="CLICKHOUSE_MARK_CACHE_SIZE" replace="1">536870912</mark_cache_size>
+          <index_mark_cache_size from_env="CLICKHOUSE_INDEX_MARK_CACHE_SIZE" replace="1">268435456</index_mark_cache_size>
+      </clickhouse>
+
+  clickhouse_distributed_insert_tuning:
+    content: |
+      <?xml version="1.0"?>
+      <clickhouse>
+          <profiles>
+              <default>
+                  <distributed_background_insert_batch>1</distributed_background_insert_batch>
+                  <distributed_background_insert_split_batch_on_failure>1</distributed_background_insert_split_batch_on_failure>
+                  <prefer_localhost_replica>1</prefer_localhost_replica>
+                  <async_insert_max_data_size>104857600</async_insert_max_data_size>
+                  <async_insert_busy_timeout_ms>1000</async_insert_busy_timeout_ms>
+                  <max_bytes_before_external_group_by>2147483648</max_bytes_before_external_group_by>
+                  <max_bytes_before_external_sort>2147483648</max_bytes_before_external_sort>
+              </default>
+          </profiles>
+      </clickhouse>
+
+volumes:
+  postgres:
+  clickhouse:
+  server-secrets:
+  agent-secrets:
+
+networks:
+  oneuptime:
+    driver: bridge
