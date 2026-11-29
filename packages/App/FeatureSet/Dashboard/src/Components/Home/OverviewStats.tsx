@@ -365,21 +365,19 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
             <AppLink
               key={tile.key}
               to={getHomeListRoute(tile.pageMap, tile.linkQuery)}
-              className={`group ${CELL_ROWS} ${TOP_ACCENT_CLASS_NAME[tile.tone]} bg-white px-5 py-4 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
+              className={`group relative ${CELL_ROWS} ${TOP_ACCENT_CLASS_NAME[tile.tone]} bg-white px-5 py-4 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
             >
+              <Icon
+                icon={IconProp.ChevronRight}
+                className="pointer-events-none absolute top-4 end-4 h-3.5 w-3.5 text-gray-400 transition-transform group-hover:translate-x-0.5"
+              />
               <div
                 data-testid={`home-stat-${tile.key}-tile`}
                 data-tone={tile.tone}
                 className={`${CELL_ROWS} min-w-0`}
               >
-                <div className="flex items-start justify-between gap-2 text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
-                  <span className="min-w-0 break-words">
-                    {translator.translateText(tile.label)}
-                  </span>
-                  <Icon
-                    icon={IconProp.ChevronRight}
-                    className="mt-0.5 h-3.5 w-3.5 flex-none text-gray-400 transition-transform group-hover:translate-x-0.5"
-                  />
+                <div className="break-words pe-5 text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
+                  {translator.translateText(tile.label)}
                 </div>
                 <div
                   data-testid={`home-stat-${tile.key}`}
