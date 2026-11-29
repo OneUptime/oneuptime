@@ -4,8 +4,7 @@
  * links and "Was this clear?" under a definition - stays out of the first
  * load of every page that draws a form, a card or a table.
  */
-import type { DefinedTermMark } from "./DefinedTerm";
-import type { ComponentProps } from "./DefinedTerm";
+import type { ComponentProps, DefinedTermMark } from "./DefinedTerm";
 import {
   DEFINED_TERM_CLASS_NAME,
   DEFINED_TERM_TEST_ID,

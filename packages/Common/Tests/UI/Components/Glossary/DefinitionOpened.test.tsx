@@ -159,8 +159,12 @@ describe("a definition someone opens is told once, by its term and how", () => {
     fireEvent.click(word());
     await wait(0);
 
-    expect(toldWord.mock.calls).toEqual([[opened(DefinitionOpenedTrigger.Press)]]);
-    expect(toldPage.mock.calls).toEqual([[opened(DefinitionOpenedTrigger.Press)]]);
+    expect(toldWord.mock.calls).toEqual([
+      [opened(DefinitionOpenedTrigger.Press)],
+    ]);
+    expect(toldPage.mock.calls).toEqual([
+      [opened(DefinitionOpenedTrigger.Press)],
+    ]);
   });
 
   test("pressed again and again on the same page: still once", async () => {
@@ -211,8 +215,12 @@ describe("a definition someone opens is told once, by its term and how", () => {
 
     await wait(1);
 
-    expect(toldPage.mock.calls).toEqual([[opened(DefinitionOpenedTrigger.Hover)]]);
-    expect(toldWord.mock.calls).toEqual([[opened(DefinitionOpenedTrigger.Hover)]]);
+    expect(toldPage.mock.calls).toEqual([
+      [opened(DefinitionOpenedTrigger.Hover)],
+    ]);
+    expect(toldWord.mock.calls).toEqual([
+      [opened(DefinitionOpenedTrigger.Hover)],
+    ]);
   });
 
   test("a pointer on its way across the page tells nothing", async () => {
@@ -236,7 +244,9 @@ describe("a definition someone opens is told once, by its term and how", () => {
     fireEvent.click(word());
     await wait(DEFINITION_HOVER_OPEN_MS * 3);
 
-    expect(toldPage.mock.calls).toEqual([[opened(DefinitionOpenedTrigger.Press)]]);
+    expect(toldPage.mock.calls).toEqual([
+      [opened(DefinitionOpenedTrigger.Press)],
+    ]);
   });
 
   test("a tap: told as a press", async () => {
@@ -254,7 +264,9 @@ describe("a definition someone opens is told once, by its term and how", () => {
     fireEvent.mouseLeave(word());
     await wait(DEFINITION_HOVER_OPEN_MS * 3);
 
-    expect(toldPage.mock.calls).toEqual([[opened(DefinitionOpenedTrigger.Press)]]);
+    expect(toldPage.mock.calls).toEqual([
+      [opened(DefinitionOpenedTrigger.Press)],
+    ]);
   });
 
   test("each word tells of its own term", async () => {
@@ -309,7 +321,9 @@ describe("a definition someone opens is told once, by its term and how", () => {
     }).not.toThrow();
     await wait(0);
 
-    expect(toldWord.mock.calls).toEqual([[opened(DefinitionOpenedTrigger.Press)]]);
+    expect(toldWord.mock.calls).toEqual([
+      [opened(DefinitionOpenedTrigger.Press)],
+    ]);
     expect(word()).toHaveAttribute("aria-expanded", "true");
   });
 });

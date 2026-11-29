@@ -314,9 +314,9 @@ const DefinedTermMark: FunctionComponent<ComponentProps> = (
    * (DefinedTermPlace): thrown as the word draws again, so the test that
    * opened it fails, however Tippy was asked to show it.
    */
-  const [misplacedDefinition, setMisplacedDefinition] = useState<
-    string | null
-  >(null);
+  const [misplacedDefinition, setMisplacedDefinition] = useState<string | null>(
+    null,
+  );
 
   const stopResting: () => void = (): void => {
     if (restingTimerRef.current !== null) {
@@ -393,146 +393,144 @@ const DefinedTermMark: FunctionComponent<ComponentProps> = (
    */
   return (
     <Tippy
-        appendTo={getTooltipLayer}
-        content={
-          <DefinedTermPopover
-            term={props.term}
-            read={read}
-            language={translator.language}
-            onResize={() => {
-              void instanceRef.current?.popperInstance?.update();
-            }}
-            onFocusLeave={(to: Element | null) => {
-              const instance: Instance | null = instanceRef.current;
+      appendTo={getTooltipLayer}
+      content={
+        <DefinedTermPopover
+          term={props.term}
+          read={read}
+          language={translator.language}
+          onResize={() => {
+            void instanceRef.current?.popperInstance?.update();
+          }}
+          onFocusLeave={(to: Element | null) => {
+            const instance: Instance | null = instanceRef.current;
 
-              /*
-               * Tab past Read more puts it away. Back to the word, or onto
-               * the popover's own frame (a click on its padding), keeps it.
-               */
-              if (
-                instance &&
-                to !== instance.reference &&
-                !(to && instance.popper.contains(to))
-              ) {
-                instance.hide();
-              }
-            }}
-          />
-        }
-        plugins={DEFINED_TERM_PLUGINS}
-        interactive={true}
-        // A press keeps it; the next press, or one anywhere else, hides it.
-        trigger="mouseenter focus click"
-        hideOnClick={true}
-        /*
-         * Shown at once on hover. With a delay, a click that came before it
-         * ran out was a press outside a popover not yet shown: Tippy hid it
-         * and dropped the click, and a quick click on the word showed nothing.
-         */
-        delay={[0, 100]}
-        duration={[200, 150]}
-        maxWidth={320}
-        placement="top"
-        theme="light-border"
-        animation="shift-away-subtle"
-        role="dialog"
-        aria={{ content: "describedby", expanded: "auto" }}
-        onCreate={(instance: Instance) => {
-          instanceRef.current = instance;
-          // The popover is named by its word: "Criteria, dialog".
-          instance.popper.firstElementChild?.setAttribute(
-            "aria-labelledby",
-            triggerId,
-          );
-        }}
-        onTrigger={(_instance: Instance, event: Event) => {
-          lastTriggerRef.current = event.type;
-          startReading();
-
-          /*
-           * A press opens it, or keeps one the pointer opened: either way,
-           * someone asked for the definition.
-           */
-          if (event.type === "click") {
-            tellOpened(DefinitionOpenedTrigger.Press);
-          }
-        }}
-        onShow={(): false | undefined => {
-          /*
-           * Shown on focus only when the keyboard moved it there: a dialog
-           * opened with the mouse focuses what is in it, and a definition
-           * should not pop up there unasked.
-           */
-          if (
-            FOCUS_EVENTS.includes(lastTriggerRef.current) &&
-            !wasLastInputFromKeyboard()
-          ) {
-            return false;
-          }
-
-          startReading();
-
-          if (FOCUS_EVENTS.includes(lastTriggerRef.current)) {
-            tellOpened(DefinitionOpenedTrigger.Keyboard);
-          } else if (
-            lastTriggerRef.current === "mouseenter" &&
-            !hasToldOpenedRef.current &&
-            restingTimerRef.current === null
-          ) {
             /*
-             * Shown at once, but opened only once the pointer has rested
-             * on it: one on its way across the page did not read it.
+             * Tab past Read more puts it away. Back to the word, or onto
+             * the popover's own frame (a click on its padding), keeps it.
              */
-            restingTimerRef.current = setTimeout(() => {
-              restingTimerRef.current = null;
-              tellOpened(DefinitionOpenedTrigger.Hover);
-            }, DEFINITION_HOVER_OPEN_MS);
-          }
+            if (
+              instance &&
+              to !== instance.reference &&
+              !(to && instance.popper.contains(to))
+            ) {
+              instance.hide();
+            }
+          }}
+        />
+      }
+      plugins={DEFINED_TERM_PLUGINS}
+      interactive={true}
+      // A press keeps it; the next press, or one anywhere else, hides it.
+      trigger="mouseenter focus click"
+      hideOnClick={true}
+      /*
+       * Shown at once on hover. With a delay, a click that came before it
+       * ran out was a press outside a popover not yet shown: Tippy hid it
+       * and dropped the click, and a quick click on the word showed nothing.
+       */
+      delay={[0, 100]}
+      duration={[200, 150]}
+      maxWidth={320}
+      placement="top"
+      theme="light-border"
+      animation="shift-away-subtle"
+      role="dialog"
+      aria={{ content: "describedby", expanded: "auto" }}
+      onCreate={(instance: Instance) => {
+        instanceRef.current = instance;
+        // The popover is named by its word: "Criteria, dialog".
+        instance.popper.firstElementChild?.setAttribute(
+          "aria-labelledby",
+          triggerId,
+        );
+      }}
+      onTrigger={(_instance: Instance, event: Event) => {
+        lastTriggerRef.current = event.type;
+        startReading();
 
-          return undefined;
-        }}
-        onHide={(): void => {
-          stopResting();
-        }}
-        onMount={(instance: Instance): void => {
-          if (!isUnderTest()) {
-            return;
-          }
+        /*
+         * A press opens it, or keeps one the pointer opened: either way,
+         * someone asked for the definition.
+         */
+        if (event.type === "click") {
+          tellOpened(DefinitionOpenedTrigger.Press);
+        }
+      }}
+      onShow={(): false | undefined => {
+        /*
+         * Shown on focus only when the keyboard moved it there: a dialog
+         * opened with the mouse focuses what is in it, and a definition
+         * should not pop up there unasked.
+         */
+        if (
+          FOCUS_EVENTS.includes(lastTriggerRef.current) &&
+          !wasLastInputFromKeyboard()
+        ) {
+          return false;
+        }
 
-          const name: Element | null = getNameAroundDefinition(
-            instance.popper,
-          );
+        startReading();
 
-          if (name) {
-            setMisplacedDefinition(
-              getMisplacedDefinitionMessage({ term: props.term, name: name }),
-            );
-          }
-        }}
-      >
-        <button
-          type="button"
-          id={triggerId}
+        if (FOCUS_EVENTS.includes(lastTriggerRef.current)) {
+          tellOpened(DefinitionOpenedTrigger.Keyboard);
+        } else if (
+          lastTriggerRef.current === "mouseenter" &&
+          !hasToldOpenedRef.current &&
+          restingTimerRef.current === null
+        ) {
           /*
-           * Named by its own word. A field's <label> with no `for` (a
-           * dropdown's, a picker's) takes this button for the control it
-           * labels, so the button was named by that label - nothing on a
-           * required field, "(Optional)" on another - and the field, named
-           * by the label, could lose its title from its own name ("Probes",
-           * "Incident Severity").
+           * Shown at once, but opened only once the pointer has rested
+           * on it: one on its way across the page did not read it.
            */
-          aria-labelledby={wordId}
-          data-testid={props.dataTestId || DEFINED_TERM_TEST_ID}
-          data-glossary-term={props.term}
-          // It explains, so a dialog never starts on it (DialogAside).
-          data-dialog-aside="true"
-          className={DEFINED_TERM_CLASS_NAME}
-          onClick={keepDefinedTermPress}
-          onKeyDown={keepDefinedTermKeys}
-        >
-          <span id={wordId}>{props.children}</span>
-        </button>
-      </Tippy>
+          restingTimerRef.current = setTimeout(() => {
+            restingTimerRef.current = null;
+            tellOpened(DefinitionOpenedTrigger.Hover);
+          }, DEFINITION_HOVER_OPEN_MS);
+        }
+
+        return undefined;
+      }}
+      onHide={(): void => {
+        stopResting();
+      }}
+      onMount={(instance: Instance): void => {
+        if (!isUnderTest()) {
+          return;
+        }
+
+        const name: Element | null = getNameAroundDefinition(instance.popper);
+
+        if (name) {
+          setMisplacedDefinition(
+            getMisplacedDefinitionMessage({ term: props.term, name: name }),
+          );
+        }
+      }}
+    >
+      <button
+        type="button"
+        id={triggerId}
+        /*
+         * Named by its own word. A field's <label> with no `for` (a
+         * dropdown's, a picker's) takes this button for the control it
+         * labels, so the button was named by that label - nothing on a
+         * required field, "(Optional)" on another - and the field, named
+         * by the label, could lose its title from its own name ("Probes",
+         * "Incident Severity").
+         */
+        aria-labelledby={wordId}
+        data-testid={props.dataTestId || DEFINED_TERM_TEST_ID}
+        data-glossary-term={props.term}
+        // It explains, so a dialog never starts on it (DialogAside).
+        data-dialog-aside="true"
+        className={DEFINED_TERM_CLASS_NAME}
+        onClick={keepDefinedTermPress}
+        onKeyDown={keepDefinedTermKeys}
+      >
+        <span id={wordId}>{props.children}</span>
+      </button>
+    </Tippy>
   );
 };
 

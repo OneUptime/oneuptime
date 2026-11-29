@@ -42,23 +42,22 @@ const definedTermRenderMock: MockFunction = getJestMockFunction();
  * file arrives.
  */
 jest.mock("../../../../UI/Components/Glossary/DefinedTerm", () => {
-  const Arrived: (props: {
-    term: string;
-    children: React.ReactNode;
-    dataTestId?: string | undefined;
-  }) => React.ReactElement = (props: {
-    term: string;
-    children: React.ReactNode;
-    dataTestId?: string | undefined;
-  }): React.ReactElement => {
+  // What the word is handed, as it is handed: read by the tests below.
+  const arrived: (props: Record<string, unknown>) => React.ReactElement = (
+    props: Record<string, unknown>,
+  ): React.ReactElement => {
     definedTermRenderMock(props);
-    return <span data-testid="defined-term-arrived">{props.children}</span>;
+    return (
+      <span data-testid="defined-term-arrived">
+        {props["children"] as React.ReactNode}
+      </span>
+    );
   };
 
   return {
     __esModule: true,
-    default: Arrived,
-    DefinedTermMark: Arrived,
+    default: arrived,
+    DefinedTermMark: arrived,
   };
 });
 
@@ -335,8 +334,7 @@ describe("the imports that keep DefinedTerm out of the first load", () => {
     });
 
     expect(staticImports).toEqual([
-      'import type { DefinedTermMark } from "./DefinedTerm";',
-      'import type { ComponentProps } from "./DefinedTerm";',
+      'import type { ComponentProps, DefinedTermMark } from "./DefinedTerm";',
     ]);
     expect(source).toContain('await import("./DefinedTerm")');
   });

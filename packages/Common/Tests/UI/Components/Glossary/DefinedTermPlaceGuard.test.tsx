@@ -26,8 +26,13 @@ import {
 let mockDrawDefinitionBesideItsWord: boolean = false;
 
 jest.mock("../../../../UI/Components/Tooltip/TooltipLayer", () => {
-  const actual: typeof import("../../../../UI/Components/Tooltip/TooltipLayer") =
-    jest.requireActual("../../../../UI/Components/Tooltip/TooltipLayer");
+  const actual: {
+    getTooltipLayer: (reference: Element) => Element;
+  } & Record<string, unknown> = jest.requireActual(
+    "../../../../UI/Components/Tooltip/TooltipLayer",
+  ) as {
+    getTooltipLayer: (reference: Element) => Element;
+  } & Record<string, unknown>;
 
   return {
     ...actual,
@@ -154,14 +159,22 @@ describe("the checks", () => {
     ].join("");
 
     expect(
-      describeElement(getControlAroundWord(document.getElementById("place-a")!)!),
+      describeElement(
+        getControlAroundWord(document.getElementById("place-a")!)!,
+      ),
     ).toBe('<div role="tab">');
     expect(
-      describeElement(getControlAroundWord(document.getElementById("place-b")!)!),
+      describeElement(
+        getControlAroundWord(document.getElementById("place-b")!)!,
+      ),
     ).toBe("<a>");
     // A link with no address is not a link, and a heading or a label is no control.
-    expect(getControlAroundWord(document.getElementById("place-c")!)).toBeNull();
-    expect(getControlAroundWord(document.getElementById("place-d")!)).toBeNull();
+    expect(
+      getControlAroundWord(document.getElementById("place-c")!),
+    ).toBeNull();
+    expect(
+      getControlAroundWord(document.getElementById("place-d")!),
+    ).toBeNull();
 
     document.body.innerHTML = "";
   });
@@ -335,7 +348,9 @@ describe("a word inside a control fails the test that draws it", () => {
           <Card title="Probes" titleGlossaryTerm={GlossaryTerm.Probe} />
         </a>,
       );
-    }).toThrow(/Mark the word where the page first uses it outside the control/);
+    }).toThrow(
+      /Mark the word where the page first uses it outside the control/,
+    );
   });
 });
 
@@ -403,16 +418,20 @@ describe("where a word may be: its definition drawn on the body, its name said o
     ],
   ])(
     "in %s",
-    async (_name: string, around: (term: ReactElement) => ReactElement, name: string) => {
+    async (
+      _name: string,
+      around: (term: ReactElement) => ReactElement,
+      name: string,
+    ) => {
       render(around(criteria()));
 
       const definition: HTMLElement = await openDefinition();
       const named: HTMLElement = screen.getByTestId("named");
 
       expect(named).not.toContainElement(definition);
-      expect(
-        definition.closest("[data-tippy-root]")?.parentElement,
-      ).toBe(document.body);
+      expect(definition.closest("[data-tippy-root]")?.parentElement).toBe(
+        document.body,
+      );
       expect(wordsIn(named)).toBe(name);
     },
   );
@@ -505,7 +524,11 @@ describe("a definition drawn inside a name fails the test that opens it (planted
     ],
   ])(
     "inside %s",
-    async (_name: string, around: (term: ReactElement) => ReactElement, name: string) => {
+    async (
+      _name: string,
+      around: (term: ReactElement) => ReactElement,
+      name: string,
+    ) => {
       mockDrawDefinitionBesideItsWord = true;
       render(around(criteria()));
 

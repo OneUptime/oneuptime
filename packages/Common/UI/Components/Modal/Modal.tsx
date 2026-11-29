@@ -989,7 +989,9 @@ const Modal: FunctionComponent<ComponentProps> = (
                       <CardMenuExtrasContext.Provider value={null}>
                         <DetailValueContext.Provider value={false}>
                           <TableCellContext.Provider value={false}>
-                            <GlossaryMarksPage>{props.children}</GlossaryMarksPage>
+                            <GlossaryMarksPage>
+                              {props.children}
+                            </GlossaryMarksPage>
                           </TableCellContext.Provider>
                         </DetailValueContext.Provider>
                       </CardMenuExtrasContext.Provider>

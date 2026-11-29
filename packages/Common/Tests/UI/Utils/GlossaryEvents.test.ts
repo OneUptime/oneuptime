@@ -151,15 +151,21 @@ const loadDashboard: (setting: {
   let loaded: LoadedDashboard | null = null;
 
   jest.isolateModules(() => {
-    /* eslint-disable @typescript-eslint/no-require-imports */
     const events: {
       recordGlossaryDefinitionOpened: (opened: DefinitionOpened) => void;
-    } = require("../../../UI/Utils/GlossaryEvents");
-    const analytics: { whenPostHogLoaded: () => Promise<void> } =
-      require("../../../UI/Utils/Analytics").default;
-    const feedback: { setPageResolver: (resolver: () => string) => void } =
-      require("../../../UI/Utils/ProductFeedback").default;
-    /* eslint-enable @typescript-eslint/no-require-imports */
+    } = jest.requireActual("../../../UI/Utils/GlossaryEvents") as {
+      recordGlossaryDefinitionOpened: (opened: DefinitionOpened) => void;
+    };
+    const analytics: { whenPostHogLoaded: () => Promise<void> } = (
+      jest.requireActual("../../../UI/Utils/Analytics") as {
+        default: { whenPostHogLoaded: () => Promise<void> };
+      }
+    ).default;
+    const feedback: { setPageResolver: (resolver: () => string) => void } = (
+      jest.requireActual("../../../UI/Utils/ProductFeedback") as {
+        default: { setPageResolver: (resolver: () => string) => void };
+      }
+    ).default;
 
     loaded = {
       recordGlossaryDefinitionOpened: events.recordGlossaryDefinitionOpened,
@@ -273,20 +279,27 @@ describe("every opt-out records nothing", () => {
     ],
     [
       "OneUptime Cloud, for a browser that sends Global Privacy Control",
-      { isAnalyticsSetUp: true, isCloud: true, sendsGlobalPrivacyControl: true },
+      {
+        isAnalyticsSetUp: true,
+        isCloud: true,
+        sendsGlobalPrivacyControl: true,
+      },
     ],
     [
       "a page that measures nothing for OneUptime",
       { isAnalyticsSetUp: true, isCloud: true, measuresNothing: true },
     ],
-  ])("%s", async (_name: string, setting: Parameters<typeof loadDashboard>[0]) => {
-    const dashboard: LoadedDashboard = loadDashboard(setting);
+  ])(
+    "%s",
+    async (_name: string, setting: Parameters<typeof loadDashboard>[0]) => {
+      const dashboard: LoadedDashboard = loadDashboard(setting);
 
-    await openCriteria(dashboard);
+      await openCriteria(dashboard);
 
-    expect(postHog().init).not.toHaveBeenCalled();
-    expect(postHog().capture).not.toHaveBeenCalled();
-  });
+      expect(postHog().init).not.toHaveBeenCalled();
+      expect(postHog().capture).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("the Dashboard tells it", () => {

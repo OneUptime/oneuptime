@@ -185,9 +185,8 @@ describe.each(READERS)("for a reader of %s", (reader: string) => {
       render(<Card title={title} titleGlossaryTerm={term} />);
 
       const heading: HTMLElement = screen.getByTestId("card-details-heading");
-      const word: HTMLElement = within(heading).getByTestId(
-        DEFINED_TERM_TEST_ID,
-      );
+      const word: HTMLElement =
+        within(heading).getByTestId(DEFINED_TERM_TEST_ID);
 
       // The title in the reader's words, drawn as the defined term.
       expect(word).toHaveAttribute("data-glossary-term", term);

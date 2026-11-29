@@ -128,8 +128,8 @@ const PlantedPage: () => ReactElement = (): ReactElement => {
           <input id="probes-input" />
           <p>
             Each{" "}
-            <DefinedTerm term={GlossaryTerm.Criteria}>criteria</DefinedTerm>{" "}
-            is checked in order.
+            <DefinedTerm term={GlossaryTerm.Criteria}>criteria</DefinedTerm> is
+            checked in order.
           </p>
           <p data-testid="note">
             Declare an{" "}
@@ -238,7 +238,10 @@ describe("a page planted with what the rule forbids", () => {
     ]);
     expect(glossaryMarkProblems(page)).toEqual([]);
     // The field's second "Probes", and the fourth term, read as words.
-    expect(plainTermsIn(page)).toEqual([GlossaryTerm.Probe, GlossaryTerm.Alert]);
+    expect(plainTermsIn(page)).toEqual([
+      GlossaryTerm.Probe,
+      GlossaryTerm.Alert,
+    ]);
     expect(screen.getByTestId("note")).toHaveTextContent(
       "Declare an incident, or create an alert.",
     );
@@ -252,9 +255,9 @@ describe("a page planted with what the rule forbids", () => {
 
     // So it stays once the card title's word has its file (LazyDefinedTerm).
     await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: "Probes" }),
-      ).toHaveAttribute("aria-expanded");
+      expect(screen.getByRole("button", { name: "Probes" })).toHaveAttribute(
+        "aria-expanded",
+      );
     });
     expect(markedTermsIn(page)).toEqual([
       GlossaryTerm.Probe,

@@ -1,11 +1,6 @@
 import type GlossaryTerm from "../../../Types/Docs/GlossaryTerm";
 import { GlossaryMarks, GlossaryMarksContext } from "./GlossaryMarks";
-import {
-  RefObject,
-  useContext,
-  useLayoutEffect,
-  useState,
-} from "react";
+import { RefObject, useContext, useLayoutEffect, useState } from "react";
 
 /*
  * WHERE A DEFINED TERM MAY BE DRAWN (#7618, Docs/ux/README.md#names).

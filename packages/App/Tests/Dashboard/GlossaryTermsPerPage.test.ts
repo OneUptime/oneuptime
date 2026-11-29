@@ -156,7 +156,10 @@ const importedComponents: (
 };
 
 // A file's marks and those of the components it draws, one level down.
-const pageMarksOf: (sources: DashboardSources, file: string) => Array<string> = (
+const pageMarksOf: (
+  sources: DashboardSources,
+  file: string,
+) => Array<string> = (
   sources: DashboardSources,
   file: string,
 ): Array<string> => {
@@ -280,11 +283,9 @@ const planted: (files: Record<string, string>) => DashboardSources = (
   return {
     root: root,
     files: new Map(
-      Object.entries(files).map(
-        (entry: [string, string]): [string, string] => {
-          return [path.join(root, ...entry[0].split("/")), entry[1]];
-        },
-      ),
+      Object.entries(files).map((entry: [string, string]): [string, string] => {
+        return [path.join(root, ...entry[0].split("/")), entry[1]];
+      }),
     ),
   };
 };
