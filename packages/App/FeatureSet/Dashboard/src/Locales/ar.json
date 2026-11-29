@@ -68746,6 +68746,7 @@
   "Automatic (from your browser)": "تلقائي (من متصفحك)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "تستخدم لوحة المعلومات وما يرسله إليك OneUptime هذا التنسيق، في كل متصفح. التلقائي يتبع متصفحك، ويكون بنظام 12 ساعة في الرسائل.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "اسمك وبريدك الإلكتروني كما يراهما فريقك، والمنطقة الزمنية وتنسيق الوقت واللغة التي يستخدمها OneUptime معك.",
+  "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "لا يسلّم OneUptime هذا المسبار عمله: منذ {{time}}، يجيب OneUptime عن معظم طلبات المسابير للعمل بأنه مشغول. لا يلزم تغيير شيء في المسبار، وسيلحق بما فاته حين يعود OneUptime إلى توزيع العمل.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "حُفظت على أنها من {{startDay}} إلى {{endDay}}، لكنها سارية في الأيام المعروضة، وهي الأيام التي تقع عليها أوقاتها في {{timezone}}. اختر الأيام التي تقصدها، ثم احفظ.",
   "Working hours to check": "ساعات العمل بحاجة إلى مراجعة",
   "On-Call Rule Changed": "عُدِّلت قاعدة المناوبة",

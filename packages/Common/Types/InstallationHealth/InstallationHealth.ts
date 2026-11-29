@@ -12,7 +12,15 @@ import {
   ServerProductsAnswer,
   ServerProductsSource,
 } from "../Product/ServerProductsAnswer";
-import { ProbeBehindWork } from "../Probe/ProbeBehind";
+import ProbeBehindUtil, {
+  ProbeBehindBy,
+  ProbeBehindByUnit,
+  ProbeBehindWork,
+} from "../Probe/ProbeBehind";
+import ProbeWorkRefusalsUtil, {
+  ProbeWorkRefusal,
+  ProbeWorkRefusals,
+} from "../Probe/ProbeWorkRefusals";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
@@ -35,7 +43,10 @@ import ServerSetupChecklistUtil, {
  *   - the background queues are moving;
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
- *     Types/Probe/ProbeBehind);
+ *     Types/Probe/ProbeBehind), with how far behind (#11543);
+ *   - the App replicas hand the probes their work: none answers most probe
+ *     requests for it busy (#11323, Types/Probe/ProbeWorkRefusals). While
+ *     one does, a probe that is behind is not told to be resized;
  *   - the version, against the latest release;
  *   - the server setup checklist (#6824): email, HTTPS, sign-ups, SMS and
  *     calls, probes, backups, update checks. Its words are reused here, so
@@ -57,7 +68,11 @@ import ServerSetupChecklistUtil, {
  *     a GET as a master admin.
  *
  * The terminals read `sentence` and `fixSentence`, filled in English. The
- * Admin Dashboard translates `words` and `fix` with `values`.
+ * Admin Dashboard translates `words` and `fix` with `values`, and writes
+ * two kinds of value its own way: a count's words in the reader's
+ * language and plural (`plurals`: "11 hours", #11543), and a time in the
+ * reader's zone and on their clock (`times`, #10304). `values` holds each
+ * of those in English too - a time in UTC - for the terminals.
  *
  * A finding's level:
  *
@@ -90,6 +105,11 @@ export enum InstallationHealthFindingId {
    * "global-probe-devices-behind-<id>", beside its monitors' finding.
    */
   GlobalProbeDevicesBehind = "global-probe-devices-behind",
+  /*
+   * App replicas that answer most of the probes' requests for work busy
+   * (#11323): one finding, naming them.
+   */
+  ProbeWorkRefused = "probe-work-refused",
   UpdateAvailable = "update-available",
 }
 
@@ -230,6 +250,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Let the probe poll more devices at once: raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env, or the probe's networkDevicePollConcurrency in the Helm values, and give it the CPU to match.",
     ),
   },
+  [InstallationHealthFindingId.ProbeWorkRefused]: {
+    title: translationKey("Probe scheduling"),
+    words: translationKey(
+      "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.",
+    ),
+    fix: translationKey(
+      "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.",
+    ),
+  },
   [InstallationHealthFindingId.UpdateAvailable]: {
     title: translationKey("Version"),
     words: translationKey(
@@ -246,10 +275,76 @@ export const INSTALLATION_HEALTH_SETUP_FIX: string = translationKey(
   "Finish it on the Server Setup page.",
 );
 
+/*
+ * A global probe's findings once how far behind it is, is known (#11543):
+ * on 27 November 2026 a global probe handed nothing for twelve hours read
+ * the same as one a minute late. {{behindBy}} is one of
+ * INSTALLATION_HEALTH_BEHIND_BY, in the reader's plural.
+ */
+export const INSTALLATION_HEALTH_PROBE_BEHIND_BY_WORDS: Readonly<
+  Record<ProbeBehindWork, string>
+> = {
+  [ProbeBehindWork.MonitorChecks]: translationKey(
+    "{{probe}} is behind by {{behindBy}}: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.",
+  ),
+  [ProbeBehindWork.DevicePolls]: translationKey(
+    "{{probe}} is behind on its network devices by {{behindBy}}: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.",
+  ),
+};
+
+// How far behind, in the unit ProbeBehindUtil.getBehindByAmount picks.
+export const INSTALLATION_HEALTH_BEHIND_BY: Readonly<
+  Record<ProbeBehindByUnit, InstallationHealthPluralWords>
+> = {
+  minute: {
+    one: translationKey("{{count}} minute"),
+    other: translationKey("{{count}} minutes"),
+  },
+  hour: {
+    one: translationKey("{{count}} hour"),
+    other: translationKey("{{count}} hours"),
+  },
+  day: {
+    one: translationKey("{{count}} day"),
+    other: translationKey("{{count}} days"),
+  },
+};
+
+// How many probes the App replicas refused work.
+export const INSTALLATION_HEALTH_PROBES: InstallationHealthPluralWords = {
+  one: translationKey("{{count}} probe"),
+  other: translationKey("{{count}} probes"),
+};
+
+/*
+ * A behind global probe's fix while App replicas refuse the probes their
+ * work: nothing on the probe would help (#11322).
+ */
+export const INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX: string =
+  translationKey(
+    "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
+  );
+
 // What the Admin Dashboard says when there is nothing to list.
 export const INSTALLATION_HEALTH_ALL_RIGHT: string = translationKey(
   "Everything looks right.",
 );
+
+/*
+ * A count's two English sentences, as a PluralTemplate holds them: `other`
+ * is the translation key, and `one` is read for the counts a language calls
+ * one. {{count}} is the count.
+ */
+export interface InstallationHealthPluralWords {
+  one: string;
+  other: string;
+}
+
+// A count in a finding's words: "11 hours", "57 probes".
+export interface InstallationHealthPlural
+  extends InstallationHealthPluralWords {
+  count: number;
+}
 
 // One finding.
 export interface InstallationHealthFinding {
@@ -263,6 +358,14 @@ export interface InstallationHealthFinding {
   // The fix, in English with the same placeholders; null when a page is the fix.
   fix: string | null;
   values: Record<string, string>;
+  /*
+   * Values the Admin Dashboard writes its reader's way, by placeholder: a
+   * count in their language's plural, and a time (ISO) in their zone and
+   * on their clock. `values` has each in English, for the terminals. Left
+   * out by a server from before them.
+   */
+  plurals?: Record<string, InstallationHealthPlural> | undefined;
+  times?: Record<string, string> | undefined;
   // Where it is fixed: an Admin Dashboard page, a guide in the docs.
   adminPath: string | null;
   guidePath: string | null;
@@ -319,6 +422,12 @@ export interface InstallationHealthFacts {
    * when it could not be read; left out by a reader that does not ask.
    */
   globalProbesBehind?: Array<InstallationHealthProbeBehind> | null | undefined;
+  /*
+   * The App replicas in an episode of refusing the probes their work
+   * (#11323, ProbeSchedulingFleetMetrics.readWorkRefusals). Null when they
+   * could not be read; left out by a reader that does not ask.
+   */
+  probeWorkRefusals?: ProbeWorkRefusals | null | undefined;
   version: {
     current: string;
     latest: string | null;
@@ -399,6 +508,18 @@ export interface InstallationHealthAnswer {
 
 const GIGABYTE: number = 1000 * 1000 * 1000;
 
+const COUNT_PLACEHOLDER: RegExp = /\{\{count\}\}/g;
+
+// A count's English words: "11 hours", "1 probe".
+const englishPlural: (plural: InstallationHealthPlural) => string = (
+  plural: InstallationHealthPlural,
+): string => {
+  return (plural.count === 1 ? plural.one : plural.other).replace(
+    COUNT_PLACEHOLDER,
+    String(plural.count),
+  );
+};
+
 const isObject: (value: unknown) => value is Record<string, unknown> = (
   value: unknown,
 ): value is Record<string, unknown> => {
@@ -453,6 +574,11 @@ export default class InstallationHealthUtil {
     return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
   }
 
+  /*
+   * A finding. A placeholder in `plurals` or `times` is put into `values`
+   * in English too - a count's English plural, a time in UTC
+   * (formatTime) - so `sentence` and `fixSentence` read whole.
+   */
   public static finding(data: {
     id: string;
     level: InstallationHealthLevel;
@@ -460,12 +586,22 @@ export default class InstallationHealthUtil {
     words: string;
     fix: string | null;
     values?: Record<string, string> | undefined;
+    plurals?: Record<string, InstallationHealthPlural> | undefined;
+    times?: Record<string, string> | undefined;
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
   }): InstallationHealthFinding {
-    const values: Record<string, string> = data.values || {};
+    const values: Record<string, string> = { ...(data.values || {}) };
 
-    return {
+    for (const [key, plural] of Object.entries(data.plurals || {})) {
+      values[key] = englishPlural(plural);
+    }
+
+    for (const [key, time] of Object.entries(data.times || {})) {
+      values[key] = InstallationHealthUtil.formatTime(time);
+    }
+
+    const finding: InstallationHealthFinding = {
       id: data.id,
       level: data.level,
       title: data.title,
@@ -477,12 +613,24 @@ export default class InstallationHealthUtil {
       sentence: fillTemplate(data.words, values),
       fixSentence: data.fix ? fillTemplate(data.fix, values) : null,
     };
+
+    if (data.plurals && Object.keys(data.plurals).length > 0) {
+      finding.plurals = data.plurals;
+    }
+
+    if (data.times && Object.keys(data.times).length > 0) {
+      finding.times = data.times;
+    }
+
+    return finding;
   }
 
   private static ofCatalogue(data: {
     id: InstallationHealthFindingId;
     level: InstallationHealthLevel;
     values?: Record<string, string> | undefined;
+    plurals?: Record<string, InstallationHealthPlural> | undefined;
+    times?: Record<string, string> | undefined;
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
   }): InstallationHealthFinding {
@@ -496,6 +644,8 @@ export default class InstallationHealthUtil {
       words: words.words,
       fix: words.fix,
       values: data.values,
+      plurals: data.plurals,
+      times: data.times,
       adminPath: data.adminPath,
       guidePath: data.guidePath,
     });
@@ -652,6 +802,13 @@ export default class InstallationHealthUtil {
    * a look, since its monitors are checked, if less often than set (#9488),
    * and the same of its network devices (#9499), each with its own fix. A
    * probe that does not report at all is the server setup checklist's.
+   *
+   * Each says how far behind it is once that is known ("behind by 11
+   * hours", #11543), and since when, in the reader's zone and on their
+   * clock. While App replicas refuse the probes their work, its fix is not
+   * the probe's settings - on 27 November 2026 it sent master admins to
+   * resize global probes OneUptime was handing nothing to - but that
+   * nothing on the probe needs to change (#11322).
    */
   public static probeFindings(
     facts: InstallationHealthFacts,
@@ -666,31 +823,102 @@ export default class InstallationHealthUtil {
         return (Date.parse(a.since) || 0) - (Date.parse(b.since) || 0);
       },
     );
+    const isWorkRefused: boolean = ProbeWorkRefusalsUtil.isRefusingNow(
+      facts.probeWorkRefusals || null,
+    );
 
     return behind.map(
       (probe: InstallationHealthProbeBehind): InstallationHealthFinding => {
+        const work: ProbeBehindWork =
+          probe.work || ProbeBehindWork.MonitorChecks;
         const findingId: InstallationHealthFindingId =
-          probe.work === ProbeBehindWork.DevicePolls
+          work === ProbeBehindWork.DevicePolls
             ? InstallationHealthFindingId.GlobalProbeDevicesBehind
             : InstallationHealthFindingId.GlobalProbeBehind;
         const words: { title: string; words: string; fix: string } =
           INSTALLATION_HEALTH_WORDS[findingId];
+        const behindBy: ProbeBehindBy | null =
+          typeof probe.behindByMs === "number" &&
+          Number.isFinite(probe.behindByMs) &&
+          probe.behindByMs > 0
+            ? ProbeBehindUtil.getBehindByAmount(probe.behindByMs)
+            : null;
+        const hasTime: boolean = !Number.isNaN(Date.parse(probe.since));
 
         return InstallationHealthUtil.finding({
           id: `${findingId}-${probe.id}`,
           level: InstallationHealthLevel.Warn,
           title: words.title,
-          words: words.words,
-          fix: words.fix,
-          values: {
-            probe: probe.name,
-            time: InstallationHealthUtil.formatTime(probe.since),
-          },
+          words: behindBy
+            ? INSTALLATION_HEALTH_PROBE_BEHIND_BY_WORDS[work]
+            : words.words,
+          fix: isWorkRefused
+            ? INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX
+            : words.fix,
+          values: hasTime
+            ? { probe: probe.name }
+            : {
+                probe: probe.name,
+                time: InstallationHealthUtil.formatTime(probe.since),
+              },
+          plurals: behindBy
+            ? {
+                behindBy: {
+                  count: behindBy.count,
+                  ...INSTALLATION_HEALTH_BEHIND_BY[behindBy.unit],
+                },
+              }
+            : undefined,
+          times: hasTime ? { time: probe.since } : undefined,
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
           guidePath: INSTALLATION_HEALTH_GUIDES.probeBehind,
         });
       },
     );
+  }
+
+  /*
+   * The App replicas that answer most of the probes' requests for work
+   * busy now (#11323): one finding to fix, naming them, since when the
+   * first began, and how many probes they refused - the most any one of
+   * them did, since a probe's requests reach more than one. On 27 November
+   * 2026 every replica did for twelve hours, and nothing here said so. A
+   * replica that has stopped is not one: the master admins hear when the
+   * episode is over (ServerAlerts).
+   */
+  public static probeWorkFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const refusing: Array<ProbeWorkRefusal> =
+      ProbeWorkRefusalsUtil.getRefusingNow(facts.probeWorkRefusals || null);
+
+    if (refusing.length === 0) {
+      return [];
+    }
+
+    const since: Date | null = ProbeWorkRefusalsUtil.getSince(refusing);
+
+    return [
+      InstallationHealthUtil.ofCatalogue({
+        id: InstallationHealthFindingId.ProbeWorkRefused,
+        level: InstallationHealthLevel.Fix,
+        values: {
+          replicas: refusing
+            .map((replica: ProbeWorkRefusal): string => {
+              return replica.replica;
+            })
+            .join(", "),
+        },
+        plurals: {
+          probes: {
+            count: ProbeWorkRefusalsUtil.getProbeCount(refusing),
+            ...INSTALLATION_HEALTH_PROBES,
+          },
+        },
+        times: since ? { time: since.toISOString() } : undefined,
+        guidePath: INSTALLATION_HEALTH_GUIDES.probeBehind,
+      }),
+    ];
   }
 
   public static versionFindings(
@@ -786,6 +1014,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.diskFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
+      ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
       ...InstallationHealthUtil.versionFindings(facts),
     ];
@@ -998,6 +1227,8 @@ export default class InstallationHealthUtil {
           words: words,
           fix: readText(row["fix"]),
           values: values,
+          plurals: InstallationHealthUtil.readPlurals(row["plurals"]),
+          times: InstallationHealthUtil.readTimes(row["times"]),
           adminPath: InstallationHealthUtil.readPath(row["adminPath"]),
           guidePath: InstallationHealthUtil.readPath(row["guidePath"]),
         }),
@@ -1029,6 +1260,58 @@ export default class InstallationHealthUtil {
       addressProof: readText(value["addressProof"], 200),
       checkedAt: readText(value["checkedAt"], 100) || "",
     };
+  }
+
+  // A finding's counts, read strictly: a whole count and both its sentences.
+  private static readPlurals(
+    value: unknown,
+  ): Record<string, InstallationHealthPlural> | undefined {
+    if (!isObject(value)) {
+      return undefined;
+    }
+
+    const plurals: Record<string, InstallationHealthPlural> = {};
+
+    for (const [key, entry] of Object.entries(value)) {
+      if (!isObject(entry)) {
+        continue;
+      }
+
+      const count: unknown = entry["count"];
+      const one: string | null = readText(entry["one"], 200);
+      const other: string | null = readText(entry["other"], 200);
+
+      if (
+        typeof count === "number" &&
+        Number.isInteger(count) &&
+        count >= 0 &&
+        one &&
+        other
+      ) {
+        plurals[key] = { count, one, other };
+      }
+    }
+
+    return Object.keys(plurals).length > 0 ? plurals : undefined;
+  }
+
+  // A finding's times, read strictly: each a time a date can be read from.
+  private static readTimes(value: unknown): Record<string, string> | undefined {
+    if (!isObject(value)) {
+      return undefined;
+    }
+
+    const times: Record<string, string> = {};
+
+    for (const [key, entry] of Object.entries(value)) {
+      const time: string | null = readText(entry, 100);
+
+      if (time && !Number.isNaN(Date.parse(time))) {
+        times[key] = time;
+      }
+    }
+
+    return Object.keys(times).length > 0 ? times : undefined;
   }
 
   // A path on this server ("/admin/...", "/docs/..."), never another host's address.

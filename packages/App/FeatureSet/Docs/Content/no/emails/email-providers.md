@@ -234,13 +234,15 @@ På en selvhostet server slutter **Innstillinger > Varslinger > E-poster** i Adm
 
 ## Få beskjed når e-post eller sondene stopper
 
-Når e-posten fra serveren slutter å virke, ingen globale sonder rapporterer lenger, eller en global sonde kommer på etterskudd (monitorene sjekkes, eller nettverksenhetene polles, sjeldnere enn innstilt), gir OneUptime hovedadministratorene beskjed, og én gang til når alt er i orden. Velg hvor i kortet **Varslinger om brudd** på samme side:
+Når e-posten fra serveren slutter å virke, ingen globale sonder rapporterer lenger, en global sonde kommer på etterskudd (monitorene sjekkes, eller nettverksenhetene polles, sjeldnere enn innstilt), eller App-replikaene slutter å gi sondene arbeidet sitt (de avviser de fleste forespørslene deres om arbeid i flere minutter), gir OneUptime hovedadministratorene beskjed, og én gang til når alt er i orden. En server der alle sondene er egendefinerte, får også beskjed om App-replikaene. Velg hvor i kortet **Varslinger om brudd** på samme side:
 
 - **Push til hovedadministratorenes enheter** sender en push-varsling til hver enhet der en hovedadministrator er logget inn i OneUptime-appen. Den er på til du slår den av.
 - **Send SMS til dette nummeret** sender en SMS gjennom serverens egne SMS-innstillinger.
 - **E-post for administratorvarslinger** får også beskjed om sondene.
 
 En melding går aldri gjennom kanalen som stoppet, så en melding om e-post sendes aldri som e-post, og aldri gjennom en kanal serveren ikke kan sende gjennom akkurat nå. Bare en endring meldes, høyst én gang i timen for hver, og prosjektmedlemmer får aldri beskjed.
+
+En melding om App-replikaene nevner dem, sier hvor lenge de har avvist sondenes arbeid, og hvor mange sonder. At de deler ut arbeidet igjen, meldes først når ingen har avvist på en halvtime, så en replika som stadig stopper og starter, meldes bare én gang. OneUptime-tilstand i Admin-dashbordet viser dem under **Arbeidsfordeling til sonder**, med når det begynte, i tidssonen din og i tidsformatet ditt.
 
 ## Feilsøking
 

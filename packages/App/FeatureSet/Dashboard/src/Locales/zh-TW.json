@@ -68746,6 +68746,7 @@
   "Automatic (from your browser)": "自動（跟隨瀏覽器）",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "儀表板和 OneUptime 發給你的訊息在任何瀏覽器中都使用此格式。自動會跟隨你的瀏覽器，訊息中則使用 12 小時制。",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "團隊看到的您的姓名和電子郵件，以及 OneUptime 對您使用的時區、時間格式和語言。",
+  "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime 沒有把工作分派給此探測器：自 {{time}} 起，OneUptime 對大多數探測器的工作請求都回覆忙碌。探測器上無需做任何變更，一旦 OneUptime 重新分派工作，它就會趕上進度。",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "儲存為 {{startDay}} 至 {{endDay}}，但實際在所顯示的日期生效：在 {{timezone}} 中，其時間落在這些日期上。請選擇您想要的日期，然後儲存。",
   "Working hours to check": "待檢查的工作時間",
   "On-Call Rule Changed": "待命規則已變更",

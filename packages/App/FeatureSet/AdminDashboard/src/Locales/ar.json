@@ -4691,5 +4691,14 @@
   "Behind by {{count}} hours": "متأخر بمقدار {{count}} س",
   "Behind by {{count}} hours_one": "متأخر بمقدار {{count}} ساعة",
   "Behind by {{count}} days": "متأخر بمقدار {{count}} ي",
-  "Behind by {{count}} days_one": "متأخر بمقدار {{count}} يوم"
+  "Behind by {{count}} days_one": "متأخر بمقدار {{count}} يوم",
+  "{{probe}} is behind by {{behindBy}}: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.": "{{probe}} متأخر بمقدار {{behindBy}}: منذ {{time}}، تنتظر مراقباته أكثر من دقيقة بعد موعد فحصها، لذا تُفحص أقل مما هو مضبوط.",
+  "{{probe}} is behind on its network devices by {{behindBy}}: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.": "{{probe}} متأخر في أجهزة الشبكة لديه بمقدار {{behindBy}}: منذ {{time}}، تنتظر أكثر من دقيقة بعد موعد استطلاعها، لذا تُستطلع أقل مما هو مضبوط.",
+  "{{count}} hours_one": "{{count}} ساعة",
+  "{{count}} probes": "{{count}} من المسابير",
+  "{{count}} probes_one": "{{count}} مسبار",
+  "Probe scheduling": "توزيع العمل على المسابير",
+  "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.": "منذ {{time}}، تتلقى معظم طلبات المسابير للعمل ردًا بالانشغال من {{replicas}}، فلم يصل العمل إلى {{probes}}: تُفحص مراقباتها متأخرة أو لا تُفحص إطلاقًا.",
+  "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.": "أعد تشغيل نسخ App المتماثلة التي يذكرها، وابحث في سجلها عن أسطر إنذار المسابير. إن كان ينقصها عدد من الخانات فقط، فارفع PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: تعرض /metrics/probe-scheduling كيف توزّع كل نسخة متماثلة العمل على المسابير.",
+  "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "لا يلزم تغيير شيء في المسبار: لا تسلّمه نسخ App المتماثلة عمله (انظر توزيع العمل على المسابير أعلاه)، وسيلحق بما فاته حين تعود إلى ذلك."
 }

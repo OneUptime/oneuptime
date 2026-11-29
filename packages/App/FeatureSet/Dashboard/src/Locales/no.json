@@ -68746,6 +68746,7 @@
   "Automatic (from your browser)": "Automatisk (fra nettleseren din)",
   "The Dashboard and what OneUptime sends you use this format, on every browser. Automatic follows your browser, and is 12-hour in messages.": "Dashbordet og det OneUptime sender deg, bruker dette formatet i alle nettlesere. Automatisk følger nettleseren din, og meldinger bruker da 12 timer.",
   "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.": "Navnet og e-postadressen din slik teamet ditt ser dem, og tidssonen, tidsformatet og språket OneUptime bruker med deg.",
+  "OneUptime is not handing this probe its work: since {{time}}, it has answered most probes' requests for work busy. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again.": "OneUptime gir ikke denne sonden arbeidet sitt: siden {{time}} har OneUptime svart opptatt på de fleste av sondenes forespørsler om arbeid. Ingenting på sonden må endres, og den tar igjen etterslepet så snart OneUptime deler ut arbeidet igjen.",
   "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.": "Lagret som {{startDay}} til {{endDay}}, men gjelder de viste dagene, som tidene faller på i {{timezone}}. Velg dagene du mener, og lagre deretter.",
   "Working hours to check": "Arbeidstid å sjekke",
   "On-Call Rule Changed": "Vaktregel endret",
