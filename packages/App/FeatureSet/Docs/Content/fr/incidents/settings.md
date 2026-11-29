@@ -15,19 +15,9 @@ Ouvrez **Incidents** depuis le menu **Produits** de la barre supérieure, puis d
 
 | Page                          | Ce que vous y faites                                                                               |
 | ----------------------------- | -------------------------------------------------------------------------------------------------- |
-| **État de l'incident**        | Ajouter, renommer, recolorer et réordonner les états par lesquels passe un incident, et choisir si les incidents déclarés à la main démarrent pris en compte. Désactivé par défaut. |
-| **Gravité de l'incident**     | Ajouter, renommer, recolorer et réordonner les niveaux de gravité.                                 |
-| **Modèles d'incident**        | Préremplir tout un incident — titre, description, ressources, politiques d'astreinte, propriétaires, étiquettes. |
-| **Modèles de notes**          | Du texte réutilisable pour les notes publiques et privées.                                         |
-| **Approbation des notes publiques** | Faites approuver les notes publiques avant leur publication et choisissez qui les approuve. |
-| **Notifications aux abonnés** | Choisir si **Notifier les abonnés de la page de statut** démarre cochée lorsque quelqu'un déclare un incident. Activé par défaut. |
-| **Modèles de post-mortem**    | Des structures de post-mortem réutilisables.                                                       |
-| **Statuts de post-mortem** | Les statuts par lesquels passe un post-mortem, de Non démarré à Achevé. |
-| **Champs personnalisés**      | Définir des champs supplémentaires qui apparaissent sur chaque incident.                           |
-| **Rôles d'incident**          | Définir les rôles auxquels vous affectez les intervenants, comme Responsable d'incident.            |
-| **Mesures**                   | Mesurer combien de temps prennent les choses, comme le délai de prise en compte ou de résolution, sur chaque incident. |
-| **Alertes liées**             | Choisir si les alertes liées à un incident sont prises en compte et résolues avec lui. Les deux sont activés pour les nouveaux projets. |
-| **Appartenance aux épisodes** | Choisir si un incident ne peut faire partie que d'un seul épisode. Désactivé par défaut. |
+| **États et gravités** | Ajoutez, renommez, recolorez et réorganisez les états et gravités d'incident, et choisissez si les incidents déclarés manuellement démarrent acquittés. |
+| **Modèles et notes** | Gérez les modèles d'incident, modèles de note, l'approbation des notes publiques, les notifications aux abonnés ainsi que les modèles et statuts de postmortem. |
+| **Champs et flux de travail** | Configurez les champs personnalisés, les rôles d'incident, les mesures, le comportement des alertes liées et l'appartenance aux épisodes. |
 | **Numérotation**              | Le texte devant les numéros d'incident et d'épisode, comme `INC-` dans `INC-42`, et le numéro que reçoit le suivant. |
 | **Rétention des données**     | Combien de temps les incidents résolus sont conservés avant d'être supprimés. Tous sont conservés tant que vous ne choisissez pas de durée. |
 
