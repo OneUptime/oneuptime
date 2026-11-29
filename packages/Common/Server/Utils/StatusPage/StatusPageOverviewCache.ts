@@ -4,7 +4,10 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import StatusPageUptimeTimezone from "../../../Utils/StatusPage/StatusPageUptimeTimezone";
 import logger from "../Logger";
+import { PreEncodedJsonPayload } from "../Response";
 import StatusPageSharedReads, { SharedRead } from "./StatusPageSharedReads";
+import { createHash } from "crypto";
+import zlib from "zlib";
 
 /*
  * The status page overview, cached for a few seconds - and something a
@@ -105,13 +108,27 @@ interface UptimeHistoryEntry {
 }
 
 /*
- * What is kept on one overview: its histories by zone key, and the whole
- * response by the zone each visitor asked for, so a visitor who asks again
- * is handed the very object they were handed before.
+ * What is kept on one overview: its histories by zone key, the whole
+ * response by the zone each visitor asked for, and pre-serialized/pre-gzipped
+ * wire buffers built lazily once per zone so hot hits spend zero CPU on
+ * JSON.stringify() or gzip.
  */
 interface OverviewHistories {
   byZoneKey: Map<string, UptimeHistoryEntry>;
   responsesByTimezone: Map<string, Promise<JSONObject>>;
+  encodedByTimezone: Map<string, Promise<PreEncodedJsonPayload>>;
+  encodedSummary?: PreEncodedJsonPayload | undefined;
+}
+
+/*
+ * A cached overview entry in L1: holds the value alongside its soft-refresh
+ * deadline (within TTL_MS) so hot pages trigger a single background refresh
+ * before hard expiration without blocking visitors or stampeding Postgres.
+ */
+interface CachedOverviewEntry {
+  value: unknown;
+  softExpiresAt: number;
+  expiresAt: number;
 }
 
 /*
@@ -363,6 +380,17 @@ export default class StatusPageOverviewCache {
   public static readonly TTL_MS: number = 15_000;
 
   /*
+   * How far ahead of hard expiration a hot entry triggers one non-blocking
+   * background refresh (stale-while-revalidate inside TTL_MS), so continuous
+   * outage traffic refreshes cleanly in the background without ever blocking
+   * a visitor or stampeding Postgres when TTL_MS elapses.
+   */
+  public static readonly SOFT_TTL_LEAD_MS: number = 3_000;
+
+  // Max distinct overview entries held in L1 per process.
+  public static readonly MAX_ENTRIES: number = 2_000;
+
+  /*
    * How long this process goes by the shared generation it read from Redis
    * before it asks again: a change made in another process is seen here
    * within it, and Redis is asked at most once per project in it - not on
@@ -372,14 +400,19 @@ export default class StatusPageOverviewCache {
     CacheGenerations.SHARED_READ_TTL_MS;
 
   // The overviews, by page and the generation they were built in.
-  private static responses: InMemoryTTLCache<unknown> =
-    new InMemoryTTLCache<unknown>(500);
+  private static responses: InMemoryTTLCache<CachedOverviewEntry> =
+    new InMemoryTTLCache<CachedOverviewEntry>(
+      StatusPageOverviewCache.MAX_ENTRIES,
+    );
 
   /*
    * Builds under way, by the same key, so requests that miss together share
    * one build instead of each reading the database.
    */
   private static inFlight: Map<string, Promise<unknown>> = new Map();
+
+  // Keys currently undergoing a non-blocking soft-TTL background refresh.
+  private static backgroundRefreshing: Set<string> = new Set();
 
   /*
    * Each overview's uptime history, by zone key
@@ -438,46 +471,35 @@ export default class StatusPageOverviewCache {
     const cacheKey: StatusPageCacheKey = await this.getPageKey(data);
     const key: string = cacheKey.key;
 
-    const kept: unknown = this.responses.get(key);
+    const kept: CachedOverviewEntry | undefined = this.responses.get(key);
 
     if (kept) {
-      return kept as T;
+      const now: number = Date.now();
+      if (now < kept.expiresAt) {
+        if (
+          now >= kept.softExpiresAt &&
+          !this.backgroundRefreshing.has(key) &&
+          !this.inFlight.has(key)
+        ) {
+          this.triggerBackgroundRefresh({
+            key,
+            cacheKey,
+            build: data.build,
+            shared: data.shared,
+          });
+        }
+        return kept.value as T;
+      }
     }
 
     let building: Promise<unknown> | undefined = this.inFlight.get(key);
 
     if (!building) {
-      const sharedKey: string | null =
-        data.shared && cacheKey.isShared ? `overview|${key}` : null;
-
-      const read: Promise<SharedRead<T>> = sharedKey
-        ? StatusPageSharedReads.getOrBuild<T>({
-            key: sharedKey,
-            ttlMs: this.TTL_MS,
-            build: data.build,
-            toJSON: data.shared!.toJSON,
-            fromJSON: data.shared!.fromJSON,
-          })
-        : this.buildHere(data.build);
-
-      const built: Promise<T> = read.then((shared: SharedRead<T>): T => {
-        const lifetime: number = shared.expiresAt - Date.now();
-
-        if (lifetime > 0) {
-          this.responses.set(key, shared.value, lifetime);
-        }
-
-        if (sharedKey && shared.value && typeof shared.value === "object") {
-          this.sharedOverviews.set(
-            shared.value as unknown as StatusPageOverviewBase,
-            {
-              key: sharedKey,
-              expiresAt: shared.expiresAt,
-            },
-          );
-        }
-
-        return shared.value;
+      const built: Promise<T> = this.buildAndStore({
+        key,
+        cacheKey,
+        build: data.build,
+        shared: data.shared,
       });
 
       building = built;
@@ -488,11 +510,90 @@ export default class StatusPageOverviewCache {
           // A failed build is never kept; the next request builds again.
         })
         .finally(() => {
-          this.inFlight.delete(key);
+          if (this.inFlight.get(key) === built) {
+            this.inFlight.delete(key);
+          }
         });
     }
 
     return (await building) as T;
+  }
+
+  private static async buildAndStore<T>(data: {
+    key: string;
+    cacheKey: StatusPageCacheKey;
+    build: () => Promise<T>;
+    shared?: SharedForm<T> | undefined;
+    forceFresh?: boolean | undefined;
+  }): Promise<T> {
+    const sharedKey: string | null =
+      data.shared && data.cacheKey.isShared ? `overview|${data.key}` : null;
+
+    const read: Promise<SharedRead<T>> =
+      sharedKey && !data.forceFresh
+        ? StatusPageSharedReads.getOrBuild<T>({
+            key: sharedKey,
+            ttlMs: this.TTL_MS,
+            build: data.build,
+            toJSON: data.shared!.toJSON,
+            fromJSON: data.shared!.fromJSON,
+          })
+        : this.buildHere(data.build);
+
+    const shared: SharedRead<T> = await read;
+    const lifetime: number = shared.expiresAt - Date.now();
+
+    if (lifetime > 0) {
+      const softExpiresAt: number = Math.max(
+        Date.now(),
+        shared.expiresAt - this.SOFT_TTL_LEAD_MS,
+      );
+
+      this.responses.set(
+        data.key,
+        {
+          value: shared.value,
+          softExpiresAt,
+          expiresAt: shared.expiresAt,
+        },
+        lifetime,
+      );
+    }
+
+    if (sharedKey && shared.value && typeof shared.value === "object") {
+      this.sharedOverviews.set(
+        shared.value as unknown as StatusPageOverviewBase,
+        {
+          key: sharedKey,
+          expiresAt: shared.expiresAt,
+        },
+      );
+    }
+
+    return shared.value;
+  }
+
+  private static triggerBackgroundRefresh<T>(data: {
+    key: string;
+    cacheKey: StatusPageCacheKey;
+    build: () => Promise<T>;
+    shared?: SharedForm<T> | undefined;
+  }): void {
+    this.backgroundRefreshing.add(data.key);
+
+    void this.buildAndStore({
+      ...data,
+      forceFresh: true,
+    })
+      .catch((err: unknown) => {
+        logger.debug(
+          "StatusPageOverviewCache: background stale-while-revalidate refresh failed; keeping current entry until expiry.",
+        );
+        logger.debug(err);
+      })
+      .finally(() => {
+        this.backgroundRefreshing.delete(data.key);
+      });
   }
 
   // A build in this process alone, kept for TTL_MS from when it started.
@@ -544,6 +645,79 @@ export default class StatusPageOverviewCache {
     }
 
     return await response;
+  }
+
+  public static encodeJsonPayload(item: JSONObject): PreEncodedJsonPayload {
+    const raw: Buffer = Buffer.from(JSON.stringify(item), "utf8");
+    const gzip: Buffer = zlib.gzipSync(raw);
+    const etag: string = `"${createHash("sha256")
+      .update(raw)
+      .digest("hex")
+      .slice(0, 32)}"`;
+
+    return {
+      jsonObject: item,
+      raw,
+      gzip,
+      etag,
+      bytes: raw.length,
+    };
+  }
+
+  /**
+   * Pre-serialized and pre-gzipped wire payload for a page's overview in
+   * `timezone`, built once per cached overview and timezone so hot hits serve
+   * straight from Buffer with zero JSON.stringify() or gzip CPU.
+   */
+  public static async getOrBuildEncodedOverviewInZone(data: {
+    overview: StatusPageOverviewBase;
+    timezone: string;
+    build: () => Promise<{ json: JSONObject; cutIn: string }>;
+  }): Promise<PreEncodedJsonPayload> {
+    const histories: OverviewHistories = this.getHistories(data.overview);
+
+    let encoded: Promise<PreEncodedJsonPayload> | undefined =
+      histories.encodedByTimezone.get(data.timezone);
+
+    if (!encoded) {
+      const built: Promise<PreEncodedJsonPayload> =
+        this.getOrBuildOverviewInZone(data).then(
+          (jsonObject: JSONObject): PreEncodedJsonPayload => {
+            return StatusPageOverviewCache.encodeJsonPayload(jsonObject);
+          },
+        );
+
+      encoded = built;
+      histories.encodedByTimezone.set(data.timezone, built);
+
+      built.catch(() => {
+        if (histories.encodedByTimezone.get(data.timezone) === built) {
+          histories.encodedByTimezone.delete(data.timezone);
+        }
+      });
+    }
+
+    return await encoded;
+  }
+
+  /**
+   * Pre-serialized and pre-gzipped summary payload derived once per cached
+   * overview base, so GET/POST /summary/:id never re-computes or re-compresses
+   * the same overview summary on every poll.
+   */
+  public static getOrBuildEncodedSummary(data: {
+    overview: StatusPageOverviewBase;
+    build: () => JSONObject;
+  }): PreEncodedJsonPayload {
+    const histories: OverviewHistories = this.getHistories(data.overview);
+
+    if (!histories.encodedSummary) {
+      histories.encodedSummary = StatusPageOverviewCache.encodeJsonPayload(
+        data.build(),
+      );
+    }
+
+    return histories.encodedSummary;
   }
 
   /**
@@ -682,6 +856,7 @@ export default class StatusPageOverviewCache {
       histories = {
         byZoneKey: new Map<string, UptimeHistoryEntry>(),
         responsesByTimezone: new Map<string, Promise<JSONObject>>(),
+        encodedByTimezone: new Map<string, Promise<PreEncodedJsonPayload>>(),
       };
       this.uptimeHistories.set(overview, histories);
     }
@@ -852,6 +1027,7 @@ export default class StatusPageOverviewCache {
   public static clear(): void {
     this.responses.clear();
     this.inFlight.clear();
+    this.backgroundRefreshing.clear();
     this.uptimeHistories = new WeakMap<
       StatusPageOverviewBase,
       OverviewHistories
