@@ -10,6 +10,7 @@ import fs from "fs/promises";
 import path from "path";
 import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Renders the real monitor overview page (Pages/Monitor/View/Layout and
@@ -3655,8 +3656,10 @@ test.describe("owners, added from the hero", () => {
         "Checkout SRE",
         "Platform",
       ]);
-    const control: Box = (await add.boundingBox())!;
-    const popup: Box = (await list.boundingBox())!;
+    const [control, popup] = (await boxesInOneFrame([add, list])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(popup.y, "under Add owners").toBeGreaterThanOrEqual(
       control.y + control.height - 0.5,
     );

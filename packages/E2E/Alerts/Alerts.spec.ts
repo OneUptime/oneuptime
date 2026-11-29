@@ -2,6 +2,7 @@ import { expect, Locator, Page, test, TestInfo } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 interface Appearance {
   background: string;
@@ -163,8 +164,10 @@ test("places the emphasized title above its supporting message", async ({
     "Deleting your project will delete it permanently and there is no way to recover.",
     { exact: true },
   );
-  const titleBounds: Bounds = await bounds(title);
-  const messageBounds: Bounds = await bounds(message);
+  const [titleBounds, messageBounds] = (await boxesInOneFrame([
+    title,
+    message,
+  ])) as [FrameBox, FrameBox];
   expect(messageBounds.y).toBeGreaterThanOrEqual(
     titleBounds.y + titleBounds.height,
   );
@@ -190,18 +193,18 @@ for (const width of [320, 390, 1440]) {
       },
     );
     expect(linkLines).toBeGreaterThan(1);
-    const alertBounds: Bounds = await bounds(alert);
-    const dismissBounds: Bounds = await bounds(
+    const [alertBounds, dismissBounds] = (await boxesInOneFrame([
+      alert,
       alert.getByRole("button", { name: "Close", exact: true }),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(dismissBounds.x).toBeGreaterThanOrEqual(alertBounds.x);
     expect(dismissBounds.x + dismissBounds.width).toBeLessThanOrEqual(
       alertBounds.x + alertBounds.width,
     );
-    const copyBounds: Bounds = await bounds(page.getByTestId("long-copy"));
-    const metadataBounds: Bounds = await bounds(
+    const [copyBounds, metadataBounds] = (await boxesInOneFrame([
+      page.getByTestId("long-copy"),
       alert.getByText("Updated 2 minutes ago", { exact: true }),
-    );
+    ])) as [FrameBox, FrameBox];
     if (width < 640) {
       expect(metadataBounds.y).toBeGreaterThanOrEqual(
         copyBounds.y + copyBounds.height,
@@ -236,8 +239,10 @@ for (const width of [640, 1024, 1440]) {
       },
     );
     expect(lines).toBe(1);
-    const copyBounds: Bounds = await bounds(page.getByTestId("try-again-copy"));
-    const rightBounds: Bounds = await bounds(right);
+    const [copyBounds, rightBounds] = (await boxesInOneFrame([
+      page.getByTestId("try-again-copy"),
+      right,
+    ])) as [FrameBox, FrameBox];
     expect(rightBounds.x).toBeGreaterThan(copyBounds.x);
     expect(rightBounds.y).toBeLessThan(copyBounds.y + copyBounds.height);
     await expectNoOverflow(page);
@@ -251,8 +256,10 @@ test("does not reserve icon space when icons are hidden", async ({
 }) => {
   const alert: Locator = page.getByTestId("no-icon-alert");
   await expect(alert.locator("svg")).toHaveCount(0);
-  const alertBounds: Bounds = await bounds(alert);
-  const copyBounds: Bounds = await bounds(page.getByTestId("no-icon-copy"));
+  const [alertBounds, copyBounds] = (await boxesInOneFrame([
+    alert,
+    page.getByTestId("no-icon-copy"),
+  ])) as [FrameBox, FrameBox];
   const padding: number = await alert.evaluate(
     (element: HTMLElement): number => {
       const style: CSSStyleDeclaration = getComputedStyle(element);

@@ -478,7 +478,7 @@ describe("the template's page", () => {
     const sources: Array<string> = [
       'name="Template Info"',
       'name="Monitor Defaults"',
-      'name="Monitoring Criteria"',
+      'name="Criteria"',
       'name="Monitoring Interval"',
       'name="Labels"',
       'title="Custom Field Defaults"',
@@ -522,16 +522,8 @@ describe("the template's page", () => {
 
   it("edits each part on its own card, with the buttons the page names", () => {
     const edits: Array<[string, string, string]> = [
-      [
-        'name="Monitor Defaults"',
-        'name="Monitoring Criteria"',
-        "Edit Monitor Defaults",
-      ],
-      [
-        'name="Monitoring Criteria"',
-        'name="Monitoring Interval"',
-        "Edit Criteria",
-      ],
+      ['name="Monitor Defaults"', 'name="Criteria"', "Edit Monitor Defaults"],
+      ['name="Criteria"', 'name="Monitoring Interval"', "Edit Criteria"],
       ['name="Monitoring Interval"', 'name="Labels"', "Edit Interval"],
     ];
 
@@ -840,7 +832,7 @@ describe("what each sync copies", () => {
   it("lists the protected fields on the criteria card and in the two syncs that copy steps", () => {
     const criteriaCard: string = sourceBetween(
       view,
-      'name="Monitoring Criteria"',
+      'name="Criteria"',
       'name="Monitoring Interval"',
     );
 

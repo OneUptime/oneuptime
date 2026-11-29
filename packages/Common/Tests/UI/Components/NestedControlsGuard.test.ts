@@ -55,7 +55,7 @@ const DELIBERATE_NESTINGS: Record<
   "packages/Common/UI/Components/Navbar/NavBarMenuModal.tsx": {
     nestings: ["div[role=option] > Link", "div[role=option] > button"],
     reason:
-      "The products menu is a listbox the search box drives (arrow keys, Enter opens the active product). Each option wraps a real link so a pointer can open a product in a new tab; the keyboard never needs the link. A card's pin (#6814) is a pointer shortcut too (tabIndex -1): the keyboard pins a product with Pin beside its page's title.",
+      "The products menu is a listbox the search box drives (arrow keys, Enter opens the active product). Each option holds a sibling Link (open in new tab) and a keyboard-reachable sibling pin button (Tab + Enter/Space, #11666) without nesting the button inside the link.",
   },
   "packages/Common/UI/Components/Workflow/ValuePicker/ValuePickerMenu.tsx": {
     nestings: ["div[role=option] > button"],

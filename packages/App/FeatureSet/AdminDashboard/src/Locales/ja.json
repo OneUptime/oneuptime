@@ -4708,6 +4708,17 @@
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "あなたの権限は、特定のラベルの付いた{{items}}に限られており、この{{otherItem}}にもそれらのラベルはいずれも付いていません。",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "あなたの権限は、ラベル {{labels}} の付いた{{items}}に限られており、これが属するどの{{items}}にもそれらのラベルは付いていません。",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "あなたの権限は、特定のラベルの付いた{{items}}に限られており、これが属するどの{{items}}にもそれらのラベルは付いていません。",
+  "Personal Views": "個人ビュー",
+  "Project Views": "プロジェクトビュー",
+  "Update Current View": "現在のビューを更新",
+  "Share with project": "プロジェクトと共有",
+  "Everyone in this project can see and use this view.": "このプロジェクトの全員がこのビューを表示して使用できます。",
+  "Duplicate": "複製",
+  "Duplicate {{itemName}}": "{{itemName}}を複製",
+  "Remove this filter": "このフィルターを削除",
+  "Remove {{filter}} filter": "{{filter}} フィルターを削除",
+  "Filter: {{count}} applied": "フィルター: {{count}} 件適用中",
+  "Filter: {{count}} applied_one": "フィルター: {{count}} 件適用中",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
   "{{label}}:": "{{label}}:"
 }

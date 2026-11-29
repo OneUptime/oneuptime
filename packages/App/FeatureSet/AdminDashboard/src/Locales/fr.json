@@ -4708,6 +4708,17 @@
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "Votre autorisation est limitée aux {{items}} portant certaines étiquettes, et cet élément ({{otherItem}}) ne porte aucune de ces étiquettes non plus.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "Votre autorisation est limitée aux {{items}} portant l'étiquette {{labels}}, et ceci n'est rattaché qu'à des {{items}} ne portant aucune de ces étiquettes.",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "Votre autorisation est limitée aux {{items}} portant certaines étiquettes, et ceci n'est rattaché qu'à des {{items}} ne portant aucune de ces étiquettes.",
+  "Personal Views": "Vues personnelles",
+  "Project Views": "Vues du projet",
+  "Update Current View": "Mettre à jour la vue actuelle",
+  "Share with project": "Partager avec le projet",
+  "Everyone in this project can see and use this view.": "Toutes les personnes de ce projet peuvent voir et utiliser cette vue.",
+  "Duplicate": "Dupliquer",
+  "Duplicate {{itemName}}": "Dupliquer : {{itemName}}",
+  "Remove this filter": "Retirer ce filtre",
+  "Remove {{filter}} filter": "Retirer le filtre {{filter}}",
+  "Filter: {{count}} applied": "Filtre : {{count}} appliqués",
+  "Filter: {{count}} applied_one": "Filtre : {{count}} appliqué",
   "{{label}}: {{identifier}}": "{{label}} : {{identifier}}",
   "{{label}}:": "{{label}} :"
 }

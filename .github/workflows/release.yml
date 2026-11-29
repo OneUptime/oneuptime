@@ -219,12 +219,25 @@ jobs:
   # publish that branch's charts once its e2e passed. It is gated by itself
   # and by push-release-tags, which is gated too
   # (Tests/Ops/ReleaseCriticalPath).
+  #
+  # A chart version OneUptime/helm-chart has is published, and is never
+  # packaged again (#11506): `helm package` stamps every file with the time it
+  # runs and --sign makes another .prov, so a second packaging is other bytes
+  # under the same version, and index.yaml another digest for it, which Flux,
+  # Argo CD and every cache that keeps a chart by its version would not
+  # expect. That second packaging came from re-running a job before this one
+  # after the publish (GitHub re-runs every job after it, read-version's
+  # check of the GitHub release included, as it is not run again), or from a
+  # new run of a version whose GitHub release was not out yet, as 18.0.0 had.
+  # Such a run packages only the charts the repository lacks, and with both
+  # there, pushes nothing (Tests/Ops/HelmChartPublishOnce).
   helm-chart-deploy:
     runs-on: ubuntu-latest
     needs: [generate-build-number, read-version, push-release-tags]
     if: github.ref == 'refs/heads/release'
     env:
         CI_COMMIT_AUTHOR: Continuous Integration
+        VERSION: ${{needs.read-version.outputs.major_minor}}
     steps:
 
       - name: Install Helm
@@ -246,11 +259,25 @@ jobs:
           eval `ssh-agent -s`
           ssh-add - <<< '${{ secrets.HELM_CHART_GITHUB_REPO_DEPLOY_KEY }}'
           git clone git@github.com:OneUptime/helm-chart.git
+          # The charts of this version the repository lacks: the only ones
+          # packaged and copied (see the job). One it has stays as it is,
+          # archive, .prov and source.
+          publish=()
+          for chart in oneuptime kubernetes-agent; do
+            if [ -e "helm-chart/${chart}-${VERSION}.tgz" ]; then
+              echo "::notice title=Helm chart published already::OneUptime/helm-chart has ${chart}-${VERSION}.tgz, and a chart version is never packaged again: keeping it as it is."
+            else
+              publish+=("$chart")
+            fi
+          done
+          publishes() { [[ " ${publish[*]} " == *" $1 "* ]]; }
           cd oneuptime/HelmChart/Public
           helm lint oneuptime
           helm template oneuptime --values oneuptime/values.yaml
-          helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg oneuptime --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
-          echo "OneUptime Helm Chart Package created successfully"
+          if publishes oneuptime; then
+            helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg oneuptime --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
+            echo "OneUptime Helm Chart Package created successfully"
+          fi
           # chartDefaultsVersion is the version of the chart its values.yaml
           # comes with, so it is stamped with the version the chart is
           # packaged as. The chart's notes compare the two and warn a release
@@ -265,18 +292,32 @@ jobs:
           # throwaway value here; this only proves the templates render.
           helm lint kubernetes-agent --set clusterName=ci-render-check
           helm template kubernetes-agent --values kubernetes-agent/values.yaml --set clusterName=ci-render-check
-          helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg kubernetes-agent --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
-          echo "Kubernetes Agent Helm Chart Package created successfully"
+          if publishes kubernetes-agent; then
+            helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg kubernetes-agent --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
+            echo "Kubernetes Agent Helm Chart Package created successfully"
+          fi
           # The stamp is for the package only. The chart's source is copied to
           # the helm-chart repository below with Chart.yaml's own version, and
           # a stamped values.yaml beside it would warn every install from that
           # copy, so put back the repository's, which carries that version.
           git checkout -- kubernetes-agent/values.yaml
+          if [ "${#publish[@]}" -eq 0 ]; then
+            echo "OneUptime/helm-chart has both charts of ${VERSION} already: nothing to publish."
+            exit 0
+          fi
+          # A chart kept as published keeps its source in the repository too:
+          # it is not copied over it.
+          for chart in oneuptime kubernetes-agent; do
+            if ! publishes "$chart"; then
+              rm -rf "./${chart}"
+            fi
+          done
           cd ..
           ls
           echo "Copying the package to helm-chart repo"
-          rm -rf ../../helm-chart/oneuptime
-          rm -rf ../../helm-chart/kubernetes-agent
+          for chart in "${publish[@]}"; do
+            rm -rf "../../helm-chart/${chart}"
+          done
           cp -r ./Public/* ../../helm-chart
           echo "Package copied successfully"
           cd .. && cd .. && cd helm-chart
@@ -1577,6 +1618,14 @@ jobs:
   # digest as the release's images are. It verifies and publishes the exact
   # packages built and E2E-tested in crossplane-provider-e2e (which used the
   # same generated Terraform provider artifact from generate-terraform-provider).
+  #
+  # A version a registry has is never pushed again (#11506): a job re-run
+  # after the publish, or a new run of the version, built the packages again,
+  # and pushed other bytes under the tag Crossplane had resolved to a digest
+  # (18.0.0's second run replaced sha256:35cd1e05... with sha256:de333107...).
+  # publish-package.sh asks each registry first, and copies a published
+  # package to a registry that lacks it, so both hold the same one
+  # (Tests/Ops/CrossplanePackagePublishOnce).
   publish-crossplane-provider:
     runs-on: ubuntu-latest
     needs: [read-version, crossplane-provider-e2e]
@@ -2034,6 +2083,15 @@ jobs:
           # so `docker compose` interpolates ${KEY} straight from the process
           # env and does not depend on the config.env round-trip.
           echo "${KEY}=true" >> "$GITHUB_ENV"
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if [ -f config.env ] && grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together: the App image the check
       # below inspects, the rest of the stack, and the e2e image. compose pulls
       # them in parallel; the check's own `docker pull` then finds the App
@@ -2192,6 +2250,15 @@ jobs:
           else
             echo "APP_TAG=${SANITIZED_VERSION}" > config.env
           fi
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together: the App image the check
       # below inspects, the rest of the stack, and the e2e image. compose pulls
       # them in parallel; the check's own `docker pull` then finds the App
@@ -2365,6 +2432,15 @@ jobs:
           # so `docker compose` interpolates ${KEY} straight from the process
           # env and does not depend on the config.env round-trip.
           echo "${KEY}=true" >> "$GITHUB_ENV"
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if [ -f config.env ] && grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together; see the same step in
       # test-e2e-release-saas.
       - name: Pull the stack's images and the e2e image
@@ -3284,9 +3360,11 @@ jobs:
       # re-runs this one too, and draft-github-release says so), nothing is
       # attached. The SBOMs, the reports and the apps stay the ones
       # published (--when-published skip). The infrastructure agent's
-      # checksums file, and every file it lists, must be the ones this run
-      # built, byte for byte (--when-published verify-checksums): a second
-      # build of the same commit, with the pinned toolchain, is the same bytes.
+      # checksums file, every file it lists, and its MSIs and their SBOMs,
+      # which build-msi.sh makes after the checksums file, must be the ones
+      # this run built, byte for byte (--when-published verify-checksums): a
+      # second build of the same commit, with the pinned toolchain, is the
+      # same bytes (#11466, #11504).
       # Otherwise the job fails, and the publish-infrastructure-agent-* jobs,
       # which need it, do not publish this run's checksums for files the
       # release does not hold.

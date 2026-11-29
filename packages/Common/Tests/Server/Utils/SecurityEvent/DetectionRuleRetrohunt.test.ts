@@ -56,6 +56,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 
 /*
  * RETROHUNT: A RULE RUN OVER PAST EVENTS, ON THE SERVER.
@@ -276,7 +277,7 @@ describe("the single rule's statement", () => {
     expect(built.query).toContain("AND time >= ");
     expect(built.query).toContain("AND time < ");
     expect(built.query).toContain("AND (statusName = ");
-    expect(Object.values(built.query_params)).toContain("Failure");
+    expect(readStatementValues(built)).toContain("Failure");
   });
 
   test("per group: the windows it fired in, the events behind them, the firings prevented, the events skipped and every match", () => {
@@ -304,7 +305,7 @@ describe("the single rule's statement", () => {
     expect(built.query).toContain(
       "ORDER BY firedCount DESC, eventCount DESC, groupValue ASC LIMIT ",
     );
-    expect(Object.values(built.query_params)).toContain(
+    expect(readStatementValues(built)).toContain(
       DETECTION_RETROHUNT_MAX_GROUPS + 1,
     );
   });
@@ -684,7 +685,7 @@ detection:
 
     expect(statement.query).toContain("WITH (((((lowerUTF8(principalIp) = ");
     expect(statement.query).toContain(") AS __skipped SELECT ");
-    expect(Object.values(statement.query_params)).toContain("10.9.9.9");
+    expect(readStatementValues(statement)).toContain("10.9.9.9");
     expect(result.exceptionCount).toBe(1);
     expect(result.startTime).toEqual(new Date("2026-10-26T12:00:00.000Z"));
     expect(result.endTime).toEqual(NOW);
@@ -903,9 +904,7 @@ describe("a run and the events the project keeps", () => {
     });
 
     expect((statement.query.match(KEPT_BOUND) || []).length).toBe(1);
-    expect(Object.values(statement.query_params)).toContain(
-      "2026-10-27 12:00:00",
-    );
+    expect(readStatementValues(statement)).toContain("2026-10-27 12:00:00");
   });
 
   test("without when, it is as it was", () => {
@@ -1042,7 +1041,7 @@ describe("a run and the events the project keeps", () => {
     const statement: Statement = query.mock.calls[0]![0] as Statement;
     expect((statement.query.match(KEPT_BOUND) || []).length).toBe(1);
     // The period's own start: an event that happened then and arrived late is kept.
-    expect(Object.values(statement.query_params)).toContain(
+    expect(readStatementValues(statement)).toContain(
       "2026-09-27 12:00:00.000000000",
     );
 
@@ -1156,11 +1155,11 @@ detection:
 
     const statement: Statement = query.mock.calls[0]![0] as Statement;
 
-    expect(statement.query).toContain("lowerUTF8(principalUser) IN {");
-    expect(Object.values(statement.query_params)).toContainEqual([
-      "alice",
-      "bob",
-    ]);
+    // The list's values, kept out of ClickHouse's records: a set built from a subquery (#11622).
+    expect(statement.query).toContain(
+      "lowerUTF8(principalUser) IN (SELECT arrayJoin(CAST(unhex(identity({",
+    );
+    expect(readStatementValues(statement)).toContainEqual(["alice", "bob"]);
   });
 
   test("a list the project does not have is answered by name, and nothing is read", async () => {

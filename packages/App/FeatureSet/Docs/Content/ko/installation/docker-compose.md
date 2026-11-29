@@ -205,9 +205,10 @@ HTTPS를 추가하는 두 가지 방법 중 하나를 고르기 전까지 OneUpt
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST`는 도메인 이름이어야 합니다. OneUptime은 IP 주소나 `localhost`에 대한 인증서는 받을 수 없습니다.
+`HOST`는 도메인 이름이어야 합니다. OneUptime은 IP 주소나 `localhost`에 대한 인증서는 받을 수 없습니다. `LETS_ENCRYPT_ACCOUNT_KEY`를 비워 두면 `npm start`가 자동으로 생성하며, `LETS_ENCRYPT_NOTIFICATION_EMAIL`로 Let's Encrypt 갱신 알림이 발송됩니다.
 
 #### 새 설정으로 다시 시작
 
@@ -381,7 +382,7 @@ Docker Compose는 서버 한 대에서 각 서비스를 하나씩 실행하므�
 | **방문자 주소** | Admin Dashboard의 **OneUptime 상태** 페이지가 여러 사람이 한 주소에서 로그인한다고 알리지 않습니다. [방문자 주소](#방문자-주소)를 참고하세요. |
 | **백업** | PostgreSQL을 매일 백업하고 사본을 서버 밖으로 옮깁니다. [백업과 복원](#백업과-복원)을 참고하세요. |
 | **이메일** | OneUptime이 초대와 알림을 보낼 수 있도록 Admin Dashboard의 **설정 > 알림 > 이메일**에 메일 서버가 설정되어 있습니다. [SMTP](/docs/emails/smtp)를 참고하세요. |
-| **디스크** | 여유 공간을 지켜봅니다. ClickHouse는 보관하는 텔레메트리에 따라 커집니다([사이징 및 용량 계획](/docs/installation/sizing) 참고). 각 컨테이너의 로그는 최대 1000 MB로 제한됩니다. |
+| **디스크** | 여유 공간을 지켜봅니다. ClickHouse는 보관하는 텔레메트리에 따라 커집니다([사이징 및 용량 계획](/docs/installation/sizing) 참고). 각 컨테이너의 로그는 최대 50 MB(회전 파일 3개)로 제한됩니다. |
 | **업데이트** | OneUptime을 적어도 일주일에 한 번 업데이트합니다. 릴리스는 자주 나옵니다. [OneUptime 업데이트](#oneuptime-업데이트)를 참고하세요. |
 | **고가용성** | 필요하다면 Kubernetes의 [Helm 차트](https://artifacthub.io/packages/helm/oneuptime/oneuptime)로 옮기세요. |
 
@@ -405,7 +406,7 @@ PostgreSQL에는 모니터, 인시던트, 상태 페이지, 사용자 등 여러
 :::steps
 ### 백업 스크립트에 데이터베이스 비밀번호 알려 주기
 
-`config.env`에서 `DATABASE_BACKUP_PASSWORD`를 `DATABASE_PASSWORD`의 값으로 설정합니다. 스크립트는 `config.env`를 일반 텍스트로 읽으므로, 함께 제공되는 `${DATABASE_PASSWORD}`는 절대 채워지지 않습니다.
+`config.env`에서 `DATABASE_BACKUP_PASSWORD`를 비워 두면 `DATABASE_PASSWORD`를 자동으로 재사용합니다(외부 PostgreSQL을 쓰는 경우 전용 비밀번호를 설정하세요).
 
 ### 백업 실행
 
@@ -413,7 +414,7 @@ PostgreSQL에는 모니터, 인시던트, 상태 페이지, 사용자 등 여러
 npm run backup
 ```
 
-sudo 비밀번호를 묻고 `Backups/db-<day of the month>.backup`을 기록하므로, 매일의 백업이 한 달 전의 백업을 대체합니다. 적어도 하루에 한 번 실행하세요.
+`sudo` 없이 Docker를 직접 실행해 `Backups/db-<day of the month>.backup`을 기록하므로, 매일의 백업이 한 달 전의 백업을 대체합니다. 적어도 하루에 한 번 실행하고, `config.env`(특히 `ENCRYPTION_SECRET`)는 별도로 백업하세요.
 
 실행할 때마다 결과가 OneUptime에 전달되므로, Admin Dashboard의 서버 설정에 마지막 백업이 언제 끝났는지 표시되고, 백업이 실패했거나 마지막 백업이 일주일보다 오래되었으면 그렇게 표시됩니다. 덤프가 실패한 실행은 그렇게 알리고 오류로 끝나므로 cron 작업도 알 수 있습니다.
 
@@ -443,7 +444,7 @@ services:
 
 ClickHouse는 텔레메트리를 Docker 볼륨 `oneuptime_clickhouse`에 보관하며, 이를 백업하는 스크립트는 없습니다. 그 텔레메트리를 남겨야 한다면 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) 같은 ClickHouse 도구로 볼륨을 백업하거나, OneUptime을 멈춘 상태에서 복사하세요.
 
-PostgreSQL을 복원하려면 `config.env`에서 `DATABASE_RESTORE_*` 값을 설정합니다. `DATABASE_RESTORE_PASSWORD`는 백업할 때처럼 `DATABASE_PASSWORD`의 값으로, `DATABASE_RESTORE_FILENAME`은 복원할 백업(예: `db-31.backup`)으로 설정합니다. 그런 다음 `bash restore.sh`를 실행합니다. 복원 대상 데이터베이스는 이미 있어야 하며, 실행 중인 설치라면 이미 있습니다.
+PostgreSQL을 복원하려면 PostgreSQL을 실행 상태로 두고 `config.env`에서 `DATABASE_RESTORE_*` 값을 설정한 뒤(`DATABASE_RESTORE_PASSWORD`를 비워 두면 `DATABASE_PASSWORD`를 재사용합니다) `DATABASE_RESTORE_FILENAME`을 복원할 백업(예: `db-31.backup`)으로 설정하세요. 그런 다음 `npm run restore`(또는 `bash restore.sh`)를 실행합니다. 복원 대상 데이터베이스는 이미 있어야 하며, 실행 중인 설치라면 이미 있습니다.
 
 > [!CAUTION]
 > `restore.sh`는 백업에 있는 각 객체를 대상 데이터베이스에서 삭제한 뒤 다시 만듭니다. 시작하기 전에 확인을 요청하니, 표시되는 데이터베이스 이름을 확인하세요.

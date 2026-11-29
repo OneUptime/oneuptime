@@ -8,6 +8,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * EVERY MONITOR TYPE'S SUMMARY, LAID OUT BY ITS OWN WIDTH, IN A REAL BROWSER.
@@ -365,9 +366,11 @@ test.describe("the Monitor Summary card, for every monitor type the overview sho
 
     await expect(facts).toHaveCount(3);
 
-    const first: Box = await boxOf(facts.nth(0));
-    const second: Box = await boxOf(facts.nth(1));
-    const third: Box = await boxOf(facts.nth(2));
+    const [first, second, third] = (await boxesInOneFrame([
+      facts.nth(0),
+      facts.nth(1),
+      facts.nth(2),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(second.y).toBeGreaterThan(first.y + first.height - 1);
     expect(third.y).toBeGreaterThan(second.y + second.height - 1);
@@ -392,9 +395,11 @@ test.describe("the Monitor Summary card, for every monitor type the overview sho
 
     await expect(facts).toHaveCount(3);
 
-    const first: Box = await boxOf(facts.nth(0));
-    const second: Box = await boxOf(facts.nth(1));
-    const third: Box = await boxOf(facts.nth(2));
+    const [first, second, third] = (await boxesInOneFrame([
+      facts.nth(0),
+      facts.nth(1),
+      facts.nth(2),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(first.y - second.y)).toBeLessThan(1);
     expect(third.y).toBeGreaterThan(first.y + first.height);
@@ -417,10 +422,10 @@ test.describe("the Monitor Summary card, for every monitor type the overview sho
     await expect(errorFacts).toBeVisible();
     await expectEverythingFits(body);
 
-    const facts: Box = await boxOf(
+    const [facts, error] = (await boxesInOneFrame([
       body.getByTestId("monitor-summary-facts").first(),
-    );
-    const error: Box = await boxOf(errorFacts);
+      errorFacts,
+    ])) as [FrameBox, FrameBox];
     expect(error.y).toBeGreaterThan(facts.y + facts.height - 1);
 
     // The error takes the whole row.

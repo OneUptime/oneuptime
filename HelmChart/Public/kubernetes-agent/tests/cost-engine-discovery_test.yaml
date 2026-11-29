@@ -31,6 +31,7 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  cost.enabled: auto
 tests:
   # --- The default: bundled, the cluster's own engine preferred ----------------
   - it: bundles OpenCost and has the agent prefer an engine the cluster already runs

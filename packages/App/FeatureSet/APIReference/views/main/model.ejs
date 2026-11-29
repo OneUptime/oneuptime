@@ -23,7 +23,7 @@
          </p>
       </div>
 
-      <h2 id="the-contact-model" class="scroll-mt-24 text-xl font-semibold text-ink mb-6 mt-12">
+      <h2 id="the-<%= currentPage || 'resource' %>-model" class="scroll-mt-24 text-xl font-semibold text-ink mb-6 mt-12">
          <%= t('pages.model.modelHeading', { title: pageData.title }) %>
       </h2>
 
@@ -129,7 +129,7 @@
       <div class="mt-12">
          <div class="border-t border-line pt-10">
             <%- include('../partials/endpoint', { methods: ['GET', 'POST'], path: pageData.apiPath + '/get-list' }) -%>
-            <h2 id="list-all-contacts" class="text-xl font-semibold text-ink mb-4 scroll-mt-32"><%= t('pages.model.listHeading') %></h2>
+            <h2 id="list-all-<%= currentPage || 'resources' %>" class="text-xl font-semibold text-ink mb-4 scroll-mt-32"><%= t('pages.model.listHeading') %></h2>
 
             <div class="space-y-8">
                <div>

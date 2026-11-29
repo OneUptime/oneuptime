@@ -1,7 +1,9 @@
 import InMemoryTTLCache from "../../Infrastructure/InMemoryTTLCache";
 import NetworkDeviceService from "../../Services/NetworkDeviceService";
 import ProbeService from "../../Services/ProbeService";
-import NetworkDeviceHydrationUtil from "../Monitor/NetworkDeviceHydrationUtil";
+import NetworkDeviceHydrationUtil, {
+  INCOMPLETE_SOURCE_MATCH_CACHE_TTL_MS,
+} from "../Monitor/NetworkDeviceHydrationUtil";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
 import Probe from "../../../Models/DatabaseModels/Probe";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
@@ -149,7 +151,18 @@ export default class NetworkFlowDeviceMatcher {
       matches = index.get(IpCanonicalUtil.canonicalize(address)) || [];
     }
 
-    matchCache.set(key, matches, CACHE_TTL_MS);
+    /*
+     * Given before every DNS name of the probe's devices was answered
+     * (#11558): kept a few seconds only, as the names keep resolving, so
+     * the exporter's next flows find its device.
+     */
+    matchCache.set(
+      key,
+      matches,
+      NetworkDeviceHydrationUtil.isIncompleteAnswer(probeDevices)
+        ? INCOMPLETE_SOURCE_MATCH_CACHE_TTL_MS
+        : CACHE_TTL_MS,
+    );
 
     return matches;
   }

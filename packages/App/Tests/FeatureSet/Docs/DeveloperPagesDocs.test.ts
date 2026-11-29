@@ -31,6 +31,7 @@ import {
 import { DatabaseBaseModelType } from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import MonitorGroup from "Common/Models/DatabaseModels/MonitorGroup";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
@@ -478,11 +479,11 @@ describe("the MCP server guide", () => {
     }
   });
 
-  it("is right that workflows have the page but no MCP tools yet", () => {
+  it("is right that monitor groups have the page but no MCP tools yet", () => {
     expect(readPage(MCP_SERVER)).toContain(
-      "For a resource the MCP server has no tools for yet, such as a workflow",
+      "For a resource the MCP server has no tools for yet, such as a monitor group",
     );
-    expect(hasPages(Workflow, DeveloperDocsScope.View)).toBe(true);
-    expect(hasMcpTools(Workflow)).toBe(false);
+    expect(hasPages(MonitorGroup, DeveloperDocsScope.View)).toBe(true);
+    expect(hasMcpTools(MonitorGroup)).toBe(false);
   });
 });

@@ -17,6 +17,9 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const {
+  parseMajorVersion,
+  checkMajorVersionJump,
+  handlePreUpdateBackup,
   pullRepository,
   mergeConfig,
   run,
@@ -462,5 +465,205 @@ describe("npm run update", () => {
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe("safe upgrade guards (#11687)", () => {
+  test("parseMajorVersion parses semver, v-prefixed, and enterprise tags, and ignores floating tags", () => {
+    expect(parseMajorVersion("18.1.0")).toBe(18);
+    expect(parseMajorVersion("v14.0.108")).toBe(14);
+    expect(parseMajorVersion("enterprise-15.2.3")).toBe(15);
+    expect(parseMajorVersion("release")).toBeNull();
+    expect(parseMajorVersion("enterprise-release")).toBeNull();
+    expect(parseMajorVersion("")).toBeNull();
+  });
+
+  test("checkMajorVersionJump blocks skipping multiple major versions with step-by-step guidance", () => {
+    const blocked = checkMajorVersionJump("14.0.108", "18.1.0", false);
+
+    expect(blocked.blocked).toBe(true);
+    expect(blocked.currentMajor).toBe(14);
+    expect(blocked.targetMajor).toBe(18);
+    expect(blocked.steps).toEqual(["v15", "v16", "v17", "v18"]);
+    expect(blocked.message).toContain("v14 -> v15 -> v16 -> v17 -> v18");
+    expect(blocked.message).toContain("ONEUPTIME_ALLOW_MAJOR_SKIP=true");
+    expect(blocked.message).toContain("--allow-major-skip");
+  });
+
+  test("checkMajorVersionJump allows same-major, single-major, and --allow-major-skip overrides", () => {
+    expect(checkMajorVersionJump("18.0.1", "18.1.0", false)).toMatchObject({
+      blocked: false,
+      warning: null,
+    });
+
+    const singleMajor = checkMajorVersionJump("17.4.0", "18.0.0", false);
+    expect(singleMajor.blocked).toBe(false);
+    expect(singleMajor.warning).toContain("Major version upgrade detected");
+
+    const overridden = checkMajorVersionJump("14.0.108", "18.1.0", true);
+    expect(overridden.blocked).toBe(false);
+    expect(overridden.warning).toContain("Skipping multiple major versions");
+  });
+
+  test("run() blocks multi-major jump before merging config or pulling images unless overridden", () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-update-major-"),
+    );
+
+    try {
+      fs.writeFileSync(
+        path.join(directory, "package.json"),
+        JSON.stringify({ version: "14.0.108" }),
+      );
+      fs.writeFileSync(path.join(directory, "config.example.env"), TEMPLATE);
+      fs.writeFileSync(
+        path.join(directory, "config.env"),
+        "HOST=example.com\n",
+      );
+
+      const simulateMajorPull = (args) => {
+        if (args[0] === "symbolic-ref") {
+          return { status: 0, stdout: "release\n" };
+        }
+        if (args[0] === "pull") {
+          fs.writeFileSync(
+            path.join(directory, "package.json"),
+            JSON.stringify({ version: "18.1.0" }),
+          );
+          return { status: 0, stdout: "" };
+        }
+        return { status: 0, stdout: "" };
+      };
+
+      const blockedOut = logger();
+      const blockedCode = run({
+        cwd: directory,
+        log: blockedOut.log,
+        runGit: simulateMajorPull,
+        isInteractive: false,
+        argv: [],
+        env: {},
+      });
+
+      expect(blockedCode).toBe(1);
+      expect(blockedOut.lines.join("\n")).toContain(
+        "Refusing to skip multiple major versions",
+      );
+      expect(blockedOut.lines.join("\n")).toContain(
+        "v14 -> v15 -> v16 -> v17 -> v18",
+      );
+
+      // Reset package.json back to 14.0.108 and override with --allow-major-skip.
+      fs.writeFileSync(
+        path.join(directory, "package.json"),
+        JSON.stringify({ version: "14.0.108" }),
+      );
+      const allowedOut = logger();
+      const allowedCode = run({
+        cwd: directory,
+        log: allowedOut.log,
+        runGit: simulateMajorPull,
+        isInteractive: false,
+        argv: ["--allow-major-skip", "--skip-backup"],
+        env: {},
+      });
+
+      expect(allowedCode).toBe(0);
+      expect(allowedOut.lines.join("\n")).toContain(
+        "Skipping multiple major versions",
+      );
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("handlePreUpdateBackup supports --skip-backup, --run-backup, non-interactive reminder, and interactive prompts", () => {
+    const outSkipped = logger();
+    expect(
+      handlePreUpdateBackup({
+        log: outSkipped.log,
+        flags: { skipBackup: true },
+        isInteractive: true,
+      }),
+    ).toEqual({ ok: true, action: "skipped" });
+    expect(outSkipped.lines).toEqual([]);
+
+    const outWarned = logger();
+    expect(
+      handlePreUpdateBackup({
+        log: outWarned.log,
+        flags: {},
+        isInteractive: false,
+      }),
+    ).toEqual({ ok: true, action: "warned" });
+    expect(outWarned.lines[0]).toContain("npm run backup");
+    expect(outWarned.lines[0]).toContain("ENCRYPTION_SECRET");
+
+    let backupCalled = 0;
+    const outRun = logger();
+    expect(
+      handlePreUpdateBackup({
+        log: outRun.log,
+        flags: { runBackup: true },
+        runBackup: () => {
+          backupCalled += 1;
+          return { status: 0 };
+        },
+      }),
+    ).toEqual({ ok: true, action: "backed-up" });
+    expect(backupCalled).toBe(1);
+
+    const outFailed = logger();
+    expect(
+      handlePreUpdateBackup({
+        log: outFailed.log,
+        flags: { runBackup: true },
+        runBackup: () => {
+          return { status: 1 };
+        },
+      }),
+    ).toEqual({ ok: false, action: "backup-failed" });
+    expect(outFailed.lines[0]).toContain("Pre-update backup failed");
+
+    const outPromptYes = logger();
+    expect(
+      handlePreUpdateBackup({
+        log: outPromptYes.log,
+        flags: {},
+        isInteractive: true,
+        prompt: () => {
+          return "y";
+        },
+        runBackup: () => {
+          backupCalled += 1;
+          return { status: 0 };
+        },
+      }),
+    ).toEqual({ ok: true, action: "backed-up" });
+    expect(backupCalled).toBe(2);
+
+    const outPromptNo = logger();
+    expect(
+      handlePreUpdateBackup({
+        log: outPromptNo.log,
+        flags: {},
+        isInteractive: true,
+        prompt: () => {
+          return "n";
+        },
+      }),
+    ).toEqual({ ok: true, action: "continued-without-backup" });
+
+    const outPromptQuit = logger();
+    expect(
+      handlePreUpdateBackup({
+        log: outPromptQuit.log,
+        flags: {},
+        isInteractive: true,
+        prompt: () => {
+          return "q";
+        },
+      }),
+    ).toEqual({ ok: false, action: "aborted" });
   });
 });

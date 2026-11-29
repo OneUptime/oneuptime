@@ -12,9 +12,12 @@ import {
   getDataTypePrefilter,
   getDetectorPrefilter,
   MAX_PREFILTER_LENGTH,
+  MAX_PREFILTER_RE2_SIZE,
   PERCENT_ESCAPE_PREFILTER,
   RE2_MAX_REPEAT,
+  re2ProgramSize,
   toRe2Prefilter,
+  withinRe2ProgramSize,
 } from "../../../Utils/DataSecurity/DetectorPrefilter";
 import { DIGIT_ZEROS } from "../../../Utils/DataSecurity/DigitReadings";
 import {
@@ -235,6 +238,218 @@ describe("how a pattern is written for RE2", () => {
       `(?:a){${RE2_MAX_REPEAT},}`,
     );
     expect(toRe2Prefilter("a{2,5}?b*?c+", "g")).toBe("(?:a){2,5}(?:b)*(?:c)+");
+  });
+
+  /*
+   * RE2 refuses nested repeats that count past 1000 between them ("invalid
+   * repetition size": it divides 1000 by each on the way in, and refuses at
+   * 0), and ClickHouse quotes a pattern RE2 refuses, whole, in its Error
+   * line and in system.query_log (#11623). A repeat that would spend the last
+   * of the budget is written as the + or * RE2 does not count.
+   */
+  test("nested repeats past RE2's budget: the one that would spend the last of it is loosened, so RE2 takes it", () => {
+    // 500, then 3: 1000 / 500 = 2, 2 / 3 = 0 - refused as written.
+    expect(toRe2Prefilter("(\\d{3}){1,500}", "g")).toBe(
+      "(?:(?:(?:[\\x{30}-\\x{39}])+)){1,500}",
+    );
+    // 300, then 3: 1000 / 300 = 3, 3 / 3 = 1 - taken as written.
+    expect(toRe2Prefilter("(\\d{3}){1,300}", "g")).toBe(
+      "(?:(?:(?:[\\x{30}-\\x{39}]){3})){1,300}",
+    );
+    // Three deep: 11, 10, 10 counts 1,100 - the innermost spends the last of it.
+    expect(toRe2Prefilter("(?:(?:x{10}){10}){11}", "g")).toBe(
+      "(?:(?:(?:x)+){10}){11}",
+    );
+    // An email of up to five addresses: 5, 8, 63 counts 2,520.
+    expect(
+      toRe2Prefilter(
+        "(?:[a-z0-9_.+-]{1,64}@[a-z0-9-]{1,63}(?:\\.[a-z0-9-]{1,63}){1,8}){1,5}",
+        "gi",
+      ),
+    ).toContain("){1,8}){1,5}");
+  });
+
+  /*
+   * Short texts only: JavaScript backtracks through nested repeats, where
+   * RE2 does not - a thousand characters of x against the loosened
+   * (?:(?:x+){10}){11} would take minutes here. ClickHouse runs the long
+   * ones (DetectorPrefilterClickhouseIntegration).
+   */
+  test("a loosened repeat still matches all the pattern does: more is fine, never less", () => {
+    for (const [source, texts] of [
+      ["(\\d{3}){1,500}", ["123", "123456", "account 987654321 closed"]],
+      ["(ab){0,600}c{2}", ["cc", "ababcc"]],
+    ] as Array<[string, Array<string>]>) {
+      const expression: RegExp = asJavaScript(toRe2Prefilter(source, "g")!);
+
+      for (const text of texts) {
+        expect({ source, text, matches: expression.test(text) }).toEqual({
+          source,
+          text,
+          matches: true,
+        });
+      }
+    }
+  });
+
+  test("a repeat alone, or two side by side, keeps its count: the budget is spent only by nesting", () => {
+    expect(toRe2Prefilter("a{1000}b{1000}", "g")).toBe(
+      "(?:a){1000}(?:b){1000}",
+    );
+    expect(toRe2Prefilter("(?:a{2}|b{900}){1}", "g")).toBe(
+      "(?:(?:(?:a){2}|(?:b){900})){1}",
+    );
+  });
+
+  /*
+   * RE2 compiles a counted repeat as that many copies of what it repeats,
+   * and refuses a program past its memory ("pattern too large - compile
+   * failed"), which ClickHouse quotes, whole, in its Error line and in
+   * system.query_log (#11623). An expression reckoned past
+   * MAX_PREFILTER_RE2_SIZE is written with its counted repeats loosened to
+   * the * and + RE2 compiles as one copy. ClickHouse runs the reckoning's
+   * limits (DetectorPrefilterClickhouseIntegration).
+   */
+  test("RE2's program is reckoned from the expression: an ASCII character one, a counted repeat each of its copies", () => {
+    expect(re2ProgramSize("abc")).toBe(3);
+    expect(re2ProgramSize("(?:a){1000}")).toBe(1000);
+    expect(re2ProgramSize("(?:a){2,5}")).toBe(5 + 3);
+    expect(re2ProgramSize("(?:a){2,}")).toBe(3 + 1);
+    expect(re2ProgramSize("(?:a)*b+c?")).toBe(2 + 2 + 2);
+    expect(re2ProgramSize("a|b")).toBe(3);
+    expect(re2ProgramSize("[\\x{30}-\\x{39}A-F]")).toBe(2);
+    // A range past ASCII, and a negated set's every range and one more, sixteen.
+    expect(re2ProgramSize("[\\x{80}-\\x{10FFFF}]")).toBe(16);
+    expect(re2ProgramSize("[^\\x{40}\\x{20}]")).toBe(48);
+    // Folded: each letter and range twice, a k or an s past ASCII too (the Kelvin sign, the long s).
+    expect(re2ProgramSize("(?i:ab)")).toBe(4);
+    expect(re2ProgramSize("(?i:k)")).toBe(16);
+    expect(re2ProgramSize("(?i:[\\x{61}-\\x{7A}])")).toBe(18);
+    expect(re2ProgramSize("(?i:(?-i:[\\x{61}-\\x{7A}]))")).toBe(1);
+    // An escape the writer does not write is a wide class; \p{Greek}'s braces are no repeat.
+    expect(re2ProgramSize("\\p{Greek}")).toBe(64);
+  });
+
+  test("an expression RE2 has no room for loses its counts, and one that has none even so is no expression", () => {
+    expect(withinRe2ProgramSize("(?:a){3}x", 4)).toBe("(?:a){3}x");
+    expect(withinRe2ProgramSize("(?:a){3}x", 3)).toBe("(?:a)+x");
+    expect(withinRe2ProgramSize("(?:a){0,3}x", 3)).toBe("(?:a)*x");
+    expect(withinRe2ProgramSize("(?:a){2,}x", 3)).toBe("(?:a)+x");
+    // A code point's braces are not a repeat's.
+    expect(withinRe2ProgramSize("\\x{25}(?:\\x{30}){2000}", 10)).toBe(
+      "\\x{25}(?:\\x{30})+",
+    );
+    // No counts to drop: as large loosened as written.
+    expect(withinRe2ProgramSize("(?s:.)".repeat(5000))).toBeNull();
+  });
+
+  test("a pattern RE2 would have no room for is written without its counts; one with room keeps them", () => {
+    // 500 copies of up to a thousand letters, then an x: past the room as written with its counts.
+    const source: string = `${"[a-z]{0,1000}".repeat(500)}x`;
+    const withCounts: string = toRe2Prefilter(
+      source,
+      "g",
+      {},
+      Number.POSITIVE_INFINITY,
+    )!;
+    const expression: string = toRe2Prefilter(source, "g")!;
+
+    expect(re2ProgramSize(withCounts)).toBeGreaterThan(MAX_PREFILTER_RE2_SIZE);
+    expect(re2ProgramSize(expression)).toBeLessThanOrEqual(
+      MAX_PREFILTER_RE2_SIZE,
+    );
+    expect(isRe2Syntax(expression)).toBe(true);
+    expect(expression).toBe(`${"(?:[\\x{61}-\\x{7A}])*".repeat(500)}x`);
+
+    /*
+     * More is fine, never less. Texts with no letter before the x:
+     * JavaScript backtracks through the 500 stars over every letter, where
+     * RE2 does not (ClickHouse runs the long ones).
+     */
+    for (const text of ["x", " x", "9: x"]) {
+      expect({ text, matches: asJavaScript(expression).test(text) }).toEqual({
+        text,
+        matches: true,
+      });
+    }
+
+    // 200 copies of a thousand have room: reckoned at the limit, their counts kept.
+    expect(toRe2Prefilter("[a-z]{1000}".repeat(200), "g")).toBe(
+      "(?:[\\x{61}-\\x{7A}]){1000}".repeat(200),
+    );
+    expect(
+      re2ProgramSize(toRe2Prefilter("[a-z]{1000}".repeat(200), "g")!),
+    ).toBe(MAX_PREFILTER_RE2_SIZE);
+  });
+
+  test("a type whose detectors have room each but not together loses its counts together", () => {
+    // A thousand of anything but a space and an @, or a #: each reckoned 192,000.
+    const detectors: Array<ScanDetector> = [
+      "[^@\\s]{1000}",
+      "[^#\\s]{1000}",
+    ].map((pattern: string): ScanDetector => {
+      return compileCustomDataType({ dataTypeId: "custom:own", pattern })!;
+    });
+    const [notAt, notHash] = ["[^@\\s]", "[^#\\s]"].map(
+      (pattern: string): string => {
+        return toRe2Prefilter(pattern, "g")!;
+      },
+    ) as [string, string];
+
+    expect(
+      getDataTypePrefilter({
+        dataTypeId: "custom:own",
+        customDetectors: detectors,
+      }),
+    ).toBe(`(?:(?:${notAt})+)|(?:(?:${notHash})+)`);
+    expect(
+      getDataTypePrefilter({
+        dataTypeId: "custom:own",
+        customDetectors: detectors,
+        maxRe2ProgramSize: Number.POSITIVE_INFINITY,
+      }),
+    ).toBe(`(?:(?:${notAt}){1000})|(?:(?:${notHash}){1000})`);
+    expect(re2ProgramSize(`(?:${notAt}){1000}`)).toBeLessThanOrEqual(
+      MAX_PREFILTER_RE2_SIZE,
+    );
+  });
+
+  test("no built-in detector or type loses its counts for want of room", () => {
+    for (const detector of BUILT_IN_DETECTORS) {
+      if (detector.prefilter) {
+        continue;
+      }
+
+      expect({
+        dataTypeId: detector.dataTypeId,
+        expression: getDetectorPrefilter(detector),
+      }).toEqual({
+        dataTypeId: detector.dataTypeId,
+        expression: toRe2Prefilter(
+          detector.pattern.source,
+          detector.pattern.flags,
+          {},
+          Number.POSITIVE_INFINITY,
+        ),
+      });
+    }
+
+    for (const dataTypeId of new Set<string>(
+      BUILT_IN_DETECTORS.map((detector: DataTypeDetector): string => {
+        return detector.dataTypeId;
+      }),
+    )) {
+      expect({
+        dataTypeId,
+        prefilter: getDataTypePrefilter({ dataTypeId }),
+      }).toEqual({
+        dataTypeId,
+        prefilter: getDataTypePrefilter({
+          dataTypeId,
+          maxRe2ProgramSize: Number.POSITIVE_INFINITY,
+        }),
+      });
+    }
   });
 
   test("case-insensitivity is RE2's (?i), for the whole pattern or a part", () => {

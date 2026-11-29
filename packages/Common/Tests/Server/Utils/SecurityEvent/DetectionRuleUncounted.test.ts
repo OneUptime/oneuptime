@@ -38,6 +38,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 
 type SpyInstance = ReturnType<typeof getJestSpyOn>;
 
@@ -209,7 +210,7 @@ describe("the read", () => {
 
     expect(statement.query).toMatch(/\(principalIp = .+\) AS __skipped_0/);
     expect(statement.query).toContain("(false) AS __skipped_1");
-    expect(Object.values(statement.query_params)).toContain("10.9.9.9");
+    expect(readStatementValues(statement)).toContain("10.9.9.9");
   });
 
   test("an address and a user are each told hidden by their own marker", () => {
@@ -553,7 +554,7 @@ describe("asking for a page of rules", () => {
 
     expect(statement.query).not.toContain("(false) AS __skipped_0");
     expect(statement.query).toContain("(false) AS __skipped_1");
-    expect(Object.values(statement.query_params)).toContain("10.9.9.9");
+    expect(readStatementValues(statement)).toContain("10.9.9.9");
   });
 
   test("a correlation, and a rule that no longer compiles, are not counted here", async () => {

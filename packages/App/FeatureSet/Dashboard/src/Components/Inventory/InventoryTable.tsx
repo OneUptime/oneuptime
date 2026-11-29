@@ -1,3 +1,4 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ARCHIVE_INSTEAD_OF_DELETE } from "../Archive/ResourceArchiveCopy";
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
@@ -515,6 +516,7 @@ const InventoryTable: FunctionComponent<ComponentProps> = (
         searchPlaceholder="Search inventory..."
         cardProps={{
           title: props.cardTitle || "Inventory",
+          titleGlossaryTerm: GlossaryTerm.Inventory,
           description:
             props.cardDescription ||
             "Everything OneUptime knows about: services, hosts and containers from telemetry, network devices, cloud resources, and anything you add by hand.",

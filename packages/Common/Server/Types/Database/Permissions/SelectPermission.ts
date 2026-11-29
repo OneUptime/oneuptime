@@ -6,7 +6,9 @@ import BaseModel, {
   DatabaseBaseModelType,
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
 import Columns from "../../../../Types/Database/Columns";
+import { getTableColumnNames } from "../../../../Types/Database/TableColumn";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
@@ -18,7 +20,7 @@ export default class SelectPermission {
     select: Select<TBaseModel>,
     props: DatabaseCommonInteractionProps,
   ): void {
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     const canReadOnTheseColumns: Columns =
       ColumnPermissions.getModelColumnsByPermissions(
@@ -27,7 +29,7 @@ export default class SelectPermission {
         DatabaseRequestType.Read,
       );
 
-    const tableColumns: Array<string> = model.getTableColumns().columns;
+    const tableColumns: ReadonlyArray<string> = getTableColumnNames(model).all;
 
     const excludedColumnNames: Array<string> =
       ColumnPermissions.getExcludedColumnNames();

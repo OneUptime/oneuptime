@@ -3,7 +3,7 @@
 The OneUptime Kubernetes agent is a Helm chart that collects your cluster's metrics, events and pod logs, application traces captured with eBPF, and per-node OS metrics, and sends them to OneUptime. One `helm install` puts it in place, with no code changes in your apps. [Kubernetes monitors](/docs/monitor/kubernetes-monitor) alert on what it sends.
 
 > [!NOTE]
-> This page installs the agent with Helm, step by step, with a preset for your platform. Every option, the Amazon EKS add-on, OpenShift and the Kubernetes AI agent are on [Kubernetes Agent](/docs/telemetry/kubernetes-agent), its full reference.
+> This page and [Kubernetes Agent](/docs/telemetry/kubernetes-agent) install the same OneUptime Kubernetes Agent Helm chart. Use this page for a quick step-by-step Helm install with a preset for your platform, or open [Kubernetes Agent](/docs/telemetry/kubernetes-agent) for the canonical full reference (every option, the Amazon EKS add-on, OpenShift and the Kubernetes AI agent).
 
 :::cards
 - [Install the agent](#install-the-agent): Four steps with Helm.

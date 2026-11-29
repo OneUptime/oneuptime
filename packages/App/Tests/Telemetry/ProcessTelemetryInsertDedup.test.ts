@@ -139,7 +139,7 @@ describe("shouldUseInsertDedup — per-type policy matrix", () => {
     TelemetryType.Metrics,
   ];
 
-  const ALWAYS_ON: Array<TelemetryType> = [
+  const BATCHED_FAN_IN: Array<TelemetryType> = [
     TelemetryType.Profiles,
     TelemetryType.Syslog,
     TelemetryType.FluentLogs,
@@ -174,9 +174,9 @@ describe("shouldUseInsertDedup — per-type policy matrix", () => {
     }
   });
 
-  test("low-volume fan-in types keep per-job tokens", () => {
-    for (const type of ALWAYS_ON) {
-      expect(shouldUseInsertDedup(type)).toBe(true);
+  test("profiles, syslog, fluent-logs, security events, and k8s cost also merge across jobs (#11545)", () => {
+    for (const type of BATCHED_FAN_IN) {
+      expect(shouldUseInsertDedup(type)).toBe(false);
     }
   });
 
@@ -195,7 +195,7 @@ describe("shouldUseInsertDedup — per-type policy matrix", () => {
   test("the matrix is exhaustive over TelemetryType — a newly added type must be classified explicitly", () => {
     const classified: Array<TelemetryType> = [
       ...HIGH_VOLUME,
-      ...ALWAYS_ON,
+      ...BATCHED_FAN_IN,
       ...NEVER_ON,
     ];
     const allTypes: Array<TelemetryType> = Object.values(TelemetryType);
@@ -235,8 +235,8 @@ describe("ProcessTelemetry handler — dedup scope wiring", () => {
     expect(observedToken).toBeUndefined();
   });
 
-  test("a syslog job still runs INSIDE a dedup scope with deterministic per-job tokens", async () => {
-    let observedToken: string | undefined = undefined;
+  test("a syslog job also runs OUTSIDE any insert-dedup scope so fan-in merges submissions across jobs (#11545)", async () => {
+    let observedToken: string | undefined = "sentinel-not-called";
 
     processSyslogFromQueue.mockImplementationOnce(async (): Promise<void> => {
       observedToken = nextInsertDedupToken("LogItemV3");
@@ -245,6 +245,6 @@ describe("ProcessTelemetry handler — dedup scope wiring", () => {
     await capturedHandler!(syslogJob());
 
     expect(processSyslogFromQueue).toHaveBeenCalledTimes(1);
-    expect(observedToken).toBe(`${SYSLOG_JOB_ID}:LogItemV3:0`);
+    expect(observedToken).toBeUndefined();
   });
 });

@@ -35,6 +35,7 @@ import {
   getCachedPatternCount,
 } from "../../../../Utils/LinearRegExp/PatternCache";
 import { getJestSpyOn } from "../../../Spy";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 
 /*
@@ -64,8 +65,12 @@ function match(exception: DetectionRuleExceptionRead): Statement {
   return statement!;
 }
 
+/*
+ * A statement's values as the query reads them, by position: every value a
+ * team wrote down is sent kept out of the plan (#11623), hex, decoded here.
+ */
 function params(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params);
+  return readStatementValues(statement);
 }
 
 function entity(
@@ -98,7 +103,7 @@ describe("an entity", () => {
     );
 
     expect(statement.query).toBe(
-      "((lowerUTF8(principalUser) = {p0:String}) OR (lowerUTF8(targetUser) = {p1:String}) OR (arrayExists(__exception_element -> lowerUTF8(__exception_element) = {p2:String}, observables)))",
+      "((lowerUTF8(principalUser) = unhex(identity({p0:String}))) OR (lowerUTF8(targetUser) = unhex(identity({p1:String}))) OR (arrayExists(__exception_element -> lowerUTF8(__exception_element) = unhex(identity({p2:String})), observables)))",
     );
     // Whatever the case: the value is lowered once, and so is each column.
     expect(params(statement)).toEqual([
@@ -110,12 +115,12 @@ describe("an entity", () => {
 
   test("a host and an address read their own columns", () => {
     expect(match(entity(SecurityEntityType.Host, "web-01")).query).toContain(
-      "lowerUTF8(principalHost) = {p0:String}) OR (lowerUTF8(targetHost) = {p1:String})",
+      "lowerUTF8(principalHost) = unhex(identity({p0:String}))) OR (lowerUTF8(targetHost) = unhex(identity({p1:String})))",
     );
     expect(
       match(entity(SecurityEntityType.IpAddress, "10.0.0.5")).query,
     ).toContain(
-      "lowerUTF8(principalIp) = {p0:String}) OR (lowerUTF8(targetIp) = {p1:String})",
+      "lowerUTF8(principalIp) = unhex(identity({p0:String}))) OR (lowerUTF8(targetIp) = unhex(identity({p1:String})))",
     );
   });
 
@@ -125,7 +130,7 @@ describe("an entity", () => {
     );
 
     expect(statement.query).toContain(
-      "lowerUTF8(principalUser) LIKE {p0:String}",
+      "lowerUTF8(principalUser) LIKE unhex(identity({p0:String}))",
     );
     expect(statement.query).not.toContain(" = ");
     // svc\_back\%up\\ then %: the star alone is a wildcard.
@@ -148,7 +153,7 @@ describe("an entity", () => {
     );
 
     expect(statement.query).toContain(
-      "((isIPv4String(principalIp) OR isIPv6String(principalIp)) AND isIPAddressInRange(if((isIPv4String(principalIp) OR isIPv6String(principalIp)), principalIp, '::'), {p0:String}))",
+      "((isIPv4String(principalIp) OR isIPv6String(principalIp)) AND isIPAddressInRange(if((isIPv4String(principalIp) OR isIPv6String(principalIp)), principalIp, '::'), unhex(identity({p0:String}))))",
     );
     expect(statement.query).toContain(
       "arrayExists(__exception_element -> ((isIPv4String(__exception_element) OR isIPv6String(__exception_element)) AND isIPAddressInRange(",
@@ -189,14 +194,14 @@ describe("an entity", () => {
 describe("a value", () => {
   test("a typed column, by its Sigma spelling too", () => {
     expect(match(value("processName", "Backup.EXE")).query).toBe(
-      "lowerUTF8(processName) = {p0:String}",
+      "lowerUTF8(processName) = unhex(identity({p0:String}))",
     );
     expect(params(match(value("processName", "Backup.EXE")))).toEqual([
       "backup.exe",
     ]);
     // CommandLine is the process command line, as a Sigma rule reads it.
     expect(match(value("CommandLine", "*--backup*")).query).toBe(
-      "lowerUTF8(processCommandLine) LIKE {p0:String}",
+      "lowerUTF8(processCommandLine) LIKE unhex(identity({p0:String}))",
     );
   });
 
@@ -204,20 +209,20 @@ describe("a value", () => {
     const statement: Statement = match(value("http.user_agent", "Nessus*"));
 
     expect(statement.query).toBe(
-      "lowerUTF8(attributes[{p0:String}]) LIKE {p1:String}",
+      "lowerUTF8(attributes[{p0:String}]) LIKE unhex(identity({p1:String}))",
     );
     expect(params(statement)).toEqual(["http.user_agent", "nessus%"]);
   });
 
   test("a number column is compared as its text", () => {
     expect(match(value("targetPort", "8443")).query).toBe(
-      "lowerUTF8(toString(targetPort)) = {p0:String}",
+      "lowerUTF8(toString(targetPort)) = unhex(identity({p0:String}))",
     );
   });
 
   test("an array column skips an event when any of its values is the value", () => {
     expect(match(value("mitreTechniques", "T1110")).query).toBe(
-      "arrayExists(__exception_element -> lowerUTF8(__exception_element) = {p0:String}, mitreTechniques)",
+      "arrayExists(__exception_element -> lowerUTF8(__exception_element) = unhex(identity({p0:String})), mitreTechniques)",
     );
   });
 
@@ -276,7 +281,7 @@ describe("a rule's exceptions together", () => {
     ]);
 
     expect(statement!.query).toBe(
-      "((((lowerUTF8(principalUser) = {p0:String}) OR (lowerUTF8(targetUser) = {p1:String}) OR (arrayExists(__exception_element -> lowerUTF8(__exception_element) = {p2:String}, observables)))) OR (lowerUTF8(processName) = {p3:String}))",
+      "((((lowerUTF8(principalUser) = unhex(identity({p0:String}))) OR (lowerUTF8(targetUser) = unhex(identity({p1:String}))) OR (arrayExists(__exception_element -> lowerUTF8(__exception_element) = unhex(identity({p2:String})), observables)))) OR (lowerUTF8(processName) = unhex(identity({p3:String}))))",
     );
   });
 
@@ -293,7 +298,9 @@ describe("a rule's exceptions together", () => {
       value("processName", "backup.exe"),
     ]);
 
-    expect(filter!.query).toBe("NOT ((lowerUTF8(processName) = {p0:String}))");
+    expect(filter!.query).toBe(
+      "NOT ((lowerUTF8(processName) = unhex(identity({p0:String}))))",
+    );
   });
 
   test("two restrictions on a read are ANDed, and either may be missing", () => {
@@ -741,7 +748,7 @@ describe("an exception that names an API key by its name", () => {
     });
 
     expect(statement.query).toBe(
-      "((lowerUTF8(principalUser) = {p0:String}) OR (lowerUTF8(targetUser) = {p1:String}) OR (arrayExists(__exception_element -> lowerUTF8(__exception_element) = {p2:String}, observables)) OR (lowerUTF8(principalUser) IN {p3:Array(String)}))",
+      "((lowerUTF8(principalUser) = unhex(identity({p0:String}))) OR (lowerUTF8(targetUser) = unhex(identity({p1:String}))) OR (arrayExists(__exception_element -> lowerUTF8(__exception_element) = unhex(identity({p2:String})), observables)) OR (lowerUTF8(principalUser) IN {p3:Array(String)}))",
     );
     expect(params(statement)).toEqual([
       "terraform",
@@ -759,7 +766,7 @@ describe("an exception that names an API key by its name", () => {
       });
 
       expect(statement.query).toBe(
-        "((lowerUTF8(principalUser) = {p0:String}) OR (lowerUTF8(principalUser) IN {p1:Array(String)}))",
+        "((lowerUTF8(principalUser) = unhex(identity({p0:String}))) OR (lowerUTF8(principalUser) IN {p1:Array(String)}))",
       );
       expect(params(statement)).toEqual([
         "terraform",
@@ -778,7 +785,7 @@ describe("an exception that names an API key by its name", () => {
     expect(
       match({ ...value("principalUser", "terraform"), apiKeyPrincipals: [] })
         .query,
-    ).toBe("lowerUTF8(principalUser) = {p0:String}");
+    ).toBe("lowerUTF8(principalUser) = unhex(identity({p0:String}))");
     // Principals on an exception that cannot name a key are never read.
     expect(
       match({
@@ -791,7 +798,7 @@ describe("an exception that names an API key by its name", () => {
         ...value("processName", "terraform"),
         apiKeyPrincipals: [getApiKeyPrincipal(TERRAFORM_ID)],
       }).query,
-    ).toBe("lowerUTF8(processName) = {p0:String}");
+    ).toBe("lowerUTF8(processName) = unhex(identity({p0:String}))");
   });
 
   test("an exception for one key's principal skips that key alone", () => {

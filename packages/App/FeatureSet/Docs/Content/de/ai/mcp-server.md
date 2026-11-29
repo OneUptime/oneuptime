@@ -41,7 +41,7 @@ Der Server ist zustandslos: Er vergibt keine Sitzungs-IDs, und jede Anfrage steh
 - **Geplante Wartung**: Wartungsereignisse anlegen und verwalten.
 - **Telemetrie**: Logs, Metriken, Traces, Ausnahmen, Monitor-Logs, Sicherheitsereignisse und mehr abfragen, nur lesend.
 
-Es gibt Tools zum Anlegen, Abrufen, Auflisten, Aktualisieren, Löschen und Zählen für 60 Arten von Datensätzen, Tools zum Auflisten und Zählen für 9 Arten von Telemetrie und Tools speziell für die Vorfallreaktion. Eine Art von Datensatz ohne ein Feld, das Sie nach dem Anlegen ändern können, etwa die Verknüpfung eines Vorfalls mit einer Warnung, hat kein Tool zum Aktualisieren. Nur lesende Tools tragen `readOnlyHint` und jedes Tool, das etwas ändert, trägt `destructiveHint`, sodass ein Client nur lesende Aufrufe selbstständig ausführen und Sie vor jeder Änderung fragen kann. `openWorldHint` kennzeichnet die Tools, die über Ihr Projekt hinausreichen: die Tools für öffentliche Statusseiten; die Änderungen, die auf einer Statusseite angezeigt und an ihre Abonnenten gesendet werden, etwa ein neuer Vorfall, eine Änderung seines Zustands oder eine öffentliche Notiz; Einladungen, die per E-Mail an Personen gehen, die noch nicht zu Ihrem Projekt gehören müssen; und die Tools, die einen Monitor, einen Datenspeicher oder ein BI-Tool anlegen oder ändern, da OneUptime danach die Adresse erreicht, die Sie angeben. Ein fehlgeschlagener Tool-Aufruf kommt als Tool-Ergebnis zurück (`isError: true`) mit einem `statusCode`, den Details und einem Vorschlag, nicht als MCP-Protokollfehler, sodass der Agent den Fehler lesen und sich selbst korrigieren kann.
+Es gibt Tools zum Anlegen, Abrufen, Auflisten, Aktualisieren, Löschen und Zählen für 66 Arten von Datensätzen, Tools zum Auflisten und Zählen für 9 Arten von Telemetrie und Tools speziell für die Vorfallreaktion. Eine Art von Datensatz ohne ein Feld, das Sie nach dem Anlegen ändern können, etwa die Verknüpfung eines Vorfalls mit einer Warnung, hat kein Tool zum Aktualisieren. Nur lesende Tools tragen `readOnlyHint` und jedes Tool, das etwas ändert, trägt `destructiveHint`, sodass ein Client nur lesende Aufrufe selbstständig ausführen und Sie vor jeder Änderung fragen kann. `openWorldHint` kennzeichnet die Tools, die über Ihr Projekt hinausreichen: die Tools für öffentliche Statusseiten; die Änderungen, die auf einer Statusseite angezeigt und an ihre Abonnenten gesendet werden, etwa ein neuer Vorfall, eine Änderung seines Zustands oder eine öffentliche Notiz; Einladungen, die per E-Mail an Personen gehen, die noch nicht zu Ihrem Projekt gehören müssen; und die Tools, die einen Monitor, einen Datenspeicher oder ein BI-Tool anlegen oder ändern, da OneUptime danach die Adresse erreicht, die Sie angeben. Ein fehlgeschlagener Tool-Aufruf kommt als Tool-Ergebnis zurück (`isError: true`) mit einem `statusCode`, den Details und einem Vorschlag, nicht als MCP-Protokollfehler, sodass der Agent den Fehler lesen und sich selbst korrigieren kann. Standardmäßig gibt `tools/list` das kuratierte `core`-Toolset (unter 60 Tools) zurück, damit IDE-Clients innerhalb ihrer Tool-Limits bleiben; hängen Sie `?toolsets=core,incidents,monitors,telemetry` oder `?toolsets=all` an, um die angezeigten Tool-Gruppen auszuwählen. Datums- und Farbfelder akzeptieren einfache ISO-8601-Zeichenketten (`"2026-07-04T00:00:00Z"`) und Hex-Farben (`"#ff0000"`) ebenso wie typisierte Objekte.
 
 ## Bevor Sie beginnen
 
@@ -88,7 +88,7 @@ Fügen Sie dies Ihrer MCP-Konfiguration hinzu (wo sie liegt, steht unter [VS Cod
 
 Jeder andere Client, der MCP-Autorisierung unterstützt, funktioniert genauso: Geben Sie ihm die Adresse, und er findet alles Weitere selbst. Das Protokoll steht unter [Anmelden (OAuth 2.1)](#anmelden-oauth-21).
 
-Das Dashboard enthält diese Schritte ebenfalls, mit der Adresse Ihrer Instanz bereits eingesetzt: **Projekteinstellungen → KI → MCP-Server**. Und von jeder Ressource aus (einem Monitor, einem Vorfall, einer Statusseite und so weiter) klappen Sie **Entwickler** in ihrem Seitenmenü auf und wählen **KI-Assistenten**: Diese Seite schlägt auch Prompts vor, die die Ressource und ihre ID nennen, damit der Assistent sie sofort findet. Für eine Ressource, für die der MCP-Server noch keine Tools hat, etwa einen Workflow, zeigt die Seite, wie ein Assistent, der Befehle ausführen kann, stattdessen über die REST-API damit arbeiten kann.
+Das Dashboard enthält diese Schritte ebenfalls, mit der Adresse Ihrer Instanz bereits eingesetzt: **Projekteinstellungen → KI → MCP-Server**. Und von jeder Ressource aus (einem Monitor, einem Vorfall, einer Statusseite und so weiter) klappen Sie **Entwickler** in ihrem Seitenmenü auf und wählen **KI-Assistenten**: Diese Seite schlägt auch Prompts vor, die die Ressource und ihre ID nennen, damit der Assistent sie sofort findet. Für eine Ressource, für die der MCP-Server noch keine Tools hat, etwa eine Monitor-Gruppe, zeigt die Seite, wie ein Assistent, der Befehle ausführen kann, stattdessen über die REST-API damit arbeiten kann.
 
 ## Anmelden mit OneUptime
 
@@ -251,6 +251,8 @@ Ohne API-Schlüssel und ohne Anmeldung kann ein Client die öffentlichen Tools v
 - **`oneuptime_help`**: Hilfe und Anleitung zu den MCP-Tools von OneUptime
 - **`oneuptime_list_resources`**: die Ressourcen und was Sie mit jeder tun können
 - **`oneuptime_describe_resource`**: die Felder einer Ressource und wie Sie nach ihnen filtern, sortieren und auswählen
+- **`search_docs`**: die eingebaute OneUptime-Dokumentation durchsuchen
+- **`read_docs`**: eine Dokumentationsseite vollständig als Markdown lesen
 - **`get_public_status_page_overview`**: die Übersicht einer öffentlichen Statusseite
 - **`get_public_status_page_incidents`**: die Vorfälle einer öffentlichen Statusseite
 - **`get_public_status_page_scheduled_maintenance`**: ihre Wartungsereignisse
@@ -336,6 +338,8 @@ Neben den Tools für jede Art von Datensatz hat der Server Tools speziell für d
 Ein typischer Ablauf: `list_incidents` → `acknowledge_incident` → mit `list_logs` untersuchen → `add_incident_note` (öffentlich) → `resolve_incident`.
 
 Das Tool **`oneuptime_whoami`** gibt das Projekt zurück, zu dem Ihre Zugangsdaten gehören (seine ID und seinen Namen). Für einen angemeldeten Client sagt es auch, als wer er angemeldet ist und ob er Änderungen vornehmen darf. Es ist ein guter erster Aufruf, damit ein Agent sich orientiert, und da Tools zum Anlegen `projectId` aus den Zugangsdaten nehmen, muss der Agent nie eine Projekt-ID übergeben.
+
+Das Tool **`get_setup_health`** prüft, was im Projekt falsch konfiguriert ist oder fehlt (Monitore ohne Bereitschaftsrichtlinie, unbestätigte Benachrichtigungsmethoden, getrennte Probes, Statusseiten ohne Monitore) und gibt die empfohlene Lösung für jeden Befund zurück. Es ändert nichts.
 
 Das Tool **`get_data_table_freshness`** sagt einem Agenten, ob eine Tabelle, die Data Observability überwacht, aktuell ist, bevor er ihre Daten verwendet: aktuell oder verspätet gemessen am eigenen Rhythmus der Tabelle, wann sie sich zuletzt geändert hat, ihre offenen Alerts und wie der letzte Lauf jeder Pipeline verlief, die sie schreibt. Übergeben Sie `table` als `schema.table`, nur den Namen der Tabelle oder ihre ID. Es ändert nichts.
 
@@ -527,8 +531,10 @@ Der MCP-Server ist zustandslos: Er vergibt und verfolgt keine Sitzungs-IDs, soda
 | Warnungen | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Statusseiten | Status Page, Status Page Announcement |
 | Geplante Wartung | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Teams und Bereitschaft | Team, On-Call Policy |
+| Teams und Bereitschaft | Team, On-Call Policy, On-Call Schedule |
 | Labels | Label |
+| Dienste, SLOs und Hosts | Service, Service Level Objective, Host |
+| Workflows und Runbooks | Workflow, Runbook |
 | Sicherheit | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
 | Datensicherheit | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Datenbeobachtbarkeit | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |

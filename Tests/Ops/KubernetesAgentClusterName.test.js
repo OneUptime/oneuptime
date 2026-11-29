@@ -236,6 +236,8 @@ function render(values) {
 const BASE = {
   oneuptime: { url: "https://oneuptime.example.com", apiKey: "ingestion-key" },
   ebpf: { enabled: true },
+  aiAgent: { enabled: true },
+  cost: { enabled: true },
 };
 const EVERYTHING = {
   ...BASE,

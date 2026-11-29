@@ -4,7 +4,7 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
-import Text from "../../../Types/Text";
+import nextQueryParameterName from "./QueryParameterName";
 import Typeof from "../../../Types/Typeof";
 import { FindOperator, Raw } from "typeorm";
 import { FindWhereProperty } from "../../../Types/BaseDatabase/Query";
@@ -94,7 +94,7 @@ export default class QueryHelper {
       throw new Error("Criteria column name must be a plain identifier.");
     }
 
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -144,8 +144,8 @@ export default class QueryHelper {
     moduloBy: number,
     reminder: number,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
-    const rid2: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
+    const rid2: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} % :${rid} = :${rid2})`;
@@ -166,7 +166,7 @@ export default class QueryHelper {
       text = (text as string).toLowerCase().trim();
       isString = true;
     }
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return isString
@@ -189,8 +189,8 @@ export default class QueryHelper {
    * only after trimming the name it is handed.
    */
   public static findWithSameName(name: string): FindWhereProperty<any> {
-    const nameRid: string = Text.generateRandomText(10);
-    const patternRid: string = Text.generateRandomText(10);
+    const nameRid: string = nextQueryParameterName();
+    const patternRid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -222,7 +222,7 @@ export default class QueryHelper {
   public static findWithSameTextAnyOf(
     texts: Array<string>,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     const normalizedTexts: Array<string> = texts.map((text: string): string => {
       return text.toLowerCase().trim();
@@ -252,7 +252,7 @@ export default class QueryHelper {
     const names: Array<string> = [];
 
     for (const prefix of prefixes) {
-      const rid: string = Text.generateRandomText(10);
+      const rid: string = nextQueryParameterName();
       parameters[rid] = `${escapeLikePattern(prefix.toLowerCase().trim())}%`;
       names.push(rid);
     }
@@ -297,7 +297,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -337,7 +337,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -364,9 +364,9 @@ export default class QueryHelper {
     texts: Array<string>;
     exactTexts?: Array<string> | undefined;
   }): FindWhereProperty<any> {
-    const keyParameter: string = Text.generateRandomText(10);
-    const textsParameter: string = Text.generateRandomText(10);
-    const exactTextsParameter: string = Text.generateRandomText(10);
+    const keyParameter: string = nextQueryParameterName();
+    const textsParameter: string = nextQueryParameterName();
+    const exactTextsParameter: string = nextQueryParameterName();
     const exactTexts: Array<string> = (data.exactTexts || []).map(
       (text: string): string => {
         return text.trim();
@@ -413,12 +413,12 @@ export default class QueryHelper {
 
     if (Array.isArray(value)) {
       for (const item of value) {
-        const temp: string = Text.generateRandomText(10);
+        const temp: string = nextQueryParameterName();
         rid.push(temp);
         valuesObj[temp] = item.toString();
       }
     } else {
-      const temp: string = Text.generateRandomText(10);
+      const temp: string = nextQueryParameterName();
       rid.push(temp);
       valuesObj[temp] = value.toString();
     }
@@ -452,7 +452,7 @@ export default class QueryHelper {
   }
 
   public static notEquals(value: string | ObjectID): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} != :${rid})`;
@@ -471,7 +471,7 @@ export default class QueryHelper {
   public static notEqualsOrNull(
     value: string | ObjectID,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} != :${rid} OR ${alias} IS NULL)`;
@@ -493,7 +493,7 @@ export default class QueryHelper {
    */
   public static search(name: string): FindWhereProperty<any> {
     name = escapeLikePattern(name.toLowerCase().trim());
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `((CAST(${alias} AS TEXT) ILIKE :${rid}))`;
@@ -527,7 +527,7 @@ export default class QueryHelper {
       if (!trimmed) {
         continue;
       }
-      const rid: string = Text.generateRandomText(10);
+      const rid: string = nextQueryParameterName();
       rids.push(rid);
       valuesObj[rid] = `%${escapeLikePattern(trimmed)}%`;
     }
@@ -568,7 +568,7 @@ export default class QueryHelper {
     value: string,
   ): FindWhereProperty<any> {
     const trimmed: string = escapeLikePattern(value.toLowerCase().trim());
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -613,8 +613,8 @@ export default class QueryHelper {
       }, {});
     }
 
-    const textRid: string = Text.generateRandomText(10);
-    const patternRid: string = Text.generateRandomText(10);
+    const textRid: string = nextQueryParameterName();
+    const patternRid: string = nextQueryParameterName();
     const parameters: Dictionary<string> = {};
 
     if (text) {
@@ -652,7 +652,7 @@ export default class QueryHelper {
 
   public static notContains(name: string): FindWhereProperty<any> {
     name = escapeLikePattern(name.toLowerCase().trim());
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(CAST(${alias} AS TEXT) NOT ILIKE :${rid} OR ${alias} IS NULL)`;
@@ -665,7 +665,7 @@ export default class QueryHelper {
 
   public static startsWith(name: string): FindWhereProperty<any> {
     name = escapeLikePattern(name.toLowerCase().trim());
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(CAST(${alias} AS TEXT) ILIKE :${rid})`;
@@ -678,7 +678,7 @@ export default class QueryHelper {
 
   public static endsWith(name: string): FindWhereProperty<any> {
     name = escapeLikePattern(name.toLowerCase().trim());
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(CAST(${alias} AS TEXT) ILIKE :${rid})`;
@@ -698,7 +698,7 @@ export default class QueryHelper {
    * a `\A` escape into `\a`.
    */
   public static wildcard(glob: string): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(CAST(${alias} AS TEXT) ILIKE :${rid})`;
@@ -715,7 +715,7 @@ export default class QueryHelper {
    * would filter it out. Mirrors `notContains` above.
    */
   public static notWildcard(glob: string): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(CAST(${alias} AS TEXT) NOT ILIKE :${rid} OR ${alias} IS NULL)`;
@@ -783,10 +783,10 @@ export default class QueryHelper {
 
     const parameters: Record<string, string> = {};
     const names: Array<string> = globs.map((glob: string): string => {
-      let rid: string = Text.generateRandomText(10);
+      let rid: string = nextQueryParameterName();
 
       while (Object.prototype.hasOwnProperty.call(parameters, rid)) {
-        rid = Text.generateRandomText(10);
+        rid = nextQueryParameterName();
       }
 
       parameters[rid] = toLikePattern(glob.trim());
@@ -801,7 +801,7 @@ export default class QueryHelper {
     values = values.map((value: string | ObjectID) => {
       return value.toString();
     });
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     if (!values || values.length === 0) {
       return Raw(() => {
@@ -855,7 +855,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
 
     const joinTable: string = data.joinTableName.replace(/"/g, '""');
     const ownerCol: string = data.ownerColumnName.replace(/"/g, '""');
@@ -942,7 +942,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
 
     const linkedRecords: string = QueryHelper.getRecordsLinkedToAnySql(
       data.joinTables,
@@ -1004,7 +1004,7 @@ export default class QueryHelper {
       },
     );
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
     const quote: (identifier: string) => string = QueryHelper.escapeIdentifier;
 
     return Raw(
@@ -1182,7 +1182,7 @@ export default class QueryHelper {
   }): FindWhereProperty<any> {
     const table: string = QueryHelper.escapeIdentifier(data.tableName);
     // The record's own alias, so its columns are never read as the outer row's.
-    const recordAlias: string = `record${Text.generateRandomText(10)}`;
+    const recordAlias: string = `record${nextQueryParameterName()}`;
     const getSql: ((alias: string) => string) | null = data.condition
       ? QueryHelper.getRawSql(data.condition)
       : null;
@@ -1217,7 +1217,7 @@ export default class QueryHelper {
   }): FindWhereProperty<any> {
     const table: string = QueryHelper.escapeIdentifier(data.tableName);
     // The record's own alias, so its columns are never read as the outer row's.
-    const recordAlias: string = `record${Text.generateRandomText(10)}`;
+    const recordAlias: string = `record${nextQueryParameterName()}`;
     const getSql: (alias: string) => string = QueryHelper.getRawSql(
       data.condition,
     );
@@ -1308,10 +1308,10 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
     const table: string = QueryHelper.escapeIdentifier(data.tableName);
     // The link table's own alias, so its columns are never read as the outer row's.
-    const linkAlias: string = `link${Text.generateRandomText(10)}`;
+    const linkAlias: string = `link${nextQueryParameterName()}`;
     const recordColumn: string = QueryHelper.escapeIdentifier(
       data.recordColumnName,
     );
@@ -1456,7 +1456,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
 
     const quote: (identifier: string) => string = (
       identifier: string,
@@ -1513,7 +1513,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
 
     const joinTable: string = data.joinTableName.replace(/"/g, '""');
     const ownerCol: string = data.ownerColumnName.replace(/"/g, '""');
@@ -1604,7 +1604,7 @@ export default class QueryHelper {
         continue;
       }
 
-      const valuesRid: string = Text.generateRandomText(10);
+      const valuesRid: string = nextQueryParameterName();
 
       parameters[valuesRid] = ids.map((id: string | ObjectID): string => {
         return id.toString();
@@ -1725,8 +1725,8 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
-    const countRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
+    const countRid: string = nextQueryParameterName();
 
     // Escape identifiers so they can safely be embedded in the SQL string.
     const joinTable: string = data.joinTableName.replace(/"/g, '""');
@@ -1750,7 +1750,7 @@ export default class QueryHelper {
     values = values.map((value: string | ObjectID | number) => {
       return value.toString();
     });
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     if (!values || values.length === 0) {
       return Raw(() => {
@@ -1774,7 +1774,7 @@ export default class QueryHelper {
     values = values.map((value: string | ObjectID) => {
       return value.toString();
     });
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     if (!values || values.length === 0) {
       return Raw(() => {
@@ -1811,7 +1811,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -1847,7 +1847,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -1867,7 +1867,7 @@ export default class QueryHelper {
     values = values.map((value: string | ObjectID) => {
       return value.toString();
     });
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     if (!values || values.length === 0) {
       return Raw(() => {
@@ -1898,7 +1898,7 @@ export default class QueryHelper {
   }
 
   public static equalTo(value: string): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} = :${rid})`;
@@ -1912,7 +1912,7 @@ export default class QueryHelper {
   public static greaterThanEqualTo<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} >= :${rid})`;
@@ -1926,7 +1926,7 @@ export default class QueryHelper {
   public static greaterThanEqualToOrNull<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} >= :${rid} or ${alias} IS NULL)`;
@@ -1940,7 +1940,7 @@ export default class QueryHelper {
   public static lessThanEqualTo<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} <= :${rid})`;
@@ -1954,7 +1954,7 @@ export default class QueryHelper {
   public static lessThanOrNull<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} < :${rid} or ${alias} IS NULL)`;
@@ -1968,7 +1968,7 @@ export default class QueryHelper {
   public static lessThanEqualToOrNull<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} <= :${rid} or ${alias} IS NULL)`;
@@ -1982,7 +1982,7 @@ export default class QueryHelper {
   public static greaterThan<T extends number | Date | ObjectID>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} > :${rid})`;
@@ -2008,7 +2008,7 @@ export default class QueryHelper {
     if (!Number.isFinite(data.factor)) {
       throw new BadDataException("The factor must be a finite number.");
     }
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} > :${rid} * ${QueryHelper.getColumnBeside(alias, data.columnName)})`;
@@ -2022,7 +2022,7 @@ export default class QueryHelper {
   public static greaterThanOrNull<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} > :${rid} or ${alias} IS NULL)`;
@@ -2043,8 +2043,8 @@ export default class QueryHelper {
     endValue: T,
     options?: { includesEnd?: boolean | undefined },
   ): FindWhereProperty<any> {
-    const rid1: string = Text.generateRandomText(10);
-    const rid2: string = Text.generateRandomText(10);
+    const rid1: string = nextQueryParameterName();
+    const rid2: string = nextQueryParameterName();
     const endOperator: string = options?.includesEnd === false ? "<" : "<=";
     return Raw(
       (alias: string) => {
@@ -2061,8 +2061,8 @@ export default class QueryHelper {
     startValue: T,
     endValue: T,
   ): FindWhereProperty<any> {
-    const rid1: string = Text.generateRandomText(10);
-    const rid2: string = Text.generateRandomText(10);
+    const rid1: string = nextQueryParameterName();
+    const rid2: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(((${alias} >= :${rid1} and ${alias} <= :${rid2})) or (${alias} IS NULL))`;
@@ -2078,8 +2078,8 @@ export default class QueryHelper {
     startValue: T,
     endValue: T,
   ): FindWhereProperty<any> {
-    const rid1: string = Text.generateRandomText(10);
-    const rid2: string = Text.generateRandomText(10);
+    const rid1: string = nextQueryParameterName();
+    const rid2: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} < :${rid1} or ${alias} > :${rid2})`;
@@ -2166,11 +2166,11 @@ export default class QueryHelper {
       );
     }
 
-    const arrayKeyParameter: string = Text.generateRandomText(10);
-    const discriminatorKeyParameter: string = Text.generateRandomText(10);
-    const discriminatorValueParameter: string = Text.generateRandomText(10);
-    const valueArrayKeyParameter: string = Text.generateRandomText(10);
-    const valuesParameter: string = Text.generateRandomText(10);
+    const arrayKeyParameter: string = nextQueryParameterName();
+    const discriminatorKeyParameter: string = nextQueryParameterName();
+    const discriminatorValueParameter: string = nextQueryParameterName();
+    const valueArrayKeyParameter: string = nextQueryParameterName();
+    const valuesParameter: string = nextQueryParameterName();
 
     return Raw(
       (alias: string): string => {
@@ -2195,7 +2195,7 @@ export default class QueryHelper {
   public static jsonContains(
     value: JSONObject | Array<JSONObject>,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -2210,7 +2210,7 @@ export default class QueryHelper {
   public static lessThan<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} < :${rid})`;

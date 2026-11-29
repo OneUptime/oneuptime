@@ -136,6 +136,7 @@ const Runbooks: FunctionComponent<PageComponentProps> = (): ReactElement => {
         isDeleteable={true}
         isEditable={false}
         isCreateable={true}
+        showDuplicateButton={true}
         /*
          * A new runbook has no steps, and steps are what it runs: land on
          * its Steps page, which asks for the first one, as a new workflow

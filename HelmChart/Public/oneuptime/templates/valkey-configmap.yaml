@@ -16,15 +16,36 @@ data:
     # Network
     bind 0.0.0.0
     port 6379
-    tcp-backlog 511
+    tcp-backlog 2048
     timeout 0
-    tcp-keepalive 300
+    tcp-keepalive 60
 
     # General
     daemonize no
     pidfile /var/run/valkey.pid
     loglevel notice
     databases 16
+{{- if and $valkey.ioThreads (gt (int $valkey.ioThreads) 1) }}
+    io-threads {{ int $valkey.ioThreads }}
+    io-threads-do-reads yes
+{{- end }}
+
+    # Non-blocking background freeing so deleting large BullMQ payloads or
+    # expired cache keys does not stall Valkey's command thread.
+    lazyfree-lazy-eviction yes
+    lazyfree-lazy-expire yes
+    lazyfree-lazy-server-del yes
+    lazyfree-lazy-user-del yes
+    lazyfree-lazy-user-flush yes
+
+    # Active defragmentation prevents BullMQ + telemetry-body key churn from
+    # inflating RSS far above used_memory and tripping the container OOM limit.
+    activedefrag yes
+    active-defrag-ignore-bytes 100mb
+    active-defrag-threshold-lower 10
+    active-defrag-threshold-upper 100
+    active-defrag-cycle-min 1
+    active-defrag-cycle-max 25
 
     # Security
     requirepass ${VALKEY_PASSWORD}
@@ -44,6 +65,10 @@ data:
 {{- if (($valkey.master).persistence).enabled }}
     appendonly yes
     appendfsync everysec
+    no-appendfsync-on-rewrite yes
+    auto-aof-rewrite-percentage 100
+    auto-aof-rewrite-min-size 64mb
+    aof-use-rdb-preamble yes
     dir /data
 {{- else }}
     appendonly no

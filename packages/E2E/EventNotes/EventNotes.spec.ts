@@ -987,8 +987,10 @@ test.describe("previewing the notification", () => {
     );
 
     // On the label's line, to the right of it.
-    const labelBox: Box = await boxOf(label);
-    const previewBox: Box = await boxOf(preview);
+    const [labelBox, previewBox] = (await boxesInOneFrame([
+      label,
+      preview,
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(
         labelBox.y +
@@ -1178,13 +1180,13 @@ test.describe("previewing the notification", () => {
     const preview: Locator = previewLink(composer);
     await expect(preview).toBeVisible();
 
-    const previewBox: Box = await boxOf(preview);
-    const composerBox: Box = await boxOf(composer);
-    const label: Box = await boxOf(
+    const [previewBox, composerBox, label] = (await boxesInOneFrame([
+      preview,
+      composer,
       composer
         .getByTestId("note-notify-line")
         .getByText(PREVIEW_NOTIFY_LABEL, { exact: true }),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // Not stretched across the screen as the old button was.
     expect(previewBox.width).toBeLessThan(100);

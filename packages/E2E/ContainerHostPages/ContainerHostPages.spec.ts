@@ -66,13 +66,6 @@ interface Recorded {
   unhandled: Array<Record<string, unknown>>;
 }
 
-interface Box {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
 const pageErrors: Map<Page, Array<string>> = new Map();
 const outsideRequests: Map<Page, Array<string>> = new Map();
 
@@ -131,12 +124,6 @@ async function screenshot(page: Page, name: string): Promise<void> {
 
 function withQuery(pagePath: string, query: string): string {
   return query ? `${pagePath}?${query}` : pagePath;
-}
-
-async function boxOf(locator: Locator): Promise<Box> {
-  const box: Box | null = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  return box!;
 }
 
 // Whether an element's text is cut: wider than the box it is drawn in.
@@ -778,8 +765,10 @@ test("the hero's name keeps its room beside the controls at 1280", async ({
 }) => {
   await page.setViewportSize(LAPTOP);
   await openOverview(page, DOCKER_PATH);
-  const identity: Box = await boxOf(page.getByTestId("resource-hero-identity"));
-  const controls: Box = await boxOf(page.getByTestId("resource-hero-controls"));
+  const [identity, controls] = (await boxesInOneFrame([
+    page.getByTestId("resource-hero-identity"),
+    page.getByTestId("resource-hero-controls"),
+  ])) as [FrameBox, FrameBox];
   expect(identity.width).toBeGreaterThan(0);
   expect(controls.width).toBeGreaterThan(0);
 });

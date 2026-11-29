@@ -3,7 +3,7 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
@@ -1330,12 +1330,10 @@ test.describe("the Events table at every width", () => {
       );
 
       // When, at the end of the reason's line.
-      const reason: { x: number; y: number; height: number } = (await backOff
-        .getByTestId("kubernetes-event-reason")
-        .boundingBox())!;
-      const when: { x: number; y: number; height: number } = (await backOff
-        .getByTestId("kubernetes-event-last-seen")
-        .boundingBox())!;
+      const [reason, when] = (await boxesInOneFrame([
+        backOff.getByTestId("kubernetes-event-reason"),
+        backOff.getByTestId("kubernetes-event-last-seen"),
+      ])) as [FrameBox, FrameBox];
       expect(when.x).toBeGreaterThan(reason.x + 60);
       expect(
         Math.abs(when.y + when.height / 2 - (reason.y + reason.height / 2)),
@@ -1408,12 +1406,10 @@ test.describe("the Events table at every width", () => {
       "aks-istio-system",
     );
     // On the name's line: the chip's middle is within the link's line.
-    const link: { y: number; height: number } = (await object
-      .getByRole("link", { name: "istiod" })
-      .boundingBox())!;
-    const chip: { y: number; height: number } = (await object
-      .getByTestId("kubernetes-event-namespace")
-      .boundingBox())!;
+    const [link, chip] = (await boxesInOneFrame([
+      object.getByRole("link", { name: "istiod" }),
+      object.getByTestId("kubernetes-event-namespace"),
+    ])) as [FrameBox, FrameBox];
     const chipMiddle: number = chip.y + chip.height / 2;
     expect(chipMiddle).toBeGreaterThan(link.y);
     expect(chipMiddle).toBeLessThan(link.y + link.height);
@@ -1505,12 +1501,10 @@ test.describe("the Events table at every width", () => {
     );
 
     // The reason and when on one line, at the card's two ends.
-    const reason: { x: number; y: number; height: number } = (await backOff
-      .getByTestId("kubernetes-event-reason")
-      .boundingBox())!;
-    const when: { x: number; y: number; height: number } = (await backOff
-      .getByTestId("kubernetes-event-last-seen")
-      .boundingBox())!;
+    const [reason, when] = (await boxesInOneFrame([
+      backOff.getByTestId("kubernetes-event-reason"),
+      backOff.getByTestId("kubernetes-event-last-seen"),
+    ])) as [FrameBox, FrameBox];
     expect(when.x).toBeGreaterThan(reason.x + 100);
     expect(
       Math.abs(when.y + when.height / 2 - (reason.y + reason.height / 2)),

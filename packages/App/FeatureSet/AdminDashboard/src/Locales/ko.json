@@ -4708,6 +4708,17 @@
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "권한이 특정 레이블이 붙은 {{items}}(으)로 제한되어 있으며, 이 {{otherItem}}에도 그 레이블이 하나도 붙어 있지 않습니다.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "권한이 {{labels}} 레이블이 붙은 {{items}}(으)로 제한되어 있으며, 이 항목이 속한 {{items}} 중 어느 것에도 그 레이블이 붙어 있지 않습니다.",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "권한이 특정 레이블이 붙은 {{items}}(으)로 제한되어 있으며, 이 항목이 속한 {{items}} 중 어느 것에도 그 레이블이 붙어 있지 않습니다.",
+  "Personal Views": "개인 보기",
+  "Project Views": "프로젝트 보기",
+  "Update Current View": "현재 보기 업데이트",
+  "Share with project": "프로젝트와 공유",
+  "Everyone in this project can see and use this view.": "이 프로젝트의 모든 사용자가 이 보기를 보고 사용할 수 있습니다.",
+  "Duplicate": "복제",
+  "Duplicate {{itemName}}": "{{itemName}} 복제",
+  "Remove this filter": "이 필터 제거",
+  "Remove {{filter}} filter": "{{filter}} 필터 제거",
+  "Filter: {{count}} applied": "필터: {{count}}개 적용됨",
+  "Filter: {{count}} applied_one": "필터: {{count}}개 적용됨",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
   "{{label}}:": "{{label}}:"
 }

@@ -399,7 +399,8 @@ describe("the flow reader", () => {
         return answer(data.sweeps || []);
       }
 
-      if (query.includes("arrayJoin")) {
+      // The busiest addresses: the traffic read's own lists are sets of an arrayJoin too (#11623).
+      if (query.includes("arrayJoin([srcIp, dstIp])")) {
         return answer(data.addresses || []);
       }
 

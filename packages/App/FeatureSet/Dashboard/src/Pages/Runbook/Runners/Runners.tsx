@@ -1,3 +1,4 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import RunnerInstallInstructions from "../../../Components/Runner/InstallInstructions";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import RunnerStatusElement from "../../../Components/Runner/RunnerStatus";
@@ -412,6 +413,7 @@ const RunnersPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
           title: hasGlobalRunners
             ? GlobalRunnersCopy.customCardTitle
             : GlobalRunnersCopy.onlyCardTitle,
+          titleGlossaryTerm: GlossaryTerm.Runner,
           description: cardDescription,
         }}
         selectMoreFields={{

@@ -82,9 +82,10 @@ tests/ai-agent-notes_test.yaml render every rule against 14.0.x-shaped values.
 {{- $aiAccess := .Values.aiAccess | default dict -}}
 {{- $remediation := $aiAgent.remediation | default dict -}}
 {{- $legacyRemediation := $aiAccess.remediation | default dict -}}
+{{- $fullProfile := eq (default "" .Values.profile) "full" -}}
 {{- $enabled := true -}}
 {{- if kindIs "bool" $aiAgent.enabled }}
-{{- $enabled = $aiAgent.enabled -}}
+{{- $enabled = or $aiAgent.enabled $fullProfile -}}
 {{- end }}
 {{- $legacyWrites := false -}}
 {{- if and (kindIs "bool" $aiAccess.enabled) (kindIs "bool" $legacyRemediation.enabled) }}
@@ -152,12 +153,27 @@ chart (collector included) over a namespace list no RoleBinding will use.
 {{- $namespacesKey = "aiAccess.remediation.namespaces" -}}
 {{- end }}
 {{- $writeNamespaces := list -}}
+{{- $missingWriteNamespaces := list -}}
+{{- $writeNamespacesScoped := false -}}
 {{- if $allowWrites }}
-{{- range $namespace := ($requestedNamespaces | uniq) }}
+{{- $writeNamespacesScoped = gt (len $requestedNamespaces) 0 -}}
+{{- $clusterLookupAvailable := not (empty (lookup "v1" "Namespace" "" "default")) -}}
+{{- range $rawNamespace := ($requestedNamespaces | uniq) }}
+{{- $namespace := toString $rawNamespace | trim -}}
+{{- if eq $namespace "" }}
+{{- fail (printf "%s contains an empty namespace name (Helm parses --set %s={} as one empty entry). Pass --set-json '%s=[]' for cluster-wide access, or list real namespace names." $namespacesKey $namespacesKey $namespacesKey) }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $namespace) }}
+{{- fail (printf "%s lists %q, which is not a valid Kubernetes namespace name (must be lowercase alphanumeric or '-', 1-63 characters, starting and ending with an alphanumeric character)." $namespacesKey $namespace) }}
+{{- end }}
 {{- if eq $namespace $.Release.Namespace }}
 {{- fail (printf "%s lists %s, the namespace this chart is installed in. The Kubernetes AI agent never changes its own namespace (a fix there could scale the agent, or the AI agent itself, away), so write access there would only widen what a compromised agent could do. Remove it from the list, or install the chart into a namespace of its own." $namespacesKey $namespace) }}
 {{- end }}
+{{- if and $clusterLookupAvailable (empty (lookup "v1" "Namespace" "" $namespace)) }}
+{{- $missingWriteNamespaces = append $missingWriteNamespaces $namespace -}}
+{{- else }}
 {{- $writeNamespaces = append $writeNamespaces $namespace -}}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- $extraEnv := list -}}
@@ -169,5 +185,5 @@ chart (collector included) over a namespace list no RoleBinding will use.
 {{- $extraEnvKey = "aiAccess.extraEnv" -}}
 {{- end }}
 {{- /* One line: actions that span lines need a Helm built with Go 1.16+. */ -}}
-{{- toJson (dict "enabled" $enabled "allowWrites" $allowWrites "writesKey" $writesKey "allowNodeOperations" (and $allowWrites $nodeOperations) "writeNamespaces" $writeNamespaces "namespacesKey" $namespacesKey "extraEnv" $extraEnv "extraEnvKey" $extraEnvKey "aiSettingsConfigured" $aiSettingsConfigured "investigation" $investigation "fixes" $fixes) -}}
+{{- toJson (dict "enabled" $enabled "allowWrites" $allowWrites "writesKey" $writesKey "allowNodeOperations" (and $allowWrites $nodeOperations) "writeNamespaces" $writeNamespaces "writeNamespacesScoped" $writeNamespacesScoped "missingWriteNamespaces" $missingWriteNamespaces "namespacesKey" $namespacesKey "extraEnv" $extraEnv "extraEnvKey" $extraEnvKey "aiSettingsConfigured" $aiSettingsConfigured "investigation" $investigation "fixes" $fixes) -}}
 {{- end }}

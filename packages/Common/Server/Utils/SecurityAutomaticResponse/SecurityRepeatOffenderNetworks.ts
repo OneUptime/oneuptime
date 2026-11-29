@@ -11,7 +11,7 @@ import { readCampaignAsn } from "../../../Types/SecurityEvent/SecurityAttackCamp
 import { SECURITY_ATTACK_NETWORK_ASN_ATTRIBUTE } from "../../../Types/SecurityEvent/SecurityAttackNetwork";
 import NetworkAddressBlockUtil from "../../../Utils/NetworkTraffic/NetworkAddressBlock";
 import { getQuerySettings } from "../AnalyticsDatabase/QuerySettingsHelper";
-import { SQL, Statement } from "../AnalyticsDatabase/Statement";
+import { SQL, Statement, keptOutList } from "../AnalyticsDatabase/Statement";
 import SecurityEventService, {
   SECURITY_CONNECTION_READ_TIME_LIMIT,
 } from "../../Services/SecurityEventService";
@@ -70,10 +70,7 @@ export function buildAddressAsnsStatement(data: {
     }} AND time <= ${{
       type: TableColumnType.DateTime64,
       value: data.until,
-    }} AND principalIp IN ${{
-      type: TableColumnType.ArrayText,
-      value: data.spellings,
-    }} AND attributes[${{
+    }} AND principalIp IN ${keptOutList(data.spellings)} AND attributes[${{
       type: TableColumnType.Text,
       value: SECURITY_ATTACK_NETWORK_ASN_ATTRIBUTE,
     }}] != '' GROUP BY address LIMIT ${{

@@ -17,6 +17,7 @@ import {
   waitForFrames,
 } from "../SuiteHelpers/DrawnBoxes";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Click-to-sort on a dashboard's list and table widgets (issue #5082), in a
@@ -1601,11 +1602,11 @@ test.describe("the headers take no more room than plain ones", () => {
       .getByTestId("dashboard-widget-sort-arrow")
       .locator("path")
       .first();
-    const arrowBox: { x: number; width: number } = (await arrow.boundingBox())!;
-    const wordsBox: { x: number } = (await wordsOf(button).boundingBox())!;
-    const cellBox: { x: number; width: number } = (await button
-      .locator("xpath=..")
-      .boundingBox())!;
+    const [arrowBox, wordsBox, cellBox] = (await boxesInOneFrame([
+      arrow,
+      wordsOf(button),
+      button.locator("xpath=.."),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // Before the words, and inside the cell (to within half a stroke).
     expect(arrowBox.x + arrowBox.width).toBeLessThanOrEqual(wordsBox.x);

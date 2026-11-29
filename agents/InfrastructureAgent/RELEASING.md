@@ -236,8 +236,10 @@ the account the pull requests come from, is a maintainer's decision.
 ## 5. MSI
 
 `build-msi.sh` builds `oneuptime-infrastructure-agent-amd64.msi` and
-`-arm64.msi` with wixl, from `windows/oneuptime-infrastructure-agent.wxs`. The
-MSI installs per machine, into
+`-arm64.msi` with wixl, from `windows/oneuptime-infrastructure-agent.wxs`.
+Each MSI's ProductCode and PackageCode are UUIDs of the package itself, so a
+second build of the same commit is the same MSI, and any other build has
+codes of its own and upgrades the older one. The MSI installs per machine, into
 `C:\Program Files\OneUptimeInfrastructureAgent`. A newer MSI upgrades the
 agent in place and starts its service again. An older MSI refuses to install
 over a newer one. MSIs from releases before 14.0.74 cannot be upgraded this
@@ -263,9 +265,12 @@ change once a release is published (#11466):
   each file with the commit's time, archives it as root's with a fixed mode,
   builds with `-trimpath`, names the project, and makes each SBOM through
   `sbom.sh`, which keeps syft's document but for its random serial number and
-  the time it ran. The MSIs are the exception: wixl gives each one a package
-  code of its own and the time it was built, and no package manager records
-  their SHA-256.
+  the time it ran. The MSIs too, for the same wixl (#11504): wixl made up a
+  ProductCode and a PackageCode for each one and wrote the time it ran, so
+  `build-msi.sh` builds each with the nil UUID for both codes and its program
+  stamped with the commit's time, sets the commit's time as the summary's
+  times with msibuild, and then gives it codes that are UUIDs of the package
+  itself. Their SBOMs go through `sbom.sh`.
 - **The toolchain is pinned.** Go, GoReleaser and syft are installed at the
   exact versions in
   [`.github/actions/setup-release-toolchain/versions.env`](../../.github/actions/setup-release-toolchain/versions.env),
@@ -276,8 +281,10 @@ change once a release is published (#11466):
   attaches the files to the run's own draft by its id
   (`Scripts/Release/AttachReleaseAssets.js`). Re-running a job of the release
   run after the release was published re-runs `finalize-github-release` too:
-  it then attaches nothing, and checks that the checksums file and every file
-  it lists are the published ones, before the publish jobs run.
+  it then attaches nothing, and checks that the checksums file, every file it
+  lists, and the MSIs and their SBOMs (which the checksums file cannot list,
+  as `build-msi.sh` makes them after it) are the published ones, before the
+  publish jobs run.
 
 To check a published release against its tag, build it with the toolchain its
 notes name, and compare the checksums files:
@@ -292,7 +299,14 @@ diff published.txt "dist/oneuptime_${VERSION}_checksums.txt" && echo "the same b
 ```
 
 The tag must be one built with the pinned toolchain and this config: releases
-after 18.0.0.
+after 18.0.0. The MSIs, with msitools (wixl and msibuild) installed, from
+releases after 18.1.0:
+
+```bash
+bash build-msi.sh "$VERSION"
+gh release download "$VERSION" --repo OneUptime/oneuptime --pattern 'oneuptime-infrastructure-agent-*.msi' --dir published-msi
+for arch in amd64 arm64; do cmp "published-msi/oneuptime-infrastructure-agent-$arch.msi" "dist/oneuptime-infrastructure-agent-$arch.msi"; done && echo "the same MSIs"
+```
 
 ## Changing how the agent is packaged
 

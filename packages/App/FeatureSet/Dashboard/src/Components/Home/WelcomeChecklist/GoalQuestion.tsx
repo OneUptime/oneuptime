@@ -26,6 +26,7 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Toggle from "Common/UI/Components/Toggle/Toggle";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useId, useState } from "react";
@@ -52,6 +53,13 @@ import React, { FunctionComponent, ReactElement, useId, useState } from "react";
  * A goal of a product switched off on the server (#6815) is not offered.
  */
 
+export const WELCOME_QUESTION_FOCUS_MENU_TEST_ID: string =
+  "welcome-question-focus-menu";
+
+export interface GoalQuestionSubmitOptions {
+  focusMenu: boolean;
+}
+
 export interface ComponentProps {
   // The goals ticked to start with: the project's, when changing them.
   initialGoals: ReadonlyArray<ProjectGoal>;
@@ -59,7 +67,10 @@ export interface ComponentProps {
   isChange: boolean;
   isSaving: boolean;
   error?: string | undefined;
-  onSubmit: (goals: Array<ProjectGoal>) => void;
+  onSubmit: (
+    goals: Array<ProjectGoal>,
+    options?: GoalQuestionSubmitOptions,
+  ) => void;
   // Cancel, when changing the goals.
   onCancel: () => void;
   // Just looking around, on the first visit: the question's way out.
@@ -122,7 +133,7 @@ export const GOAL_MARK_AT_REST_CLASS_NAME: string = "border-gray-300 bg-white";
  * the panel a column of its own.
  */
 export const GOAL_QUESTION_BODY_CLASS_NAME: string =
-  "grid grid-cols-1 gap-6 px-5 py-6 sm:px-8 lg:grid-cols-[minmax(0,1fr)_17rem] xl:grid-cols-[minmax(0,1fr)_19rem]";
+  "grid grid-cols-1 gap-6 px-5 py-6 sm:px-8 lg:grid-cols-[minmax(0,1fr)_17rem] xl:grid-cols-[minmax(0,1fr)_20rem] 2xl:grid-cols-[minmax(0,1fr)_24rem]";
 
 /*
  * The goals: one a row on a phone, two from sm, and three once the column
@@ -147,6 +158,8 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
   const [chosen, setChosen] = useState<Array<ProjectGoal>>(
     getPickableGoals(props.initialGoals, cards),
   );
+  // Checked by default on a brand-new project; never shown when changing goals.
+  const [focusMenu, setFocusMenu] = useState<boolean>(!props.isChange);
   const questionId: string = `welcome-question-title-${useId()}`;
 
   const toggle: (goal: ProjectGoal) => void = (goal: ProjectGoal): void => {
@@ -161,7 +174,9 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
 
   const submit: () => void = (): void => {
     if (chosen.length > 0 && !props.isSaving) {
-      props.onSubmit(chosen);
+      props.onSubmit(chosen, {
+        focusMenu: !props.isChange && focusMenu,
+      });
     }
   };
 
@@ -176,9 +191,9 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
 
   return (
     <section
-      className={`overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${
+      className={`w-full overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${
         props.className || ""
-      }`}
+      }`.trim()}
       aria-labelledby={questionId}
     >
       <form
@@ -326,6 +341,22 @@ const GoalQuestion: FunctionComponent<ComponentProps> = (
           </fieldset>
           <GoalPlanPanel steps={planSteps} />
         </div>
+        {!props.isChange ? (
+          <div className="border-t border-gray-100 px-5 py-4 sm:px-8">
+            <Toggle
+              title={WELCOME_QUESTION_COPY.focusMenuTitle}
+              description={WELCOME_QUESTION_COPY.focusMenuDescription}
+              value={focusMenu}
+              disabled={props.isSaving}
+              dataTestId={WELCOME_QUESTION_FOCUS_MENU_TEST_ID}
+              onChange={(value: boolean) => {
+                setFocusMenu(value);
+              }}
+            />
+          </div>
+        ) : (
+          <></>
+        )}
         {props.error ? (
           <p
             role="alert"

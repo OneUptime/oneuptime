@@ -30,6 +30,7 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  ebpf.enabled: true
 tests:
   - it: is off by default, leaving the traces pipeline as it was
     asserts:

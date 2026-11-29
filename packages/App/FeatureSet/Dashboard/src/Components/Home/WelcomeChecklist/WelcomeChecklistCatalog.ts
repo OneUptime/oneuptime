@@ -160,6 +160,8 @@ export const WELCOME_QUESTION_COPY: {
   cancelButton: string;
   stepsToSetUp: PluralTemplate;
   pickHint: string;
+  focusMenuTitle: string;
+  focusMenuDescription: string;
 } = {
   title: translationKey("What do you want to do first?"),
   description: translationKey(
@@ -179,6 +181,15 @@ export const WELCOME_QUESTION_COPY: {
   },
   // Beside Continue while nothing is picked: why it cannot be pressed yet.
   pickHint: translationKey("Pick at least one to continue."),
+  /*
+   * Opt-in product focus during brand-new project onboarding (#11666): keeps
+   * Essentials plus the products for the chosen goals visible, while moving
+   * the rest under More products and Search.
+   */
+  focusMenuTitle: translationKey("Focus the menu on these goals"),
+  focusMenuDescription: translationKey(
+    "All other products stay one click away under More products and Search.",
+  ),
 };
 
 /*

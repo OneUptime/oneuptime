@@ -129,11 +129,31 @@ function buildPropertyFromMetadata(
    * almost all of them only repeat the type. A typed value is the exception,
    * as its example is the only place that says what the API reads (a date is
    * {"_type": "DateTime", "value": ...}), so that shape is kept as schema.
+   * For DateTime and Color, the MCP server also normalizes plain ISO-8601
+   * strings and hex color strings into the API envelope (Utils/InputNormalizer),
+   * so the schema accepts either form via anyOf.
    */
   const typedValueProperties: Record<string, JSONSchemaProperty> | undefined =
     getTypedValueProperties(metadata.example);
 
   if (typedValueProperties) {
+    const typedTypeName: string | undefined = typedValueProperties["_type"]
+      ?.enum?.[0] as string | undefined;
+
+    if (typedTypeName === "DateTime" || typedTypeName === "Color") {
+      return {
+        description,
+        anyOf: [
+          { type: "string" },
+          {
+            type: "object",
+            properties: typedValueProperties,
+            required: Object.keys(typedValueProperties),
+          },
+        ],
+      };
+    }
+
     property.properties = typedValueProperties;
     property.required = Object.keys(typedValueProperties);
   }

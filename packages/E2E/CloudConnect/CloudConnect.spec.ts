@@ -1651,8 +1651,8 @@ function isDesktop(): boolean {
  * two tiles of one row were 1.5px apart on CI. Every finite animation and
  * transition ends before a box is read.
  */
-async function boxOf(locator: Locator): Promise<Box> {
-  await locator.page().waitForFunction((): boolean => {
+async function settled(page: Page): Promise<void> {
+  await page.waitForFunction((): boolean => {
     return document.getAnimations().every((animation: Animation): boolean => {
       const timing: ComputedEffectTiming | undefined =
         animation.effect?.getComputedTiming();
@@ -1662,9 +1662,23 @@ async function boxOf(locator: Locator): Promise<Box> {
       );
     });
   });
+}
+
+async function boxOf(locator: Locator): Promise<Box> {
+  await settled(locator.page());
   const box: Box | null = await locator.boundingBox();
   expect(box, "the element is laid out").not.toBeNull();
   return box!;
+}
+
+/*
+ * The boxes of elements compared with one another, settled as boxOf's are,
+ * and read in one frame (SuiteHelpers/Frames.ts): two read one after the
+ * other are two round trips, each of its own moment.
+ */
+async function boxesOf(locators: Array<Locator>): Promise<Array<Box>> {
+  await settled(locators[0]!.page());
+  return boxesInOneFrame(locators);
 }
 
 // The card that holds a heading's words.
@@ -1727,12 +1741,10 @@ test.describe("an account's pages", () => {
      */
     await page.setViewportSize({ width: 1024, height: 900 });
     await openAccounts(page, `${ACCOUNTS_PATH}?state=connected`);
-    const pill: Box = await boxOf(
+    const [pill, view] = (await boxesOf([
       page.getByTestId("cloud-account-status").first().getByTestId("pill"),
-    );
-    const view: Box = await boxOf(
       page.getByRole("button", { name: "View" }).first(),
-    );
+    ])) as [Box, Box];
     expect(
       pill.x + pill.width <= view.x || pill.y + pill.height <= view.y,
     ).toBe(true);
@@ -1791,10 +1803,10 @@ test.describe("an account's pages", () => {
       tiles.push(await boxOf(tile(page, title)));
     }
 
-    const typesBox: Box = await boxOf(cardTitled(page, "Resources by Type"));
-    const regionsBox: Box = await boxOf(
+    const [typesBox, regionsBox] = (await boxesOf([
+      cardTitled(page, "Resources by Type"),
       cardTitled(page, "Resources by Region"),
-    );
+    ])) as [Box, Box];
 
     if (isDesktop()) {
       // One row of four at 1280.
@@ -2459,10 +2471,10 @@ test.describe("OneUptime AI on a cloud account", () => {
     });
 
     // The button starts where the sentence's line does: no footer margin.
-    const sentenceRow: Box = await boxOf(
+    const [sentenceRow, button] = (await boxesOf([
       aiCard(page).locator(":scope > div").first(),
-    );
-    const button: Box = await boxOf(setUpButton(page));
+      setUpButton(page),
+    ])) as [Box, Box];
     expect(Math.abs(button.x - sentenceRow.x)).toBeLessThanOrEqual(1);
 
     // Its pages: AI agent and Logs, in the account's own side menu.
@@ -2907,13 +2919,11 @@ test.describe("OneUptime AI on a cloud account", () => {
       inDialog.getByRole("link", { name: "Turn on for alerts" }),
     ).toHaveAttribute("href", `/dashboard/${PROJECT_ID}/alerts/ai/settings`);
     // Under the question it is about, before the steps.
-    const question: Box = await boxOf(
+    const [question, note, firstStep] = (await boxesOf([
       setupDialog(page).getByRole("radiogroup", { name: "How far may AI go?" }),
-    );
-    const note: Box = await boxOf(inDialog);
-    const firstStep: Box = await boxOf(
+      inDialog,
       setupDialog(page).getByTestId("setup-guide-step-1"),
-    );
+    ])) as [Box, Box, Box];
     expect(note.y).toBeGreaterThan(question.y + question.height - 1);
     expect(firstStep.y).toBeGreaterThan(note.y + note.height - 1);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
@@ -3008,20 +3018,18 @@ test.describe("OneUptime AI on a cloud account", () => {
     const askFirst: Locator = setupDialog(page).getByTestId(
       "setup-guide-option-ask-first",
     );
-    const dot: Box = await boxOf(
+    const [dot, words] = (await boxesOf([
       askFirst.locator('[aria-hidden="true"]').first(),
-    );
-    const words: Box = await boxOf(
       askFirst.getByText(wordIn(PERSIAN, "Ask me first"), { exact: true }),
-    );
+    ])) as [Box, Box];
     expect(dot.x).toBeGreaterThan(words.x + words.width - 1);
     // The steps run down the right: a step's number is right of its title.
     const firstStep: Locator =
       setupDialog(page).getByTestId("setup-guide-step-1");
-    const number: Box = await boxOf(
+    const [number, title] = (await boxesOf([
       firstStep.locator('[aria-hidden="true"]').first(),
-    );
-    const title: Box = await boxOf(firstStep.getByRole("heading"));
+      firstStep.getByRole("heading"),
+    ])) as [Box, Box];
     expect(number.x).toBeGreaterThan(title.x + title.width - 1);
     // The command's key, said in Persian.
     await expect(firstStep).toContainText(wordIn(PERSIAN, AGENT_KEY_NOTE));
@@ -3226,10 +3234,10 @@ test.describe("OneUptime AI on a cloud account", () => {
     ).toBeVisible();
 
     // The rest under More fields, after the steps.
-    const more: Box = await boxOf(
+    const [more, lastStep] = (await boxesOf([
       setupDialog(page).getByRole("button", { name: "More fields" }),
-    );
-    const lastStep: Box = await boxOf(steps.nth(1));
+      steps.nth(1),
+    ])) as [Box, Box];
     expect(more.y).toBeGreaterThan(lastStep.y + lastStep.height - 1);
 
     await expectNoSidewaysScroll(page, { tolerance: 1 });

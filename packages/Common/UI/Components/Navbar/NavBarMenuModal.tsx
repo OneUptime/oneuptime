@@ -744,13 +744,16 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         onMouseMove={() => {
           setActiveKey(entry.key);
         }}
+        onFocus={() => {
+          setActiveKey(entry.key);
+        }}
       >
         <Link
           to={item.route}
           onClick={() => {
             selectItem(item);
           }}
-          className={`group flex h-full items-start gap-3 rounded-xl border p-3 text-left transition-colors duration-150 ${
+          className={`group flex h-full items-start gap-3 rounded-xl border p-3 text-left transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
             canPin ? "pe-9" : ""
           } ${
             isActive
@@ -807,25 +810,22 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         {canPin && (
           /*
            * Beside the card's link, never inside it: the pin keeps the
-           * product in the bar, beside Home and Products. A pointer's
-           * shortcut, as the link is (NestedControlsGuard): the search box
-           * drives the list and a mouse press leaves focus in it, and the
-           * keyboard pins a product with Pin beside its page's title. It is
-           * drawn when pinned and on the card under the pointer or the
-           * cursor; with five pinned, a sixth is locked, in the shared
-           * locked look (ButtonStates).
+           * product in the bar, beside Home and Products. Reachable by both
+           * pointer and keyboard (Tab + Enter/Space), while a pointer press
+           * still keeps keyboard focus in the search box. Drawn when pinned,
+           * hovered, active, or focused; with five pinned, a sixth is locked,
+           * in the shared locked look (ButtonStates).
            */
           <span
             data-testid={PRODUCT_PIN_SLOT_TEST_ID}
             className={`absolute end-2 top-2 transition-opacity duration-150 ${
               isPinned || isActive
                 ? "opacity-100"
-                : "opacity-0 group-hover/card:opacity-100"
+                : "opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 focus-within:opacity-100"
             }`}
           >
             <button
               type="button"
-              tabIndex={-1}
               data-testid={PRODUCT_PIN_BUTTON_TEST_ID}
               aria-pressed={isPinned}
               aria-label={translator.translateTemplate(
@@ -983,6 +983,12 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
       role="dialog"
       aria-modal="true"
       aria-label={tx("Products menu")}
+      onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          props.onClose();
+        }
+      }}
     >
       {/* Backdrop */}
       <div

@@ -13,6 +13,7 @@ import {
 } from "../../../Server/Utils/Express";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import MonitorLatestArrivals from "../../../Server/Utils/Monitor/MonitorLatestArrivals";
+import MultiTenantQuery from "../../../Server/Utils/MultiTenantQuery";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import Response from "../../../Server/Utils/Response";
 import Entities from "../../../Models/DatabaseModels/Index";
@@ -107,6 +108,26 @@ export interface ItemRequest {
   // Who asks, and in which project.
   userId?: ObjectID | undefined;
   projectId?: ObjectID | undefined;
+  /*
+   * Asked with one of the project's API keys instead of as the person
+   * (the `apikey` header): the key's own middleware builds its set.
+   */
+  apiKey?: ObjectID | undefined;
+}
+
+/*
+ * A list across every project the person is a member of (#11653): the
+ * `is-multi-tenant-query` header, and no project, as the Dashboard and the
+ * mobile app send it. Each project answers with its own permissions.
+ */
+export interface AcrossProjectsListRequest {
+  path: string;
+  query: Dictionary<unknown>;
+  select: Dictionary<unknown>;
+  sort?: Dictionary<unknown> | undefined;
+  limit: number;
+  skip?: number | undefined;
+  userId: ObjectID;
 }
 
 // The Dashboard's own handling of an answer's headers: it keeps the permission snapshots they carry.
@@ -193,6 +214,15 @@ export default class PostgresListRouteHarness {
 
     // Permissions are read from the tables every time: nothing is cached.
     getJestSpyOn(GlobalCache, "getJSONObject").mockResolvedValue(null as never);
+    // A request across projects reads every project's set at once (#11653).
+    getJestSpyOn(GlobalCache, "getJSONObjects").mockImplementation((async (
+      _namespace: string,
+      keys: Array<string>,
+    ): Promise<Array<null>> => {
+      return keys.map((): null => {
+        return null;
+      });
+    }) as never);
     getJestSpyOn(GlobalCache, "setJSON").mockResolvedValue(undefined as never);
     getJestSpyOn(GlobalCache, "deleteKey").mockResolvedValue(
       undefined as never,
@@ -378,6 +408,83 @@ export default class PostgresListRouteHarness {
   public async list<TModel extends BaseModel = BaseModel>(
     request: ListRequest & { userId: ObjectID; projectId: ObjectID },
   ): Promise<ListedPage<TModel>> {
+    return await this.sendList<TModel>(request, {
+      authorization: `Bearer ${request.userId.toString()}`,
+      tenantid: request.projectId.toString(),
+    });
+  }
+
+  /*
+   * A list across every project the person is a member of (#11653):
+   * POST <path>/get-list with the is-multi-tenant-query header and no
+   * project, as the Dashboard and the mobile app send it. Each project is
+   * answered with the person's own permissions in it (TenantPermission),
+   * and one that refuses the read is left out. Throws with the server's
+   * answer when every project refuses it.
+   */
+  public async listAcrossProjects<TModel extends BaseModel = BaseModel>(
+    request: AcrossProjectsListRequest,
+  ): Promise<ListedPage<TModel>> {
+    return await this.sendList<TModel>(request, {
+      authorization: `Bearer ${request.userId.toString()}`,
+      [MultiTenantQuery.HEADER]: "true",
+    });
+  }
+
+  /*
+   * The Dashboard's project list, POST /project/list-user-projects, as its
+   * App sends it - across projects - and read as root by the route (#11653).
+   * The projects it answers, as the browser gets them.
+   */
+  public async listUserProjects(data: {
+    userId: ObjectID;
+  }): Promise<Array<BaseModel>> {
+    jest.mocked(Response.sendEntityArrayResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    await this.answer({
+      uri: "/project/list-user-projects",
+      what: "The project list",
+      req: {
+        method: "POST",
+        params: {},
+        query: {},
+        cookies: {},
+        headers: {
+          authorization: `Bearer ${data.userId.toString()}`,
+          [MultiTenantQuery.HEADER]: "true",
+        },
+        body: {},
+      } as unknown as ExpressRequest,
+    });
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendEntityArrayResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `/project/list-user-projects answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    return call[2] as Array<BaseModel>;
+  }
+
+  // A list through POST <path>/get-list, with the headers that say who asks, and where.
+  private async sendList<TModel extends BaseModel = BaseModel>(
+    request: {
+      path: string;
+      query: Dictionary<unknown>;
+      select: Dictionary<unknown>;
+      sort?: Dictionary<unknown> | undefined;
+      limit: number;
+      skip?: number | undefined;
+    },
+    headers: Dictionary<string>,
+  ): Promise<ListedPage<TModel>> {
     jest.mocked(Response.sendEntityArrayResponse).mockClear();
     jest.mocked(Response.sendErrorResponse).mockClear();
 
@@ -401,10 +508,7 @@ export default class PostgresListRouteHarness {
           skip: String(request.skip || 0),
         },
         cookies: {},
-        headers: {
-          authorization: `Bearer ${request.userId.toString()}`,
-          tenantid: request.projectId.toString(),
-        },
+        headers: headers,
         body: body,
       } as unknown as ExpressRequest,
     });
@@ -454,10 +558,16 @@ export default class PostgresListRouteHarness {
           params: { id: request.id.toString() },
           query: {},
           cookies: {},
-          headers: {
-            authorization: `Bearer ${request.userId.toString()}`,
-            tenantid: request.projectId.toString(),
-          },
+          // As the person, or with one of the project's API keys (#11653).
+          headers: request.apiKey
+            ? {
+                apikey: request.apiKey.toString(),
+                tenantid: request.projectId.toString(),
+              }
+            : {
+                authorization: `Bearer ${request.userId.toString()}`,
+                tenantid: request.projectId.toString(),
+              },
           body: body,
         } as unknown as ExpressRequest,
       });

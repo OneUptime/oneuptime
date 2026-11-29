@@ -186,7 +186,7 @@ function runRig(commands, { nodes, bootSeconds = 20, crashNodes = "" }) {
     commands,
   ].join("\n");
 
-  const result = spawnSync("bash", ["-c", script], {
+  const result = spawnSync("bash", ["--norc", "-c", script], {
     env: {
       ...process.env,
       PATH: `${bin}${path.delimiter}${process.env.PATH}`,

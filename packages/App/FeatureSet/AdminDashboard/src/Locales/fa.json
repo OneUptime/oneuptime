@@ -4708,6 +4708,17 @@
   "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "مجوز شما فقط به آن دسته از {{items}} می‌رسد که برچسب‌های مشخصی دارند، و این مورد ({{otherItem}}) هم هیچ‌یک از این برچسب‌ها را ندارد.",
   "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "مجوز شما فقط به آن دسته از {{items}} می‌رسد که برچسب {{labels}} دارند، و هیچ‌یک از {{items}} مربوط به این مورد چنین برچسبی ندارد.",
   "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "مجوز شما فقط به آن دسته از {{items}} می‌رسد که برچسب‌های مشخصی دارند، و هیچ‌یک از {{items}} مربوط به این مورد چنین برچسبی ندارد.",
+  "Personal Views": "نماهای شخصی",
+  "Project Views": "نماهای پروژه",
+  "Update Current View": "به‌روزرسانی نمای فعلی",
+  "Share with project": "اشتراک‌گذاری با پروژه",
+  "Everyone in this project can see and use this view.": "همه اعضای این پروژه می‌توانند این نما را ببینند و از آن استفاده کنند.",
+  "Duplicate": "تکثیر",
+  "Duplicate {{itemName}}": "تکثیر {{itemName}}",
+  "Remove this filter": "حذف این فیلتر",
+  "Remove {{filter}} filter": "حذف فیلتر {{filter}}",
+  "Filter: {{count}} applied": "فیلتر: {{count}} اعمال‌شده",
+  "Filter: {{count}} applied_one": "فیلتر: {{count}} اعمال‌شده",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
   "{{label}}:": "{{label}}:"
 }
