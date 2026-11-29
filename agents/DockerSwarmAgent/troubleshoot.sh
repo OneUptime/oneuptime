@@ -201,18 +201,21 @@ fi
 # ----------------------------------------------------------------------------
 section "4. Ingestion token (shape)"
 # ----------------------------------------------------------------------------
-TOKEN=$(agent_env ONEUPTIME_SERVICE_TOKEN)
+TOKEN=$(agent_env ONEUPTIME_INGESTION_KEY)
+if [ -z "$TOKEN" ]; then
+  TOKEN=$(agent_env ONEUPTIME_SERVICE_TOKEN)
+fi
 TOKEN_SHAPE_OK=0; TOKEN_HAS_WS=0
 UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 if [ -z "$TOKEN" ]; then
-  fail "ONEUPTIME_SERVICE_TOKEN is not set."
-  add_finding "Set ONEUPTIME_SERVICE_TOKEN in $ENV_FILE (Project Settings → Telemetry Ingestion Keys) and restart the agent."
+  fail "ONEUPTIME_INGESTION_KEY is not set."
+  add_finding "Set ONEUPTIME_INGESTION_KEY in $ENV_FILE (Project Settings → Telemetry Ingestion Keys) and restart the agent."
 else
   TRIMMED=$(printf '%s' "$TOKEN" | tr -d '[:space:]')
   MASK="${TRIMMED:0:8}…${TRIMMED: -4}"
   if [ "$TOKEN" != "$TRIMMED" ]; then
     fail "Token contains whitespace — the collector sends it literally, so OneUptime can't match it."
-    add_finding "ONEUPTIME_SERVICE_TOKEN has stray whitespace in $ENV_FILE. Re-paste it cleanly and restart the agent."
+    add_finding "ONEUPTIME_INGESTION_KEY has stray whitespace in $ENV_FILE. Re-paste it cleanly and restart the agent."
     TOKEN_HAS_WS=1
   fi
   TOKEN="$TRIMMED"
@@ -263,7 +266,7 @@ BASE_URL=$(agent_env ONEUPTIME_URL)
 BASE_URL="${BASE_URL%/}"
 
 token_invalid_finding() {
-  add_finding "DEFINITIVE: OneUptime does not accept this ingestion key (unknown, revoked, disabled, expired, or a browser key). Every export is refused (401/422) and dropped, and the collector only logs 'Exporting failed', which is why the agent looks healthy while nothing ingests. FIX: copy a live server Telemetry Ingestion Key in OneUptime, update ONEUPTIME_SERVICE_TOKEN in $ENV_FILE, then: cd $DIR && docker compose up -d"
+  add_finding "DEFINITIVE: OneUptime does not accept this ingestion key (unknown, revoked, disabled, expired, or a browser key). Every export is refused (401/422) and dropped, and the collector only logs 'Exporting failed', which is why the agent looks healthy while nothing ingests. FIX: copy a live server Telemetry Ingestion Key in OneUptime, update ONEUPTIME_INGESTION_KEY in $ENV_FILE, then: cd $DIR && docker compose up -d"
 }
 
 if [ "$SKIP_EGRESS" = 1 ]; then

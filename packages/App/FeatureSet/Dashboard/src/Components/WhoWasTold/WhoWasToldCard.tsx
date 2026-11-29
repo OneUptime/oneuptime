@@ -3,6 +3,9 @@ import AppLink from "../AppLink/AppLink";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import WhoWasToldApi from "./WhoWasToldApi";
+import DeliveryReasonLine, {
+  DeliveryReason,
+} from "../NotificationLogs/DeliveryReason";
 // Read where it is kept, so ErrorSentenceGuard sees its {{error}} drawn.
 import { WHO_WAS_TOLD_COPY } from "./WhoWasToldCopy";
 import {
@@ -218,7 +221,10 @@ const NotificationLine: FunctionComponent<{
 }> = (props: { notification: WhoWasToldNotification }): ReactElement => {
   const translator: Translator = useTranslator();
   const notification: WhoWasToldNotification = props.notification;
-  const reason: string | null = getNotificationReason(notification);
+  const reason: DeliveryReason | null = getNotificationReason(
+    translator,
+    notification,
+  );
 
   return (
     <li
@@ -253,9 +259,8 @@ const NotificationLine: FunctionComponent<{
         )}
       </div>
       {reason ? (
-        <IsolatedLine
-          as="p"
-          text={reason}
+        <DeliveryReasonLine
+          reason={reason}
           className="mt-0.5 text-xs text-gray-600 break-words"
           dataTestId="who-was-told-reason"
         />
@@ -587,8 +592,8 @@ const ChannelRow: FunctionComponent<{
     group.status === WhoWasToldStatus.Failed
       ? group.notifications[group.notifications.length - 1]
       : undefined;
-  const reason: string | null = lastFailed
-    ? getNotificationReason(lastFailed)
+  const reason: DeliveryReason | null = lastFailed
+    ? getNotificationReason(translator, lastFailed)
     : null;
 
   return (
@@ -615,9 +620,8 @@ const ChannelRow: FunctionComponent<{
           {formatInline(facts.filter(Boolean), translator)}
         </p>
         {reason ? (
-          <IsolatedLine
-            as="p"
-            text={reason}
+          <DeliveryReasonLine
+            reason={reason}
             className="mt-0.5 text-xs text-gray-600 break-words"
             dataTestId="who-was-told-reason"
           />

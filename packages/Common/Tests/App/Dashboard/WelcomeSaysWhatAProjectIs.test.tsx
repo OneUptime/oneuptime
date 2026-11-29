@@ -7,14 +7,7 @@ import {
   test,
 } from "@jest/globals";
 import "@testing-library/jest-dom";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import * as fs from "fs";
 import * as path from "path";
 import * as React from "react";
@@ -114,6 +107,9 @@ jest.mock("../../../UI/Utils/User", () => {
   return {
     __esModule: true,
     default: {
+      isLoggedIn: (): boolean => {
+        return true;
+      },
       isMasterAdmin: (): boolean => {
         return false;
       },
@@ -129,6 +125,8 @@ import Welcome, {
   WELCOME_ROADMAP_STEPS,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Onboarding/Welcome";
 import Route from "../../../Types/API/Route";
+import Permission from "../../../Types/Permission";
+import PermissionUtil from "../../../UI/Utils/Permission";
 
 const EXPLANATION: string =
   "A project holds your monitors, incidents, status pages and team.";
@@ -163,18 +161,26 @@ beforeEach(() => {
   activeLocale = EN;
   invitationsWaiting = 0;
   projectCreationDisabled = false;
+  PermissionUtil.setGlobalPermissions({
+    globalPermissions: [Permission.User],
+    _type: "UserGlobalAccessPermission",
+  });
 });
 
 afterEach(() => {
   cleanup();
+  PermissionUtil.setGlobalPermissions({
+    globalPermissions: [],
+    _type: "UserGlobalAccessPermission",
+  });
   showProjectModalMock.mockReset();
 });
 
 describe("with no project and no invitation", () => {
-  test("it says what a project is, under No projects yet", async () => {
+  test("it says what a project is, under Create your first project", async () => {
     await renderWelcome();
 
-    expect(emptyState()).toHaveTextContent("No projects yet");
+    expect(emptyState()).toHaveTextContent("Create your first project");
     expect(emptyState()).toHaveTextContent(EXPLANATION);
   });
 
@@ -196,12 +202,20 @@ describe("with no project and no invitation", () => {
     expect(dialog).toContain(`description="${EXPLANATION}"`);
   });
 
-  test("Create Project still opens the dialog", async () => {
+  test("renders the inline Create Project form directly on Welcome instead of a dead-end modal button", async () => {
     await renderWelcome();
 
-    fireEvent.click(screen.getByTestId("create-new-project-button"));
-
-    expect(showProjectModalMock).toHaveBeenCalledTimes(1);
+    const inlineForm: HTMLElement = screen.getByTestId(
+      "welcome-create-project-form",
+    );
+    expect(inlineForm).toBeInTheDocument();
+    expect(
+      within(inlineForm).getByRole("button", { name: "Create Project" }),
+    ).toBeInTheDocument();
+    expect(
+      inlineForm.querySelector("#create-project-from input"),
+    ).not.toBeNull();
+    expect(showProjectModalMock).not.toHaveBeenCalled();
   });
 
   test("in German, the whole of it is German", async () => {
@@ -213,8 +227,12 @@ describe("with no project and no invitation", () => {
       "Ein Projekt enthält Ihre Monitore, Vorfälle, Statusseiten und Ihr Team.",
     );
     expect(emptyState()).toHaveTextContent(german);
-    expect(emptyState()).toHaveTextContent(String(DE["No projects yet"]));
-    expect(String(DE["No projects yet"])).toBe("Noch keine Projekte");
+    expect(emptyState()).toHaveTextContent(
+      String(DE["Create your first project"]),
+    );
+    expect(String(DE["Create your first project"])).toBe(
+      "Erstes Projekt erstellen",
+    );
     expect(emptyState()).not.toHaveTextContent(EXPLANATION);
   });
 
@@ -289,10 +307,6 @@ describe("one welcoming page with one next step", () => {
 
     const primary: Array<HTMLElement> = primaryButtons();
     expect(primary).toHaveLength(1);
-    expect(primary[0]).toHaveAttribute(
-      "data-testid",
-      "create-new-project-button",
-    );
     expect(primary[0]).toHaveTextContent("Create Project");
   });
 
@@ -331,7 +345,7 @@ describe("one welcoming page with one next step", () => {
 
     for (const code of codes) {
       const locale: LocaleData = readLocale(code);
-      for (const key of [WELCOME_PAGE_TITLE, "No projects yet"]) {
+      for (const key of [WELCOME_PAGE_TITLE, "Create your first project"]) {
         const translated: unknown = locale[key];
         expect({ code, key, isText: typeof translated === "string" }).toEqual({
           code,

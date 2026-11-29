@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "The {{itemName}} was not created.",
   "The {{itemName}} was not saved.": "The {{itemName}} was not saved.",
   "The {{itemName}} could not be loaded.": "The {{itemName}} could not be loaded.",
-  "Page Did Not Load": "Page Did Not Load"
+  "Page Did Not Load": "Page Did Not Load",
+  "Could Not Load Dashboard": "Could Not Load Dashboard",
+  "We could not load this dashboard right now due to a server or network error.": "We could not load this dashboard right now due to a server or network error.",
+  "Try again in a moment, or check your internet connection.": "Try again in a moment, or check your internet connection.",
+  "Refreshing": "Refreshing",
+  "Reset Zoom": "Reset Zoom",
+  "Reset to the time range before the zoom": "Reset to the time range before the zoom",
+  "Auto-refresh settings": "Auto-refresh settings",
+  "Full Screen": "Full Screen",
+  "Exit Full Screen": "Exit Full Screen",
+  "Untitled Dashboard": "Untitled Dashboard",
+  "Switch language": "Switch language"
 }

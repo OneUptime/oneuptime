@@ -55,8 +55,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabile | Obbligatoria | Descrizione |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Sì | L'URL della tua istanza OneUptime (ad es. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sì | La chiave di acquisizione della telemetria, quella scelta nel passaggio 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Sì | La chiave di acquisizione della telemetria, quella scelta nel passaggio 1 |",
   "| `VMWARE_VCENTER_NAME` | Yes | The name this vCenter registers under in OneUptime. Stamped on every metric as the `vmware.vcenter.name` resource attribute. Keep it stable — changing it registers a new vCenter (default: `vmware-vcenter`) |":
     "| `VMWARE_VCENTER_NAME` | Sì | Il nome con cui questo vCenter si registra in OneUptime. Apposto su ogni metrica come attributo di risorsa `vmware.vcenter.name`. Mantienilo stabile: cambiarlo registra un nuovo vCenter (predefinito: `vmware-vcenter`) |",
   "| `VCENTER_ENDPOINT` | Yes | Scheme + host of vCenter Server or a standalone ESXi host, **without** `/sdk`, e.g. `https://vcsa.example.com` |":
@@ -183,8 +183,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `VCENTER_INSECURE_SKIP_VERIFY=true` accetta il certificato autofirmato (VMCA) predefinito di vCenter.",
   "It holds a password, so make it private, then start the agent:":
     "Contiene una password, quindi rendilo privato, poi avvia l'agente:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Scegli una chiave di acquisizione nel passaggio 1 per compilare `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Scegli una chiave di acquisizione nel passaggio 1 per compilare `<YOUR_INGESTION_KEY>`.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "L'agente le legge dal file `.env` accanto a `docker-compose.yml`. Dopo averne cambiata una, applicala con `docker compose up -d` nella cartella con `docker-compose.yml`.",
   "| `VCENTER_PASSWORD` | Yes | That user's password. If it contains `$`, `#`, spaces or quotes, single-quote it in `.env` — see **vCenter rejects the login** under Troubleshooting |":

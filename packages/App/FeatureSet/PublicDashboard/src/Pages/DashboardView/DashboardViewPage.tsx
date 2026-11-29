@@ -19,8 +19,8 @@ import API from "../../Utils/API";
 import { PUBLIC_DASHBOARD_API_URL } from "../../Utils/Config";
 import PublicDashboardWidgetContext from "../../Utils/WidgetContext";
 import URL from "Common/Types/API/URL";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import StoredDashboardViewConfig from "Common/Utils/Dashboard/StoredDashboardViewConfig";
 import DefaultDashboardSize from "Common/Types/Dashboard/DashboardSize";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
@@ -47,6 +47,13 @@ import { setPublicDashboardContext } from "../../../../Dashboard/src/Components/
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import PoweredByFooter from "../../Components/PoweredByFooter";
 import ThemeMenu from "../../Components/ThemeMenu";
+import LanguageSwitcher from "../../Components/LanguageSwitcher";
+import ErrorPage from "../../Components/ErrorPage";
+import {
+  FORBIDDEN_COPY,
+  LOAD_FAILED_COPY,
+  NOT_FOUND_COPY,
+} from "../../Components/PublicDashboardCopy";
 import LogoPlate from "../../Components/LogoPlate";
 import DashboardDescription from "../../Components/DashboardDescription";
 import { getDefaultChoiceLabel } from "Common/UI/Utils/DefaultChoiceLabel";
@@ -62,6 +69,7 @@ import {
   PUBLIC_AUTO_REFRESH_DEFAULT_CHOICE_TEST_ID,
   PUBLIC_AUTO_REFRESH_MENU_LABEL,
   PUBLIC_AUTO_REFRESH_MENU_TEST_ID,
+  PUBLIC_FULLSCREEN_BUTTON_TEST_ID,
 } from "./DashboardToolbarCopy";
 import {
   PUBLIC_DASHBOARD_BOARD_TEST_ID,
@@ -108,6 +116,68 @@ export const getImageDataUrl: (value: unknown) => string | null = (
   return `data:${fileType};base64,${file}`;
 };
 
+interface DashboardLoadError {
+  kind: "not-found" | "forbidden" | "load-failed";
+  statusCode?: number | undefined;
+  detail?: string | undefined;
+}
+
+const getStatusCodeFromError: (value: unknown) => number | undefined = (
+  value: unknown,
+): number | undefined => {
+  if (value instanceof HTTPErrorResponse) {
+    return value.statusCode;
+  }
+
+  if (value && typeof value === "object") {
+    const obj: Record<string, unknown> = value as Record<string, unknown>;
+
+    if (typeof obj["statusCode"] === "number") {
+      return obj["statusCode"];
+    }
+
+    const response: unknown = obj["response"];
+
+    if (response && typeof response === "object") {
+      const status: unknown = (response as Record<string, unknown>)["status"];
+
+      if (typeof status === "number") {
+        return status;
+      }
+    }
+  }
+
+  return undefined;
+};
+
+const classifyDashboardLoadError: (value: unknown) => DashboardLoadError = (
+  value: unknown,
+): DashboardLoadError => {
+  const statusCode: number | undefined = getStatusCodeFromError(value);
+
+  if (statusCode === 404) {
+    return {
+      kind: "not-found",
+      statusCode: 404,
+    };
+  }
+
+  if (statusCode === 403) {
+    return {
+      kind: "forbidden",
+      statusCode: 403,
+    };
+  }
+
+  const friendly: string = API.getFriendlyErrorMessage(value as Error);
+
+  return {
+    kind: "load-failed",
+    statusCode: statusCode,
+    detail: friendly || undefined,
+  };
+};
+
 const DashboardViewPage: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -145,7 +215,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
     useRef<HTMLDivElement>(null);
 
   const [dashboardTotalWidth, setDashboardTotalWidth] = useState<number>(0);
-  const [dashboardName, setDashboardName] = useState<string>("");
+  const [rawDashboardName, setRawDashboardName] = useState<string>("");
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   // The logo made for the dark theme, drawn instead while the page is dark.
   const [darkThemeLogoUrl, setDarkThemeLogoUrl] = useState<string | null>(null);
@@ -172,8 +242,9 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
       heightInDashboardUnits: DefaultDashboardSize.heightInDashboardUnits,
     });
 
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DashboardLoadError | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
   /*
    * The widget the link names (?widget=<id>, #10084), as the dashboard
@@ -201,15 +272,24 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
 
   const fetchDashboardViewConfig: PromiseVoidFunction =
     async (): Promise<void> => {
-      const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
-        url: URL.fromString(PUBLIC_DASHBOARD_API_URL.toString()).addRoute(
-          `/view-config/${props.dashboardId.toString()}`,
-        ),
-        data: {},
-      });
+      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+        await API.post<JSONObject>({
+          url: URL.fromString(PUBLIC_DASHBOARD_API_URL.toString()).addRoute(
+            `/view-config/${props.dashboardId.toString()}`,
+          ),
+          data: {},
+        });
 
-      if (response.isFailure() || !response.data) {
-        setError("Dashboard not found");
+      if (response instanceof HTTPErrorResponse || response.isFailure()) {
+        setError(classifyDashboardLoadError(response));
+        return;
+      }
+
+      if (!response.data) {
+        setError({
+          kind: "not-found",
+          statusCode: 404,
+        });
         return;
       }
 
@@ -223,10 +303,10 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
       );
 
       setDashboardViewConfig(config);
-      setDashboardName(
+      setRawDashboardName(
         (response.data["pageTitle"] as string) ||
           (response.data["name"] as string) ||
-          "Untitled Dashboard",
+          "",
       );
       setPageDescription((response.data["pageDescription"] as string) || "");
 
@@ -286,7 +366,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
       await fetchDashboardViewConfig();
       await fetchMetricTypes();
     } catch (err) {
-      setError(API.getFriendlyErrorMessage(err as Error));
+      setError(classifyDashboardLoadError(err));
     }
 
     setIsLoading(false);
@@ -295,7 +375,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
 
   useEffect(() => {
     loadPage().catch((err: Error) => {
-      setError(API.getFriendlyErrorMessage(err as Error));
+      setError(classifyDashboardLoadError(err));
     });
 
     return () => {
@@ -341,6 +421,19 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
   const dashboardCanvasRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    const handleFullscreenChange: VoidFunction = (): void => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      setDashboardTotalWidth(boardRef.current?.offsetWidth || 0);
+    };
+
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    };
+  }, []);
+
   // Once the board is drawn, the width its widgets are laid out in.
   useEffect(() => {
     if (!isLoading) {
@@ -349,12 +442,78 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
   }, [isLoading]);
 
   if (error) {
-    return <ErrorMessage message={error} />;
+    if (error.kind === "not-found") {
+      return (
+        <ErrorPage
+          code="404"
+          title={NOT_FOUND_COPY.title}
+          description={NOT_FOUND_COPY.description}
+          nextStep={NOT_FOUND_COPY.nextStep}
+        />
+      );
+    }
+
+    if (error.kind === "forbidden") {
+      return (
+        <ErrorPage
+          code="403"
+          title={FORBIDDEN_COPY.title}
+          description={FORBIDDEN_COPY.description}
+          nextStep={FORBIDDEN_COPY.nextStep}
+          tryAgain={{
+            text: FORBIDDEN_COPY.tryAgain,
+            onClick: () => {
+              void loadPage();
+            },
+          }}
+        />
+      );
+    }
+
+    return (
+      <ErrorPage
+        code={error.statusCode ? String(error.statusCode) : "!"}
+        title={LOAD_FAILED_COPY.title}
+        description={error.detail || LOAD_FAILED_COPY.description}
+        isDescriptionTranslated={Boolean(error.detail)}
+        nextStep={LOAD_FAILED_COPY.nextStep}
+        tryAgain={{
+          text: LOAD_FAILED_COPY.tryAgain,
+          onClick: () => {
+            void loadPage();
+          },
+        }}
+      />
+    );
   }
 
   if (isLoading) {
     return <PageSkeleton />;
   }
+
+  const dashboardName: string =
+    rawDashboardName ||
+    translator.translateText("Untitled Dashboard") ||
+    "Untitled Dashboard";
+
+  const toggleFullscreen: VoidFunction = (): void => {
+    if (document.fullscreenElement) {
+      if (typeof document.exitFullscreen === "function") {
+        void document.exitFullscreen();
+      }
+      return;
+    }
+
+    const pageElement: HTMLDivElement | null = dashboardCanvasRef.current;
+
+    if (!pageElement) {
+      return;
+    }
+
+    if (typeof pageElement.requestFullscreen === "function") {
+      void pageElement.requestFullscreen();
+    }
+  };
 
   /*
    * The page and the canvas take the dashboard's own grounds
@@ -363,26 +522,39 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
    *
    * The page is the width of the screen, and so is the board: it lays its
    * widgets out in that width (DashboardViewLayout), on a phone one under
-   * another. The board used to keep 1000px in a frame that scrolled
-   * sideways, so a phone showed half of each row of widgets.
+   * another. Full Screen fullscreens this outer page container so the
+   * sticky toolbar (time range, variables, auto-refresh, theme, language,
+   * and Exit Full Screen) stays usable in fullscreen.
    */
   return (
     <div
-      className="min-h-screen"
+      ref={dashboardCanvasRef}
+      className={isFullscreen ? "min-h-screen overflow-y-auto" : "min-h-screen"}
       style={{
         background: "var(--ou-background-primary, #f8f9fb)",
       }}
       data-testid={PUBLIC_DASHBOARD_PAGE_TEST_ID}
+      data-fullscreen={isFullscreen ? "true" : "false"}
     >
       {/* Header */}
       <div
-        className="bg-white border-b border-gray-200"
+        className={
+          isFullscreen
+            ? "sticky top-0 z-20 bg-white border-b border-gray-200"
+            : "bg-white border-b border-gray-200"
+        }
         style={{
           boxShadow: "var(--ou-shadow-sm, 0 1px 3px 0 rgba(0, 0, 0, 0.05))",
         }}
         data-testid={PUBLIC_DASHBOARD_HEADER_TEST_ID}
       >
-        <div className="max-w-7xl mx-auto px-4 py-4 sm:px-5">
+        <div
+          className={
+            isFullscreen
+              ? "max-w-7xl mx-auto px-4 py-2.5 sm:px-5"
+              : "max-w-7xl mx-auto px-4 py-4 sm:px-5"
+          }
+        >
           {/*
            * The title and the toolbar on one row while the title keeps room
            * to be read (18rem); on a phone the toolbar moves under it, at
@@ -431,7 +603,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                  * Two lines, and Show more when it holds more: cut to one
                  * line, a phone had no way to read the rest.
                  */}
-                {pageDescription && (
+                {pageDescription && !isFullscreen && (
                   <DashboardDescription text={pageDescription} />
                 )}
               </div>
@@ -446,7 +618,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                 autoRefreshInterval !== AutoRefreshInterval.OFF && (
                   <span className="inline-flex items-center gap-1.5 text-xs text-blue-600">
                     <span className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse"></span>
-                    Refreshing
+                    {translator.translateText("Refreshing")}
                   </span>
                 )}
 
@@ -537,6 +709,8 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                */}
               <ThemeMenu />
 
+              <LanguageSwitcher />
+
               {props.signedIn ? (
                 <DashboardSignOutButton signedIn={props.signedIn} />
               ) : (
@@ -544,21 +718,15 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
               )}
 
               <Button
-                icon={IconProp.Expand}
-                buttonStyle={ButtonStyleType.ICON}
-                onClick={() => {
-                  const canvasElement: HTMLDivElement | null =
-                    dashboardCanvasRef.current;
-
-                  if (!canvasElement) {
-                    return;
-                  }
-
-                  if (canvasElement.requestFullscreen) {
-                    canvasElement.requestFullscreen();
-                  }
-                }}
-                tooltip="Full Screen"
+                icon={isFullscreen ? IconProp.Collapse : IconProp.Expand}
+                title={isFullscreen ? "Exit Full Screen" : undefined}
+                buttonStyle={
+                  isFullscreen ? ButtonStyleType.OUTLINE : ButtonStyleType.ICON
+                }
+                dataTestId={PUBLIC_FULLSCREEN_BUTTON_TEST_ID}
+                onClick={toggleFullscreen}
+                tooltip={isFullscreen ? "Exit Full Screen" : "Full Screen"}
+                ariaLabel={isFullscreen ? "Exit Full Screen" : "Full Screen"}
               />
             </div>
           </div>
@@ -630,11 +798,9 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
       </div>
 
       {/*
-       * Dashboard Canvas: the board in a frame of its own, which is what
-       * Full Screen shows.
+       * Dashboard Canvas: the board in a frame of its own.
        */}
       <div
-        ref={dashboardCanvasRef}
         className="mt-3"
         style={{ background: "var(--ou-surface-primary, #ffffff)" }}
         data-testid={PUBLIC_DASHBOARD_FRAME_TEST_ID}

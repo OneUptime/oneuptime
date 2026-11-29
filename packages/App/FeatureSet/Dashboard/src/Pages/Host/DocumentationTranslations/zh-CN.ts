@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "主机能通过网络访问你的 OneUptime 实例",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "将其保存为 `config.yaml`，放在你将要运行 `docker run` 的目录中——第 3 步会把它挂载到容器里。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中选择一个摄取密钥，以填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中选择一个摄取密钥，以填入 `<YOUR_INGESTION_KEY>`。",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`、`--pid host` 和 `/hostfs` 绑定挂载让 `hostmetrics` 和 `process` 采集器从主机内核而不是容器中读取 CPU、内存、磁盘以及每个进程的信息。没有这些，你只能看到收集器容器本身的指标。",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":
@@ -187,8 +187,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "You should see:": "你应该会看到：",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "收集器和 Kubernetes AI 代理，外加每个节点上各一个 `-logs` 和 `-ebpf` Pod。它们变为 `Running` 后，集群会自动出现在 **Kubernetes** 部分，通常在一两分钟内。",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI 代理（默认开启，只读）。** `kubernetes-agent-ai-agent` Pod 让 OneUptime AI 使用相同的 API 密钥，以只读 kubectl（`get`、`describe`、`logs`、`events`、`top`）调查此集群上的事件和警报；除非你之后授予它写入权限，否则它无法更改任何内容。打开集群并前往 **人工智能 → 智能体** 即可看到它。不需要它？安装时用 `--set aiAgent.enabled=false` 代替 `--set aiAgent.enabled=true`。",
+  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI 代理（默认开启，只读）。** `kubernetes-agent-ai-agent` Pod 让 OneUptime AI 使用相同的摄取密钥，以只读 kubectl（`get`、`describe`、`logs`、`events`、`top`）调查此集群上的事件和警报；除非你之后授予它写入权限，否则它无法更改任何内容。打开集群并前往 **人工智能 → 智能体** 即可看到它。不需要它？安装时用 `--set aiAgent.enabled=false` 代替 `--set aiAgent.enabled=true`。",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "命名空间规则决定代理从每个命名空间收集什么。若只从 `default`、`production` 和 `staging` 收集 Pod 日志和 eBPF 数据：",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":

@@ -20,14 +20,14 @@ echo ""
 # arrives until your services are told to send spans here and a request is signed: it says
 # what to set when it ends.
 
-ENV_NAMES="ONEUPTIME_URL ONEUPTIME_TELEMETRY_INGESTION_KEY OPENSTACK_CLOUD_NAME \
+ENV_NAMES="ONEUPTIME_URL ONEUPTIME_INGESTION_KEY OPENSTACK_CLOUD_NAME \
 OPENSTACK_REGION_NAME OPENSTACK_NODE_NAME OPENSTACK_TRACES_LISTEN_ADDRESS \
 OPENSTACK_TRACES_PUBLISH_ADDRESS OPENSTACK_TRACES_CONTAINER_NAME"
 
 # An answer given as an environment variable stays this script's, and is handed to no
 # program it runs. Compose gives variables in its environment precedence over .env, so
 # every start runs what every later one will: .env alone.
-for name in $ENV_NAMES; do
+for name in $ENV_NAMES ONEUPTIME_TELEMETRY_INGESTION_KEY; do
     export -n "$name"
 done
 
@@ -351,6 +351,12 @@ fi
 # ----------------------------------------------------------------------------
 # The answers
 # ----------------------------------------------------------------------------
+# Accept canonical ONEUPTIME_INGESTION_KEY, falling back to legacy ONEUPTIME_TELEMETRY_INGESTION_KEY.
+# Merge shell-provided values before reading .env so an exported override of either name wins over .env.
+if [ -z "$ONEUPTIME_INGESTION_KEY" ] && [ -n "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
+    ONEUPTIME_INGESTION_KEY="$ONEUPTIME_TELEMETRY_INGESTION_KEY"
+fi
+
 if [ -f "$ENV_FILE" ]; then
     if [ ! -r "$ENV_FILE" ]; then
         echo "Error: $ENV_FILE exists, but this user cannot read it. Run this as the user that installed it."
@@ -362,6 +368,9 @@ if [ -f "$ENV_FILE" ]; then
             printf -v "$name" '%s' "$(env_get "$name" "$ENV_FILE")"
         fi
     done
+    if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+        ONEUPTIME_INGESTION_KEY="$(env_get ONEUPTIME_TELEMETRY_INGESTION_KEY "$ENV_FILE")"
+    fi
 fi
 
 while [ -z "$ONEUPTIME_URL" ]; do
@@ -369,9 +378,9 @@ while [ -z "$ONEUPTIME_URL" ]; do
 done
 ONEUPTIME_URL="${ONEUPTIME_URL%/}"
 
-while [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; do
+while [ -z "$ONEUPTIME_INGESTION_KEY" ]; do
     # -s: never echo it to the terminal.
-    read -rsp "OneUptime Telemetry Ingestion Key: " ONEUPTIME_TELEMETRY_INGESTION_KEY
+    read -rsp "OneUptime Ingestion Key: " ONEUPTIME_INGESTION_KEY
     echo ""
 done
 
@@ -486,7 +495,7 @@ if [ "$PROFILE" = "docker" ]; then
     chmod 600 "$ENV_FILE"
     {
         printf 'ONEUPTIME_URL=%s\n' "$(compose_env_quote "$ONEUPTIME_URL")"
-        printf 'ONEUPTIME_TELEMETRY_INGESTION_KEY=%s\n' "$(compose_env_quote "$ONEUPTIME_TELEMETRY_INGESTION_KEY")"
+        printf 'ONEUPTIME_INGESTION_KEY=%s\n' "$(compose_env_quote "$ONEUPTIME_INGESTION_KEY")"
         printf 'OPENSTACK_CLOUD_NAME=%s\n' "$(compose_env_quote "$OPENSTACK_CLOUD_NAME")"
         printf 'OPENSTACK_REGION_NAME=%s\n' "$(compose_env_quote "$OPENSTACK_REGION_NAME")"
         printf 'OPENSTACK_NODE_NAME=%s\n' "$(compose_env_quote "$OPENSTACK_NODE_NAME")"
@@ -558,7 +567,7 @@ if [ "$PROFILE" = "native" ]; then
     chmod 600 "$ENV_FILE"
     {
         printf 'ONEUPTIME_URL=%s\n' "$(systemd_env_quote "$ONEUPTIME_URL")"
-        printf 'ONEUPTIME_TELEMETRY_INGESTION_KEY=%s\n' "$(systemd_env_quote "$ONEUPTIME_TELEMETRY_INGESTION_KEY")"
+        printf 'ONEUPTIME_INGESTION_KEY=%s\n' "$(systemd_env_quote "$ONEUPTIME_INGESTION_KEY")"
         printf 'OPENSTACK_CLOUD_NAME=%s\n' "$(systemd_env_quote "$OPENSTACK_CLOUD_NAME")"
         printf 'OPENSTACK_REGION_NAME=%s\n' "$(systemd_env_quote "$OPENSTACK_REGION_NAME")"
         printf 'OPENSTACK_NODE_NAME=%s\n' "$(systemd_env_quote "$OPENSTACK_NODE_NAME")"

@@ -47,8 +47,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- Set `PURE_FA_ENDPOINT` to the FlashArray's management address — host name or IP, no `https://` — and `PURE_FA_API_TOKEN` to the read-only user's API token. Run `chmod 600 .env`: it holds the token.":
     "- 將 `PURE_FA_ENDPOINT` 設為 FlashArray 的管理位址（主機名稱或 IP，不加 `https://`），將 `PURE_FA_API_TOKEN` 設為唯讀使用者的 API 權杖。執行 `chmod 600 .env`：該檔案包含權杖。",
   "Start the agent:": "啟動代理程式：",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_INGESTION_KEY>`。",
   "Look for `Everything is ready. Begin running and processing data.` in the logs. The array then appears automatically in the **Storage Arrays** section after its first scrape, usually within a minute or two.":
     "在日誌中尋找 `Everything is ready. Begin running and processing data.`。第一次抓取後，陣列會自動出現在 **儲存陣列** 區段，通常在一兩分鐘內。",
   "The install script writes these to `/opt/oneuptime-storage-array-agent/.env`; a Docker Compose install reads them from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the agent's folder.":
@@ -56,8 +56,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 變數 | 必填 | 說明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 是 | 你的 OneUptime 執行個體 URL（例如 `<YOUR_ONEUPTIME_URL>`） |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 遙測擷取金鑰，即第 1 步中選擇的那個 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 是 | 遙測擷取金鑰，即第 1 步中選擇的那個 |",
   "| `STORAGE_ARRAY_NAME` | Yes | The name this array registers under in OneUptime. Stamped on every metric as the `storage.array.name` resource attribute. Keep it stable — changing it registers a new storage array |":
     "| `STORAGE_ARRAY_NAME` | 是 | 此陣列在 OneUptime 中註冊所用的名稱。以資源屬性 `storage.array.name` 標記在每個指標上。請保持不變：變更它會註冊一個新的儲存陣列 |",
   "| `STORAGE_SYSTEM` | No | The platform, stamped as the `storage.system` resource attribute: `purestorage.flasharray` or `purestorage.flashblade` (default: `purestorage.flasharray`) |":

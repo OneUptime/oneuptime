@@ -65,6 +65,11 @@ const VerifyEmailPending: (props: ComponentProps) => ReactElement = (
     props.email,
   );
 
+  const trimmedEmail: string = props.email?.trim() || "";
+  const loginRoute: Route = trimmedEmail
+    ? new Route(`/accounts/login?email=${encodeURIComponent(trimmedEmail)}`)
+    : new Route("/accounts/login");
+
   type GetSentToSentenceFunction = () => React.ReactNode;
 
   const getSentToSentence: GetSentToSentenceFunction = (): React.ReactNode => {
@@ -201,7 +206,7 @@ const VerifyEmailPending: (props: ComponentProps) => ReactElement = (
         <p className="mt-4 text-center text-sm text-gray-600 sm:mt-5">
           {t("register.verifyEmailAlreadyVerifiedPrompt")}{" "}
           <Link
-            to={new Route("/accounts/login")}
+            to={loginRoute}
             className="font-medium text-indigo-600 hover:text-indigo-800 cursor-pointer"
           >
             {t("register.verifyEmailLoginLink")}

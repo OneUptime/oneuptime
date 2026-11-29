@@ -4720,5 +4720,7 @@
   "Filter: {{count}} applied": "Filtre : {{count}} appliqués",
   "Filter: {{count}} applied_one": "Filtre : {{count}} appliqué",
   "Discard unsaved changes?": "Annuler les modifications non enregistrées ?",
-  "Keep Editing": "Continuer la modification"
+  "Keep Editing": "Continuer la modification",
+  "{{label}}: {{identifier}}": "{{label}} : {{identifier}}",
+  "{{label}}:": "{{label}} :"
 }

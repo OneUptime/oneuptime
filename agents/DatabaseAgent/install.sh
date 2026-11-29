@@ -1,6 +1,39 @@
 #!/bin/bash
 set -e
 
+# Parse optional CLI flags (non-breaking: default behavior is unchanged).
+INSTANCE_NAME="${INSTANCE_NAME:-}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --instance)
+            if [ -z "${2:-}" ]; then
+                echo "Error: --instance requires a name (e.g., --instance orders-pg)."
+                exit 1
+            fi
+            INSTANCE_NAME="$2"
+            shift 2
+            ;;
+        --instance=*)
+            INSTANCE_NAME="${1#--instance=}"
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: bash install.sh [--instance <name>]"
+            echo ""
+            echo "Options:"
+            echo "  --instance <name>  Install a named agent instance under"
+            echo "                     /opt/oneuptime-database-agent-<name> so multiple"
+            echo "                     databases can be monitored from one host."
+            echo "                     (Also configurable via INSTANCE_NAME or INSTALL_DIR.)"
+            exit 0
+            ;;
+        *)
+            echo "Error: unknown option '$1'. Run 'bash install.sh --help' for usage."
+            exit 1
+            ;;
+    esac
+done
+
 echo "=========================================="
 echo "  OneUptime Database Agent Installer"
 echo "=========================================="
@@ -305,14 +338,26 @@ is_valid_port() {
 }
 
 # Installation directory (decided first so an existing .env can be reused).
-# One agent monitors ONE database: install a second copy with a different
-# INSTALL_DIR for a second database.
+# One agent monitors ONE database: pass --instance <name> (or INSTANCE_NAME=<name>)
+# or set INSTALL_DIR to install side-by-side copies for multiple databases on one host.
+if [ -n "$INSTANCE_NAME" ]; then
+    case "$INSTANCE_NAME" in
+        *[!A-Za-z0-9._-]*|.*|-*)
+            echo "Error: INSTANCE_NAME ('$INSTANCE_NAME') may only contain letters, digits, dots, hyphens and underscores, and must start with a letter or digit."
+            exit 1
+            ;;
+    esac
+    INSTALL_BASE_DIR="${INSTALL_BASE_DIR:-/opt}"
+    if [ -z "${INSTALL_DIR:-}" ]; then
+        INSTALL_DIR="${INSTALL_BASE_DIR}/oneuptime-database-agent-${INSTANCE_NAME}"
+    fi
+fi
 INSTALL_DIR="${INSTALL_DIR:-/opt/oneuptime-database-agent}"
 ENV_FILE="$INSTALL_DIR/.env"
 # What this script installed (see download_agent_file).
 AGENT_FILES_RECORD="$INSTALL_DIR/.agent-files.sha256"
 
-ENV_NAMES="ONEUPTIME_URL ONEUPTIME_TELEMETRY_INGESTION_KEY DATABASE_SYSTEM \
+ENV_NAMES="ONEUPTIME_URL ONEUPTIME_INGESTION_KEY DATABASE_SYSTEM \
 DATABASE_ENDPOINT DATABASE_ENDPOINT_HOST DATABASE_ENDPOINT_PORT \
 DATABASE_ORACLE_SERVICE DATABASE_SERVER_ADDRESS DATABASE_SERVER_PORT \
 DATABASE_USERNAME DATABASE_PASSWORD DATABASE_TLS_INSECURE \
@@ -333,6 +378,12 @@ ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL"
 # existing configuration: every value already in .env is reused unless the
 # same variable is exported in the shell, and nothing is prompted for again.
 # Edit .env directly, export the variable, or delete the file to change one.
+# Accept canonical ONEUPTIME_INGESTION_KEY, falling back to legacy ONEUPTIME_TELEMETRY_INGESTION_KEY.
+# Merge shell-provided values before reading .env so an exported override of either name wins over .env.
+if [ -z "$ONEUPTIME_INGESTION_KEY" ] && [ -n "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
+    ONEUPTIME_INGESTION_KEY="$ONEUPTIME_TELEMETRY_INGESTION_KEY"
+fi
+
 if [ -f "$ENV_FILE" ]; then
     echo "Found an existing configuration in $ENV_FILE — reusing it."
     echo "(Exported variables override it; edit or delete the file to change a value.)"
@@ -348,6 +399,9 @@ if [ -f "$ENV_FILE" ]; then
             esac
         fi
     done
+    if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+        ONEUPTIME_INGESTION_KEY="$(dotenv_get ONEUPTIME_TELEMETRY_INGESTION_KEY "$ENV_FILE")"
+    fi
     # An optional value that was deliberately left empty stays empty on a
     # re-run instead of being asked for again.
     REUSING_ENV_FILE="true"
@@ -360,8 +414,8 @@ if [ -z "$ONEUPTIME_URL" ]; then
 fi
 ONEUPTIME_URL="${ONEUPTIME_URL%/}"
 
-if [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
-    prompt_required ONEUPTIME_TELEMETRY_INGESTION_KEY "OneUptime Telemetry Ingestion Key: "
+if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+    prompt_required ONEUPTIME_INGESTION_KEY "OneUptime Ingestion Key: "
 fi
 
 SUPPORTED_ENGINES="postgresql, mysql, mariadb, redis, valkey, keydb, dragonfly, mongodb, sqlserver, oracle, elasticsearch, opensearch, memcached"
@@ -826,7 +880,7 @@ chmod 600 "$ENV_FILE"
 cat > "$ENV_FILE" <<ENVEOF
 $COLLECTOR_ESCAPE_MARKER
 ONEUPTIME_URL=$(compose_env_quote "$ONEUPTIME_URL")
-ONEUPTIME_TELEMETRY_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_TELEMETRY_INGESTION_KEY")
+ONEUPTIME_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_INGESTION_KEY")
 DATABASE_SYSTEM=$DATABASE_SYSTEM
 DATABASE_ENDPOINT=$(compose_env_quote "$DATABASE_ENDPOINT")
 DATABASE_ENDPOINT_HOST=$(compose_env_quote "$DATABASE_ENDPOINT_HOST")

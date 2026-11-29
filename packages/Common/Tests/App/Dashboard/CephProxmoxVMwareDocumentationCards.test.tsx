@@ -118,7 +118,7 @@ const waitForKey: (container: HTMLElement) => Promise<void> = async (
 ): Promise<void> => {
   await waitFor(() => {
     expect(container.textContent).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SECRET}`,
+      `ONEUPTIME_INGESTION_KEY=${SECRET}`,
     );
   });
 };
@@ -161,7 +161,7 @@ describe("the Ceph, Proxmox and VMware setup guide cards", () => {
 
       await waitForKey(container);
       expect(container.textContent).toContain(
-        `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SECRET} bash install.sh`,
+        `ONEUPTIME_INGESTION_KEY=${SECRET} bash install.sh`,
       );
       expect(container.textContent).toContain(
         "Enable the mgr prometheus module",
@@ -182,7 +182,7 @@ describe("the Ceph, Proxmox and VMware setup guide cards", () => {
 
       expect(radio("Docker Compose")).toHaveAttribute("aria-checked", "true");
       expect(container.textContent).toContain(
-        `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SECRET}\nCEPH_CLUSTER_NAME=my-ceph-cluster`,
+        `ONEUPTIME_INGESTION_KEY=${SECRET}\nCEPH_CLUSTER_NAME=my-ceph-cluster`,
       );
       expect(container.textContent).toContain("docker compose up -d");
       expect(container.textContent).not.toContain("bash install.sh");
@@ -214,9 +214,7 @@ describe("the Ceph, Proxmox and VMware setup guide cards", () => {
         expect(screen.getByText("No ingestion keys yet")).toBeInTheDocument();
       });
       expect(container.textContent).toContain("-o install.sh\nbash install.sh");
-      expect(container.textContent).not.toContain(
-        "ONEUPTIME_TELEMETRY_INGESTION_KEY=",
-      );
+      expect(container.textContent).not.toContain("ONEUPTIME_INGESTION_KEY=");
     });
 
     test("folds Advanced and Troubleshooting away", async () => {
@@ -330,13 +328,13 @@ describe("the Ceph, Proxmox and VMware setup guide cards", () => {
       ).toBeInTheDocument();
       await waitForKey(container);
       expect(container.textContent).toContain(
-        `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SECRET} bash install.sh`,
+        `ONEUPTIME_INGESTION_KEY=${SECRET} bash install.sh`,
       );
 
       fireEvent.click(radio("Docker Compose"));
 
       expect(container.textContent).toContain(
-        `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SECRET}\nVMWARE_VCENTER_NAME=my-vcenter`,
+        `ONEUPTIME_INGESTION_KEY=${SECRET}\nVMWARE_VCENTER_NAME=my-vcenter`,
       );
       expect(container.textContent).toContain(
         "VCENTER_PASSWORD='a-strong-password'",
@@ -362,7 +360,7 @@ describe("the Ceph, Proxmox and VMware setup guide cards", () => {
       fireEvent.click(radio("Without Docker"));
 
       expect(container.textContent).toContain(
-        `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SECRET}\nVMWARE_VCENTER_NAME=my-vcenter`,
+        `ONEUPTIME_INGESTION_KEY=${SECRET}\nVMWARE_VCENTER_NAME=my-vcenter`,
       );
       expect(container.textContent).toContain(
         'VCENTER_USERNAME="oneuptime@vsphere.local"',

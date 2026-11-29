@@ -935,6 +935,25 @@ describe("MetricBaselineService", () => {
         expect(Object.values(pointParams())).toContain("idle");
       });
 
+      test("never a stale marker: a row with no value and no count is no data point of a baseline (#11647)", async () => {
+        answerWith({ cell: [CELL], days: TWO_WEEKS, points: POINTS });
+
+        await readOne({ attributes: { state: "idle" } });
+
+        expect(pointSql().replace(/\s+/g, " ")).toContain(
+          "AND retentionDate >= now() AND (isNotNull(value) OR isNotNull(count))",
+        );
+      });
+
+      test("a rollup's data points keep the retention filter alone: its view left the markers out", async () => {
+        answerWith({ cell: [CELL], days: TWO_WEEKS, points: POINTS });
+
+        await readOne({ attributes: { "resource.host.name": HOST } });
+
+        expect(pointSql()).toContain("FROM MetricItemAggMV1mByHostV2");
+        expect(pointSql()).not.toContain("isNotNull(value)");
+      });
+
       test("a filter is a parameter, whoever wrote it", async () => {
         answerWith({ cell: [CELL], days: TWO_WEEKS, points: POINTS });
 

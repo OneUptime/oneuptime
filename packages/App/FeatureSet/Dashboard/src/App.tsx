@@ -753,6 +753,9 @@ const App: () => JSX.Element = () => {
                     onClickShowProjectModal={() => {
                       setShowProjectModal(true);
                     }}
+                    onProjectCreated={(project: Project) => {
+                      onProjectSelected(project);
+                    }}
                   />
                 }
               />

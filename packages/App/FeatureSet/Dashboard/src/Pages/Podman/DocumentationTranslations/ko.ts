@@ -18,8 +18,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "그런 다음 같은 URL, 키, 호스트 이름으로 OneUptime AI 에이전트를 옆에서 시작합니다. **AI 조사는 기본적으로 켜져 있습니다**: OneUptime AI가 이 호스트의 인시던트나 경고를 조사하는 동안 AI 에이전트를 통해 Podman의 Docker 호환 소켓에 읽기 전용 `docker` 명령을 실행하며, 수정을 허용하지 않는 한 아무것도 변경하지 않습니다. 고급의 **OneUptime AI 에이전트**를 참조하세요. AI 조사 없이 컬렉터를 실행하려면 이 명령을 건너뜁니다.",
   "Replace `my-podman-host` with a name for this host, such as `prod-podman-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "`my-podman-host`를 이 호스트의 이름(예: `prod-podman-01`)으로 바꿉니다. OneUptime에서 호스트가 이 이름으로 표시되므로 바꾸지 마세요. 새 이름은 새 호스트로 등록됩니다.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "Look for this line in the logs:": "로그에서 다음 줄을 찾습니다:",
   "Once the agent connects, the host appears automatically in the **Podman** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
     "에이전트가 연결되면 호스트가 **Podman** 섹션에 자동으로 표시됩니다. 보통 1분 정도 걸립니다. OneUptime AI 에이전트는 호스트의 **AI → AI 에이전트** 페이지와 **개요** 하단에 연결됨으로 표시됩니다.",
@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 변수 | 필수 | 설명 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 예 | OneUptime 인스턴스의 URL(예: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | 예 | 1단계의 텔레메트리 수집 키 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 예 | 1단계의 텔레메트리 수집 키 |",
   "| `PODMAN_HOST_NAME` | No | Friendly name for this host. Defaults to `podman-host` |":
     "| `PODMAN_HOST_NAME` | 아니요 | 이 호스트를 알아보기 쉬운 이름. 기본값은 `podman-host` |",
   "| `DOCKER_API_VERSION` | No | Docker API version the agent speaks to the Podman socket. Empty by default: the agent negotiates it with the socket. Set it only to pin a version (see Troubleshooting) |":

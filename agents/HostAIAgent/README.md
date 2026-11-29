@@ -22,12 +22,12 @@ Every OneUptime serves this script and the agent's files for its own release, at
 It asks for your OneUptime URL, the ingestion key and the host's name (see [HOST_NAME](#host_name-must-match-the-collectors-hostname)), writes `/opt/oneuptime-host-ai-agent/.env` (readable by root only) and `docker-compose.yml`, and starts the container. Every setting can be given in the environment instead of answered:
 
 ```bash
-sudo ONEUPTIME_URL=https://oneuptime.com ONEUPTIME_TELEMETRY_INGESTION_KEY=... HOST_NAME= bash install.sh
+sudo ONEUPTIME_URL=https://oneuptime.com ONEUPTIME_INGESTION_KEY=... HOST_NAME= bash install.sh
 ```
 
 Add `--systemd` to run it under the `oneuptime-host-ai-agent` systemd unit (`systemd/oneuptime-host-ai-agent.service`, which runs `docker compose up` in that directory) instead of `docker compose up -d`. Either way it starts again after a reboot. Re-running the installer is the upgrade: it pulls the newest image and recreates the container.
 
-To install by hand, put [`docker-compose.yml`](docker-compose.yml) in a directory next to a `.env` with at least `ONEUPTIME_URL` and `ONEUPTIME_TELEMETRY_INGESTION_KEY`, then run `docker compose up -d`.
+To install by hand, put [`docker-compose.yml`](docker-compose.yml) in a directory next to a `.env` with at least `ONEUPTIME_URL` and `ONEUPTIME_INGESTION_KEY`, then run `docker compose up -d`.
 
 ## Why it runs privileged, with `pid: host`, as root
 
@@ -103,7 +103,7 @@ Set these in the `.env` next to `docker-compose.yml` (`/opt/oneuptime-host-ai-ag
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | — (required) | Your OneUptime address, e.g. `https://oneuptime.com`. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` (or `ONEUPTIME_API_KEY`) | — (required) | The project's telemetry ingestion key. |
+| `ONEUPTIME_INGESTION_KEY` | — (required) | The project's telemetry ingestion key (legacy aliases `ONEUPTIME_TELEMETRY_INGESTION_KEY` and `ONEUPTIME_API_KEY` are also accepted). |
 | `HOST_NAME` | the hostname | The `host.name` the collector reports for this host. |
 | `ONEUPTIME_AI_INVESTIGATION` | empty (on) | `true` or `false`: whether OneUptime AI may run read-only programs while it investigates. |
 | `ONEUPTIME_AI_FIXES` | empty | `off`, `ask-for-approval`, `automatic` or `bypass-approval`. Empty: `ask-for-approval` with writes allowed, else `off`. Any mode but `off` also needs `ONEUPTIME_AI_ALLOW_WRITES=true`. |
@@ -122,7 +122,7 @@ sudo podman run -d --name oneuptime-host-ai-agent \
   --privileged --pid=host --network=host --user 0:0 \
   --read-only --tmpfs /tmp --restart unless-stopped \
   -e ONEUPTIME_URL=https://oneuptime.com \
-  -e ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_KEY \
+  -e ONEUPTIME_INGESTION_KEY=YOUR_KEY \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=host \
   -e ONEUPTIME_AI_ALLOW_WRITES=false \
   -e TINI_SUBREAPER=1 \

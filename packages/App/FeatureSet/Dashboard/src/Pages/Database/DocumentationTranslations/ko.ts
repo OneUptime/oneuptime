@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`DATABASE_ENDPOINT`는 에이전트가 연결하는 곳입니다(데이터베이스 머신에서 실행할 때는 `host.docker.internal:<port>`). `DATABASE_SERVER_ADDRESS`는 데이터베이스의 ID로, **애플리케이션** 이 데이터베이스에 연결할 때 사용하는 호스트 이름이며 절대 `localhost`가 아닙니다. 이 값은 바꾸지 마세요. 바꾸면 두 번째 데이터베이스가 등록됩니다.",
   "In a hand-written `.env`, single-quote the password and write every `$` in it as `$$`: the collector expands `$$` and `${...}` inside it once more. The first line says so, in the words of the `.env` the install script writes — and the script, re-run on this folder, reads the file the same way.":
     "직접 작성한 `.env`에서는 비밀번호를 작은따옴표로 감싸고 그 안의 모든 `$`를 `$$`로 쓰세요. 컬렉터가 그 안의 `$$`와 `${...}`를 한 번 더 확장하기 때문입니다. 첫 번째 줄에 설치 스크립트가 쓰는 `.env`와 같은 문구로 이 내용이 적혀 있으며, 이 폴더에서 다시 실행한 스크립트도 파일을 같은 방식으로 읽습니다.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "After the first collection (about one `DATABASE_COLLECTION_INTERVAL`, 30 seconds by default) the database appears under **Databases** — or, when OneUptime already shows it from traces or containers at the same address, its **Engine metrics** status turns to Connected and its Overview charts the engine.":
     "첫 수집 후(약 한 번의 `DATABASE_COLLECTION_INTERVAL`, 기본값 30초) 데이터베이스가 **데이터베이스** 아래에 나타납니다. OneUptime이 같은 주소의 트레이스나 컨테이너로 이미 이 데이터베이스를 표시하고 있다면, 해당 **엔진 메트릭** 상태가 연결됨으로 바뀌고 개요에 엔진 차트가 표시됩니다.",
   "If nothing arrives, run the diagnostic script where the agent runs. It checks the container, the identity in `.env`, the connection to the database, the collector's log and the ingestion key, and names the most likely problem:":
@@ -49,8 +49,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 변수 | 필수 | 설명 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime URL |":
     "| `ONEUPTIME_URL` | 예 | OneUptime URL |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | 위에서 선택한 텔레메트리 수집 키 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
+    "| `ONEUPTIME_INGESTION_KEY` | 예 | 위에서 선택한 텔레메트리 수집 키 |",
   "| `DATABASE_SYSTEM` | Yes | The engine, stamped as `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` or `memcached` |":
     "| `DATABASE_SYSTEM` | 예 | `db.system.name`으로 기록되는 엔진: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` 또는 `memcached` |",
   "| `DATABASE_ENDPOINT` | Yes | `host:port` the agent connects to (a `http://` or `https://` URL for Elasticsearch / OpenSearch) |":

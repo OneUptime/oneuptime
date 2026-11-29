@@ -43,6 +43,20 @@ export const FORBIDDEN_COPY: {
   tryAgain: "Try again",
 };
 
+// The dashboard could not be loaded due to a server or network error.
+export const LOAD_FAILED_COPY: {
+  title: string;
+  description: string;
+  nextStep: string;
+  tryAgain: string;
+} = {
+  title: "Could Not Load Dashboard",
+  description:
+    "We could not load this dashboard right now due to a server or network error.",
+  nextStep: "Try again in a moment, or check your internet connection.",
+  tryAgain: "Try again",
+};
+
 // A dashboard's description in its header, clamped to two lines until opened.
 export const DESCRIPTION_COPY: { showMore: string; showLess: string } = {
   showMore: "Show more",

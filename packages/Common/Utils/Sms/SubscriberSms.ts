@@ -1,4 +1,4 @@
-import { isGsm7OutsideLinks, toGsm7Message, toUcs2Message } from "./Gsm7Text";
+import { writeSmsMessage } from "./Gsm7Text";
 
 /*
  * THE TEXT MESSAGES A STATUS PAGE'S SUBSCRIBERS GET, AS ONEUPTIME WRITES THEM.
@@ -36,9 +36,7 @@ import { isGsm7OutsideLinks, toGsm7Message, toUcs2Message } from "./Gsm7Text";
 export const writeDefaultSubscriberSms: (text: string) => string = (
   text: string,
 ): string => {
-  const gsm7: string = toGsm7Message(text).trim();
-
-  return isGsm7OutsideLinks(gsm7) ? gsm7 : toUcs2Message(text).trim();
+  return writeSmsMessage(text);
 };
 
 export default writeDefaultSubscriberSms;

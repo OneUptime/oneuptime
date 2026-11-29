@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`DATABASE_ENDPOINT` 是代理连接的地址（代理运行在数据库机器上时为 `host.docker.internal:<port>`）。`DATABASE_SERVER_ADDRESS` 是数据库的身份：即您的**应用程序**访问它时使用的主机名，绝不能是 `localhost`。请保持它稳定——更改它会注册第二个数据库。",
   "In a hand-written `.env`, single-quote the password and write every `$` in it as `$$`: the collector expands `$$` and `${...}` inside it once more. The first line says so, in the words of the `.env` the install script writes — and the script, re-run on this folder, reads the file the same way.":
     "在手写的 `.env` 中，请用单引号括住密码，并将其中的每个 `$` 写成 `$$`：收集器会再展开一次其中的 `$$` 和 `${...}`。第一行用安装脚本所写 `.env` 中的原话说明了这一点——在此文件夹中重新运行的脚本也以同样的方式读取该文件。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中选择一个摄取密钥，以填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中选择一个摄取密钥，以填入 `<YOUR_INGESTION_KEY>`。",
   "After the first collection (about one `DATABASE_COLLECTION_INTERVAL`, 30 seconds by default) the database appears under **Databases** — or, when OneUptime already shows it from traces or containers at the same address, its **Engine metrics** status turns to Connected and its Overview charts the engine.":
     "首次收集后（大约一个 `DATABASE_COLLECTION_INTERVAL`，默认 30 秒），数据库会出现在**数据库**下——或者，如果 OneUptime 已经根据同一地址的追踪或容器显示了它，它的**引擎指标**状态会变为已连接，其概览中会显示引擎的图表。",
   "If nothing arrives, run the diagnostic script where the agent runs. It checks the container, the identity in `.env`, the connection to the database, the collector's log and the ingestion key, and names the most likely problem:":
@@ -49,8 +49,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 变量 | 必需 | 说明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime URL |":
     "| `ONEUPTIME_URL` | 是 | 您的 OneUptime URL |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 上面选择的遥测摄取密钥 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
+    "| `ONEUPTIME_INGESTION_KEY` | 是 | 上面选择的遥测摄取密钥 |",
   "| `DATABASE_SYSTEM` | Yes | The engine, stamped as `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` or `memcached` |":
     "| `DATABASE_SYSTEM` | 是 | 引擎，记录为 `db.system.name`：`postgresql`、`mysql`、`mariadb`、`redis`、`valkey`、`keydb`、`dragonfly`、`mongodb`、`microsoft.sql_server`、`oracle.db`、`elasticsearch`、`opensearch` 或 `memcached` |",
   "| `DATABASE_ENDPOINT` | Yes | `host:port` the agent connects to (a `http://` or `https://` URL for Elasticsearch / OpenSearch) |":

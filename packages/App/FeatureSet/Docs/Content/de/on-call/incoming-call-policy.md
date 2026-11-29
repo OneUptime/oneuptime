@@ -156,7 +156,7 @@ Eine Regel lässt bei einer Person auf der Nummer klingeln, die sie in diesem Pr
 :::steps
 1. Öffnen Sie **Benutzereinstellungen** > **Alarmierung und Anrufe** > **Eingehende Telefonnummern**. **Alarmierung und Anrufe** ist ein Abschnitt des Seitenmenüs, der eingeklappt beginnt.
 2. Klicken Sie in der Karte **Telefonnummern für eingehende Anrufweiterleitung** auf **Telefonnummer für eingehende Anrufweiterleitung hinzufügen** und geben Sie die Nummer mit Ländervorwahl ein, etwa `+15551234567`.
-3. Geben Sie den 6-stelligen Code, den OneUptime per SMS an die Nummer sendet, unter **Verifizierungscode** ein und klicken Sie auf **Verifizieren**. **Neuen Code senden** sendet einen weiteren.
+3. Geben Sie den 6-stelligen Code, den OneUptime per SMS in der Sprache, in der Sie OneUptime nutzen, an die Nummer sendet, unter **Verifizierungscode** ein und klicken Sie auf **Verifizieren**. **Neuen Code senden** sendet einen weiteren.
 :::
 
 Jede Person kann pro Projekt eine verifizierte Nummer haben. Um sie zu ändern, löschen Sie zuerst die alte Nummer. Diese Nummern sind getrennt von den Telefonnummern unter **Benachrichtigungsmethoden**, die die Bereitschaftsalarmierung nutzt. Siehe [Benachrichtigungsmethoden](/docs/notifications/notification-methods).
@@ -169,17 +169,24 @@ Nummern für eingehende Anrufe werden per SMS verifiziert, deshalb muss **SMS** 
 
 - **Anrufe annehmen**: **Anrufe an die Nummern dieser Richtlinie annehmen** speichert, sobald Sie den Schalter umlegen. Ausgeschaltet hören Anrufer, dass die Leitung nicht verfügbar ist, und niemand wird angerufen; Nummern, Regeln und Anrufprotokolle bleiben erhalten. Vor dem Ausschalten fragt die Seite nach, mit **Keine Anrufe mehr annehmen**. Solange er aus ist, sagt die **Übersicht** der Richtlinie das, mit **Anrufe wieder annehmen** zum Wiedereinschalten.
 - **Wiederholungsrichtlinie**: was passiert, wenn nach der letzten Regel niemand annimmt. **Bearbeiten** fragt **Wenn nach der letzten Regel niemand annimmt**: **Anruf beenden** oder **Erneut ab der ersten Regel klingeln** und **Wie oft noch?**.
-- **Sprachnachrichten**: was Anrufer hören. **Nachrichten bearbeiten** ändert sie.
+- **Sprachnachrichten**: was Anrufer hören, und die Sprache, in der sie geschrieben sind. **Nachrichten bearbeiten** ändert sie.
 
 | Einstellung | Was sie bewirkt | Bei einer neuen Richtlinie |
 | --- | --- | --- |
 | **Begrüßungsnachricht** | Wird vorgelesen, wenn jemand anruft, bevor jemand angerufen wird. | "Please wait while we connect you to the on-call engineer." |
 | **Keine-Antwort-Nachricht** | Wird vorgelesen, wenn jede Regel geklingelt hat und niemand angenommen hat, bevor der Anruf endet. | "No one is available. Please try again later." |
 | **Niemand-verfügbar-Nachricht** | Wird vorgelesen, wenn niemand angerufen werden kann, etwa weil niemand Bereitschaft hat. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Sprache** | Die Sprache, in der die Nachrichten geschrieben sind und in der Anrufer sie hören. Unter **Weitere Felder** in **Nachrichten bearbeiten**. | Englisch |
 | **Anrufe an die Nummern dieser Richtlinie annehmen** | Ausgeschaltet hört jeder Anrufer "Sorry, this service is currently disabled.", und der Anruf endet. | An |
 | **Wenn nach der letzten Regel niemand annimmt** | **Anruf beenden** oder **Erneut ab der ersten Regel klingeln**. | **Anruf beenden** |
 
-Twilio liest die Nachrichten mit einer Sprachausgabe vor; schreiben Sie sie also so, wie sie klingen sollen. Eine leer gelassene Nachricht wird mit den eigenen Worten von OneUptime vorgelesen, die die Karte an ihrer Stelle zeigt.
+Twilio liest die Nachrichten mit einer Sprachausgabe vor; schreiben Sie sie also so, wie sie klingen sollen. Eine leer gelassene Nachricht wird mit den eigenen Worten von OneUptime vorgelesen, die die Karte an ihrer Stelle zeigt. Diese Worte und eine Nachricht, die Sie seit dem Anlegen der Richtlinie nicht geändert haben, sind mit **Standard** markiert.
+
+### Nachrichten in Ihrer Sprache
+
+Schreiben Sie die Nachrichten in der Sprache Ihres Teams und wählen Sie diese unter **Sprache**: Anrufer hören sie mit einer Stimme dieser Sprache, einer Frauenstimme, wenn die Twilio-Konfiguration der Richtlinie mit einer Frauenstimme spricht, und einer Männerstimme, wenn sie mit einer Männerstimme spricht. Auch die eigenen Worte von OneUptime im Anruf werden in ihr gesprochen: eine leer gelassene Nachricht, „Sie werden mit dem nächsten verfügbaren Ingenieur verbunden.“, bevor es bei der nächsten Person klingelt, und der Satz einer Richtlinie, die keine Anrufe annimmt. Unter der Sprache nennt die Karte die Stimme, die sie spricht, etwa **Gesprochen von Vicki · Amazon Polly.**
+
+Eine Twilio-Konfiguration, die die Standardstimme ihres Kontos behält, spricht nur Englisch, daher sind ihre Anrufe unabhängig von der Sprache auf Englisch, und die Karte sagt das. Wählen Sie für sie eine Stimme in **Stimme für Anrufe**: siehe [Die Stimme, mit der Anrufe sprechen](/docs/self-hosted/twilio-integration#die-stimme-mit-der-anrufe-sprechen). Jede Sprache, in der ein Anruf gesprochen werden kann, wird angeboten; Persisch nicht, weil keine Stimme es spricht. Eine Richtlinie, deren Sprache Englisch ist, was jede Richtlinie ist, bis Sie eine andere wählen, klingt wie bisher.
 
 ## Anrufprotokolle
 
@@ -241,6 +248,8 @@ Ein Teamblock ohne Beschriftungen auf einer dieser Berechtigungen nimmt sie weg.
 | Anrufprotokolle, nur lesend | `/api/incoming-call-log` |
 
 Eine über die API ohne `escalateAfterSeconds` angelegte Regel klingelt 20 Sekunden lang, ebenso eine, die Terraform ohne `escalate_after_seconds` anlegt.
+
+Die Nachrichten einer Richtlinie sind ihre Felder `greetingMessage`, `noAnswerMessage` und `noOneAvailableMessage`, und ihre Sprache ist ihr Feld `greetingLanguage`: `de`, `ja`, `zh-TW` oder eine andere Sprache, in der ein Anruf gesprochen werden kann, oder leer für Englisch. Eine Sprache, in der kein Anruf gesprochen werden kann, wird abgelehnt.
 
 ### Einstellungen einer Eskalationsregel
 

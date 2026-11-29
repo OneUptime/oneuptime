@@ -54,6 +54,7 @@ import MinuteRollupRange, {
 } from "../Utils/AnalyticsDatabase/MinuteRollupRange";
 import {
   METRIC_ROLLUP_BUCKET_FROM_RAW_ROWS,
+  METRIC_ROLLUP_ROWS_FROM_RAW_ROWS,
   METRIC_ROLLUP_STATE_COLUMNS,
   METRIC_ROLLUP_STATES_FROM_RAW_ROWS,
 } from "../Utils/AnalyticsDatabase/MetricRollupStates";
@@ -71,6 +72,7 @@ import ModelPermission, {
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { MetricSeriesArrivalAggregates } from "../../Utils/Metrics/MetricSeriesArrivalUtil";
 import { readOwnValue } from "../../Utils/LookupTable";
+import { getMetricRowHasRecordedValueSql } from "../../Types/AnalyticsDatabase/MetricRecordedValue";
 import MonitorStepColumnReads from "../Utils/Monitor/MonitorStepColumnReads";
 import {
   MONITOR_STEP_ID_ATTRIBUTE,
@@ -224,6 +226,22 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
   public constructor(clickhouseDatabase?: ClickhouseDatabase | undefined) {
     super({ modelType: Metric, database: clickhouseDatabase });
+  }
+
+  /*
+   * Every read of the raw table leaves a stale marker out, after the
+   * retention filter: a row with no value and no count ends its series and
+   * is no reading (#11647, MetricRecordedValue). So a bucket that holds only
+   * markers is no bucket, and a marker beside real values changes none of
+   * them: what a chart, a monitor, an export and the AI's tools read. A read
+   * of a rollup keeps the retention filter alone (buildRollupSource): its
+   * views roll no marker up. PromQL reads the markers on purpose, to end a
+   * series where Prometheus would (PromQLMetricSeriesSource).
+   */
+  protected override getReadFilter(): string {
+    return `${super.getReadFilter()} AND ${getMetricRowHasRecordedValueSql(
+      this.model.tableName,
+    )}`;
   }
 
   // Its resource's retention for metrics, as on ingest.
@@ -993,7 +1011,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
     );
     statement.append(whereStatement);
-    statement.append(this.getRetentionReadFilter());
+    statement.append(this.getReadFilter());
     statement.append(SQL`) `);
 
     if (input.attributeGroupKeys.length > 0) {
@@ -1228,7 +1246,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     statement.append(
       this.statementGenerator.toWhereStatement(data.aggregateBy.query),
     );
-    statement.append(this.getRetentionReadFilter());
+    statement.append(this.getReadFilter());
     statement.append(` GROUP BY `);
     this.appendRawGroupExpressionList(
       statement,
@@ -1277,7 +1295,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     statement.append(
       this.statementGenerator.toWhereStatement(data.aggregateBy.query),
     );
-    statement.append(this.getRetentionReadFilter());
+    statement.append(this.getReadFilter());
     statement.append(`) AS __total_groups`);
   }
 
@@ -1745,7 +1763,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       target: Statement,
     ): void => {
       target.append(whereStatement);
-      target.append(this.getRetentionReadFilter());
+      target.append(this.getReadFilter());
       if (percentileApplyTopK) {
         this.appendTopKGroupRestriction({
           statement: target,
@@ -2024,7 +2042,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
       );
       statement.append(whereStatement);
-      statement.append(this.getRetentionReadFilter());
+      statement.append(this.getReadFilter());
       if (scalarApplyTopK) {
         this.appendTopKGroupRestriction({
           statement,
@@ -2041,7 +2059,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
       );
       statement.append(whereStatement);
-      statement.append(this.getRetentionReadFilter());
+      statement.append(this.getReadFilter());
       if (scalarApplyTopK) {
         this.appendTopKGroupRestriction({
           statement,
@@ -3417,7 +3435,10 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
    * `filter` is what the read filters by beyond its time - its project and
    * metric, an entity's key - on columns the rollup and the raw table both
    * have, so the raw rows of an edge are the rows the rollup's view rolled
-   * up into that minute's bucket, and no others.
+   * up into that minute's bucket, and no others. The rows a view rolls up
+   * at all are held to them too (METRIC_ROLLUP_ROWS_FROM_RAW_ROWS): never a
+   * stale marker (#11647). The rollup's own rows keep the retention filter
+   * alone: it has no value to filter by, and its views left markers out.
    */
   private buildRollupSource(data: {
     aggregateBy: AggregateBy<Metric>;
@@ -3467,6 +3488,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         .append(` WHERE TRUE `)
         .append(edgeTime)
         .append(retention)
+        .append(` AND ${METRIC_ROLLUP_ROWS_FROM_RAW_ROWS}`)
         .append(data.filter)
         .append(` GROUP BY bucketTime`);
     }

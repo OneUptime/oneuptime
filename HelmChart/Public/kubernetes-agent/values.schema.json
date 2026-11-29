@@ -1293,7 +1293,7 @@
         },
         "extraEnv": {
           "type": "array",
-          "description": "Extra environment variables for the agent container, as Kubernetes EnvVar objects (use --set-string for values), e.g. HTTPS_PROXY and NO_PROXY for an egress proxy. Names the chart sets itself (ONEUPTIME_URL, ONEUPTIME_API_KEY, ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION, ONEUPTIME_KUBECTL_ALLOW_WRITES, ONEUPTIME_KUBECTL_WRITE_NAMESPACES, ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS, ONEUPTIME_AI_AGENT_POD_NAMESPACE, ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES, HOME, KUBECACHEDIR, PORT) fail the render. Unset: a stored aiAccess.extraEnv carries over; clear it with --set-json 'aiAgent.extraEnv=[]' (--set passes [] as a string, which is refused).",
+          "description": "Extra environment variables for the agent container, as Kubernetes EnvVar objects (use --set-string for values), e.g. HTTPS_PROXY and NO_PROXY for an egress proxy. Names the chart sets itself (ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY, ONEUPTIME_API_KEY, ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION, ONEUPTIME_KUBECTL_ALLOW_WRITES, ONEUPTIME_KUBECTL_WRITE_NAMESPACES, ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS, ONEUPTIME_AI_AGENT_POD_NAMESPACE, ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES, HOME, KUBECACHEDIR, PORT) fail the render. Unset: a stored aiAccess.extraEnv carries over; clear it with --set-json 'aiAgent.extraEnv=[]' (--set passes [] as a string, which is refused).",
           "items": {
             "type": "object",
             "required": ["name"],

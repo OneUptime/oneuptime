@@ -40,10 +40,10 @@
         </div>
 
         <!-- Enterprise Dropdown -->
-        <div class="relative" onmouseenter="showSolutionsMenu()" onmouseover="showSolutionsMenu()" onmouseleave="hideSolutionsMenu()">
-          <button onclick="showSolutionsMenu()" type="button"
+        <div id="solutions-dropdown" class="relative" onmouseenter="showSolutionsMenu()" onmouseover="showSolutionsMenu()" onmouseleave="hideSolutionsMenu()">
+          <button id="solutions-menu-button" onclick="toggleSolutionsMenu()" type="button"
             class="text-gray-500 group inline-flex items-center rounded-md bg-white text-base font-medium hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2"
-            aria-expanded="false">
+            aria-controls="solutions-menu" aria-haspopup="true" aria-expanded="false">
             <span>Enterprise</span>
             <svg class="text-gray-400 ml-2 h-5 w-5 group-hover:text-gray-500" xmlns="http://www.w3.org/2000/svg"
               viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
@@ -293,10 +293,10 @@
         <a href="/pricing" class="text-base font-medium text-gray-500 hover:text-gray-900">Pricing</a>
 
         <!-- Resources Dropdown -->
-        <div class="relative" onmouseenter="showResourcesMenu()" onmouseover="showResourcesMenu()" onmouseleave="hideResourcesMenu()">
-          <button onclick="showResourcesMenu()" type="button"
+        <div id="resources-dropdown" class="relative" onmouseenter="showResourcesMenu()" onmouseover="showResourcesMenu()" onmouseleave="hideResourcesMenu()">
+          <button id="resources-menu-button" onclick="toggleResourcesMenu()" type="button"
             class="text-gray-500 group inline-flex items-center rounded-md bg-white text-base font-medium hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2"
-            aria-expanded="false">
+            aria-controls="resources-menu" aria-haspopup="true" aria-expanded="false">
             <span>Resources</span>
             <svg class="text-gray-400 ml-2 h-5 w-5 group-hover:text-gray-500" xmlns="http://www.w3.org/2000/svg"
               viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
@@ -508,7 +508,7 @@
         <a href="/accounts" class="whitespace-nowrap text-base font-medium text-gray-500 hover:text-gray-900">Sign
           in</a>
         <a href="/accounts/register"
-          class="ml-8 inline-flex items-center justify-center whitespace-nowrap rounded-md border border-transparent bg-gray-900 px-4 py-2 text-base font-medium text-white shadow-sm hover:bg-gray-900 hover:text-white"
+          class="ml-8 inline-flex items-center justify-center whitespace-nowrap rounded-md border border-transparent bg-gray-900 px-4 py-2 text-base font-medium text-white shadow-sm hover:bg-gray-800 hover:text-white transition-colors"
           data-testid="Sign-up">Sign up</a>
       </div>
     </div>
@@ -917,7 +917,7 @@
         </div>
         <div>
           <a href="/accounts/register"
-            class="flex w-full items-center justify-center rounded-md border border-transparent bg-gray-900 px-4 py-2 text-base font-medium text-white shadow-sm hover:bg-gray-900">Sign
+            class="flex w-full items-center justify-center rounded-md border border-transparent bg-gray-900 px-4 py-2 text-base font-medium text-white shadow-sm hover:bg-gray-800 transition-colors">Sign
             up</a>
           <p class="mt-6 text-center text-base font-medium text-gray-500">
             Existing customer?
@@ -1667,28 +1667,60 @@
     });
   })();
 
+  function setDropdownState(menuId, buttonId, isOpen) {
+    var menu = document.getElementById(menuId);
+    var button = document.getElementById(buttonId);
+    if (menu) {
+      menu.hidden = !isOpen;
+      menu.style.visibility = isOpen ? "visible" : "collapse";
+      menu.style.opacity = isOpen ? "1" : "0";
+    }
+    if (button) {
+      button.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    }
+  }
+
+  function hideSolutionsMenuImmediate() {
+    if (solutionsMenuTimer) {
+      clearTimeout(solutionsMenuTimer);
+      solutionsMenuTimer = null;
+    }
+    setDropdownState("solutions-menu", "solutions-menu-button", false);
+  }
+
+  function hideResourcesMenuImmediate() {
+    if (resourcesMenuTimer) {
+      clearTimeout(resourcesMenuTimer);
+      resourcesMenuTimer = null;
+    }
+    setDropdownState("resources-menu", "resources-menu-button", false);
+  }
+
   function showSolutionsMenu() {
     if (solutionsMenuTimer) {
       clearTimeout(solutionsMenuTimer);
       solutionsMenuTimer = null;
     }
-    var menu = document.getElementById("solutions-menu");
-    menu.hidden = false;
-    menu.style.visibility = "visible";
-    menu.style.opacity = "1";
+    hideResourcesMenuImmediate();
+    setDropdownState("solutions-menu", "solutions-menu-button", true);
   }
 
   function hideSolutionsMenu() {
     if (solutionsMenuTimer) {
       clearTimeout(solutionsMenuTimer);
     }
-    solutionsMenuTimer = setTimeout(() => {
-      var menu = document.getElementById("solutions-menu");
-      menu.hidden = true;
-      menu.style.opacity = "0";
-      menu.style.visibility = "collapse";
-      solutionsMenuTimer = null;
+    solutionsMenuTimer = setTimeout(function () {
+      hideSolutionsMenuImmediate();
     }, 150);
+  }
+
+  function toggleSolutionsMenu() {
+    var menu = document.getElementById("solutions-menu");
+    if (menu && !menu.hidden) {
+      hideSolutionsMenuImmediate();
+    } else {
+      showSolutionsMenu();
+    }
   }
 
   function showResourcesMenu() {
@@ -1696,24 +1728,105 @@
       clearTimeout(resourcesMenuTimer);
       resourcesMenuTimer = null;
     }
-    var menu = document.getElementById("resources-menu");
-    menu.hidden = false;
-    menu.style.visibility = "visible";
-    menu.style.opacity = "1";
+    hideSolutionsMenuImmediate();
+    setDropdownState("resources-menu", "resources-menu-button", true);
   }
 
   function hideResourcesMenu() {
     if (resourcesMenuTimer) {
       clearTimeout(resourcesMenuTimer);
     }
-    resourcesMenuTimer = setTimeout(() => {
-      var menu = document.getElementById("resources-menu");
-      menu.hidden = true;
-      menu.style.opacity = "0";
-      menu.style.visibility = "collapse";
-      resourcesMenuTimer = null;
+    resourcesMenuTimer = setTimeout(function () {
+      hideResourcesMenuImmediate();
     }, 150);
   }
+
+  function toggleResourcesMenu() {
+    var menu = document.getElementById("resources-menu");
+    if (menu && !menu.hidden) {
+      hideResourcesMenuImmediate();
+    } else {
+      showResourcesMenu();
+    }
+  }
+
+  (function initNavDropdownAccessibility() {
+    var dropdowns = [
+      {
+        containerId: "solutions-dropdown",
+        buttonId: "solutions-menu-button",
+        menuId: "solutions-menu",
+        show: showSolutionsMenu,
+        hide: hideSolutionsMenuImmediate,
+      },
+      {
+        containerId: "resources-dropdown",
+        buttonId: "resources-menu-button",
+        menuId: "resources-menu",
+        show: showResourcesMenu,
+        hide: hideResourcesMenuImmediate,
+      },
+    ];
+
+    dropdowns.forEach(function (item) {
+      var container = document.getElementById(item.containerId);
+      var button = document.getElementById(item.buttonId);
+      var menu = document.getElementById(item.menuId);
+
+      if (button) {
+        button.addEventListener("keydown", function (event) {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            item.show();
+            if (menu) {
+              var firstLink = menu.querySelector("a, button");
+              if (firstLink) {
+                firstLink.focus();
+              }
+            }
+          }
+        });
+      }
+
+      if (container) {
+        container.addEventListener("focusout", function (event) {
+          if (!event.relatedTarget || !container.contains(event.relatedTarget)) {
+            item.hide();
+          }
+        });
+      }
+    });
+
+    document.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape") {
+        return;
+      }
+      dropdowns.forEach(function (item) {
+        var menu = document.getElementById(item.menuId);
+        var container = document.getElementById(item.containerId);
+        if (menu && !menu.hidden) {
+          var focusInside = container && container.contains(document.activeElement);
+          item.hide();
+          if (focusInside) {
+            var button = document.getElementById(item.buttonId);
+            if (button) {
+              button.focus();
+            }
+          }
+        }
+      });
+    });
+
+    document.addEventListener("click", function (event) {
+      dropdowns.forEach(function (item) {
+        var container = document.getElementById(item.containerId);
+        var menu = document.getElementById(item.menuId);
+        if (container && menu && !menu.hidden && !container.contains(event.target)) {
+          item.hide();
+        }
+      });
+    });
+  })();
 
 </script>
 </header>

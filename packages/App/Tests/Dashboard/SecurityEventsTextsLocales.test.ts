@@ -6,6 +6,7 @@ import {
   scanSourceText,
 } from "../../FeatureSet/Dashboard/scripts/i18n/ExtractStrings";
 import { getDefaultContext } from "../../FeatureSet/Dashboard/scripts/i18n/I18n";
+import { hasNoLetters } from "../../FeatureSet/Dashboard/scripts/i18n/LocaleStatus";
 import {
   ConnectorField,
   ConnectorFieldOption,
@@ -210,6 +211,15 @@ function untranslated(
     }
 
     if (ONE_FORM_LANGUAGES.has(language) && key.endsWith("_one")) {
+      return false;
+    }
+
+    /*
+     * English with no letters of its own ("{{group}}: {{measure}}", a
+     * joining template since #11625) is never untranslated, as i18n:check
+     * reads it; JoiningMarksInReadersLanguage holds its marks.
+     */
+    if (hasNoLetters(ENGLISH[key]!)) {
       return false;
     }
 

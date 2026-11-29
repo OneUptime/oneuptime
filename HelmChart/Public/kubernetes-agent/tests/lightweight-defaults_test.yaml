@@ -205,3 +205,43 @@ tests:
           apiVersion: rbac.authorization.k8s.io/v1
           name: oneuptime-agent-kubernetes-agent-ai-agent-remediation
           any: true
+
+  # ---------------------------------------------------------------------------
+  # 5. NOTES deprecation note for legacy oneuptime.apiKey and reserved env guard
+  # ---------------------------------------------------------------------------
+  - it: prints a deprecation note in NOTES.txt when legacy oneuptime.apiKey is used
+    templates:
+      - templates/NOTES.txt
+    set:
+      oneuptime.apiKey: legacy-key-123
+    asserts:
+      - matchRegexRaw:
+          pattern: "oneuptime\\.apiKey is a deprecated alias for oneuptime\\.ingestionKey"
+      - matchRegexRaw:
+          pattern: "<YOUR_INGESTION_KEY>"
+      - notMatchRegexRaw:
+          pattern: "<YOUR_API_KEY>"
+
+  - it: omits the deprecation note in NOTES.txt when oneuptime.ingestionKey is used
+    templates:
+      - templates/NOTES.txt
+    set:
+      oneuptime.ingestionKey: ing-key-123
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "oneuptime\\.apiKey is a deprecated alias"
+      - matchRegexRaw:
+          pattern: "<YOUR_INGESTION_KEY>"
+
+  - it: refuses ONEUPTIME_INGESTION_KEY in aiAgent.extraEnv
+    templates:
+      - templates/ai-agent.yaml
+    set:
+      oneuptime.ingestionKey: ing-key-123
+      aiAgent.enabled: true
+      aiAgent.extraEnv:
+        - name: ONEUPTIME_INGESTION_KEY
+          value: override-key
+    asserts:
+      - failedTemplate:
+          errorMessage: "aiAgent.extraEnv must not set ONEUPTIME_INGESTION_KEY: the chart sets the ingestion key from oneuptime.ingestionKey (or legacy oneuptime.apiKey), or from the Secret oneuptime.existingSecretName names. Remove it from aiAgent.extraEnv."

@@ -50,57 +50,27 @@ describe("who signs up from an invitation", () => {
 });
 
 describe("what the sign-up form asks", () => {
-  test("somebody invited is not asked for a company or a phone", () => {
+  test("neither invited nor standard sign-ups ask for a company or a phone", () => {
     expect(shouldAskForCompanyDetails({ isInvitedSignUp: true })).toBe(false);
-  });
-
-  test("everybody else is asked as before", () => {
-    expect(shouldAskForCompanyDetails({ isInvitedSignUp: false })).toBe(true);
+    expect(shouldAskForCompanyDetails({ isInvitedSignUp: false })).toBe(false);
   });
 
   test("the form reads the invitation from its own address", () => {
-    expect(REGISTER).toContain(
-      'email: Navigation.getQueryStringByName("email")',
-    );
-    expect(REGISTER).toContain(
-      'token: Navigation.getQueryStringByName("token")',
-    );
+    expect(REGISTER).toContain('Navigation.getQueryStringByName("email")');
+    expect(REGISTER).toContain('Navigation.getQueryStringByName("token")');
   });
 
-  test("on OneUptime Cloud, the company and phone fields are left out of an invited sign-up", () => {
-    const cloud: number = REGISTER.indexOf(
-      "if (BILLING_ENABLED && asksForCompanyDetails) {",
-    );
-
-    expect(cloud).toBeGreaterThan(-1);
-    expect(REGISTER.indexOf("companyName: true", cloud)).toBeGreaterThan(cloud);
-    expect(REGISTER.indexOf("companyPhoneNumber: true", cloud)).toBeGreaterThan(
-      cloud,
-    );
-  });
-
-  test("on a self-hosted server, so are the optional company and phone", () => {
-    const selfHosted: number = REGISTER.indexOf(
-      "if (!BILLING_ENABLED && asksForCompanyDetails) {",
-    );
-
-    expect(selfHosted).toBeGreaterThan(-1);
-    expect(
-      REGISTER.indexOf("selfHostedCompanyName: true", selfHosted),
-    ).toBeGreaterThan(selfHosted);
-    expect(
-      REGISTER.indexOf("selfHostedPhoneNumber: true", selfHosted),
-    ).toBeGreaterThan(selfHosted);
-  });
-
-  test("no company or phone field is added anywhere else", () => {
+  test("sign-up asks only for email, name and a single password with show/hide toggle", () => {
     for (const field of [
       "companyName: true",
       "companyPhoneNumber: true",
       "selfHostedCompanyName: true",
       "selfHostedPhoneNumber: true",
+      "confirmPassword",
     ]) {
-      expect(REGISTER.split(field)).toHaveLength(2);
+      expect(REGISTER).not.toContain(field);
     }
+    expect(REGISTER).toContain("includeConfirmation: false");
+    expect(REGISTER).toContain("showPasswordToggle: true");
   });
 });

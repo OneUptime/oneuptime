@@ -823,7 +823,12 @@ describe("a page Meta could not deliver (issue #6683)", () => {
     expect(onlyLog().status).toBe(WhatsAppStatus.Failed);
   });
 
-  test("a message delivered changes nothing on the page's notification", async () => {
+  /*
+   * A message delivered, then read, says so on the page's notification too
+   * (#11525), which stays Sent: the person's On-Call Logs draw it Delivered,
+   * then Read, as its log does.
+   */
+  test("a message delivered, then read: the page's notification stays Sent, and says so", async () => {
     const sending: Promise<void> = sendPage();
     await handedToMeta.promise;
     metaAccepts();
@@ -832,9 +837,19 @@ describe("a page Meta could not deliver (issue #6683)", () => {
     const writesBefore: number = timeline.writes.length;
 
     await metaReports(status("delivered"));
+
+    expect(timeline.get(TIMELINE_ID)).toMatchObject({
+      status: UserNotificationStatus.Sent,
+      statusMessage: `Delivery status: Delivered. Message ID: ${META_MESSAGE_ID}.`,
+    });
+
     await metaReports(status("read"));
 
-    expect(timeline.writes).toHaveLength(writesBefore);
-    expect(timeline.get(TIMELINE_ID)!.status).toBe(UserNotificationStatus.Sent);
+    expect(timeline.writes).toHaveLength(writesBefore + 2);
+    expect(timeline.get(TIMELINE_ID)).toMatchObject({
+      status: UserNotificationStatus.Sent,
+      statusMessage: `Delivery status: Read. Message ID: ${META_MESSAGE_ID}.`,
+    });
+    expect(onlyLog().status).toBe(WhatsAppStatus.Read);
   });
 });

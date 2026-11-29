@@ -25,7 +25,7 @@ Elke status is een label waarvan de kleur zegt waar het bericht is:
 
 Wijs een status aan, tik erop of ga er met de Tab-toets naartoe, en hij zegt wat hij betekent en wat er daarna komt. **Statusbericht bekijken**, in het menu van de rij, toont wat de provider antwoordde, zoals de ID van het bericht of waarom het mislukte. Het filter **Status** van elk tabblad toont elke status die het tabblad kan laten zien, in de volgorde waarin een bericht ze doorloopt.
 
-De kaart **Wie bericht kreeg**, in het overzicht van een incident of een waarschuwing, en het resultaat van een testoproep tonen de status van elk bericht op dezelfde manier, in dezelfde kleuren: een gesprek dat nog overgaat, staat daar ook op **Bezig met bellen**, nooit op **Verzonden**.
+De kaart **Wie bericht kreeg**, in het overzicht van een incident of een waarschuwing, het resultaat van een testoproep en je **Bereikbaarheidslogboeken** tonen de status van elk bericht op dezelfde manier, in dezelfde kleuren: een gesprek dat nog overgaat, staat daar ook op **Bezig met bellen**, nooit op **Verzonden**, een sms die de provider heeft afgeleverd, staat op **Afgeleverd**, en een WhatsApp-bericht dat is geopend, staat op **Gelezen**. Onder een bericht dat mislukte of niet werd beantwoord, zeggen de kaart "Wie bericht kreeg" en het resultaat van een testoproep in jouw taal waarom: wat de foutcode betekent en wat je kunt doen, met de code gelinkt aan de pagina van Twilio, of hoe het gesprek eindigde.
 
 ## Sms
 
@@ -54,28 +54,28 @@ Twilio meldt elke wijziging aan OneUptime zodra die gebeurt, ondertekend met het
 
 ### Foutcodes
 
-Elke code onder **Foutcode** opent de pagina van Twilio over die code, met wat hem kan veroorzaken. Onder de codes waarmee een sms het vaakst mislukt, zegt het logboek in één regel wat ze betekenen:
+Elke code onder **Foutcode** opent de pagina van Twilio over die code, met wat hem kan veroorzaken. Onder de codes waarmee een sms het vaakst mislukt, zegt het logboek in één regel wat ze betekenen, en zeggen de kaart "Wie bericht kreeg" en het resultaat van een testoproep ook wat je kunt doen:
 
-| Code | Wat het betekent |
-| --- | --- |
-| `20003` | Twilio heeft de inloggegevens van het account niet geaccepteerd. |
-| `21211` | Het nummer is geen geldig telefoonnummer. |
-| `21408` | Het Twilio-account mag geen sms-berichten naar dit land verzenden. |
-| `21606` | Het afzendernummer kan geen sms verzenden voor dit Twilio-account. |
-| `21608` | Een Twilio-proefaccount kan alleen verzenden naar nummers die erin zijn geverifieerd. |
-| `21610` | De ontvanger heeft STOP geantwoord, dus Twilio stuurt deze persoon vanaf dit nummer geen sms meer. |
-| `21612` | Het afzendernummer kan dit nummer niet bereiken. |
-| `21614` | Het nummer is geen mobiel nummer, maar bijvoorbeeld een vaste lijn. |
-| `30001` | Er zijn te veel sms-berichten tegelijk verzonden, en de wachtrij van Twilio is overgelopen. |
-| `30002` | Het Twilio-account is opgeschort voordat de sms werd verzonden. |
-| `30003` | De telefoon staat uit of is onbereikbaar. |
-| `30004` | Het nummer is geblokkeerd voor het ontvangen van de sms. |
-| `30005` | Het nummer is onbekend en bestaat misschien niet meer. |
-| `30006` | Het nummer kan geen sms ontvangen, bijvoorbeeld omdat het een vaste lijn is. |
-| `30007` | Twilio of de provider heeft de sms als spam gefilterd. |
-| `30008` | De provider kon de sms niet afleveren en zei niet waarom. |
-| `30032` | Het gratis afzendernummer is nog niet geverifieerd. |
-| `30034` | Het afzendernummer is niet geregistreerd voor A2P 10DLC, wat providers in de VS vereisen. |
+| Code | Wat het betekent | Wat je kunt doen |
+| --- | --- | --- |
+| `20003` | Twilio heeft de inloggegevens van het account niet geaccepteerd. | Controleer de account-SID en het authenticatietoken van het Twilio-account waarmee is verzonden. |
+| `21211` | Het nummer is geen geldig telefoonnummer. | Controleer het nummer, met landcode, in de meldingsmethoden van de ontvanger. |
+| `21408` | Het Twilio-account mag geen sms-berichten naar dit land verzenden. | Sta sms naar dit land toe in de geografische machtigingen van het Twilio-account. |
+| `21606` | Het afzendernummer kan geen sms verzenden voor dit Twilio-account. | Verzend vanaf een nummer van het Twilio-account dat sms kan verzenden. |
+| `21608` | Een Twilio-proefaccount kan alleen verzenden naar nummers die erin zijn geverifieerd. | Verifieer het nummer in het Twilio-account, of upgrade het account. |
+| `21610` | De ontvanger heeft STOP geantwoord, dus Twilio stuurt deze persoon vanaf dit nummer geen sms meer. | De ontvanger kan START naar het afzendernummer sturen om er weer sms van te ontvangen. |
+| `21612` | Het afzendernummer kan dit nummer niet bereiken. | Verzend vanaf een nummer dat dit nummer kan bereiken, zoals een nummer uit hetzelfde land. |
+| `21614` | Het nummer is geen mobiel nummer, maar bijvoorbeeld een vaste lijn. | Gebruik een mobiel nummer voor sms, of bel de ontvanger. |
+| `30001` | Er zijn te veel sms-berichten tegelijk verzonden, en de wachtrij van Twilio is overgelopen. | Probeer het zo opnieuw, of verzend minder sms-berichten tegelijk. |
+| `30002` | Het Twilio-account is opgeschort voordat de sms werd verzonden. | Vraag Twilio het account te herstellen. |
+| `30003` | De telefoon staat uit of is onbereikbaar. | Bereik de ontvanger op een andere manier, of probeer het opnieuw zodra de telefoon weer aan staat. |
+| `30004` | Het nummer is geblokkeerd voor het ontvangen van de sms. | Vraag de ontvanger het afzendernummer te deblokkeren, of bereik deze op een andere manier. |
+| `30005` | Het nummer is onbekend en bestaat misschien niet meer. | Controleer het nummer in de meldingsmethoden van de ontvanger. |
+| `30006` | Het nummer kan geen sms ontvangen, bijvoorbeeld omdat het een vaste lijn is. | Gebruik een mobiel nummer voor sms, of bel de ontvanger. |
+| `30007` | Twilio of de provider heeft de sms als spam gefilterd. | Registreer het afzendernummer bij Twilio voor het land waarnaar het verzendt, zodat providers het vertrouwen. |
+| `30008` | De provider kon de sms niet afleveren en zei niet waarom. | Probeer het opnieuw. Blijft het mislukken, neem dan contact op met Twilio-support. |
+| `30032` | Het gratis afzendernummer is nog niet geverifieerd. | Verifieer het gratis nummer in de Twilio-console. |
+| `30034` | Het afzendernummer is niet geregistreerd voor A2P 10DLC, wat providers in de VS vereisen. | Registreer het afzendernummer voor A2P 10DLC in de Twilio-console. |
 
 Een code die niet van Twilio is, zoals de HTTP-status waarmee je sms- en belgateway antwoordde, wordt getoond zoals hij is.
 

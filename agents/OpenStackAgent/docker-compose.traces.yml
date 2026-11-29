@@ -28,7 +28,7 @@ services:
       - "${OPENSTACK_TRACES_PUBLISH_ADDRESS:-127.0.0.1}:4318:4318"
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       # The name this cloud has in OneUptime: the one its agent reports under.
       - OPENSTACK_CLOUD_NAME=${OPENSTACK_CLOUD_NAME:-openstack}
       # The region this machine serves, and this machine's name.

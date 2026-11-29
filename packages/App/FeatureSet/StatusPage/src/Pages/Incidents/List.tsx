@@ -1,6 +1,7 @@
 import Page from "../../Components/Page/Page";
 import Section from "../../Components/Section/Section";
 import API from "../../Utils/API";
+import getAffectedResourceLabel from "../../Utils/AffectedResourceLabel";
 import { STATUS_PAGE_API_URL } from "../../Utils/Config";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -23,6 +24,11 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ObjectID from "Common/Types/ObjectID";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { ComponentProps as EventHistoryDayListComponentProps } from "Common/UI/Components/EventHistoryList/EventHistoryDayList";
@@ -30,6 +36,7 @@ import EventHistoryList, {
   ComponentProps as EventHistoryListComponentProps,
 } from "Common/UI/Components/EventHistoryList/EventHistoryList";
 import { ComponentProps as EventItemComponentProps } from "Common/UI/Components/EventItem/EventItem";
+import Icon from "Common/UI/Components/Icon/Icon";
 import { EventListSkeleton } from "../../Components/Skeleton/PageSkeletons";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
@@ -40,11 +47,14 @@ import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTim
 import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
 import IncidentEpisodePublicNote from "Common/Models/DatabaseModels/IncidentEpisodePublicNote";
 import IncidentEpisodeStateTimeline from "Common/Models/DatabaseModels/IncidentEpisodeStateTimeline";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
 import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useMemo,
+  useRef,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -96,18 +106,69 @@ const getListCards: (data: {
   });
 };
 
-// Event item with date for sorting
+export const RESOLVED_INCIDENTS_PAGE_SIZE: number = 10;
+
+// Event item with date, searchable text, and affected resource ids for filtering
 interface EventWithDate {
   date: Date;
   eventItem: EventItemComponentProps;
   isResolved: boolean;
+  searchableText: string;
+  resourceIds: Array<string>;
 }
+
+const getMatchingResourceIds: (data: {
+  monitorIds: Array<string | undefined>;
+  statusPageResources: Array<StatusPageResource>;
+  monitorsInGroup: Dictionary<Array<ObjectID>>;
+}) => Array<string> = (data: {
+  monitorIds: Array<string | undefined>;
+  statusPageResources: Array<StatusPageResource>;
+  monitorsInGroup: Dictionary<Array<ObjectID>>;
+}): Array<string> => {
+  const matchedIds: Set<string> = new Set<string>();
+
+  for (const resource of data.statusPageResources) {
+    const resourceId: string | undefined =
+      resource.id?.toString() || resource._id?.toString();
+
+    if (!resourceId) {
+      continue;
+    }
+
+    if (
+      resource.monitorId &&
+      data.monitorIds.includes(resource.monitorId.toString())
+    ) {
+      matchedIds.add(resourceId);
+      continue;
+    }
+
+    if (resource.monitorGroupId) {
+      const groupMonitorIds: Array<ObjectID> =
+        data.monitorsInGroup[resource.monitorGroupId.toString()] || [];
+      const overlaps: boolean = groupMonitorIds.some((monitorId: ObjectID) => {
+        return data.monitorIds.some((eventMonitorId: string | undefined) => {
+          return eventMonitorId?.toString() === monitorId.toString();
+        });
+      });
+
+      if (overlaps) {
+        matchedIds.add(resourceId);
+      }
+    }
+  }
+
+  return Array.from(matchedIds);
+};
 
 const Overview: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
 ): ReactElement => {
   const { t, i18n: i18nInstance } = useTranslation();
   const translator: Translator = useTranslator();
+  const searchInputRef: React.RefObject<HTMLInputElement> =
+    useRef<HTMLInputElement>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [statusPageResources, setStatusPageResources] = useState<
@@ -137,11 +198,17 @@ const Overview: FunctionComponent<PageComponentProps> = (
     Dictionary<Array<Incident>>
   >({});
 
-  const [parsedActiveEventsData, setParsedActiveEventsData] =
-    useState<EventHistoryListComponentProps | null>(null);
-
-  const [parsedResolvedEventsData, setParsedResolvedEventsData] =
-    useState<EventHistoryListComponentProps | null>(null);
+  const [allActiveEvents, setAllActiveEvents] = useState<Array<EventWithDate>>(
+    [],
+  );
+  const [allResolvedEvents, setAllResolvedEvents] = useState<
+    Array<EventWithDate>
+  >([]);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [selectedResourceId, setSelectedResourceId] = useState<string>("");
+  const [visibleResolvedCount, setVisibleResolvedCount] = useState<number>(
+    RESOLVED_INCIDENTS_PAGE_SIZE,
+  );
 
   const [monitorsInGroup, setMonitorsInGroup] = useState<
     Dictionary<Array<ObjectID>>
@@ -358,8 +425,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
   useEffect(() => {
     if (isLoading) {
       // parse data;
-      setParsedActiveEventsData(null);
-      setParsedResolvedEventsData(null);
+      setAllActiveEvents([]);
+      setAllResolvedEvents([]);
       return;
     }
 
@@ -395,19 +462,48 @@ const Overview: FunctionComponent<PageComponentProps> = (
         (incident.currentIncidentState?.order || 0) >=
         resolvedIncidentStateOrder;
 
+      const incidentId: string | undefined =
+        incident.id?.toString() || incident._id?.toString();
+      const monitorIds: Array<string | undefined> =
+        incident.monitors?.map((monitor: Monitor) => {
+          return monitor._id?.toString() || monitor.id?.toString();
+        }) || [];
+      const resourceIds: Array<string> = getMatchingResourceIds({
+        monitorIds,
+        statusPageResources,
+        monitorsInGroup,
+      });
+      const eventItem: EventItemComponentProps = getIncidentEventItem({
+        incident,
+        incidentPublicNotes,
+        incidentStateTimelines,
+        incidentStates,
+        statusPageResources,
+        monitorsInGroup,
+        isPreviewPage: StatusPageUtil.isPreviewPage(),
+        isSummary: true,
+      });
+      const notesText: Array<string> = incidentPublicNotes
+        .filter((note: IncidentPublicNote) => {
+          return note.incidentId?.toString() === incidentId && note.note;
+        })
+        .map((note: IncidentPublicNote) => {
+          return note.note || "";
+        });
+
       allEvents.push({
         date: incidentDate,
-        eventItem: getIncidentEventItem({
-          incident,
-          incidentPublicNotes,
-          incidentStateTimelines,
-          incidentStates,
-          statusPageResources,
-          monitorsInGroup,
-          isPreviewPage: StatusPageUtil.isPreviewPage(),
-          isSummary: true,
-        }),
+        eventItem,
         isResolved,
+        resourceIds,
+        searchableText: [
+          incident.title || "",
+          incident.description || "",
+          ...(eventItem.eventResourcesAffected || []),
+          ...notesText,
+        ]
+          .join(" ")
+          .toLowerCase(),
       });
     }
 
@@ -422,29 +518,61 @@ const Overview: FunctionComponent<PageComponentProps> = (
         (episode.currentIncidentState?.order || 0) >=
         resolvedIncidentStateOrder;
 
+      const episodeId: string | undefined =
+        episode.id?.toString() || episode._id?.toString();
+      const episodeMonitors: Array<{ _id?: string }> =
+        (episode as any).monitors || [];
+      const monitorIds: Array<string | undefined> = episodeMonitors.map(
+        (monitor: { _id?: string }) => {
+          return monitor._id;
+        },
+      );
+      const resourceIds: Array<string> = getMatchingResourceIds({
+        monitorIds,
+        statusPageResources,
+        monitorsInGroup,
+      });
+      const eventItem: EventItemComponentProps = getEpisodeEventItem({
+        episode,
+        episodePublicNotes,
+        episodeStateTimelines,
+        incidentStates,
+        statusPageResources,
+        monitorsInGroup,
+        isPreviewPage: StatusPageUtil.isPreviewPage(),
+        isSummary: true,
+        statusPageId: StatusPageUtil.getStatusPageId() || undefined,
+        // Grouped by episode, its card lists its incidents.
+        incidents: StatusPageIncidentGrouping.isGroupedByEpisode(
+          incidentListMode,
+        )
+          ? getEpisodeIncidents(
+              episodeIncidents,
+              episode.id?.toString() || episode._id,
+            )
+          : undefined,
+      });
+      const notesText: Array<string> = episodePublicNotes
+        .filter((note: IncidentEpisodePublicNote) => {
+          return note.incidentEpisodeId?.toString() === episodeId && note.note;
+        })
+        .map((note: IncidentEpisodePublicNote) => {
+          return note.note || "";
+        });
+
       allEvents.push({
         date: episodeDate,
-        eventItem: getEpisodeEventItem({
-          episode,
-          episodePublicNotes,
-          episodeStateTimelines,
-          incidentStates,
-          statusPageResources,
-          monitorsInGroup,
-          isPreviewPage: StatusPageUtil.isPreviewPage(),
-          isSummary: true,
-          statusPageId: StatusPageUtil.getStatusPageId() || undefined,
-          // Grouped by episode, its card lists its incidents.
-          incidents: StatusPageIncidentGrouping.isGroupedByEpisode(
-            incidentListMode,
-          )
-            ? getEpisodeIncidents(
-                episodeIncidents,
-                episode.id?.toString() || episode._id,
-              )
-            : undefined,
-        }),
+        eventItem,
         isResolved,
+        resourceIds,
+        searchableText: [
+          episode.title || "",
+          episode.description || "",
+          ...(eventItem.eventResourcesAffected || []),
+          ...notesText,
+        ]
+          .join(" ")
+          .toLowerCase(),
       });
     }
 
@@ -465,11 +593,90 @@ const Overview: FunctionComponent<PageComponentProps> = (
       },
     );
 
-    setParsedActiveEventsData(getEventHistoryListComponentProps(activeEvents));
-    setParsedResolvedEventsData(
-      getEventHistoryListComponentProps(resolvedEvents),
-    );
+    setAllActiveEvents(activeEvents);
+    setAllResolvedEvents(resolvedEvents);
   }, [isLoading, i18nInstance.resolvedLanguage]);
+
+  const normalizedQuery: string = searchQuery.trim().toLowerCase();
+  const isFiltered: boolean =
+    normalizedQuery.length > 0 || selectedResourceId.length > 0;
+
+  const resourceFilterOptions: Array<DropdownOption> = useMemo(() => {
+    const options: Array<DropdownOption> = [
+      {
+        value: "",
+        label: t("incidents.allResources"),
+        isUserContent: true,
+        isInPageDirection: true,
+      },
+    ];
+
+    for (const resource of statusPageResources) {
+      const resourceId: string | undefined =
+        resource.id?.toString() || resource._id?.toString();
+
+      if (!resourceId) {
+        continue;
+      }
+
+      options.push({
+        value: resourceId,
+        label: getAffectedResourceLabel(resource),
+        isUserContent: true,
+      });
+    }
+
+    return options;
+  }, [statusPageResources, i18nInstance.resolvedLanguage]);
+
+  const selectedResourceOption: DropdownOption | undefined =
+    resourceFilterOptions.find((option: DropdownOption) => {
+      return String(option.value) === selectedResourceId;
+    }) || resourceFilterOptions[0];
+
+  const matchesFilters: (event: EventWithDate) => boolean = (
+    event: EventWithDate,
+  ): boolean => {
+    if (selectedResourceId && !event.resourceIds.includes(selectedResourceId)) {
+      return false;
+    }
+
+    if (normalizedQuery && !event.searchableText.includes(normalizedQuery)) {
+      return false;
+    }
+
+    return true;
+  };
+
+  const filteredActiveEvents: Array<EventWithDate> = useMemo(() => {
+    return allActiveEvents.filter(matchesFilters);
+  }, [allActiveEvents, selectedResourceId, normalizedQuery]);
+
+  const filteredResolvedEvents: Array<EventWithDate> = useMemo(() => {
+    return allResolvedEvents.filter(matchesFilters);
+  }, [allResolvedEvents, selectedResourceId, normalizedQuery]);
+
+  const visibleResolvedEvents: Array<EventWithDate> = useMemo(() => {
+    return filteredResolvedEvents.slice(0, visibleResolvedCount);
+  }, [filteredResolvedEvents, visibleResolvedCount]);
+
+  const parsedActiveEventsData: EventHistoryListComponentProps = useMemo(() => {
+    return getEventHistoryListComponentProps(filteredActiveEvents);
+  }, [filteredActiveEvents]);
+
+  const parsedResolvedEventsData: EventHistoryListComponentProps =
+    useMemo(() => {
+      return getEventHistoryListComponentProps(visibleResolvedEvents);
+    }, [visibleResolvedEvents]);
+
+  const hasMoreResolvedEvents: boolean =
+    filteredResolvedEvents.length > visibleResolvedEvents.length;
+
+  const clearFilters: () => void = (): void => {
+    setSearchQuery("");
+    setSelectedResourceId("");
+    setVisibleResolvedCount(RESOLVED_INCIDENTS_PAGE_SIZE);
+  };
 
   type RenderPageFunction = (pageContent: ReactElement) => ReactElement;
 
@@ -523,19 +730,98 @@ const Overview: FunctionComponent<PageComponentProps> = (
 
   return renderPage(
     <>
-      {parsedActiveEventsData?.items &&
-      parsedActiveEventsData?.items.length > 0 ? (
+      {hasEvents ? (
+        <div
+          className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center"
+          data-testid="incidents-filter-bar"
+        >
+          <div className="relative flex-1" role="search">
+            <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+              <Icon icon={IconProp.Search} className="h-4 w-4 text-gray-500" />
+            </span>
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={searchQuery}
+              aria-label={t("incidents.searchLabel")}
+              placeholder={t("incidents.searchPlaceholder")}
+              data-testid="incidents-search-input"
+              onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                setSearchQuery(event.target.value);
+                setVisibleResolvedCount(RESOLVED_INCIDENTS_PAGE_SIZE);
+              }}
+              onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
+                if (event.key === "Escape" && searchQuery.trim().length > 0) {
+                  event.preventDefault();
+                  setSearchQuery("");
+                  setVisibleResolvedCount(RESOLVED_INCIDENTS_PAGE_SIZE);
+                }
+              }}
+              className="block w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-10 pr-10 text-sm text-gray-900 shadow-sm placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 [&::-webkit-search-cancel-button]:appearance-none"
+            />
+            {searchQuery.trim().length > 0 ? (
+              <button
+                type="button"
+                data-testid="incidents-search-clear"
+                aria-label={t("search.clear")}
+                onClick={() => {
+                  setSearchQuery("");
+                  setVisibleResolvedCount(RESOLVED_INCIDENTS_PAGE_SIZE);
+                  searchInputRef.current?.focus();
+                }}
+                className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-500 transition-colors hover:text-gray-700 focus:outline-none focus-visible:text-gray-900"
+              >
+                <Icon icon={IconProp.Close} className="h-4 w-4" />
+              </button>
+            ) : null}
+          </div>
+          {statusPageResources.length > 0 ? (
+            <div className="w-full sm:w-64">
+              <Dropdown
+                options={resourceFilterOptions}
+                value={selectedResourceOption}
+                placeholder={t("incidents.allResources")}
+                isPlaceholderTranslated={true}
+                ariaLabel={t("incidents.filterByResourceLabel")}
+                isAriaLabelTranslated={true}
+                isClearable={Boolean(selectedResourceId)}
+                dataTestId="incidents-resource-filter"
+                onChange={(
+                  value: DropdownValue | Array<DropdownValue> | null,
+                ) => {
+                  const nextValue: string =
+                    typeof value === "string" ? value : "";
+                  setSelectedResourceId(nextValue);
+                  setVisibleResolvedCount(RESOLVED_INCIDENTS_PAGE_SIZE);
+                }}
+              />
+            </div>
+          ) : null}
+          {isFiltered ? (
+            <div className="flex-none">
+              <Button
+                title={t("incidents.clearFilters")}
+                isTitleTranslated={true}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                dataTestId="incidents-clear-filters"
+                onClick={clearFilters}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {parsedActiveEventsData.items.length > 0 ? (
         <div>
           <Section title={t("incidents.active")} />
 
-          <EventHistoryList items={parsedActiveEventsData?.items || []} />
+          <EventHistoryList items={parsedActiveEventsData.items} />
         </div>
       ) : (
         <></>
       )}
 
-      {parsedResolvedEventsData?.items &&
-      parsedResolvedEventsData?.items.length > 0 ? (
+      {parsedResolvedEventsData.items.length > 0 ? (
         <div>
           <Section
             title={translator.translatePlural(
@@ -544,11 +830,65 @@ const Overview: FunctionComponent<PageComponentProps> = (
             )}
           />
 
-          <EventHistoryList items={parsedResolvedEventsData?.items || []} />
+          <EventHistoryList items={parsedResolvedEventsData.items} />
+
+          {filteredResolvedEvents.length > RESOLVED_INCIDENTS_PAGE_SIZE ? (
+            <div
+              className="mt-6 flex flex-col items-center gap-3"
+              data-testid="incidents-pagination"
+            >
+              <p
+                className="text-sm text-gray-500"
+                data-testid="incidents-showing-count"
+              >
+                {t("incidents.showingCount", {
+                  shown: visibleResolvedEvents.length,
+                  total: filteredResolvedEvents.length,
+                })}
+              </p>
+              {hasMoreResolvedEvents ? (
+                <Button
+                  title={t("incidents.loadOlder")}
+                  isTitleTranslated={true}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  dataTestId="incidents-load-older"
+                  onClick={() => {
+                    setVisibleResolvedCount((prev: number) => {
+                      return prev + RESOLVED_INCIDENTS_PAGE_SIZE;
+                    });
+                  }}
+                />
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : (
         <></>
       )}
+
+      {hasEvents &&
+      isFiltered &&
+      parsedActiveEventsData.items.length === 0 &&
+      parsedResolvedEventsData.items.length === 0 ? (
+        <EmptyState
+          id={"incidents-filtered-empty-state"}
+          title={t("incidents.noMatchingTitle")}
+          description={t("incidents.noMatchingDescription")}
+          icon={IconProp.Search}
+          footer={
+            <Button
+              title={t("incidents.clearFilters")}
+              isTitleTranslated={true}
+              buttonStyle={ButtonStyleType.OUTLINE}
+              dataTestId="incidents-empty-clear-filters"
+              onClick={clearFilters}
+            />
+          }
+        />
+      ) : (
+        <></>
+      )}
+
       {!hasEvents ? (
         <EmptyState
           id={"incidents-empty-state"}

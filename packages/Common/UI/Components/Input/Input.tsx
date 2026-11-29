@@ -163,6 +163,12 @@ export interface ComponentProps {
    */
   isOwnCredential?: boolean | undefined;
   /*
+   * Offers an accessible button inside a password field to reveal or mask
+   * what was typed, so forms without a separate confirmation box still let
+   * the person verify their password before submitting.
+   */
+  showPasswordToggle?: boolean | undefined;
+  /*
    * A box that searches or filters what is shown - a table's search, a
    * filter, a picker's own search: what is typed in it is a query, never
    * work to keep, so a new version of OneUptime never waits for it
@@ -257,20 +263,34 @@ const Input: FunctionComponent<ComponentProps> = (
    * required.".
    */
   const errorId: string = `input-error-${useId()}`;
+  const hasPasswordToggle: boolean =
+    props.type === InputType.PASSWORD && props.showPasswordToggle === true;
+  const [isPasswordVisible, setIsPasswordVisible] = useState<boolean>(false);
   let className: string = "";
 
+  const endPaddingClass: string =
+    props.error && hasPasswordToggle
+      ? "pr-16"
+      : props.error || hasPasswordToggle
+        ? "pr-10"
+        : "pr-3";
+
   /*
-   * Room at the field's end for the error's icon: pr-10 in place of pr-3.
+   * Room at the field's end for the error's icon and/or password visibility
+   * button: pr-10 (or pr-16 when both sit together) in place of pr-3.
    * Written beside pr-3 it never applied - Tailwind's stylesheet puts pr-3
    * after pr-10 - so a value ran under the icon; on a Persian page an
    * English value starts at the left, where the icon is.
    */
   if (!props.className) {
-    className = `block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 ${
-      props.error ? "pr-10" : "pr-3"
-    } text-sm placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 sm:text-sm`;
+    className = `block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 ${endPaddingClass} text-sm placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 sm:text-sm`;
   } else {
-    className = props.error ? `${props.className} pr-10` : props.className;
+    className =
+      props.error && hasPasswordToggle
+        ? `${props.className} pr-16`
+        : props.error || hasPasswordToggle
+          ? `${props.className} pr-10`
+          : props.className;
   }
 
   if (props.error || props.ariaInvalid) {
@@ -545,7 +565,11 @@ const Input: FunctionComponent<ComponentProps> = (
           readOnly={props.readOnly || props.disabled || false}
           maxLength={props.maxLength}
           inputMode={props.inputMode}
-          type={props.type || "text"}
+          type={
+            hasPasswordToggle && isPasswordVisible
+              ? InputType.TEXT
+              : props.type || "text"
+          }
           step={
             props.type === InputType.DATETIME_LOCAL &&
             props.showSecondsForDateTime
@@ -564,6 +588,36 @@ const Input: FunctionComponent<ComponentProps> = (
             }
           }}
         />
+
+        {hasPasswordToggle && (
+          <button
+            type="button"
+            onClick={() => {
+              setIsPasswordVisible((visible: boolean): boolean => {
+                return !visible;
+              });
+            }}
+            aria-label={translateString(
+              isPasswordVisible ? "Hide password" : "Show password",
+            )}
+            aria-pressed={isPasswordVisible}
+            data-testid={
+              props.dataTestId
+                ? `${props.dataTestId}-visibility-toggle`
+                : undefined
+            }
+            className={`absolute inset-y-0 ${
+              props.error ? "right-9" : "right-0"
+            } flex items-center rounded-md px-3 text-gray-500 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`}
+          >
+            <span aria-hidden="true">
+              <Icon
+                icon={isPasswordVisible ? IconProp.EyeSlash : IconProp.Eye}
+                className="h-5 w-5"
+              />
+            </span>
+          </button>
+        )}
 
         {props.error && (
           <div

@@ -143,6 +143,14 @@ export interface ComponentProps {
   noResultsText?: string | undefined;
   isNoResultsTextTranslated?: boolean | undefined;
   /*
+   * Optional action drawn under the empty state when a search query returns
+   * zero matching products (e.g. hand off the query to the command palette,
+   * #11668). Handed the trimmed query and the function that closes the menu.
+   */
+  noResultsAction?:
+    | ((query: string, closeMenu: () => void) => ReactElement)
+    | undefined;
+  /*
    * Defaults to visible for direct/legacy consumers. Dashboard hides it when
    * its command palette owns Cmd/Ctrl+K instead of this products menu.
    */
@@ -674,6 +682,7 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   ) => void = (event: React.KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       props.onClose();
       return;
     }
@@ -984,7 +993,7 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
       aria-modal="true"
       aria-label={tx("Products menu")}
       onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !event.defaultPrevented) {
           event.preventDefault();
           props.onClose();
         }
@@ -1093,6 +1102,14 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                     <p className="mt-1 text-xs text-gray-500">
                       &ldquo;{query}&rdquo;
                     </p>
+                  )}
+                  {query.trim() && props.noResultsAction && (
+                    <div
+                      data-testid="navbar-menu-no-results-action"
+                      className="mt-4"
+                    >
+                      {props.noResultsAction(query.trim(), props.onClose)}
+                    </div>
                   )}
                 </div>
               ) : (

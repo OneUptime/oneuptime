@@ -212,12 +212,11 @@ const UnsubscribePage: FunctionComponent<ComponentProps> = (
    * The subscriber's Update Subscription page, for a link that carries its
    * token: the manage page asks for the same credential, and it reaches the
    * page through the tab's session (SensitiveUrlToken), never the address -
-   * so the route is the token-free one. It is only offered on a public
-   * status page: on a private one it needs a signed-in visitor, which the
-   * reader of this page may not be.
+   * so the route is the token-free one. Works on both public and private
+   * status pages without signing in.
    */
   const manageSubscriptionRoute: Route | null =
-    credential && credential.token && !StatusPageUtil.isPrivateStatusPage()
+    credential && credential.token
       ? RouteUtil.populateRouteParams(
           new Route(
             RouteUtil.tokenFreeRoute(

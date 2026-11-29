@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}} skapades inte.",
   "The {{itemName}} was not saved.": "{{itemName}} sparades inte.",
   "The {{itemName}} could not be loaded.": "{{itemName}} kunde inte läsas in.",
-  "Page Did Not Load": "Sidan lästes inte in"
+  "Page Did Not Load": "Sidan lästes inte in",
+  "Could Not Load Dashboard": "Kunde inte läsa in instrumentpanelen",
+  "We could not load this dashboard right now due to a server or network error.": "Det gick inte att läsa in instrumentpanelen just nu på grund av ett server- eller nätverksfel.",
+  "Try again in a moment, or check your internet connection.": "Försök igen om en stund eller kontrollera din internetanslutning.",
+  "Refreshing": "Uppdaterar",
+  "Reset Zoom": "Återställ zoom",
+  "Reset to the time range before the zoom": "Återställ till tidsintervallet före zoomning",
+  "Auto-refresh settings": "Inställningar för automatisk uppdatering",
+  "Full Screen": "Helskärm",
+  "Exit Full Screen": "Avsluta helskärm",
+  "Untitled Dashboard": "Namnlös instrumentpanel",
+  "Switch language": "Byt språk"
 }

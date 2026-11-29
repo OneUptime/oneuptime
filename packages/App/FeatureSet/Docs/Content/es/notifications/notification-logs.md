@@ -25,7 +25,7 @@ Cada estado es una etiqueta cuyo color dice dónde está el mensaje:
 
 Señala un estado, tócalo o llega a él con la tecla Tab, y dirá qué significa y qué viene después. **Ver mensaje de estado**, en el menú de la fila, muestra lo que respondió el proveedor, como el ID del mensaje o por qué falló. El filtro **Estado** de cada pestaña lista todos los estados que puede mostrar la pestaña, en el orden en que un mensaje pasa por ellos.
 
-La tarjeta **A quién se avisó**, en la vista general de un incidente o una alerta, y el resultado de un aviso de prueba muestran el estado de cada mensaje de la misma manera y con los mismos colores: una llamada que aún está sonando aparece también allí como **Llamando**, nunca como **Enviado**.
+La tarjeta **A quién se avisó**, en la vista general de un incidente o una alerta, el resultado de un aviso de prueba y tus **Registros de guardia** muestran el estado de cada mensaje de la misma manera y con los mismos colores: una llamada que aún está sonando aparece también allí como **Llamando**, nunca como **Enviado**, un SMS que su operador entregó aparece como **Entregados**, y un mensaje de WhatsApp que se abrió aparece como **Leído**. Debajo de un mensaje que falló o no se contestó, la tarjeta «A quién se avisó» y el resultado de un aviso de prueba dicen por qué en tu idioma: qué significa su código de error y qué hacer, con el código enlazado a la página de Twilio, o cómo terminó la llamada.
 
 ## SMS
 
@@ -54,28 +54,28 @@ Twilio informa a OneUptime de cada cambio en cuanto ocurre, firmado con el token
 
 ### Códigos de error
 
-Cada código en **Código de error** abre la página de Twilio sobre ese código, que enumera lo que puede causarlo. Debajo de los códigos con los que un SMS falla más a menudo, el registro dice en una línea qué significan:
+Cada código en **Código de error** abre la página de Twilio sobre ese código, que enumera lo que puede causarlo. Debajo de los códigos con los que un SMS falla más a menudo, el registro dice en una línea qué significan, y la tarjeta «A quién se avisó» y el resultado de un aviso de prueba dicen también qué hacer:
 
-| Código | Qué significa |
-| --- | --- |
-| `20003` | Twilio no aceptó las credenciales de la cuenta. |
-| `21211` | El número no es un número de teléfono válido. |
-| `21408` | La cuenta de Twilio no tiene permiso para enviar SMS a este país. |
-| `21606` | El número de origen no puede enviar SMS para esta cuenta de Twilio. |
-| `21608` | Una cuenta de prueba de Twilio solo puede enviar a números verificados en ella. |
-| `21610` | El destinatario respondió STOP, así que Twilio ya no le envía SMS desde este número. |
-| `21612` | El número de origen no puede llegar a este número. |
-| `21614` | El número no es un número móvil, sino, por ejemplo, un teléfono fijo. |
-| `30001` | Se enviaron demasiados SMS a la vez y la cola de Twilio se desbordó. |
-| `30002` | La cuenta de Twilio se suspendió antes de que saliera el SMS. |
-| `30003` | El teléfono está apagado o fuera de cobertura. |
-| `30004` | El número tiene bloqueada la recepción del SMS. |
-| `30005` | El número es desconocido y puede que ya no exista. |
-| `30006` | El número no puede recibir SMS, por ejemplo porque es un teléfono fijo. |
-| `30007` | Twilio o el operador filtró el SMS como spam. |
-| `30008` | El operador no pudo entregar el SMS y no dijo por qué. |
-| `30032` | El número gratuito de origen aún no está verificado. |
-| `30034` | El número de origen no está registrado para A2P 10DLC, que exigen los operadores de EE. UU. |
+| Código | Qué significa | Qué hacer |
+| --- | --- | --- |
+| `20003` | Twilio no aceptó las credenciales de la cuenta. | Comprueba el SID de cuenta y el token de autenticación de la cuenta de Twilio usada para el envío. |
+| `21211` | El número no es un número de teléfono válido. | Comprueba el número, con su prefijo de país, en los métodos de notificación del destinatario. |
+| `21408` | La cuenta de Twilio no tiene permiso para enviar SMS a este país. | Permite los SMS a este país en los permisos geográficos de la cuenta de Twilio. |
+| `21606` | El número de origen no puede enviar SMS para esta cuenta de Twilio. | Envía desde un número de la cuenta de Twilio que pueda enviar SMS. |
+| `21608` | Una cuenta de prueba de Twilio solo puede enviar a números verificados en ella. | Verifica el número en la cuenta de Twilio o actualiza la cuenta. |
+| `21610` | El destinatario respondió STOP, así que Twilio ya no le envía SMS desde este número. | El destinatario puede responder START al número de origen para volver a recibir SMS de él. |
+| `21612` | El número de origen no puede llegar a este número. | Envía desde un número que pueda llegar a este, como uno del mismo país. |
+| `21614` | El número no es un número móvil, sino, por ejemplo, un teléfono fijo. | Usa un número móvil para los SMS o llama al destinatario por teléfono. |
+| `30001` | Se enviaron demasiados SMS a la vez y la cola de Twilio se desbordó. | Vuelve a intentarlo en un momento o envía menos SMS a la vez. |
+| `30002` | La cuenta de Twilio se suspendió antes de que saliera el SMS. | Pide a Twilio que restablezca la cuenta. |
+| `30003` | El teléfono está apagado o fuera de cobertura. | Contacta con el destinatario de otra forma o vuelve a intentarlo cuando se encienda el teléfono. |
+| `30004` | El número tiene bloqueada la recepción del SMS. | Pide al destinatario que desbloquee el número de origen o contacta con él de otra forma. |
+| `30005` | El número es desconocido y puede que ya no exista. | Comprueba el número en los métodos de notificación del destinatario. |
+| `30006` | El número no puede recibir SMS, por ejemplo porque es un teléfono fijo. | Usa un número móvil para los SMS o llama al destinatario por teléfono. |
+| `30007` | Twilio o el operador filtró el SMS como spam. | Registra el número de origen en Twilio para el país de destino, para que los operadores confíen en él. |
+| `30008` | El operador no pudo entregar el SMS y no dijo por qué. | Vuelve a intentarlo. Si sigue fallando, contacta con el soporte de Twilio. |
+| `30032` | El número gratuito de origen aún no está verificado. | Verifica el número gratuito en la consola de Twilio. |
+| `30034` | El número de origen no está registrado para A2P 10DLC, que exigen los operadores de EE. UU. | Registra el número de origen para A2P 10DLC en la consola de Twilio. |
 
 Un código que no es de Twilio, como el estado HTTP con el que respondió tu pasarela de SMS y llamadas, se muestra tal cual.
 

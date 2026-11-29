@@ -1309,8 +1309,9 @@ describe("SecurityEventsEmptyState", () => {
       expect(line.textContent).toBe(
         SecurityEventConnectorCategories.join(" · "),
       );
+      // Network security is CrowdSec's (#11158).
       expect(line.textContent).toBe(
-        "SIEM · EDR / XDR · Cloud security · Identity",
+        "SIEM · EDR / XDR · Cloud security · Network security · Identity",
       );
     });
 

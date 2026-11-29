@@ -72,7 +72,7 @@ Then create a `.env` file next to them (`chmod 600 .env` — it holds a password
 
 ```bash
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_TELEMETRY_INGESTION_KEY=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 VMWARE_VCENTER_NAME=prod-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
@@ -123,7 +123,7 @@ Put this in it:
 
 ```bash
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_TELEMETRY_INGESTION_KEY=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 VMWARE_VCENTER_NAME=prod-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -151,7 +151,7 @@ Docker Compose reads these from the `.env` next to `docker-compose.yml`; the ins
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `ONEUPTIME_URL` | Yes | Your OneUptime instance URL |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Ingestion key (*Project Settings → Telemetry & APM → Ingestion Keys*) |
+| `ONEUPTIME_INGESTION_KEY` | Yes | Ingestion key (*Project Settings → Telemetry & APM → Ingestion Keys*) (legacy alias `ONEUPTIME_TELEMETRY_INGESTION_KEY` is also accepted) |
 | `VMWARE_VCENTER_NAME` | Yes | The name this vCenter registers under in OneUptime. Stamped on every metric as the `vmware.vcenter.name` resource attribute. Keep it stable — changing it registers a new vCenter (default: `vmware-vcenter`) |
 | `VCENTER_ENDPOINT` | Yes | Scheme + host of vCenter Server or a standalone ESXi host, **without** `/sdk`, e.g. `https://vcsa.example.com` |
 | `VCENTER_USERNAME` | Yes | vSphere user with the Read-Only role, e.g. `oneuptime@vsphere.local` (or `DOMAIN\user` for an AD identity source) |
@@ -474,3 +474,7 @@ docker run --rm --network container:oneuptime-vmware-agent curlimages/curl -s ht
 ```
 
 See the [VMware telemetry docs](https://oneuptime.com/docs/telemetry/vmware) for the full walkthrough and the [VMware monitor docs](https://oneuptime.com/docs/monitor/vmware-monitor) for the metric catalog and alert templates.
+
+## Remote Configuration (OpAMP) Roadmap
+
+Today, **Hosts** in OneUptime already receive centralized collector configuration over [OpAMP](https://oneuptime.com/docs/telemetry/hosts). The VMware Agent currently reads its local `otel-collector-config.yaml` and `.env` (using `ONEUPTIME_INGESTION_KEY`, with `ONEUPTIME_TELEMETRY_INGESTION_KEY` accepted as a legacy alias). Planned OpAMP support will allow centralized collector configuration updates from OneUptime while keeping vCenter credentials local to the agent host and preserving full backwards compatibility with Docker Compose and native systemd installs.

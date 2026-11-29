@@ -417,12 +417,18 @@ fi
 # same variable is exported in the shell, and nothing is prompted for again
 # (an .env written before the OneUptime AI agent existed keeps it read-only).
 # Edit .env directly, export the variable, or delete the file to change one.
+# Accept canonical ONEUPTIME_INGESTION_KEY, falling back to legacy ONEUPTIME_TELEMETRY_INGESTION_KEY.
+# Merge shell-provided values before reading .env so an exported override of either name wins over .env.
+if [ -z "$ONEUPTIME_INGESTION_KEY" ] && [ -n "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
+    ONEUPTIME_INGESTION_KEY="$ONEUPTIME_TELEMETRY_INGESTION_KEY"
+fi
+
 REUSED_ENV=0
 if [ -f "$ENV_FILE" ]; then
     REUSED_ENV=1
     echo "Found an existing configuration in $ENV_FILE — reusing it."
     echo "(Exported variables override it; edit or delete the file to change a value.)"
-    for name in ONEUPTIME_URL ONEUPTIME_TELEMETRY_INGESTION_KEY VMWARE_VCENTER_NAME \
+    for name in ONEUPTIME_URL ONEUPTIME_INGESTION_KEY VMWARE_VCENTER_NAME \
                 VCENTER_ENDPOINT VCENTER_USERNAME VCENTER_PASSWORD \
                 VCENTER_INSECURE_SKIP_VERIFY VCENTER_COLLECTION_INTERVAL \
                 ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES \
@@ -435,6 +441,9 @@ if [ -f "$ENV_FILE" ]; then
             printf -v "$name" '%s' "$(dotenv_get "$name" "$ENV_FILE")"
         fi
     done
+    if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+        ONEUPTIME_INGESTION_KEY="$(dotenv_get ONEUPTIME_TELEMETRY_INGESTION_KEY "$ENV_FILE")"
+    fi
     echo ""
 fi
 
@@ -443,8 +452,8 @@ if [ -z "$ONEUPTIME_URL" ]; then
     read -rp "OneUptime URL (e.g., https://oneuptime.com): " ONEUPTIME_URL
 fi
 
-if [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
-    read -rp "OneUptime Telemetry Ingestion Key: " ONEUPTIME_TELEMETRY_INGESTION_KEY
+if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+    read -rp "OneUptime Ingestion Key: " ONEUPTIME_INGESTION_KEY
 fi
 
 if [ -z "$VMWARE_VCENTER_NAME" ]; then
@@ -654,7 +663,7 @@ touch "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 cat > "$ENV_FILE" <<ENVEOF
 ONEUPTIME_URL=$(compose_env_quote "$ONEUPTIME_URL")
-ONEUPTIME_TELEMETRY_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_TELEMETRY_INGESTION_KEY")
+ONEUPTIME_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_INGESTION_KEY")
 VMWARE_VCENTER_NAME=$(compose_env_quote "$VMWARE_VCENTER_NAME")
 VCENTER_ENDPOINT=$(compose_env_quote "$VCENTER_ENDPOINT")
 VCENTER_USERNAME=$(compose_env_quote "$VCENTER_USERNAME")
@@ -684,7 +693,7 @@ cd "$INSTALL_DIR"
 # Compose gives variables in its environment precedence over .env: hand it
 # none of the containers' names, so this start names them as every later
 # `docker compose up` (and the systemd unit) will: from .env alone.
-export -n VMWARE_AGENT_CONTAINER_NAME VMWARE_AI_AGENT_CONTAINER_NAME
+export -n ONEUPTIME_INGESTION_KEY ONEUPTIME_TELEMETRY_INGESTION_KEY VMWARE_AGENT_CONTAINER_NAME VMWARE_AI_AGENT_CONTAINER_NAME
 # --force-recreate, because running this again on an installed agent is how
 # it picks up new files: Compose recreates a running container only when its
 # service definition or environment changed, never for a new

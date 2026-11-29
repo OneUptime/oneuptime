@@ -156,7 +156,7 @@ Une règle fait sonner une personne sur le numéro qu'elle a vérifié pour les 
 :::steps
 1. Ouvrez **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants**. **Alertes d'astreinte et appels** est une section du menu latéral qui commence repliée.
 2. Dans la carte **Numéros de téléphone pour le routage des appels entrants**, cliquez sur **Ajouter : Numéro de téléphone pour le routage des appels entrants** et saisissez le numéro avec son indicatif de pays, par exemple `+15551234567`.
-3. Saisissez le code à 6 chiffres que OneUptime y envoie par SMS sous **Code de vérification**, et cliquez sur **Vérifier**. **Envoyer un nouveau code** en envoie un autre.
+3. Saisissez le code à 6 chiffres que OneUptime y envoie par SMS, dans la langue dans laquelle vous utilisez OneUptime, sous **Code de vérification**, et cliquez sur **Vérifier**. **Envoyer un nouveau code** en envoie un autre.
 :::
 
 Chaque personne peut avoir un numéro vérifié par projet. Pour le changer, supprimez d'abord l'ancien numéro. Ces numéros sont distincts des numéros de téléphone sous **Méthodes de notification**, qu'utilisent les alertes d'astreinte. Voir [Méthodes de notification](/docs/notifications/notification-methods).
@@ -169,17 +169,24 @@ Ouvrez la politique et choisissez **Paramètres** sous **Avancé** dans son menu
 
 - **Répondre aux appels** : **Répondre aux appels vers les numéros de cette politique** s'enregistre dès que vous le basculez. Désactivé, les appelants entendent que la ligne n'est pas disponible et personne ne sonne ; ses numéros, ses règles et ses journaux d'appels sont conservés. Le désactiver demande d'abord confirmation, avec **Ne plus répondre aux appels**. Tant qu'il est désactivé, la **Vue d'ensemble** de la politique l'indique, avec **Répondre à nouveau aux appels** pour le réactiver.
 - **Politique de répétition** : ce qui se passe quand personne ne répond après la dernière règle. **Modifier** demande **Si personne ne répond après la dernière règle** : **Terminer l'appel**, ou **Sonner de nouveau depuis la première règle** et **Combien de fois de plus ?**.
-- **Messages vocaux** : ce qu'entendent les appelants. **Modifier les messages** les change.
+- **Messages vocaux** : ce qu'entendent les appelants, et la langue dans laquelle ils sont écrits. **Modifier les messages** les change.
 
 | Paramètre | Ce qu'il fait | Pour une nouvelle politique |
 | --- | --- | --- |
 | **Message d'accueil** | Lu quand quelqu'un appelle, avant que quiconque ne sonne. | "Please wait while we connect you to the on-call engineer." |
 | **Message en cas de non-réponse** | Lu quand chaque règle a sonné et que personne n'a répondu, avant la fin de l'appel. | "No one is available. Please try again later." |
 | **Message lorsque personne n'est disponible** | Lu quand personne ne peut être appelé, par exemple quand personne n'est d'astreinte. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Langue** | La langue dans laquelle les messages sont écrits, et dans laquelle les appelants les entendent. Sous **Plus de champs** dans **Modifier les messages**. | Anglais |
 | **Répondre aux appels vers les numéros de cette politique** | Désactivé, chaque appelant entend "Sorry, this service is currently disabled." et l'appel se termine. | Activé |
 | **Si personne ne répond après la dernière règle** | **Terminer l'appel**, ou **Sonner de nouveau depuis la première règle**. | **Terminer l'appel** |
 
-Twilio lit les messages avec une voix de synthèse : écrivez-les comme vous voulez qu'ils sonnent. Un message laissé vide est lu avec les mots de OneUptime, que la carte affiche à sa place.
+Twilio lit les messages avec une voix de synthèse : écrivez-les comme vous voulez qu'ils sonnent. Un message laissé vide est lu avec les mots de OneUptime, que la carte affiche à sa place. Ces mots, et un message que vous n'avez pas modifié depuis la création de la politique, sont marqués **Par défaut**.
+
+### Les messages dans votre langue
+
+Écrivez les messages dans la langue de votre équipe et choisissez-la sous **Langue** : les appelants les entendent avec une voix de cette langue, une voix de femme si la configuration Twilio de la politique parle avec une voix de femme, et une voix d'homme si elle parle avec une voix d'homme. Les mots de OneUptime dans l'appel sont eux aussi dits dans cette langue : un message laissé vide, « Nous vous mettons en relation avec le prochain ingénieur disponible. » avant que la personne suivante ne sonne, et la phrase d'une politique qui ne répond pas aux appels. Sous la langue, la carte nomme la voix qui la parle, par exemple **Lu par Vicki · Amazon Polly.**
+
+Une configuration Twilio qui garde la voix par défaut de son compte ne parle que l'anglais, donc ses appels sont en anglais quelle que soit la langue, et la carte le dit. Choisissez-lui une voix dans **Voix des appels** : voir [La voix avec laquelle parlent les appels](/docs/self-hosted/twilio-integration#la-voix-avec-laquelle-parlent-les-appels). Toutes les langues dans lesquelles un appel peut être dit sont proposées ; le persan ne l'est pas, car aucune voix ne le parle. Une politique dont la langue est l'anglais, ce qu'est toute politique tant que vous n'en choisissez pas une autre, sonne comme elle l'a toujours fait.
 
 ## Journaux d'appels
 
@@ -241,6 +248,8 @@ Un blocage d'équipe sans étiquettes sur l'une de ces autorisations la retire. 
 | Journaux d'appels, en lecture seule | `/api/incoming-call-log` |
 
 Une règle créée via l'API sans `escalateAfterSeconds` sonne pendant 20 secondes, tout comme une règle que Terraform crée sans `escalate_after_seconds`.
+
+Les messages d'une politique sont ses `greetingMessage`, `noAnswerMessage` et `noOneAvailableMessage`, et leur langue est son `greetingLanguage` : `de`, `ja`, `zh-TW` ou une autre langue dans laquelle un appel peut être dit, ou vide pour l'anglais. Une langue dans laquelle aucun appel ne peut être dit est refusée.
 
 ### Paramètres d'une règle d'escalade
 

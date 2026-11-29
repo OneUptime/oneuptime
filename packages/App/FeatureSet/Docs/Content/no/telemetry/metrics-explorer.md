@@ -90,6 +90,8 @@ En variabel kan skrives med eller uten `$`, med store eller små bokstaver. En f
 
 En spørring som teller det som skjedde, summen eller antallet av en teller eller et histogram, har ikke noe datapunkt i et trinn der ingenting skjedde, så en formel leser den som 0 der: `$b / $a * 100` tegner 0 i et trinn uten feil. En måler, et gjennomsnitt eller en persentil uten datapunkt er ukjent, og formelen utelater det trinnet. Den utelater også et trinn der ingen av spørringene har et datapunkt, og et som sluttet for mindre enn et minutt siden, der de siste datapunktene fortsatt kan være på vei.
 
+En serie som en collector har markert som foreldet, fordi scrapen feilet eller serien er borte, har ikke noe datapunkt fra det øyeblikket til neste verdi. Et diagram viser et hull der, aldri en 0, og et gjennomsnitt, et minimum eller et antall for trinnet leser bare de faktiske verdiene.
+
 ## Utforsk rundt et diagram
 
 Knappene over diagrammene jobber med tidsintervallet du ser på:

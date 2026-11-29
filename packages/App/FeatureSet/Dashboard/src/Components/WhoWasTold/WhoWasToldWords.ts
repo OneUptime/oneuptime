@@ -1,9 +1,14 @@
 import { describeAnswerTime } from "../OnCallTestPage/TestPageResult";
 import { CHANNEL_NAMES } from "../OnCallTestPage/OnCallTestPageWords";
 import {
+  getOnCallLogNotificationLineWords,
   getOnCallLogStepWords,
   getOnCallRunWords,
 } from "../OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
+import {
+  DeliveryReason,
+  getDeliveryReason,
+} from "../NotificationLogs/DeliveryReason";
 import { ON_CALL_POLICY_RUN_STATUS_LABELS } from "../OnCallPolicy/ExecutionLogs/OnCallLogStatusLabels";
 import {
   WhoWasToldChannelGroup,
@@ -431,16 +436,21 @@ export function getRunReason(
 }
 
 /*
- * Why a notification did not go out, or how a call ended: a workspace's
+ * Why a notification did not go out, or how a call ended (#11524): a
+ * provider's delivery report, an SMS's Twilio code and a call's end in the
+ * reader's words - what the code means and what to do, the code linked to
+ * Twilio's page, never the message's id (DeliveryReason); a workspace's
  * refusal in OneUptime's words, as the Workspace Logs' Reason column says
- * it (#9349), any other as its log wrote it. Null for one with nothing to say.
+ * it (#9349); any other line of OneUptime's as the on-call logs word it,
+ * and the rest as its log wrote it. Null for one with nothing to say.
  */
 export function getNotificationReason(
+  translator: Translator,
   notification: Pick<
     WhoWasToldNotification,
-    "statusMessage" | "status" | "workspaceType" | "channel"
+    "statusMessage" | "status" | "workspaceType" | "channel" | "errorCode"
   >,
-): string | null {
+): DeliveryReason | null {
   if (!notification.statusMessage) {
     return null;
   }
@@ -455,11 +465,35 @@ export function getNotificationReason(
     });
 
     if (reading.reason) {
-      return reading.reason;
+      return {
+        sentences: [],
+        asWritten: reading.reason,
+        twilioErrorCode: null,
+      };
     }
   }
 
-  return notification.statusMessage;
+  const reason: DeliveryReason | null = getDeliveryReason(translator, {
+    statusMessage: notification.statusMessage,
+    errorCode: notification.errorCode,
+  });
+
+  if (reason) {
+    return reason;
+  }
+
+  const words: string | null = getOnCallLogNotificationLineWords(translator, {
+    statusMessage: notification.statusMessage,
+    channel: notification.channel,
+  });
+
+  return words
+    ? { sentences: [words], asWritten: null, twilioErrorCode: null }
+    : {
+        sentences: [],
+        asWritten: notification.statusMessage,
+        twilioErrorCode: null,
+      };
 }
 
 // The channels a person's or a channel's notifications went by, each once.

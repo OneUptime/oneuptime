@@ -795,5 +795,7 @@
     "note": "Hinweis",
     "tip": "Tipp",
     "warning": "Warnung"
-  }
+  },
+  "Show password": "Passwort anzeigen",
+  "Hide password": "Passwort ausblenden"
 }

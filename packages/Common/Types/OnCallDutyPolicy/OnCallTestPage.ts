@@ -717,6 +717,12 @@ export interface OnCallTestPageDelivery {
   statusMessage: string;
   // What `statusMessage` says, as a code, when it is a line the result knows.
   statusMessageCode?: OnCallTestPageLine | undefined;
+  /*
+   * An SMS that failed: the code its log keeps of why (#11524) - Twilio's,
+   * which the result says the meaning of and what to do about, or the HTTP
+   * status the server's own gateway answered.
+   */
+  errorCode?: string | undefined;
   // Where a message that did not go out is fixed.
   fix?: OnCallTestPageFix | undefined;
   // Whether the test can be acknowledged from it.

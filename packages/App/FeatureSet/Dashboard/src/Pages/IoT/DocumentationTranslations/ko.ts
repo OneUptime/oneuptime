@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "디바이스에서 OneUptime 인스턴스로의 네트워크 접근",
   "Replace `building-a-sensors` and `sensor-001` with your fleet name and device id. Keep `iot.fleet.name` stable: changing it registers a brand-new fleet.":
     "`building-a-sensors`와 `sensor-001`을 플릿 이름과 디바이스 id로 바꾸세요. `iot.fleet.name`은 바꾸지 마세요. 바꾸면 완전히 새로운 플릿이 등록됩니다.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "Emit your readings as metrics named after the `iot_*` conventions, and give every datapoint a `device.id` attribute — for example:":
     "읽은 값을 `iot_*` 규칙에 맞는 이름의 메트릭으로 보내고, 모든 데이터 포인트에 `device.id` 속성을 붙이세요. 예:",
   "| Metric | Value | Datapoint attribute |":

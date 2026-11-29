@@ -232,7 +232,7 @@ describe.each(PLATFORM_KEYS)("the %s guide", (platform: KubernetesPlatform) => {
   test("the install command carries the URL, the key and the cluster name", () => {
     const command: string = installCommand(guide);
     expect(command).toContain(`--set oneuptime.url="${URL}"`);
-    expect(command).toContain(`--set oneuptime.apiKey="${KEY}"`);
+    expect(command).toContain(`--set oneuptime.ingestionKey="${KEY}"`);
     expect(command).toContain(
       `--set clusterName="${KUBERNETES_EXAMPLE_CLUSTER_NAME}"`,
     );
@@ -641,7 +641,7 @@ describe("before a key is picked", () => {
     const install: string =
       stepTitled(guide, "Install the agent").markdown || "";
     expect(install).toContain(
-      `--set oneuptime.apiKey="${SETUP_GUIDE_API_KEY_PLACEHOLDER}"`,
+      `--set oneuptime.ingestionKey="${SETUP_GUIDE_API_KEY_PLACEHOLDER}"`,
     );
     expect(install).toContain("Pick an ingestion key in step 1");
   });
@@ -762,7 +762,7 @@ describe("every chart value the guide sets exists in the chart", () => {
     });
     for (const expected of [
       "oneuptime.url",
-      "oneuptime.apiKey",
+      "oneuptime.ingestionKey",
       "clusterName",
       "preset",
       "ebpf.enabled",

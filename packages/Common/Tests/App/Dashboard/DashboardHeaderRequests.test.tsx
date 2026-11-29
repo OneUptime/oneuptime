@@ -20,8 +20,17 @@ import HTTPResponse from "../../../Types/API/HTTPResponse";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import AIInsight from "../../../Models/DatabaseModels/AIInsight";
+import DataSecurityIssue from "../../../Models/DatabaseModels/DataSecurityIssue";
 import Project from "../../../Models/DatabaseModels/Project";
+import SecurityPlaybookRun from "../../../Models/DatabaseModels/SecurityPlaybookRun";
+import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
+import ProductKey from "../../../Types/Product/ProductKey";
+import { ProductUsage } from "../../../Types/Product/ProductUsage";
+import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
+import { ServerProductOffReason } from "../../../Types/Product/ServerProducts";
 import DashboardHeader from "../../../../App/FeatureSet/Dashboard/src/Components/Header/Header";
+import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 
 const getMock: MockFunction = getJestMockFunction();
 const countMock: MockFunction = getJestMockFunction();
@@ -240,6 +249,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  ProjectProducts.reset();
 });
 
 describe("dashboard header on-call requests", () => {
@@ -526,5 +536,81 @@ describe("dashboard header on-call requests", () => {
     expect(getMock).toHaveBeenCalledTimes(2);
     openNotifications();
     expect(screen.getByText("header.onDutyOther:2")).toBeInTheDocument();
+  });
+
+  test("product-gated bell counts fire zero extra queries when unused, and surface open signals only for in-use visible products (#11668)", async () => {
+    // Unused products: only the 5 baseline multi-tenant bell counts fire.
+    const unusedView: ReturnType<typeof render> = render(
+      header(project(PROJECT_A)),
+    );
+    await act(async () => {});
+    const baselineModels: Array<unknown> = countMock.mock.calls.map(
+      (call: Array<unknown>): unknown => {
+        return (call[0] as { modelType: unknown }).modelType;
+      },
+    );
+    expect(baselineModels).not.toContain(SecurityPlaybookRun);
+    expect(baselineModels).not.toContain(DataSecurityIssue);
+    expect(baselineModels).not.toContain(TelemetryException);
+    expect(baselineModels).not.toContain(AIInsight);
+    unusedView.unmount();
+
+    countMock.mockClear();
+    countMock.mockImplementation((...args: Array<unknown>): Promise<number> => {
+      const modelType: unknown = (args[0] as { modelType: unknown }).modelType;
+      if (modelType === SecurityPlaybookRun) {
+        return Promise.resolve(2);
+      }
+      if (modelType === DataSecurityIssue) {
+        return Promise.resolve(3);
+      }
+      if (modelType === TelemetryException) {
+        return Promise.resolve(1);
+      }
+      if (modelType === AIInsight) {
+        return Promise.resolve(4);
+      }
+      return Promise.resolve(0);
+    });
+
+    ProjectProducts.setAnswer(PROJECT_A, {
+      ...getEmptyProjectProductsAnswer(),
+      usage: {
+        [ProductKey.SecurityEvents]: ProductUsage.InUse,
+        [ProductKey.DataSecurity]: ProductUsage.InUse,
+        [ProductKey.Exceptions]: ProductUsage.InUse,
+        [ProductKey.AIInsights]: ProductUsage.InUse,
+      },
+      // DataSecurity hidden, AIInsights switched off on server: neither should query or render.
+      hidden: [ProductKey.DataSecurity],
+      offOnServer: {
+        [ProductKey.AIInsights]: ServerProductOffReason.SwitchedOff,
+      },
+    });
+
+    render(header(project(PROJECT_A)));
+    await act(async () => {});
+
+    const activeModels: Array<unknown> = countMock.mock.calls.map(
+      (call: Array<unknown>): unknown => {
+        return (call[0] as { modelType: unknown }).modelType;
+      },
+    );
+    expect(activeModels).toContain(SecurityPlaybookRun);
+    expect(activeModels).toContain(TelemetryException);
+    expect(activeModels).not.toContain(DataSecurityIssue);
+    expect(activeModels).not.toContain(AIInsight);
+
+    openNotifications();
+    expect(
+      screen.getByText("header.securityApprovalsPendingOther:2"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("header.unresolvedExceptionsOne:1"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("header.dataSecurityIssuesOpenOther:3"),
+    ).toBeNull();
+    expect(screen.queryByText("header.aiInsightsNewOther:4")).toBeNull();
   });
 });

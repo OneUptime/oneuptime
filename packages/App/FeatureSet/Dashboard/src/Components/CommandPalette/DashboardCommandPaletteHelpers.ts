@@ -9,22 +9,32 @@ import {
   PageSearchSetting,
 } from "./PageSearchIndex";
 import MultiSearch from "Common/Types/BaseDatabase/MultiSearch";
+import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import Permission from "Common/Types/Permission";
 import ProductKey from "Common/Types/Product/ProductKey";
+import { ProductUsage } from "Common/Types/Product/ProductUsage";
+import {
+  ALWAYS_SHOWN_PRODUCTS,
+  ESSENTIAL_PRODUCTS,
+  ProductPlacement,
+} from "Common/Types/Product/ProjectProducts";
 import HeldPermissionsUtil, {
   HeldPermissions,
 } from "Common/Types/HeldPermissions";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
 import Dashboard from "Common/Models/DatabaseModels/Dashboard";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
 import Project from "Common/Models/DatabaseModels/Project";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
+import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import StatusPageAnnouncement from "Common/Models/DatabaseModels/StatusPageAnnouncement";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
@@ -1172,20 +1182,112 @@ function getNumberSearchFields(
 }
 
 /*
+ * The thirteen core kinds searched as a bounded fallback while the project's
+ * product usage map has not loaded yet (#11668). Once usage is loaded, every
+ * active/in-use product's record kinds across all 49 models are searched.
+ */
+export const CORE_ENTITY_SEARCH_KIND_IDS: ReadonlyArray<string> = [
+  "monitors",
+  "incidents",
+  "alerts",
+  "status-pages",
+  "on-call-policies",
+  "services",
+  "hosts",
+  "on-call-schedules",
+  "scheduled-maintenance",
+  "dashboards",
+  "workflows",
+  "runbooks",
+  "teams",
+];
+
+/*
+ * Whether an entity search kind should participate in the live fan-out for
+ * the current project (#11668):
+ *   - Never query products switched off on the server.
+ *   - Never query products hidden for the project (except always-shown settings).
+ *   - Once usage is known, query only products that are actively InUse (plus
+ *     always-shown settings like Teams / Custom Roles), so small projects
+ *     never fire ~50 wasted API requests per keystroke.
+ *   - Before usage arrives (empty usage map), fall back to the 13 core kinds.
+ */
+export function isEntitySearchKindScopedIn(data: {
+  specId: string;
+  product: ProductKey | null;
+  usage: Readonly<Partial<Record<ProductKey, ProductUsage>>>;
+  hiddenProducts: ReadonlyArray<ProductKey>;
+  offProducts: ReadonlyArray<ProductKey>;
+}): boolean {
+  if (data.product && data.offProducts.includes(data.product)) {
+    return false;
+  }
+
+  const isAlwaysShown: boolean =
+    data.product === null || ALWAYS_SHOWN_PRODUCTS.includes(data.product);
+
+  if (
+    data.product &&
+    !isAlwaysShown &&
+    data.hiddenProducts.includes(data.product)
+  ) {
+    return false;
+  }
+
+  const hasKnownUsage: boolean = Object.keys(data.usage).length > 0;
+
+  if (!hasKnownUsage) {
+    return CORE_ENTITY_SEARCH_KIND_IDS.includes(data.specId);
+  }
+
+  if (isAlwaysShown) {
+    return true;
+  }
+
+  return data.usage[data.product!] === ProductUsage.InUse;
+}
+
+/*
+ * Whether a product from the products menu is shown in empty-query browse
+ * mode of Cmd+K (#11668): only Essentials and products the person pinned are
+ * listed while browsing; every other non-off product stays 100% searchable
+ * when typing (isSearchOnly: true).
+ */
+export function isProductShownInPaletteBrowse(data: {
+  product: ProductKey | null;
+  placement: ProductPlacement;
+  pinned: ReadonlyArray<ProductKey>;
+}): boolean {
+  if (
+    data.placement === ProductPlacement.Off ||
+    data.placement === ProductPlacement.Hidden
+  ) {
+    return false;
+  }
+
+  if (!data.product) {
+    return true;
+  }
+
+  return (
+    ESSENTIAL_PRODUCTS.includes(data.product) ||
+    data.pinned.includes(data.product)
+  );
+}
+
+/*
  * Field lists mirror the searchableFields of the corresponding table
- * components (MonitorTable, IncidentsTable, AlertsTable, StatusPages,
- * OnCallDutyPolicies, and the lists of the kinds below them) - every column
- * below exists on the model class - and a numbered entity's number with its
- * prefix besides.
+ * components across every record model in OneUptime — every column below
+ * exists on the model class — and numbered entities include their prefixed
+ * number column too.
  *
- * The first five are the kinds Search always found. Then the next most
- * opened (#6816): services, hosts, on-call schedules, scheduled
- * maintenance, dashboards, workflows, runbooks and teams. Each is searched
- * only where the person may read it (canSearchRecordsOf), all in the one
- * debounced round, PALETTE_ENTITY_SEARCH_LIMIT rows each.
+ * The first five are the kinds Search always found, followed by the eight
+ * added in #6816, and the remaining 36 models wired in #11668 (49 total).
+ * Each is searched only where the person may read it (canSearchRecordsOf)
+ * and the product is in use / scoped in (isEntitySearchKindScopedIn).
  */
 export function getEntitySearchSpecs(): Array<PaletteEntitySearchSpec> {
-  // The columns that number incidents and alerts (Utils/Project/RecordNumber).
+  // The columns that number numbered entities (Utils/Project/RecordNumber).
   const incidentNumbers: RecordNumberColumns | null = getRecordNumberColumns(
     new Incident(),
   );
@@ -1195,6 +1297,12 @@ export function getEntitySearchSpecs(): Array<PaletteEntitySearchSpec> {
   const maintenanceNumbers: RecordNumberColumns | null = getRecordNumberColumns(
     new ScheduledMaintenance(),
   );
+  const incidentEpisodeNumbers: RecordNumberColumns | null =
+    getRecordNumberColumns(new IncidentEpisode());
+  const alertEpisodeNumbers: RecordNumberColumns | null =
+    getRecordNumberColumns(new AlertEpisode());
+  const securityCaseNumbers: RecordNumberColumns | null =
+    getRecordNumberColumns(new SecurityCase());
 
   return [
     {
@@ -1314,6 +1422,312 @@ export function getEntitySearchSpecs(): Array<PaletteEntitySearchSpec> {
       searchFields: ["name", "description"],
       viewPageMap: PageMap.TEAM_VIEW,
       icon: IconProp.Team,
+      iconColor: "blue",
+    },
+    // Expanded live entity search models (#11668)
+    {
+      id: "slos",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.SLO_VIEW,
+      icon: IconProp.Gauge,
+      iconColor: "violet",
+    },
+    {
+      id: "security-cases",
+      titleField: "title",
+      searchFields: [
+        "title",
+        "description",
+        ...getNumberSearchFields(securityCaseNumbers),
+      ],
+      viewPageMap: PageMap.SECURITY_CASE_VIEW,
+      numberFields: securityCaseNumbers || undefined,
+      icon: IconProp.ShieldExclamation,
+      iconColor: "rose",
+    },
+    {
+      id: "security-playbooks",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.SECURITY_PLAYBOOK_VIEW,
+      icon: IconProp.Play,
+      iconColor: "rose",
+    },
+    {
+      id: "kubernetes-clusters",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.KUBERNETES_CLUSTER_VIEW,
+      icon: IconProp.Kubernetes,
+      iconColor: "blue",
+    },
+    {
+      id: "database-servers",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.DATABASE_SERVER_VIEW,
+      icon: IconProp.Database,
+      iconColor: "indigo",
+    },
+    {
+      id: "message-queues",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.MESSAGE_QUEUE_VIEW,
+      icon: IconProp.QueueList,
+      iconColor: "indigo",
+    },
+    {
+      id: "cloud-accounts",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.CLOUD_ACCOUNT_VIEW,
+      icon: IconProp.Cloud,
+      iconColor: "blue",
+    },
+    {
+      id: "cloud-resources",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.CLOUD_RESOURCE_VIEW,
+      icon: IconProp.Cloud,
+      iconColor: "blue",
+      filter: { cloudResourceKind: CloudResourceKind.Resource },
+    },
+    {
+      id: "app-platform-environments",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW,
+      icon: IconProp.RocketLaunch,
+      iconColor: "blue",
+      filter: { cloudResourceKind: CloudResourceKind.Environment },
+    },
+    {
+      id: "rum-applications",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.RUM_APPLICATION_VIEW,
+      icon: IconProp.Globe,
+      iconColor: "blue",
+    },
+    {
+      id: "code-repositories",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.CODE_REPOSITORY_VIEW,
+      icon: IconProp.Code,
+      iconColor: "violet",
+    },
+    {
+      id: "data-security-stores",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.DATA_SECURITY_STORE_VIEW,
+      icon: IconProp.ShieldCheck,
+      iconColor: "violet",
+    },
+    {
+      id: "data-security-issues",
+      titleField: "title",
+      searchFields: ["title"],
+      viewPageMap: PageMap.DATA_SECURITY_ISSUE_VIEW,
+      icon: IconProp.ShieldCheck,
+      iconColor: "rose",
+    },
+    {
+      id: "data-products",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW,
+      icon: IconProp.TableCells,
+      iconColor: "cyan",
+    },
+    {
+      id: "ai-insights",
+      titleField: "title",
+      searchFields: ["title"],
+      viewPageMap: PageMap.AI_INSIGHT_VIEW,
+      icon: IconProp.LightBulb,
+      iconColor: "violet",
+    },
+    {
+      id: "network-devices",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.NETWORK_DEVICE_VIEW,
+      icon: IconProp.Signal,
+      iconColor: "indigo",
+    },
+    {
+      id: "network-sites",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.NETWORK_SITE_VIEW,
+      icon: IconProp.Signal,
+      iconColor: "indigo",
+    },
+    {
+      id: "inventory-items",
+      titleField: "displayName",
+      searchFields: ["displayName", "description"],
+      viewPageMap: PageMap.INVENTORY_VIEW,
+      icon: IconProp.Cube,
+      iconColor: "indigo",
+    },
+    {
+      id: "forms",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.FORM_VIEW,
+      icon: IconProp.ClipboardDocumentList,
+      iconColor: "teal",
+    },
+    {
+      id: "monitor-groups",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.MONITOR_GROUP_VIEW,
+      icon: IconProp.AltGlobe,
+      iconColor: "blue",
+    },
+    {
+      id: "incident-episodes",
+      titleField: "title",
+      searchFields: [
+        "title",
+        "description",
+        ...getNumberSearchFields(incidentEpisodeNumbers),
+      ],
+      viewPageMap: PageMap.INCIDENT_EPISODE_VIEW,
+      numberFields: incidentEpisodeNumbers || undefined,
+      icon: IconProp.SquareStack3D,
+      iconColor: "rose",
+    },
+    {
+      id: "alert-episodes",
+      titleField: "title",
+      searchFields: [
+        "title",
+        "description",
+        ...getNumberSearchFields(alertEpisodeNumbers),
+      ],
+      viewPageMap: PageMap.ALERT_EPISODE_VIEW,
+      numberFields: alertEpisodeNumbers || undefined,
+      icon: IconProp.SquareStack3D,
+      iconColor: "amber",
+    },
+    {
+      id: "announcements",
+      titleField: "title",
+      searchFields: ["title", "description"],
+      viewPageMap: PageMap.ANNOUNCEMENT_VIEW,
+      icon: IconProp.Announcement,
+      iconColor: "emerald",
+    },
+    {
+      id: "incoming-call-policies",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.ON_CALL_DUTY_INCOMING_CALL_POLICY_VIEW,
+      icon: IconProp.Call,
+      iconColor: "stone",
+    },
+    {
+      id: "custom-roles",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.TEAM_ROLE_VIEW,
+      icon: IconProp.Team,
+      iconColor: "emerald",
+    },
+    {
+      id: "docker-hosts",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.DOCKER_HOST_VIEW,
+      icon: IconProp.Docker,
+      iconColor: "blue",
+    },
+    {
+      id: "docker-swarm-clusters",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.DOCKER_SWARM_CLUSTER_VIEW,
+      icon: IconProp.DockerSwarm,
+      iconColor: "blue",
+    },
+    {
+      id: "podman-hosts",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.PODMAN_HOST_VIEW,
+      icon: IconProp.Podman,
+      iconColor: "blue",
+    },
+    {
+      id: "serverless-functions",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.SERVERLESS_FUNCTION_VIEW,
+      icon: IconProp.Bolt,
+      iconColor: "blue",
+    },
+    {
+      id: "proxmox-clusters",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.PROXMOX_CLUSTER_VIEW,
+      icon: IconProp.Proxmox,
+      iconColor: "blue",
+    },
+    {
+      id: "openstack-clouds",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.OPENSTACK_CLOUD_VIEW,
+      icon: IconProp.ServerStack,
+      iconColor: "blue",
+    },
+    {
+      id: "vmware-vcenters",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.VMWARE_VCENTER_VIEW,
+      icon: IconProp.VMware,
+      iconColor: "blue",
+    },
+    {
+      id: "xcp-ng-pools",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.XCP_NG_POOL_VIEW,
+      icon: IconProp.XcpNg,
+      iconColor: "blue",
+    },
+    {
+      id: "ceph-clusters",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.CEPH_CLUSTER_VIEW,
+      icon: IconProp.Ceph,
+      iconColor: "blue",
+    },
+    {
+      id: "storage-arrays",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.STORAGE_ARRAY_VIEW,
+      icon: IconProp.StorageArray,
+      iconColor: "blue",
+    },
+    {
+      id: "iot-fleets",
+      titleField: "name",
+      searchFields: ["name", "description"],
+      viewPageMap: PageMap.IOT_FLEET_VIEW,
+      icon: IconProp.IoT,
       iconColor: "blue",
     },
   ];

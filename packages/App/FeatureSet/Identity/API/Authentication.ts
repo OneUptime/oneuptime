@@ -2092,10 +2092,13 @@ const confirmEmailChange: ConfirmEmailChangeFunction = async (data: {
   /*
    * In the misc data the verify page's request already reads (ModelAPI keeps
    * `_miscData` beside the token it parses), so the page can say the address
-   * changed rather than that it was verified.
+   * changed rather than that it was verified, and prefill Sign in with it.
    */
   Response.sendEntityResponse(req, res, null, EmailVerificationToken, {
-    miscData: { emailChanged: true },
+    miscData: {
+      emailChanged: true,
+      email: token.email?.toString(),
+    },
   });
 
   return true;
@@ -2244,7 +2247,21 @@ router.post(
         getLogAttributesFromRequest(req as RequestLike),
       );
 
-      return Response.sendEmptySuccessResponse(req, res);
+      /*
+       * Return the verified address in miscData (still no session) so the
+       * Verify Email page can link to Sign in with ?email= prefilled.
+       */
+      return Response.sendEntityResponse(
+        req,
+        res,
+        null,
+        EmailVerificationToken,
+        {
+          miscData: {
+            email: user.email?.toString(),
+          },
+        },
+      );
     } catch (err) {
       return next(err);
     }

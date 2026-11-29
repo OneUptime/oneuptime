@@ -396,7 +396,7 @@ describe("agents/ProxmoxAgent/install.sh", () => {
     expect(run.status).toBe(0);
     expect(envLines(run.envFile)).toEqual({
       ONEUPTIME_URL: `'${URL}'`,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: `'${KEY}'`,
+      ONEUPTIME_INGESTION_KEY: `'${KEY}'`,
       // Unquoted, Compose would cut it at " #".
       PROXMOX_CLUSTER_NAME: "'pve prod #1'",
       PVE_HOST: "'192.168.1.10'",
@@ -550,7 +550,7 @@ describe("agents/ProxmoxAgent/install.sh", () => {
     expect(run.status).toBe(0);
     expect(composeReadAll(run.envFile)).toEqual({
       ONEUPTIME_URL: URL,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+      ONEUPTIME_INGESTION_KEY: KEY,
       PROXMOX_CLUSTER_NAME: "pve-prod",
       PVE_HOST: "192.168.1.10",
       // An .env from before PVE_NODES keeps reading PVE_HOST alone.
@@ -599,9 +599,7 @@ describe("agents/ProxmoxAgent/install.sh", () => {
     });
 
     expect(run.status).toBe(0);
-    expect(envLines(run.envFile).ONEUPTIME_TELEMETRY_INGESTION_KEY).toBe(
-      `'${NEW_KEY}'`,
-    );
+    expect(envLines(run.envFile).ONEUPTIME_INGESTION_KEY).toBe(`'${NEW_KEY}'`);
     expect(envLines(run.envFile).PROXMOX_CLUSTER_NAME).toBe("'pve prod #1'");
   });
 
@@ -879,7 +877,7 @@ describe("agents/CephAgent/install.sh", () => {
     expect(run.status).toBe(0);
     expect(envLines(run.envFile)).toEqual({
       ONEUPTIME_URL: `'${URL}'`,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: `'${KEY}'`,
+      ONEUPTIME_INGESTION_KEY: `'${KEY}'`,
       CEPH_CLUSTER_NAME: "'ceph'",
       CEPH_MGR_ENDPOINTS: "'[mon1:9283,mon2:9283]'",
       // A validated client name stays bare.
@@ -943,7 +941,7 @@ describe("agents/CephAgent/install.sh", () => {
     expect(run.status).toBe(0);
     expect(composeReadAll(run.envFile)).toEqual({
       ONEUPTIME_URL: URL,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+      ONEUPTIME_INGESTION_KEY: KEY,
       CEPH_CLUSTER_NAME: "ceph-prod",
       CEPH_MGR_ENDPOINTS: "[mon1:9283,mon2:9283,mon3:9283]",
       CEPH_CLIENT_ID: "oneuptime-ai",
@@ -1409,7 +1407,10 @@ describe.each([["proxmox"], ["ceph"]])("%s install.sh, statically", (agent) => {
 
   test("keeps every variable docker-compose.yml reads, and writes exactly those", () => {
     const names = envNames(script);
-    const expected = composeVariables(agent);
+    // ONEUPTIME_TELEMETRY_INGESTION_KEY is a legacy fallback alias read by docker-compose.yml (#11671).
+    const expected = composeVariables(agent).filter((name) => {
+      return name !== "ONEUPTIME_TELEMETRY_INGESTION_KEY";
+    });
     if (agent === "proxmox") {
       // Compose itself reads which profiles to start from .env.
       expected.push("COMPOSE_PROFILES");
@@ -1544,7 +1545,7 @@ describe("the .env the installers write, as the real Docker Compose reads it (re
         serviceEnvironment(config, "oneuptime-proxmox-agent"),
       ).toMatchObject({
         ONEUPTIME_URL: URL,
-        ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+        ONEUPTIME_INGESTION_KEY: KEY,
         PROXMOX_CLUSTER_NAME: "pve prod #1",
         PVE_HOST: "192.168.1.10",
         // The YAML list the collector's node scrape reads.

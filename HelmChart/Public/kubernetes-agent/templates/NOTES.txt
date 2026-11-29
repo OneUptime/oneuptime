@@ -262,10 +262,10 @@ bill. To turn it on anyway:
 {{- if $aiAgent.enabled }}
 
 Kubernetes AI agent: on, {{ if $aiAgent.allowWrites }}with write access{{ else }}read-only{{ end }}.
-It connects with the same API key and cluster name; within a minute the
+It connects with the same ingestion key and cluster name; within a minute the
 cluster's AI agent page (Kubernetes → <cluster> → AI → Agent) shows it as
 Connected. If it does not, its log says why: whether a refusal clears on its
-own, or what to change (an API key with a Pinned Service Name cannot register
+own, or what to change (an ingestion key with a Pinned Service Name cannot register
 it, and a self-hosted OneUptime server older than this chart has no AI agent
 API, so upgrade OneUptime first):
   kubectl logs -n {{ .Release.Namespace }} -l component=ai-agent --tail=100
@@ -357,7 +357,13 @@ own release; open the address in a browser to read it first):
   curl -fsSL {{ .Values.oneuptime.url | trimSuffix "/" }}/install/kubernetes-agent/troubleshoot.sh | bash -s -- -n {{ .Release.Namespace }}
 
 Or validate your ingestion key directly (200 = valid, 401 = unknown/revoked):
-  curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" {{ .Values.oneuptime.url }}/otlp/v1/validate
+  curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" {{ .Values.oneuptime.url }}/otlp/v1/validate
+{{- if and (toString (.Values.oneuptime.apiKey | default "") | trim) (not (toString (.Values.oneuptime.ingestionKey | default "") | trim)) }}
+
+Note: oneuptime.apiKey is a deprecated alias for oneuptime.ingestionKey.
+It still works, and we recommend switching to --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY>
+(or oneuptime.existingSecretName) on future upgrades.
+{{- end }}
 {{- /*
 Upgrades. --reset-then-reuse-values takes this chart's defaults and keeps the
 values somebody set; --reuse-values keeps the old chart's defaults too, so a

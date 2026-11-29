@@ -57,7 +57,7 @@ The shape of the service (the collector's compose file carries the complete, per
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_SERVICE_TOKEN=${ONEUPTIME_SERVICE_TOKEN}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=${DOCKER_HOST_NAME:-docker-host}
       - ONEUPTIME_AI_INVESTIGATION=${ONEUPTIME_AI_INVESTIGATION:-}
@@ -115,7 +115,7 @@ It needs the same OneUptime version as the image, or newer. With an older server
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | — (required) | Your OneUptime address, e.g. `https://oneuptime.com`. |
-| `ONEUPTIME_API_KEY` / `ONEUPTIME_TELEMETRY_INGESTION_KEY` / `ONEUPTIME_SERVICE_TOKEN` | — (one required) | The project's telemetry ingestion key; the first one set is used (the collectors already set one). |
+| `ONEUPTIME_INGESTION_KEY` (legacy fallbacks: `ONEUPTIME_API_KEY`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `ONEUPTIME_SERVICE_TOKEN`; Cloud AI agents use `ONEUPTIME_AI_AGENT_KEY`) | — (one required) | The project's telemetry ingestion key; the first one set is used (the collectors already set one). |
 | `ONEUPTIME_AI_AGENT_RESOURCE_TYPE` | — (required) | `docker`, `podman`, `docker-swarm`, `proxmox`, `vmware`, `ceph`, `database`, `host`, `aws`, `azure`, `gcp`, `openstack` or `xcp-ng`. |
 | The collector's identity variable | — (required) | See [Supported resources](#supported-resources). |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | — | Overrides the identity read from the collector's variable. |

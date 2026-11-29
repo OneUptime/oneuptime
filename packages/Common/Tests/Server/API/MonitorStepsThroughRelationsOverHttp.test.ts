@@ -36,7 +36,9 @@ import IncidentService from "../../../Server/Services/IncidentService";
 import MonitorService from "../../../Server/Services/MonitorService";
 import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
 import ServiceLevelObjectiveService from "../../../Server/Services/ServiceLevelObjectiveService";
+import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import QueryPermission from "../../../Server/Types/Database/Permissions/QueryPermission";
+import TablePermission from "../../../Server/Types/Database/Permissions/TablePermission";
 import Select from "../../../Server/Types/Database/Select";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import AlertIncidentRule from "../../../Models/DatabaseModels/AlertIncidentRule";
@@ -58,7 +60,9 @@ import {
   findWiderRelationReads,
   WiderRelationRead,
 } from "../../Models/DatabaseModels/RelationReadWidening";
-import { ALWAYS_SELECTABLE_COLUMNS } from "../../../Types/HeldPermissions";
+import HeldPermissionsUtil, {
+  ALWAYS_SELECTABLE_COLUMNS,
+} from "../../../Types/HeldPermissions";
 import { JSONObject } from "../../../Types/JSON";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
@@ -528,6 +532,21 @@ const BAD_SELECT: number = 400;
 // The status the server refuses a read with (NotAuthorizedException).
 const REFUSED: number = 422;
 
+/*
+ * What a reader who may not read monitors is told, in the words a table's
+ * read refuses with, built by the code that writes them (TablePermission,
+ * #11058): what they may not do, and who can give them which permission.
+ */
+const MONITOR_READ_REFUSAL: string =
+  HeldPermissionsUtil.getMissingPermissionRefusal({
+    operation: "read",
+    records: HeldPermissionsUtil.getRecordsInSentence(new Monitor()),
+    permissions: TablePermission.getTablePermission(
+      Monitor,
+      DatabaseRequestType.Read,
+    ),
+  });
+
 const MONITOR_STEPS_METADATA: TableColumnMetadata =
   new Monitor().getTableColumnMetadata("monitorSteps");
 
@@ -773,7 +792,10 @@ describe("the monitor's own read answers its steps to who may read the monitor, 
 
     if (!reader.readsMonitors) {
       expect(sent.status).toBe(REFUSED);
-      expect(refusalOf(sent)).toContain("You do not have permissions");
+      expect(refusalOf(sent)).toBe(MONITOR_READ_REFUSAL);
+      expect(refusalOf(sent)).toMatch(
+        /^You do not have permission to read monitors\. Ask /,
+      );
       expect(JSON.stringify(sent.answer)).not.toContain(TOKEN);
       expect(monitors.repository.find).not.toHaveBeenCalled();
       return;

@@ -78,6 +78,13 @@ interface AgentFilesPin {
   digest: string;
 }
 
+/*
+ * All eight pinned-collector agents below were re-pinned on their existing
+ * versions after standardizing on ONEUPTIME_INGESTION_KEY with silent fallback
+ * to each agent's legacy key variable (#11671): already-installed agents run
+ * the exact same collector and report identical telemetry, so there is nothing
+ * to flag them as outdated for.
+ */
 const AGENT_FILES: Array<AgentFilesPin> = [
   {
     kind: AgentKind.DockerSwarmAgent,
@@ -88,7 +95,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DockerSwarmAgent/inventory-snapshot.sh",
     ],
     version: "0.165.1",
-    digest: "f755745b739b42b607f26468e7845875241f78b173f75bb6ca0f78026262182f",
+    digest: "7f299473c7c5f29fd87db3b291474e95793d21f51970195c5e354db2a6a713f2",
   },
   /*
    * 0.165.1: the compose file hands the AI agent beside the collector its
@@ -102,7 +109,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DatabaseAgent/configs",
     ],
     version: "0.165.1",
-    digest: "039fd2c14810d1715f0745b79f8eaf139deef10ed21a57182bba8d3f43203df4",
+    digest: "38ebadd41c8541ae6ec9e2421a18ef0a287eaf4c5f0db75af1f50b439a3b8c29",
   },
   /*
    * The Proxmox, OpenStack, Ceph and VMware agents' compose files (and
@@ -122,7 +129,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/ProxmoxAgent/otel-collector-config.yaml",
     ],
     version: "0.165.0",
-    digest: "6dc41d1494ae445b5771157c38a5f0b909d1442b057b05e077417bfbbe308f54",
+    digest: "0b2176f64af83d179dd3d40df66904f09e12143c65a25f4bf52283df5685cbc2",
   },
   /*
    * The logs and traces profiles' compose files and collector configs, on
@@ -143,7 +150,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/OpenStackAgent/otel-collector-traces.yaml",
     ],
     version: "0.165.0",
-    digest: "c4592a501b9093088b58b7b0d4bea48020670c8aa9b2eaa0f015905d9f67af9c",
+    digest: "27d0c91d56c92bb1f7218ed9c78479673aed4cb4ede69c01e2bdad352884e7a5",
   },
   {
     kind: AgentKind.CephAgent,
@@ -153,7 +160,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/CephAgent/otel-collector-config.yaml",
     ],
     version: "0.165.0",
-    digest: "99d650c2e41e7c6b0aa8ced03d19889fda875bde3ac90ee2001366b2c435b202",
+    digest: "a75534686b6592b13887aef8c8a1268dff83f81e042fb120e895914bdacc5d7a",
   },
   {
     kind: AgentKind.VMwareAgent,
@@ -163,7 +170,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/VMwareAgent/otel-collector-config.yaml",
     ],
     version: "0.165.0",
-    digest: "7c407ea3f2f25449fbca9ea499409618e46c46d0b0a05ab52237fea8f66a015e",
+    digest: "39f85c2eb2444f1a3429e5f3c81e16a302c5bd4dfc7c4fc20887769fe2b54616",
   },
   /*
    * 0.165.1: NetApp ONTAP, Dell PowerStore and Dell PowerScale beside Pure
@@ -193,7 +200,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/StorageArrayAgent/otel-collector-config.powerscale.yaml",
     ],
     version: "0.165.1",
-    digest: "bb81c6b9720516d41dd1f72cbb53ef71504c2e26791bd68c289abbfdcda896cc",
+    digest: "c02e6914536522df4623a741bcaea7f333a577719a0ca1647b622d72158317b0",
   },
   /*
    * Its files first ship in 18.0.0 (17.3.0 has no XCP-ng agent), so a change
@@ -210,7 +217,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/XcpNgAgent/otel-collector-config.yaml",
     ],
     version: "0.165.0",
-    digest: "9dd74fde038db1905332bad77727731fa9dea223de6e95911fa357aa3c9d5440",
+    digest: "87afc8996dc254c4f4864dccc0e37b18c280f367d924bcca54453e02891dcf11",
   },
 ];
 

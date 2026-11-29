@@ -4246,10 +4246,21 @@ describe("Data Security Integrations", () => {
 
     /*
      * Who changes them, as the model's own access control says: Project
-     * Owners and Admins and the AI rule permissions - no Security role.
+     * Owners and Project Admins, by the roles' own names, and the AI rule
+     * permissions - no Security role.
      */
+    const ownersAndAdmins: string = [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+    ]
+      .map((role: Permission): string => {
+        return `${PermissionHelper.getTitle(role)}s`;
+      })
+      .join(" and ");
+
+    expect(ownersAndAdmins).toBe("Project Owners and Project Admins");
     expect(rules).toContain(
-      "Project Owners and Admins change them, and so does anyone given the AI rule permissions",
+      `${ownersAndAdmins} change them, and so does anyone given the AI rule permissions`,
     );
     const access: string = source(
       "Common/Models/DatabaseModels/AutoRemediationRule.ts",

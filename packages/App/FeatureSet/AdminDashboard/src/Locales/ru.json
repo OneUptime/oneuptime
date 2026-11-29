@@ -4720,5 +4720,7 @@
   "Filter: {{count}} applied": "Фильтр: применено {{count}}",
   "Filter: {{count}} applied_one": "Фильтр: применено {{count}}",
   "Discard unsaved changes?": "Отменить несохранённые изменения?",
-  "Keep Editing": "Продолжить редактирование"
+  "Keep Editing": "Продолжить редактирование",
+  "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
+  "{{label}}:": "{{label}}:"
 }

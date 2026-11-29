@@ -3,6 +3,7 @@ import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEn
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
 import AnalyticsTableColumn from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../Types/AnalyticsDatabase/MetricRecordedValue";
 
 /**
  * Per-(k8s cluster, minute) pre-aggregated rollup of `MetricItemV3` value
@@ -163,7 +164,7 @@ SELECT
   maxState(toFloat64(coalesce(value, sum, 0))) AS valueMaxState,
   maxSimpleState(retentionDate) AS retentionDate
 FROM MetricItemV3
-WHERE k8sClusterEntityKey != ''
+WHERE k8sClusterEntityKey != '' AND ${METRIC_ROW_HAS_RECORDED_VALUE_SQL}
 GROUP BY projectId, name, k8sClusterEntityKey, bucketTime`,
         },
       ],
