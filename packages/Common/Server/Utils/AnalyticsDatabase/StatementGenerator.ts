@@ -481,9 +481,89 @@ export const WATCHLIST_NOT_READ_MESSAGE: string =
   "A watchlist is matched only in a search of security events.";
 
 export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
+  public static readonly EXCEPTION_SCOPE_MAX_OCCURRENCES: number = 10000;
+  public static readonly EXCEPTION_SCOPE_TIME_SLACK_IN_MINUTES: number = 5;
+  public static readonly EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS: number = 7;
+
   public model!: TBaseModel;
   public modelType!: { new (): TBaseModel };
   public database!: ClickhouseDatabase;
+
+  private static toValidDate(value: unknown): Date | null {
+    if (value instanceof Date) {
+      return isNaN(value.getTime()) ? null : value;
+    }
+    if (typeof value === "string" && value.trim().length > 0) {
+      const parsed: Date = OneUptimeDate.fromString(value);
+      return isNaN(parsed.getTime()) ? null : parsed;
+    }
+    return null;
+  }
+
+  /*
+   * Derives time bounds for the `exceptionScope` subquery on
+   * ExceptionInstanceV3 from the outer query's `startTime` (or `time`)
+   * predicate with ±5m slack, falling back to a bounded 7-day window when
+   * the outer query specifies no time filter so the subquery never scans
+   * all retention partitions.
+   */
+  private static resolveExceptionScopeTimeBounds(
+    query: Record<string, unknown>,
+  ): { lowerBound: Date; upperBound: Date } {
+    const rawTime: unknown =
+      query["startTime"] !== undefined ? query["startTime"] : query["time"];
+    let lower: Date | null = null;
+    let upper: Date | null = null;
+
+    if (rawTime instanceof InBetween) {
+      lower = StatementGenerator.toValidDate(rawTime.startValue);
+      upper = StatementGenerator.toValidDate(rawTime.endValue);
+    } else if (
+      rawTime instanceof GreaterThan ||
+      rawTime instanceof GreaterThanOrEqual
+    ) {
+      lower = StatementGenerator.toValidDate(rawTime.value);
+    } else if (
+      rawTime instanceof LessThan ||
+      rawTime instanceof LessThanOrEqual
+    ) {
+      upper = StatementGenerator.toValidDate(rawTime.value);
+    } else if (
+      rawTime &&
+      typeof rawTime === "object" &&
+      (rawTime as Record<string, unknown>)["_type"] === "InBetween"
+    ) {
+      const record: Record<string, unknown> = rawTime as Record<
+        string,
+        unknown
+      >;
+      lower = StatementGenerator.toValidDate(record["startValue"]);
+      upper = StatementGenerator.toValidDate(record["endValue"]);
+    } else {
+      const point: Date | null = StatementGenerator.toValidDate(rawTime);
+      if (point) {
+        lower = point;
+        upper = point;
+      }
+    }
+
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const slack: number =
+      StatementGenerator.EXCEPTION_SCOPE_TIME_SLACK_IN_MINUTES;
+
+    const upperBound: Date = upper
+      ? OneUptimeDate.addRemoveMinutes(upper, slack)
+      : OneUptimeDate.addRemoveMinutes(now, slack);
+
+    const lowerBound: Date = lower
+      ? OneUptimeDate.addRemoveMinutes(lower, -slack)
+      : OneUptimeDate.addRemoveDurationInDays(
+          upper || now,
+          -StatementGenerator.EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS,
+        );
+
+    return { lowerBound, upperBound };
+  }
 
   /*
    * What a condition compiled before the read is handed to read its column
@@ -1259,7 +1339,23 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
           );
         }
 
-        exceptionScopeStatement.append(SQL`)`);
+        const timeBounds: { lowerBound: Date; upperBound: Date } =
+          StatementGenerator.resolveExceptionScopeTimeBounds(
+            query as Record<string, unknown>,
+          );
+
+        exceptionScopeStatement.append(
+          SQL` AND time >= ${{
+            value: timeBounds.lowerBound,
+            type: TableColumnType.Date,
+          }} AND time <= ${{
+            value: timeBounds.upperBound,
+            type: TableColumnType.Date,
+          }}`,
+        );
+        exceptionScopeStatement.append(
+          ` AND retentionDate >= now() ORDER BY time DESC LIMIT ${StatementGenerator.EXCEPTION_SCOPE_MAX_OCCURRENCES})`,
+        );
         whereStatement.append(exceptionScopeStatement);
         continue;
       }

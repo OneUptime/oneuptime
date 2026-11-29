@@ -438,7 +438,7 @@ export default class SloMetricCounting {
     from: Date;
     to: Date;
   }): Statement {
-    return SQL`SELECT metricPointType FROM ${TABLE_NAME} WHERE projectId = ${{
+    const statement: Statement = SQL`SELECT metricPointType FROM ${TABLE_NAME} WHERE projectId = ${{
       type: TableColumnType.ObjectID,
       value: data.projectId,
     }} AND name = ${{
@@ -454,6 +454,16 @@ export default class SloMetricCounting {
       type: TableColumnType.DateTime64,
       value: data.to,
     }} AND retentionDate >= now() ORDER BY time DESC LIMIT 1`;
+
+    statement.append(
+      getQuerySettings({
+        maxExecutionTimeInSeconds: SLO_METRIC_COUNT_TIME_LIMIT_SECONDS,
+        timeoutOverflowMode: "throw",
+        tier: "interactive",
+      }),
+    );
+
+    return statement;
   }
 
   public static async getNewestPointType(data: {

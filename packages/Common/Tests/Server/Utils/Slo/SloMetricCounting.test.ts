@@ -332,7 +332,14 @@ describe("SloMetricCounting.getNewestPointType", () => {
     expect(params).toContain("azure_requests_total");
     expect(params).toContainEqual([SERVICE_A.toString(), SERVICE_B.toString()]);
     expect(sql).toContain("AND retentionDate >= now()");
-    expect(sql).toMatch(/ORDER BY time DESC LIMIT 1$/);
+    expect(sql).toMatch(
+      new RegExp(
+        `ORDER BY time DESC LIMIT 1 SETTINGS max_execution_time = ${SLO_METRIC_COUNT_TIME_LIMIT_SECONDS}, timeout_overflow_mode = 'throw'`,
+      ),
+    );
+    expect(sql).toContain("max_bytes_to_read =");
+    expect(sql).toContain("max_rows_to_read =");
+    expect(sql).toContain("max_result_rows =");
     // Every kind: not only the one the SLO counts.
     expect(sql).not.toContain("metricPointType =");
     expect(params).toContain("2026-10-16 10:00:00.000000000");

@@ -8,6 +8,7 @@ import AnalyticsTableEngine from "../../../../Types/AnalyticsDatabase/AnalyticsT
 import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import AnalyticsTableColumn from "../../../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../../../Types/AnalyticsDatabase/TableColumnType";
+import InBetween from "../../../../Types/BaseDatabase/InBetween";
 import ObjectID from "../../../../Types/ObjectID";
 import { describe, expect, test } from "@jest/globals";
 
@@ -41,6 +42,7 @@ class SpanLikeModel extends AnalyticsBaseModel {
         column("projectId", TableColumnType.ObjectID),
         column("traceId", TableColumnType.Text),
         column("spanId", TableColumnType.Text),
+        column("startTime", TableColumnType.Date),
         column("name", TableColumnType.Text),
       ],
       crudApiPath: new Route("route"),
@@ -92,14 +94,14 @@ describe("StatementGenerator exceptionScope synthetic key", () => {
     });
   };
 
-  test("compiles to a (traceId, spanId) GLOBAL IN subquery pinned to the project", () => {
+  test("compiles to a bounded (traceId, spanId) GLOBAL IN subquery pinned to the project", () => {
     const statement: Statement = where({
       exceptionScope: { fingerprint: FINGERPRINT },
       projectId: new ObjectID(PROJECT_ID),
     });
 
     expect(statement.query).toContain(
-      "AND ({p0:Identifier}, {p1:Identifier}) GLOBAL IN (SELECT traceId, spanId FROM {p2:Identifier} WHERE projectId = {p3:String} AND fingerprint = {p4:String})",
+      "AND ({p0:Identifier}, {p1:Identifier}) GLOBAL IN (SELECT traceId, spanId FROM {p2:Identifier} WHERE projectId = {p3:String} AND fingerprint = {p4:String} AND time >= {p5:DateTime} AND time <= {p6:DateTime} AND retentionDate >= now() ORDER BY time DESC LIMIT 10000)",
     );
     expect(subqueryParams(statement).slice(0, 5)).toEqual([
       "traceId",
@@ -108,6 +110,23 @@ describe("StatementGenerator exceptionScope synthetic key", () => {
       PROJECT_ID,
       FINGERPRINT,
     ]);
+  });
+
+  test("mirrors outer startTime InBetween window onto the exceptionScope subquery with ±5m slack", () => {
+    const statement: Statement = where({
+      projectId: new ObjectID(PROJECT_ID),
+      startTime: new InBetween(
+        new Date("2026-09-13T12:00:00.000Z"),
+        new Date("2026-09-14T12:00:00.000Z"),
+      ),
+      exceptionScope: { fingerprint: FINGERPRINT },
+    });
+
+    expect(statement.query).toContain(
+      "AND retentionDate >= now() ORDER BY time DESC LIMIT 10000)",
+    );
+    expect(subqueryParams(statement)).toContain("2026-09-13 11:55:00");
+    expect(subqueryParams(statement)).toContain("2026-09-14 12:05:00");
   });
 
   test("never emits a plain IN, which multi-shard clusters reject", () => {
@@ -127,7 +146,7 @@ describe("StatementGenerator exceptionScope synthetic key", () => {
     });
 
     expect(statement.query.replace(/\s+/g, " ")).toMatch(
-      /AND fingerprint = \{p\d+:String\} AND primaryEntityId = \{p\d+:String\}\)$/,
+      /AND fingerprint = \{p\d+:String\} AND primaryEntityId = \{p\d+:String\} AND time >= \{p\d+:DateTime\} AND time <= \{p\d+:DateTime\} AND retentionDate >= now\(\) ORDER BY time DESC LIMIT 10000\)$/,
     );
     expect(subqueryParams(statement)).toContain(SERVICE_ID);
   });
@@ -232,7 +251,7 @@ describe("StatementGenerator exceptionScope synthetic key", () => {
     });
 
     expect(statement.query.replace(/\s+/g, " ")).toMatch(
-      /GLOBAL IN \(SELECT traceId, spanId FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND fingerprint IN \(\{p\d+:Array\(String\)\}\)\)/,
+      /GLOBAL IN \(SELECT traceId, spanId FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND fingerprint IN \(\{p\d+:Array\(String\)\}\) AND time >= \{p\d+:DateTime\} AND time <= \{p\d+:DateTime\} AND retentionDate >= now\(\) ORDER BY time DESC LIMIT 10000\)/,
     );
     expect(subqueryParams(statement)).toContainEqual([
       FINGERPRINT,
