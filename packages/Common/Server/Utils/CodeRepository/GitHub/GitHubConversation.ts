@@ -7,6 +7,7 @@ import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import API from "../../../../Utils/API";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import GlobalCache from "../../../Infrastructure/GlobalCache";
+import InMemoryTTLCache from "../../../Infrastructure/InMemoryTTLCache";
 import { GitHubAppName } from "../../../EnvironmentConfig";
 import { GitHubCommentKind } from "../../../../Types/CodeRepository/GitHubCommand";
 import GitHubUtil, { GitHubInstallationToken } from "./GitHub";
@@ -126,11 +127,13 @@ interface CachedInstallationToken {
   expiresAtMilliseconds: number;
 }
 
+const MAX_CACHED_INSTALLATION_TOKENS: number = 2_000;
+
 export default class GitHubConversation {
-  private static tokenCache: Map<string, CachedInstallationToken> = new Map<
-    string,
-    CachedInstallationToken
-  >();
+  private static tokenCache: InMemoryTTLCache<CachedInstallationToken> =
+    new InMemoryTTLCache<CachedInstallationToken>(
+      MAX_CACHED_INSTALLATION_TOKENS,
+    );
 
   /*
    * Whether this pull request's branch lives in a DIFFERENT repository.
@@ -204,11 +207,18 @@ export default class GitHubConversation {
         },
       });
 
-    GitHubConversation.tokenCache.set(installationId, {
-      token: tokenData.token,
-      expiresAtMilliseconds:
-        tokenData.expiresAt.getTime() - TOKEN_EXPIRY_SAFETY_MARGIN_MS,
-    });
+    const expiresAtMilliseconds: number =
+      tokenData.expiresAt.getTime() - TOKEN_EXPIRY_SAFETY_MARGIN_MS;
+    const ttlMs: number = Math.max(1_000, expiresAtMilliseconds - Date.now());
+
+    GitHubConversation.tokenCache.set(
+      installationId,
+      {
+        token: tokenData.token,
+        expiresAtMilliseconds,
+      },
+      ttlMs,
+    );
 
     return tokenData.token;
   }

@@ -18,45 +18,8 @@ SIGN_IMAGES="${SCRIPT_DIR}/../sign_docker_images.sh"
 
 export RETRY_WITH_BACKOFF_DELAYS="0 0"
 
-PASS=0
-FAIL=0
-
-pass() {
-	PASS=$(( PASS + 1 ))
-	echo "  ✅ $1"
-}
-
-fail() {
-	FAIL=$(( FAIL + 1 ))
-	echo "  ❌ $1" >&2
-}
-
-assert_eq() {
-	local expected="$1" actual="$2" what="$3"
-	if [[ "$expected" == "$actual" ]]; then
-		pass "$what"
-	else
-		fail "$what — expected '${expected}', got '${actual}'"
-	fi
-}
-
-assert_contains() {
-	local haystack="$1" needle="$2" what="$3"
-	if [[ "$haystack" == *"$needle"* ]]; then
-		pass "$what"
-	else
-		fail "$what — '${needle}' not found"
-	fi
-}
-
-count_matches() {
-	local file="$1" pattern="$2"
-	if [[ ! -f "$file" ]]; then
-		echo 0
-		return
-	fi
-	grep -c -- "$pattern" "$file" || true
-}
+# shellcheck source=Scripts/GHA/Tests/lib/assertions.sh
+source "${SCRIPT_DIR}/lib/assertions.sh"
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
@@ -162,6 +125,15 @@ echo "── no version ──"
 FAKE_INSPECT_FAIL="" FAKE_COSIGN_FAIL="" run_sign no-version
 assert_eq "1" "$(cat "${WORK_DIR}/status")" "refuses to run without a version"
 assert_eq "0" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "and signs nothing"
+
+echo "── invalid --jobs and sequential mode ──"
+FAKE_INSPECT_FAIL="" FAKE_COSIGN_FAIL="" run_sign bad-jobs --version 14.0.102 --jobs 0
+assert_eq "1" "$(cat "${WORK_DIR}/status")" "refuses --jobs 0"
+assert_contains "$(cat "${WORK_DIR}/out.log")" "positive integer" "explains invalid --jobs"
+
+FAKE_INSPECT_FAIL="" FAKE_COSIGN_FAIL="" run_sign seq --version 14.0.102 --registries "ghcr.io/oneuptime" --jobs 1
+assert_eq "0" "$(cat "${WORK_DIR}/status")" "succeeds with --jobs 1"
+assert_eq "28" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "signs every tag in sequential mode"
 
 echo ""
 echo "sign_docker_images: ${PASS} passed, ${FAIL} failed"

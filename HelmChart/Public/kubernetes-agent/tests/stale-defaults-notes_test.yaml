@@ -133,6 +133,7 @@ tests:
       upgrade: true
     set:
       chartDefaultsVersion: "14.0.12"
+      ebpf.enabled: true
       ebpf.image.tag: v0.13.0
     asserts:
       - matchRegexRaw:
@@ -149,6 +150,7 @@ tests:
       upgrade: true
     set:
       chartDefaultsVersion: "14.0.13"
+      ebpf.enabled: true
       ebpf.contextPropagation: false
     asserts:
       - matchRegexRaw:
@@ -161,6 +163,7 @@ tests:
       upgrade: true
     set:
       chartDefaultsVersion: "14.0.13"
+      ebpf.enabled: true
       ebpf.contextPropagation: null
     asserts:
       - matchRegexRaw:
@@ -187,6 +190,7 @@ tests:
       upgrade: true
     set:
       chartDefaultsVersion: "14.0.13"
+      ebpf.enabled: true
       ebpf.routes.disabledHarvesters: null
     asserts:
       - matchRegexRaw:

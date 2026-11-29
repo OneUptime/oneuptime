@@ -61,7 +61,7 @@ Apri **Prodotti → Risorse → Inventario**. Il suo menu laterale ha queste pag
 | Pagina | Cosa trovi |
 | --- | --- |
 | **Panoramica** | Quanti elementi hai, cosa sono, quanti sono diventati silenziosi e cosa è stato aggiunto più di recente. |
-| **Tutti gli elementi** | Ogni elemento. Cerca per nome, descrizione o chiave d'identità, filtra l'elenco per tipo, fonte, stato o campo personalizzato e aggiungi un elemento a mano. |
+| **Tutti gli elementi** | Ogni elemento. Cerca per nome, descrizione o chiave d'identità, filtra l'elenco per tipo, fonte, stato, posizione o campo personalizzato e aggiungi un elemento a mano. |
 | **Dispositivi gestiti** | Le tue connessioni ai gestori dei dispositivi (Esper, Microsoft Intune, Workspace ONE UEM e SOTI MobiControl), e ogni dispositivo che importano, con il suo stato, il gruppo, il modello e il sistema operativo. |
 | **Topologia** | Come sono collegati gli elementi: i servizi, cosa chiamano e gli host, i pod e i dispositivi su cui girano. |
 | **In silenzio** | Gli elementi di cui non si hanno notizie da più di un giorno: elementi scoperti che non hanno inviato telemetria e dispositivi che hanno smesso di contattare il loro gestore dei dispositivi. |
@@ -71,6 +71,18 @@ Apri **Prodotti → Risorse → Inventario**. Il suo menu laterale ha queste pag
 | **Avanzato → Archiviato** | Gli elementi che hai archiviato. Ripristinali da qui. |
 
 Apri un elemento e il suo menu laterale ha la sua **Panoramica** (tipo, fonte e stato, e ogni attributo osservato su di esso), le sue **Connessioni** e i suoi **Campi personalizzati**; i suoi **Log**, **Tracce**, **Metriche**, **Profili** ed **Eccezioni**; e i suoi **Incidenti**, **Avvisi** e **Manutenzione programmata**. In **Avanzato** ci sono le sue **Impostazioni**, i suoi **Log di audit** e **Elimina elemento**. Le pagine di telemetria mostrano ciò che l'elemento stesso ha inviato. Gli incidenti, gli avvisi e gli eventi di manutenzione sono quelli del servizio, dell'host o del cluster Kubernetes che l'elemento rappresenta; su qualsiasi altro elemento, quelle pagine dicono quale risorsa guardare.
+
+### Dove si trova un elemento
+
+Sotto il suo nome, **Tutti gli elementi** indica dove si trova ogni elemento: l'host ESXi e il cluster di una VM VMware, il cluster e il datacenter di un host ESXi, il namespace e il cluster di un pod. I filtri **Cluster**, **Host** e **Datacenter** restringono l'elenco agli elementi che si trovano in uno o più di essi: ogni VM su `esx-node-07`, ogni host di `cluster-alpha`. Ogni filtro elenca i luoghi in cui si trovano i tuoi elementi, con quanti elementi ci sono in ciascuno; digita un nome per trovarne uno tra migliaia.
+
+| Filtro | Corrisponde a |
+| --- | --- |
+| **Cluster** | Le VM VMware e gli host ESXi in base al loro cluster vSphere, i nodi e i guest Proxmox in base al loro cluster Proxmox, e namespace, nodi, pod e deployment Kubernetes in base al loro cluster Kubernetes |
+| **Host** | Le VM VMware in base al loro host ESXi, e le istanze OpenStack in base al loro hypervisor |
+| **Datacenter** | Le VM VMware, gli host ESXi, i cluster e i datastore in base al loro datacenter vSphere |
+
+OneUptime applica i filtri a tutti gli elementi, non alla pagina che stai guardando, così il conteggio e ogni pagina coincidono per quanti elementi tu abbia. Con **non è** restano gli elementi che non si trovano in nessun luogo di quel tipo, e i filtri si combinano tra loro e con **Tipo**: le VM di un cluster in un datacenter.
 
 ### Dettagli dell'asset
 

@@ -25,11 +25,9 @@ import { CrossSignalQueryParams } from "../../../Common/Utils/Telemetry/CrossSig
 
 /*
  * MetricsCrossSignalPivot imports ModelAPI (service-name resolution) and
- * ProjectUtil, both of which transitively load Common/UI/Config — which
- * reads `window` at import time and throws in this node test environment.
- * Mocking both keeps the import graph browser-free and doubles as the
- * seam for the resolver tests (same pattern as
- * DeviceMonitorLookupUtil.test.ts).
+ * ProjectUtil. Mocking both keeps the network out and is the seam for the
+ * resolver tests: the services' names, and the project they are asked in
+ * (same pattern as DeviceMonitorLookupUtil.test.ts).
  */
 jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
   return {

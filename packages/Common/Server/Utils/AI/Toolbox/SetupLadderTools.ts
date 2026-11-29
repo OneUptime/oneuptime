@@ -45,11 +45,8 @@ import PagingLadderService, {
   PagingLadderSaveResult,
 } from "../../../Services/PagingLadderService";
 import { citationSentence } from "./ReadTableWords";
-import {
-  SETUP_PLAN_ORDER,
-  SetupTestPageTarget,
-  getTestPageOfferForModel,
-} from "./SetupPlan";
+import { SetupTestPageTarget, getTestPageOfferForModel } from "./SetupPlan";
+import { SETUP_PLAN_ORDER } from "./SetupPlanOrder";
 import {
   ObservabilityTool,
   PreparedMutation,

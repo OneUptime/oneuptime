@@ -47,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-Сохраняет API-ключ и адрес как контекст и делает его текущим. См. [Вход](/docs/cli/authentication#вход).
+Проверяет и сохраняет API-ключ и адрес как контекст и делает его текущим. См. [Вход](/docs/cli/authentication#вход).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Аргумент или параметр | Обязателен | Что это | По умолчанию |
 | --- | --- | --- | --- |
-| `<api-key>` | Да | API-ключ вашего проекта | |
-| `<instance-url>` | Да | Адрес вашего OneUptime, например `https://oneuptime.com` | |
+| `[api-key]` | Нет | API-ключ вашего проекта (запрашивается, если не указан) | |
+| `[instance-url]` | Нет | Адрес вашего OneUptime, например `https://oneuptime.com` | |
 | `--context-name <name>` | Нет | Имя, под которым сохраняется контекст | `default` |
+| `--api-key-stdin` | Нет | Прочитать API-ключ из стандартного ввода | |
+| `--skip-verify` | Нет | Сохранить учетные данные без проверки в OneUptime | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Сразу удаляет запись, ничего не спрашивая.
+Удаляет запись. Запрашивает подтверждение в терминале и требует `--force` или `-y` в неинтерактивном режиме.
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Аргумент или параметр | Обязателен | Что это |
 | --- | --- | --- |
 | `<id>` | Да | ID записи |
-| `--force` | Нет | Принимается и ничего не меняет: `delete` никогда не просит подтверждения |
+| `--force` | Нет | Пропустить подтверждение (обязательно в неинтерактивном режиме) |
+| `-y, --yes` | Нет | Пропустить подтверждение (псевдоним `--force`) |
 | `--workflows-run-as <value>` | Нет | Только пользовательские роли: с чем будут выполняться после удаления роли рабочие процессы, которые выполняются с ней, `Default` или `CustomRole`. Роль, с которой выполняются рабочие процессы, удаляется только с этим флагом |
 | `--workflows-run-as-custom-role-id <id>` | Нет | Только пользовательские роли: вместе с `--workflows-run-as CustomRole` другая пользовательская роль, с которой они будут выполняться |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 Выводит каждый вид записей, для которого у CLI есть команда: его команду, названия в единственном и множественном числе, тип и путь в API, а также общее число. JSON даёт для каждого `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` и `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Параметр | Обязателен | Что это | По умолчанию |
 | --- | --- | --- | --- |
 | `--type <type>` | Нет | `database` для записей, `analytics` для телеметрии | Оба |
+| `--search <term>` | Нет | Фильтрует ресурсы по имени команды, имени в единственном или множественном числе, или пути API | |
+
+### `oneuptime doctor`
+
+Проверяет учетные данные CLI, доступность сервера, соответствие версий CLI и сервера, аутентификацию и `/api/admin/health/doctor` при использовании ключа администратора.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Запрашивает и отслеживает журналы приложений с удобными фильтрами по сервису, уровню важности, периоду и тексту.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Параметр | Обязателен | Что это | По умолчанию |
+| --- | --- | --- | --- |
+| `--service <name>` | Нет | Фильтр по имени сервиса или UUID | |
+| `--severity <level>` | Нет | Фильтр по уровню важности: `Trace`, `Debug`, `Information`, `Warning`, `Error` или `Fatal` | |
+| `--since <duration>` | Нет | Относительный период, например `15m`, `1h`, `24h`, `7d`, или метка времени ISO | `1h` |
+| `--search <text>` | Нет | Фильтр записей журнала, содержащих этот текст | |
+| `--limit <n>` | Нет | Максимальное число записей журнала на запрос | `50` |
+| `-f, --follow` | Нет | Продолжать опрос новых записей до прерывания | |
+| `--interval <seconds>` | Нет | Интервал опроса в секундах при включенном `--follow` | `2` |
+
+### `oneuptime completion`
+
+Генерирует скрипт автодополнения оболочки для `bash`, `zsh` или `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Аргумент | Обязателен | Что это |
+| --- | --- | --- |
+| `<shell>` | Да | Целевая оболочка: `bash`, `zsh` или `fish` |
 
 ### `oneuptime version`
 

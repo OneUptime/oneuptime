@@ -9,6 +9,7 @@ import {
 import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * CodeEditor in real browsers. The editor is a transparent textarea over a
@@ -1012,13 +1013,10 @@ test.describe("layout", () => {
     await expectNoSidewaysScroll(page);
 
     for (const id of ["json", "javascript", "sigma"]) {
-      const root: { x: number; width: number } = (await editor(
-        page,
-        id,
-      ).boundingBox())!;
-      const copy: { x: number; width: number } = (await editor(page, id)
-        .getByTestId("code-editor-copy-button")
-        .boundingBox())!;
+      const [root, copy] = (await boxesInOneFrame([
+        editor(page, id),
+        editor(page, id).getByTestId("code-editor-copy-button"),
+      ])) as [FrameBox, FrameBox];
       expect(copy.x + copy.width, id).toBeLessThanOrEqual(root.x + root.width);
     }
   });

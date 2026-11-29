@@ -29,8 +29,9 @@ Om de paar minuten meldt de sonde zich bij vCenter aan met het account dat u heb
 | Wat bereikbaar moet zijn | vCenter via TCP 443, vanaf de sonde | vCenter via TCP 443, vanaf de agent |
 | Grootste vCenter | Ongeveer 48 MiB aan metrieken per verzameling | Geen limiet |
 | ESXi-syslog en de AI-agent | Niet inbegrepen | Inbegrepen |
+| Of een VM nu swapt | De eigen swapsnelheden van vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Berekend uit hoe het geswapte geheugen tussen twee meldingen verandert |
 
-Beide verzenden dezelfde gegevens. U kunt een vCenter op elk moment van de een naar de ander overzetten op de pagina **Instellingen**.
+Beide verzenden dezelfde gegevens, en een sonde voegt de eigen swapsnelheden van vSphere toe, die de collector van de agent niet kan lezen: zie [Geswapt geheugen betekent niet dat er geswapt wordt](/docs/telemetry/vmware#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt). U kunt een vCenter op elk moment van de een naar de ander overzetten op de pagina **Instellingen**.
 
 ## Voordat u begint
 
@@ -84,8 +85,8 @@ Een opgeslagen wachtwoord wordt alleen ooit verzonden naar het adres, via de son
 
 Open de pagina **Instellingen** van de vCenter. De kaart **Gegevensverzameling** biedt **Verzamelen met een sonde** voor een vCenter die de agent verzendt, en **De VMware-agent gebruiken** voor een vCenter die een sonde verzamelt. Overstappen naar de agent vergeet het opgeslagen wachtwoord.
 
-> [!WARNING]
-> Stop de VMware-agent zodra de eerste verzameling door de sonde slaagt. Zolang beide draaien, komt elke metriek twee keer binnen.
+> [!TIP]
+> Stop de VMware-agent zodra de eerste verzameling door de sonde slaagt. Vanaf dan laat OneUptime de metrieken weg die de agent nog voor de vCenter verstuurt, zodat er geen twee keer binnenkomt, en de feed van de vCenter meldt dat één keer per dag zolang ze blijven binnenkomen.
 
 ## Naslag
 

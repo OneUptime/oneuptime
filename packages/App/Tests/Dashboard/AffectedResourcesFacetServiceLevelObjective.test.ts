@@ -26,6 +26,23 @@ jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
+/*
+ * The facet asks PermissionGate whether the reader may read a resource's
+ * archive switch (#11561); the gate's import chain reads `window`. A member
+ * who reads the SLOs reads their switch too (its read permissions are the
+ * table's).
+ */
+jest.mock("Common/UI/Utils/PermissionGate", () => {
+  return {
+    __esModule: true,
+    default: {
+      canReadColumn: (): boolean => {
+        return true;
+      },
+    },
+  };
+});
+
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import buildAffectedResourcesFacet, {
   NO_RESOURCE_ID,

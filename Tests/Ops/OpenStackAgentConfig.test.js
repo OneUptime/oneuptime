@@ -865,7 +865,7 @@ describe("the recording rig", () => {
     expect(script).toMatch(/^\s+\$EXPORTER_FLAGS$/m);
     const readFlags = childProcess.execFileSync(
       "bash",
-      ["-c", `${line[0]}\nprintf '%s' "$EXPORTER_FLAGS"`],
+      ["--norc", "-c", `${line[0]}\nprintf '%s' "$EXPORTER_FLAGS"`],
       { env: { ...process.env, AGENT_DIR: AGENT }, encoding: "utf8" },
     );
     expect(readFlags.trim().split(" ")).toEqual(flags);

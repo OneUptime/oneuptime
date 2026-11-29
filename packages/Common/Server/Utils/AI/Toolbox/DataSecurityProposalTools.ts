@@ -32,7 +32,7 @@ import {
   readDataTypeProposalPlan,
 } from "../../../../Utils/DataSecurity/DataTypeProposal";
 import DataSecurityAiProposalService from "../../../Services/DataSecurityAiProposalService";
-import { DATA_SECURITY_AI_PROPOSAL_PERMISSIONS } from "../../DataSecurity/DataSecurityButtons";
+import { DATA_SECURITY_AI_PROPOSAL_PERMISSIONS } from "../../DataSecurity/DataSecurityButtonPermissions";
 import {
   DATA_SECURITY_PAGE_PATHS,
   getDataSecurityPageTarget,

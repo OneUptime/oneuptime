@@ -31,7 +31,11 @@ import Modal from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  toLabelTerm,
+  Translator,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getDialogWhatFailed } from "Common/UI/Utils/DialogWhatFailed";
 import React, { FunctionComponent, ReactElement, useState } from "react";
@@ -113,6 +117,26 @@ const LINK_WORDS: Record<
 const KIND_LABELS: Record<NetworkEventSourceKind, string> = {
   [NetworkEventSourceKind.Syslog]: translationKey("Syslog"),
   [NetworkEventSourceKind.SnmpTraps]: translationKey("SNMP traps"),
+};
+
+/*
+ * A kind's chip: a label, which starts with a capital in every language.
+ * "SNMP traps" is worded for the middle of a sentence ("traps SNMP"), so
+ * it goes through toLabelTerm (#7607).
+ */
+const getKindLabel: (
+  kind: NetworkEventSourceKind,
+  translator: Translator,
+) => string = (
+  kind: NetworkEventSourceKind,
+  translator: Translator,
+): string => {
+  const label: string = KIND_LABELS[kind];
+
+  return toLabelTerm(
+    translator.translateText(label) || label,
+    translator.language,
+  );
 };
 
 export const LinkSourceModal: FunctionComponent<{
@@ -317,7 +341,7 @@ const NetworkEventSourcesCard: FunctionComponent<ComponentProps> = (
                                 className="flex-shrink-0 whitespace-nowrap rounded-full bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-700 ring-1 ring-gray-200"
                                 data-testid="network-event-source-kind"
                               >
-                                {translator.translateText(KIND_LABELS[kind])}
+                                {getKindLabel(kind, translator)}
                               </span>
                             );
                           },

@@ -48,10 +48,10 @@ const COPY = /^COPY\s+((?:--\S+\s+)*)(\S+)\s+(\S+)$/;
 
 /*
  * Where the served folders live in the repository: the agents', the
- * Kubernetes agent's chart, and the CLI's installer (packages/CLI/Install).
+ * Kubernetes agent's chart, and the CLI/Probe/Runner installers.
  */
 const SERVED_SOURCE =
-  /^\.\/(?:agents|HelmChart|packages\/CLI\/Install)(?:\/|$)/;
+  /^\.\/(?:agents|HelmChart|packages\/(?:CLI|Probe|Runner)\/Install)(?:\/|$)/;
 
 // The COPY instructions of the build stage that take a served folder or file.
 function agentCopies() {

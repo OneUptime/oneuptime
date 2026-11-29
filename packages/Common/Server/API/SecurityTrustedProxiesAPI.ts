@@ -162,6 +162,9 @@ router.post(
               name: loadBalancer.name,
               where: loadBalancer.where,
               addresses: loadBalancer.addresses,
+              // An internet-facing AWS one whose own private addresses could not be read (#11492).
+              arePrivateAddressesUnread:
+                loadBalancer.arePrivateAddressesUnread === true,
             };
           },
         );
@@ -190,6 +193,9 @@ router.post(
               targetGroups: loadBalancer.targetGroups,
               ranges: loadBalancer.ranges,
               areRangesIncomplete: loadBalancer.areRangesIncomplete,
+              // An AWS Network Load Balancer untrusted by its subnets, whole (#11495).
+              areOwnAddressesUnread:
+                loadBalancer.areOwnAddressesUnread === true,
             };
           },
         );

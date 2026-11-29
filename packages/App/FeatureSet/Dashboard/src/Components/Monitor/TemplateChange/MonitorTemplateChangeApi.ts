@@ -18,11 +18,11 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 
 /*
  * The Dashboard's calls to change monitors' template (issues #11260,
- * #11266): one monitor at a time through the template's own routes
- * (MonitorTemplateAPI), many at once through a change the server runs
- * (MonitorTemplateChangeAPI). Every call carries the project's headers, and
- * a non-2xx answer is thrown, so a dialog shows it with
- * API.getFriendlyMessage. React-free: tested from App.
+ * #11266): every link and move, of one monitor or many, through a change the
+ * server runs (MonitorTemplateChangeAPI), and Unlink from Template of one
+ * monitor through the template's own route (MonitorTemplateAPI). Every call
+ * carries the project's headers, and a non-2xx answer is thrown, so a dialog
+ * shows it with API.getFriendlyMessage. React-free: tested from App.
  */
 
 export const MONITOR_TEMPLATE_CHANGE_ROUTES: {
@@ -33,7 +33,6 @@ export const MONITOR_TEMPLATE_CHANGE_ROUTES: {
   autoImportRuleMonitors: (ruleId: string) => string;
   stop: (changeId: string) => string;
   retry: (changeId: string) => string;
-  linkOne: (monitorTemplateId: string, monitorId: string) => string;
   unlinkOne: (monitorTemplateId: string, monitorId: string) => string;
 } = {
   start: "/monitor-template-change/start",
@@ -52,9 +51,6 @@ export const MONITOR_TEMPLATE_CHANGE_ROUTES: {
   },
   retry: (changeId: string): string => {
     return `/monitor-template-change/change/${encodeURIComponent(changeId)}/retry`;
-  },
-  linkOne: (monitorTemplateId: string, monitorId: string): string => {
-    return `/monitor-template/${encodeURIComponent(monitorTemplateId)}/link-monitor/${encodeURIComponent(monitorId)}`;
   },
   unlinkOne: (monitorTemplateId: string, monitorId: string): string => {
     return `/monitor-template/${encodeURIComponent(monitorTemplateId)}/unlink-monitor/${encodeURIComponent(monitorId)}`;

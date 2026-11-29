@@ -970,6 +970,12 @@ describe("an account's inventory, against a fake AWS", () => {
       targetGroups: ["ingress-ip"],
       ranges: ["10.0.1.0/24", "2a05:d018:1:a00::/64", "10.0.2.0/24"],
       areRangesIncomplete: false,
+      /*
+       * The fake's Region lists no network interface of it, so its own
+       * addresses are not known (#11495): its subnets, whole, as before
+       * (AwsInventoryLoadBalancerInterfaces reads them).
+       */
+      areOwnAddressesUnread: true,
     });
   });
 

@@ -7,6 +7,7 @@ import { getModelTypeByName } from "../../../../../Models/DatabaseModels/Index";
 import StatusPage from "../../../../../Models/DatabaseModels/StatusPage";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
+import HeldPermissionsUtil from "../../../../../Types/HeldPermissions";
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
   UserPermission,
@@ -177,7 +178,24 @@ describe("every kind of record the lists' Delete dialogs speak about", () => {
       ]);
 
       expect(refusal).toBeInstanceOf(NotAuthorizedException);
-      expect(refusal!.message).toContain("You need one of these permissions");
+      /*
+       * Refused by the table's own delete permissions, in the words
+       * TablePermission writes (#11058): what may not be done, and who can
+       * give which permission that allows it.
+       */
+      expect(refusal!.message).toBe(
+        HeldPermissionsUtil.getMissingPermissionRefusal({
+          operation: DatabaseRequestType.Delete,
+          records: HeldPermissionsUtil.getRecordsInSentence(new modelType()),
+          permissions: TablePermission.getTablePermission(
+            modelType,
+            DatabaseRequestType.Delete,
+          ),
+        }),
+      );
+      expect(refusal!.message).toMatch(
+        /^You do not have permission to delete .+\. Ask a Project Owner/,
+      );
     },
   );
 

@@ -28,9 +28,10 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  cost.enabled: auto
 tests:
-  # --- On by default ---------------------------------------------------------
-  - it: runs the cost agent, OpenCost and its Prometheus with no values set
+  # --- On with cost.enabled=auto ---------------------------------------------
+  - it: runs the cost agent, OpenCost and its Prometheus when cost.enabled is auto
     asserts:
       - template: templates/deployment-cost-agent.yaml
         hasDocuments:

@@ -28,6 +28,8 @@ Hvert minutt leser sonden hver tilkobling og sender det den leste, til OneUptime
 
 Hver pool registrerer seg etter UUID ved første lesing, slik agentens pooler gjør, og vises under **XCP-ng → Alle pooler**.
 
+Når en lesing mislykkes, får poolene dens ingen nye data før en lesing lykkes igjen. Slik XCP-ng-agenten gjør når en av lesingene dens mislykkes, markerer sonden `xcp_pool_connected` for hver pool som foreldet ved den mislykkede lesingen, så serien slutter der, og den neste lesingen som lykkes, sender alle seriene igjen.
+
 ## Hvilken måte å koble til på
 
 | | Xen Orchestra, fra en sonde | En pools XAPI, fra en sonde | XCP-ng-agenten |
@@ -95,8 +97,10 @@ Kommer ingen sonde for tilkoblingen på 20 minutter, fordi den er frakoblet elle
 
 En pool som XCP-ng-agenten registrerte, overtas av den første tilkoblingen som leser den: historikken fortsetter som én linje, og poolens feed sier at agenten kan stoppes.
 
-> [!WARNING]
-> Stopp XCP-ng-agenten så snart en sonde leser poolene dens. Så lenge begge kjører, kommer hver måling to ganger.
+Fra da av utelater OneUptime målingene agenten fortsatt sender for den poolen, så ingen kommer to ganger, og poolens feed sier én gang om dagen hvor mange som ble utelatt, og hvilken agent som sendte dem. Det agenten sender for poolene ingen sonde leser, beholdes.
+
+> [!TIP]
+> Stopp XCP-ng-agenten så snart en sonde leser alle poolene agenten sender, og feedene til poolene slutter å si fra om det.
 
 For å bytte tilbake åpner du siden **Innstillinger** for poolen. Kortet **Datainnsamling** der tilbyr **Bruk XCP-ng-agenten** for en pool en sonde leser, og **Samle inn med en sonde** for en pool agenten sender. En pool som er byttet tilbake til agenten, blir værende hos den, uansett hva tilkoblingen leser.
 
@@ -123,7 +127,9 @@ Et API-token er valgfritt: Målingene kommer via pluginens hemmelighet, og token
 
 - **Det bare leser.** Et token der brukeren er administrator, eller der rollen kan endre noe, består ikke testen og vises som et problem på siden for tilkoblingen. OneUptime lagrer bare skrivebeskyttede tokener.
 - **Det leser det OneUptime trenger.** Xen Orchestra svarer på en liste en bruker ikke kan lese, med en tom liste, så tokenet må kunne lese alarmer, meldinger og logger for sikkerhetskopier. Den innebygde rollen **Read only** leser alle tre.
-- **Når det utløper.** Xen Orchestra glemmer et token i det øyeblikket det utløper. To uker før sier siden for tilkoblingen og feeden for hver pool den leser, fra om det. Opprett et nytt token for den samme brukeren, og skriv det inn under **Rediger tilkobling**.
+- **Når det utløper.** Xen Orchestra glemmer et token i det øyeblikket det utløper. To uker før, og igjen på den siste dagen, sier siden for tilkoblingen og feeden for hver pool den leser, fra om det, og eierne av de poolene varsles; når de poolene ikke har eiere, varsles Prosjekteierne. Opprett et nytt token for den samme brukeren, og skriv det inn under **Rediger tilkobling**, som lenken i varselet åpner, så stopper varslene.
+
+Hver person velger hvordan de får vite det med **XCP-ng-API-token utløper snart**, under **Brukerinnstillinger → Varslingsinnstillinger**: i utgangspunktet på e-post.
 
 ## Alarmer, HA og sikkerhetskopier
 

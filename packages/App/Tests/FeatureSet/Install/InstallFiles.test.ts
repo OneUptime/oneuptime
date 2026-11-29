@@ -207,6 +207,25 @@ describe("every agent's install script, from this OneUptime's own files", () => 
     expectServedHeaders(reply, "install.sh");
   });
 
+  test("/install/probe and /install/runner serve the Custom Probe and Runner installers", async () => {
+    for (const [route, pkg] of [
+      ["/install/probe", "Probe"],
+      ["/install/runner", "Runner"],
+    ]) {
+      const reply: Reply = await request(app, route);
+
+      expect(reply.status).toBe(200);
+      expect(
+        reply.body.equals(
+          fs.readFileSync(
+            path.join(REPO_ROOT, "packages", pkg, "Install", "install.sh"),
+          ),
+        ),
+      ).toBe(true);
+      expectServedHeaders(reply, "install.sh");
+    }
+  });
+
   test("a trailing slash names the same script, as a browser may add one", async () => {
     const reply: Reply = await request(app, "/install/proxmox-agent/");
 

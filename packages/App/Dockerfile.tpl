@@ -236,9 +236,11 @@ RUN npm run build-frontends:prod
 # Written into FeatureSet/Docs/build and FeatureSet/APIReference/build, which
 # the pruned stages keep (they remove /usr/src/app/build, the type-check's).
 RUN npm run build-docs-css
-# Type-check app source. The JavaScript the image runs is compiled in the
-# pruned stages below, after every bundle is built.
-RUN npm run compile
+# Type-check app server source (not packages/App/Tests, which the pruned stages
+# delete and the Compile workflow type-checks separately via `npm run compile`).
+# The JavaScript the image runs is compiled in the pruned stages below, after
+# every bundle is built.
+RUN npm run compile-server
 # The license terms travel with both images: LICENSE (the Apache License 2.0,
 # after a preamble that carves ee/ out of it) and the NOTICE that repeats that
 # split (the enterprise target adds ee/LICENSE with ee/). Root-owned, so the
@@ -267,9 +269,11 @@ COPY ./agents/XcpNgAgent /usr/src/agents/XcpNgAgent
 COPY ./HelmChart/Public/kubernetes-agent/troubleshoot.sh /usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh
 # The air-gapped image bundle script, served at /install/air-gapped.
 COPY ./HelmChart/AirGap/install.sh /usr/src/HelmChart/AirGap/install.sh
-# The CLI's installer, served at /install/cli: it installs the npm package of
-# this release's version.
+# The CLI, Probe, and Runner installers, served at /install/cli, /install/probe,
+# and /install/runner.
 COPY ./packages/CLI/Install /usr/src/packages/CLI/Install
+COPY ./packages/Probe/Install /usr/src/packages/Probe/Install
+COPY ./packages/Runner/Install /usr/src/packages/Runner/Install
 
 # ---------------------------------------------------------------------------
 # enterprise-build: community-build plus ee/.

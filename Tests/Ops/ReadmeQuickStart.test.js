@@ -266,7 +266,7 @@ describe("running the quick start on config.example.env, up to npm start's secre
         EXPECTED_QUICK_START.indexOf(CONFIG_STEP),
         EXPECTED_QUICK_START.indexOf(COPY_LINE) + 1,
       );
-      copy = spawnSync("bash", ["-e", "-c", step.join("\n")], {
+      copy = spawnSync("bash", ["--norc", "-e", "-c", step.join("\n")], {
         cwd: directory,
         encoding: "utf8",
       });
@@ -380,7 +380,7 @@ describe("running the quick start's step 3, which sets HOST", () => {
       ).map((line) => {
         return line.split(Preflight.HOST_PLACEHOLDER).join(address);
       });
-      const run = spawnSync("bash", ["-e", "-c", steps.join("\n")], {
+      const run = spawnSync("bash", ["--norc", "-e", "-c", steps.join("\n")], {
         cwd: directory,
         encoding: "utf8",
       });

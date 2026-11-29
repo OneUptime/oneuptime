@@ -430,10 +430,11 @@ export function planScrubRuleCandidates(data: {
 }
 
 /*
- * The rule made where no record proves one - a session replay's, whose
- * records are never read for a proof, or a finding kept without its
- * records: the narrowest candidate, as Scrub It always made it - but for a
- * secret in an attribute, the rule that hides the attribute whole. A
+ * The rule made where no record proves one - a finding kept without its
+ * records, records past their retention, a session replay store whose
+ * application is gone: the narrowest candidate, as Scrub It always made
+ * it - but for a secret in an attribute, the rule that hides the attribute
+ * whole. A
  * secret's shapes are many, and the scan may have told this one apart by
  * the key it sits under: a pattern no record proved can miss the very value
  * it was found as, and coverage would still count it scrubbed (#11458).

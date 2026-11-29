@@ -32,11 +32,13 @@ Required flags:
 Optional flags:
 	--registries <list>   Space-separated registries to sign in
 	                      (default: "docker.io/oneuptime ghcr.io/oneuptime")
+	--jobs <n>            Max concurrent signings (default: 8, or SIGN_CONCURRENCY)
 EOF
 }
 
 VERSION=""
 REGISTRIES="docker.io/oneuptime ghcr.io/oneuptime"
+JOBS="${SIGN_CONCURRENCY:-8}"
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -46,6 +48,10 @@ while [[ $# -gt 0 ]]; do
 			;;
 		--registries)
 			REGISTRIES="$2"
+			shift 2
+			;;
+		--jobs)
+			JOBS="$2"
 			shift 2
 			;;
 		-h|--help)
@@ -68,6 +74,11 @@ fi
 
 if [[ -z "${REGISTRIES//[[:space:]]/}" ]]; then
 	echo "--registries names no registry" >&2
+	exit 1
+fi
+
+if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+	echo "--jobs must be a positive integer, got '${JOBS}'" >&2
 	exit 1
 fi
 
@@ -140,39 +151,85 @@ resolve_digest() {
 	[[ -s "$file" ]]
 }
 
-FAILED=()
-SIGNED=0
+TASK_REGISTRIES=()
+TASK_IMAGES=()
+TASK_REFS=()
 
 for image in "${IMAGES[@]}"; do
 	for prefix in "${TAG_PREFIXES[@]}"; do
 		for registry in $REGISTRIES; do
-			ref="${registry}/${image}:${prefix}${VERSION}"
-			digest_file="${WORK_DIR}/digest"
-
-			if ! retry_with_backoff "digest of ${ref}" resolve_digest "$ref" "$digest_file"; then
-				FAILED+=("$ref")
-				continue
-			fi
-
-			digest="$(cat "$digest_file")"
-			case "$digest" in
-				sha256:*) ;;
-				*)
-					echo "❌ ${ref} resolved to '${digest}', which is no digest" >&2
-					FAILED+=("$ref")
-					continue
-					;;
-			esac
-
-			if retry_with_backoff "signature for ${ref}" \
-				cosign sign --yes --recursive "${registry}/${image}@${digest}"; then
-				echo "✅ Signed ${ref} (${digest})"
-				SIGNED=$(( SIGNED + 1 ))
-			else
-				FAILED+=("$ref")
-			fi
+			TASK_REGISTRIES+=("$registry")
+			TASK_IMAGES+=("$image")
+			TASK_REFS+=("${registry}/${image}:${prefix}${VERSION}")
 		done
 	done
+done
+
+sign_one() {
+	local idx="$1"
+	local registry="$2"
+	local image="$3"
+	local ref="$4"
+	local digest_file="${WORK_DIR}/${idx}.digest"
+	local log_file="${WORK_DIR}/${idx}.log"
+	local status_file="${WORK_DIR}/${idx}.status"
+
+	{
+		if ! retry_with_backoff "digest of ${ref}" resolve_digest "$ref" "$digest_file"; then
+			echo "fail" >"$status_file"
+			return 0
+		fi
+
+		local digest
+		digest="$(cat "$digest_file")"
+		case "$digest" in
+			sha256:*) ;;
+			*)
+				echo "❌ ${ref} resolved to '${digest}', which is no digest" >&2
+				echo "fail" >"$status_file"
+				return 0
+				;;
+		esac
+
+		if retry_with_backoff "signature for ${ref}" \
+			cosign sign --yes --recursive "${registry}/${image}@${digest}"; then
+			echo "✅ Signed ${ref} (${digest})"
+			echo "ok" >"$status_file"
+		else
+			echo "fail" >"$status_file"
+		fi
+	} >"$log_file" 2>&1
+}
+
+ACTIVE=0
+PIDS=()
+for idx in "${!TASK_REFS[@]}"; do
+	if (( JOBS == 1 )); then
+		sign_one "$idx" "${TASK_REGISTRIES[$idx]}" "${TASK_IMAGES[$idx]}" "${TASK_REFS[$idx]}"
+	else
+		sign_one "$idx" "${TASK_REGISTRIES[$idx]}" "${TASK_IMAGES[$idx]}" "${TASK_REFS[$idx]}" &
+		PIDS+=("$!")
+		ACTIVE=$(( ACTIVE + 1 ))
+		if (( ACTIVE >= JOBS )); then
+			wait -n || true
+			ACTIVE=$(( ACTIVE - 1 ))
+		fi
+	fi
+done
+
+for pid in "${PIDS[@]+"${PIDS[@]}"}"; do
+	wait "$pid" || true
+done
+
+FAILED=()
+SIGNED=0
+for idx in "${!TASK_REFS[@]}"; do
+	cat "${WORK_DIR}/${idx}.log"
+	if [[ "$(cat "${WORK_DIR}/${idx}.status" 2>/dev/null || echo fail)" == "ok" ]]; then
+		SIGNED=$(( SIGNED + 1 ))
+	else
+		FAILED+=("${TASK_REFS[$idx]}")
+	fi
 done
 
 if (( ${#FAILED[@]} > 0 )); then

@@ -266,6 +266,8 @@ Incident Severity with the same name already exists.
 - `"refusalCode": "name_taken"` : un enregistrement en service le porte. Rien n'a été écrit, si bien que la même requête peut être renvoyée dès que cet enregistrement abandonne le nom : le fournisseur Terraform redemande pendant 30 secondes au plus.
 - `"refusalCode": "name_taken_by_archived"` : seul un enregistrement archivé le porte. Désarchivez cet enregistrement, ou choisissez un autre nom : renvoyer la requête n'y change rien, et le fournisseur Terraform ne la renvoie pas.
 
+Chacun de ces refus contient aussi `takenById`, l'ID de l'enregistrement qui porte le nom, quand votre clé peut le lire, si bien qu'un programme peut ouvrir cet enregistrement, ou l'importer dans Terraform, au lieu de le chercher. Pour un enregistrement que votre clé ne peut pas lire, le refus dit seulement que le nom est pris.
+
 Une mise à jour qui renvoie à un enregistrement son propre nom, quelle que soit la casse, n'est pas un renommage : les enregistrements qui partageaient un nom auparavant peuvent donc toujours être modifiés, et renommés pour se distinguer, mais jamais vers le nom d'un autre enregistrement. Pour les équipes, les étiquettes, les politiques d'astreinte et les plannings d'astreinte, `GET /api/shared-names/team` (ou `label`, `on-call-policy`, `on-call-schedule`) indique lesquels partagent un nom : `{"groups": [["<id>", "<id>"]]}`, chaque groupe réunissant les ID, que votre clé peut lire, des enregistrements dont les noms se lisent de la même façon. Les étiquettes et les politiques d'astreinte archivées sont laissées de côté.
 
 Un projet qui exige des noms uniques, comme le fait un nouveau projet, soumet à la même règle la plupart des autres types que vous nommez, dont les moniteurs, les groupes de moniteurs, les sondes, les modèles, les clés d'API et les pipelines, avec les mêmes codes. Le `requireUniqueNames` du projet dit s'il le fait, et un Propriétaire du projet ou un Administrateur du projet le modifie dans les paramètres du projet, dans le tableau de bord :
@@ -274,7 +276,7 @@ Un projet qui exige des noms uniques, comme le fait un nouveau projet, soumet à
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-Un tel refus contient aussi `takenById`, l'ID de l'enregistrement qui porte le nom, quand votre clé peut le lire. Les enregistrements qui partageaient un nom avant que le projet exige des noms uniques le gardent jusqu'à ce qu'ils soient renommés, et une même mise à jour ne peut pas donner le même nom à plusieurs enregistrements d'un même type. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` indique si un nom est pris avant que vous l'envoyiez, et `GET /api/unique-names/duplicates` liste les noms que le projet porte plusieurs fois, type par type. `GET /api/shared-names/Monitor`, ou le nom de table de tout autre type que le paramètre couvre, indique lesquels de ses enregistrements partagent un nom, comme les listes du tableau de bord les signalent : `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, chaque groupe réunissant au moins deux enregistrements que votre clé peut lire, avec le moment où chacun a été créé. Les enregistrements archivés sont regroupés à part de ceux en service.
+Les enregistrements qui partageaient un nom avant que le projet exige des noms uniques le gardent jusqu'à ce qu'ils soient renommés, et une même mise à jour ne peut pas donner le même nom à plusieurs enregistrements d'un même type. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` indique si un nom est pris avant que vous l'envoyiez, et `GET /api/unique-names/duplicates` liste les noms que le projet porte plusieurs fois, type par type. `GET /api/shared-names/Monitor`, ou le nom de table de tout autre type que le paramètre couvre, indique lesquels de ses enregistrements partagent un nom, comme les listes du tableau de bord les signalent : `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, chaque groupe réunissant au moins deux enregistrements que votre clé peut lire, avec le moment où chacun a été créé. Les enregistrements archivés sont regroupés à part de ceux en service.
 
 #### Des valeurs qu'un autre enregistrement porte déjà
 
@@ -315,6 +317,12 @@ Une valeur est aussi prise au mot. La plage hebdomadaire d'une couche est d'astr
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+Les `workingHours` d'une règle d'astreinte et les `activeHours` d'un critère de moniteur contiennent des plages hebdomadaires de même forme, et sont tenues à leurs jours de la même façon : dans le `workingHoursTimezone` de la règle, ou le `activeHoursTimezone` du critère. Le refus d'un critère nomme d'abord le critère. Celui d'une règle se lit ainsi :
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Où un projet a été acheté

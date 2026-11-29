@@ -31,29 +31,43 @@ import { StepCheck } from "./StepCheck";
  * A new kind of step plugs in here: a StepCheck whose `kind` is the start
  * of the step's key (Utils/SecurityCase/ResponsePlan/ResponsePlanKeys), and
  * whose evidence comes through StepCheckEvidence.
+ *
+ * Listed on first use, never as this module loads: each check is its own
+ * module's, and those reach this one back through the services they read,
+ * so loaded first - BlockAddressStepCheck, say - they left their checks
+ * still loading when this module did, and a list made then held undefined
+ * for them for the life of the process (#11566).
  */
-export const STEP_CHECKS: ReadonlyArray<StepCheck> = [
-  BlockAddressStepCheck,
-  RequestsStepCheck,
-  FalsePositiveStepCheck,
-  ContainUserStepCheck,
-  ContainHostStepCheck,
-  BlockDomainStepCheck,
-  QuarantineFileStepCheck,
-  BlockAddressEverywhereStepCheck,
-  IncidentStepCheck,
-  // The Fix steps (#10347): the route turns the attack away, the password, MFA.
-  FixRouteStepCheck,
-  FixCredentialsStepCheck,
-  FixMfaStepCheck,
-  // What the attack changed on accounts, undone (#10603).
-  FixAccountChangesStepCheck,
-];
+let stepChecks: ReadonlyArray<StepCheck> | null = null;
+
+export function getStepChecks(): ReadonlyArray<StepCheck> {
+  if (!stepChecks) {
+    stepChecks = [
+      BlockAddressStepCheck,
+      RequestsStepCheck,
+      FalsePositiveStepCheck,
+      ContainUserStepCheck,
+      ContainHostStepCheck,
+      BlockDomainStepCheck,
+      QuarantineFileStepCheck,
+      BlockAddressEverywhereStepCheck,
+      IncidentStepCheck,
+      // The Fix steps (#10347): the route turns the attack away, the password, MFA.
+      FixRouteStepCheck,
+      FixCredentialsStepCheck,
+      FixMfaStepCheck,
+      // What the attack changed on accounts, undone (#10603).
+      FixAccountChangesStepCheck,
+    ];
+  }
+
+  return stepChecks;
+}
 
 // The check of a step, by its key; null for a kind OneUptime does not check.
 export function getStepCheck(
   stepKey: string,
-  checks: ReadonlyArray<StepCheck> = STEP_CHECKS,
+  checks: ReadonlyArray<StepCheck> = getStepChecks(),
 ): StepCheck | null {
   return (
     checks.find((check: StepCheck): boolean => {

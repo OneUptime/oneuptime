@@ -1,1 +1,61 @@
-{{- /* Kubernetes Ingress support has been removed. This template intentionally renders nothing. */ -}}
+{{- if and (.Values.ingress).enabled (not .Values.deployment.disableDeployments) }}
+{{- $ingress := .Values.ingress }}
+{{- $defaultServiceName := ternary (printf "%s-nginx" .Release.Name) (printf "%s-app" .Release.Name) .Values.nginx.enabled }}
+{{- $defaultServicePort := ternary (int .Values.nginx.ports.http) (int .Values.app.ports.http) .Values.nginx.enabled }}
+{{- $serviceName := $ingress.serviceName | default $defaultServiceName }}
+{{- $servicePort := $ingress.servicePort | default $defaultServicePort | int }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ printf "%s-ingress" .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ printf "%s-ingress" .Release.Name }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  {{- with $ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if $ingress.className }}
+  ingressClassName: {{ $ingress.className | quote }}
+  {{- end }}
+  {{- with $ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- if $ingress.hosts }}
+    {{- range $ingress.hosts }}
+    - {{- if .host }}
+      host: {{ .host | quote }}
+      {{- end }}
+      http:
+        paths:
+          {{- range (.paths | default (list (dict "path" "/" "pathType" "Prefix"))) }}
+          - path: {{ .path | default "/" | quote }}
+            pathType: {{ .pathType | default "Prefix" }}
+            backend:
+              service:
+                name: {{ $serviceName }}
+                port:
+                  number: {{ $servicePort }}
+          {{- end }}
+    {{- end }}
+    {{- else }}
+    - {{- if .Values.host }}
+      host: {{ .Values.host | quote }}
+      {{- end }}
+      http:
+        paths:
+          - path: "/"
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $serviceName }}
+                port:
+                  number: {{ $servicePort }}
+    {{- end }}
+{{- end }}

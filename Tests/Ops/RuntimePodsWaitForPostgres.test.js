@@ -186,7 +186,7 @@ afterEach(() => {
 function run(script, environment, onOutput = () => {}) {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
-    const child = spawn("bash", ["-c", script], {
+    const child = spawn("bash", ["--norc", "-c", script], {
       env: { PATH: process.env.PATH, ...environment },
     });
     running.add(child);

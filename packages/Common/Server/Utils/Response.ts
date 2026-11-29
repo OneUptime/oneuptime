@@ -655,8 +655,13 @@ export default class Response {
       const csv: string = JsonToCsv.ToCsv(listData.data);
       oneUptimeResponse.status(200).send(csv);
     } else {
-      oneUptimeResponse.status(200).send(listData);
-      oneUptimeResponse.logBody = listData.toJSON(); // To be used in 'auditLog' middleware to log response data;
+      const serializedList: JSONObject = listData.toJSON();
+      oneUptimeResponse.status(200).send(serializedList);
+      oneUptimeResponse.logBody = {
+        count: listData.count.toNumber(),
+        limit: listData.limit.toNumber(),
+        skip: listData.skip.toNumber(),
+      };
     }
   }
 

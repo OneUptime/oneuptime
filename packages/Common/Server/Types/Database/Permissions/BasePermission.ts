@@ -15,12 +15,14 @@ import TeamOwnedRulePermission from "./TeamOwnedRulePermission";
 import PublicPermission from "./PublicPermission";
 import QueryPermission from "./QueryPermission";
 import ReadPermission, { RecordOperation } from "./ReadPermission";
+import RelatedRecordReach from "./RelatedRecordReach";
 import SelectPermission from "./SelectPermission";
 import TablePermission from "./TablePermission";
 import TenantPermission from "./TenantPermission";
 import UserPermissions from "./UserPermission";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
 import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
 import ReadAudience from "../../../../Types/BaseDatabase/ReadAudience";
 import { JSONObject } from "../../../../Types/JSON";
@@ -55,6 +57,16 @@ export interface RecordScopeOptions {
    * column the query filters on narrows the read whatever this says.
    */
   columnsWithheldPerRecord?: ReadonlyArray<string> | undefined;
+  /*
+   * The read leaves a related record's column held to its own read out of
+   * the related records its reader's reach does not keep
+   * (RelatedRecordReach.withholdRelatedColumnsKept, #10472): DatabaseService's
+   * own. Any other read that selects such a column through a relation for a
+   * reader who reads it on some of the related records only is refused it
+   * (QueryPermission.checkRelationQueryPermission): nothing would leave it
+   * out of the others.
+   */
+  relatedColumnsWithheldPerRecord?: boolean | undefined;
 }
 
 export default class BasePermission {
@@ -182,6 +194,7 @@ export default class BasePermission {
             query,
             select,
             props,
+            options,
           );
         }
 
@@ -230,6 +243,10 @@ export default class BasePermission {
    *   - a filter through a relation to a private record, or to a part of
    *     one, matching only the related records the caller sees
    *     (PrivateRecordReadFilter.addToRelationFilters);
+   *   - a filter through a relation by a related record's column that no
+   *     label reads for every reader of the relation, matching only the
+   *     related records the caller reads it on
+   *     (RelatedRecordReach.addToRelationFilters, #10472);
    *   - on an update and a delete, a rule some teams own (an on-call, owner
    *     or workspace notification rule) and its owning teams, only where a
    *     team granting the operation owns it (TeamOwnedRulePermission);
@@ -293,7 +310,7 @@ export default class BasePermission {
      * owns, when grants scoped to Owned stand beside them (LabelGrant) - a
      * condition of their own.
      */
-    if (!new modelType().getAccessControlColumn()) {
+    if (!getCanonicalModelOrNew(modelType).getAccessControlColumn()) {
       for (const grant of AccessControlPermission.getGrantsToNarrowBy(
         operations.map((operation: RecordOperation): LabelGrant => {
           return AccessControlPermission.getLabelGrantForModel(
@@ -340,7 +357,7 @@ export default class BasePermission {
      * of the table reach, and the column on the ones it is read on. A filter
      * on it narrows the read all the same.
      */
-    if (new modelType().getAccessControlColumn()) {
+    if (getCanonicalModelOrNew(modelType).getAccessControlColumn()) {
       const narrowingSelect: Select<TBaseModel> | null =
         type === DatabaseRequestType.Read
           ? AccessControlPermission.getSelectNarrowingRead(
@@ -457,6 +474,20 @@ export default class BasePermission {
     );
 
     /*
+     * A filter through a relation by a column of the related record that is
+     * no label every reader of the relation reads - `{ dataStore: {
+     * riskScore: 91 } }` on a data asset - matches only the related records
+     * the caller reads it on themselves, by their labels, owners and blocks
+     * (#10472): a match says what the column holds. See
+     * RelatedRecordReach.addToRelationFilters.
+     */
+    query = await RelatedRecordReach.addToRelationFilters(
+      modelType,
+      query,
+      props,
+    );
+
+    /*
      * A rule some teams own - an incident on-call rule an oversight team
      * keeps - and its owning teams are changed and deleted only through the
      * teams that own it, and by the project's owners and admins: each team's
@@ -534,7 +565,7 @@ export default class BasePermission {
      */
     ownedTeamLists: Array<Array<ObjectID>>,
   ): Promise<Query<TBaseModel>> {
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     if (!model.canAccessIfCanReadOn) {
       return query;
@@ -953,7 +984,7 @@ export default class BasePermission {
       );
 
     const held: HeldPermissions = TablePermission.getHeldPermissions(props);
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
     const parent: BaseModel = new parentModelType();
 
     const blocked: Permission | undefined = parentReadPermissions.find(

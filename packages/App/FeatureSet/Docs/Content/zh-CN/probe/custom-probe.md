@@ -128,7 +128,7 @@ spec:
 :::
 
 > [!TIP]
-> 需要检查私有地址（如 `http://10.0.0.5/health`）的探测器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允许之前，探测器会拒绝私有地址：参见 [私有网络访问](/docs/self-hosted/private-network-access)。
+> 需要检查私有地址（如 `http://10.0.0.5/health`）的探测器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允许之前，探测器会拒绝私有地址：参见 [私有网络访问](/docs/self-hosted/private-network-access)。 如果不需要在宿主机端口被动接收 Syslog 或流数据，请设置 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 和 `PROBE_NETFLOW_RECEIVER_ENABLED=false`（或使用服务器提供的 `/install/probe` 脚本，它默认关闭这两个监听器）。
 
 ## 更新探测器
 
@@ -440,9 +440,11 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 
 ### 探测器滞后
 
-当探测器的监视器在检查时间过后等待超过 1 分钟、因而检查频率低于设置时，探测器为 **滞后**。此时 **自定义探测器** 表格中探测器的 **状态** 会显示滞后多久，例如 15 分钟：即等待最久的监视器在检查时间过后已等待的时长。探测器页面的 **监视器检查** 也会显示这一点，以及从何时开始。对于自托管 OneUptime 自己运行的探测器，管理员仪表板中的 OneUptime 健康状况会提示这一点。 它轮询的网络设备也是如此：当设备在轮询时间过后等待超过 1 分钟时，探测器的 **状态** 也会显示 **滞后**，探测器页面会显示 **网络设备轮询**，以及滞后多久、从何时开始。全局探测器滞后时会通知主管理员，[探测器状态监控](/docs/monitor/probe-status-monitor) 可以在你自己的探测器滞后时发出警报。
+当探测器的监视器在检查时间过后等待超过 1 分钟、因而检查频率低于设置时，探测器为 **滞后**。此时 **自定义探测器** 表格中探测器的 **状态** 会显示滞后多久，例如 15 分钟：即等待最久的监视器在检查时间过后已等待的时长。探测器页面的 **监视器检查** 也会显示这一点，以及从何时开始。对于自托管 OneUptime 自己运行的探测器，管理员仪表板中的 OneUptime 健康状况也会提示这一点，以及滞后多久、从何时开始。 它轮询的网络设备也是如此：当设备在轮询时间过后等待超过 1 分钟时，探测器的 **状态** 也会显示 **滞后**，探测器页面会显示 **网络设备轮询**，以及滞后多久、从何时开始。全局探测器滞后时会通知主管理员，[探测器状态监控](/docs/monitor/probe-status-monitor) 可以在你自己的探测器滞后时发出警报。
 
-探测器一次最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器（默认 10 个），一有空位就会请求更多。当到期的监视器多于它能检查的数量时，例如很多检查一直运行到超时，它就会滞后。要让它赶上来：
+探测器也可能因为 OneUptime 没有把工作分派给它而滞后：OneUptime 的 App 副本对大多数探测器的工作请求都回复繁忙，所有探测器会同时滞后。此时探测器页面会说明这一点以及从何时开始，而不是告诉你要在探测器上更改什么。探测器上无需做任何更改，一旦 OneUptime 重新分派工作，它就会赶上进度。在自托管 OneUptime 上，管理员仪表板中的 OneUptime 健康状况会列出这些 App 副本的名称，并说明该怎么做，首先是重启它们。主管理员会通过 [故障通知](/docs/emails/email-providers#在邮件或探测器停止时收到通知) 收到通知，这些副本也会各自在日志中写入一行 `Probe alarm:`。
+
+探测器一次最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器（默认 10 个），一有空位就会请求更多。它在每分钟的同一时刻请求监视器；当处理到期的监视器拖到下一分钟时，它此后会在每分钟中更早的时刻请求，因此它的监视器仍会每分钟检查一次。当到期的监视器多于它能检查的数量时，例如很多检查一直运行到超时，它就会滞后。要让它赶上来：
 
 - 更新探测器。较旧的探测器每分钟只请求一次监视器，因此每分钟最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器。
 - 让它一次检查更多监视器：调高 `PROBE_MONITORING_WORKERS`，然后重启探测器。对于自托管 OneUptime 运行的探测器，在 Docker Compose 中是 `config.env` 里的 `GLOBAL_PROBE_1_MONITORING_WORKERS`，在 Helm chart 中是值里该探测器的 `monitoringWorkers`。

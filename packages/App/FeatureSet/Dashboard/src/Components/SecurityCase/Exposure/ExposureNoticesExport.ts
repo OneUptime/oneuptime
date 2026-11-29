@@ -25,7 +25,6 @@ import {
   describeBreachCheckInEnglish,
   describeBreachDeadlineInEnglish,
   EXPOSURE_DRAFT_PART_TITLES,
-  EXPOSURE_DRAFT_PARTS,
   EXPOSURE_NOTICE_PARTS,
   ExposureAssessmentView,
   ExposureDraftSection,
@@ -35,6 +34,7 @@ import {
   ExposureWindowEndKind,
   ExposureWindowStartKind,
   getBreachLawName,
+  getExposureDraftPartsOf,
   isKnownObligation,
   UNCOVERED_LAW_WORDS,
   UncoveredLaw,
@@ -651,7 +651,8 @@ export function getExposureNoticesMarkdown(data: {
   const facts: ReadonlyArray<ComplianceFact> = answer.assessment?.facts || [];
   const cited: Set<string> = new Set();
 
-  for (const part of EXPOSURE_DRAFT_PARTS) {
+  // The assessment's parts: the notice to the data's owner only of a holder (#11513).
+  for (const part of getExposureDraftPartsOf(answer.assessment)) {
     const section: ExposureDraftSection | undefined =
       answer.assessment?.sections[part];
 

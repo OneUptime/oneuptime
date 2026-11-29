@@ -83,6 +83,7 @@ const TEMPLATE = `${AGENT_DIR}/Dockerfile.tpl`;
 const AGENT_ACCESS_TYPES = `${AGENT_DIR}/Common/Types/ResourceAiAgent/ResourceAiAccess.ts`;
 const BUILD_JOB = `${IMAGE}-docker-image-build`;
 const MERGE_JOB = `${IMAGE}-docker-image-merge`;
+const RELEASE_MERGE_JOB = "merge-core-docker-images";
 const PR_BUILD_JOB = `docker-build-${IMAGE}`;
 const RELEASE_VERSION = "${{needs.read-version.outputs.major_minor}}";
 const PLATFORMS = ["linux/amd64", "linux/arm64"];
@@ -481,8 +482,8 @@ describe("release.yml: the resource AI agent image", () => {
       merges.map((merge) => {
         return merge.job;
       }),
-    ).toEqual([MERGE_JOB]);
-    expect(needsOf(jobs[MERGE_JOB])).toEqual(
+    ).toEqual([RELEASE_MERGE_JOB]);
+    expect(needsOf(jobs[RELEASE_MERGE_JOB])).toEqual(
       expect.arrayContaining([BUILD_JOB, "read-version"]),
     );
     expect(mergedTags(merges[0].command)).toEqual([
@@ -490,7 +491,7 @@ describe("release.yml: the resource AI agent image", () => {
       "enterprise-${SANITIZED_VERSION}",
     ]);
     expect(
-      commandsMentioning(jobs[MERGE_JOB], "VERSION=").join("\n"),
+      commandsMentioning(jobs[RELEASE_MERGE_JOB], "VERSION=").join("\n"),
     ).toContain(`VERSION="${RELEASE_VERSION}"`);
   });
 
@@ -503,11 +504,7 @@ describe("release.yml: the resource AI agent image", () => {
       expect.arrayContaining([IMAGE, "app"]),
     );
     expect(needsOf(push)).toEqual(
-      expect.arrayContaining([
-        MERGE_JOB,
-        "app-docker-image-merge",
-        ...RELEASE_E2E_JOBS,
-      ]),
+      expect.arrayContaining([RELEASE_MERGE_JOB, ...RELEASE_E2E_JOBS]),
     );
 
     const commands = commandsMentioning(push, "imagetools create").join("\n");
@@ -533,14 +530,18 @@ describe("release.yml: the resource AI agent image", () => {
   });
 
   test("generate-sboms names its merge, so an SBOM is never taken of a tag that was not pushed", () => {
-    expect(needsOf(jobs["generate-sboms"])).toContain(MERGE_JOB);
+    expect(needsOf(jobs["generate-sboms"])).toContain(RELEASE_MERGE_JOB);
     expect(ancestorsOf(jobs, "generate-sboms").has(BUILD_JOB)).toBe(true);
   });
 
   test("the GitHub release is not published before this image's release tags have moved", () => {
     const waitsFor = ancestorsOf(jobs, "finalize-github-release");
 
-    for (const job of [MERGE_JOB, "push-release-tags", "generate-sboms"]) {
+    for (const job of [
+      RELEASE_MERGE_JOB,
+      "push-release-tags",
+      "generate-sboms",
+    ]) {
       expect({ job, waitedFor: waitsFor.has(job) }).toEqual({
         job,
         waitedFor: true,
@@ -555,7 +556,7 @@ describe("release.yml: the resource AI agent image", () => {
       }),
     );
 
-    expect(Object.keys(own).sort()).toEqual([BUILD_JOB, MERGE_JOB]);
+    expect(Object.keys(own).sort()).toEqual([BUILD_JOB]);
     expect(
       danglingNeeds({ ...jobs }).filter((entry) => {
         return entry.startsWith(`${IMAGE}-`) || entry.includes(`-> ${IMAGE}`);

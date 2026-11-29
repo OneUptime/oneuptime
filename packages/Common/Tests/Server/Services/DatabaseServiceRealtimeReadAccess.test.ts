@@ -1203,7 +1203,14 @@ describe("updating records: who could read them before the write hears about it 
   });
 });
 
-describe("deleting records sends delete events only with the delete workflow trigger", () => {
+/*
+ * A delete is announced whenever the table announces its deletes. It was
+ * announced only beside the delete workflow trigger once, so a table that
+ * triggers no workflows - a pull request linked to a case or a Data
+ * Security issue - said nothing of a delete to the pages open on it
+ * (#11290).
+ */
+describe("deleting records sends delete events whenever the table announces them", () => {
   function deletableIncidents(
     rows: Array<Record<string, unknown>>,
   ): DatabaseService<Incident> {
@@ -1237,8 +1244,8 @@ describe("deleting records sends delete events only with the delete workflow tri
       .mockResolvedValue(NO_READER_ACCESS);
 
     (
-      service.getModel() as unknown as { enableWorkflowOn: unknown }
-    ).enableWorkflowOn = { create: true, update: true };
+      service.getModel() as unknown as { enableRealtimeEventsOn: unknown }
+    ).enableRealtimeEventsOn = { create: true, update: true };
 
     await service.deleteBy({
       query: { projectId: PROJECT_ID },
@@ -1251,6 +1258,57 @@ describe("deleting records sends delete events only with the delete workflow tri
     expect(
       (service.onTriggerRealtime as unknown as jest.SpyInstance).mock.calls,
     ).toEqual([]);
+  });
+
+  test("a table that announces its deletes and triggers no workflows: decided before the delete, and announced to who could read the row", async () => {
+    const service: DatabaseService<Incident> = deletableIncidents([
+      {
+        _id: "a0000000-0000-4000-8000-00000000000a",
+        projectId: PROJECT_ID.toString(),
+      },
+    ]);
+    const decided: RealtimeReadAccess = { ...NO_READER_ACCESS };
+    const snapshot: jest.SpyInstance = jest
+      .spyOn(Realtime, "snapshotReadAccess")
+      .mockResolvedValue(decided);
+    const workflows: jest.SpyInstance = jest.spyOn(
+      service as unknown as { triggerWorkflowAfterWrite: () => Promise<void> },
+      "triggerWorkflowAfterWrite",
+    );
+
+    (
+      service.getModel() as unknown as { enableWorkflowOn: unknown }
+    ).enableWorkflowOn = undefined;
+
+    await service.deleteBy({
+      query: { projectId: PROJECT_ID },
+      limit: 10,
+      skip: 0,
+      props: { isRoot: true, ignoreHooks: true },
+    });
+
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(snapshot.mock.calls[0]![0]).toMatchObject({
+      eventType: ModelEventType.Delete,
+    });
+    const sent: Array<Array<unknown>> = (
+      service.onTriggerRealtime as unknown as jest.SpyInstance
+    ).mock.calls as Array<Array<unknown>>;
+
+    expect(
+      sent.map((call: Array<unknown>): Array<unknown> => {
+        return [String(call[0]), String(call[1]), call[2], call[3]];
+      }),
+    ).toEqual([
+      [
+        "a0000000-0000-4000-8000-00000000000a",
+        PROJECT_ID.toString(),
+        ModelEventType.Delete,
+        { access: decided },
+      ],
+    ]);
+    // Nothing else a workflow trigger does follows it.
+    expect(workflows).not.toHaveBeenCalled();
   });
 
   test("rows of several projects are decided at once, not one project after another", async () => {

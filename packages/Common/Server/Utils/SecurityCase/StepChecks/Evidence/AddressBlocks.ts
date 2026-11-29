@@ -62,15 +62,29 @@ export interface AddressBlockSource {
   }): Promise<Array<AddressBlockEvidence>>;
 }
 
+let addressBlockSources: Array<AddressBlockSource> | null = null;
+
 /*
  * The sources of blocks: the project's Blocklist (#10338, #10562), and AWS
  * WAF's own word - the requests its web ACLs turned away, from those it
  * sampled (#10344). A destination read apart from the Blocklist adds its own.
+ *
+ * Listed on first use, never as this module loads: each source is its own
+ * module's, and loaded first - AwsWafBlockedRequests, say - one leaves this
+ * module to load while it is still loading itself, through the services it
+ * reads; a list made then held undefined for it for the life of the
+ * process (#11566).
  */
-export const ADDRESS_BLOCK_SOURCES: Array<AddressBlockSource> = [
-  SecurityBlocklistAddressBlockSource,
-  AwsWafBlockedRequests,
-];
+export function getAddressBlockSources(): Array<AddressBlockSource> {
+  if (!addressBlockSources) {
+    addressBlockSources = [
+      SecurityBlocklistAddressBlockSource,
+      AwsWafBlockedRequests,
+    ];
+  }
+
+  return addressBlockSources;
+}
 
 // The evidence that the address is blocked: what a destination holds, never what it only records.
 export function getEnforcedAddressBlocks(
@@ -90,7 +104,7 @@ export default class AddressBlocks {
   }): Promise<Array<AddressBlockEvidence>> {
     const blocks: Array<AddressBlockEvidence> = [];
 
-    for (const source of data.sources || ADDRESS_BLOCK_SOURCES) {
+    for (const source of data.sources || getAddressBlockSources()) {
       blocks.push(
         ...(await source.readBlocks({
           projectId: data.projectId,

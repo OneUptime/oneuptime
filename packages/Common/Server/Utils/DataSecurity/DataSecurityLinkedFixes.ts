@@ -29,7 +29,7 @@ import FixProductionVerifier, {
   VerifierRun,
 } from "../AI/CodeFix/FixProductionVerifier";
 import TelemetryLeakFixWatch from "../AI/CodeFix/TelemetryLeakFixWatch";
-import { CODE_HOST_REPOSITORY_SELECT } from "../CodeRepository/CodeHost/CodeHostAccess";
+import { CODE_HOST_REPOSITORY_SELECT } from "../CodeRepository/CodeHost/CodeHostRepositorySelect";
 import LinkedPullRequestFollower, {
   LinkedPullRequestKind,
   PullRequestFollowed,
@@ -37,6 +37,7 @@ import LinkedPullRequestFollower, {
 import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import DataSecurityIssueResolutions from "./DataSecurityIssueResolutions";
+import DataSecurityLinkedFixLive from "./DataSecurityLinkedFixLive";
 
 /*
  * A PERSON'S OWN FIX OF A DATA SECURITY ISSUE, FOLLOWED TO PRODUCTION
@@ -64,7 +65,9 @@ import DataSecurityIssueResolutions from "./DataSecurityIssueResolutions";
  *      infrastructure code once the change is applied.
  *
  * Each step is said on the issue's timeline, never with a value: the pull
- * request's name and link, and what OneUptime does next.
+ * request's name and link, and what OneUptime does next. And each shows on
+ * the issue's How to Fix card as it happens, to whoever has it open and may
+ * read the issue (DataSecurityLinkedFixLive, #11290).
  */
 
 // The most links one run reads the state of.
@@ -215,6 +218,10 @@ export const DATA_SECURITY_ISSUE_PULL_REQUESTS: LinkedPullRequestKind<DataSecuri
         data: data.update as PartialEntity<DataSecurityIssuePullRequest>,
         skipUpdateDateColumn: !data.isChanged,
       });
+    },
+    // Its merge or its close shows on the issue's How to Fix card at once (#11290).
+    announce: async (row: DataSecurityIssuePullRequest): Promise<void> => {
+      await DataSecurityLinkedFixLive.announce(row);
     },
     fieldsWhenMerged: (data: {
       row: DataSecurityIssuePullRequest;

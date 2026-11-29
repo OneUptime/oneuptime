@@ -47,17 +47,19 @@ Jeder Befehl nimmt `-o` und `--json` an, daher lassen die Tabellen unten sie weg
 
 ### `oneuptime login`
 
-Speichert einen API-Schlüssel und eine Adresse als Kontext und macht ihn zum aktuellen. Siehe [Anmelden](/docs/cli/authentication#anmelden).
+Überprüft und speichert einen API-Schlüssel und eine Adresse als Kontext und macht ihn zum aktuellen Kontext. Siehe [Anmelden](/docs/cli/authentication#anmelden).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument oder Option | Erforderlich | Was es ist | Standard |
 | --- | --- | --- | --- |
-| `<api-key>` | Ja | Ein API-Schlüssel Ihres Projekts | |
-| `<instance-url>` | Ja | Die Adresse Ihrer OneUptime-Instanz, etwa `https://oneuptime.com` | |
+| `[api-key]` | Nein | Ein API-Schlüssel Ihres Projekts (wird bei Weglassen abgefragt) | |
+| `[instance-url]` | Nein | Die Adresse Ihrer OneUptime-Instanz, etwa `https://oneuptime.com` | |
 | `--context-name <name>` | Nein | Der Name, unter dem der Kontext gespeichert wird | `default` |
+| `--api-key-stdin` | Nein | Den API-Schlüssel aus der Standardeingabe lesen | |
+| `--skip-verify` | Nein | Zugangsdaten ohne Überprüfung gegen OneUptime speichern | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Löscht einen Datensatz sofort, ohne nachzufragen.
+Löscht einen Datensatz. Fragt im Terminal nach einer Bestätigung und erfordert `--force` oder `-y` im nicht interaktiven Modus.
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Argument oder Option | Erforderlich | Was es ist |
 | --- | --- | --- |
 | `<id>` | Ja | Die ID des Datensatzes |
-| `--force` | Nein | Wird angenommen und ändert nichts: `delete` fragt nie nach einer Bestätigung |
+| `--force` | Nein | Bestätigung überspringen (im nicht interaktiven Modus erforderlich) |
+| `-y, --yes` | Nein | Bestätigung überspringen (Alias für `--force`) |
 | `--workflows-run-as <value>` | Nein | Nur benutzerdefinierte Rollen: womit die Workflows, die mit der Rolle laufen, laufen, sobald sie gelöscht ist, `Default` oder `CustomRole`. Eine Rolle, mit der Workflows laufen, wird nur damit gelöscht |
 | `--workflows-run-as-custom-role-id <id>` | Nein | Nur benutzerdefinierte Rollen: mit `--workflows-run-as CustomRole` die andere benutzerdefinierte Rolle, mit der sie laufen |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 Listet jede Art von Datensatz auf, für die die CLI einen Befehl hat: ihren Befehl, Singular- und Pluralnamen, Typ und API-Pfad, und die Gesamtzahl. JSON gibt für jede `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` und `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Option | Erforderlich | Was es ist | Standard |
 | --- | --- | --- | --- |
 | `--type <type>` | Nein | `database` für Datensätze, `analytics` für Telemetrie | Beide |
+| `--search <term>` | Nein | Filtert Ressourcen nach Befehlsname, Singular- oder Pluralname oder API-Pfad | |
+
+### `oneuptime doctor`
+
+Prüft CLI-Zugangsdaten, Servererreichbarkeit, Versionsabgleich zwischen CLI und Server, Authentifizierung sowie `/api/admin/health/doctor` bei Verwendung eines Admin-Schlüssels.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Fragt Anwendungsprotokolle ab und verfolgt sie live mit Filtern für Dienst, Schweregrad, Zeitraum und Textsuche.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Option | Erforderlich | Was es ist | Standard |
+| --- | --- | --- | --- |
+| `--service <name>` | Nein | Nach Dienstname oder UUID filtern | |
+| `--severity <level>` | Nein | Nach Schweregrad filtern: `Trace`, `Debug`, `Information`, `Warning`, `Error` oder `Fatal` | |
+| `--since <duration>` | Nein | Relative Zeitspanne wie `15m`, `1h`, `24h`, `7d` oder ein ISO-Zeitstempel | `1h` |
+| `--search <text>` | Nein | Protokolleinträge filtern, deren Text diesen Ausdruck enthält | |
+| `--limit <n>` | Nein | Maximale Anzahl von Protokolleinträgen pro Abfrage | `50` |
+| `-f, --follow` | Nein | Weiterhin nach neuen Protokollen abfragen bis zum Abbruch | |
+| `--interval <seconds>` | Nein | Abfrageintervall in Sekunden, wenn `--follow` aktiviert ist | `2` |
+
+### `oneuptime completion`
+
+Erzeugt ein Shell-Vervollständigungsskript für `bash`, `zsh` oder `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Argument | Erforderlich | Was es ist |
+| --- | --- | --- |
+| `<shell>` | Ja | Ziel-Shell: `bash`, `zsh` oder `fish` |
 
 ### `oneuptime version`
 

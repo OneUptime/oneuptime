@@ -277,7 +277,9 @@ describe(`GET ${ROUTE} across projects - which projects`, () => {
     withProps(
       acrossProjectsAs([
         memberOf(PAYMENTS),
-        UserPermissionUtil.getDefaultUserTenantAccessPermission(SSO_LOCKED),
+        UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(
+          SSO_LOCKED,
+        ),
       ]),
     );
 

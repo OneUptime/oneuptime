@@ -19,47 +19,8 @@ GENERATE_SBOMS="${SCRIPT_DIR}/../generate_sboms.sh"
 # would sleep for minutes without testing anything extra.
 export RETRY_REGISTRY_READ_DELAYS="0 0 0"
 
-PASS=0
-FAIL=0
-
-pass() {
-	PASS=$(( PASS + 1 ))
-	echo "  ✅ $1"
-}
-
-fail() {
-	FAIL=$(( FAIL + 1 ))
-	echo "  ❌ $1" >&2
-}
-
-assert_eq() {
-	local expected="$1" actual="$2" what="$3"
-	if [[ "$expected" == "$actual" ]]; then
-		pass "$what"
-	else
-		fail "$what — expected '${expected}', got '${actual}'"
-	fi
-}
-
-assert_contains() {
-	local haystack="$1" needle="$2" what="$3"
-	if [[ "$haystack" == *"$needle"* ]]; then
-		pass "$what"
-	else
-		fail "$what — '${needle}' not found in output"
-	fi
-}
-
-# grep -c prints "0" and still exits 1 when nothing matches, so the obvious
-# `grep -c ... || echo 0` yields two lines. Count in one place instead.
-count_matches() {
-	local file="$1" pattern="$2"
-	if [[ ! -f "$file" ]]; then
-		echo 0
-		return
-	fi
-	grep -c "$pattern" "$file" || true
-}
+# shellcheck source=Scripts/GHA/Tests/lib/assertions.sh
+source "${SCRIPT_DIR}/lib/assertions.sh"
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
@@ -384,6 +345,20 @@ output="$(run_generate "$OUT_DIR" "linux/amd64")" || status=$?
 assert_eq 1 "$status" "rejects an SBOM with zero components"
 assert_contains "$output" "contains zero components" "explains the rejection"
 assert_eq 0 "$(ls "$OUT_DIR"/*.cdx.json 2>/dev/null | wc -l | tr -d ' ')" "leaves no zero-component SBOM behind"
+
+# --- --jobs validation and sequential fallback. ---
+status=0
+output="$(bash "$GENERATE_SBOMS" --version 12.0.27 --output-dir "${WORK_DIR}/out-badjobs" --jobs 0 2>&1)" || status=$?
+assert_eq 1 "$status" "refuses --jobs 0"
+assert_contains "$output" "positive integer" "explains invalid --jobs"
+
+reset_fake_syft_state
+export FAKE_SYFT_FAIL_REF="" FAKE_SYFT_FAIL_TIMES=0 FAKE_SYFT_FAIL_STDERR="" FAKE_SYFT_COMPONENTS=3
+OUT_DIR="${WORK_DIR}/out-seq"
+status=0
+output="$(bash "$GENERATE_SBOMS" --version 12.0.27 --output-dir "$OUT_DIR" --platforms "linux/amd64" --jobs 1 2>&1)" || status=$?
+assert_eq 0 "$status" "succeeds with --jobs 1"
+assert_eq "$EXPECTED_SBOMS_PER_PLATFORM" "$(ls "$OUT_DIR"/*.cdx.json 2>/dev/null | wc -l | tr -d ' ')" "writes every SBOM in sequential mode"
 
 echo ""
 if (( FAIL > 0 )); then

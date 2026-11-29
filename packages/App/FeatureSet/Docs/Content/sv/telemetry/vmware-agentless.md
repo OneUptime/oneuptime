@@ -29,8 +29,9 @@ Med några minuters mellanrum loggar sonden in på vCenter med kontot du sparade
 | Vad den behöver nå | vCenter på TCP 443, från sonden | vCenter på TCP 443, från agenten |
 | Största vCenter | Ungefär 48 MiB mätvärden per insamling | Ingen gräns |
 | ESXi-syslog och AI-agenten | Ingår inte | Ingår |
+| Om en VM swappar just nu | vSpheres egna swaphastigheter (`mem.swapoutRate`, `mem.swapinRate`) | Uträknat utifrån hur dess swappade minne ändras mellan två rapporter |
 
-Båda skickar samma data. Du kan byta en vCenter från den ena till den andra när som helst på dess sida **Inställningar**.
+Båda skickar samma data, och en sond lägger till vSpheres egna swaphastigheter, som agentens collector inte kan läsa: se [Swappat minne betyder inte att något swappas](/docs/telemetry/vmware#swappat-minne-betyder-inte-att-något-swappas). Du kan byta en vCenter från den ena till den andra när som helst på dess sida **Inställningar**.
 
 ## Innan du börjar
 
@@ -84,8 +85,8 @@ Ett sparat lösenord skickas bara någonsin till den adress, genom den sond och 
 
 Öppna vCenterns sida **Inställningar**. Dess kort **Datainsamling** erbjuder **Samla in med en sond** för en vCenter som agenten skickar, och **Använd VMware-agenten** för en som en sond samlar in. Byte till agenten glömmer det sparade lösenordet.
 
-> [!WARNING]
-> Stoppa VMware-agenten så snart sondens första insamling lyckas. Medan båda körs kommer varje mätvärde två gånger.
+> [!TIP]
+> Stoppa VMware-agenten så snart sondens första insamling lyckas. Från och med då utelämnar OneUptime de mätvärden som agenten fortfarande skickar för vCentern, så att inget kommer två gånger, och vCenterns flöde säger det en gång om dagen så länge de fortsätter att komma.
 
 ## Referens
 

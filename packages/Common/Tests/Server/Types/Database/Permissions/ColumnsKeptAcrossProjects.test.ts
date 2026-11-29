@@ -1,16 +1,11 @@
 import AccessControlPermission, {
   ColumnKeptToLabels,
-  RelatedColumnsKeptToLabels,
 } from "../../../../../Server/Types/Database/Permissions/AccessControlPermission";
 import Query from "../../../../../Server/Types/Database/Query";
 import Monitor from "../../../../../Models/DatabaseModels/Monitor";
-import NetworkDevice from "../../../../../Models/DatabaseModels/NetworkDevice";
-import Probe from "../../../../../Models/DatabaseModels/Probe";
-import BaseModel from "../../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../../../../Types/BaseDatabase/SortOrder";
 import PermissionScope from "../../../../../Types/Database/AccessControl/PermissionScope";
-import Dictionary from "../../../../../Types/Dictionary";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../../../Types/Permission";
@@ -26,14 +21,13 @@ import { describe, expect, test } from "@jest/globals";
  *     project, with each project's own rows; the rows withheld by their own
  *     project's grant, and a row read without its project left without
  *     every such column;
- *   - which related columns a select through a relation keeps to labels -
- *     only those held to their own read there - and the related records
- *     withheld outside the grant;
  *   - an order by a column kept to labels in any of the projects a read
  *     crosses is refused.
  *
- * ReadsWithholdPerRecordPostgres shows the same through the services, on a
- * migrated Postgres.
+ * A select through a relation of a column held to its own read is weighed
+ * by the related records' labels, owners and blocks (RelatedRecordReach,
+ * #10472): RelatedRecordReach.test.ts. ReadsWithholdPerRecordPostgres shows
+ * the same through the services, on a migrated Postgres.
  */
 
 const FIRST: ObjectID = new ObjectID("11438000-0000-4000-8000-000000000001");
@@ -46,8 +40,6 @@ const LABEL_X: ObjectID = new ObjectID("11438000-0000-4000-8000-0000000000a1");
 const MONITOR_A: string = "11438000-0000-4000-8000-0000000000c1";
 const MONITOR_B: string = "11438000-0000-4000-8000-0000000000c2";
 const MONITOR_C: string = "11438000-0000-4000-8000-0000000000c3";
-const PROBE_A: string = "11438000-0000-4000-8000-0000000000d1";
-const PROBE_B: string = "11438000-0000-4000-8000-0000000000d2";
 
 function row(
   permission: Permission,
@@ -268,180 +260,5 @@ describe("a read across projects: the columns kept to labels, project by project
         acrossProjects(MEMBER_OVER_PROJECT, MEMBER_OVER_PROJECT),
       );
     }).not.toThrow();
-  });
-});
-
-describe("a select through a relation of a column held to its own read", () => {
-  const READ_DEVICES_AND_LABELLED_PROBES: Array<UserPermission> = [
-    row(Permission.ReadNetworkDevice, { scope: PermissionScope.All }),
-    row(Permission.ReadProjectProbe, {
-      scope: PermissionScope.Labels,
-      labelIds: [LABEL_X],
-    }),
-  ];
-
-  test("a probe's trap report, read on some labels only, is kept to them; its name - the relation's - is not", () => {
-    const kept: Array<RelatedColumnsKeptToLabels> =
-      AccessControlPermission.getRelatedColumnsKeptToLabels(
-        NetworkDevice,
-        {
-          name: true,
-          probe: { _id: true, name: true, snmpTrapReceiver: true },
-        },
-        inProject(READ_DEVICES_AND_LABELLED_PROBES),
-      );
-
-    expect(kept.length).toBe(1);
-    expect(kept[0]!.relation).toBe("probe");
-    expect(kept[0]!.relatedModelType).toBe(Probe);
-    expect(
-      kept[0]!.kept.map((column: ColumnKeptToLabels): string => {
-        return column.column;
-      }),
-    ).toEqual(["snmpTrapReceiver"]);
-  });
-
-  test("read over the whole project: nothing kept", () => {
-    expect(
-      AccessControlPermission.getRelatedColumnsKeptToLabels(
-        NetworkDevice,
-        { probe: { snmpTrapReceiver: true } },
-        inProject([
-          row(Permission.ReadNetworkDevice, { scope: PermissionScope.All }),
-          row(Permission.ReadProjectProbe, { scope: PermissionScope.All }),
-        ]),
-      ),
-    ).toEqual([]);
-  });
-
-  test("nothing for root, for a read across projects (weighed project by project), or a select of no relation", () => {
-    expect(
-      AccessControlPermission.getRelatedColumnsKeptToLabels(
-        NetworkDevice,
-        { probe: { snmpTrapReceiver: true } },
-        { isRoot: true },
-      ),
-    ).toEqual([]);
-    expect(
-      AccessControlPermission.getRelatedColumnsKeptToLabels(
-        NetworkDevice,
-        { name: true },
-        inProject(READ_DEVICES_AND_LABELLED_PROBES),
-      ),
-    ).toEqual([]);
-
-    const props: DatabaseCommonInteractionProps = acrossProjects(
-      READ_DEVICES_AND_LABELLED_PROBES,
-      [
-        row(Permission.ReadNetworkDevice, { scope: PermissionScope.All }),
-        row(Permission.ReadProjectProbe, { scope: PermissionScope.All }),
-      ],
-    );
-
-    expect(
-      AccessControlPermission.getRelatedColumnsKeptToLabels(
-        NetworkDevice,
-        { probe: { snmpTrapReceiver: true } },
-        props,
-      ),
-    ).toEqual([]);
-    expect(
-      Array.from(
-        AccessControlPermission.getRelatedColumnsKeptToLabelsByProject(
-          NetworkDevice,
-          { probe: { snmpTrapReceiver: true } },
-          props,
-        ).keys(),
-      ),
-    ).toEqual([FIRST.toString().toLowerCase()]);
-  });
-
-  test("the related records the grant does not reach are read without the column; those it reaches keep it", async () => {
-    const device: (
-      id: string,
-      probeId: string | null,
-    ) => Dictionary<unknown> = (
-      id: string,
-      probeId: string | null,
-    ): Dictionary<unknown> => {
-      return {
-        _id: id,
-        probe: probeId
-          ? { _id: probeId, name: probeId, snmpTrapReceiver: { port: 162 } }
-          : null,
-      };
-    };
-
-    const rows: Array<Dictionary<unknown>> = [
-      device(MONITOR_A, PROBE_A),
-      device(MONITOR_B, PROBE_B),
-      device(MONITOR_C, null),
-    ];
-    const asked: Array<string> = [];
-    const props: DatabaseCommonInteractionProps = inProject(
-      READ_DEVICES_AND_LABELLED_PROBES,
-    );
-
-    await AccessControlPermission.withholdRelatedColumnsKeptToLabels({
-      modelType: NetworkDevice,
-      rows: rows as unknown as Array<NetworkDevice>,
-      kept: AccessControlPermission.getRelatedColumnsKeptToLabels(
-        NetworkDevice,
-        { probe: { snmpTrapReceiver: true } },
-        props,
-      ),
-      props: props,
-      findRelatedIds: async (
-        relatedModelType: { new (): BaseModel },
-        query: Query<BaseModel>,
-      ): Promise<Array<string>> => {
-        expect(relatedModelType).toBe(Probe);
-        asked.push(JSON.stringify(query));
-        return [PROBE_B];
-      },
-    });
-
-    expect(
-      (rows[0]!["probe"] as Dictionary<unknown>)["snmpTrapReceiver"],
-    ).toBeUndefined();
-    expect((rows[0]!["probe"] as Dictionary<unknown>)["name"]).toBe(PROBE_A);
-    expect(
-      (rows[1]!["probe"] as Dictionary<unknown>)["snmpTrapReceiver"],
-    ).toEqual({
-      port: 162,
-    });
-    expect(rows[2]!["probe"]).toBeNull();
-
-    // One lookup, of both probes at once.
-    expect(asked.length).toBe(1);
-    expect(asked[0]).toContain(PROBE_A);
-    expect(asked[0]).toContain(PROBE_B);
-  });
-
-  test("a related record read without its id is left without the column", async () => {
-    const rows: Array<Dictionary<unknown>> = [
-      { _id: MONITOR_A, probe: { name: "x", snmpTrapReceiver: { port: 162 } } },
-    ];
-    const props: DatabaseCommonInteractionProps = inProject(
-      READ_DEVICES_AND_LABELLED_PROBES,
-    );
-
-    await AccessControlPermission.withholdRelatedColumnsKeptToLabels({
-      modelType: NetworkDevice,
-      rows: rows as unknown as Array<NetworkDevice>,
-      kept: AccessControlPermission.getRelatedColumnsKeptToLabels(
-        NetworkDevice,
-        { probe: { snmpTrapReceiver: true } },
-        props,
-      ),
-      props: props,
-      findRelatedIds: async (): Promise<Array<string>> => {
-        return [];
-      },
-    });
-
-    expect(
-      (rows[0]!["probe"] as Dictionary<unknown>)["snmpTrapReceiver"],
-    ).toBeUndefined();
   });
 });

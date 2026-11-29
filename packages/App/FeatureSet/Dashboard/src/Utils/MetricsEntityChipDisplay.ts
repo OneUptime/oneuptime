@@ -20,7 +20,7 @@ import {
   getTelemetryEntityDisplay,
   getTelemetryEntityTypeLabel,
   withTelemetryEntityChipMarks,
-} from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+} from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import { ATTRIBUTE_FACET_PREFIX } from "../Components/Metrics/MetricsSearchQuery";
 import {
   describeLockedAttributeFilter,

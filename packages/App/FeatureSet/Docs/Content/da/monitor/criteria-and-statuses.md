@@ -140,6 +140,8 @@ Når intet kriterium, der ændrer status, matcher, beholder en monitor, som et k
 
 **Evaluér kun disse kriterier på bestemte dage og tidspunkter** angiver dagene, **Starttidspunkt** og **Sluttidspunkt** samt **Tidszone**, som starter som din. Uden for disse tider springes kriteriet over som et deaktiveret kriterium: det matcher intet, så det, det åbnede, løses, og evalueringsloggen siger, at det var uden for sine tider. Tiderne læses på den tidszones ur, så 08:00 forbliver 08:00, når uret stilles, og tider, der slutter tidligere, end de starter, løber ind i næste morgen.
 
+Aktive timer, der skrives med API'et, Terraform eller MCP-serveren, ligger på de dage, de nævner: hvert ugentligt tidsrums `startTime` og `endTime` skal falde på dets `startDay` og `endDay` i kriteriets `activeHoursTimezone`, ellers afvises skrivningen med en `400`, der nævner kriteriet og tidsrummet og giver et tidspunkt på den nævnte dag, der kan sendes. En dag, der udelades, udfyldes ud fra tiden. En opgradering af OneUptime flyttede hvert gemt tidsrum, hvis tider faldt på en anden dag end den, det nævnte, og ikke på den dag i nogen tidszone, over på den dag, det nævner, på samme klokkeslæt, og sagde det i monitorens feed. Et tidsrum, som en tidszone kunne forklare, forblev uændret, så kriteriet evalueres som hidtil: kriteriet viser **Aktive timer at tjekke** ved siden af sine tider, og dets indstillinger fortæller, hvad tidsrummet blev gemt som. Vælg de dage, du mener, og gem derefter monitoren.
+
 ## Hvornår hændelser og advarsler åbner og lukker
 
 Et kriterium, der erklærer hændelser, åbner én, når det matcher. Når monitoren kommer sig, lukker hændelsen af sig selv, hvis kriteriet siger det.
@@ -352,7 +354,7 @@ Advarslens kriterium ændrer ingen status, så det holder ikke monitoren i den s
 :::
 
 :::details Hændelsen forbliver åben, efter at monitoren er kommet sig
-Åbn hændelsens kriterium, og fold **Flere felter** ud i dens hændelse: **Løs hændelse automatisk** skal være slået til. Sletter du en hændelses kriterium, eller synkroniserer du en skabelon, der ikke længere har det, løses hændelsen, hvis den var sat til at blive løst af sig selv. En, der stod åben efter et kriterium, der blev slettet tidligere, eller som skal løses manuelt, løser du selv.
+Åbn hændelsens kriterium, og fold **Flere felter** ud i dens hændelse: **Løs hændelse automatisk** skal være slået til. Sletter du en hændelses kriterium, eller synkroniserer du en skabelon, der ikke længere har det, løses hændelsen, hvis den var sat til at blive løst af sig selv, og det samme sker, når du tager hændelsen ud af et kriterium, du beholder, via API'et, Terraform eller en skabelons synkronisering. En, der stod åben efter en sådan ændring i en tidligere version af OneUptime, eller som skal løses manuelt, løser du selv.
 :::
 
 :::details Sletteknappen for Offline er låst

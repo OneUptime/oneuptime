@@ -73,6 +73,7 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Уже используете обратный прокси, например Caddy, Nginx или балансировщик нагрузки? Оставьте `PROVISION_SSL=false`, задайте `HTTP_PROTOCOL=https` и `TRUSTED_PROXY_HOPS=2` и прочитайте [Ваш собственный обратный прокси](/docs/installation/docker-compose#ваш-собственный-обратный-прокси).

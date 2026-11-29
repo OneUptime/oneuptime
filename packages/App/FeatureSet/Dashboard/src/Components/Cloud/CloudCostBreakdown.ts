@@ -13,10 +13,10 @@ import { CloudCostDimension, CloudCostRestKind } from "./CloudCostReads";
  * "Where the money goes" lists what cost the most in a period - this
  * month, last month or the last 30 days, in UTC days as the clouds bill -
  * by service, Region, account or resource, by App Platforms environment
- * or app, or by a tag's value. A breakdown by environment, app or tag
- * lists only those, and says under the list what the rest of the spend
- * came to. React-free: App tests read the windows and the names a
- * breakdown's keys are drawn with.
+ * or app, by a tag's value, or by a cost view's groups. A breakdown by
+ * environment, app, tag or group lists only those, and says under the
+ * list what the rest of the spend came to. React-free: App tests read the
+ * windows and the names a breakdown's keys are drawn with.
  */
 
 export enum CloudCostPeriod {
@@ -69,6 +69,65 @@ export const CLOUD_COST_DIMENSION_OPTIONS: Array<{
   // A cost view's groups: teams, products, cost centers (CloudCostView).
   { label: translationKey("Cost groups"), value: "group" },
 ];
+
+/*
+ * The breakdowns "Where the money goes" offers: every one, but on an
+ * account's own Costs no Accounts choice - the page is one account's.
+ */
+export function getCloudCostDimensionOptions(isOneAccount: boolean): Array<{
+  label: string;
+  value: CloudCostDimension;
+}> {
+  return CLOUD_COST_DIMENSION_OPTIONS.filter(
+    (option: { value: CloudCostDimension }): boolean => {
+      return !isOneAccount || option.value !== "cloudAccountId";
+    },
+  );
+}
+
+/*
+ * HOW THE CARD'S DESCRIPTION NAMES EACH BREAKDOWN (#11570).
+ *
+ * "Where the money goes" says in one sentence what it breaks the spend
+ * down by (BREAKDOWN_DESCRIPTION, and BREAKDOWN_DESCRIPTION_ONE_ACCOUNT on
+ * an account's own Costs, which offers no Accounts choice). The sentence
+ * is written by hand, so it can fall behind the choices: Cost groups came
+ * after it, and it named seven of the eight in every language.
+ *
+ * Each breakdown says here how the sentence names it, as the English
+ * writes it in the middle of the sentence. A Record over every breakdown,
+ * so a new one does not compile until it says how the description names
+ * it, and CloudCostBreakdownDescription holds each description to naming
+ * every breakdown its card offers, and no other.
+ */
+export const BREAKDOWN_NAMED_IN_DESCRIPTION: Readonly<
+  Record<CloudCostDimension, string>
+> = {
+  service: "service",
+  region: "Region",
+  cloudAccountId: "account",
+  resourceId: "resource",
+  environment: "App Platforms environment",
+  app: "app",
+  tag: "tag",
+  group: "cost group",
+};
+
+// "Where the money goes", in a sentence: every choice it offers.
+export const BREAKDOWN_DESCRIPTION: string = translationKey(
+  "What cost the most: by service, Region, account or resource, by App Platforms environment or app, by tag, or by cost group.",
+);
+// On an account's own Costs, which has no Accounts choice.
+export const BREAKDOWN_DESCRIPTION_ONE_ACCOUNT: string = translationKey(
+  "What cost the most: by service, Region or resource, by App Platforms environment or app, by tag, or by cost group.",
+);
+
+// The description over the choices the card offers (getCloudCostDimensionOptions).
+export function getBreakdownDescription(isOneAccount: boolean): string {
+  return isOneAccount
+    ? BREAKDOWN_DESCRIPTION_ONE_ACCOUNT
+    : BREAKDOWN_DESCRIPTION;
+}
 
 /*
  * What a breakdown by environment, app or tag says under its list: what

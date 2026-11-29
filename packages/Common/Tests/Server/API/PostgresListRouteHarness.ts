@@ -13,19 +13,23 @@ import {
 } from "../../../Server/Utils/Express";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import MonitorLatestArrivals from "../../../Server/Utils/Monitor/MonitorLatestArrivals";
+import MultiTenantQuery from "../../../Server/Utils/MultiTenantQuery";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import Response from "../../../Server/Utils/Response";
 import Entities from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import Dictionary from "../../../Types/Dictionary";
+import NotFoundException from "../../../Types/Exception/NotFoundException";
 import { JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import JSONWebTokenData from "../../../Types/JsonWebTokenData";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
+import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import { showProjectInTab } from "../../Helpers/TabProjectPermissions";
 import { getJestSpyOn } from "../../Spy";
 import { jest } from "@jest/globals";
 import { DataSource } from "typeorm";
@@ -96,10 +100,49 @@ export interface ListRequest {
   projectId?: ObjectID | undefined;
 }
 
+export interface ItemRequest {
+  // The model's route, as its crudApiPath names it: "/project".
+  path: string;
+  id: ObjectID;
+  select: Dictionary<unknown>;
+  // Who asks, and in which project.
+  userId?: ObjectID | undefined;
+  projectId?: ObjectID | undefined;
+  /*
+   * Asked with one of the project's API keys instead of as the person
+   * (the `apikey` header): the key's own middleware builds its set.
+   */
+  apiKey?: ObjectID | undefined;
+}
+
+/*
+ * A list across every project the person is a member of (#11653): the
+ * `is-multi-tenant-query` header, and no project, as the Dashboard and the
+ * mobile app send it. Each project answers with its own permissions.
+ */
+export interface AcrossProjectsListRequest {
+  path: string;
+  query: Dictionary<unknown>;
+  select: Dictionary<unknown>;
+  sort?: Dictionary<unknown> | undefined;
+  limit: number;
+  skip?: number | undefined;
+  userId: ObjectID;
+}
+
+// The Dashboard's own handling of an answer's headers: it keeps the permission snapshots they carry.
+type AnswerHeadersHandler = {
+  onResponseSuccessHeaders: (
+    headers: Dictionary<string>,
+  ) => Promise<Dictionary<string>>;
+};
+
 export default class PostgresListRouteHarness {
   public readonly schema: string;
   private readonly tables: Array<string>;
   private dataSource: DataSource | null = null;
+  // The headers the last answer set (res.set), by name.
+  private lastAnswerHeaders: Dictionary<string> = {};
 
   public constructor(data: { schemaPrefix: string; tables: Array<string> }) {
     this.schema = `${data.schemaPrefix}_${ObjectID.generate()
@@ -171,6 +214,15 @@ export default class PostgresListRouteHarness {
 
     // Permissions are read from the tables every time: nothing is cached.
     getJestSpyOn(GlobalCache, "getJSONObject").mockResolvedValue(null as never);
+    // A request across projects reads every project's set at once (#11653).
+    getJestSpyOn(GlobalCache, "getJSONObjects").mockImplementation((async (
+      _namespace: string,
+      keys: Array<string>,
+    ): Promise<Array<null>> => {
+      return keys.map((): null => {
+        return null;
+      });
+    }) as never);
     getJestSpyOn(GlobalCache, "setJSON").mockResolvedValue(undefined as never);
     getJestSpyOn(GlobalCache, "deleteKey").mockResolvedValue(
       undefined as never,
@@ -356,6 +408,83 @@ export default class PostgresListRouteHarness {
   public async list<TModel extends BaseModel = BaseModel>(
     request: ListRequest & { userId: ObjectID; projectId: ObjectID },
   ): Promise<ListedPage<TModel>> {
+    return await this.sendList<TModel>(request, {
+      authorization: `Bearer ${request.userId.toString()}`,
+      tenantid: request.projectId.toString(),
+    });
+  }
+
+  /*
+   * A list across every project the person is a member of (#11653):
+   * POST <path>/get-list with the is-multi-tenant-query header and no
+   * project, as the Dashboard and the mobile app send it. Each project is
+   * answered with the person's own permissions in it (TenantPermission),
+   * and one that refuses the read is left out. Throws with the server's
+   * answer when every project refuses it.
+   */
+  public async listAcrossProjects<TModel extends BaseModel = BaseModel>(
+    request: AcrossProjectsListRequest,
+  ): Promise<ListedPage<TModel>> {
+    return await this.sendList<TModel>(request, {
+      authorization: `Bearer ${request.userId.toString()}`,
+      [MultiTenantQuery.HEADER]: "true",
+    });
+  }
+
+  /*
+   * The Dashboard's project list, POST /project/list-user-projects, as its
+   * App sends it - across projects - and read as root by the route (#11653).
+   * The projects it answers, as the browser gets them.
+   */
+  public async listUserProjects(data: {
+    userId: ObjectID;
+  }): Promise<Array<BaseModel>> {
+    jest.mocked(Response.sendEntityArrayResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    await this.answer({
+      uri: "/project/list-user-projects",
+      what: "The project list",
+      req: {
+        method: "POST",
+        params: {},
+        query: {},
+        cookies: {},
+        headers: {
+          authorization: `Bearer ${data.userId.toString()}`,
+          [MultiTenantQuery.HEADER]: "true",
+        },
+        body: {},
+      } as unknown as ExpressRequest,
+    });
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendEntityArrayResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `/project/list-user-projects answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    return call[2] as Array<BaseModel>;
+  }
+
+  // A list through POST <path>/get-list, with the headers that say who asks, and where.
+  private async sendList<TModel extends BaseModel = BaseModel>(
+    request: {
+      path: string;
+      query: Dictionary<unknown>;
+      select: Dictionary<unknown>;
+      sort?: Dictionary<unknown> | undefined;
+      limit: number;
+      skip?: number | undefined;
+    },
+    headers: Dictionary<string>,
+  ): Promise<ListedPage<TModel>> {
     jest.mocked(Response.sendEntityArrayResponse).mockClear();
     jest.mocked(Response.sendErrorResponse).mockClear();
 
@@ -367,62 +496,22 @@ export default class PostgresListRouteHarness {
       }),
     );
 
-    const req: ExpressRequest = {
-      method: "POST",
-      params: {},
-      // ModelAPI sends the page in the query string.
-      query: {
-        limit: String(request.limit),
-        skip: String(request.skip || 0),
-      },
-      cookies: {},
-      headers: {
-        authorization: `Bearer ${request.userId.toString()}`,
-        tenantid: request.projectId.toString(),
-      },
-      body: body,
-    } as unknown as ExpressRequest;
-
-    const res: ExpressResponse = {
-      set: jest.fn(),
-      setHeader: jest.fn(),
-      status: jest.fn().mockReturnThis(),
-      json: jest.fn(),
-      send: jest.fn(),
-    } as unknown as ExpressResponse;
-
-    const route: (typeof mockRouter.routes)[number] = mockRouter.match(
-      "post",
-      `${request.path}/get-list`,
-    );
-
-    for (const middleware of route.middlewares) {
-      let isPassed: boolean = false;
-
-      await middleware(req, res, ((error?: unknown) => {
-        if (!error) {
-          isPassed = true;
-        }
-      }) as NextFunction);
-
-      if (!isPassed) {
-        throw new Error(
-          `The list was refused before it was read: ${String(
-            jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
-          )}`,
-        );
-      }
-    }
-
-    let forwardedError: unknown = undefined;
-
-    await route.handlerFunction(req, res, ((error: unknown) => {
-      forwardedError = error;
-    }) as NextFunction);
-
-    if (forwardedError) {
-      throw forwardedError;
-    }
+    await this.answer({
+      uri: `${request.path}/get-list`,
+      what: "The list",
+      req: {
+        method: "POST",
+        params: {},
+        // ModelAPI sends the page in the query string.
+        query: {
+          limit: String(request.limit),
+          skip: String(request.skip || 0),
+        },
+        cookies: {},
+        headers: headers,
+        body: body,
+      } as unknown as ExpressRequest,
+    });
 
     const call: Array<unknown> | undefined = jest.mocked(
       Response.sendEntityArrayResponse,
@@ -440,6 +529,134 @@ export default class PostgresListRouteHarness {
       rows: call[2] as Array<TModel>,
       count: Number((call[3] as { toNumber: () => number }).toNumber()),
     };
+  }
+
+  /*
+   * One record, through POST <path>/:id/get-item, as ModelAPI.getItem sends
+   * it: the select serialized for the wire (#11615). Throws with the
+   * server's answer when the read is refused, and answers null for a record
+   * the server answers as missing (404), as ModelAPI.getItem does.
+   */
+  public async getItem<TModel extends BaseModel = BaseModel>(
+    request: ItemRequest & { userId: ObjectID; projectId: ObjectID },
+  ): Promise<TModel | null> {
+    jest.mocked(Response.sendEntityResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    const body: JSONObject = JSON.parse(
+      JSON.stringify({
+        select: JSONFunctions.serialize(request.select as JSONObject),
+      }),
+    );
+
+    try {
+      await this.answer({
+        uri: `${request.path}/:id/get-item`,
+        what: "The read",
+        req: {
+          method: "POST",
+          params: { id: request.id.toString() },
+          query: {},
+          cookies: {},
+          // As the person, or with one of the project's API keys (#11653).
+          headers: request.apiKey
+            ? {
+                apikey: request.apiKey.toString(),
+                tenantid: request.projectId.toString(),
+              }
+            : {
+                authorization: `Bearer ${request.userId.toString()}`,
+                tenantid: request.projectId.toString(),
+              },
+          body: body,
+        } as unknown as ExpressRequest,
+      });
+    } catch (error) {
+      if (error instanceof NotFoundException) {
+        return null;
+      }
+
+      throw error;
+    }
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendEntityResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `${request.path}/:id/get-item answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    return call[2] as TModel;
+  }
+
+  /*
+   * A request through a route the app registers, as the browser sends it:
+   * every middleware (the user's, reading their teams and permission rows
+   * from the tables), then the handler. Keeps the headers the middlewares
+   * set for the browser, and throws what the handler forwards.
+   */
+  private async answer(data: {
+    uri: string;
+    // What was asked, for the refusal: "The list".
+    what: string;
+    req: ExpressRequest;
+  }): Promise<void> {
+    const res: ExpressResponse = {
+      set: jest.fn(),
+      setHeader: jest.fn(),
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+      send: jest.fn(),
+    } as unknown as ExpressResponse;
+
+    const route: (typeof mockRouter.routes)[number] = mockRouter.match(
+      "post",
+      data.uri,
+    );
+
+    for (const middleware of route.middlewares) {
+      let isPassed: boolean = false;
+
+      await middleware(data.req, res, ((error?: unknown) => {
+        if (!error) {
+          isPassed = true;
+        }
+      }) as NextFunction);
+
+      if (!isPassed) {
+        throw new Error(
+          `${data.what} was refused before it was read: ${String(
+            jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+          )}`,
+        );
+      }
+    }
+
+    // What the middlewares told the browser: its permission snapshots among them.
+    this.lastAnswerHeaders = {};
+
+    for (const call of jest.mocked(res.set).mock.calls as Array<
+      Array<unknown>
+    >) {
+      if (typeof call[0] === "string" && typeof call[1] === "string") {
+        this.lastAnswerHeaders[call[0].toLowerCase()] = call[1];
+      }
+    }
+
+    let forwardedError: unknown = undefined;
+
+    await route.handlerFunction(data.req, res, ((error: unknown) => {
+      forwardedError = error;
+    }) as NextFunction);
+
+    if (forwardedError) {
+      throw forwardedError;
+    }
   }
 
   /*
@@ -503,6 +720,100 @@ export default class PostgresListRouteHarness {
     }) as never);
 
     return reads;
+  }
+
+  /*
+   * The dashboard's own reads of one record, through the real get-item
+   * routes (#11615): every ModelAPI.getItem answered by getItem(), as the
+   * reader, as routeModelAPIReads answers the lists - so a page's read code
+   * runs as it runs in the browser, its select decided as the read goes
+   * out. Answered one at a time, for the same reason. The reads are kept,
+   * in order.
+   */
+  public routeModelAPIItemReads(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+  }): Array<ItemRequest> {
+    const reads: Array<ItemRequest> = [];
+    let previous: Promise<unknown> = Promise.resolve();
+
+    getJestSpyOn(ModelAPI, "getItem").mockImplementation((async (options: {
+      modelType: { new (): BaseModel };
+      id: ObjectID;
+      select: Dictionary<unknown>;
+    }): Promise<BaseModel | null> => {
+      const request: ItemRequest & { userId: ObjectID; projectId: ObjectID } = {
+        path: new options.modelType().crudApiPath!.toString(),
+        id: options.id,
+        select: options.select,
+        userId: data.userId,
+        projectId: data.projectId,
+      };
+
+      reads.push(request);
+
+      const answered: Promise<BaseModel | null> = previous.then(() => {
+        return this.getItem(request);
+      });
+
+      // The next read waits for this one, answered or refused.
+      previous = answered.catch(() => {
+        return undefined;
+      });
+
+      return await answered;
+    }) as never);
+
+    return reads;
+  }
+
+  /*
+   * WHAT A READER'S BROWSER KNOWS OF THEIR PERMISSIONS, AS THE SERVER
+   * TELLS IT (#11561).
+   *
+   * The dashboard's read code decides what to ask for by the reader's
+   * permission snapshot - a column they may not read is left out of a
+   * select (PermissionGate.canReadColumn) - and that snapshot is what the
+   * server's answers carry in their permission headers (UserAuthorization),
+   * kept by the Dashboard's own API code. One read through a list route
+   * the app registers, as the reader, and its answer's headers handed to
+   * that code, in a tab that shows the project: PermissionGate then reads
+   * this reader's permissions as the server holds them, as a page does
+   * once its first answer has landed. forgetReaderPermissions forgets them.
+   */
+  public async keepReaderPermissions(data: {
+    // A list route the suite registers: "/service".
+    path: string;
+    userId: ObjectID;
+    projectId: ObjectID;
+  }): Promise<void> {
+    await this.list({
+      path: data.path,
+      query: {},
+      select: { _id: true },
+      sort: {},
+      limit: 1,
+      userId: data.userId,
+      projectId: data.projectId,
+    });
+
+    if (!this.lastAnswerHeaders["project-permissions"]) {
+      throw new Error(
+        `${data.path}/get-list carried no project permissions to keep.`,
+      );
+    }
+
+    showProjectInTab(data.projectId);
+
+    await (API as unknown as AnswerHeadersHandler).onResponseSuccessHeaders({
+      ...this.lastAnswerHeaders,
+    });
+  }
+
+  // Forgets every permission snapshot the browser kept, and the project its tab showed.
+  public forgetReaderPermissions(): void {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
   }
 }
 

@@ -257,8 +257,7 @@ function monitorReads(): Array<CappedListCall> {
 }
 
 async function openFilterPicker(title: string): Promise<HTMLElement> {
-  fireEvent.click(await screen.findByRole("button", { name: "More options" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Filter" }));
+  fireEvent.click(await screen.findByTestId("model-table-filter-button"));
 
   return await screen.findByPlaceholderText(`Filter by ${title}`);
 }
@@ -472,15 +471,29 @@ describe("which filters mark archived records", () => {
     expect(isMarkingArchivedRecords(filterOf(Team))).toBe(false);
   });
 
-  test("what the filter says wins, either way", () => {
+  test("a filter that says it does not mark them never does", () => {
     expect(
       isMarkingArchivedRecords(
         filterOf(Monitor, { marksArchivedRecords: false }),
       ),
     ).toBe(false);
+  });
+
+  test("a filter that says it marks them does where its table has the switch - never one without it, whose read the server would refuse (#11561)", () => {
+    expect(
+      isMarkingArchivedRecords(
+        filterOf(Monitor, { marksArchivedRecords: true }),
+      ),
+    ).toBe(true);
+    // A value, marked as a record when the filter says so.
+    expect(
+      isMarkingArchivedRecords(filterOf(Label, { marksArchivedRecords: true })),
+    ).toBe(true);
+    // "Cannot select on isArchived. This column does not exist on Team."
+    expect(new Team().hasColumn("isArchived")).toBe(false);
     expect(
       isMarkingArchivedRecords(filterOf(Team, { marksArchivedRecords: true })),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   test("not for a reader who may not read the switch", () => {
@@ -488,6 +501,22 @@ describe("which filters mark archived records", () => {
     jest.spyOn(PermissionGate, "canReadColumn").mockReturnValue(false);
 
     expect(isMarkingArchivedRecords(filterOf(Monitor))).toBe(false);
+  });
+
+  test("not for a reader who may not read the switch, whatever the filter says (#11561)", () => {
+    mockUser.isMasterAdmin = false;
+    jest.spyOn(PermissionGate, "canReadColumn").mockImplementation(((
+      _model: unknown,
+      column: string,
+    ): boolean => {
+      return column !== "isArchived";
+    }) as never);
+
+    expect(
+      isMarkingArchivedRecords(
+        filterOf(Monitor, { marksArchivedRecords: true }),
+      ),
+    ).toBe(false);
   });
 
   test("not for a filter of something other than the database's records", () => {

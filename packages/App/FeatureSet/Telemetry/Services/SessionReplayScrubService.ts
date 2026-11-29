@@ -18,6 +18,7 @@ import {
   SessionReplayFormFieldNames,
 } from "../Utils/SessionReplayFormFields";
 import { findSensitiveKeyNumbers } from "Common/Utils/Telemetry/ScrubSensitiveKeyNumbers";
+import { readOwnValue, writeOwnValue } from "Common/Utils/LookupTable";
 import { CompiledScrubRule as EngineCompiledScrubRule } from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
 import LogScrubEngine from "Common/Server/Utils/Telemetry/ScrubEngine/LogScrubEngine";
 import { SessionReplayCustomEventTag } from "Common/Types/Rum/SessionReplayCustomEvents";
@@ -363,10 +364,14 @@ export default class SessionReplayScrubService {
       return data.tags;
     }
 
+    /*
+     * The keys are the page's, so each is written as the copy's own key:
+     * one named "__proto__" is kept, never set as the copy's prototype.
+     */
     const attributes: JSONObject = {};
 
     for (const key of keys) {
-      attributes[key] = data.tags[key]!;
+      writeOwnValue(attributes, key, data.tags[key]!);
     }
 
     const record: JSONObject = {
@@ -383,9 +388,13 @@ export default class SessionReplayScrubService {
     const scrubbed: Record<string, string> = {};
 
     for (const key of keys) {
-      const value: JSONValue | undefined = left[key];
+      const value: JSONValue | undefined = readOwnValue(left, key);
 
-      scrubbed[key] = typeof value === "string" ? value : data.tags[key]!;
+      writeOwnValue(
+        scrubbed,
+        key,
+        typeof value === "string" ? value : data.tags[key]!,
+      );
     }
 
     return scrubbed;

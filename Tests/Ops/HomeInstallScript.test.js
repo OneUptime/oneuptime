@@ -59,7 +59,7 @@ const REAL_TOOLS = [
 ];
 
 function realPathOf(tool) {
-  const result = spawnSync("bash", ["-c", `command -v ${tool}`], {
+  const result = spawnSync("bash", ["--norc", "-c", `command -v ${tool}`], {
     encoding: "utf8",
   });
 
@@ -697,5 +697,48 @@ describe("the script", () => {
     ).toContain(
       'export const InstallScriptPath: string = "/usr/src/app/Scripts/Install.sh";',
     );
+  });
+});
+
+describe("interactive HTTPS and product profile wizard (#11687)", () => {
+  test("multi-line answers configure built-in Let's Encrypt HTTPS, notification email, and monitoring-and-status-pages profile", () => {
+    const result = run({
+      answers: [
+        "oneuptime.mycompany.io",
+        "2",
+        "ops@mycompany.io",
+        "2",
+        "",
+      ].join("\n"),
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.config).toContain("HOST=oneuptime.mycompany.io\n");
+    expect(result.config).toContain("HTTP_PROTOCOL=https\n");
+    expect(result.config).toContain("PROVISION_SSL=true\n");
+    expect(result.config).toContain(
+      "LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@mycompany.io\n",
+    );
+    expect(result.config).toContain(
+      "SERVER_PRODUCTS=monitoring-and-status-pages\n",
+    );
+  });
+
+  test("environment overrides ONEUPTIME_HTTPS_MODE and ONEUPTIME_PROFILE work non-interactively", () => {
+    const result = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "status.mycompany.io",
+        ONEUPTIME_HTTPS_MODE: "proxy",
+        ONEUPTIME_PROFILE: "incidents-and-on-call",
+      },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.config).toContain("HOST=status.mycompany.io\n");
+    expect(result.config).toContain("HTTP_PROTOCOL=https\n");
+    expect(result.config).toContain("PROVISION_SSL=false\n");
+    expect(result.config).toContain("TRUSTED_PROXY_HOPS=2\n");
+    expect(result.config).toContain("SERVER_PRODUCTS=incident-response\n");
   });
 });

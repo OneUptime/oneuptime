@@ -48,15 +48,18 @@ jobs:
   # client tools the backup suite needs are shard 3's. Put a new suite in
   # the shard with the least time, and add a shard rather than raise the
   # cap. Tests/Ops/PostgresSchemaDriftShards holds these rules.
-  # Shards 6, 7 and 8 also share one suite: ProbeResultsBurstPostgres
-  # (#11369) drives two probes and the ingest queue for nine runs of real
-  # time - six of three minutes (#11247, #11333) and #11386's of five, five
-  # and nine - some 37 minutes, more than any shard holds: with all of it,
-  # shard 6 ran out of its 30 (2026-11-28). Each runs a share of its tests
-  # (jest's -t), a run another compares with in the same shard, every test
-  # in exactly one: about 12, 11 and 14 minutes of runs, and the monitors
-  # seeded again in each. A slow runner does not stretch those runs, so
-  # shards 6 and 7 take about 2 and 4 minutes of other suites besides.
+  # Shards 6, 7, 8 and 9 also share one suite: ProbeResultsBurstPostgres
+  # (#11369) drives two probes and the ingest queue for ten runs of real
+  # time - six of three minutes (#11247, #11333), #11386's of five, five
+  # and nine, and #11508's of six - some 43 minutes, more than any shard
+  # holds: with all of it, shard 6 ran out of its 30 (2026-11-28). Each
+  # runs a share of its tests (jest's -t), a run another compares with in
+  # the same shard, every test in exactly one: about 12, 11, 14 and 6
+  # minutes of runs, and the monitors seeded again in each. A slow runner
+  # does not stretch those runs, so shards 6 and 7 take about 2 and 4
+  # minutes of other suites besides. #11508's run went to a shard of its
+  # own: in any of the other three it would have passed 20 minutes of
+  # suites.
   postgres-schema-drift:
     name: postgres-schema-drift (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
@@ -65,7 +68,7 @@ jobs:
       # One shard's failure should not hide the others' results.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
       # LocalMigrationGenerationDataSource defaults to localhost:5400, which is
@@ -131,12 +134,14 @@ jobs:
           Tests/Server/Services/AIInvestigationDecisionPostgres.test.ts --forceExit
 
       # #11157: whether the host is swapping a VM's memory now, or only holds
-      # what it swapped before. No collector sends a swap rate, so the
-      # latest-metric UPDATE works both out from the swapped amount in the
-      # same statement, on a copy of the migrated VMwareResource table: growth
-      # is swapping out, shrinking is reading back, the same amount is memory
-      # left from earlier, and reports too far apart, delivered twice or late
-      # say nothing new.
+      # what it swapped before. The latest-metric UPDATE works both out from
+      # the swapped amount in the same statement, on a copy of the migrated
+      # VMwareResource table: growth is swapping out, shrinking is reading
+      # back, the same amount is memory left from earlier, and reports too far
+      # apart, delivered twice or late say nothing new. #11468: vSphere's own
+      # rates, which a probe sends, are kept as sent and win, and the row says
+      # where its rates came from. #11469: each part's last readings, kept
+      # for the health rules' waits.
       - name: Test VMware swap rates on migrated Postgres
         if: matrix.shard == 4
         working-directory: packages/Common
@@ -1015,6 +1020,23 @@ jobs:
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/Server/Utils/Realtime/RealtimeAudiencePostgres.test.ts --forceExit
 
+      # Two readers on one Data Security issue (#11290): a pull request a
+      # colleague links, OneUptime seeing it merge, its deploy and
+      # production's verdict - written without hooks - each reach the other
+      # reader's page as it happens, and none reaches a reader whose own
+      # read does not find the link; taking it off reaches the same readers.
+      - name: Test an issue's linked pull requests reaching its readers live on migrated Postgres
+        if: matrix.shard == 5
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_DATA_SECURITY_LINK_LIVE_TESTS: "true"
+          DATA_SECURITY_LINK_LIVE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          DATA_SECURITY_LINK_LIVE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          DATA_SECURITY_LINK_LIVE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/Services/DataSecurityIssuePullRequestLivePostgres.test.ts --forceExit
+
       # Clones the migrated Databases tables (DatabaseServer, its endpoints,
       # labels, owners, incident / alert / maintenance links and the
       # Kubernetes / Docker / Podman parents, with the Project and User rows
@@ -1286,6 +1308,21 @@ jobs:
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/Server/Utils/Monitor/ProbeResultsBurstPostgres.test.ts
           -t "#11386: (one worker a probe|a probe whose round passes)" --forceExit
+
+      # Shard 9: #11508's probe of one worker whose round passes the next
+      # minute, bringing its moment earlier - 6 minutes.
+      - name: Test that a probe whose round passes the next minute brings its moment earlier, and misses no minute after
+        if: matrix.shard == 9
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_PROBE_RESULTS_BURST_TESTS: "true"
+          PROBE_RESULTS_BURST_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PROBE_RESULTS_BURST_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PROBE_RESULTS_BURST_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/Utils/Monitor/ProbeResultsBurstPostgres.test.ts
+          -t "#11508" --forceExit
 
       # Clones the migrated Workflow table (its unique key included) into an
       # isolated schema: the incoming email key's compare-and-set must write
@@ -2798,7 +2835,8 @@ jobs:
           --forceExit
 
       # The inventory's overview and status facets, its security patch
-      # (#9965) and agent permissions (#9967) facets, and the host an Esper
+      # (#9965) and agent permissions (#9967) facets, its cluster, host and
+      # datacenter facets past 10,000 items (#11470), and the host an Esper
       # device's serial number finds when telemetry names the device another
       # way (#9586).
       - name: Test the inventory overview, status facets and hosts by serial number on migrated Postgres
@@ -2815,6 +2853,7 @@ jobs:
           Tests/Server/Types/Database/InventoryStatusPostgres.test.ts
           Tests/Server/Types/Database/InventorySecurityPatchPostgres.test.ts
           Tests/Server/Types/Database/InventoryAgentPermissionsPostgres.test.ts
+          Tests/Server/Types/Database/InventoryPlacementPostgres.test.ts
           Tests/Server/Services/InventoryHostsBySerialNumberPostgres.test.ts
           --forceExit
 
@@ -3768,9 +3807,10 @@ jobs:
       # Owned beside, blocks), seven monitors and every change: the Dashboard
       # reads its permission snapshot and who owns each monitor (POST
       # /monitor/record-ownership) over HTTP, through the real user
-      # middleware, and locks a monitor's Edit and Delete and its owners'
-      # Add and Remove exactly where the server refuses them, and a probe's
-      # never where the server allows it.
+      # middleware, and locks a monitor's Edit and Delete, its owners' Add
+      # and Remove and a probe's Remove exactly where the server refuses them
+      # (a probe's by both the monitor's and the probe's labels, #11510), and
+      # a probe's Add never where the server allows it.
       - name: Test the Dashboard's locks against the server's answers, on migrated Postgres
         if: matrix.shard == 4
         working-directory: packages/Common
@@ -3782,6 +3822,25 @@ jobs:
         run: >-
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/Server/API/ScopedRoleLocksPostgres.test.ts
+          --forceExit
+
+      # #11510: for every part of a record whose rows name a second labelled
+      # record (a monitor's probe, a status page's resource, an incident's
+      # alert), rows written by column type into copies of the migrated
+      # tables: the Dashboard's lock of a row's change and delete, weighed by
+      # both records' labels, agrees with the server's own check of it for a
+      # reader limited to a label and one blocked on it.
+      - name: Test the Dashboard's locks of every part naming two labelled records, on migrated Postgres
+        if: matrix.shard == 4
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_PART_ROW_LOCKS_TESTS: "true"
+          PART_ROW_LOCKS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PART_ROW_LOCKS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PART_ROW_LOCKS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/API/PartRowLocksEveryPartPostgres.test.ts
           --forceExit
 
       # Clones the migrated maintenance template, network device, probe,
@@ -3803,6 +3862,28 @@ jobs:
         run: >-
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/Server/Services/ReadsWithholdPerRecordPostgres.test.ts
+          --forceExit
+
+      # #10472: clones the migrated data store, data asset, scan, finding,
+      # cloud account, probe and network device tables (labels and owners)
+      # with the team and permission ones, and reads them through the
+      # services with the props the real user middleware builds: a column
+      # held to its own read through a relation - a store's sensitivity and
+      # risk score, a scan's counts, a probe's trap report, an account's id -
+      # is read, filtered, counted and ordered only on the related records
+      # the reader's labels, owners and blocks let them read it on, and a
+      # reader whose reach narrows nothing pays no extra statement for it.
+      - name: Test reads through relations weigh the related records, on migrated Postgres
+        if: matrix.shard == 5
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_RELATION_READS_WEIGH_RECORDS_TESTS: "true"
+          RELATION_READS_WEIGH_RECORDS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          RELATION_READS_WEIGH_RECORDS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RELATION_READS_WEIGH_RECORDS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/Services/RelationReadsWeighRelatedRecordsPostgres.test.ts
           --forceExit
 
       # Clones the migrated incident on-call rule and owning team tables,
@@ -4784,6 +4865,22 @@ jobs:
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
           Tests/FeatureSet/Workflow/RunWorkflowGetFilesFromMarkdownPostgres.test.ts --forceExit
 
+      # Get Attachments From Record, end to end: a workflow's component run by
+      # the real runner against the migrated tables (#11477) - the files a
+      # record holds, read as the workflow's Run As role may, kept out of the
+      # run's log. In a schema of its own.
+      - name: Test a workflow's Get Attachments From Record against Postgres
+        if: matrix.shard == 3
+        working-directory: packages/App
+        env:
+          RUN_POSTGRES_WORKFLOW_ATTACHMENTS_TESTS: "true"
+          WORKFLOW_ATTACHMENTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          WORKFLOW_ATTACHMENTS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          WORKFLOW_ATTACHMENTS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/FeatureSet/Workflow/RunWorkflowGetAttachmentsFromRecordPostgres.test.ts --forceExit
+
       # The data migration that tells the schedules of on-call layers already
       # stored under restrictionType (aa67ad78c04), on the migrated tables.
       - name: Test the on-call layer restriction type repair against Postgres
@@ -4977,7 +5074,10 @@ jobs:
       # vCenter's, not the datacenter's), renames rows the old rule named on
       # their next report and keeps a name a person typed; and two reports
       # tell a VM the host is swapping out from one holding 4 MiB left from
-      # earlier, as the Overview's rules then judge them.
+      # earlier, as the Overview's rules then judge them. #11468: the same
+      # export with the swap rate counters a probe adds keeps vSphere's rates
+      # as sent; without them the rates are worked out; either way the flush
+      # writes the rate it judges by as OneUptime's own metric.
       - name: Test a vCenter's ingest into Inventory and its swap rates, on migrated Postgres
         if: matrix.shard == 3
         working-directory: packages/App
@@ -5881,6 +5981,55 @@ jobs:
           Tests/Server/API/CloudAccountRecommendationsPostgres.test.ts
           --forceExit
 
+      # #11615, #11628: every reader the select guard
+      # (SelectedColumnsEveryReaderReads) weighs, read through the real
+      # get-item and list routes as a person whose one team holds that
+      # role. The project's billing roles and Security Admin are answered
+      # each of the 34 reads of the project's settings the guard once
+      # listed as refused - the Security product's own risk settings
+      # through its page's hook, a map's default layout through its read.
+      # Every reader of the project, of a video call connection and of a
+      # Cloud budget is answered the columns the guard says they read and
+      # refused the rest, column by column. A video call connection's old
+      # selects are refused to a member in the server's words, and the
+      # Dashboard's reads now name the connections; and every reader of a
+      # budget reads the thresholds it passed this period.
+      - name: Test that every reader the select guard weighs reads as the server answers, on migrated Postgres
+        if: matrix.shard == 9
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
+          PICKER_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PICKER_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PICKER_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres.test.ts
+          --forceExit
+
+      # #11653: a member who has not signed in with the SSO their project
+      # requires, in a request across projects, through the real routes with
+      # the projects' sign-in rules read from the table. On the code before,
+      # the project's settings were read; now it answers its id, name, slug
+      # and sign-in rules, as the mobile app's project list reads them, and
+      # every other column, filter and sort leaves it out. The Dashboard's
+      # project list names it for the picker alone; after the SSO sign-in,
+      # in a project without the requirement, and for the project's API
+      # keys, everything reads as before. About 20 seconds, in shard 9 with
+      # the other select suite.
+      - name: Test what a member who has not signed in with their project's SSO reads across projects, on migrated Postgres
+        if: matrix.shard == 9
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
+          PICKER_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PICKER_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PICKER_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand
+          Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts
+          --forceExit
+
       # #11012 and #11013: required cloud tags and the host a VM is, on
       # copies of the migrated tables. "Carries the tag" as SQL over a
       # resource's jsonb tags means what it means in code, edge by edge; a
@@ -6035,8 +6184,11 @@ jobs:
       # alert policy that made them make none again. Unlinking with the
       # criteria cleared resolves what they left open; a device that has the
       # target template's monitor already keeps both, named; a template's
-      # delete clears its monitors first. On copies of every migrated table,
-      # with MonitorNetworkDevice's triggers installed.
+      # delete clears its monitors first. #11541: a person who moves an alert
+      # policy's monitor at any step of the policy's own move, or of the
+      # engine's passes, keeps it, and its device gets no second one. On
+      # copies of every migrated table, with MonitorNetworkDevice's triggers
+      # installed.
       - name: Test moving a fleet's monitors to another template, on migrated Postgres
         if: matrix.shard == 5
         working-directory: packages/Common
@@ -6056,6 +6208,8 @@ jobs:
       # Template, a person's edit, an API key's, a Terraform resend whose
       # steps carry no ids, link and unlink. One whose criteria are still
       # there stays open, and one set to be resolved by hand is left alone.
+      # #11540: the same paths keeping the criteria but taking out of it the
+      # incident or alert that opened a record resolve that record too.
       # On copies of every migrated table.
       - name: Test resolving what removed criteria left open, on migrated Postgres
         if: matrix.shard == 5

@@ -140,6 +140,8 @@ Als geen criterium dat de status wijzigt overeenkomt, behoudt een monitor die ee
 
 **Dit criterium alleen op bepaalde dagen en tijden beoordelen** stelt de dagen, **Starttijd** en **Eindtijd**, en **Tijdzone** in; de tijdzone begint als die van jou. Buiten die uren wordt het criterium overgeslagen zoals een uitgeschakeld criterium: het komt nergens mee overeen, dus wat het opende wordt opgelost, en het evaluatielogboek meldt dat het buiten zijn uren viel. De uren worden gelezen op de klok van die tijdzone, dus 08:00 blijft 08:00 na de klokwissel, en uren die eerder eindigen dan ze beginnen, lopen door tot de volgende ochtend.
 
+Actieve uren die met de API, Terraform of de MCP-server worden geschreven, liggen op de dagen die ze noemen: de `startTime` en `endTime` van elk wekelijks venster moeten in de `activeHoursTimezone` van het criterium op zijn `startDay` en `endDay` vallen, anders wordt de schrijfactie geweigerd met een `400` die het criterium en het venster noemt en een tijd op de genoemde dag geeft om te sturen. Een weggelaten dag wordt afgeleid uit de tijd. Bij het upgraden van OneUptime is elk opgeslagen venster waarvan de tijden op een andere dag vielen dan het noemde, en in geen enkele tijdzone op die dag, op hetzelfde tijdstip van de dag verplaatst naar de dag die het noemt, en dat is vermeld in de feed van de monitor. Een venster dat een tijdzone kon verklaren, is gebleven zoals het was, zodat het criterium wordt beoordeeld zoals voorheen: het criterium toont **Actieve uren te controleren** naast zijn uren, en zijn instellingen zeggen hoe het venster is opgeslagen. Kies de dagen die u bedoelt en sla daarna de monitor op.
+
 ## Wanneer incidenten en waarschuwingen openen en sluiten
 
 Een criterium dat incidenten meldt, opent er een wanneer het overeenkomt. Zodra de monitor herstelt, sluit het incident vanzelf als het criterium dat aangeeft.
@@ -352,7 +354,7 @@ Het criterium van de waarschuwing wijzigt geen status, dus het houdt de monitor 
 :::
 
 :::details Het incident blijft open nadat de monitor herstelde
-Open het criterium van het incident en klap **Meer velden** in zijn incident uit: **Incident automatisch oplossen** moet aan staan. Het criterium van een incident verwijderen, of een sjabloon synchroniseren dat het niet meer heeft, lost het incident op als het was ingesteld om zichzelf op te lossen. Een incident dat open is gebleven door een eerder verwijderd criterium, of dat handmatig moet worden opgelost, lost u zelf op.
+Open het criterium van het incident en klap **Meer velden** in zijn incident uit: **Incident automatisch oplossen** moet aan staan. Het criterium van een incident verwijderen, of een sjabloon synchroniseren dat het niet meer heeft, lost het incident op als het was ingesteld om zichzelf op te lossen, en dat doet ook het incident uit een criterium halen dat u houdt, via de API, Terraform of de synchronisatie van een sjabloon. Een incident dat open is gebleven door zo'n wijziging in een eerdere versie van OneUptime, of dat handmatig moet worden opgelost, lost u zelf op.
 :::
 
 :::details De verwijderknop van Offline is vergrendeld
