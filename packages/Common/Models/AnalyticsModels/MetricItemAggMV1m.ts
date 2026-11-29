@@ -143,6 +143,12 @@ export default class MetricItemAggMV1m extends AnalyticsBaseModel {
        * ClickHouse volume self-heals even when the one-time DataMigration
        * is already recorded as executed in Postgres. Kept idempotent with
        * `IF NOT EXISTS`.
+       *
+       * Only rows with a value or a count are rolled up: a stale marker ends
+       * its series and is no observation of 0 (MetricRecordedValue, #11647).
+       * Every metric rollup's view holds the same condition, and
+       * LeaveStaleMarkersOutOfMetricRollups puts it on the views an install
+       * already has (schema-sync does not see a condition inside a view).
        */
       materializedViews: [
         {
