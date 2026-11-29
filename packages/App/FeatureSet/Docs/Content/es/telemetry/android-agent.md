@@ -122,7 +122,7 @@ adb shell pm grant com.oneuptime.androidagent android.permission.READ_DROPBOX_DA
 adb shell appops set com.oneuptime.androidagent GET_USAGE_STATS allow
 ```
 
-El primer comando es para Android 15 y posteriores; el acceso a datos de uso también se puede activar en el dispositivo, en **Ajustes → Acceso a datos de uso**. Una política de dispositivo no puede concederlos, y la pantalla del agente enumera los comandos que faltan por ejecutar. Con ellos, cada fallo en **Excepciones** tiene su stack trace completo, un fallo nativo su señal y la biblioteca en la que falló, un ANR la pila de su hilo principal, y un reinicio en **Registros** el motivo que da Android. Los números de tarjeta, direcciones de correo electrónico, tokens y contraseñas en lo que lee el agente se sustituyen por `[card number]`, `[email]`, `[token]` y `[redacted]` antes de enviarse.
+El primer comando es para Android 15 y posteriores; el acceso a datos de uso también se puede activar en el dispositivo, en **Ajustes → Acceso a datos de uso**. Una política de dispositivo no puede concederlos, y la pantalla del agente enumera los comandos que faltan por ejecutar. Con ellos, cada fallo en **Excepciones** tiene su stack trace completo, un fallo nativo su señal y la biblioteca en la que falló, un ANR la pila de su hilo principal, y un reinicio en **Registros** el motivo que da Android. Los números de tarjeta, direcciones de correo electrónico, tokens y contraseñas en lo que lee el agente se sustituyen por `[card number]`, `[email]`, `[token]` y `[redacted]` antes de enviarse, y también un número de tarjeta en una URL que registra una app, con sus grupos unidos por `+`, `%20` o `%2B`, como `4111+1111+1111+1111`.
 
 ### Concederlos en toda la flota
 

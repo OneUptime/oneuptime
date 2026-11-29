@@ -1010,6 +1010,91 @@ class PlacedScrubRegExp implements ScrubRegExp {
   }
 }
 
+/*
+ * A pattern that also reads a number sent as a number (#11565): where
+ * `findNumberRanges` finds something in the number's text - which the
+ * table stores, and Data Security reads - the number is read so, under any
+ * key, and an engine writes it as the rule's text. Every other value, and a
+ * number it finds nothing in, is read as the pattern reads it: a key that
+ * changes what the pattern finds still does, and a list or a map is still
+ * read as its JSON text. The one finder of what Scrub It's pattern for a
+ * type hides in a number: the type's own detectors, which validate what
+ * they find (Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule).
+ */
+class NumbersReadScrubRegExp implements ScrubRegExp {
+  public readonly source: string;
+  public readonly flags: string;
+  public readonly numbersInside: ScrubRegExp | undefined;
+  private readonly base: ScrubRegExp;
+  private readonly findNumberRanges: (
+    numberText: string,
+  ) => Array<[number, number]>;
+
+  public constructor(data: {
+    base: ScrubRegExp;
+    findNumberRanges: (numberText: string) => Array<[number, number]>;
+  }) {
+    this.base = data.base;
+    this.findNumberRanges = data.findNumberRanges;
+    this.source = data.base.source;
+    this.flags = data.base.flags;
+    this.numbersInside = data.base.numbersInside;
+  }
+
+  public test(text: string): boolean {
+    return this.base.test(text);
+  }
+
+  public replace(
+    text: string,
+    replacer: (matchedText: string) => string,
+  ): string {
+    return this.base.replace(text, replacer);
+  }
+
+  public matchRanges(text: string): Array<[number, number]> {
+    return this.base.matchRanges(text);
+  }
+
+  public readMatch(matchedText: string): string {
+    return readScrubMatch(this.base, matchedText);
+  }
+
+  // See ScrubRegExp.underKey: this, when the key and the value change nothing.
+  public underKey(key: string, value: unknown): ScrubRegExp {
+    const read: ScrubRegExp = scrubRegExpUnderKey(this.base, key, value);
+
+    if (read !== this.base) {
+      return read;
+    }
+
+    if (
+      typeof value === "number" &&
+      Number.isFinite(value) &&
+      this.findNumberRanges(String(value)).length > 0
+    ) {
+      return scrubRegExpFromRanges({
+        source: this.source,
+        flags: this.flags,
+        findRanges: this.findNumberRanges,
+      });
+    }
+
+    return this;
+  }
+}
+
+/*
+ * A pattern that also hides what `findNumberRanges` finds in a number sent
+ * as a number, under any key (NumbersReadScrubRegExp, #11565).
+ */
+export function scrubRegExpReadingNumbers(
+  base: ScrubRegExp,
+  findNumberRanges: (numberText: string) => Array<[number, number]>,
+): ScrubRegExp {
+  return new NumbersReadScrubRegExp({ base, findNumberRanges });
+}
+
 /**
  * A custom pattern compiled the way ingest compiles it - ingest calls this -
  * or null when it cannot be: empty, not a regular expression, or one the

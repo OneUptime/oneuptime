@@ -170,7 +170,7 @@ OneUptime AI 自行做出的變更：
 
 - **跨度或 AI 呼叫**：其 `code.*` 屬性指出的檔案、行和函式，以及跨度的名稱。
 - **例外**：它自身最上層的框架，也就是服務程式碼中的那些框架。
-- **日誌行**：其屬性指出的檔案、行和函式（如果有）、它的記錄器，以及作為範本的這一行，其中每個值都替換為其類型名稱，例如 `User <Email address> signed up`，而不是程式碼寫日誌行所用字詞的每個字詞（例如人名或使用者名稱），無論該行有多少筆記錄共有這個字詞，都替換為 `<value>`：`Payment declined for Maria Gonzalez` 會變成 `Payment declined for <value>`，而從該行的每筆記錄中讀到的 `Ticket assigned to jdoe` 會變成 `Ticket assigned to <value>`。跨度的名稱和指標的名稱也以同樣的方式讀取。
+- **日誌行**：其屬性指出的檔案、行和函式（如果有）、它的記錄器，以及作為範本的這一行，其中每個值都替換為其類型名稱，例如 `User <Email address> signed up`，而不是程式碼寫日誌行所用字詞的每個字詞（例如人名或使用者名稱），無論該行有多少筆記錄共有這個字詞，都替換為 `<value>`：`Payment declined for Maria Gonzalez` 會變成 `Payment declined for <value>`，而從該行的每筆記錄中讀到的 `Ticket assigned to jdoe` 會變成 `Ticket assigned to <value>`。以德文、法文、西班牙文、葡萄牙文、義大利文、荷蘭文或日文寫成的行，也會保留程式碼以該語言書寫日誌行時所用的字詞：`Zahlung für Maria Gonzalez abgelehnt` 會變成 `Zahlung für <value> abgelehnt`，而字詞連寫的 `田中さんの注文が失敗しました` 會變成 `<value>の注文が失敗しました`。以其他語言寫成的行不會保留任何字詞，OneUptime AI 會根據其餘資訊找到它的書寫位置：它的檔案和行、它的函式或它的記錄器。跨度的名稱和指標的名稱也以同樣的方式讀取。
 - **指標**：指標的名稱。
 - **任何洩漏**：它的屬性鍵，例如 `user.email`，程式碼通常照原樣寫入它。
 

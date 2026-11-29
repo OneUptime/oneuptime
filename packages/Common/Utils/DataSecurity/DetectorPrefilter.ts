@@ -1032,14 +1032,17 @@ function patternOf(
  * the digits its readings add: getDataTypePrefilter adds those. Read as a
  * query string reads a text (`reading.plusAsSpace`), its pattern takes a
  * "+" wherever it takes a space; a hand-written expression cannot be read
- * so, and gives none.
+ * so, and gives the one written for that reading beside it
+ * (plusAsSpacePrefilter, #11340), or none.
  */
 export function getDetectorPrefilter(
   detector: ScanDetector,
   reading: PrefilterReading = {},
 ): string | null {
   if (detector.prefilter) {
-    return reading.plusAsSpace ? null : detector.prefilter;
+    return reading.plusAsSpace
+      ? detector.plusAsSpacePrefilter || null
+      : detector.prefilter;
   }
 
   const pattern: { source: string; flags: string } | null = patternOf(detector);

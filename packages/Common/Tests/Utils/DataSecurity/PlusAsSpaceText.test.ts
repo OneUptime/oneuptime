@@ -322,6 +322,37 @@ describe("where each part of the reading is written", () => {
     );
   });
 
+  test("a card in a URL inside a form's query string is placed on its escapes, whole, by the URL's own reading (#11341)", () => {
+    const text: string =
+      "q=red+shoes&return=%2Fcheckout%3Fcard%3D4539%2B1488%2B0343%2B6467";
+    const read: PlusAsSpaceText = PlusAsSpaceText.readNested(text)!;
+    const start: number = read.readable.indexOf("4539 1488 0343 6467");
+
+    expect(start).toBeGreaterThan(0);
+    expect(
+      text.slice(
+        read.toWritten(start),
+        read.toWritten(start + "4539 1488 0343 6467".length),
+      ),
+    ).toBe("4539%2B1488%2B0343%2B6467");
+    expect(read.toWritten(read.readable.length)).toBe(text.length);
+    // The form's own reading keeps the escaped "+"s the "+"s it escaped.
+    expect(PlusAsSpaceText.read(text)!.readable).toContain(
+      "4539+1488+0343+6467",
+    );
+  });
+
+  test("a form's own escaped '+' is never read as a space, a personnummer's among them (#11341)", () => {
+    for (const text of [
+      "q=red+shoes&pnr=19991231%2B1234",
+      "q=c%2B%2B+tutorial",
+      "q=1%2B1+equals+2",
+      "q=red+shoes&next=%2Fpay%3Fa%3D1&code=4%2B4",
+    ]) {
+      expect([text, PlusAsSpaceText.readNested(text)]).toEqual([text, null]);
+    }
+  });
+
   test("the end of the reading is the end of the text", () => {
     for (const text of [
       "a+b",
@@ -361,12 +392,21 @@ describe("in time in line with the text's length", () => {
       "a card typed into a form again and again",
       repeat("4111+1111+1111+1111&"),
     ],
+    [
+      "a form's URLs, their own '+'s escaped, again and again (#11341)",
+      repeat("q=a+b&r=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111&"),
+    ],
   ])("reads %s", (_label: string, text: string) => {
     const timed: FastestRun<number> = fastestRun({
       run: (): number => {
         const read: PlusAsSpaceText | null = PlusAsSpaceText.read(text);
+        const nested: PlusAsSpaceText | null = PlusAsSpaceText.readNested(text);
 
-        return read ? read.toWritten(read.readable.length) : text.length;
+        return (
+          (read ? read.toWritten(read.readable.length) : text.length) +
+          (nested ? nested.toWritten(nested.readable.length) : text.length) -
+          text.length
+        );
       },
       limitInMs: LIMIT_IN_MS,
     });

@@ -304,7 +304,8 @@ describe("a template read from one record keeps only the code's words", () => {
 
   test("nothing of the code's words left is no template", () => {
     expect(once("Ada Lovelace")).toBe("");
-    expect(once("Zahlung abgelehnt für Ada Lovelace")).toBe("");
+    // A language no vocabulary holds yet (German's is read since #11339).
+    expect(once("결제 거부: Ada Lovelace")).toBe("");
     expect(maskUnprovenWords("")).toBe("");
     expect(maskUnprovenWords("<value> <value>")).toBe("");
   });
@@ -397,10 +398,22 @@ describe("an aligned template keeps only the code's words too, however many read
     ]);
   });
 
-  test("a line in another language keeps none of its words: no record proves them the code's", () => {
+  test("a line in another language keeps the code's words of it, and masks its values (#11339)", () => {
     expect(
       aligned(["Zahlung abgelehnt für jdoe", "Zahlung abgelehnt für asmith"]),
-    ).toEqual(["", ""]);
+    ).toEqual([
+      "Zahlung abgelehnt für <value>",
+      "Zahlung abgelehnt für <value>",
+    ]);
+    expect(
+      aligned([
+        "Paiement refusé pour Jean Dupont",
+        "Paiement refusé pour Jean Dupont",
+      ]),
+    ).toEqual(["Paiement refusé pour <value>", "Paiement refusé pour <value>"]);
+    expect(aligned(["田中さんの注文が失敗しました"])).toEqual([
+      "<value>の注文が失敗しました",
+    ]);
   });
 
   test("a word at a sentence's start is read as the code writes one", () => {
@@ -427,6 +440,8 @@ describe("masking a template takes time in line with its length", () => {
     ["placeholders without end", repeat("<value> ")],
     ["a camel case identifier without end", repeat("aB")],
     ["letters of another script without end", repeat("张")],
+    ["Japanese words without end", repeat("注文が")],
+    ["accented letters without end", repeat("é")],
     ["spaces before a full stop without end", `a${" ".repeat(399_996)}.b`],
     ["a field's name before spaces without end", `"a"${" ".repeat(399_996)}`],
     ["opening brackets without end", `a ${repeat("(")}b`],
