@@ -258,6 +258,47 @@ export function getJobRefusal(job: ClaimedJob): string | null {
   return null;
 }
 
+export const MAX_CLAIM_BACKOFF_MS: number = 60_000;
+export const MAX_CLAIM_RETRY_AFTER_MS: number = 300_000;
+
+export function getNextPollDelayMs(data: {
+  pollIntervalMs: number;
+  failuresInARow: number;
+  retryAfterSeconds: number | null;
+  random?: (() => number) | undefined;
+}): number {
+  const rand: number = Math.min(1, Math.max(0, (data.random || Math.random)()));
+  const baseMs: number = Math.max(1, data.pollIntervalMs);
+
+  if (data.failuresInARow > 0) {
+    const expMs: number = Math.min(
+      baseMs * Math.pow(2, data.failuresInARow),
+      MAX_CLAIM_BACKOFF_MS,
+    );
+    const retryAfterMs: number =
+      typeof data.retryAfterSeconds === "number" &&
+      Number.isFinite(data.retryAfterSeconds) &&
+      data.retryAfterSeconds > 0
+        ? Math.min(
+            Math.ceil(data.retryAfterSeconds * 1000),
+            MAX_CLAIM_RETRY_AFTER_MS,
+          )
+        : 0;
+
+    if (retryAfterMs > 0) {
+      const floorMs: number = Math.max(expMs, retryAfterMs);
+      const spreadMs: number = Math.round(
+        rand * Math.min(floorMs * 0.25, 5_000),
+      );
+      return floorMs + spreadMs;
+    }
+
+    return Math.max(1, Math.round(expMs * (0.75 + rand * 0.5)));
+  }
+
+  return Math.max(1, Math.round(baseMs * (0.85 + rand * 0.3)));
+}
+
 export function getResultRetryDelayMs(
   retryNumber: number,
   timings: Pick<
@@ -303,6 +344,7 @@ export default class JobLoop {
   // The tick in progress: a claim, and the job it returned.
   private current: Promise<boolean> | null = null;
   private claimFailuresInARow: number = 0;
+  private lastClaimRetryAfterSeconds: number | null = null;
 
   public constructor(private readonly deps: JobLoopDependencies) {
     this.timings = { ...DEFAULT_JOB_TIMINGS, ...(deps.timings || {}) };
@@ -361,7 +403,14 @@ export default class JobLoop {
     this.timer = setTimeout((): void => {
       this.timer = null;
       void this.tick().then((handledJob: boolean): void => {
-        this.schedule(handledJob ? 0 : this.deps.pollIntervalMs);
+        const nextDelayMs: number = handledJob
+          ? 0
+          : getNextPollDelayMs({
+              pollIntervalMs: this.deps.pollIntervalMs,
+              failuresInARow: this.claimFailuresInARow,
+              retryAfterSeconds: this.lastClaimRetryAfterSeconds,
+            });
+        this.schedule(nextDelayMs);
       });
     }, delayMs);
   }
@@ -381,6 +430,7 @@ export default class JobLoop {
       await this.deps.client.claimNextJob(identity);
 
     if (response.kind === "auth" || response.kind === "api_missing") {
+      this.lastClaimRetryAfterSeconds = null;
       Logger.warn("OneUptime rejected the job claim", {
         answer: response.message,
       });
@@ -390,6 +440,7 @@ export default class JobLoop {
 
     if (response.kind !== "ok") {
       this.claimFailuresInARow++;
+      this.lastClaimRetryAfterSeconds = response.retryAfterSeconds;
       this.deps.status.recordError(response.message);
 
       if (this.claimFailuresInARow === 1) {
@@ -404,6 +455,7 @@ export default class JobLoop {
     }
 
     this.claimFailuresInARow = 0;
+    this.lastClaimRetryAfterSeconds = null;
     this.deps.session.recordAccepted(identity);
 
     const rawJob: unknown = response.body ? response.body["job"] : null;
@@ -761,7 +813,11 @@ export default class JobLoop {
         return;
       }
 
-      const delayMs: number = getResultRetryDelayMs(attempt, this.timings);
+      const baseDelayMs: number = getResultRetryDelayMs(attempt, this.timings);
+      const delayMs: number =
+        response.retryAfterSeconds !== null && response.retryAfterSeconds > 0
+          ? Math.max(baseDelayMs, Math.ceil(response.retryAfterSeconds * 1000))
+          : baseDelayMs;
 
       if (
         data.lease.isLost ||

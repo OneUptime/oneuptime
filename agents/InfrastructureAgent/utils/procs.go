@@ -3,12 +3,39 @@ package utils
 import (
 	"log/slog"
 	"oneuptime-infrastructure-agent/model"
+	"sort"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/process"
 )
+
+const (
+	// MaxProcessCmdlineBytes caps each reported process command line so huge
+	// Java/Node classpaths or argument lists do not bloat every 30s payload.
+	MaxProcessCmdlineBytes = 512
+)
+
+// maxReportedProcesses bounds the number of processes included in a single
+// report. When a host runs more processes than this cap, the top processes by
+// CPU% (then resident memory, then PID) are sent. Variable so tests can verify
+// capping with small synthetic lists.
+var maxReportedProcesses = 100
+
+// truncateCmdline shortens s to at most maxBytes UTF-8 bytes without splitting
+// a multi-byte rune.
+func truncateCmdline(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
 
 // runningProcess is what the agent reads of a running process. gopsutil's
 // *process.Process is one (gopsutilProcess); tests stand in for processes the
@@ -124,6 +151,8 @@ func GetServerProcesses() []*model.ServerProcess {
 		cmdline, err := p.Cmdline()
 		if err != nil {
 			cmdline = ""
+		} else {
+			cmdline = truncateCmdline(cmdline, MaxProcessCmdlineBytes)
 		}
 
 		proc := &model.ServerProcess{
@@ -174,6 +203,19 @@ func GetServerProcesses() []*model.ServerProcess {
 	if len(serverProcesses) == 0 {
 		slog.Error("No process could be read; the report will have no process list", "processesListed", len(processList))
 		return nil
+	}
+
+	if maxReportedProcesses > 0 && len(serverProcesses) > maxReportedProcesses {
+		sort.Slice(serverProcesses, func(i, j int) bool {
+			if serverProcesses[i].CPUPercent != serverProcesses[j].CPUPercent {
+				return serverProcesses[i].CPUPercent > serverProcesses[j].CPUPercent
+			}
+			if serverProcesses[i].MemoryBytes != serverProcesses[j].MemoryBytes {
+				return serverProcesses[i].MemoryBytes > serverProcesses[j].MemoryBytes
+			}
+			return serverProcesses[i].Pid < serverProcesses[j].Pid
+		})
+		serverProcesses = serverProcesses[:maxReportedProcesses]
 	}
 
 	return serverProcesses

@@ -179,7 +179,12 @@ describe("bundle hygiene", (): void => {
      * the two numbers are asserted in both places on purpose, because a
      * budget only enforced by the thing being budgeted is not a budget.
      */
-    expect(loaderGzip).toBeLessThanOrEqual(5 * 1024);
+    /*
+     * Raised to 6.5 KB gzip on 2026-11-29 (issue #11752) for Always-mode
+     * pre-sampling in the loader (skipping the ~105 KB recorder.js download
+     * entirely for unsampled visitors) and content-hashed immutable URLs.
+     */
+    expect(loaderGzip).toBeLessThanOrEqual(6.5 * 1024);
   });
 
   it("stamps the mutable artifact label the loader will request", (): void => {
@@ -231,7 +236,7 @@ describe("bundle hygiene", (): void => {
     /* A distinctive rrweb internal that would appear if it were bundled. */
     expect(loaderBundle).not.toContain("rrweb");
     expect(loaderBundle).not.toContain("takeFullSnapshot");
-    expect(loaderBundle.length).toBeLessThan(13.5 * 1024);
+    expect(loaderBundle.length).toBeLessThan(16.5 * 1024);
   });
 
   it("contains the recorder itself", (): void => {
@@ -257,7 +262,13 @@ describe("bundle hygiene", (): void => {
      * (2026-11-19, issues #7502, #7501, #8019: 356274 bytes after, 355297
      * before); esbuild.config.js carries the measurements and the reasons.
      */
-    expect(recorderBundle.length).toBeLessThan(348 * 1024);
+    /*
+     * Raised from 348 KB to 352 KB raw on 2026-11-29 (issue #11752; gzip
+     * budget unchanged at 105 KB): multi-frame batching (up to 8 chunks/POST),
+     * 25s AbortController upload timeout, retry/throttle jitter, and pausing
+     * ProductAnalytics route polling while hidden.
+     */
+    expect(recorderBundle.length).toBeLessThan(352 * 1024);
   });
 
   /*

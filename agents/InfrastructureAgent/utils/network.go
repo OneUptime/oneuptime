@@ -3,9 +3,103 @@ package utils
 import (
 	"log/slog"
 	"oneuptime-infrastructure-agent/model"
+	"os"
+	"strconv"
+	"strings"
 
 	"github.com/shirou/gopsutil/v4/net"
 )
+
+const (
+	procNetSockstatPath  = "/proc/net/sockstat"
+	procNetSockstat6Path = "/proc/net/sockstat6"
+	procNetSnmpPath      = "/proc/net/snmp"
+)
+
+// parseSockstatInUse extracts the integer value immediately following "inuse"
+// on a line with the given prefix (e.g. "TCP:", "UDP:", "TCP6:", "UDP6:").
+func parseSockstatInUse(content string, prefix string) (int, bool) {
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != prefix {
+			continue
+		}
+		for i := 1; i+1 < len(fields); i += 2 {
+			if fields[i] == "inuse" {
+				val, err := strconv.Atoi(fields[i+1])
+				if err == nil && val >= 0 {
+					return val, true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+// parseSnmpCurrEstab reads the Tcp CurrEstab counter from /proc/net/snmp.
+func parseSnmpCurrEstab(content string) (int, bool) {
+	lines := strings.Split(content, "\n")
+	for i := 0; i+1 < len(lines); i++ {
+		if !strings.HasPrefix(lines[i], "Tcp:") || !strings.HasPrefix(lines[i+1], "Tcp:") {
+			continue
+		}
+		headers := strings.Fields(lines[i])
+		values := strings.Fields(lines[i+1])
+		if len(headers) != len(values) {
+			continue
+		}
+		for idx, h := range headers {
+			if h == "CurrEstab" {
+				val, err := strconv.Atoi(values[idx])
+				if err == nil && val >= 0 {
+					return val, true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+// parseProcSocketCounts computes O(1) inet socket totals and established TCP
+// counts from Linux's /proc/net/sockstat, /proc/net/sockstat6 and /proc/net/snmp
+// without walking /proc/<pid>/fd/* across every process on the host.
+func parseProcSocketCounts(sockstat string, sockstat6 string, snmp string) (total int, established int, ok bool) {
+	var found bool
+	if n, matched := parseSockstatInUse(sockstat, "TCP:"); matched {
+		total += n
+		found = true
+	}
+	if n, matched := parseSockstatInUse(sockstat, "UDP:"); matched {
+		total += n
+		found = true
+	}
+	if n, matched := parseSockstatInUse(sockstat6, "TCP6:"); matched {
+		total += n
+		found = true
+	}
+	if n, matched := parseSockstatInUse(sockstat6, "UDP6:"); matched {
+		total += n
+		found = true
+	}
+	if !found {
+		return 0, 0, false
+	}
+
+	if estab, matched := parseSnmpCurrEstab(snmp); matched {
+		established = estab
+	}
+	return total, established, true
+}
+
+func readProcSocketCounts() (total int, established int, ok bool) {
+	rawSockstat, err := os.ReadFile(procNetSockstatPath)
+	if err != nil {
+		return 0, 0, false
+	}
+	rawSockstat6, _ := os.ReadFile(procNetSockstat6Path)
+	rawSnmp, _ := os.ReadFile(procNetSnmpPath)
+	return parseProcSocketCounts(string(rawSockstat), string(rawSockstat6), string(rawSnmp))
+}
 
 // GetNetworkMetrics returns per-interface and aggregate network counters.
 // Counters are cumulative since boot — the backend or UI computes deltas/rates.
@@ -46,8 +140,13 @@ func GetNetworkMetrics() *model.NetworkMetrics {
 		metrics.TotalPacketsSent += c.PacketsSent
 	}
 
-	// Connection counts by state — useful for diagnosing socket exhaustion.
-	if conns, err := net.Connections("inet"); err == nil {
+	// Prefer O(1) /proc/net/sockstat + /proc/net/snmp on Linux instead of
+	// scanning /proc/<pid>/fd/* across every process. Fall back to
+	// net.Connections("inet") on non-Linux hosts or when /proc is unavailable.
+	if total, established, ok := readProcSocketCounts(); ok {
+		metrics.ConnectionsTotal = total
+		metrics.ConnectionsEstablished = established
+	} else if conns, err := net.Connections("inet"); err == nil {
 		metrics.ConnectionsTotal = len(conns)
 		for _, c := range conns {
 			switch c.Status {

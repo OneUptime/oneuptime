@@ -494,5 +494,58 @@ describe("Loader", (): void => {
 
       expect(bootstrapCalls).toHaveLength(1);
     });
+
+    it("injects the content-hashed immutable artifact URL when recorderArtifactHash is provided", async (): Promise<void> => {
+      setConfigResponse({
+        ...CONFIG_BODY,
+        recorderArtifactHash: "AbCdEf0123456789",
+      });
+
+      await runLoader();
+
+      expect(injectedScript()?.getAttribute("src")).toBe(
+        "https://oneuptime.com/telemetry/session-replay/latest/recorder.AbCdEf0123456789.js",
+      );
+    });
+
+    it("skips downloading recorder.js in Always mode when session is not sampled and Product Analytics is off", async (): Promise<void> => {
+      window.localStorage.clear();
+      setConfigResponse({
+        ...CONFIG_BODY,
+        captureTrigger: "Always",
+        samplePercentage: 0,
+        productAnalytics: { enabled: false, userPropertyKeys: [] },
+      });
+
+      await runLoader();
+
+      expect(injectedScript()).toBeNull();
+      expect(bootstrapCalls).toHaveLength(0);
+    });
+
+    it("still downloads recorder.js in Always 0% mode when Product Analytics is enabled or user is targeted", async (): Promise<void> => {
+      window.localStorage.clear();
+      setConfigResponse({
+        ...CONFIG_BODY,
+        captureTrigger: "Always",
+        samplePercentage: 0,
+        productAnalytics: { enabled: true, userPropertyKeys: [] },
+      });
+
+      await runLoader();
+      expect(injectedScript()).not.toBeNull();
+
+      document.head.innerHTML = "";
+      setConfigResponse({
+        ...CONFIG_BODY,
+        captureTrigger: "Always",
+        samplePercentage: 0,
+        isTargeted: true,
+        productAnalytics: { enabled: false, userPropertyKeys: [] },
+      });
+
+      await runLoader();
+      expect(injectedScript()).not.toBeNull();
+    });
   });
 });

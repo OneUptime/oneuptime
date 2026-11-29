@@ -226,7 +226,7 @@ export default class DataObservabilityCollector {
         agentKey: identity.agentKey,
         ...(report as unknown as Record<string, unknown>),
       },
-      { timeoutMs: REPORT_TIMEOUT_MS },
+      { timeoutMs: REPORT_TIMEOUT_MS, gzip: true },
     );
 
     if (answer.kind !== "ok") {

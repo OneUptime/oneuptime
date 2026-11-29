@@ -14,7 +14,10 @@ import {
   DATABASE_AGENT_RESULT_ROUTE,
   DATABASE_AGENT_WORK_ROUTE,
 } from "Common/Utils/DataObservability/DatabaseAgent/DatabaseAgentWork";
-import RunnerJobService from "Common/Server/Services/RunnerJobService";
+import RunnerJobService, {
+  PendingJobHintScope,
+  Service as RunnerJobServiceClass,
+} from "Common/Server/Services/RunnerJobService";
 import AiCommandKillSwitch from "Common/Server/Utils/AI/AiCommandKillSwitch";
 import ResourceAiAgent from "Common/Models/DatabaseModels/ResourceAiAgent";
 import RunnerJob from "Common/Models/DatabaseModels/RunnerJob";
@@ -370,6 +373,17 @@ export default class ResourceAiAgentIngressAPI {
        * the authenticated agent's own id is the only thing trusted here, so
        * a leaked agent key cannot lease another resource's work.
        */
+      const hintScope: PendingJobHintScope = {
+        kind: "resource-agent",
+        agentId: agent.id!.toString(),
+      };
+      const { isIdle, seqBefore } =
+        await RunnerJobServiceClass.checkIdleHint(hintScope);
+
+      if (isIdle) {
+        return Response.sendJsonObjectResponse(req, res, { job: null });
+      }
+
       const job: RunnerJob | null =
         await ResourceAiAgentJobService.claimNextJob({
           projectId: agent.projectId,
@@ -377,6 +391,10 @@ export default class ResourceAiAgentIngressAPI {
         });
 
       if (!job) {
+        await RunnerJobServiceClass.markIdleHintIfUnchanged(
+          hintScope,
+          seqBefore,
+        );
         return Response.sendJsonObjectResponse(req, res, { job: null });
       }
 

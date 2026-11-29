@@ -4,7 +4,11 @@ import { test } from "node:test";
 import { floorToWindow, peakKey } from "../AllocationMapper";
 import { CostEngineClient } from "../CostEngineClient";
 import { CorrectionSchedule, CorrectionWindow } from "../EngineCorrections";
-import { Poller } from "../Poller";
+import {
+  MAX_SETTLE_JITTER_SECONDS,
+  Poller,
+  computeSettleJitterSeconds,
+} from "../Poller";
 import { PrometheusClient } from "../PrometheusClient";
 import { Shipper } from "../Shipper";
 import {
@@ -1071,4 +1075,43 @@ test("a Kubecost never seen reconciling has none of its hours read again", async
   await tick();
 
   assert.strictEqual(corrections.size(), 0);
+});
+
+test("computeSettleJitterSeconds returns 0 when settle is disabled and [0..180] for hourly windows", (): void => {
+  assert.strictEqual(computeSettleJitterSeconds(0, 3600), 0);
+
+  for (let i: number = 0; i < 20; i++) {
+    const jitter: number = computeSettleJitterSeconds(300, 3600);
+    assert.ok(
+      jitter >= 0 && jitter <= MAX_SETTLE_JITTER_SECONDS,
+      `expected jitter in [0..${MAX_SETTLE_JITTER_SECONDS}], got ${jitter}`,
+    );
+  }
+});
+
+test("settle jitter delays shipping windows that closed more recently than the jitter offset", async (): Promise<void> => {
+  const engine: EngineStub = new EngineStub();
+  const shipper: ShipperStub = new ShipperStub();
+  // With 120s settle jitter and 2x60s lookback windows, the newest closed window is still settling.
+  const poller: Poller = new Poller(
+    engine as unknown as CostEngineClient,
+    shipper as unknown as Shipper,
+    undefined,
+    undefined,
+    120,
+  );
+  const tick: () => Promise<void> = (): Promise<void> => {
+    return (poller as unknown as { tick: () => Promise<void> })["tick"]();
+  };
+
+  await tick();
+
+  // Newest closed window (ended < 60s ago) must not be shipped while settleJitter=120s.
+  const latestClosed: number = floorToWindow(Date.now(), 60);
+  for (const call of engine.calls) {
+    assert.ok(
+      call.windowEnd.getTime() < latestClosed,
+      "window within settle jitter must wait",
+    );
+  }
 });

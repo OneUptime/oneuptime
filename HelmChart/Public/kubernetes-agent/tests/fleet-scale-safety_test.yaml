@@ -1,0 +1,132 @@
+# Fleet-scale collector guardrails (#11752): node-scoped k8s_attributes on the
+# DaemonSet, proto+gzip exports with larger batches and bounded queues on the
+# Deployment, 1s memory_limiter checks, DaemonSet health probes, bounded
+# profiling collector, and curated pod labelmaps.
+suite: fleet-scale collector safety and cardinality guardrails
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.ingestionKey: ing-key-123
+tests:
+  - it: scopes DaemonSet k8s_attributes to NODE_NAME, sets 1s memory_limiter, caps batch size, and compresses exports
+    template: templates/configmap-daemonset.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  k8s_attributes:\\n    auth_type: serviceAccount\\n    filter:\\n      node_from_env_var: NODE_NAME\\n"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  memory_limiter:\\n    check_interval: 1s\\n"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  batch:\\n    send_batch_size: 1024\\n    send_batch_max_size: 4096\\n"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  otlp_http:\\n    endpoint: \"https://oneuptime\\.example\\.com/otlp\"\\n    compression: gzip\\n"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "source_labels: \\[container\\]\\n\\s+regex: \"\\^\\$\"\\n\\s+action: drop\\n"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "network:\\n\\s+exclude:\\n\\s+interfaces:\\n\\s+- \"\\^veth\\.\\*\""
+
+  - it: configures livenessProbe and readinessProbe on port 13133 on the DaemonSet collector
+    template: templates/daemonset.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: health
+            containerPort: 13133
+            protocol: TCP
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.port
+          value: health
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.port
+          value: health
+
+  - it: uses proto+gzip, larger batches, bounded sending_queue, and 1s memory_limiter on the Deployment collector
+    template: templates/configmap-deployment.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  batch:\\n    send_batch_size: 2048\\n    send_batch_max_size: 4096\\n"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  memory_limiter:\\n    check_interval: 1s\\n"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  otlp_http:\\n    endpoint: \"https://oneuptime\\.example\\.com/otlp\"\\n    encoding: proto\\n    compression: gzip\\n"
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "encoding: json"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "sending_queue:\\n\\s+enabled: true\\n\\s+num_consumers: 10\\n\\s+queue_size: 512\\n"
+
+  - it: avoids blanket pod labelmap on Istio and CSI scrape jobs
+    template: templates/configmap-deployment.yaml
+    set:
+      serviceMesh.enabled: true
+      serviceMesh.provider: istio
+      csi.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "__meta_kubernetes_pod_label_\\(\\.\\+\\)"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "__meta_kubernetes_pod_label_\\(app\\|"
+
+  - it: avoids blanket pod labelmap on Linkerd scrape jobs
+    template: templates/configmap-deployment.yaml
+    set:
+      serviceMesh.enabled: true
+      serviceMesh.provider: linkerd
+    asserts:
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "__meta_kubernetes_pod_label_\\(\\.\\+\\)"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "__meta_kubernetes_pod_label_\\(app\\|"
+
+  - it: bounds profiling collector memory and sending queue with gzip compression
+    templates:
+      - templates/configmap-profiling.yaml
+      - templates/daemonset-profiling.yaml
+    set:
+      profiling.enabled: true
+    asserts:
+      - template: templates/configmap-profiling.yaml
+        matchRegex:
+          path: data["config.yaml"]
+          pattern: "\\n  memory_limiter:\\n    check_interval: 1s\\n"
+      - template: templates/configmap-profiling.yaml
+        matchRegex:
+          path: data["config.yaml"]
+          pattern: "compression: gzip\\n"
+      - template: templates/configmap-profiling.yaml
+        matchRegex:
+          path: data["config.yaml"]
+          pattern: "sending_queue:\\n\\s+enabled: true\\n\\s+num_consumers: 4\\n\\s+queue_size: 128\\n"
+      - template: templates/configmap-profiling.yaml
+        matchRegex:
+          path: data["config.yaml"]
+          pattern: "profiles:\\n\\s+receivers:\\n\\s+- profiling\\n\\s+processors:\\n\\s+- memory_limiter\\n\\s+- resource\\n"
+      - template: templates/daemonset-profiling.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "1638MiB"
