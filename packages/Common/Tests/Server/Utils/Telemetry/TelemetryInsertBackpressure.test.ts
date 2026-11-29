@@ -53,15 +53,21 @@ beforeEach(() => {
     .mockReturnValue(valkey as unknown as ClientType);
   jest.spyOn(Redis, "isConnected").mockReturnValue(true);
 
-  backlog = jest.fn(
-    async (
-      _queueName: QueueName,
-      options?: { withoutPrioritized?: boolean | undefined },
-    ): Promise<number> => {
-      // 700,000 bulk batches, 12 monitoring jobs.
-      return options?.withoutPrioritized ? 12 : 700_012;
-    },
-  );
+  backlog = jest.fn(async (queueName: QueueName): Promise<number> => {
+    // 700,000 bulk telemetry + 500 session replay; 8 monitor ingest + 4 telemetry monitor evals.
+    switch (queueName) {
+      case QueueName.MonitorIngest:
+        return 8;
+      case QueueName.TelemetryMonitorEvaluation:
+        return 4;
+      case QueueName.Telemetry:
+        return 700_000;
+      case QueueName.SessionReplay:
+        return 500;
+      default:
+        return 0;
+    }
+  });
   jest
     .spyOn(Queue, "getQueueBacklogSize")
     .mockImplementation(backlog as unknown as typeof Queue.getQueueBacklogSize);
@@ -118,27 +124,29 @@ describe("marking ClickHouse as pushing back", () => {
 });
 
 describe("the backlog the autoscaler reads", () => {
-  test("while ClickHouse pushes back: without the bulk telemetry waiting for it", async () => {
+  test("while ClickHouse pushes back: counts only monitoring queues, leaving bulk telemetry and session replay out", async () => {
     valkey.exists.mockResolvedValue(1);
 
     await expect(
       TelemetryInsertBackpressure.getTelemetryBacklogForScaling(),
     ).resolves.toBe(12);
-    expect(backlog).toHaveBeenCalledWith(QueueName.Telemetry, {
-      withoutPrioritized: true,
-    });
+    expect(backlog).toHaveBeenCalledWith(QueueName.MonitorIngest);
+    expect(backlog).toHaveBeenCalledWith(QueueName.TelemetryMonitorEvaluation);
+    expect(backlog).not.toHaveBeenCalledWith(QueueName.Telemetry);
+    expect(backlog).not.toHaveBeenCalledWith(QueueName.SessionReplay);
     expect(valkey.exists).toHaveBeenCalledWith(
       TELEMETRY_INSERT_BACKPRESSURE_KEY,
     );
   });
 
-  test("otherwise: all of it", async () => {
+  test("otherwise: sums all four telemetry and monitoring queues", async () => {
     await expect(
       TelemetryInsertBackpressure.getTelemetryBacklogForScaling(),
-    ).resolves.toBe(700_012);
-    expect(backlog).toHaveBeenCalledWith(QueueName.Telemetry, {
-      withoutPrioritized: false,
-    });
+    ).resolves.toBe(700_512);
+    expect(backlog).toHaveBeenCalledWith(QueueName.MonitorIngest);
+    expect(backlog).toHaveBeenCalledWith(QueueName.TelemetryMonitorEvaluation);
+    expect(backlog).toHaveBeenCalledWith(QueueName.Telemetry);
+    expect(backlog).toHaveBeenCalledWith(QueueName.SessionReplay);
   });
 
   test("a Valkey that cannot say counts all of it, as before", async () => {
@@ -148,6 +156,6 @@ describe("the backlog the autoscaler reads", () => {
     jest.spyOn(Redis, "isConnected").mockReturnValue(false);
     await expect(
       TelemetryInsertBackpressure.getTelemetryBacklogForScaling(),
-    ).resolves.toBe(700_012);
+    ).resolves.toBe(700_512);
   });
 });

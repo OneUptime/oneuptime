@@ -16,6 +16,10 @@ import { APP_API_URL } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import CollapsibleSection from "Common/UI/Components/CollapsibleSection/CollapsibleSection";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
@@ -27,6 +31,10 @@ import SeriesColorSelector from "../../Metrics/SeriesColorSelector";
 import SeriesGroupColorSelector from "../../Metrics/SeriesGroupColorSelector";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  ParsedTraceFilterExpression,
+  parseTraceFilterExpression,
+} from "../Utils/TelemetryFilterExpression";
 
 export interface ComponentProps {
   component: DashboardBaseComponent;
@@ -41,10 +49,7 @@ export interface ComponentProps {
 
 interface TraceChartArguments {
   spanNameContains?: string | undefined;
-  attributeFilters?:
-    | string
-    | Record<string, string | number | boolean>
-    | undefined;
+  attributeFilters?: string | Record<string, DictionaryEntryValue> | undefined;
   groupByAttribute?: string | undefined;
   topLimit?: number | undefined;
   includeChildSpans?: boolean | undefined;
@@ -103,7 +108,7 @@ function toFilterDictionary(
   }
   const out: Dictionary<DictionaryEntryValue> = {};
   for (const key of Object.keys(raw)) {
-    const value: string | number | boolean = raw[key]!;
+    const value: DictionaryEntryValue | undefined = raw[key];
     if (value === undefined || value === null) {
       continue;
     }
@@ -153,6 +158,8 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
     Record<string, Array<string>>
   >({});
   const [loadingValueKeys, setLoadingValueKeys] = useState<Array<string>>([]);
+  const [filterExpression, setFilterExpression] = useState<string>("");
+  const [filterFormVersion, setFilterFormVersion] = useState<number>(0);
   const attributeKeysRequestedRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
 
@@ -333,6 +340,104 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
         defaultCollapsed={false}
       >
         <div className="space-y-5">
+          <div
+            className="rounded-md border border-gray-200 bg-gray-50/60 p-3"
+            data-testid="trace-chart-filter-expression"
+          >
+            <label className="block text-xs font-medium text-gray-700">
+              {translator.translateText("Traces Explorer filter expression")}
+            </label>
+            <p className="mt-0.5 text-xs text-gray-500">
+              {translator.translateText(
+                "Paste or type a Traces Explorer query such as name:checkout @http.status_code:>=500 @service.name:api* and apply it.",
+              )}
+            </p>
+            <div className="mt-2 flex items-center gap-2">
+              <div className="flex-1">
+                <Input
+                  value={filterExpression}
+                  placeholder={translator.translateTemplate(
+                    "e.g. {{example}}",
+                    {
+                      example:
+                        "name:checkout @http.status_code:>=500 @service.name:api*",
+                    },
+                  )}
+                  isPlaceholderTranslated={true}
+                  dataTestId="trace-chart-filter-expression-input"
+                  onChange={(value: string): void => {
+                    setFilterExpression(value);
+                  }}
+                  onEnterPress={() => {
+                    const trimmed: string = filterExpression.trim();
+                    if (!trimmed) {
+                      return;
+                    }
+                    const parsed: ParsedTraceFilterExpression =
+                      parseTraceFilterExpression(trimmed);
+                    const mergedAttributes: Dictionary<DictionaryEntryValue> = {
+                      ...toFilterDictionary(args.attributeFilters),
+                      ...parsed.attributeFilters,
+                    };
+                    writeArgs({
+                      ...(parsed.spanNameContains
+                        ? { spanNameContains: parsed.spanNameContains }
+                        : {}),
+                      ...(Object.keys(mergedAttributes).length > 0
+                        ? {
+                            attributeFilters: mergedAttributes as Record<
+                              string,
+                              DictionaryEntryValue
+                            >,
+                          }
+                        : {}),
+                    });
+                    setFilterExpression("");
+                    setFilterFormVersion((prev: number): number => {
+                      return prev + 1;
+                    });
+                  }}
+                />
+              </div>
+              <Button
+                title="Apply Filter"
+                buttonStyle={ButtonStyleType.NORMAL}
+                buttonSize={ButtonSize.Small}
+                disabled={!filterExpression.trim()}
+                dataTestId="trace-chart-filter-expression-apply"
+                onClick={() => {
+                  const trimmed: string = filterExpression.trim();
+                  if (!trimmed) {
+                    return;
+                  }
+                  const parsed: ParsedTraceFilterExpression =
+                    parseTraceFilterExpression(trimmed);
+                  const mergedAttributes: Dictionary<DictionaryEntryValue> = {
+                    ...toFilterDictionary(args.attributeFilters),
+                    ...parsed.attributeFilters,
+                  };
+                  writeArgs({
+                    ...(parsed.spanNameContains
+                      ? { spanNameContains: parsed.spanNameContains }
+                      : {}),
+                    ...(Object.keys(mergedAttributes).length > 0
+                      ? {
+                          attributeFilters: mergedAttributes as Record<
+                            string,
+                            DictionaryEntryValue
+                          >,
+                        }
+                      : {}),
+                  });
+                  setFilterExpression("");
+                  setFilterFormVersion((prev: number): number => {
+                    return prev + 1;
+                  });
+                }}
+              />
+            </div>
+          </div>
+
           <Field
             title="Span name contains"
             description="Optional. Only include spans whose name contains this text."
@@ -350,10 +455,10 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
 
           <Field
             title="Filter to spans"
-            description="Optional. Only include spans where every attribute matches. Leave empty to include all spans."
+            description="Optional. Filter spans using attribute operators (=, !=, contains, matches, >, <). Leave empty to include all spans."
           >
             <DictionaryForm
-              key={`${props.component.componentId.toString()}-trace-filters`}
+              key={`${props.component.componentId.toString()}-trace-filters-${filterFormVersion}`}
               initialValue={toFilterDictionary(args.attributeFilters)}
               keys={attributeKeys}
               isLoadingKeys={attributeKeysLoading}
@@ -362,6 +467,7 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
               addButtonSuffix="Filter"
               keyPlaceholder="attribute (e.g. url.host)"
               valuePlaceholder="value"
+              enableOperators={true}
               onKeySelected={(attributeKey: string): void => {
                 void loadAttributeValues(attributeKey);
               }}
@@ -370,10 +476,7 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
                   Boolean(value) && Object.keys(value).length > 0;
                 writeArgs({
                   attributeFilters: hasEntries
-                    ? (value as unknown as Record<
-                        string,
-                        string | number | boolean
-                      >)
+                    ? (value as unknown as Record<string, DictionaryEntryValue>)
                     : undefined,
                 });
               }}

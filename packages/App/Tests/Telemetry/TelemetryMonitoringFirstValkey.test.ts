@@ -39,8 +39,14 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
     "Common/Server/Infrastructure/Queue",
   ) as QueueModule;
 
-  actual.QueueName["Telemetry"] =
-    `TelemetryMonitoringFirstTest-${process.pid}-${Date.now()}`;
+  const suffix: string = `${process.pid}-${Date.now()}`;
+  actual.QueueName["Telemetry"] = `TelemetryMonitoringFirstTest-${suffix}`;
+  actual.QueueName["MonitorIngest"] =
+    `TelemetryMonitoringFirstMonitorTest-${suffix}`;
+  actual.QueueName["TelemetryMonitorEvaluation"] =
+    `TelemetryMonitoringFirstEvalTest-${suffix}`;
+  actual.QueueName["SessionReplay"] =
+    `TelemetryMonitoringFirstReplayTest-${suffix}`;
 
   return {
     __esModule: true,
@@ -71,8 +77,8 @@ import { JSONObject } from "Common/Types/JSON";
 import TelemetryQueueService, {
   TelemetryIngestJobData,
   TelemetryType,
-  getTelemetryJobPriority,
 } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
+import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import {
   afterAll,
   afterEach,
@@ -87,11 +93,16 @@ import {
 type BullQueue = ReturnType<typeof Queue.getQueue>;
 type BullWorker = ReturnType<typeof QueueWorker.getWorker>;
 
-let queue: BullQueue;
-let worker: BullWorker | null = null;
+let telemetryQueue: BullQueue;
+let monitorQueue: BullQueue;
+let evalQueue: BullQueue;
+let replayQueue: BullQueue;
+let telemetryWorker: BullWorker | null = null;
+let monitorWorker: BullWorker | null = null;
 
-// What the worker was handed, in the order it was handed it.
-const taken: Array<string> = [];
+// What each worker was handed, in the order it was handed it.
+const takenTelemetry: Array<string> = [];
+const takenMonitoring: Array<string> = [];
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve: () => void) => {
@@ -141,16 +152,15 @@ function labelOf(data: TelemetryIngestJobData): string {
   }
 }
 
-// One worker, one job at a time, as the order is the point.
-async function startWorker(
+async function startMonitorWorker(
   handler?: (job: QueueJob) => Promise<void>,
 ): Promise<void> {
   QueueWorker.startProcessingJobs();
 
-  worker = QueueWorker.getWorker(
-    QueueName.Telemetry,
+  monitorWorker = QueueWorker.getWorker(
+    QueueName.MonitorIngest,
     async (job: QueueJob): Promise<void> => {
-      taken.push(labelOf(job.data as TelemetryIngestJobData));
+      takenMonitoring.push(labelOf(job.data as TelemetryIngestJobData));
 
       if (handler) {
         await handler(job);
@@ -159,7 +169,27 @@ async function startWorker(
     { concurrency: 1 },
   );
 
-  await worker.waitUntilReady();
+  await monitorWorker.waitUntilReady();
+}
+
+async function startTelemetryWorker(
+  handler?: (job: QueueJob) => Promise<void>,
+): Promise<void> {
+  QueueWorker.startProcessingJobs();
+
+  telemetryWorker = QueueWorker.getWorker(
+    QueueName.Telemetry,
+    async (job: QueueJob): Promise<void> => {
+      takenTelemetry.push(labelOf(job.data as TelemetryIngestJobData));
+
+      if (handler) {
+        await handler(job);
+      }
+    },
+    { concurrency: 1 },
+  );
+
+  await telemetryWorker.waitUntilReady();
 }
 
 async function queueBulk(n: number): Promise<void> {
@@ -199,208 +229,181 @@ jest.setTimeout(60_000);
 
 beforeAll(async () => {
   await Redis.connect();
-  queue = Queue.getQueue(QueueName.Telemetry);
-  await queue.waitUntilReady();
+  telemetryQueue = Queue.getQueue(QueueName.Telemetry);
+  monitorQueue = Queue.getQueue(QueueName.MonitorIngest);
+  evalQueue = Queue.getQueue(QueueName.TelemetryMonitorEvaluation);
+  replayQueue = Queue.getQueue(QueueName.SessionReplay);
+  await Promise.all([
+    telemetryQueue.waitUntilReady(),
+    monitorQueue.waitUntilReady(),
+    evalQueue.waitUntilReady(),
+    replayQueue.waitUntilReady(),
+  ]);
 });
 
 afterAll(async () => {
-  if (worker) {
-    await worker.close();
+  if (telemetryWorker) {
+    await telemetryWorker.close();
+  }
+  if (monitorWorker) {
+    await monitorWorker.close();
   }
 
-  if (queue) {
-    await queue.obliterate({ force: true });
-    await queue.close();
+  for (const q of [telemetryQueue, monitorQueue, evalQueue, replayQueue]) {
+    if (q) {
+      await q.obliterate({ force: true });
+      await q.close();
+    }
   }
 
   await Redis.disconnect();
 });
 
 beforeEach(async () => {
-  taken.length = 0;
-  await queue.obliterate({ force: true });
+  takenTelemetry.length = 0;
+  takenMonitoring.length = 0;
+  TelemetryInsertBackpressure.reset();
+  await Promise.all([
+    telemetryQueue.obliterate({ force: true }),
+    monitorQueue.obliterate({ force: true }),
+    evalQueue.obliterate({ force: true }),
+    replayQueue.obliterate({ force: true }),
+  ]);
 });
 
 afterEach(async () => {
-  if (worker) {
-    await worker.close();
-    worker = null;
+  if (telemetryWorker) {
+    await telemetryWorker.close();
+    telemetryWorker = null;
+  }
+  if (monitorWorker) {
+    await monitorWorker.close();
+    monitorWorker = null;
   }
 });
 
-describe("the Telemetry queue, on a real Valkey", () => {
-  test("takes every monitoring job before the bulk telemetry queued ahead of it, each kind in its own order", async () => {
-    // A backlog of logs and metrics, the way #11017's was: queued first.
+describe("isolated MonitorIngest and Telemetry queues, on a real Valkey", () => {
+  test("monitoring work drains on MonitorIngest immediately even while bulk telemetry sits unprocessed on Telemetry", async () => {
+    // A backlog of bulk telemetry queued first — no Telemetry worker even running.
     for (let n: number = 1; n <= 30; n++) {
       await queueBulk(n);
     }
 
-    // Then the probes report, and a server monitor.
+    // Probes and server monitors report afterwards.
     for (let n: number = 1; n <= 6; n++) {
       await queueMonitoring(n);
     }
 
-    await startWorker();
+    await startMonitorWorker();
 
-    await waitFor("every job to be taken", () => {
-      return taken.length === 36;
+    await waitFor("every monitoring job to be taken", () => {
+      return takenMonitoring.length === 6;
     });
 
-    const expectedMonitoring: Array<string> = [1, 2, 3, 4, 5, 6].map(
-      (n: number) => {
-        return `monitoring:${n}`;
-      },
-    );
-    const expectedBulk: Array<string> = Array.from(
-      { length: 30 },
-      (_value: unknown, index: number) => {
-        return `bulk:${index + 1}`;
-      },
-    );
-
-    expect(taken).toEqual([...expectedMonitoring, ...expectedBulk]);
+    expect(takenMonitoring).toEqual([
+      "monitoring:1",
+      "monitoring:2",
+      "monitoring:3",
+      "monitoring:4",
+      "monitoring:5",
+      "monitoring:6",
+    ]);
+    // Bulk telemetry stayed untouched on its own FIFO queue (no ZSET overhead).
+    expect(await telemetryQueue.getWaitingCount()).toBe(30);
+    expect(await telemetryQueue.getPrioritizedCount()).toBe(0);
   });
 
-  test("monitoring work queued while the bulk telemetry is being worked through goes next", async () => {
-    for (let n: number = 1; n <= 20; n++) {
+  test("a stalled bulk Telemetry worker never blocks monitoring jobs on MonitorIngest", async () => {
+    for (let n: number = 1; n <= 10; n++) {
       await queueBulk(n);
     }
 
-    let isMonitoringQueued: boolean = false;
-
-    await startWorker(async (): Promise<void> => {
-      // A probe reports once the workers are three batches in.
-      if (!isMonitoringQueued && taken.length === 3) {
-        isMonitoringQueued = true;
-        await queueMonitoring(100);
-      }
-
-      await sleep(5);
-    });
-
-    await waitFor("every job to be taken", () => {
-      return taken.length === 21;
-    });
-
-    // Taken right after the batch in flight when it arrived, not after all 20.
-    expect(taken.slice(0, 4)).toEqual([
-      "bulk:1",
-      "bulk:2",
-      "bulk:3",
-      "monitoring:100",
-    ]);
-    expect(taken.slice(4)).toEqual(
-      Array.from({ length: 17 }, (_value: unknown, index: number) => {
-        return `bulk:${index + 4}`;
-      }),
+    let releaseStalledBulk: () => void = (): void => {};
+    const stalledBulk: Promise<void> = new Promise<void>(
+      (resolve: () => void) => {
+        releaseStalledBulk = resolve;
+      },
     );
+
+    await startTelemetryWorker(async () => {
+      if (takenTelemetry.length === 1) {
+        await stalledBulk;
+      }
+    });
+
+    await waitFor("bulk worker to stall on first batch", () => {
+      return takenTelemetry.length === 1;
+    });
+
+    await queueMonitoring(100);
+    await startMonitorWorker();
+
+    await waitFor(
+      "monitoring job to complete despite stalled bulk worker",
+      () => {
+        return takenMonitoring.length === 1;
+      },
+    );
+
+    expect(takenMonitoring).toEqual(["monitoring:100"]);
+    expect(takenTelemetry).toEqual(["bulk:1"]);
+
+    releaseStalledBulk();
+    await waitFor("remaining bulk jobs to drain", () => {
+      return takenTelemetry.length === 10;
+    });
   });
 
-  test("is as far behind as its oldest job of either kind, and counts both", async () => {
+  test("counts backlog across split queues and excludes bulk queues when ClickHouse pushes back", async () => {
     await queueBulk(1);
-    const oldestBulk: QueueJob = (await queue.getJobs(["prioritized"]))[0]!;
+    const oldestBulk: QueueJob = (await telemetryQueue.getJobs(["wait"]))[0]!;
 
     await sleep(50);
     await queueMonitoring(1);
     await queueMonitoring(2);
 
-    // The bulk batch waits with a priority, the monitoring work without one.
-    expect(await queue.getPrioritizedCount()).toBe(1);
-    expect(await queue.getWaitingCount()).toBe(2);
+    expect(await telemetryQueue.getWaitingCount()).toBe(1);
+    expect(await telemetryQueue.getPrioritizedCount()).toBe(0);
+    expect(await monitorQueue.getWaitingCount()).toBe(2);
 
-    // How far behind the queue is: the logs that waited longest.
+    // TelemetryIngestBacklog still reads the oldest waiting bulk Telemetry job.
     expect(await TelemetryIngestBacklog.getOldestWaitingSince()).toEqual(
       new Date(oldestBulk.timestamp),
     );
 
-    // Every count a page, the health check or KEDA reads has all three.
-    expect((await Queue.getQueueStats(QueueName.Telemetry)).waiting).toBe(3);
-    expect(await Queue.getQueueBacklogSize(QueueName.Telemetry)).toBe(3);
-    expect(await Queue.getQueueSize(QueueName.Telemetry)).toBe(3);
-
-    /*
-     * While ClickHouse is refusing inserts, KEDA leaves the bulk batch out
-     * and still counts the monitoring work (TelemetryInsertBackpressure).
-     */
+    // Healthy ClickHouse: KEDA scaling backlog includes both bulk and monitoring queues.
     expect(
-      await Queue.getQueueBacklogSize(QueueName.Telemetry, {
-        withoutPrioritized: true,
-      }),
+      await TelemetryInsertBackpressure.getTelemetryBacklogForScaling(),
+    ).toBe(3);
+
+    // ClickHouse pushing back: KEDA leaves bulk Telemetry out and counts only monitoring queues.
+    TelemetryInsertBackpressure.record(Date.now());
+    await sleep(50);
+    expect(
+      await TelemetryInsertBackpressure.getTelemetryBacklogForScaling(),
     ).toBe(2);
   });
 
-  test("a job an earlier release queued, with no priority, waits with the monitoring work", async () => {
-    for (let n: number = 1; n <= 5; n++) {
-      await queueBulk(n);
-    }
-
-    // A logs batch as a server that sets no priority queued it.
-    await queue.add(
+  test("a legacy monitoring job left on Telemetry during a rolling upgrade is still processed", async () => {
+    await queueBulk(1);
+    await telemetryQueue.add(
       "ProcessTelemetry",
       {
-        type: TelemetryType.KubernetesCostIngest,
-        kubernetesCostIngest: { costPayload: { n: "from-an-earlier-release" } },
+        type: TelemetryType.ProbeIngest,
+        probeIngest: {
+          jobType: "probe-response",
+          probeMonitorResponse: { probeMonitorResponse: { n: "legacy" } },
+        },
       },
-      { jobId: `earlier-release-${Date.now()}` },
+      { jobId: `legacy-probe-${Date.now()}` },
     );
 
-    await startWorker();
+    await startTelemetryWorker();
 
-    await waitFor("every job to be taken", () => {
-      return taken.length === 6;
+    await waitFor("both jobs on Telemetry to drain", () => {
+      return takenTelemetry.length === 2;
     });
 
-    expect(taken[0]).toBe("bulk:from-an-earlier-release");
-    expect(taken.slice(1)).toEqual([
-      "bulk:1",
-      "bulk:2",
-      "bulk:3",
-      "bulk:4",
-      "bulk:5",
-    ]);
-  });
-
-  test("a bulk batch that fails is retried among the bulk telemetry, never ahead of the monitoring work", async () => {
-    // As TelemetryQueueService queues a logs batch, with a short backoff.
-    await Queue.addJob(
-      QueueName.Telemetry,
-      `retried-logs-${Date.now()}`,
-      "ProcessTelemetry",
-      {
-        type: TelemetryType.KubernetesCostIngest,
-        kubernetesCostIngest: { costPayload: { n: "retried" } },
-      } as unknown as JSONObject,
-      {
-        attempts: 2,
-        backoffDelayInMs: 100,
-        priority: getTelemetryJobPriority(TelemetryType.KubernetesCostIngest),
-      },
-    );
-
-    let isFailedOnce: boolean = false;
-
-    await startWorker(async (job: QueueJob): Promise<void> => {
-      if (labelOf(job.data as TelemetryIngestJobData) === "bulk:retried") {
-        if (!isFailedOnce) {
-          isFailedOnce = true;
-          // Monitoring work arrives while the batch waits for its retry.
-          await queueMonitoring(1);
-          await queueMonitoring(2);
-          throw new Error("ClickHouse ingest client is not connected");
-        }
-      }
-    });
-
-    await waitFor("the retried batch to complete", async () => {
-      return (await queue.getCompletedCount()) === 3;
-    });
-
-    expect(taken).toEqual([
-      "bulk:retried",
-      "monitoring:1",
-      "monitoring:2",
-      "bulk:retried",
-    ]);
-    expect(await queue.getFailedCount()).toBe(0);
+    expect(takenTelemetry).toEqual(["bulk:1", "monitoring:legacy"]);
   });
 });

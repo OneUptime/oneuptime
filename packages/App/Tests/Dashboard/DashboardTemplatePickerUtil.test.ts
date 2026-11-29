@@ -142,7 +142,7 @@ describe("what the picker lists", () => {
     expect(types(getDashboardPickerTemplates())).not.toContain(
       DashboardTemplateType.Blank,
     );
-    expect(LISTED.length).toBe(17);
+    expect(LISTED.length).toBe(20);
   });
 
   test("a template's id is its type, which the server builds it by", () => {
@@ -346,10 +346,13 @@ describe("the search", () => {
     expect(searchTypes("pve")).toEqual([DashboardTemplateType.Proxmox]);
     expect(searchTypes("nova")).toEqual([DashboardTemplateType.OpenStack]);
     expect(searchTypes("otel")).toEqual([DashboardTemplateType.Metrics]);
-    // APM is the category's own name: its four templates, in the catalog's order.
+    // APM is in Traces's name (so it ranks first) and in the category name for the rest, in the catalog's order.
     expect(searchTypes("apm")).toEqual([
+      DashboardTemplateType.Traces,
       DashboardTemplateType.Monitor,
       DashboardTemplateType.Metrics,
+      DashboardTemplateType.Logs,
+      DashboardTemplateType.Exceptions,
       DashboardTemplateType.Rum,
       DashboardTemplateType.Slo,
     ]);

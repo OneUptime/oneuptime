@@ -154,16 +154,17 @@ describe("MetricService's reads of the raw rows and stale markers", () => {
       expect(countOf(sql, QUALIFIED)).toBe(1);
     });
 
-    test("Top-K ranks the groups, and counts them, by the same rows", () => {
+    test("Top-K ranks the groups, and counts them, in a single pass over the same rows", () => {
       const sql: string = aggregateSql({
         groupByAttributeKeys: ["resource.k8s.pod.name"],
         topK: { count: 5, rankBy: "max" },
       });
 
-      // The read, the ranking subquery and the total groups' count.
-      expect(sql).toContain("GLOBAL IN (SELECT");
+      // Single-pass window ranking: one scan of MetricItemV3 instead of three.
+      expect(sql).not.toContain("GLOBAL IN (SELECT");
+      expect(sql).toContain("dense_rank() OVER");
       expect(sql).toContain("AS __total_groups");
-      expect(countOf(sql, QUALIFIED)).toBe(3);
+      expect(countOf(sql, QUALIFIED)).toBe(1);
     });
 
     test.each([AggregationType.P50, AggregationType.P95, AggregationType.P99])(

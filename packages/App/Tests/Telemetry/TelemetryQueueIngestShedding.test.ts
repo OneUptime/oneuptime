@@ -25,6 +25,9 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
       Workflow: "Workflow",
       Worker: "Worker",
       Telemetry: "Telemetry",
+      MonitorIngest: "MonitorIngest",
+      TelemetryMonitorEvaluation: "TelemetryMonitorEvaluation",
+      SessionReplay: "SessionReplay",
       Runbook: "Runbook",
       MarketingEvent: "MarketingEvent",
     },
@@ -63,7 +66,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 });
 
 import TelemetryQueueService, {
-  getTelemetryIngestionBudgetSignalForTelemetryType,
+  getTelemetryIngestSheddingSignalForTelemetryType,
   isBulkTelemetryType,
   TelemetryType,
 } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
@@ -170,15 +173,54 @@ describe("monitoring work", () => {
 
 describe("what the sampler reads off a job id", () => {
   /*
-   * Only bulk telemetry waits in the set the sampler reads; monitoring work
-   * waits outside it, under ids that do not start with its type.
+   * Every bulk telemetry type — including SessionReplay, ProductAnalyticsEvents,
+   * and KubernetesCostIngest — is mapped to a shedding signal so none can flood
+   * Valkey uncapped (#11744).
    */
   test.each(Object.values(TelemetryType).filter(isBulkTelemetryType))(
-    "a %s job is counted under the signal its budget is",
+    "a %s job is counted under its shedding signal",
     (type: TelemetryType) => {
+      const expectedSignal: ReturnType<
+        typeof getTelemetryIngestSheddingSignalForTelemetryType
+      > = getTelemetryIngestSheddingSignalForTelemetryType(type);
+      expect(expectedSignal).not.toBeNull();
       expect(getTelemetryIngestSheddingSignalForJobType(type)).toBe(
-        getTelemetryIngestionBudgetSignalForTelemetryType(type),
+        expectedSignal,
       );
     },
   );
+
+  test("refuses SessionReplay, ProductAnalyticsEvents, and KubernetesCostIngest at enqueue when shed", async () => {
+    getRefusal.mockReturnValue(shed);
+
+    await expect(
+      TelemetryQueueService.addSessionReplayIngestJob({
+        projectId: new ObjectID(PROJECT_ID),
+        appIdentifier: "web",
+        body: Buffer.from("{}"),
+        serverReceiveUnixMs: Date.now(),
+        samplePercentageAtCapture: 100,
+        countryCode: "US",
+        inlineStagingMaxBytes: 1024,
+      }),
+    ).rejects.toBeInstanceOf(TelemetryIngestShedError);
+
+    await expect(
+      TelemetryQueueService.addProductAnalyticsEventsJob({
+        projectId: PROJECT_ID,
+        batchId: "batch-1",
+      } as unknown as Parameters<
+        typeof TelemetryQueueService.addProductAnalyticsEventsJob
+      >[0]),
+    ).rejects.toBeInstanceOf(TelemetryIngestShedError);
+
+    await expect(
+      TelemetryQueueService.addKubernetesCostIngestJob({
+        projectId: new ObjectID(PROJECT_ID),
+        costPayload: { clusterName: "prod" },
+      }),
+    ).rejects.toBeInstanceOf(TelemetryIngestShedError);
+
+    expect(addJob).not.toHaveBeenCalled();
+  });
 });

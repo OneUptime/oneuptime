@@ -37,7 +37,7 @@
 
 | دسته | قالب‌ها |
 | --- | --- |
-| پایش و APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| پایش و APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | واکنش به حوادث | Incident Dashboard, Alert Dashboard |
 | زیرساخت | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ### تعیین کنید چه نشان دهد
 
-پنجره تنظیمات یک **پیش‌نمایش زنده** از ویجت را بالای تنظیماتش نشان می‌دهد و پیش‌نمایش هر تغییری را که می‌دهید دنبال می‌کند. برگزینید ویجت چه بخواند (یک کوئری متریک، یک پالایه، یک متن) و چگونه به نظر برسد، سپس روی **انجام شد** کلیک کنید.
+پنجره تنظیمات یک **پیش‌نمایش زنده** از ویجت را بالای تنظیماتش نشان می‌دهد و پیش‌نمایش هر تغییری را که می‌دهید دنبال می‌کند. برگزینید ویجت چه بخواند (یک کوئری متریک، یک پالایه، یک متن) و چگونه به نظر برسد، سپس برای نگه‌داشتن تغییرات روی **اعمال** یا برای لغو ویرایش‌های آن ویجت روی **انصراف** کلیک کنید.
 
 ### آن را سر جایش بگذارید
 

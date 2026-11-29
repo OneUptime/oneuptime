@@ -359,6 +359,60 @@ export class MetricAggregationService {
     const useMutableMetricTable: boolean =
       MetricAggregationService.shouldUseMutableMetricTable(request);
 
+    const attributeFilterProbe: Statement = new Statement();
+    appendAttributeFilters({
+      statement: attributeFilterProbe,
+      attributes: request.attributes,
+      validateKey: (attributeKey: string): void => {
+        MetricAggregationService.validateFacetKey(attributeKey);
+      },
+    });
+    const hasAttributeFilters: boolean = attributeFilterProbe.query.length > 0;
+    const canRouteToMinuteMV: boolean =
+      !useMutableMetricTable &&
+      !hasAttributeFilters &&
+      request.facetKey === "name";
+
+    if (canRouteToMinuteMV) {
+      /*
+       * Fast path: MetricItemAggMV1m is keyed by
+       * (projectId, name, primaryEntityId, bucketTime), so simple `name`
+       * facets without attribute filters can merge pre-aggregated 1-minute
+       * counts instead of scanning raw MetricItemV3. `primaryEntityId`
+       * facets stay on MetricItemV3 so they preserve the `primaryEntityType`
+       * discriminator (Services vs Host/K8s/etc. resources).
+       */
+      const mvStatement: Statement = SQL`SELECT toString(${request.facetKey}) AS val, countMerge(valueCountState) AS cnt FROM ${AnalyticsTableName.MetricItemAggMV1m} WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: request.projectId,
+      }} AND bucketTime >= toStartOfMinute(${{
+        type: TableColumnType.Date,
+        value: request.startTime,
+      }}) AND bucketTime <= toStartOfMinute(${{
+        type: TableColumnType.Date,
+        value: request.endTime,
+      }}) AND retentionDate >= now()`;
+
+      MetricAggregationService.appendCommonFilters(mvStatement, request);
+
+      mvStatement.append(
+        SQL` GROUP BY val ORDER BY cnt DESC LIMIT ${{
+          type: TableColumnType.Number,
+          value: limit,
+        }}`,
+      );
+
+      mvStatement.append(
+        getQuerySettings({
+          ...INTERACTIVE_READ_TIME_LIMIT,
+          tier: "interactive",
+          boundScanMemory: true,
+        }),
+      );
+
+      return mvStatement;
+    }
+
     const statement: Statement = new Statement();
 
     if (isResourceFacet) {
@@ -417,7 +471,10 @@ export class MetricAggregationService {
       );
     } else if (!isTopLevelColumn) {
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: request.facetKey,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: request.facetKey,
         }})`,
@@ -485,6 +542,7 @@ export class MetricAggregationService {
           metricPointId,
           argMax(time, version) AS time,
           argMax(attributes, version) AS attributes,
+          argMax(attributeKeys, version) AS attributeKeys,
           argMax(retentionDate, version) AS retentionDate,
           argMax(isDeleted, version) AS isDeleted
         FROM ${MetricAggregationService.MUTABLE_TABLE_NAME}

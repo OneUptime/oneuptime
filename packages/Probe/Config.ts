@@ -97,6 +97,39 @@ export const PROBE_MONITOR_FETCH_LIMIT: number =
   });
 
 /*
+ * Client-side batching for periodic monitor results reported to
+ * POST /probe/response/ingest-batch (#11744). Coalesces up to
+ * PROBE_INGEST_BATCH_SIZE completed check results (or flushes after
+ * PROBE_INGEST_FLUSH_INTERVAL_MS, whichever comes first) into one HTTP
+ * request, cutting App ingress overhead and Redis round trips while
+ * automatically falling back to /probe/response/ingest against an older
+ * server during rolling upgrades.
+ */
+export const PROBE_INGEST_BATCH_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_INGEST_BATCH_SIZE"],
+    defaultValue: 50,
+    min: 1,
+    max: 200,
+  });
+
+export const PROBE_INGEST_FLUSH_INTERVAL_MS: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_INGEST_FLUSH_INTERVAL_MS"],
+    defaultValue: 300,
+    min: 0,
+    max: 10000,
+  });
+
+export const PROBE_INGEST_MAX_QUEUE_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_INGEST_MAX_QUEUE_SIZE"],
+    defaultValue: 2000,
+    min: 1,
+    max: 50000,
+  });
+
+/*
  * How many NetworkDevice SNMP walks this probe runs at once.
  *
  * This is the probe half of the fleet's poll cadence, and it has to be read

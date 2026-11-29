@@ -212,6 +212,7 @@ describe("UserPermissionUtil.getDefaultUserTenantAccessPermission", () => {
 
 describe("UserPermissionUtil.getUserTenantAccessPermissionFromCache", () => {
   beforeEach(() => {
+    UserPermissionUtil.clearL1Cache();
     mockGetJSONObject.mockReset();
   });
 

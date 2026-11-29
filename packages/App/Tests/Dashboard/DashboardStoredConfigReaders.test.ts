@@ -123,6 +123,15 @@ const KNOWN_FILES: Record<string, KnownFile> = {
     role: "reader",
     why: "takes a project's dashboards out of storage to name the ones that read a log or span field (#10601, #10694); TelemetryFieldReferences reads each",
   },
+  "Common/Utils/Dashboard/PublicDashboardCompatibility.ts": {
+    role: "reader",
+    why: "reads a dashboard's stored config via StoredDashboardViewConfig.read to list widgets incompatible with public dashboards (#11683)",
+  },
+  "App/FeatureSet/Dashboard/src/Components/Dashboard/Sharing/DashboardSharingCard.tsx":
+    {
+      role: "reader",
+      why: "hands the loaded dashboardViewConfig to PublicDashboardCompatibility to warn about public-share incompatible widgets before sharing (#11683)",
+    },
   "App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/Index.tsx": {
     role: "handed-a-read-config",
     why: "draws the board DashboardView or the public page read",
@@ -283,6 +292,10 @@ const TELEMETRY_FIELD_REFERENCES: string =
   "Common/Utils/Telemetry/TelemetryFieldReferences.ts";
 const TELEMETRY_FIELD_READERS: string =
   "Common/Server/Utils/Telemetry/TelemetryFieldReaders.ts";
+const PUBLIC_COMPATIBILITY: string =
+  "Common/Utils/Dashboard/PublicDashboardCompatibility.ts";
+const SHARING_CARD: string =
+  "App/FeatureSet/Dashboard/src/Components/Dashboard/Sharing/DashboardSharingCard.tsx";
 const CANVAS: string =
   "App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/Index.tsx";
 const WIDGET_CARD: string =
@@ -375,6 +388,12 @@ describe("every reader of a dashboard's stored config goes through StoredDashboa
       [TELEMETRY_FIELD_READERS]: [
         "findDashboardFieldReferences(dashboard.dashboardViewConfig",
         "findDashboardTelemetryQueries(dashboard.dashboardViewConfig",
+      ],
+      [PUBLIC_COMPATIBILITY]: [
+        "StoredDashboardViewConfig.read(dashboardViewConfig)",
+      ],
+      [SHARING_CARD]: [
+        "getPublicDashboardIncompatibleWidgets(item.dashboardViewConfig)",
       ],
     };
 

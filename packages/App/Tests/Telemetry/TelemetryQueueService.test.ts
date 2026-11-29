@@ -31,6 +31,9 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
       Workflow: "Workflow",
       Worker: "Worker",
       Telemetry: "Telemetry",
+      MonitorIngest: "MonitorIngest",
+      TelemetryMonitorEvaluation: "TelemetryMonitorEvaluation",
+      SessionReplay: "SessionReplay",
       Runbook: "Runbook",
     },
   };
@@ -422,7 +425,7 @@ describe("TelemetryQueueService.addIncomingRequestIngestJob", () => {
         requestMethod: "POST",
       });
 
-      expect(getAddJobMock().mock.calls[0]![0]).toBe("Telemetry");
+      expect(getAddJobMock().mock.calls[0]![0]).toBe("MonitorIngest");
       expect(getAddJobMock().mock.calls[0]![2]).toBe("ProcessTelemetry");
 
       const jobData: TelemetryIngestJobData = getEnqueuedJobData();
@@ -720,7 +723,9 @@ describe("TelemetryQueueService.addTelemetryMonitorEvaluationJob", () => {
     });
 
     expect(getAddJobMock()).toHaveBeenCalledTimes(1);
-    expect(getAddJobMock().mock.calls[0]![0]).toBe("Telemetry");
+    expect(getAddJobMock().mock.calls[0]![0]).toBe(
+      "TelemetryMonitorEvaluation",
+    );
     expect(getAddJobMock().mock.calls[0]![2]).toBe("ProcessTelemetry");
 
     const jobData: TelemetryIngestJobData = getEnqueuedJobData();

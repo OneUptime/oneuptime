@@ -6,6 +6,7 @@ import { TELEMETRY_USAGE_PRODUCT_TYPES } from "../../../Types/Telemetry/Telemetr
 import { IsBillingEnabled } from "../../EnvironmentConfig";
 import ProjectService from "../../Services/ProjectService";
 import TelemetryUsageBillingService from "../../Services/TelemetryUsageBillingService";
+import TelemetryUsageIngestTracker from "./TelemetryUsageIngestTracker";
 import logger from "../Logger";
 
 /*
@@ -63,6 +64,15 @@ export default class TelemetryUsageMeter {
       summary.stopReason = "billing-enabled";
       return summary;
     }
+
+    // Flush any locally buffered incremental ingest tallies before metering.
+    await TelemetryUsageIngestTracker.flush().catch((err: unknown) => {
+      logger.debug(
+        `TelemetryUsageMeter: tracker pre-flush failed (non-fatal): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    });
 
     // Oldest first, the same order every run: no project waits on its name.
     const projects: Array<Project> = await ProjectService.findAllBy({

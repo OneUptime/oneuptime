@@ -412,7 +412,10 @@ export class ExceptionAggregationService {
       );
     } else if (!isTopLevelColumn) {
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: request.facetKey,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: request.facetKey,
         }})`,

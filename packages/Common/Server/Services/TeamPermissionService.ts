@@ -752,20 +752,18 @@ export class Service extends ProjectReferencesService<Model> {
       skip: 0,
     });
 
+    const targets: Array<{ userId: ObjectID; projectId: ObjectID }> = [];
+
     for (const member of teamMembers) {
-      /*
-       * Refresh tokens. Only the project's refresh below tells their
-       * open live updates.
-       */
-      await AccessTokenService.refreshUserGlobalAccessPermission(
-        member.userId!,
-        { forgetLiveUpdateReaders: false },
-      );
-      await AccessTokenService.refreshUserTenantAccessPermission(
-        member.userId!,
-        createBy.data.projectId!,
-      );
+      if (member.userId && createBy.data.projectId) {
+        targets.push({
+          userId: member.userId,
+          projectId: createBy.data.projectId,
+        });
+      }
     }
+
+    await AccessTokenService.invalidateUserTenantAccessPermissions(targets);
 
     return createdItem;
   }
@@ -920,7 +918,18 @@ export class Service extends ProjectReferencesService<Model> {
     onUpdate: OnUpdate<Model>,
     _updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    const seenTeams: Set<string> = new Set<string>();
+    const targets: Array<{ userId: ObjectID; projectId: ObjectID }> = [];
+
     for (const permission of onUpdate.carryForward) {
+      const teamKey: string = `${permission.teamId!.toString().toLowerCase()}:${permission.projectId!.toString().toLowerCase()}`;
+
+      if (seenTeams.has(teamKey)) {
+        continue;
+      }
+
+      seenTeams.add(teamKey);
+
       const teamMembers: Array<TeamMember> = await TeamMemberService.findBy({
         query: {
           teamId: permission.teamId!,
@@ -946,20 +955,14 @@ export class Service extends ProjectReferencesService<Model> {
           throw new BadDataException("Invalid Project ID");
         }
 
-        /*
-         * Refresh tokens. Only the project's refresh below tells their
-         * open live updates.
-         */
-        await AccessTokenService.refreshUserGlobalAccessPermission(
-          member.userId,
-          { forgetLiveUpdateReaders: false },
-        );
-        await AccessTokenService.refreshUserTenantAccessPermission(
-          member.userId,
-          member.projectId,
-        );
+        targets.push({
+          userId: member.userId,
+          projectId: member.projectId,
+        });
       }
     }
+
+    await AccessTokenService.invalidateUserTenantAccessPermissions(targets);
 
     return onUpdate;
   }
@@ -1013,8 +1016,17 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     let teamMembers: Array<TeamMember> = [];
+    const seenTeams: Set<string> = new Set<string>();
 
     for (const permission of teamPermissions) {
+      const teamKey: string = `${permission.teamId!.toString().toLowerCase()}:${permission.projectId!.toString().toLowerCase()}`;
+
+      if (seenTeams.has(teamKey)) {
+        continue;
+      }
+
+      seenTeams.add(teamKey);
+
       const members: Array<TeamMember> = await TeamMemberService.findBy({
         query: {
           teamId: permission.teamId!,
@@ -1042,6 +1054,8 @@ export class Service extends ProjectReferencesService<Model> {
     onDelete: OnDelete<Model>,
     _itemIdsBeforeDelete: ObjectID[],
   ): Promise<OnDelete<Model>> {
+    const targets: Array<{ userId: ObjectID; projectId: ObjectID }> = [];
+
     for (const member of onDelete.carryForward) {
       const teamMember: TeamMember = member as TeamMember;
 
@@ -1053,19 +1067,13 @@ export class Service extends ProjectReferencesService<Model> {
         throw new BadDataException("Invalid Project ID");
       }
 
-      /*
-       * Refresh tokens. Only the project's refresh below tells their
-       * open live updates.
-       */
-      await AccessTokenService.refreshUserGlobalAccessPermission(
-        teamMember.userId,
-        { forgetLiveUpdateReaders: false },
-      );
-      await AccessTokenService.refreshUserTenantAccessPermission(
-        teamMember.userId,
-        teamMember.projectId,
-      );
+      targets.push({
+        userId: teamMember.userId,
+        projectId: teamMember.projectId,
+      });
     }
+
+    await AccessTokenService.invalidateUserTenantAccessPermissions(targets);
 
     return onDelete;
   }

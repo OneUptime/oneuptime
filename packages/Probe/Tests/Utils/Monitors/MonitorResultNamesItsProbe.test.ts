@@ -11,6 +11,7 @@ import {
   test,
 } from "@jest/globals";
 import MonitorUtil from "../../../Utils/Monitors/Monitor";
+import ProbeResponseBatcher from "../../../Utils/Monitors/ProbeResponseBatcher";
 import ProbeAPIRequest from "../../../Utils/ProbeAPIRequest";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
@@ -52,12 +53,15 @@ function makeMonitor(): Monitor {
 let fetchSpy = jest.spyOn(API, "fetch");
 
 beforeEach(() => {
+  ProbeResponseBatcher.resetForTesting();
+  ProbeResponseBatcher.configure({ flushIntervalMs: 0, maxRetries: 0 });
   fetchSpy = jest.spyOn(API, "fetch").mockResolvedValue({ data: {} } as never);
   jest.spyOn(logger, "debug").mockImplementation(() => {});
   jest.spyOn(logger, "error").mockImplementation(() => {});
 });
 
 afterEach(() => {
+  ProbeResponseBatcher.resetForTesting();
   jest.restoreAllMocks();
 });
 
@@ -67,13 +71,20 @@ function posted(index: number): JSONObject {
   return JSON.parse(JSON.stringify(data)) as JSONObject;
 }
 
+function firstPostedResponse(body: JSONObject): JSONObject {
+  if (Array.isArray(body["probeMonitorResponses"])) {
+    return (body["probeMonitorResponses"] as Array<JSONObject>)[0]!;
+  }
+  return body["probeMonitorResponse"] as JSONObject;
+}
+
 function expectNamesItself(body: JSONObject): void {
   // Authenticated as this probe...
   expect(body["probeId"]).toBe(PROBE_ID);
   expect(body["probeKey"]).toBe("test-probe-key");
 
   // ...and the result inside names the same probe.
-  expect((body["probeMonitorResponse"] as JSONObject)["probeId"]).toEqual({
+  expect(firstPostedResponse(body)["probeId"]).toEqual({
     _type: "ObjectID",
     value: PROBE_ID,
   });
@@ -89,7 +100,7 @@ describe("a probe's results name the probe that sends them", () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy.mock.calls[0]![0].url.toString()).toBe(
-      "https://oneuptime.example.com/probe-ingest/probe/response/ingest",
+      "https://oneuptime.example.com/probe-ingest/probe/response/ingest-batch",
     );
     expectNamesItself(posted(0));
   });
@@ -103,9 +114,7 @@ describe("a probe's results name the probe that sends them", () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expectNamesItself(posted(0));
-    expect((posted(0)["probeMonitorResponse"] as JSONObject)["isOnline"]).toBe(
-      false,
-    );
+    expect(firstPostedResponse(posted(0))["isOnline"]).toBe(false);
   });
 
   test("a monitor test it ran", async () => {

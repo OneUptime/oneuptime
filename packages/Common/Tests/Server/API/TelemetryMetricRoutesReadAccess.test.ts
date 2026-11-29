@@ -100,6 +100,7 @@ const METRIC_ROUTES: Array<string> = [
   "/telemetry/metrics/get-attribute-values",
   "/telemetry/metrics/facets",
   "/telemetry/metrics/for-trace",
+  "/telemetry/metrics/has-exemplars",
 ];
 
 const GRANTABLE: Array<Permission> = PermissionHelper.getTenantPermissionProps()

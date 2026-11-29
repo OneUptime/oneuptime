@@ -358,11 +358,19 @@ function setupPostgres(): void {
         // The merged exceptions of the batch (withMergedSurvivors).
         if (sql.includes(`m."mergedIntoTelemetryExceptionId" IS NOT NULL`)) {
           const projectId: string = params[0] as string;
+          const matched: Array<StoredException | undefined> = Array.isArray(
+            params[1],
+          )
+            ? (params[1] as Array<string>).map((fingerprint: string) => {
+                return table.get(tableKey(projectId, fingerprint));
+              })
+            : Array.from(table.values()).filter(
+                (exception: StoredException): boolean => {
+                  return exception.projectId === projectId;
+                },
+              );
 
-          return (params[1] as Array<string>)
-            .map((fingerprint: string) => {
-              return table.get(tableKey(projectId, fingerprint));
-            })
+          return matched
             .filter((exception: StoredException | undefined) => {
               return Boolean(exception?.mergedInto);
             })

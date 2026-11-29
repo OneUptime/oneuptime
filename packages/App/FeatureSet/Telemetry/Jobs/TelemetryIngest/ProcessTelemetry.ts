@@ -14,6 +14,7 @@ import FluentLogsIngestService from "../../Services/FluentLogsIngestService";
 import SecurityEventsIngestService from "../../Services/SecurityEventsIngestService";
 import {
   processProbeFromQueue,
+  processProbeBatchFromQueue,
   processIncomingEmailFromQueue,
   processSnmpTrapFromQueue,
   processNetworkDeviceWalkFromQueue,
@@ -38,9 +39,11 @@ import { DisableQueueWorkers } from "Common/Server/EnvironmentConfig";
 import ObjectID from "Common/Types/ObjectID";
 import { isNonActionableIngestError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import {
+  MONITOR_INGEST_CONCURRENCY,
   SESSION_REPLAY_WORKER_CONCURRENCY,
   TELEMETRY_CONCURRENCY,
   TELEMETRY_LOCK_DURATION_MS,
+  TELEMETRY_MONITOR_EVALUATION_CONCURRENCY,
 } from "../../Config";
 import OtelPayloadDecoder, {
   OtelDecodedPayload,
@@ -520,61 +523,6 @@ export async function settleIngestionBudgetCharge(data: {
  */
 
 /*
- * Per-pod cap on how many replay jobs may be DECODING AND SCRUBBING at once.
- *
- * What this does deliver: a bound on concurrent gunzip + rrweb-tree walking,
- * and therefore on the worker's peak memory and CPU from replay. Decoded
- * chunks are held resident until their insert is submitted, so without a cap
- * TELEMETRY_CONCURRENCY simultaneous replay jobs is a multi-GB ceiling.
- *
- * What this does NOT deliver, despite the obvious reading: starvation
- * protection for the other telemetry signals. The gate is applied INSIDE the
- * BullMQ job handler, so a replay job parked here is still holding one of the
- * worker's TELEMETRY_CONCURRENCY slots. With enough replay jobs at the head
- * of the queue every slot is occupied and no trace or log job is fetched.
- * Fixing that properly means a separate worker on a filtered job name, since
- * worker concurrency is the only real enforcement point; it is not what this
- * gate is.
- *
- * In-process rather than the distributed Redis Semaphore on purpose:
- * TELEMETRY_CONCURRENCY is itself a per-pod number, so a per-pod cap is the
- * right unit, and a Redis round trip per chunk would be a significant share
- * of a path whose entire budget is a few milliseconds. FIFO so a queued job
- * cannot be starved indefinitely.
- */
-let sessionReplayInFlight: number = 0;
-const sessionReplayWaiters: Array<() => void> = [];
-
-async function withSessionReplaySlot(fn: () => Promise<void>): Promise<void> {
-  if (sessionReplayInFlight >= SESSION_REPLAY_WORKER_CONCURRENCY) {
-    /*
-     * Wait for a slot to be HANDED to us. The releaser deliberately does
-     * not decrement when it wakes a waiter: transferring the slot instead
-     * of freeing it closes the window in which a third caller could see a
-     * free slot between the wake-up and the woken job resuming, which would
-     * let the cap be exceeded.
-     */
-    await new Promise<void>((resolve: () => void) => {
-      sessionReplayWaiters.push(resolve);
-    });
-  } else {
-    sessionReplayInFlight++;
-  }
-
-  try {
-    await fn();
-  } finally {
-    const next: (() => void) | undefined = sessionReplayWaiters.shift();
-
-    if (next) {
-      next();
-    } else {
-      sessionReplayInFlight--;
-    }
-  }
-}
-
-/*
  * Whether this run of the job is its last: BullMQ fails it for good if this
  * one throws (attemptsMade counts the attempts that failed before it).
  */
@@ -616,387 +564,427 @@ export function describeUnknownTelemetryJob(
 }
 
 /*
- * Set up the unified worker for processing the telemetry queue. Skipped in
- * the "api" role (DISABLE_QUEUE_WORKERS=true) so the heavy protobuf decode +
- * per-span/log transform + ClickHouse writes run only in the dedicated
- * worker deployment, never on the API request event loop.
+ * Shared job processor used by all four isolated telemetry-tier workers:
+ *   - QueueName.Telemetry (bulk OTLP/logs/traces/metrics/profiles/syslog/
+ *     fluent/security/k8s-cost/product-analytics, plus any legacy in-flight
+ *     monitor/replay jobs still sitting in QueueName.Telemetry during a
+ *     rolling upgrade)
+ *   - QueueName.MonitorIngest (probe responses + batches, monitor tests,
+ *     SNMP traps, device polls, incoming emails, server monitors, incoming
+ *     requests)
+ *   - QueueName.TelemetryMonitorEvaluation (scheduled telemetry monitor
+ *     evaluations, #9237)
+ *   - QueueName.SessionReplay (session replay chunks with native BullMQ
+ *     concurrency: SESSION_REPLAY_WORKER_CONCURRENCY, eliminating in-handler
+ *     slot parking)
+ */
+export function createTelemetryJobHandler(
+  queueName: QueueName,
+): (job: QueueJob, token?: string) => Promise<void> {
+  return async (job: QueueJob, token?: string): Promise<void> => {
+    logger.debug(
+      `Processing telemetry ingestion job on ${queueName}: ${job.name}`,
+    );
+
+    const jobData: TelemetryIngestJobData = job.data as TelemetryIngestJobData;
+
+    const unknownToThisRelease: string | null =
+      describeUnknownTelemetryJob(jobData);
+
+    if (unknownToThisRelease) {
+      // Its body stays in Redis for the worker that processes it.
+      await UnknownQueueJob.handBack({
+        job,
+        token,
+        queueName: queueName,
+        what: unknownToThisRelease,
+      });
+    }
+
+    // A retry must not settle an ingestion budget charge a second time.
+    const isFirstAttempt: boolean = !job.attemptsMade;
+
+    /*
+     * The job itself. Every type's fan-in submissions are merged with
+     * other jobs' into one INSERT a batch (see INSERTS MERGE ACROSS JOBS
+     * above). A non-actionable failure returns from it, so the body below
+     * is still reclaimed.
+     */
+    const processJob: () => Promise<void> = async (): Promise<void> => {
+      try {
+        // Process based on telemetry type
+        switch (jobData.type) {
+          case TelemetryType.Logs: {
+            await withOtelDecodeByteBudget(
+              jobData,
+              async (
+                adjustDecodedBytes: (decodedBytes: number) => void,
+              ): Promise<void> => {
+                const otel: {
+                  body: JSONObject;
+                  attribution: TelemetryIngestAttribution | null;
+                } = await resolveAttributedOtelRequest({
+                  jobData: jobData,
+                  isFirstAttempt: isFirstAttempt,
+                  onDecodedBytes: adjustDecodedBytes,
+                });
+                const mockRequest: TelemetryRequest = {
+                  projectId: new ObjectID(jobData.projectId!.toString()),
+                  body: otel.body,
+                  headers: jobData.requestHeaders!,
+                  telemetryIngestAttribution: otel.attribution,
+                } as TelemetryRequest;
+
+                await OtelLogsIngestService.processLogsFromQueue(mockRequest);
+              },
+            );
+            logger.debug(
+              `Successfully processed logs for project: ${jobData.projectId}`,
+            );
+            break;
+          }
+
+          case TelemetryType.Traces: {
+            await withOtelDecodeByteBudget(
+              jobData,
+              async (
+                adjustDecodedBytes: (decodedBytes: number) => void,
+              ): Promise<void> => {
+                const otel: {
+                  body: JSONObject;
+                  attribution: TelemetryIngestAttribution | null;
+                } = await resolveAttributedOtelRequest({
+                  jobData: jobData,
+                  isFirstAttempt: isFirstAttempt,
+                  onDecodedBytes: adjustDecodedBytes,
+                });
+                const mockRequest: TelemetryRequest = {
+                  projectId: new ObjectID(jobData.projectId!.toString()),
+                  body: otel.body,
+                  headers: jobData.requestHeaders!,
+                  telemetryIngestAttribution: otel.attribution,
+                } as TelemetryRequest;
+
+                await OtelTracesIngestService.processTracesFromQueue(
+                  mockRequest,
+                );
+              },
+            );
+            logger.debug(
+              `Successfully processed traces for project: ${jobData.projectId}`,
+            );
+            break;
+          }
+
+          case TelemetryType.Metrics: {
+            await withOtelDecodeByteBudget(
+              jobData,
+              async (
+                adjustDecodedBytes: (decodedBytes: number) => void,
+              ): Promise<void> => {
+                const otel: {
+                  body: JSONObject;
+                  attribution: TelemetryIngestAttribution | null;
+                } = await resolveAttributedOtelRequest({
+                  jobData: jobData,
+                  isFirstAttempt: isFirstAttempt,
+                  onDecodedBytes: adjustDecodedBytes,
+                });
+                const mockRequest: TelemetryRequest = {
+                  projectId: new ObjectID(jobData.projectId!.toString()),
+                  body: otel.body,
+                  headers: jobData.requestHeaders!,
+                  // When the batch arrived, not when this worker got to it.
+                  receivedAt: jobData.ingestionTimestamp,
+                  telemetryIngestAttribution: otel.attribution,
+                } as TelemetryRequest;
+
+                await OtelMetricsIngestService.processMetricsFromQueue(
+                  mockRequest,
+                );
+              },
+            );
+            logger.debug(
+              `Successfully processed metrics for project: ${jobData.projectId}`,
+            );
+            break;
+          }
+
+          case TelemetryType.Profiles: {
+            await withOtelDecodeByteBudget(
+              jobData,
+              async (
+                adjustDecodedBytes: (decodedBytes: number) => void,
+              ): Promise<void> => {
+                const otel: {
+                  body: JSONObject;
+                  attribution: TelemetryIngestAttribution | null;
+                } = await resolveAttributedOtelRequest({
+                  jobData: jobData,
+                  isFirstAttempt: isFirstAttempt,
+                  onDecodedBytes: adjustDecodedBytes,
+                });
+                const mockRequest: TelemetryRequest = {
+                  projectId: new ObjectID(jobData.projectId!.toString()),
+                  body: otel.body,
+                  headers: jobData.requestHeaders!,
+                  telemetryIngestAttribution: otel.attribution,
+                } as TelemetryRequest;
+
+                await OtelProfilesIngestService.processProfilesFromQueue(
+                  mockRequest,
+                );
+              },
+            );
+            logger.debug(
+              `Successfully processed profiles for project: ${jobData.projectId}`,
+            );
+            break;
+          }
+
+          case TelemetryType.Syslog: {
+            const mockRequest: TelemetryRequest = {
+              projectId: new ObjectID(jobData.projectId!.toString()),
+              body: jobData.requestBody!,
+              headers: jobData.requestHeaders!,
+              telemetryIngestAttribution: await resolveAttributedRequestBody({
+                jobData: jobData,
+                isFirstAttempt: isFirstAttempt,
+              }),
+            } as TelemetryRequest;
+
+            await SyslogIngestService.processSyslogFromQueue(mockRequest);
+            logger.debug(
+              `Successfully processed syslog payload for project: ${jobData.projectId}`,
+            );
+            break;
+          }
+
+          case TelemetryType.SecurityEvents: {
+            const mockRequest: TelemetryRequest = {
+              projectId: new ObjectID(jobData.projectId!.toString()),
+              body: jobData.requestBody!,
+              headers: jobData.requestHeaders!,
+            } as TelemetryRequest;
+
+            await SecurityEventsIngestService.processSecurityEventsFromQueue(
+              mockRequest,
+            );
+            logger.debug(
+              `Successfully processed security events for project: ${jobData.projectId}`,
+            );
+            break;
+          }
+
+          case TelemetryType.FluentLogs: {
+            const mockRequest: TelemetryRequest = {
+              projectId: new ObjectID(jobData.projectId!.toString()),
+              body: jobData.requestBody!,
+              headers: jobData.requestHeaders!,
+              telemetryIngestAttribution: await resolveAttributedRequestBody({
+                jobData: jobData,
+                isFirstAttempt: isFirstAttempt,
+              }),
+            } as TelemetryRequest;
+
+            await FluentLogsIngestService.processFluentLogsFromQueue(
+              mockRequest,
+            );
+            logger.debug(
+              `Successfully processed fluent logs for project: ${jobData.projectId}`,
+            );
+            break;
+          }
+
+          case TelemetryType.ProbeIngest:
+            if (jobData.probeIngest) {
+              if (jobData.probeIngest.jobType === "incoming-email") {
+                await processIncomingEmailFromQueue(jobData.probeIngest);
+              } else if (jobData.probeIngest.jobType === "snmp-trap") {
+                await processSnmpTrapFromQueue(jobData.probeIngest);
+              } else if (
+                jobData.probeIngest.jobType === "network-device-walk"
+              ) {
+                await processNetworkDeviceWalkFromQueue(jobData.probeIngest);
+              } else if (
+                jobData.probeIngest.jobType === "network-device-poll"
+              ) {
+                // A device's newest poll (NetworkDevicePollLatestStore).
+                await processNetworkDevicePollFromQueue(jobData.probeIngest);
+              } else if (jobData.probeIngest.jobType === "snmp-trap-batch") {
+                // A sender's waiting traps (SnmpTrapPendingStore).
+                await processSnmpTrapBatchFromQueue(jobData.probeIngest);
+              } else if (
+                jobData.probeIngest.jobType === "probe-response-batch"
+              ) {
+                await processProbeBatchFromQueue(jobData.probeIngest);
+              } else {
+                await processProbeFromQueue(jobData.probeIngest);
+              }
+            }
+            logger.debug(`Successfully processed probe ingest job`);
+            break;
+
+          case TelemetryType.ServerMonitorIngest:
+            if (jobData.serverMonitorIngest) {
+              await processServerMonitorFromQueue(jobData.serverMonitorIngest);
+            }
+            logger.debug(`Successfully processed server monitor ingest job`);
+            break;
+
+          case TelemetryType.IncomingRequestIngest:
+            if (jobData.incomingRequestIngest) {
+              await processIncomingRequestJobFromQueue(
+                jobData.incomingRequestIngest,
+              );
+            }
+            logger.debug(`Successfully processed incoming request ingest job`);
+            break;
+
+          case TelemetryType.IncomingRequestPending:
+            // A monitor's waiting requests (IncomingRequestPendingStore).
+            if (jobData.incomingRequestPending) {
+              await processPendingIncomingRequestsFromQueue(
+                jobData.incomingRequestPending,
+                { isFinalAttempt: isFinalAttemptOf(job) },
+              );
+            }
+            logger.debug(`Successfully processed incoming request job`);
+            break;
+
+          case TelemetryType.TelemetryMonitorEvaluation:
+            if (jobData.telemetryMonitorEvaluation) {
+              await processTelemetryMonitorEvaluationFromQueue(
+                jobData.telemetryMonitorEvaluation,
+              );
+            }
+            logger.debug(
+              `Successfully processed telemetry monitor evaluation job`,
+            );
+            break;
+
+          case TelemetryType.KubernetesCostIngest:
+            if (jobData.kubernetesCostIngest) {
+              await KubernetesCostIngestService.processFromQueue(
+                jobData.kubernetesCostIngest,
+              );
+            }
+            logger.debug(`Successfully processed kubernetes cost ingest job`);
+            break;
+
+          case TelemetryType.SessionReplay:
+            if (jobData.sessionReplayIngest) {
+              /*
+               * Native BullMQ concurrency (SESSION_REPLAY_WORKER_CONCURRENCY)
+               * on QueueName.SessionReplay bounds concurrent decode/scrub work
+               * without parking inside QueueName.Telemetry worker slots (#11744).
+               */
+              await SessionReplayIngestService.processFromQueue(
+                jobData.sessionReplayIngest,
+                jobData.bodyKey,
+              );
+            }
+            logger.debug(`Successfully processed session replay ingest job`);
+            break;
+
+          case TelemetryType.ProductAnalyticsEvents:
+            if (jobData.productAnalyticsEvents) {
+              await ProductAnalyticsEventIngestService.processFromQueue(
+                jobData.productAnalyticsEvents,
+              );
+            }
+            logger.debug(`Successfully processed product analytics events job`);
+            break;
+
+          default:
+            throw new Error(`Unknown telemetry type: ${jobData.type}`);
+        }
+      } catch (error) {
+        /*
+         * Certain BadDataException cases are expected / non-actionable and should not fail the job.
+         * These include archived and disabled monitors (explicitly, or paused by a manual incident or a
+         * maintenance event), missing monitors (e.g. secret key referencing a deleted monitor), a
+         * probe's result for a monitor that probe does not check, a probe's result that names
+         * another probe or a job that names no probe, and a monitor test result for a test the
+         * probe was not handed (each logged once, at warn, where it is refused). Retrying
+         * provides no value and only creates noise.
+         */
+        if (isNonActionableIngestError(error)) {
+          return;
+        }
+
+        logger.error(`Error processing telemetry job on ${queueName}:`);
+        logger.error(error);
+        throw error;
+      }
+    };
+
+    await processJob();
+
+    /*
+     * The job succeeded (processJob re-throws on failure, so we only get here
+     * on success or a deliberately-swallowed non-actionable case). The
+     * out-of-band OTLP body is now fully consumed, so reclaim it — it is
+     * deliberately NOT deleted at read time (see TelemetryBodyStore.readBody)
+     * so a transient-failure retry can re-read it. Best-effort; the TTL
+     * backstops a missed delete. Only OTel-type and session-replay jobs
+     * carry a bodyKey — and session replay stages into its own keyspace
+     * with its own TTL, so it must be reclaimed through its own store.
+     */
+    if (jobData.bodyKey) {
+      if (jobData.type === TelemetryType.SessionReplay) {
+        await SessionReplayChunkStore.deleteBody(jobData.bodyKey);
+      } else {
+        await TelemetryBodyStore.deleteBody(jobData.bodyKey);
+      }
+    }
+  };
+}
+
+/*
+ * Set up the dedicated workers for the isolated telemetry, monitor ingest,
+ * telemetry monitor evaluation, and session replay queues (#11744, #9237).
+ * Skipped in the "api" role (DISABLE_QUEUE_WORKERS=true) so heavy decode +
+ * transform + ClickHouse writes run only in the worker deployment.
  */
 if (DisableQueueWorkers) {
   logger.info(
-    "DISABLE_QUEUE_WORKERS=true — telemetry queue consumer not registered (api role).",
+    "DISABLE_QUEUE_WORKERS=true — telemetry queue consumers not registered (api role).",
   );
 } else {
-  QueueWorker.getWorker(
-    QueueName.Telemetry,
-    async (job: QueueJob, token?: string): Promise<void> => {
-      logger.debug(`Processing telemetry ingestion job: ${job.name}`);
-
-      const jobData: TelemetryIngestJobData =
-        job.data as TelemetryIngestJobData;
-
-      const unknownToThisRelease: string | null =
-        describeUnknownTelemetryJob(jobData);
-
-      if (unknownToThisRelease) {
-        // Its body stays in Redis for the worker that processes it.
-        await UnknownQueueJob.handBack({
-          job,
-          token,
-          queueName: QueueName.Telemetry,
-          what: unknownToThisRelease,
-        });
-      }
-
-      // A retry must not settle an ingestion budget charge a second time.
-      const isFirstAttempt: boolean = !job.attemptsMade;
-
-      /*
-       * The job itself. Every type's fan-in submissions are merged with
-       * other jobs' into one INSERT a batch (see INSERTS MERGE ACROSS JOBS
-       * above). A non-actionable failure returns from it, so the body below
-       * is still reclaimed.
-       */
-      const processJob: () => Promise<void> = async (): Promise<void> => {
-        try {
-          // Process based on telemetry type
-          switch (jobData.type) {
-            case TelemetryType.Logs: {
-              await withOtelDecodeByteBudget(
-                jobData,
-                async (
-                  adjustDecodedBytes: (decodedBytes: number) => void,
-                ): Promise<void> => {
-                  const otel: {
-                    body: JSONObject;
-                    attribution: TelemetryIngestAttribution | null;
-                  } = await resolveAttributedOtelRequest({
-                    jobData: jobData,
-                    isFirstAttempt: isFirstAttempt,
-                    onDecodedBytes: adjustDecodedBytes,
-                  });
-                  const mockRequest: TelemetryRequest = {
-                    projectId: new ObjectID(jobData.projectId!.toString()),
-                    body: otel.body,
-                    headers: jobData.requestHeaders!,
-                    telemetryIngestAttribution: otel.attribution,
-                  } as TelemetryRequest;
-
-                  await OtelLogsIngestService.processLogsFromQueue(mockRequest);
-                },
-              );
-              logger.debug(
-                `Successfully processed logs for project: ${jobData.projectId}`,
-              );
-              break;
-            }
-
-            case TelemetryType.Traces: {
-              await withOtelDecodeByteBudget(
-                jobData,
-                async (
-                  adjustDecodedBytes: (decodedBytes: number) => void,
-                ): Promise<void> => {
-                  const otel: {
-                    body: JSONObject;
-                    attribution: TelemetryIngestAttribution | null;
-                  } = await resolveAttributedOtelRequest({
-                    jobData: jobData,
-                    isFirstAttempt: isFirstAttempt,
-                    onDecodedBytes: adjustDecodedBytes,
-                  });
-                  const mockRequest: TelemetryRequest = {
-                    projectId: new ObjectID(jobData.projectId!.toString()),
-                    body: otel.body,
-                    headers: jobData.requestHeaders!,
-                    telemetryIngestAttribution: otel.attribution,
-                  } as TelemetryRequest;
-
-                  await OtelTracesIngestService.processTracesFromQueue(
-                    mockRequest,
-                  );
-                },
-              );
-              logger.debug(
-                `Successfully processed traces for project: ${jobData.projectId}`,
-              );
-              break;
-            }
-
-            case TelemetryType.Metrics: {
-              await withOtelDecodeByteBudget(
-                jobData,
-                async (
-                  adjustDecodedBytes: (decodedBytes: number) => void,
-                ): Promise<void> => {
-                  const otel: {
-                    body: JSONObject;
-                    attribution: TelemetryIngestAttribution | null;
-                  } = await resolveAttributedOtelRequest({
-                    jobData: jobData,
-                    isFirstAttempt: isFirstAttempt,
-                    onDecodedBytes: adjustDecodedBytes,
-                  });
-                  const mockRequest: TelemetryRequest = {
-                    projectId: new ObjectID(jobData.projectId!.toString()),
-                    body: otel.body,
-                    headers: jobData.requestHeaders!,
-                    // When the batch arrived, not when this worker got to it.
-                    receivedAt: jobData.ingestionTimestamp,
-                    telemetryIngestAttribution: otel.attribution,
-                  } as TelemetryRequest;
-
-                  await OtelMetricsIngestService.processMetricsFromQueue(
-                    mockRequest,
-                  );
-                },
-              );
-              logger.debug(
-                `Successfully processed metrics for project: ${jobData.projectId}`,
-              );
-              break;
-            }
-
-            case TelemetryType.Profiles: {
-              await withOtelDecodeByteBudget(
-                jobData,
-                async (
-                  adjustDecodedBytes: (decodedBytes: number) => void,
-                ): Promise<void> => {
-                  const otel: {
-                    body: JSONObject;
-                    attribution: TelemetryIngestAttribution | null;
-                  } = await resolveAttributedOtelRequest({
-                    jobData: jobData,
-                    isFirstAttempt: isFirstAttempt,
-                    onDecodedBytes: adjustDecodedBytes,
-                  });
-                  const mockRequest: TelemetryRequest = {
-                    projectId: new ObjectID(jobData.projectId!.toString()),
-                    body: otel.body,
-                    headers: jobData.requestHeaders!,
-                    telemetryIngestAttribution: otel.attribution,
-                  } as TelemetryRequest;
-
-                  await OtelProfilesIngestService.processProfilesFromQueue(
-                    mockRequest,
-                  );
-                },
-              );
-              logger.debug(
-                `Successfully processed profiles for project: ${jobData.projectId}`,
-              );
-              break;
-            }
-
-            case TelemetryType.Syslog: {
-              const mockRequest: TelemetryRequest = {
-                projectId: new ObjectID(jobData.projectId!.toString()),
-                body: jobData.requestBody!,
-                headers: jobData.requestHeaders!,
-                telemetryIngestAttribution: await resolveAttributedRequestBody({
-                  jobData: jobData,
-                  isFirstAttempt: isFirstAttempt,
-                }),
-              } as TelemetryRequest;
-
-              await SyslogIngestService.processSyslogFromQueue(mockRequest);
-              logger.debug(
-                `Successfully processed syslog payload for project: ${jobData.projectId}`,
-              );
-              break;
-            }
-
-            case TelemetryType.SecurityEvents: {
-              const mockRequest: TelemetryRequest = {
-                projectId: new ObjectID(jobData.projectId!.toString()),
-                body: jobData.requestBody!,
-                headers: jobData.requestHeaders!,
-              } as TelemetryRequest;
-
-              await SecurityEventsIngestService.processSecurityEventsFromQueue(
-                mockRequest,
-              );
-              logger.debug(
-                `Successfully processed security events for project: ${jobData.projectId}`,
-              );
-              break;
-            }
-
-            case TelemetryType.FluentLogs: {
-              const mockRequest: TelemetryRequest = {
-                projectId: new ObjectID(jobData.projectId!.toString()),
-                body: jobData.requestBody!,
-                headers: jobData.requestHeaders!,
-                telemetryIngestAttribution: await resolveAttributedRequestBody({
-                  jobData: jobData,
-                  isFirstAttempt: isFirstAttempt,
-                }),
-              } as TelemetryRequest;
-
-              await FluentLogsIngestService.processFluentLogsFromQueue(
-                mockRequest,
-              );
-              logger.debug(
-                `Successfully processed fluent logs for project: ${jobData.projectId}`,
-              );
-              break;
-            }
-
-            case TelemetryType.ProbeIngest:
-              if (jobData.probeIngest) {
-                if (jobData.probeIngest.jobType === "incoming-email") {
-                  await processIncomingEmailFromQueue(jobData.probeIngest);
-                } else if (jobData.probeIngest.jobType === "snmp-trap") {
-                  await processSnmpTrapFromQueue(jobData.probeIngest);
-                } else if (
-                  jobData.probeIngest.jobType === "network-device-walk"
-                ) {
-                  await processNetworkDeviceWalkFromQueue(jobData.probeIngest);
-                } else if (
-                  jobData.probeIngest.jobType === "network-device-poll"
-                ) {
-                  // A device's newest poll (NetworkDevicePollLatestStore).
-                  await processNetworkDevicePollFromQueue(jobData.probeIngest);
-                } else if (jobData.probeIngest.jobType === "snmp-trap-batch") {
-                  // A sender's waiting traps (SnmpTrapPendingStore).
-                  await processSnmpTrapBatchFromQueue(jobData.probeIngest);
-                } else {
-                  await processProbeFromQueue(jobData.probeIngest);
-                }
-              }
-              logger.debug(`Successfully processed probe ingest job`);
-              break;
-
-            case TelemetryType.ServerMonitorIngest:
-              if (jobData.serverMonitorIngest) {
-                await processServerMonitorFromQueue(
-                  jobData.serverMonitorIngest,
-                );
-              }
-              logger.debug(`Successfully processed server monitor ingest job`);
-              break;
-
-            case TelemetryType.IncomingRequestIngest:
-              if (jobData.incomingRequestIngest) {
-                await processIncomingRequestJobFromQueue(
-                  jobData.incomingRequestIngest,
-                );
-              }
-              logger.debug(
-                `Successfully processed incoming request ingest job`,
-              );
-              break;
-
-            case TelemetryType.IncomingRequestPending:
-              // A monitor's waiting requests (IncomingRequestPendingStore).
-              if (jobData.incomingRequestPending) {
-                await processPendingIncomingRequestsFromQueue(
-                  jobData.incomingRequestPending,
-                  { isFinalAttempt: isFinalAttemptOf(job) },
-                );
-              }
-              logger.debug(`Successfully processed incoming request job`);
-              break;
-
-            case TelemetryType.TelemetryMonitorEvaluation:
-              if (jobData.telemetryMonitorEvaluation) {
-                await processTelemetryMonitorEvaluationFromQueue(
-                  jobData.telemetryMonitorEvaluation,
-                );
-              }
-              logger.debug(
-                `Successfully processed telemetry monitor evaluation job`,
-              );
-              break;
-
-            case TelemetryType.KubernetesCostIngest:
-              if (jobData.kubernetesCostIngest) {
-                await KubernetesCostIngestService.processFromQueue(
-                  jobData.kubernetesCostIngest,
-                );
-              }
-              logger.debug(`Successfully processed kubernetes cost ingest job`);
-              break;
-
-            case TelemetryType.SessionReplay:
-              if (jobData.sessionReplayIngest) {
-                /*
-                 * Held behind the per-pod replay slot gate, which bounds how
-                 * many chunks are being decoded and scrubbed at once and so
-                 * bounds the worker's peak memory. It does not free the
-                 * BullMQ slot while waiting - see withSessionReplaySlot.
-                 */
-                await withSessionReplaySlot(async (): Promise<void> => {
-                  await SessionReplayIngestService.processFromQueue(
-                    jobData.sessionReplayIngest!,
-                    jobData.bodyKey,
-                  );
-                });
-              }
-              logger.debug(`Successfully processed session replay ingest job`);
-              break;
-
-            case TelemetryType.ProductAnalyticsEvents:
-              if (jobData.productAnalyticsEvents) {
-                await ProductAnalyticsEventIngestService.processFromQueue(
-                  jobData.productAnalyticsEvents,
-                );
-              }
-              logger.debug(
-                `Successfully processed product analytics events job`,
-              );
-              break;
-
-            default:
-              throw new Error(`Unknown telemetry type: ${jobData.type}`);
-          }
-        } catch (error) {
-          /*
-           * Certain BadDataException cases are expected / non-actionable and should not fail the job.
-           * These include archived and disabled monitors (explicitly, or paused by a manual incident or a
-           * maintenance event), missing monitors (e.g. secret key referencing a deleted monitor), a
-           * probe's result for a monitor that probe does not check, a probe's result that names
-           * another probe or a job that names no probe, and a monitor test result for a test the
-           * probe was not handed (each logged once, at warn, where it is refused). Retrying
-           * provides no value and only creates noise.
-           */
-          if (isNonActionableIngestError(error)) {
-            return;
-          }
-
-          logger.error(`Error processing telemetry job:`);
-          logger.error(error);
-          throw error;
-        }
-      };
-
-      await processJob();
-
-      /*
-       * The job succeeded (processJob re-throws on failure, so we only get here
-       * on success or a deliberately-swallowed non-actionable case). The
-       * out-of-band OTLP body is now fully consumed, so reclaim it — it is
-       * deliberately NOT deleted at read time (see TelemetryBodyStore.readBody)
-       * so a transient-failure retry can re-read it. Best-effort; the TTL
-       * backstops a missed delete. Only OTel-type and session-replay jobs
-       * carry a bodyKey — and session replay stages into its own keyspace
-       * with its own TTL, so it must be reclaimed through its own store.
-       */
-      if (jobData.bodyKey) {
-        if (jobData.type === TelemetryType.SessionReplay) {
-          await SessionReplayChunkStore.deleteBody(jobData.bodyKey);
-        } else {
-          await TelemetryBodyStore.deleteBody(jobData.bodyKey);
-        }
-      }
+  const queueWorkers: Array<{ queueName: QueueName; concurrency: number }> = [
+    {
+      queueName: QueueName.Telemetry,
+      concurrency: TELEMETRY_CONCURRENCY,
     },
     {
-      concurrency: TELEMETRY_CONCURRENCY,
-      lockDuration: TELEMETRY_LOCK_DURATION_MS,
-      // allow a couple of stall recoveries before marking failed if genuinely stuck
-      maxStalledCount: 2,
+      queueName: QueueName.MonitorIngest,
+      concurrency: MONITOR_INGEST_CONCURRENCY,
     },
-  );
+    {
+      queueName: QueueName.TelemetryMonitorEvaluation,
+      concurrency: TELEMETRY_MONITOR_EVALUATION_CONCURRENCY,
+    },
+    {
+      queueName: QueueName.SessionReplay,
+      concurrency: SESSION_REPLAY_WORKER_CONCURRENCY,
+    },
+  ];
 
-  logger.debug("Unified telemetry worker initialized");
+  for (const config of queueWorkers) {
+    QueueWorker.getWorker(
+      config.queueName,
+      createTelemetryJobHandler(config.queueName),
+      {
+        concurrency: config.concurrency,
+        lockDuration: TELEMETRY_LOCK_DURATION_MS,
+        // allow a couple of stall recoveries before marking failed if genuinely stuck
+        maxStalledCount: 2,
+      },
+    );
+  }
+
+  logger.debug(
+    `Isolated telemetry workers initialized (Telemetry=${TELEMETRY_CONCURRENCY}, MonitorIngest=${MONITOR_INGEST_CONCURRENCY}, TelemetryMonitorEvaluation=${TELEMETRY_MONITOR_EVALUATION_CONCURRENCY}, SessionReplay=${SESSION_REPLAY_WORKER_CONCURRENCY})`,
+  );
 }

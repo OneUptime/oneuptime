@@ -455,7 +455,7 @@ describe("LogAggregationService analytics: a sum of an attribute", () => {
           aggregationField: "traceId",
         }),
       ),
-    ).toContain("SELECT uniqExact(traceId) AS cnt");
+    ).toContain("SELECT uniq(traceId) AS cnt");
   });
 
   test("a table row carries the total as its count", async () => {
