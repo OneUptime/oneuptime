@@ -8,6 +8,7 @@ import { RUNNER_FEATURES } from "Common/Types/Runbook/RunnerFeatures";
 import logger from "Common/Server/Utils/Logger";
 import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
 import { getSameServerRedirectCheck } from "Common/Utils/SameServerRedirect";
+import RetryAfter from "Common/Utils/RetryAfter";
 
 export type ClaimedJobStepType =
   | "Bash"
@@ -143,16 +144,49 @@ export function readJobStopReason(body: unknown): string | null {
  * request that got no answer at all (refused, reset, timed out); those mean
  * the same.
  */
+function parseRetryAfterFromResponse(res: AxiosResponse): number | null {
+  const bodyObj: JSONObject | null =
+    res.data && typeof res.data === "object" && !Array.isArray(res.data)
+      ? (res.data as JSONObject)
+      : null;
+
+  const fromBody: unknown = bodyObj ? bodyObj["retryAfterSeconds"] : null;
+
+  if (
+    typeof fromBody === "number" &&
+    Number.isFinite(fromBody) &&
+    fromBody > 0
+  ) {
+    return fromBody;
+  }
+
+  const headers: Record<string, unknown> | undefined = res.headers as
+    | Record<string, unknown>
+    | undefined;
+  const rawHeader: unknown =
+    headers?.["retry-after"] ?? headers?.["Retry-After"];
+  const headerStr: string | null =
+    typeof rawHeader === "string"
+      ? rawHeader
+      : Array.isArray(rawHeader) && typeof rawHeader[0] === "string"
+        ? rawHeader[0]
+        : null;
+
+  return RetryAfter.parseSeconds(headerStr) ?? null;
+}
+
 export class RunnerIngestUnavailableError extends Error {
   // A proxy's error page can be long; the message keeps the start of it.
   public static readonly MAX_BODY_CHARS: number = 300;
 
   public readonly statusCode: number;
+  public readonly retryAfterSeconds: number | null;
 
   public constructor(data: {
     request: string;
     statusCode: number;
     body: unknown;
+    retryAfterSeconds?: number | null | undefined;
   }) {
     const body: string = JSON.stringify(data.body ?? null) ?? "null";
 
@@ -165,6 +199,12 @@ export class RunnerIngestUnavailableError extends Error {
     );
     this.name = "RunnerIngestUnavailableError";
     this.statusCode = data.statusCode;
+    this.retryAfterSeconds =
+      typeof data.retryAfterSeconds === "number" &&
+      Number.isFinite(data.retryAfterSeconds) &&
+      data.retryAfterSeconds > 0
+        ? data.retryAfterSeconds
+        : null;
   }
 }
 
@@ -317,6 +357,15 @@ export default class AgentClient {
 
       return job;
     }
+    if (isRetryableIngestStatus(res.status)) {
+      throw new RunnerIngestUnavailableError({
+        request: "claim-next-job",
+        statusCode: res.status,
+        body: res.data,
+        retryAfterSeconds: parseRetryAfterFromResponse(res),
+      });
+    }
+
     logger.error(
       `claim-next-job rejected (${res.status}): ${JSON.stringify(res.data)}`,
     );
@@ -397,6 +446,7 @@ export default class AgentClient {
         request: `Job heartbeat for ${jobId}`,
         statusCode: res.status,
         body: res.data,
+        retryAfterSeconds: parseRetryAfterFromResponse(res),
       });
     }
 
@@ -448,6 +498,7 @@ export default class AgentClient {
         request: `Result for job ${data.jobId}`,
         statusCode: res.status,
         body: res.data,
+        retryAfterSeconds: parseRetryAfterFromResponse(res),
       });
     }
 
