@@ -2,7 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import { QueryRunner, getMetadataArgsStorage } from "typeorm";
 import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
-import { AddIncomingCallPolicyGreetingLanguage1809188031549 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188031549-AddIncomingCallPolicyGreetingLanguage";
+import { AddIncomingCallPolicyGreetingLanguage1809188121549 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188121549-AddIncomingCallPolicyGreetingLanguage";
 import IncomingCallPolicy from "../../../../Models/DatabaseModels/IncomingCallPolicy";
 import ColumnLength from "../../../../Types/Database/ColumnLength";
 import ColumnType from "../../../../Types/Database/ColumnType";
@@ -39,11 +39,11 @@ function timestampOf(migration: unknown): number {
   );
 }
 
-describe("AddIncomingCallPolicyGreetingLanguage1809188031549", () => {
+describe("AddIncomingCallPolicyGreetingLanguage1809188121549", () => {
   test("adds the one column to IncomingCallPolicy, and nothing else", async () => {
     expect(
       await statementsOf((runner: QueryRunner) => {
-        return new AddIncomingCallPolicyGreetingLanguage1809188031549().up(
+        return new AddIncomingCallPolicyGreetingLanguage1809188121549().up(
           runner,
         );
       }),
@@ -54,7 +54,7 @@ describe("AddIncomingCallPolicyGreetingLanguage1809188031549", () => {
 
   test("nullable, no default, no index, no key, no row rewritten", async () => {
     for (const statement of await statementsOf((runner: QueryRunner) => {
-      return new AddIncomingCallPolicyGreetingLanguage1809188031549().up(
+      return new AddIncomingCallPolicyGreetingLanguage1809188121549().up(
         runner,
       );
     })) {
@@ -82,7 +82,7 @@ describe("AddIncomingCallPolicyGreetingLanguage1809188031549", () => {
   test("down drops what up added", async () => {
     expect(
       await statementsOf((runner: QueryRunner) => {
-        return new AddIncomingCallPolicyGreetingLanguage1809188031549().down(
+        return new AddIncomingCallPolicyGreetingLanguage1809188121549().down(
           runner,
         );
       }),
@@ -96,21 +96,21 @@ describe("AddIncomingCallPolicyGreetingLanguage1809188031549", () => {
 
     expect(
       registered.filter((candidate: unknown): boolean => {
-        return candidate === AddIncomingCallPolicyGreetingLanguage1809188031549;
+        return candidate === AddIncomingCallPolicyGreetingLanguage1809188121549;
       }),
     ).toHaveLength(1);
 
     const position: number = registered.indexOf(
-      AddIncomingCallPolicyGreetingLanguage1809188031549,
+      AddIncomingCallPolicyGreetingLanguage1809188121549,
     );
 
     expect(
       Math.max(...registered.slice(0, position).map(timestampOf)),
     ).toBeLessThan(
-      timestampOf(AddIncomingCallPolicyGreetingLanguage1809188031549),
+      timestampOf(AddIncomingCallPolicyGreetingLanguage1809188121549),
     );
-    expect(new AddIncomingCallPolicyGreetingLanguage1809188031549().name).toBe(
-      "AddIncomingCallPolicyGreetingLanguage1809188031549",
+    expect(new AddIncomingCallPolicyGreetingLanguage1809188121549().name).toBe(
+      "AddIncomingCallPolicyGreetingLanguage1809188121549",
     );
   });
 });

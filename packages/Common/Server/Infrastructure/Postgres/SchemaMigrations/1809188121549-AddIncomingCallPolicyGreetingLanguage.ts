@@ -12,10 +12,10 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * it did. Adding a nullable column without a default rewrites no row and
  * holds the table's lock for an instant (Docs/migrations/README.md).
  */
-export class AddIncomingCallPolicyGreetingLanguage1809188031549
+export class AddIncomingCallPolicyGreetingLanguage1809188121549
   implements MigrationInterface
 {
-  public name: string = "AddIncomingCallPolicyGreetingLanguage1809188031549";
+  public name: string = "AddIncomingCallPolicyGreetingLanguage1809188121549";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
