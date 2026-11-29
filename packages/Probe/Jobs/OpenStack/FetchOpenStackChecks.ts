@@ -1,6 +1,11 @@
 import { HasRegisterProbeKey, PROBE_INGEST_URL } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_10S_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
 import ServerBusy from "../../Utils/ServerBusy";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import OpenStackApiCheck from "../../Utils/OpenStack/Checks/OpenStackApiCheck";
 import OpenStackLifecycleCheck from "../../Utils/OpenStack/Checks/OpenStackLifecycleCheck";
 import { isOpenStackCollectionAllowedOnThisProbe } from "./FetchOpenStackWork";
@@ -435,8 +440,26 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_TEN_SECONDS,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:OpenStackChecks",
+        PROBE_CRON_JITTER_10S_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(
+          ProbePendingWorkFeature.OpenStackChecks,
+          {
+            hasLocalWork:
+              runningApiChecks.size > 0 || runningLifecycleChecks.size > 0,
+          },
+        )
+      ) {
+        return;
+      }
+
+      ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.OpenStackChecks);
+
       try {
         await runOpenStackChecksTick();
       } catch (err) {

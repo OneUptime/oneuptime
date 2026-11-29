@@ -13,6 +13,8 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import ProbeCapability from "Common/Types/Probe/ProbeCapability";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
 import MonitorProbeService, {
   ClaimedMonitorProbe,
 } from "Common/Server/Services/MonitorProbeService";
@@ -502,6 +504,11 @@ router.post(
           "No monitor tests to probe",
           getLogAttributesFromRequest(req as any),
         );
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.MonitorTests,
+          false,
+        ).catch(() => {});
         return Response.sendEntityArrayResponse(
           req,
           res,
@@ -510,6 +517,12 @@ router.post(
           MonitorTest,
         );
       }
+
+      ProbePendingWorkHints.recordPollOutcome(
+        probeId,
+        ProbePendingWorkFeature.MonitorTests,
+        true,
+      ).catch(() => {});
 
       const monitorTests: Array<MonitorTest> = await MonitorTestService.findBy({
         query: {

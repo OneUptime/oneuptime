@@ -85,14 +85,14 @@ export const PROBE_KEY: string = process.env["PROBE_KEY"];
 export const PROBE_MONITORING_WORKERS: number =
   NumberUtil.parseNumberWithDefault({
     value: process.env["PROBE_MONITORING_WORKERS"],
-    defaultValue: 1,
+    defaultValue: 10,
     min: 1,
   });
 
 export const PROBE_MONITOR_FETCH_LIMIT: number =
   NumberUtil.parseNumberWithDefault({
     value: process.env["PROBE_MONITOR_FETCH_LIMIT"],
-    defaultValue: 10,
+    defaultValue: 50,
     min: 1,
   });
 

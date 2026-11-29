@@ -1,5 +1,8 @@
 import { PROBE_INGEST_URL, PROBE_PACKET_CAPTURE_SETTINGS } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_5M_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
 import { listCaptureInterfaces } from "../../Utils/PacketCapture/NetworkInterfaces";
 import { PacketCaptureSettings } from "../../Utils/PacketCapture/PacketCaptureSettings";
 import {
@@ -142,6 +145,10 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_FIVE_MINUTE,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:ReportPacketCaptureCapability",
+        PROBE_CRON_JITTER_5M_MAX_MS,
+      ),
     },
     runFunction: async (): Promise<void> => {
       await reportPacketCaptureCapability();

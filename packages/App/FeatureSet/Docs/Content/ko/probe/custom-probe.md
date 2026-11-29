@@ -333,8 +333,8 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 
 | 변수 | 기본값 | 하는 일 |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | 프로브가 동시에 확인하는 모니터 묶음의 수. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | 한 묶음에 들어가는 모니터의 수. |
+| `PROBE_MONITORING_WORKERS` | `10` | 프로브가 동시에 확인하는 모니터 묶음의 수. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | 한 묶음에 들어가는 모니터의 수. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 실패한 모니터 확인의 첫 시도 뒤 재시도 횟수로, 단계가 자체 횟수를 정하지 않을 때 쓰이며 최대 4번 시도합니다. `0`이면 재시도를 끕니다. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 모니터 하나를 확인하는 기한으로, 지나면 확인을 포기하고 다음 주기에 다시 시도합니다. 합성 스크립트 제한 시간을 늘리면 기본값도 늘어나므로 스크립트가 중간에 끊기지 않습니다. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 합성 모니터 스크립트의 제한 시간(밀리초). |

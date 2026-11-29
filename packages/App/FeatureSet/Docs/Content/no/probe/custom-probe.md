@@ -333,8 +333,8 @@ Sonden leser innstillingene sine fra miljøet når den starter: endre en, og sta
 
 | Variabel | Standard | Hva den gjør |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Hvor mange bunker med monitorer sonden sjekker samtidig. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Hvor mange monitorer det er i en bunke. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hvor mange bunker med monitorer sonden sjekker samtidig. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hvor mange monitorer det er i en bunke. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nye forsøk etter det første forsøket på en mislykket sjekk, brukt når et trinn ikke angir sitt eget antall, altså opptil 4 forsøk. `0` slår av nye forsøk. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist for å sjekke én overvåker, deretter oppgis sjekken og prøves igjen i neste syklus. Standarden øker når tidsgrensen for syntetiske skript heves, så et skript aldri blir avbrutt. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tidsgrense for skriptene til syntetiske monitorer, i millisekunder. |
