@@ -3437,7 +3437,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [
