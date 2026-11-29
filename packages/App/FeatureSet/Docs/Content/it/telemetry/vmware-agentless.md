@@ -31,7 +31,7 @@ Ogni pochi minuti la sonda accede a vCenter con l'account che hai salvato, legge
 | Syslog ESXi e l'agent IA | Non inclusi | Inclusi |
 | Se una VM sta facendo swapping adesso | Le velocità di swap proprie di vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Ricavato da come cambia la sua memoria in swap tra due rapporti |
 
-Entrambi inviano gli stessi dati, e una sonda aggiunge le velocità di swap proprie di vSphere, che il collector dell'agent non può leggere: vedi [Memoria in swap non vuol dire swapping in corso](/docs/telemetry/vmware#swapped-memory-is-not-swapping). Puoi passare un vCenter dall'uno all'altro in qualsiasi momento dalla sua pagina **Impostazioni**.
+Entrambi inviano gli stessi dati, e una sonda aggiunge le velocità di swap proprie di vSphere, che il collector dell'agent non può leggere: vedi [Memoria in swap non vuol dire swapping in corso](/docs/telemetry/vmware#memoria-in-swap-non-vuol-dire-swapping-in-corso). Puoi passare un vCenter dall'uno all'altro in qualsiasi momento dalla sua pagina **Impostazioni**.
 
 ## Prima di iniziare
 

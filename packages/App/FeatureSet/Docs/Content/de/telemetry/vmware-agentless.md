@@ -31,7 +31,7 @@ Alle paar Minuten meldet sich die Sonde mit dem gespeicherten Konto bei vCenter 
 | ESXi-Syslog und der KI-Agent | Nicht enthalten | Enthalten |
 | Ob bei einer VM gerade ausgelagert wird | Die eigenen Auslagerungsraten von vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Errechnet daraus, wie sich ihr ausgelagerter Arbeitsspeicher zwischen zwei Meldungen verändert |
 
-Beide senden dieselben Daten, und eine Sonde fügt die eigenen Auslagerungsraten von vSphere hinzu, die der Collector des Agents nicht lesen kann: siehe [Ausgelagerter Arbeitsspeicher ist keine laufende Auslagerung](/docs/telemetry/vmware#swapped-memory-is-not-swapping). Sie können ein vCenter jederzeit auf seiner Seite **Einstellungen** vom einen zum anderen wechseln.
+Beide senden dieselben Daten, und eine Sonde fügt die eigenen Auslagerungsraten von vSphere hinzu, die der Collector des Agents nicht lesen kann: siehe [Ausgelagerter Arbeitsspeicher ist keine laufende Auslagerung](/docs/telemetry/vmware#ausgelagerter-arbeitsspeicher-ist-keine-laufende-auslagerung). Sie können ein vCenter jederzeit auf seiner Seite **Einstellungen** vom einen zum anderen wechseln.
 
 ## Bevor Sie beginnen
 

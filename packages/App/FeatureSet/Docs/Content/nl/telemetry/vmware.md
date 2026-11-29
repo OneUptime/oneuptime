@@ -238,7 +238,7 @@ Tel- en capaciteitsmetrics waaieren uit over **datapuntattributen**, en precies 
 
 De eenheden zijn de eigen OTLP-eenheden van de receiver, die OneUptime voor weergave schaalt: `MHz` voor CPU-gebruik en -capaciteit, `%` voor benutting en CPU-ready, `MiBy` voor het geheugen van hosts, VM's en resourcepools, `By` voor het geheugen van clusters en datacenters en alle schijfruimte, `ms` voor de schijflatentie van hosts en VM's, en `us` (microseconden) voor de vSAN-latentie. In monitorcriteria krijgen de identiteitsattributen een prefix `resource.` (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), terwijl datapuntattributen kaal blijven (`disk_state`, `power_state`, `status`).
 
-OneUptime schrijft ook de swapsnelheden waarop het elke VM en elke resourcepool beoordeelt, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` en `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, op basis van wat de receiver stuurt: zie [Geswapt geheugen betekent niet dat er geswapt wordt](#swapped-memory-is-not-swapping).
+OneUptime schrijft ook de swapsnelheden waarop het elke VM en elke resourcepool beoordeelt, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` en `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, op basis van wat de receiver stuurt: zie [Geswapt geheugen betekent niet dat er geswapt wordt](#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt).
 
 `vcenter.host.memory.capacity` staat upstream standaard uit; de meegeleverde configuratie zet hem aan, omdat OneUptime erdoor deelt voor de geheugenbenutting van hosts. Een opmerking in `otel-collector-config.yaml` noemt de andere optionele metrics (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): zet er een van aan op dezelfde manier.
 
@@ -289,7 +289,7 @@ OneUptime schrijft de snelheid waarop het beoordeelt als eigen metrieken, `oneup
 
 ### Gezondheidsregels
 
-Elke drempel hierboven is een regel die je project kan wijzigen: open **Producten → Infrastructuur → VMware**, en daarna **Instellingen → Gezondheidsregels**. De regels gelden voor elk vCenter van het project, tenzij het [eigen regels](#rules-for-one-vcenter-cluster-host-or-vm) heeft: **Vraagt aandacht**, de pagina van elk object, de kolom Status en de balken van de lijsten, en de Topologie. De tegels van het Overzicht die over hosts of VM's middelen, houden hun eigen drempels. Laat een drempel leeg om zijn regel uit te zetten. Wat geen drempel heeft, wordt altijd getoond: een host die vCenter niet bereikt, een cluster zonder het geheugen om een host te verliezen, en de alarmen die vCenter telt.
+Elke drempel hierboven is een regel die je project kan wijzigen: open **Producten → Infrastructuur → VMware**, en daarna **Instellingen → Gezondheidsregels**. De regels gelden voor elk vCenter van het project, tenzij het [eigen regels](#regels-voor-één-vcenter-cluster-host-of-vm) heeft: **Vraagt aandacht**, de pagina van elk object, de kolom Status en de balken van de lijsten, en de Topologie. De tegels van het Overzicht die over hosts of VM's middelen, houden hun eigen drempels. Laat een drempel leeg om zijn regel uit te zetten. Wat geen drempel heeft, wordt altijd getoond: een host die vCenter niet bereikt, een cluster zonder het geheugen om een host te verliezen, en de alarmen die vCenter telt.
 
 | Kaart | Regel | Standaard |
 | --- | --- | --- |

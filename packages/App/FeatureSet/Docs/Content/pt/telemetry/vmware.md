@@ -238,7 +238,7 @@ As métricas de contagem e de capacidade se desdobram por **atributos de ponto d
 
 As unidades são as unidades OTLP do próprio receiver, que o OneUptime escala para exibição: `MHz` para uso e capacidade de CPU, `%` para utilização e CPU ready, `MiBy` para a memória de hosts, VMs e pools de recursos, `By` para a memória de clusters e datacenters e todo o espaço em disco, `ms` para a latência de disco de hosts e VMs, e `us` (microssegundos) para a latência do vSAN. Nos critérios de monitor, os atributos de identidade levam um prefixo `resource.` (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), enquanto os atributos de ponto de dados ficam sem prefixo (`disk_state`, `power_state`, `status`).
 
-O OneUptime também grava as taxas de swap pelas quais avalia cada VM e cada pool de recursos, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` e `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, a partir do que o receiver envia: veja [Memória em swap não é swap em andamento](#swapped-memory-is-not-swapping).
+O OneUptime também grava as taxas de swap pelas quais avalia cada VM e cada pool de recursos, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` e `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, a partir do que o receiver envia: veja [Memória em swap não é swap em andamento](#memória-em-swap-não-é-swap-em-andamento).
 
 `vcenter.host.memory.capacity` vem desativada por padrão no upstream; a configuração incluída a ativa, porque o OneUptime divide por ela para a utilização de memória dos hosts. Um comentário em `otel-collector-config.yaml` lista as outras métricas opcionais (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): ative qualquer uma delas do mesmo jeito.
 
@@ -289,7 +289,7 @@ O OneUptime grava a taxa pela qual avalia como métricas próprias, `oneuptime.v
 
 ### Regras de integridade
 
-Cada limite acima é uma regra que o seu projeto pode alterar: abra **Produtos → Infraestrutura → VMware** e depois **Configurações → Regras de integridade**. As regras valem para cada vCenter do projeto, a menos que ele tenha [regras próprias](#rules-for-one-vcenter-cluster-host-or-vm): **Requer atenção**, a página de cada objeto, a coluna Status e as barras das listas, e a Topologia. Os blocos da Visão geral que fazem a média entre hosts ou VMs mantêm limites próprios. Deixe um limite vazio para desativar a regra dele. O que não tem limite é sempre mostrado: um host que o vCenter não alcança, um cluster sem a memória para perder um host e os alarmes que o vCenter conta.
+Cada limite acima é uma regra que o seu projeto pode alterar: abra **Produtos → Infraestrutura → VMware** e depois **Configurações → Regras de integridade**. As regras valem para cada vCenter do projeto, a menos que ele tenha [regras próprias](#regras-para-um-vcenter-um-cluster-um-host-ou-uma-vm): **Requer atenção**, a página de cada objeto, a coluna Status e as barras das listas, e a Topologia. Os blocos da Visão geral que fazem a média entre hosts ou VMs mantêm limites próprios. Deixe um limite vazio para desativar a regra dele. O que não tem limite é sempre mostrado: um host que o vCenter não alcança, um cluster sem a memória para perder um host e os alarmes que o vCenter conta.
 
 | Cartão | Regra | Padrão |
 | --- | --- | --- |

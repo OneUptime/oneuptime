@@ -31,7 +31,7 @@ Toutes les quelques minutes, la sonde se connecte à vCenter avec le compte que 
 | Syslog ESXi et l'agent IA | Non inclus | Inclus |
 | Si un swap est en cours sur une VM | Les débits de swap propres à vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Calculé à partir de l'évolution de sa mémoire en swap entre deux rapports |
 
-Les deux envoient les mêmes données, et une sonde y ajoute les débits de swap propres à vSphere, que le collecteur de l'agent ne peut pas lire : voir [Mémoire en swap ne veut pas dire swap en cours](/docs/telemetry/vmware#swapped-memory-is-not-swapping). Vous pouvez passer un vCenter de l'un à l'autre à tout moment, depuis sa page **Paramètres**.
+Les deux envoient les mêmes données, et une sonde y ajoute les débits de swap propres à vSphere, que le collecteur de l'agent ne peut pas lire : voir [Mémoire en swap ne veut pas dire swap en cours](/docs/telemetry/vmware#mémoire-en-swap-ne-veut-pas-dire-swap-en-cours). Vous pouvez passer un vCenter de l'un à l'autre à tout moment, depuis sa page **Paramètres**.
 
 ## Avant de commencer
 
