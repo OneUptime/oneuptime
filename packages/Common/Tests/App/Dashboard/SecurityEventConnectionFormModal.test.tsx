@@ -2782,7 +2782,11 @@ describe("SecurityEventConnectionFormModal (a CrowdSec connection, #11158)", () 
     ).mock.calls[0]?.[0] as { model: SecurityEventConnection };
     expect(created.model.provider).toBe("crowdsec");
     expect(created.model.name).toBe("Edge CrowdSec");
-    expect(created.model.config).toEqual({ blockIndicators: false });
+    // Neither blocks nor challenges until someone turns it on (#11516).
+    expect(created.model.config).toEqual({
+      blockIndicators: false,
+      challengeWithCaptcha: false,
+    });
     expect(JSON.parse(created.model.secrets || "{}")).toEqual({});
     expect(created.model.isEnabled).toBe(true);
     expect(created.model.caseMinimumSeverity).toBe("High");
@@ -2839,5 +2843,119 @@ describe("SecurityEventConnectionFormModal (a CrowdSec connection, #11158)", () 
     expect(
       screen.getByRole("switch", { name: /^Block addresses with CrowdSec/ }),
     ).toHaveAttribute("aria-checked", "true");
+  });
+
+  test("its Alerts step asks whether its bouncers can show a captcha, off on a new connection (#11516)", async (): Promise<void> => {
+    await renderModal();
+    await chooseProvider("CrowdSec");
+    await next();
+    await next();
+    await next();
+    expect(activeStep()).toBe("Alerts");
+
+    expect(
+      screen.getByRole("switch", { name: /^Challenge with a captcha/ }),
+    ).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByText(
+        "Your bouncers can show a captcha: OneUptime challenges with a captcha decision. A firewall bouncer cannot, and lets the address through.",
+      ),
+    ).toBeVisible();
+  });
+
+  test("its certificates wait folded under More fields on the Credentials step, each a box of lines (#11517)", async (): Promise<void> => {
+    await renderModal();
+    await chooseProvider("CrowdSec");
+    await next();
+    await next();
+    expect(activeStep()).toBe("Credentials");
+
+    // The password is asked first, alone; the certificates are folded, named on the line.
+    expect(screen.getByLabelText(/^Machine password/)).toBeVisible();
+    expect(
+      within(dialog())
+        .getAllByTestId("folded-section-item")
+        .map((item: HTMLElement): string => {
+          return `${item.textContent}:${item.getAttribute("data-item-set")}`;
+        }),
+    ).toEqual([
+      "CA certificate:false",
+      "Client certificate:false",
+      "Client key:false",
+    ]);
+    expect(
+      screen.queryByRole("textbox", { name: /^CA certificate/ }),
+    ).not.toBeInTheDocument();
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(
+        within(dialog()).getByRole("button", { name: /^More fields/ }),
+      );
+    });
+
+    for (const [name, placeholder] of [
+      [/^CA certificate/, "-----BEGIN CERTIFICATE-----"],
+      [/^Client certificate/, "-----BEGIN CERTIFICATE-----"],
+      [/^Client key/, "-----BEGIN PRIVATE KEY-----"],
+    ] as Array<[RegExp, string]>) {
+      const box: HTMLElement = screen.getByRole("textbox", { name });
+
+      expect(box.tagName).toBe("TEXTAREA");
+      expect(box).toHaveAttribute("placeholder", placeholder);
+    }
+  });
+
+  test("editing keeps each stored certificate, and offers to remove it inside the fold (#11517)", async (): Promise<void> => {
+    await renderModal({ connection: crowdsecConnection() });
+    await next();
+    expect(activeStep()).toBe("Credentials");
+
+    // Only the password's Remove toggle is out; the certificates' wait with them.
+    expect(removeToggles()).toHaveLength(1);
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(
+        within(dialog()).getByRole("button", { name: /^More fields/ }),
+      );
+    });
+
+    expect(removeToggles()).toHaveLength(4);
+  });
+
+  test("a pasted certificate and key are sent as they were pasted, lines and all", (): void => {
+    const crowdsec: string = SecurityEventConnectorProvider.CrowdSec;
+    const certificate: string =
+      "-----BEGIN CERTIFICATE-----\nMIIBsynthetic\nline2\n-----END CERTIFICATE-----";
+    const key: string =
+      "-----BEGIN PRIVATE KEY-----\nMIGHsynthetic\n-----END PRIVATE KEY-----";
+    const submission: ReturnType<typeof readSecurityEventConnectionForm> =
+      readSecurityEventConnectionForm({
+        provider: crowdsec,
+        name: "Edge CrowdSec",
+        [configFieldName(crowdsec, "lapiUrl")]:
+          "https://crowdsec.example.com:8080",
+        [secretFieldName(crowdsec, "caCertificate")]: `\n${certificate}\n`,
+        [secretFieldName(crowdsec, "clientCertificate")]: certificate,
+        [secretFieldName(crowdsec, "clientKey")]: key,
+      });
+
+    expect(submission.secrets).toEqual({
+      caCertificate: certificate,
+      clientCertificate: certificate,
+      clientKey: key,
+    });
+  });
+
+  test("a PEM field is a box of lines, never a masked one-line input", (): void => {
+    const pem: ConnectorField = {
+      key: "clientKey",
+      title: "Client key",
+      description: "",
+      type: "pem",
+      required: false,
+    };
+
+    expect(fieldTypeFor(pem)).toBe(FormFieldSchemaType.LongText);
+    expect(secretFieldTypeFor(pem)).toBe(FormFieldSchemaType.LongText);
   });
 });

@@ -47,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-یک کلید API و یک نشانی را به‌عنوان یک زمینه ذخیره می‌کند و آن را زمینهٔ فعلی می‌کند. [ورود](/docs/cli/authentication#ورود) را ببینید.
+یک کلید API و یک نشانی را راستی‌آزمایی و به‌عنوان زمینه ذخیره می‌کند و آن را فعال می‌سازد. [ورود](/docs/cli/authentication#ورود) را ببینید.
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | آرگومان یا گزینه | الزامی | چیست | پیش‌فرض |
 | --- | --- | --- | --- |
-| `<api-key>` | بله | یک کلید API از پروژهٔ شما | |
-| `<instance-url>` | بله | نشانی OneUptime شما، مانند `https://oneuptime.com` | |
+| `[api-key]` | خیر | یک کلید API از پروژهٔ شما (در صورت حذف، پرسیده می‌شود) | |
+| `[instance-url]` | خیر | نشانی OneUptime شما، مانند `https://oneuptime.com` | |
 | `--context-name <name>` | خیر | نامی که زمینه با آن ذخیره می‌شود | `default` |
+| `--api-key-stdin` | خیر | خواندن کلید API از ورودی استاندارد | |
+| `--skip-verify` | خیر | ذخیرهٔ اطلاعات ورود بدون اعتبارسنجی در برابر OneUptime | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-یک رکورد را بی‌درنگ و بدون پرسش حذف می‌کند.
+یک رکورد را حذف می‌کند. در ترمینال تأیید می‌خواهد و در حالت غیرتعاملی به `--force` یا `-y` نیاز دارد.
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | آرگومان یا گزینه | الزامی | چیست |
 | --- | --- | --- |
 | `<id>` | بله | شناسهٔ رکورد |
-| `--force` | خیر | پذیرفته می‌شود و چیزی را تغییر نمی‌دهد: `delete` هرگز تأیید نمی‌خواهد |
+| `--force` | خیر | رد کردن تأیید (در حالت غیرتعاملی الزامی است) |
+| `-y, --yes` | خیر | رد کردن تأیید (نام مستعار `--force`) |
 | `--workflows-run-as <value>` | خیر | فقط نقش‌های سفارشی: گردش‌های کاری‌ای که به‌عنوان این نقش اجرا می‌شوند، پس از حذف آن به چه عنوانی اجرا شوند، `Default` یا `CustomRole`. نقشی که گردش‌های کاری به‌عنوان آن اجرا می‌شوند فقط با این پرچم حذف می‌شود |
 | `--workflows-run-as-custom-role-id <id>` | خیر | فقط نقش‌های سفارشی: همراه با `--workflows-run-as CustomRole`، نقش سفارشی دیگری که به‌عنوان آن اجرا شوند |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 هر نوع رکوردی را که CLI برایش دستور دارد فهرست می‌کند: دستورش، نام‌های مفرد و جمع، نوع و مسیر API، و شمار کل. JSON برای هر کدام `name`، `singularName`، `pluralName`، `modelType`، `apiPath`، `operations` و `actions` را می‌دهد.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | گزینه | الزامی | چیست | پیش‌فرض |
 | --- | --- | --- | --- |
 | `--type <type>` | خیر | `database` برای رکوردها، `analytics` برای تله‌متری | هر دو |
+| `--search <term>` | خیر | منابع را بر اساس نام دستور، نام مفرد یا جمع، یا مسیر API فیلتر می‌کند | |
+
+### `oneuptime doctor`
+
+اطلاعات ورود CLI، دسترس‌پذیری سرور، هماهنگی نسخهٔ CLI و سرور، احراز هویت و `/api/admin/health/doctor` را هنگام استفاده از کلید مدیر بررسی می‌کند.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+لاگ‌های برنامه را با فیلترهای کاربردی برای سرویس، شدت، بازهٔ زمانی و جست‌وجوی متنی پرس‌وجو و دنبال می‌کند.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| گزینه | الزامی | چیست | پیش‌فرض |
+| --- | --- | --- | --- |
+| `--service <name>` | خیر | فیلتر بر اساس نام سرویس یا UUID | |
+| `--severity <level>` | خیر | فیلتر بر اساس شدت: `Trace`، `Debug`، `Information`، `Warning`، `Error` یا `Fatal` | |
+| `--since <duration>` | خیر | بازهٔ زمانی نسبی مانند `15m`، `1h`، `24h`، `7d` یا یک برچسب زمانی ISO | `1h` |
+| `--search <text>` | خیر | فیلتر متن لاگ‌هایی که با این عبارت هم‌خوانی دارند | |
+| `--limit <n>` | خیر | بیشینهٔ تعداد ردیف‌های لاگ در هر پرس‌وجو | `50` |
+| `-f, --follow` | خیر | ادامهٔ بررسی برای لاگ‌های جدید تا زمان توقف | |
+| `--interval <seconds>` | خیر | بازهٔ بررسی بر حسب ثانیه هنگام فعال بودن `--follow` | `2` |
+
+### `oneuptime completion`
+
+اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh` یا `fish` تولید می‌کند.
+
+```bash
+oneuptime completion <shell>
+```
+
+| آرگومان | الزامی | چیست |
+| --- | --- | --- |
+| `<shell>` | بله | پوستهٔ هدف: `bash`، `zsh` یا `fish` |
 
 ### `oneuptime version`
 

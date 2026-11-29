@@ -128,7 +128,7 @@ Monitore, die Sonden nicht prüfen (Manuell, Eingehende Anfrage, Eingehende E-Ma
 :::
 
 > [!TIP]
-> Eine Sonde, die private Adressen wie `http://10.0.0.5/health` prüfen soll, braucht `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonden lehnen private Adressen ab, bis Sie sie erlauben: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
+> Eine Sonde, die private Adressen wie `http://10.0.0.5/health` prüfen soll, braucht `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonden lehnen private Adressen ab, bis Sie sie erlauben: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access). Wenn Sie keine passive Syslog- oder Flow-Erfassung auf Host-Ports benötigen, setzen Sie `PROBE_SYSLOG_RECEIVER_ENABLED=false` und `PROBE_NETFLOW_RECEIVER_ENABLED=false` (oder nutzen Sie das `/install/probe`-Skript Ihres Servers, das sie standardmäßig deaktiviert).
 
 ## Eine Sonde aktualisieren
 

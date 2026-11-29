@@ -128,7 +128,7 @@ Les moniteurs que les sondes ne vérifient pas (Manuel, Requête entrante, E-mai
 :::
 
 > [!TIP]
-> Une sonde qui doit vérifier des adresses privées, comme `http://10.0.0.5/health`, a besoin de `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Les sondes refusent les adresses privées tant que vous ne les autorisez pas : voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
+> Une sonde qui doit vérifier des adresses privées, comme `http://10.0.0.5/health`, a besoin de `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Les sondes refusent les adresses privées tant que vous ne les autorisez pas : voir [Accès au réseau privé](/docs/self-hosted/private-network-access). Si vous n'avez pas besoin de la collecte passive Syslog ou de flux sur les ports de l'hôte, définissez `PROBE_SYSLOG_RECEIVER_ENABLED=false` et `PROBE_NETFLOW_RECEIVER_ENABLED=false` (ou utilisez le script `/install/probe` de votre serveur, qui les désactive par défaut).
 
 ## Mettre à jour une sonde
 

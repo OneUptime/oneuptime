@@ -911,4 +911,31 @@ describe("the records each step makes, beside the steps (#10276)", () => {
 
     expect(screen.queryByTestId("guided-setup-step-first-records")).toBeNull();
   });
+
+  test("unifies completed step markers to emerald, recedes upcoming steps, and turns the progress bar emerald at 100%", () => {
+    const { rerender } = render(
+      draw({ steps: steps(true, false, false), openStepKey: "second" }),
+    );
+
+    const doneMark: HTMLElement = screen.getByTestId(
+      "guided-setup-step-done-mark",
+    );
+    expect(doneMark.className).toContain("bg-emerald-500");
+
+    // Upcoming step card is subtly recessed.
+    expect(screen.getByTestId("guided-setup-step-third").className).toContain(
+      "bg-gray-50",
+    );
+
+    // Progress bar uses indigo while incomplete, then emerald when every step is done.
+    const bar: HTMLElement = screen.getByTestId("guided-setup-progress-bar");
+    expect((bar.firstElementChild as HTMLElement).className).toContain(
+      "bg-indigo-600",
+    );
+
+    rerender(draw({ steps: steps(true, true, true), openStepKey: null }));
+    expect((bar.firstElementChild as HTMLElement).className).toContain(
+      "bg-emerald-500",
+    );
+  });
 });

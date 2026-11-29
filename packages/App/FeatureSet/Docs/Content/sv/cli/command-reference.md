@@ -47,17 +47,19 @@ Varje kommando tar `-o` och `--json`, så tabellerna nedan utelämnar dem. Ett k
 
 ### `oneuptime login`
 
-Sparar en API-nyckel och en adress som en kontext, och gör den till den aktuella. Se [Logga in](/docs/cli/authentication#logga-in).
+Verifierar och sparar en API-nyckel och en adress som en kontext och gör den aktiv. Se [Logga in](/docs/cli/authentication#logga-in).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument eller alternativ | Krävs | Vad det är | Standard |
 | --- | --- | --- | --- |
-| `<api-key>` | Ja | En API-nyckel till ditt projekt | |
-| `<instance-url>` | Ja | Adressen till ditt OneUptime, till exempel `https://oneuptime.com` | |
+| `[api-key]` | Nej | En API-nyckel till ditt projekt (frågas efter om den utelämnas) | |
+| `[instance-url]` | Nej | Adressen till ditt OneUptime, till exempel `https://oneuptime.com` | |
 | `--context-name <name>` | Nej | Namnet som kontexten sparas under | `default` |
+| `--api-key-stdin` | Nej | Läs API-nyckeln från standardinmatning | |
+| `--skip-verify` | Nej | Spara inloggningsuppgifter utan att validera dem mot OneUptime | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Tar bort en post direkt, utan att fråga.
+Tar bort en post. Ber om bekräftelse i en terminal och kräver `--force` eller `-y` i icke-interaktivt läge.
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Argument eller alternativ | Krävs | Vad det är |
 | --- | --- | --- |
 | `<id>` | Ja | Postens ID |
-| `--force` | Nej | Godtas och ändrar ingenting: `delete` ber aldrig om bekräftelse |
+| `--force` | Nej | Hoppa över bekräftelse (krävs i icke-interaktivt läge) |
+| `-y, --yes` | Nej | Hoppa över bekräftelse (alias för `--force`) |
 | `--workflows-run-as <value>` | Nej | Endast anpassade roller: vad arbetsflödena som körs som rollen ska köras som när den har tagits bort, `Default` eller `CustomRole`. En roll som arbetsflöden körs som tas bara bort med den |
 | `--workflows-run-as-custom-role-id <id>` | Nej | Endast anpassade roller: med `--workflows-run-as CustomRole` den andra anpassade rollen de körs som |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 Listar varje sorts post som CLI:n har ett kommando för: dess kommando, namn i singular och plural, typ och API-sökväg, och totalen. JSON ger för var och en `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` och `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Alternativ | Krävs | Vad det är | Standard |
 | --- | --- | --- | --- |
 | `--type <type>` | Nej | `database` för poster, `analytics` för telemetri | Båda |
+| `--search <term>` | Nej | Filtrerar resurser efter kommandonamn, singular- eller pluralnamn eller API-sökväg | |
+
+### `oneuptime doctor`
+
+Kontrollerar CLI-inloggningsuppgifter, serverns nåbarhet, versionsöverensstämmelse mellan CLI och server, autentisering och `/api/admin/health/doctor` med en administratörsnyckel.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Frågar efter och följer applikationsloggar med smidiga filter för tjänst, allvarlighetsgrad, tidsfönster och textsökning.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Alternativ | Krävs | Vad det är | Standard |
+| --- | --- | --- | --- |
+| `--service <name>` | Nej | Filtrera efter tjänstnamn eller UUID | |
+| `--severity <level>` | Nej | Filtrera efter allvarlighetsgrad: `Trace`, `Debug`, `Information`, `Warning`, `Error` eller `Fatal` | |
+| `--since <duration>` | Nej | Relativ varaktighet som `15m`, `1h`, `24h`, `7d`, eller en ISO-tidsstämpel | `1h` |
+| `--search <text>` | Nej | Filtrera loggtexter som matchar denna text | |
+| `--limit <n>` | Nej | Maximalt antal loggposter per fråga | `50` |
+| `-f, --follow` | Nej | Fortsätt hämta nya loggar tills avbrott | |
+| `--interval <seconds>` | Nej | Avsökningsintervall i sekunder när `--follow` är aktiverat | `2` |
+
+### `oneuptime completion`
+
+Genererar ett skalkompletteringsskript för `bash`, `zsh` eller `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Argument | Krävs | Vad det är |
+| --- | --- | --- |
+| `<shell>` | Ja | Målskal: `bash`, `zsh` eller `fish` |
 
 ### `oneuptime version`
 

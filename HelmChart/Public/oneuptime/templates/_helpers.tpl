@@ -684,10 +684,16 @@ its userlist at startup.
       name: {{ printf "%s-postgresql-cnpg-superuser" .Release.Name }}
       key: password
   {{- else if .Values.postgresql.enabled }}
+  {{- $pgExistingSecret := include "oneuptime.postgresql.existingSecretName" . }}
   valueFrom:
     secretKeyRef:
+      {{- if $pgExistingSecret }}
+      name: {{ $pgExistingSecret }}
+      key: {{ include "oneuptime.postgresql.existingSecretPasswordKey" . }}
+      {{- else }}
       name: {{ printf "%s-postgresql" .Release.Name }}
       key: postgres-password
+      {{- end }}
   {{- else if .Values.externalPostgres.existingSecret.name }}
   valueFrom:
     secretKeyRef:
@@ -1179,6 +1185,46 @@ that is empty.
 {{- define "oneuptime.vapid.privateKeyKey" -}}
 {{- $vapid := .Values.vapid | default dict -}}
 {{- trim (toString (default "" ($vapid.existingSecret).privateKeyKey)) | default "privateKey" -}}
+{{- end }}
+
+{{/*
+postgresql.auth.existingSecret.name, or nothing when the bundled PostgreSQL
+password comes from postgresql.auth.postgresPassword / chart-generated Secret.
+Refuses setting both an inline password and existingSecret.name so secrets
+never linger in plain text in Helm release values.
+*/}}
+{{- define "oneuptime.postgresql.existingSecretName" -}}
+{{- $auth := (.Values.postgresql | default dict).auth | default dict -}}
+{{- $existing := trim (toString (default "" ($auth.existingSecret).name)) -}}
+{{- $inline := trim (toString (default "" ($auth.postgresPassword | default $auth.password))) -}}
+{{- if and $existing $inline -}}
+{{- fail (printf "postgresql.auth.postgresPassword and postgresql.auth.existingSecret.name are both set. Set one of them: to read the PostgreSQL password from the Secret %s, clear postgresPassword (--set postgresql.auth.postgresPassword=\"\")." $existing) -}}
+{{- end -}}
+{{- $existing -}}
+{{- end }}
+
+{{- define "oneuptime.postgresql.existingSecretPasswordKey" -}}
+{{- $auth := (.Values.postgresql | default dict).auth | default dict -}}
+{{- trim (toString (default "" ($auth.existingSecret).passwordKey)) | default "postgres-password" -}}
+{{- end }}
+
+{{/*
+letsEncrypt.existingSecret.name, or nothing when letsEncrypt.accountKey is set
+inline (or left empty). Refuses setting both so the account private key stays
+out of plain-text Helm values and GitOps repositories.
+*/}}
+{{- define "oneuptime.letsEncrypt.existingSecretName" -}}
+{{- $le := .Values.letsEncrypt | default dict -}}
+{{- $existing := trim (toString (default "" ($le.existingSecret).name)) -}}
+{{- if and $existing (trim (toString (default "" $le.accountKey))) -}}
+{{- fail (printf "letsEncrypt.accountKey and letsEncrypt.existingSecret.name are both set. Set one of them: to read the Let's Encrypt account key from the Secret %s, clear accountKey (--set letsEncrypt.accountKey=\"\")." $existing) -}}
+{{- end -}}
+{{- $existing -}}
+{{- end }}
+
+{{- define "oneuptime.letsEncrypt.accountKeyKey" -}}
+{{- $le := .Values.letsEncrypt | default dict -}}
+{{- trim (toString (default "" ($le.existingSecret).accountKeyKey)) | default "accountKey" -}}
 {{- end }}
 
 {{/*
@@ -1812,7 +1858,15 @@ values are set. Secrets can come from an existing Kubernetes secret.
   value: {{ include "oneuptime.envValue" $.Values.letsEncrypt.email }}
 
 - name: LETS_ENCRYPT_ACCOUNT_KEY
+  {{- $leExistingSecret := include "oneuptime.letsEncrypt.existingSecretName" $ }}
+  {{- if $leExistingSecret }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $leExistingSecret }}
+      key: {{ include "oneuptime.letsEncrypt.accountKeyKey" $ }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.letsEncrypt.accountKey }}
+  {{- end }}
 
 - name: ENCRYPTION_SECRET
   {{- if $.Values.encryptionSecret }}
@@ -2087,10 +2141,16 @@ values are set. Secrets can come from an existing Kubernetes secret.
         name: {{ printf "%s-postgresql-cnpg-superuser" $.Release.Name }}
         key: password
   {{- else if $.Values.postgresql.enabled }}
+  {{- $pgExistingSecret := include "oneuptime.postgresql.existingSecretName" $ }}
   valueFrom:
     secretKeyRef:
+        {{- if $pgExistingSecret }}
+        name: {{ $pgExistingSecret }}
+        key: {{ include "oneuptime.postgresql.existingSecretPasswordKey" $ }}
+        {{- else }}
         name: {{ printf "%s-%s" $.Release.Name "postgresql"  }}
         key: postgres-password
+        {{- end }}
   {{- else }}
   {{- if $.Values.externalPostgres.password }}
   valueFrom:

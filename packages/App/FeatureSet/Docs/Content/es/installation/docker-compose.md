@@ -205,9 +205,10 @@ Define estos valores en `config.env`:
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` tiene que ser un nombre de dominio: OneUptime no puede obtener un certificado para una dirección IP ni para `localhost`.
+`HOST` tiene que ser un nombre de dominio: OneUptime no puede obtener un certificado para una dirección IP ni para `localhost`. `npm start` genera automáticamente `LETS_ENCRYPT_ACCOUNT_KEY` si se deja vacío, y `LETS_ENCRYPT_NOTIFICATION_EMAIL` recibe los avisos de renovación de Let's Encrypt.
 
 #### Reinicia con los nuevos ajustes
 
@@ -381,7 +382,7 @@ Docker Compose ejecuta una sola copia de cada servicio en un solo servidor, lo q
 | **Direcciones de los visitantes** | La página **Estado de OneUptime** del Admin Dashboard no indica que varias personas inicien sesión desde una misma dirección. Consulta [Direcciones de los visitantes](#direcciones-de-los-visitantes). |
 | **Copias de seguridad** | PostgreSQL se respalda cada día y las copias salen del servidor. Consulta [Copia de seguridad y restauración](#copia-de-seguridad-y-restauración). |
 | **Correo** | Hay un servidor de correo configurado en **Ajustes > Notificaciones > Correos** del Admin Dashboard, para que OneUptime pueda enviar invitaciones y notificaciones. Consulta [SMTP](/docs/emails/smtp). |
-| **Disco** | Se vigila el espacio libre. ClickHouse crece con la telemetría que conservas (consulta [Dimensionamiento y planificación de capacidad](/docs/installation/sizing)); el log de cada contenedor está limitado a 1000 MB. |
+| **Disco** | Se vigila el espacio libre. ClickHouse crece con la telemetría que conservas (consulta [Dimensionamiento y planificación de capacidad](/docs/installation/sizing)); el log de cada contenedor está limitado a 50 MB (3 archivos rotados). |
 | **Actualizaciones** | OneUptime se actualiza al menos una vez por semana. Las versiones salen a menudo. Consulta [Actualizar OneUptime](#actualizar-oneuptime). |
 | **Alta disponibilidad** | Si la necesitas, pasa al [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) en Kubernetes. |
 
@@ -405,7 +406,7 @@ PostgreSQL guarda todo lo que configuras: monitores, incidentes, páginas de est
 :::steps
 ### Dale al script de copia de seguridad la contraseña de la base de datos
 
-En `config.env`, define `DATABASE_BACKUP_PASSWORD` con el valor de `DATABASE_PASSWORD`. El script lee `config.env` como texto plano, así que el `${DATABASE_PASSWORD}` que trae nunca se rellena.
+Deja `DATABASE_BACKUP_PASSWORD` vacío en `config.env` para reutilizar `DATABASE_PASSWORD` automáticamente (o define una contraseña propia si PostgreSQL es externo).
 
 ### Ejecuta la copia de seguridad
 
@@ -413,7 +414,7 @@ En `config.env`, define `DATABASE_BACKUP_PASSWORD` con el valor de `DATABASE_PAS
 npm run backup
 ```
 
-Pide tu contraseña de sudo y escribe `Backups/db-<day of the month>.backup`, de modo que las copias diarias sustituyen a las de un mes antes. Ejecútalo al menos una vez al día.
+Ejecuta Docker directamente sin `sudo` y escribe `Backups/db-<day of the month>.backup`, de modo que las copias diarias sustituyen a las de un mes antes. Ejecútalo al menos una vez al día y haz copia de seguridad aparte de `config.env` (especialmente `ENCRYPTION_SECRET`).
 
 Cada ejecución le dice a OneUptime cómo fue, así que Configuración del servidor, en el Admin Dashboard, muestra cuándo terminó la última copia y avisa cuando una copia falló o la última tiene más de una semana. Una ejecución cuyo volcado falló lo dice y termina con un error, para que un trabajo de cron lo note.
 
@@ -443,7 +444,7 @@ Pon la dirección privada del propio servidor en lugar de `10.0.0.5`, nunca una 
 
 ClickHouse guarda tu telemetría en el volumen de Docker `oneuptime_clickhouse`, y ningún script lo respalda. Si necesitas conservar esa telemetría, respalda el volumen con una herramienta de ClickHouse como [clickhouse-backup](https://github.com/Altinity/clickhouse-backup), o cópialo con OneUptime detenido.
 
-Para restaurar PostgreSQL, define los valores `DATABASE_RESTORE_*` en `config.env`: `DATABASE_RESTORE_PASSWORD` con el valor de `DATABASE_PASSWORD`, como para las copias de seguridad, y `DATABASE_RESTORE_FILENAME` con la copia que quieres restaurar, por ejemplo `db-31.backup`. Después ejecuta `bash restore.sh`. La base de datos en la que restaura tiene que existir ya; en una instalación en marcha, existe.
+Para restaurar PostgreSQL, mantén PostgreSQL en ejecución, configura `DATABASE_RESTORE_*` en `config.env` (dejar `DATABASE_RESTORE_PASSWORD` vacío reutiliza `DATABASE_PASSWORD`) y define `DATABASE_RESTORE_FILENAME` con la copia a restaurar, por ejemplo `db-31.backup`. Después ejecuta `npm run restore` (o `bash restore.sh`). La base de datos destino tiene que existir ya; en una instalación en marcha, existe.
 
 > [!CAUTION]
 > `restore.sh` elimina de la base de datos de destino cada objeto de la copia de seguridad antes de volver a crearlo. Pregunta antes de empezar; comprueba el nombre de la base de datos que muestra.

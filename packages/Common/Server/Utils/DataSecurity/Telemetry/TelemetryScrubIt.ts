@@ -51,6 +51,7 @@ import {
   ScrubRulePlanOfFinding,
 } from "./TelemetryScrubPlan";
 import { ScrubProofRowReader } from "./TelemetryScrubProof";
+import { getTelemetryStoreOwnerId } from "./TelemetryFindingOccurrences";
 import {
   pickUnprovenScrubRuleCandidate,
   planScrubRuleCandidates,
@@ -136,8 +137,16 @@ export async function planProvenScrubItRule(data: {
   now?: Date | undefined;
 }): Promise<ProvenScrubItRule> {
   const scope: ScrubRuleScopeOfFinding = await readScrubScopeOfFinding(data);
+  /*
+   * Who the finding's records were sent under: its service - or, for a
+   * session replay's, whose rule is every service's since a session is no
+   * service's, the RUM application its store is of (#11534).
+   */
+  const ownerId: string | null = scope.serviceId
+    ? scope.serviceId.toString().toLowerCase()
+    : getTelemetryStoreOwnerId({ kind: data.kind, storeKey: data.storeKey });
   const record: ScrubPlanFindingRecord | null =
-    data.findingId && scope.serviceId
+    data.findingId && ownerId
       ? await readScrubPlanFindingRecord({
           projectId: data.projectId,
           findingId: data.findingId,
@@ -149,11 +158,13 @@ export async function planProvenScrubItRule(data: {
   let proof: ScrubRuleProof | null = null;
   let overreach: ScrubOverreach | null = null;
 
-  if (record && scope.serviceId) {
+  if (record && ownerId) {
     const planned: ScrubRulePlanOfFinding = await planProvenScrubRule({
       projectId: data.projectId,
       finding: record,
-      serviceId: scope.serviceId.toString().toLowerCase(),
+      // The service the rule is for: none, every service's, for a session replay's.
+      serviceId: scope.serviceId?.toString().toLowerCase() || "",
+      ownerId: ownerId.toLowerCase(),
       options:
         data.options ||
         (await DataSecurityRunner.getScanSetup(data.projectId)).options,
@@ -185,9 +196,10 @@ export async function planProvenScrubItRule(data: {
 
   if (!candidate) {
     /*
-     * Nothing to prove it on - a replay's, a finding kept without its
-     * records: the narrowest candidate, unproven, as Scrub It always made
-     * its rule - refused in Scrub It's own words where there is none.
+     * Nothing to prove it on - a finding kept without its records, a
+     * session replay store whose application is gone: the narrowest
+     * candidate, unproven, as Scrub It always made its rule - refused in
+     * Scrub It's own words where there is none.
      */
     const sources: SecurityEventsSources | null =
       data.dataTypeId === "ip-address"

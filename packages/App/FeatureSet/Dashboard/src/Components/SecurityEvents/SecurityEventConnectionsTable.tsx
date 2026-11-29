@@ -6,6 +6,11 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import LinkedConnectionNotice, {
+  LinkedConnection,
+  LinkedConnectionState,
+  useLinkedConnection,
+} from "../Connections/LinkedConnection";
 import SecurityEventConnection from "Common/Models/DatabaseModels/SecurityEventConnection";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { Green } from "Common/Types/BrandColors";
@@ -281,6 +286,30 @@ export async function readLinkedSecurityEventConnection(
 }
 
 /*
+ * The connection a link names, for a reader who may only see connections
+ * (#11553): its name, for the list to open on it - or null: gone, of
+ * another project, or not readable.
+ */
+export async function readLinkedSecurityEventConnectionName(
+  connectionId: string,
+): Promise<LinkedConnection | null> {
+  try {
+    const connection: SecurityEventConnection | null =
+      await ModelAPI.getItem<SecurityEventConnection>({
+        modelType: SecurityEventConnection,
+        id: new ObjectID(connectionId),
+        select: { _id: true, name: true },
+      });
+
+    return connection?.id
+      ? { id: connection.id.toString(), name: connection.name || "" }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/*
  * The table for the managed Security Event Connections framework: every
  * provider, Google SecOps included, in one list.
  *
@@ -333,14 +362,24 @@ const SecurityEventConnectionsTable: FunctionComponent = (): ReactElement => {
     new SecurityEventConnection(),
     ModelAction.Update,
   );
+  /*
+   * A link naming a connection, for a reader who may only see connections:
+   * the list opens on it, named, until they show them all (#11553).
+   */
+  const linkedConnection: LinkedConnectionState = useLinkedConnection({
+    queryParam: SECURITY_EVENT_CONNECTION_QUERY_PARAM,
+    isIdInLink: isSecurityEventConnectionIdInLink,
+    isOn: !updateGate.isAllowed,
+    read: readLinkedSecurityEventConnectionName,
+  });
 
   /*
    * A link naming a connection opens its form to edit it, once it is read
    * (#11376) - for someone who may change it: a security case's step links
    * here to give a Google Workspace connection's delegation the scope it
    * lacks, as Cloud > Connect opens an AWS connection's (#11039). Anyone
-   * else sees the list, whose Edit says what it takes; a connection gone
-   * since opens nothing.
+   * else sees the list on that connection (#11553, above), whose Edit says
+   * what it takes; a connection gone since opens nothing.
    */
   useEffect(() => {
     const linked: string | null = Navigation.getQueryStringByName(
@@ -426,7 +465,19 @@ const SecurityEventConnectionsTable: FunctionComponent = (): ReactElement => {
         }}
         query={{
           projectId: ProjectUtil.getCurrentProjectId()!,
+          ...(linkedConnection.filterId
+            ? { _id: linkedConnection.filterId }
+            : {}),
         }}
+        topContent={
+          linkedConnection.connection ? (
+            <LinkedConnectionNotice
+              connection={linkedConnection.connection}
+              onShowAll={linkedConnection.showAll}
+              dataTestId="security-event-connections-linked-connection"
+            />
+          ) : undefined
+        }
         id="security-event-connections-table"
         name="Security Events > Security Event Connections"
         userPreferencesKey="security-event-connections-table"

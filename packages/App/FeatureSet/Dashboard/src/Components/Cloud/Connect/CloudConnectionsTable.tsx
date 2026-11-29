@@ -1,3 +1,6 @@
+import LinkedConnectionNotice, {
+  LinkedConnectionState,
+} from "../../Connections/LinkedConnection";
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -131,6 +134,11 @@ import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 export interface ComponentProps {
   refreshToggle: string;
   updateGate: PermissionGateResult;
+  /*
+   * The connection a link names, for a reader who may only see connections
+   * (#11553): the list shows it alone, named, until they show them all.
+   */
+  linkedConnection?: LinkedConnectionState | undefined;
   // Where the resources are listed: Cloud > All Resources.
   resourcesRoute: Route;
   onEdit: (connection: CloudConnection) => void;
@@ -548,7 +556,19 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
           userPreferencesKey="cloud-connections-table"
           query={{
             projectId: ProjectUtil.getCurrentProjectId()!,
+            ...(props.linkedConnection?.filterId
+              ? { _id: props.linkedConnection.filterId }
+              : {}),
           }}
+          topContent={
+            props.linkedConnection?.connection ? (
+              <LinkedConnectionNotice
+                connection={props.linkedConnection.connection}
+                onShowAll={props.linkedConnection.showAll}
+                dataTestId="cloud-connections-linked-connection"
+              />
+            ) : undefined
+          }
           selectMoreFields={{
             provider: true,
             config: true,

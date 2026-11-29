@@ -128,7 +128,7 @@ spec:
 :::
 
 > [!TIP]
-> `http://10.0.0.5/health` のようなプライベートアドレスをチェックするプローブには `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` が必要です。許可するまで、プローブはプライベートアドレスを拒否します。 [プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。
+> `http://10.0.0.5/health` のようなプライベートアドレスをチェックするプローブには `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` が必要です。許可するまで、プローブはプライベートアドレスを拒否します。 [プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。 ホストポートでのパッシブな Syslog やフロー収集が不要な場合は、`PROBE_SYSLOG_RECEIVER_ENABLED=false` と `PROBE_NETFLOW_RECEIVER_ENABLED=false` を設定してください（または、これらをデフォルトで無効にするサーバーの `/install/probe` スクリプトを使用してください）。
 
 ## プローブを更新する
 

@@ -35,6 +35,80 @@ const DEFAULT_HELP_WIDTH: number = 80;
 
 const LINE_START: RegExp = /^/gm;
 
+interface RootCommandGroup {
+  heading: string;
+  commands: ReadonlyArray<string>;
+}
+
+/*
+ * Domain groups for the root `oneuptime --help` screen so operators see the
+ * key commands at a glance instead of 470 flat top-level commands. Every
+ * resource command remains registered on the program and searchable via
+ * `oneuptime resources --search <term>`.
+ */
+export const ROOT_COMMAND_GROUPS: ReadonlyArray<RootCommandGroup> = [
+  {
+    heading: "Core & Auth:",
+    commands: [
+      "login",
+      "whoami",
+      "context",
+      "doctor",
+      "resources",
+      "completion",
+      "version",
+      "help",
+    ],
+  },
+  {
+    heading: "Incidents & On-Call:",
+    commands: [
+      "incident",
+      "alert",
+      "on-call-policy",
+      "on-call-policy-schedule",
+      "scheduled-maintenance-event",
+      "status-page",
+    ],
+  },
+  {
+    heading: "Observability:",
+    commands: [
+      "logs",
+      "log",
+      "metric",
+      "span",
+      "monitor",
+      "service",
+      "exception-instance",
+    ],
+  },
+  {
+    heading: "Infrastructure & Integrations:",
+    commands: [
+      "deploy",
+      "dbt",
+      "dsym",
+      "data-checks",
+      "kubernetes-cluster",
+      "probe",
+      "workflow",
+    ],
+  },
+  {
+    heading: "Admin & Organization:",
+    commands: [
+      "project",
+      "team",
+      "team-member",
+      "user",
+      "api-key",
+      "label",
+      "custom-role",
+    ],
+  },
+];
+
 export function formatHelpToFit(cmd: Command, helper: Help): string {
   const termWidth: number = Math.min(
     helper.padWidth(cmd, helper),
@@ -126,17 +200,71 @@ export function formatHelpToFit(cmd: Command, helper: Help): string {
     }
   }
 
-  const commandList: Array<string> = helper
-    .visibleCommands(cmd)
-    .map((subcommand: Command): string => {
-      return formatItem(
-        helper.subcommandTerm(subcommand),
-        helper.subcommandDescription(subcommand),
-      );
-    });
+  const visibleCommands: Array<Command> = helper.visibleCommands(cmd);
 
-  if (commandList.length > 0) {
-    output = output.concat(["Commands:", formatList(commandList), ""]);
+  if (visibleCommands.length > 0) {
+    if (cmd.parent === null && visibleCommands.length > 50) {
+      const byName: Map<string, Command> = new Map(
+        visibleCommands.map((subcommand: Command): [string, Command] => {
+          return [subcommand.name(), subcommand];
+        }),
+      );
+      const shownNames: Set<string> = new Set();
+
+      for (const group of ROOT_COMMAND_GROUPS) {
+        const items: Array<string> = [];
+
+        for (const name of group.commands) {
+          const subcommand: Command | undefined = byName.get(name);
+          if (!subcommand) {
+            continue;
+          }
+          shownNames.add(name);
+          items.push(
+            formatItem(
+              helper.subcommandTerm(subcommand),
+              helper.subcommandDescription(subcommand),
+            ),
+          );
+        }
+
+        if (items.length > 0) {
+          output = output.concat([group.heading, formatList(items), ""]);
+        }
+      }
+
+      const remainingCount: number = visibleCommands.length - shownNames.size;
+
+      if (remainingCount > 0) {
+        output = output.concat([
+          "All Resources:",
+          formatList([
+            helper.wrap(
+              `Plus ${remainingCount} additional API resource commands (run \`oneuptime <resource> --help\` for any resource).`,
+              helpWidth - ITEM_INDENT,
+              0,
+            ),
+            helper.wrap(
+              "Run `oneuptime resources --search <term>` to find a resource, or `oneuptime resources` to list them all.",
+              helpWidth - ITEM_INDENT,
+              0,
+            ),
+          ]),
+          "",
+        ]);
+      }
+    } else {
+      const commandList: Array<string> = visibleCommands.map(
+        (subcommand: Command): string => {
+          return formatItem(
+            helper.subcommandTerm(subcommand),
+            helper.subcommandDescription(subcommand),
+          );
+        },
+      );
+
+      output = output.concat(["Commands:", formatList(commandList), ""]);
+    }
   }
 
   return output.join("\n");

@@ -861,6 +861,68 @@ describe("a case's breach notices, exported", () => {
     expect(markdown).not.toContain("## The Facts the Drafts Rest On");
   });
 
+  /*
+   * The notice to the data's owner (#11513): exported once someone said the
+   * organization holds the data for another, first of the notices, a draft
+   * and not legal advice as they are.
+   */
+  test("a holder's export has the notice to the data's owner, first of the notices; any other's has none", () => {
+    const base: DataSecurityExposureAssessmentResponse = answerWithParts();
+
+    expect(markdownOf(base)).not.toContain("## Notice to the Data's Owner");
+
+    const held: string = markdownOf({
+      ...base,
+      assessment: {
+        ...base.assessment!,
+        dataHeldFor: {
+          forAnother: true,
+          saidAt: "2026-11-11T09:00:00.000Z",
+          saidByUserId: EDITOR_ID,
+        },
+        sections: {
+          ...base.assessment!.sections,
+          [ExposureDraftPart.OwnerNotice]: drafted(
+            ExposureDraftPart.OwnerNotice,
+            "We hold your customers' email addresses for you, and the bucket that held them was public.",
+            ["store"],
+          ),
+        },
+      },
+    });
+    const owner: string = sectionOf(held, "Notice to the Data's Owner");
+
+    expect(owner).toContain(
+      "We hold your customers' email addresses for you, and the bucket that held them was public.",
+    );
+    expect(owner).toContain("not legal advice");
+    expect(owner).toContain("Rests on: F1.");
+    expect(held.indexOf("\n## What This Means\n")).toBeLessThan(
+      held.indexOf("\n## Notice to the Data's Owner\n"),
+    );
+    expect(held.indexOf("\n## Notice to the Data's Owner\n")).toBeLessThan(
+      held.indexOf("\n## Notice to the Regulator\n"),
+    );
+
+    // Said, and not drafted yet: it says so, beside the others.
+    const empty: DataSecurityExposureAssessmentResponse = exposureAnswerOf();
+    const notDrafted: string = markdownOf({
+      ...empty,
+      assessment: {
+        ...empty.assessment!,
+        dataHeldFor: {
+          forAnother: true,
+          saidAt: "2026-11-11T09:00:00.000Z",
+        },
+      },
+    });
+
+    expect(notDrafted.match(/_Not written yet\._/g)).toHaveLength(5);
+    expect(sectionOf(notDrafted, "Notice to the Data's Owner")).toContain(
+      "_Not written yet._",
+    );
+  });
+
   test("its own words are English, whatever the reader reads the page in", () => {
     const markdown: string = markdownOf(answerWithParts());
 
