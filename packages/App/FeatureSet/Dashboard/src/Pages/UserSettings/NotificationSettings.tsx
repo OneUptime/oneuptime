@@ -74,6 +74,7 @@ import useNotificationSettingRows, {
   NotificationSettingRows,
 } from "../../Components/NotificationSettings/useNotificationSettingRows";
 import ChannelsNotSetUp from "../../Components/NotificationSettings/ChannelsNotSetUp";
+import { NOTIFICATION_CHANNEL_WORDS } from "../../Components/NotificationSettings/NotificationChannelWords";
 import NotificationTabSummary from "../../Components/NotificationSettings/NotificationTabSummary";
 import UserSettingsPageIntro, {
   USER_SETTINGS_PAGE_LINK_CLASS_NAME,
@@ -112,19 +113,20 @@ const CHANNELS: ReadonlyArray<ChannelDef> = [
   /*
    * Call and Push are drawn by keys that name their meaning (#7178): the
    * bare "Call" is a function call in Chinese (调用), and "Push" a payment
-   * in Arabic (الدفع). English reads them as the label.
+   * in Arabic (الدفع). English reads them as the label. The setup checklist
+   * names these columns by the same words (NotificationChannelWords).
    */
   {
     key: "alertByCall",
     label: "Call",
-    word: translationKey("Call (phone call)"),
+    word: NOTIFICATION_CHANNEL_WORDS.Call,
     icon: IconProp.Call,
     color: Orange500,
   },
   {
     key: "alertByPush",
     label: "Push",
-    word: translationKey("Push (push notification)"),
+    word: NOTIFICATION_CHANNEL_WORDS.Push,
     icon: IconProp.Notification,
     color: Sky500,
   },
