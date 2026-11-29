@@ -9,7 +9,7 @@ import {
 import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { NO_BREAK_SPACE } from "../SuiteHelpers/NoBreakSpaces";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
@@ -1088,14 +1088,10 @@ test.describe("a button that is only its icon has it in its middle", () => {
         "icon-only-danger-trash",
       ]) {
         const control: Locator = button(page, testId);
-        const box: { x: number; y: number; width: number; height: number } =
-          (await control.boundingBox())!;
-        const glyph: {
-          x: number;
-          y: number;
-          width: number;
-          height: number;
-        } = (await control.locator("svg").first().boundingBox())!;
+        const [box, glyph] = (await boxesInOneFrame([
+          control,
+          control.locator("svg").first(),
+        ])) as [FrameBox, FrameBox];
 
         const offCentre: number = Math.abs(
           glyph.x + glyph.width / 2 - (box.x + box.width / 2),
@@ -2597,25 +2593,26 @@ test.describe("keyboard only", () => {
         const onCallHeading: Locator = page.getByText("On-Call", {
           exact: true,
         });
-        const headingBottom: number = (await onCallHeading.boundingBox())!.y;
         const onCallItem: Locator = page.getByRole("button", {
           name: "You are on call",
         });
-        expect((await onCallItem.boundingBox())!.y).toBeGreaterThan(
-          headingBottom,
-        );
-        expect((await box.boundingBox())!.y).toBeGreaterThan(
-          (await onCallItem.boundingBox())!.y,
-        );
+        const [headingBox, onCallItemBox, setupBox] = (await boxesInOneFrame([
+          onCallHeading,
+          onCallItem,
+          box,
+        ])) as [FrameBox, FrameBox, FrameBox];
+
+        expect(onCallItemBox.y).toBeGreaterThan(headingBox.y);
+        expect(setupBox.y).toBeGreaterThan(onCallItemBox.y);
 
         // Hide is a button of its own, a finger's size under a finger, inside the panel.
         const hide: Locator = page.getByTestId(
           "notification-bell-item-notificationSetup-dismiss",
         );
-        const hideBox: { x: number; width: number } =
-          (await hide.boundingBox())!;
-        const panelBox: { x: number; width: number } =
-          (await box.boundingBox())!;
+        const [hideBox, panelBox] = (await boxesInOneFrame([hide, box])) as [
+          FrameBox,
+          FrameBox,
+        ];
 
         expect(hideBox.x + hideBox.width).toBeLessThanOrEqual(
           panelBox.x + panelBox.width + 1,

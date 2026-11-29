@@ -8,7 +8,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import {
   dashboardWord,
   expectPageLoadsOnlyItsLanguage,
@@ -227,11 +227,11 @@ test.describe("Create Monitor's first step", () => {
     expect(await shownTypes(page)).toEqual(COMMON_TYPES);
 
     // Two compact rows to a line on a desktop.
-    const website: { x: number; y: number } = await boxOf(
+    const [website, api, ping] = (await boxesInOneFrame([
       option(page, "Website"),
-    );
-    const api: { x: number; y: number } = await boxOf(option(page, "API"));
-    const ping: { x: number; y: number } = await boxOf(option(page, "Ping"));
+      option(page, "API"),
+      option(page, "Ping"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(website.y - api.y)).toBeLessThan(2);
     expect(api.x).toBeGreaterThan(website.x);
@@ -282,10 +282,10 @@ test.describe("Create Monitor's first step", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openCreate(page);
 
-    const website: { x: number; y: number } = await boxOf(
+    const [website, api] = (await boxesInOneFrame([
       option(page, "Website"),
-    );
-    const api: { x: number; y: number } = await boxOf(option(page, "API"));
+      option(page, "API"),
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.abs(api.x - website.x)).toBeLessThan(2);
     expect(api.y).toBeGreaterThan(website.y);
@@ -954,10 +954,10 @@ test.describe("More monitor types folds the rest away again", () => {
       "Selected: Kubernetes",
     );
     // On the words' line: their middles level.
-    const title: { y: number; height: number } = await boxOf(
+    const [title, named] = (await boxesInOneFrame([
       page.getByTestId("card-select-more-title"),
-    );
-    const named: { y: number; height: number } = await boxOf(selection);
+      selection,
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(named.y + named.height / 2 - (title.y + title.height / 2)),
     ).toBeLessThan(2);
@@ -999,15 +999,11 @@ test.describe("More monitor types folds the rest away again", () => {
     expect(await styleOf(moreTitle)).toEqual(await styleOf(fieldsTitle));
 
     // Both chevrons start where the rows do (to the pixel, give or take one).
-    const rows: { x: number } = await boxOf(
+    const [rows, moreChevron, fieldsChevron] = (await boxesInOneFrame([
       page.getByTestId("card-select-common"),
-    );
-    const moreChevron: { x: number } = await boxOf(
       page.getByTestId("card-select-more-chevron"),
-    );
-    const fieldsChevron: { x: number } = await boxOf(
       page.getByTestId("folded-section-chevron").first(),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(Math.abs(moreChevron.x - rows.x)).toBeLessThan(2);
     expect(Math.abs(fieldsChevron.x - rows.x)).toBeLessThan(2);
 
@@ -1245,10 +1241,10 @@ test.describe("More monitor types folds the rest away again", () => {
     await expectNoSidewaysScroll(page);
 
     // One type a line, as the common rows are.
-    const ip: { x: number; y: number } = await boxOf(option(page, "IP"));
-    const domain: { x: number; y: number } = await boxOf(
+    const [ip, domain] = (await boxesInOneFrame([
+      option(page, "IP"),
       option(page, "Domain"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(ip.x - domain.x)).toBeLessThan(2);
     expect(domain.y).toBeGreaterThan(ip.y);
 
@@ -1336,12 +1332,10 @@ test.describe("More monitor types folds the rest away again", () => {
      * there, in line with the rows' edge (the button reaches a little past
      * it, for room inside its focus ring).
      */
-    const chevron: { x: number; width: number } = await boxOf(
+    const [chevron, rows] = (await boxesInOneFrame([
       page.getByTestId("card-select-more-chevron"),
-    );
-    const rows: { x: number; width: number } = await boxOf(
       page.getByTestId("card-select-common"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(chevron.x + chevron.width - (rows.x + rows.width)),
     ).toBeLessThan(2);
@@ -1602,8 +1596,10 @@ test.describe("What to Monitor asks where it is", () => {
     ).toBeVisible();
 
     // The start of a right-to-left line is its right edge.
-    const labelBox: { x: number; width: number } = await boxOf(label);
-    const addressBox: { x: number; width: number } = await boxOf(address);
+    const [labelBox, addressBox] = (await boxesInOneFrame([
+      label,
+      address,
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(labelBox.x + labelBox.width - (addressBox.x + addressBox.width)),
     ).toBeLessThan(24);
@@ -1878,7 +1874,12 @@ test.describe("Create Monitor, start to finish", () => {
       form.getByText("Bypass caches on every check", { exact: true }),
     ).toBeVisible();
     await expect(form.getByText("URL placeholder help")).toHaveCount(0);
-    expect((await boxOf(url)).y).toBeLessThan((await boxOf(nameInput(form))).y);
+    const [urlBox, nameBox] = (await boxesInOneFrame([
+      url,
+      nameInput(form),
+    ])) as [FrameBox, FrameBox];
+
+    expect(urlBox.y).toBeLessThan(nameBox.y);
 
     // No error before anything is typed.
     await expect(form.getByText("Enter the address to check.")).toHaveCount(0);
@@ -2172,10 +2173,10 @@ test.describe("Quick Setup's alert templates", () => {
     const workloadRows: Locator = page
       .getByTestId("alert-template-group-Workload")
       .getByRole("radio");
-    const first: { x: number; y: number; width: number; height: number } =
-      await boxOf(workloadRows.nth(0));
-    const second: { x: number; y: number; width: number; height: number } =
-      await boxOf(workloadRows.nth(1));
+    const [first, second] = (await boxesInOneFrame([
+      workloadRows.nth(0),
+      workloadRows.nth(1),
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(first.y - second.y)).toBeLessThan(2);
     expect(second.x).toBeGreaterThan(first.x + first.width - 2);
 
@@ -2262,8 +2263,10 @@ test.describe("Quick Setup's alert templates", () => {
     await expect(
       timeRange.getByText("How far back each check looks."),
     ).toBeVisible();
-    const pickedBox: { y: number; height: number } = await boxOf(picked);
-    const timeRangeBox: { y: number; height: number } = await boxOf(timeRange);
+    const [pickedBox, timeRangeBox] = (await boxesInOneFrame([
+      picked,
+      timeRange,
+    ])) as [FrameBox, FrameBox];
     expect(timeRangeBox.y - (pickedBox.y + pickedBox.height)).toBeLessThan(40);
 
     const criteria: Locator = page
@@ -2371,10 +2374,10 @@ test.describe("Quick Setup's alert templates", () => {
     const workloadRows: Locator = page
       .getByTestId("alert-template-group-Workload")
       .getByRole("radio");
-    const first: { x: number; y: number; width: number } = await boxOf(
+    const [first, second] = (await boxesInOneFrame([
       workloadRows.nth(0),
-    );
-    const second: { x: number; y: number } = await boxOf(workloadRows.nth(1));
+      workloadRows.nth(1),
+    ])) as [FrameBox, FrameBox];
     expect(second.y).toBeGreaterThan(first.y);
 
     for (const row of await rows.all()) {
@@ -2385,17 +2388,12 @@ test.describe("Quick Setup's alert templates", () => {
 
     await rows.nth(2).click();
 
-    const picked: { x: number; y: number; width: number; height: number } =
-      await boxOf(page.getByTestId("alert-template-picked"));
-    const summaryLine: { width: number } = await boxOf(
+    const [picked, summaryLine, change, timeRange] = (await boxesInOneFrame([
+      page.getByTestId("alert-template-picked"),
       page.getByTestId("alert-template-picked-summary"),
-    );
-    const change: { x: number; y: number } = await boxOf(
       page.getByTestId("alert-template-change"),
-    );
-    const timeRange: { x: number; width: number } = await boxOf(
       page.getByTestId("alert-template-configuration"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(picked.x + picked.width).toBeLessThanOrEqual(390);
     expect(timeRange.x + timeRange.width).toBeLessThanOrEqual(390);
@@ -2609,10 +2607,10 @@ test.describe("Create Monitor's plainer fields", () => {
      * help (one under Host alone pushed its box below Port's), and the port
      * takes a quarter of the line.
      */
-    const hostBox: { x: number; y: number; width: number; height: number } =
-      await boxOf(form.getByPlaceholder("db.internal", { exact: true }));
-    const portBox: { x: number; y: number; width: number; height: number } =
-      await boxOf(form.getByPlaceholder("5432", { exact: true }));
+    const [hostBox, portBox] = (await boxesInOneFrame([
+      form.getByPlaceholder("db.internal", { exact: true }),
+      form.getByPlaceholder("5432", { exact: true }),
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(hostBox.y - portBox.y)).toBeLessThan(1);
     expect(portBox.x).toBeGreaterThan(hostBox.x + hostBox.width);
     expect(portBox.width).toBeLessThan(hostBox.width / 2);
@@ -2647,20 +2645,16 @@ test.describe("Create Monitor's plainer fields", () => {
     );
 
     // Each option's line sits under its label, and its radio on the label's line.
-    const label: { x: number; y: number; width: number; height: number } =
-      await boxOf(
-        authentication.getByText("Windows Integrated Authentication", {
-          exact: true,
-        }),
-      );
-    const line: { x: number; y: number } = await boxOf(
+    const [label, line, radio] = (await boxesInOneFrame([
+      authentication.getByText("Windows Integrated Authentication", {
+        exact: true,
+      }),
       authentication.getByText(
         "Sign in as the account the probe runs as. No password needed.",
         { exact: true },
       ),
-    );
-    const radio: { x: number; y: number; width: number; height: number } =
-      await boxOf(windows);
+      windows,
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(line.y).toBeGreaterThan(label.y);
     expect(Math.abs(line.x - label.x)).toBeLessThan(2);
     expect(
@@ -2995,9 +2989,10 @@ test.describe("Create Monitor's Probes definition", () => {
     const definition: Locator = page.getByRole("dialog", { name: "Probes" });
 
     // The empty end of the row, well past the word: the row itself is there.
-    const rowBox: { x: number; y: number; width: number; height: number } =
-      await boxOf(row);
-    const wordBox: { x: number; width: number } = await boxOf(word);
+    const [rowBox, wordBox] = (await boxesInOneFrame([row, word])) as [
+      FrameBox,
+      FrameBox,
+    ];
     const end: { x: number; y: number } = {
       x: rowBox.x + rowBox.width - 8,
       y: rowBox.y + rowBox.height / 2,
@@ -3044,14 +3039,10 @@ test.describe("Create Monitor's Probes definition", () => {
     await expect(probes).toHaveAccessibleName("Probes");
 
     // It still shows by the word: just above or below it, and over it.
-    const definitionBox: {
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    } = await boxOf(definition);
-    const wordNow: { x: number; y: number; width: number; height: number } =
-      await boxOf(word);
+    const [definitionBox, wordNow] = (await boxesInOneFrame([
+      definition,
+      word,
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.min(
         Math.abs(wordNow.y - (definitionBox.y + definitionBox.height)),
@@ -3143,14 +3134,10 @@ test.describe("Create Monitor's Criteria definition", () => {
     await expect(heading.getByRole("dialog")).toHaveCount(0);
 
     // It still shows by the word: just above or below it, and over it.
-    const definitionBox: {
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    } = await boxOf(definition);
-    const wordBox: { x: number; y: number; width: number; height: number } =
-      await boxOf(word);
+    const [definitionBox, wordBox] = (await boxesInOneFrame([
+      definition,
+      word,
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.min(
         Math.abs(wordBox.y - (definitionBox.y + definitionBox.height)),
@@ -3286,8 +3273,10 @@ test.describe("Create Monitor at the plan's monitor limit", () => {
     );
 
     // Above the form, which stays: a Manual monitor never counts.
-    const noticeBox: { y: number; height: number } = await boxOf(notice(page));
-    const formBox: { y: number } = await boxOf(form);
+    const [noticeBox, formBox] = (await boxesInOneFrame([
+      notice(page),
+      form,
+    ])) as [FrameBox, FrameBox];
     expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(formBox.y);
     await expect(option(page, "Website")).toBeVisible();
 
@@ -3340,9 +3329,11 @@ test.describe("Create Monitor at the plan's monitor limit", () => {
     // The notice, then the Free plan's pricing card, then the form.
     const pricing: Locator = page.getByTestId("monitor-pay-as-you-go-card");
     await expect(pricing).toBeVisible();
-    const noticeBox: { y: number; height: number } = await boxOf(notice(page));
-    const pricingBox: { y: number; height: number } = await boxOf(pricing);
-    const formBox: { y: number } = await boxOf(form);
+    const [noticeBox, pricingBox, formBox] = (await boxesInOneFrame([
+      notice(page),
+      pricing,
+      form,
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(pricingBox.y);
     expect(pricingBox.y + pricingBox.height).toBeLessThanOrEqual(formBox.y);
 

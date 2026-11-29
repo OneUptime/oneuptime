@@ -9,7 +9,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import {
   NO_BREAK_SPACE,
   withSpacesShown,
@@ -12680,10 +12680,10 @@ test.describe("notes from the feed", () => {
     await expect(line).toContainText("Preview");
 
     // On the box's line, to the right of its label, a word wide.
-    const labelBox: { x: number; y: number; width: number; height: number } =
-      (await label.boundingBox())!;
-    const previewBox: { x: number; y: number; width: number; height: number } =
-      (await preview.boundingBox())!;
+    const [labelBox, previewBox] = (await boxesInOneFrame([
+      label,
+      preview,
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(
         labelBox.y +
@@ -17716,9 +17716,12 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await expect(hypotheses.getByTestId("call-summary-point")).toHaveText([
       "A cold cache may have added to it. 00:05:02",
     ]);
-    expect(
-      (await confirmed.boundingBox())!.y < (await hypotheses.boundingBox())!.y,
-    ).toBe(true);
+    const [confirmedBox, hypothesesBox] = (await boxesInOneFrame([
+      confirmed,
+      hypotheses,
+    ])) as [FrameBox, FrameBox];
+
+    expect(confirmedBox.y < hypothesesBox.y).toBe(true);
     await expect(details.getByTestId("call-summary-actions")).toContainText(
       "Add an alert on database pool usage. (Jordan Patel)",
     );
@@ -18852,10 +18855,10 @@ test.describe("at a glance: who is on it", () => {
         return listedNames(list);
       })
       .toEqual(["Alex Kim", "Jordan Patel", "Maya Chen", "Sam Rivera"]);
-    const control: { x: number; y: number; width: number; height: number } =
-      (await assign.boundingBox())!;
-    const popup: { x: number; y: number; width: number; height: number } =
-      (await list.boundingBox())!;
+    const [control, popup] = (await boxesInOneFrame([assign, list])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(popup.y, "under Assign").toBeGreaterThanOrEqual(
       control.y + control.height - 0.5,
     );
@@ -19151,10 +19154,10 @@ test.describe("at a glance: who is on it", () => {
         "Payments",
         "Platform",
       ]);
-    const control: { x: number; y: number; width: number; height: number } =
-      (await add.boundingBox())!;
-    const popup: { x: number; y: number; width: number; height: number } =
-      (await list.boundingBox())!;
+    const [control, popup] = (await boxesInOneFrame([add, list])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(popup.y, "under Add").toBeGreaterThanOrEqual(
       control.y + control.height - 0.5,
     );
@@ -19402,14 +19405,10 @@ test.describe("at a glance: who is on it", () => {
           })
           .toBeGreaterThan(0);
         await expectListWhole(page, list);
-        const controlBox: {
-          x: number;
-          y: number;
-          width: number;
-          height: number;
-        } = (await control.boundingBox())!;
-        const listBox: { x: number; y: number; width: number; height: number } =
-          (await list.boundingBox())!;
+        const [controlBox, listBox] = (await boxesInOneFrame([
+          control,
+          list,
+        ])) as [FrameBox, FrameBox];
         expect(listBox.y, `${name}: under its control`).toBeGreaterThanOrEqual(
           controlBox.y + controlBox.height - 0.5,
         );
