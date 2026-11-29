@@ -1,0 +1,471 @@
+import {
+  EnterpriseSettingsPage,
+  getEnterpriseSettingsPageRoute,
+} from "../../Enterprise/EnterprisePlugins";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
+import IconProp from "Common/Types/Icon/IconProp";
+import { PaletteCommand } from "Common/UI/Components/CommandPalette/Types";
+
+export interface AdminPageIndexEntry {
+  id: string;
+  page?: PageMap | undefined;
+  route?: Route | undefined;
+  title: string;
+  category: string;
+  breadcrumb?: Array<string> | undefined;
+  icon: IconProp;
+  iconColor?: string | undefined;
+  keywords: Array<string>;
+}
+
+const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
+  // Overview & Operations
+  {
+    id: "admin-page-home",
+    page: PageMap.HOME,
+    title: "Home",
+    category: "Admin Dashboard",
+    icon: IconProp.Home,
+    iconColor: "indigo",
+    keywords: ["admin", "overview", "dashboard", "home"],
+  },
+  {
+    id: "admin-page-server-setup",
+    page: PageMap.SERVER_SETUP,
+    title: "Server Setup",
+    category: "Admin Dashboard",
+    icon: IconProp.ClipboardDocumentCheck,
+    iconColor: "indigo",
+    keywords: ["setup", "checklist", "getting started", "configure server"],
+  },
+  {
+    id: "admin-page-users",
+    page: PageMap.USERS,
+    title: "Users",
+    category: "Admin Dashboard",
+    icon: IconProp.User,
+    iconColor: "blue",
+    keywords: ["accounts", "people", "master admin", "members", "users"],
+  },
+  {
+    id: "admin-page-projects",
+    page: PageMap.PROJECTS,
+    title: "Projects",
+    category: "Admin Dashboard",
+    icon: IconProp.Folder,
+    iconColor: "blue",
+    keywords: ["tenants", "workspaces", "plans", "subscriptions", "projects"],
+  },
+  {
+    id: "admin-page-telemetry-usage",
+    page: PageMap.TELEMETRY_USAGE,
+    title: "Telemetry Usage",
+    category: "Admin Dashboard",
+    icon: IconProp.ChartBar,
+    iconColor: "purple",
+    keywords: ["ingest", "data volume", "logs", "metrics", "traces", "usage"],
+  },
+  {
+    id: "admin-page-send-email",
+    page: PageMap.SEND_EMAIL,
+    title: "Send Email",
+    category: "Admin Dashboard",
+    icon: IconProp.SendMessage,
+    iconColor: "sky",
+    keywords: ["test email", "broadcast", "smtp test", "email users"],
+  },
+  {
+    id: "admin-page-feedback",
+    page: PageMap.FEEDBACK,
+    title: "Feedback",
+    category: "Admin Dashboard",
+    icon: IconProp.Chat,
+    iconColor: "emerald",
+    keywords: ["product feedback", "survey", "responses"],
+  },
+  {
+    id: "admin-page-enterprise-licenses",
+    page: PageMap.ENTERPRISE_LICENSES,
+    title: "Enterprise Licenses",
+    category: "Admin Dashboard",
+    icon: IconProp.Key,
+    iconColor: "amber",
+    keywords: ["licenses", "seats", "enterprise", "license server"],
+  },
+
+  // OneUptime Health
+  {
+    id: "admin-health-overview",
+    page: PageMap.HEALTH,
+    title: "OneUptime Health",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Heartbeat,
+    iconColor: "emerald",
+    keywords: ["health", "status", "diagnostics", "system health"],
+  },
+  {
+    id: "admin-health-queues",
+    page: PageMap.HEALTH_QUEUES,
+    title: "Queues",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.QueueList,
+    iconColor: "emerald",
+    keywords: ["bullmq", "workers", "jobs", "queues"],
+  },
+  {
+    id: "admin-health-instance-logs",
+    page: PageMap.HEALTH_INSTANCE_LOGS,
+    title: "Instance Logs",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Logs,
+    iconColor: "emerald",
+    keywords: ["instance logs", "server logs", "stdout", "stderr"],
+  },
+  {
+    id: "admin-health-postgres",
+    page: PageMap.HEALTH_POSTGRES,
+    title: "Postgres",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Database,
+    iconColor: "emerald",
+    keywords: ["postgresql", "database", "sql", "postgres"],
+  },
+  {
+    id: "admin-health-clickhouse",
+    page: PageMap.HEALTH_CLICKHOUSE,
+    title: "ClickHouse",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Database,
+    iconColor: "emerald",
+    keywords: ["clickhouse", "analytics", "telemetry database"],
+  },
+  {
+    id: "admin-health-redis",
+    page: PageMap.HEALTH_REDIS,
+    title: "Redis",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Cube,
+    iconColor: "emerald",
+    keywords: ["redis", "cache", "pubsub"],
+  },
+  {
+    id: "admin-health-query",
+    page: PageMap.HEALTH_QUERY,
+    title: "Query Console",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Terminal,
+    iconColor: "emerald",
+    keywords: ["sql", "query console", "database query"],
+  },
+  {
+    id: "admin-health-logs",
+    page: PageMap.HEALTH_LOGS,
+    title: "Logs",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Logs,
+    iconColor: "emerald",
+    keywords: ["service logs", "diagnostics", "health logs"],
+  },
+  {
+    id: "admin-health-telemetry",
+    page: PageMap.HEALTH_TELEMETRY,
+    title: "Telemetry",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Activity,
+    iconColor: "emerald",
+    keywords: ["otel", "spans", "metrics", "health telemetry"],
+  },
+  {
+    id: "admin-health-probes",
+    page: PageMap.HEALTH_PROBES,
+    title: "Probes",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Signal,
+    iconColor: "emerald",
+    keywords: ["probe health", "global probes", "monitoring"],
+  },
+  {
+    id: "admin-health-migrations",
+    page: PageMap.HEALTH_MIGRATIONS,
+    title: "Migrations",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.List,
+    iconColor: "emerald",
+    keywords: ["schema", "database migrations", "typeorm"],
+  },
+  {
+    id: "admin-health-support-bundle",
+    page: PageMap.HEALTH_SUPPORT_BUNDLE,
+    title: "Support Bundle",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Download,
+    iconColor: "emerald",
+    keywords: ["diagnostics", "support bundle", "export logs"],
+  },
+
+  // Settings — Basic
+  {
+    id: "admin-settings-authentication",
+    page: PageMap.SETTINGS_AUTHENTICATION,
+    title: "Authentication",
+    category: "Settings",
+    breadcrumb: ["Settings", "Basic"],
+    icon: IconProp.Lock,
+    iconColor: "slate",
+    keywords: [
+      "sign up",
+      "login",
+      "password",
+      "registration",
+      "disable signup",
+      "authentication",
+    ],
+  },
+  {
+    id: "admin-settings-sso",
+    page: PageMap.SETTINGS_SSO,
+    title: "Single Sign-On",
+    category: "Settings",
+    breadcrumb: ["Settings", "Basic"],
+    icon: IconProp.ShieldCheck,
+    iconColor: "slate",
+    keywords: [
+      "sso",
+      "saml",
+      "oidc",
+      "okta",
+      "entra",
+      "google workspace",
+      "require sso",
+    ],
+  },
+  {
+    id: "admin-settings-products",
+    page: PageMap.SETTINGS_PRODUCTS,
+    title: "Products",
+    category: "Settings",
+    breadcrumb: ["Settings", "Basic"],
+    icon: IconProp.Squares,
+    iconColor: "slate",
+    keywords: ["enable products", "hide products", "server products", "modules"],
+  },
+  {
+    id: "admin-settings-help-and-support",
+    page: PageMap.SETTINGS_HELP_AND_SUPPORT,
+    title: "Help and Support",
+    category: "Settings",
+    breadcrumb: ["Settings", "Basic"],
+    icon: IconProp.Lifebuoy,
+    iconColor: "slate",
+    keywords: ["support email", "docs", "slack link", "feedback", "mobile app"],
+  },
+
+  // Settings — Notifications
+  {
+    id: "admin-settings-smtp",
+    page: PageMap.SETTINGS_SMTP,
+    title: "Emails",
+    category: "Settings",
+    breadcrumb: ["Settings", "Notifications"],
+    icon: IconProp.Email,
+    iconColor: "slate",
+    keywords: [
+      "smtp",
+      "mail server",
+      "email settings",
+      "sendgrid",
+      "global smtp",
+    ],
+  },
+  {
+    id: "admin-settings-call-and-sms",
+    page: PageMap.SETTINGS_CALL_AND_SMS,
+    title: "Call and SMS",
+    category: "Settings",
+    breadcrumb: ["Settings", "Notifications"],
+    icon: IconProp.Call,
+    iconColor: "slate",
+    keywords: ["twilio", "voice", "sms", "phone", "gateway", "call"],
+  },
+  {
+    id: "admin-settings-whatsapp",
+    page: PageMap.SETTINGS_WHATSAPP,
+    title: "WhatsApp",
+    category: "Settings",
+    breadcrumb: ["Settings", "Notifications"],
+    icon: IconProp.WhatsApp,
+    iconColor: "slate",
+    keywords: ["meta", "whatsapp", "messaging"],
+  },
+  {
+    id: "admin-settings-telegram",
+    page: PageMap.SETTINGS_TELEGRAM,
+    title: "Telegram",
+    category: "Settings",
+    breadcrumb: ["Settings", "Notifications"],
+    icon: IconProp.Telegram,
+    iconColor: "slate",
+    keywords: ["bot", "telegram", "messaging"],
+  },
+  {
+    id: "admin-settings-push-notifications",
+    page: PageMap.SETTINGS_PUSH_NOTIFICATIONS,
+    title: "Push Notifications",
+    category: "Settings",
+    breadcrumb: ["Settings", "Notifications"],
+    icon: IconProp.Notification,
+    iconColor: "slate",
+    keywords: ["vapid", "web push", "mobile push", "disable push"],
+  },
+
+  // Settings — Shared with All Projects
+  {
+    id: "admin-settings-probes",
+    page: PageMap.SETTINGS_PROBES,
+    title: "Global Probes",
+    category: "Settings",
+    breadcrumb: ["Settings", "Shared with All Projects"],
+    icon: IconProp.Signal,
+    iconColor: "slate",
+    keywords: ["probes", "uptime monitoring", "global probes"],
+  },
+  {
+    id: "admin-settings-global-runners",
+    page: PageMap.SETTINGS_GLOBAL_RUNNERS,
+    title: "Global Runners",
+    category: "Settings",
+    breadcrumb: ["Settings", "Shared with All Projects"],
+    icon: IconProp.Terminal,
+    iconColor: "slate",
+    keywords: ["runners", "runbooks", "ai fixes", "global runners"],
+  },
+  {
+    id: "admin-settings-llm-providers",
+    page: PageMap.SETTINGS_LLM_PROVIDERS,
+    title: "Global LLM Providers",
+    category: "Settings",
+    breadcrumb: ["Settings", "Shared with All Projects"],
+    icon: IconProp.Brain,
+    iconColor: "slate",
+    keywords: [
+      "ai",
+      "llm",
+      "openai",
+      "anthropic",
+      "claude",
+      "gemini",
+      "ollama",
+      "models",
+    ],
+  },
+
+  // Settings — Server
+  {
+    id: "admin-settings-data-retention",
+    page: PageMap.SETTINGS_DATA_RETENTION,
+    title: "Data Retention",
+    category: "Settings",
+    breadcrumb: ["Settings", "Server"],
+    icon: IconProp.Database,
+    iconColor: "slate",
+    keywords: ["retention", "cleanup", "resolved incidents", "resolved alerts"],
+  },
+  {
+    id: "admin-settings-ingestion-budgets",
+    page: PageMap.SETTINGS_INGESTION_BUDGETS,
+    title: "Ingestion Budgets",
+    category: "Settings",
+    breadcrumb: ["Settings", "Server"],
+    icon: IconProp.Gauge,
+    iconColor: "slate",
+    keywords: ["rate limits", "daily budget", "telemetry quota", "ingestion"],
+  },
+  {
+    id: "admin-settings-api-key",
+    page: PageMap.SETTINGS_API_KEY,
+    title: "API Key",
+    category: "Settings",
+    breadcrumb: ["Settings", "Server"],
+    icon: IconProp.Code,
+    iconColor: "slate",
+    keywords: ["master api key", "admin api", "token", "api key"],
+  },
+];
+
+function formatFallbackEnterpriseTitle(pagePath: string): string {
+  return pagePath
+    .split("-")
+    .filter((segment: string): boolean => {
+      return Boolean(segment);
+    })
+    .map((segment: string): string => {
+      return segment.charAt(0).toUpperCase() + segment.slice(1);
+    })
+    .join(" ");
+}
+
+export function getAdminPageIndexEntries(
+  enterpriseSettingsPages: ReadonlyArray<EnterpriseSettingsPage> = [],
+): Array<AdminPageIndexEntry> {
+  const entries: Array<AdminPageIndexEntry> = [...ADMIN_CORE_PAGES];
+
+  for (const eePage of enterpriseSettingsPages) {
+    entries.push({
+      id: `admin-ee-settings-${eePage.path}`,
+      route: getEnterpriseSettingsPageRoute(eePage.path),
+      title: eePage.title || formatFallbackEnterpriseTitle(eePage.path),
+      category: "Settings",
+      breadcrumb: ["Settings", eePage.section || "Basic"],
+      icon: eePage.icon || IconProp.Settings,
+      iconColor: "slate",
+      keywords: eePage.keywords
+        ? [...eePage.keywords, eePage.path]
+        : [eePage.path, "settings"],
+    });
+  }
+
+  return entries;
+}
+
+export function buildAdminPageCommands(data: {
+  navigate: (route: Route) => void;
+  enterpriseSettingsPages?: ReadonlyArray<EnterpriseSettingsPage> | undefined;
+}): Array<PaletteCommand> {
+  const entries: Array<AdminPageIndexEntry> = getAdminPageIndexEntries(
+    data.enterpriseSettingsPages || [],
+  );
+
+  return entries.map((entry: AdminPageIndexEntry): PaletteCommand => {
+    const targetRoute: Route =
+      entry.route ||
+      RouteUtil.populateRouteParams(RouteMap[entry.page!] as Route);
+
+    return {
+      id: entry.id,
+      title: entry.title,
+      category: entry.category,
+      breadcrumb: entry.breadcrumb,
+      icon: entry.icon,
+      iconColor: entry.iconColor,
+      keywords: entry.keywords,
+      searchPriority: 10,
+      onSelect: (): void => {
+        data.navigate(targetRoute);
+      },
+    };
+  });
+}

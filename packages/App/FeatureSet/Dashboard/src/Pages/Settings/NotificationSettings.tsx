@@ -54,7 +54,10 @@ import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import Card from "Common/UI/Components/Card/Card";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { APP_API_URL, BILLING_ENABLED } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
@@ -139,6 +142,8 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * never on OneUptime Cloud. Not offered until the server says so.
    */
   const [canChooseCallVoice, setCanChooseCallVoice] = useState<boolean>(false);
+  // Server-level default providers (Email SMTP & SMS/Call) inherited by self-hosted projects.
+  const [serverVars, setServerVars] = useState<GlobalConfigVars | null>(null);
   // The voice the project chose, once read: none, the server's.
   const [projectCallVoice, setProjectCallVoice] = useState<string | null>(null);
 
@@ -148,6 +153,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
     GlobalConfigUtil.fetchVars()
       .then((vars: GlobalConfigVars) => {
         if (isMounted) {
+          setServerVars(vars);
           setCanChooseCallVoice(vars.canProjectsChooseCallVoice === true);
         }
       })
@@ -255,6 +261,47 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
        * moment it is flipped.
        */}
       <ProjectNotificationChannelsCard />
+
+      {!BILLING_ENABLED && serverVars ? (
+        <Card
+          title="Server Notification Defaults"
+          description="This project inherits your server's default SMTP and Call/SMS providers. Add custom overrides under More settings only if this project needs its own."
+          dataTestId="inherited-server-notification-providers"
+        >
+          <div className="divide-y divide-gray-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+              <span className="text-sm font-medium text-gray-900">
+                {translator.translateText("Server Email (SMTP)")}
+              </span>
+              <Pill
+                text={serverVars.canSendEmail ? "Active" : "Not configured"}
+                tone={
+                  serverVars.canSendEmail ? PillTone.Success : PillTone.Paused
+                }
+                isDotHidden={true}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+              <span className="text-sm font-medium text-gray-900">
+                {translator.translateText("Server SMS & Calls")}
+              </span>
+              <Pill
+                text={
+                  serverVars.canSendSmsOrCall ? "Active" : "Not configured"
+                }
+                tone={
+                  serverVars.canSendSmsOrCall
+                    ? PillTone.Success
+                    : PillTone.Paused
+                }
+                isDotHidden={true}
+              />
+            </div>
+          </div>
+        </Card>
+      ) : (
+        <></>
+      )}
 
       {BILLING_ENABLED ? (
         <AutoRechargeCard

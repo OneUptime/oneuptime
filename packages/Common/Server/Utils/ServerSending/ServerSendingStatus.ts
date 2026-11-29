@@ -217,6 +217,24 @@ export default class ServerSendingStatus {
     );
   }
 
+  /*
+   * Whether the server's global Twilio / SMS-and-Call gateway is configured
+   * and can send publicly, so self-hosted project admins can see whether
+   * SMS and Calls are already inherited from the server defaults.
+   */
+  public static canSendSmsOrCallPubliclyFrom(
+    config: GlobalConfig | null,
+  ): boolean {
+    return (
+      ServerSendingStatusUtil.canSendPublicly(
+        ServerSendingStatus.getStatusFrom(config, ServerSendingChannel.SMS),
+      ) ||
+      ServerSendingStatusUtil.canSendPublicly(
+        ServerSendingStatus.getStatusFrom(config, ServerSendingChannel.Call),
+      )
+    );
+  }
+
   @CaptureSpan()
   public static async canSendEmailPublicly(): Promise<boolean> {
     return ServerSendingStatus.canSendEmailPubliclyFrom(

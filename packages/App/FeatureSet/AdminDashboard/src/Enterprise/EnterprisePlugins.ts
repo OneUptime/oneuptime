@@ -1,4 +1,5 @@
 import Route from "Common/Types/API/Route";
+import IconProp from "Common/Types/Icon/IconProp";
 import { LicenseDetailsComponent } from "Common/UI/Components/EditionLabel/LicenseDetails";
 import { ComponentType, ExoticComponent } from "react";
 
@@ -51,6 +52,11 @@ export interface EnterpriseSettingsPage {
   // One path segment: letters, digits and hyphens.
   path: string;
   component: EnterprisePluginComponent;
+  // Optional metadata surfaced by the Admin Dashboard command palette (Cmd+K).
+  title?: string | undefined;
+  section?: string | undefined;
+  icon?: IconProp | undefined;
+  keywords?: ReadonlyArray<string> | undefined;
 }
 
 // The settings path of every Enterprise settings page.
@@ -116,7 +122,9 @@ export interface AdminDashboardEnterprisePlugins {
    */
   SettingsPages?: ReadonlyArray<EnterpriseSettingsPage> | undefined;
   SettingsSideMenuItems?: EnterprisePluginComponent | undefined;
+  SettingsAuthSideMenuItems?: EnterprisePluginComponent | undefined;
   SettingsNotificationSideMenuItems?: EnterprisePluginComponent | undefined;
+  SettingsServerSideMenuItems?: EnterprisePluginComponent | undefined;
 }
 
 // Names of the screens a plugin can provide (everything but the marker).
@@ -144,7 +152,9 @@ const PLUGIN_KEY_SET: Record<AdminDashboardEnterprisePluginKey, true> = {
   LicenseDetails: true,
   SettingsPages: true,
   SettingsSideMenuItems: true,
+  SettingsAuthSideMenuItems: true,
   SettingsNotificationSideMenuItems: true,
+  SettingsServerSideMenuItems: true,
 };
 
 export const ADMIN_DASHBOARD_ENTERPRISE_PLUGIN_KEYS: ReadonlyArray<AdminDashboardEnterprisePluginKey> =

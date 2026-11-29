@@ -29,6 +29,7 @@ import React, {
 } from "react";
 import IconProp from "Common/Types/Icon/IconProp";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { Green } from "Common/Types/BrandColors";
 import Card from "Common/UI/Components/Card/Card";
@@ -66,6 +67,8 @@ const LlmPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   // The provider whose Test dialog is open.
   const [testedProviderId, setTestedProviderId] = useState<string | null>(null);
+  const [projectLlmCount, setProjectLlmCount] = useState<number>(0);
+  const [globalLlmCount, setGlobalLlmCount] = useState<number | null>(null);
 
   /*
    * Who may test a provider: whoever may change it (the server asks the
@@ -80,10 +83,41 @@ const LlmPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
   return (
     <Fragment>
       <>
+        {globalLlmCount !== null && globalLlmCount > 0 ? (
+          <Card
+            title="Server AI Default"
+            description={
+              projectLlmCount === 0
+                ? "AI features already work using this server's global LLM providers. Add a provider below only if you want this project to use its own model or API key."
+                : "Your project providers below take priority. This server's global LLM providers remain available as a fallback."
+            }
+            dataTestId="inherited-global-llm-status"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Pill text="Active" tone={PillTone.Success} isDotHidden={true} />
+              <span className="text-sm text-gray-600">
+                {translator.translatePlural(
+                  {
+                    one: "{{count}} global LLM provider available from this server.",
+                    other:
+                      "{{count}} global LLM providers available from this server.",
+                  },
+                  globalLlmCount,
+                )}
+              </span>
+            </div>
+          </Card>
+        ) : (
+          <></>
+        )}
+
         <ModelTable<LlmProvider>
           modelType={LlmProvider}
           query={{
             projectId: ProjectUtil.getCurrentProjectId()!,
+          }}
+          onFetchSuccess={(_items: Array<LlmProvider>, totalCount: number) => {
+            setProjectLlmCount(totalCount);
           }}
           id="project-llms-table"
           userPreferencesKey={"settings-project-llms-table"}
@@ -212,6 +246,9 @@ const LlmPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
           id="global-llms-table"
           name="Settings > Global LLM Providers"
           userPreferencesKey={"settings-global-llms-table"}
+          onFetchSuccess={(_items: Array<LlmProvider>, totalCount: number) => {
+            setGlobalLlmCount(totalCount);
+          }}
           saveFilterProps={{
             tableId: "settings-global-llms-table",
           }}

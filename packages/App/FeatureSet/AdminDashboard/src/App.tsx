@@ -1,3 +1,4 @@
+import AdminCommandPalette from "./Components/CommandPalette/AdminCommandPalette";
 import MasterPage from "./Components/MasterPage/MasterPage";
 import ReauthenticationPrompt from "Common/UI/Components/Reauthentication/ReauthenticationPrompt";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
@@ -121,6 +122,7 @@ const App: () => JSX.Element = () => {
        * again once they have - as the Dashboard asks.
        */}
       <ReauthenticationPrompt />
+      <AdminCommandPalette />
       <Routes>
         <PageRoute
           path={RouteMap[PageMap.INIT]?.toString() || ""}
