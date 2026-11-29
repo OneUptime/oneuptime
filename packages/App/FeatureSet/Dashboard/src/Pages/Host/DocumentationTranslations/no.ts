@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Nettverkstilgang fra verten til OneUptime-instansen din",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "Lagre dette som `config.yaml` i mappen du kjører `docker run` fra — trinn 3 monterer den i containeren.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Velg en inntaksnøkkel i trinn 1 for å fylle inn `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Velg en inntaksnøkkel i trinn 1 for å fylle inn `<YOUR_INGESTION_KEY>`.",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`, `--pid host` og bind-monteringen `/hostfs` lar skraperne `hostmetrics` og `process` lese CPU-, minne-, disk- og prosessdata fra vertens kjerne i stedet for containerens. Uten dem ville du bare se målinger for selve innsamlercontaineren.",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":
@@ -187,8 +187,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "You should see:": "Du bør se:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "Innsamleren og Kubernetes-AI-agenten, pluss én `-logs`- og én `-ebpf`-pod på hver node. Når de er `Running`, vises klyngen automatisk i delen **Kubernetes**, vanligvis innen et minutt eller to.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes-AI-agent (på som standard, skrivebeskyttet).** Poden `kubernetes-agent-ai-agent` lar OneUptime AI undersøke hendelser og varsler på denne klyngen med skrivebeskyttet kubectl (`get`, `describe`, `logs`, `events`, `top`) med den samme API-nøkkelen, og den kan ikke endre noe med mindre du senere gir den skrivetilgang. Åpne klyngen og gå til **KI → Agent** for å se den. Vil du ikke ha den? Installer med `--set aiAgent.enabled=false` i stedet for `--set aiAgent.enabled=true`.",
+  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes-AI-agent (på som standard, skrivebeskyttet).** Poden `kubernetes-agent-ai-agent` lar OneUptime AI undersøke hendelser og varsler på denne klyngen med skrivebeskyttet kubectl (`get`, `describe`, `logs`, `events`, `top`) med den samme inntaksnøkkelen, og den kan ikke endre noe med mindre du senere gir den skrivetilgang. Åpne klyngen og gå til **KI → Agent** for å se den. Vil du ikke ha den? Installer med `--set aiAgent.enabled=false` i stedet for `--set aiAgent.enabled=true`.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "Namespace-regler avgjør hva agenten samler inn fra hvert namespace. For å samle podlogger og eBPF-data bare fra `default`, `production` og `staging`:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":

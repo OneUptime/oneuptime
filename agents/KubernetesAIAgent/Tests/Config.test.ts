@@ -43,7 +43,7 @@ describe("required settings", () => {
     );
     assert.match(
       parsed.problems[1]!,
-      /ONEUPTIME_API_KEY is not set.*oneuptime\.apiKey/,
+      /ONEUPTIME_INGESTION_KEY \(or legacy ONEUPTIME_API_KEY\) is not set.*oneuptime\.ingestionKey/,
     );
     assert.match(
       parsed.problems[2]!,
@@ -94,6 +94,37 @@ describe("required settings", () => {
     assert.strictEqual(parsed.config.apiKey, "key");
     // Case is kept: the server compares cluster identifiers case-insensitively.
     assert.strictEqual(parsed.config.clusterName, "Prod-US");
+  });
+
+  test("ONEUPTIME_INGESTION_KEY is preferred over legacy ONEUPTIME_API_KEY", () => {
+    const primary: ParsedConfig = parseConfig({
+      ONEUPTIME_URL: VALID["ONEUPTIME_URL"],
+      ONEUPTIME_INGESTION_KEY: " canonical-key ",
+      ONEUPTIME_KUBERNETES_CLUSTER_NAME: "prod-us",
+    });
+
+    assert.deepStrictEqual(primary.problems, []);
+    assert.strictEqual(primary.config.apiKey, "canonical-key");
+
+    const both: ParsedConfig = parseConfig({
+      ONEUPTIME_URL: VALID["ONEUPTIME_URL"],
+      ONEUPTIME_INGESTION_KEY: "canonical-key",
+      ONEUPTIME_API_KEY: "legacy-key",
+      ONEUPTIME_KUBERNETES_CLUSTER_NAME: "prod-us",
+    });
+
+    assert.deepStrictEqual(both.problems, []);
+    assert.strictEqual(both.config.apiKey, "canonical-key");
+
+    const fallback: ParsedConfig = parseConfig({
+      ONEUPTIME_URL: VALID["ONEUPTIME_URL"],
+      ONEUPTIME_INGESTION_KEY: "   ",
+      ONEUPTIME_API_KEY: "legacy-key",
+      ONEUPTIME_KUBERNETES_CLUSTER_NAME: "prod-us",
+    });
+
+    assert.deepStrictEqual(fallback.problems, []);
+    assert.strictEqual(fallback.config.apiKey, "legacy-key");
   });
 });
 

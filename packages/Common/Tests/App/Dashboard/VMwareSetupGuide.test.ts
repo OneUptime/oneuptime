@@ -284,6 +284,14 @@ const composeVariables: (serviceName: string) => Map<string, string | null> = (
     composeFile()["services"][serviceName]["environment"];
   const variables: Map<string, string | null> = new Map();
   for (const entry of environment) {
+    // Nested legacy-alias fallback (`${VAR:-${LEGACY:-}}`) has no concrete default.
+    const nested: RegExpMatchArray | null = entry.match(
+      /^([A-Z0-9_]+)=\$\{[A-Z0-9_]+:-\$\{[A-Z0-9_]+:-\}\}$/,
+    );
+    if (nested) {
+      variables.set(nested[1]!, null);
+      continue;
+    }
     for (const match of entry.matchAll(/\$\{([A-Z0-9_]+)(?::-([^}]*))?\}/g)) {
       variables.set(match[1]!, match[2] ?? null);
     }
@@ -889,7 +897,7 @@ describe("the install script", () => {
       [
         `curl -fsSL ${SERVED} -o install.sh`,
         `ONEUPTIME_URL=${URL} \\`,
-        `  ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} \\`,
+        `  ONEUPTIME_INGESTION_KEY=${KEY} \\`,
         "  bash install.sh",
       ].join("\n"),
     );
@@ -912,9 +920,7 @@ describe("the install script", () => {
         apiKey: "a$b",
         hasApiKey: true,
       }),
-    ).toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY='a$b' \\\n  bash install.sh",
-    );
+    ).toContain("ONEUPTIME_INGESTION_KEY='a$b' \\\n  bash install.sh");
   });
 
   test("never puts the placeholder key into the script's environment", () => {
@@ -936,7 +942,7 @@ describe("the install script", () => {
       hasApiKey: true,
     });
     expect(command).not.toContain("ONEUPTIME_URL=");
-    expect(command).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
+    expect(command).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
   });
 
   test("the script comes from the reader's own OneUptime, which serves it for its release", () => {
@@ -1085,7 +1091,7 @@ describe("the Docker Compose install", () => {
   test("the .env file carries the reader's URL and key, and a single-quoted password", () => {
     const expected: string = [
       `ONEUPTIME_URL=${URL}`,
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`,
+      `ONEUPTIME_INGESTION_KEY=${KEY}`,
       `VMWARE_VCENTER_NAME=${VMWARE_EXAMPLE_VCENTER_NAME}`,
       "VCENTER_ENDPOINT=https://vcsa.example.com",
       "VCENTER_USERNAME=oneuptime@vsphere.local",
@@ -1107,7 +1113,7 @@ describe("the Docker Compose install", () => {
   test("shows the placeholder, and where to pick a key, until one is picked", () => {
     const noKey: SetupGuideContent = noKeyGuideFor("docker-compose");
     expect(envFileOf(noKey)).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
+      `ONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
     );
     expect(installStep(noKey)).toContain("Pick an ingestion key in step 1");
     expect(install).not.toContain("Pick an ingestion key in step 1");
@@ -1148,11 +1154,9 @@ describe("the Docker Compose install", () => {
     expect(withKey).toMatch(/ONEUPTIME_URL=http/);
     expect(withKey).toContain("VMWARE_VCENTER_NAME=my-vcenter");
     expect(withKey).toContain("docker compose up -d");
-    expect(withKey).not.toContain("<YOUR_API_KEY>");
+    expect(withKey).not.toContain("<YOUR_INGESTION_KEY>");
     expect(
-      withKey.match(
-        /ONEUPTIME_TELEMETRY_INGESTION_KEY=([0-9a-fA-F-]{36})/,
-      )?.[1],
+      withKey.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)?.[1],
     ).toBe(UUID_KEY);
 
     const byDefault: string = getSetupGuideMarkdown(
@@ -1162,9 +1166,7 @@ describe("the Docker Compose install", () => {
       }),
     );
     expect(
-      byDefault.match(
-        /ONEUPTIME_TELEMETRY_INGESTION_KEY=([0-9a-fA-F-]{36})/,
-      )?.[1],
+      byDefault.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)?.[1],
     ).toBe(UUID_KEY);
   });
 });
@@ -1370,7 +1372,7 @@ describe("the install without Docker", () => {
       );
       expect(Object.fromEntries(variables)).toEqual({
         ONEUPTIME_URL: URL,
-        ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+        ONEUPTIME_INGESTION_KEY: KEY,
         VMWARE_VCENTER_NAME: VMWARE_EXAMPLE_VCENTER_NAME,
         VCENTER_ENDPOINT: "https://vcsa.example.com",
         VCENTER_USERNAME: "oneuptime@vsphere.local",
@@ -1560,7 +1562,7 @@ describe("the install without Docker", () => {
   test("shows the placeholder, and where to pick a key, until one is picked", () => {
     const noKey: SetupGuideContent = noKeyGuideFor("linux-service");
     expect(envFileOf(noKey)).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
+      `ONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
     );
     expect(installStep(noKey)).toContain("Pick an ingestion key in step 1");
     expect(install).not.toContain("Pick an ingestion key in step 1");
@@ -1578,11 +1580,9 @@ describe("the install without Docker", () => {
     expect(withKey).toMatch(/ONEUPTIME_URL=http/);
     expect(withKey).toContain("VMWARE_VCENTER_NAME=my-vcenter");
     expect(withKey).toContain(`sudo systemctl enable ${VMWARE_AGENT_SERVICE}`);
-    expect(withKey).not.toContain("<YOUR_API_KEY>");
+    expect(withKey).not.toContain("<YOUR_INGESTION_KEY>");
     expect(
-      withKey.match(
-        /ONEUPTIME_TELEMETRY_INGESTION_KEY=([0-9a-fA-F-]{36})/,
-      )?.[1],
+      withKey.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)?.[1],
     ).toBe(UUID_KEY);
   });
 });
@@ -1817,7 +1817,7 @@ describe("drift guards against agents/VMwareAgent", () => {
 
   test("the install script honours a preset URL and key, which prefilling relies on", () => {
     const script: string = readAgentFile("install.sh");
-    for (const name of ["ONEUPTIME_URL", "ONEUPTIME_TELEMETRY_INGESTION_KEY"]) {
+    for (const name of ["ONEUPTIME_URL", "ONEUPTIME_INGESTION_KEY"]) {
       expect(script).toMatch(
         new RegExp(`if \\[ -z "\\$${name}" \\]; then\\s*\\n\\s*read -rp`),
       );

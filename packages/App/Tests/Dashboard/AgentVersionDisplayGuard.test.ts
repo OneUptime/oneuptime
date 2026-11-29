@@ -100,11 +100,15 @@ const DISPLAYS: Record<string, Array<string>> = {
   "packages/App/FeatureSet/Dashboard/src/Pages/Runbook/Runners/RunnerView.tsx":
     ["KubernetesAgent", "Runner"],
   "packages/App/FeatureSet/Dashboard/src/Pages/Host/View/Overview.tsx": [
+    "AndroidAgent",
     "HostCollector",
   ],
   // A managed host's Collector page: its collector release.
   "packages/App/FeatureSet/Dashboard/src/Components/HostCollector/HostCollectorCard.tsx":
     ["HostCollector"],
+  // A legacy Server / VM monitor's summary: the Infrastructure Agent.
+  "packages/App/FeatureSet/Dashboard/src/Components/Monitor/SummaryView/ServerMonitorView.tsx":
+    ["InfrastructureAgent"],
   "packages/App/FeatureSet/Dashboard/src/Pages/Proxmox/View/Index.tsx": [
     "ProxmoxAgent",
   ],

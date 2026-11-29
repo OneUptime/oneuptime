@@ -93,6 +93,8 @@ const RELEASED_WITH_ONEUPTIME: Array<AgentKind> = [
   AgentKind.PodmanAgent,
   AgentKind.Runner,
   AgentKind.ResourceAiAgent,
+  AgentKind.InfrastructureAgent,
+  AgentKind.AndroidAgent,
 ];
 
 const PINNED_COLLECTOR: Array<AgentKind> = [

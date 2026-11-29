@@ -15,7 +15,7 @@ services:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       # The name this cloud has in OneUptime. Keep it stable: changing it later
       # registers a brand-new cloud.
       - OPENSTACK_CLOUD_NAME=${OPENSTACK_CLOUD_NAME:-openstack}
@@ -300,7 +300,7 @@ services:
       - ${OPENSTACK_CA_FILE:-/dev/null}:/etc/openstack/ca.pem:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=openstack
       # Must match the collector's, so the agent serves the same cloud.
       - OPENSTACK_CLOUD_NAME=${OPENSTACK_CLOUD_NAME:-openstack}

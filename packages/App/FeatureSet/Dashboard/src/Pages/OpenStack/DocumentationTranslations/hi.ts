@@ -262,8 +262,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| वेरिएबल | ज़रूरी | विवरण |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | हाँ | आपके OneUptime इंस्टेंस का URL (जैसे `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | टेलीमेट्री इंजेशन कुंजी: चरण 1 में चुनी गई कुंजी |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | हाँ | टेलीमेट्री इंजेशन कुंजी: चरण 1 में चुनी गई कुंजी |",
   "| `OPENSTACK_CLOUD_NAME` | Yes | The cloud's name in OneUptime, stamped on every metric as the `openstack.cloud.name` resource attribute. Keep it stable: changing it registers a new cloud |":
     "| `OPENSTACK_CLOUD_NAME` | हाँ | OneUptime में क्लाउड का नाम, हर मेट्रिक पर संसाधन एट्रिब्यूट `openstack.cloud.name` के रूप में लगाया जाता है। इसे स्थिर रखें: इसे बदलने से एक नया क्लाउड दर्ज होता है |",
   "| `OPENSTACK_EXPORTER_CLOUDS` | Yes | The `clouds.yaml` entries to read, one per region and named for the region, in square brackets: `[RegionOne,RegionTwo]` |":
@@ -431,8 +431,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent` साथ आए एक्सपोर्टर को शुरू करता है, जो क्लाउड को `clouds.yaml` से पढ़ता है, और OneUptime AI एजेंट को, जो OneUptime AI की जाँच के दौरान उसे उसी फ़ाइल से पढ़ता है।",
   "Both files hold secrets, so keep them to their owner. The exporter runs as uid 65532, and must be the one account that can read `clouds.yaml`. Then start the agent:":
     "दोनों फ़ाइलों में गोपनीय जानकारी है, इसलिए इन्हें केवल उनके मालिक तक रखें। एक्सपोर्टर uid 65532 के रूप में चलता है, और उसे ही अकेला खाता होना चाहिए जो `clouds.yaml` पढ़ सके। फिर एजेंट शुरू करें:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "`<YOUR_API_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "`<YOUR_INGESTION_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
   "A cloud is one Keystone, however many regions it has, and one agent reads them all. Add one `clouds.yaml` entry per region, and list them all in `OPENSTACK_EXPORTER_CLOUDS`. Each entry must be named for its region: the collector stamps that name on the exporter's series as `openstack.region.name`, because the series do not say which region they are from. Every list in OneUptime then filters by region.":
     "एक क्लाउड एक Keystone है, उसके कितने भी क्षेत्र हों, और एक एजेंट उन सबको पढ़ता है। हर क्षेत्र के लिए एक `clouds.yaml` प्रविष्टि जोड़ें, और उन सबको `OPENSTACK_EXPORTER_CLOUDS` में सूचीबद्ध करें। हर प्रविष्टि का नाम उसके क्षेत्र पर होना चाहिए: कलेक्टर वह नाम एक्सपोर्टर की सीरीज़ पर `openstack.region.name` के रूप में लगाता है, क्योंकि सीरीज़ यह नहीं बतातीं कि वे किस क्षेत्र से हैं। तब OneUptime की हर सूची क्षेत्र के अनुसार फ़िल्टर होती है।",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":

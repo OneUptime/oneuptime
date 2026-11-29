@@ -199,7 +199,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -254,9 +254,7 @@ export function getCephInstallScriptCommand(data: {
     if (data.oneuptimeUrl !== SETUP_GUIDE_URL_PLACEHOLDER) {
       environment.push(`ONEUPTIME_URL=${shellQuote(data.oneuptimeUrl)}`);
     }
-    environment.push(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-    );
+    environment.push(`ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`);
   }
 
   return [
@@ -424,7 +422,7 @@ Create a \`.env\` file next to them:
 ${codeBlock(
   "bash",
   `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_TELEMETRY_INGESTION_KEY=${context.apiKey}
+ONEUPTIME_INGESTION_KEY=${context.apiKey}
 CEPH_CLUSTER_NAME=${shellQuote(context.clusterName)}
 CEPH_MGR_ENDPOINTS=${CEPH_EXAMPLE_MGR_ENDPOINTS}`,
 )}
@@ -489,7 +487,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
 | Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${context.oneuptimeUrl}\`) |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
 | \`CEPH_CLUSTER_NAME\` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the \`ceph.cluster.name\` resource attribute. Keep it stable — changing it registers a new cluster (default: \`ceph\`) |
 | \`CEPH_MGR_ENDPOINTS\` | Yes | Comma-separated \`host:port\` list of **all** mgr daemons, wrapped in square brackets, e.g. \`[ceph-mon-1:9283,ceph-mon-2:9283]\`${bracketsNote} |
 ${getAgentContainerNameRows(CEPH_AGENT_CONTAINER_NAMES, context.method === "install-script")}

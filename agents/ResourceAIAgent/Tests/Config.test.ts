@@ -61,7 +61,7 @@ describe("required settings", () => {
     assert.match(parsed.problems[0]!, /ONEUPTIME_URL is not set/);
     assert.match(
       parsed.problems[1]!,
-      /None of ONEUPTIME_AI_AGENT_KEY, ONEUPTIME_API_KEY, ONEUPTIME_TELEMETRY_INGESTION_KEY, ONEUPTIME_SERVICE_TOKEN is set/,
+      /None of ONEUPTIME_AI_AGENT_KEY, ONEUPTIME_INGESTION_KEY, ONEUPTIME_API_KEY, ONEUPTIME_TELEMETRY_INGESTION_KEY, ONEUPTIME_SERVICE_TOKEN is set/,
     );
     assert.match(
       parsed.problems[1]!,
@@ -95,7 +95,19 @@ describe("required settings", () => {
     assert.strictEqual(before.config.apiKeySource, "ONEUPTIME_API_KEY");
   });
 
-  test("the API key: the first non-empty of the three variables", () => {
+  test("the ingestion key: ONEUPTIME_INGESTION_KEY wins over legacy variables", () => {
+    const canonical: ParsedConfig = parse({
+      ONEUPTIME_INGESTION_KEY: " canonical-key ",
+      ONEUPTIME_API_KEY: "api-key",
+      ONEUPTIME_TELEMETRY_INGESTION_KEY: "telemetry-key",
+      ONEUPTIME_SERVICE_TOKEN: "service-token",
+    });
+    assert.strictEqual(canonical.config.apiKey, "canonical-key");
+    assert.strictEqual(
+      canonical.config.apiKeySource,
+      "ONEUPTIME_INGESTION_KEY",
+    );
+
     const all: ParsedConfig = parse({
       ONEUPTIME_API_KEY: " api-key ",
       ONEUPTIME_TELEMETRY_INGESTION_KEY: "telemetry-key",

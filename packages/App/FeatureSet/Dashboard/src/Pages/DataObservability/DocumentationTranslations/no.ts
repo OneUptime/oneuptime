@@ -382,7 +382,7 @@ Etter \`dbt build\` (eller run, test, seed eller snapshot) sender du prosjektets
 \`\`\`bash
 npm install -g @oneuptime/cli
 export ONEUPTIME_URL=https://oneuptime.com
-export ONEUPTIME_TELEMETRY_INGESTION_KEY=<ingestion key>
+export ONEUPTIME_INGESTION_KEY=<ingestion key>
 dbt build
 oneuptime dbt upload
 \`\`\`

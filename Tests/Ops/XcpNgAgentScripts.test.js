@@ -1121,7 +1121,7 @@ describe("install.sh checks the secret with Xen Orchestra, and keeps it", () => 
       }
       expect(environment).toEqual({
         ONEUPTIME_URL: URL,
-        ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+        ONEUPTIME_INGESTION_KEY: KEY,
         XO_SCHEME: "https",
         XO_ADDRESS: `${XO_HOST}:${port}`,
         XO_OPENMETRICS_SECRET: SECRET.replace(/\$/g, "$$$$"),
@@ -1162,9 +1162,7 @@ describe("install.sh checks the secret with Xen Orchestra, and keeps it", () => 
     expect(result.status).toBe(0);
     // Each answer went where it belongs (bash shows a prompt on a terminal only).
     expect(dotenv(result.envFile, "ONEUPTIME_URL")).toBe(URL);
-    expect(dotenv(result.envFile, "ONEUPTIME_TELEMETRY_INGESTION_KEY")).toBe(
-      KEY,
-    );
+    expect(dotenv(result.envFile, "ONEUPTIME_INGESTION_KEY")).toBe(KEY);
     expect(dotenv(result.envFile, "XO_URL")).toBe(`https://${XO_HOST}:${port}`);
     expect(dotenv(result.envFile, "XO_NAME")).toBe(XO_HOST);
     expect(metricsRequests(fake)[0].authorization).toBe(`Bearer ${SECRET}`);

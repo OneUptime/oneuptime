@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`DATABASE_ENDPOINT` es donde se conecta el agente (`host.docker.internal:<port>` cuando se ejecuta en la máquina de la base de datos). `DATABASE_SERVER_ADDRESS` es la identidad de la base de datos: el nombre de host que usan tus **aplicaciones** para llegar a ella, nunca `localhost`. Mantenlo estable: cambiarlo registra una segunda base de datos.",
   "In a hand-written `.env`, single-quote the password and write every `$` in it as `$$`: the collector expands `$$` and `${...}` inside it once more. The first line says so, in the words of the `.env` the install script writes — and the script, re-run on this folder, reads the file the same way.":
     "En un `.env` escrito a mano, pon la contraseña entre comillas simples y escribe cada `$` que contenga como `$$`: el collector expande `$$` y `${...}` dentro de ella una vez más. La primera línea lo dice, con las palabras del `.env` que escribe el script de instalación, y el script, al volver a ejecutarse en esta carpeta, lee el archivo de la misma forma.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Elige una clave de ingesta en el paso 1 para rellenar `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Elige una clave de ingesta en el paso 1 para rellenar `<YOUR_INGESTION_KEY>`.",
   "After the first collection (about one `DATABASE_COLLECTION_INTERVAL`, 30 seconds by default) the database appears under **Databases** — or, when OneUptime already shows it from traces or containers at the same address, its **Engine metrics** status turns to Connected and its Overview charts the engine.":
     "Tras la primera recopilación (aproximadamente un `DATABASE_COLLECTION_INTERVAL`, 30 segundos por defecto) la base de datos aparece en **Bases de datos**; o, cuando OneUptime ya la muestra a partir de trazas o contenedores en la misma dirección, su estado **Métricas del motor** pasa a Conectado y su Vista general representa el motor.",
   "If nothing arrives, run the diagnostic script where the agent runs. It checks the container, the identity in `.env`, the connection to the database, the collector's log and the ingestion key, and names the most likely problem:":
@@ -50,8 +50,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variable | Obligatoria | Descripción |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime URL |":
     "| `ONEUPTIME_URL` | Sí | Tu URL de OneUptime |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sí | La clave de ingesta de telemetría seleccionada arriba |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
+    "| `ONEUPTIME_INGESTION_KEY` | Sí | La clave de ingesta de telemetría seleccionada arriba |",
   "| `DATABASE_SYSTEM` | Yes | The engine, stamped as `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` or `memcached` |":
     "| `DATABASE_SYSTEM` | Sí | El motor, registrado como `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` o `memcached` |",
   "| `DATABASE_ENDPOINT` | Yes | `host:port` the agent connects to (a `http://` or `https://` URL for Elasticsearch / OpenSearch) |":

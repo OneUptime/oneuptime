@@ -18,16 +18,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "ثم شغّل وكيل OneUptime AI بجانبه، بعنوان URL والمفتاح واسم المضيف نفسها. **تحقيقات الذكاء الاصطناعي مفعّلة افتراضيًا**: بينما يحقق OneUptime AI في حادثة أو تنبيه على هذا المضيف، يشغّل أوامر `docker` للقراءة فقط عبر وكيل الذكاء الاصطناعي، ولا يغيّر شيئًا ما لم تسمح بالإصلاحات — راجع **وكيل OneUptime AI** ضمن متقدم. تخطَّ هذا الأمر لتشغيل المجمّع دون تحقيقات الذكاء الاصطناعي.",
   "Replace `my-docker-host` with a name for this host, such as `prod-docker-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "استبدل `my-docker-host` باسم لهذا المضيف، مثل `prod-docker-01`. بهذا الاسم يظهر المضيف في OneUptime، فأبقه ثابتًا: الاسم الجديد يسجّل مضيفًا جديدًا.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "اختر مفتاح استيعاب في الخطوة 1 لملء `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "اختر مفتاح استيعاب في الخطوة 1 لملء `<YOUR_INGESTION_KEY>`.",
   "Look for this line in the logs:": "ابحث عن هذا السطر في السجلات:",
   "Once the agent connects, the host appears automatically in the **Docker** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
     "بمجرد اتصال الوكيل، يظهر المضيف تلقائيًا في قسم **Docker**، عادةً خلال دقيقة تقريبًا. ويظهر وكيل OneUptime AI بحالة متصل في صفحة **الذكاء الاصطناعي ← وكيل ذكاء اصطناعي** الخاصة بالمضيف وأسفل **نظرة عامة** الخاصة به.",
   "| Variable | Required | Description |": "| المتغير | مطلوب | الوصف |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | نعم | عنوان URL لمثيل OneUptime الخاص بك (مثل `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | نعم | مفتاح استيعاب القياس عن بُعد من الخطوة 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | نعم | مفتاح استيعاب القياس عن بُعد من الخطوة 1 |",
   "| `DOCKER_HOST_NAME` | No | Friendly name for this host. Defaults to `docker-host` |":
     "| `DOCKER_HOST_NAME` | لا | اسم واضح لهذا المضيف. القيمة الافتراضية `docker-host` |",
   "| `DOCKER_API_VERSION` | No | Docker Engine API version the agent speaks. Empty by default: the agent negotiates it with the daemon, so any Docker Engine from 20.10 on works. Set it only to pin a version (see Troubleshooting) |":

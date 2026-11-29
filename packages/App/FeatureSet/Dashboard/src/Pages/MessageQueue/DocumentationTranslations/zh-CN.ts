@@ -31,8 +31,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "然后让 OTLP 导出器指向 OneUptime。大多数 SDK 和代理都会读取以下环境变量：",
   "> **This token is a secret.** Use a **Server** ingestion key, kept in your\n> deployment's secrets. Never put a Server key in browser JavaScript — a\n> **Browser** ingestion key exists for that.":
     "> **此令牌是机密。** 请使用 **服务器** 摄取密钥，并保存在你的部署的\n> 密钥库中。切勿把服务器密钥放进浏览器 JavaScript——那种场合\n> 有 **浏览器** 摄取密钥。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中选择一个摄取密钥，以填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中选择一个摄取密钥，以填入 `<YOUR_INGESTION_KEY>`。",
   "Read the topics' CloudWatch metrics with the collector's `aws_cloudwatch` receiver, or stream them through a CloudWatch Metric Stream and Amazon Data Firehose to its `awsfirehose` receiver.":
     "用 Collector 的 `aws_cloudwatch` 接收器读取主题的 CloudWatch 指标，或者通过 CloudWatch Metric Stream 和 Amazon Data Firehose 把它们流式传输到 Collector 的 `awsfirehose` 接收器。",
   "The `aws_cloudwatch` receiver polls CloudWatch's `GetMetricData` API with the AWS SDK's default credentials (environment, shared profile or instance role), which need `cloudwatch:ListMetrics` and `cloudwatch:GetMetricData`:":

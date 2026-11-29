@@ -31,8 +31,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "그런 다음 OTLP 익스포터가 OneUptime을 가리키게 하세요. 대부분의 SDK와 에이전트는 다음 환경 변수를 읽습니다:",
   "> **This token is a secret.** Use a **Server** ingestion key, kept in your\n> deployment's secrets. Never put a Server key in browser JavaScript — a\n> **Browser** ingestion key exists for that.":
     "> **이 토큰은 비밀입니다.** **서버** 수집 키를 사용하고 배포의 시크릿에\n> 보관하세요. 서버 키를 브라우저 JavaScript에 넣지 마세요. 그 용도로는\n> **브라우저** 수집 키가 있습니다.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "Read the topics' CloudWatch metrics with the collector's `aws_cloudwatch` receiver, or stream them through a CloudWatch Metric Stream and Amazon Data Firehose to its `awsfirehose` receiver.":
     "Collector의 `aws_cloudwatch` 리시버로 토픽의 CloudWatch 메트릭을 읽거나, CloudWatch Metric Stream과 Amazon Data Firehose를 거쳐 그 `awsfirehose` 리시버로 스트리밍하세요.",
   "The `aws_cloudwatch` receiver polls CloudWatch's `GetMetricData` API with the AWS SDK's default credentials (environment, shared profile or instance role), which need `cloudwatch:ListMetrics` and `cloudwatch:GetMetricData`:":

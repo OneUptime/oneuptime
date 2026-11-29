@@ -140,7 +140,7 @@ jest.mock(
       }) => {
         const content: { steps: Array<{ title: string }> } = props.getContent({
           oneuptimeUrl: "https://oneuptime.example.com",
-          apiKey: "<YOUR_API_KEY>",
+          apiKey: "<YOUR_INGESTION_KEY>",
           hasApiKey: false,
           option: "not-sure",
         });

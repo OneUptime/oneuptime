@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "وصول شبكي من المضيف إلى مثيل OneUptime الخاص بك",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "احفظ هذا باسم `config.yaml` في الدليل الذي ستشغّل منه `docker run` — تركّبه الخطوة 3 في الحاوية.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "اختر مفتاح استيعاب في الخطوة 1 لملء `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "اختر مفتاح استيعاب في الخطوة 1 لملء `<YOUR_INGESTION_KEY>`.",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "تتيح `--network host` و`--pid host` وربط `/hostfs` لكاشطَي `hostmetrics` و`process` قراءة معلومات المعالج والذاكرة والقرص وكل عملية من نواة المضيف بدلًا من الحاوية. ودونها لن ترى إلا مقاييس حاوية المجمّع نفسها.",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":
@@ -187,8 +187,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "You should see:": "يُفترض أن ترى:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "المجمّع ووكيل الذكاء الاصطناعي في Kubernetes، إضافةً إلى Pod واحد من `-logs` وPod واحد من `-ebpf` على كل عقدة. حين تصبح في حالة `Running` يظهر العنقود تلقائيًا في قسم **Kubernetes**، عادةً خلال دقيقة أو دقيقتين.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**وكيل الذكاء الاصطناعي في Kubernetes (مفعّل افتراضيًا، للقراءة فقط).** يتيح الـ Pod المسمّى `kubernetes-agent-ai-agent` للذكاء الاصطناعي من OneUptime التحقيق في حوادث هذا العنقود وتنبيهاته باستخدام kubectl للقراءة فقط (`get`، `describe`، `logs`، `events`، `top`) وبمفتاح API نفسه، ولا يمكنه تغيير أي شيء ما لم تمنحه لاحقًا صلاحية الكتابة. لرؤيته افتح العنقود وانتقل إلى **الذكاء الاصطناعي ← الوكيل**. لا تريده؟ ثبّت باستخدام `--set aiAgent.enabled=false` بدلًا من `--set aiAgent.enabled=true`.",
+  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**وكيل الذكاء الاصطناعي في Kubernetes (مفعّل افتراضيًا، للقراءة فقط).** يتيح الـ Pod المسمّى `kubernetes-agent-ai-agent` للذكاء الاصطناعي من OneUptime التحقيق في حوادث هذا العنقود وتنبيهاته باستخدام kubectl للقراءة فقط (`get`، `describe`، `logs`، `events`، `top`) وبمفتاح الاستيعاب نفسه، ولا يمكنه تغيير أي شيء ما لم تمنحه لاحقًا صلاحية الكتابة. لرؤيته افتح العنقود وانتقل إلى **الذكاء الاصطناعي ← الوكيل**. لا تريده؟ ثبّت باستخدام `--set aiAgent.enabled=false` بدلًا من `--set aiAgent.enabled=true`.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "تحدد قواعد مساحات الأسماء ما يجمعه الوكيل من كل مساحة أسماء. لجمع سجلات الـ Pod وبيانات eBPF من `default` و`production` و`staging` فقط:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":

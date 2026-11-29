@@ -12,7 +12,9 @@ set -e
 #
 # Settings come from the environment, or are asked for:
 #   ONEUPTIME_URL                      your OneUptime address
-#   ONEUPTIME_TELEMETRY_INGESTION_KEY  the project's telemetry ingestion key
+#   ONEUPTIME_INGESTION_KEY            the project's telemetry ingestion key
+#                                      (legacy aliases: ONEUPTIME_TELEMETRY_INGESTION_KEY,
+#                                       ONEUPTIME_API_KEY)
 #   HOST_NAME                          the host.name your collector reports
 #                                      (empty: this host's hostname)
 #   ONEUPTIME_AI_INVESTIGATION         "true" or "false": may AI run read-only
@@ -32,7 +34,7 @@ for arg in "$@"; do
     case "$arg" in
         --systemd) USE_SYSTEMD=true ;;
         -h|--help)
-            sed -n '4,28p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
+            sed -n '4,30p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -127,8 +129,8 @@ if [ -z "$ONEUPTIME_URL" ]; then
     ask ONEUPTIME_URL "OneUptime URL (e.g., https://oneuptime.com): "
 fi
 
-if [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ] && [ -z "$ONEUPTIME_API_KEY" ]; then
-    ask ONEUPTIME_TELEMETRY_INGESTION_KEY "OneUptime Telemetry Ingestion Key: "
+if [ -z "$ONEUPTIME_INGESTION_KEY" ] && [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ] && [ -z "$ONEUPTIME_API_KEY" ]; then
+    ask ONEUPTIME_INGESTION_KEY "OneUptime Ingestion Key: "
 fi
 
 if [ -z "$ONEUPTIME_URL" ]; then
@@ -136,8 +138,8 @@ if [ -z "$ONEUPTIME_URL" ]; then
     exit 1
 fi
 
-if [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ] && [ -z "$ONEUPTIME_API_KEY" ]; then
-    echo "Error: a telemetry ingestion key is required (ONEUPTIME_TELEMETRY_INGESTION_KEY)."
+if [ -z "$ONEUPTIME_INGESTION_KEY" ] && [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ] && [ -z "$ONEUPTIME_API_KEY" ]; then
+    echo "Error: a telemetry ingestion key is required (ONEUPTIME_INGESTION_KEY)."
     exit 1
 fi
 
@@ -161,7 +163,7 @@ case "$ONEUPTIME_AI_ALLOW_WRITES" in
         ;;
 esac
 
-for name in ONEUPTIME_URL ONEUPTIME_API_KEY ONEUPTIME_TELEMETRY_INGESTION_KEY HOST_NAME ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS; do
+for name in ONEUPTIME_URL ONEUPTIME_INGESTION_KEY ONEUPTIME_API_KEY ONEUPTIME_TELEMETRY_INGESTION_KEY HOST_NAME ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS; do
     case "${!name}" in
         *$'\n'*|*$'\r'*)
             echo "Error: $name must be a single line."
@@ -242,6 +244,7 @@ touch "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 cat > "$ENV_FILE" <<EOF
 ONEUPTIME_URL=$(compose_env_quote "$ONEUPTIME_URL")
+ONEUPTIME_INGESTION_KEY=$(compose_env_quote "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-${ONEUPTIME_API_KEY:-}}}")
 ONEUPTIME_API_KEY=$(compose_env_quote "${ONEUPTIME_API_KEY:-}")
 ONEUPTIME_TELEMETRY_INGESTION_KEY=$(compose_env_quote "${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}")
 HOST_NAME=$(compose_env_quote "${HOST_NAME:-}")

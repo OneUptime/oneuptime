@@ -2521,11 +2521,16 @@ const HostOverview: FunctionComponent<
                  * guide pins opens how to upgrade it: the config saved again
                  * from the setup guide (it holds the ingestion key), then the
                  * new release, for the install methods this host's OS can
-                 * have.
+                 * have. Android devices run the OneUptime Android agent, which
+                 * is released alongside OneUptime itself.
                  */
                 return (
                   <AgentVersion
-                    kind={AgentKind.HostCollector}
+                    kind={
+                      HostOperatingSystem.isAndroid(item.osType)
+                        ? AgentKind.AndroidAgent
+                        : AgentKind.HostCollector
+                    }
                     version={item.agentVersion}
                     setupGuideRoute={RouteUtil.populateRouteParams(
                       RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,

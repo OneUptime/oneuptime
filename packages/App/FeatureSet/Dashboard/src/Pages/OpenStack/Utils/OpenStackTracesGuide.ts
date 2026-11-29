@@ -407,7 +407,7 @@ function installCollectorStep(
   const environment: Array<string> = [
     `ONEUPTIME_URL=${shellQuote(options.oneuptimeUrl)}`,
     ...(prefilled
-      ? [`ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(options.apiKey)}`]
+      ? [`ONEUPTIME_INGESTION_KEY=${shellQuote(options.apiKey)}`]
       : []),
     `OPENSTACK_CLOUD_NAME=${shellQuote(options.cloudName)}`,
   ];
@@ -432,7 +432,7 @@ ${codeBlock(
   ),
 )}
 
-Give it \`ONEUPTIME_URL\`, \`ONEUPTIME_TELEMETRY_INGESTION_KEY\`, \`OPENSTACK_CLOUD_NAME=${options.cloudName}\`, \`OPENSTACK_REGION_NAME\`, \`OPENSTACK_NODE_NAME\` and \`OPENSTACK_TRACES_LISTEN_ADDRESS=0.0.0.0:4318\`.`,
+Give it \`ONEUPTIME_URL\`, \`ONEUPTIME_INGESTION_KEY\`, \`OPENSTACK_CLOUD_NAME=${options.cloudName}\`, \`OPENSTACK_REGION_NAME\`, \`OPENSTACK_NODE_NAME\` and \`OPENSTACK_TRACES_LISTEN_ADDRESS=0.0.0.0:4318\`.`,
       note: guide.collectorNote,
     };
   }

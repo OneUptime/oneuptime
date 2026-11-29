@@ -261,8 +261,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 변수 | 필수 | 설명 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 예 | OneUptime 인스턴스의 URL(예: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | 텔레메트리 수집 키: 1단계에서 선택한 키 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 예 | 텔레메트리 수집 키: 1단계에서 선택한 키 |",
   "| `OPENSTACK_CLOUD_NAME` | Yes | The cloud's name in OneUptime, stamped on every metric as the `openstack.cloud.name` resource attribute. Keep it stable: changing it registers a new cloud |":
     "| `OPENSTACK_CLOUD_NAME` | 예 | OneUptime에서의 클라우드 이름으로, 모든 메트릭에 리소스 속성 `openstack.cloud.name`으로 붙습니다. 바꾸지 마세요. 바꾸면 새 클라우드로 등록됩니다 |",
   "| `OPENSTACK_EXPORTER_CLOUDS` | Yes | The `clouds.yaml` entries to read, one per region and named for the region, in square brackets: `[RegionOne,RegionTwo]` |":
@@ -430,8 +430,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent`는 `clouds.yaml`로 클라우드를 읽는 번들 익스포터와, OneUptime AI가 조사하는 동안 같은 파일로 클라우드를 읽는 OneUptime AI 에이전트를 시작합니다.",
   "Both files hold secrets, so keep them to their owner. The exporter runs as uid 65532, and must be the one account that can read `clouds.yaml`. Then start the agent:":
     "두 파일 모두 비밀 정보를 담고 있으므로 소유자만 읽게 하세요. 익스포터는 uid 65532로 실행되며, `clouds.yaml`을 읽을 수 있는 계정은 그것 하나여야 합니다. 그런 다음 에이전트를 시작하세요:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "A cloud is one Keystone, however many regions it has, and one agent reads them all. Add one `clouds.yaml` entry per region, and list them all in `OPENSTACK_EXPORTER_CLOUDS`. Each entry must be named for its region: the collector stamps that name on the exporter's series as `openstack.region.name`, because the series do not say which region they are from. Every list in OneUptime then filters by region.":
     "클라우드는 리전이 몇 개든 하나의 Keystone이며, 에이전트 하나가 모든 리전을 읽습니다. 리전마다 `clouds.yaml` 항목을 하나씩 추가하고, 모두 `OPENSTACK_EXPORTER_CLOUDS`에 나열하세요. 각 항목에는 리전 이름을 붙여야 합니다: 시계열에는 어느 리전에서 왔는지가 없으므로, 컬렉터가 그 이름을 `openstack.region.name`으로 익스포터의 시계열에 붙입니다. 그러면 OneUptime의 모든 목록을 리전으로 필터링할 수 있습니다.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":

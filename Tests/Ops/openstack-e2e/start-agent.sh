@@ -53,6 +53,7 @@ docker run -d --name ou-openstack-collector --network host \
   -v "$HERE/collector-recording.yaml:/etc/otelcol-contrib/recording.yaml:ro" \
   -v "$(cd "$OUTPUT_DIR" && pwd)/otlp:/recording" \
   -e ONEUPTIME_URL=http://127.0.0.1:9 \
+  -e ONEUPTIME_INGESTION_KEY=recording \
   -e ONEUPTIME_TELEMETRY_INGESTION_KEY=recording \
   -e OPENSTACK_CLOUD_NAME=devstack \
   -e OPENSTACK_EXPORTER_CLOUDS="[$REGION]" \

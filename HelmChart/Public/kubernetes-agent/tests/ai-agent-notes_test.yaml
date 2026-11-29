@@ -39,7 +39,7 @@ tests:
       - matchRegexRaw:
           pattern: "  - Kubernetes AI agent: lets OneUptime AI run read-only kubectl while it investigates incidents and alerts\n"
       - matchRegexRaw:
-          pattern: "\nKubernetes AI agent: on, read-only.\nIt connects with the same API key and cluster name"
+          pattern: "\nKubernetes AI agent: on, read-only.\nIt connects with the same ingestion key and cluster name"
       - matchRegexRaw:
           pattern: "shows it as\nConnected"
       - matchRegexRaw:
@@ -83,7 +83,7 @@ tests:
       - matchRegexRaw:
           pattern: "whether a refusal clears on its\nown, or what to change"
       - matchRegexRaw:
-          pattern: "an API key with a Pinned Service Name cannot register\nit"
+          pattern: "an ingestion key with a Pinned Service Name cannot register\nit"
       - matchRegexRaw:
           pattern: "a self-hosted OneUptime server older than this chart has no AI agent\nAPI, so upgrade OneUptime first"
 
