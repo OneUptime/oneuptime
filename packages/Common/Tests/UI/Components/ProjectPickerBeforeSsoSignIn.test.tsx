@@ -10,6 +10,7 @@ import Project from "../../../Models/DatabaseModels/Project";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import { getProjectBeforeSsoSignIn } from "../../../Utils/Project/ProjectBeforeSsoSignIn";
+import { getJestSpyOn } from "../../Spy";
 
 /*
  * THE DASHBOARD'S PROJECT PICKER, BEFORE AN SSO SIGN-IN A PROJECT REQUIRES
@@ -87,11 +88,12 @@ describe("a project the list names alone, before its SSO sign-in", () => {
 
   test("is switched to when picked, by its id", () => {
     const picked: Array<Project> = [];
-    const navigate: jest.SpiedFunction<typeof Navigation.navigate> = jest
-      .spyOn(Navigation, "navigate")
-      .mockImplementation((): void => {
-        return undefined;
-      });
+    const navigate: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      Navigation,
+      "navigate",
+    ).mockImplementation((): void => {
+      return undefined;
+    });
 
     render(
       <ProjectPickerMenuItem
