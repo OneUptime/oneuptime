@@ -27,7 +27,9 @@ import LinkedTo, {
   LINKED_TO_QUERY_KEY,
 } from "../../../../Types/BaseDatabase/LinkedTo";
 import Columns from "../../../../Types/Database/Columns";
-import RelationReadersUtil from "../../../../Types/Database/RelationReadersUtil";
+import RelationReadersUtil, {
+  NoneReadReason,
+} from "../../../../Types/Database/RelationReadersUtil";
 import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
 import BadDataException from "../../../../Types/Exception/BadDataException";
@@ -224,18 +226,17 @@ export default class QueryPermission {
                       relatedModel,
                       innerKey,
                     ),
+                    why: QueryPermission.getNoneReadWhy(relatedModel, held),
                   }),
                 );
               }
 
               if (!options?.relatedColumnsWithheldPerRecord) {
-                const reach: RelatedReach | null = RelatedRecordReach.getReach(
-                  {
-                    relatedModelType: tableColumnMetadata.modelType,
-                    column: innerKey,
-                    props: props,
-                  },
-                );
+                const reach: RelatedReach | null = RelatedRecordReach.getReach({
+                  relatedModelType: tableColumnMetadata.modelType,
+                  column: innerKey,
+                  props: props,
+                });
 
                 if (reach) {
                   throw new NotAuthorizedException(
@@ -412,6 +413,27 @@ export default class QueryPermission {
           { isReadPinnedToCaller: data.isReadPinnedToCaller },
         ),
     });
+  }
+
+  /*
+   * Why the caller reads none of a related model's records, for a refusal
+   * of one of its columns through a relation - said instead of who may read
+   * the column, which they may hold already (#10472,
+   * RelationReadersUtil.getWhyNoneIsRead) - or undefined when they may read
+   * some.
+   */
+  public static getNoneReadWhy(
+    relatedModel: BaseModel,
+    held: HeldPermissions,
+  ): string | undefined {
+    const reason: NoneReadReason | null = RelationReadersUtil.getWhyNoneIsRead(
+      relatedModel,
+      held,
+    );
+
+    return reason
+      ? ColumnRefusalMessage.getNoneReadSentence(relatedModel, reason)
+      : undefined;
   }
 
   /*
@@ -774,6 +796,7 @@ export default class QueryPermission {
               linkModel,
               column,
             ),
+            why: QueryPermission.getNoneReadWhy(linkModel, data.held),
           }),
         );
       }
@@ -1000,6 +1023,7 @@ export default class QueryPermission {
                 relatedModel,
                 relatedColumn,
               ),
+              why: QueryPermission.getNoneReadWhy(relatedModel, data.held),
             }),
           );
         }

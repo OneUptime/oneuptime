@@ -22,9 +22,7 @@ import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
 import Dictionary from "../../../../Types/Dictionary";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
-import HeldPermissionsUtil, {
-  HeldPermissions,
-} from "../../../../Types/HeldPermissions";
+import { HeldPermissions } from "../../../../Types/HeldPermissions";
 import LabelAccess, {
   LabelGrant,
   LabelRuleRows,
@@ -212,13 +210,10 @@ export default class RelatedRecordReach {
 
     const reach: RelatedReach = {
       relatedModelType: relatedModelType,
-      isNone: HeldPermissionsUtil.isBlockedFromAny(
-        held,
-        TablePermission.getTablePermission(
-          relatedModelType,
-          DatabaseRequestType.Read,
-        ),
-      ),
+      // By the rule the Dashboard leaves such a column out by too.
+      isNone:
+        RelationReadersUtil.getWhyNoneIsRead(new relatedModelType(), held) !==
+        null,
       grant: LabelAccess.getGrant({
         rows: allowRows,
         permissions: granting,
@@ -278,8 +273,9 @@ export default class RelatedRecordReach {
     held: HeldPermissions;
     props: DatabaseCommonInteractionProps;
   }): Array<Permission> {
-    const columnPermissions: Array<Permission> | undefined = new data.modelType()
-      .getColumnAccessControlForAllColumns()[data.column]?.read;
+    const columnPermissions: Array<Permission> | undefined =
+      new data.modelType().getColumnAccessControlForAllColumns()[data.column]
+        ?.read;
 
     if (!columnPermissions) {
       return TablePermission.getGrantingPermissions(
@@ -516,16 +512,17 @@ export default class RelatedRecordReach {
     parent: ParentReach,
     props: DatabaseCommonInteractionProps,
   ): Promise<
-    Array<{ columnName?: string | undefined; condition: FindWhereProperty<any> }>
+    Array<{
+      columnName?: string | undefined;
+      condition: FindWhereProperty<any>;
+    }>
   > {
     const conditions: Array<{
       columnName?: string | undefined;
       condition: FindWhereProperty<any>;
     }> = [];
 
-    const ownedParents: (
-      teamIds: ReadonlyArray<ObjectID>,
-    ) => Promise<{
+    const ownedParents: (teamIds: ReadonlyArray<ObjectID>) => Promise<{
       columnName?: string | undefined;
       condition: FindWhereProperty<any>;
     }> = async (
@@ -936,9 +933,10 @@ export default class RelatedRecordReach {
       const query: Query<BaseModel> = {
         _id: combineWithPrivacyClause(
           QueryHelper.any(
-            data.ids.slice(start, start + RELATED_IDS_PER_LOOKUP) as Array<
-              string
-            >,
+            data.ids.slice(
+              start,
+              start + RELATED_IDS_PER_LOOKUP,
+            ) as Array<string>,
           ),
           condition,
         ),
@@ -1325,10 +1323,7 @@ export default class RelatedRecordReach {
           (branch: Record<string, unknown>): Record<string, unknown> => {
             return {
               ...branch,
-              [keyColumn]: combineWithPrivacyClause(
-                branch[keyColumn],
-                outside,
-              ),
+              [keyColumn]: combineWithPrivacyClause(branch[keyColumn], outside),
             };
           },
         ) as never,

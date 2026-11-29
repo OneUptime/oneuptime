@@ -12239,23 +12239,19 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * caller's read of them does not reach - by their labels, owners and
        * blocks (#11438, #10472, RelatedRecordReach.getRelatedColumnsKept).
        */
-      decryptedItems =
-        await RelatedRecordReach.withholdRelatedColumnsKept({
-          modelType: this.modelType,
-          rows: decryptedItems,
-          kept: narrowed.keptElsewhere.related,
-          keptByProject: narrowed.keptElsewhere.relatedByProject,
-          props: onBeforeFind.props,
-          findRelatedIds: async (
-            relatedModelType: { new (): BaseModel },
-            query: Query<BaseModel>,
-          ): Promise<Array<string>> => {
-            return await this.findRelatedIdsAsOneUptime(
-              relatedModelType,
-              query,
-            );
-          },
-        });
+      decryptedItems = await RelatedRecordReach.withholdRelatedColumnsKept({
+        modelType: this.modelType,
+        rows: decryptedItems,
+        kept: narrowed.keptElsewhere.related,
+        keptByProject: narrowed.keptElsewhere.relatedByProject,
+        props: onBeforeFind.props,
+        findRelatedIds: async (
+          relatedModelType: { new (): BaseModel },
+          query: Query<BaseModel>,
+        ): Promise<Array<string>> => {
+          return await this.findRelatedIdsAsOneUptime(relatedModelType, query);
+        },
+      });
 
       /*
        * A record's files only for someone who may see them; anyone else

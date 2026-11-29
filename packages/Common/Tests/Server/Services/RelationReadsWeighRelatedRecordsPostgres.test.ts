@@ -48,7 +48,7 @@ import {
   test,
 } from "@jest/globals";
 import express from "express";
-import { DataSource } from "typeorm";
+import { DataSource, Logger } from "typeorm";
 
 /*
  * A RELATED RECORD'S COLUMN, READ THROUGH A RELATION, WEIGHS THAT RECORD'S
@@ -183,6 +183,20 @@ describePostgres(
     let database: DataSource;
     let server: DashboardRequestsOverHttp;
     let capturedProps: DatabaseCommonInteractionProps | null = null;
+
+    // Every statement the data source runs, counted: what a read costs.
+    let statementsRun: number = 0;
+
+    const statementCounter: Logger = {
+      logQuery: (): void => {
+        statementsRun++;
+      },
+      logQueryError: (): void => {},
+      logQuerySlow: (): void => {},
+      logSchemaBuild: (): void => {},
+      logMigration: (): void => {},
+      log: (): void => {},
+    };
 
     const projectId: ObjectID = ObjectID.generate();
     const readerId: ObjectID = ObjectID.generate();
@@ -350,6 +364,8 @@ describePostgres(
           "oneuptimedb",
         entities: Entities,
         synchronize: false,
+        logging: ["query"],
+        logger: statementCounter,
         extra: { options: `-c search_path=${schema},public` },
       });
       await database.initialize();
@@ -1084,6 +1100,74 @@ describePostgres(
             }),
           ),
         ).toEqual(["orders-db", "hr-db"]);
+      });
+    });
+
+    describe("what a list that reads a relation costs, in statements", () => {
+      // The statements one read of the data assets runs, with `dataStore` read as asked.
+      const statementsOf: (data: {
+        props: DatabaseCommonInteractionProps;
+        dataStore: Dictionary<boolean>;
+      }) => Promise<number> = async (data: {
+        props: DatabaseCommonInteractionProps;
+        dataStore: Dictionary<boolean>;
+      }): Promise<number> => {
+        statementsRun = 0;
+
+        await DataAssetService.findBy({
+          query: {},
+          select: { name: true, dataStore: data.dataStore } as never,
+          skip: 0,
+          limit: 100,
+          props: data.props,
+        });
+
+        return statementsRun;
+      };
+
+      const FACTS: Dictionary<boolean> = {
+        _id: true,
+        name: true,
+        sensitivity: true,
+        riskScore: true,
+      };
+
+      // Each store's name alone: a label every reader reads, weighed by nothing.
+      const NAME_ONLY: Dictionary<boolean> = { _id: true, name: true };
+
+      test("over the whole project, a store's facts cost nothing beyond its name, as before", async () => {
+        const props: DatabaseCommonInteractionProps = await signInAs(
+          READERS["Security Viewer over the project"]!,
+        );
+
+        expect(await statementsOf({ props: props, dataStore: FACTS })).toBe(
+          await statementsOf({ props: props, dataStore: NAME_ONLY }),
+        );
+      });
+
+      test("a reader whose reach narrows costs one lookup of the related records, and the owners' for Owned", async () => {
+        const extra: Dictionary<number> = {};
+
+        for (const name of [
+          "Security Viewer on Payments",
+          "Security Viewer, blocked on Payments",
+          "Security Viewer of what the team owns",
+        ]) {
+          const props: DatabaseCommonInteractionProps = await signInAs(
+            READERS[name]!,
+          );
+
+          extra[name] =
+            (await statementsOf({ props: props, dataStore: FACTS })) -
+            (await statementsOf({ props: props, dataStore: NAME_ONLY }));
+        }
+
+        expect(extra).toEqual({
+          "Security Viewer on Payments": 1,
+          "Security Viewer, blocked on Payments": 1,
+          // Who owns the stores - the reader's own and their team's - then the lookup.
+          "Security Viewer of what the team owns": 3,
+        });
       });
     });
 

@@ -1,3 +1,5 @@
+import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import { NoneReadReason } from "../../../../Types/Database/RelationReadersUtil";
 import Permission, {
   PermissionHelper,
   PermissionProps,
@@ -133,8 +135,10 @@ export default class ColumnRefusalMessage {
     relatedModelName: string;
     relationColumn: string;
     permissions: Array<Permission>;
+    // Why the reader reads none of the related records (getNoneReadSentence), said instead.
+    why?: string | undefined;
   }): string {
-    return `You do not have permissions to sort on - ${data.column} of ${data.relatedModelName} through ${data.relationColumn}. ${ColumnRefusalMessage.getWhoMay("sort", data.permissions)}`;
+    return `You do not have permissions to sort on - ${data.column} of ${data.relatedModelName} through ${data.relationColumn}. ${data.why || ColumnRefusalMessage.getWhoMay("sort", data.permissions)}`;
   }
 
   /*
@@ -154,8 +158,10 @@ export default class ColumnRefusalMessage {
     relationColumn: string;
     modelName: string;
     permissions: Array<Permission>;
+    // Why the reader reads none of the related records (getNoneReadSentence), said instead.
+    why?: string | undefined;
   }): string {
-    return `You do not have permissions to read ${data.column} of ${data.relatedModelName} through ${data.relationColumn} on ${data.modelName}. ${ColumnRefusalMessage.getWhoMay("select", data.permissions)}`;
+    return `You do not have permissions to read ${data.column} of ${data.relatedModelName} through ${data.relationColumn} on ${data.modelName}. ${data.why || ColumnRefusalMessage.getWhoMay("select", data.permissions)}`;
   }
 
   /*
@@ -213,8 +219,43 @@ export default class ColumnRefusalMessage {
     relatedModelName: string;
     relationColumn: string;
     permissions: Array<Permission>;
+    // Why the reader reads none of the related records (getNoneReadSentence), said instead.
+    why?: string | undefined;
   }): string {
-    return `You do not have permissions to query on - ${data.column} of ${data.relatedModelName} through ${data.relationColumn}. ${ColumnRefusalMessage.getWhoMay("query", data.permissions)}`;
+    return `You do not have permissions to query on - ${data.column} of ${data.relatedModelName} through ${data.relationColumn}. ${data.why || ColumnRefusalMessage.getWhoMay("query", data.permissions)}`;
+  }
+
+  /*
+   * Why a reader reads none of a related model's records, for a refusal of
+   * one of its columns through a relation (RelationReadersUtil
+   * .getWhyNoneIsRead, #10472): said instead of who may read the column,
+   * since the reader may hold that already. Worded as the server refuses
+   * the model's own read for the same reason (TablePermission,
+   * BasePermission.isHeldToParentRead).
+   */
+  public static getNoneReadSentence(
+    model: BaseModel,
+    reason: NoneReadReason,
+  ): string {
+    if (reason.blockedPermission) {
+      const title: string =
+        PermissionHelper.getPermissionTitles([reason.blockedPermission])[0] ||
+        reason.blockedPermission;
+
+      return `${title} is in your team's permission block list.`;
+    }
+
+    const parent: BaseModel | undefined = reason.readThrough?.model;
+    const name: string = model.singularName || model.tableName || "record";
+    const article: string = ["a", "e", "i", "o", "u"].includes(
+      name.charAt(0).toLowerCase(),
+    )
+      ? "An"
+      : "A";
+
+    return `${article} ${name} is read through its ${parent?.singularName || "parent"}, and you need one of these permissions to read ${parent?.pluralName || "it"}: ${PermissionHelper.getPermissionTitles(
+      reason.readThrough?.permissions || [],
+    ).join(", ")}.`;
   }
 
   /*

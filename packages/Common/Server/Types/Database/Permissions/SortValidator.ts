@@ -418,6 +418,7 @@ export default class SortValidator {
               relatedModel,
               relatedField,
             ),
+            why: QueryPermission.getNoneReadWhy(relatedModel, data.held),
           }),
         );
       }
