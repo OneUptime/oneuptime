@@ -91,10 +91,10 @@ function meets(data: {
   }
 
   const parameter: unknown = rawParameter(condition);
-  const sql: string =
-    typeof condition.value === "function"
-      ? String((condition.value as (alias: string) => string)("column"))
-      : "";
+  // A raw condition's SQL, as its generator writes it for a column.
+  const sql: string = condition.getSql
+    ? String(condition.getSql("column"))
+    : "";
 
   // An empty list: QueryHelper.any's "TRUE = FALSE".
   if (sql.includes("TRUE = FALSE")) {

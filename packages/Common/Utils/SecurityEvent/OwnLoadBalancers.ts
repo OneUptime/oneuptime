@@ -75,6 +75,33 @@ export const GCP_FORWARDING_RULE_TYPE: string =
   "compute.googleapis.com/ForwardingRule";
 export const AZURE_PUBLIC_IP_ADDRESS_TYPE: string =
   "Microsoft.Network/publicIPAddresses";
+// An Azure Application Gateway itself, whose subnet is its own (#11494, AzureApplicationGateways).
+export const AZURE_APPLICATION_GATEWAY_TYPE: string =
+  "Microsoft.Network/applicationGateways";
+
+/*
+ * What the AWS inventory keeps on an Application, Network or Classic Load
+ * Balancer's record of the network interfaces it reaches its targets from
+ * (#11492, #11495; Server/Utils/CloudConnection/Aws/
+ * AwsLoadBalancerInterfaces), by the names its properties take.
+ */
+export const AWS_LOAD_BALANCER_INTERFACE_PROPERTIES: Readonly<{
+  // Their private IPv4 addresses and their IPv6 addresses, each once.
+  addresses: string;
+  // The subnets they are in.
+  subnets: string;
+  /*
+   * True when the Region's interfaces were read whole, so an address not
+   * listed is none of them; false when they were not (a role set up before
+   * that may not read them, a read cut short). Absent on a record read
+   * before OneUptime read them.
+   */
+  isRead: string;
+}> = {
+  addresses: "InterfaceAddresses",
+  subnets: "InterfaceSubnets",
+  isRead: "InterfacesRead",
+};
 
 // The cloud resource types a load balancer that forwards clients is listed under.
 export const OWN_LOAD_BALANCER_RESOURCE_TYPES: ReadonlyArray<string> = [
@@ -82,6 +109,7 @@ export const OWN_LOAD_BALANCER_RESOURCE_TYPES: ReadonlyArray<string> = [
   AWS_CLASSIC_LOAD_BALANCER_TYPE,
   GCP_FORWARDING_RULE_TYPE,
   AZURE_PUBLIC_IP_ADDRESS_TYPE,
+  AZURE_APPLICATION_GATEWAY_TYPE,
 ];
 
 export enum OwnLoadBalancerKind {
@@ -94,6 +122,12 @@ export enum OwnLoadBalancerKind {
    * Balancers connect from (#11389): listed by its range.
    */
   GoogleCloudProxyOnlySubnet = "google-cloud-proxy-only-subnet",
+  /*
+   * An Azure Application Gateway's own subnet, while every gateway in it
+   * forwards HTTP alone (#11494): listed by its ranges, named by the
+   * gateway.
+   */
+  AzureApplicationGatewaySubnet = "azure-application-gateway-subnet",
 }
 
 /*
@@ -111,6 +145,8 @@ export const OWN_LOAD_BALANCER_PRODUCT_NAMES: Readonly<
   [OwnLoadBalancerKind.AzureApplicationGateway]: "Azure Application Gateway",
   [OwnLoadBalancerKind.GoogleCloudProxyOnlySubnet]:
     "Google Cloud proxy-only subnet",
+  [OwnLoadBalancerKind.AzureApplicationGatewaySubnet]:
+    "Azure Application Gateway subnet",
 };
 
 export function isOwnLoadBalancerKind(
@@ -140,6 +176,13 @@ export interface OwnLoadBalancerReading {
   addresses: Array<string>;
   // The DNS names its addresses are behind, to resolve: an AWS load balancer's.
   hostNames: Array<string>;
+  /*
+   * An internet-facing AWS load balancer whose own private addresses - the
+   * ones it reaches the app from - could not be read (#11492): the
+   * connection's role may not read network interfaces, or the read was cut
+   * short. Present only then.
+   */
+  arePrivateAddressesUnread?: boolean | undefined;
 }
 
 // The protocols a load balancer speaks to forward a client in X-Forwarded-For.
@@ -160,9 +203,6 @@ const GCP_APPLICATION_TARGET_COLLECTIONS: ReadonlyArray<string> = [
   "/targethttpsproxies/",
 ];
 
-const AZURE_APPLICATION_GATEWAY_TYPE: string =
-  "microsoft.network/applicationgateways";
-
 function isType(record: OwnLoadBalancerRecord, type: string): boolean {
   return (
     (record.cloudResourceType || "").trim().toLowerCase() === type.toLowerCase()
@@ -177,6 +217,46 @@ function readProperties(value: unknown): Record<string, unknown> {
 
 function readText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+function readTexts(value: unknown): Array<string> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value
+    .map((item: unknown): string => {
+      return readText(item);
+    })
+    .filter(Boolean);
+}
+
+/*
+ * An AWS load balancer's own private addresses, the ones it reaches its
+ * targets from: its network interfaces' (#11492), as the inventory kept
+ * them on its record. Behind an internet-facing one the app's connection
+ * comes from them, and its DNS name resolves to its public addresses
+ * alone, so they are said to be unread when the inventory could not read
+ * them whole; an internal one's name resolves to them anyway.
+ */
+function readAwsInterfaceAddresses(record: OwnLoadBalancerRecord): {
+  addresses: Array<string>;
+  isUnread: boolean;
+} {
+  const properties: Record<string, unknown> = readProperties(
+    record.cloudProperties,
+  );
+  const isInternal: boolean =
+    readText(properties["Scheme"]).toLowerCase() === "internal";
+
+  return {
+    addresses: readTexts(
+      properties[AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.addresses],
+    ),
+    isUnread:
+      properties[AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.isRead] !== true &&
+      !isInternal,
+  };
 }
 
 /*
@@ -541,7 +621,7 @@ export function getAzureApplicationGatewayOf(
 
     if (
       parsed &&
-      parsed.type.toLowerCase() === AZURE_APPLICATION_GATEWAY_TYPE
+      parsed.type.toLowerCase() === AZURE_APPLICATION_GATEWAY_TYPE.toLowerCase()
     ) {
       return parsed;
     }
@@ -567,7 +647,13 @@ export function readOwnLoadBalancer(
   ) {
     const endpoints: { addresses: Array<string>; hostNames: Array<string> } =
       splitEndpoints(record.cloudEndpoints);
-    const addresses: Array<string> = keepConnectable(endpoints.addresses);
+    // Its own private addresses too, which it reaches the app from (#11492).
+    const own: { addresses: Array<string>; isUnread: boolean } =
+      readAwsInterfaceAddresses(record);
+    const addresses: Array<string> = keepConnectable([
+      ...endpoints.addresses,
+      ...own.addresses,
+    ]);
 
     if (addresses.length === 0 && endpoints.hostNames.length === 0) {
       return null;
@@ -580,6 +666,7 @@ export function readOwnLoadBalancer(
       name,
       addresses,
       hostNames: endpoints.hostNames,
+      ...(own.isUnread ? { arePrivateAddressesUnread: true } : {}),
     };
   }
 
