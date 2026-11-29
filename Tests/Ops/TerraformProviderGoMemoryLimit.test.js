@@ -27,6 +27,8 @@
 const fs = require("fs");
 const path = require("path");
 
+const yaml = require("js-yaml");
+
 const { stepCommandFromRoot } = require("./Utils/WorkflowStep");
 const {
   jobsThatGenerateTheProvider,
@@ -36,15 +38,17 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const GO_COMMAND = "Scripts/TerraformProvider/Core/GoCommand.ts";
 const PUBLISH_SCRIPT =
   "Scripts/TerraformProvider/publish-terraform-provider.sh";
+const SHARD_BUILD_SCRIPT =
+  "Scripts/TerraformProvider/build-release-shard.sh";
 
 /*
  * A job that generates the provider compiles it (Utils/TerraformProviderJobs
- * says how one is found). The jobs that did on 2026-11-13, so a reading that
- * finds none fails.
+ * says how one is found). The jobs that do so, so a reading that finds none
+ * fails.
  */
 const KNOWN_JOBS = [
   "crossplane-provider.yml crossplane-e2e",
-  "release.yml publish-crossplane-provider",
+  "release.yml generate-terraform-provider",
   "release.yml publish-terraform-provider",
   "terraform-provider-e2e.yml terraform-e2e-tests",
   "terraform-provider-generation.yml generate-terraform-provider",
@@ -117,5 +121,19 @@ describe(PUBLISH_SCRIPT, () => {
     expect(lines.indexOf(setsTheLimit)).toBeLessThan(
       lines.indexOf('main "$@"'),
     );
+  });
+});
+
+describe("sharded Terraform provider release builds", () => {
+  test("release.yml terraform-provider-build gives Go the generators' limit", () => {
+    const release = yaml.load(read(".github/workflows/release.yml"));
+    const buildJob = release.jobs["terraform-provider-build"];
+    expect(buildJob).toBeDefined();
+    expect((buildJob.env || {}).GOMEMLIMIT).toBe(limit);
+  });
+
+  test(`${SHARD_BUILD_SCRIPT} sets the generators' limit unless caller set one`, () => {
+    const lines = read(SHARD_BUILD_SCRIPT).split("\n");
+    expect(lines).toContain(`export GOMEMLIMIT="\${GOMEMLIMIT:-${limit}}"`);
   });
 });

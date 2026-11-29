@@ -225,7 +225,7 @@ jobs:
       # peak memory well under 16 GB). publish-crossplane-provider then checks
       # both packages under QEMU and publishes them without regenerating.
       - name: Build the arm64 provider package for release publishing
-        if: ${{ inputs.upload_packages && matrix.arch == 'amd64' }}
+        if: ${{ inputs.upload_packages && github.ref == 'refs/heads/release' && matrix.arch == 'amd64' }}
         run: |
           set -euo pipefail
           bash ./Scripts/CrossplaneProvider/build-package.sh \
@@ -275,7 +275,7 @@ jobs:
           bash ./packages/E2E/Crossplane/e2e-tests/scripts/run-tests.sh
 
       - name: Upload built Crossplane packages for release publishing
-        if: ${{ inputs.upload_packages && matrix.arch == 'amd64' }}
+        if: ${{ inputs.upload_packages && github.ref == 'refs/heads/release' && matrix.arch == 'amd64' }}
         uses: actions/upload-artifact@v4
         with:
           name: crossplane-provider-packages-${{ inputs.release_run_id }}

@@ -49,6 +49,7 @@ const IMAGE = "kubernetes-ai-agent";
 const DOCKERFILE = "./agents/KubernetesAIAgent/Dockerfile";
 const BUILD_JOB = `${IMAGE}-docker-image-build`;
 const MERGE_JOB = `${IMAGE}-docker-image-merge`;
+const RELEASE_MERGE_JOB = "merge-core-docker-images";
 const PR_BUILD_JOB = `docker-build-${IMAGE}`;
 const RELEASE_VERSION = "${{needs.read-version.outputs.major_minor}}";
 const PLATFORMS = ["linux/amd64", "linux/arm64"];
@@ -961,8 +962,8 @@ describe("release.yml: the Kubernetes AI agent image", () => {
       merges.map((merge) => {
         return merge.job;
       }),
-    ).toEqual([MERGE_JOB]);
-    expect(needsOf(jobs[MERGE_JOB])).toEqual(
+    ).toEqual([RELEASE_MERGE_JOB]);
+    expect(needsOf(jobs[RELEASE_MERGE_JOB])).toEqual(
       expect.arrayContaining([BUILD_JOB, "read-version"]),
     );
     expect(mergedTags(merges[0].command)).toEqual([
@@ -970,7 +971,7 @@ describe("release.yml: the Kubernetes AI agent image", () => {
       "enterprise-${SANITIZED_VERSION}",
     ]);
     expect(
-      commandsMentioning(jobs[MERGE_JOB], "VERSION=").join("\n"),
+      commandsMentioning(jobs[RELEASE_MERGE_JOB], "VERSION=").join("\n"),
     ).toContain(`VERSION="${RELEASE_VERSION}"`);
   });
 
@@ -984,11 +985,7 @@ describe("release.yml: the Kubernetes AI agent image", () => {
       expect.arrayContaining([IMAGE, "app"]),
     );
     expect(needsOf(push)).toEqual(
-      expect.arrayContaining([
-        MERGE_JOB,
-        "app-docker-image-merge",
-        ...RELEASE_E2E_JOBS,
-      ]),
+      expect.arrayContaining([RELEASE_MERGE_JOB, ...RELEASE_E2E_JOBS]),
     );
 
     const commands = commandsMentioning(push, "imagetools create").join("\n");
@@ -999,7 +996,7 @@ describe("release.yml: the Kubernetes AI agent image", () => {
   });
 
   test("generate-sboms names its merge, so an SBOM is never taken of a tag that was not pushed", () => {
-    expect(needsOf(jobs["generate-sboms"])).toContain(MERGE_JOB);
+    expect(needsOf(jobs["generate-sboms"])).toContain(RELEASE_MERGE_JOB);
   });
 });
 
@@ -1022,7 +1019,11 @@ describe("release.yml: the charts are published after the images they install", 
     const waitsFor = ancestorsOf(jobs, "helm-chart-deploy");
 
     expect(needsOf(jobs["helm-chart-deploy"])).toContain("push-release-tags");
-    for (const job of [MERGE_JOB, "push-release-tags", ...RELEASE_E2E_JOBS]) {
+    for (const job of [
+      RELEASE_MERGE_JOB,
+      "push-release-tags",
+      ...RELEASE_E2E_JOBS,
+    ]) {
       expect({ job, waitedFor: waitsFor.has(job) }).toEqual({
         job,
         waitedFor: true,

@@ -143,6 +143,27 @@ describe("GoreleaserTargets.js", () => {
     expect(Array.from(seen).sort()).toEqual(allTargets);
   });
 
+  test("release.yml terraform-provider-build matrix shards partition all 19 targets with no overlap", () => {
+    const release = yaml.load(
+      fs.readFileSync(
+        path.join(REPO_ROOT, ".github/workflows/release.yml"),
+        "utf8",
+      ),
+    );
+    const matrix =
+      release.jobs["terraform-provider-build"].strategy.matrix.include;
+    const allTargets = parseTargetsFromConfig(realYaml);
+    const seen = [];
+    for (const entry of matrix) {
+      const shardTargets = entry.targets.split(",").map((t) => {
+        return t.trim();
+      });
+      seen.push(...shardTargets);
+    }
+    expect(new Set(seen).size).toBe(seen.length);
+    expect([...seen].sort()).toEqual(allTargets);
+  });
+
   test("renderShardConfig rejects unknown or empty targets and handles configs without ignore:", () => {
     expect(() => {
       renderShardConfig(realYaml, []);

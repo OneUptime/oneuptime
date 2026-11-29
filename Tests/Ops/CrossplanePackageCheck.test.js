@@ -252,19 +252,46 @@ function usesAction(name) {
 }
 
 describe("the release checks both packages before it publishes them", () => {
-  const job = readYaml(RELEASE).jobs["publish-crossplane-provider"];
+  const release = readYaml(RELEASE);
+  const job = release.jobs["publish-crossplane-provider"];
   const steps = job.steps;
+  const e2eCaller = release.jobs["crossplane-provider-e2e"];
+  const crossplaneSteps = readYaml(CROSSPLANE).jobs["crossplane-e2e"].steps;
 
-  test("after building them, with QEMU for the binary of the other platform", () => {
-    const build = stepIndex(steps, runs("build-package.sh"));
+  test("after downloading both built packages, with QEMU for the binary of the other platform", () => {
+    // crossplane-provider-e2e builds both amd64 and arm64 packages on `release`
+    // and uploads them for publish-crossplane-provider to verify and publish.
+    expect(e2eCaller.with.upload_packages).toBe(true);
+    const arm64Build = crossplaneSteps.find((step) => {
+      return (
+        stepCommand(step).includes("build-package.sh") &&
+        stepCommand(step).includes("--platforms linux/arm64")
+      );
+    });
+    expect(arm64Build).toBeDefined();
+    const upload = crossplaneSteps.find((step) => {
+      return (
+        typeof step.uses === "string" &&
+        step.uses.startsWith("actions/upload-artifact@") &&
+        String((step.with || {}).name || "").startsWith(
+          "crossplane-provider-packages-",
+        )
+      );
+    });
+    expect(upload).toBeDefined();
+
+    const download = stepIndex(steps, usesAction("actions/download-artifact"));
     const qemu = stepIndex(steps, usesAction("docker/setup-qemu-action"));
     const checkStep = stepIndex(steps, runs("check-package.sh"));
 
-    expect(build).toBeGreaterThan(-1);
-    expect(qemu).toBeGreaterThan(build);
+    expect(download).toBeGreaterThan(-1);
+    expect(steps[download].with.name).toBe(
+      `crossplane-provider-packages-${e2eCaller.with.release_run_id}`,
+    );
+    expect(steps[download].with.path).toBe("Crossplane/packages");
+    expect(qemu).toBeGreaterThan(download);
     expect(checkStep).toBeGreaterThan(qemu);
-    // Every platform the build makes is checked, and started.
-    expect(stepCommand(steps[build])).not.toContain("--platforms");
+    // Every platform's package is checked, and started.
     expect(stepCommand(steps[checkStep])).not.toContain("--platforms");
     expect(stepCommand(steps[checkStep])).toContain("--run");
     expect(steps[qemu].with.platforms).toBe("arm64");
