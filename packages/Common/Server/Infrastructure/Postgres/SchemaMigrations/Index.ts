@@ -1236,6 +1236,7 @@ import { BackfillShownImages1809187821479 } from "./1809187821479-BackfillShownI
 import { AddMonitorTemplateChangePolicyAndRule1809187821500 } from "./1809187821500-AddMonitorTemplateChangePolicyAndRule";
 import { AddFormFollowUps1809188000000 } from "./1809188000000-AddFormFollowUps";
 import { AddMonitorStatusTimelinePausedBy1809188011433 } from "./1809188011433-AddMonitorStatusTimelinePausedBy";
+import { AddMonitorReleasedFromNetworkAlertPolicy1809188021541 } from "./1809188021541-AddMonitorReleasedFromNetworkAlertPolicy";
 
 export default [
   InitialMigration,
@@ -2476,4 +2477,5 @@ export default [
   AddMonitorTemplateChangePolicyAndRule1809187821500,
   AddFormFollowUps1809188000000,
   AddMonitorStatusTimelinePausedBy1809188011433,
+  AddMonitorReleasedFromNetworkAlertPolicy1809188021541,
 ];
