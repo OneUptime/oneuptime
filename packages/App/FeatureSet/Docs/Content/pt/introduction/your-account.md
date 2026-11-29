@@ -44,6 +44,7 @@ Clique em **Editar: Usuário** e mude o que precisar:
 - **E-mail**: o endereço com que você entra. Se você o mudar, o OneUptime envia um link para o novo endereço, e o seu endereço muda assim que você o abrir. Até lá, você entra com o atual, e **Cancelar alteração** interrompe a alteração. O endereço de um administrador principal muda na hora. Se o link expirar, **Enviar o link novamente** envia um novo. Sempre que o seu endereço muda, o OneUptime envia um e-mail para o endereço que você tinha.
 - **Nome completo**: o nome que sua equipe vê em todo o OneUptime.
 - **Fuso horário**: o fuso horário em que o painel mostra e lê os horários, e o dos horários nas notificações enviadas a você.
+- **Formato da hora**: **12 horas** (5:14 PM) ou **24 horas** (17:14), para todos os horários que o painel mostra, gráficos incluídos, e para os horários nas notificações enviadas a você. **Automático (do seu navegador)**, o padrão, segue o seu navegador no painel, e as notificações usam então 12 horas.
 - **Idioma**: o idioma do painel em cada navegador em que você entra, e o dos seus acionamentos de plantão. Sem definir, seus acionamentos ficam em inglês e o painel segue o seu navegador.
 
 Clique em **Salvar alterações**.

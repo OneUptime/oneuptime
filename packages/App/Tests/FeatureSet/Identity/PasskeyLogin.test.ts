@@ -440,6 +440,7 @@ describe("passkey login", () => {
         isBlocked: true,
         profilePictureId: true,
         timezone: true,
+        clockFormat: true,
       },
       props: { isRoot: true },
     });

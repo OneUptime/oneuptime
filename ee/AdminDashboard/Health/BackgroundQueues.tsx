@@ -60,7 +60,10 @@ const countLabel: (value: unknown) => string = (value: unknown): string => {
   return parsed === null ? EMPTY_VALUE_MARK : parsed.toLocaleString();
 };
 
-// Pretty-print a failed job's finish time; falls back to a dash when unknown.
+/*
+ * Pretty-print a failed job's finish time, on the clock the admin chose in
+ * User Settings (else 24-hour); falls back to a dash when unknown.
+ */
 const formatTimestamp: (value: unknown) => string = (
   value: unknown,
 ): string => {
@@ -69,7 +72,7 @@ const formatTimestamp: (value: unknown) => string = (
   }
 
   try {
-    return OneUptimeDate.getDateAsLocalFormattedString(value, false, false);
+    return OneUptimeDate.getDateAsLocalFormattedString(value, false);
   } catch {
     return EMPTY_VALUE_MARK;
   }

@@ -34,15 +34,18 @@ Pure Storage는 2026년 2월에 이름을 **Everpure**로 바꿨습니다. Flash
 
 ```mermaid title="어레이에서 OneUptime까지"
 flowchart TB
-    collector["Collector"] -->|"FlashArray,<br/>Purity//FA 6.7+"| array["어레이,<br/>포트 443"]
+    collector["Collector"] -->|"FlashArray,<br/>Purity//FA<br/>6.7+"| array["어레이,<br/>포트 443"]
     collector -->|"이전 FlashArray,<br/>FlashBlade"| exporter["Pure<br/>익스포터"]
     exporter -->|"API 토큰"| array
     collector -->|"ONTAP"| harvest["NetApp<br/>Harvest"]
     harvest -->|"읽기 전용 사용자,<br/>REST API"| cluster["클러스터,<br/>포트 443"]
+    array ~~~ nodes
+    collector -->|"SNMP"| nodes["PowerScale의<br/>각 노드,<br/>UDP 161"]
     collector -->|"OTLP"| oneuptime["OneUptime"]
-    collector -->|"PowerStore"| dell["Dell's<br/>exporter"]
-    dell -->|"user and password"| array
-    array -->|"syslog, port 5514"| syslog["Syslog collector"]
+    cluster ~~~ dell
+    collector -->|"PowerStore"| dell["Dell<br/>익스포터"]
+    dell -->|"사용자 이름과<br/>비밀번호,<br/>REST API"| powerstore["PowerStore<br/>클러스터,<br/>포트 443"]
+    powerstore -->|"syslog,<br/>포트 5514"| syslog["syslog<br/>수집기"]
     syslog -->|"OTLP"| oneuptime
 ```
 

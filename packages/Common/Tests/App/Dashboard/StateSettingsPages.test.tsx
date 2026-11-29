@@ -79,6 +79,7 @@ import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
 import Route from "../../../Types/API/Route";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
+import GlossaryTerm from "../../../Types/Docs/GlossaryTerm";
 import { StateListType, STATE_LISTS } from "../../../Utils/StateOrder";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelListCache from "../../../UI/Utils/ModelListCache";
@@ -127,6 +128,11 @@ interface PageCase {
   modelType: { new (): BaseModel };
   id: string;
   flags: Array<string>;
+  /*
+   * The Glossary term its title marks, where a newcomer first meets the
+   * word (#6935): Monitor Statuses says what a monitor status is.
+   */
+  titleGlossaryTerm?: GlossaryTerm | undefined;
 }
 
 const PAGES: Array<PageCase> = [
@@ -162,6 +168,7 @@ const PAGES: Array<PageCase> = [
     modelType: MonitorStatus,
     id: "monitor-status-table",
     flags: ["isOperationalState", "isOfflineState"],
+    titleGlossaryTerm: GlossaryTerm.MonitorStatus,
   },
   {
     type: StateListType.IncidentSeverity,
@@ -330,6 +337,10 @@ describe.each(PAGES)("$type settings page", (pageCase: PageCase) => {
     expect(lastTable()["cardProps"]).toEqual({
       title: copyOf(pageCase).title,
       description: copyOf(pageCase).description,
+      // Its word defined where a newcomer first meets it, on its page alone.
+      ...(pageCase.titleGlossaryTerm
+        ? { titleGlossaryTerm: pageCase.titleGlossaryTerm }
+        : {}),
     });
   });
 
