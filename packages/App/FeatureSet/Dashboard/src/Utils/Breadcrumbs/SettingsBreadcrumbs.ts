@@ -120,7 +120,7 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_AI_LOGS, [
       "Project",
       "Settings",
-      "AI Logs",
+      "AI Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_MCP_SERVER, [
       "Project",

@@ -26,7 +26,7 @@ import {
  * suites read it without a browser.
  */
 
-export const RESOURCE_AI_LOGS_PAGE_TITLE: string = translationKey("AI Logs");
+export const RESOURCE_AI_LOGS_PAGE_TITLE: string = translationKey("AI Activity");
 
 export const RESOURCE_AI_LOGS_EMPTY_TITLE: string =
   translationKey("Nothing yet");

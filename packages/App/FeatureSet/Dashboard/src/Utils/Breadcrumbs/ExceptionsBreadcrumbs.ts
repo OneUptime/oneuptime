@@ -102,7 +102,7 @@ export function getExceptionsBreadcrumbs(
       "Project",
       "Exceptions",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_AI_SETTINGS, [
       "Project",

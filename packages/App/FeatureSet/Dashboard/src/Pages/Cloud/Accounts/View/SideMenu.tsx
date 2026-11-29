@@ -114,7 +114,7 @@ const CloudAccountSideMenu: FunctionComponent<ComponentProps> = (
       <SideMenuSection title="AI">
         <SideMenuItem
           link={{
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.CLOUD_ACCOUNT_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },

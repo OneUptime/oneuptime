@@ -31,7 +31,7 @@ const TracesAISideMenu: FunctionComponent = (): ReactElement => {
         },
         {
           link: {
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.TRACES_AI_LOGS] as Route,
             ),

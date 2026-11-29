@@ -183,7 +183,7 @@ const DockerSwarmClusterSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.DOCKER_SWARM_CLUSTER_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },

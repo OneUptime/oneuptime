@@ -378,7 +378,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.INCIDENT_VIEW_AI_LOGS,
         section: "Notifications",
-        title: "AI Logs",
+        title: "AI Activity",
+        formerTitles: ["AI Logs"],
       },
       {
         page: PageMap.INCIDENT_VIEW_INTERNAL_NOTE,
@@ -469,7 +470,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.ALERT_VIEW_AI_LOGS,
         section: "Notifications",
-        title: "AI Logs",
+        title: "AI Activity",
+        formerTitles: ["AI Logs"],
       },
       {
         page: PageMap.ALERT_VIEW_CUSTOM_FIELDS,
@@ -701,7 +703,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.SCHEDULED_MAINTENANCE_VIEW_AI_LOGS,
         section: "Notifications",
-        title: "AI Logs",
+        title: "AI Activity",
+        formerTitles: ["AI Logs"],
       },
       {
         page: PageMap.SCHEDULED_MAINTENANCE_INTERNAL_NOTE,
@@ -859,7 +862,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         keywords: ["install agent"],
       },
       { page: PageMap.HOST_VIEW_AI_INSIGHTS, section: "AI", title: "Insights" },
-      { page: PageMap.HOST_VIEW_AI_LOGS, section: "AI", title: "Logs" },
+      {
+        page: PageMap.HOST_VIEW_AI_LOGS,
+        section: "AI",
+        title: "Activity",
+        formerTitles: ["Logs"],
+      },
       { page: PageMap.HOST_VIEW_AI_AGENT, section: "AI", title: "AI agent" },
       {
         page: PageMap.HOST_VIEW_METRICS,
@@ -1700,7 +1708,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.DATABASE_SERVER_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.DATABASE_SERVER_VIEW_AI_AGENT,
@@ -2023,7 +2032,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.KUBERNETES_CLUSTER_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.KUBERNETES_CLUSTER_VIEW_AI_AGENT,
@@ -2232,7 +2242,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "AI",
         title: "Insights",
       },
-      { page: PageMap.DOCKER_HOST_VIEW_AI_LOGS, section: "AI", title: "Logs" },
+      {
+        page: PageMap.DOCKER_HOST_VIEW_AI_LOGS,
+        section: "AI",
+        title: "Activity",
+        formerTitles: ["Logs"],
+      },
       {
         page: PageMap.DOCKER_HOST_VIEW_AI_AGENT,
         section: "AI",
@@ -2362,7 +2377,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.DOCKER_SWARM_CLUSTER_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.DOCKER_SWARM_CLUSTER_VIEW_AI_AGENT,
@@ -2499,7 +2515,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "AI",
         title: "Insights",
       },
-      { page: PageMap.PODMAN_HOST_VIEW_AI_LOGS, section: "AI", title: "Logs" },
+      {
+        page: PageMap.PODMAN_HOST_VIEW_AI_LOGS,
+        section: "AI",
+        title: "Activity",
+        formerTitles: ["Logs"],
+      },
       {
         page: PageMap.PODMAN_HOST_VIEW_AI_AGENT,
         section: "AI",
@@ -2780,7 +2801,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.CLOUD_ACCOUNT_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.CLOUD_ACCOUNT_VIEW_AI_AGENT,
@@ -2948,7 +2970,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.PROXMOX_CLUSTER_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.PROXMOX_CLUSTER_VIEW_AI_AGENT,
@@ -3057,7 +3080,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.OPENSTACK_CLOUD_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.OPENSTACK_CLOUD_VIEW_AI_AGENT,
@@ -3272,7 +3296,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.VMWARE_VCENTER_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.VMWARE_VCENTER_VIEW_AI_AGENT,
@@ -3407,7 +3432,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.XCP_NG_POOL_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.XCP_NG_POOL_VIEW_AI_AGENT,
@@ -3515,7 +3541,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "AI",
         title: "Insights",
       },
-      { page: PageMap.CEPH_CLUSTER_VIEW_AI_LOGS, section: "AI", title: "Logs" },
+      {
+        page: PageMap.CEPH_CLUSTER_VIEW_AI_LOGS,
+        section: "AI",
+        title: "Activity",
+        formerTitles: ["Logs"],
+      },
       {
         page: PageMap.CEPH_CLUSTER_VIEW_AI_AGENT,
         section: "AI",

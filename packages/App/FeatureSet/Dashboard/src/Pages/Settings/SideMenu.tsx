@@ -198,10 +198,11 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
       title: "AI",
       items: [
         /*
-         * First, and outside the billing-only items below: the project's AI
-         * switches must be reachable on every install.
+         * General & Guardrails: the project's AI switches and limits, always
+         * reachable on every install.
          */
         {
+          groupLabel: "General & Guardrails",
           link: {
             title: "AI Features",
             to: RouteUtil.populateRouteParams(
@@ -210,23 +211,20 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           },
           icon: IconProp.Sparkles,
         },
+        /*
+         * Models & Credits: the LLM providers powering OneUptime AI and, when
+         * billing is on, the project's AI credits balance.
+         */
         {
+          groupLabel: "Models & Credits",
           link: {
             title: "LLM Providers",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_AI_LLM_PROVIDERS] as Route,
             ),
           },
+          subtitle: "Models powering OneUptime AI",
           icon: IconProp.Brain,
-        },
-        {
-          link: {
-            title: "External MCP Servers",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS] as Route,
-            ),
-          },
-          icon: IconProp.PuzzlePiece,
         },
         ...(BILLING_ENABLED
           ? [
@@ -241,7 +239,38 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               },
             ]
           : []),
+        /*
+         * MCP: Inbound vs Outbound — clearly separating OneUptime's own MCP
+         * Server (inbound: external AI clients connect here) from External MCP
+         * Servers (outbound: tools OneUptime AI calls).
+         */
         {
+          groupLabel: "MCP: Inbound & Outbound",
+          link: {
+            title: "MCP Server",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_MCP_SERVER] as Route,
+            ),
+          },
+          subtitle: "Inbound — connect external AI clients",
+          icon: IconProp.Terminal,
+        },
+        {
+          link: {
+            title: "External MCP Servers",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS] as Route,
+            ),
+          },
+          subtitle: "Outbound — tools for OneUptime AI",
+          icon: IconProp.PuzzlePiece,
+        },
+        /*
+         * Outcomes & Activity: measured AI results first, then the full record
+         * of every OneUptime AI call behind them.
+         */
+        {
+          groupLabel: "Outcomes & Activity",
           link: {
             title: "AI Results",
             to: RouteUtil.populateRouteParams(
@@ -252,21 +281,12 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
         },
         {
           link: {
-            title: "AI Logs",
+            title: "AI Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_AI_LOGS] as Route,
             ),
           },
-          icon: IconProp.Logs,
-        },
-        {
-          link: {
-            title: "MCP Server",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.SETTINGS_MCP_SERVER] as Route,
-            ),
-          },
-          icon: IconProp.Terminal,
+          icon: IconProp.QueueList,
         },
       ],
     },

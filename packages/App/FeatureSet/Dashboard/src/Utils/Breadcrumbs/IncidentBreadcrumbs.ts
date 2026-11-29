@@ -142,7 +142,7 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Incidents",
       "View Incident",
-      "AI Logs",
+      "AI Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENT_VIEW_SLA, [
       "Project",
@@ -410,7 +410,7 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Incidents",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_AI, [
       "Project",
