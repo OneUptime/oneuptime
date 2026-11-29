@@ -124,7 +124,7 @@ OneUptime 为常见的 VMware 问题提供 26 个模板，**警报内容** 列�
 | VM Memory Saturation | 虚拟机 | 警告 | `vcenter.vm.memory.utilization`，按 VM 取 Avg | 高于其内存的 90%：客户机即将开始换页 | 达到或低于 81% |
 | VM Memory Ballooning | 虚拟机 | 警告 | `vcenter.vm.memory.ballooned`，按 VM 取 Max | 高于 0：主机内存不足，正在从这个客户机收回内存 | 恢复为 0 |
 | VM Memory Swapping | 虚拟机 | 严重 | `oneuptime.vmware.vm.memory.swap_out.rate`，按 VM 取 Max | 高于 0：主机现在正在把 VM 的内存换出到磁盘。之前内存压力遗留在交换文件中的内存不会触发它：请参阅 [已换出的内存不等于正在交换](/docs/telemetry/vmware#已换出的内存不等于正在交换) | 恢复为 0，或 VM 停止报告后 |
-| VM Swapped Memory High | 虚拟机 | 警告 | `vcenter.vm.memory.swapped`，按 VM 取 Max | 高于 1024 MiB：VM 有超过 1 GiB 的内存位于主机交换文件中。现在并没有在交换，但客户机读回这么多内存时会卡顿 | 达到或低于 1024 MiB |
+| VM Swapped Memory High | 虚拟机 | 警告 | `vcenter.vm.memory.swapped`，按 VM 取 Max | 高于 1024 MiB：VM 有超过 1 GiB 的内存位于主机交换文件中。现在并没有在交换，但客户机读回这么多内存时会卡顿 | 达到或低于 921.6 MiB |
 | VM Disk Latency High | 虚拟机 | 警告 | `vcenter.vm.disk.latency.max`，按 VM 取 Max | 高于 50 ms：客户机中的应用程序 I/O 超时 | 达到或低于 45 ms |
 | VM Disk Usage High | 虚拟机 | 警告 | `vcenter.vm.disk.utilization`，按 VM 取 Avg | 已占用其预配存储的 90% 以上：精简置备的 VM 即将占满其全部大小 | 达到或低于 81% |
 | Datastore Capacity Warning | 数据存储 | 警告 | `vcenter.datastore.disk.utilization`，按 `resource.vcenter.datastore.name` 取 Avg | 高于 80%：一个提前的警告，因为精简磁盘和快照会很快用完剩余空间 | 达到或低于 72% |

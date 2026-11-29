@@ -124,7 +124,7 @@ OneUptime には VMware のよくある問題向けに 26 個のテンプレー�
 | VM Memory Saturation | 仮想マシン | 警告 | `vcenter.vm.memory.utilization`、VM ごとに Avg | メモリの 90% を超える: ゲストがページングを始める寸前 | 81% 以下 |
 | VM Memory Ballooning | 仮想マシン | 警告 | `vcenter.vm.memory.ballooned`、VM ごとに Max | 0 を超える: ホストのメモリが不足し、このゲストからメモリを取り戻している | 0 に戻る |
 | VM Memory Swapping | 仮想マシン | 重大 | `oneuptime.vmware.vm.memory.swap_out.rate`、VM ごとに Max | 0 を超える: ホストが今 VM のメモリをディスクへスワップアウトしている。以前のメモリの逼迫からスワップファイルに残っているメモリでは発報しない。[スワップ済みのメモリはスワップ中ではない](/docs/telemetry/vmware#スワップ済みのメモリはスワップ中ではない) を参照 | 0 に戻る、または VM が報告を停止する |
-| VM Swapped Memory High | 仮想マシン | 警告 | `vcenter.vm.memory.swapped`、VM ごとに Max | 1024 MiB を超える: VM のメモリのうち 1 GiB を超える量がホストのスワップファイルにある。今スワップしているわけではないが、それだけの量を読み戻すゲストはその間停止する | 1024 MiB 以下 |
+| VM Swapped Memory High | 仮想マシン | 警告 | `vcenter.vm.memory.swapped`、VM ごとに Max | 1024 MiB を超える: VM のメモリのうち 1 GiB を超える量がホストのスワップファイルにある。今スワップしているわけではないが、それだけの量を読み戻すゲストはその間停止する | 921.6 MiB 以下 |
 | VM Disk Latency High | 仮想マシン | 警告 | `vcenter.vm.disk.latency.max`、VM ごとに Max | 50 ms を超える: ゲスト内のアプリケーションで I/O がタイムアウトする | 45 ms 以下 |
 | VM Disk Usage High | 仮想マシン | 警告 | `vcenter.vm.disk.utilization`、VM ごとに Avg | プロビジョニングしたストレージの 90% を超えて使用: シンプロビジョニングの VM が全サイズを確保しようとしている | 81% 以下 |
 | Datastore Capacity Warning | データストア | 警告 | `vcenter.datastore.disk.utilization`、`resource.vcenter.datastore.name` ごとに Avg | 80% を超える: シンディスクとスナップショットが残りをすぐに使い切るため、早めの警告 | 72% 以下 |

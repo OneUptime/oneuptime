@@ -68778,7 +68778,7 @@
   "How much of the virtual machine's memory sits in the ESXi host's swap file, in MiB. ESXi keeps a swapped page there until the guest touches it, so a few MiB can stay for weeks after the memory pressure is gone: an amount is not swapping now. VM Swap Out Rate says whether the host is swapping now.": "가상 머신의 메모리 중 ESXi 호스트의 스왑 파일에 있는 양(MiB)입니다. ESXi는 게스트가 접근할 때까지 스왑된 페이지를 그대로 두므로, 메모리 압박이 사라진 뒤에도 몇 MiB가 몇 주 동안 남아 있을 수 있습니다. 양이 있다고 해서 지금 스왑 중인 것은 아닙니다. 호스트가 지금 스왑 중인지는 VM 스왑 아웃 속도에서 알 수 있습니다.",
   "Instead of: {{value}}": "기존 값: {{value}}",
   "It fires on any memory in the host's swap file, which ESXi keeps for weeks after memory pressure has gone. Update it to fire only while the host is swapping memory out now.": "이 모니터는 호스트의 스왑 파일에 메모리가 조금이라도 있으면 발생합니다. ESXi는 메모리 압박이 사라진 뒤에도 그 메모리를 몇 주 동안 유지합니다. 호스트가 지금 메모리를 스왑 아웃하는 동안에만 발생하도록 업데이트하세요.",
-  "It will read how fast the host swaps memory out, instead of how much memory sits in the swap file. Its thresholds, incidents, alerts and who is told stay as they are.": "스왑 파일에 있는 메모리 양 대신 호스트가 메모리를 스왑 아웃하는 속도를 읽게 됩니다. 임계값, 인시던트, 경고, 알림 대상은 그대로 유지됩니다.",
+  "It will read how fast the host swaps memory out, instead of how much memory sits in the swap file. Its thresholds, incidents, alerts and who is told stay as they are.": "스왑 파일에 있는 메모리 양 대신 호스트가 메모리를 스왑 아웃하는 속도를 읽게 됩니다. 임계값, 인시던트, 경고, 알릴 대상은 그대로 유지됩니다.",
   "Latest report": "최신 보고",
   "Measured by vSphere": "vSphere에서 측정",
   "Memory Swap Rate Source": "메모리 스왑 속도 출처",

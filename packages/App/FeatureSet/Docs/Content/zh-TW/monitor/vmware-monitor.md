@@ -124,7 +124,7 @@ OneUptime 為常見的 VMware 問題提供 26 個範本，**告警內容** 清�
 | VM Memory Saturation | 虛擬機器 | 警告 | `vcenter.vm.memory.utilization`，依 VM 取 Avg | 高於其記憶體的 90%：客體即將開始分頁 | 達到或低於 81% |
 | VM Memory Ballooning | 虛擬機器 | 警告 | `vcenter.vm.memory.ballooned`，依 VM 取 Max | 高於 0：主機記憶體不足，正在從這個客體收回記憶體 | 恢復為 0 |
 | VM Memory Swapping | 虛擬機器 | 嚴重 | `oneuptime.vmware.vm.memory.swap_out.rate`，依 VM 取 Max | 高於 0：主機目前正在把 VM 的記憶體置換出到磁碟。先前記憶體壓力遺留在置換檔中的記憶體不會觸發它：請參閱 [已置換出的記憶體不等於正在置換](/docs/telemetry/vmware#已置換出的記憶體不等於正在置換) | 恢復為 0，或 VM 停止回報後 |
-| VM Swapped Memory High | 虛擬機器 | 警告 | `vcenter.vm.memory.swapped`，依 VM 取 Max | 高於 1024 MiB：VM 有超過 1 GiB 的記憶體位於主機置換檔中。目前並沒有在置換，但客體讀回這麼多記憶體時會停頓 | 達到或低於 1024 MiB |
+| VM Swapped Memory High | 虛擬機器 | 警告 | `vcenter.vm.memory.swapped`，依 VM 取 Max | 高於 1024 MiB：VM 有超過 1 GiB 的記憶體位於主機置換檔中。目前並沒有在置換，但客體讀回這麼多記憶體時會停頓 | 達到或低於 921.6 MiB |
 | VM Disk Latency High | 虛擬機器 | 警告 | `vcenter.vm.disk.latency.max`，依 VM 取 Max | 高於 50 ms：客體中的應用程式 I/O 逾時 | 達到或低於 45 ms |
 | VM Disk Usage High | 虛擬機器 | 警告 | `vcenter.vm.disk.utilization`，依 VM 取 Avg | 已佔用其佈建儲存的 90% 以上：精簡佈建的 VM 即將佔滿其全部大小 | 達到或低於 81% |
 | Datastore Capacity Warning | 資料存放區 | 警告 | `vcenter.datastore.disk.utilization`，依 `resource.vcenter.datastore.name` 取 Avg | 高於 80%：一個提前的警告，因為精簡磁碟和快照會很快用完剩餘空間 | 達到或低於 72% |

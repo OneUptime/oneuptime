@@ -124,7 +124,7 @@ OneUptime은 흔한 VMware 문제를 위한 템플릿 26개를 제공하며, **�
 | VM Memory Saturation | 가상 머신 | 경고 | `vcenter.vm.memory.utilization`, VM별 Avg | 메모리의 90% 초과: 게스트가 곧 페이징을 시작함 | 81% 이하 |
 | VM Memory Ballooning | 가상 머신 | 경고 | `vcenter.vm.memory.ballooned`, VM별 Max | 0 초과: 호스트의 메모리가 부족해 이 게스트에서 회수하고 있음 | 다시 0 |
 | VM Memory Swapping | 가상 머신 | 심각 | `oneuptime.vmware.vm.memory.swap_out.rate`, VM별 Max | 0 초과: 호스트가 지금 VM의 메모리를 디스크로 스왑 아웃하고 있음. 이전 메모리 압박으로 스왑 파일에 남은 메모리로는 발생하지 않음: [스왑된 메모리는 지금 스왑 중인 것이 아님](/docs/telemetry/vmware#스왑된-메모리는-지금-스왑-중인-것이-아님) 참고 | 다시 0, 또는 VM이 보고를 멈출 때 |
-| VM Swapped Memory High | 가상 머신 | 경고 | `vcenter.vm.memory.swapped`, VM별 Max | 1024 MiB 초과: VM 메모리 중 1 GiB가 넘는 양이 호스트의 스왑 파일에 있음. 지금 스왑 중인 것은 아니지만, 그만큼을 다시 읽는 게스트는 그동안 멈춤 | 1024 MiB 이하 |
+| VM Swapped Memory High | 가상 머신 | 경고 | `vcenter.vm.memory.swapped`, VM별 Max | 1024 MiB 초과: VM 메모리 중 1 GiB가 넘는 양이 호스트의 스왑 파일에 있음. 지금 스왑 중인 것은 아니지만, 그만큼을 다시 읽는 게스트는 그동안 멈춤 | 921.6 MiB 이하 |
 | VM Disk Latency High | 가상 머신 | 경고 | `vcenter.vm.disk.latency.max`, VM별 Max | 50 ms 초과: 게스트의 애플리케이션에서 I/O 시간 초과가 남 | 45 ms 이하 |
 | VM Disk Usage High | 가상 머신 | 경고 | `vcenter.vm.disk.utilization`, VM별 Avg | 프로비저닝된 스토리지의 90% 초과 사용: 씬 프로비저닝 VM이 곧 전체 크기를 차지함 | 81% 이하 |
 | Datastore Capacity Warning | 데이터스토어 | 경고 | `vcenter.datastore.disk.utilization`, `resource.vcenter.datastore.name` 별 Avg | 80% 초과: 씬 디스크와 스냅샷이 나머지를 빠르게 쓰므로 미리 보내는 경고 | 72% 이하 |
@@ -152,7 +152,7 @@ OneUptime은 흔한 VMware 문제를 위한 템플릿 26개를 제공하며, **�
 
 ### 스왑 아웃 속도 이전에 만든 모니터
 
-VM Memory Swapping과 Resource Pool Memory Swapped는 예전에는 스왑된 메모리가 조금이라도 있으면 발생했기 때문에(`vcenter.vm.memory.swapped` 또는 `vcenter.resource_pool.memory.swapped`가 0 초과), 메모리 압박이 사라진 뒤에도 몇 주 동안 담당자를 호출했습니다. 둘 중 하나로 만든 모니터는 자동으로 바뀌지 않습니다. 그 모니터의 **개요**와 **기준** 페이지는 무엇으로 발생하는지 보여 주고 **'현재 스왑'으로 업데이트**를 제공합니다. 이를 사용하면 대신 스왑 아웃 속도를 읽게 되며, 임계값, 인시던트, 경고, 알림 대상은 그대로 유지됩니다. **권장 사항**은 이를 템플릿으로 계산하므로 템플릿이 두 번 제공되지 않습니다.
+VM Memory Swapping과 Resource Pool Memory Swapped는 예전에는 스왑된 메모리가 조금이라도 있으면 발생했기 때문에(`vcenter.vm.memory.swapped` 또는 `vcenter.resource_pool.memory.swapped`가 0 초과), 메모리 압박이 사라진 뒤에도 몇 주 동안 담당자를 호출했습니다. 둘 중 하나로 만든 모니터는 자동으로 바뀌지 않습니다. 그 모니터의 **개요**와 **기준** 페이지는 무엇으로 발생하는지 보여 주고 **'현재 스왑'으로 업데이트**를 제공합니다. 이를 사용하면 대신 스왑 아웃 속도를 읽게 되며, 임계값, 인시던트, 경고, 알릴 대상은 그대로 유지됩니다. **권장 사항**은 이를 템플릿으로 계산하므로 템플릿이 두 번 제공되지 않습니다.
 
 ## 수집되는 메트릭
 
