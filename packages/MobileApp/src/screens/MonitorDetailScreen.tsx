@@ -1,11 +1,13 @@
-import React from "react";
+import React, { useContext, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   View,
   ScrollView,
   RefreshControl,
 } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { useTheme } from "../theme";
 import { spacing } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
@@ -13,6 +15,7 @@ import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import { useRefresh } from "../hooks/useRefresh";
 import { useNow } from "../hooks/useNow";
+import { useHaptics } from "../hooks/useHaptics";
 import QueryErrorNotice from "../components/QueryErrorNotice";
 import RecordOwnersAndLabels from "../components/RecordOwnersAndLabels";
 import {
@@ -24,6 +27,7 @@ import {
 import { rgbToHex, withAlpha } from "../utils/color";
 import { formatDateTime, formatRelativeTime } from "../utils/date";
 import { formatElapsed, toTimestamp } from "../utils/duration";
+import { getFriendlyErrorMessage } from "../utils/error";
 import {
   getMonitorRowStatus,
   type MonitorRowStatus,
@@ -35,12 +39,16 @@ import {
   type MonitorStatusGuidance,
 } from "../monitors/statusGuidance";
 import type { MonitorsStackParamList } from "../navigation/types";
-import type { MonitorStatusTimelineItem } from "../api/monitors";
+import {
+  setMonitorActiveMonitoringDisabled,
+  type MonitorStatusTimelineItem,
+} from "../api/monitors";
 import AppText from "../components/AppText";
 import Banner from "../components/Banner";
 import Card from "../components/Card";
 import CurrentlyActiveBadge from "../components/CurrentlyActiveBadge";
 import FeedTimeline from "../components/FeedTimeline";
+import GradientButton from "../components/GradientButton";
 import LiveElapsed from "../components/LiveElapsed";
 import SectionHeader from "../components/SectionHeader";
 import SkeletonCard from "../components/SkeletonCard";
@@ -233,6 +241,10 @@ export default function MonitorDetailScreen({
   const { theme } = useTheme();
   const bottomPadding: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
+  // Optional: MonitorDetailScreen tests render without a QueryClientProvider.
+  const queryClient: QueryClient | undefined = useContext(QueryClientContext);
+  const { successFeedback, errorFeedback } = useHaptics();
+  const [togglingMonitoring, setTogglingMonitoring] = useState(false);
   // When a first result turns overdue, the screen says so without a reload.
   const now: number = useNow();
 
@@ -335,6 +347,68 @@ export default function MonitorDetailScreen({
     rowStatus,
   });
   const descriptionText: string = toPlainText(monitor.description);
+  const isMonitoringPaused: boolean = Boolean(monitor.disableActiveMonitoring);
+
+  const applyMonitoringToggle: (
+    nextDisabled: boolean,
+  ) => Promise<void> = async (nextDisabled: boolean): Promise<void> => {
+    if (togglingMonitoring) {
+      return;
+    }
+    const queryKey: string[] = ["monitor", projectId, monitorId];
+    const previousData: unknown = queryClient?.getQueryData(queryKey);
+    if (queryClient) {
+      queryClient.setQueryData(queryKey, {
+        ...monitor,
+        disableActiveMonitoring: nextDisabled,
+      });
+    }
+    setTogglingMonitoring(true);
+    try {
+      await setMonitorActiveMonitoringDisabled(
+        projectId,
+        monitorId,
+        nextDisabled,
+      );
+      await successFeedback();
+      await Promise.allSettled([refetchMonitor(), refetchFeed()]);
+      await queryClient?.invalidateQueries({ queryKey: ["monitors"] });
+    } catch (err: unknown) {
+      if (queryClient && previousData !== undefined) {
+        queryClient.setQueryData(queryKey, previousData);
+      }
+      await errorFeedback();
+      Alert.alert(
+        nextDisabled
+          ? "Could not pause monitoring"
+          : "Could not resume monitoring",
+        getFriendlyErrorMessage(err),
+      );
+    } finally {
+      setTogglingMonitoring(false);
+    }
+  };
+
+  const handleToggleMonitoringPress: () => void = (): void => {
+    if (isMonitoringPaused) {
+      void applyMonitoringToggle(false);
+      return;
+    }
+
+    Alert.alert(
+      "Pause monitoring?",
+      "Active checks will stop for this monitor until you resume them.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Pause Monitoring",
+          onPress: (): void => {
+            void applyMonitoringToggle(true);
+          },
+        },
+      ],
+    );
+  };
 
   return (
     <ScrollView
@@ -362,6 +436,27 @@ export default function MonitorDetailScreen({
         state={rowStatus.text}
         stateColor={statusColor}
       />
+      <View
+        testID="monitor-monitoring-controls"
+        style={{ marginBottom: spacing.lg }}
+      >
+        <GradientButton
+          testID="monitor-toggle-active-monitoring"
+          label={isMonitoringPaused ? "Resume Monitoring" : "Pause Monitoring"}
+          accessibilityLabel={
+            isMonitoringPaused
+              ? "Resume active monitoring"
+              : "Pause active monitoring"
+          }
+          icon={
+            isMonitoringPaused ? "play-circle-outline" : "pause-circle-outline"
+          }
+          variant={isMonitoringPaused ? "tonal" : "secondary"}
+          loading={togglingMonitoring}
+          disabled={togglingMonitoring}
+          onPress={handleToggleMonitoringPress}
+        />
+      </View>
       {guidance ? (
         <Banner
           testID={guidance.testID}

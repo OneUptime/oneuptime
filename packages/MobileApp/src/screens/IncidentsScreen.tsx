@@ -37,6 +37,7 @@ import {
   type PaneScrollRestoration,
 } from "../navigation/paneState";
 import ScreenIntro from "../components/ScreenIntro";
+import GradientButton from "../components/GradientButton";
 import SearchFilterRow from "../components/filters/SearchFilterRow";
 import ActiveFilterBar from "../components/filters/ActiveFilterBar";
 import FilterSheet from "../components/filters/FilterSheet";
@@ -509,6 +510,19 @@ export default function IncidentsScreen({
         <ScreenIntro
           title="Incidents"
           description="One place to understand what needs your response."
+          action={
+            <GradientButton
+              testID="declare-incident-button"
+              label="Declare"
+              accessibilityLabel="Declare incident"
+              icon="add"
+              variant="tonal"
+              size="sm"
+              onPress={(): void => {
+                navigation.navigate("CreateIncident");
+              }}
+            />
+          }
         />
       ) : null}
       <ViewSwitch<Segment>

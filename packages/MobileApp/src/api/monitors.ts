@@ -377,3 +377,26 @@ export async function fetchInoperationalMonitorCount(
   );
   return response.data;
 }
+
+/**
+ * Pause (`disableActiveMonitoring: true`) or resume (`false`) active checks
+ * on a monitor so an on-call responder can silence a flapping check without
+ * leaving the mobile app.
+ */
+export async function setMonitorActiveMonitoringDisabled(
+  projectId: string,
+  monitorId: string,
+  disableActiveMonitoring: boolean,
+): Promise<void> {
+  await apiClient.put(
+    `/api/monitor/${monitorId}`,
+    {
+      data: {
+        disableActiveMonitoring,
+      },
+    },
+    {
+      headers: { tenantid: projectId },
+    },
+  );
+}
