@@ -92,6 +92,7 @@ import "./Jobs/IncidentEpisodeOwners/SendStateChangeNotification";
 import "./Jobs/IncidentPublicNote/SendNotificationToSubscribers";
 import "./Jobs/IncidentStateTimeline/SendNotificationToSubscribers";
 import "./Jobs/IncomingRequestMonitor/CheckHeartbeat";
+import "./Jobs/CronJobMonitor/CheckCronJobs";
 import "./Jobs/IncomingEmailMonitor/CheckOnlineStatus";
 
 /*
