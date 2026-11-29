@@ -23,7 +23,9 @@ import DataToProcess from "../../../../../Server/Utils/Monitor/DataToProcess";
 import MetricService, {
   MonitorCheckSummaryRow,
   MonitorPreviousCheckRow,
+  MonitorWindowAggregate,
 } from "../../../../../Server/Services/MetricService";
+import { aggregateSamplesInMemory } from "./MonitorWindowAggregateTestHelper";
 import { Statement } from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
 import logger from "../../../../../Server/Utils/Logger";
 import Monitor from "../../../../../Models/DatabaseModels/Monitor";
@@ -466,12 +468,12 @@ describe("every window of a step reads that step's rows", () => {
       reads = [];
 
       jest
-        .spyOn(MetricService, "readMonitorWindowRows")
+        .spyOn(MetricService, "aggregateMonitorWindow")
         .mockImplementation((async (input: {
           attributes?: Record<string, string | Array<string>>;
-        }): Promise<Array<Metric>> => {
+        }): Promise<MonitorWindowAggregate> => {
           reads.push(input.attributes);
-          return [];
+          return aggregateSamplesInMemory([]);
         }) as never);
     });
 

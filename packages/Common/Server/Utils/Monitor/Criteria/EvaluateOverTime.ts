@@ -6,6 +6,7 @@ import {
   CriteriaFilterUtil,
   EvaluateOverTimeOptions,
   EvaluateOverTimeType,
+  FilterType,
   NoDataPolicy,
 } from "../../../../Types/Monitor/CriteriaFilter";
 import ObjectID from "../../../../Types/ObjectID";
@@ -18,6 +19,8 @@ import MonitorStepSeries, {
 } from "../../../../Types/Monitor/MonitorStepSeries";
 import MetricService, {
   MonitorCheckAttributeFilter,
+  MonitorCheckCondition,
+  MonitorWindowAggregate,
 } from "../../../Services/MetricService";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import Includes from "../../../../Types/BaseDatabase/Includes";
@@ -291,46 +294,6 @@ export default class EvaluateOverTime {
       -windowInMinutes,
     );
 
-    let metricItems: Array<Metric> = [];
-
-    try {
-      /*
-       * Newest first: a window of hours (#10355) can hold more rows than one
-       * read returns - a day of checks every 30 seconds from eight probes -
-       * and a read cut at its limit then leaves out the oldest rows. All
-       * Values waits, as for a window its checks do not reach back over yet,
-       * and an aggregate reads the newest checks. Counting a window's checks
-       * reads them in the database (CheckWindowCounts).
-       */
-      metricItems = await windowReads.getRows({
-        projectId: data.projectId,
-        monitorId: data.monitorId,
-        metricName: metricName,
-        windowStart: windowStart,
-        /*
-         * The step's own rows (#10906): a monitor checking a fast page and a
-         * slow one averages, and waits on, each page's checks alone.
-         */
-        attributes: EvaluateOverTime.getWindowAttributes({
-          miscData: data.miscData,
-          stepScope: data.stepScope,
-        }),
-      });
-    } catch (err) {
-      logger.error(
-        `Error in getting over time value for ${data.criteriaFilter.checkOn}`,
-      );
-      logger.error(err);
-
-      return {
-        status: OverTimeEvaluationStatus.InsufficientData,
-        value: undefined,
-        sampleCount: 0,
-        noDataReason: "The metric store could not be read.",
-        isReadError: true,
-      };
-    }
-
     const isBooleanSeries: boolean = CriteriaFilterUtil.isBooleanSeries(
       data.criteriaFilter.checkOn,
     );
@@ -356,27 +319,72 @@ export default class EvaluateOverTime {
         ? EvaluateOverTimeType.AllValues
         : effectiveType;
 
-    const sampleTimes: Array<Date> = [];
+    const configuredIntervalInSeconds: number | null =
+      this.getConfiguredSamplingIntervalInSeconds(data.monitoringInterval);
 
-    const values: Array<number | boolean> = [];
+    const includeWidestGap: boolean =
+      evaluateOverTimeType === EvaluateOverTimeType.AllValues &&
+      configuredIntervalInSeconds === null;
 
-    for (const item of metricItems) {
-      if (item.value === undefined || item.value === null) {
-        continue;
-      }
+    const percentile: number | undefined =
+      evaluateOverTimeType === EvaluateOverTimeType.Percentile
+        ? CriteriaFilterUtil.getPercentile(data.criteriaFilter)
+        : undefined;
 
-      if (isBooleanSeries) {
-        values.push(item.value === 1);
-      } else {
-        values.push(item.value);
-      }
+    const condition: MonitorCheckCondition | undefined =
+      !isBooleanSeries &&
+      (evaluateOverTimeType === EvaluateOverTimeType.AllValues ||
+        evaluateOverTimeType === EvaluateOverTimeType.AnyValue)
+        ? this.getConditionForSql(data.criteriaFilter, evaluateOverTimeType)
+        : undefined;
 
-      if (item.time) {
-        sampleTimes.push(OneUptimeDate.fromString(item.time));
-      }
+    let aggregate: MonitorWindowAggregate;
+
+    try {
+      /*
+       * Push avg / sum / min / max / quantile / countIf / min(time) /
+       * max(time) into ClickHouse SQL instead of fetching up to 10,000 raw
+       * rows into Node.js (#10823, #11746). Evaluates the ENTIRE window even
+       * when it holds more than 10,000 checks and returns one row.
+       */
+      aggregate = await windowReads.getAggregate({
+        projectId: data.projectId,
+        monitorId: data.monitorId,
+        metricName: metricName,
+        windowStart: windowStart,
+        /*
+         * The step's own rows (#10906): a monitor checking a fast page and a
+         * slow one averages, and waits on, each page's checks alone.
+         */
+        attributes: EvaluateOverTime.getWindowAttributes({
+          miscData: data.miscData,
+          stepScope: data.stepScope,
+        }),
+        percentile: percentile,
+        condition: condition,
+        includeWidestGap: includeWidestGap,
+      });
+    } catch (err) {
+      logger.error(
+        `Error in getting over time value for ${data.criteriaFilter.checkOn}`,
+      );
+      logger.error(err);
+
+      return {
+        status: OverTimeEvaluationStatus.InsufficientData,
+        value: undefined,
+        sampleCount: 0,
+        noDataReason: "The metric store could not be read.",
+        isReadError: true,
+      };
     }
 
-    if (values.length === 0) {
+    if (
+      !aggregate ||
+      aggregate.sampleCount <= 0 ||
+      aggregate.minValue === null ||
+      aggregate.maxValue === null
+    ) {
       return {
         status: OverTimeEvaluationStatus.InsufficientData,
         value: undefined,
@@ -394,23 +402,23 @@ export default class EvaluateOverTime {
      * "all values over the last 5 minutes".
      *
      * "Any Value" fires on a single breaching sample by design, and the
-     * aggregates (Average / Sum / Min / Max) are meaningful over a partial
-     * window, so they are left alone.
+     * aggregates (Average / Sum / Min / Max / Percentile) are meaningful over
+     * a partial window, so they are left alone.
      */
     if (evaluateOverTimeType === EvaluateOverTimeType.AllValues) {
-      const isCovered: boolean = this.isWindowCovered({
+      const isCovered: boolean = this.isAggregateWindowCovered({
         windowStart: windowStart,
         windowEnd: now,
-        sampleTimes: sampleTimes,
-        monitoringInterval: data.monitoringInterval,
+        aggregate: aggregate,
+        configuredIntervalInSeconds: configuredIntervalInSeconds,
       });
 
       if (!isCovered) {
         return {
           status: OverTimeEvaluationStatus.InsufficientData,
           value: undefined,
-          sampleCount: values.length,
-          noDataReason: `Only ${values.length} data point(s) recorded so far - not enough to cover the last ${windowInMinutes} minutes.`,
+          sampleCount: aggregate.sampleCount,
+          noDataReason: `Only ${aggregate.sampleCount} data point(s) recorded so far - not enough to cover the last ${windowInMinutes} minutes.`,
           isReadError: false,
         };
       }
@@ -420,11 +428,14 @@ export default class EvaluateOverTime {
       evaluateOverTimeType === EvaluateOverTimeType.AnyValue ||
       evaluateOverTimeType === EvaluateOverTimeType.AllValues
     ) {
-      // if its any or all then return the values. Otherwise compute the value based on the type
       return {
         status: OverTimeEvaluationStatus.Evaluated,
-        value: values,
-        sampleCount: values.length,
+        value: this.toQuantifiedRepresentativeValues({
+          aggregate: aggregate,
+          isBooleanSeries: isBooleanSeries,
+          condition: condition,
+        }),
+        sampleCount: aggregate.sampleCount,
         noDataReason: null,
         isReadError: false,
       };
@@ -432,15 +443,218 @@ export default class EvaluateOverTime {
 
     return {
       status: OverTimeEvaluationStatus.Evaluated,
-      value: this.getValueByEvaluationType({
-        values: values as Array<number>,
+      value: this.getAggregateValueByEvaluationType({
+        aggregate: aggregate,
         evaluateOverTimeType: evaluateOverTimeType!,
-        percentile: CriteriaFilterUtil.getPercentile(data.criteriaFilter),
       }),
-      sampleCount: values.length,
+      sampleCount: aggregate.sampleCount,
       noDataReason: null,
       isReadError: false,
     };
+  }
+
+  private static getConditionForSql(
+    criteriaFilter: CriteriaFilter,
+    evaluateOverTimeType: EvaluateOverTimeType,
+  ): MonitorCheckCondition | undefined {
+    const threshold: number | null = CompareCriteria.convertToNumber(
+      criteriaFilter.value,
+    );
+
+    if (threshold === null || !Number.isFinite(threshold)) {
+      return undefined;
+    }
+
+    if (criteriaFilter.filterType === FilterType.EqualTo) {
+      return { comparison: "eq", threshold: threshold };
+    }
+
+    if (criteriaFilter.filterType === FilterType.NotEqualTo) {
+      return { comparison: "ne", threshold: threshold };
+    }
+
+    /*
+     * For AllValues with ordering operators (>, >=, <, <=), [minValue, maxValue]
+     * decides the quantifier AND carries the exact reporting range, while
+     * sharing the exact same aggregate read key with Average/Min/Max/Sum on
+     * the same window. For AnyValue, push the comparison into SQL countIf /
+     * minIf / maxIf so notifications report the exact matching count and range
+     * (e.g. "1 of 3 readings").
+     */
+    if (evaluateOverTimeType !== EvaluateOverTimeType.AnyValue) {
+      return undefined;
+    }
+
+    switch (criteriaFilter.filterType) {
+      case FilterType.GreaterThan:
+        return { comparison: "gt", threshold: threshold };
+      case FilterType.GreaterThanOrEqualTo:
+        return { comparison: "gte", threshold: threshold };
+      case FilterType.LessThan:
+        return { comparison: "lt", threshold: threshold };
+      case FilterType.LessThanOrEqualTo:
+        return { comparison: "lte", threshold: threshold };
+      default:
+        return undefined;
+    }
+  }
+
+  /*
+   * Turns a 1-row ClickHouse window aggregate into a compact representative
+   * array (1 or 2 elements) whose `every()` and `some()` comparisons under
+   * CompareCriteria are mathematically equivalent to evaluating all N rows in
+   * the window, annotated via WeakMap with the exact total/match counts and
+   * matching min/max for human-readable summaries:
+   *   - Boolean series (0/1): [true], [false], or [false, true].
+   *   - Equality / inequality / AnyValue with SQL countIf: reflects matchCount
+   *     vs sampleCount using observed boundary values.
+   *   - AllValues ordering comparisons (>, >=, <, <=): [minValue, maxValue]
+   *     (or [minValue] when equal) decides every/some identically to all N rows.
+   */
+  private static toQuantifiedRepresentativeValues(data: {
+    aggregate: MonitorWindowAggregate;
+    isBooleanSeries: boolean;
+    condition: MonitorCheckCondition | undefined;
+  }): Array<number | boolean> {
+    const minValue: number = data.aggregate.minValue!;
+    const maxValue: number = data.aggregate.maxValue!;
+    const sampleCount: number = data.aggregate.sampleCount;
+
+    if (data.isBooleanSeries) {
+      const hasTrue: boolean = maxValue >= 1;
+      const hasFalse: boolean = minValue < 1;
+
+      const values: Array<boolean> =
+        hasTrue && hasFalse ? [false, true] : [hasTrue];
+
+      return CompareCriteria.attachWindowSeriesSummary(values, {
+        totalCount: sampleCount,
+      });
+    }
+
+    let values: Array<number>;
+
+    if (data.condition && data.aggregate.matchCount !== null) {
+      const threshold: number = data.condition.threshold;
+      const matchCount: number = data.aggregate.matchCount;
+
+      if (
+        data.condition.comparison === "eq" ||
+        data.condition.comparison === "ne"
+      ) {
+        const nonThresholdWitness: number =
+          minValue !== threshold ? minValue : maxValue;
+
+        if (data.condition.comparison === "eq") {
+          if (matchCount >= sampleCount) {
+            values = [threshold];
+          } else if (matchCount <= 0) {
+            values = minValue === maxValue ? [minValue] : [minValue, maxValue];
+          } else {
+            values = [threshold, nonThresholdWitness];
+          }
+        } else if (matchCount >= sampleCount) {
+          values = minValue === maxValue ? [minValue] : [minValue, maxValue];
+        } else if (matchCount <= 0) {
+          values = [threshold];
+        } else {
+          values = [threshold, nonThresholdWitness];
+        }
+      } else {
+        values = minValue === maxValue ? [minValue] : [minValue, maxValue];
+      }
+
+      return CompareCriteria.attachWindowSeriesSummary(values, {
+        totalCount: sampleCount,
+        matchCount: matchCount,
+        matchMin: data.aggregate.matchMinValue ?? undefined,
+        matchMax: data.aggregate.matchMaxValue ?? undefined,
+      });
+    }
+
+    values = minValue === maxValue ? [minValue] : [minValue, maxValue];
+
+    return CompareCriteria.attachWindowSeriesSummary(values, {
+      totalCount: sampleCount,
+    });
+  }
+
+  private static getAggregateValueByEvaluationType(data: {
+    aggregate: MonitorWindowAggregate;
+    evaluateOverTimeType: EvaluateOverTimeType;
+  }): number {
+    switch (data.evaluateOverTimeType) {
+      case EvaluateOverTimeType.Percentile:
+        return data.aggregate.quantileValue ?? NaN;
+      case EvaluateOverTimeType.Average:
+        return data.aggregate.avgValue ?? 0;
+      case EvaluateOverTimeType.MaximumValue:
+        return data.aggregate.maxValue ?? 0;
+      case EvaluateOverTimeType.MunimumValue:
+        return data.aggregate.minValue ?? 0;
+      case EvaluateOverTimeType.Sum:
+        return data.aggregate.sumValue ?? 0;
+      default:
+        return 0;
+    }
+  }
+
+  private static getConfiguredSamplingIntervalInSeconds(
+    monitoringInterval?: string | undefined,
+  ): number | null {
+    return CronTab.getIntervalInSeconds(
+      MonitoringIntervalUtil.toCronOrNull(monitoringInterval) ||
+        monitoringInterval,
+    );
+  }
+
+  private static isAggregateWindowCovered(data: {
+    windowStart: Date;
+    windowEnd: Date;
+    aggregate: MonitorWindowAggregate;
+    configuredIntervalInSeconds: number | null;
+  }): boolean {
+    if (data.aggregate.sampleCount <= 0) {
+      return false;
+    }
+
+    const firstMs: number | null = data.aggregate.firstAt
+      ? data.aggregate.firstAt.getTime()
+      : null;
+    const lastMs: number | null = data.aggregate.lastAt
+      ? data.aggregate.lastAt.getTime()
+      : null;
+
+    if (
+      firstMs === null ||
+      lastMs === null ||
+      !Number.isFinite(firstMs) ||
+      !Number.isFinite(lastMs)
+    ) {
+      return data.aggregate.sampleCount > 1;
+    }
+
+    let intervalInSeconds: number | null = data.configuredIntervalInSeconds;
+
+    if (intervalInSeconds === null) {
+      if (
+        data.aggregate.sampleCount >= 2 &&
+        data.aggregate.widestGapMs !== null &&
+        Number.isFinite(data.aggregate.widestGapMs) &&
+        data.aggregate.widestGapMs > 0
+      ) {
+        intervalInSeconds = data.aggregate.widestGapMs / 1000;
+      } else {
+        return false;
+      }
+    }
+
+    return WindowCoverage.judge({
+      windowStartMs: data.windowStart.getTime(),
+      windowEndMs: data.windowEnd.getTime(),
+      readingTimesMs: [firstMs, lastMs],
+      intervalMs: intervalInSeconds * 1000,
+    }).isCovered;
   }
 
   /*
@@ -528,81 +742,6 @@ export default class EvaluateOverTime {
   }
 
   /**
-   * Whether the samples actually reach back to the start of the window.
-   *
-   * A monitor that has only been running for a minute has one sample in a
-   * five minute window. That sample says nothing about the other four
-   * minutes, so "all values over the last 5 minutes" must not be considered
-   * satisfied by it.
-   *
-   * The check is expressed in time rather than in sample count so it is
-   * immune to a probe skipping a beat, to several probes writing into the
-   * same series, and to a sample landing a fraction of a second outside the
-   * window. The rule itself is WindowCoverage's, which metric monitors share.
-   *
-   * Only the two edges count here, not a hole between two checks: a probe
-   * monitor is judged when a check arrives, so the first check after a probe
-   * outage would otherwise call an incident that is still true resolved.
-   */
-  private static isWindowCovered(data: {
-    windowStart: Date;
-    windowEnd: Date;
-    sampleTimes: Array<Date>;
-    monitoringInterval?: string | undefined;
-  }): boolean {
-    if (data.sampleTimes.length === 0) {
-      return false;
-    }
-
-    const sortedTimes: Array<number> = data.sampleTimes
-      .map((time: Date) => {
-        return time.getTime();
-      })
-      .filter((time: number) => {
-        return !isNaN(time);
-      })
-      .sort((a: number, b: number) => {
-        return a - b;
-      });
-
-    if (sortedTimes.length === 0) {
-      /*
-       * Timestamps were unreadable. Fall back to requiring more than one
-       * sample so a brand new monitor still cannot satisfy the window off a
-       * single reading.
-       */
-      return data.sampleTimes.length > 1;
-    }
-
-    const intervalInSeconds: number | null = this.getSamplingIntervalInSeconds({
-      monitoringInterval: data.monitoringInterval,
-      sortedSampleTimes: sortedTimes,
-    });
-
-    if (intervalInSeconds === null) {
-      /*
-       * A single sample and no configured interval - there is no way to tell
-       * whether the monitor is polled once an hour or once a second, so the
-       * window cannot be called covered.
-       */
-      return false;
-    }
-
-    /*
-     * The trailing edge matters as much as the leading one: samples that
-     * stop part way through the window say nothing about the minutes since,
-     * so "all values over the last N minutes" must not be satisfied by
-     * stale data either.
-     */
-    return WindowCoverage.judge({
-      windowStartMs: data.windowStart.getTime(),
-      windowEndMs: data.windowEnd.getTime(),
-      readingTimesMs: sortedTimes,
-      intervalMs: intervalInSeconds * 1000,
-    }).isCovered;
-  }
-
-  /**
    * How far apart consecutive samples are expected to be, in seconds.
    *
    * The monitor's own schedule is authoritative when we have it. Otherwise
@@ -654,53 +793,6 @@ export default class EvaluateOverTime {
 
     return widestGapInSeconds;
   }
-
-  private static getValueByEvaluationType(data: {
-    values: Array<number>;
-    evaluateOverTimeType: EvaluateOverTimeType;
-    percentile?: number | undefined;
-  }): number {
-    switch (data.evaluateOverTimeType) {
-      // One figure for the window, as Average is (#10355).
-      case EvaluateOverTimeType.Percentile:
-        return CompareCriteria.getPercentileOf({
-          values: data.values,
-          percentile: data.percentile,
-        });
-      case EvaluateOverTimeType.Average:
-        return this.getAverage(data.values);
-      case EvaluateOverTimeType.MaximumValue:
-        return this.getMax(data.values);
-      case EvaluateOverTimeType.MunimumValue:
-        return this.getMin(data.values);
-      case EvaluateOverTimeType.Sum:
-        return this.getSum(data.values);
-      default:
-        return 0;
-    }
-  }
-
-  private static getSum(values: number[]): number {
-    // get sum of all values
-    return values.reduce((a: number, b: number) => {
-      return a + b;
-    }, 0);
-  }
-
-  private static getMin(values: number[]): number {
-    // get min value
-    return Math.min(...values);
-  }
-
-  private static getMax(values: number[]): number {
-    // get max value
-    return Math.max(...values);
-  }
-
-  private static getAverage(values: number[]): number {
-    // get average value
-    return this.getSum(values) / values.length;
-  }
 }
 
 /**
@@ -720,6 +812,8 @@ export class OverTimeWindowReads {
 
   private readonly reads: Map<string, Promise<Array<Metric>>>;
 
+  private readonly aggregateReads: Map<string, Promise<MonitorWindowAggregate>>;
+
   /*
    * The over-time windows of each probe result being handled, beside its
    * match histories: whatever shares those reads - the check's own
@@ -734,6 +828,7 @@ export class OverTimeWindowReads {
   public constructor(now?: Date | undefined) {
     this.now = now || OneUptimeDate.getCurrentDate();
     this.reads = new Map<string, Promise<Array<Metric>>>();
+    this.aggregateReads = new Map<string, Promise<MonitorWindowAggregate>>();
   }
 
   public static forMatchHistoryReads(
@@ -748,6 +843,56 @@ export class OverTimeWindowReads {
     }
 
     return reads;
+  }
+
+  // One series' SQL-pushed aggregates from windowStart until this instance's now.
+  public getAggregate(data: {
+    projectId: ObjectID;
+    monitorId: ObjectID;
+    metricName: string;
+    windowStart: Date;
+    attributes: MonitorCheckAttributeFilter;
+    percentile?: number | undefined;
+    condition?: MonitorCheckCondition | undefined;
+    includeWidestGap?: boolean | undefined;
+  }): Promise<MonitorWindowAggregate> {
+    const readKey: string = JSON.stringify([
+      data.projectId.toString(),
+      data.monitorId.toString(),
+      data.metricName,
+      Object.keys(data.attributes)
+        .sort()
+        .map((key: string): [string, string | Array<string>] => {
+          return [key, data.attributes[key]!];
+        }),
+      data.windowStart.getTime(),
+      data.percentile ?? null,
+      data.condition
+        ? [data.condition.comparison, data.condition.threshold]
+        : null,
+      Boolean(data.includeWidestGap),
+    ]);
+
+    let read: Promise<MonitorWindowAggregate> | undefined =
+      this.aggregateReads.get(readKey);
+
+    if (!read) {
+      read = MetricService.aggregateMonitorWindow({
+        projectId: data.projectId,
+        monitorId: data.monitorId,
+        metricName: data.metricName,
+        windowStart: data.windowStart,
+        windowEnd: this.now,
+        attributes: data.attributes,
+        percentile: data.percentile,
+        condition: data.condition,
+        includeWidestGap: data.includeWidestGap,
+      });
+
+      this.aggregateReads.set(readKey, read);
+    }
+
+    return read;
   }
 
   // One series' rows from windowStart until this instance's now, newest first.
