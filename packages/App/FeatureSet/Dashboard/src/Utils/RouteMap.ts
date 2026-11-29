@@ -1743,6 +1743,8 @@ export const SettingsRoutePath: Dictionary<string> = {
   [PageMap.SETTINGS_SLACK_INTEGRATION]: "slack-integration",
   [PageMap.SETTINGS_MICROSOFT_TEAMS_INTEGRATION]: "microsoft-teams-integration",
   [PageMap.SETTINGS_MATTERMOST_INTEGRATION]: "mattermost-integration",
+  [PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES]:
+    "workspace-notification-rules",
   [PageMap.SETTINGS_VIDEO_CALLS]: "video-calls",
 
   [PageMap.SETTINGS_DOMAINS]: "domains",
@@ -10584,6 +10586,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SETTINGS_MATTERMOST_INTEGRATION]: new Route(
     `/dashboard/${RouteParams.ProjectID}/settings/${
       SettingsRoutePath[PageMap.SETTINGS_MATTERMOST_INTEGRATION]
+    }`,
+  ),
+
+  [PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/settings/${
+      SettingsRoutePath[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES]
     }`,
   ),
 

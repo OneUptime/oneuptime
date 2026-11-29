@@ -48,6 +48,7 @@ import SettingsMattermostIntegration from "../Pages/Settings/MattermostIntegrati
 import SettingsUsageHistory from "../Pages/Settings/UsageHistory";
 
 import SettingsSlackIntegration from "../Pages/Settings/SlackIntegration";
+import SettingsWorkspaceNotificationRules from "../Pages/Settings/WorkspaceNotificationRules";
 import SettingsVideoCalls from "../Pages/Settings/VideoCalls";
 
 import SettingsMobileApps from "../Pages/Settings/MobileApps";
@@ -401,6 +402,20 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.SETTINGS_MATTERMOST_INTEGRATION] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
+          )}
+          element={
+            <SettingsWorkspaceNotificationRules
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES] as Route
               }
             />
           }

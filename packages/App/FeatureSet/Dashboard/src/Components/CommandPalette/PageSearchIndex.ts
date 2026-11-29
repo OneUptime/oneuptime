@@ -656,6 +656,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             keywords: ["connect mattermost", "mattermost integration", "chat"],
           },
           {
+            page: PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
+            title: "Notification Rules",
+            icon: IconProp.Bell,
+            keywords: [
+              "workspace notification rules",
+              "slack rules",
+              "teams rules",
+              "mattermost rules",
+              "chat notification rules",
+              "channel rules",
+            ],
+          },
+          {
             page: PageMap.SETTINGS_VIDEO_CALLS,
             title: "Video Calls",
             icon: IconProp.VideoCamera,

@@ -106,6 +106,15 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
         },
         {
           link: {
+            title: "Notification Rules",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES] as Route,
+            ),
+          },
+          icon: IconProp.Bell,
+        },
+        {
+          link: {
             title: "Video Calls",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_VIDEO_CALLS] as Route,
