@@ -61,7 +61,7 @@ L'essentiel de OneUptime ne nécessite aucune installation : n'installez quelque
 | À installer | Ce qu'il fait | Quand l'installer | Clé utilisée |
 | --- | --- | --- | --- |
 | [Sonde personnalisée](/docs/probe/custom-probe) | Exécute les vérifications de vos moniteurs depuis l'intérieur de votre réseau. | Ce que vous vérifiez se trouve derrière votre pare-feu. Les sondes de OneUptime vérifient ce qui est public. | Son propre ID de sonde et sa propre clé |
-| [Agent d'infrastructure](/docs/monitor/server-monitor) | Rapporte le CPU, la mémoire, les disques et les processus d'une machine à un moniteur Serveur / VM. | Vous voulez un moniteur pour un serveur, avec des critères sur ses valeurs. | La clé secrète du moniteur |
+| [Agent d'infrastructure](/docs/monitor/server-monitor) | Rapporte le CPU, la mémoire, les disques et les processus d'une machine à un ancien moniteur Serveur / VM. | Vous maintenez un moniteur Serveur / VM existant ; utilisez Hôtes pour les nouveaux serveurs. | La clé secrète du moniteur |
 | [OpenTelemetry Collector](/docs/telemetry/hosts) | Envoie les métriques, journaux et processus d'une machine. **Ajouter un hôte** l'installe en une seule commande. | Vous voulez une machine sous **Hôtes**, avec sa télémétrie. | Une clé d'ingestion |
 | [Agent Kubernetes](/docs/telemetry/kubernetes-agent) | Collecte les métriques, événements, journaux et traces d'un cluster. Vous l'installez avec Helm. | Vous exploitez Kubernetes. | Une clé d'ingestion |
 | [Agent Runbook](/docs/runbooks/agents) | Exécute des étapes de runbook, comme Bash, SSH et kubectl, dans votre infrastructure. | Vos runbooks doivent atteindre vos propres hôtes et clusters. | Son propre ID d'agent Runbook et sa propre clé |
@@ -89,12 +89,12 @@ Une page de statut parle en incidents et avec les noms que vous donnez à vos mo
 
 ## Moniteur Serveur / VM ou Hôtes ?
 
-Les deux suivent le CPU, la mémoire, les disques et les processus d'une machine. Choisissez selon que vous voulez un moniteur simple de disponibilité avec critères ou une télémétrie complète des hôtes.
+Utilisez Hôtes pour tous les nouveaux serveurs Linux, Windows et macOS. Les moniteurs Serveur / VM sont anciens : ceux déjà créés continuent de fonctionner, mais la création de moniteur ne les propose plus.
 
 | Choix | Ce que cela apporte | À utiliser quand |
 | --- | --- | --- |
-| [Moniteur Serveur / VM](/docs/monitor/server-monitor) | Un moniteur alimenté par l'agent d'infrastructure, avec des critères qui créent des alertes ou incidents sur le CPU, la mémoire, le disque ou les processus. | Vous voulez des alertes sur seuils et un suivi de disponibilité pour des serveurs ou VM individuels. |
-| [Hôtes](/docs/telemetry/hosts) | Télémétrie complète d'hôte envoyée par l'OpenTelemetry Collector, avec métriques, journaux, processus et liens vers les services et traces. | Vous voulez une observabilité d'infrastructure à l'échelle du parc reliée aux journaux, métriques et traces. |
+| [Moniteur Serveur / VM](/docs/monitor/server-monitor) | Ancien moniteur alimenté par l'agent d'infrastructure, avec des critères qui créent des alertes ou incidents sur le CPU, la mémoire, le disque ou les processus. | Vous avez déjà des moniteurs Serveur / VM en fonctionnement et souhaitez les conserver tels quels. |
+| [Hôtes](/docs/telemetry/hosts) | Recommandé pour tous les nouveaux serveurs : OpenTelemetry Collector géré via OpAMP, avec métriques, journaux, processus, moniteurs d'hôte et liens vers les services et traces. | Vous ajoutez un nouveau serveur ou une nouvelle VM, ou vous voulez une observabilité d'infrastructure sur tout le parc avec configuration à distance. |
 
 Un Moniteur Serveur / VM utilise la clé secrète du moniteur ; Hôtes utilise une clé d'ingestion.
 

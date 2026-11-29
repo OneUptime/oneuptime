@@ -5,7 +5,13 @@ import {
   SetupGuideTopic,
   codeBlock,
   resolveSetupGuideOption,
+  shellQuote,
 } from "../SetupGuide/SetupGuide";
+import {
+  getInstallScriptDownloadCommand,
+  getInstallScriptRunCommand,
+} from "../SetupGuide/AgentInstallCommands";
+import { InstallScriptName } from "Common/Types/InstallScripts/InstallScripts";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   HOST_COLLECTOR_OPAMP_PATH,
@@ -130,6 +136,12 @@ export interface HostAddGuideOptions {
    * host's collector is OneUptime's already (installing it again).
    */
   hideManualInstallTopic?: boolean | undefined;
+  /*
+   * Optional (Linux only): also show a step to install the Host AI agent
+   * right after the host collector, using the same OneUptime URL and
+   * ingestion key.
+   */
+  includeAiAgent?: boolean | undefined;
 }
 
 // The one command for this guide's system, filled in.
@@ -141,6 +153,40 @@ export function getHostAddCommand(options: HostAddGuideOptions): string {
     labels: options.labels,
     replaceExisting: options.replaceExisting,
   });
+}
+
+export const HOST_ADD_AI_AGENT_STEP_TITLE: string = translationKey(
+  "Install the Host AI agent",
+);
+
+export const HOST_ADD_AI_AGENT_STEP_DESCRIPTION: string = translationKey(
+  "Optional: lets OneUptime AI run read-only diagnostics on this Linux host during incidents (requires Docker).",
+);
+
+/*
+ * Optional Host AI agent command shown when the user turns on the Host AI
+ * agent toggle in Add Host (Linux only): downloads install.sh from this
+ * OneUptime and passes ONEUPTIME_URL and ONEUPTIME_INGESTION_KEY directly.
+ */
+export function getHostAddAiAgentCommand(data: {
+  oneuptimeUrl: string;
+  apiKey: string;
+}): string {
+  const baseUrl: string = trimHostCollectorUrl(data.oneuptimeUrl);
+  const download: string = getInstallScriptDownloadCommand(
+    baseUrl,
+    InstallScriptName.HostAiAgent,
+  );
+  const run: string = `sudo ${getInstallScriptRunCommand(
+    [
+      `ONEUPTIME_URL=${shellQuote(baseUrl)}`,
+      `ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`,
+      'HOST_NAME=""',
+    ],
+    "bash install.sh",
+  )}`;
+
+  return `${download}\n${run}`;
 }
 
 // English translation keys: the guide card shows them in the reader's language.
@@ -326,6 +372,25 @@ export function getHostAddGuide(
             ? HOST_ADD_PLACEHOLDER_NOTE
             : undefined,
       },
+      ...(options.includeAiAgent && options.option === "linux"
+        ? [
+            {
+              title: HOST_ADD_AI_AGENT_STEP_TITLE,
+              description: HOST_ADD_AI_AGENT_STEP_DESCRIPTION,
+              markdown: codeBlock(
+                "bash",
+                getHostAddAiAgentCommand({
+                  oneuptimeUrl: options.oneuptimeUrl,
+                  apiKey: options.apiKey,
+                }),
+              ),
+              note:
+                options.apiKey === SETUP_GUIDE_API_KEY_PLACEHOLDER
+                  ? HOST_ADD_PLACEHOLDER_NOTE
+                  : undefined,
+            },
+          ]
+        : []),
     ],
     advanced: getAdvancedTopics(options),
     troubleshooting: getTroubleshootingTopics(options),

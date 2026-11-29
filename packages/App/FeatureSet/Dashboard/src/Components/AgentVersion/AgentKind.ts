@@ -94,6 +94,10 @@ export enum AgentKind {
    * host (its AI agent page).
    */
   ResourceAiAgent = "resource-ai-agent",
+  // agents/InfrastructureAgent: a legacy Server / VM monitor.
+  InfrastructureAgent = "infrastructure-agent",
+  // agents/AndroidAgent: an Android device under Hosts.
+  AndroidAgent = "android-agent",
 }
 
 export enum AgentLatestVersionSource {
@@ -375,6 +379,23 @@ export const AGENT_KINDS: Record<AgentKind, AgentKindDefinition> = {
    */
   [AgentKind.ResourceAiAgent]: {
     name: "OneUptime AI Agent",
+    latestVersionSource: AgentLatestVersionSource.OneUptimeRelease,
+  },
+  /*
+   * agents/InfrastructureAgent: released with OneUptime via GoReleaser and
+   * package managers (apt, dnf, Homebrew, winget, MSI).
+   */
+  [AgentKind.InfrastructureAgent]: {
+    name: "OneUptime Infrastructure Agent",
+    latestVersionSource: AgentLatestVersionSource.OneUptimeRelease,
+  },
+  /*
+   * agents/AndroidAgent: released with OneUptime as oneuptime-android-agent.apk
+   * and via Managed Google Play; stamps the OneUptime release version into
+   * oneuptime.agent.version.
+   */
+  [AgentKind.AndroidAgent]: {
+    name: "OneUptime Android Agent",
     latestVersionSource: AgentLatestVersionSource.OneUptimeRelease,
   },
 };
