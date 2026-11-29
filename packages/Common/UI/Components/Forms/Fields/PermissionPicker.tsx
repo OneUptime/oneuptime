@@ -363,7 +363,9 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
                   key={permission}
                   type="button"
                   className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                  aria-label={`${translateOrKeep("Remove")} ${title}`}
+                  aria-label={translator.translateTemplate("Remove {{name}}", {
+                    name: title,
+                  })}
                   data-testid={`permission-picker-selected-${permission}`}
                   onClick={() => {
                     handleRemoveMultiPermission(permission);

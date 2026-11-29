@@ -825,8 +825,10 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
   const handleDeclareProfileIncident: () => void = useCallback((): void => {
     const topFn: string | undefined =
       urlState.functionName || headlineFacts?.leader?.functionName;
+    const englishKindLabel: string =
+      PROFILE_KIND_LABELS[kind.category] || kind.selection;
     const summaryLines: Array<string> = [
-      `**Profile type:** ${profileKindLabel}`,
+      `**Profile type:** ${englishKindLabel}`,
       `**Window:** ${shownWindow.startTime.toISOString()} to ${shownWindow.endTime.toISOString()}`,
     ];
 
@@ -840,11 +842,11 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
 
     const title: string = topFn
       ? serviceName
-        ? `${serviceName} ${profileKindLabel} hotspot in ${topFn}`
-        : `${profileKindLabel} hotspot in ${topFn}`
+        ? `${serviceName} ${englishKindLabel} hotspot in ${topFn}`
+        : `${englishKindLabel} hotspot in ${topFn}`
       : serviceName
-        ? `${serviceName} ${profileKindLabel} profile issue`
-        : `${profileKindLabel} profile issue`;
+        ? `${serviceName} ${englishKindLabel} profile issue`
+        : `${englishKindLabel} profile issue`;
 
     const currentUrl: URL = Navigation.getCurrentURL();
     const url: URL = buildTelemetryIncidentUrl({
@@ -863,7 +865,8 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
   }, [
     urlState.functionName,
     headlineFacts,
-    profileKindLabel,
+    kind.category,
+    kind.selection,
     shownWindow.startTime,
     shownWindow.endTime,
     searchQuery,
