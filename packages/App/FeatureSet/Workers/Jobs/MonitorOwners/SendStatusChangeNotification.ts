@@ -442,6 +442,7 @@ async function notifyOwnersOfStatusChange(data: {
           OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
             date: monitorStatusTimeline.createdAt!,
             timezones: user.timezone ? [user.timezone] : [],
+            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
           }),
         monitorViewLink: monitorViewLink,
         rootCause: rootCauseHtml,

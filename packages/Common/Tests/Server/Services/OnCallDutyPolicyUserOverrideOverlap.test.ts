@@ -291,6 +291,7 @@ describe("through the service", () => {
       .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyLinkInDashboard")
       .mockResolvedValue(URL.fromString("https://oneuptime.example/policy"));
     jest.spyOn(UserService, "getTimezoneForUser").mockResolvedValue(null);
+    jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue(null);
     jest
       .spyOn(UserService, "getUserMarkdownString")
       .mockResolvedValue(FeedMarkdown.asMarkdown("a person"));

@@ -1,3 +1,4 @@
+import { SMTP_TEST_FAILURES } from "Common/Types/Email/SmtpTestFailure";
 import { readPage } from "./DocsContentSupport";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import AlertOwnerRule from "Common/Models/DatabaseModels/AlertOwnerRule";
@@ -1076,26 +1077,28 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
     );
   });
 
-  it("quotes the test's refusals as the server words them, and says which carry the reason", () => {
+  /*
+   * Each refusal says what happened and what to check in OneUptime's words,
+   * and the mail server's own answer goes beside it, for the dialog to fold
+   * under Details (#7268): the page quotes each by its first sentence, and
+   * says where the server's answer is.
+   */
+  it("quotes the test's refusals as the server words them, and says the server's answer is under Details", () => {
     const api: string = readSource("smtpConfigApi");
     const mail: string = readSource("mailService");
 
-    // A Graph or an OAuth config's refusal ends with the error itself; any other's does not.
-    expect(api).toMatch(
-      /"Microsoft Graph send failed: " \+\s*\(err instanceof Error/,
-    );
-    expect(api).toMatch(
-      /"Cannot send email with OAuth authentication\.[^"]*Error: " \+\s*\(err instanceof Error/,
-    );
-    expect(api).toMatch(
-      /throw new BadDataException\(\s*"Cannot send email\. Please check your SMTP config\.[^"]*",\s*\);/,
-    );
+    // Each transport's words, with the server's own answer as the details.
+    expect(api).toContain("throw new OtherSystemFailureException({");
+    for (const words of ["microsoftGraph", "oauth", "smtp"]) {
+      expect(api).toContain(`...SMTP_TEST_FAILURES.${words},`);
+    }
+    expect(api).toContain("details: err,");
     expect(mail).toContain('targetLabel: "SMTP server",');
 
     for (const message of [
-      "Cannot send email. Please check your SMTP config.",
-      "Cannot send email with OAuth authentication",
-      "Microsoft Graph send failed",
+      SMTP_TEST_FAILURES.smtp.whatHappened,
+      SMTP_TEST_FAILURES.oauth.whatHappened,
+      SMTP_TEST_FAILURES.microsoftGraph.whatHappened,
       "SMTP server host … could not be reached",
     ]) {
       expect({
@@ -1105,8 +1108,12 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
     }
 
     expect(page).toContain(
-      "**Send Test Email** shows it only for an OAuth config; for the others, find it under **View Status Message** on the **Email** tab of the notification logs.",
+      "The server's own answer is under **Details**, below the message.",
     );
+    expect(page).toContain(
+      "**Send Test Email** shows it under **Details**, below its message.",
+    );
+    expect(page).not.toContain("Cannot send email");
   });
 
   it("refuses an unreachable host on Cloud in one sentence, and says why on a self-hosted install", async () => {
@@ -1190,14 +1197,25 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
     );
   });
 
-  it("finds the server's own answer where the logs keep it", () => {
+  /*
+   * Send Test Email shows the server's own answer folded under Details,
+   * below what happened (#7268): the page sends a reader there, not to
+   * the notification logs, which keep every other email's answer still.
+   */
+  it("finds the server's own answer under Details, where Send Test Email shows it", () => {
     const tabs: string = readSource("notificationLogsTabs");
+    const table: string = readSource("customSmtpTable");
 
     expect(tabs).toMatch(/name: "Email",\s*children: <EmailLogsTable/);
     expect(readSource("emailLogsTable")).toContain(
       'title: "View Status Message",',
     );
+    expect(table).toContain("setErrorDetails(readOtherSystemDetails(err));");
+    expect(table).toContain("<OtherSystemDetails");
     expect(page).toContain(
+      "The server's own answer is under **Details**, below the message.",
+    );
+    expect(page).not.toContain(
       "open the **Email** tab of **Project Settings > Notifications > Notification Logs** and select **View Status Message** on its row",
     );
   });

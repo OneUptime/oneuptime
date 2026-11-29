@@ -278,20 +278,20 @@ Poi usa **Invia e-mail di prova** per verificarla.
 
 ### Altri problemi
 
-:::details "Cannot send email. Please check your SMTP config."
-**Invia e-mail di prova** mostra questo messaggio quando un server a cui si accede con nome utente e password, o senza accesso, non accetta la posta. Controlla **Nome host**, **Porta**, **Nome utente** e **Password**. Se il tuo server non offre TLS, o il suo certificato non è valido per il suo hostname, disattiva **Richiedi TLS** sotto **Altri campi** e riprova. La risposta del server viene conservata con la prova: apri la scheda **E-mail** di **Impostazioni del progetto > Notifiche > Log di notifica** e seleziona **Visualizza messaggio di stato** sulla sua riga.
+:::details "The SMTP server did not take the test email."
+**Invia e-mail di prova** mostra questo messaggio quando un server a cui si accede con nome utente e password, o senza accesso, non accetta la posta. Controlla **Nome host**, **Porta**, **Nome utente** e **Password**. Se il tuo server non offre TLS, o il suo certificato non è valido per il suo hostname, disattiva **Richiedi TLS** sotto **Altri campi** e riprova. La risposta del server è in **Dettagli**, sotto il messaggio.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-L'accesso OAuth non è riuscito, e il messaggio termina con l'errore restituito dal tuo provider. Controlla **Client ID OAuth**, **Client Secret OAuth**, **URL del token OAuth** e **Scope OAuth**, che l'applicazione abbia le autorizzazioni indicate sopra e che sia stato concesso il consenso dell'amministratore. Se il tuo tenant Microsoft 365 ha SMTP AUTH disattivato, imposta invece **Trasporto** su `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+L'accesso OAuth non è riuscito, e l'errore restituito dal tuo provider è in **Dettagli**, sotto il messaggio. Controlla **Client ID OAuth**, **Client Secret OAuth**, **URL del token OAuth** e **Scope OAuth**, che l'applicazione abbia le autorizzazioni indicate sopra e che sia stato concesso il consenso dell'amministratore. Se il tuo tenant Microsoft 365 ha SMTP AUTH disattivato, imposta invece **Trasporto** su `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-Una configurazione con **Trasporto** `Microsoft Graph` mostra questo messaggio quando Graph non accetta la posta, seguito dall'errore di Microsoft. Controlla che l'app abbia l'autorizzazione dell'applicazione **Mail.Send** con il consenso dell'amministratore concesso, che lo **Scope OAuth** sia `https://graph.microsoft.com/.default` e che l'**Email mittente** sia una casella con licenza nel tuo tenant.
+:::details "Microsoft Graph did not take the test email."
+Una configurazione con **Trasporto** `Microsoft Graph` mostra questo messaggio quando Graph non accetta la posta, con l'errore di Microsoft in **Dettagli**. Controlla che l'app abbia l'autorizzazione dell'applicazione **Mail.Send** con il consenso dell'amministratore concesso, che lo **Scope OAuth** sia `https://graph.microsoft.com/.default` e che l'**Email mittente** sia una casella con licenza nel tuo tenant.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime ha rifiutato di connettersi al server di posta del progetto. Su OneUptime Cloud, un hostname che non si risolve, o che si risolve in un indirizzo privato, di loopback o link-local, viene rifiutato con questo messaggio, che non dice mai quale dei casi si sia verificato: usa l'hostname pubblico del server di posta. In un'installazione self-hosted, e per un server di posta indicato con il suo indirizzo IP, il messaggio dice invece il motivo. **Invia e-mail di prova** lo mostra solo per una configurazione OAuth; per le altre, trovalo con **Visualizza messaggio di stato** nella scheda **E-mail** dei log di notifica.
+OneUptime ha rifiutato di connettersi al server di posta del progetto. Su OneUptime Cloud, un hostname che non si risolve, o che si risolve in un indirizzo privato, di loopback o link-local, viene rifiutato con questo messaggio, che non dice mai quale dei casi si sia verificato: usa l'hostname pubblico del server di posta. In un'installazione self-hosted, e per un server di posta indicato con il suo indirizzo IP, il messaggio dice invece il motivo. **Invia e-mail di prova** lo mostra in **Dettagli**, sotto il suo messaggio.
 :::
 
 :::details L'e-mail di prova non arriva
