@@ -11,7 +11,10 @@ const LlmCallsPage: FunctionComponent<PageComponentProps> = (
 
   if (disableTelemetryForThisProject) {
     return (
-      <ResellerPlanNotice project={props.currentProject} product="LLM Observability" />
+      <ResellerPlanNotice
+        project={props.currentProject}
+        product="LLM Observability"
+      />
     );
   }
 
