@@ -2311,7 +2311,8 @@ describe("Test connection guidance names the checks that ship, in order", () => 
    * does not name them, and the product's own guide does.
    */
   const PUSHED_PRODUCT_CHECK_NAMES: Record<string, string> = {
-    "Alerts received": "App/FeatureSet/Docs/Content/en/integrations/crowdsec.md",
+    "Alerts received":
+      "App/FeatureSet/Docs/Content/en/integrations/crowdsec.md",
   };
 
   const docsTestSection: string = sliceBetween(
