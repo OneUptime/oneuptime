@@ -354,6 +354,9 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | プローブが OneUptime に送る各リクエストの期限。 |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | OneUptime へのリクエストがこれより遅いと警告をログに出します。 |
 | `PROBE_HOST_IP_ADDRESSES` | なし | ホストのネットワークを使わないプローブのための、カンマ区切りのホストの IP アドレス。チェックインのたびにプローブ自身のアドレスと並べて送られます。 [プローブを実行する](#プローブを実行する) を参照してください。 |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | プローブが1回のバッチリクエストでOneUptimeにまとめて送信するチェック結果の最大件数（1〜200）。 |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | プローブが途中バッチを送信するまでの最大待機時間（ミリ秒、0〜10000）。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信チェック結果の最大件数（1〜50000）。 |
 
 ### ネットワーク検出
 

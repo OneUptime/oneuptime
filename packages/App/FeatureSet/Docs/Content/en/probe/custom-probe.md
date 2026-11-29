@@ -354,6 +354,9 @@ The limits a synthetic monitor runs within (how many run at once, their memory a
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Deadline for each request the probe sends to OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Log a warning for requests to OneUptime slower than this. |
 | `PROBE_HOST_IP_ADDRESSES` | none | The host's IP addresses, separated by commas, for a probe without host networking: listed beside the probe's own each time it checks in. See [Run the probe](#run-the-probe). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maximum monitor check results the probe groups into one batch request to OneUptime, from 1 to 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximum wait, in milliseconds, before the probe sends a partial batch of check results, from 0 to 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximum unsent check results buffered in memory on the probe while OneUptime is busy, from 1 to 50000. |
 
 ### Network discovery
 
