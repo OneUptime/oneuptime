@@ -25,11 +25,11 @@ jest.mock("Common/Server/Infrastructure/QueueWorker", () => {
   };
 });
 
-const processProbeFromQueue: jest.Mock = jest.fn();
-const processProbeBatchFromQueue: jest.Mock = jest.fn();
-const processIncomingEmailFromQueue: jest.Mock = jest.fn();
-const processSnmpTrapFromQueue: jest.Mock = jest.fn();
-const processNetworkDeviceWalkFromQueue: jest.Mock = jest.fn();
+const processProbeFromQueue: ReturnType<typeof jest.fn> = jest.fn();
+const processProbeBatchFromQueue: ReturnType<typeof jest.fn> = jest.fn();
+const processIncomingEmailFromQueue: ReturnType<typeof jest.fn> = jest.fn();
+const processSnmpTrapFromQueue: ReturnType<typeof jest.fn> = jest.fn();
+const processNetworkDeviceWalkFromQueue: ReturnType<typeof jest.fn> = jest.fn();
 jest.mock(
   "../../FeatureSet/Telemetry/Jobs/ProbeIngest/ProcessProbeIngest",
   () => {
@@ -44,7 +44,7 @@ jest.mock(
   },
 );
 
-const processSessionReplayFromQueue: jest.Mock = jest.fn();
+const processSessionReplayFromQueue: ReturnType<typeof jest.fn> = jest.fn();
 jest.mock(
   "../../FeatureSet/Telemetry/Services/SessionReplayIngestService",
   () => {
@@ -55,7 +55,8 @@ jest.mock(
   },
 );
 
-const processTelemetryMonitorEvaluationFromQueue: jest.Mock = jest.fn();
+const processTelemetryMonitorEvaluationFromQueue: ReturnType<typeof jest.fn> =
+  jest.fn();
 jest.mock(
   "../../FeatureSet/Workers/Jobs/TelemetryMonitor/MonitorTelemetryMonitor",
   () => {
