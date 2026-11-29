@@ -206,6 +206,49 @@ import { LogsViewerOpenedLog } from "Common/UI/Components/LogsViewer/components/
 import useOpenedLogLine from "./useOpenedLogLine";
 import { buildLogLineLink } from "./LogLineLink";
 
+const LOG_COUNT_PROJECTION_KEYS: ReadonlySet<string> = new Set<string>([
+  "projectId",
+  "time",
+  "primaryEntityId",
+  "severityText",
+]);
+
+function isProjectionEligibleLogCountQuery(query: Query<Log>): boolean {
+  const record: Record<string, unknown> = query as unknown as Record<
+    string,
+    unknown
+  >;
+
+  if (!(record["time"] instanceof InBetween)) {
+    return false;
+  }
+
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (!LOG_COUNT_PROJECTION_KEYS.has(key)) {
+      return false;
+    }
+    if (
+      key === "primaryEntityId" &&
+      !(value instanceof ObjectID) &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+    if (
+      key === "severityText" &&
+      typeof value !== "string" &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export interface ComponentProps {
   id: string;
   serviceIds?: Array<ObjectID> | undefined;
@@ -1642,19 +1685,23 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   /*
    * How many logs the filters match (issue #4202). The list endpoint skips
    * COUNT(*) and answers with a lower bound, which the toolbar used to print
-   * as the total — "51 results · Page 1 of 2". Counted with the list's own
-   * query (a live poll's fresher window included), exactly or not at all.
+   * as the total — "51 results · Page 1 of 2". When the query only filters on
+   * proj_severity_histogram_v2 keys (default explorer, service, severity),
+   * omit `{ exact: true }` so LogService serves the count from the aggregate
+   * projection instead of full-scanning LogItemV3 (#11743). Filtered queries
+   * touching non-projection columns keep `{ exact: true }`.
    */
   const resultTotal: ResultTotal = useResultTotal<Query<Log>>({
     query: filterOptions,
     listAnswer: resultTotalListAnswer,
     countRows: (query: Query<Log>): Promise<number> => {
-      return AnalyticsModelAPI.count<Log>(
-        Log,
-        resultTotalListQueryRef.current || query,
-        undefined,
-        { exact: true },
-      );
+      const targetQuery: Query<Log> = resultTotalListQueryRef.current || query;
+      if (isProjectionEligibleLogCountQuery(targetQuery)) {
+        return AnalyticsModelAPI.count<Log>(Log, targetQuery);
+      }
+      return AnalyticsModelAPI.count<Log>(Log, targetQuery, undefined, {
+        exact: true,
+      });
     },
     // The toolbar shows the total over the analytics view as well.
     refreshKey: resultTotalRefreshKey,

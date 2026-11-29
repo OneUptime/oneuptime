@@ -566,12 +566,11 @@ describe("MetricService raw-table entity-key prune", () => {
       expect(prunedKeys(result, "hostEntityKey")).not.toBeNull();
     });
 
-    it("prunes a Total (whole-window) aggregation", () => {
+    it("prunes a Total (whole-window) aggregation when extra attributes keep it off the MV", () => {
       const result: { statement: Statement; columns: Array<string> } = build(
-        buildFiltered(
-          { "resource.host.name": "web-01" },
-          { aggregationInterval: AggregationInterval.Total },
-        ),
+        buildFiltered(HOST_AND_STATE, {
+          aggregationInterval: AggregationInterval.Total,
+        }),
       );
 
       expect(result.statement.query).not.toContain("MetricItemAggMV1m");

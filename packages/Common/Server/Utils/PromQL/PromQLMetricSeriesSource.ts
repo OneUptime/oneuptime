@@ -44,6 +44,13 @@ import {
   toPromQLStoredMetric,
 } from "../../../Utils/PromQL/PromQLMetricNames";
 import PromQLLabelOrigins from "../../../Utils/PromQL/PromQLLabelOrigins";
+import { compilePromQLRegex } from "../../../Utils/PromQL/PromQLRegex";
+import {
+  keyForHost,
+  keyForKubernetesCluster,
+  keyForService,
+} from "../../../Utils/Telemetry/EntityKey";
+import { keyForContainer } from "../Telemetry/TelemetryEntity";
 import {
   PromQLMetricRow,
   parsePromQLMetricRow,
@@ -190,25 +197,181 @@ export const resolvePromQLSelection: (
 };
 
 /*
- * The equality matchers ClickHouse can check before rows leave it: an
- * attribute whose PromQL label name and value match. The engine checks every
- * matcher again on the series, so this only has to keep every row that can
- * match.
+ * Lossless entity-key pushdown for `MetricItemV3` (bloom-indexed scalar
+ * entity-key columns). Always includes `''` alongside derived keys so rows
+ * ingested before the key columns existed (or carrying an unusual non-dot
+ * key spelling) survive intact. `serviceEntityKey` folds `service.namespace`
+ * into the hash, so it is pushed down only when BOTH `service.name` and
+ * `service.namespace` are pinned with `=`.
  */
-const pushedDownMatchers: (
+const appendEntityKeyPushdown: (
+  statement: Statement,
+  projectId: ObjectID,
   matchers: Array<PromQLLabelMatcher>,
-) => Array<PromQLLabelMatcher> = (
+) => void = (
+  statement: Statement,
+  projectId: ObjectID,
   matchers: Array<PromQLLabelMatcher>,
-): Array<PromQLLabelMatcher> => {
-  return matchers.filter((matcher: PromQLLabelMatcher): boolean => {
-    return (
-      matcher.type === PromQLMatchType.Equal &&
-      matcher.value.length > 0 &&
-      !NOT_PUSHED_DOWN_LABELS.has(matcher.name)
+): void => {
+  const projectIdStr: string = projectId.toString();
+  const hostValues: Array<string> = [];
+  const k8sClusterValues: Array<string> = [];
+  const containerValues: Array<string> = [];
+  let serviceNameValue: string | null = null;
+  let serviceNamespaceValue: string | null = null;
+
+  for (const matcher of matchers) {
+    if (matcher.type !== PromQLMatchType.Equal || matcher.value.length === 0) {
+      continue;
+    }
+
+    if (
+      matcher.name === "resource_host_name" ||
+      matcher.name === "resource.host.name"
+    ) {
+      hostValues.push(matcher.value);
+    } else if (
+      matcher.name === "resource_k8s_cluster_name" ||
+      matcher.name === "resource.k8s.cluster.name"
+    ) {
+      k8sClusterValues.push(matcher.value);
+    } else if (
+      matcher.name === "resource_container_id" ||
+      matcher.name === "resource.container.id"
+    ) {
+      containerValues.push(matcher.value);
+    } else if (
+      matcher.name === "resource_service_name" ||
+      matcher.name === "resource.service.name"
+    ) {
+      serviceNameValue = matcher.value;
+    } else if (
+      matcher.name === "resource_service_namespace" ||
+      matcher.name === "resource.service.namespace"
+    ) {
+      serviceNamespaceValue = matcher.value;
+    }
+  }
+
+  const appendColumnKeys: (column: string, keys: Array<string>) => void = (
+    column: string,
+    keys: Array<string>,
+  ): void => {
+    const unique: Array<string> = Array.from(new Set([...keys, ""]));
+    statement.append(` AND ${column} IN (`);
+    statement.append(
+      SQL`${{
+        type: TableColumnType.Text,
+        value: new Includes(unique),
+      }}`,
     );
-  });
+    statement.append(")");
+  };
+
+  if (hostValues.length > 0) {
+    appendColumnKeys(
+      "hostEntityKey",
+      hostValues.map((value: string): string => {
+        return keyForHost(projectIdStr, value);
+      }),
+    );
+  }
+
+  if (k8sClusterValues.length > 0) {
+    appendColumnKeys(
+      "k8sClusterEntityKey",
+      k8sClusterValues.map((value: string): string => {
+        return keyForKubernetesCluster(projectIdStr, value);
+      }),
+    );
+  }
+
+  if (containerValues.length > 0) {
+    appendColumnKeys(
+      "containerEntityKey",
+      containerValues.map((value: string): string => {
+        return keyForContainer(projectIdStr, value);
+      }),
+    );
+  }
+
+  if (serviceNameValue !== null && serviceNamespaceValue !== null) {
+    appendColumnKeys("serviceEntityKey", [
+      keyForService(projectIdStr, serviceNameValue, serviceNamespaceValue),
+    ]);
+  }
 };
 
+/*
+ * Appends `(k = {name} OR replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_') = {name})`
+ * inside a ClickHouse array lambda.
+ */
+const appendNormalizedKeyMatch: (
+  statement: Statement,
+  labelName: string,
+) => void = (statement: Statement, labelName: string): void => {
+  statement.append(
+    SQL`(k = ${{
+      type: TableColumnType.Text,
+      value: labelName,
+    }} OR replaceRegexpAll(k, '`,
+  );
+  statement.append(PROMQL_LABEL_NAME_SQL_PATTERN);
+  statement.append(
+    SQL`', '_') = ${{
+      type: TableColumnType.Text,
+      value: labelName,
+    }})`,
+  );
+};
+
+/*
+ * Tests whether a PromQL regex matcher matches the empty string `""` (which
+ * represents an absent label in PromQL), or returns `null` when the pattern
+ * is invalid (skip pushdown so PromQLEngine surfaces its own PromQLError).
+ */
+const regexMatchesEmpty: (pattern: string) => boolean | null = (
+  pattern: string,
+): boolean | null => {
+  try {
+    return compilePromQLRegex(pattern).test("");
+  } catch {
+    return null;
+  }
+};
+
+/*
+ * ClickHouse RE2 pattern equivalent to PromQL's full-string dotall match:
+ * `\A` and `\z` stay anchored to the whole string even if `pattern` turns on
+ * `(?m)`, and `(?s)` makes `.` match newlines, matching Prometheus'
+ * `^(?s:<pattern>)$`.
+ */
+const toClickHouseAnchoredRegex: (pattern: string) => string = (
+  pattern: string,
+): string => {
+  return `(?s)\\A(?:${pattern})\\z`;
+};
+
+/*
+ * Attribute matchers ClickHouse can check before rows leave the server.
+ * The JS PromQL engine checks every matcher again on the materialized
+ * series, so every pushed-down predicate only has to be a lossless superset:
+ *
+ *   - `=` (non-empty): `has(mapValues(col), val)` short-circuits before the
+ *     `replaceRegexpAll` key scan, then `arrayExists(...)` confirms the key.
+ *   - `=` (empty): excludes rows carrying any non-empty attribute for that
+ *     label (`NOT arrayExists(v != '' AND keyMatches)`).
+ *   - `!=` (empty): keeps only rows carrying a non-empty attribute for that
+ *     label (`arrayExists(v != '' AND keyMatches)`).
+ *   - `!=` (non-empty): excludes rows where the sole non-empty matching
+ *     attribute equals `val` (guarded by `has(mapValues(col), val)` and
+ *     `arrayCount(...) = 1` so colliding keys that join with ';' survive).
+ *   - `=~`: skipped when the regex matches `""` (absent labels match);
+ *     otherwise requires a matching non-empty attribute (or colliding keys).
+ *   - `!~`: when regex matches `""`, requires the label to be present;
+ *     otherwise excludes rows where the sole non-empty matching attribute
+ *     matches the regex.
+ */
 const appendAttributeMatchers: (
   statement: Statement,
   matchers: Array<PromQLLabelMatcher>,
@@ -218,25 +381,110 @@ const appendAttributeMatchers: (
   matchers: Array<PromQLLabelMatcher>,
   column: "attributes" | "latestAttributes",
 ): void => {
-  for (const matcher of pushedDownMatchers(matchers)) {
-    statement.append(
-      SQL` AND arrayExists((k, v) -> v = ${{
-        type: TableColumnType.Text,
-        value: matcher.value,
-      }} AND (k = ${{
-        type: TableColumnType.Text,
-        value: matcher.name,
-      }} OR replaceRegexpAll(k, '`,
-    );
-    statement.append(PROMQL_LABEL_NAME_SQL_PATTERN);
-    statement.append(
-      SQL`', '_') = ${{
-        type: TableColumnType.Text,
-        value: matcher.name,
-      }}), `,
-    );
-    // The column is one of the two this file names, never a caller's.
-    statement.append(`mapKeys(${column}), mapValues(${column}))`);
+  // The column is one of the two this file names, never a caller's.
+  const keysAndValues: string = `mapKeys(${column}), mapValues(${column})`;
+
+  for (const matcher of matchers) {
+    if (NOT_PUSHED_DOWN_LABELS.has(matcher.name)) {
+      continue;
+    }
+
+    if (matcher.type === PromQLMatchType.Equal) {
+      if (matcher.value.length > 0) {
+        statement.append(` AND has(mapValues(${column}), `);
+        statement.append(
+          SQL`${{
+            type: TableColumnType.Text,
+            value: matcher.value,
+          }}) AND arrayExists((k, v) -> v = ${{
+            type: TableColumnType.Text,
+            value: matcher.value,
+          }} AND `,
+        );
+        appendNormalizedKeyMatch(statement, matcher.name);
+        statement.append(`, ${keysAndValues})`);
+      } else {
+        statement.append(` AND NOT arrayExists((k, v) -> v != '' AND `);
+        appendNormalizedKeyMatch(statement, matcher.name);
+        statement.append(`, ${keysAndValues})`);
+      }
+      continue;
+    }
+
+    if (matcher.type === PromQLMatchType.NotEqual) {
+      if (matcher.value.length === 0) {
+        statement.append(` AND arrayExists((k, v) -> v != '' AND `);
+        appendNormalizedKeyMatch(statement, matcher.name);
+        statement.append(`, ${keysAndValues})`);
+      } else {
+        statement.append(` AND NOT (has(mapValues(${column}), `);
+        statement.append(
+          SQL`${{
+            type: TableColumnType.Text,
+            value: matcher.value,
+          }}) AND arrayExists((k, v) -> v = ${{
+            type: TableColumnType.Text,
+            value: matcher.value,
+          }} AND `,
+        );
+        appendNormalizedKeyMatch(statement, matcher.name);
+        statement.append(
+          `, ${keysAndValues}) AND arrayCount((k, v) -> v != '' AND `,
+        );
+        appendNormalizedKeyMatch(statement, matcher.name);
+        statement.append(`, ${keysAndValues}) = 1)`);
+      }
+      continue;
+    }
+
+    if (matcher.type === PromQLMatchType.RegexMatch) {
+      const matchesEmpty: boolean | null = regexMatchesEmpty(matcher.value);
+      if (matchesEmpty === null || matchesEmpty === true) {
+        continue;
+      }
+
+      const re2Pattern: string = toClickHouseAnchoredRegex(matcher.value);
+      statement.append(
+        SQL` AND (arrayExists((k, v) -> v != '' AND match(v, ${{
+          type: TableColumnType.Text,
+          value: re2Pattern,
+        }}) AND `,
+      );
+      appendNormalizedKeyMatch(statement, matcher.name);
+      statement.append(
+        `, ${keysAndValues}) OR arrayCount((k, v) -> v != '' AND `,
+      );
+      appendNormalizedKeyMatch(statement, matcher.name);
+      statement.append(`, ${keysAndValues}) > 1)`);
+      continue;
+    }
+
+    if (matcher.type === PromQLMatchType.RegexNoMatch) {
+      const matchesEmpty: boolean | null = regexMatchesEmpty(matcher.value);
+      if (matchesEmpty === null) {
+        continue;
+      }
+
+      if (matchesEmpty === true) {
+        statement.append(` AND arrayExists((k, v) -> v != '' AND `);
+        appendNormalizedKeyMatch(statement, matcher.name);
+        statement.append(`, ${keysAndValues})`);
+      } else {
+        const re2Pattern: string = toClickHouseAnchoredRegex(matcher.value);
+        statement.append(
+          SQL` AND NOT (arrayExists((k, v) -> v != '' AND match(v, ${{
+            type: TableColumnType.Text,
+            value: re2Pattern,
+          }}) AND `,
+        );
+        appendNormalizedKeyMatch(statement, matcher.name);
+        statement.append(
+          `, ${keysAndValues}) AND arrayCount((k, v) -> v != '' AND `,
+        );
+        appendNormalizedKeyMatch(statement, matcher.name);
+        statement.append(`, ${keysAndValues}) = 1)`);
+      }
+    }
   }
 };
 
@@ -282,6 +530,7 @@ export const buildPromQLMetricRowsStatement: (
   // Rows past their retention stay on disk until the midnight after it.
   statement.append(" AND retentionDate >= now()");
   TelemetryReadScopeUtil.appendServiceFilter(statement, data.serviceFilter);
+  appendEntityKeyPushdown(statement, data.projectId, data.matchers);
   appendAttributeMatchers(statement, data.matchers, "attributes");
   statement.append(
     SQL` LIMIT ${{ type: TableColumnType.Number, value: data.limit }}`,

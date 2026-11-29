@@ -63,7 +63,7 @@ function sqlOf(statement: Statement): string {
 }
 
 const DISTINCT_COUNT_PARAMETER: RegExp =
-  /uniqExactIf\(attributes\[\{(p\d+):String\}\], mapContains\(attributes, \{(p\d+):String\}\)\) AS cnt/;
+  /uniqIf\(attributes\[\{(p\d+):String\}\], mapContains\(attributes, \{(p\d+):String\}\)\) AS cnt/;
 
 describe("the distinct count of an attribute", () => {
   for (const [builder, chartType] of BUILDERS) {
@@ -146,7 +146,7 @@ describe("counting rows, and the distinct values of a column, as before", () => 
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT\n  toStartOfInterval(time, INTERVAL {p0:Int32} SECOND) AS bucket, count() AS cnt, attributes[{p1:String}] AS {p2:Identifier}, toString(severityText) AS severityText\nFROM {p3:Identifier}\nWHERE projectId = {p4:String}\n  AND time >= {p5:DateTime}\n  AND time <= {p6:DateTime} AND retentionDate >= now() GROUP BY bucket, attr_http_route, severityText ORDER BY bucket ASC",
+      "SELECT\n  toStartOfInterval(time, INTERVAL {p0:Int32} SECOND) AS bucket, count() AS cnt, attributes[{p1:String}] AS {p2:Identifier}, toString(severityText) AS severityText\nFROM {p3:Identifier}\nWHERE projectId = {p4:String}\n  AND time >= {p5:DateTime}\n  AND time <= {p6:DateTime} AND retentionDate >= now() GROUP BY bucket, attr_http_route, severityText ORDER BY bucket ASC LIMIT 50000",
     );
     expect(statement.query_params).toEqual({
       p0: 3600,
@@ -166,7 +166,7 @@ describe("counting rows, and the distinct values of a column, as before", () => 
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT attributes[{p0:String}] AS val, count() AS cnt FROM LogItemV3 WHERE projectId = {p1:String} AND time >= {p2:DateTime} AND time <= {p3:DateTime} AND mapContains(attributes, {p4:String}) AND retentionDate >= now() GROUP BY val ORDER BY cnt DESC LIMIT {p5:Int32}",
+      "SELECT attributes[{p0:String}] AS val, count() AS cnt FROM LogItemV3 WHERE projectId = {p1:String} AND time >= {p2:DateTime} AND time <= {p3:DateTime} AND has(attributeKeys, {p4:String}) AND mapContains(attributes, {p5:String}) AND retentionDate >= now() GROUP BY val ORDER BY cnt DESC LIMIT {p6:Int32}",
     );
     expect(statement.query_params).toEqual({
       p0: "http.route",
@@ -174,7 +174,8 @@ describe("counting rows, and the distinct values of a column, as before", () => 
       p2: "2026-03-01 00:00:00",
       p3: "2026-03-12 00:00:00",
       p4: "http.route",
-      p5: 10,
+      p5: "http.route",
+      p6: 10,
     });
   });
 
@@ -190,7 +191,7 @@ describe("counting rows, and the distinct values of a column, as before", () => 
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT uniqExact(traceId) AS cnt, attributes[{p0:String}] AS {p1:Identifier}, toString(severityText) AS severityText\nFROM {p2:Identifier}\nWHERE projectId = {p3:String}\n  AND time >= {p4:DateTime}\n  AND time <= {p5:DateTime} AND retentionDate >= now() GROUP BY attr_http_route, severityText ORDER BY cnt DESC LIMIT {p6:Int32}",
+      "SELECT uniq(traceId) AS cnt, attributes[{p0:String}] AS {p1:Identifier}, toString(severityText) AS severityText\nFROM {p2:Identifier}\nWHERE projectId = {p3:String}\n  AND time >= {p4:DateTime}\n  AND time <= {p5:DateTime} AND retentionDate >= now() GROUP BY attr_http_route, severityText ORDER BY cnt DESC LIMIT {p6:Int32}",
     );
   });
 
@@ -206,7 +207,7 @@ describe("counting rows, and the distinct values of a column, as before", () => 
         }),
       );
 
-      expect(statement.query).toContain(`uniqExact(${column}) AS cnt`);
+      expect(statement.query).toContain(`uniq(${column}) AS cnt`);
     }
   });
 });
