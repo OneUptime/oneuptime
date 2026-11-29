@@ -799,7 +799,7 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                 </span>
               ) : null}
             </p>
-            <p className="mt-0.5 text-xs leading-relaxed text-gray-500 line-clamp-2">
+            <p className="mt-0.5 text-xs leading-relaxed text-gray-500 line-clamp-3">
               {highlightMatch(description)}
             </p>
           </div>

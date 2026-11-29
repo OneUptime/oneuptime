@@ -70,6 +70,7 @@ function link(overrides: Partial<TestLink> = {}): TestLink {
 let writes: Array<{ update: JSONObject; isChanged: boolean }>;
 let shipped: Array<FixDeploy>;
 let changes: Array<{ row: TestLink; followed: PullRequestFollowed }>;
+let announced: Array<TestLink>;
 let hostSays: () => Promise<CodeHostPullRequestState>;
 let deploy: FixDeploy | null;
 
@@ -92,6 +93,10 @@ function kind(
     onShipped: async (data: { deploy: FixDeploy }): Promise<void> => {
       shipped.push(data.deploy);
     },
+    // The pages open on the link hear it, as written (#11290).
+    announce: async (row: TestLink): Promise<void> => {
+      announced.push({ ...row });
+    },
     afterChange: async (data: {
       row: TestLink;
       followed: PullRequestFollowed;
@@ -110,6 +115,7 @@ beforeEach(() => {
   writes = [];
   shipped = [];
   changes = [];
+  announced = [];
   deploy = null;
   hostSays = async (): Promise<CodeHostPullRequestState> => {
     return { state: PullRequestState.Open };
@@ -319,7 +325,75 @@ describe("one link, followed", () => {
       }),
     ).resolves.toMatchObject({ isChanged: true });
     expect(changes).toEqual([]);
+    // Nothing was written, so nothing is announced.
+    expect(announced).toEqual([]);
     expect(logger.error).toHaveBeenCalled();
+  });
+
+  /*
+   * #11290: a follower's write runs no hooks, so it is announced by its
+   * kind: the pages open on the link hear a change as soon as it is
+   * written, and only a change.
+   */
+  test("a change is announced as written, before its kind is told; nothing changed, nothing announced", async () => {
+    await LinkedPullRequestFollower.followOne({
+      kind: kind(),
+      row: link(),
+      run: run(),
+    });
+
+    expect(announced).toEqual([]);
+
+    hostSays = async (): Promise<CodeHostPullRequestState> => {
+      return {
+        state: PullRequestState.Merged,
+        mergeCommitSha: MERGE_SHA,
+        mergedAt: MERGED_AT,
+      };
+    };
+
+    const order: Array<string> = [];
+
+    await LinkedPullRequestFollower.followOne({
+      kind: kind({
+        announce: async (row: TestLink): Promise<void> => {
+          order.push("announced");
+          announced.push({ ...row });
+        },
+        afterChange: async (): Promise<void> => {
+          order.push("told");
+        },
+      }),
+      row: link(),
+      run: run(),
+    });
+
+    expect(announced).toHaveLength(1);
+    expect(announced[0]).toMatchObject({
+      pullRequestState: PullRequestState.Merged,
+      mergeCommitSha: MERGE_SHA,
+    });
+    expect(order).toEqual(["announced", "told"]);
+  });
+
+  test("an announcement that fails is logged, never thrown, and its kind is still told", async () => {
+    hostSays = async (): Promise<CodeHostPullRequestState> => {
+      return { state: PullRequestState.Closed };
+    };
+
+    await expect(
+      LinkedPullRequestFollower.followOne({
+        kind: kind({
+          announce: async (): Promise<void> => {
+            throw new Error("realtime is away");
+          },
+        }),
+        row: link(),
+        run: run(),
+      }),
+    ).resolves.toMatchObject({ isChanged: true, isClosed: true });
+    expect(changes).toHaveLength(1);
+    expect(logger.debug).toHaveBeenCalled();
   });
 
   test("a row with no id or project is left alone", async () => {

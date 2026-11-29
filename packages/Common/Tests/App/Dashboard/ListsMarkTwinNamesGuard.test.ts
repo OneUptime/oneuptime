@@ -33,8 +33,8 @@ import { escapeRegExp } from "../../../Utils/RegExpEscape";
  * holds; an entry that no longer holds - a hand-drawn list that stopped
  * marking, a kind that gained a list, a kind no longer held - fails too.
  * The shared table's own wiring is pinned, so taking the marks out of it
- * is loud. The checks are pure functions over the sources, pinned on
- * small fixtures first.
+ * is loud, and so is its marked row's Rename (#11398). The checks are pure
+ * functions over the sources, pinned on small fixtures first.
  */
 
 const REPOSITORY_ROOT: string = path.resolve(
@@ -53,6 +53,9 @@ const EE_SOURCES: string = "ee/Dashboard";
 
 const BASE_MODEL_TABLE: string =
   "packages/Common/UI/Components/ModelTable/BaseModelTable.tsx";
+
+const MODEL_TABLE: string =
+  "packages/Common/UI/Components/ModelTable/ModelTable.tsx";
 
 /*
  * Lists drawn by hand, not by the shared table: each marks its kind's twins
@@ -634,6 +637,10 @@ describe("the shared table", () => {
     fs.readFileSync(path.join(REPOSITORY_ROOT, BASE_MODEL_TABLE), "utf-8"),
   );
 
+  const modelTableCode: string = stripComments(
+    fs.readFileSync(path.join(REPOSITORY_ROOT, MODEL_TABLE), "utf-8"),
+  );
+
   test("reads its kind's twins with its rows, marks its name column, and draws the note above its rows", () => {
     expect(code).toContain("useTwinMarks({");
     expect(code).toContain("twinMarks.onRowsRead(listResult.data");
@@ -641,5 +648,36 @@ describe("the shared table", () => {
     expect(code).toContain("{twinMarks.note}");
     // Keyed off the decorator, never a list of kinds.
     expect(code).toContain("getUniqueNameWhenRequiredColumn(model)");
+  });
+
+  /*
+   * #11398: a marked row offers Rename to a reader who may change the
+   * kind's name - the row's button, ahead of View, after the list's own
+   * actions - and the list draws the dialog that asks for the name alone.
+   */
+  test("offers a marked row's Rename, gated on the name column, and draws its dialog", () => {
+    expect(code).toContain(
+      "const twinRename: ActionButtonSchema<TBaseModel> | null =",
+    );
+    expect(code).toContain("getTwinRenameAction();");
+    expect(code).toContain("PermissionGate.checkColumnUpdate(");
+    expect(code).toContain('twinMarks.isTwin(getRecordIdText(item["_id"]))');
+    expect(code).toContain("props.getEditDisabledReason?.(item)");
+    expect(code).toContain("isTwinRenameShown,");
+    expect(code).toContain("props.callbacks.showRenameModal({");
+
+    // The list's own actions come first: their Primary stays the row's button.
+    const actionOrder: number = code.indexOf(
+      "withRowActionContext<TBaseModel>(",
+    );
+    expect(actionOrder).toBeGreaterThan(-1);
+    expect(code.indexOf("...builtInRowActions", actionOrder)).toBeGreaterThan(
+      actionOrder,
+    );
+
+    // ModelTable asks for the name alone, through the list's own API.
+    expect(modelTableCode).toContain("showRenameModal: (data: {");
+    expect(modelTableCode).toContain("getTwinRenameField<TBaseModel>(model)");
+    expect(modelTableCode).toContain("modelAPI={props.modelAPI}");
   });
 });

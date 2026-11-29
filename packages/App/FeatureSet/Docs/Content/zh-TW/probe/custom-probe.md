@@ -128,7 +128,7 @@ spec:
 :::
 
 > [!TIP]
-> 需要檢查私有位址（例如 `http://10.0.0.5/health`）的探測器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允許之前，探測器會拒絕私有位址：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。
+> 需要檢查私有位址（例如 `http://10.0.0.5/health`）的探測器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允許之前，探測器會拒絕私有位址：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。 如果不需要在主機連接埠被動接收 Syslog 或流量資料，請設定 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 與 `PROBE_NETFLOW_RECEIVER_ENABLED=false`（或使用伺服器提供的 `/install/probe` 指令碼，它預設會關閉這兩個監聽器）。
 
 ## 更新探測器
 
@@ -440,9 +440,11 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 
 ### 探測器落後
 
-當探測器的監測器在檢查時間過後等待超過 1 分鐘、因而檢查頻率低於設定時，探測器為 **落後**。此時 **自訂探測器** 表格中探測器的 **狀態** 會顯示落後多久，例如 15 分鐘：即等待最久的監測器在檢查時間過後已等待的時長。探測器頁面的 **監測器檢查** 也會顯示這一點，以及從何時開始。對於自行託管的 OneUptime 自己執行的探測器，管理員儀表板中的 OneUptime 健康狀態會提示這一點。 它輪詢的網路裝置也是如此：當裝置在輪詢時間過後等待超過 1 分鐘時，探測器的 **狀態** 也會顯示 **落後**，探測器頁面會顯示 **網路裝置輪詢**，以及落後多久、從何時開始。全域探測器落後時會通知主要管理員，[探測器狀態監控](/docs/monitor/probe-status-monitor) 可以在你自己的探測器落後時發出警示。
+當探測器的監測器在檢查時間過後等待超過 1 分鐘、因而檢查頻率低於設定時，探測器為 **落後**。此時 **自訂探測器** 表格中探測器的 **狀態** 會顯示落後多久，例如 15 分鐘：即等待最久的監測器在檢查時間過後已等待的時長。探測器頁面的 **監測器檢查** 也會顯示這一點，以及從何時開始。對於自行託管的 OneUptime 自己執行的探測器，管理員儀表板中的 OneUptime 健康狀態也會提示這一點，以及落後多久、從何時開始。 它輪詢的網路裝置也是如此：當裝置在輪詢時間過後等待超過 1 分鐘時，探測器的 **狀態** 也會顯示 **落後**，探測器頁面會顯示 **網路裝置輪詢**，以及落後多久、從何時開始。全域探測器落後時會通知主要管理員，[探測器狀態監控](/docs/monitor/probe-status-monitor) 可以在你自己的探測器落後時發出警示。
 
-探測器一次最多檢查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 個監測器（預設 10 個），一有空位就會請求更多。當到期的監測器多於它能檢查的數量時，例如很多檢查一直執行到逾時，它就會落後。要讓它趕上來：
+探測器也可能因為 OneUptime 沒有把工作分派給它而落後：OneUptime 的 App 副本對大多數探測器的工作請求都回覆忙碌，所有探測器會同時落後。此時探測器頁面會說明這一點以及從何時開始，而不是告訴你要在探測器上變更什麼。探測器上無需做任何變更，一旦 OneUptime 重新分派工作，它就會趕上進度。在自行託管的 OneUptime 上，管理員儀表板中的 OneUptime 健康狀態會列出這些 App 副本的名稱，並說明該怎麼做，首先是重新啟動它們。主要管理員會透過 [故障通知](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知) 收到通知，這些副本也會各自在日誌中寫入一行 `Probe alarm:`。
+
+探測器一次最多檢查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 個監測器（預設 10 個），一有空位就會請求更多。它在每分鐘的同一時刻請求監測器；當處理到期的監測器拖到下一分鐘時，它此後會在每分鐘中更早的時刻請求，因此它的監測器仍會每分鐘檢查一次。當到期的監測器多於它能檢查的數量時，例如很多檢查一直執行到逾時，它就會落後。要讓它趕上來：
 
 - 更新探測器。較舊的探測器每分鐘只請求一次監測器，因此每分鐘最多檢查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 個監測器。
 - 讓它一次檢查更多監測器：調高 `PROBE_MONITORING_WORKERS`，然後重新啟動探測器。對於自行託管的 OneUptime 執行的探測器，在 Docker Compose 中是 `config.env` 裡的 `GLOBAL_PROBE_1_MONITORING_WORKERS`，在 Helm chart 中是值裡該探測器的 `monitoringWorkers`。

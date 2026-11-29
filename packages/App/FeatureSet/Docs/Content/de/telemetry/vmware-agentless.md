@@ -29,8 +29,9 @@ Alle paar Minuten meldet sich die Sonde mit dem gespeicherten Konto bei vCenter 
 | Was erreichbar sein muss | vCenter über TCP 443, von der Sonde aus | vCenter über TCP 443, vom Agent aus |
 | Größtes vCenter | Etwa 48 MiB Metriken pro Erfassung | Keine Grenze |
 | ESXi-Syslog und der KI-Agent | Nicht enthalten | Enthalten |
+| Ob bei einer VM gerade ausgelagert wird | Die eigenen Auslagerungsraten von vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Errechnet daraus, wie sich ihr ausgelagerter Arbeitsspeicher zwischen zwei Meldungen verändert |
 
-Beide senden dieselben Daten. Sie können ein vCenter jederzeit auf seiner Seite **Einstellungen** vom einen zum anderen wechseln.
+Beide senden dieselben Daten, und eine Sonde fügt die eigenen Auslagerungsraten von vSphere hinzu, die der Collector des Agents nicht lesen kann: siehe [Ausgelagerter Arbeitsspeicher ist keine laufende Auslagerung](/docs/telemetry/vmware#ausgelagerter-arbeitsspeicher-ist-keine-laufende-auslagerung). Sie können ein vCenter jederzeit auf seiner Seite **Einstellungen** vom einen zum anderen wechseln.
 
 ## Bevor Sie beginnen
 
@@ -84,8 +85,8 @@ Ein gespeichertes Passwort wird immer nur an die Adresse, über die Sonde und an
 
 Öffnen Sie die Seite **Einstellungen** des vCenter. Seine Karte **Datenerfassung** bietet **Mit einer Sonde erfassen** für ein vCenter, das der Agent sendet, und **VMware-Agent verwenden** für eines, das eine Sonde erfasst. Beim Wechsel zum Agent wird das gespeicherte Passwort vergessen.
 
-> [!WARNING]
-> Beenden Sie den VMware-Agent, sobald die erste Erfassung durch die Sonde erfolgreich war. Solange beide laufen, kommt jede Metrik doppelt an.
+> [!TIP]
+> Beenden Sie den VMware-Agent, sobald die erste Erfassung durch die Sonde erfolgreich war. Von da an lässt OneUptime die Metriken weg, die der Agent noch für das vCenter sendet, sodass keine doppelt ankommt, und der Feed des vCenter sagt das einmal am Tag, solange sie weiter ankommen.
 
 ## Referenz
 

@@ -1,6 +1,7 @@
 import { PROBE_HOST_IP_ADDRESSES, PROBE_INGEST_URL } from "../Config";
 import Register from "../Services/Register";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ProbeReadiness from "../Utils/ProbeReadiness";
 import { listInterfaceAddresses } from "../Utils/PacketCapture/NetworkInterfaces";
 import URL from "Common/Types/API/URL";
 import API from "Common/Utils/API";
@@ -101,10 +102,17 @@ export async function checkAliveAndReport(): Promise<void> {
     });
 
     if (result.isSuccess()) {
+      ProbeReadiness.markAliveSuccess();
       logger.debug("Probe update sent to server successfully.");
     } else {
+      ProbeReadiness.markAliveFailure(`HTTP ${result.statusCode}`);
       logger.error("Failed to send probe update to server.");
     }
+  } catch (err) {
+    ProbeReadiness.markAliveFailure(
+      err instanceof Error ? err.message : String(err),
+    );
+    throw err;
   } finally {
     isAliveCheckInProgress = false;
   }

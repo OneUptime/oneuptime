@@ -34,6 +34,7 @@
  *   node Tests/Ops/Utils/DockerfileTemplate.js <template> <production|development>
  */
 
+const { spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
@@ -354,13 +355,108 @@ function instructions(body) {
 // Directories configure.sh's `find` skips, plus git's own.
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git"]);
 
+const TEMPLATE_NAME = "Dockerfile.tpl";
+
+/*
+ * What tells git where a repository is, rather than the folder it runs in:
+ * set when a suite runs from a git hook, and the checkout `root` is in is
+ * the one meant.
+ */
+const REPOSITORY_LOCATING_VARIABLES = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_PREFIX",
+];
+
+// The environment, without REPOSITORY_LOCATING_VARIABLES.
+function gitEnvironment() {
+  const env = { ...process.env };
+
+  for (const name of REPOSITORY_LOCATING_VARIABLES) {
+    delete env[name];
+  }
+
+  return env;
+}
+
 /**
- * Every Dockerfile.tpl under a directory, as configure.sh finds them (it
- * renders each one with gomplate), sorted and relative to that directory.
+ * Every Dockerfile.tpl of the repository under a directory, sorted and
+ * relative to it.
+ *
+ * In a git checkout, the ones git has there: tracked, or new and not
+ * ignored - what CI checks out once they are committed - and still on disk.
+ * A walk of the working tree counted the copies git ignores too: a checkout
+ * with an agent's mirrored files under .claude/ (.claude/handoff/<epic>/
+ * <agent>/route-B/mirror/packages/App/Dockerfile.tpl), or with worktrees
+ * under .claude/worktrees, failed every suite that lists the templates
+ * (#11277). Where `root` is not in a checkout (a source archive, a folder a
+ * test makes), every one under it, as configure.sh finds them to render
+ * each with gomplate.
  * @param {string} root
  * @returns {Array<string>}
  */
 function findTemplates(root) {
+  const fromGit = templatesGitHas(root);
+
+  return fromGit !== null ? fromGit : walkTemplates(root);
+}
+
+/**
+ * The Dockerfile.tpl files git has under `root`, relative to it and sorted;
+ * null when `root` is not in a git checkout, or git cannot be run.
+ * @param {string} root
+ * @returns {Array<string> | null}
+ */
+function templatesGitHas(root) {
+  const result = spawnSync(
+    "git",
+    [
+      "ls-files",
+      "-z",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "--",
+      `*${TEMPLATE_NAME}`,
+    ],
+    {
+      cwd: root,
+      env: gitEnvironment(),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+
+  if (result.error || result.status !== 0) {
+    return null;
+  }
+
+  const found = new Set();
+
+  for (const file of result.stdout.split("\0")) {
+    if (
+      path.posix.basename(file) === TEMPLATE_NAME &&
+      fs.existsSync(path.join(root, file))
+    ) {
+      found.add(file);
+    }
+  }
+
+  return [...found].sort();
+}
+
+/**
+ * Every Dockerfile.tpl under a directory, as configure.sh's `find` lists
+ * them, sorted and relative to that directory.
+ * @param {string} root
+ * @returns {Array<string>}
+ */
+function walkTemplates(root) {
   const found = [];
 
   const walk = (directory) => {
@@ -369,7 +465,7 @@ function findTemplates(root) {
         if (!SKIPPED_DIRECTORIES.has(entry.name)) {
           walk(path.join(directory, entry.name));
         }
-      } else if (entry.isFile() && entry.name === "Dockerfile.tpl") {
+      } else if (entry.isFile() && entry.name === TEMPLATE_NAME) {
         found.push(
           path
             .relative(root, path.join(directory, entry.name))
@@ -393,6 +489,8 @@ module.exports = {
   buildOrder,
   instructions,
   findTemplates,
+  walkTemplates,
+  gitEnvironment,
 };
 
 if (require.main === module) {

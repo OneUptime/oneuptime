@@ -140,6 +140,8 @@ When no criteria that changes the status matches, a monitor that a criteria move
 
 **Judge this criteria only on certain days and times** sets the days, a **Start Time** and an **End Time**, and a **Timezone**, which starts as yours. Outside those hours the criteria is skipped as a disabled criteria is: it matches nothing, so what it opened resolves, and the evaluation log says it was outside its hours. The hours are read on that time zone's clock, so 08:00 stays 08:00 after the clocks change, and hours that end earlier than they start run into the next morning.
 
+Active hours written through the API, Terraform or the MCP server are on the days they name: each weekly window's `startTime` and `endTime` must fall on its `startDay` and `endDay` in the criteria's `activeHoursTimezone`, or the write is refused with a `400` that names the criteria and the window and gives a time on the named day to send. A day left out is filled in from its time. Upgrading OneUptime moved each stored window whose times fell on another day than it named, and on that day in no time zone, onto the day it names at the same time of day, and said so on the monitor's feed. A window a time zone could explain was left as it is judged: the criteria shows **Active hours to check** beside its hours, and its settings say what the window was saved as. Pick the days you mean, then save the monitor.
+
 ## When incidents and alerts open and close
 
 A criteria that declares incidents opens one when it matches. Once the monitor recovers, the incident closes on its own if the criteria says so.

@@ -69,6 +69,12 @@ const NO_APPROVED_TEMPLATE: ReadonlyArray<NotificationSettingEventType> = [
    */
   E.SEND_CLOUD_BUDGET_THRESHOLD_NOTIFICATION,
   E.SEND_CLOUD_COST_REPORT_NOTIFICATION,
+  /*
+   * And an XCP-ng connection's API token about to expire (#11316): no
+   * approved template's words are true of it, so it goes by email, SMS, a
+   * call and push (XcpNgApiTokenExpiryNotice).
+   */
+  E.SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION,
 ];
 
 const EVERY_EVENT: Array<NotificationSettingEventType> = Object.values(

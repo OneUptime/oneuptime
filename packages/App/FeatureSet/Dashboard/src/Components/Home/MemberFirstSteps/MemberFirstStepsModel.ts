@@ -317,6 +317,7 @@ export interface MemberStepTile {
   countLine?: { template: PluralTemplate; count: number } | undefined;
   icon: IconProp;
   iconBackgroundClassName: string;
+  iconColorClassName: string;
   // Done: drawn as a record, not a way anywhere.
   isDone: boolean;
   // The one step to do next.
@@ -369,7 +370,8 @@ const getOnCallTile: (
   const base: Omit<MemberStepTile, "title" | "description"> = {
     step: MemberStep.OnCall,
     icon: IconProp.Calendar,
-    iconBackgroundClassName: "bg-sky-500",
+    iconBackgroundClassName: "bg-sky-50 ring-1 ring-inset ring-sky-200",
+    iconColorClassName: "text-sky-600",
     isDone: false,
     isNext: false,
     isLoading: false,
@@ -391,7 +393,9 @@ const getOnCallTile: (
     case OnCallState.OnCallNow:
       return {
         ...base,
-        iconBackgroundClassName: "bg-emerald-500",
+        iconBackgroundClassName:
+          "bg-emerald-50 ring-1 ring-inset ring-emerald-200",
+        iconColorClassName: "text-emerald-600",
         title: MEMBER_FIRST_STEPS_COPY.onCallNow,
         description: span?.mayContinue
           ? MEMBER_FIRST_STEPS_COPY.onCallUntilAtLeast
@@ -449,7 +453,8 @@ const getOnCallTile: (
       return {
         ...base,
         icon: IconProp.Calendar,
-        iconBackgroundClassName: "bg-gray-400",
+        iconBackgroundClassName: "bg-gray-100 ring-1 ring-inset ring-gray-300",
+        iconColorClassName: "text-gray-600",
         title: MEMBER_FIRST_STEPS_COPY.notOnCall,
         description: MEMBER_FIRST_STEPS_COPY.notOnCallDescription,
         // Nothing to see there yet: a record, not a way anywhere.
@@ -474,7 +479,8 @@ const getReachTile: (data: {
   const base: Omit<MemberStepTile, "title" | "description"> = {
     step: MemberStep.Reach,
     icon: IconProp.Bell,
-    iconBackgroundClassName: "bg-indigo-500",
+    iconBackgroundClassName: "bg-indigo-50 ring-1 ring-inset ring-indigo-200",
+    iconColorClassName: "text-indigo-600",
     isDone: false,
     isNext: false,
     isLoading: false,
@@ -499,7 +505,8 @@ const getReachTile: (data: {
     case ReachState.EmailCannotReach:
       return {
         ...base,
-        iconBackgroundClassName: "bg-red-500",
+        iconBackgroundClassName: "bg-red-50 ring-1 ring-inset ring-red-200",
+        iconColorClassName: "text-red-600",
         title: MEMBER_FIRST_STEPS_COPY.emailCannotReachTitle,
         description: data.isMobileAppOffered
           ? MEMBER_FIRST_STEPS_COPY.emailCannotReachDescription
@@ -509,7 +516,8 @@ const getReachTile: (data: {
     case ReachState.OnlyEmail:
       return {
         ...base,
-        iconBackgroundClassName: "bg-amber-500",
+        iconBackgroundClassName: "bg-amber-50 ring-1 ring-inset ring-amber-200",
+        iconColorClassName: "text-amber-600",
         title: MEMBER_FIRST_STEPS_COPY.onlyEmailTitle,
         description: data.isMobileAppOffered
           ? MEMBER_FIRST_STEPS_COPY.onlyEmailDescription
@@ -587,7 +595,8 @@ export const buildMemberFirstSteps: (
     title: MEMBER_FIRST_STEPS_COPY.mobileAppTitle,
     description: MEMBER_FIRST_STEPS_COPY.mobileAppDescription,
     icon: IconProp.DevicePhoneMobile,
-    iconBackgroundClassName: "bg-violet-500",
+    iconBackgroundClassName: "bg-violet-50 ring-1 ring-inset ring-violet-200",
+    iconColorClassName: "text-violet-600",
     isDone: hasPush,
     isNext: false,
     isLoading: false,
@@ -599,7 +608,8 @@ export const buildMemberFirstSteps: (
     title: MEMBER_FIRST_STEPS_COPY.testPageTitle,
     description: MEMBER_FIRST_STEPS_COPY.testPageDescription,
     icon: IconProp.Beaker,
-    iconBackgroundClassName: "bg-emerald-500",
+    iconBackgroundClassName: "bg-emerald-50 ring-1 ring-inset ring-emerald-200",
+    iconColorClassName: "text-emerald-600",
     isDone: input.hasAcknowledgedTestPage,
     isNext: false,
     isLoading: false,

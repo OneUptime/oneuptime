@@ -396,9 +396,13 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
 
   test("the whole Community build (frontends and compile) is shared by both targets", () => {
     const shared = stageInstructions("community-build");
+    const appScripts = JSON.parse(read("packages/App/package.json")).scripts;
 
     expect(shared).toContain("RUN npm run build-frontends:prod");
-    expect(shared).toContain("RUN npm run compile");
+    expect(shared).toContain("RUN npm run compile-server");
+    expect(appScripts["compile-server"]).toContain("tsc");
+    expect(appScripts.compile).toContain("compile-server");
+    expect(appScripts.compile).toContain("compile-tests.js");
     expect(
       ancestry(productionStages, "enterprise-pruned").map((s) => {
         return s.name;

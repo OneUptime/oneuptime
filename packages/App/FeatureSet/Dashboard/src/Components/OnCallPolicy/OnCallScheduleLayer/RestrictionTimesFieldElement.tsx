@@ -23,7 +23,7 @@ import TimePicker from "Common/UI/Components/TimePicker/Index";
 import BasicRadioButtons from "Common/UI/Components/RadioButtons/BasicRadioButtons";
 import { GetReactElementFunction } from "Common/UI/Types/FunctionTypes";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -90,10 +90,16 @@ export interface ComponentProps {
   /*
    * Say under a weekly window whose times fall on other days than it was
    * saved with that it is on call on the days shown (getWindowToCheckNote):
-   * a schedule layer's form, whose Save Layer stores those days (#11455).
-   * Its words are a layer's, so an on-call rule's working hours leave it out.
+   * a schedule layer's form, whose Save Layer stores those days (#11455),
+   * and an on-call rule's working hours or a criteria's active hours
+   * (#11522), in the words of windowToCheckNoteTemplate.
    */
   marksWindowsToCheck?: boolean | undefined;
+  /*
+   * What the note says, with {{startDay}}, {{endDay}} and {{timezone}}: a
+   * layer's words unless given (translationKey'd where it is written).
+   */
+  windowToCheckNoteTemplate?: string | undefined;
   // The addWindowTitle is in the reader's words already, drawn as given (Button's isTitleTranslated).
   isAddWindowTitleTranslated?: boolean | undefined;
 }
@@ -181,7 +187,8 @@ export const getShownTimezone: (timezone: string | undefined) => string = (
  * the layer's summary read it. It showed the day the window was saved
  * with, which a window dated on another day - written through the API, or
  * stored before its schedule's zone changed - is not on call on. A time
- * that is no date and time shows the day saved.
+ * that is no date and time shows the day saved. Read by the reader the
+ * engine and working hours read a window by (WeeklyWindowDays, #11522).
  */
 export const getShownDay: (data: {
   time: unknown;
@@ -192,10 +199,16 @@ export const getShownDay: (data: {
   savedDay: DayOfWeek;
   timezone: string;
 }): DayOfWeek => {
-  const time: Date | null = RestrictionTimes.readMoment(data.time);
-
-  return time ? WeeklyWindowDays.getDayOf(time, data.timezone) : data.savedDay;
+  return (
+    WeeklyWindowDays.readTimeOnClock(data.time, data.timezone)?.day ||
+    data.savedDay
+  );
 };
+
+// A layer's note, which its Save Layer answers.
+export const LAYER_WINDOW_TO_CHECK_NOTE: string = translationKey(
+  "Saved as {{startDay}} to {{endDay}}, but on call on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save the layer.",
+);
 
 /*
  * Under a window whose times fall on other days than it was saved with:
@@ -206,13 +219,16 @@ export const getWindowToCheckNote: (data: {
   translator: Translator;
   window: WindowToCheck;
   timezone: string;
+  // The note's words: a layer's unless given.
+  template?: string | undefined;
 }) => string = (data: {
   translator: Translator;
   window: WindowToCheck;
   timezone: string;
+  template?: string | undefined;
 }): string => {
   return data.translator.translateTemplate(
-    "Saved as {{startDay}} to {{endDay}}, but on call on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save the layer.",
+    data.template || LAYER_WINDOW_TO_CHECK_NOTE,
     {
       startDay: translatableTerm(data.window.startDay || data.window.startsOn),
       endDay: translatableTerm(data.window.endDay || data.window.endsOn),
@@ -720,6 +736,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
               translator: translator,
               window: toCheck,
               timezone: shownTimezone,
+              template: props.windowToCheckNoteTemplate,
             })}
           </p>
         )}

@@ -4,6 +4,7 @@ import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
 import UpdateBy from "../Types/Database/UpdateBy";
 import CustomRoleSync from "../Utils/CustomRole/CustomRoleSync";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import WorkflowsOfDeletedRoles, {
   WorkflowsOfDeletedRolesPlan,
@@ -95,6 +96,8 @@ export class Service extends DatabaseService<Model> {
     projectId: ObjectID;
     name: string | undefined;
     exceptRoleId?: ObjectID | undefined;
+    // The caller's: the role that has the name is named only where they may read it.
+    props: DatabaseCommonInteractionProps;
   }): Promise<void> {
     const problem: string | null = getCustomRoleNameProblem(data.name);
 
@@ -133,9 +136,19 @@ export class Service extends DatabaseService<Model> {
       );
     });
 
-    // With the code a program tells a taken name by (#10065).
+    /*
+     * With the code a program tells a taken name by (#10065), and the role
+     * that has it, by its id, where the caller may read it (#11397).
+     */
     if (clash) {
-      throw new NameTakenException(getCustomRoleNameTakenMessage(data.name!));
+      throw new NameTakenException(
+        getCustomRoleNameTakenMessage(data.name!),
+        await NameTakenBy.getHolder({
+          service: this,
+          record: clash,
+          props: data.props,
+        }),
+      );
     }
   }
 
@@ -182,6 +195,7 @@ export class Service extends DatabaseService<Model> {
     await this.assertNameCanBeUsed({
       projectId: projectId,
       name: createBy.data.name,
+      props: createBy.props,
     });
 
     createBy.data.name = normalizeCustomRoleName(createBy.data.name);
@@ -243,6 +257,7 @@ export class Service extends DatabaseService<Model> {
         projectId: role.projectId!,
         name: (rawName as string | null) || undefined,
         exceptRoleId: role.id!,
+        props: updateBy.props,
       });
     }
 

@@ -486,8 +486,15 @@ describe("the Security Events page on hunts", () => {
 
     // Exactly the events its run counted: the chip the Events page draws, over the day before them.
     expect(ARRIVED_CHIP_KEY).toBe("Arrived");
+    // When they arrived, in the reader's zone and on the clock they chose (#11595).
     expect(hunts()).toContain(
-      `how many events its run found and when they arrived, and links to the hunt's page on exactly those events: the **${ARRIVED_CHIP_KEY}** filter over the day before them, which you can take off to see everything else in that time; no event's own words are in it.`,
+      `how many events its run found and when they arrived, in your time zone and on the clock you chose in [your profile](/docs/introduction/your-account#edit-your-details), and links to the hunt's page on exactly those events: the **${ARRIVED_CHIP_KEY}** filter over the day before them, which you can take off to see everything else in that time; no event's own words are in it.`,
+    );
+    expect(source("huntNotifications")).toContain(
+      "timezones: [reader.timezone || Timezone.UTC],",
+    );
+    expect(source("huntNotifications")).toContain(
+      "use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),",
     );
     expect(source("huntNotifications")).toContain(
       "SECURITY_EVENTS_ARRIVED_AFTER_PARAM,",

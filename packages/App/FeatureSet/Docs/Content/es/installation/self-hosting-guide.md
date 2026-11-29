@@ -73,6 +73,7 @@ Define estos valores en `config.env` y vuelve a ejecutar `npm start`:
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 ¿Ya tienes un proxy inverso, como Caddy, Nginx o un balanceador de carga? Mantén `PROVISION_SSL=false`, define `HTTP_PROTOCOL=https` y `TRUSTED_PROXY_HOPS=2`, y consulta [Usar tu propio proxy inverso](/docs/installation/docker-compose#usar-tu-propio-proxy-inverso).

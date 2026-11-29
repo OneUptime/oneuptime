@@ -533,7 +533,7 @@ Legge i file che un record contiene, con nome, tipo e dati di ogni file: gli all
 
 | Impostazione | Cosa fa |
 | --- | --- |
-| **Tipo di record** | Il tipo di record che contiene i file: un incidente, una nota interna o pubblica di un incidente, un avviso, una manutenzione pianificata e altro. |
+| **Tipo di record** | Il tipo di record che contiene i file: un incidente, una nota interna o pubblica di un incidente, un avviso, un evento di manutenzione e altro. |
 | **ID record** | Il record da leggere, di solito quello che ha avviato il flusso di lavoro, come `{{local.components.incident-internal-note-on-create-1.returnValues.model._id}}`. |
 
 | Uscita | Quando |

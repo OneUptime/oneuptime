@@ -1232,9 +1232,12 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
    * device (primeExistingDevices). Their monitors from the rule's template
    * are the ones the rule would give a second monitor beside, were it
    * pointed at another template without moving them. Writes nothing. Ids
-   * lower-cased.
+   * lower-cased. One evaluation of the project's rules over every host of
+   * its scans, so its questions of their patterns share one allowance
+   * (@RuleEvaluation), as a run's do.
    */
   @CaptureSpan()
+  @RuleEvaluation()
   public async findDeviceIdsTheRuleReaches(data: {
     projectId: ObjectID;
     rule: AutoImportRuleCandidate;

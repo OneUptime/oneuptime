@@ -274,6 +274,7 @@ describe("the pure view-model", () => {
       importsOf(readRaw(COMMON_ROOT, "UI", "Utils", "ErrorInSentence.ts")),
     ).toEqual([
       "../../Types/Billing/PlanRequiredRefusal",
+      "../../Types/Billing/ProjectBillingRefusals",
       "../../Types/CloudConnection/AwsRoleExternalIdRefusal",
       "../../Types/DataObservability/DataCheckRefusals",
       "../../Types/DataSecurity/DataSecurityIssuePullRequestLink",
@@ -296,6 +297,8 @@ describe("the pure view-model", () => {
      */
     for (const refusals of [
       ["Billing", "PlanRequiredRefusal.ts"],
+      // Why a project's plan, trial or balance was not changed (#11059).
+      ["Billing", "ProjectBillingRefusals.ts"],
       ["Database", "UniqueValueTaken.ts"],
       ["OnCallDutyPolicy", "EscalationRuleResponderOnce.ts"],
       ["SecurityCase", "SecurityCasePullRequestLink.ts"],

@@ -93,6 +93,7 @@ import {
 import VideoCallConnection from "Common/Models/DatabaseModels/VideoCallConnection";
 import { getVideoCallValidationError } from "Common/Types/Workspace/NotificationRules/VideoCallNotificationRule";
 import NotificationRuleVideoCallForm from "./NotificationRuleForm/NotificationRuleVideoCallForm";
+import { readRuleVideoCallConnections } from "../VideoCall/VideoCallConnectionReads";
 import NotificationRuleUpdatesForm from "./NotificationRuleForm/NotificationRuleUpdatesForm";
 import {
   isUpdatesEventType,
@@ -677,32 +678,19 @@ const WorkspaceNotificationRuleTable: FunctionComponent<ComponentProps> = (
       }
 
       /*
-       * The connections a rule's video call can be held with. A member who
-       * may not read them still edits the rule's other steps, so a refusal
-       * here leaves the list empty rather than failing the page.
+       * The connections a rule's video call can be held with, by name: how
+       * each is set up only for a reader who may read it
+       * (VideoCallConnectionReads). A member who may not read them at all
+       * still edits the rule's other steps, so a refusal here leaves the
+       * list empty rather than failing the page.
        */
       if (canRuleStartVideoCall(props.eventType)) {
         try {
-          const connections: ListResult<VideoCallConnection> =
-            await ModelAPI.getList({
-              modelType: VideoCallConnection,
-              query: {
-                projectId: ProjectUtil.getCurrentProjectId()!,
-              },
-              select: {
-                _id: true,
-                name: true,
-                provider: true,
-                config: true,
-              },
-              skip: 0,
-              limit: LIMIT_PER_PROJECT,
-              sort: {
-                name: SortOrder.Ascending,
-              },
-            });
-
-          setVideoCallConnections(connections.data);
+          setVideoCallConnections(
+            await readRuleVideoCallConnections(
+              ProjectUtil.getCurrentProjectId()!,
+            ),
+          );
         } catch {
           setVideoCallConnections([]);
         }

@@ -126,6 +126,7 @@ jest.mock("../../../UI/Utils/User", () => {
 
 import Welcome, {
   WELCOME_PAGE_TITLE,
+  WELCOME_ROADMAP_STEPS,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Onboarding/Welcome";
 import Route from "../../../Types/API/Route";
 
@@ -365,8 +366,94 @@ describe("what did not change", () => {
 
     expect(screen.getByTestId("pending-invitations")).toBeInTheDocument();
     expect(document.getElementById("empty-state-no-projects")).toBeNull();
+    expect(screen.queryByTestId("welcome-roadmap")).toBeNull();
     expect(
       document.getElementById("create-project-alternative"),
     ).not.toBeNull();
+  });
+});
+
+describe("the three-stage onboarding roadmap", () => {
+  test("shows what follows project creation on the no-projects card", async () => {
+    await renderWelcome();
+
+    const roadmap: HTMLElement = screen.getByTestId("welcome-roadmap");
+    expect(roadmap).toBeInTheDocument();
+
+    for (const step of WELCOME_ROADMAP_STEPS) {
+      const item: HTMLElement = within(roadmap).getByTestId(
+        `welcome-roadmap-${step.key}`,
+      );
+      expect(item).toHaveTextContent(step.title);
+      expect(item).toHaveTextContent(step.description);
+    }
+  });
+
+  test("the welcome page and its cards span the full page width without narrow centring", async () => {
+    let container!: HTMLElement;
+    await act(async () => {
+      const rendered: ReturnType<typeof render> = render(
+        <Welcome
+          pageRoute={new Route("/dashboard/welcome")}
+          currentProject={null}
+          hasPaymentMethod={false}
+          onClickShowProjectModal={() => {
+            showProjectModalMock();
+          }}
+        />,
+      );
+      container = rendered.container;
+    });
+
+    const pageRoot: HTMLElement = container.firstElementChild as HTMLElement;
+    expect(pageRoot.className).toContain("max-w-full");
+    expect(pageRoot.className).not.toContain("mx-auto");
+    expect(pageRoot.className).not.toContain("max-w-7xl");
+
+    const card: HTMLElement = emptyState();
+    expect(card.className).toContain("w-full");
+    expect(card.className).not.toContain("mx-auto");
+    expect(card.className).not.toContain("max-w-3xl");
+  });
+
+  test("with pending invitations, the alternative create-project card spans the full width too", async () => {
+    invitationsWaiting = 1;
+    await renderWelcome();
+
+    const alternative: HTMLElement | null = document.getElementById(
+      "create-project-alternative",
+    );
+    expect(alternative).not.toBeNull();
+    expect(alternative!.className).toContain("w-full");
+    expect(alternative!.className).not.toContain("mx-auto");
+    expect(alternative!.className).not.toContain("max-w-3xl");
+  });
+
+  test("is translated in every non-English locale", () => {
+    const codes: Array<string> = fs
+      .readdirSync(LOCALES_DIR)
+      .filter((file: string): boolean => {
+        return file.endsWith(".json") && file !== "en.json";
+      })
+      .map((file: string): string => {
+        return file.replace(/\.json$/, "");
+      });
+
+    for (const code of codes) {
+      const locale: LocaleData = readLocale(code);
+      for (const step of WELCOME_ROADMAP_STEPS) {
+        for (const key of [step.title, step.description]) {
+          const translated: unknown = locale[key];
+          expect({ code, key, isText: typeof translated === "string" }).toEqual(
+            { code, key, isText: true },
+          );
+          expect({ code, key, sameAsEnglish: translated === key }).toEqual({
+            code,
+            key,
+            sameAsEnglish: false,
+          });
+        }
+      }
+    }
   });
 });

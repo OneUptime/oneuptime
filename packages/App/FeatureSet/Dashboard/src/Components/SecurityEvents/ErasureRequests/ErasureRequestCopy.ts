@@ -193,7 +193,7 @@ export const ERASURE_HELP_MARKDOWN: string = translationKey(
 ## What the request keeps
 
 - Who filed it and when, your reference, and the person's tokens - never their user ID or email address once it is done.
-- Project Owners and Admins, Security Admins and anyone with Create Security Erasure Request can file one. Every Security role can read them.`,
+- Project Owners, Project Admins, Security Admins and anyone with Create Security Erasure Request can file one. Every Security role can read them.`,
 );
 
 /*

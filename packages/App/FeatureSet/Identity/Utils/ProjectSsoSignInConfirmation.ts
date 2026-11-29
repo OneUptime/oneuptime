@@ -13,6 +13,7 @@ import ObjectID from "Common/Types/ObjectID";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import DatabaseConfig from "Common/Server/DatabaseConfig";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
+import InMemoryTTLCache from "Common/Server/Infrastructure/InMemoryTTLCache";
 import AccessTokenService from "Common/Server/Services/AccessTokenService";
 import EmailVerificationTokenService from "Common/Server/Services/EmailVerificationTokenService";
 import MailService from "Common/Server/Services/MailService";
@@ -180,10 +181,9 @@ export const PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR: string =
  */
 export const PROJECT_SSO_CONFIRMATION_EMAIL_THROTTLE_MS: number = 5 * 60 * 1000;
 
-const lastConfirmationEmailSentAt: Map<string, number> = new Map<
-  string,
-  number
->();
+const MAX_CONFIRMATION_THROTTLE_ENTRIES: number = 10_000;
+const lastConfirmationEmailSentAt: InMemoryTTLCache<number> =
+  new InMemoryTTLCache<number>(MAX_CONFIRMATION_THROTTLE_ENTRIES);
 
 const SIGNATURE_PURPOSE: string = "project-sso-sign-in-confirmation";
 
@@ -1057,18 +1057,21 @@ export default class ProjectSsoSignInConfirmation {
    */
   private static takeEmailSlot(throttleKey: string): boolean {
     const now: number = Date.now();
+    const sentAt: number | undefined =
+      lastConfirmationEmailSentAt.get(throttleKey);
 
-    for (const [key, sentAt] of lastConfirmationEmailSentAt) {
-      if (now - sentAt >= PROJECT_SSO_CONFIRMATION_EMAIL_THROTTLE_MS) {
-        lastConfirmationEmailSentAt.delete(key);
-      }
-    }
-
-    if (lastConfirmationEmailSentAt.has(throttleKey)) {
+    if (
+      sentAt !== undefined &&
+      now - sentAt < PROJECT_SSO_CONFIRMATION_EMAIL_THROTTLE_MS
+    ) {
       return false;
     }
 
-    lastConfirmationEmailSentAt.set(throttleKey, now);
+    lastConfirmationEmailSentAt.set(
+      throttleKey,
+      now,
+      PROJECT_SSO_CONFIRMATION_EMAIL_THROTTLE_MS,
+    );
 
     return true;
   }

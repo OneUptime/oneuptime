@@ -6,6 +6,8 @@ import DatabaseService from "./DatabaseService";
 import UserNotificationRuleService from "./UserNotificationRuleService";
 import Queue, { QueueName } from "../Infrastructure/Queue";
 import QueryHelper from "../Types/Database/QueryHelper";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import logger from "../Utils/Logger";
 import SSRFProtection from "../Utils/SSRFProtection";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -81,7 +83,10 @@ export class Service extends DatabaseService<Model> {
   ): Promise<OnCreate<Model>> {
     createBy.data.name = this.readName(createBy.data.name);
 
-    await this.assertNameIsFree({ name: createBy.data.name });
+    await this.assertNameIsFree({
+      name: createBy.data.name,
+      props: createBy.props,
+    });
 
     if (!createBy.data.webhookUrl) {
       throw new BadDataException("A webhook URL is required.");
@@ -157,6 +162,7 @@ export class Service extends DatabaseService<Model> {
         exceptIds: rows.map((row: Model): ObjectID => {
           return row.id!;
         }),
+        props: updateBy.props,
       });
     }
 
@@ -398,6 +404,8 @@ export class Service extends DatabaseService<Model> {
   private async assertNameIsFree(data: {
     name: string;
     exceptIds?: Array<ObjectID> | undefined;
+    // The caller's: the channel that has the name is named only where they may read it.
+    props: DatabaseCommonInteractionProps;
   }): Promise<void> {
     const channels: Array<Model> = await this.findBy({
       query: {
@@ -429,10 +437,19 @@ export class Service extends DatabaseService<Model> {
       },
     );
 
-    // With the code a program tells a taken name by (#10065).
+    /*
+     * With the code a program tells a taken name by (#10065), and the
+     * channel that has it, by its id, where the caller may read it
+     * (NameTakenBy, #11397).
+     */
     if (taken) {
       throw new NameTakenException(
         `A custom channel named ${data.name} already exists. Give this one another name, so people can tell them apart.`,
+        await NameTakenBy.getHolder({
+          service: this,
+          record: taken,
+          props: data.props,
+        }),
       );
     }
   }

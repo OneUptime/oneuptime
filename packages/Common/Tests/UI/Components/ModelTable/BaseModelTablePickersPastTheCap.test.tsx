@@ -398,10 +398,7 @@ describe("an entity filter restored from a link", () => {
   test("its picker in the filter form searches the server, finds a team past the 10,000th and names it once picked", async () => {
     renderTable([OWNER_TEAMS_FILTER]);
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "More options" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Filter" }));
+    fireEvent.click(await screen.findByTestId("model-table-filter-button"));
 
     const picker: HTMLElement = await screen.findByPlaceholderText(
       "Filter by Owner Team",
@@ -485,10 +482,7 @@ describe("a filter that searches the server, with choices of its own", () => {
   });
 
   async function openFilterForm(): Promise<HTMLElement> {
-    fireEvent.click(
-      await screen.findByRole("button", { name: "More options" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Filter" }));
+    fireEvent.click(await screen.findByTestId("model-table-filter-button"));
 
     return await screen.findByRole("combobox", {
       name: "Filter by Owner Team",

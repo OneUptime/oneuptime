@@ -317,8 +317,7 @@ function appliedChips(): string {
 
 // The Service filter's picker, by its name (a held value hides its placeholder).
 async function openFilterForm(): Promise<HTMLElement> {
-  fireEvent.click(await screen.findByRole("button", { name: "More options" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Filter" }));
+  fireEvent.click(await screen.findByTestId("model-table-filter-button"));
 
   return await screen.findByRole("combobox", { name: "Filter by Service" });
 }

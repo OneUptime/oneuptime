@@ -2040,6 +2040,10 @@ describe("OpenStack's load balancers, floating IPs, pools and shares, in Persian
       name: "«Pool»",
       why: "the name OneUptime gives an XCP-ng pool Xen Orchestra names nothing (Pool and the start of its UUID), stored in English",
     },
+    {
+      name: "Resource Pool Memory Swapped",
+      why: "the VMware resource pool template's name before it read the swap-out rate (#11468), which the monitors made from it still carry",
+    },
   ];
 
   // The names a docs line quotes as drawn in English, the longest first, so a name inside another goes with it.

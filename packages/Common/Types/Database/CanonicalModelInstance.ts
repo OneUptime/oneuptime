@@ -100,3 +100,47 @@ export default function getCanonicalModelInstance<T>(target: T): T | null {
 
   return canonical;
 }
+
+/**
+ * Returns the frozen canonical instance for a model constructor directly,
+ * avoiding a throwaway `new modelType()` on hot metadata-only paths.
+ */
+export function getCanonicalModelByType<T>(modelType: { new (): T }): T | null {
+  if (typeof modelType !== "function") {
+    return null;
+  }
+
+  const cached: unknown = canonicalInstanceCache.get(modelType);
+
+  if (cached) {
+    return cached as T;
+  }
+
+  if (beingConstructed.has(modelType)) {
+    return null;
+  }
+
+  let canonical: T;
+
+  beingConstructed.add(modelType);
+
+  try {
+    canonical = Object.freeze(new modelType()) as T;
+  } catch {
+    return null;
+  } finally {
+    beingConstructed.delete(modelType);
+  }
+
+  canonicalInstanceCache.set(modelType, canonical);
+
+  return canonical;
+}
+
+/**
+ * Returns the frozen canonical instance for a model constructor, or falls back
+ * to constructing a fresh instance if the class cannot be cached.
+ */
+export function getCanonicalModelOrNew<T>(modelType: { new (): T }): T {
+  return getCanonicalModelByType(modelType) || new modelType();
+}

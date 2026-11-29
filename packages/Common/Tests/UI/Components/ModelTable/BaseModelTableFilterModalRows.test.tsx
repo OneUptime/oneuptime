@@ -254,10 +254,7 @@ describe("BaseModelTable filter modal", () => {
       table([NAME_FILTER, LABELS_FILTER]),
     );
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "More options" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Filter" }));
+    fireEvent.click(await screen.findByTestId("model-table-filter-button"));
 
     /*
      * The Labels filter searches the server as its picker is typed in

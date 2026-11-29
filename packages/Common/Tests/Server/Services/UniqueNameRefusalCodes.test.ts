@@ -20,6 +20,7 @@ import NameTakenException, {
   NAME_TAKEN_REFUSAL_CODE,
   NAME_TAKEN_REFUSAL_CODES,
   REFUSAL_CODE_FIELD,
+  TAKEN_BY_ID_FIELD,
   getNameTakenRefusalCode,
 } from "../../../Types/Exception/NameTakenException";
 import ValueTakenException, {
@@ -31,6 +32,7 @@ import ValueTakenException, {
 } from "../../../Types/Exception/ValueTakenException";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import {
   ARCHIVABLE_VALUES,
   ARCHIVED_COLUMN,
@@ -56,6 +58,10 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
  * taken value of any other column (a domain, a host name) is no name: it
  * carries the codes of a taken value instead, "value_taken" and
  * "value_taken_by_archived", with the field (#10319).
+ *
+ * A taken name's refusal also names the record that has it, by its id
+ * (takenById), to a caller who may read it - the one its words speak of, in
+ * service before an archived one - and to nobody else (#11397).
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -64,6 +70,8 @@ const PROJECT_ID: ObjectID = new ObjectID(
 const PARENT_ID: ObjectID = new ObjectID(
   "0193c0de-d0d0-4aaa-8bbb-000000000002",
 );
+// The record that has the name.
+const HOLDER_ID: string = "0193c0de-d0d0-4aaa-8bbb-000000011397";
 
 type ModelType = { new (): BaseModel };
 
@@ -113,21 +121,63 @@ function newRecord(kind: NamedKind): BaseModel {
   return record;
 }
 
+// A read of the record that has the name, as the service was asked it.
+interface HolderRead {
+  query: Record<string, unknown>;
+  select: Record<string, unknown>;
+  sort: Record<string, unknown> | undefined;
+  props: Record<string, unknown>;
+}
+
 /*
  * The kind's service with its count answered: one record with the name,
- * archived or not, and none with any other value of a unique column.
+ * archived or not, and none with any other value of a unique column. The
+ * record is read as OneUptime by the refusal, and again with the caller's
+ * props, which read it only where `isReadable` says (a caller without the
+ * kind's read permission is refused the read).
  */
 function serviceWith(
   type: ModelType,
   holder: { isArchived: boolean } | null,
+  options?: { isReadable?: boolean | undefined },
 ): {
   service: DatabaseService<BaseModel>;
   queries: Array<Record<string, unknown>>;
+  holderReads: Array<HolderRead>;
 } {
   const service: DatabaseService<BaseModel> = new DatabaseService<BaseModel>(
     type,
   );
   const queries: Array<Record<string, unknown>> = [];
+  const holderReads: Array<HolderRead> = [];
+
+  jest
+    .spyOn(service, "findOneBy")
+    .mockImplementation(
+      async (findOneBy: unknown): Promise<BaseModel | null> => {
+        const read: HolderRead = findOneBy as HolderRead;
+
+        holderReads.push(read);
+
+        if (!holder) {
+          return null;
+        }
+
+        if (!read.props["isRoot"] && options?.isReadable === false) {
+          throw new Error("Not allowed to read this kind.");
+        }
+
+        const found: BaseModel = new type();
+        found._id = HOLDER_ID;
+
+        if (found.hasColumn(ARCHIVED_COLUMN)) {
+          (found as unknown as Record<string, unknown>)[ARCHIVED_COLUMN] =
+            holder.isArchived;
+        }
+
+        return found;
+      },
+    );
 
   jest
     .spyOn(service, "countBy")
@@ -149,7 +199,7 @@ function serviceWith(
       return new PositiveNumber(1);
     });
 
-  return { service, queries };
+  return { service, queries, holderReads };
 }
 
 async function refusalOf(write: Promise<unknown>): Promise<unknown> {
@@ -165,19 +215,35 @@ async function refusalOf(write: Promise<unknown>): Promise<unknown> {
 function create(
   service: DatabaseService<BaseModel>,
   record: BaseModel,
+  props?: Record<string, unknown> | undefined,
 ): Promise<unknown> {
   return (service as unknown as UniqueChecks).checkUniqueColumnBy({
     data: record,
-    props: { isRoot: true },
+    props: props || { isRoot: true },
   } as unknown as CreateBy<BaseModel>);
 }
 
-function expectCode(error: unknown, code: string): void {
+// A member of the project, writing through the API.
+const MEMBER: Record<string, unknown> = { tenantId: PROJECT_ID };
+
+/*
+ * The refusal's code, and the id of the record that has the name where the
+ * caller may read it: OneUptime reads every record (`takenById` given), a
+ * caller who may not read it is told nothing of it (null).
+ */
+function expectCode(
+  error: unknown,
+  code: string,
+  takenById: string | null = HOLDER_ID,
+): void {
   expect(error).toBeInstanceOf(NameTakenException);
   // Still bad data, at 400, for everything that reads it as such.
   expect(error).toBeInstanceOf(BadDataException);
   expect((error as NameTakenException).code).toBe(400);
-  expect(getErrorDetails(error)).toEqual({ [REFUSAL_CODE_FIELD]: code });
+  expect(getErrorDetails(error)).toEqual({
+    [REFUSAL_CODE_FIELD]: code,
+    ...(takenById ? { [TAKEN_BY_ID_FIELD]: takenById } : {}),
+  });
 }
 
 afterEach(() => {
@@ -210,7 +276,8 @@ describe("the codes", () => {
 
     expect(archived.isTakenByArchived).toBe(true);
     expect(new NameTakenException("Taken.").isTakenByArchived).toBe(false);
-    expectCode(archived, NAME_TAKEN_BY_ARCHIVED_REFUSAL_CODE);
+    // Handed no id, it names no record.
+    expectCode(archived, NAME_TAKEN_BY_ARCHIVED_REFUSAL_CODE, null);
   });
 });
 
@@ -285,7 +352,7 @@ describe("a kind whose model holds its name one of its kind (@UniqueColumnBy)", 
 
     expect(kind).toBeDefined();
 
-    const { service, queries } = serviceWith(kind!.type, {
+    const { service, queries, holderReads } = serviceWith(kind!.type, {
       isArchived: true,
     });
 
@@ -298,22 +365,44 @@ describe("a kind whose model holds its name one of its kind (@UniqueColumnBy)", 
         return Object.prototype.hasOwnProperty.call(query, ARCHIVED_COLUMN);
       }),
     ).toBe(false);
+    // The record that has the name is read with no archive to ask of.
+    expect(holderReads).toHaveLength(1);
+    expect(holderReads[0]!.select).toEqual({ _id: true });
+    expect(holderReads[0]!.sort).toBeUndefined();
   });
 
   test("a record in service is named before an archived one with the same name", async () => {
     const service: DatabaseService<BaseModel> = new DatabaseService<BaseModel>(
       IncidentSeverity,
     );
+    const IN_SERVICE_ID: string = "0193c0de-d0d0-4aaa-8bbb-0000000113a1";
+    const ARCHIVED_ID: string = "0193c0de-d0d0-4aaa-8bbb-0000000113a2";
+    const holderReads: Array<HolderRead> = [];
 
     // Two records have the name: one archived, one in service.
     jest
       .spyOn(service, "countBy")
-      .mockImplementation(async (countBy: unknown): Promise<PositiveNumber> => {
-        const query: Record<string, unknown> = (
-          countBy as { query: Record<string, unknown> }
-        ).query;
+      .mockImplementation(async (): Promise<PositiveNumber> => {
+        return new PositiveNumber(2);
+      });
 
-        return new PositiveNumber(query[ARCHIVED_COLUMN] === true ? 1 : 2);
+    jest
+      .spyOn(service, "findOneBy")
+      .mockImplementation(async (findOneBy: unknown): Promise<BaseModel> => {
+        const read: HolderRead = findOneBy as HolderRead;
+        holderReads.push(read);
+
+        const rows: Array<{ _id: string; isArchived: boolean }> = [
+          { _id: ARCHIVED_ID, isArchived: true },
+          { _id: IN_SERVICE_ID, isArchived: false },
+        ];
+
+        // As Postgres sorts them for the read: false before true.
+        if (read.sort?.[ARCHIVED_COLUMN] === SortOrder.Ascending) {
+          rows.reverse();
+        }
+
+        return Object.assign(new IncidentSeverity(), rows[0]!);
       });
 
     const error: unknown = await refusalOf(
@@ -323,9 +412,101 @@ describe("a kind whose model holds its name one of its kind (@UniqueColumnBy)", 
       ),
     );
 
-    expectCode(error, NAME_TAKEN_REFUSAL_CODE);
+    expectCode(error, NAME_TAKEN_REFUSAL_CODE, IN_SERVICE_ID);
     expect((error as Error).message).toBe(
       "Incident Severity with the same name already exists.",
+    );
+    // Read as OneUptime, by the check's own query: one the caller may not read holds it too.
+    expect(holderReads[0]!.props).toEqual({ isRoot: true });
+    expect(holderReads[0]!.query["name"]).toBeDefined();
+    expect(holderReads[0]!.select).toEqual({ _id: true, isArchived: true });
+  });
+
+  test.each(
+    NAMED_KINDS.map((kind: NamedKind): [string, NamedKind] => {
+      return [nameOf(kind.type), kind];
+    }),
+  )(
+    "%s: the record that has the name is named to a member who may read it, read once more with their props",
+    async (_table: string, kind: NamedKind) => {
+      const { service, holderReads } = serviceWith(kind.type, {
+        isArchived: false,
+      });
+
+      const error: unknown = await refusalOf(
+        create(service, newRecord(kind), MEMBER),
+      );
+
+      expectCode(error, NAME_TAKEN_REFUSAL_CODE, HOLDER_ID);
+
+      // Found as OneUptime, then read by its id with the member's own props.
+      expect(holderReads).toHaveLength(2);
+      expect(holderReads[1]!.props).toBe(MEMBER);
+      expect(holderReads[1]!.query).toEqual({ _id: HOLDER_ID });
+      expect(holderReads[1]!.select).toEqual({ _id: true });
+    },
+  );
+
+  test.each(
+    NAMED_KINDS.map((kind: NamedKind): [string, NamedKind] => {
+      return [nameOf(kind.type), kind];
+    }),
+  )(
+    "%s: to a member who may not read it, the refusal says only that the name is taken",
+    async (_table: string, kind: NamedKind) => {
+      const { service } = serviceWith(
+        kind.type,
+        { isArchived: false },
+        { isReadable: false },
+      );
+
+      const error: unknown = await refusalOf(
+        create(service, newRecord(kind), MEMBER),
+      );
+
+      expectCode(error, NAME_TAKEN_REFUSAL_CODE, null);
+      expect((error as Error).message).toBe(
+        `${new kind.type().singularName} with the same name already exists.`,
+      );
+      expect(JSON.stringify(getErrorDetails(error))).not.toContain(HOLDER_ID);
+    },
+  );
+
+  test("an archived record is named too, where the member may read it, with its own code", async () => {
+    const { service } = serviceWith(IncidentSeverity, { isArchived: true });
+
+    expectCode(
+      await refusalOf(
+        create(
+          service,
+          newRecord({ type: IncidentSeverity, scope: ["projectId"] }),
+          MEMBER,
+        ),
+      ),
+      NAME_TAKEN_BY_ARCHIVED_REFUSAL_CODE,
+      HOLDER_ID,
+    );
+  });
+
+  test("a record gone before it could be read is named to nobody: the refusal stands", async () => {
+    const { service } = serviceWith(IncidentSeverity, null);
+
+    jest
+      .spyOn(service, "countBy")
+      .mockImplementation(async (): Promise<PositiveNumber> => {
+        return new PositiveNumber(1);
+      });
+
+    expectCode(
+      await refusalOf(
+        create(
+          service,
+          newRecord({ type: IncidentSeverity, scope: ["projectId"] }),
+          MEMBER,
+        ),
+      ),
+      NAME_TAKEN_REFUSAL_CODE,
+      null,
     );
   });
 
@@ -625,7 +806,12 @@ describe("a value named as an archived one (ArchivableValueGuard)", () => {
         }),
       );
 
-      expectCode(error, NAME_TAKEN_BY_ARCHIVED_REFUSAL_CODE);
+      // The archived value, which the member may read, by its id (#11397).
+      expectCode(
+        error,
+        NAME_TAKEN_BY_ARCHIVED_REFUSAL_CODE,
+        PARENT_ID.toString(),
+      );
       expect((error as Error).message).toBe(
         ArchivableValueGuard.getArchivedNamesakeRefusal({
           definition: definition,
@@ -634,6 +820,43 @@ describe("a value named as an archived one (ArchivableValueGuard)", () => {
       );
     },
   );
+
+  test("an archived value the member may not read is not named: the refusal says where to unarchive it, and nothing more", async () => {
+    const reads: Array<{ props: Record<string, unknown> }> = [];
+    const service: Record<string, unknown> = {
+      findOneBy: jest.fn(
+        async (findOneBy: {
+          props: Record<string, unknown>;
+        }): Promise<unknown> => {
+          reads.push(findOneBy);
+
+          // Found as OneUptime; the member's own read is refused.
+          if (!findOneBy.props["isRoot"]) {
+            throw new Error("Not allowed to read this kind.");
+          }
+
+          return { _id: PARENT_ID.toString(), isArchived: true };
+        },
+      ),
+    };
+
+    const error: unknown = await refusalOf(
+      ArchivableValueGuard.beforeCreate({
+        service: service as unknown as DatabaseService<BaseModel>,
+        definition: Object.values(ARCHIVABLE_VALUES)[0]!,
+        createBy: {
+          data: {
+            name: "Sev 1",
+            projectId: PROJECT_ID,
+          } as unknown as BaseModel,
+          props: { tenantId: PROJECT_ID },
+        } as unknown as CreateBy<BaseModel>,
+      }),
+    );
+
+    expectCode(error, NAME_TAKEN_BY_ARCHIVED_REFUSAL_CODE, null);
+    expect(reads).toHaveLength(2);
+  });
 });
 
 describe("a unique index that holds a name (PostgresErrorTranslator)", () => {
@@ -653,7 +876,12 @@ describe("a unique index that holds a name (PostgresErrorTranslator)", () => {
       ),
     );
 
-    expectCode(translated, NAME_TAKEN_REFUSAL_CODE);
+    /*
+     * The index knows nothing of the caller: its refusal names no record.
+     * The service that ran the write names it, by the index's columns
+     * (DatabaseService, #11397).
+     */
+    expectCode(translated, NAME_TAKEN_REFUSAL_CODE, null);
     expect((translated as Error).message).toBe(
       "A Data Product with the same Project Id, Name already exists. Please use different values and try again.",
     );
@@ -663,6 +891,9 @@ describe("a unique index that holds a name (PostgresErrorTranslator)", () => {
     expect(
       (translated as TranslatedPostgresException).postgresConstraintName,
     ).toBe("UQ_DataProduct_projectId_name");
+    expect(
+      (translated as TranslatedPostgresException).postgresKeyColumns,
+    ).toEqual(["projectId", "name"]);
   });
 
   /*

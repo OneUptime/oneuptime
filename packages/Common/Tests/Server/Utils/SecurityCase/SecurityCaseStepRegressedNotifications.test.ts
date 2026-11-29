@@ -83,6 +83,8 @@ interface Member {
   permissions: Array<Permission>;
   teamIds: Array<string>;
   timezone?: Timezone | undefined;
+  // The clock they chose (User.clockFormat): none for Automatic (#11595).
+  clockFormat?: string | undefined;
 }
 
 function member(
@@ -108,6 +110,8 @@ let check: SecurityCaseStepCheck | null;
 let sent: Array<{ userId: string; data: JSONObject }>;
 let feedItems: Array<JSONObject>;
 let queued: Array<{ jobName: string; data: JSONObject; options: JSONObject }>;
+// What each read of a person selected: a team's members, or one user.
+let personReads: Array<JSONObject>;
 
 function caseModel(overrides: Partial<SecurityCase> = {}): SecurityCase {
   const model: SecurityCase = new SecurityCase();
@@ -131,7 +135,11 @@ function caseModel(overrides: Partial<SecurityCase> = {}): SecurityCase {
   return model;
 }
 
-function checkModel(state: SecurityCaseStepCheckState): SecurityCaseStepCheck {
+// The check, its address got through again at `time`.
+function checkModel(
+  state: SecurityCaseStepCheckState,
+  time: string = "2026-11-17T20:05:00.000Z",
+): SecurityCaseStepCheck {
   const model: SecurityCaseStepCheck = new SecurityCaseStepCheck();
   model._id = "dddddddd-dddd-4ddd-8ddd-000000000001";
   model.state = state;
@@ -139,11 +147,11 @@ function checkModel(state: SecurityCaseStepCheckState): SecurityCaseStepCheck {
     sentence: {
       template: CHECK_BLOCK_REGRESSED,
       values: { address: "198.51.100.7" },
-      times: { time: "2026-11-17T20:05:00.000Z" },
+      times: { time },
     },
     facts: [],
     links: [],
-    data: { regressedAt: "2026-11-17T20:05:00.000Z" },
+    data: { regressedAt: time },
   } as unknown as JSONObject;
   return model;
 }
@@ -161,6 +169,9 @@ function toUser(person: Member): User {
   if (person.timezone) {
     user.timezone = person.timezone;
   }
+  if (person.clockFormat) {
+    user.clockFormat = person.clockFormat;
+  }
   return user;
 }
 
@@ -172,6 +183,7 @@ beforeEach(() => {
   sent = [];
   feedItems = [];
   queued = [];
+  personReads = [];
 
   getJestSpyOn(SecurityCaseService, "findOneBy").mockImplementation(
     async () => {
@@ -193,10 +205,15 @@ beforeEach(() => {
   });
   getJestSpyOn(TeamMemberService, "findBy").mockImplementation(
     async (args: unknown) => {
-      const { query } = args as { query: JSONObject };
+      const { query, select } = args as {
+        query: JSONObject;
+        select: JSONObject;
+      };
       const teamId: string | undefined = query["teamId"]
         ? String(query["teamId"])
         : undefined;
+
+      personReads.push(select);
 
       return members
         .filter((person: Member): boolean => {
@@ -215,6 +232,8 @@ beforeEach(() => {
       const person: Member | undefined = findMember(
         (args as { id: ObjectID }).id,
       );
+
+      personReads.push((args as { select: JSONObject }).select);
 
       return person ? toUser(person) : null;
     },
@@ -411,6 +430,77 @@ describe("who is told", () => {
       "🔔 Notified 1 person that a step of this case stopped holding.",
     );
     expect(feedItems[0]!["displayColor"]).toEqual(Red500);
+  });
+
+  /*
+   * #11595: the moment on the clock the reader chose, in their zone. 16:14
+   * UTC is 17:14 in Berlin: 17:14 on 24-hour, 5:14 PM on 12-hour, and on
+   * Automatic as this line always read, 24-hour.
+   */
+  test.each<[string, string | undefined, string]>([
+    ["24-hour", "24-hour", "17:14 CET"],
+    ["12-hour", "12-hour", "5:14 PM CET"],
+    ["Automatic", undefined, "17:14 CET"],
+  ])(
+    "the time on a reader's %s clock, in their own zone",
+    async (_: string, clockFormat: string | undefined, written: string) => {
+      const analyst: Member = member(
+        "Analyst",
+        2,
+        [Permission.SecurityMember],
+        {
+          timezone: "Europe/Berlin" as Timezone,
+          ...(clockFormat ? { clockFormat } : {}),
+        },
+      );
+      members = [analyst];
+      securityCase = caseModel({ assignedToUserId: analyst.id });
+      check = checkModel(
+        SecurityCaseStepCheckState.Regressed,
+        "2026-11-17T16:14:00.000Z",
+      );
+
+      await notify();
+
+      const vars: JSONObject = (
+        sent[0]!.data["emailEnvelope"] as unknown as { vars: JSONObject }
+      ).vars;
+
+      expect(String(vars["evidenceLine"])).toBe(
+        `198.51.100.7 got through again on Nov 17, 2026 at ${written}: the block is not holding.`,
+      );
+      expect(sent[0]!.data["smsMessage"]).toMatchObject({
+        message: expect.stringContaining(written),
+      });
+    },
+  );
+
+  // A person read for their name alone (whom the case is assigned to) has no time to write.
+  test("each read of a person's zone reads their clock beside it: one assigned, a team's", async () => {
+    const analyst: Member = member("Analyst", 2, [Permission.SecurityMember], {
+      teamIds: [BLUE_TEAM_ID.toString()],
+    });
+    members = [analyst];
+    securityCase = caseModel({ assignedToUserId: analyst.id });
+
+    await notify();
+    securityCase = caseModel({ assignedToTeamId: BLUE_TEAM_ID });
+    await notify();
+
+    const zoneReads: Array<JSONObject> = personReads
+      .map((select: JSONObject): JSONObject => {
+        return (select["user"] as JSONObject) || select;
+      })
+      .filter((read: JSONObject): boolean => {
+        return read["timezone"] === true;
+      });
+
+    // The one assigned, by id, and the team's members.
+    expect(zoneReads.length).toBeGreaterThanOrEqual(2);
+
+    for (const read of zoneReads) {
+      expect(read).toMatchObject({ timezone: true, clockFormat: true });
+    }
   });
 
   test("in a team's queue: the team's members who can read the case", async () => {

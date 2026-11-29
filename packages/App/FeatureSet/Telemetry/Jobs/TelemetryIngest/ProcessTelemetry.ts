@@ -511,13 +511,17 @@ export async function settleIngestionBudgetCharge(data: {
  * job's events landed, so a retry never files them again - and its
  * metric points go out untokened with the other metrics.
  */
-const INSERT_DEDUP_TYPES: Array<TelemetryType> = [
-  TelemetryType.Profiles,
-  TelemetryType.Syslog,
-  TelemetryType.FluentLogs,
-  TelemetryType.SecurityEvents,
-  TelemetryType.KubernetesCostIngest,
-];
+/*
+ * Every fan-in telemetry signal now merges across jobs into batched
+ * ClickHouse INSERTs (#11545). Since #11536 stopped sending
+ * insert_deduplication_token on async inserts (to prevent Distributed
+ * flush-wide drops), per-job dedup tokens no longer dedup anything on
+ * ClickHouse while still forcing TelemetryFanInWriter to emit one INSERT
+ * statement per job. Leaving this empty lets Profiles, Syslog, FluentLogs,
+ * SecurityEvents, and KubernetesCostIngest batch across jobs alongside
+ * Traces, Logs, and Metrics.
+ */
+const INSERT_DEDUP_TYPES: Array<TelemetryType> = [];
 
 // Exported for tests.
 export function shouldUseInsertDedup(telemetryType: TelemetryType): boolean {

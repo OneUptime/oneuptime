@@ -10,6 +10,7 @@ import { SecurityEntity } from "../../../Types/SecurityCase/SecurityEntity";
 import { SecurityCaseStepCheckEvidence } from "../../../Types/SecurityCase/SecurityCaseStepCheckEvidence";
 import SecurityCaseStepCheckState from "../../../Types/SecurityCase/SecurityCaseStepCheckState";
 import { PluralTemplate } from "../../../Types/Translator";
+import { UnvouchedProxyReason } from "../../SecurityEvent/ClientAddressTrust";
 
 /*
  * The shapes of a case's Response Plan, one for every reader of it: the
@@ -55,6 +56,19 @@ export enum ResponseActionKind {
    * expiry and the case's timeline hold as for any block.
    */
   BlockIndicator = "BlockIndicator",
+  /*
+   * Lifts CrowdSec's ban of one of the project's own addresses (#11519),
+   * through the CrowdSec connection that sent its alert, where that
+   * connection may change CrowdSec (Block addresses with CrowdSec).
+   */
+  LiftCrowdSecBan = "LiftCrowdSecBan",
+}
+
+// What a LiftCrowdSecBan action lifts, and through which connection.
+export interface ResponseCrowdSecBan {
+  connectionId: string;
+  // The address or range, as blocks write it.
+  value: string;
 }
 
 // What a BlockIndicator action blocks, and how.
@@ -80,6 +94,8 @@ export interface ResponseAction {
   link?: ResponseLink | undefined;
   // What a BlockIndicator action blocks.
   block?: ResponseBlockRequest | undefined;
+  // What a LiftCrowdSecBan action lifts (#11519).
+  crowdSecBan?: ResponseCrowdSecBan | undefined;
 }
 
 /*
@@ -182,6 +198,16 @@ export interface ResponseAddressBlocking {
 }
 
 /*
+ * Through which proxy a block step's address came, when nothing the
+ * project trusts vouches for it (#11498), and why.
+ */
+export interface ResponseUnvouchedForwarding {
+  // The proxy, as the events name it; '' when they cannot name every one.
+  proxy: string;
+  reason: UnvouchedProxyReason;
+}
+
+/*
  * What OneUptime found when it checked a step itself (SecurityCaseStepCheck,
  * written by the server's step checks): its state, and the evidence it
  * shows for it.
@@ -220,6 +246,13 @@ export interface ResponseStep {
   addressBlock?: ResponseAddressBlock | undefined;
   // The address a block step is about (#10342), as the case names it.
   address?: string | undefined;
+  /*
+   * The case's requests named the step's address as a client that came
+   * through a proxy the project does not vouch for (#11498): the client may
+   * have written it. Said beside the block, with how to vouch for the
+   * proxy; nothing blocks it automatically (#11389).
+   */
+  unvouchedForwarding?: ResponseUnvouchedForwarding | undefined;
   /*
    * Nothing enforces the project's blocklist (#10342): the step says how to
    * connect what would, and folds how to block the address by hand.

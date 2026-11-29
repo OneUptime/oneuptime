@@ -97,9 +97,12 @@ De lijst toont elk soort record waarmee je kunt werken, en de opdracht ervan, zo
 
 | Opdracht | Wat hij doet | Meer lezen |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | Slaat een API-sleutel en een adres op als context | [Authenticatie](/docs/cli/authentication#inloggen) |
+| `oneuptime login [api-key] [instance-url]` | Verifieert en slaat een API-sleutel en een adres op als context | [Authenticatie](/docs/cli/authentication#inloggen) |
 | `oneuptime context list`, `use`, `current`, `delete` | Toont, wisselt, laat zien en verwijdert opgeslagen contexten | [Authenticatie](/docs/cli/authentication#contexten) |
 | `oneuptime whoami` | Toont de URL en API-sleutel die de volgende opdracht gebruikt, en met `--check` of OneUptime de sleutel aanneemt | [Authenticatie](/docs/cli/authentication#controleren-wat-de-cli-gaat-gebruiken) |
+| `oneuptime doctor` | Controleert inloggegevens, bereikbaarheid van de server, CLI-versieovereenkomst en beheerdersstatus | [Opdrachtreferentie](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | Vraagt applicatielogs op of volgt ze gefilterd op service, ernst of tijdsbestek | [Opdrachtreferentie](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | Drukt een shell-aanvulscript af voor `bash`, `zsh` of `fish` | [Opdrachtreferentie](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Legt een deploy, of een andere wijziging, vast voor grafieken en OneUptime AI | [Deploys en wijzigingen](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Laat de gegevenscontroles van het project overeenkomen met een bestand in je repository | [Opdrachtreferentie](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Stuurt de artefacten van een dbt-project na een build naar Data Observability | [Opdrachtreferentie](/docs/cli/command-reference#oneuptime-dbt-upload) |

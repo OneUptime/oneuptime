@@ -160,20 +160,22 @@ export default class Jobs {
       }
 
       try {
-        await LocalFile.write(
+        const wroteCert: boolean = await Jobs.writeFileIfChanged(
           `${CUSTOM_DOMAIN_CERTS_DIRECTORY}/${domain}.crt`,
           cert.customCertificate.toString(),
         );
 
-        await LocalFile.write(
+        const wroteKey: boolean = await Jobs.writeFileIfChanged(
           `${CUSTOM_DOMAIN_CERTS_DIRECTORY}/${domain}.key`,
           cert.customCertificateKey.toString(),
         );
 
-        logger.debug(`Wrote custom certs to disk for domain: ${domain}`, {
-          ...LOG_ATTRIBUTES,
-          domain: domain,
-        });
+        if (wroteCert || wroteKey) {
+          logger.debug(`Wrote custom certs to disk for domain: ${domain}`, {
+            ...LOG_ATTRIBUTES,
+            domain: domain,
+          });
+        }
       } catch (err) {
         // one domain that cannot be written must not keep the rest off disk.
         logger.error(`Could not write custom certs for domain: ${domain}`, {
@@ -183,5 +185,22 @@ export default class Jobs {
         logger.error(err, { ...LOG_ATTRIBUTES, domain: domain });
       }
     }
+  }
+
+  private static async writeFileIfChanged(
+    filePath: string,
+    content: string,
+  ): Promise<boolean> {
+    try {
+      const existing: string = await LocalFile.read(filePath);
+      if (existing === content) {
+        return false;
+      }
+    } catch {
+      // File does not exist yet or could not be read; write fresh below.
+    }
+
+    await LocalFile.write(filePath, content);
+    return true;
   }
 }

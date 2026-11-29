@@ -9,6 +9,8 @@ import {
   WelcomeChecklistStepState,
 } from "Common/Types/WelcomeChecklist/WelcomeChecklist";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, ReactNode } from "react";
@@ -81,12 +83,13 @@ export const STEP_WORDS_BESIDE_CHEVRON_CLASS_NAME: string =
 /*
  * The line from a step's icon down to the next one's. The row has a 1px
  * border and 12px/16px padding, so the 44px icon's middle is 35px from the
- * row's start; the line starts 4px under the icon and ends 4px above the
- * next one's, over that row's padding. Logical sides: on a page read from
- * the right, the path runs down its right.
+ * row's start; the line runs inside the isolated step list (z-[1], behind
+ * each icon badge at z-[2]) so it connects cleanly without ever overlapping
+ * icons or floating over sticky headers on mobile. Logical sides keep the
+ * path on the right on RTL pages.
  */
 export const PATH_LINE_CLASS_NAME: string =
-  "pointer-events-none absolute start-[34px] top-[65px] -bottom-[13px] z-10 w-0.5 rounded-full";
+  "pointer-events-none absolute start-[34px] top-[60px] -bottom-[16px] z-[1] w-0.5 rounded-full";
 
 const ROW_CLASS_NAME: string =
   "group relative flex w-full items-start gap-4 rounded-xl border px-3 py-4 text-start transition";
@@ -114,13 +117,19 @@ const WelcomePlanStep: FunctionComponent<ComponentProps> = (
     <>
       <span
         aria-hidden="true"
-        className={`flex h-11 w-11 flex-none items-center justify-center rounded-xl ${
-          isDone ? "bg-emerald-500" : entry.iconBackgroundClassName
+        className={`relative z-[2] flex h-11 w-11 flex-none items-center justify-center rounded-xl ${
+          isDone
+            ? "bg-emerald-50 ring-1 ring-inset ring-emerald-200"
+            : state.isNext
+              ? "bg-white ring-1 ring-inset ring-indigo-200 shadow-sm"
+              : entry.iconBackgroundClassName
         }`}
       >
         <Icon
           icon={isDone ? IconProp.Check : entry.icon}
-          className="h-5 w-5 text-white"
+          className={`h-5 w-5 ${
+            isDone ? "text-emerald-600" : entry.iconColorClassName
+          }`}
         />
       </span>
       <span
@@ -142,7 +151,7 @@ const WelcomePlanStep: FunctionComponent<ComponentProps> = (
             {state.isNext ? (
               <span
                 data-testid="getting-started-next"
-                className="rounded-full bg-indigo-600 px-2 py-0.5 text-xs font-semibold text-white"
+                className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-700"
               >
                 {translator.translateText(WELCOME_CHECKLIST_COPY.nextBadge)}
               </span>
@@ -152,7 +161,7 @@ const WelcomePlanStep: FunctionComponent<ComponentProps> = (
           </span>
           <span
             data-testid={`getting-started-task-${key}-description`}
-            className={`mt-1 block text-sm ${
+            className={`mt-1 block text-sm leading-5 ${
               isDone ? "text-gray-500" : "text-gray-600"
             }`}
           >
@@ -176,9 +185,12 @@ const WelcomePlanStep: FunctionComponent<ComponentProps> = (
           ) : !isDone && !isHeldBack ? (
             <span
               data-testid={`getting-started-task-${key}-minutes`}
-              className="mt-2 flex items-center gap-1 text-xs text-gray-500"
+              className="mt-2 flex items-center gap-1.5 text-xs text-gray-500"
             >
-              <Icon icon={IconProp.Clock} className="h-3.5 w-3.5 flex-none" />
+              <Icon
+                icon={IconProp.Clock}
+                className="h-3.5 w-3.5 flex-none text-gray-400"
+              />
               <span>
                 {translator.translatePlural(
                   WELCOME_MINUTES_COPY.about,
@@ -202,14 +214,17 @@ const WelcomePlanStep: FunctionComponent<ComponentProps> = (
         </span>
         <span className="flex flex-none items-center">
           {isDone ? (
-            <span className="inline-flex items-center gap-1 text-sm font-medium text-emerald-600">
-              <Icon icon={IconProp.CheckCircle} className="h-4 w-4 flex-none" />
-              {translator.translateText(WELCOME_CHECKLIST_COPY.done)}
-            </span>
+            <Pill
+              text={WELCOME_CHECKLIST_COPY.done}
+              tone={PillTone.Success}
+              size={PillSize.Small}
+              icon={IconProp.CheckCircle}
+              isDotHidden={true}
+            />
           ) : isHeldBack ? (
             <span
               data-testid={`getting-started-task-${state.step}-needs-plan`}
-              className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800"
+              className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800"
             >
               {translator.translateTemplate(WELCOME_CHECKLIST_COPY.needsPlan, {
                 plan: state.needsPlan || "",
@@ -284,7 +299,7 @@ const WelcomePlanStep: FunctionComponent<ComponentProps> = (
           data-gap={gap ? "true" : "false"}
           className={`${ROW_CLASS_NAME} focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
             state.isNext
-              ? "border-indigo-200 bg-indigo-50 shadow-sm hover:border-indigo-300"
+              ? "border-indigo-200 bg-indigo-50/60 shadow-sm hover:border-indigo-300"
               : "border-transparent hover:border-gray-200 hover:bg-gray-50"
           }`}
         >

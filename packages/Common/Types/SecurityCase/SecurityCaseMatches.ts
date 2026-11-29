@@ -13,6 +13,12 @@ import {
   inferSecurityEntityType,
   securityEntityTypeForField,
 } from "./SecurityEntity";
+import {
+  UnvouchedProxyReason,
+  isUnvouchedProxyReason,
+  readAddressText,
+} from "../../Utils/SecurityEvent/ClientAddressTrust";
+import { canonicalAddress } from "../../Utils/SecurityCase/SecurityConnectionMatch";
 
 /*
  * WHY A CASE WAS OPENED, AND WHAT MATCHED.
@@ -207,6 +213,25 @@ export interface SecurityCaseMatchedDetectionJson {
   outcomes: Record<string, number>;
 }
 
+/*
+ * An address the case's events name as a client that came through a proxy
+ * the project does not vouch for (#11389, #11498): the client may have
+ * written it. Worked out by the server with the project's trusted proxies
+ * as they are now (Utils/SecurityCase/CaseClaimedClientAddress
+ * .readCaseUnvouchedAddresses), so the Response Plan says so beside the
+ * address's block, as a playbook's run card does.
+ */
+export interface SecurityCaseUnvouchedAddressJson {
+  // The address, canonical.
+  address: string;
+  // The first proxy from the server out that nothing vouches for; '' when the events cannot name it.
+  proxy: string;
+  reason: UnvouchedProxyReason;
+}
+
+// The most such addresses an answer names: one for each of the plan's block steps.
+export const SECURITY_CASE_MATCHES_MAX_UNVOUCHED_ADDRESSES: number = 50;
+
 export interface SecurityCaseMatchesJson {
   // The detections explained, the one that opened the case first, then the latest.
   detections: Array<SecurityCaseMatchedDetectionJson>;
@@ -214,6 +239,12 @@ export interface SecurityCaseMatchesJson {
   detectionCount: number;
   unreadableSources: Array<SecurityCaseMatchesSource>;
   failedSources: Array<SecurityCaseMatchesSource>;
+  /*
+   * Its addresses that came through a proxy nothing vouches for (#11498);
+   * absent where the answer did not say - an older server's, or a reader
+   * of the matches that does not ask.
+   */
+  unvouchedAddresses?: Array<SecurityCaseUnvouchedAddressJson> | undefined;
 }
 
 // ---------- Reading an answer ----------
@@ -443,7 +474,53 @@ export function parseSecurityCaseMatches(
       body["failedSources"],
       SECURITY_CASE_MATCHES_SOURCES,
     ),
+    ...(Array.isArray(body["unvouchedAddresses"])
+      ? {
+          unvouchedAddresses: readUnvouchedAddresses(
+            body["unvouchedAddresses"],
+          ),
+        }
+      : {}),
   };
+}
+
+/*
+ * The addresses an answer says came through a proxy nothing vouches for:
+ * one that names no address, or a reason the page does not know, is left
+ * out, and an address is read once.
+ */
+function readUnvouchedAddresses(
+  value: JSONValue | undefined,
+): Array<SecurityCaseUnvouchedAddressJson> {
+  const read: Array<SecurityCaseUnvouchedAddressJson> = [];
+
+  for (const item of Array.isArray(value) ? value : []) {
+    const record: JSONObject | null = readObject(item);
+    const address: string | null = canonicalAddress(
+      record ? readString(record["address"]) : "",
+    );
+    const reason: JSONValue | undefined = record?.["reason"];
+
+    if (
+      !record ||
+      !address ||
+      !isUnvouchedProxyReason(reason) ||
+      read.some((entry: SecurityCaseUnvouchedAddressJson): boolean => {
+        return entry.address === address;
+      }) ||
+      read.length >= SECURITY_CASE_MATCHES_MAX_UNVOUCHED_ADDRESSES
+    ) {
+      continue;
+    }
+
+    read.push({
+      address,
+      proxy: readAddressText(readString(record["proxy"])),
+      reason,
+    });
+  }
+
+  return read;
 }
 
 // The detection that opened the case, or the first explained.

@@ -184,6 +184,7 @@ import {
   getCloudConnectionDefinition,
 } from "Common/Types/CloudConnection/CloudConnectionCatalog";
 import {
+  AWS_READ_ONLY_ACTIONS,
   AWS_SECURITY_CASE_CHECKS_ACTIONS,
   AWS_SECURITY_CASE_CHECKS_GROUP_NAME,
   AWS_SECURITY_CASE_CHECKS_POLICY_NAME,
@@ -191,6 +192,8 @@ import {
   getAwsRoleSetupCommand,
   getAwsSecurityCaseChecksPolicyDocument,
 } from "Common/Types/CloudConnection/CloudConnectionSetupCommands";
+import { SECURITY_CASE_EVENT_SNAPSHOT_ATTRIBUTE_VALUE_MAX_LENGTH } from "Common/Types/SecurityCase/SecurityCaseEventEvidence";
+import { SHOW_ALL_CONNECTIONS } from "../../../FeatureSet/Dashboard/src/Components/Connections/LinkedConnectionCopy";
 import {
   SECURITY_PLAYBOOK_MAX_CONDITIONS_PER_STEP,
   SecurityPlaybookConditionMatch,
@@ -1087,9 +1090,11 @@ describe("Security Cases and Playbooks docs", () => {
     expect(checks).toContain(
       `A connection with **${setting}** off is asked nothing, so no refused call shows in your CloudTrail`,
     );
+    // Where the link opens: the form to change it, else the list on it, named (#11553).
     expect(checks).toContain(
-      "each change is marked undone, still there or yours to confirm, beside how to let OneUptime read the rest, which links to the connection's form under Cloud → Connect, or to Cloud → Connect to connect the account, if you can see it.",
+      `each change is marked undone, still there or yours to confirm, beside how to let OneUptime read the rest, which links to the connection under Cloud → Connect, or to Cloud → Connect to connect the account, if you can see it: to the connection's form if you may change it, and otherwise to the list of connections opened on that one, named, until you choose **${SHOW_ALL_CONNECTIONS}**.`,
     );
+    expect(SHOW_ALL_CONNECTIONS).toBe("Show all connections");
 
     // The step's own lines name the setting, and the scope, as the docs do.
     expect(CHECK_ACCOUNT_CHANGES_FACT_AWS_NO_CONNECTION).toContain(
@@ -1105,8 +1110,9 @@ describe("Security Cases and Playbooks docs", () => {
     expect(CHECK_ACCOUNT_CHANGES_FACT_GOOGLE_GROUPS_SCOPE).toContain(
       "add the scope {{scope}} to the domain-wide delegation of the Google Workspace connection under Security Events → Connections",
     );
+    // The same way: its form, or the list on it for a reader who may only see it (#11553).
     expect(checks).toContain(
-      "The line that says which scope a Google Workspace connection lacks links to that connection's form under Security Events → Connections the same way.",
+      "The line that says which scope a Google Workspace connection lacks links to that connection under Security Events → Connections the same way.",
     );
 
     // The Google Workspace page says where the scope is added, and why.
@@ -1255,8 +1261,23 @@ describe("Security Cases and Playbooks docs", () => {
     expect(checks).toContain(
       "An inline policy the attack wrote, to a user or a role, is read by its document, since writing one replaces the document of a policy of that name: still there while its document is the one the attack wrote, and undone once the policy is deleted or its document is another, such as the old one put back.",
     );
+    /*
+     * A longer one is read whole again from the account's event history
+     * (#11551), with the read of what changed every connection has.
+     */
+    expect(SECURITY_CASE_EVENT_SNAPSHOT_ATTRIBUTE_VALUE_MAX_LENGTH).toBe(1000);
     expect(checks).toContain(
-      "You confirm it when OneUptime cannot tell: AWS refused to read the document, CloudTrail cut the attack's short, or the policy is back to one the case's events show written earlier, which may be the old one or the attack's first.",
+      "OneUptime keeps the first 1,000 characters of each value of a CloudTrail event, so it reads a longer document, or a longer trust policy, whole again from the account's CloudTrail event history, which keeps 90 days.",
+    );
+    expect(checks).toContain(
+      "You confirm it when OneUptime cannot tell: AWS refused to read the document, the event history no longer has the attack's, or the policy is back to one the case's events show written earlier, which may be the old one or the attack's first.",
+    );
+    expect(AWS_READ_ONLY_ACTIONS).toContain("cloudtrail:LookupEvents");
+    expect(AWS_SECURITY_CASE_CHECKS_ACTIONS).not.toContain(
+      "cloudtrail:LookupEvents",
+    );
+    expect(flat(readPage("en", "telemetry/cloud-accounts"))).toContain(
+      "A document the attack wrote that is longer than the 1,000 characters OneUptime keeps of a CloudTrail event is read whole again from the account's CloudTrail event history, with the `cloudtrail:LookupEvents` every connection has to read what changed.",
     );
   });
 

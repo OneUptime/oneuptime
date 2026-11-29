@@ -7,7 +7,8 @@ import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommen
 import ObjectID from "Common/Types/ObjectID";
 import Link from "Common/UI/Components/Link/Link";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { VMwareSwapRateSource } from "Common/Types/VMware/VMwareSwapRates";
 import GoldenMetricTile from "../../Infrastructure/GoldenMetricTile";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../MetricDescriptions/VMwareMetricDescriptions";
 import NeedsAttentionCard from "../../ResourcePart/NeedsAttentionCard";
@@ -19,6 +20,7 @@ import ResourcePartDetailsCard, {
 import ResourcePartOpenEventsCard from "../../ResourcePart/ResourcePartOpenEventsCard";
 import { OpenIssueRecord } from "../../ResourceTopology/ResourceTopologyIssues";
 import {
+  getVMwareRulesOf,
   VMWARE_HOST_SATURATION_PERCENT,
   VMwareSwapActivity,
   formatVMwareReasonRate,
@@ -40,11 +42,12 @@ import {
   formatPercent,
 } from "../../../Pages/VMware/Utils/VMwareResourceUtils";
 import { VMwarePartRoutes } from "./VMwarePartRoutes";
-import { useVMwareHealthRules } from "../../../Pages/VMware/Utils/VMwareHealthRulesStore";
+import { useVMwareHealthRuleBook } from "../../../Pages/VMware/Utils/VMwareHealthRulesStore";
 import {
   VMwareHealthRules,
   isPastVMwareHealthThreshold,
 } from "Common/Types/VMware/VMwareHealthRules";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 /*
  * A virtual machine's Overview: whether it needs attention, how busy it is
@@ -97,6 +100,38 @@ export function getSwappingNowText(
   return null;
 }
 
+export const SWAP_RATE_MEASURED_BY_VSPHERE: string = translationKey(
+  "Measured by vSphere",
+);
+export const SWAP_RATE_WORKED_OUT: string = translationKey(
+  "Worked out from the last two reports",
+);
+
+/*
+ * Where Swapping Now's rates came from (#11468), under it: vSphere's own
+ * counters, which a probe reads, or worked out from the swapped amount of
+ * the last two reports, which is all the VMware agent can send - and which
+ * misses memory swapped out and read back in between them. Nothing for a
+ * row that does not say.
+ */
+export function getSwapRateSourceText(
+  source: VMwareSwapRateSource | null,
+  translator: Translator,
+): string | null {
+  if (source === VMwareSwapRateSource.VSphere) {
+    return (
+      translator.translateText(SWAP_RATE_MEASURED_BY_VSPHERE) ||
+      SWAP_RATE_MEASURED_BY_VSPHERE
+    );
+  }
+  if (source === VMwareSwapRateSource.Derived) {
+    return (
+      translator.translateText(SWAP_RATE_WORKED_OUT) || SWAP_RATE_WORKED_OUT
+    );
+  }
+  return null;
+}
+
 export interface ComponentProps {
   vcenterId: ObjectID;
   vcenterName: string;
@@ -125,7 +160,7 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const rules: VMwareHealthRules = useVMwareHealthRules();
+  const ruleBook: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
   const tx: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;
@@ -145,6 +180,9 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
       </p>
     );
   }
+
+  // The VM's own rules, or its host's, cluster's or vCenter's (#11469).
+  const rules: VMwareHealthRules = getVMwareRulesOf(ruleBook, row);
 
   const hosts: Array<VMwareResource> = props.hostRow ? [props.hostRow] : [];
   const isTemplate: boolean = row.isTemplate === true;
@@ -287,10 +325,26 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
     translator,
   );
   if (swappingNow) {
+    const sourceText: string | null = getSwapRateSourceText(
+      swapActivity?.source || null,
+      translator,
+    );
     detailRows.push({
       key: "swapping",
       label: "Swapping Now",
-      value: swappingNow,
+      value: sourceText ? (
+        <span className="flex flex-col">
+          <span>{swappingNow}</span>
+          <span
+            className="text-xs text-gray-500"
+            data-testid="vmware-vm-swap-rate-source"
+          >
+            {sourceText}
+          </span>
+        </span>
+      ) : (
+        swappingNow
+      ),
       description: VMWARE_METRIC_DESCRIPTIONS.vmMemorySwapping,
     });
   }

@@ -89,7 +89,12 @@ const WINDOW: SecurityHuntRunWindow = {
   endTime: new Date("2026-10-29T10:00:00.000Z"),
 };
 
-function person(id: ObjectID, name: string, timezone?: Timezone): User {
+function person(
+  id: ObjectID,
+  name: string,
+  timezone?: Timezone,
+  clockFormat?: string,
+): User {
   const model: User = new User();
   model._id = id.toString();
   model.name = new Name(name);
@@ -98,6 +103,10 @@ function person(id: ObjectID, name: string, timezone?: Timezone): User {
   );
   if (timezone) {
     model.timezone = timezone;
+  }
+  // The clock they chose (#11595): none for Automatic.
+  if (clockFormat) {
+    model.clockFormat = clockFormat;
   }
   return model;
 }
@@ -178,10 +187,41 @@ describe("what a message says", () => {
 
   test("says a moment in the person's time zone, else UTC", () => {
     expect(formatHuntTime(WINDOW.startTime)).toContain("UTC");
-    expect(formatHuntTime(WINDOW.startTime, Timezone.AsiaKolkata)).not.toBe(
-      formatHuntTime(WINDOW.startTime),
-    );
+    expect(
+      formatHuntTime(WINDOW.startTime, { timezone: Timezone.AsiaKolkata }),
+    ).not.toBe(formatHuntTime(WINDOW.startTime));
   });
+
+  /*
+   * #11595: a moment on the clock the person chose, in their zone. 11:44
+   * UTC is 17:14 in Kolkata: 17:14 on 24-hour, 5:14 PM on 12-hour, and on
+   * Automatic as every message always wrote it, 12-hour.
+   */
+  test.each<[string, string | undefined, string, string]>([
+    ["24-hour", "24-hour", "17:14", "5:14 PM"],
+    ["12-hour", "12-hour", "5:14 PM", "17:14"],
+    ["Automatic", undefined, "5:14 PM", "17:14"],
+  ])(
+    "says a moment on a person's %s clock, in their own zone",
+    (
+      _: string,
+      clockFormat: string | undefined,
+      reads: string,
+      never: string,
+    ) => {
+      const written: string = formatHuntTime(
+        new Date("2026-10-28T11:44:00.000Z"),
+        {
+          timezone: Timezone.AsiaKolkata,
+          ...(clockFormat ? { clockFormat } : {}),
+        },
+      );
+
+      expect(written).toContain(reads);
+      expect(written).not.toContain(never);
+      expect(written).toContain("IST");
+    },
+  );
 
   test("links to the hunt's page, on exactly the events its run counted when there is one", async () => {
     getJestSpyOn(DatabaseConfig, "getDashboardUrl").mockImplementation(
@@ -325,15 +365,42 @@ describe("what a message says", () => {
     const utc: SecurityHuntMessage = buildHuntFoundMessage({ facts: FACTS });
     const kolkata: SecurityHuntMessage = buildHuntFoundMessage({
       facts: FACTS,
-      timezone: Timezone.AsiaKolkata,
+      reader: { timezone: Timezone.AsiaKolkata },
     });
 
     expect(kolkata.emailVars["windowText"]).toBe(
-      `${formatHuntTime(WINDOW.startTime, Timezone.AsiaKolkata)} to ${formatHuntTime(WINDOW.endTime, Timezone.AsiaKolkata)}`,
+      `${formatHuntTime(WINDOW.startTime, { timezone: Timezone.AsiaKolkata })} to ${formatHuntTime(WINDOW.endTime, { timezone: Timezone.AsiaKolkata })}`,
     );
     expect(kolkata.emailVars["windowText"]).not.toBe(
       utc.emailVars["windowText"],
     );
+  });
+
+  test("says the window on the reader's clock, in their zone (#11595)", () => {
+    const facts: typeof FACTS = {
+      ...FACTS,
+      startTime: new Date("2026-10-28T11:44:00.000Z"),
+      endTime: new Date("2026-10-29T11:44:00.000Z"),
+    };
+    const windowOn: (clockFormat?: string) => string = (
+      clockFormat?: string,
+    ): string => {
+      return String(
+        buildHuntFoundMessage({
+          facts,
+          reader: {
+            timezone: Timezone.AsiaKolkata,
+            ...(clockFormat ? { clockFormat } : {}),
+          },
+        }).emailVars["windowText"],
+      );
+    };
+
+    expect(windowOn("24-hour")).toMatch(/17:14.* to .*17:14/);
+    expect(windowOn("24-hour")).not.toContain("PM");
+    expect(windowOn("12-hour")).toMatch(/5:14 PM.* to .*5:14 PM/);
+    // Automatic: as it always was, 12-hour.
+    expect(windowOn()).toBe(windowOn("12-hour"));
   });
 });
 
@@ -565,7 +632,7 @@ describe("who is told", () => {
     expect(envelope["templateType"]).toBe(EmailTemplateType.SecurityHuntFound);
     expect(envelope["isSubjectLiteral"]).toBe(true);
     expect(vars["windowText"]).toBe(
-      `${formatHuntTime(WINDOW.startTime, Timezone.EuropeLondon)} to ${formatHuntTime(WINDOW.endTime, Timezone.EuropeLondon)}`,
+      `${formatHuntTime(WINDOW.startTime, { timezone: Timezone.EuropeLondon })} to ${formatHuntTime(WINDOW.endTime, { timezone: Timezone.EuropeLondon })}`,
     );
     expect(vars["projectName"]).toBe("Acme Commerce");
     expect(vars["huntViewLink"]).toContain(
@@ -581,6 +648,52 @@ describe("who is told", () => {
       "security-hunt",
     );
     expect(seed).toHaveBeenCalledWith(MAYA, PROJECT_ID);
+  });
+
+  test("each on the clock they chose, in their own zone (#11595)", async () => {
+    findHunt.mockResolvedValue(
+      storedHunt({
+        notifyUsers: [
+          person(MAYA, "Maya Chen", Timezone.EuropeLondon, "24-hour"),
+          person(DIEGO, "Diego Alvarez", undefined, "12-hour"),
+        ],
+      }) as never,
+    );
+
+    const told: Array<SecurityHuntRecipient> = await notify();
+    const windowOf: (call: number) => string = (call: number): string => {
+      const args: Record<string, unknown> = send.mock.calls[call]![0] as Record<
+        string,
+        unknown
+      >;
+
+      return (
+        (args["emailEnvelope"] as Record<string, unknown>)["vars"] as Record<
+          string,
+          string
+        >
+      )["windowText"]!;
+    };
+
+    expect(
+      told.map((recipient: SecurityHuntRecipient): Record<string, unknown> => {
+        return { ...recipient, userId: recipient.userId.toString() };
+      }),
+    ).toEqual([
+      {
+        userId: MAYA.toString(),
+        timezone: Timezone.EuropeLondon,
+        clockFormat: "24-hour",
+      },
+      { userId: DIEGO.toString(), clockFormat: "12-hour" },
+    ]);
+    expect(windowOf(0)).toBe(
+      `${formatHuntTime(WINDOW.startTime, { timezone: Timezone.EuropeLondon, clockFormat: "24-hour" })} to ${formatHuntTime(WINDOW.endTime, { timezone: Timezone.EuropeLondon, clockFormat: "24-hour" })}`,
+    );
+    // 10:00 UTC is 10:00 in London on Oct 28 and 29, after its clocks went back.
+    expect(windowOf(0)).toMatch(/10:00.* to .*10:00/);
+    expect(windowOf(0)).not.toContain("AM");
+    expect(windowOf(1)).toMatch(/10:00 AM.* to .*10:00 AM/);
   });
 
   test("one person's failure is nobody else's", async () => {
@@ -631,13 +744,15 @@ describe("who is told", () => {
       select: JSONObject;
     };
 
+    // Each person's zone and the clock they chose (#11595), and nothing else of theirs.
     expect(huntRead.select["notifyUsers"]).toEqual({
       _id: true,
       timezone: true,
+      clockFormat: true,
     });
     expect(
       (teamRead.mock.calls[0]![0] as { select: JSONObject }).select,
-    ).toEqual({ userId: true, user: { timezone: true } });
+    ).toEqual({ userId: true, user: { timezone: true, clockFormat: true } });
 
     expect(JSON.stringify(send.mock.calls)).not.toContain("@");
     expect(JSON.stringify(post.mock.calls)).not.toContain("@");

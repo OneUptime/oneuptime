@@ -533,7 +533,7 @@ Leser filene en post inneholder, med navn, type og data for hver fil: vedleggene
 
 | Innstilling | Hva den gjør |
 | --- | --- |
-| **Posttype** | Hva slags post som inneholder filene: en hendelse, et internt eller offentlig notat for en hendelse, et varsel, et planlagt vedlikehold og mer. |
+| **Posttype** | Hva slags post som inneholder filene: en hendelse, et internt eller offentlig notat for en hendelse, et varsel, en vedlikeholdshendelse og mer. |
 | **Post-ID** | Posten som leses, som regel den som startet arbeidsflyten, som i `{{local.components.incident-internal-note-on-create-1.returnValues.model._id}}`. |
 
 | Utgang | Når |
