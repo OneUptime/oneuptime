@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Depois de salvar, use **Testar** no provedor para verificar a conexão, o nome do modelo e a URL base.
 
+**Modelos de raciocínio.** Um modelo de raciocínio, como DeepSeek-R1, QwQ ou um modelo de pensamento do Qwen3, pensa antes de responder. O OneUptime deixa o raciocínio de fora de cada resposta, resumo, postmortem e título, seja quando o seu servidor o envia à parte (vLLM ou SGLang iniciados com um `--reasoning-parser`, a API da DeepSeek, Ollama), seja quando o deixa no texto: entre tags `<think>`, ou antes de um `</think>` que fecha o bloco que o template de chat do modelo abriu. O raciocínio nunca é mostrado nem guardado como a resposta. Os Registros de IA guardam só a resposta, e os tokens do raciocínio continuam contando nos tokens e no custo da chamada. Um modelo que o seu provedor só serve em streaming, como o QwQ no Alibaba Cloud Model Studio, precisa de `{"stream": true}` nos **Parâmetros adicionais**: o OneUptime lê a resposta em streaming inteira.
+
 ### vLLM auto-hospedado no Kubernetes (Helm)
 
 Se você hospeda o OneUptime com o chart do Helm, pode executar o [vLLM](https://docs.vllm.ai), um servidor de inferência compatível com OpenAI, dentro do seu cluster e servir modelos locais nas suas próprias GPUs. Nenhum dado sai da sua infraestrutura.
@@ -300,6 +302,10 @@ Verifique a grafia do nome do modelo. No Ollama, baixe primeiro o modelo com `ol
 :::details A janela de contexto é pequena demais
 - **"…the request is larger than the model's context window"**: a requisição não coube na janela de contexto do modelo, geralmente porque uma investigação de IA reuniu muitas evidências. Aumente `num_ctx` nos **Parâmetros adicionais** do provedor, ou `OLLAMA_CONTEXT_LENGTH` no servidor do Ollama; veja [Ollama (auto-hospedado)](#ollama-auto-hospedado)
 - **"no user query found in messages"**: o mesmo problema, como o Qwen o relata. O OneUptime sempre envia a pergunta; o Ollama a descartou para fazer o resto da requisição caber
+:::
+
+:::details O modelo parou sem uma resposta
+**"The model stopped without an answer: its reply was only its reasoning."** Um modelo de raciocínio parou depois de pensar, antes de escrever uma resposta ou chamar uma ferramenta, então não havia resposta para mostrar. Tente de novo, ou escolha outro modelo para o provedor.
 :::
 
 Ainda com problemas? Procure o seu erro nas [issues do GitHub do OneUptime](https://github.com/OneUptime/oneuptime/issues), ou fale com o suporte se o seu plano incluir.

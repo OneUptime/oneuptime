@@ -514,7 +514,7 @@ return {
 
 ### Microsoft Graph로 보내기
 
-코드의 **성공** 출력에 **API 호출 POST (JSON)**을 추가합니다.
+코드의 **성공** 출력에 **API 호출 POST (JSON)** 을 추가합니다.
 
 | 설정 | 값 |
 | --- | --- |

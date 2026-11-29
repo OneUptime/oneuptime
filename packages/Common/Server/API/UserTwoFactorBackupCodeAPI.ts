@@ -9,7 +9,9 @@ import { DashboardRoute } from "../../ServiceRoute";
 import DatabaseConfig from "../DatabaseConfig";
 import MailService from "../Services/MailService";
 import ProductBrandingText from "../Utils/ProductBrandingText";
-import RequestOriginUtil from "../Utils/RequestOrigin/RequestOriginUtil";
+import RequestOriginUtil, {
+  DEFAULT_EMAIL_TIMEZONE,
+} from "../Utils/RequestOrigin/RequestOriginUtil";
 import SsoManagedSignIn from "../Utils/SsoManagedSignIn";
 import RequestOrigin from "../../Types/RequestOrigin";
 import UserService from "../Services/UserService";
@@ -236,6 +238,7 @@ export default class UserTwoFactorBackupCodeAPI extends BaseAPI<
       select: {
         email: true,
         timezone: true,
+        clockFormat: true,
       },
       props: {
         isRoot: true,
@@ -255,7 +258,15 @@ export default class UserTwoFactorBackupCodeAPI extends BaseAPI<
       isSubjectLiteral: true,
       templateType: EmailTemplateType.TwoFactorBackupCodesRegenerated,
       vars: {
-        generatedAt: OneUptimeDate.getCurrentDateAsFormattedString(),
+        /*
+         * In the account's own zone and on its own clock (#10304), as the
+         * request's time beside it: the server's zone said another hour.
+         */
+        generatedAt: OneUptimeDate.getDateAsFormattedStringInTimezone({
+          date: OneUptimeDate.getCurrentDate(),
+          timezone: user.timezone || DEFAULT_EMAIL_TIMEZONE,
+          use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
+        }),
         newCodeCount: data.newCodeCount.toString(),
         twoFactorAuthUrl: new URL(
           httpProtocol,
@@ -272,6 +283,7 @@ export default class UserTwoFactorBackupCodeAPI extends BaseAPI<
         ...RequestOriginUtil.getEmailVars({
           origin: data.origin,
           timezone: user.timezone,
+          clockFormat: user.clockFormat,
         }),
       },
     });

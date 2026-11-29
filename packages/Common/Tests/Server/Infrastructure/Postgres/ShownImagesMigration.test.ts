@@ -46,7 +46,10 @@ interface Statement {
  * as `Table.column`, each with the migration that made it, registered after
  * the backfill: no record had one when the backfill ran, and a record
  * written with one is recorded as it is written (ShownImages), so it needs
- * no backfill.
+ * no backfill. Nor does a server of the release before save one while an
+ * upgrade rolls out - it has no such column - so the
+ * ShownImages:RecordMissedDuringUpgrade job, which reads this migration's
+ * list again, leaves them out too (#11554).
  */
 const IMAGE_COLUMNS_ADDED_LATER: Array<{ column: string; migration: string }> =
   [

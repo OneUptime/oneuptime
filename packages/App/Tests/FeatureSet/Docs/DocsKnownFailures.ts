@@ -34,6 +34,7 @@ import { DocsKnownFailures } from "./DocsContentRules";
  *   screenAlt                    every screenshot's alt text is in the page's language
  *   noRelativeLinks              no relative links ("./page.md", "page")
  *   rendered                     no raw ":::", "@tab" or "[!NOTE]" is shown
+ *   emphasisClosed               no "**" or "_" of a span left open is shown
  *   placeholderLinks             an address to fill in is code, never a link
  *   uniqueHeadings               no two headings of a page share an anchor
  *   codeLanguage                 every English code sample names a language

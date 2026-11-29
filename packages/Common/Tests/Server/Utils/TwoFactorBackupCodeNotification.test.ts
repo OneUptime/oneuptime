@@ -235,7 +235,7 @@ describe("TwoFactorBackupCodeNotification", () => {
     expect(
       (findOneByIdSpy.mock.calls[0] as Array<{ select: JSONObject }>)[0]!
         .select,
-    ).toEqual({ email: true, timezone: true });
+    ).toEqual({ email: true, timezone: true, clockFormat: true });
   });
 
   test("notifyCodesCreated hands the request's origin on to the mail", async () => {
